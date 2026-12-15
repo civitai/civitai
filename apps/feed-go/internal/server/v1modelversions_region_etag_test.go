@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
@@ -126,8 +127,8 @@ func TestV1ModelVersionsEtagGolden(t *testing.T) {
 	for _, c := range g.Etag.Cases {
 		outcomes[[2]any{c.Expect.Checked, c.Expect.XExpires != nil}] = true
 	}
-	if len(g.Etag.Cases) != 19 || len(outcomes) != 3 {
-		t.Fatalf("fixture: %d cases, %d outcomes; want 19 and 3", len(g.Etag.Cases), len(outcomes))
+	if len(g.Etag.Cases) != 20 || len(outcomes) != 3 {
+		t.Fatalf("fixture: %d cases, %d outcomes; want 20 and 3", len(g.Etag.Cases), len(outcomes))
 	}
 	for _, c := range g.Etag.Cases {
 		t.Run(c.Name, func(t *testing.T) {
@@ -287,6 +288,85 @@ func TestServeV1ModelVersionsRestrictedRegion(t *testing.T) {
 		s.ServeV1ModelVersionsHTTP(w, req)
 		if w.Code != http.StatusNotModified || w.Body.Len() != 0 || up.count() != 0 {
 			t.Fatalf("two If-None-Match lines: code %d body %q, handed back %d", w.Code, w.Body.String(), up.count())
+		}
+	}
+}
+
+// blockingPrimary answers no query until its context ends (a primary that does not answer).
+type blockingPrimary struct{}
+
+func (blockingPrimary) Query(ctx context.Context, _ string, _ ...any) (pgx.Rows, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The `etag` check has its own deadline, apart from the request's: a primary that does not answer
+// within it is answered as Node's catch answers a failed check (X-Expires), counted `timeout`, and the
+// request is not held for its budget; a failed read is counted `error`, an answered one `ok`. A
+// permission problem (no EXECUTE on the function) is an `error` on every check.
+func TestV1ModelVersionsEtagCheckOutcomes(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	failing := &testkit.DB{Routes: []testkit.Route{{Match: "get_replication_status()", Rows: func([]any) (*testkit.Rows, error) {
+		return nil, errors.New("permission denied for function get_replication_status")
+	}}}}
+	current := &testkit.DB{Routes: []testkit.Route{{Match: "get_replication_status()", Rows: func([]any) (*testkit.Rows, error) {
+		return testkit.NewRows([]string{"replay_lsn"}, []any{"0/20"}), nil
+	}}}}
+	for _, c := range []struct {
+		name     string
+		primary  v1models.Querier
+		outcome  string
+		xExpires bool
+	}{
+		{"answered, current", current, v1models.ReplicationCheckOK, false},
+		{"a refused read", failing, v1models.ReplicationCheckError, true},
+		{"no answer within the check's deadline", blockingPrimary{}, v1models.ReplicationCheckTimeout, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			s, _ := regionEtagServer(t, true, c.primary, now)
+			s.Metrics = NewMetrics(reg)
+			s.v1ModelVersionsEtagTimeout = 50 * time.Millisecond
+			// The request's own deadline is far later: only the check's can end the wait.
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			req := mvRequest("/api/v1/model-versions/6001?etag=0%2F10", nil).WithContext(ctx)
+			start := time.Now()
+			comp, err := s.computeV1ModelVersions(ctx, req)
+			if err != nil {
+				t.Fatalf("handed back %v", err)
+			}
+			if elapsed := time.Since(start); elapsed > 2*time.Second {
+				t.Fatalf("the check held the request %v", elapsed)
+			}
+			if xe := headerOf(comp, "X-Expires"); (xe != nil) != c.xExpires || (xe != nil && *xe != "2026-06-15T12:01:00.000Z") {
+				t.Errorf("X-Expires %v, want present %v", deref(xe), c.xExpires)
+			}
+			for _, o := range v1models.ReplicationCheckOutcomes {
+				want := 0.0
+				if o == c.outcome {
+					want = 1
+				}
+				v, _ := metricValue(t, reg, "feed_go_v1_model_versions_etag_checks_total", map[string]string{"feed_endpoint": EndpointV1ModelVersions, "outcome": o})
+				if v != want {
+					t.Errorf("outcome %s = %v, want %v", o, v, want)
+				}
+			}
+		})
+	}
+	if V1ModelVersionsEtagTimeout != 200*time.Millisecond {
+		t.Fatalf("the check's deadline is %v, want the documented 200ms", V1ModelVersionsEtagTimeout)
+	}
+}
+
+// feed_go_v1_model_versions_etag_checks_total is seeded at 0 on the route for every outcome.
+func TestV1ModelVersionsEtagChecksSeeded(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	NewMetrics(reg)
+	for _, o := range v1models.ReplicationCheckOutcomes {
+		v, found := metricValue(t, reg, "feed_go_v1_model_versions_etag_checks_total", map[string]string{"feed_endpoint": EndpointV1ModelVersions, "outcome": o})
+		if !found || v != 0 {
+			t.Errorf("outcome %s: %v (found %v), want an exported 0", o, v, found)
 		}
 	}
 }

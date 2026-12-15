@@ -9613,8 +9613,15 @@ the route is in `FEED_GO_HANDBACK_OFF`, so the switch must be on before #12418 m
   query is no longer a hand-back. The value is checked as `checkNotUpToDate` checks it: the replicas'
   replay positions read on the primary with its statement, word for word, and compared with `lsnGTE`
   (JS `parseInt(part, 16)`: whitespace, sign and `0x` prefix, trailing junk, NaN); a replica behind it, a
-  NULL position, or a failed read sets `X-Expires` (a minute from the check, `toISOString`) after the
-  Cache-Control. Only a query holding a raw byte outside ASCII is still handed back (`-etag`): what the
+  NULL position, a failed read, or no answer within the check's own 200 ms deadline
+  (`V1ModelVersionsEtagTimeout`, apart from the request budget: tens of times the statement's normal
+  cost, a thirtieth of the default 6 s budget) sets `X-Expires` (a minute from the check,
+  `toISOString`) after the Cache-Control. Each check is counted in
+  `feed_go_v1_model_versions_etag_checks_total{outcome="ok|error|timeout"}`; a steady `error` is a
+  permission or primary problem. The login behind `DATABASE_URL` needs EXECUTE on
+  `get_replication_status()`, which `20261122120000_function_execute_grants` revoked from PUBLIC:
+  `20280126120000_feed_go_replication_status_grant` grants it (applied by hand, dev then prod), and
+  until it is applied every check is an `error` and every checked answer carries `X-Expires`. Only a query holding a raw byte outside ASCII is still handed back (`-etag`): what the
   app reads for it depends on how the request line was decoded before the URL parser saw it.
 - **Every conditional request.** `fresh` reads the headers as Node's http parser hands them to Next:
   If-None-Match and Cache-Control lines joined with `", "`, the first If-Modified-Since kept, every byte

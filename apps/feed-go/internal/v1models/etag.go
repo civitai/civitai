@@ -2,6 +2,7 @@ package v1models
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"time"
@@ -16,22 +17,43 @@ import (
 // sqlReplicationStatus is checkNotUpToDate's statement, word for word (dbWrite: the primary).
 const sqlReplicationStatus = `SELECT replay_lsn::text FROM get_replication_status() where application_name like 'ro-c16-%'`
 
-// NotUpToDate is checkNotUpToDate(lsn) on primary: true when any replica row is not at or past lsn
-// (`roRes.some((row) => !lsnGTE(row.replay_lsn, lsn))`), and true when the read fails, as Node's
-// catch answers. A row whose replay_lsn is NULL makes Node's `lsn1.split` throw inside that try, so
-// it reads true too; no row reads false.
-func NotUpToDate(ctx context.Context, primary Querier, lsn string) bool {
-	rows, err := queryRows(ctx, primary, sqlReplicationStatus)
+// The outcomes of one replication-status check (ReplicationCheck), as the route counts them.
+const (
+	// ReplicationCheckOK: the primary answered; the answer may still be "not up to date".
+	ReplicationCheckOK = "ok"
+	// ReplicationCheckError: the read failed (no EXECUTE on the function, the primary down, the
+	// request gone); answered as Node's catch answers it, not up to date.
+	ReplicationCheckError = "error"
+	// ReplicationCheckTimeout: the primary did not answer within the check's own timeout; answered as
+	// a failed read.
+	ReplicationCheckTimeout = "timeout"
+)
+
+// ReplicationCheckOutcomes are every ReplicationCheck outcome, for seeding the route's counter.
+var ReplicationCheckOutcomes = []string{ReplicationCheckOK, ReplicationCheckError, ReplicationCheckTimeout}
+
+// ReplicationCheck is checkNotUpToDate(lsn) on primary, given at most timeout of its own (the request's
+// deadline still applies): behind is true when any replica row is not at or past lsn
+// (`roRes.some((row) => !lsnGTE(row.replay_lsn, lsn))`), and true when the read fails or times out, as
+// Node's catch answers. A row whose replay_lsn is NULL makes Node's `lsn1.split` throw inside that
+// try, so it reads true too; no row reads false. outcome is one of ReplicationCheckOutcomes.
+func ReplicationCheck(ctx context.Context, primary Querier, lsn string, timeout time.Duration) (behind bool, outcome string) {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	rows, err := queryRows(cctx, primary, sqlReplicationStatus)
 	if err != nil {
-		return true
+		if ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) {
+			return true, ReplicationCheckTimeout
+		}
+		return true, ReplicationCheckError
 	}
 	for _, r := range rows {
 		replay, ok := r["replay_lsn"].(string)
 		if !ok || !lsnGTE(replay, lsn) {
-			return true
+			return true, ReplicationCheckOK
 		}
 	}
-	return false
+	return false, ReplicationCheckOK
 }
 
 // lsnGTE is kv-helpers.ts' lsnGTE: each side split on "/", its first two parts read with

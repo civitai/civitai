@@ -186,10 +186,30 @@ func (s *Server) computeV1ModelVersions(ctx context.Context, r *http.Request) (*
 	// credential; only reachable with the caller decided above.
 	credentialed := decide && v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery)
 	expires := ""
-	if checkEtag && v1models.NotUpToDate(ctx, s.V1ModelVersionsPrimary, etag) {
-		expires = v1models.XExpires(s.v1ModelVersionsClock())
+	if checkEtag {
+		behind, outcome := v1models.ReplicationCheck(ctx, s.V1ModelVersionsPrimary, etag, s.v1ModelVersionsEtagCheckTimeout())
+		if s.Metrics != nil {
+			s.Metrics.V1ModelVersionsEtagChecks.WithLabelValues(EndpointV1ModelVersions, outcome).Inc()
+		}
+		if behind {
+			expires = v1models.XExpires(s.v1ModelVersionsClock())
+		}
 	}
 	return v1ModelVersionsAnswer(r, ans, credentialed, expires)
+}
+
+// V1ModelVersionsEtagTimeout is the `etag` check's own deadline, apart from the request budget. The
+// statement reads pg_stat_replication through one function on the primary: a few milliseconds with
+// the in-cluster round trip, so 200 ms is tens of times its normal cost while taking at most a thirtieth
+// of the default 6 s request budget. A check past it is answered as Node's catch answers a failed one
+// (X-Expires) and counted `timeout`.
+const V1ModelVersionsEtagTimeout = 200 * time.Millisecond
+
+func (s *Server) v1ModelVersionsEtagCheckTimeout() time.Duration {
+	if s.v1ModelVersionsEtagTimeout > 0 {
+		return s.v1ModelVersionsEtagTimeout
+	}
+	return V1ModelVersionsEtagTimeout
 }
 
 // v1ModelVersionsClock is the time MixedAuthEndpoint's etag check reads (dayjs()).

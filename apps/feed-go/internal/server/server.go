@@ -699,6 +699,8 @@ type Server struct {
 	// V1ModelVersionsPrimary is the primary (DATABASE_URL, Node's dbWrite) the `etag` check reads
 	// (v1models.NotUpToDate); nil with the switch on hands an `etag` query back as before.
 	V1ModelVersionsPrimary v1models.Querier
+	// v1ModelVersionsEtagTimeout replaces V1ModelVersionsEtagTimeout (zero: that; tests only).
+	v1ModelVersionsEtagTimeout time.Duration
 	// v1ModelVersionsNow is the clock X-Expires is read from (nil: clock.Now; tests only).
 	v1ModelVersionsNow func() time.Time
 	// V1ModelsServeOrigin is FEED_GO_V1_MODELS_SERVE_ORIGIN (default off): a public `[id]` request with

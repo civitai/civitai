@@ -385,6 +385,12 @@
         "query": "etag=3%2F0",
         "replay": ["2/FFFFFFFF"],
         "expect": { "checked": true, "xExpires": "2026-06-15T12:01:00.000Z" }
+      },
+      {
+        "name": "a negative first part",
+        "query": "etag=-1%2F0",
+        "replay": ["0/5"],
+        "expect": { "checked": true, "xExpires": null }
       }
     ]
   },
