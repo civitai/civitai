@@ -72,10 +72,6 @@ var CallerLimitModes = []string{callerlimit.ModeLog, callerlimit.ModeEnforce, Ca
 // is dropped (outcome error).
 const MaxCallerLimitInFlight = 256
 
-// SystemUserID is constants.system.user.id: the internal system account, whose moderator rights the app
-// keeps on some of its scoped keys (withholdsModerator). Its scoped-key calls are not counted here.
-const SystemUserID = -1
-
 // CallerLimit is the caller rate limit's wiring.
 type CallerLimit struct {
 	Limiter *callerlimit.Limiter
@@ -143,10 +139,10 @@ func viewerSubject(u *auth.SessionUser) (s callerlimit.Subject, counted, keyed b
 
 // scopedKeySubject is callerLimitSubject for a scoped key or an OAuth client's key a route admitted
 // (keyScopeViewer, after enforceTokenScope's check, as the app counts it after that check): its OAuth
-// client for its user, or its key. The app withholds moderator rights from such a key, so a moderator is
-// counted; the system account, whose rights it keeps on some keys, is not.
+// client for its user, or its key. The app withholds moderator rights from such a key
+// (withTrpcModeratorView), so a moderator is counted.
 func scopedKeySubject(k auth.ScopedKey) (s callerlimit.Subject, counted, keyed bool) {
-	if k.User == nil || k.User.ID == SystemUserID {
+	if k.User == nil {
 		return s, false, true
 	}
 	if k.OAuthClient {

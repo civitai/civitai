@@ -238,6 +238,69 @@
       ],
       "served": "<p><a href=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" data-id>t</a></p>",
       "handedBack": false
+    },
+    {
+      "name": "text-either-side-of-a-removed-image",
+      "text": "<p><<img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000003/original=true/3.jpeg\" />script>alert(1)<<img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000003/original=true/3.jpeg\" />/script></p>",
+      "rows": [
+        {
+          "id": 3,
+          "url": "00000000-0000-4000-8000-000000000003",
+          "needsReview": "csam"
+        }
+      ],
+      "served": "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>",
+      "handedBack": false
+    },
+    {
+      "name": "text-escaped-as-node-writes-it",
+      "text": "<p>a & b > c &amp; &nbsp;&quot;&ampx &lt;&#60;&#x3c; &copy &notit; &bogus;</p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p>",
+      "rows": [
+        {
+          "id": 1,
+          "url": "00000000-0000-4000-8000-000000000001"
+        }
+      ],
+      "served": "<p>a &amp; b &gt; c &amp;  \"&amp;x &lt;&lt;&lt; © ¬it; &amp;bogus;</p><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p>",
+      "handedBack": false
+    },
+    {
+      "name": "script-and-style-text-verbatim",
+      "text": "<script>if (a < b && c > d) {}</script><style>p > a {}</style><title><b>x</b> & y</title><textarea><b>t</b> < u</textarea><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p>",
+      "rows": [
+        {
+          "id": 1,
+          "url": "00000000-0000-4000-8000-000000000001"
+        }
+      ],
+      "served": "<script>if (a < b && c > d) {}</script><style>p > a {}</style><title>&lt;b&gt;x&lt;/b&gt; &amp; y</title><textarea><b>t</b> &lt; u</textarea><p><img src=\"https://image.civitai.com/AbCdEfGhIjKlMnOpQrStUv/00000000-0000-4000-8000-000000000001/original=true/1.jpeg\" /></p>",
+      "handedBack": false
+    },
+    {
+      "name": "text-with-no-media-tag-left-as-stored",
+      "text": "<p>see 00000000-0000-4000-8000-000000000003 & a > b</p>",
+      "rows": [
+        {
+          "id": 3,
+          "url": "00000000-0000-4000-8000-000000000003",
+          "needsReview": "csam"
+        }
+      ],
+      "served": "<p>see 00000000-0000-4000-8000-000000000003 & a > b</p>",
+      "handedBack": false
+    },
+    {
+      "name": "text-with-a-tag-node-reads-as-media-escaped",
+      "text": "<p>see 00000000-0000-4000-8000-000000000003 & a > b <abbr>c</abbr></p>",
+      "rows": [
+        {
+          "id": 3,
+          "url": "00000000-0000-4000-8000-000000000003",
+          "needsReview": "csam"
+        }
+      ],
+      "served": "<p>see 00000000-0000-4000-8000-000000000003 &amp; a &gt; b <abbr>c</abbr></p>",
+      "handedBack": false
     }
   ]
 }

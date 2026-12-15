@@ -96,6 +96,7 @@ export function ProfileSidebarAvatar({
       withShowcaseHat
       withHoverCard={withHoverCard}
       modPictureLink={modPictureLink}
+      priority
     />
   );
 }

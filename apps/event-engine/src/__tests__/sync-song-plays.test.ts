@@ -12,13 +12,14 @@ type Answers = {
   window?: { n: string; latest: number };
   plays?: { entityId: number; userId: number; ts: number }[];
   stale?: { entityId: number; day: string; total: string }[];
-  failOn?: 'window' | 'insert';
+  failOn?: 'window' | 'insert' | 'cache';
 };
 
 function harness(answers: Answers, opts: { tee?: boolean } = {}) {
   const queries: string[] = [];
   const inserts: { table: string; rows: Record<string, unknown>[] }[] = [];
   const teed: unknown[][] = [];
+  const cached: unknown[] = [];
   const ch = {
     query: async (sql: string) => {
       queries.push(sql);
@@ -36,12 +37,18 @@ function harness(answers: Answers, opts: { tee?: boolean } = {}) {
       inserts.push({ table, rows });
     },
   };
-  const ctx: Record<string, unknown> = { data: {}, ch };
+  const actions = {
+    incMetricCache: async (update: unknown) => {
+      if (answers.failOn === 'cache') throw new Error('redis down');
+      cached.push(update);
+    },
+  };
+  const ctx: Record<string, unknown> = { data: {}, ch, actions };
   if (opts.tee)
     ctx.teeMetricRows = (rows: unknown[]) => {
       teed.push(rows);
     };
-  return { ctx, queries, inserts, teed };
+  return { ctx, queries, inserts, teed, cached };
 }
 
 async function load() {
@@ -97,7 +104,7 @@ test('only plays missing from the metric table are read, logged-out ones matched
   );
 });
 
-test('new plays go to the configured table as Image Play rows, and to the tee when on', async () => {
+test('new plays go to the configured table as Image Play rows, the metric cache and the tee', async () => {
   const handler = await load();
   const ts = Date.parse('2026-12-14T10:00:05Z') / 1000;
   const h = harness(
@@ -132,6 +139,8 @@ test('new plays go to the configured table as Image Play rows, and to the tee wh
     },
   ]);
   expect(h.teed).toEqual([h.inserts[0].rows]);
+  // The cards read counts from the metric cache, which ClickHouse inserts alone never update.
+  expect(h.cached).toEqual([h.inserts[0].rows]);
 });
 
 test('stale sealed days are rewritten from whole days with the seal rules, and their songs re-totalled', async () => {
@@ -192,6 +201,24 @@ test('a ClickHouse failure is logged, not thrown, so the shared consumer never r
         .ctx as never
     )
   ).resolves.toBeUndefined();
+});
+
+test('a metric cache failure still leaves the plays copied and the sealed days repaired', async () => {
+  const handler = await load();
+  const ts = Date.parse('2026-12-14T10:00:05Z') / 1000;
+  const h = harness({
+    failOn: 'cache',
+    plays: [{ entityId: 5, userId: 77, ts }],
+    stale: [{ entityId: 1, day: '2026-12-02', total: '1' }],
+  });
+
+  await handler.process(h.ctx as never);
+
+  expect(h.inserts.map((i) => i.table)).toEqual([
+    'entityMetricEvents_month',
+    'entityMetricDailyAgg_history_v2',
+    'entityMetricDirty_v3',
+  ]);
 });
 
 test('the handler answers the sync-song-plays manual event', async () => {

@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/integtest"
 )
 
@@ -67,6 +68,56 @@ func TestIntegrationAssocOwnerBlockedMedia(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// getImagesForModelVersion's `pending` read: its block terms are blockedMediaListConditions, so the
+// owner, who skips the reviewed condition, still loses their own image under a Blocked scan with no
+// block reason. Model 3104004 (owner 3104904), version 3104104, post 3104304 by the owner, every
+// image at level 1:
+//
+//	3104205 index 0 Blocked scan, no reason; 3104206 index 1 Blocked scan, AiNotVerified (exempt);
+//	3104207 index 2 clean
+func TestIntegrationPendingOwnerBlockedMedia(t *testing.T) {
+	pool := integtest.Postgres(t)
+	integtest.Exec(t, pool, `
+		DELETE FROM "Image" WHERE id BETWEEN 3104000 AND 3104999;
+		DELETE FROM "Post" WHERE id BETWEEN 3104000 AND 3104999;
+		DELETE FROM "ModelVersion" WHERE id BETWEEN 3104000 AND 3104999;
+		DELETE FROM "Model" WHERE id BETWEEN 3104000 AND 3104999;
+		INSERT INTO "Model" (id, "userId") VALUES (3104004, 3104904);
+		INSERT INTO "ModelVersion" (id, "modelId") VALUES (3104104, 3104004);
+		INSERT INTO "Post" (id, "userId", "modelVersionId", "publishedAt") VALUES
+		  (3104304, 3104904, 3104104, '2021-02-01 00:00:00');
+		INSERT INTO "Image" (id, url, "userId", "nsfwLevel", "postId", index, ingestion, "blockedFor") VALUES
+		  (3104205, 'integ-pob1', 3104904, 1, 3104304, 0, 'Blocked', NULL),
+		  (3104206, 'integ-pob2', 3104904, 1, 3104304, 1, 'Blocked', 'AiNotVerified'),
+		  (3104207, 'integ-pob3', 3104904, 1, 3104304, 2, 'Scanned', NULL);`)
+	versions := []int{3104104}
+	for _, c := range []struct {
+		name string
+		q    pendingImageQuery
+		want []int
+	}{
+		// Positive control: a moderator has no block term, so every fixture row is readable.
+		{"moderator", pendingImageQuery{VersionIDs: versions, ViewerID: 3104999, IsModerator: true, Level: 1},
+			[]int{3104205, 3104206, 3104207}},
+		{"another user", pendingImageQuery{VersionIDs: versions, ViewerID: 3104905, Level: 1}, []int{3104207}},
+		// The owner keeps the exempt hold and loses the reasonless Blocked scan.
+		{"owner", pendingImageQuery{VersionIDs: versions, ViewerID: 3104904, Level: 1}, []int{3104206, 3104207}},
+	} {
+		got, err := pendingImages(integtest.Ctx(t), &Deps{DB: pool}, c.q, false)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		var ids []int
+		for _, img := range got[3104104] {
+			id, _ := hydrate.Int(recField(img, "id"))
+			ids = append(ids, id)
+		}
+		if !reflect.DeepEqual(ids, c.want) {
+			t.Errorf("%s = %v, want %v", c.name, ids, c.want)
 		}
 	}
 }

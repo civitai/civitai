@@ -3720,13 +3720,11 @@ const INFINITE = [
   },
   {
     name: 'user-id-own-feed-mature-off',
-    description: '`userId` naming the signed-in viewer, mature content off: the owner’s own media keeps Newest (feedSortExempt), which the feed menu would withhold elsewhere.',
+    description: '`userId` naming the signed-in viewer, mature content off: the owner’s own media keeps Newest (feedSortExempt), and Node reads the owner’s own tab in Newest order from Postgres with their held images (isOwnMediaTabRead), which is not ported.',
+    fallback: 'infinite-own-media-tab',
     viewer: 1001,
     host: HOST.blue,
     input: { userId: 1001, sort: 'Newest', browsingLevel: 31, limit: 5 },
-    replies: {
-      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=newest&limit=5': { body: { items: [8007, 8004, 8001] } },
-    },
   },
   {
     name: 'user-id-newest-signed-out-blue',
@@ -3754,9 +3752,9 @@ const INFINITE = [
     description: '`userId` naming the signed-in viewer: their own feed keeps the addon tag exclusions off (POI and minor still on, viewerId), userIds on the feed, the creator filter on the hydrate.',
     viewer: 1001,
     host: HOST.blue,
-    input: { userId: 1001, sort: 'Newest', browsingLevel: 31, limit: 5 },
+    input: { userId: 1001, sort: 'Most Reactions', browsingLevel: 31, limit: 5 },
     replies: {
-      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=newest&limit=5': { body: { items: [8007, 8004, 8001] } },
+      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=reactions&limit=5': { body: { items: [8007, 8004, 8001] } },
     },
   },
   {
@@ -4240,9 +4238,9 @@ const INFINITE = [
     goConfig: { servePublishedOnly: true },
     viewer: 1001,
     host: HOST.blue,
-    input: { userId: 1001, publishedOnly: false, sort: 'Newest', browsingLevel: 31, limit: 5 },
+    input: { userId: 1001, publishedOnly: false, sort: 'Most Reactions', browsingLevel: 31, limit: 5 },
     replies: {
-      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=newest&limit=5': { body: { items: [8007, 8004, 8001] } },
+      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=reactions&limit=5': { body: { items: [8007, 8004, 8001] } },
       },
     },
   // `postIds` (FEED_GO_INFINITE_SERVE_INPUT_POST_IDS): several posts' media, always the Postgres path.

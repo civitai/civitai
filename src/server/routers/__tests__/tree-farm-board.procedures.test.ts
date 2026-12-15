@@ -190,6 +190,49 @@ describe('the live reads edge cache (getLine, getGoal, getShipped)', () => {
   });
 });
 
+// treeFarm2026Profile is the profile tree's rollout: without it a profile shows no tree and nobody
+// can turn theirs on.
+describe('the profile tree behind treeFarm2026Profile', () => {
+  const profileCaller = (treeFarm2026Profile: boolean) => {
+    const { ctx } = ctxFor(TESTER);
+    return createCallerFactory(treeFarmRouter)({
+      ...ctx,
+      features: { ...ctx.features, treeFarm2026Profile },
+    } as never);
+  };
+  beforeEach(() => {
+    dbMock.dbRead.$queryRaw.mockClear();
+    dbMock.dbWrite.userProfile.updateMany.mockClear();
+    dbMock.dbWrite.userProfile.upsert.mockResolvedValue({ profileSectionsSettings: [] } as never);
+    dbMock.dbWrite.userProfile.updateMany.mockResolvedValue({ count: 1 } as never);
+  });
+
+  it.each([
+    [false, 0],
+    [true, 1],
+  ])('getProfileTree reads the tree only with the flag (%s)', async (flag, reads) => {
+    await expect(
+      profileCaller(flag).getProfileTree({ userId: OUTSIDER, browsingLevel: 1 })
+    ).resolves.toBeNull();
+    const treeReads = dbMock.dbRead.$queryRaw.mock.calls.filter((call) =>
+      JSON.stringify(call).includes('profileSectionsSettings')
+    );
+    expect(treeReads).toHaveLength(reads);
+  });
+
+  it('refuses setProfileTree on without the flag, and writes nothing', async () => {
+    await expect(profileCaller(false).setProfileTree({ on: true })).rejects.toThrow(
+      'Not available yet'
+    );
+    expect(dbMock.dbWrite.userProfile.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('turns the section on with the flag', async () => {
+    await expect(profileCaller(true).setProfileTree({ on: true })).resolves.toEqual({ on: true });
+    expect(dbMock.dbWrite.userProfile.updateMany).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('claimStarter', () => {
   it('refuses a user who cannot play, before touching the database', async () => {
     await expect(ctxFor(OUTSIDER).caller.claimStarter({ cosmeticId: 1 })).rejects.toMatchObject({

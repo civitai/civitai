@@ -108,6 +108,18 @@ function Invite({ code }: { code: string }) {
             {note}
           </Text>
         )}
+        {data.shippedImageId && (
+          <Button
+            component={NextLink}
+            href={`/images/${data.shippedImageId}?stickers=1`}
+            variant="light"
+            radius="xl"
+            fullWidth
+            data-testid="tree-farm-invite-shipped"
+          >
+            See the shipped tree
+          </Button>
+        )}
         {canAccept ? (
           <>
             <Button

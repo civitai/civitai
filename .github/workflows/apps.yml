@@ -42,6 +42,9 @@ name: App suites
 #   src/components/Account/creator-score-copy.ts
 #       read by apps/creator-studio's creator-score-tips test (it pins the app's copy against the
 #       main app's).
+#   src/shared/utils/image-blocked.ts, src/server/common/image-block-marker.ts
+#       read (with enums.ts below) by apps/creator-studio's owner-media test, which pins the app's
+#       copy of the owner-media rule to the main app's.
 #   src/server/utils/__tests__/redis-lua-harness.ts
 #       the real-Lua redis harness apps/auth's device tests run their scripts through.
 #   src/server/services/block-token.service.ts, src/server/services/block-token-subject.ts,
@@ -140,7 +143,9 @@ on:
       - 'src/server/services/block-token-subject.ts'
       - 'src/server/middleware/block-scope.middleware.ts'
       - 'src/server/common/enums.ts'
+      - 'src/server/common/image-block-marker.ts'
       - 'src/shared/constants/browsingLevel.constants.ts'
+      - 'src/shared/utils/image-blocked.ts'
       - 'src/server/services/apps/data-read-grant.ts'
       - 'src/server/services/knights/**'
       - 'src/shared/remix-apps/__tests__/__goldens__/**'

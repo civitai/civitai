@@ -1001,16 +1001,15 @@ describe('Kohya engine selection and options', () => {
     expect(customOnlyOnKohya(cardByType('qwen')!)).toBe(false);
   });
 
-  it('gives Kohya Flux Dev the same network dim and alpha as AI Toolkit', () => {
+  // Kohya Flux Dev mirrors the main trainer's Kohya override (`TrainingParams.tsx`: dim 2), so its
+  // dim differs from AI Toolkit's 32 on purpose. Its alpha matches AI Toolkit's 16, never the old 2.
+  it('gives Kohya Flux Dev the main trainer dim and the same network alpha as AI Toolkit', () => {
     const original = run('flux', 'flux_dev');
     const kohya = { ...original, engine: 'kohya' };
-    const aiToolkit = defaultRunParams(original);
-    expect(defaultRunParams(kohya)).toMatchObject({
-      networkDim: aiToolkit.networkDim,
-      networkAlpha: aiToolkit.networkAlpha,
-    });
+    expect(defaultRunParams(original)).toMatchObject({ networkDim: '32', networkAlpha: '16' });
+    expect(defaultRunParams(kohya)).toMatchObject({ networkDim: '2', networkAlpha: '16' });
     expect(runTrainingParams(kohya, defaultRunParams(kohya), 'tag')).toMatchObject({
-      networkDim: 32,
+      networkDim: 2,
       networkAlpha: 16,
     });
   });

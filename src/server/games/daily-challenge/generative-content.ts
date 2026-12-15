@@ -4,6 +4,7 @@ import type {
   Prize,
   Score,
 } from '~/server/games/daily-challenge/daily-challenge.utils';
+import { getEdgeUrl, type EdgeUrlProps } from '~/client-utils/edge-url';
 import { logToAxiom } from '~/server/logging/client';
 import { civitaiLLM } from '~/server/services/ai/civitai-llm';
 import {
@@ -81,6 +82,33 @@ export function isCivitaiHostedModel(model: string) {
   return model.startsWith('urn:air:') || model.startsWith('civitai/');
 }
 
+const JUDGE_IMAGE_WIDTH = 1200;
+
+export type JudgeImage = { url: string; width?: number | null; height?: number | null };
+
+// shortcut: the Civitai-hosted model fails on large images, so it gets the widest of these that
+// keeps the delivered image under the pixel cap. Once it takes JUDGE_IMAGE_WIDTH again, delete
+// this and the branch in judgeImageUrl.
+const HOSTED_JUDGE_IMAGE_WIDTHS = [800, 512, 450];
+const HOSTED_JUDGE_MAX_PIXELS = 640_000;
+export function hostedJudgeImageWidth({ width, height }: Omit<JudgeImage, 'url'>) {
+  if (!width || !height) return 512;
+  return (
+    HOSTED_JUDGE_IMAGE_WIDTHS.find((w) => w * w * (height / width) <= HOSTED_JUDGE_MAX_PIXELS) ??
+    450
+  );
+}
+
+/** The image URL a model is sent. Chosen per call, so a fallback attempt gets its own size. */
+export function judgeImageUrl(
+  image: JudgeImage,
+  model: string,
+  props: Omit<EdgeUrlProps, 'src' | 'width'> = {}
+) {
+  const width = isCivitaiHostedModel(model) ? hostedJudgeImageWidth(image) : JUDGE_IMAGE_WIDTH;
+  return getEdgeUrl(image.url, { name: 'image', ...props, width });
+}
+
 function pickClient(model: string) {
   if (isCivitaiHostedModel(model)) {
     if (!civitaiLLM) throw new Error('Civitai LLM not connected');
@@ -142,10 +170,7 @@ type GenerateCollectionDetailsInput = {
     title: string;
     creator: string;
   };
-  image: {
-    id: number;
-    url: string;
-  };
+  image: JudgeImage & { id: number };
   config: JudgingConfig;
   model?: AIModel;
 };
@@ -177,7 +202,7 @@ export async function generateCollectionDetails(input: GenerateCollectionDetails
             {
               type: 'image_url' as const,
               image_url: {
-                url: input.image.url,
+                url: judgeImageUrl(input.image, model, { name: 'cover' }),
               },
             },
           ],
@@ -199,10 +224,7 @@ type GenerateArticleInput = {
   resourceConcept?: string;
   /** A scheduled day's occasion and the rubric it is judged on (daily-schedule.ts). */
   occasion?: DailyOccasion;
-  image: {
-    id: number;
-    url: string;
-  };
+  image: JudgeImage & { id: number };
   challengeDate: Date;
   prizes: Array<Prize>;
   entryPrizeRequirement: number;
@@ -278,7 +300,7 @@ export async function generateArticle({
             {
               type: 'image_url' as const,
               image_url: {
-                url: image.url,
+                url: judgeImageUrl(image, selectedModel, { name: 'cover' }),
               },
             },
           ],
@@ -755,7 +777,7 @@ export async function generateResourceConcept(input: {
     description?: string | null;
     trainedWords?: string[];
   };
-  images: Array<{ url: string }>;
+  images: JudgeImage[];
   config: JudgingConfig;
   model?: AIModel;
 }): Promise<string | undefined> {
@@ -806,7 +828,7 @@ Reply with json
               { type: 'text', text: `${RESOURCE_FIELDS_PREAMBLE}\n\n${facts}` },
               ...input.images.map((image) => ({
                 type: 'image_url' as const,
-                image_url: { url: image.url },
+                image_url: { url: judgeImageUrl(image, model, { name: 'cover' }) },
               })),
             ],
           },
