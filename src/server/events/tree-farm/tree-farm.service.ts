@@ -76,7 +76,6 @@ export const isTreeLineOn = () => !!getFeatureFlagsLazy({}).treeFarm2026Line;
 
 /** Ornament notes, switched off at runtime by creating the Flipt flag disabled. On by default. */
 export const areOrnamentNotesOn = () => !!getFeatureFlagsLazy({}).treeFarm2026Notes;
-export const isProfileTreeOn = () => !!getFeatureFlagsLazy({}).treeFarm2026Profile;
 
 /**
  * The tree an image is, if any. Only consulted while the line switch is on, which is only after the
@@ -148,7 +147,7 @@ export type PlaceOrnamentInput = {
   onHung?: (hang: OrnamentHang) => void;
   /** Civchan hanging for the placer: a line tree only, and the placement is marked `autoHung`. */
   botHang?: boolean;
-  /** The profile tree switch (isProfileTreeOn): anyone may hang on a tree shown on a profile. */
+  /** The placer's profile-tree flag: they may hang on a tree its planter shows on their profile. */
   profileTreeOn?: boolean;
 };
 

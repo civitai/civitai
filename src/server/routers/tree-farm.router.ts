@@ -7,7 +7,7 @@ import {
   getLineHealth,
 } from '~/server/events/tree-farm/line.service';
 import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
-import { getMyReadyCount, isProfileTreeOn } from '~/server/events/tree-farm/tree-farm.service';
+import { getMyReadyCount } from '~/server/events/tree-farm/tree-farm.service';
 import {
   assertCanTurnOnAutoHang,
   getMyCivchanHangsToday,
@@ -240,7 +240,7 @@ export const treeFarmRouter = router({
     .use(rateLimit(usageLimits('events.tree-farm-reads')))
     .query(async ({ ctx, input }) => {
       await assertTreeFarmReadable(ctx);
-      if (!isProfileTreeOn()) return null;
+      if (!ctx.features.treeFarm2026Profile) return null;
       const read = await getProfileTree(input.userId);
       return (
         read && {
@@ -264,7 +264,7 @@ export const treeFarmRouter = router({
     .mutation(async ({ ctx, input }) => {
       if (input.on) {
         await assertTreeFarmReadable(ctx);
-        if (!isProfileTreeOn()) throw throwAuthorizationError('Not available yet');
+        if (!ctx.features.treeFarm2026Profile) throw throwAuthorizationError('Not available yet');
       }
       await setProfileSectionEnabled({ userId: ctx.user.id, key: 'holiday', enabled: input.on });
       return { on: input.on };
