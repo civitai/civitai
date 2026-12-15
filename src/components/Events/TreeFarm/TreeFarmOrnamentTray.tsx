@@ -27,7 +27,8 @@ export const fitListToScreen = ({
   elements: { floating: HTMLElement };
 }) => elements.floating.style.setProperty(LIST_SPACE, `${Math.max(120, availableHeight)}px`);
 
-export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
+/** `label` heads the tiles; nothing else in the tray says they are the viewer's own. */
+export function TreeFarmOrnamentTray({ tree, label }: { tree: TreeFarmTree; label?: string }) {
   const currentUser = useCurrentUser();
   const { data: mine } = useTreeFarmMine();
   const { canPlay } = useTreeFarmAccess();
@@ -114,6 +115,11 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
 
   return (
     <div className="flex flex-col gap-2">
+      {label && (
+        <Text size="xs" c="gray.3" fw={600}>
+          {label}
+        </Text>
+      )}
       {placing && (
         <div className="flex items-center justify-between gap-2">
           <Text size="xs" c="gray.3">
