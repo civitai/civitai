@@ -230,7 +230,7 @@ async function nextRating(
                 eb('r.pool', '=', REFERENCE_POOL.hiddenCheck),
                 eb('r.source', '=', REFERENCE_SOURCE.agreement),
                 eb('r.answers', '>=', APPRENTICE.agreementMinAnswers),
-                sql<SqlBool>`"r"."answers" - "r"."failures" >= ${APPRENTICE.agreementMinAccuracy}::float8 * "r"."answers"`,
+                sql<SqlBool>`"r"."answers" - "r"."failures" >= ${APPRENTICE.agreementMinAccuracy}::numeric * "r"."answers"`,
               ]),
             ])
           )
