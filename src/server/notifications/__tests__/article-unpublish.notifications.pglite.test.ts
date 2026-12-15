@@ -2,8 +2,6 @@ import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { articleUnpublishNotifications } from '~/server/notifications/article-unpublish.notifications';
 
-/** The `article-unpublished` sweep's own SQL, run against a real Postgres `Article` table. Ids are invented. */
-
 type Def = (typeof articleUnpublishNotifications)['article-unpublished'];
 const def = (articleUnpublishNotifications as Record<string, Def>)['article-unpublished'];
 

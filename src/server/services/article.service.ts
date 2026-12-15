@@ -1140,12 +1140,20 @@ const ARTICLE_VIOLATION_STATUS_LOCKED_MESSAGE =
  * A save answers with the body only as the caller sent it, and with none when it sent none: the
  * stored body can hold images the saver may not see.
  */
-function articleSaveAnswer<T extends { content: string | null }>(
+function articleSaveAnswer<T extends { content: string | null; userId: number; metadata: unknown }>(
   saved: T,
-  sentContent: string | undefined
-): Omit<T, 'content'> & { content?: string } {
-  const { content: _stored, ...rest } = saved;
-  return sentContent === undefined ? rest : { ...rest, content: sentContent };
+  sentContent: string | undefined,
+  saver: { userId: number; isModerator?: boolean }
+): Omit<T, 'content' | 'metadata'> & { content?: string; metadata: ArticleMetadata | null } {
+  const { content: _stored, metadata, ...rest } = saved;
+  const answer = {
+    ...rest,
+    metadata: articleMetadataForViewer((metadata as ArticleMetadata) ?? null, {
+      isOwner: saved.userId === saver.userId,
+      isModerator: saver.isModerator,
+    }),
+  };
+  return sentContent === undefined ? answer : { ...answer, content: sentContent };
 }
 
 export const upsertArticle = async ({
@@ -1556,7 +1564,7 @@ export const upsertArticle = async ({
         });
       }
 
-      return articleSaveAnswer(result, sentContent);
+      return articleSaveAnswer(result, sentContent, { userId, isModerator });
     }
 
     // article is guaranteed non-null here since the `if (id)` block above fetches it
@@ -1869,7 +1877,10 @@ export const upsertArticle = async ({
     const hasModeratorOverride =
       !isModerator && article != null && article.moderatorNsfwLevel != null;
 
-    return { ...articleSaveAnswer(result, sentContent), hasModeratorOverride };
+    return {
+      ...articleSaveAnswer(result, sentContent, { userId, isModerator }),
+      hasModeratorOverride,
+    };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     if (
@@ -2351,7 +2362,7 @@ export async function unpublishArticleById({
 
       const unpublishedAt = new Date().toISOString();
 
-      // An earlier takedown's reason must not be sent again with this unpublish.
+      // Drop a previous takedown's reason and note so this unpublish doesn't inherit them.
       const {
         unpublishedReason: _previousReason,
         customMessage: _previousMessage,
