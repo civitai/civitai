@@ -504,14 +504,22 @@ async function publishTree(treeId: number) {
   return true;
 }
 
-/** Shipped trees whose ship side effects have not all finished, oldest first. */
+/**
+ * Shipped trees whose ship side effects have not all finished, oldest first. A tree whose post a
+ * moderator took down can never finish (publishTree throws), so it is left out: kept in, ten of
+ * them would take every slot and no newer tree would be repaired.
+ */
+export const shippedToRepair = () => dbWrite.$queryRaw<{ id: number }[]>`
+  SELECT t.id FROM "EventTree" t
+  LEFT JOIN "Post" p ON p.id = t."postId"
+  WHERE t.event = ${EVENT} AND t.status = 'shipped' AND t."shipDoneAt" IS NULL
+    AND t."shippedAt" < now() - interval '2 minutes'
+    AND NOT (COALESCE(p.metadata, '{}'::jsonb) ? 'takedown')
+  ORDER BY t."shippedAt" LIMIT 10
+`;
+
 async function repairShipped() {
-  const broken = await dbWrite.$queryRaw<{ id: number }[]>`
-    SELECT id FROM "EventTree"
-    WHERE event = ${EVENT} AND status = 'shipped' AND "shipDoneAt" IS NULL
-      AND "shippedAt" < now() - interval '2 minutes'
-    ORDER BY "shippedAt" LIMIT 10
-  `;
+  const broken = await shippedToRepair();
   for (const { id } of broken)
     await publishTree(id).catch((error) =>
       logToAxiom({

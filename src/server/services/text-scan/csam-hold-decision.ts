@@ -419,7 +419,7 @@ export async function decideCsamHold(args: DecideArgs) {
         if (status === 'Confirmed') await holdSongForCsam(tx, hold.entityId, { lyrics: holdId });
         else await releaseSongCsamHold(tx, { source: 'lyrics', songIds: [hold.entityId] });
       }
-      // A confirm that failed after removeContent left the post's entry on a hold still Pending.
+      // A failed confirm can leave its takedown entry on a hold that stays Pending; dismissing removes it.
       if (status === 'Dismissed') {
         const postId =
           hold.entityType === 'Post'
