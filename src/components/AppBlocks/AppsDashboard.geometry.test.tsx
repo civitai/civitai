@@ -8,7 +8,9 @@ import {
   nextLayout,
   renderAtViewport,
 } from '../../../test/geometry-setup';
-import type * as TrpcModule from '~/utils/trpc';
+import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
+import { AppAnalyticsPanel } from './AppAnalyticsPanel';
+import { RevenuePanel } from './RevenuePanel';
 
 /**
  * The Apps Dashboard's Revenue and Analytics tabs at PHONE width, against the REAL cascade.
@@ -23,37 +25,30 @@ import type * as TrpcModule from '~/utils/trpc';
  * The fixture is deliberately hostile: a long app name and seven-digit Buzz figures.
  */
 
-const mocks = vi.hoisted(() => ({
+const mocks = {
   revenue: undefined as unknown,
   apps: [] as unknown[],
   analytics: undefined as unknown,
-}));
+};
 
-vi.mock('~/utils/trpc', async (importOriginal) => {
-  const { makeTrpcProxy } = await import('../../../test/trpcProxyStub');
-  return {
-    ...(await importOriginal<typeof TrpcModule>()),
-    trpc: makeTrpcProxy({
-      'blocks.getMyRevenue': {
-        useQuery: () => ({ data: mocks.revenue, isLoading: false, error: null }),
-      },
-      'blocks.getMyApps': { useQuery: () => ({ data: mocks.apps, isLoading: false }) },
-      'blocks.getMyAppAnalytics': {
-        useQuery: () => ({ data: mocks.analytics, isLoading: false, error: null }),
-      },
-      'blocks.getMyAppCustomEvents': {
-        useQuery: () => ({ data: undefined, isLoading: false, error: null }),
-      },
-    }),
+/**
+ * The real `~/utils/trpc` hooks over a scripted network (no own-module mock — see
+ * `no-own-module-mock-growth.test.ts`). Each procedure answers from `mocks`.
+ */
+function withNetwork(ui: React.ReactElement) {
+  const answer = (path: string) => {
+    if (path === 'blocks.getMyRevenue') return mocks.revenue;
+    if (path === 'blocks.getMyApps') return mocks.apps;
+    if (path === 'blocks.getMyAppAnalytics') return mocks.analytics;
+    return undefined;
   };
-});
+  return <ScriptedTrpcNetwork answer={answer}>{ui}</ScriptedTrpcNetwork>;
+}
+
 // Chart.js needs a real canvas; a fixed-height stand-in keeps the box realistic.
 vi.mock('react-chartjs-2', () => ({
   Line: () => <div data-testid="chart" style={{ height: 160, width: '100%' }} />,
 }));
-
-const { RevenuePanel } = await import('./RevenuePanel');
-const { AppAnalyticsPanel } = await import('./AppAnalyticsPanel');
 
 const LONG_NAME = 'An Extraordinarily Long Application Name For The Revenue Card';
 const bucket = (count: number, feeBuzz: number) => ({
@@ -100,7 +95,7 @@ const REVENUE = {
   ],
 };
 const ANALYTICS = {
-  range: { from: new Date('2026-10-12'), to: new Date('2026-11-11'), granularity: 'day' },
+  range: { from: '2026-10-12T00:00:00.000Z', to: '2026-11-11T00:00:00.000Z', granularity: 'day' },
   notOwned: false,
   installs: { total: 123_456, active: 98_765, series: [] },
   runs: { count: 1_234_567, buzzSpent: 98_765_432, series: [{ bucket: '2026-11-10', value: 3 }] },
@@ -158,6 +153,14 @@ function assertNoHorizontalOverflow(width: number) {
   expect(wide, 'elements extend past the right edge').toEqual([]);
 }
 
+/** The scripted network answers asynchronously: wait for the element before measuring. */
+async function rendered(testId: string) {
+  await expect
+    .poll(() => document.querySelector(`[data-testid="${testId}"]`), { timeout: 5000 })
+    .not.toBeNull();
+  await nextLayout();
+}
+
 function el(testId: string) {
   const found = document.querySelector(`[data-testid="${testId}"]`);
   if (!found) throw new Error(`no [data-testid="${testId}"]`);
@@ -167,9 +170,13 @@ function el(testId: string) {
 describe('Apps Dashboard — Revenue at phone width', () => {
   test('360px: no horizontal scroll, and the card figures wrap BELOW the name', async () => {
     mocks.revenue = REVENUE;
-    const { observed } = await renderAtViewport(<RevenuePanel />, NARROW_PHONE_VIEWPORT);
+    const { observed } = await renderAtViewport(
+      withNetwork(<RevenuePanel />),
+      NARROW_PHONE_VIEWPORT
+    );
     expect(observed.width).toBe(360);
     assertRealCascade();
+    await rendered('revenue-app-apb_long');
     await nextLayout();
 
     assertNoHorizontalOverflow(360);
@@ -182,8 +189,9 @@ describe('Apps Dashboard — Revenue at phone width', () => {
 
   test('1280px: the same card keeps its figures on the name’s row (control)', async () => {
     mocks.revenue = REVENUE;
-    await renderAtViewport(<RevenuePanel />, DESKTOP);
+    await renderAtViewport(withNetwork(<RevenuePanel />), DESKTOP);
     assertRealCascade();
+    await rendered('revenue-app-apb_long');
     await nextLayout();
 
     const name = box(el('revenue-app-apb_long-name'));
@@ -194,8 +202,12 @@ describe('Apps Dashboard — Revenue at phone width', () => {
 
   test('360px: the per-app page’s daily history does not overflow', async () => {
     mocks.revenue = REVENUE;
-    await renderAtViewport(<RevenuePanel appBlockId="apb_long" />, NARROW_PHONE_VIEWPORT);
+    await renderAtViewport(
+      withNetwork(<RevenuePanel appBlockId="apb_long" />),
+      NARROW_PHONE_VIEWPORT
+    );
     assertRealCascade();
+    await rendered('author-fees-day-2026-11-11');
     await nextLayout();
     assertNoHorizontalOverflow(360);
     expect(box(el('author-fees-day-2026-11-11')).width).toBeGreaterThan(0);
@@ -203,8 +215,9 @@ describe('Apps Dashboard — Revenue at phone width', () => {
 
   test('dark scheme: the same layout, on dark surfaces (no hard-coded light colours)', async () => {
     mocks.revenue = REVENUE;
-    await renderAtViewport(<RevenuePanel />, NARROW_PHONE_VIEWPORT);
+    await renderAtViewport(withNetwork(<RevenuePanel />), NARROW_PHONE_VIEWPORT);
     assertRealCascade();
+    await rendered('revenue-app-apb_long');
     const card = el('revenue-app-apb_long');
     const light = getComputedStyle(card).backgroundColor;
     document.documentElement.setAttribute('data-mantine-color-scheme', 'dark');
@@ -220,8 +233,9 @@ describe('Apps Dashboard — Analytics at phone width', () => {
   test('360px: picker, tiles, chart and details fit without horizontal scroll', async () => {
     mocks.apps = APPS;
     mocks.analytics = ANALYTICS;
-    await renderAtViewport(<AppAnalyticsPanel />, NARROW_PHONE_VIEWPORT);
+    await renderAtViewport(withNetwork(<AppAnalyticsPanel />), NARROW_PHONE_VIEWPORT);
     assertRealCascade();
+    await rendered('analytics-pick-apb_long');
     await nextLayout();
 
     assertNoHorizontalOverflow(360);
@@ -236,8 +250,9 @@ describe('Apps Dashboard — Analytics at phone width', () => {
   test('1280px: the four tiles share one row (control)', async () => {
     mocks.apps = APPS;
     mocks.analytics = ANALYTICS;
-    await renderAtViewport(<AppAnalyticsPanel />, DESKTOP);
+    await renderAtViewport(withNetwork(<AppAnalyticsPanel />), DESKTOP);
     assertRealCascade();
+    await rendered('analytics-tile-users');
     await nextLayout();
 
     const tops = ['installs', 'runs', 'loads', 'users'].map(
