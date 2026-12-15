@@ -460,7 +460,6 @@ import {
   keptHidePrior,
   keptHideStands,
   notModeratorAsk,
-  releaseModeratorPendingDeletes,
 } from '@civitai/db-queries/pending-deletes';
 import { childSafetyImageFinding } from '@civitai/db-queries/child-safety-case';
 import { openReportStatusesSql } from '~/server/services/held-review.service';
@@ -470,6 +469,10 @@ import { readWithoutJit, servableImageContent } from '@civitai/db/knights';
 import { KNIGHTS_NSFW_LEVEL_QUESTION, NO_CONSENSUS_RERATE_REASON } from '@civitai/shared/new-order';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { kyselyOver } from '~/server/db/prisma-kysely';
+import {
+  dropBlockedImageDeleteQueue as dropBlockedImageDeleteQueueOn,
+  restartBlockedImageDeleteClock as restartBlockedImageDeleteClockOn,
+} from '@civitai/db-queries/blocked-image-queue';
 import { fromPrismaSql, isPgInt4 } from '~/server/db/prisma-sql-kysely';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import { revertRestrictedReviewLifts } from '~/server/services/knights/restricted-review';
@@ -2374,41 +2377,11 @@ export async function rescanUnratedImages(ids: number[], ownReviewIds: number[] 
   `;
 }
 
-/**
- * Clears a pending blocked-image purge. `create_job_queue_record` is ON CONFLICT DO NOTHING and
- * `remove-blocked-images` counts its retention window from the queue row's `createdAt`, so a row
- * left behind by an unblock makes a later re-block inherit the *original* block's clock — the
- * image can then be deleted with no retention at all. Call this from anything that takes an image
- * out of `Blocked` or clears its `blockedFor`. A lift also releases the moderator's pending delete
- * its child-safety case kept.
- */
-export async function dropBlockedImageDeleteQueue(ids: number[]) {
-  if (!ids.length) return;
-  // ANY over an array rather than IN over a join: callers pass unbounded id lists, and one
-  // bind parameter can't hit Postgres' 65535 parameter ceiling.
-  await dbWrite.$executeRaw`
-    DELETE FROM "JobQueue"
-    WHERE type = ${JobQueueType.BlockedImageDelete}::"JobQueueType"
-      AND "entityType" = ${EntityType.Image}::"EntityType"
-      AND "entityId" = ANY(${ids})
-  `;
-  await releaseModeratorPendingDeletes(kyselyOver(dbWrite), ids);
-}
+export const dropBlockedImageDeleteQueue = (ids: number[]) =>
+  dropBlockedImageDeleteQueueOn(kyselyOver(dbWrite), ids);
 
-/**
- * Re-queues images that stay blocked with the clock starting now, as a fresh block would: a lift kept
- * blocked while the owner is deleted must not inherit the original block's time. One statement, so a
- * failure cannot leave the image with no queue row. Twin: apps/moderator/src/lib/server/blocked-image-queue.ts.
- */
-export async function restartBlockedImageDeleteClock(ids: number[]) {
-  if (!ids.length) return;
-  await dbWrite.$executeRaw`
-    INSERT INTO "JobQueue" ("entityId", "entityType", type)
-    SELECT id, ${BLOCKED_IMAGE_DELETE_QUEUE.entityType}::"EntityType", ${BLOCKED_IMAGE_DELETE_QUEUE.type}::"JobQueueType"
-    FROM unnest(${ids}::int[]) AS id
-    ON CONFLICT ("entityType", "entityId", type) DO UPDATE SET "createdAt" = now()
-  `;
-}
+export const restartBlockedImageDeleteClock = (ids: number[]) =>
+  restartBlockedImageDeleteClockOn(kyselyOver(dbWrite), ids);
 
 export const updateImageReportStatusByReason = ({
   id,

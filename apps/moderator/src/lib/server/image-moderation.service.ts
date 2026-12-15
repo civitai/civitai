@@ -3,15 +3,17 @@ import { KEPT_HIDE_MARKER } from '@civitai/db-queries/pending-deletes';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import { csamBlockedForSql } from '@civitai/shared/retracted-media-tier';
 import {
-  GRACE_PRIOR_BLOCKED_FOR_KEY,
   GRACE_PRIOR_INGESTION_KEY,
-  GRACE_PRIOR_KEYS,
-  GRACE_PRIOR_NEEDS_REVIEW_KEY,
-  GRACE_PRIOR_NSFW_LEVEL_KEY,
-  GRACE_PRIOR_NSFW_LOCKED_KEY,
   LIFT_KEPT_ACTIVITY,
-  LIFT_WHILE_OWNER_DELETED,
 } from '@civitai/shared/account-deletion-grace';
+import {
+  imageLiftSql,
+  LIFT_APPLIED_RULE_BLOCK_SQL,
+  LIFT_KEPT_BLOCKED_SQL,
+  MINUS_GRACE_KEYS_SQL,
+  OWNER_DELETED_SQL,
+  withoutGraceMarkersText,
+} from '@civitai/shared/owner-deleted-lift';
 import { dbRead, dbWrite } from './db';
 import { dropBlockedImageDeleteQueue, restartBlockedImageDeleteClock } from './blocked-image-queue';
 import {
@@ -68,13 +70,11 @@ import {
   APPEAL_KEPT_FOR_REVIEW_ACTIVITY,
   APPEAL_REOPENED_RULE_BLOCKED_ACTIVITY,
   LIFT_RULE_BLOCKED_ACTIVITY,
-  RULE_BLOCK_APPEAL_REVIEW,
   RULE_BLOCK_STATE,
   RULE_HOLD_REVIEW,
   appealApprovalRestoredNothing,
   liftedRuleKeysSql,
   reviewKeptWhenLiftedSql,
-  ruleBlockAppliedSql,
 } from '@civitai/shared/rule-hold-review';
 import { csamHeldImageSql } from '@civitai/shared/csam-held';
 
@@ -153,136 +153,39 @@ const BANNED_OWNER_BLOCKED = sql<boolean>`("ingestion" = 'Blocked' AND NOT ${CSA
 const KEPT_BY_REMOVE = sql<boolean>`(NOT COALESCE("metadata" ? ${KEPT_HIDE_MARKER}::text, false)
   AND (${MODERATION_BLOCKED} OR (${BANNED_OWNER_BLOCKED} AND ("metadata" -> ${GRACE_PRIOR_INGESTION_KEY}::text) IS NULL)))`;
 
-/** The metadata keys a lift strips: the rule's, unless its Hold is kept. */
-const LIFTED_RULE_KEYS = sql`${sql.raw(liftedRuleKeysSql('"Image"'))}`;
-
-/** `needsReview` for a row a moderator lifts (an unblock or an approved appeal), before the
- *  owner-deleted case. Shared with the main app's `reviewKeptWhenLiftedSql`. */
-const reviewKeptWhenLifted = sql<string | null>`${sql.raw(reviewKeptWhenLiftedSql('"Image"'))}`;
-/** The same for an approved appeal, which keeps a Hold under its own review too. */
-const appealReviewKept = sql<string | null>`${sql.raw(
-  reviewKeptWhenLiftedSql('"Image"', { settlesAppeal: true })
-)}`;
+const acceptLift = imageLiftSql();
+const appealLift = imageLiftSql({ settlesAppeal: true });
 
 /** The image's owner has deleted their account (in its grace period, or not yet purged). */
-const OWNER_DELETED = sql<boolean>`EXISTS (SELECT 1 FROM "User" u WHERE u.id = "Image"."userId" AND u."deletedAt" IS NOT NULL)`;
+const OWNER_DELETED = sql.raw<boolean>(OWNER_DELETED_SQL);
+const MINUS_GRACE_KEYS = sql.raw(MINUS_GRACE_KEYS_SQL);
+const LIFT_KEPT_BLOCKED = sql.raw<boolean>(LIFT_KEPT_BLOCKED_SQL);
+const LIFT_APPLIED_RULE_BLOCK = sql.raw<boolean>(LIFT_APPLIED_RULE_BLOCK_SQL);
 
-const MINUS_GRACE_KEYS = sql.join(
-  GRACE_PRIOR_KEYS.map((key) => sql`${key}::text`),
-  sql` - `
-);
-
-/**
- * The grace-block breadcrumbs off `metadata`; a non-object value is left as it is.
- *
- * A block strips them: the main app's restore path un-blocks an image on the presence of the first
- * key alone, so a row marked during a grace period and then moderated would be put back by a later
- * account restore.
- */
-const withoutGraceMarkers = (metadata: RawBuilder<unknown>) =>
-  sql`(CASE WHEN jsonb_typeof(${metadata}) = 'object'
-    THEN (${metadata}) - ${MINUS_GRACE_KEYS}
-    ELSE ${metadata} END)`;
-
-// A lift (approved appeal, accept) while the owner is deleted keeps the row blocked and records the
-// lifted state for an account restore: LIFT_WHILE_OWNER_DELETED. Twin: ownerDeletedSql and the lifted*
-// fragments in src/server/common/image-visibility.ts.
-const { keeps: KEPT, records: RECORDED } = LIFT_WHILE_OWNER_DELETED;
-/** The lift applies the row's rule Block instead (`ruleBlockAppliedSql`). Twin:
- *  `ruleBlockAppliedOnLiftSql` in src/server/common/image-visibility.ts. */
-const RULE_BLOCK_APPLIED = sql<boolean>`${sql.raw(ruleBlockAppliedSql('"Image"'))}`;
-/** The same for an approved appeal, which keeps a live row's review that ranks above the Hold. */
-const RULE_BLOCK_APPLIED_ON_APPEAL = sql<boolean>`${sql.raw(
-  ruleBlockAppliedSql('"Image"', { settlesAppeal: true })
-)}`;
-/** A lift column: `blocked` where the lift applies the rule Block (`applied`), else `lifted`. */
-const unlessRuleBlock = <T>(
-  blocked: RawBuilder<T>,
-  lifted: RawBuilder<T>,
-  applied: RawBuilder<boolean> = RULE_BLOCK_APPLIED
-) => sql<T>`(CASE WHEN ${applied} THEN ${blocked} ELSE ${lifted} END)`;
-/** `needsReview` under an applied rule Block: settled, as the scan's block leaves it, except that an
- *  appeal stays pending: one an accept out of another queue does not settle, and an approved one,
- *  which goes back to Pending (`appealApprovalRestoredNothing`). The lift settles a CSAM review only
- *  from the CSAM queue, whose accept clears it. */
-const ruleBlockNeedsReview = (settlesAppeal: boolean) =>
-  settlesAppeal
-    ? sql<string | null>`${RULE_BLOCK_APPEAL_REVIEW}::text`
-    : sql<string | null>`(CASE WHEN "needsReview" = 'appeal' OR EXISTS (SELECT 1 FROM "Appeal" a
+const unlessRuleBlock = <T>(blocked: RawBuilder<T>, lifted: RawBuilder<T>) =>
+  sql<T>`(CASE WHEN ${sql.raw(acceptLift.ruleBlockApplied)} THEN ${blocked} ELSE ${lifted} END)`;
+/** `needsReview` under an accept's applied rule Block: settled, as the scan's block leaves it. A
+ *  pending appeal keeps its flag, since an accept out of another queue does not settle it. A CSAM
+ *  review is settled only from the CSAM queue, whose accept clears it. */
+const RULE_BLOCK_NEEDS_REVIEW = sql<
+  string | null
+>`(CASE WHEN "needsReview" = 'appeal' OR EXISTS (SELECT 1 FROM "Appeal" a
         WHERE a."entityType" = 'Image' AND a."entityId" = "Image".id AND a.status = 'Pending')
       THEN 'appeal' ELSE ${RULE_BLOCK_STATE.needsReview}::text END)`;
-const liftedNeedsReview = (kept: RawBuilder<string | null>, settlesAppeal: boolean) =>
-  unlessRuleBlock(
-    ruleBlockNeedsReview(settlesAppeal),
-    sql<string | null>`(CASE WHEN ${OWNER_DELETED} THEN NULL ELSE ${kept} END)`,
-    settlesAppeal ? RULE_BLOCK_APPLIED_ON_APPEAL : RULE_BLOCK_APPLIED
-  );
-const LIFTED_NEEDS_REVIEW = liftedNeedsReview(reviewKeptWhenLifted, false);
-const APPEAL_LIFTED_NEEDS_REVIEW = liftedNeedsReview(appealReviewKept, true);
-const liftedBlockedFor = (applied?: RawBuilder<boolean>) =>
-  unlessRuleBlock(
-    sql<string | null>`${RULE_BLOCK_STATE.blockedFor}::text`,
-    sql<string | null>`(CASE WHEN ${OWNER_DELETED} THEN ${KEPT.blockedFor}::text END)`,
-    applied
-  );
-const liftedIngestion = (applied?: RawBuilder<boolean>) =>
-  sql<'Blocked' | 'Scanned'>`${unlessRuleBlock(
-    sql`${RULE_BLOCK_STATE.ingestion}`,
-    sql`(CASE WHEN ${OWNER_DELETED} THEN ${KEPT.ingestion} ELSE ${RECORDED.ingestion} END)`,
-    applied
-  )}::"ImageIngestionStatus"`;
-// In the lift statement itself, so a later step that throws can't leave the row half-lifted.
-const liftedNsfwLevel = (applied?: RawBuilder<boolean>) =>
-  unlessRuleBlock(
-    sql<number>`${RULE_BLOCK_STATE.nsfwLevel}::int`,
-    sql<number>`(CASE WHEN ${OWNER_DELETED} THEN ${KEPT.nsfwLevel}::int WHEN "nsfwLevel" = ${NsfwLevel.Blocked} THEN 0 ELSE "nsfwLevel" END)`,
-    applied
-  );
-// update_nsfw_levels_new skips a locked row; the caller recomputes.
-const liftedNsfwLevelLocked = (applied?: RawBuilder<boolean>) =>
-  unlessRuleBlock(
-    sql<boolean>`"nsfwLevelLocked"`,
-    sql<boolean>`(CASE WHEN NOT ${OWNER_DELETED} AND "nsfwLevel" = ${NsfwLevel.Blocked} THEN FALSE ELSE "nsfwLevelLocked" END)`,
-    applied
-  );
-const LIFTED_BLOCKED_FOR = liftedBlockedFor();
-const LIFTED_INGESTION = liftedIngestion();
-const LIFTED_NSFW_LEVEL = liftedNsfwLevel();
-const LIFTED_NSFW_LEVEL_LOCKED = liftedNsfwLevelLocked();
-/** For RETURNING: the lifted row stayed blocked, because its owner is deleted or the lift applied its
- *  rule Block. */
-const LIFT_KEPT_BLOCKED = sql<boolean>`(ingestion = ${KEPT.ingestion}::"ImageIngestionStatus")`;
-/** For RETURNING: the lift applied the row's rule Block. A lift that keeps a row blocked for its
- *  deleted owner records the grace markers; the rule Block strips them. */
-const LIFT_APPLIED_RULE_BLOCK = sql<boolean>`(${LIFT_KEPT_BLOCKED}
-  AND ("metadata" -> ${GRACE_PRIOR_INGESTION_KEY}::text) IS NULL)`;
-/** A recorded rating other than Blocked outlives a lift, so a restore still puts back a moderator's lock. */
-const RATING_KEPT_WHEN_LIFTED = sql`(CASE
-  WHEN jsonb_typeof("metadata"->${GRACE_PRIOR_NSFW_LEVEL_KEY}::text) = 'number'
-    AND "metadata"->>${GRACE_PRIOR_NSFW_LEVEL_KEY}::text <> ${String(KEPT.nsfwLevel)}
-  THEN jsonb_build_object(${GRACE_PRIOR_NSFW_LEVEL_KEY}::text, "metadata"->${GRACE_PRIOR_NSFW_LEVEL_KEY}::text,
-    ${GRACE_PRIOR_NSFW_LOCKED_KEY}::text, "metadata"->${GRACE_PRIOR_NSFW_LOCKED_KEY}::text)
-  ELSE '{}'::jsonb END)`;
-/** `metadata` for a lifted row: `stripped`, or while the owner is deleted, that recording the lift.
- *  Under an applied rule Block, the grace markers off and the rule keys kept. */
-const liftedMetadata = (
-  stripped: RawBuilder<unknown>,
-  kept: RawBuilder<string | null> = reviewKeptWhenLifted,
-  applied: RawBuilder<boolean> = RULE_BLOCK_APPLIED
-) => sql`(CASE WHEN ${applied} THEN ${withoutGraceMarkers(sql`"metadata"`)}
-  WHEN ${OWNER_DELETED}
-  THEN (CASE WHEN jsonb_typeof(${stripped}) = 'object' THEN ${stripped} ELSE '{}'::jsonb END) || jsonb_build_object(
-    ${GRACE_PRIOR_INGESTION_KEY}::text, ${
-  RECORDED.ingestion
-}::text, ${GRACE_PRIOR_BLOCKED_FOR_KEY}::text, ${RECORDED.blockedFor}::text,
-    ${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text, ${kept}) || ${RATING_KEPT_WHEN_LIFTED}
-  ELSE ${stripped} END)`;
 
-/** An approved appeal's `metadata`: without the rule that held the image, unless its Hold is kept; a
- *  non-object value is left as it is. */
-const APPEAL_WITHOUT_RULE_KEYS = sql`(CASE WHEN jsonb_typeof("metadata") = 'object'
-  THEN "metadata" - ${sql.raw(liftedRuleKeysSql('"Image"', { settlesAppeal: true }))}
-  ELSE "metadata" END)`;
+/** The lift columns; `stripped` is the caller's `metadata` without the keys the lift takes off. */
+const liftColumns = (
+  lift: ReturnType<typeof imageLiftSql>,
+  needsReview: RawBuilder<string | null>,
+  stripped: string
+) => ({
+  needsReview,
+  blockedFor: sql.raw<string | null>(lift.blockedFor),
+  nsfwLevel: sql.raw<number>(lift.nsfwLevel),
+  nsfwLevelLocked: sql.raw<boolean>(lift.nsfwLevelLocked),
+  ingestion: sql.raw<'Blocked' | 'Scanned'>(lift.ingestion),
+  metadata: sql.raw(lift.metadata(stripped)),
+});
 
 const recompute = async (imageId: number) => {
   // A song is rated only by its own scans, never recomputed from its tags.
@@ -502,10 +405,11 @@ async function acceptImageUnder(
   // remixSource: stamp remixSourceReviewed so the audit job doesn't re-flag it. COALESCE guards the usual
   // metadata=NULL — both `-` and `||` NULL-propagate, silently dropping the stamp otherwise.
   // The account-deletion breadcrumbs come off too: a lifted row is not the deletion's to put back.
-  const metadataExpr = withoutGraceMarkers(
+  const liftedRuleKeys = liftedRuleKeysSql('"Image"');
+  const stripped = withoutGraceMarkersText(
     nr === 'remixSource'
-      ? sql`(COALESCE("metadata", '{}'::jsonb) - ${LIFTED_RULE_KEYS}) || '{"remixSourceReviewed": true}'::jsonb`
-      : sql`"metadata" - ${LIFTED_RULE_KEYS}`
+      ? `(COALESCE("metadata", '{}'::jsonb) - ${liftedRuleKeys}) || '{"remixSourceReviewed": true}'::jsonb`
+      : `"metadata" - ${liftedRuleKeys}`
   );
   // Refused in the statement itself, not off the replica read above. The row lock is taken in a
   // statement of its own first, so the UPDATE reads every refusal (a lyrics hold included) as
@@ -515,12 +419,11 @@ async function acceptImageUnder(
     const row = await trx
       .updateTable('Image')
       .set({
-        needsReview: LIFTED_NEEDS_REVIEW,
-        blockedFor: LIFTED_BLOCKED_FOR,
-        nsfwLevel: LIFTED_NSFW_LEVEL,
-        nsfwLevelLocked: LIFTED_NSFW_LEVEL_LOCKED,
-        ingestion: LIFTED_INGESTION,
-        metadata: liftedMetadata(metadataExpr),
+        ...liftColumns(
+          acceptLift,
+          unlessRuleBlock(RULE_BLOCK_NEEDS_REVIEW, sql.raw<string | null>(acceptLift.liftedReview)),
+          stripped
+        ),
         ...(nr === 'poi' ? { poi: false } : {}),
         ...(nr === 'minor'
           ? {
@@ -1022,11 +925,14 @@ export async function dismissFromPoiQueue({
   userId: number;
   csamReview: boolean;
 }): Promise<{ ok: true; keptBlocked: boolean } | { ok: false; reason: 'changed' }> {
-  // A row under a rule now set to Block takes that Block, as every lift does (`RULE_BLOCK_APPLIED`).
+  // A row under a rule now set to Block takes that Block, as every lift does (`unlessRuleBlock`).
   const dismissed = await dbWrite
     .updateTable('Image')
     .set({
-      needsReview: unlessRuleBlock(ruleBlockNeedsReview(false), reviewKeptWhenLifted),
+      needsReview: unlessRuleBlock(
+        RULE_BLOCK_NEEDS_REVIEW,
+        sql.raw<string | null>(reviewKeptWhenLiftedSql('"Image"'))
+      ),
       // The ELSE arm types the CASE as the column's own.
       ingestion: unlessRuleBlock(
         sql<'Blocked' | 'Scanned'>`${RULE_BLOCK_STATE.ingestion}`,
@@ -1496,18 +1402,15 @@ export async function resolveImageAppeal({
       .updateTable('Image')
       // On a row an account deletion blocked, the approval settles the appeal but not a review the
       // deletion recorded, which comes back.
-      .set({
-        needsReview: APPEAL_LIFTED_NEEDS_REVIEW,
-        blockedFor: liftedBlockedFor(RULE_BLOCK_APPLIED_ON_APPEAL),
-        nsfwLevel: liftedNsfwLevel(RULE_BLOCK_APPLIED_ON_APPEAL),
-        nsfwLevelLocked: liftedNsfwLevelLocked(RULE_BLOCK_APPLIED_ON_APPEAL),
-        ingestion: liftedIngestion(RULE_BLOCK_APPLIED_ON_APPEAL),
-        metadata: liftedMetadata(
-          withoutGraceMarkers(APPEAL_WITHOUT_RULE_KEYS),
-          appealReviewKept,
-          RULE_BLOCK_APPLIED_ON_APPEAL
-        ),
-      })
+      .set(
+        liftColumns(
+          appealLift,
+          sql.raw<string | null>(appealLift.appealNeedsReview),
+          withoutGraceMarkersText(`(CASE WHEN jsonb_typeof("metadata") = 'object'
+  THEN "metadata" - ${liftedRuleKeysSql('"Image"', { settlesAppeal: true })}
+  ELSE "metadata" END)`)
+        )
+      )
       .where('id', '=', imageId)
       .where('needsReview', 'is distinct from', FLAG_KEPT_THROUGH_BLOCK)
       .where(sql<boolean>`NOT ${CSAM_BLOCKED}`)
