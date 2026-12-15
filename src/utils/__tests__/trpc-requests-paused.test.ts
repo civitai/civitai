@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as MantineNotifications from '@mantine/notifications';
 import { queryClient, setTrpcBatchingEnabled, trpcVanilla } from '~/utils/trpc';
-import { REQUESTS_PAUSED_MESSAGE, showErrorNotification } from '~/utils/notifications';
+import { showErrorNotification } from '~/utils/notifications';
+import { REQUESTS_PAUSED_MESSAGE } from '~/utils/trpc-requests-paused';
 
 const showNotification = vi.hoisted(() => vi.fn());
 vi.mock('@mantine/notifications', async (importOriginal) => ({

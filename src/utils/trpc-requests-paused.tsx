@@ -1,4 +1,33 @@
-import { REQUESTS_PAUSED_MESSAGE, showRequestsPausedNotification } from '~/utils/notifications';
+import { showNotification } from '@mantine/notifications';
+import { IconAlertTriangle } from '@tabler/icons-react';
+
+// Imports nothing of `~/utils/notifications`: test suites mock that module by hand, and
+// `~/utils/trpc` loads this one.
+
+export const REQUESTS_PAUSED_MESSAGE =
+  'Requests from your connection are paused for now. This usually clears in about 5 minutes.';
+
+let requestsPausedNotificationOpen = false;
+
+/**
+ * One notice however many calls the pause fails: each failed call reaches here, either from the
+ * transport or from a caller's own error toast (which `showErrorNotification` routes here).
+ */
+export function showRequestsPausedNotification() {
+  if (requestsPausedNotificationOpen) return;
+  requestsPausedNotificationOpen = true;
+  showNotification({
+    id: 'requests-paused',
+    icon: <IconAlertTriangle size={18} />,
+    color: 'yellow',
+    title: 'Requests paused',
+    message: REQUESTS_PAUSED_MESSAGE,
+    autoClose: 15_000,
+    onClose: () => {
+      requestsPausedNotificationOpen = false;
+    },
+  });
+}
 
 type Fetch = (input: RequestInfo | URL | string, init?: RequestInit) => Promise<Response>;
 
