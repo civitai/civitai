@@ -136,7 +136,6 @@ describe('appsTableColumnProblems — the rule, on inputs it must REJECT', () =>
 describe('every shipped ledger is valid', () => {
   test('the sweep found the ledgers (guards a vacuous loop)', () => {
     // A loop over an empty record passes having checked nothing.
-    // 7: the two revenue ledgers went with the recent-fees table they sized.
     expect(Object.keys(APPS_TABLE_COLUMN_LEDGERS)).toHaveLength(7);
   });
 
@@ -472,9 +471,6 @@ describe('🔴 every HEADED table under /apps is enumerated, not remembered', ()
     expect(scanFiles().length).toBeGreaterThan(40);
     expect(SITES.map((s) => s.id)).toEqual([
       'src/components/AppBlocks/AppAnalyticsPanel.tsx#0',
-      // `RevenuePanel.tsx#0` — the recent-fees table — is GONE: the revenue tab now shows one
-      // card per app and the per-app page a per-day list, neither of them a table. Its two
-      // ledgers (`APPS_REVENUE_COLUMNS`) were removed with it rather than left orphaned.
       'src/components/Apps/ActivePreviewsPanel.tsx#0',
       'src/components/Apps/AppActivityPanel.tsx#0',
       'src/components/Apps/AppListingsModerationTable.tsx#0',
@@ -635,10 +631,7 @@ describe('🔴 every HEADED table under /apps is enumerated, not remembered', ()
     expect(offenders).toEqual([]);
     // Guard-the-guard: an empty offender list is indistinguishable from a loop that
     // resolved no ledgers at all.
-    // Five ledgered tables today — `AppActivityPanel` and `OffsiteReportsQueue` gave theirs
-    // up as `no-surplus` exemptions, and the revenue recent-fees table was removed (the
-    // revenue tab has no table now), so this floor moved DOWN deliberately rather than
-    // drifting. It exists so an empty offender list cannot mean "resolved nothing".
+    // It exists so an empty offender list cannot mean "resolved nothing".
     expect(checked, 'no table had its ledger resolved').toBeGreaterThanOrEqual(5);
   });
 
@@ -646,8 +639,6 @@ describe('🔴 every HEADED table under /apps is enumerated, not remembered', ()
     // The two-shape tables are the only ones where `always` and `total` differ, so if the
     // conditional branch of the counter were dead every assertion above would still pass.
     const twoShaped = SITES.filter((s) => s.headerCellsTotal > s.headerCellsAlways);
-    // One two-shaped table remains now the revenue table is gone — still enough to prove
-    // the conditional branch of the counter is live.
     expect(twoShaped.map((s) => s.id).sort()).toEqual([
       'src/components/Apps/UnifiedReviewList.tsx#0',
     ]);

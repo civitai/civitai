@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { getAppDisplayMeta } from '~/server/services/blocks/app-display-meta.service';
+import type { AppDisplayMeta } from '~/shared/utils/app-display';
 
 /**
  * The revenue cards' names and icons. ONE query for any number of apps (the cards used to
@@ -110,15 +111,20 @@ describe('getAppDisplayMeta', () => {
       currentAppIds: new Set(['apb_a', 'apb_b', 'apb_gone']),
     });
 
-    expect(meta.map((m) => [m.appBlockId, m.name, m.status])).toEqual([
+    // Every id here is the caller's, so none is `transferred`; narrow to the named shape.
+    expect(meta.some((m) => m.transferred)).toBe(false);
+    const named = meta.filter(
+      (m): m is Exclude<AppDisplayMeta, { transferred: true }> => !m.transferred
+    );
+    expect(named.map((m) => [m.appBlockId, m.name, m.status])).toEqual([
       ['apb_a', 'Alpha Store', 'live'],
       ['apb_b', 'Bravo Client', 'draft'],
       // No row: still a card, named by its id as the last resort.
       ['apb_gone', 'apb_gone', 'draft'],
     ]);
     // The icon is the listing media's CDN URL, not the raw image key.
-    expect(meta[0].iconUrl).toEqual(expect.stringContaining('icon-uuid-alpha'));
-    expect(meta[0].iconUrl).not.toBe('icon-uuid-alpha');
-    expect(meta[1].iconUrl).toBeNull();
+    expect(named[0].iconUrl).toEqual(expect.stringContaining('icon-uuid-alpha'));
+    expect(named[0].iconUrl).not.toBe('icon-uuid-alpha');
+    expect(named[1].iconUrl).toBeNull();
   });
 });

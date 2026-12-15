@@ -247,9 +247,12 @@ import {
   unreadableIfGoodsTableMissing,
 } from '~/server/services/blocks/buzz-attribution.service';
 import { getAuthorFeeEarningsForOwner } from '~/server/services/blocks/author-fee-earnings.service';
-import { getAppDisplayMeta } from '~/server/services/blocks/app-display-meta.service';
-import { listingIconUrl } from '~/server/services/blocks/listing-media-url';
-import { appDisplayName, appLiveStatus } from '~/shared/utils/app-display';
+import {
+  APP_DISPLAY_SELECT,
+  getAppDisplayMeta,
+  toAppDisplay,
+  type AppDisplayRow,
+} from '~/server/services/blocks/app-display-meta.service';
 import {
   emptyAnalytics,
   getMyAppAnalytics,
@@ -11123,38 +11126,21 @@ export const blocksRouter = router({
     const apps = await dbRead.appBlock.findMany({
       // The permitted set, not `app: { userId }` — that would drop every seated app.
       where: { id: { in: myApps.map((e) => e.appBlockId) } },
-      select: {
-        id: true,
-        blockId: true,
-        appId: true,
-        status: true,
-        manifest: true,
-        app: { select: { name: true } },
-        // The listing's store name, status and icon, for the dashboards' app cards — nested
-        // selects on this same `findMany`, so no per-app query.
-        appListing: { select: { name: true, status: true, icon: { select: { url: true } } } },
-      },
+      // `APP_DISPLAY_SELECT` adds the listing's name, status and icon for the dashboards' app
+      // cards — nested selects on this same `findMany`, so no per-app query.
+      select: { id: true, appId: true, manifest: true, ...APP_DISPLAY_SELECT },
       orderBy: { createdAt: 'desc' },
     });
 
-    type AppRow = {
+    type AppRow = AppDisplayRow & {
       id: string;
       blockId: string;
       appId: string;
       status: string;
       manifest: unknown;
-      app: { name: string } | null;
-      appListing?: { name: string; status: string; icon: { url: string | null } | null } | null;
     };
     return (apps as AppRow[]).map((a) => {
-      const display = {
-        appBlockId: a.id,
-        listingName: a.appListing?.name ?? null,
-        listingStatus: a.appListing?.status ?? null,
-        appName: a.app?.name ?? null,
-        blockId: a.blockId,
-        blockStatus: a.status,
-      };
+      const display = toAppDisplay(a.id, a);
       return {
         id: a.id,
         blockId: a.blockId,
@@ -11163,9 +11149,9 @@ export const blocksRouter = router({
         appName: a.app?.name ?? null,
         manifest: a.manifest as Record<string, unknown>,
         role: roleByApp.get(a.id) ?? ('owner' as const),
-        displayName: appDisplayName(display),
-        liveStatus: appLiveStatus(display),
-        iconUrl: listingIconUrl(a.appListing?.icon ?? null),
+        displayName: display.name,
+        liveStatus: display.status,
+        iconUrl: display.iconUrl,
       };
     });
   }),

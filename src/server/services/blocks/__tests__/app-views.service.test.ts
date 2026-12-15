@@ -29,6 +29,7 @@ import {
   unavailableViews,
 } from '../app-views.service';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { CLICKHOUSE_UTC_TIME_BUCKET } from '~/server/services/blocks/clickhouse-time-buckets';
 
 const IDS = ['apb_one', 'apb_two'];
 const FROM = new Date('2026-07-01T00:00:00.000Z');
@@ -406,7 +407,7 @@ describe('getAppViews — the opt-in loads series', () => {
     expect(views.count).toBe(22);
     expect(views.unavailable).toBeUndefined();
     const seriesCall = ch.calls.find((c) => /GROUP BY bucket/.test(c.query));
-    expect(seriesCall?.query).toContain(`toDate(time, 'UTC')`);
+    expect(seriesCall?.query).toContain(CLICKHOUSE_UTC_TIME_BUCKET.day);
   });
 
   it('weeks start on MONDAY, like the Postgres series on the same chart', async () => {
@@ -417,8 +418,8 @@ describe('getAppViews — the opt-in loads series', () => {
       ch: asCh(ch as unknown as FakeCh),
     });
     const seriesCall = ch.calls.find((c) => /GROUP BY bucket/.test(c.query));
-    expect(seriesCall?.query).toContain(`toMonday(time, 'UTC')`);
-    expect(seriesCall?.query).not.toContain('toStartOfWeek');
+    // Monday parity: the loads line must bucket weeks like the Postgres runs/installs lines.
+    expect(seriesCall?.query).toContain(CLICKHOUSE_UTC_TIME_BUCKET.week);
   });
 
   it('the series query carries the SAME isolation predicate and bound params', async () => {

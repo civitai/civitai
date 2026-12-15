@@ -409,7 +409,14 @@ function FeeTile({
 }) {
   return (
     <StatTile label={label} tooltip={tooltip} testId={`${testId}-tile`}>
-      <BuzzAmount amount={bucket.feeBuzz} size="xl" fw={700} c={color} testId={`${testId}-buzz`} />
+      <BuzzAmount
+        amount={bucket.feeBuzz}
+        byBuzzType={bucket.byBuzzType}
+        size="xl"
+        fw={700}
+        c={color}
+        testId={`${testId}-buzz`}
+      />
       <Text size="xs" c="dimmed" data-testid={`${testId}-count`}>
         {plural(bucket.count, 'fee')}
       </Text>
@@ -647,17 +654,19 @@ type AppRevenueRow = {
   appBlockId: string;
   paidBuzz: number | null;
   pendingBuzz: number | null;
+  /** Per-type split of each figure, so its icon says blue / yellow / mixed truthfully. */
+  paidByType: Record<string, number>;
+  pendingByType: Record<string, number>;
   /** `null` = the sales figure is unknown for this app (goods unreadable, or an old API). */
   sales: number | null;
   rank: number;
 };
 
-/**
- * ONE row per app, combining both rails. The fee rows (`authorFees.byApp`) and the goods rows
- * (`goods.byApp`) are each already grouped by app server-side; an app can appear in either
- * or both, so this merges them by id. The old page instead listed every recent FEE as its own
- * table row, which repeated an app once per fee.
- */
+/** ONE row per app. Merged by id: an app can appear in either rail or both. */
+function addSplit(into: Record<string, number>, from: Record<string, number>) {
+  for (const [type, buzz] of Object.entries(from)) into[type] = (into[type] ?? 0) + buzz;
+}
+
 export function combineAppRevenue(
   authorFees: AuthorFeesShape | undefined,
   goods: GoodsShape
@@ -671,6 +680,8 @@ export function combineAppRevenue(
         appBlockId,
         paidBuzz: authorFees ? 0 : null,
         pendingBuzz: authorFees ? 0 : null,
+        paidByType: {},
+        pendingByType: {},
         sales: goodsKnown ? 0 : null,
         rank: 0,
       };
@@ -682,6 +693,8 @@ export function combineAppRevenue(
     const r = row(a.appBlockId);
     r.paidBuzz = (r.paidBuzz ?? 0) + a.settled.feeBuzz;
     r.pendingBuzz = (r.pendingBuzz ?? 0) + a.accrued.feeBuzz;
+    addSplit(r.paidByType, a.settled.byBuzzType);
+    addSplit(r.pendingByType, a.accrued.byBuzzType);
     r.rank += a.settled.feeBuzz + a.accrued.feeBuzz;
   }
   if (goodsKnown) {
@@ -744,10 +757,18 @@ function RevenueAppList({
             testId={testId}
           >
             <CardFigure label="paid" testId={`${testId}-paid`}>
-              {r.paidBuzz == null ? <Unknown /> : <BuzzAmount amount={r.paidBuzz} c="green" />}
+              {r.paidBuzz == null ? (
+                <Unknown />
+              ) : (
+                <BuzzAmount amount={r.paidBuzz} byBuzzType={r.paidByType} c="green" />
+              )}
             </CardFigure>
             <CardFigure label="pending" testId={`${testId}-pending`}>
-              {r.pendingBuzz == null ? <Unknown /> : <BuzzAmount amount={r.pendingBuzz} />}
+              {r.pendingBuzz == null ? (
+                <Unknown />
+              ) : (
+                <BuzzAmount amount={r.pendingBuzz} byBuzzType={r.pendingByType} />
+              )}
             </CardFigure>
             <CardFigure label="sales" testId={`${testId}-sales`}>
               {r.sales == null ? (
@@ -849,11 +870,18 @@ export function DailyFeeHistory({ authorFees }: { authorFees: AuthorFeesShape | 
                     data-testid={`author-fees-day-${d.day}-pending`}
                   >
                     <Group gap={2} wrap="nowrap">
-                      <BuzzAmount amount={d.pendingBuzz} size="xs" fw={600} /> pending
+                      {/* The pending part's own split is not carried, so it takes the day's
+                          single type, or neutral `mixed` — never a guessed yellow. */}
+                      <BuzzAmount amount={d.pendingBuzz} type={dayBuzzType(d)} size="xs" fw={600} />{' '}
+                      pending
                     </Group>
                   </Badge>
                 )}
-                <BuzzAmount amount={d.feeBuzz} testId={`author-fees-day-${d.day}-buzz`} />
+                <BuzzAmount
+                  amount={d.feeBuzz}
+                  byBuzzType={d.byBuzzType}
+                  testId={`author-fees-day-${d.day}-buzz`}
+                />
               </Group>
             </Group>
           ))}
@@ -861,6 +889,12 @@ export function DailyFeeHistory({ authorFees }: { authorFees: AuthorFeesShape | 
       )}
     </Stack>
   );
+}
+
+/** A day's single Buzz type, or `mixed` when its fees were paid in more than one. */
+function dayBuzzType(d: AuthorFeeDayRow): string {
+  const types = Object.entries(d.byBuzzType).filter(([, buzz]) => buzz > 0);
+  return types.length === 1 ? types[0][0] : 'mixed';
 }
 
 /**

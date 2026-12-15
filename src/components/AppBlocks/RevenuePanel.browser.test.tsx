@@ -67,6 +67,8 @@ const ZEROED = { authorFees: ZERO_FEES, goods: ZERO_GOODS, apps: [] };
 /** The live Buzz theme colours (`currency-theme.constants`), pinned as literals. */
 const YELLOW_BUZZ = '#f59f00';
 const BLUE_BUZZ = '#4dabf7';
+/** A figure no single theme describes (mixed types, or an unthemed type). */
+const NEUTRAL_BUZZ = 'var(--mantine-color-gray-6)';
 
 /**
  * Two apps with fees, one of them also selling goods, plus a goods-only app. Every figure
@@ -456,6 +458,33 @@ describe('RevenuePanel — one card per app (the raw-id and coalescing fixes)', 
     await expect.element(page.getByTestId('revenue-app-apb_gone')).toBeInTheDocument();
   });
 
+  test('🔴 a card’s paid / pending icons follow the app’s Buzz types', async () => {
+    // `apb_small` is paid entirely in blue; `apb_big` mixes yellow and blue.
+    mocks.revenue.current = {
+      ...FULL,
+      authorFees: {
+        ...FEES,
+        byApp: [
+          FEES.byApp[0],
+          {
+            appBlockId: 'apb_small',
+            accrued: { count: 1, feeBuzz: 8, byBuzzType: { blue: 8 } },
+            settled: { count: 1, feeBuzz: 9, byBuzzType: { blue: 9 } },
+          },
+        ],
+      },
+    };
+    renderWithProviders(<RevenuePanel />);
+
+    await expect.element(page.getByRole('img', { name: 'Blue Buzz 9' })).toBeInTheDocument();
+    await expect.element(page.getByRole('img', { name: 'Blue Buzz 8' })).toBeInTheDocument();
+    await expect
+      .element(page.getByRole('img', { name: 'Buzz 88: Blue 7, Yellow 81' }))
+      .toBeInTheDocument();
+    const paid = page.getByTestId('revenue-app-apb_big-paid').element();
+    expect(paid.querySelector('svg')?.getAttribute('fill')).toBe(NEUTRAL_BUZZ);
+  });
+
   test('combineAppRevenue orders by total and merges both rails by app', () => {
     const rows = combineAppRevenue(FEES as never, GOODS as never);
     expect(rows.map((r) => [r.appBlockId, r.paidBuzz, r.pendingBuzz, r.sales])).toEqual([
@@ -480,7 +509,12 @@ describe('RevenuePanel — every Buzz figure carries the Buzz currency icon', ()
       const svg = f.querySelector('svg');
       expect(svg, f.textContent ?? '').not.toBeNull();
       expect(svg!.classList.contains('tabler-icon-bolt')).toBe(true);
-      const expected = f.dataset.buzzFigure === 'blue' ? BLUE_BUZZ : YELLOW_BUZZ;
+      const expected =
+        f.dataset.buzzFigure === 'blue'
+          ? BLUE_BUZZ
+          : f.dataset.buzzFigure === 'yellow'
+          ? YELLOW_BUZZ
+          : NEUTRAL_BUZZ;
       expect(svg!.getAttribute('fill')).toBe(expected);
     }
     // The per-type split is colour on screen, so each part is NAMED for assistive tech.
@@ -762,6 +796,51 @@ describe('RevenuePanel — per-app page: history combined by day', () => {
     // The old per-fee list is not rendered, and neither are the portfolio cards.
     expect(document.querySelectorAll('table')).toHaveLength(0);
     expect(page.getByTestId('revenue-apps').elements()).toHaveLength(0);
+  });
+
+  test('🔴 a day’s icon follows its Buzz type: all-blue is blue, mixed is neutral', async () => {
+    // Before, every day total drew the yellow icon — an all-blue day claimed to be yellow.
+    mocks.revenue.current = {
+      ...FULL,
+      authorFees: {
+        ...FEES,
+        daily: [
+          {
+            day: '2026-11-12',
+            count: 2,
+            feeBuzz: 15,
+            pendingBuzz: 6,
+            paidBuzz: 9,
+            byBuzzType: { blue: 15 },
+          },
+          {
+            day: '2026-11-11',
+            count: 3,
+            feeBuzz: 22,
+            pendingBuzz: 5,
+            paidBuzz: 17,
+            byBuzzType: { yellow: 18, blue: 4 },
+          },
+        ],
+      },
+    };
+    renderWithProviders(<RevenuePanel appBlockId="apb_big" />);
+
+    await expect.element(page.getByRole('img', { name: 'Blue Buzz 15' })).toBeInTheDocument();
+    expect(
+      page.getByTestId('author-fees-day-2026-11-12-buzz-icon').element().getAttribute('fill')
+    ).toBe(BLUE_BUZZ);
+    // The pending part of an all-blue day is blue too.
+    await expect.element(page.getByRole('img', { name: 'Blue Buzz 6' })).toBeInTheDocument();
+
+    // Mixed: neutral, never yellow, with the split in its name.
+    await expect
+      .element(page.getByRole('img', { name: 'Buzz 22: Blue 4, Yellow 18' }))
+      .toBeInTheDocument();
+    expect(
+      page.getByTestId('author-fees-day-2026-11-11-buzz-icon').element().getAttribute('fill')
+    ).toBe(NEUTRAL_BUZZ);
+    await expect.element(page.getByRole('img', { name: 'Mixed Buzz 5' })).toBeInTheDocument();
   });
 
   test('the portfolio page has no daily history', async () => {

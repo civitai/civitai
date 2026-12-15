@@ -46,9 +46,10 @@ import { trpc } from '~/utils/trpc';
  * would show them the owner's ENTIRE PORTFOLIO. This reads ONE listing, resolving the
  * caller's role on it server-side.
  *
- * It renders `RevenuePanel`'s headline and per-day history over this app's figures, with "on this app" empty copy instead of "attributed to you": the figures are the
- * whole app's, owed to its current owner. The card-purchase revenue share is recorded but
- * never paid out, so it is not shown.
+ * It renders `RevenuePanel`'s headline and per-day history over this app's figures, with
+ * "on this app" empty copy instead of "attributed to you": the figures are the whole app's,
+ * owed to its current owner. The card-purchase revenue share is recorded but never paid out,
+ * so it is not shown.
  *
  * The type is imported with `import type`, so nothing from the service's module graph
  * (which reaches `dbRead`) survives into the client bundle.

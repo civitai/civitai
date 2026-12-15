@@ -204,18 +204,15 @@ function propValue(src: string, prop: string) {
 }
 
 /**
- * The page subtitle, pinned whole. It USED to carry the two payout sentences; the redesign
- * moved them, unchanged in substance, into the "How payouts work" popover in the panel —
- * `GOODS_PAYOUT_COPY` below is the goods one, word for word, and the author-fee cadence was
- * already `AUTHOR_FEE_PAYOUT_COPY`. Pinning the now-short subtitle whole is what stops a
- * payout claim drifting back onto the page outside the guarded constants.
+ * The page subtitle, pinned whole, so a payout claim cannot land on the page outside the
+ * guarded constants below.
  */
 const SUBTITLE = 'Earnings and analytics for your apps.';
 
 /**
- * The digital-goods payout sentence, moved from the subtitle into the popover. It promises a
- * disbursement, so it is admissible only while the goods payout leg exists — asserted by
- * `the goods payout rail DOES exist` below, exactly as it was while it lived in the subtitle.
+ * The digital-goods payout sentence (the "How payouts work" popover), pinned whole. It promises
+ * a disbursement, so it is admissible only while the goods payout leg exists — asserted by
+ * `the goods payout rail DOES exist` below.
  */
 const GOODS_PAYOUT_COPY =
   'Digital goods sales pay out in Buzz at the time of each settled sale, and the figures ' +
@@ -279,12 +276,7 @@ const GOODS_BLUE_CAVEAT =
   'Some of these sales were paid with Blue Buzz, so part of your share may be Blue and ' +
   'cannot be withdrawn. The dollar figures are an upper bound.';
 
-/**
- * Shortened in the redesign. The old tail — "the figures above cover your other revenue
- * only" — was FALSE in the side-by-side tile layout (nothing is above it), which is exactly
- * the kind of claim this pin exists to catch on a reword. The load-bearing half, "not a
- * report of zero", stays.
- */
+/** Pinned whole: "not a report of zero" is the claim the unreadable branch exists to make. */
 const GOODS_UNAVAILABLE_MESSAGE = 'Sales couldn’t be loaded — this is not a report of zero sales.';
 
 /** The goods payout leg — the rail the goods copy describes. */

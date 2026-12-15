@@ -1,4 +1,5 @@
 import { clickhouse } from '~/server/clickhouse/client';
+import { CLICKHOUSE_UTC_TIME_BUCKET } from '~/server/services/blocks/clickhouse-time-buckets';
 import { logToAxiom } from '~/server/logging/client';
 
 /**
@@ -133,14 +134,8 @@ import { logToAxiom } from '~/server/logging/client';
  * value here rides in `query_params` instead, which the driver binds; that also
  * matches the repo's other parameterised reads (scanner-review.service.ts).
  *
- * THE TIME SERIES IS OPT-IN. An earlier revision always ran the bucketed `GROUP BY`,
- * which doubled the ClickHouse load per request for a value nothing rendered, on a
- * fan-out path (see VIEWS_QUERY_TIMEOUT_SECONDS). The analytics panel now charts loads,
- * so the series is back — but only when the caller passes `series`, which the panel
- * does and the per-row inline stat does not, so the fan-out still costs ONE query.
- * Weeks start on MONDAY (`toMonday`), matching Postgres `date_trunc('week', …)`:
- * ClickHouse's `toStartOfWeek` defaults to Sunday, which would put the loads line a
- * day out of phase with the runs line on the same axis.
+ * THE TIME SERIES IS OPT-IN: only the analytics panel passes `series`; the per-row inline
+ * stat is a fan-out and must cost ONE query. Buckets come from `CLICKHOUSE_UTC_TIME_BUCKET`.
  *
  * COVERAGE CAVEAT worth knowing before trusting the number: `blockRenders`
  * counts MOUNT ATTEMPTS, not successful loads. `/api/track/block-render` writes
@@ -257,16 +252,6 @@ export const VIEWS_QUERY_TIMEOUT_SECONDS = 10;
 
 type SeriesRow = { bucket: string; value: number | string };
 
-/**
- * The bucket expression per granularity — a CLOSED set of literals, never input, which is
- * what makes it safe to place in the query text. Both return a `Date` (`YYYY-MM-DD`), cut
- * in UTC like the Postgres series beside them.
- */
-const SERIES_BUCKET: Record<'day' | 'week', string> = {
-  day: `toDate(time, 'UTC')`,
-  week: `toMonday(time, 'UTC')`,
-};
-
 type RollupRow = {
   impressions: number | string;
   authedViewers: number | string;
@@ -342,7 +327,7 @@ export async function getAppViews({
         ? ch
             .query({
               query: `
-                SELECT ${SERIES_BUCKET[series.granularity]} AS bucket, count() AS value
+                SELECT ${CLICKHOUSE_UTC_TIME_BUCKET[series.granularity]} AS bucket, count() AS value
                 FROM blockRenders
                 ${VIEWS_WHERE}
                 GROUP BY bucket

@@ -108,6 +108,7 @@ describe('AppEarningsPanelView', () => {
     const noGoods = {
       sales: { ...GOODS.sales, count: 0, grossBuzz: 0, shareBuzz: 0, grossUsdCents: 0 },
       refunded: { count: 0, grossBuzz: 0 },
+      byApp: [],
     };
     renderWithProviders(
       <AppEarningsPanelView data={ok({ role: 'editor', authorFees: zero, goods: noGoods })} />

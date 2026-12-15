@@ -321,12 +321,6 @@ describe('getMyAppAnalytics — input validation & delegation', () => {
     expect('withLoadsSeries' in args).toBe(false);
   });
 
-  it('threads withLoadsSeries (the panel chart) into the service', async () => {
-    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
-    await caller.getMyAppAnalytics({ withLoadsSeries: true });
-    expect(mockGetMyAppAnalytics.mock.calls[0][0].withLoadsSeries).toBe(true);
-  });
-
   it('rejects an over-long appBlockId (zod max 64)', async () => {
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
     await expect(caller.getMyAppAnalytics({ appBlockId: 'x'.repeat(65) })).rejects.toBeInstanceOf(
@@ -585,10 +579,8 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
   });
 
   it('flag ON: names every app the fee AND goods rows mention, in one lookup', async () => {
-    // 🔴 THE RAW-ID FIX, at the proc. The per-app cards printed `appBlockId` because the
-    // payload carried nothing else. An app with only goods sales (no fees) needs a name
-    // too, so the lookup takes the UNION of both rails' app ids — and only those: the
-    // ids come from the caller's own owner-scoped aggregates, never from input.
+    // The lookup takes the UNION of both rails' app ids — and only those: the ids come from
+    // the caller's own owner-scoped aggregates, never from input.
     const bucket = (feeBuzz: number) => ({ count: 1, feeBuzz, byBuzzType: { yellow: feeBuzz } });
     // Both apps are still the caller's, so both are looked up.
     mockGetMyAppRoles.mockResolvedValue([

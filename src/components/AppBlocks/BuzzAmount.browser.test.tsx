@@ -38,4 +38,21 @@ describe('BuzzAmount', () => {
         ?.getAttribute('data-buzz-figure')
     ).toBe('mystery');
   });
+
+  test('byBuzzType with one type takes that type; with several, neutral and spelled out', async () => {
+    renderWithProviders(
+      <>
+        <BuzzAmount amount={12} byBuzzType={{ blue: 12, yellow: 0 }} testId="one" />
+        <BuzzAmount amount={30} byBuzzType={{ yellow: 21, blue: 9 }} testId="mix" />
+      </>
+    );
+    await expect.element(page.getByRole('img', { name: 'Blue Buzz 12' })).toBeInTheDocument();
+    expect(page.getByTestId('one-icon').element().getAttribute('fill')).toBe('#4dabf7');
+    await expect
+      .element(page.getByRole('img', { name: 'Buzz 30: Blue 9, Yellow 21' }))
+      .toBeInTheDocument();
+    expect(page.getByTestId('mix-icon').element().getAttribute('fill')).toBe(
+      'var(--mantine-color-gray-6)'
+    );
+  });
 });
