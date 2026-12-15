@@ -289,11 +289,12 @@ export const sweepDeletedRemixGallerySubmissionsJob = createJob(
  * Approved placements whose Buzz never reached the target's counter.
  *
  * Drains on `counted`, not on `considered` — rows leave this set only by being
- * counted, and a run that cannot emit (ClickHouse down) would otherwise re-claim
- * the same hundred every pass and burn the cap without reaching row 101.
+ * counted, and a run whose stamps fail (the database refusing the write) would
+ * otherwise re-claim the same hundred every pass and burn the cap without
+ * reaching row 101.
  *
  * `emitted` is shared across the whole drain because the sweep's collision
- * guarantee is per page: two pages of one (image, placer) would emit twice
+ * guarantee is per page: two pages of one (image, placer) would be counted twice
  * within the same second and the pipeline would keep one. The second page's
  * group is left for the next tick instead, which is what `deferred` counts.
  *
@@ -316,19 +317,15 @@ export const sweepUncountedPlacementsJob = createJob(
     const considered = sum(runs, (run) => run.considered);
     const counted = sum(runs, (run) => run.counted);
     const deferred = sum(runs, (run) => run.deferred);
-    const undelivered = sum(runs, (run) => run.undelivered);
 
     // A collision defer is the design working and must not alarm — it is this
     // sweep's own intended path, and an alarm that fires there stops being read.
-    // An UNDELIVERED defer is the opposite: the sweep could not emit at all, so
-    // it counts toward the alarm rather than excusing it.
     if (considered > deferred && counted === 0)
       logToAxiom({
         name: 'placement-jobs',
         type: 'warning',
         message: 'placement-sweep-uncounted claimed work and counted none of it',
         considered,
-        undelivered,
       });
 
     return {
@@ -336,7 +333,6 @@ export const sweepUncountedPlacementsJob = createJob(
       counted,
       amount: sum(runs, (run) => run.amount),
       deferred,
-      undelivered,
       // Rows the sweep has given up on. Past the attempt ceiling they are never
       // selected again, so this is the only thing that says the counter is short
       // and by how much.
