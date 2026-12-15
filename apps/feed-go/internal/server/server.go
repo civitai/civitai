@@ -381,6 +381,11 @@ type Server struct {
 	// `batch-shape`). Off, the multi-procedure route hands every batch back (`trpc-batch-off`) and each
 	// procedure's own route keeps its `input-envelope` hand-back of a batch, as before.
 	ServeTRPCBatch bool
+	// batchCallHook runs at the start of each tRPC batch call's decision (tests only).
+	batchCallHook func(procedure string)
+	// batchCalls counts the tRPC batch calls running, an abandoned one included (it outlives its
+	// request until it ends); tests wait on it.
+	batchCalls sync.WaitGroup
 	// AnswerInfiniteFeedUnavailable is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (default off): on the
 	// public image.getInfinite route, write the app's 503 here (writeFeedUnavailable, outcome
 	// `feed_unavailable`) for a feed-service failure the app answers with it whatever
@@ -1909,7 +1914,7 @@ func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.
 // for the SSR serve endpoint (ssrCompute). A budget past the request budget runs fn in a parity long
 // slot (parityLongSlot). where is the panic counter's label (`serve`, or ModeSSR).
 func (s *Server) computeInSlot(r *http.Request, endpoint, where string, budget time.Duration, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
-	if !s.acquireServe() {
+	if !s.acquireServeWithin(r.Context(), endpoint) {
 		return nil, errBulkhead
 	}
 	if emptyHydrateEndpoints[endpoint] {

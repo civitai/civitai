@@ -523,14 +523,17 @@ function terminatingLink({
       condition: shouldShadowCompare,
       true: shadowCompareLink({ url, headers }),
       false: splitLink({
-        // `feedGoTransportBatch`: batched with other Go-transport calls only, on the Go path. Not in
-        // either `feed_transport` arm: the go arm is one unbatched GET.
+        // `feedGoTransportBatch`: batched with other Go-transport calls only, on the Go path. Its own
+        // `feed_transport` arm, `go_batch`: the go arm stays one unbatched GET.
         condition: shouldBatchGoTransport,
-        true: splitLink({
-          condition: () => typeof window !== 'undefined' && getTrpcUnifiedBatchWindowEnabled(),
-          true: sharedBrowserGoBatchLink,
-          false: goBatchLink({ headers }),
-        }),
+        true: [
+          feedTransportTimingLink({ transport: 'go_batch', isAuthed: isAuthedBrowser }),
+          splitLink({
+            condition: () => typeof window !== 'undefined' && getTrpcUnifiedBatchWindowEnabled(),
+            true: sharedBrowserGoBatchLink,
+            false: goBatchLink({ headers }),
+          }),
+        ],
         false: [
           feedTransportTimingLink({ transport: 'go', isAuthed: isAuthedBrowser }),
           httpLink({

@@ -15,8 +15,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +54,9 @@ const (
 	ReasonBatchPartial = "batch-partial"
 	// ReasonBatchCanceled: the client went away; nothing is proxied (serveFallback's `canceled`).
 	ReasonBatchCanceled = "canceled"
+	// ReasonBatchDeadline: the batch's own deadline (the request budget, as one unbatched call's)
+	// passed before every call was decided; the calls still running are abandoned.
+	ReasonBatchDeadline = "batch-deadline"
 )
 
 // ReasonBatchProcedure is a call's own reason (feed_go_trpc_batch_partial_calls_total) when its
@@ -59,7 +64,7 @@ const (
 const ReasonBatchProcedure = "batch-procedure"
 
 // TRPCBatchReasons lists every feed_go_trpc_batch_total reason of a handed-back batch, for seeding.
-var TRPCBatchReasons = []string{ReasonTRPCBatchOff, ReasonBatchShape, ReasonBatchPartial, ReasonBatchCanceled}
+var TRPCBatchReasons = []string{ReasonTRPCBatchOff, ReasonBatchShape, ReasonBatchPartial, ReasonBatchDeadline, ReasonBatchCanceled}
 
 // The feed_go_trpc_batch_total / _calls_total outcomes.
 const (
@@ -73,10 +78,19 @@ const (
 const MaxTRPCBatchCalls = 30
 
 // MaxTRPCBatchParallel bounds how many calls of one batch compute at once. Each call takes its own
-// serve slot (MaxInFlight, shared by every public route), as it would unbatched, and one call that
-// finds none (`bulkhead`) hands the whole batch back: so one wide batch never takes a pod's slots at
-// once, at the cost of a batch wider than this taking more than one call's time.
-const MaxTRPCBatchParallel = 4
+// serve slot (MaxInFlight, shared by every public route), as it would unbatched. Eight: the web
+// client's batches are its Go-transport reads of one page (the image viewer's are six to eight), so
+// a real batch runs in one wave and costs the time of its slowest call, while one batch can hold at
+// most a third of a pod at the production serve cap (24). The batch's deadline (the request budget)
+// bounds a wider batch's waves.
+const MaxTRPCBatchParallel = 8
+
+// TRPCBatchSlotWait is how long a batch call waits for a serve slot when every one is taken, before it
+// is the `bulkhead` fallback (an unbatched call never waits: the Node bulkhead never queues). One call's
+// bulkhead hands its whole batch back, so the app recomputes every call of it exactly when the pod is
+// busiest; a slot frees as soon as any compute finishes (tens of ms), so a short wait admits most of
+// those calls for a fraction of one call's time, bounded well inside the batch's deadline.
+const TRPCBatchSlotWait = 25 * time.Millisecond
 
 var (
 	errTRPCBatchOff   = fallback.New(ReasonTRPCBatchOff)
@@ -84,6 +98,7 @@ var (
 	errBatchPartial   = fallback.New(ReasonBatchPartial)
 	errBatchProcedure = fallback.New(ReasonBatchProcedure)
 	errBatchCanceled  = fallback.New(ReasonBatchCanceled)
+	errBatchDeadline  = fallback.New(ReasonBatchDeadline)
 	// endpointOfProcedure is trpcProcedures inverted: each public tRPC procedure's endpoint label.
 	endpointOfProcedure = func() map[string]string {
 		m := make(map[string]string, len(trpcProcedures))
@@ -248,16 +263,61 @@ type trpcBatchCall struct {
 	cr        *callerRequest
 	c         *computed
 	err       error
+	// finished: the call was decided (c or err set) before the batch stopped waiting for it.
+	finished bool
+	// elapsed is the call's own decision time (feed_go_request_duration_seconds of its route).
+	elapsed time.Duration
+}
+
+// batchRun is one batch's calls in flight: each publishes its decision under mu, unless the batch has
+// stopped waiting (abandoned: its deadline passed), in which case the call drops its own answer and
+// takes back its caller-limit count itself, as the hand-back did for the others.
+type batchRun struct {
+	mu        sync.Mutex
+	abandoned bool
+	pending   int
+	done      chan struct{}
+}
+
+// finish publishes call's decision, or cleans up after it when the batch was abandoned.
+// ctx is the batch's: handedBack keeps its values, not its cancellation.
+func (run *batchRun) finish(ctx context.Context, call *trpcBatchCall, c *computed, err error, elapsed time.Duration) {
+	run.mu.Lock()
+	if run.abandoned {
+		run.mu.Unlock()
+		c.release()
+		call.cr.handedBack(ctx)
+		return
+	}
+	call.c, call.err, call.elapsed, call.finished = c, err, elapsed, true
+	run.pending--
+	if run.pending == 0 {
+		close(run.done)
+	}
+	run.mu.Unlock()
 }
 
 // ServeTRPCBatchHTTP is the batch route (trpcBatchPattern), and a batched request on one of
 // batchRoutes' own routes with ServeTRPCBatch on (countTRPCEntry): a request whose path is not a list
 // of known procedures is the mux's 404, as before.
 func (s *Server) ServeTRPCBatchHTTP(w http.ResponseWriter, r *http.Request) {
+	s.serveBatchPath(w, r, true)
+}
+
+// serveBatchPath is ServeTRPCBatchHTTP; countEntry counts each call on feed_go_trpc_entry_total under
+// its own route, as that route counts a request (the multi-procedure route; a batch on one route's own
+// path was counted by that route's countTRPCEntry already).
+func (s *Server) serveBatchPath(w http.ResponseWriter, r *http.Request, countEntry bool) {
 	procs, ok := batchProcedures(r.URL.Path)
 	if !ok {
 		http.NotFound(w, r)
 		return
+	}
+	if countEntry && s.Metrics != nil && s.Metrics.TRPCEntry != nil {
+		entry, session := TRPCEntryLabels(r)
+		for _, p := range procs {
+			s.Metrics.TRPCEntry.WithLabelValues(endpointOfProcedure[p], entry, session).Inc()
+		}
 	}
 	withProfileLabels(r.Context(), EndpointTRPCBatch, "serve", func(ctx context.Context) {
 		s.serveTRPCBatch(w, r.WithContext(ctx), procs)
@@ -294,40 +354,18 @@ func (s *Server) serveTRPCBatch(w http.ResponseWriter, r *http.Request, procs []
 		}
 		partial = partial || calls[i].err != nil
 	}
+	handBack := errBatchPartial
 	if !partial {
-		// Every call computed in this process, at most MaxTRPCBatchParallel at once: a batch costs its
-		// calls' CPU here and nothing in the app. The first call that will not be served cancels the
-		// rest (the batch is handed back whatever they answer), and a call not yet started is not.
-		cctx, cancel := context.WithCancel(r.Context())
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, MaxTRPCBatchParallel)
-		for i := range calls {
-			sem <- struct{}{}
-			if cctx.Err() != nil {
-				<-sem
-				calls[i].err = fallback.New("canceled")
-				continue
-			}
-			wg.Add(1)
-			go func(call *trpcBatchCall) {
-				defer func() {
-					<-sem
-					wg.Done()
-				}()
-				s.decideBatchCall(cctx, r, procs, call)
-				if call.err != nil {
-					cancel()
-				}
-			}(&calls[i])
+		if s.decideBatchCalls(r, procs, calls) {
+			handBack = errBatchDeadline
+			partial = true
 		}
-		wg.Wait()
-		cancel()
 		for i := range calls {
 			partial = partial || calls[i].err != nil
 		}
 	}
 	if partial {
-		s.handBackBatch(ctx, span, start, w, r, procs, calls, errBatchPartial)
+		s.handBackBatch(ctx, span, start, w, r, procs, calls, handBack)
 		return
 	}
 	payloads := make([][]byte, len(calls))
@@ -342,8 +380,9 @@ func (s *Server) serveTRPCBatch(w http.ResponseWriter, r *http.Request, procs []
 		if c.trivial {
 			served = "served_empty"
 		}
-		// Each call counts as its own route's served call, as it would unbatched.
+		// Each call counts as its own route's served call, as it would unbatched, with its own time.
 		s.Metrics.Requests.WithLabelValues(calls[i].rt.endpoint, "serve", served).Inc()
+		tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(calls[i].rt.endpoint, "serve", served), calls[i].elapsed.Seconds())
 		s.noteWriteFormat(ctx, calls[i].rt.endpoint, c)
 		c.release() // writeBatch has sent every payload and keeps none
 	}
@@ -353,21 +392,95 @@ func (s *Server) serveTRPCBatch(w http.ResponseWriter, r *http.Request, procs []
 	tracing.Observe(ctx, s.Metrics.TRPCBatchDuration.WithLabelValues(EndpointTRPCBatch, TRPCBatchServed), time.Since(start).Seconds())
 }
 
+// decideBatchCalls decides every call of the batch r in this process (a batch costs its calls' CPU
+// here and nothing in the app), at most MaxTRPCBatchParallel at once, under one deadline for the whole
+// batch: the request budget, as one unbatched call's. The first call that will not be served cancels
+// the rest and ends the wait (the batch is handed back whatever they answer), and a call not yet
+// started is not. Calls still running when the wait ends are abandoned (each drops its answer and
+// takes back its count when it ends, batchRun.finish); it reports whether the deadline ended it, those
+// calls then marked `batch-deadline`.
+func (s *Server) decideBatchCalls(r *http.Request, procs []string, calls []trpcBatchCall) (expired bool) {
+	bctx, cancel := context.WithTimeout(r.Context(), s.budget())
+	defer cancel()
+	run := &batchRun{pending: len(calls), done: make(chan struct{})}
+	sem := make(chan struct{}, min(len(calls), MaxTRPCBatchParallel))
+	for i := range calls {
+		call := &calls[i]
+		if s.CallerLimit != nil {
+			// Made here, so the hand-back can take back the count of a call it stopped waiting for.
+			call.cr = &callerRequest{c: s.CallerLimit, endpoint: call.rt.endpoint, procedure: call.procedure, canHandBack: !s.batchHandBackOff(r, procs)}
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-bctx.Done():
+		}
+		if bctx.Err() != nil {
+			run.finish(bctx, call, nil, fallback.New("canceled"), 0)
+			continue
+		}
+		s.batchCalls.Add(1)
+		go func() {
+			defer s.batchCalls.Done()
+			defer func() { <-sem }()
+			began := time.Now()
+			c, err := s.decideBatchCall(bctx, r, call)
+			// Published before the cancel, so the call that ended the batch keeps its own reason.
+			run.finish(bctx, call, c, err, time.Since(began))
+			if err != nil {
+				cancel()
+			}
+		}()
+	}
+	select {
+	case <-run.done:
+	case <-bctx.Done():
+	}
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	run.abandoned = true
+	if run.pending == 0 {
+		return false
+	}
+	// Not waited for: the deadline passed, or a call that will not be served ended the batch (its
+	// siblings are cancelled, and one that ignores that is not waited for either).
+	expired = errors.Is(bctx.Err(), context.DeadlineExceeded)
+	for i := range calls {
+		if !calls[i].finished {
+			calls[i].err = fallback.New("canceled")
+			if expired {
+				calls[i].err = errBatchDeadline
+			}
+		}
+	}
+	return expired
+}
+
 // decideBatchCall decides one call of the batch r as its own route decides it unbatched (decideServe):
 // a request carrying that call's input as its only query pair on its procedure's own path, under its
 // own caller-limit count (each call counts as it would unbatched; withCallerLimit), written as the app
-// writes a call of a batch (trpc.WithBatchWrite: never edge-cached, so devalue for a capable client).
-// The serve-side parity sample and the eval capture take no batch call (§38).
-func (s *Server) decideBatchCall(ctx context.Context, r *http.Request, procs []string, call *trpcBatchCall) {
-	if s.CallerLimit != nil {
-		call.cr = &callerRequest{c: s.CallerLimit, endpoint: call.rt.endpoint, procedure: call.procedure, canHandBack: !s.batchHandBackOff(r, procs)}
+// writes a call of a batch (trpc.WithBatchWrite: never edge-cached, so devalue for a capable client),
+// waiting up to TRPCBatchSlotWait for a serve slot. A panic outside the compute (which recovers its own)
+// is the `panic` fallback, counted, never a crash. The serve-side parity sample and the eval capture
+// take no batch call (§38).
+func (s *Server) decideBatchCall(ctx context.Context, r *http.Request, call *trpcBatchCall) (c *computed, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			s.panicked(EndpointTRPCBatch, v, debug.Stack())
+			c.release()
+			c, err = nil, fallback.New("panic")
+		}
+	}()
+	if s.batchCallHook != nil {
+		s.batchCallHook(call.procedure)
+	}
+	if call.cr != nil {
 		ctx = context.WithValue(ctx, callerRequestKey{}, call.cr)
 		ctx = auth.WithResolveGate(ctx, call.cr.gate)
 	}
 	if s.WriteDevalue && trpc.CanDecodeDevalueResponse(r.Header) {
 		ctx = trpc.WithDevalueWrite(ctx)
 	}
-	ctx = trpc.WithBatchWrite(ctx)
+	ctx = withSlotWait(trpc.WithBatchWrite(ctx), TRPCBatchSlotWait)
 	u := *r.URL
 	u.Path = trpcPathPrefix + call.procedure
 	u.RawPath = ""
@@ -376,13 +489,61 @@ func (s *Server) decideBatchCall(ctx context.Context, r *http.Request, procs []s
 	cr.URL = &u
 	cr.RequestURI = u.RequestURI()
 	withProfileLabels(ctx, call.rt.endpoint, "serve", func(pctx context.Context) {
-		call.c, call.err = s.decideServe(cr.WithContext(pctx), call.rt.endpoint, nil, call.rt.fn)
+		c, err = s.decideServe(cr.WithContext(pctx), call.rt.endpoint, nil, call.rt.fn)
 	})
-	if call.err != nil && call.c != nil {
-		call.c.release()
-		call.c = nil
+	if err != nil && c != nil {
+		c.release()
+		c = nil
+	}
+	return c, err
+}
+
+type slotWaitKey struct{}
+
+// withSlotWait has a public compute on ctx wait up to d for a serve slot (acquireServeWithin).
+func withSlotWait(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, slotWaitKey{}, d)
+}
+
+// slotWaitPoll is how often a waiting call retries for a serve slot.
+const slotWaitPoll = time.Millisecond
+
+// acquireServeWithin is acquireServe, waiting up to ctx's slot wait (withSlotWait; none: no wait, as
+// every unbatched call) for a slot to free, polling, and never past ctx. A wait is counted
+// (feed_go_trpc_batch_slot_wait_total: endpoint, acquired | bulkhead).
+func (s *Server) acquireServeWithin(ctx context.Context, endpoint string) bool {
+	if s.acquireServe() {
+		return true
+	}
+	d, _ := ctx.Value(slotWaitKey{}).(time.Duration)
+	if d <= 0 {
+		return false
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	tick := time.NewTicker(slotWaitPoll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			if s.acquireServe() {
+				s.Metrics.TRPCBatchSlotWait.WithLabelValues(endpoint, SlotWaitAcquired).Inc()
+				return true
+			}
+			continue
+		case <-t.C:
+		case <-ctx.Done():
+		}
+		s.Metrics.TRPCBatchSlotWait.WithLabelValues(endpoint, SlotWaitBulkhead).Inc()
+		return false
 	}
 }
+
+// The feed_go_trpc_batch_slot_wait_total outcomes.
+const (
+	SlotWaitAcquired = "acquired"
+	SlotWaitBulkhead = "bulkhead"
+)
 
 // batchHandBackOff reports whether the batch on r cannot be handed back: it carries NoHandbackHeader,
 // or one of its procedures' routes is in FEED_GO_HANDBACK_OFF (handBackOff).
@@ -418,7 +579,7 @@ func (s *Server) handBackBatch(ctx context.Context, span trace.Span, start time.
 		if call.cr != nil {
 			call.cr.handedBack(ctx)
 		}
-		if call.err != nil && reason == ReasonBatchPartial {
+		if call.err != nil && (reason == ReasonBatchPartial || reason == ReasonBatchDeadline) {
 			why := fallback.Reason(call.err)
 			if why == "" {
 				why = HandbackReasonError
@@ -477,7 +638,11 @@ func (m *Metrics) registerTRPCBatch(reg prometheus.Registerer) {
 		Help:    "Wall time deciding a tRPC batch (excludes a proxied hand-back), by outcome.",
 		Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10},
 	}, []string{EndpointLabel, "outcome"})
-	reg.MustRegister(m.TRPCBatch, m.TRPCBatchCalls, m.TRPCBatchPartialCalls, m.TRPCBatchDuration)
+	m.TRPCBatchSlotWait = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "feed_go_trpc_batch_slot_wait_total",
+		Help: "tRPC batch calls that found every serve slot taken and waited (up to TRPCBatchSlotWait), by route and outcome: acquired (a slot freed in time) or bulkhead (it did not: the call, and so its batch, handed back).",
+	}, []string{EndpointLabel, "outcome"})
+	reg.MustRegister(m.TRPCBatch, m.TRPCBatchCalls, m.TRPCBatchPartialCalls, m.TRPCBatchDuration, m.TRPCBatchSlotWait)
 	m.TRPCBatch.WithLabelValues(EndpointTRPCBatch, TRPCBatchServed, "")
 	for _, reason := range TRPCBatchReasons {
 		m.TRPCBatch.WithLabelValues(EndpointTRPCBatch, TRPCBatchHandedBack, reason)
@@ -490,5 +655,8 @@ func (m *Metrics) registerTRPCBatch(reg prometheus.Registerer) {
 	for p := range batchRoutes {
 		rt, _ := s.batchRoute(p)
 		m.TRPCBatchPartialCalls.WithLabelValues(rt.endpoint, fallback.Reason(rt.off))
+		for _, o := range []string{SlotWaitAcquired, SlotWaitBulkhead} {
+			m.TRPCBatchSlotWait.WithLabelValues(rt.endpoint, o)
+		}
 	}
 }

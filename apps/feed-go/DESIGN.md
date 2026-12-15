@@ -9636,7 +9636,8 @@ request at the edge:
 |---|---|
 | `trpc-batch-off` | the switch off, on the multi-procedure route |
 | `batch-shape` | outside the shape above |
-| `batch-partial` | any call not served here; that call's own reason is counted on `feed_go_trpc_batch_partial_calls_total{feed_endpoint,reason}` (`batch-procedure` for a procedure a batch does not serve) |
+| `batch-partial` | any call not served here; that call's own reason is counted on `feed_go_trpc_batch_partial_calls_total{feed_endpoint,reason}` (`batch-procedure` for a procedure a batch does not serve; `panic` for one that panicked outside its compute) |
+| `batch-deadline` | the batch's own deadline passed before every call was decided (§38.3); counted under each call still running |
 | `canceled` | the client went away: nothing is proxied |
 
 A batch is never answered with a per-call fixed answer, refusal or 503 (each is an unbatched envelope
@@ -9667,11 +9668,30 @@ response headers (`x-update-required`, the site-alerts version), as on the singl
 ### 38.3 Cost and limits
 
 Every call is computed in this process; a batch makes no call to the app unless it is handed back
-whole. Each call takes its own serve slot, as it would unbatched, and at most four calls of one batch
-compute at once (`MaxTRPCBatchParallel`): a wide batch never takes a pod's slots at once, and one call
-finding none (`bulkhead`) hands the whole batch back. A mixed batch (one call not served here) costs the
-app the whole batch: the share is `feed_go_trpc_batch_total{reason="batch-partial"}` over all batches,
-and `feed_go_trpc_batch_partial_calls_total` names the call that caused it.
+whole.
+
+- **Parallelism.** At most eight calls of one batch compute at once (`MaxTRPCBatchParallel`). The web
+  client's batches are one page's Go-transport reads (the image viewer's are six to eight), so a real
+  batch runs in one wave and costs the time of its slowest call, while one batch holds at most a third
+  of a pod at the production serve cap (24 slots).
+- **One deadline for the batch**, the request budget (an unbatched call's own). Each call still has its
+  own budget; past the batch's, the calls still running are cancelled and NOT waited for (one that
+  ignores its context is abandoned: it drops its answer and takes back its caller-limit count when it
+  ends), and the whole batch is handed back (`batch-deadline`). So a batch never takes longer than one
+  call could, whatever its width or a stuck call, and never computes answers only to throw them away
+  after the edge gave up. The first call that will not be served ends the wait the same way.
+- **A short wait for a serve slot.** Each call takes its own serve slot, as it would unbatched; but one
+  call finding none would hand the whole batch back, making the app recompute every call of it exactly
+  when the pod is busiest. So a batch call waits up to 25 ms (`TRPCBatchSlotWait`) for a slot to free
+  (slots free as fast as computes finish, tens of ms) before it is `bulkhead`; an unbatched call still
+  never waits, as the Node bulkhead never queues. Counted on
+  `feed_go_trpc_batch_slot_wait_total{feed_endpoint,outcome}` (acquired | bulkhead), only when it waited.
+- **A panic** in a call outside its compute (the compute recovers its own) is that call's `panic`
+  fallback, counted on `feed_go_panics_total{where="trpc-batch"}`: a hand-back, never a crash.
+
+A mixed batch (one call not served here) costs the app the whole batch: the share is
+`feed_go_trpc_batch_total{reason="batch-partial"}` over all batches, and
+`feed_go_trpc_batch_partial_calls_total` names the call that caused it.
 
 ### 38.4 Caller limit, parity, capture
 
@@ -9679,8 +9699,12 @@ Each call is counted under the caller limit (§4.2.4) as it would be unbatched: 
 in its procedure's counters, one count per call. A batch handed back takes back what its calls counted
 (the app counts them again), and a call the limit refuses hands the whole batch back, for the app to
 refuse from the same counters: never this service's own 429 inside a batch. A served call counts as its
-route's served call (`feed_go_requests_total{feed_endpoint=<route>,mode="serve"}`), so a route's served
-count stays continuous across the switch; a handed-back batch's calls count on the batch's families only.
+route's served call (`feed_go_requests_total{feed_endpoint=<route>,mode="serve"}`, and its own decision
+time on `feed_go_request_duration_seconds`), and each call of the multi-procedure route is an entry of
+its route (`feed_go_trpc_entry_total`; a batch on one route's own path was counted by that route), so a
+route's counts stay continuous across the switch; a handed-back batch's calls count on the batch's
+families only. In the browser, a batched call is timed in its own `feed_transport` arm, `go_batch`
+(per call, send to its own result), so the `go` arm stays one unbatched GET.
 No batch call is taken by the serve-side parity sample (§7.2) or the serve capture (§19.6): a corpus
 request and a parity replay each hold one unbatched input, and a batch's calls are each their route's
 unbatched computation, which those already cover.
@@ -9690,7 +9714,8 @@ unbatched computation, which those already cover.
 `feed_go_trpc_batch_total{feed_endpoint="trpc-batch",outcome,reason}` (served, or handed_back with a
 reason above), `feed_go_trpc_batch_calls_total{feed_endpoint="trpc-batch",outcome}` (the calls in those
 batches), `feed_go_trpc_batch_duration_seconds{feed_endpoint="trpc-batch",outcome}` (excludes a proxied
-hand-back), `feed_go_trpc_batch_partial_calls_total{feed_endpoint,reason}`. All seeded at 0.
+hand-back), `feed_go_trpc_batch_partial_calls_total{feed_endpoint,reason}`,
+`feed_go_trpc_batch_slot_wait_total{feed_endpoint,outcome}`. All seeded at 0.
 
 Tests: `trpc_batch_test.go`, `config/trpcbatch_test.go`. Rollback: the switch off (every batch handed
 back whole), or the client flag off (no batch is sent).

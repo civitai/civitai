@@ -272,7 +272,7 @@ func TestTRPCBatchPartialHandsBackTheWholeBatch(t *testing.T) {
 			target: "/api/trpc/" + ProcedurePlacementSpace + "," + ProcedureInfinite + "?batch=1&input=" +
 				url.QueryEscape(`{"0":`+batchSpaceInput+`,"1":{"json":{"limit":1}}}`),
 			setup: func(*Server) *bool { return nil }},
-		{name: "a refused origin", target: target, endpoint: EndpointPlacementSpace, reason: "origin",
+		{name: "a refused origin", target: target, endpoint: "", reason: "origin",
 			headers: map[string]string{"Origin": "https://elsewhere.example"},
 			setup:   func(*Server) *bool { return nil }},
 	}
@@ -293,7 +293,13 @@ func TestTRPCBatchPartialHandsBackTheWholeBatch(t *testing.T) {
 				t.Errorf("batch metrics: partial %v served %v calls %v", batchMetric(t, reg, TRPCBatchHandedBack, ReasonBatchPartial),
 					batchMetric(t, reg, TRPCBatchServed, ""), batchCallsMetric(t, reg, TRPCBatchHandedBack))
 			}
-			if n := partialCallsMetric(t, reg, c.endpoint, c.reason); n != 1 {
+			// Counted under the call that ended the batch. Both calls of the refused-origin case fail, and
+			// the batch stops waiting at the first: either may be it (endpoint "").
+			n := partialCallsMetric(t, reg, c.endpoint, c.reason)
+			if c.endpoint == "" {
+				n = partialCallsMetric(t, reg, EndpointPlacementSpace, c.reason) + partialCallsMetric(t, reg, EndpointVotableTags, c.reason)
+			}
+			if n < 1 || (c.endpoint != "" && n != 1) {
 				t.Errorf("partial call {%s, %s} = %v, want 1", c.endpoint, c.reason, n)
 			}
 			for _, e := range []string{EndpointPlacementSpace, EndpointVotableTags} {
@@ -624,6 +630,7 @@ func TestTRPCBatchCallerLimit(t *testing.T) {
 		rd.SetStringTTL(clSessionTen, []byte("1500"), 20*time.Second)
 		w := httptest.NewRecorder()
 		PublicMux(s).ServeHTTP(w, batchReq())
+		s.batchCalls.Wait()
 		s.CallerLimit.Wait()
 		if w.Code != http.StatusTeapot || fb.calls != 1 {
 			t.Fatalf("over the limit: %d (proxied %d), want the batch handed back", w.Code, fb.calls)
@@ -658,6 +665,7 @@ func TestTRPCBatchCallerLimit(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		PublicMux(s).ServeHTTP(w, batchReq())
+		s.batchCalls.Wait()
 		s.CallerLimit.Wait()
 		if w.Code != http.StatusTeapot || fb.calls != 1 {
 			t.Fatalf("%d (proxied %d), want handed back", w.Code, fb.calls)
@@ -740,5 +748,163 @@ func TestTRPCBatchParallelismIsBounded(t *testing.T) {
 	}
 	if p := peak.Load(); p < 2 || p > MaxTRPCBatchParallel {
 		t.Fatalf("peak %d calls at once, want 2..%d", p, MaxTRPCBatchParallel)
+	}
+}
+
+// The batch has one deadline, the request budget (an unbatched call's): a call that never returns (it
+// ignores its context) and a batch wider than one wave of slow calls are each handed back whole when it
+// passes (`batch-deadline`, counted under the calls still running), never after their sum.
+func TestTRPCBatchDeadline(t *testing.T) {
+	const budget = 150 * time.Millisecond
+	t.Run("a call that hangs", func(t *testing.T) {
+		release := make(chan struct{})
+		s, reg, up, _ := batchTestServer(true, []string{`{"json":1}`, `{"json":2}`})
+		s.RequestBudget = budget
+		s.computePlacementSpaceFn = func(context.Context, *http.Request) (*computed, error) {
+			select { // ignores its context, as a stuck store call would
+			case <-release:
+			case <-time.After(3 * time.Second):
+			}
+			return &computed{payload: []byte(`{"json":1}`)}, nil
+		}
+		began := time.Now()
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, batchGet(twoCallTarget(), nil))
+		took := time.Since(began)
+		close(release)
+		s.batchCalls.Wait()
+		if w.Code != http.StatusTeapot || len(up.got()) != 1 {
+			t.Fatalf("code %d proxied %v, want the batch handed back", w.Code, up.got())
+		}
+		if took < budget || took > budget+500*time.Millisecond {
+			t.Fatalf("handed back after %v, want at the %v deadline", took, budget)
+		}
+		if batchMetric(t, reg, TRPCBatchHandedBack, ReasonBatchDeadline) != 1 || partialCallsMetric(t, reg, EndpointPlacementSpace, ReasonBatchDeadline) != 1 {
+			t.Fatal("not counted as batch-deadline under the hanging call")
+		}
+	})
+	t.Run("more waves than fit in the deadline", func(t *testing.T) {
+		const n = MaxTRPCBatchParallel + 1 // two waves
+		s, reg, up, _ := batchTestServer(true, []string{`{"json":1}`, `{"json":2}`})
+		s.RequestBudget = budget
+		s.MaxInFlight = 2 * n
+		s.computePlacementSpaceFn = func(context.Context, *http.Request) (*computed, error) {
+			time.Sleep(budget * 2 / 3) // each call alone fits its budget; two waves do not
+			return &computed{payload: []byte(`{"json":1}`)}, nil
+		}
+		input := map[string]json.RawMessage{}
+		for i := range n {
+			input[strconv.Itoa(i)] = json.RawMessage(batchSpaceInput)
+		}
+		in, _ := json.Marshal(input)
+		target := "/api/trpc/" + strings.TrimSuffix(strings.Repeat(ProcedurePlacementSpace+",", n), ",") + "?batch=1&input=" + url.QueryEscape(string(in))
+		began := time.Now()
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, batchGet(target, nil))
+		took := time.Since(began)
+		s.batchCalls.Wait()
+		if w.Code != http.StatusTeapot || len(up.got()) != 1 || took > budget+100*time.Millisecond {
+			t.Fatalf("code %d proxied %v after %v, want handed back at the %v deadline", w.Code, up.got(), took, budget)
+		}
+		if batchMetric(t, reg, TRPCBatchHandedBack, ReasonBatchDeadline) != 1 {
+			t.Fatal("not counted as batch-deadline")
+		}
+	})
+}
+
+// A batch call that finds every serve slot taken waits up to TRPCBatchSlotWait for one before it is the
+// `bulkhead` fallback (which hands its whole batch back); an unbatched call never waits.
+func TestTRPCBatchSlotWait(t *testing.T) {
+	t.Run("a slot freed within the wait: served", func(t *testing.T) {
+		s, reg, up, _ := batchTestServer(true, []string{`{"json":1}`, `{"json":2}`})
+		s.MaxInFlight = 2
+		s.inFlight.Store(2) // the pod is full
+		go func() {
+			time.Sleep(TRPCBatchSlotWait / 3)
+			s.releaseServe()
+			s.releaseServe()
+		}()
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, batchGet(twoCallTarget(), nil))
+		if w.Code != http.StatusOK || len(up.got()) != 0 {
+			t.Fatalf("code %d proxied %v, want served once a slot freed", w.Code, up.got())
+		}
+		got := nodeCount(t, reg, "feed_go_trpc_batch_slot_wait_total", map[string]string{EndpointLabel: EndpointPlacementSpace, "outcome": SlotWaitAcquired}) +
+			nodeCount(t, reg, "feed_go_trpc_batch_slot_wait_total", map[string]string{EndpointLabel: EndpointVotableTags, "outcome": SlotWaitAcquired})
+		if got != 2 {
+			t.Fatalf("acquired after a wait %v, want 2", got)
+		}
+	})
+	t.Run("none freed: bulkhead after the wait, the batch handed back", func(t *testing.T) {
+		s, reg, up, _ := batchTestServer(true, []string{`{"json":1}`, `{"json":2}`})
+		s.MaxInFlight = 1
+		s.inFlight.Store(1)
+		began := time.Now()
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, batchGet(twoCallTarget(), nil))
+		if took := time.Since(began); w.Code != http.StatusTeapot || len(up.got()) != 1 || took < TRPCBatchSlotWait {
+			t.Fatalf("code %d proxied %v after %v, want handed back after waiting %v", w.Code, up.got(), took, TRPCBatchSlotWait)
+		}
+		if partialCallsMetric(t, reg, EndpointPlacementSpace, "bulkhead")+partialCallsMetric(t, reg, EndpointVotableTags, "bulkhead") < 1 {
+			t.Fatal("not counted as bulkhead")
+		}
+	})
+	t.Run("an unbatched call never waits", func(t *testing.T) {
+		s, reg, up, _ := batchTestServer(true, []string{`{"json":1}`, `{"json":2}`})
+		s.MaxInFlight = 1
+		s.inFlight.Store(1)
+		began := time.Now()
+		w := httptest.NewRecorder()
+		PublicMux(s).ServeHTTP(w, batchGet("/api/trpc/"+ProcedurePlacementSpace+"?input="+url.QueryEscape(batchSpaceInput), nil))
+		if took := time.Since(began); w.Code != http.StatusTeapot || len(up.got()) != 1 || took >= 15*time.Millisecond {
+			t.Fatalf("code %d proxied %v after %v, want the bulkhead hand-back at once", w.Code, up.got(), took)
+		}
+		if v, _ := metricValue(t, reg, "feed_go_trpc_batch_slot_wait_total", map[string]string{EndpointLabel: EndpointPlacementSpace, "outcome": SlotWaitBulkhead}); v != 0 {
+			t.Fatal("an unbatched call waited")
+		}
+	})
+}
+
+// A panic in a batch call outside its compute (which recovers its own) is that call's `panic` fallback,
+// counted: the batch is handed back and the process lives on.
+func TestTRPCBatchCallPanicIsAHandBack(t *testing.T) {
+	s, reg, up, _ := batchTestServer(true, []string{`{"json":1}`, `{"json":2}`})
+	s.batchCallHook = func(procedure string) {
+		if procedure == ProcedureVotableTags {
+			panic("boom")
+		}
+	}
+	w := httptest.NewRecorder()
+	PublicMux(s).ServeHTTP(w, batchGet(twoCallTarget(), nil))
+	s.batchCalls.Wait()
+	if w.Code != http.StatusTeapot || len(up.got()) != 1 {
+		t.Fatalf("code %d proxied %v, want handed back", w.Code, up.got())
+	}
+	if partialCallsMetric(t, reg, EndpointVotableTags, "panic") != 1 || nodeCount(t, reg, "feed_go_panics_total", map[string]string{"where": EndpointTRPCBatch}) != 1 {
+		t.Fatal("the panic not counted")
+	}
+}
+
+// Each served batch call counts in its own route's families as it would unbatched: its entry
+// (feed_go_trpc_entry_total, once per call on the multi-procedure route; once on a route's own path,
+// where the route counted the request) and its own duration (feed_go_request_duration_seconds).
+func TestTRPCBatchCallsCountOnTheirRoutes(t *testing.T) {
+	s, reg, _, _ := batchTestServer(true, []string{`{"json":1}`, `{"json":2}`})
+	PublicMux(s).ServeHTTP(httptest.NewRecorder(), batchGet(twoCallTarget(), nil))
+	one := "/api/trpc/" + ProcedurePlacementSpace + "?batch=1&input=" + url.QueryEscape(`{"0":`+batchSpaceInput+`}`)
+	PublicMux(s).ServeHTTP(httptest.NewRecorder(), batchGet(one, map[string]string{"X-Replaced-Path": "/api/trpc-go/" + ProcedurePlacementSpace}))
+	entry := func(e, via string) float64 {
+		return nodeCount(t, reg, "feed_go_trpc_entry_total", map[string]string{EndpointLabel: e, "entry": via, "session": TRPCEntrySessionNone})
+	}
+	if entry(EndpointPlacementSpace, TRPCEntryNodePath) != 1 || entry(EndpointVotableTags, TRPCEntryNodePath) != 1 || entry(EndpointPlacementSpace, TRPCEntryTRPCGo) != 1 {
+		t.Fatalf("entries: space node %v, tags node %v, space trpc-go %v; want 1 each",
+			entry(EndpointPlacementSpace, TRPCEntryNodePath), entry(EndpointVotableTags, TRPCEntryNodePath), entry(EndpointPlacementSpace, TRPCEntryTRPCGo))
+	}
+	dur := func(e string) float64 {
+		v, _ := metricValue(t, reg, "feed_go_request_duration_seconds", map[string]string{EndpointLabel: e, "mode": "serve", "outcome": "served"})
+		return v
+	}
+	if dur(EndpointPlacementSpace) != 2 || dur(EndpointVotableTags) != 1 {
+		t.Fatalf("durations observed: space %v tags %v, want 2 and 1", dur(EndpointPlacementSpace), dur(EndpointVotableTags))
 	}
 }

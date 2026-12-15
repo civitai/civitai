@@ -236,7 +236,7 @@ func (s *Server) countTRPCEntry(endpoint string, h http.Handler) http.Handler {
 			s.Metrics.TRPCEntry.WithLabelValues(endpoint, entry, session).Inc()
 		}
 		if batchServed && s.ServeTRPCBatch && batched(r.URL) {
-			s.ServeTRPCBatchHTTP(w, r)
+			s.serveBatchPath(w, r, false)
 			return
 		}
 		h.ServeHTTP(w, r)
