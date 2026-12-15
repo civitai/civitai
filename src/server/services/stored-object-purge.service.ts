@@ -269,6 +269,8 @@ export async function purgeStoredObject({
     if (!deletedHere) return { outcome: 'marked', reason: 'no-record' };
     const blocking = await readBlocking({ fileId, url, otherFileIds: [], urls: [url] });
     if (blocking === 'held' || blocking === 'row-changed') return { outcome: blocking };
+    if (!(await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE)))
+      return { outcome: 'report-only', wouldDelete: [] };
     return { outcome: 'already-gone', locate: 'none' };
   }
   const object = locatedObject(located);
@@ -289,13 +291,12 @@ export async function purgeStoredObject({
   const lookup = await findObjects(places);
   if ('failed' in lookup) return { outcome: 'marked', reason: lookup.failed };
   const locate = object ? 'found' : 'none';
-  if (!lookup.found.length)
-    return dataPurged
-      ? { outcome: 'already-gone', locate }
-      : { outcome: 'marked', reason: 'object-not-found' };
+  if (!lookup.found.length && !dataPurged) return { outcome: 'marked', reason: 'object-not-found' };
 
+  // Off, nothing changes: no object deleted and no row dropped.
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE)))
     return { outcome: 'report-only', wouldDelete: lookup.found.map((f) => f.place) };
+  if (!lookup.found.length) return { outcome: 'already-gone', locate };
 
   // Right before deleting: the location and the holds again, since either may have changed mid-run.
   const again = await locateStoredObject(fileId);
@@ -312,11 +313,20 @@ export async function purgeStoredObject({
   return { outcome: 'purged', locate };
 }
 
+/** A url's key as written and percent-decoded: a store may hold the object under either. */
+const keyForms = (key: string) => {
+  try {
+    return [...new Set([key, decodeURIComponent(key)])];
+  } catch {
+    return [key];
+  }
+};
+
 /**
  * Whether a place a person reports deleting by hand, the place the resolver holds (`located`) and
  * the file's recorded address all hold no version and no delete marker. The entered key must be the
- * recorded key or one the resolver holds, since a moved file keeps its key; with no resolver answer
- * that key is also checked in every allowlisted bucket. `not-allowed` when any place is outside the
+ * recorded key (as written or decoded) or one the resolver holds, since a moved file keeps its key;
+ * with no resolver answer both forms are also checked in every allowlisted bucket. `not-allowed` when any place is outside the
  * delete allowlist; `not-checked` when a store could not answer.
  */
 export async function confirmPlacesEmpty(
@@ -328,7 +338,8 @@ export async function confirmPlacesEmpty(
   const recordedTarget = resolveModelFileDeleteTarget(url);
   const groups = candidatesFor(url, located);
   if (!groups || (located && !recordedTarget.ok)) return 'not-allowed';
-  const knownKeys = [recordedTarget.ok ? recordedTarget.key : null, located?.key, located?.altKey];
+  const recordedKeys = recordedTarget.ok ? keyForms(recordedTarget.key) : [];
+  const knownKeys = [...recordedKeys, located?.key, located?.altKey];
   if (!knownKeys.includes(entered.key)) return 'key-mismatch';
 
   const places: StoredObject[] = [entered];
@@ -338,8 +349,9 @@ export async function confirmPlacesEmpty(
   groups.flat().forEach(add);
   if (!located) {
     const buckets = modelFileBucketsByStore();
-    for (const backend of ['b2', 'default'] as const)
-      for (const bucket of buckets[backend]) add({ backend, bucket, key: entered.key });
+    for (const key of [...new Set([entered.key, ...recordedKeys])])
+      for (const backend of ['b2', 'default'] as const)
+        for (const bucket of buckets[backend]) add({ backend, bucket, key });
   }
   const lookup = await findObjects(places.map((p) => [p]));
   if ('failed' in lookup) return 'not-checked';

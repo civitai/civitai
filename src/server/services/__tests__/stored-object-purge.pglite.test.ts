@@ -612,6 +612,29 @@ describe('processDeletedFiles', () => {
     expect((await fileRow(1)).metadata).not.toHaveProperty('heldAsOf');
   });
 
+  it('drops no purged-flagged row while deletes are off', async () => {
+    flags.delete = false;
+    await h.pg.query('UPDATE "ModelFile" SET "dataPurged" = true WHERE id = 1');
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
+
+    expect((await run()).counts).toEqual({ 'report-only': 1 });
+    expect(await fileRow(1)).toBeDefined();
+    expect(resolver.deregistered).toEqual([]);
+  });
+
+  it('keeps a row it purged that the resolver lost track of while deletes are off', async () => {
+    flags.delete = false;
+    await h.pg.query('UPDATE "ModelFile" SET "dataPurged" = true WHERE id = 1');
+    await setMetadata(1, {
+      purgeSkippedAt: '2026-01-01T00:00:00.000Z',
+      purgeSkipReason: 'deregister-failed',
+      purgeAttempts: 1,
+    });
+
+    expect((await run()).counts).toEqual({ 'report-only': 1 });
+    expect(await fileRow(1)).toBeDefined();
+  });
+
   it('keeps a purged-flagged row the resolver has no record of, for a person', async () => {
     await h.pg.query('UPDATE "ModelFile" SET "dataPurged" = true WHERE id = 1');
 
@@ -702,17 +725,69 @@ describe('processDeletedFiles', () => {
     );
   });
 
+  it("keeps the alert within Discord's embed limit however many rows need a person", () => {
+    const ids = Array.from({ length: 1200 }, (_, i) => 1_000_000 + i);
+    const text = alertText({
+      counts: { 'marked:object-not-found': 1200 },
+      needsPerson: ids,
+      needsLocateOverdue: 0,
+    } as Parameters<typeof alertText>[0]);
+
+    expect(text.length).toBeLessThanOrEqual(4096);
+    expect(text).toContain('marked:object-not-found: 1200');
+    expect(text).toMatch(/and 1150 more$/);
+  });
+
   describe('a file a person reports deleting by hand', () => {
     const entered = () => ({ backend: 'b2', bucket: B2(), key: 'abc.zip' });
     beforeEach(() => h.pg.query('UPDATE "ModelFile" SET url = $1 WHERE id = 1', [SETTLED_URL]));
 
-    it('drops the row once the entered place is empty, with both switches off', async () => {
-      flags.locate = false;
+    it('drops the row once the entered place is empty, with the delete switch off', async () => {
       flags.delete = false;
       await setMetadata(1, { confirmDeleted: entered() });
 
       expect((await run()).counts).toEqual({ 'confirm:dropped': 1 });
       expect(await fileRow(1)).toBeUndefined();
+    });
+
+    it('keeps the row and its resolver entry while the lookup is off', async () => {
+      flags.locate = false;
+      await setMetadata(1, { confirmDeleted: entered() });
+
+      expect((await run()).counts).toEqual({ 'confirm:not-checked': 1 });
+      expect(await fileRow(1)).toBeDefined();
+      expect(resolver.deregistered).toEqual([]);
+    });
+
+    it('keeps the row while the decoded form of its key is still stored', async () => {
+      await h.pg.query('UPDATE "ModelFile" SET url = $1 WHERE id = 1', [
+        `https://${SETTLED}.r2.test/a%20b.zip`,
+      ]);
+      await setMetadata(1, { confirmDeleted: { ...entered(), key: 'a%20b.zip' } });
+      b2.putVersion('a b.zip');
+
+      expect((await run()).counts).toEqual({ 'confirm:not-empty': 1 });
+      expect(await fileRow(1)).toBeDefined();
+    });
+
+    it('keeps the row, for a person, when a live file uses the same object', async () => {
+      await seedFile(2, null, 11, SETTLED_URL);
+      await setMetadata(1, { confirmDeleted: entered() });
+
+      const state = await run();
+
+      expect(state.counts).toEqual({ 'confirm:shared': 1 });
+      expect(state.needsPerson).toEqual([1]);
+      expect(await fileRow(1)).toBeDefined();
+    });
+
+    it('clears the hold note when the resolver entry cannot be removed', async () => {
+      resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
+      resolver.deregisterDown = true;
+      await setMetadata(1, { confirmDeleted: entered(), heldAsOf: '2026-01-01T00:00:00.000Z' });
+
+      expect((await run()).counts).toEqual({ 'confirm:deregister-failed': 1 });
+      expect((await fileRow(1)).metadata).not.toHaveProperty('heldAsOf');
     });
 
     it('keeps the row while the entered place still holds a version or a marker', async () => {
@@ -758,19 +833,9 @@ describe('processDeletedFiles', () => {
     });
 
     it('keeps the row when the entered key is not the recorded key', async () => {
-      flags.locate = false;
       await setMetadata(1, { confirmDeleted: { ...entered(), key: 'abd.zip' } });
 
       expect((await run()).counts).toEqual({ 'confirm:key-mismatch': 1 });
-      expect(await fileRow(1)).toBeDefined();
-    });
-
-    it('keeps the row when the key is still in a bucket other than the one entered', async () => {
-      flags.locate = false;
-      await setMetadata(1, { confirmDeleted: entered() });
-      r2.put('civitai-prod', 'abc.zip');
-
-      expect((await run()).counts).toEqual({ 'confirm:not-empty': 1 });
       expect(await fileRow(1)).toBeDefined();
     });
 

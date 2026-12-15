@@ -111,8 +111,11 @@ describe('retry', () => {
     ]);
   });
 
-  it('clears the mark on a row of any type', async () => {
-    await seed(1, 31, 'Model', mark('version-remains'));
+  it('clears the mark and any hold note on a row of any type', async () => {
+    await seed(1, 31, 'Model', {
+      ...mark('version-remains'),
+      heldAsOf: '2026-01-01T00:00:00.000Z',
+    });
 
     expect(await retryPurge(MOD, { fileId: 1 })).toBe(1);
     expect(await metadataOf(1)).toEqual({});

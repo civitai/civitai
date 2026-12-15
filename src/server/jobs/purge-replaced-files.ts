@@ -264,6 +264,11 @@ const clearNeedsLocateMarks = () => dbWrite.$executeRaw`
   SET metadata = metadata - 'purgeSkippedAt' - 'purgeSkipReason' - 'purgeAttempts'
   WHERE "deletedAt" IS NOT NULL AND metadata ->> 'purgeSkipReason' = 'needs-locate'`;
 
+const noteConfirm = (id: number, reason: string) =>
+  mergeMetadata(id, {
+    lastPurgeReport: { at: new Date().toISOString(), outcome: 'confirm', reason },
+  });
+
 type ConfirmRow = {
   id: number;
   url: string;
@@ -294,21 +299,20 @@ async function confirmDeletedRows(state: RunState) {
     state.checkIfCanceled();
     if (Date.now() >= state.deadline) return count(state, 'stopped:budget');
     const entered = enteredPlace(row.entered);
+    // Without the lookup, a place only the resolver knows would go unchecked.
     const located = (await isFlipt(FLIPT_FEATURE_FLAGS.STORAGE_RESOLVER_LOCATE))
       ? await locateStoredObject(row.id)
       : null;
     const object = located?.status === 'found' ? located.object : null;
     const check =
-      located?.status === 'failed'
+      !located || located.status === 'failed'
         ? 'not-checked'
         : !entered
         ? 'not-allowed'
         : await confirmPlacesEmpty(row.url, entered, object);
     if (check !== 'empty') {
       count(state, `confirm:${check}`);
-      await mergeMetadata(row.id, {
-        lastPurgeReport: { at: new Date().toISOString(), outcome: 'confirm', reason: check },
-      });
+      await noteConfirm(row.id, check);
       continue;
     }
     const blocking = await readBlocking({
@@ -326,11 +330,18 @@ async function confirmDeletedRows(state: RunState) {
       await mergeMetadata(row.id, { heldAsOf: new Date().toISOString() });
       continue;
     }
-    // With the lookup off there is no telling a missing record from a failed deregister.
+    // Another live file uses the object the person deleted: that file needs a person now.
+    if (blocking === 'shared') {
+      count(state, 'confirm:shared');
+      await noteConfirm(row.id, 'shared');
+      state.needsPerson.push(row.id);
+      continue;
+    }
     const result =
-      located?.status === 'none' ? { deleted: 1 } : await deregisterFileLocationsByFile([row.id]);
-    if (!result || (located?.status === 'found' && result.deleted < 1)) {
+      located.status === 'none' ? { deleted: 1 } : await deregisterFileLocationsByFile([row.id]);
+    if (!result || result.deleted < 1) {
       count(state, 'confirm:deregister-failed');
+      await noteConfirm(row.id, 'deregister-failed');
       continue;
     }
     count(state, (await deleteDueRow(row)) ? 'confirm:dropped' : 'row-changed');
@@ -363,6 +374,9 @@ export async function processDeletedFiles({
   return state;
 }
 
+// Discord rejects an embed description over 4096 characters, and with it the whole alert.
+const NEEDS_PERSON_LISTED = 50;
+
 export function alertText({ counts, needsPerson, needsLocateOverdue }: RunState) {
   const lines = Object.entries(counts)
     .sort(([a], [b]) => a.localeCompare(b))
@@ -371,7 +385,13 @@ export function alertText({ counts, needsPerson, needsLocateOverdue }: RunState)
     lines.push(
       `${needsLocateOverdue} file(s) waiting for the storage lookup more than ${NEEDS_LOCATE_OVERDUE_DAYS} days past due`
     );
-  if (needsPerson.length) lines.push(`Needs a person: ${needsPerson.join(', ')}`);
+  if (needsPerson.length) {
+    const more = needsPerson.length - NEEDS_PERSON_LISTED;
+    lines.push(
+      `Needs a person: ${needsPerson.slice(0, NEEDS_PERSON_LISTED).join(', ')}` +
+        (more > 0 ? ` and ${more} more` : '')
+    );
+  }
   return lines.join('\n');
 }
 

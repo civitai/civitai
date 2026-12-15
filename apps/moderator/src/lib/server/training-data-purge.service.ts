@@ -53,7 +53,7 @@ export async function exportDueTrainingFiles() {
   return rows;
 }
 
-const clearMark = sql`metadata - 'purgeSkippedAt' - 'purgeSkipReason' - 'purgeAttempts' - 'confirmDeleted'`;
+const clearMark = sql`metadata - 'purgeSkippedAt' - 'purgeSkipReason' - 'purgeAttempts' - 'confirmDeleted' - 'heldAsOf'`;
 
 /**
  * Clears one row's mark or hand confirmation, or every due row's mark with `reason`, so the next run
@@ -85,7 +85,8 @@ export type StoredPlace = { backend: 'b2' | 'default'; bucket: string; key: stri
 
 /**
  * Records that a person deleted the object by hand at `place`. The next purge run checks that place
- * and the recorded address before it drops the row. Any due row is accepted, marked or not.
+ * and the recorded address before it drops the row. Any due Training Data row is accepted, marked or
+ * not.
  */
 export async function confirmDeletedByHand(
   userId: number,
