@@ -234,6 +234,10 @@ mode (decided 2026-11-06).
 
   Community turbo merges under these families need a review pass, not this statement.
 
+  Until it runs, these five builds are not gate targets (`UNGATEABLE_BASE_MODELS` in
+  `src/shared/generation/gates.ts`): a submit selects the label its checkpoint carries, so a rule
+  on a build would match nothing. After it, delete that list.
+
 - **Pending SQL, not written yet: per-version sampling.** The versions the graphs give their own
   sliders by id that are not few-step builds (Boogu Edit, HiDream-O1 Full and Dev, the Krea 2 API
   versions) get `ModelVersion.settings.sampling` (design doc, decision 6) before the graph
@@ -543,7 +547,9 @@ server).
   rules and generator messages with no `baseModels` (saved before them, or a skill rule on an ecosystem) and for the self-hosted list a server of the previous release
   sends (`selfHostedDisabledBaseModelsOf`), and `presetSurfaceOf` for every preset row
   (its `ecosystem` first), and the preset service's `rootOf` (`getRootEcosystem`) for settings-only
-  preset visibility.
+  preset visibility. The one place they are written is `withLegacyEcosystem`, for the previous
+  release, which reads only `ecosystem`: it adds the base model's key to submits, price checks,
+  stored params and preset values. Drop it with the cleanup PR.
 - Gate rules target base models (`GateRule.baseModels`; decided 2026-11-10, base models rather
   than surfaces, so a rule on one Flux.2 Klein build leaves the others open). An older rule's
   `ecosystems` are read as every base model of each, so no rewrite is needed; the moderator
@@ -740,7 +746,7 @@ Done when all of these hold, and the catalogue's data rules (`rules.test.ts`) pa
 1. `packages/civitai-shared/src/basemodel.constants.ts` and its shim
    `src/shared/constants/basemodel.constants.ts` are deleted, with `basemodel2.test.ts`, and
    `basemodel2/` is renamed `basemodel/`.
-2. `git grep -nE "settings\.turbo|turboLora|getEcosystemTurboSettings|versions\.turbo|baseModelLicenses|baseLicenses|civitaiLicenseAgreements|getEcosystemByAirSegment|ecosystemGroups"`
+2. `git grep -nE "UNGATEABLE_BASE_MODELS|FEW_STEP_BUILDS|withLegacyEcosystem|settings\.turbo|turboLora|getEcosystemTurboSettings|versions\.turbo|baseModelLicenses|baseLicenses|civitaiLicenseAgreements|getEcosystemByAirSegment|ecosystemGroups"`
    over `src apps packages .claude/skills` finds nothing.
 3. The step 1 and 4 SQL has run: on prod no `ModelVersion.settings` has a `turbo` key. Step 5's
    migration has run, and no `GenerationPreset` has a null `surface`.

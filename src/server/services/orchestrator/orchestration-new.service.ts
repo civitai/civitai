@@ -161,7 +161,11 @@ import { createAvatarSteps, expandAvatarData } from './form-graph/avatar.handler
 import { substitutionsFromNotes } from '~/shared/generation/model-substitution';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
-import { normalizeSelection, storedComputedKeys } from '~/shared/form-graph/generation/base-model';
+import {
+  normalizeSelection,
+  storedComputedKeys,
+  withLegacyEcosystem,
+} from '~/shared/form-graph/generation/base-model';
 import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
 import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
 import { resourcesToImageMetadataResources, withImageMetadata } from './step-image-metadata';
@@ -1500,6 +1504,7 @@ export async function createWorkflowStepsFromGraph({
       if (key in params) delete params[key];
     }
   }
+  stepMetadata.params = withLegacyEcosystem(stepMetadata.params as Record<string, unknown>);
 
   const needsSourceMetadata = workflowConfigByKey.get(data.workflow)?.enhancement === true;
 
@@ -1868,6 +1873,7 @@ function buildVariantStepMetadata(
       if (key in params) delete params[key];
     }
   }
+  meta.params = withLegacyEcosystem(meta.params);
   return meta;
 }
 

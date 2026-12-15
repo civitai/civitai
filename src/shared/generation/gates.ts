@@ -265,6 +265,18 @@ export function legacyEcosystemsOf(baseModels: string[]): string[] {
 }
 
 /**
+ * Few-step builds whose checkpoints still carry their source's label, so a rule naming the build
+ * matches nothing. Delete once step 4's relabel runs (docs/catalogue-integration-plan.md).
+ */
+export const UNGATEABLE_BASE_MODELS: ReadonlySet<string> = new Set([
+  'Anima Turbo',
+  'Ernie Turbo',
+  'Boogu Turbo',
+  'Lens Turbo',
+  'MageFlow Turbo',
+]);
+
+/**
  * The self-hosted base models a config disables. A server of the release before base models sends
  * only their ecosystem keys.
  */

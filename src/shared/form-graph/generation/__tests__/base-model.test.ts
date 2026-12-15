@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ecosystemById } from '~/shared/constants/basemodel.constants';
 import { getEcosystemsForWorkflow, workflowOptions } from '~/shared/generation/config/workflows';
 import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
-import { normalizeSelection } from '../base-model';
+import { getGeneratingBaseModels, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { normalizeSelection, withLegacyEcosystem } from '../base-model';
 
 describe('older params naming an ecosystem key', () => {
   // Stored params, presets and links name the old ecosystem key: each one a workflow offered must
@@ -39,5 +40,31 @@ describe('normalizeSelection', () => {
       baseModel: 'Flux.1 D',
     });
     expect(normalizeSelection({ baseModel: 'SD1' })).toEqual({ baseModel: 'SD 1.5' });
+  });
+});
+
+describe('withLegacyEcosystem', () => {
+  // The release before base models reads only `ecosystem`: from stored params and presets, and in
+  // submits that reach its servers mid-deploy.
+  const generating = (['image', 'video', 'audio', 'model3d'] as const).flatMap((t) =>
+    getGeneratingBaseModels(t)
+  );
+
+  it("names an ecosystem key on the base model's own surface, and reads back unchanged", () => {
+    const broken = generating.filter((baseModel) => {
+      const written = withLegacyEcosystem({ baseModel });
+      const legacy = normalizeSelection({ ecosystem: written.ecosystem }).baseModel;
+      return (
+        typeof written.ecosystem !== 'string' ||
+        getSurfaceKeyFor(legacy) !== getSurfaceKeyFor(baseModel) ||
+        normalizeSelection(written).baseModel !== baseModel
+      );
+    });
+    expect(broken).toEqual([]);
+  });
+
+  it("names a split family's own key", () => {
+    expect(withLegacyEcosystem({ baseModel: 'Flux.2 Klein 9B' }).ecosystem).toBe('Flux2Klein_9B');
+    expect(withLegacyEcosystem({ baseModel: 'Kling' }).ecosystem).toBe('Kling');
   });
 });
