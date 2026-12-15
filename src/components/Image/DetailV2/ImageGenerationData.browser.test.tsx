@@ -94,11 +94,9 @@ async function settle() {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-// Reported 2026-09-22 (Freshdesk 73048, ClickUp 868m9eb7m): "You have to be
-// precisely spot on to copy the gen data and not accidentally hide the
-// section." COPY ALL is a text link inside the row that toggles the fold, so a
-// near miss collapsed the panel — and the fold is stored per section, not per
-// image, so one slip follows the reader onto every image they open next.
+// Regression for #5105: COPY ALL is a text link inside the row that toggles the
+// fold, so a near miss collapses the panel — and the fold is stored per section,
+// not per image, so one slip follows the reader onto every image they open next.
 describe('COPY ALL in the collapsible Generation data header', () => {
   test('a click that misses it by a few pixels does not collapse the section', async () => {
     await renderPanel();

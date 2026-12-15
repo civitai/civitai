@@ -58,7 +58,7 @@ export default function ImageDetailModal({
   });
 
   // A lazy gallery card seeds the post's FIRST SLICE, not the post. Grow it here, or
-  // everything past the slice is unreachable from a gallery click (ClickUp 868kxypd0).
+  // everything past the slice is unreachable from a gallery click (fixed in #4479).
   const { images: seededImages } = usePostImagesWithTail({
     seed: images ?? [],
     postId: postTail?.postId,
