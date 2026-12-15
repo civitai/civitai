@@ -150,6 +150,7 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
         ref={ref}
         scope="civbot"
         layout="compact"
+        tool-calls="details"
         placeholder="Ask anything about Civitai, or for a picture, a video, a song…"
         className={classes.chat}
       />
