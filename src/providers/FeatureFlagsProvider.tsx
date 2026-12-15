@@ -39,6 +39,7 @@ export {
   useFeatureFlagsReady,
   useOptionalFeatureFlags,
 } from '~/providers/FeatureFlagsContext';
+import { isRequestsPaused } from '~/utils/trpc-requests-paused';
 export type { UseFeatureFlagsReturn } from '~/providers/FeatureFlagsContext';
 
 /** The viewer's flags when they arrive after mount (a shell page's page data). */
@@ -75,7 +76,7 @@ export const FeatureFlagsProvider = ({
     // session on one transient failure. Retry a couple of times, and while the
     // query is errored re-enable the (globally disabled) focus refetch so a
     // later tab-in self-heals instead of staying wedged.
-    retry: 2,
+    retry: (count, error) => !isRequestsPaused(error) && count < 2,
     refetchOnWindowFocus: (query) => query.state.status === 'error',
     enabled: !!session.data,
     initialData: userFlags,

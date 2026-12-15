@@ -31,6 +31,7 @@ import {
   showSuccessNotification,
 } from '~/utils/notifications';
 import { queryClient, trpc } from '~/utils/trpc';
+import { isRequestsPaused } from '~/utils/trpc-requests-paused';
 
 type PlayerUpdateStatsPayload = {
   action: NewOrderSignalActions.UpdateStats | NewOrderSignalActions.Reset;
@@ -221,7 +222,7 @@ export const useJoinKnightsNewOrder = () => {
     error: playerError,
   } = trpc.games.newOrder.getPlayer.useQuery(undefined, {
     enabled: joined,
-    retry: 1,
+    retry: (count, error) => !isRequestsPaused(error) && count < 1,
   });
   // v5: query onError removed — react to load failures via effect.
   useEffect(() => {

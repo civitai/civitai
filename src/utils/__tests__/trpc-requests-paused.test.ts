@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as MantineNotifications from '@mantine/notifications';
-import { queryClient, trpcVanilla } from '~/utils/trpc';
+import { queryClient, setTrpcBatchingEnabled, trpcVanilla } from '~/utils/trpc';
 import { REQUESTS_PAUSED_MESSAGE, showErrorNotification } from '~/utils/notifications';
 
 const showNotification = vi.hoisted(() => vi.fn());
@@ -18,15 +18,30 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   queryClient.clear();
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  // Close what was shown, as Mantine would, so the next test can show the notice again.
+  for (const [notification] of showNotification.mock.calls) notification.onClose?.(notification);
+  setTrpcBatchingEnabled(false);
+  window.isAuthed = undefined;
+  vi.unstubAllGlobals();
+});
+
+const htmlTooManyRequests = async () =>
+  new Response('<html><body>Too many requests</body></html>', {
+    status: 429,
+    headers: { 'content-type': 'text/html' },
+  });
 
 /** Five queries at once, each toasting its error the way callers do. */
-async function failFiveQueries() {
+async function failFiveQueries(
+  query: (n: number) => Promise<unknown> = (n) =>
+    trpcVanilla.user.getCreator.query({ username: `u${n}` })
+) {
   const results = await Promise.allSettled(
     [1, 2, 3, 4, 5].map((n) =>
       queryClient.fetchQuery({
         queryKey: ['paused-test', n],
-        queryFn: () => trpcVanilla.user.getCreator.query({ username: `u${n}` }),
+        queryFn: () => query(n),
       })
     )
   );
@@ -39,17 +54,25 @@ async function failFiveQueries() {
 
 describe('a 429 from the request limit in front of the site', () => {
   it('shows one notice for many failed calls and retries none of them', async () => {
-    fetchMock.mockImplementation(
-      async () =>
-        new Response('<html><body>Too many requests</body></html>', {
-          status: 429,
-          headers: { 'content-type': 'text/html' },
-        })
-    );
+    fetchMock.mockImplementation(htmlTooManyRequests);
 
     await failFiveQueries();
 
     expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(showNotification).toHaveBeenCalledTimes(1);
+    expect(showNotification.mock.calls[0][0].message).toBe(REQUESTS_PAUSED_MESSAGE);
+  });
+
+  it('shows one notice when the calls went out batched', async () => {
+    setTrpcBatchingEnabled(true);
+    window.isAuthed = true;
+    fetchMock.mockImplementation(htmlTooManyRequests);
+
+    // A batchable procedure: `user.getCreator` is edge-cacheable, so it never batches.
+    await failFiveQueries(() => trpcVanilla.user.getSettings.query());
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain('batch=1');
     expect(showNotification).toHaveBeenCalledTimes(1);
     expect(showNotification.mock.calls[0][0].message).toBe(REQUESTS_PAUSED_MESSAGE);
   });

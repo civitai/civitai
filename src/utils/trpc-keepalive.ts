@@ -3,6 +3,7 @@ import type { AppRouter } from '~/server/routers';
 import { clientTransformer } from '~/shared/utils/trpc-union-transformer';
 import { pageRouteHeaders } from '~/utils/page-route-header';
 import { trpcClientHeaders } from '~/utils/trpc-client-headers';
+import { withRequestsPausedCheck } from '~/utils/trpc-requests-paused';
 
 /**
  * A mutation client whose requests SURVIVE THE PAGE UNLOADING: every request is sent with
@@ -23,8 +24,9 @@ export const trpcKeepalive: CreateTRPCClient<AppRouter> = createTRPCClient<AppRo
       url: '/api/trpc',
       headers: () => ({ ...trpcClientHeaders, ...pageRouteHeaders() }),
       // Read `globalThis.fetch` per call (not captured at module init) so a test can stub it.
-      fetch: (input, init) =>
-        globalThis.fetch(input, { ...(init as RequestInit), keepalive: true }),
+      fetch: withRequestsPausedCheck((input, init) =>
+        globalThis.fetch(input, { ...(init as RequestInit), keepalive: true })
+      ),
     }),
   ],
 });
