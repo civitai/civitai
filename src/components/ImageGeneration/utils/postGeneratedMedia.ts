@@ -76,7 +76,7 @@ export async function postGeneratedMedia({
     await router.replace(
       {
         pathname: '/posts/[postId]/edit',
-        query: { postId: router.query.postId, src: GENERATOR_TRANSMITTER_KEY },
+        query: { ...router.query, src: GENERATOR_TRANSMITTER_KEY },
       },
       undefined,
       { shallow: true }

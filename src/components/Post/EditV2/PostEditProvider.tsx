@@ -19,19 +19,6 @@ import type { Debouncer } from '~/utils/debouncer';
 import { trpc } from '~/utils/trpc';
 import { isDefined } from '~/utils/type-guards';
 
-const replacerFunc = () => {
-  const visited = new WeakSet();
-  return (key: string, value: unknown) => {
-    if (typeof value === 'object' && value !== null) {
-      if (visited.has(value)) {
-        return;
-      }
-      visited.add(value);
-    }
-    return value;
-  };
-};
-
 // #region [types]
 type ExtendedParams = {
   postTitle?: string;
@@ -202,7 +189,15 @@ export function usePostEditParams() {
 export function PostEditProvider({ post, params = {}, children, ...extendedParams }: Props) {
   const queryUtils = trpc.useUtils();
   const [store] = useState(() => createContextStore(post));
-  const stringDependencies = JSON.stringify({ ...params, ...extendedParams }, replacerFunc());
+  // Keyed on data only: `confirmTitle` is JSX and `afterPublish` a function, and stringifying an
+  // element walks React's internals in dev. Those two keep the value they had at the last recompute.
+  const { postTitle, confirmPublish, confirmMessage } = extendedParams;
+  const stringDependencies = JSON.stringify({
+    ...params,
+    postTitle,
+    confirmPublish,
+    confirmMessage,
+  });
 
   const mergedParams = useMemo(() => {
     return {

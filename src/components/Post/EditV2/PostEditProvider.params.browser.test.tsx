@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
@@ -36,5 +37,20 @@ describe('PostEditProvider params', () => {
       </PostEditProvider>
     );
     await expect.element(page.getByText('src=generator continues=29')).toBeVisible();
+  });
+
+  test('a JSX confirm title does not put React state into the params key', async () => {
+    // In dev an element carries the fiber that made it; stringifying it walks that component's
+    // state, and a BigInt there throws in render and takes the model wizard's post step down.
+    function WizardStep() {
+      const [count] = useState(BigInt(1));
+      return (
+        <PostEditProvider params={{ continues: 29 }} confirmTitle={<b>{`Publish ${count}`}</b>}>
+          <Src />
+        </PostEditProvider>
+      );
+    }
+    await renderWithProviders(<WizardStep />);
+    await expect.element(page.getByText('src=none continues=29')).toBeVisible();
   });
 });
