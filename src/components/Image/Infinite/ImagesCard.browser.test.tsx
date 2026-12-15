@@ -509,7 +509,8 @@ describe('an upload whose scan failed', () => {
         </div>
       </IntersectionObserverProvider>
     );
-  const openPost = () => card().querySelector<HTMLAnchorElement>('a[href="/posts/55/edit"]');
+  const whatHappened = () =>
+    [...card().querySelectorAll('button')].find((b) => b.textContent === 'What happened?');
 
   test('tells its owner a permanent failure cannot be fixed by waiting', async () => {
     renderFailed({ scanFailure: 'permanent' });
@@ -517,7 +518,7 @@ describe('an upload whose scan failed', () => {
       expect(card().textContent).toContain("can't be scanned. Only you can see it.")
     );
     expect(card().textContent).not.toContain("couldn't finish scanning");
-    expect(openPost()?.textContent).toBe('Open post to delete it');
+    expect(whatHappened()).toBeDefined();
   });
 
   // No `scanFailure` (Error reached outside the endpoint) reads as unfinished.
@@ -526,7 +527,7 @@ describe('an upload whose scan failed', () => {
     await vi.waitFor(() => expect(card().textContent).toContain("couldn't finish scanning"));
     expect(card().textContent).not.toContain('retrying');
     expect(card().textContent).not.toContain("can't be scanned. Only you can see it.");
-    expect(openPost()?.textContent).toBe('Open post to delete it');
+    expect(whatHappened()).toBeDefined();
   });
 
   test('says nothing to anyone else', async () => {
@@ -534,7 +535,7 @@ describe('an upload whose scan failed', () => {
     await vi.waitFor(() => expect(card()).not.toBeNull());
     await act(async () => undefined);
     expect(card().textContent).not.toContain('Scan failed');
-    expect(openPost()).toBeNull();
+    expect(whatHappened()).toBeUndefined();
   });
 
   test("says nothing on the owner's own scanned card", async () => {
@@ -542,6 +543,6 @@ describe('an upload whose scan failed', () => {
     await vi.waitFor(() => expect(card()).not.toBeNull());
     await act(async () => undefined);
     expect(card().textContent).not.toContain('Scan failed');
-    expect(openPost()).toBeNull();
+    expect(whatHappened()).toBeUndefined();
   });
 });

@@ -129,6 +129,7 @@ import {
   blockedMediaListConditions,
   ownerCsamMarkedColumnSql,
   type ScanFailureKind,
+  type ScanFailureReason,
 } from '~/server/common/image-visibility';
 import {
   BLOCKED_IMAGE_DELETE_QUEUE,
@@ -2963,6 +2964,7 @@ export type ImagesInfiniteModel = AsyncReturnType<typeof getAllImages>['items'][
   turfPlacedAt?: Date;
   /** Only on `image.getOwnScanFailures` items. */
   scanFailure?: ScanFailureKind;
+  scanReason?: ScanFailureReason;
 };
 
 // Per-call ceiling for the image-feed raw query. The `civitai` postgres role

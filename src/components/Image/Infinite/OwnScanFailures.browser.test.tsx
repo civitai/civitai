@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import {
   OwnScanFailuresSummary,
+  ScanFailedAlert,
   useOwnScanFailures,
 } from '~/components/Image/Infinite/OwnScanFailures';
+import type { ScanFailureReason } from '~/server/common/image-visibility';
 import { MediaType } from '~/shared/utils/prisma/enums';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
@@ -95,5 +97,83 @@ describe('useOwnScanFailures', () => {
     await vi.waitFor(() => expect(shownIds()).toEqual([...PINNED_IDS, ...REST_IDS]));
     // The loaded pages stay cached across the collapse.
     expect(requests).toHaveLength(2);
+  });
+});
+
+describe('What happened?', () => {
+  const OWNER = { id: 1 };
+  let calls: [string, unknown][] = [];
+  beforeEach(() => {
+    calls = [];
+  });
+
+  const failedAnswer = (scanReason: ScanFailureReason) => (path: string, input: unknown) => {
+    calls.push([path, input]);
+    if (path === 'image.getOwnScanFailures')
+      return {
+        items: [{ id: 40, ingestion: 'Error', postId: 55, scanReason, user: OWNER }],
+        nextCursor: undefined,
+        count: 1,
+      };
+    if (path === 'image.rescanOwnScanFailure') return null;
+    return undefined;
+  };
+
+  function FailedCards() {
+    const { images } = useOwnScanFailures({ type: MediaType.image, enabled: true });
+    return (
+      <ul>
+        {images.map((image) => (
+          <li key={image.id} data-ingestion={image.ingestion} className="relative size-64">
+            <ScanFailedAlert image={image} />
+          </li>
+        ))}
+      </ul>
+    );
+  }
+
+  const renderFailed = (scanReason: ScanFailureReason) =>
+    renderWithProviders(
+      <ScriptedTrpcNetwork answer={failedAnswer(scanReason)} staleTime={Infinity}>
+        <FailedCards />
+      </ScriptedTrpcNetwork>
+    );
+
+  test('explains an unreadable file, warns the same file fails again, and offers both ways out', async () => {
+    renderFailed('unreadable');
+
+    await page.getByRole('button', { name: 'What happened?' }).click();
+
+    await expect.element(page.getByText("We couldn't read this file")).toBeVisible();
+    await expect
+      .element(
+        page.getByText('Uploading the same file again will fail the same way.', { exact: false })
+      )
+      .toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Rescan' })).toBeVisible();
+    await expect
+      .element(page.getByRole('link', { name: 'Open post' }))
+      .toHaveAttribute('href', '/posts/55/edit');
+  });
+
+  test('blames a temporary failure on the scanner, with no re-upload warning', async () => {
+    renderFailed('temporary');
+
+    await page.getByRole('button', { name: 'What happened?' }).click();
+
+    await expect.element(page.getByText('Our scanner had a temporary problem')).toBeVisible();
+    expect(document.body.textContent).not.toContain('Uploading the same file again');
+  });
+
+  test('Rescan sends that upload and shows it as analyzing', async () => {
+    renderFailed('temporary');
+    await page.getByRole('button', { name: 'What happened?' }).click();
+
+    await page.getByRole('button', { name: 'Rescan' }).click();
+
+    await vi.waitFor(() =>
+      expect(calls).toContainEqual(['image.rescanOwnScanFailure', { id: 40 }])
+    );
+    await vi.waitFor(() => expect(document.querySelector('li')?.dataset.ingestion).toBe('Pending'));
   });
 });

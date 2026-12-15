@@ -1,6 +1,16 @@
 import type { DB } from '@civitai/db-schema/kysely';
 import type { Kysely } from 'kysely';
-import { scanFailureKind } from '~/server/common/image-visibility';
+import {
+  hasPermanentScanFailure,
+  scanFailureKind,
+  type ScanFailureReason,
+} from '~/server/common/image-visibility';
+import { rescanOwnImage } from '~/server/services/article.service';
+import {
+  effectiveScanFailureClass,
+  ImageScanFailureClass,
+  SCAN_NO_RESULT_REASON,
+} from '~/server/services/image-scan-failure';
 import { ImageIngestionStatus, type MediaType } from '~/shared/utils/prisma/enums';
 
 /**
@@ -44,8 +54,43 @@ export async function getOwnScanFailurePage(
 
   const page = rows.slice(0, limit);
   return {
-    items: page.map(({ id, scanJobs }) => ({ id, scanFailure: scanFailureKind(scanJobs) })),
+    items: page.map(({ id, scanJobs }) => ({
+      id,
+      scanFailure: scanFailureKind(scanJobs),
+      scanReason: scanFailureReason(scanJobs),
+    })),
     nextCursor: rows.length > limit ? page[page.length - 1].id : undefined,
     count,
   };
 }
+
+/** The owner-facing cause of a failed scan, from its stored failure; never the orchestrator's text. */
+export function scanFailureReason(scanJobs: unknown): ScanFailureReason {
+  if (hasPermanentScanFailure(scanJobs)) return 'unreadable';
+  const { error, lastFailure } = (scanJobs ?? {}) as { error?: unknown; lastFailure?: unknown };
+  const failure = (error ?? lastFailure) as
+    | { failureClass?: string; failureType?: string; reason?: string }
+    | null
+    | undefined;
+  if (!failure || typeof failure !== 'object') return 'unknown';
+  if (failure.failureType === 'no-result' || failure.reason === SCAN_NO_RESULT_REASON)
+    return 'no-result';
+  switch (effectiveScanFailureClass(failure.failureClass, failure.reason)) {
+    case ImageScanFailureClass.Permanent:
+      return 'unreadable';
+    case ImageScanFailureClass.Transient:
+      return 'temporary';
+    default:
+      return 'unknown';
+  }
+}
+
+/** The owner's rescan of their own media whose scan failed. */
+export const rescanOwnScanFailure = ({ id, userId }: { id: number; userId: number }) =>
+  rescanOwnImage({
+    imageId: id,
+    ownerId: userId,
+    onlyIngestion: ImageIngestionStatus.Error,
+    refusedMessage: "This upload can't be rescanned. Open its post to delete it.",
+    name: 'owner-rescan-failed-scan',
+  });

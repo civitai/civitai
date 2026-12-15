@@ -57,6 +57,7 @@ import type { MediaCredentialViewer } from '~/server/utils/image-media-visibilit
 import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
 import { getSongLyrics } from '~/server/services/track-lyrics.service';
 import { rescanImageById } from '~/server/services/image-rescan.service';
+import { rescanOwnScanFailure } from '~/server/services/image-scan-failures.service';
 import {
   middleware,
   guardedProcedure,
@@ -229,6 +230,11 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getOwnScanFailuresSchema)
     .query(getOwnScanFailuresHandler),
+  /** The caller's rescan of their own media whose scan failed. */
+  rescanOwnScanFailure: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(getByIdSchema)
+    .mutation(({ input, ctx }) => rescanOwnScanFailure({ id: input.id, userId: ctx.user.id })),
   getImagesForModelVersion: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)

@@ -1252,9 +1252,9 @@ export async function getOwnScanFailuresHandler({
   const byId = new Map(items.map((item) => [item.id, item]));
   return {
     ...page,
-    items: page.items.flatMap(({ id, scanFailure }) => {
+    items: page.items.flatMap(({ id, scanFailure, scanReason }) => {
       const item = byId.get(id);
-      return item ? [{ ...item, scanFailure }] : [];
+      return item ? [{ ...item, scanFailure, scanReason }] : [];
     }),
   };
 }

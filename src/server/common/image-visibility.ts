@@ -94,6 +94,8 @@ export const hasPermanentScanFailure = (scanJobs: unknown) => {
 
 /** What an owner is told about a failed scan: the raw `scanJobs` stays on the server. */
 export type ScanFailureKind = 'permanent' | 'retrying';
+/** Why an owner's scan failed, in the few causes they are told about. */
+export type ScanFailureReason = 'unreadable' | 'temporary' | 'no-result' | 'unknown';
 
 export const scanFailureKind = (scanJobs: unknown): ScanFailureKind =>
   hasPermanentScanFailure(scanJobs) ? 'permanent' : 'retrying';

@@ -1,9 +1,13 @@
-import { Alert, Button, Group, Text } from '@mantine/core';
+import { Alert, Button, Group, Stack, Text } from '@mantine/core';
+import { Popover } from '~/components/MantineOverlays';
 import { IconAlertTriangle } from '@tabler/icons-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { getQueryKey } from '@trpc/react-query';
 import clsx from 'clsx';
 import { useEffect, useState } from 'react';
 import { NextLink } from '~/components/NextLink/NextLink';
-import type { ScanFailureKind } from '~/server/common/image-visibility';
+import type { ScanFailureKind, ScanFailureReason } from '~/server/common/image-visibility';
+import { showErrorNotification } from '~/utils/notifications';
 import { ImageIngestionStatus, type MediaType } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 
@@ -20,12 +24,35 @@ export const SCAN_FAILED_CARD_COPY: Record<ScanFailureKind, string> = {
   retrying: "We couldn't finish scanning this. Only you can see it.",
 };
 
+/** What the owner is told about why the scan failed, and whether the same file will fail again. */
+const SCAN_REASON_COPY: Record<ScanFailureReason, { title: string; body: string; tip?: string }> = {
+  unreadable: {
+    title: "We couldn't read this file",
+    body: "It may be damaged, or saved in a format our scanner doesn't support.",
+    tip: 'Uploading the same file again will fail the same way. Re-export or convert it first.',
+  },
+  temporary: {
+    title: 'Our scanner had a temporary problem',
+    body: 'This was on our side, not your file. A rescan usually fixes it.',
+  },
+  'no-result': {
+    title: 'The scan never finished',
+    body: "Our scanner didn't send back a result. A rescan usually fixes it.",
+  },
+  unknown: {
+    title: 'Something went wrong while scanning',
+    body: 'A rescan may fix it.',
+  },
+};
+
 const PINNED_COUNT = 8;
 const PAGE_SIZE = 50;
 
 type ScanFailedImage = {
+  id: number;
   ingestion?: ImageIngestionStatus | null;
   scanFailure?: ScanFailureKind;
+  scanReason?: ScanFailureReason;
   postId?: number | null;
   user: { id: number };
 };
@@ -66,20 +93,83 @@ export function ScanFailedAlert({
       <Text size="xs" lineClamp={2}>
         {SCAN_FAILED_CARD_COPY[image.scanFailure ?? 'retrying']}
       </Text>
-      {image.postId && (
-        <Button
-          component={NextLink}
-          href={`/posts/${image.postId}/edit`}
-          size="compact-sm"
-          variant="white"
-          color="red"
-          mt={4}
-        >
-          Open post to delete it
-        </Button>
-      )}
+      <ScanFailureDetails image={image} />
     </Alert>
   );
+}
+
+function ScanFailureDetails({ image }: { image: ScanFailedImage }) {
+  const queryClient = useQueryClient();
+  const rescan = trpc.image.rescanOwnScanFailure.useMutation({
+    // The row is now at Rescan, which getOwnScanFailures no longer lists: mark the cached item
+    // pending so the card shows the Analyzing state until the feed next loads.
+    onSuccess: () =>
+      queryClient.setQueriesData(
+        { queryKey: getQueryKey(trpc.image.getOwnScanFailures) },
+        (data: unknown) => markPending(data, image.id)
+      ),
+    onError: (error) => showErrorNotification({ title: "Couldn't rescan", error }),
+  });
+  const copy = SCAN_REASON_COPY[image.scanReason ?? 'unknown'];
+
+  return (
+    <Popover width={260} position="top" withArrow withinPortal shadow="md">
+      <Popover.Target>
+        <Button size="compact-sm" variant="white" color="red" mt={4}>
+          What happened?
+        </Button>
+      </Popover.Target>
+      <Popover.Dropdown>
+        <Stack gap="xs">
+          <Text size="sm" fw={700}>
+            {copy.title}
+          </Text>
+          <Text size="sm">{copy.body}</Text>
+          {copy.tip && (
+            <Text size="xs" c="dimmed">
+              {copy.tip}
+            </Text>
+          )}
+          <Group gap="xs" grow>
+            <Button
+              size="compact-sm"
+              loading={rescan.isPending}
+              onClick={() => rescan.mutate({ id: image.id })}
+            >
+              Rescan
+            </Button>
+            {image.postId && (
+              <Button
+                component={NextLink}
+                href={`/posts/${image.postId}/edit`}
+                size="compact-sm"
+                variant="default"
+              >
+                Open post
+              </Button>
+            )}
+          </Group>
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
+  );
+}
+
+type CachedPage = { items: { id: number; ingestion?: ImageIngestionStatus | null }[] };
+const markPagePending = (page: CachedPage, id: number): CachedPage => ({
+  ...page,
+  items: page.items.map((item) =>
+    item.id === id ? { ...item, ingestion: ImageIngestionStatus.Pending } : item
+  ),
+});
+/** `getOwnScanFailures` data, plain or infinite, with item `id` marked pending. */
+function markPending(data: unknown, id: number) {
+  if (!data || typeof data !== 'object') return data;
+  if ('pages' in data) {
+    const infinite = data as { pages: CachedPage[] };
+    return { ...infinite, pages: infinite.pages.map((page) => markPagePending(page, id)) };
+  }
+  return 'items' in data ? markPagePending(data as CachedPage, id) : data;
 }
 
 /**

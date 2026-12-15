@@ -60,9 +60,9 @@ describe('getOwnScanFailurePage', () => {
       limit: 10,
     });
     expect(page.items).toEqual([
-      { id: 12, scanFailure: 'retrying' },
-      { id: 11, scanFailure: 'retrying' },
-      { id: 10, scanFailure: 'permanent' },
+      { id: 12, scanFailure: 'retrying', scanReason: 'unknown' },
+      { id: 11, scanFailure: 'retrying', scanReason: 'temporary' },
+      { id: 10, scanFailure: 'permanent', scanReason: 'unreadable' },
     ]);
     expect(page.count).toBe(3);
     expect(page.nextCursor).toBeUndefined();
@@ -75,7 +75,7 @@ describe('getOwnScanFailurePage', () => {
       notPublished: true,
       limit: 10,
     });
-    expect(page.items).toEqual([{ id: 20, scanFailure: 'retrying' }]);
+    expect(page.items).toEqual([{ id: 20, scanFailure: 'retrying', scanReason: 'temporary' }]);
     expect(page.count).toBe(1);
   });
 
@@ -85,7 +85,7 @@ describe('getOwnScanFailurePage', () => {
       type: MediaType.video,
       limit: 10,
     });
-    expect(page.items).toEqual([{ id: 30, scanFailure: 'permanent' }]);
+    expect(page.items).toEqual([{ id: 30, scanFailure: 'permanent', scanReason: 'unreadable' }]);
   });
 
   it('pages by id, with the total on the first page', async () => {

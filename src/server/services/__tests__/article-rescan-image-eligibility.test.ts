@@ -54,6 +54,7 @@ import {
   rescanArticleImage,
   retryArticleErrorImages,
 } from '~/server/services/article.service';
+import { rescanOwnScanFailure } from '~/server/services/image-scan-failures.service';
 
 const ARTICLE_ID = 21;
 const AUTHOR = 7;
@@ -345,6 +346,53 @@ describe('rescanArticleImage', () => {
       expect(redisMock.redis.packed.set).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('rescanOwnScanFailure, an owner rescanning their own failed upload', () => {
+  const FAILED_UPLOAD = image(40, { ingestion: 'Error', nsfwLevel: 0 });
+  const rescan = (img: Img, userId = AUTHOR) => rescanOwnScanFailure({ id: img.id, userId });
+
+  it('flips it to Rescan and sends it to scan at low priority, using one attempt', async () => {
+    storeImages({ byId: [FAILED_UPLOAD] });
+
+    await rescan(FAILED_UPLOAD);
+
+    expect(await requeued()).toEqual([FAILED_UPLOAD.id]);
+    expect(enqueueImageIngestion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'owner-rescan-failed-scan',
+        userId: AUTHOR,
+        lowPriority: true,
+      })
+    );
+    expect(redisMock.redis.packed.set).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["another owner's failed upload", FAILED_UPLOAD, SOMEONE_ELSE],
+    ['an upload that scanned', CLEAN, AUTHOR],
+    ['a failed upload that keeps a block reason', BLOCK_REASON_ONLY, AUTHOR],
+  ] as const)('refuses %s, using no attempt', async (_, img, userId) => {
+    storeImages({ byId: [img] });
+
+    await expect(rescan(img, userId)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: "This upload can't be rescanned. Open its post to delete it.",
+    });
+
+    expect(await requeued()).toEqual([]);
+    expect(redisMock.redis.packed.set).not.toHaveBeenCalled();
+  });
+
+  it('refuses a fourth rescan of the same upload within a day', async () => {
+    storeImages({ byId: [FAILED_UPLOAD] });
+    const now = Date.now();
+    redisMock.redis.packed.get.mockResolvedValueOnce([now - 3, now - 2, now - 1] as never);
+
+    await expect(rescan(FAILED_UPLOAD)).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+
+    expect(await requeued()).toEqual([]);
+  });
 });
 
 describe("retryArticleErrorImages, the reconcile job's retry round", () => {
