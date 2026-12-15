@@ -38,7 +38,6 @@ import {
   freeModelsSearchFilterClause,
   paidModelsSearchFilterClause,
 } from '~/components/Search/paid-model-search-filter';
-import type { ModelAccessFilter } from '~/components/Search/ModelAccessSearchFilter';
 import { ModelAccessSearchFilter } from '~/components/Search/ModelAccessSearchFilter';
 import { ModelLicenseSearchFilter } from '~/components/Search/ModelLicenseSearchFilter';
 import type { ModelLicenseTermKey } from '~/shared/constants/model-license-terms.constants';
@@ -73,7 +72,7 @@ const RenderFilters = () => {
   const browsingSettingsAddons = useBrowsingSettingsAddons();
   const features = useFeatureFlags();
   // One state, so hide-paid and hide-free (together: no results) can never both be on.
-  const [paidFilter, setPaidFilter] = useState<ModelAccessFilter>(null);
+  const [paidFilter, setPaidFilter] = useState<'hidePaid' | 'hideFree' | null>(null);
   const hidePaid = paidFilter === 'hidePaid';
   const hideFree = paidFilter === 'hideFree';
   const [licenseTerms, setLicenseTerms] = useState<ModelLicenseTermKey[]>([]);
