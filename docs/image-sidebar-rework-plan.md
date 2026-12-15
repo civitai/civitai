@@ -8,7 +8,7 @@ The rework ships as one PR. Each task is its own section. Every section below th
 
 ## One flag for the whole rework
 
-Luis's decision (Dec 10): one flag turns on the whole new sidebar,
+The PR owner's decision (Dec 10): one flag turns on the whole new sidebar,
 `imageDetailSidebarV2: { availability: ['mod'], fliptKey: 'image-detail-sidebar-v2' }`
 (`src/server/services/feature-flags.service.ts`). It replaces the per-card flags the task sections
 below were first built with; where a section names its own flag, read this one.
@@ -19,7 +19,7 @@ below were first built with; where a section names its own flag, read this one.
   sidebar's baseline is measured too.
 - **Similar (task 7) stays moderators only** until the search owner signs off on its load. This is
   one extra check on top of the flag, not a second flag:
-  - on the server, the `similarModeratorsOnly` middleware on `image.getSimilar`;
+  - on the server, the shared `isModeratorView` middleware (`src/server/trpc.ts`) on `image.getSimilar`;
   - on the client, `currentUser.isModerator` in the Similar tab's `hidden`.
 
   Both carry a comment naming the sign-off as the condition to remove them.
@@ -27,7 +27,7 @@ below were first built with; where a section names its own flag, read this one.
 Mods-first works as before: mods see the new sidebar while Flipt is unreachable or the flag does not
 exist yet; Flipt decides once it exists. Creating it is production config, done by an owner.
 
-**Brake (owner item, Luis or whoever he names).** Before the release tag, create
+**Brake (owner item: the PR owner, or someone they name).** Before the release tag, create
 `image-detail-sidebar-v2` in Flipt: a boolean, `enabled` false, with one rule that turns it on for
 mods. `enabled` is only the answer when no rule matches.
 - **To turn the new sidebar off for everyone, mods included:** disable or delete the mod rule and
@@ -43,7 +43,7 @@ reviewer of the removal PR.
 
 Flag: the rework's one flag (above). Built first behind its own `imageDetailCompactTags`.
 
-**Revised December 8th on Justin's pick (spec v5).** This replaces the first build of the task, which
+**Revised December 8th on the spec author's pick (spec v5).** This replaces the first build of the task, which
 showed compact chips in two rows near the top with a ⋯ menu for every viewer. The median image
 carries 32 tags, and about 1% of images ever get a tag vote, 77% of those votes from the creator.
 So tags stop being a card with vote controls and become one plain line of links, the last thing on
@@ -104,7 +104,7 @@ task for the rework's flags.
 
 **Brake:** the rework's one flag (above). Off restores today's card; nothing else holds state.
 
-**Read-back after deploy (owner item: Luis or whoever he names).** As a mod, open an image with 32
+**Read-back after deploy (owner item: the PR owner, or someone they name).** As a mod, open an image with 32
 or more tags and check that:
 - the line is last, after External data, on desktop and at phone width;
 - `+N` equals the visible tags minus the shown ones;
@@ -261,7 +261,7 @@ Searches: `grep -rn getPostDetailByImageId src`, `grep -rn useImageContestCollec
 - Hidden when there is no title and no sibling the viewer can see. Storyline mode keeps today's rule
   (title only).
 - Position: with the flag on, first after the creator block (the spec's final order, confirmed by
-  Justin on 2026-12-08). Flag off: today's card, today's place.
+  the spec author on 2026-12-08). Flag off: today's card, today's place.
 - Events: `post` `click` with `targetId` = the sibling clicked; a title or `+N` click sends none.
 - Scope: the card renders inside `SearchBrowsingScope` (the viewer's level and a nested addons
   provider), and passes the viewer's addon filters (`useFeedAddonFilters`) with the read, as the post
@@ -426,7 +426,7 @@ the read replica for the most-collected image (top `ImageMetric.collectedCount`)
 
 - **Remixes visibility:** as built. The card is hidden only when there is no public collection and
   the remix gallery would not render; an open gallery with no entries still shows its pitch.
-- **Collection names:** shown as written, with no profanity mask (Justin, 2026-12-08).
+- **Collection names:** shown as written, with no profanity mask (the spec author, 2026-12-08).
 
 ## Task 6 · Liked by tab on Discussion
 
@@ -597,7 +597,7 @@ refused at once.
 - The p95 done-when is read server-side; the spec author is asked whether that is enough (client render time is not measured).
 - Rate limiting per procedure gives a scripted caller a second budget of cache misses against the shared 4-slot bulkhead (signed-out: 20 a minute per IP). This goes into the widening sign-off.
 - The search owner signs off on load before this widens past mods. The estimate is requests per day
-  from the explore card's open rate, in the image sidebar events (HQ 1/7, the spec's "Task 7"),
+  from the explore card's open rate, in the image sidebar events (the spec's "Task 7"),
   times the Similar tab's share.
 - Sizing for that sign-off, read from code. Each request, hit or miss, runs:
   - two `getAllImages` calls (the anchor, then up to 24 ids over at most 3 rounds);
