@@ -103,6 +103,7 @@ import {
   hasBlockMarkerSql,
   imageNotRestrictedSql,
   imageRestrictedSql,
+  imageHasMetaSql,
   imageReviewedSql,
   ownerTabImageSql,
   isMinorMatureImage,
@@ -3422,11 +3423,7 @@ const getAllImagesUncaptured = async (
   if (songsHidden) AND.push(songsHidden);
 
   // [x]
-  if (include.includes('meta')) {
-    AND.push(
-      Prisma.sql`NOT (i.meta IS NULL OR jsonb_typeof(i.meta) = 'null' OR i."hideMeta" = TRUE)`
-    );
-  }
+  if (include.includes('meta')) AND.push(imageHasMetaSql());
 
   // [x]
   if (fromPlatform) {
@@ -3897,6 +3894,8 @@ const getAllImagesUncaptured = async (
   } else if (input.ownerSeesHeld && ownerId && !collectionId && !requiringMeta) {
     isPersonalized = true; // the owner's own held images
     AND.push(ownerTabImageSql(ownerId, browsingLevel));
+    // The feed applies `withMeta`; this read is the owner's tab in its place. Other callers never had it.
+    if (input.withMeta) AND.push(imageHasMetaSql());
   } else {
     AND.push(Prisma.sql`i."needsReview" IS NULL`);
     if (!collectionId) AND.push(Prisma.sql`i."acceptableMinor" = FALSE`);

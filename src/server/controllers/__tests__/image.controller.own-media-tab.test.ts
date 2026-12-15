@@ -88,6 +88,11 @@ describe("the owner's own media tab", () => {
     expect(await served(tab(), ctxFor(moderator))).toBe('index');
   });
 
+  it('treats a moderator on their own profile as its owner', async () => {
+    const moderator = { id: OWNER, isModerator: true, showNsfw: true };
+    expect(await served(tab(), ctxFor(moderator))).toBe('db, owner');
+  });
+
   it("does not lift holds for the owner's scoped API key, which has no owner view", async () => {
     const key = {
       apiKeyId: 1,

@@ -672,6 +672,10 @@ export const pendingOthersImageConditions = (
 export const pendingLevelImageSql = (userId: number, browsingLevel: number) =>
   Prisma.sql`((i."nsfwLevel" & ${browsingLevel}) != 0 OR (i."nsfwLevel" = 0 AND i."userId" = ${userId}))`;
 
+/** Images with a prompt or other generation data shown, over `Image` aliased `i`. */
+export const imageHasMetaSql = () =>
+  Prisma.sql`NOT (i.meta IS NULL OR jsonb_typeof(i.meta) = 'null' OR i."hideMeta" = TRUE)`;
+
 const OWNER_TAB_SCAN_STATES = [
   ImageIngestionStatus.Pending,
   ImageIngestionStatus.Rescan,
