@@ -66,7 +66,7 @@ export function TreeFarmPrivateTreesSection() {
         icon={IconChristmasTree}
         color="green"
         title="Your personal trees"
-        subtitle="Grow them with your friends. Hang ornaments right here."
+        subtitle="Only you and your friends see these. Hang ornaments right here."
       >
         {resumable ? (
           // An earlier plant may have charged and not finished, spending the balance: the price
