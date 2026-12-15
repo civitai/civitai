@@ -236,6 +236,8 @@ export const NAVIGATION: NavLink[] = [
         label: 'Training Data Review',
         countKey: 'trainingDataReview',
       },
+      // No grant rows: only SUPER_ROLE reaches it until a role is granted it on /admin.
+      { path: '/audit/training-data-purge', label: 'Training Data Purge' },
       { path: '/audit/app-upload-batches', label: 'App Upload Batches' },
       { path: '/audit/relabel', label: 'Removal Label Relabel' },
       { path: '/audit/text-relabel', label: 'Automated Text Relabel' },

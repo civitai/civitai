@@ -286,6 +286,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS because a two-flag order that nobody records is a
   // trap rather than a safeguard.
   TRAINING_DATA_PURGE_DRY_RUN = 'training-data-purge-dry-run',
+  // Both default off and must exist in Flipt (disabled) before deploy. Locate: the storage resolver's
+  // `/locate` lookup, turned on once that route is live. Delete: deletes in purge-replaced-files'
+  // deleted-files branch; off, that branch only reports what it would delete.
+  STORAGE_RESOLVER_LOCATE = 'storage-resolver-locate',
+  DELETED_FILE_PURGE_DELETE = 'deleted-file-purge-delete',
   AI_TOOLKIT_SD15 = 'ai-toolkit-sd15',
   AI_TOOLKIT_SDXL = 'ai-toolkit-sdxl',
   AI_TOOLKIT_FLUX = 'ai-toolkit-flux',

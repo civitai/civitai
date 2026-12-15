@@ -1,8 +1,19 @@
 import { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
+import { notifyModAlert } from '~/server/common/mod-alert';
+import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import {
+  confirmPlacesEmpty,
+  isRetryableMark,
+  purgeStoredObject,
+  readBlocking,
+  recordedUrls,
+  RETRYABLE_MARKS,
+  type StoredObject,
+} from '~/server/services/stored-object-purge.service';
 import { deleteModelFileObject } from '~/utils/s3-utils';
-import { deregisterFileLocationsByFile } from '~/utils/storage-resolver';
+import { deregisterFileLocationsByFile, locateStoredObject } from '~/utils/storage-resolver';
 import { createJob } from '~/server/jobs/job';
 import { trainingDataOnOpenReportSql } from '~/server/services/training-data-restricted.service';
 
@@ -67,66 +78,305 @@ export function buildReplacedFilesQuery(): Prisma.Sql {
   `;
 }
 
-type DeletedRow = { id: number; url: string; dataPurged: boolean };
+type DeletedRow = {
+  id: number;
+  url: string;
+  dataPurged: boolean;
+  deletedAt: Date;
+  purgeAttempts: number | null;
+};
 
-/**
- * Deletes each row's object, then the row. The caller selects which rows are due. A skip drops the
- * row and leaves the object; only a thrown error retries. Without quarantine every skip reason is a
- * property of the url, so a kept row would sit at the head of the capped queue for good.
- */
-export async function processDeletedFiles(rows: DeletedRow[]) {
-  let purged = 0;
-  let failed = 0;
-  let skipped = 0;
-  for (const { id, url, dataPurged } of rows) {
+const RUN_BUDGET_MS = 45 * 60_000;
+/** Kept back from the main pass for the retry and confirm passes. */
+const RETRY_RESERVE_MS = 10 * 60_000;
+const RETRY_LIMIT = 200;
+const MAX_ATTEMPTS = 5;
+const MAX_CONSECUTIVE_DEPENDENCY_ERRORS = 5;
+/** A row still waiting for the resolver this long after it came due is called out in the alert. */
+const NEEDS_LOCATE_OVERDUE_DAYS = 3;
+
+const DEPENDENCY_FAILURES: ReadonlySet<string> = new Set([
+  'locate-failed',
+  'b2-failed',
+  'r2-failed',
+]);
+
+export type DeletedRunCounts = Record<string, number>;
+
+type RunState = {
+  deadline: number;
+  checkIfCanceled: () => void;
+  counts: DeletedRunCounts;
+  /** Ids of rows left marked for a person, for the alert. */
+  needsPerson: number[];
+  needsLocateOverdue: number;
+  consecutiveDependencyErrors: number;
+};
+
+const count = (state: RunState, key: string) => {
+  state.counts[key] = (state.counts[key] ?? 0) + 1;
+};
+
+const mergeMetadata = (id: number, patch: Record<string, unknown>) =>
+  dbWrite.$executeRaw`
+    UPDATE "ModelFile" SET metadata = COALESCE(metadata, '{}'::jsonb) || ${JSON.stringify(
+      patch
+    )}::jsonb
+    WHERE id = ${id}`;
+
+/** Leaves the row and its object, and takes the row out of the main queue until it is retried. */
+async function markRow(state: RunState, row: DeletedRow, reason: string) {
+  const attempts = (row.purgeAttempts ?? 0) + 1;
+  const final = isRetryableMark(reason) && attempts > MAX_ATTEMPTS ? 'retries-exhausted' : reason;
+  await mergeMetadata(row.id, {
+    purgeSkippedAt: new Date().toISOString(),
+    purgeSkipReason: final,
+    purgeAttempts: attempts,
+  });
+  count(state, `marked:${final}`);
+  if (!isRetryableMark(final) && final !== 'needs-locate') state.needsPerson.push(row.id);
+}
+
+/** Deregisters the file, then drops the row; a deregister that did not happen keeps it, purged. */
+async function dropRow(state: RunState, row: DeletedRow, locate: 'found' | 'none') {
+  if (locate === 'found') {
+    const result = await deregisterFileLocationsByFile([row.id]);
+    if (!result || result.deleted < 1) {
+      await dbWrite.$executeRaw`UPDATE "ModelFile" SET "dataPurged" = true WHERE id = ${row.id}`;
+      await markRow(state, row, 'deregister-failed');
+      return;
+    }
+  }
+  await dbWrite.$executeRaw`DELETE FROM "ModelFile" WHERE id = ${row.id} AND "deletedAt" IS NOT NULL`;
+}
+
+const isOverdue = (row: DeletedRow) =>
+  row.deletedAt.getTime() <
+  Date.now() - (GRACE_DAYS + NEEDS_LOCATE_OVERDUE_DAYS) * 24 * 60 * 60_000;
+
+async function purgeDeletedRow(state: RunState, row: DeletedRow) {
+  const result = await purgeStoredObject({
+    fileId: row.id,
+    url: row.url,
+    dataPurged: row.dataPurged,
+    log: (entry) => logJob({ type: 'info', message: 'deleting stored object', data: entry }),
+  });
+  const reason = result.outcome === 'marked' ? result.reason : undefined;
+  state.consecutiveDependencyErrors =
+    reason && DEPENDENCY_FAILURES.has(reason) ? state.consecutiveDependencyErrors + 1 : 0;
+  if (reason === 'needs-locate' && isOverdue(row)) state.needsLocateOverdue += 1;
+
+  switch (result.outcome) {
+    case 'purged':
+    case 'already-gone':
+      count(state, result.outcome);
+      return dropRow(state, row, result.locate);
+    case 'held':
+      count(state, 'held');
+      return mergeMetadata(row.id, { heldAsOf: new Date().toISOString() });
+    case 'report-only':
+      count(state, 'report-only');
+      logJob({
+        type: 'info',
+        message: 'deleted-file purge report-only',
+        data: { modelFileId: row.id, wouldDelete: result.wouldDelete },
+      });
+      return mergeMetadata(row.id, {
+        lastPurgeReport: { at: new Date().toISOString(), outcome: 'report-only' },
+      });
+    case 'marked':
+      // Marks wait for a person or a retry; while deletes are off nothing leaves the queue.
+      if (await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE))
+        return markRow(state, row, result.reason);
+      count(state, `report:${result.reason}`);
+      return mergeMetadata(row.id, {
+        lastPurgeReport: { at: new Date().toISOString(), outcome: 'marked', reason: result.reason },
+      });
+  }
+}
+
+/** Runs each row until the deadline, a cancel, or too many dependency errors in a row. */
+async function runRows(state: RunState, rows: DeletedRow[], stopAt: number) {
+  for (const row of rows) {
+    state.checkIfCanceled();
+    if (Date.now() >= stopAt) return count(state, 'stopped:budget');
+    if (state.consecutiveDependencyErrors >= MAX_CONSECUTIVE_DEPENDENCY_ERRORS)
+      return count(state, 'stopped:dependency-errors');
     try {
-      if (!dataPurged) {
-        const outcome = await deleteModelFileObject(url, id);
-        if (!outcome.deleted && outcome.reason !== 'still-referenced') {
-          skipped += 1;
-          logJob({
-            type: 'info',
-            message: 'deleted-file purge skipped, object left in place',
-            data: { modelFileId: id, reason: outcome.reason },
-          });
-        }
-      }
-      await dbWrite.$executeRaw`DELETE FROM "ModelFile" WHERE id = ${id} AND "deletedAt" IS NOT NULL`;
-      await deregisterFileLocationsByFile([id]);
-      purged += 1;
+      await purgeDeletedRow(state, row);
     } catch (e) {
-      failed += 1;
+      count(state, 'error');
+      state.consecutiveDependencyErrors += 1;
       logJob({
         message: 'deleted-file purge error',
-        data: { modelFileId: id, error: (e as Error)?.message },
+        data: { modelFileId: row.id, error: (e as Error)?.message },
       });
     }
   }
-  return { purged, failed, skipped };
 }
+
+const deletedRowColumns = Prisma.sql`
+  mf.id, mf.url, mf."dataPurged", mf."deletedAt",
+  (mf.metadata ->> 'purgeAttempts')::int AS "purgeAttempts"`;
 
 export function buildDeletedFilesQuery(): Prisma.Sql {
   const onOpenReport = trainingDataOnOpenReportSql(Prisma.raw('mf."modelVersionId"'));
   return Prisma.sql`
-    SELECT mf.id, mf.url, mf."dataPurged"
+    SELECT ${deletedRowColumns}
     FROM "ModelFile" mf
     WHERE mf."deletedAt" < now() - make_interval(days => ${Prisma.raw(String(GRACE_DAYS))})
+      AND NOT (COALESCE(mf.metadata, '{}'::jsonb) ?| array['purgeSkippedAt', 'confirmDeleted'])
       AND NOT ${onOpenReport}
     ORDER BY mf."deletedAt"
     LIMIT ${Prisma.raw(String(DELETED_PURGE_LIMIT))}
   `;
 }
 
-export const purgeReplacedFilesJob = createJob('purge-replaced-files', '15 11 * * *', async () => {
-  const rows = await dbWrite.$queryRaw<ReplacedRow[]>(buildReplacedFilesQuery());
-  if (rows.length > 0) {
-    const { purged, failed, skipped } = await processReplacedFiles(rows);
-    logJob({ type: 'info', message: 'finished', data: { purged, failed, skipped } });
+/** Marks made before `before`, so a row marked in this run waits for the next. */
+export function buildRetryQuery(before: Date): Prisma.Sql {
+  return Prisma.sql`
+    SELECT ${deletedRowColumns}
+    FROM "ModelFile" mf
+    WHERE mf.metadata ->> 'purgeSkipReason' = ANY(${[...RETRYABLE_MARKS]}::text[])
+      AND mf."deletedAt" < now() - make_interval(days => ${Prisma.raw(String(GRACE_DAYS))})
+      AND NOT (mf.metadata ? 'confirmDeleted')
+      AND (mf.metadata ->> 'purgeSkippedAt') < ${before.toISOString()}
+    ORDER BY mf.metadata ->> 'purgeSkippedAt'
+    LIMIT ${Prisma.raw(String(RETRY_LIMIT))}
+  `;
+}
+
+/** With the lookup on, rows marked only for want of it rejoin the main queue in date order. */
+const clearNeedsLocateMarks = () => dbWrite.$executeRaw`
+  UPDATE "ModelFile"
+  SET metadata = metadata - 'purgeSkippedAt' - 'purgeSkipReason' - 'purgeAttempts'
+  WHERE "deletedAt" IS NOT NULL AND metadata ->> 'purgeSkipReason' = 'needs-locate'`;
+
+type ConfirmRow = {
+  id: number;
+  url: string;
+  modelVersionId: number;
+  entered: unknown;
+};
+
+const enteredPlace = (entered: unknown): StoredObject | null => {
+  const e = entered as Partial<StoredObject> | null;
+  if (!e || (e.backend !== 'b2' && e.backend !== 'default')) return null;
+  if (typeof e.bucket !== 'string' || typeof e.key !== 'string') return null;
+  return { backend: e.backend, bucket: e.bucket, key: e.key };
+};
+
+/**
+ * The hand path: a person deleted the object and entered where it was. The row is dropped only when
+ * that place and the recorded address hold nothing, and no hold has appeared since.
+ */
+async function confirmDeletedRows(state: RunState) {
+  const rows = await dbWrite.$queryRaw<ConfirmRow[]>`
+    SELECT mf.id, mf.url, mf."modelVersionId", mf.metadata -> 'confirmDeleted' AS entered
+    FROM "ModelFile" mf
+    WHERE mf."deletedAt" < now() - make_interval(days => ${Prisma.raw(String(GRACE_DAYS))})
+      AND mf.metadata ? 'confirmDeleted'
+    ORDER BY mf."deletedAt"
+    LIMIT ${Prisma.raw(String(RETRY_LIMIT))}`;
+  for (const row of rows) {
+    state.checkIfCanceled();
+    if (Date.now() >= state.deadline) return count(state, 'stopped:budget');
+    const entered = enteredPlace(row.entered);
+    const located = (await isFlipt(FLIPT_FEATURE_FLAGS.STORAGE_RESOLVER_LOCATE))
+      ? await locateStoredObject(row.id)
+      : null;
+    const object = located?.status === 'found' ? located.object : null;
+    const check =
+      located?.status === 'failed'
+        ? 'not-checked'
+        : !entered
+        ? 'not-allowed'
+        : await confirmPlacesEmpty(row.url, entered, object);
+    if (check !== 'empty') {
+      count(state, `confirm:${check}`);
+      await mergeMetadata(row.id, {
+        lastPurgeReport: { at: new Date().toISOString(), outcome: 'confirm', reason: check },
+      });
+      continue;
+    }
+    const blocking = await readBlocking({
+      fileId: row.id,
+      otherFileIds: object?.otherFileIds ?? [],
+      urls: recordedUrls(row.url, object),
+    });
+    if (blocking === 'held') {
+      count(state, 'held');
+      await mergeMetadata(row.id, { heldAsOf: new Date().toISOString() });
+      continue;
+    }
+    // With the lookup off there is no telling a missing record from a failed deregister.
+    const result =
+      located?.status === 'none' ? { deleted: 1 } : await deregisterFileLocationsByFile([row.id]);
+    if (!result || (located?.status === 'found' && result.deleted < 1)) {
+      count(state, 'confirm:deregister-failed');
+      continue;
+    }
+    await dbWrite.$executeRaw`DELETE FROM "ModelFile" WHERE id = ${row.id} AND "deletedAt" IS NOT NULL`;
+    count(state, 'confirm:dropped');
   }
-  const deleted = await dbWrite.$queryRaw<DeletedRow[]>(buildDeletedFilesQuery());
-  if (deleted.length > 0) {
-    const { purged, failed, skipped } = await processDeletedFiles(deleted);
-    logJob({ type: 'info', message: 'deleted files finished', data: { purged, failed, skipped } });
-  }
-  return { status: 'ok' };
-});
+}
+
+export async function processDeletedFiles({
+  startedAt,
+  checkIfCanceled = () => undefined,
+}: {
+  startedAt: number;
+  checkIfCanceled?: () => void;
+}) {
+  const state: RunState = {
+    deadline: startedAt + RUN_BUDGET_MS,
+    checkIfCanceled,
+    counts: {},
+    needsPerson: [],
+    needsLocateOverdue: 0,
+    consecutiveDependencyErrors: 0,
+  };
+  if (await isFlipt(FLIPT_FEATURE_FLAGS.STORAGE_RESOLVER_LOCATE)) await clearNeedsLocateMarks();
+
+  const due = await dbWrite.$queryRaw<DeletedRow[]>(buildDeletedFilesQuery());
+  await runRows(state, due, state.deadline - RETRY_RESERVE_MS);
+  state.consecutiveDependencyErrors = 0;
+  const retry = await dbWrite.$queryRaw<DeletedRow[]>(buildRetryQuery(new Date(startedAt)));
+  await runRows(state, retry, state.deadline);
+  await confirmDeletedRows(state);
+  return state;
+}
+
+export function alertText({ counts, needsPerson, needsLocateOverdue }: RunState) {
+  const lines = Object.entries(counts)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, n]) => `${key}: ${n}`);
+  if (needsLocateOverdue)
+    lines.push(
+      `${needsLocateOverdue} file(s) waiting for the storage lookup more than ${NEEDS_LOCATE_OVERDUE_DAYS} days past due`
+    );
+  if (needsPerson.length) lines.push(`Needs a person: ${needsPerson.join(', ')}`);
+  return lines.join('\n');
+}
+
+export const purgeReplacedFilesJob = createJob(
+  'purge-replaced-files',
+  '15 11 * * *',
+  async ({ checkIfCanceled }) => {
+    const startedAt = Date.now();
+    const rows = await dbWrite.$queryRaw<ReplacedRow[]>(buildReplacedFilesQuery());
+    if (rows.length > 0) {
+      const { purged, failed, skipped } = await processReplacedFiles(rows);
+      logJob({ type: 'info', message: 'finished', data: { purged, failed, skipped } });
+    }
+    const run = await processDeletedFiles({ startedAt, checkIfCanceled });
+    logJob({ type: 'info', message: 'deleted files finished', data: run.counts });
+    if (Object.keys(run.counts).length) {
+      const outcome = await notifyModAlert('Deleted model files: nightly purge', alertText(run));
+      if (outcome !== 'delivered')
+        logJob({ message: 'deleted-file purge alert not delivered', data: { outcome } });
+    }
+    return { status: 'ok' };
+  },
+  { lockExpiration: 55 * 60, keepLockOnDisconnect: true }
+);
