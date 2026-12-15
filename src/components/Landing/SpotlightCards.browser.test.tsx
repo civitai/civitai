@@ -342,6 +342,37 @@ describe('SpotlightCards (the Stage)', () => {
     expect(barState()).toBe('running');
   });
 
+  test.each([
+    ['on desktop', 1440, 900],
+    ['on a phone', 390, 844],
+  ])(
+    '%s the pause button stops the rotation until it is pressed again',
+    async (_, width, height) => {
+      await page.viewport(width, height);
+      await parkPointer(height);
+      await renderWithProviders(
+        withSettings(<SpotlightCards items={[card(1), card(2), card(3)]} />)
+      );
+      const pause = page.getByRole('button', { name: 'Pause featured rotation' });
+      await expect.element(pause).toBeVisible();
+      await pause.click();
+      await parkPointer(height);
+      await expect.poll(barState).toBe('paused');
+
+      // Choosing a card keeps it paused.
+      await act(async () => stage().focus());
+      await userEvent.keyboard('{ArrowRight}');
+      await expect.poll(heroTitle).toBe('Card 2');
+      await act(async () => (document.activeElement as HTMLElement).blur());
+      expect(barState()).toBe('paused');
+
+      await page.getByRole('button', { name: 'Play featured rotation' }).click();
+      await parkPointer(height);
+      await act(async () => (document.activeElement as HTMLElement).blur());
+      await expect.poll(barState).toBe('running');
+    }
+  );
+
   test('has no progress bar and does not rotate under prefers-reduced-motion', async () => {
     await client().send('Emulation.setEmulatedMedia', {
       features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],

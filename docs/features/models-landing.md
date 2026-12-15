@@ -82,7 +82,8 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
 - A progress bar along the Stage's bottom edge fills over 6 s, and the next card comes on when it is
   full. A mouse over the Stage (at `md` and up) or keyboard focus inside it pauses the bar until it
   leaves. Choosing a card by hand (an arrow, a tile, a thumbnail, a swipe, or ←/→ once the Stage has
-  focus) restarts the bar. Each change slides the new card in from the side it comes from. Under
+  focus) restarts the bar. A pause button beside the arrows (at the end of the strip on phones)
+  stops the rotation until it is pressed again. Each change slides the new card in from the side it comes from. Under
   `prefers-reduced-motion` there is no bar, no slide and no rotation.
 - The first spotlight's `LandingSpotlight` table (rows featuring a model or song) is retired, and
   hand-applied migrations copied its rows into cards and then drop it. A row went live as a card only

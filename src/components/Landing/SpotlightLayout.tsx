@@ -1,5 +1,10 @@
 import { useReducedMotion } from '@mantine/hooks';
-import { IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconPlayerPauseFilled,
+  IconPlayerPlayFilled,
+} from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { CSSProperties, ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
@@ -70,6 +75,7 @@ export function SpotlightLayout({
   const [cycle, setCycle] = useState(0);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [room, setRoom] = useState({ fit: 0, tileWidth: 0 });
   const coverRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
@@ -105,7 +111,7 @@ export function SpotlightLayout({
     readEdges();
   }, [selected, isCompact, count, reducedMotion]);
   // A phone-width stage fills the screen, so a resting mouse would hold it for good: hover holds only beside the words.
-  const held = (hovered && !isCompact) || focused;
+  const held = paused || (hovered && !isCompact) || focused;
 
   if (!count) return null;
 
@@ -133,12 +139,28 @@ export function SpotlightLayout({
   );
   const arrows = (
     <>
-      <StageArrow label="Previous featured" onClick={() => go(active - 1, 'prev')}>
+      {rotates && (
+        <StageButton
+          label={paused ? 'Play featured rotation' : 'Pause featured rotation'}
+          onClick={() => setPaused((value) => !value)}
+        >
+          {paused ? <IconPlayerPlayFilled size={14} /> : <IconPlayerPauseFilled size={14} />}
+        </StageButton>
+      )}
+      <StageButton
+        label="Previous featured"
+        className="max-md:hidden"
+        onClick={() => go(active - 1, 'prev')}
+      >
         <IconChevronLeft size={16} />
-      </StageArrow>
-      <StageArrow label="Next featured" onClick={() => go(active + 1, 'next')}>
+      </StageButton>
+      <StageButton
+        label="Next featured"
+        className="max-md:hidden"
+        onClick={() => go(active + 1, 'next')}
+      >
         <IconChevronRight size={16} />
-      </StageArrow>
+      </StageButton>
     </>
   );
 
@@ -307,12 +329,14 @@ export function SpotlightLayout({
   );
 }
 
-function StageArrow({
+function StageButton({
   label,
+  className,
   onClick,
   children,
 }: {
   label: string;
+  className?: string;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -321,7 +345,10 @@ function StageArrow({
       type="button"
       aria-label={label}
       onClick={onClick}
-      className="flex size-8 shrink-0 items-center justify-center rounded-full border border-solid border-white/15 bg-white/[.08] p-0 text-white transition-colors hover:bg-white/15 max-md:hidden"
+      className={clsx(
+        'flex size-8 shrink-0 items-center justify-center rounded-full border border-solid border-white/15 bg-white/[.08] p-0 text-white transition-colors hover:bg-white/15',
+        className
+      )}
     >
       {children}
     </button>
