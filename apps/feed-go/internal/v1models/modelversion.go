@@ -19,7 +19,8 @@ import (
 
 // `GET /api/v1/model-versions/[id]` (src/pages/api/v1/model-versions/[id].ts, a MixedAuthEndpoint;
 // DESIGN.md §37): one model version by id, with its model, files, showcase images, paid access,
-// AIR and stats. This port answers a signed-out caller outside a restricted region: the handler's
+// AIR and stats. This port answers a signed-out caller (a decided one with DecideViewer), outside a
+// restricted region or, with ServeRegion, inside one: the handler's
 // own statement on the replica, then prepareModelVersionResponse's reads (the linked VAE's files,
 // the showcase images getImagesForModelVersion reads live, the curated-showcase guard, the
 // held-gallery level, paid access, the Training Data listing, the creator's metric privacy and
@@ -31,8 +32,13 @@ type VersionRequest struct {
 	ID string
 	// RegionRestricted: the caller's region holds the level to PG/PG-13 (apiBrowsingLevel).
 	RegionRestricted bool
+	// ServeRegion (FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG): a RegionRestricted request is answered
+	// as the handler answers it (the SFW level, the .com face, the region's `private, no-store`)
+	// instead of handed back `v1-model-versions-region`.
+	ServeRegion bool
 	// RedHost: the request's board color is red (getRequestBoardDomainColor): its files are named
-	// under the stored face; on any other host (downloadNameShowsSfwFace) under the .com one.
+	// under the stored face; on any other host (downloadNameShowsSfwFace) under the .com one. A
+	// restricted region names them under the .com one whatever the host.
 	RedHost bool
 	// Host is the request's Host header: the download URLs' origin and isRedCapableHost.
 	Host string
@@ -360,9 +366,15 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 	if err != nil {
 		return nil, err
 	}
+	// apiBrowsingLevel: a restricted region reads PG/PG-13 only (the statement, the showcase and its
+	// filter), is shown the .com face (showsSfwFace), and every "Model not found" and 200 it gets is
+	// `private, no-store`. Without ServeRegion it is handed back.
+	level := browsing.AllLevels
 	if req.RegionRestricted {
-		// The .com face, the SFW showcase and the region's own 404 headers are not ported.
-		return nil, errVersionRegion
+		if !req.ServeRegion {
+			return nil, errVersionRegion
+		}
+		level = browsing.SFWLevels
 	}
 	if d.Config.ImageLocation == "" {
 		return nil, errVersionURLs
@@ -374,8 +386,14 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 	if err != nil {
 		return nil, err
 	}
-	level := browsing.AllLevels
 	m := d.misses(req.Serving)
+	// resModelVersionDetails' first 404, for a missing version and a hidden one alike: a region held to
+	// SFW also gets `private, no-store` on it.
+	modelNotFound := func() *VersionAnswer {
+		ans := notFoundVersion("Model not found")
+		ans.NoStore = req.RegionRestricted
+		return ans
+	}
 
 	stmt := sqlModelVersion
 	if req.DecideViewer && req.Viewer != nil && req.Viewer.Moderator {
@@ -386,7 +404,7 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 		return nil, err
 	}
 	if len(rows) == 0 {
-		return notFoundVersion("Model not found"), nil
+		return modelNotFound(), nil
 	}
 	row := rows[0]
 	model, err := jsonObjectColumn(row["model"])
@@ -410,7 +428,7 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 		}
 		owner, ownerKnown := intOf(getVal(model, "userId"))
 		if !req.Viewer.sees(owner, ownerKnown) {
-			return notFoundVersion("Model not found"), nil
+			return modelNotFound(), nil
 		}
 	}
 	modelType, _ := getVal(model, "type").(string)
@@ -441,10 +459,12 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 		return nil, errVersionUnreadable
 	}
 
-	// The file face (downloadNameShowsSfwFace): the stored names on a red board, else servedModelFace
-	// for the .com site.
+	// The file face (downloadNameShowsSfwFace): the stored names on a red board outside a restricted
+	// region, else servedModelFace for the .com site. The response's own face
+	// (getServedModelNamesForResponse's `served`) is the stored one, but in a restricted region
+	// (showsSfwFace), where apiModelFaceSite is .com too: the same face the files get there.
 	fileFaceOf := modelface.Own
-	if !req.RedHost {
+	if !req.RedHost || req.RegionRestricted {
 		faceRow, err := jsonObjectColumn(row["faceRow"])
 		if err != nil || faceRow == nil {
 			return nil, errVersionUnreadable
@@ -454,6 +474,10 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 			Nsfw: nsfw, NsfwLevel: nl, SfwName: sfwName, SfwCoverImageID: intPtr(getVal(faceRow, "sfwCoverImageId")),
 			ComFaceRemoved: modelface.Truthy(getVal(faceRow, "comFaceRemoved")),
 		}, false, true)
+	}
+	faceOf := modelface.Own
+	if req.RegionRestricted {
+		faceOf = fileFaceOf
 	}
 
 	// The reads, together.
@@ -651,8 +675,15 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 		}
 	}
 
+	// The response's face: the .com pair's name (servedModelText) over the stored one, and, as a .com
+	// face has no per-version description, the version's description null in its place.
+	outName := modelName
+	if faceOf == modelface.Com {
+		outName = *sfwName
+		version.Set("description", nil)
+	}
 	modelOut := superjson.Object{
-		{Key: "name", Val: modelName}, {Key: "type", Val: getVal(model, "type")},
+		{Key: "name", Val: outName}, {Key: "type", Val: getVal(model, "type")},
 		{Key: "nsfw", Val: getVal(model, "nsfw")}, {Key: "poi", Val: getVal(model, "poi")},
 		{Key: "mode", Val: nullableUndefined(getVal(model, "mode"))},
 	}
@@ -676,8 +707,8 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 	}
 
 	// resModelVersionDetails' `private, no-store`: a Private version (only its owner or a moderator gets
-	// here with one), an sfwName, an nsfw model, or a showcase that varies by region.
-	noStore := private || sfwName != nil || nsfw
+	// here with one), a restricted region, an sfwName, an nsfw model, or a showcase that varies by region.
+	noStore := private || req.RegionRestricted || sfwName != nil || nsfw
 	if !noStore {
 		noStore = d.showcaseVariesByRegion(ctx, getVal(version, "nsfwLevel"), images)
 	}

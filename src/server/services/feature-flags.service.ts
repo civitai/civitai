@@ -70,6 +70,8 @@ const featureFlags = createFeatureFlags({
   oauthApps: { availability: ['mod'], fliptKey: 'oauth-apps' },
   // Landscape images cover two feed columns on /images (3+ columns). Mods only while it is reviewed.
   masonryLandscapeSpan: { availability: ['mod'], fliptKey: 'masonry-landscape-span' },
+  // Image detail sidebar rework (docs/image-sidebar-rework-plan.md), every card at once. Off: today's sidebar.
+  imageDetailSidebarV2: { availability: ['mod'], fliptKey: 'image-detail-sidebar-v2' },
   // App mode of /intent/post (manifest links from approved apps). Off: every intent is open mode.
   appPostIntent: { availability: ['mod'], fliptKey: 'app-post-intent' },
   // Faro RUM frontend observability. Default OFF (mods only); widen the cohort via
@@ -227,6 +229,17 @@ const featureFlags = createFeatureFlags({
   feedGoTransportPlacementSpace: {
     availability: [],
     fliptKey: 'feed-go-transport-placement-space',
+  },
+  // Batches a signed-in browser's Go-transport calls (the procedures whose own `feedGoTransport*`
+  // flag is on) with each other, never with a `/api/trpc` call: one `/api/trpc-go/<p1>,<p2>?batch=1`
+  // request instead of one per call. The batch rules are the `/api/trpc` batch's (`trpcBatching` on;
+  // never the feeds or the edge-cacheable procedures). Off, each call is its own request, as before.
+  // Enable only once the edge routes the batch path to the Go feed service (or not at all: then this
+  // app answers it) and the Go service serves it or hands it back whole (FEED_GO_SERVE_TRPC_BATCH).
+  // `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportBatch: {
+    availability: [],
+    fliptKey: 'feed-go-transport-batch',
   },
   // Client shadow compare (`~/utils/faro/shadowCompare`): a signed-in browser sends an allowlisted
   // feed query to both the `/api/trpc` route and the Go transport path and beacons whether the two

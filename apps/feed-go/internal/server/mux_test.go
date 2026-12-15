@@ -145,12 +145,17 @@ func TestPublicMuxRoutesInfinite(t *testing.T) {
 	if v, _ := metricValue(t, reg, "feed_go_fallback_total", map[string]string{"feed_endpoint": "infinite", "mode": "serve", "reason": "infinite-off"}); v != 1 {
 		t.Fatalf("infinite-off fallbacks = %v, want 1", v)
 	}
-	for _, p := range []string{"/api/trpc/image.getInfinite,model.getAll", "/api/trpc/image.getInfiniteX", "/api/trpc-go/image.getInfinite", "/api/trpc/image.get"} {
+	for _, p := range []string{"/api/trpc/image.getInfinite,model.getById", "/api/trpc/image.getInfiniteX", "/api/trpc-go/image.getInfinite", "/api/trpc/image.get", "/api/trpc/image.getInfinite/x"} {
 		if code := statusOf(public, p); code != http.StatusNotFound {
 			t.Errorf("public %s: %d, want 404", p, code)
 		}
 	}
 	if proxied != 1 {
 		t.Fatalf("an unrouted path reached the fallback: proxied=%d, want 1", proxied)
+	}
+	// A batch of known procedures is the batch route's (trpc_batch.go): with its switch off it is handed
+	// back whole, as it came.
+	if code := statusOf(public, "/api/trpc/image.getInfinite,model.getAll"); code != http.StatusTeapot || proxied != 2 {
+		t.Fatalf("public batch path (batch switch off): %d proxied=%d, want 418 and 2", code, proxied)
 	}
 }

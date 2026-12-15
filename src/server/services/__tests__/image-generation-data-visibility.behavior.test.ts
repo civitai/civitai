@@ -430,8 +430,9 @@ describe('getImageGenerationData visibility', () => {
       );
     });
 
-    it('is found for its owner, and not for a manager of the collection or a stranger', async () => {
-      expect(await sees(SELF)).toBe(true);
+    it('is found for its owner unless csam, and not for a manager of the collection or a stranger', async () => {
+      // A csam hold is withheld from its own owner too.
+      expect(await sees(SELF)).toBe(hold !== 'csam');
       expect(await sees({ userId: MANAGER })).toBe(false);
       expect(await sees(OTHER)).toBe(false);
     });

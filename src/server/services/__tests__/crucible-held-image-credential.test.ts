@@ -90,11 +90,15 @@ beforeEach(() => {
 });
 
 describe("a crucible's held background image", () => {
-  it.each(['csam', 'minor'])(
-    'is served to its owner on a session, not on an app token (%s)',
-    async (hold) => {
+  // A csam hold is never served to its own owner, unlike every other hold.
+  it.each([
+    ['minor', 11],
+    ['csam', null],
+  ])(
+    'is served to its owner under a %s hold on a session as %s, never on an app token',
+    async (hold, onSession) => {
       dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible(hold));
-      expect(await heroFor(HOST_ID, false, false)).toBe(11);
+      expect(await heroFor(HOST_ID, false, false)).toBe(onSession);
       expect(await heroFor(HOST_ID, false, true)).toBeNull();
     }
   );
@@ -151,10 +155,16 @@ describe("the host's held cover on their active crucibles", () => {
     return active?.imageUrl;
   };
 
-  it.each(['csam', 'minor'])('is served on a session, not on an app token (%s)', async (hold) => {
-    expect(await coverFor(hold, false)).toBe('url-10');
-    expect(await coverFor(hold, true)).toBeNull();
-  });
+  it.each([
+    ['minor', 'url-10'],
+    ['csam', null],
+  ])(
+    'is served under a %s hold on a session as %s, never on an app token',
+    async (hold, onSession) => {
+      expect(await coverFor(hold, false)).toBe(onSession);
+      expect(await coverFor(hold, true)).toBeNull();
+    }
+  );
 });
 
 describe('an unlisted cover on the active crucibles of an entrant', () => {
@@ -206,7 +216,7 @@ describe("a crucible's starting images, as managed on its page", () => {
     expect(await managed(MODERATOR_ID, true)).toEqual([21, 22]);
   });
 
-  it('are shown to their owner on a session, held or not', async () => {
-    expect(await managed(HOST_ID, false)).toEqual([20, 21, 22]);
+  it('are shown to their owner on a session, held or not, but for a csam hold', async () => {
+    expect(await managed(HOST_ID, false)).toEqual([21, 22]);
   });
 });

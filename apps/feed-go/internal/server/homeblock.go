@@ -26,15 +26,7 @@ var errHomeBlockOff = fallback.New("home-block-off")
 // route runs (the API request policy, the origin check, a serve slot, the request budget) and then
 // computeHomeBlock.
 func (s *Server) ServeHomeBlockHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeHomeBlock {
-		off = errHomeBlockOff
-	}
-	fn := s.computeHomeBlock
-	if s.computeHomeBlockFn != nil {
-		fn = s.computeHomeBlockFn
-	}
-	s.serve(w, r, EndpointHomeBlock, ProcedureHomeBlock, off, fn)
+	s.serveProcedure(w, r, ProcedureHomeBlock)
 }
 
 // computeHomeBlock answers a `homeBlock.getHomeBlock` request (getHomeBlocksByIdHandler) from the

@@ -90,7 +90,7 @@ describe('postGeneratedMedia', () => {
    * only visible symptom is their other images apparently vanishing.
    */
   it('adds to the post being edited instead of creating another', async () => {
-    const router = makeRouter('/posts/[postId]/edit', { postId: '99' });
+    const router = makeRouter('/posts/[postId]/edit', { postId: '99', collectionId: '7' });
     const createPost = vi.fn().mockResolvedValue({ id: 100 });
 
     const post = await postGeneratedMedia({ media, router, createPost });
@@ -102,6 +102,9 @@ describe('postGeneratedMedia', () => {
     const [target, , options] = router.replace.mock.calls[0];
     expect(target.query.postId).toBe('99');
     expect(target.query.src).toBe(GENERATOR_TRANSMITTER_KEY);
+    // The editor's params follow this query, so dropping a key here takes the contest entry's
+    // collection (and with it the editor's collection rules) away mid-edit.
+    expect(target.query.collectionId).toBe('7');
     // 🔴 The mailbox, not just the query pointing at it. Moving `setUrls` below
     // the already-editing fork leaves this navigation pointing `src` at an EMPTY
     // slot: the poster is dropped into their editor with the output gone, and

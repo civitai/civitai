@@ -3804,6 +3804,7 @@ export async function getWorkflowStatusUpdate({
       status: result.status!,
       downloadPriority: readDownloadPriority(result),
       nsfwCap: result.nsfwLevel,
+      transactions: result.transactions?.list,
       steps: result.steps?.map((step) => {
         const metadata = (step.metadata ?? {}) as Record<string, unknown>;
 

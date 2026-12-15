@@ -205,12 +205,10 @@ beforeEach(() => {
   });
   signalSend.mockReset().mockResolvedValue(undefined);
   createNotification.mockReset().mockResolvedValue(undefined);
-  // The Buzz service refuses a second transaction with the same external id.
+  // The Buzz service answers a repeated external id with the first transaction's id, not a conflict.
   grantBuzzPurchase.mockReset().mockImplementation(async ({ externalTransactionId }) => {
-    if (grantedIds.has(externalTransactionId))
-      throw new Error('There is a conflict with the transaction');
     grantedIds.add(externalTransactionId);
-    return `tx-${grantedIds.size}`;
+    return `tx-${[...grantedIds].indexOf(externalTransactionId) + 1}`;
   });
   dbMock.dbRead.cryptoWallet.findUnique.mockResolvedValue({ chain: 'evm' });
   // Reads return copies, as Prisma does, so a caller holding a row sees no later writes.
@@ -1010,19 +1008,11 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
       expect(deposits.get(ROW)).toMatchObject({ status: 'finished', buzzCredited: 19_700 });
     });
 
-    // Both jobs reach the grant. The Buzz service answers a repeated external id with the first
-    // transaction's id (not a conflict), so the ledger holds one entry.
+    // Both jobs reach the grant, and the Buzz service dedupes by external id, so the ledger holds one entry.
     it('is credited once when the reconcile job and the daily sweep overlap', async () => {
-      const ledger = new Map<string, string>();
-      grantBuzzPurchase.mockImplementation(async ({ externalTransactionId }) => {
-        if (!ledger.has(externalTransactionId))
-          ledger.set(externalTransactionId, `tx-${ledger.size + 1}`);
-        return ledger.get(externalTransactionId);
-      });
-
       await Promise.all([reconcile(), watchOpenDeposits()]);
 
-      expect([...ledger.keys()]).toEqual([`np-deposit-${PAYMENT_ID}`]);
+      expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
       expect(deposits.get(ROW)).toMatchObject({ status: 'finished', buzzCredited: 19_700 });
     });
   });

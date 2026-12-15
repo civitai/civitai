@@ -154,8 +154,8 @@ func TestHandBackOffCoversEveryPublicRoute(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, up := handBackServer(reg)
 	routes := publicRoutes(s)
-	if len(routes) != 24 {
-		t.Fatalf("%d public routes, want 24 (update handBackCases)", len(routes))
+	if len(routes) != 25 {
+		t.Fatalf("%d public routes, want 25 (update handBackCases)", len(routes))
 	}
 	s.HandBackOff = map[string]bool{}
 	for _, e := range ServedEndpoints {
@@ -163,6 +163,15 @@ func TestHandBackOffCoversEveryPublicRoute(t *testing.T) {
 	}
 	mux := PublicMux(s)
 	for _, rt := range routes {
+		if rt.pattern == trpcBatchPattern {
+			// The batch's hand-back-off answer is a batch (TestTRPCBatchHandBackOff): one 503 per call.
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodGet, publicRoutePath(rt.pattern), nil))
+			if w.Code != http.StatusServiceUnavailable || up.n.Load() != 0 || w.Header().Get(HandbackReasonHeader) != ReasonTRPCBatchOff {
+				t.Fatalf("%s: code %d proxied %d reason %q, want the 503 for trpc-batch-off", rt.pattern, w.Code, up.n.Load(), w.Header().Get(HandbackReasonHeader))
+			}
+			continue
+		}
 		c, ok := handBackCases[rt.pattern]
 		if !ok {
 			t.Fatalf("public route %s has no hand-back case", rt.pattern)

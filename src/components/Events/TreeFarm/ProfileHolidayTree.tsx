@@ -83,6 +83,8 @@ function ProfileTreeCard({
               </div>
             )
           }
+          // Under the owner's shelf, the visitor's own tray otherwise reads as more of the owner's ornaments.
+          trayLabel={isOwner ? 'Tap one to hang it' : 'Your ornaments: tap one to hang it here'}
           footer={
             (read.ornamentsHung > 0 || read.treesHelpedShip > 0) && (
               <div className="grid grid-cols-2 rounded-md bg-white/10 [&_p]:!text-white/70">
