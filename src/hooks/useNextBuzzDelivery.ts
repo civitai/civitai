@@ -5,7 +5,6 @@ import type { SubscriptionMetadata } from '~/server/schema/subscriptions.schema'
 
 /**
  * Calculate the next buzz delivery date based on subscription currentPeriodStart
- * Matches the logic from deliver-civitai-membership-buzz job
  */
 function calculateNextBuzzDeliveryDate(currentPeriodStart: Dayjs, now: Dayjs): Dayjs | null {
   const deliveryDay = currentPeriodStart.date(); // Day of month from currentPeriodStart
@@ -14,7 +13,7 @@ function calculateNextBuzzDeliveryDate(currentPeriodStart: Dayjs, now: Dayjs): D
   let nextDelivery = now.date(deliveryDay);
 
   // If the delivery day doesn't exist in current month (e.g., 31st in Feb)
-  // use the last day of the month (matches job's month-end handling)
+  // use the last day of the month
   const daysInCurrentMonth = now.daysInMonth();
   if (deliveryDay > daysInCurrentMonth) {
     nextDelivery = now.date(daysInCurrentMonth);
