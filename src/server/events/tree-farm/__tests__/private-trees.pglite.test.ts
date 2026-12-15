@@ -456,6 +456,21 @@ describe("hanging on a tree shown on its planter's profile", () => {
     }
   });
 
+  // A participation ban keeps a user out of the event, so their profile tree takes no strangers.
+  it('refuses on a participation-banned planter’s tree', async () => {
+    const { imageId } = await planted(1000);
+    await showOnProfile(true);
+    await h.pg.exec(
+      `UPDATE "User" SET meta = '{"contestBanDetails": {"bannedAt": "2026-12-01T00:00:00Z"}}' WHERE id = ${SPONSOR}`
+    );
+    try {
+      await expect(hang(STRANGER, imageId)).rejects.toThrow('Only friends invited');
+      await h.recover();
+    } finally {
+      await h.pg.exec(`UPDATE "User" SET meta = '{}' WHERE id = ${SPONSOR}`);
+    }
+  });
+
   it('refuses a friend the planter removed', async () => {
     const { id, imageId } = await planted(1000);
     await showOnProfile(true);
