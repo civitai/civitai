@@ -21,7 +21,7 @@ import (
 // pin the result against the real Node route (testdata/golden/v1-models-headers, configheaders.json).
 //
 // Not reproduced, so the request falls back instead (internal/server/v1models_serve.go): the list's
-// X-Expires (an `etag` query), `[id]`'s block-scope CORS headers (an Origin; with
+// X-Expires (an `etag` query; the model-versions route sets HeaderInput.XExpires), `[id]`'s block-scope CORS headers (an Origin; with
 // FEED_GO_V1_MODELS_SERVE_ORIGIN decided by BlockOrigins instead, which adds BlockCORSExposeHeaders
 // for an allowed origin), and a conditional request Fresh does not decide as Next does
 // (ConditionalUnsupported). Next's 304 to the others is
@@ -93,6 +93,9 @@ type HeaderInput struct {
 	// headers are otherwise the ones `[id]` gets, so that route's 200 is ResponseHeaders with Detail
 	// false, Nsfw false and this.
 	NoStore bool
+	// XExpires is MixedAuthEndpoint's X-Expires for a checked `etag` query whose replicas are not up
+	// to date (XExpires; the model-versions route), set after its Cache-Control; "" sends none.
+	XExpires string
 }
 
 // ResponseHeaders are the headers Node sends with a 200 whose body is body (the bytes res.json
@@ -112,14 +115,17 @@ func ResponseHeaders(in HeaderInput, body []byte) []Header {
 	if in.Detail || in.Nsfw || in.NoStore {
 		cc = noStoreCacheControl
 	}
-	return append(out,
+	out = append(out,
 		Header{"Vary", vary},
 		Header{"Access-Control-Allow-Origin", corsAllowOrigin},
 		Header{"Access-Control-Allow-Headers", corsAllowHeaders},
 		Header{"Access-Control-Allow-Methods", corsAllowMethods},
 		Header{"Cache-Control", cc},
-		Header{"ETag", ETag(body)},
 	)
+	if in.XExpires != "" {
+		out = append(out, Header{"X-Expires", in.XExpires})
+	}
+	return append(out, Header{"ETag", ETag(body)})
 }
 
 // CORSMaxAge is CORS_MAX_AGE_SECONDS (endpoint-helpers.ts), which addCorsHeaders sets on a preflight

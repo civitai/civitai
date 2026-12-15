@@ -9432,7 +9432,7 @@ Cookie` when the request carries one), the CORS headers, a 405 for anything but 
 
 Served: a GET with no API credential (no `Authorization` line of any value, no non-empty `token`), no
 session cookie, no `etag` query, no conditional request Next's `fresh` would decide otherwise, from a
-region that is not restricted, for an id that is a positive decimal int4 with no sign, leading zero or
+region that is not restricted (the last three also with `FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG`, §37.7), for an id that is a positive decimal int4 with no sign, leading zero or
 exponent. For it the port runs the handler's statement word for word (text casts only: each json and
 jsonb column read as its text, parsed as `JSON.parse` parses it; one extra column, `faceRow`, the three
 model columns `servedModelFace` reads for the files' face), then the reads above, in parallel, and
@@ -9449,9 +9449,9 @@ Handed back, each under its own reason (the request-determined ones seeded at 0,
 | `v1-model-versions-off`                                                                               | the switch is off                                                                                                                                                                                     |
 | `method`, `region-blocked`, `crawler-user-agent`                                                      | the API request policy, a method but GET                                                                                                                                                              |
 | `bearer-token`, `v1-model-versions-session-cookie`                                                    | a credential or a session: a moderator reads unpublished versions, an owner their Private one, and the credentialed headers differ                                                                    |
-| `v1-model-versions-etag`, `v1-model-versions-conditional`                                             | `X-Expires` from the database (an `etag` query, or a query the strict decoder refuses, which Node's lenient parser may still read an `etag` from); a conditional request `fresh` would read otherwise |
+| `v1-model-versions-etag`, `v1-model-versions-conditional`                                             | with `FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG` off (§37.7): an `etag` query (`X-Expires` from the database) or a query the strict decoder refuses; a conditional request `fresh` would read otherwise. On: only a query holding a raw byte outside ASCII (`-etag`) |
 | `v1-model-versions-path`, `v1-model-versions-id`                                                      | the app's other pages under the prefix (`by-hash`, `mini`, `gifts`, …); an id `Number` may read otherwise                                                                                             |
-| `v1-model-versions-region`                                                                            | a restricted region: the .com face, the SFW showcase and the region's own 404 headers are not ported                                                                                                  |
+| `v1-model-versions-region`                                                                            | a restricted region, with `FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG` off (§37.7)                                                                                                                  |
 | `v1-model-versions-restricted`                                                                        | a poi model or a Private version or model (the viewer decides)                                                                                                                                        |
 | `v1-model-versions-unreadable`                                                                        | no model row, a file with null metadata (each the handler's 500), a json value the writer would not write as `JSON.stringify` does                                                                    |
 | `v1-model-versions-privacy-row`                                                                       | a version whose model or user row is gone (the handler's Prisma read throws)                                                                                                                          |
@@ -9475,7 +9475,8 @@ the committed file differs, so a new base model regenerates it.
 No Node shadow, so the evidence is the serve-side replay (§7.2): `v1-model-versions` is in
 `ParityEndpoints`, replayed to `FEED_GO_V1_FALLBACK_URL`'s app with the request's own headers, compared
 by `CompareJSON` / `ClassifyV1ModelID` (one object: a differing body is `fields`, a 404 against a 200
-`membership`), the REST header list included, under `source="serve-parity"`. Node's 404 to a not-found
+`membership`), the REST header list included (`X-Expires` by presence: each side's value is the
+moment of its own check plus a minute), under `source="serve-parity"`. Node's 404 to a not-found
 answer is compared like a 200 (`match_empty`). Its rate is its own:
 `FEED_GO_SERVE_PARITY_ENDPOINT_RATES=v1-model-versions=<rate>` (an endpoint named there is replayed at
 its own rate, every other one at `FEED_GO_SERVE_PARITY_SAMPLE_RATE`). A replay costs Node one compute of
@@ -9585,3 +9586,51 @@ on both together): with it on one side only, the two sign and check under differ
 replay reads `bad_mac`, so it is bookkept as an ordinary request. If a proxy between
 the services rewrote the host, path or query (or `FEED_GO_V1_FALLBACK_URL` carried a base path) the
 proof would not verify, and the replay would be bookkept as any request (the fail-safe direction).
+
+### 37.7 A restricted region, the `etag` query and every conditional request (`FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG`, default off)
+
+Three request shapes the route handed back (`v1-model-versions-region`, `-etag`, `-conditional`) are
+answered with this switch, so that once the Node handler is deleted (#12418) and its forwarder sends
+every hand-back here with the no-hand-back header, none of them is the route's 503. Off, each is handed
+back exactly as before. On, the process opens the primary pool (`DATABASE_URL`, refused at startup
+without it, and without `FEED_GO_SERVE_V1_MODEL_VERSIONS`).
+
+Deletion clock (`feed_go_fallback_total{feed_endpoint="v1-model-versions"}` by reason): with the switch
+on, `v1-model-versions-region` and `v1-model-versions-conditional` are no longer produced at all, and
+`v1-model-versions-etag` only for a query holding a raw byte outside ASCII. Each still names a 503 once
+the route is in `FEED_GO_HANDBACK_OFF`, so the switch must be on before #12418 merges.
+
+- **A restricted region** (`apiBrowsingLevel`: PG/PG-13). The statement, the showcase read and its
+  filter run at that level, so a version above it is the handler's `Model not found`. The response is
+  named under its .com face (`getServedModelNamesForResponse` with `showsSfwFace`: `servedModelFace` for
+  the .com site, the same `faceRow` the files' face reads), the version's `description` null under it,
+  and the files are named under the .com face whatever the host (`downloadNameShowsSfwFace`). Every 200
+  and every `Model not found` (a missing version and a hidden one alike) carries the handler's `private,
+  no-store`; `Missing model file` keeps the wrapper's public cache, as the handler leaves it.
+- **An `etag` query** (MixedAuthEndpoint: `!!req.query.etag && req.query.etag !== ''`, the first value of
+  several). The query is read as Next reads it (`parseReqUrl`, URLSearchParams: a malformed escape kept
+  as written, escaped bytes that are not UTF-8 read as U+FFFD), so a malformed escape elsewhere in the
+  query is no longer a hand-back. The value is checked as `checkNotUpToDate` checks it: the replicas'
+  replay positions read on the primary with its statement, word for word, and compared with `lsnGTE`
+  (JS `parseInt(part, 16)`: whitespace, sign and `0x` prefix, trailing junk, NaN); a replica behind it, a
+  NULL position, or a failed read sets `X-Expires` (a minute from the check, `toISOString`) after the
+  Cache-Control. Only a query holding a raw byte outside ASCII is still handed back (`-etag`): what the
+  app reads for it depends on how the request line was decoded before the URL parser saw it.
+- **Every conditional request.** `fresh` reads the headers as Node's http parser hands them to Next:
+  If-None-Match and Cache-Control lines joined with `", "`, the first If-Modified-Since kept, every byte
+  one latin1 character (so a 0xA0 byte is whitespace to the no-cache test, and any other non-ASCII byte
+  matches no ETag).
+
+Held to the real Node app by `testdata/golden/v1-model-versions/region-etag.json`: the app's
+`region-etag-golden.test.ts` measures every case on the handler under its real MixedAuthEndpoint (the
+query through Next's parser, the replication read on a mocked primary, a fixed clock), and the raw
+conditional lines through Node's own http parser and Next's bundled `fresh`, and requires each
+`expect`; `internal/v1models/modelversion_region_golden_test.go` and
+`internal/server/v1modelversions_region_etag_test.go` require the same of this port (the conditional
+lines through Go's own request parser).
+
+Known divergences: the check runs after the port computes the body, where Node's runs before the
+handler, so `X-Expires` is later by about the compute time; the replication read shares the primary
+pool (`FEED_GO_PRIMARY_MAX_CONNS`) with its other readers. A curated showcase is still handed back here
+as everywhere (`v1-models-curated-showcase`, §16.9), and a `poi` or Private version without
+`FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL` (`-restricted`), in a restricted region as outside one.
