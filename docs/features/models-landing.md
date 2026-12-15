@@ -89,9 +89,15 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
 
 - Behind `modelsLandingSeed` (Flipt key `models-landing-seed`, dark: Flipt is the only switch). On,
   a full load of a bare `/models` (no query parameter at all) prefetches `landingSpotlight.getCards`,
-  `model.getLanding` and `hiddenPreferences.getHidden` in `getServerSideProps`, with the inputs the
-  landing builds (`models-landing-seed.ts`, shared by both sides), so Featured and Hot are in the
-  HTML. Off, or for any other request, nothing is prefetched; a client-side navigation never is.
+  `model.getLanding` and `hiddenPreferences.getHidden` with the inputs the landing builds
+  (`models-landing-seed.ts`, shared by both sides), so Featured and Hot are in the HTML. The page has
+  no `getServerSideProps`: `_app.getInitialProps`' server branch decides from the flags it already
+  reads, and only a seeded request loads the seed's server code
+  (`src/server/utils/ssr-models-landing-seed.ts`) and adds `trpcState` and `landingSeed` to the page
+  props. Off, or for any other request, it adds nothing; a client-side navigation never seeds, and
+  costs no round trip. A bot-cache render is not seeded.
+- Under a seeded landing the feed below it drops its first-row priority (#12543), so the two images
+  below are the page's only priority ones.
 - On a seeded page two images load at once and at high priority (`fetchpriority="high"`): the
   Featured stage's first cover, by the layout the likely largest image on a phone, and Hot's first
   card, the likely largest at desktop widths (and on every width when no card is live). Hot's first card renders

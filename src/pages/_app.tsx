@@ -80,6 +80,8 @@ import { ThemeProvider } from '~/providers/ThemeProvider';
 import type { UserContentSettings } from '~/server/schema/user.schema';
 import type { UserSettingsChat } from '~/server/schema/chat.schema';
 import { resolveChatSettings } from '~/server/schema/chat.schema';
+import type { ModelsLandingSeedProps } from '~/components/Model/Landing/models-landing-seed';
+import { resolveModelsLandingSeed } from '~/components/Model/Landing/models-landing-seed';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { TosMeta } from '~/server/services/content.service';
 import type { AnnouncementsSeed } from '~/providers/announcements-seed';
@@ -878,6 +880,36 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     appContext.ctx.res.end();
   }
 
+  // The /models landing seed (`modelsLandingSeed`, docs/features/models-landing.md, Server seed):
+  // its prefetched cache and the landing's seed join the page props. Decided from the flags above
+  // before any server code loads, so off (or any other route) costs nothing and adds no key. Not for
+  // a redirect, nor a bot-cache render (its HTML stays exactly today's). `typeof window` block: the
+  // seed's server graph stays out of the client bundle (see the settings bootstrap above).
+  let modelsLandingSeed: ModelsLandingSeedProps | null = null;
+  if (typeof window === 'undefined') {
+    if (!guardTo && !botCache) {
+      const { res } = appContext.ctx;
+      modelsLandingSeed = await resolveModelsLandingSeed({
+        pathname: appContext.ctx.pathname,
+        query: appContext.ctx.query,
+        features: flags,
+        seed: async () => {
+          if (!res) return null;
+          const { seedModelsLandingForRender } = await import(
+            '~/server/utils/ssr-models-landing-seed'
+          );
+          return seedModelsLandingForRender({
+            req: request as never,
+            res: res as never,
+            query: appContext.ctx.query,
+            session,
+            features: flags,
+          });
+        },
+      });
+    }
+  }
+
   return {
     pageProps: {
       ...pageProps,
@@ -913,6 +945,7 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
       host: appContext.ctx.req?.headers.host ?? '',
       // Which crawler asked is not part of the cache key.
       verifiedBot: botCache ? null : verifiedBot,
+      ...modelsLandingSeed,
     },
     ...appProps,
   };

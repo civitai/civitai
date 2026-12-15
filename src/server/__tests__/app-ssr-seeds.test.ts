@@ -24,6 +24,8 @@ import type * as FeatureFlagsService from '~/server/services/feature-flags.servi
 const h = vi.hoisted(() => ({
   jar: {} as Record<string, string>,
   bootstrap: vi.fn<(req: unknown) => Promise<unknown>>(),
+  flags: {} as Record<string, boolean>,
+  flagReads: 0,
 }));
 
 vi.mock('cookies-next', async (importOriginal) => ({
@@ -36,7 +38,10 @@ vi.mock('cookies-next', async (importOriginal) => ({
 // The real `getFeatureFlagsAsync` opens a Flipt client; the flag values are irrelevant here.
 vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsService>()),
-  getFeatureFlagsAsync: vi.fn(async () => ({})),
+  getFeatureFlagsAsync: vi.fn(async () => {
+    h.flagReads++;
+    return h.flags;
+  }),
 }));
 
 // Wholesale on purpose: `_app` uses only this export, and the real module pulls the database,
@@ -54,16 +59,16 @@ const getInitialProps = (
   }
 ).getInitialProps;
 
-function makeCtx(): AppContext {
+function makeCtx(pathname = '/', query: Record<string, string> = {}): AppContext {
   const noop = () => null;
   return {
     Component: noop,
     AppTree: noop,
     router: {},
     ctx: {
-      req: { headers: { host: 'civitai.com' }, url: '/' },
-      pathname: '/',
-      query: {},
+      req: { headers: { host: 'civitai.com' }, url: pathname },
+      pathname,
+      query,
       AppTree: noop,
     },
   } as unknown as AppContext;
@@ -110,6 +115,8 @@ const SEED_PROPS = [
 ] as const;
 
 beforeEach(() => {
+  h.flags = {};
+  h.flagReads = 0;
   h.bootstrap.mockReset();
   h.jar = { '__Secure-civ-token': 'token-value' };
   vi.stubGlobal(
@@ -166,5 +173,53 @@ describe('_app getInitialProps — SSR seeds reach pageProps', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+/**
+ * The /models landing seed (`modelsLandingSeed`) is decided in `_app` from the flags it already
+ * reads. Off, or on any request it does not seed, `_app` adds nothing: the page props are exactly
+ * the ones every other route gets. These requests never reach the seed's server code, so they run
+ * here without it; a seeded render needs a real server render (the PR's preview check).
+ */
+describe('_app getInitialProps — the /models landing seed', () => {
+  const SEED_KEYS = ['trpcState', 'landingSeed'];
+  const keys = (pageProps: Record<string, unknown>) => Object.keys(pageProps).sort();
+
+  beforeEach(() => {
+    h.jar = {};
+    h.bootstrap.mockResolvedValue({ ...fullBootstrap, session: null });
+  });
+
+  it('with the flag off, a bare /models gets the same page props as any other route', async () => {
+    h.flags = { modelsLanding: true };
+    const models = (await getInitialProps(makeCtx('/models'))).pageProps;
+    const home = (await getInitialProps(makeCtx('/'))).pageProps;
+
+    expect(h.flagReads).toBe(2); // control: the flags were read, so the branch was reached
+    expect(keys(models)).toEqual(keys(home));
+    expect(SEED_KEYS.filter((key) => key in models)).toEqual([]);
+  });
+
+  it.each([
+    ['another route', '/images', {}],
+    ['a /models with a query parameter', '/models', { sort: 'Newest' }],
+  ])('with the flag on, %s is not seeded', async (_, pathname, query) => {
+    h.flags = { modelsLanding: true, modelsLandingSeed: true };
+    const { pageProps } = await getInitialProps(makeCtx(pathname, query));
+
+    expect(h.flagReads).toBe(1);
+    expect(SEED_KEYS.filter((key) => key in pageProps)).toEqual([]);
+  });
+
+  it('a client-side navigation to /models prefetches nothing, even with the flag on', async () => {
+    h.flags = { modelsLanding: true, modelsLandingSeed: true };
+    const ctx = makeCtx('/models');
+    delete (ctx.ctx as { req?: unknown }).req;
+    const { pageProps } = await getInitialProps(ctx);
+
+    expect(h.flagReads).toBe(0);
+    expect(h.bootstrap).not.toHaveBeenCalled();
+    expect(SEED_KEYS.filter((key) => key in (pageProps ?? {}))).toEqual([]);
   });
 });

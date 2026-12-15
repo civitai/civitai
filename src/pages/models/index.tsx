@@ -1,5 +1,4 @@
 import { Title } from '@mantine/core';
-import type { GetServerSidePropsContext } from 'next';
 import { IconLayoutGrid } from '@tabler/icons-react';
 import { useCallback, useState } from 'react';
 import { Announcements } from '~/components/Announcements/Announcements';
@@ -26,13 +25,10 @@ import {
   PreferredBaseModelsNotice,
   usePreferredBaseModels,
 } from '~/components/PreferredBaseModels/PreferredBaseModels';
-import type { ModelsPageProps } from '~/server/utils/ssr-models-landing-seed';
+import type { ModelsLandingSeed } from '~/components/Model/Landing/models-landing-seed';
 
-/** The landing seed (`modelsLandingSeed`), imported lazily so the page's client graph stays server-free. */
-export async function getServerSideProps(ctx: GetServerSidePropsContext) {
-  const { modelsPageServerSideProps } = await import('~/server/utils/ssr-models-landing-seed');
-  return modelsPageServerSideProps(ctx);
-}
+/** `landingSeed`: set by `_app` on a seeded server render (`modelsLandingSeed`), never otherwise. */
+type ModelsPageProps = { landingSeed?: ModelsLandingSeed };
 
 function ModelsPage({ landingSeed }: ModelsPageProps) {
   const { set, view: queryView, ...queryParams } = useModelQueryParams();

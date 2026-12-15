@@ -1,9 +1,9 @@
-import { useReducer } from 'react';
+import { useReducer, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { useRouter } from 'next/router';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
-import { renderWithProviders } from '../../../../test/component-setup';
+import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../../test/component-setup';
 import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 import type * as BrowsingLevelProvider from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import type * as ModelCardContext from '~/components/Cards/ModelCardContext';
@@ -19,6 +19,12 @@ import { ModelsInfinite } from '~/components/Model/Infinite/ModelsInfinite';
 import { FiltersProvider } from '~/providers/FiltersProvider';
 import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { IsClientProvider } from '~/providers/IsClientProvider';
+import { CivitaiLinkProvider } from '~/components/CivitaiLink/CivitaiLinkProvider';
+import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
+import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
+import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
+import { AdsContext } from '~/components/Ads/AdsProvider';
+import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 
 /**
  * The /models toolbar and feed, mounted together the way SubNav and the page mount them: two
@@ -32,6 +38,10 @@ const mocks = vi.hoisted(() => ({
   requested: [] as Record<string, unknown>[],
   versionRedirect: [] as (boolean | undefined)[],
   features: {} as Record<string, boolean>,
+  /** What the feed's query answers; empty unless a test needs cards. */
+  models: [] as unknown[],
+  /** The page's `landingSeed` prop, as `_app` passes it on a seeded render. */
+  landingSeed: undefined as { compact: boolean } | undefined,
 }));
 
 vi.mock('~/hooks/useIsMobile', async (importOriginal) => ({
@@ -80,7 +90,7 @@ vi.mock('~/components/Model/model.utils', async (importOriginal) => ({
   ...(await importOriginal<typeof ModelUtils>()),
   useQueryModels: (filters: Record<string, unknown>) => {
     mocks.requested.push(filters);
-    return { models: [], fetchNextPage: vi.fn(), hasNextPage: false, isFetching: false };
+    return { models: mocks.models, fetchNextPage: vi.fn(), hasNextPage: false, isFetching: false };
   },
 }));
 
@@ -108,7 +118,7 @@ function Toolbar() {
   return (
     <>
       <ModelFeedFilters />
-      <ModelsPage />
+      <ModelsPage landingSeed={mocks.landingSeed} />
     </>
   );
 }
@@ -154,6 +164,8 @@ beforeEach(() => {
   mocks.requested.length = 0;
   mocks.versionRedirect.length = 0;
   mocks.features = { imageGeneration: true, canViewNsfw: true };
+  mocks.models = [];
+  mocks.landingSeed = undefined;
   router.query = {};
   router.isReady = true;
   router.pathname = '/models';
@@ -776,5 +788,88 @@ describe('the tag picker in the /models filters menu', () => {
 
     await expect.poll(() => router.query.tag).toBe('style');
     await expectFeedTag('style');
+  });
+});
+
+/**
+ * The feed's first row loads at high priority (#12543) unless a seeded landing sits above it: then
+ * the landing's two seeded images are the page's priority ones and the feed is below the fold.
+ */
+/** The cards' own providers, which the toolbar tests never reach (this file stubs the page's masonry
+ * container to a plain div): no ads, a scroll area for the virtual grid, a measured container. */
+function FeedFrame({ children }: { children: React.ReactNode }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  return (
+    <AdsContext.Provider value={{ adsEnabled: false, adTagAllowed: false, useDirectAds: false }}>
+      <ScrollAreaContext.Provider value={{ ref: scrollRef as React.RefObject<HTMLDivElement> }}>
+        <ContainerProvider containerName="main" style={{ width: 1400 }}>
+          <div ref={scrollRef} style={{ height: 900, width: 1400, overflowY: 'auto' }}>
+            <MasonryProvider style={{ width: 1400 }}>
+              <IntersectionObserverProvider>
+                <CivitaiLinkProvider>{children}</CivitaiLinkProvider>
+              </IntersectionObserverProvider>
+            </MasonryProvider>
+          </div>
+        </ContainerProvider>
+      </ScrollAreaContext.Provider>
+    </AdsContext.Provider>
+  );
+}
+
+describe('the feed first row under the landing', () => {
+  const feedModel = (id: number) => ({
+    id,
+    name: `Feed model ${id}`,
+    type: 'LORA',
+    nsfw: false,
+    nsfwLevel: 1,
+    poi: false,
+    minor: false,
+    availability: 'Public',
+    mode: null,
+    earlyAccessDeadline: null,
+    hasActivePaidAccess: false,
+    canGenerate: false,
+    rank: null,
+    hashes: [],
+    tags: [],
+    cosmetic: null,
+    user: { id: 2, username: 'someone', image: null, deletedAt: null, cosmetics: [] },
+    version: { id: id * 10, baseModel: 'SDXL 1.0', trainingStatus: null },
+    images: [
+      {
+        id: id * 100,
+        url: LOADABLE_IMAGE_DATA_URI,
+        type: 'image',
+        name: `feed-${id}.jpeg`,
+        metadata: null,
+        nsfwLevel: 1,
+        userId: 2,
+        width: 450,
+        height: 600,
+        hash: null,
+        tags: [],
+      },
+    ],
+  });
+  const feedPriority = () =>
+    Array.from(document.querySelectorAll<HTMLImageElement>('img'))
+      .filter((img) => img.alt.startsWith('feed-'))
+      .map((img) => img.getAttribute('fetchpriority'));
+
+  beforeEach(() => {
+    mocks.models = [feedModel(1), feedModel(2)];
+  });
+
+  test.each([
+    ['without the landing', {}, undefined, 'high'],
+    ['under an unseeded landing', { modelsLanding: true }, undefined, 'high'],
+    ['under a seeded landing', { modelsLanding: true }, { compact: false }, null],
+  ] as const)('%s, the first feed image priority is %j', async (_, flags, seed, expected) => {
+    mocks.features = { ...mocks.features, ...flags };
+    mocks.landingSeed = seed;
+    renderWithProviders(<FeedFrame>{tree()}</FeedFrame>);
+    await expect.poll(() => feedPriority().length).toBeGreaterThan(0);
+    expect(feedPriority()[0]).toBe(expected);
   });
 });

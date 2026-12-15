@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { planModelsLandingSeed } from '~/components/Model/Landing/models-landing-seed';
+import {
+  planModelsLandingSeed,
+  resolveModelsLandingSeed,
+} from '~/components/Model/Landing/models-landing-seed';
 
 // Which /models requests the server seeds (docs/features/models-landing.md, Server seed). The flag
 // is the kill switch: off, nothing is prefetched and the level is not even computed.
@@ -47,5 +50,43 @@ describe('planModelsLandingSeed', () => {
     ['any other parameter', { utm_source: 'x' }],
   ])('prefetches nothing for %s', (_, query) => {
     expect(plan(on, query)).toEqual({ result: null, levelReads: 0 });
+  });
+});
+
+// `_app`'s branch: `seed` is what loads the server code and prefetches, so a request it does not
+// seed must never call it, and `_app` then adds nothing to the page props.
+describe('resolveModelsLandingSeed', () => {
+  const SEEDED = { trpcState: 'state', landingSeed: { compact: false } };
+
+  async function resolve(
+    pathname: string,
+    features: Parameters<typeof resolveModelsLandingSeed>[0]['features'],
+    query = {}
+  ) {
+    let seedCalls = 0;
+    const result = await resolveModelsLandingSeed({
+      pathname,
+      query,
+      features,
+      seed: async () => {
+        seedCalls++;
+        return SEEDED;
+      },
+    });
+    return { result, seedCalls };
+  }
+
+  it('seeds a bare /models with the flag on', async () => {
+    expect(await resolve('/models', on)).toEqual({ result: SEEDED, seedCalls: 1 });
+  });
+
+  it.each([
+    ['the flag off', '/models', { modelsLanding: true, modelsLandingSeed: false }, {}],
+    ['the landing off', '/models', { modelsLanding: false, modelsLandingSeed: true }, {}],
+    ['a query parameter', '/models', on, { sort: 'Newest' }],
+    ['another route', '/images', on, {}],
+    ['a model page', '/models/[id]/[[...slug]]', on, {}],
+  ])('loads and prefetches nothing with %s', async (_, pathname, features, query) => {
+    expect(await resolve(pathname, features, query)).toEqual({ result: null, seedCalls: 0 });
   });
 });
