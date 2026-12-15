@@ -192,6 +192,7 @@ export const updateUserProfileHandler = async ({
       sessionUserId: sessionUser.id,
       domain: ctx.domain,
       profileRedesign: ctx.features.profileRedesign,
+      profileTreeOn: ctx.features.treeFarm2026Profile,
     });
 
     await bustUserCreator(userId);

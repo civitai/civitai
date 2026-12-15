@@ -433,6 +433,60 @@ describe('updateUserProfile — section widths', () => {
   });
 });
 
+// Turning the holiday section on lets strangers hang on the owner's private tree: a save from
+// outside the treeFarm2026Profile rollout must not do it.
+describe('updateUserProfile — the holiday section', () => {
+  const storeSections = (profileSectionsSettings: unknown[]) =>
+    db.user.findUniqueOrThrow.mockResolvedValue({
+      id: OWNER_ID,
+      meta: {},
+      settings: {},
+      publicSettings: {},
+      cosmetics: [],
+      profile: {
+        userId: OWNER_ID,
+        message: null,
+        coverImage: null,
+        showcaseItems: [],
+        profileSectionsSettings,
+      },
+    } as never);
+  const savedSections = () =>
+    (
+      tx.userProfile.update.mock.calls as unknown as [
+        { data: { profileSectionsSettings: unknown } }
+      ][]
+    )[0][0].data.profileSectionsSettings;
+  const save = (profileTreeOn: boolean) =>
+    updateUserProfile({
+      userId: OWNER_ID,
+      sessionUserId: OWNER_ID,
+      profileTreeOn,
+      profileSectionsSettings: [
+        { key: 'showcase', enabled: true },
+        { key: 'holiday', enabled: true },
+      ],
+    });
+
+  it('keeps the stored holiday state when saved without the flag', async () => {
+    storeSections([{ key: 'holiday', enabled: false }]);
+    await save(false);
+    expect(savedSections()).toEqual([
+      { key: 'showcase', enabled: true },
+      { key: 'holiday', enabled: false },
+    ]);
+  });
+
+  it('turns it on with the flag', async () => {
+    storeSections([{ key: 'holiday', enabled: false }]);
+    await save(true);
+    expect(savedSections()).toEqual([
+      { key: 'showcase', enabled: true },
+      { key: 'holiday', enabled: true },
+    ]);
+  });
+});
+
 describe('addEntityToShowcaseHandler — ownership', () => {
   const ctxFor = (isModerator: boolean) =>
     ({ user: { id: OWNER_ID, isModerator }, domain: 'red' } as never);

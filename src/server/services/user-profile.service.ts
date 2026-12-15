@@ -606,6 +606,7 @@ export const updateUserProfile = async ({
   domain,
   sessionUserId,
   profileRedesign = false,
+  profileTreeOn = false,
   asModerator = false,
   ...profile
 }: UserProfileUpdateSchema & {
@@ -616,6 +617,8 @@ export const updateUserProfile = async ({
   domain?: ColorDomain;
   /** Without it a save touching the redesign's page fields is refused, and hidden tabs and section widths stay as stored. */
   profileRedesign?: boolean;
+  /** treeFarm2026Profile: without it the holiday section stays as stored. */
+  profileTreeOn?: boolean;
   /** Who saved it: a moderator may save another user's profile, and is answered as a viewer. */
   sessionUserId: number;
 }) => {
@@ -679,6 +682,16 @@ export const updateUserProfile = async ({
           return width ? { ...section, width } : section;
         }
       );
+    }
+    // The holiday section opens a private tree to strangers' hangs, so only the flag may change it.
+    if (!profileTreeOn) {
+      const storedHoliday = (
+        (current.profile?.profileSectionsSettings ?? []) as ProfileSectionSchema[]
+      ).find((section) => section.key === 'holiday');
+      profile.profileSectionsSettings = [
+        ...profile.profileSectionsSettings.filter((section) => section.key !== 'holiday'),
+        ...(storedHoliday ? [storedHoliday] : []),
+      ];
     }
     const sectionKeys = new Set(
       ((current.profile?.showcaseSections ?? []) as ShowcaseSectionSchema[]).map((s) =>
