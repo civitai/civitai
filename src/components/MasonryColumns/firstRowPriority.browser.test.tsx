@@ -6,27 +6,14 @@ import { MasonryGridVirtual } from '~/components/MasonryColumns/MasonryGridVirtu
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import type { MasonryRenderItemProps } from '~/components/MasonryColumns/masonry.types';
 import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
+import { AdsContext } from '~/components/Ads/AdsProvider';
 import { renderWithProviders } from '../../../test/component-setup';
-import type * as AdsProvider from '~/components/Ads/AdsProvider';
-import type * as AdsUtils from '~/components/Ads/ads.utils';
-import type * as BrowsingLevelProvider from '~/components/BrowsingLevel/BrowsingLevelProvider';
 
 // A grid marks its first row `priority` only when the page opts in with `firstRowPriority`, and
 // marks nothing otherwise. See `MasonryRenderItemProps.priority`.
 
-vi.mock('~/components/Ads/AdsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof AdsProvider>()),
-  useAdsContext: () => ({ adsEnabled: false, useDirectAds: false }),
-}));
-vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof BrowsingLevelProvider>()),
-  useBrowsingLevelDebounced: () => 1,
-}));
-vi.mock('~/components/Ads/ads.utils', async (importOriginal) => ({
-  ...(await importOriginal<typeof AdsUtils>()),
-  useCreateAdFeed: () => (args: { data: unknown[] }) =>
-    args.data.map((item) => ({ type: 'data' as const, data: item })),
-}));
+// No ads: the grid then lays out only the feed's own items.
+const NO_ADS = { adsEnabled: false, adTagAllowed: false, useDirectAds: false };
 
 // 3 columns of 200px fit the 700px gallery (gap 16): 3*200 + 2*16 = 632.
 const COLUMN_WIDTH = 200;
@@ -50,20 +37,22 @@ function Cell({ data, priority }: MasonryRenderItemProps<Item>) {
 function Gallery({ children }: { children: React.ReactNode }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   return (
-    <ScrollAreaContext.Provider value={{ ref: scrollRef as React.RefObject<HTMLDivElement> }}>
-      <ContainerProvider containerName="main" style={{ width: 700 }}>
-        <div ref={scrollRef} style={{ height: 600, width: 700, overflowY: 'auto' }}>
-          <MasonryProvider
-            columnWidth={COLUMN_WIDTH}
-            maxColumnCount={COLUMNS}
-            gap={16}
-            style={{ width: 700 }}
-          >
-            {children}
-          </MasonryProvider>
-        </div>
-      </ContainerProvider>
-    </ScrollAreaContext.Provider>
+    <AdsContext.Provider value={NO_ADS}>
+      <ScrollAreaContext.Provider value={{ ref: scrollRef as React.RefObject<HTMLDivElement> }}>
+        <ContainerProvider containerName="main" style={{ width: 700 }}>
+          <div ref={scrollRef} style={{ height: 600, width: 700, overflowY: 'auto' }}>
+            <MasonryProvider
+              columnWidth={COLUMN_WIDTH}
+              maxColumnCount={COLUMNS}
+              gap={16}
+              style={{ width: 700 }}
+            >
+              {children}
+            </MasonryProvider>
+          </div>
+        </ContainerProvider>
+      </ScrollAreaContext.Provider>
+    </AdsContext.Provider>
   );
 }
 

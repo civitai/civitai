@@ -1,45 +1,13 @@
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { cleanup } from 'vitest-browser-react';
-import { renderWithProviders } from '../../../test/geometry-setup';
-import type * as FeatureFlags from '~/providers/FeatureFlagsProvider';
-import type * as TrpcModule from '~/utils/trpc';
-import { makeTrpcProxy } from '../../../test/trpcProxyStub';
+import { ProfileSidebarAvatar } from '~/components/Profile/ProfileSidebarHead';
+import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
+import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
+import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
+import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../test/component-setup';
 
-// The profile page's own avatar heads the page and, on a phone, is its largest image. It is
-// server-rendered, so loaded eagerly it starts as soon as the HTML arrives; lazily, it waits for
-// layout. The sidebar head marks it priority, and the mark has to survive UserAvatar and
-// UserAvatarBase to reach the picture. The picture's own handling is EdgeMedia's (tested with it).
-
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlags>()),
-  useFeatureFlags: () => ({ canViewNsfw: false }),
-}));
-vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  useViewerBrowsingLevelDebounced: () => 1,
-}));
-vi.mock('~/utils/trpc', async (importOriginal) => ({
-  ...(await importOriginal<typeof TrpcModule>()),
-  trpc: makeTrpcProxy({
-    'user.getById': { useQuery: () => ({ data: undefined, isInitialLoading: false }) },
-  }),
-}));
-vi.mock('~/client-utils/cf-images-utils', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  useGetEdgeUrl: () => undefined,
-}));
-vi.mock('~/components/UserAvatar/UserAvatarProfilePicture', () => ({
-  UserAvatarProfilePicture: ({ priority }: { priority?: boolean }) => (
-    <div data-testid="profile-picture" data-priority={String(!!priority)} />
-  ),
-}));
-vi.mock('~/components/UserAvatar/UserHoverCard', () => ({
-  UserHoverCard: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-const { ProfileSidebarAvatar } = await import('~/components/Profile/ProfileSidebarHead');
-const { UserAvatar } = await import('~/components/UserAvatar/UserAvatar');
+// The profile page's own avatar is a priority image; an avatar anywhere else is not.
+// Real components throughout; only the network is scripted (and answers nothing).
 
 const user = {
   id: 2,
@@ -47,23 +15,55 @@ const user = {
   image: null,
   deletedAt: null,
   cosmetics: [],
-  profilePicture: { id: 10, url: 'abc', type: 'image', ingestion: 'Scanned', nsfwLevel: 1 },
+  profilePicture: {
+    id: 10,
+    url: LOADABLE_IMAGE_DATA_URI,
+    type: 'image',
+    ingestion: 'Scanned',
+    nsfwLevel: 1,
+    name: 'avatar.jpeg',
+    metadata: null,
+    hash: null,
+    width: 450,
+    height: 450,
+  },
 } as unknown as React.ComponentProps<typeof UserAvatar>['user'];
 
-const picture = () => document.querySelector<HTMLElement>('[data-testid="profile-picture"]');
+/** The avatar <img>'s fetchpriority at each insertion, so a re-render cannot hide it. */
+const mounted: (string | null)[] = [];
+const imgObserver = new MutationObserver((mutations) => {
+  for (const { addedNodes } of mutations)
+    for (const node of addedNodes)
+      if (node instanceof Element)
+        for (const img of [node, ...node.querySelectorAll('img')])
+          if (img instanceof HTMLImageElement && img.alt === "someone's Avatar")
+            mounted.push(img.getAttribute('fetchpriority'));
+});
+imgObserver.observe(document.body, { childList: true, subtree: true });
 
+function renderAvatar(ui: React.ReactElement) {
+  return renderWithProviders(
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <BrowserSettingsProvider>{ui}</BrowserSettingsProvider>
+    </ScriptedTrpcNetwork>
+  );
+}
+
+beforeEach(() => {
+  mounted.length = 0;
+});
 afterEach(() => cleanup());
 
 describe('profile avatar priority', () => {
-  test("the profile page's own avatar is a priority image", async () => {
-    renderWithProviders(<ProfileSidebarAvatar user={user!} avatarSize={96} size="xl" />);
-    await vi.waitFor(() => expect(picture()).not.toBeNull());
-    expect(picture()!.dataset.priority).toBe('true');
+  test("the profile page's own avatar mounts at high fetch priority", async () => {
+    renderAvatar(<ProfileSidebarAvatar user={user!} avatarSize={96} size="xl" />);
+    await expect.poll(() => mounted.length, { timeout: 5000 }).toBeGreaterThan(0);
+    expect(new Set(mounted)).toEqual(new Set(['high']));
   });
 
-  test('an avatar anywhere else is not', async () => {
-    renderWithProviders(<UserAvatar user={user} size="xl" />);
-    await vi.waitFor(() => expect(picture()).not.toBeNull());
-    expect(picture()!.dataset.priority).toBe('false');
+  test('an avatar anywhere else does not', async () => {
+    renderAvatar(<UserAvatar user={user} size="xl" withHoverCard={false} />);
+    await expect.poll(() => mounted.length, { timeout: 5000 }).toBeGreaterThan(0);
+    expect(new Set(mounted)).toEqual(new Set([null]));
   });
 });

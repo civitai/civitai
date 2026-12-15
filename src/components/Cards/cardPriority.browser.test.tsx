@@ -1,22 +1,8 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { cleanup } from 'vitest-browser-react';
-import type * as Trpc from '~/utils/trpc';
 
 // A home block's first cards may be any of these; each must carry `priority` down to its <img>.
-
-vi.mock('~/utils/trpc', async (importOriginal) => {
-  const { makeTrpcProxy } = await import('../../../test/trpcProxyStub');
-  return { ...(await importOriginal<typeof Trpc>()), trpc: makeTrpcProxy() };
-});
-// Card chrome off the path from the card to its image.
-vi.mock('~/components/Buzz/InteractiveTipBuzzButton', () => ({
-  InteractiveTipBuzzButton: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  useBuzzTippingStore: () => 0,
-}));
-vi.mock('~/components/Metrics', () => ({
-  Metrics: ({ children, initial }: any) => children(initial),
-  AnimatedCount: ({ value }: any) => <>{value}</>,
-}));
+// Real components throughout; only the network is scripted (and answers nothing).
 
 import { ArticleCard } from '~/components/Cards/ArticleCard';
 import { ImageCard } from '~/components/Cards/ImageCard';
@@ -24,7 +10,9 @@ import { PostCard } from '~/components/Cards/PostCard';
 import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
 import { SignalProvider } from '~/components/Signals/SignalsProvider';
 import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
+import { AppProvider } from '~/providers/AppProvider';
 import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
+import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
 import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../test/component-setup';
 
 const user = { id: 2, username: 'someone', image: null, deletedAt: null, cosmetics: [] };
@@ -95,13 +83,32 @@ imgObserver.observe(document.body, { childList: true, subtree: true });
 
 function renderCard(ui: React.ReactElement) {
   return renderWithProviders(
-    <SignalProvider>
-      <BrowserSettingsProvider>
-        <ContainerProvider containerName="main" style={{ width: 300 }}>
-          <IntersectionObserverProvider>{ui}</IntersectionObserverProvider>
-        </ContainerProvider>
-      </BrowserSettingsProvider>
-    </SignalProvider>
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <AppProvider
+        seed={1}
+        canIndex={false}
+        domain="blue"
+        host="civitai.com"
+        serverDomains={
+          {
+            blue: { primary: 'civitai.com', aliases: [] },
+            red: { primary: 'civitai.red', aliases: [] },
+            green: { primary: 'civitai.green', aliases: [] },
+          } as never
+        }
+        availableOAuthProviders={[]}
+        verifiedBot={null}
+        isAuthed={false}
+      >
+        <SignalProvider>
+          <BrowserSettingsProvider>
+            <ContainerProvider containerName="main" style={{ width: 300 }}>
+              <IntersectionObserverProvider>{ui}</IntersectionObserverProvider>
+            </ContainerProvider>
+          </BrowserSettingsProvider>
+        </SignalProvider>
+      </AppProvider>
+    </ScriptedTrpcNetwork>
   );
 }
 

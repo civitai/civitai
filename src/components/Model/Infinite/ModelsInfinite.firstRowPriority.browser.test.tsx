@@ -1,107 +1,35 @@
 import React, { useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { cleanup } from 'vitest-browser-react';
-import type * as AdsProvider from '~/components/Ads/AdsProvider';
-import type * as AdsUtils from '~/components/Ads/ads.utils';
-import type * as BrowsingLevel from '~/components/BrowsingLevel/BrowsingLevelProvider';
-import type * as CardContext from '~/components/Cards/ModelCardContext';
-import type * as ModelCardUtils from '~/components/Cards/model-card.utils';
-import type * as ModelUtils from '~/components/Model/model.utils';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
-import type * as Trpc from '~/utils/trpc';
-
-// End to end: ModelsInfinite `firstRowPriority` → MasonryGridVirtual → ModelCard →
-// AspectRatioImageCard → EdgeImage → a visible, high-priority <img> before any observer report.
-
-const COLUMN_WIDTH = 200;
-const COLUMNS = 3;
-
-vi.mock('~/components/Model/model.utils', async (importOriginal) => ({
-  ...(await importOriginal<typeof ModelUtils>()),
-  useModelFilters: () => ({}),
-  useQueryModels: () => ({
-    models: Array.from({ length: 12 }, (_, i) => model(1 + i)),
-    fetchNextPage: vi.fn(),
-    refetch: vi.fn(),
-    hasNextPage: false,
-    isRefetching: false,
-    isFetching: false,
-    isError: false,
-  }),
-}));
-vi.mock('~/components/Search/useSearchRefusal', () => ({
-  useSearchRefusal: () => ({ refusal: undefined }),
-}));
-vi.mock('~/hooks/useEngagedModelMembership', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  useEngagedModelsPrefetch: () => undefined,
-  useEngagedModelMembership: () => ({
-    isEngaged: () => false,
-    types: [],
-    isLoading: false,
-    isKnown: true,
-  }),
-}));
-vi.mock('~/components/Cards/ModelCardContext', async (importOriginal) => ({
-  ...(await importOriginal<typeof CardContext>()),
-  useModelCardContext: () => ({
-    useModelVersionRedirect: false,
-    activeBaseModels: undefined,
-    salesByModelId: undefined,
-    hasSaleProvider: false,
-  }),
-  useModelSaleBadge: () => undefined,
-  useModelSaleBadges: () => ({}),
-}));
-vi.mock('~/components/Cards/model-card.utils', async (importOriginal) => ({
-  ...(await importOriginal<typeof ModelCardUtils>()),
-  getCardBaseModels: () => [],
-}));
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({}),
-}));
-vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof BrowsingLevel>()),
-  useBrowsingLevelDebounced: () => 1,
-}));
-vi.mock('~/components/Ads/AdsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof AdsProvider>()),
-  useAdsContext: () => ({ adsEnabled: false, useDirectAds: false }),
-}));
-vi.mock('~/components/Ads/ads.utils', async (importOriginal) => ({
-  ...(await importOriginal<typeof AdsUtils>()),
-  useCreateAdFeed: () => (args: { data: unknown[] }) =>
-    args.data.map((item) => ({ type: 'data' as const, data: item })),
-}));
-vi.mock('~/utils/trpc', async (importOriginal) => {
-  const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
-  return { ...(await importOriginal<typeof Trpc>()), trpc: makeTrpcProxy() };
-});
-// The card's chrome, none of which is on the path from the grid to the image.
-vi.mock('~/components/Cards/ModelCardContextMenu', () => ({ ModelCardContextMenu: () => null }));
-vi.mock('~/components/Cards/components/RemixButton', () => ({ RemixButton: () => null }));
-vi.mock('~/components/CivitaiLink/CivitaiLinkManageButton', () => ({
-  CivitaiLinkManageButton: () => null,
-}));
-vi.mock('~/components/UserAvatar/UserAvatarSimple', () => ({ UserAvatarSimple: () => null }));
-vi.mock('~/components/Model/ModelTypeBadge/ModelTypeBadge', () => ({ ModelTypeBadge: () => null }));
-vi.mock('~/components/Buzz/InteractiveTipBuzzButton', () => ({
-  InteractiveTipBuzzButton: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  useBuzzTippingStore: () => 0,
-}));
-vi.mock('~/components/Metrics', () => ({
-  Metrics: ({ children, initial }: any) => children(initial),
-  AnimatedCount: ({ value }: any) => <>{value}</>,
-}));
-
+import { AdsContext } from '~/components/Ads/AdsProvider';
+import { CivitaiLinkProvider } from '~/components/CivitaiLink/CivitaiLinkProvider';
 import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
+import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { ModelsInfinite } from '~/components/Model/Infinite/ModelsInfinite';
 import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
+import { SignalProvider } from '~/components/Signals/SignalsProvider';
+import { AppProvider } from '~/providers/AppProvider';
 import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
+import { FiltersProvider } from '~/providers/FiltersProvider';
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../../test/component-setup';
+
+// End to end: ModelsInfinite `firstRowPriority` → MasonryGridVirtual → ModelCard →
+// AspectRatioImageCard → EdgeImage → a visible, high-priority <img> before any observer report.
+// Real components throughout; only the network and the IntersectionObserver are stood in for.
+
+const COLUMN_WIDTH = 200;
+const COLUMNS = 3;
+const NO_ADS = { adsEnabled: false, adTagAllowed: false, useDirectAds: false };
+
+const answer = (path: string) => {
+  if (path === 'model.getAll')
+    return { items: Array.from({ length: 12 }, (_, i) => model(1 + i)), nextCursor: undefined };
+  if (path === 'hiddenPreferences.getHidden') return {};
+  return undefined;
+};
 
 function model(id: number) {
   return {
@@ -110,6 +38,7 @@ function model(id: number) {
     poi: false,
     minor: false,
     nsfw: false,
+    nsfwLevel: 1,
     locked: false,
     availability: 'Public',
     mode: null,
@@ -191,23 +120,57 @@ imgObserver.observe(document.body, { childList: true, subtree: true });
 function Page({ firstRowPriority }: { firstRowPriority?: boolean }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   return (
-    <BrowserSettingsProvider>
-      <ScrollAreaContext.Provider value={{ ref: scrollRef as React.RefObject<HTMLDivElement> }}>
-        <ContainerProvider containerName="main" style={{ width: 700 }}>
-          <div ref={scrollRef} style={{ height: 900, width: 700, overflowY: 'auto' }}>
-            <IntersectionObserverProvider>
-              <MasonryProvider
-                columnWidth={COLUMN_WIDTH}
-                maxColumnCount={COLUMNS}
-                style={{ width: 700 }}
-              >
-                <ModelsInfinite disableStoreFilters firstRowPriority={firstRowPriority} />
-              </MasonryProvider>
-            </IntersectionObserverProvider>
-          </div>
-        </ContainerProvider>
-      </ScrollAreaContext.Provider>
-    </BrowserSettingsProvider>
+    <ScriptedTrpcNetwork answer={answer}>
+      <AppProvider
+        seed={1}
+        canIndex={false}
+        domain="blue"
+        host="civitai.com"
+        serverDomains={
+          {
+            blue: { primary: 'civitai.com', aliases: [] },
+            red: { primary: 'civitai.red', aliases: [] },
+            green: { primary: 'civitai.green', aliases: [] },
+          } as never
+        }
+        availableOAuthProviders={[]}
+        verifiedBot={null}
+        isAuthed={false}
+      >
+        <SignalProvider>
+          <BrowserSettingsProvider>
+            <HiddenPreferencesProvider>
+              <FiltersProvider>
+                <CivitaiLinkProvider>
+                  <AdsContext.Provider value={NO_ADS}>
+                    <ScrollAreaContext.Provider
+                      value={{ ref: scrollRef as React.RefObject<HTMLDivElement> }}
+                    >
+                      <ContainerProvider containerName="main" style={{ width: 700 }}>
+                        <div ref={scrollRef} style={{ height: 900, width: 700, overflowY: 'auto' }}>
+                          <IntersectionObserverProvider>
+                            <MasonryProvider
+                              columnWidth={COLUMN_WIDTH}
+                              maxColumnCount={COLUMNS}
+                              style={{ width: 700 }}
+                            >
+                              <ModelsInfinite
+                                disableStoreFilters
+                                firstRowPriority={firstRowPriority}
+                              />
+                            </MasonryProvider>
+                          </IntersectionObserverProvider>
+                        </div>
+                      </ContainerProvider>
+                    </ScrollAreaContext.Provider>
+                  </AdsContext.Provider>
+                </CivitaiLinkProvider>
+              </FiltersProvider>
+            </HiddenPreferencesProvider>
+          </BrowserSettingsProvider>
+        </SignalProvider>
+      </AppProvider>
+    </ScriptedTrpcNetwork>
   );
 }
 
