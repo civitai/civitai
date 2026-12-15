@@ -101,6 +101,7 @@ import {
 import { answerQuantize } from '~/server/services/quant-studio.service';
 import { getFileForModelVersion, mayDownloadModelVersion } from '~/server/services/file.service';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
+import { resolveActorFor } from '~/utils/resolve-attribution';
 
 const SHARER = 7;
 const UNFLAGGED = 8;
@@ -566,7 +567,7 @@ describe('a weights-locked version', () => {
             req: { headers: {} } as never,
           })
         ).toEqual({ [DOWNLOADABLE]: false });
-      // The Download answer the Studio asks before serving a quant from My quants.
+      // Studio gates My quants downloads on this.
       expect(await mayDownloadModelVersion(DOWNLOADABLE, user)).toBe(false);
     }
   });
@@ -586,7 +587,13 @@ describe('a weights-locked version', () => {
       const picked = await pickQuantDownload({
         quantId: id,
         modelVersionId: DOWNLOADABLE,
-        gate: (args) => getFileForModelVersion({ ...args, user }),
+        gate: (args) =>
+          getFileForModelVersion({
+            ...args,
+            user,
+            attribution: { caller: 'download-route', actor: resolveActorFor(user) },
+            redCapable: false,
+          }),
       });
       expect(picked).toEqual({
         fileResult: { status: 'downloads-disabled' },
