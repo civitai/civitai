@@ -253,8 +253,8 @@ describe('post.getEdit and images held for review', () => {
     return post.images.map((i: { id: number }) => i.id).sort();
   };
 
-  it('shows it to the owner on a session', async () => {
-    expect(await editorImageIds(false)).toEqual([CLEAN, HELD, MINOR, POI, APPEAL]);
+  it('shows it to the owner on a session, but for the csam hold', async () => {
+    expect(await editorImageIds(false)).toEqual([CLEAN, MINOR, POI, APPEAL]);
   }, 60_000);
 
   it('shows a moderator on a session every held image but the csam one', async () => {

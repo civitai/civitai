@@ -48,7 +48,7 @@ type Targets = {
 // getModelVersionsByIdsInput caps `ids` at 50.
 const VERSION_LOOKUP_CHUNK = 50;
 
-function useVersionDetails(ids: number[]) {
+export function useVersionDetails(ids: number[]) {
   const fingerprint = ids.join(',');
   // eslint-disable-next-line react-hooks/exhaustive-deps -- ids is rebuilt each render; compare by value
   const chunks = useMemo(() => chunkIds(ids, VERSION_LOOKUP_CHUNK), [fingerprint]);
@@ -63,10 +63,18 @@ function useVersionDetails(ids: number[]) {
   };
 }
 
-/** Each version as a one-line card: base model, model name (linked), version name. */
-function VersionList({ ids, onRemove }: { ids: number[]; onRemove?: (id: number) => void }) {
-  const { byId, isLoading, isError } = useVersionDetails(ids);
+export type VersionDetails = ReturnType<typeof useVersionDetails>;
 
+/** Each version as a one-line card: base model, model name (linked), version name. */
+function VersionList({
+  ids,
+  details: { byId, isLoading, isError },
+  onRemove,
+}: {
+  ids: number[];
+  details: VersionDetails;
+  onRemove?: (id: number) => void;
+}) {
   return (
     <div className="flex min-w-0 flex-1 flex-wrap gap-1">
       {ids.map((id) => {
@@ -122,6 +130,24 @@ function VersionList({ ids, onRemove }: { ids: number[]; onRemove?: (id: number)
   );
 }
 
+/** Searchable text for a target: keys, display names, version IDs and version details, lowercased. */
+export function targetSearchText(
+  { baseModels, workflows, modelVersionIds }: Targets,
+  { byId }: VersionDetails
+) {
+  return [
+    ...baseModels.flatMap((key) => [key, getBaseModelName(key)]),
+    ...workflows.flatMap((key) => [key, workflowConfigByKey.get(key)?.label]),
+    ...modelVersionIds.flatMap((id) => {
+      const version = byId.get(Number(id));
+      return [String(id), version?.modelName, version?.name, version?.baseModel];
+    }),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+}
+
 const targetBadges = (values: string[]) =>
   values.map((value) => (
     <Badge key={value} size="sm" variant="default" tt="none" fw={500}>
@@ -134,8 +160,9 @@ export function TargetDetails({
   baseModels,
   workflows,
   modelVersionIds,
+  versionDetails,
   emptyText,
-}: Targets & { emptyText: string }) {
+}: Targets & { versionDetails: VersionDetails; emptyText: string }) {
   const groups = [
     {
       label: 'Base models',
@@ -150,7 +177,7 @@ export function TargetDetails({
     {
       label: 'Versions',
       count: modelVersionIds.length,
-      content: <VersionList ids={modelVersionIds.map(Number)} />,
+      content: <VersionList ids={modelVersionIds.map(Number)} details={versionDetails} />,
     },
   ].filter((group) => group.count);
 
@@ -231,6 +258,7 @@ export function TargetInputs({
   const workflowOptions = useWorkflowOptions(value.workflows);
   const baseModelOptions = useBaseModelOptions(value.baseModels);
   const versionIds = parseIds(value.modelVersionIds).ids;
+  const versionDetails = useVersionDetails(versionIds);
 
   return (
     <>
@@ -266,6 +294,7 @@ export function TargetInputs({
       {versionIds.length > 0 && (
         <VersionList
           ids={versionIds}
+          details={versionDetails}
           onRemove={(id) =>
             onChange({
               modelVersionIds: value.modelVersionIds.filter((raw) => Number(raw.trim()) !== id),

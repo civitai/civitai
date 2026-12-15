@@ -3,7 +3,6 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
   Group,
   Loader,
   Modal,
@@ -11,6 +10,7 @@ import {
   Select,
   Stack,
   Switch,
+  Table,
   Text,
   Textarea,
   TextInput,
@@ -30,7 +30,9 @@ import {
   TargetInputs,
   normalizeKeys,
   parseIds,
+  useVersionDetails,
   type TargetValues,
+  type VersionDetails,
 } from './target-inputs';
 
 const KIND_OPTIONS: { value: MessageKind; label: string }[] = [
@@ -245,63 +247,73 @@ function GeneratorMessageModal({ message }: { message?: GeneratorMessage }) {
 const openMessage = (message?: GeneratorMessage) =>
   dialogStore.trigger({ component: GeneratorMessageModal, props: { message } });
 
-function GeneratorMessageCard({
+function GeneratorMessageRow({
   message,
+  versionDetails,
   onDelete,
 }: {
   message: GeneratorMessage;
+  versionDetails: VersionDetails;
   onDelete: () => void;
 }) {
   const badge = KIND_BADGE[message.kind];
 
   return (
-    <Card withBorder padding="sm">
-      <Stack gap={6}>
-        <Group justify="space-between" wrap="nowrap" gap="xs">
-          <Group gap="xs" wrap="nowrap" className="min-w-0">
-            <Badge color={badge.color} variant="light" className="shrink-0">
-              {badge.label}
-            </Badge>
-            <Text size="sm" fw={600} truncate="end">
-              {message.name || 'Unnamed message'}
+    <Table.Tr>
+      <Table.Td className="align-top">
+        <Stack gap={2} align="flex-start">
+          <Badge color={badge.color} variant="light">
+            {badge.label}
+          </Badge>
+          {message.dismissible && (
+            <Text size="xs" c="dimmed">
+              dismissible
             </Text>
-            {message.dismissible && (
-              <Badge size="xs" variant="outline" color="gray" className="shrink-0">
-                dismissible
-              </Badge>
-            )}
-          </Group>
-          <Group gap={2} wrap="nowrap" className="shrink-0">
-            <ActionIcon
-              variant="subtle"
-              color="gray"
-              aria-label="Edit message"
-              onClick={() => openMessage(message)}
-            >
-              <IconPencil size={16} />
-            </ActionIcon>
-            <ActionIcon variant="subtle" color="red" aria-label="Delete message" onClick={onDelete}>
-              <IconTrash size={16} />
-            </ActionIcon>
-          </Group>
-        </Group>
-        <Text size="sm">{message.message}</Text>
-        <Text size="xs" c="dimmed">
-          Audience: {audienceText(message.audiences)}
+          )}
+        </Stack>
+      </Table.Td>
+      <Table.Td className="align-top">
+        <Text size="sm" fw={600}>
+          {message.name || 'Unnamed message'}
         </Text>
+        <Text size="sm">{message.message}</Text>
+      </Table.Td>
+      <Table.Td className="align-top">
+        <Text size="sm">{audienceText(message.audiences)}</Text>
+      </Table.Td>
+      <Table.Td className="align-top">
         <TargetDetails
           {...message}
           baseModels={targetBaseModels(message)}
+          versionDetails={versionDetails}
           emptyText="Every generation"
         />
-      </Stack>
-    </Card>
+      </Table.Td>
+      <Table.Td className="align-top">
+        <Group gap={2} wrap="nowrap" justify="flex-end">
+          <ActionIcon
+            variant="subtle"
+            color="gray"
+            aria-label="Edit message"
+            onClick={() => openMessage(message)}
+          >
+            <IconPencil size={16} />
+          </ActionIcon>
+          <ActionIcon variant="subtle" color="red" aria-label="Delete message" onClick={onDelete}>
+            <IconTrash size={16} />
+          </ActionIcon>
+        </Group>
+      </Table.Td>
+    </Table.Tr>
   );
 }
 
 export function GeneratorMessagesSection() {
   const invalidate = useInvalidateMessages();
   const { data: messages = [], isLoading } = trpc.generation.getGeneratorMessages.useQuery();
+  const versionDetails = useVersionDetails([
+    ...new Set(messages.flatMap((message) => message.modelVersionIds)),
+  ]);
   const deleteMutation = trpc.generation.deleteGeneratorMessage.useMutation({
     onSuccess: () => {
       showSuccessNotification({ title: 'Deleted', message: 'Generator message deleted.' });
@@ -355,15 +367,29 @@ export function GeneratorMessagesSection() {
           No generator messages yet.
         </Alert>
       ) : (
-        <Stack gap="xs">
-          {messages.map((message) => (
-            <GeneratorMessageCard
-              key={message.id}
-              message={message}
-              onDelete={() => confirmDelete(message)}
-            />
-          ))}
-        </Stack>
+        <Table.ScrollContainer minWidth={800}>
+          <Table verticalSpacing="xs" highlightOnHover>
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th w={140}>Kind</Table.Th>
+                <Table.Th w="35%">Message</Table.Th>
+                <Table.Th w={140}>Audience</Table.Th>
+                <Table.Th>Targets</Table.Th>
+                <Table.Th w={80} />
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {messages.map((message) => (
+                <GeneratorMessageRow
+                  key={message.id}
+                  message={message}
+                  versionDetails={versionDetails}
+                  onDelete={() => confirmDelete(message)}
+                />
+              ))}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
       )}
     </Stack>
   );

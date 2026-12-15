@@ -130,7 +130,7 @@ const SIGNED_OUT_FRAGMENTS = [
     'NOT EXISTS (\n    SELECT 1 FROM "ModelVersion" pmv\n    JOIN "Model" pm ON pm.id = pmv."modelId"\n    WHERE pmv.id = "p"."modelVersionId" AND NOT ("pm".poi IS NOT TRUE)\n  )',
   ],
   ['(i."acceptableMinor" = FALSE OR i."userId" = $22)', '(i."acceptableMinor" = FALSE)'],
-  ['NOT IN ($23,$24) OR i."userId" = $25)', 'NOT IN ($23,$24))'],
+  [`NOT IN ($23,$24) OR (i."userId" = $25 AND i."needsReview" IS DISTINCT FROM 'csam'))`, 'NOT IN ($23,$24))'],
   ['>= $26)) OR i."userId" = $27)', '>= $26)))'],
   ['(i."blockedFor" IS NULL OR i."userId" = $28)', '(i."blockedFor" IS NULL)'],
   ['OR NOT i."modelRestricted" OR i."userId" = $30)', 'OR NOT i."modelRestricted")'],

@@ -41,15 +41,7 @@ var errRemixCardsOff = fallback.New("remix-gallery-cards-off")
 // it runs the gates every public tRPC route runs (the API request policy, the origin check, a serve
 // slot, the request budget) and then computeRemixCards.
 func (s *Server) ServeRemixCardsHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeRemixCards {
-		off = errRemixCardsOff
-	}
-	fn := s.computeRemixCards
-	if s.computeRemixCardsFn != nil {
-		fn = s.computeRemixCardsFn
-	}
-	s.serve(w, r, EndpointRemixCards, ProcedureRemixCards, off, fn)
+	s.serveProcedure(w, r, ProcedureRemixCards)
 }
 
 // computeRemixCards answers a `placement.getRemixGalleryCardSummaries` request (the router's query over

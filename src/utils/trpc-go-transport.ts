@@ -14,6 +14,10 @@
  * With a procedure's flag on, `shouldUseGoTransport` in `~/utils/trpc` sends that procedure to
  * `GO_TRANSPORT_URL` instead of `/api/trpc`, so an exact-path route can hand a per-user cohort to
  * a separate Go feed service.
+ *
+ * `feedGoTransportBatch` (its own flag, default OFF) batches those Go-transport calls with EACH
+ * OTHER, never with a `/api/trpc` call: `/api/trpc-go/<p1>,<p2>?batch=1&input={"0":…,"1":…}`
+ * (`shouldBatchGoTransport` in `~/utils/trpc`). Off, each one is its own request, as before.
  */
 
 /**
@@ -39,14 +43,19 @@ let feedGoTransportVotableTagsEnabled = false;
 let feedGoTransportCheckNotificationsEnabled = false;
 let feedGoTransportEngagedModelsEnabled = false;
 let feedGoTransportPlacementSpaceEnabled = false;
+let feedGoTransportBatchEnabled = false;
 
 /**
  * Procedure → whether its flag is on. Each procedure has its OWN flag, so one can be turned on (or
- * killed) without moving the other. A batched request names several procedures in one path and could
- * not be routed by path at all, so an operation whose flag is on is never batched (`shouldBatch`
- * checks `isGoTransportEnabledFor`; the feed procedures are also in `NEVER_BATCH_PROCEDURES` for
- * their own reasons, and `homeBlock.getHomeBlock` is unbatched by being edge-cacheable,
- * `CACHEABLE_PROCEDURES`), and each has its own exact rewrite in `next.config.mjs`. Tests pin both.
+ * killed) without moving the other. An operation whose flag is on never joins a `/api/trpc` batch
+ * (`shouldBatch` checks `isGoTransportEnabledFor`): a batched path names every procedure in it, and a
+ * route in front of this app can send a batch to the Go service only when every procedure it names is
+ * one of these. So the Go-transport calls batch only with each other, behind `feedGoTransportBatch`
+ * (`shouldBatchGoTransport`), under the same rules as the `/api/trpc` batch: the feed procedures stay
+ * unbatched (`NEVER_BATCH_PROCEDURES`, for their own reasons), and so do `homeBlock.getHomeBlock` and
+ * `user.getCreator`, by being edge-cacheable (`CACHEABLE_PROCEDURES`). Each procedure has its own exact
+ * rewrite in `next.config.mjs`, and a comma list of only these procedures has one more. Tests pin all
+ * of it.
  */
 const GO_TRANSPORT_FLAGS: Readonly<Record<string, () => boolean>> = {
   'image.getImagesAsPostsInfinite': () => feedGoTransportEnabled,
@@ -82,8 +91,22 @@ export function isGoTransportEnabledFor(path: string): boolean {
 }
 
 /**
+ * `feedGoTransportBatch`: whether this browser batches its Go-transport calls with each other
+ * (`shouldBatchGoTransport` in `~/utils/trpc`). Off (the default), each is its own request.
+ */
+export function isGoTransportBatchEnabled(): boolean {
+  return feedGoTransportBatchEnabled;
+}
+
+/** `feedGoTransportBatch`: batch the Go-transport calls with each other. */
+export function setFeedGoTransportBatchEnabled(enabled: boolean) {
+  feedGoTransportBatchEnabled = enabled;
+}
+
+/**
  * The separate path. `next.config.mjs` rewrites `<this>/<procedure>` back to `/api/trpc/<procedure>`
- * for each procedure above (only those), so with no route in front of it the request still reaches
+ * for each procedure above (only those), and `<this>/<p1>,<p2>,…` back to `/api/trpc/<p1>,<p2>,…` when
+ * every name in the list is one of them, so with no route in front of it the request still reaches
  * this app and is served: a flag can never strand a request. Edge caching applies here as on
  * `/api/trpc/`, as a separate cache entry from the same query there (measured:
  * apps/feed-go/DESIGN.md, "Edge caching of").

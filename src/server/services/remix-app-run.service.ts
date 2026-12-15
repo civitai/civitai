@@ -239,7 +239,7 @@ async function readSegment(
   const sourceImageIds = verifyProvenance(metadata?.provenance, userId) ?? [];
   const ids = { userId, runId, segment: index, workflowId };
 
-  // The plaintext beside the seal is the owner's to edit, so a step without one is refused.
+  // The owner can edit a workflow's metadata, so only the seal is trusted.
   const seal = sealOf(workflow);
   if (seal === undefined) throw damaged('a step is missing its run details');
 
@@ -600,7 +600,6 @@ function recordTail(runId: string, segment: Segment, tail: RemixAnswer[], caller
   const seal = sealRun({ ...segment.sealed, tail }, aad);
   if (!seal) throw unsealable({ userId: caller.user.id, runId, segment: segment.index });
   const patches: PatchWorkflowParams['patches'] = [
-    { op: 'add', path: '/metadata/remixRun/tail', value: tail },
     { op: 'replace', path: '/metadata/remixRun/seal', value: seal },
   ];
   return patchWorkflows({ token: caller.token, input: [{ workflowId, patches }] });
@@ -931,12 +930,17 @@ async function advance({
 
   const tags = remixRunTags({ slug: app.slug, runId, segment: index, runtime: true });
   const ids = { userId: caller.user.id, runId, segment: index };
-  const plaintext: RemixRunMetadata = { app: app.slug, version: app.version, shape, answers };
-  const payload: SealedRun = { v: 1, ...plaintext, source: image.id };
+  const payload: SealedRun = {
+    v: 1,
+    app: app.slug,
+    version: app.version,
+    shape,
+    answers,
+    source: image.id,
+  };
   const unbound = sealRun(payload, runAad(ids.userId, runId, index));
   if (!unbound) throw unsealable(ids);
-  // The plaintext beside the seal is read only by code from before seals, during the rollout.
-  const remixRun = { ...plaintext, seal: unbound };
+  const remixRun = { seal: unbound };
   // A segment after the first reads the previous segment's output, which carries no source; the
   // mint names it again so the graph signs it into this segment's metadata and output files.
   const mint = signProvenance({
@@ -953,7 +957,7 @@ async function advance({
     remixRun,
     classified,
   }).catch((error: unknown) => {
-    // The run's details ride in the workflow's metadata, so a refused submit is logged with their size.
+    // The orchestrator can refuse oversized metadata.
     const failure = getOrchestratorSubmitFailure(error);
     logSeal('submit-failed', 'error', {
       ...ids,
