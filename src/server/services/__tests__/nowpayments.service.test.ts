@@ -94,6 +94,7 @@ vi.mock('~/server/utils/cache-helpers', () => ({
 // Import after mocks
 import {
   clearSupportedCurrenciesMemo,
+  getBuzzConversionRate,
   getDepositAddress,
   processDeposit,
   getDepositHistory,
@@ -2015,5 +2016,19 @@ describe('getOpenDepositReport', () => {
     expect(mockNowpaymentsCaller.getPaymentStatus).not.toHaveBeenCalled();
     expect(mockDbWrite.cryptoDeposit.upsert).not.toHaveBeenCalled();
     expect(mockDbWrite.cryptoDeposit.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('getBuzzConversionRate', () => {
+  it('shows the deposit card no rate, rather than an error, while NowPayments is unavailable', async () => {
+    mockNowpaymentsCaller.getPriceEstimate.mockRejectedValueOnce(
+      new Error('NowPayments /estimate unavailable (HTTP 429)')
+    );
+
+    await expect(getBuzzConversionRate('eur')).resolves.toEqual({
+      fiat: 'eur',
+      rate: null,
+      buzzPerUnit: null,
+    });
   });
 });

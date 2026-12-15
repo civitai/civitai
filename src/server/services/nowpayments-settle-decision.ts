@@ -35,7 +35,9 @@ export type HeldReason =
   /** NowPayments' outcome is far above the USD value paid. */
   | 'outcome_exceeds_paid'
   /** NowPayments reports no paid amount or currency to value the outcome against. */
-  | 'paid_value_unknown';
+  | 'paid_value_unknown'
+  /** NowPayments has no USD rate for the currency paid, and it is not on the unpriced list. */
+  | 'paid_rate_unknown';
 
 export type SettleDecision =
   | {

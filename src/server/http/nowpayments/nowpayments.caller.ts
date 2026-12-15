@@ -8,6 +8,9 @@ import { logToAxiom } from '~/server/logging/client';
 
 // DOCUMENTATION
 // https://documenter.getpostman.com/view/7907941/2s93JusNJt#api-documentation
+/** /estimate statuses that say NowPayments is unavailable to us, not that the pair has no rate. */
+const ESTIMATE_RETRY_STATUSES = new Set([401, 403, 408, 429]);
+
 type NOWPaymentsAccessToken = {
   accessToken: string;
   expiresIn: number;
@@ -95,17 +98,30 @@ class NOWPaymentsCaller extends HttpCaller {
     return NOWPayments.minAmountResponseSchema.parse(data);
   }
 
+  /**
+   * null when NowPayments answers that it cannot price this pair or amount (a 4xx such as 400 or
+   * 404). Throws when it is unreachable, failing or refusing us (5xx, 408, 429, 401, 403), so a
+   * caller retries instead of reading an outage as "no rate".
+   */
   async getPriceEstimate(
     input: NOWPayments.EstimatePriceInput
   ): Promise<NOWPayments.EstimatePriceResponse | null> {
     const response = await this.getRaw(`/estimate`, { queryParams: input });
-    if (response.status === 404) return null;
     if (!response.ok) {
-      console.error('Failed to get price estimate', response.statusText);
+      const unavailable = response.status >= 500 || ESTIMATE_RETRY_STATUSES.has(response.status);
+      logToAxiom({
+        name: 'nowpayments-caller',
+        type: unavailable ? 'error' : 'warning',
+        stage: 'estimate-failed',
+        currency: input.currency_from,
+        amount: input.amount,
+        status: response.status,
+      });
+      if (unavailable)
+        throw new Error(`NowPayments /estimate unavailable (HTTP ${response.status})`);
       return null;
     }
-    const data = await response.json();
-    return NOWPayments.estimatePriceResponseSchema.parse(data);
+    return NOWPayments.estimatePriceResponseSchema.parse(await response.json());
   }
 
   async getExchangeRate(
