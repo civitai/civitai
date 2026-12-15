@@ -880,12 +880,9 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     appContext.ctx.res.end();
   }
 
-  // The /models landing seed (`modelsLandingSeed`, docs/features/models-landing.md, Server seed):
-  // its prefetched cache and the landing's seed join the page props. Decided from the flags above
-  // before any server code loads, so off (or any other route) costs nothing and adds no key. Not for
-  // a redirect, nor a bot-cache render (its HTML stays exactly today's). Any failure, the lazy
-  // import's included, renders the page unseeded rather than failing it. `typeof window` block: the
-  // seed's server graph stays out of the client bundle (see the settings bootstrap above).
+  // The /models landing seed (`modelsLandingSeed`). Not for a redirect or bot-cache render (its HTML
+  // stays as is); any failure renders the page unseeded. The typeof window block keeps the seed's
+  // server graph out of the client bundle (see the settings bootstrap above).
   let modelsLandingSeed: ModelsLandingSeedProps | null = null;
   if (typeof window === 'undefined') {
     const { res } = appContext.ctx;

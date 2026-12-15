@@ -69,7 +69,6 @@ export function CivitaiSessionProvider({
       const bot = !!verifiedBot && allowMatureContent;
       const settings = {
         ...publicContentSettings,
-        // Shared with the server's /models landing seed, which must ask with this level.
         ...sessionBrowsingPreference({
           user: null,
           settingsShowNsfw: undefined,
@@ -101,9 +100,6 @@ export function CivitaiSessionProvider({
       refresh: update,
       tier: user.tier ?? 'free',
       settings: {
-        // Prefer the getSettings cache (patched instantly on mutation) over
-        // session.user (lagging behind until the JWT cookie is refreshed).
-        // `showNsfw` and `browsingLevel`, shared with the server's /models landing seed.
         ...sessionBrowsingPreference({
           user,
           settingsShowNsfw,

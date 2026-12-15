@@ -170,7 +170,8 @@ describe('seedModelsLandingForRender', () => {
   });
 
   it('gives up after 300 ms', () => {
-    // The budget the operator set for this seed; a change is a decision, not a refactor.
+    // The budget set by #12553's audit (C5). The pair above follows any value; a retune is a
+    // decision, so it shows up here as a changed expectation rather than passing silently.
     expect(MODELS_LANDING_SEED_TIMEOUT_MS).toBe(300);
   });
 });

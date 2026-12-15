@@ -694,9 +694,7 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'models-landing',
   },
-  // A bare /models load prefetches Featured and Hot on the server, so their first cards are in the
-  // HTML with the likely largest image at high priority (docs/features/models-landing.md). Dark:
-  // Flipt is its only switch, and off is today's page, with nothing prefetched.
+  // The /models landing seed; dark: Flipt is its only switch (docs/features/models-landing.md).
   modelsLandingSeed: { availability: [], fliptKey: 'models-landing-seed' },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },

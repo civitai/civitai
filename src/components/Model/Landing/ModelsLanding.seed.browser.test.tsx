@@ -1,5 +1,5 @@
 import { MantineProvider } from '@mantine/core';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -259,6 +259,11 @@ describe('ModelsLanding seeded by the server', () => {
  * rendering sees the same value on both sides. It checks the data the server seeds (cache keys,
  * hidden preferences, settings) and the props it passes, not `window`-dependent reads.
  */
+function Committed({ onCommit, children }: { onCommit: () => void; children: React.ReactNode }) {
+  useEffect(onCommit, [onCommit]);
+  return <>{children}</>;
+}
+
 describe('ModelsLanding seeded: server HTML hydrates as rendered', () => {
   const containers: HTMLElement[] = [];
   afterEach(() => {
@@ -271,12 +276,15 @@ describe('ModelsLanding seeded: server HTML hydrates as rendered', () => {
     container.innerHTML = html;
     document.body.appendChild(container);
     containers.push(container);
-    hydrateRoot(container, ui, {
+    let committed = false;
+    // A boundary that adds no markup, so the server HTML still matches; its effect runs once the
+    // whole tree below it has hydrated (or been re-rendered after a mismatch), and React reports a
+    // mismatch before that commit. Waiting on it, an empty list cannot mean "not hydrated yet".
+    hydrateRoot(container, <Committed onCommit={() => (committed = true)}>{ui}</Committed>, {
       onRecoverableError: (error) =>
         recoverable.push(error instanceof Error ? error.message : String(error)),
     });
-    // Hydration is scheduled: yield until it has run.
-    for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    await expect.poll(() => committed).toBe(true);
     return recoverable;
   }
 

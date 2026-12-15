@@ -7,14 +7,13 @@ import {
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { applyDomainBrowsingLevels } from '~/server/utils/browsing-level';
 import { isRegionRestricted } from '~/server/utils/region-blocking';
+import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
 import type { Session } from '~/types/session';
 
 /**
- * How long a render waits for the seed before it gives up and renders unseeded. Every reply here is
- * cached (Redis) except the signed-in viewer's hidden preferences; a slow seed costs the very time
- * it exists to save, so past this the page renders as without it.
+ * Past this the page renders unseeded: a slow seed costs the time it exists to save.
  */
 export const MODELS_LANDING_SEED_TIMEOUT_MS = 300;
 
@@ -81,7 +80,8 @@ async function defaultDeps(): Promise<ModelsLandingSeedDeps> {
  * - when the client's browsing level is not the one the server would serve (a saved level with a bit
  *   the viewer may not use, or over the domain's cap): the procedure would rewrite the prefetched
  *   key, and the client's own query would then miss it;
- * - past `timeoutMs`, or on any failure.
+ * - past `timeoutMs` (`withTimeoutFallback`: the seed keeps running, a late failure is swallowed),
+ *   or on any failure.
  */
 export async function seedModelsLandingForRender(
   request: SeedRequest,
@@ -105,15 +105,17 @@ export async function seedModelsLandingForRender(
     applyDomainBrowsingLevels(served, { user, features, req: req as never });
     if (served.browsingLevel !== browsingLevel) return null;
 
-    // Tests pass every call; a render loads the real helpers here, once it is going to seed.
+    // Loaded lazily, so a request that is not seeded never imports the server graph; a caller that
+    // supplies all three calls (the tests) loads nothing.
     const {
       createHelpers,
       prefetchHiddenPreferences,
       dehydrate,
       timeoutMs,
-    }: ModelsLandingSeedDeps = deps?.createHelpers
-      ? ({ timeoutMs: MODELS_LANDING_SEED_TIMEOUT_MS, ...deps } as ModelsLandingSeedDeps)
-      : { ...(await defaultDeps()), ...deps };
+    }: ModelsLandingSeedDeps =
+      deps?.createHelpers && deps.prefetchHiddenPreferences && deps.dehydrate
+        ? ({ timeoutMs: MODELS_LANDING_SEED_TIMEOUT_MS, ...deps } as ModelsLandingSeedDeps)
+        : { ...(await defaultDeps()), ...deps };
 
     const seed = async (): Promise<ModelsLandingSeedProps> => {
       const ssg = await createHelpers({ req, res }, session, features);
@@ -124,21 +126,13 @@ export async function seedModelsLandingForRender(
         prefetchHiddenPreferences({ ssg: ssg as never, req, session, features }),
       ]);
       return {
-        // Success-only, as every page's: a failed query is left to the client.
+        // Dehydrates successful queries only; a failed one is left to the client.
         trpcState: dehydrate(ssg as never, req.url),
         landingSeed: { compact: isMobileUserAgent(req.headers['user-agent']) },
       };
     };
 
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), timeoutMs);
-    });
-    try {
-      return await Promise.race([seed(), deadline]);
-    } finally {
-      clearTimeout(timer);
-    }
+    return await withTimeoutFallback<ModelsLandingSeedProps | null>(seed(), timeoutMs, null);
   } catch (e) {
     console.warn(
       `[models-landing-seed] rendering unseeded: ${e instanceof Error ? e.message : String(e)}`

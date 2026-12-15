@@ -117,9 +117,8 @@ function ShelfButton({
 type LandingShelfProps = LandingHeadingProps & {
   models: React.ComponentProps<typeof ModelCard>['data'][];
   /**
-   * Server-rendered (a seeded /models): the first card renders without waiting for the visibility
-   * observer, its image at high priority, and `compact` starts as this device guess, so the server
-   * HTML and the hydrating render agree. The real media query takes over once mounted.
+   * Server-rendered (a seeded /models): the first card's image is high priority, and `compact`
+   * starts as this device guess so server HTML and hydration agree.
    */
   seed?: { compact: boolean };
 };
