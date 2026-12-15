@@ -98,8 +98,9 @@ describe('getForYouShelf', () => {
       }
     );
 
-  it('serves up to six of the lead, in lead order', async () => {
-    expect((await shelf()).map((m) => m.id)).toEqual([8, 3, 5, 1, 7, 2]);
+  it('serves up to seven of the lead, in lead order', async () => {
+    const lead = [8, 3, 5, 1, 7, 2, 4, 6];
+    expect((await shelf({}, { lead })).map((m) => m.id)).toEqual([8, 3, 5, 1, 7, 2, 4]);
   });
 
   it('is empty signed out', async () => {

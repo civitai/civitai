@@ -14,8 +14,7 @@ import type { DomainColor } from '~/shared/utils/prisma/enums';
 import type { SessionUser } from '~/types/session';
 
 export const LANDING_HOT_LIMIT = 12;
-// @ai: open product decision: 6 items, hidden signed out, until decided.
-export const FOR_YOU_SHELF_LIMIT = 6;
+export const FOR_YOU_SHELF_LIMIT = 7;
 export const FOR_YOU_SHELF_MIN = 4;
 export const RECENT_SHELF_LIMIT = 12;
 
