@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { error, json, type RequestEvent } from '@sveltejs/kit';
 import { requireAccess } from './access';
 import { SEND_A_TOKEN, tokenMay } from './webhook-endpoint';
+import { verifyActorSignature } from './mod-actions/actor-signature';
 import type { EndpointDoc } from './api-guard';
 
 // ENDPOINT DEFINITIONS — one declaration per HTTP method, replacing a hand-written `_doc` beside a
@@ -24,10 +25,10 @@ import type { EndpointDoc } from './api-guard';
 //     attribute nothing, which is what keeps `human_judgement` out of reach.
 //   defineCasesReadEndpoint — the case feed's read credential, GET only. Every other token and a
 //     session are refused. No user.
-//   defineCaseDetailEndpoint — the main app, reading one case for a moderator it names, POST only.
-//     No user is attached, so the handler re-checks that moderator's grants.
+//   defineCaseDetailEndpoint — the main app, reading one case for a moderator it names, POST only,
+//     signed like an ACTOR_ACTION. No user is attached, so the handler re-checks that moderator's grants.
 //   defineCaseActEndpoint — the main app, deciding or reopening a case for a moderator it names, POST
-//     only. As above, the handler re-checks that moderator's grants.
+//     only. As above: signed, and the handler re-checks that moderator's grants.
 //   defineEndpoint — a signed-in moderator holding the `page` grant. A token is refused.
 //
 // There is no separate guard to remember: defining an endpoint is what authenticates it.
@@ -60,15 +61,18 @@ type Definition<S extends z.ZodType, E extends RequestEvent> = {
 // Path params win over query, which wins over the body: the path names the resource, so a body field
 // that disagrees with it is a caller mistake rather than an override. Query and path values are always
 // STRINGS — schemas reading them need `z.coerce`.
-async function collectInput(event: RequestEvent): Promise<Record<string, unknown>> {
+async function readBody(event: RequestEvent): Promise<Uint8Array> {
   const hasBody = event.request.method !== 'GET' && event.request.method !== 'HEAD';
+  if (!hasBody || event.request.headers.get('content-length') === '0') return new Uint8Array();
+  return new Uint8Array(await event.request.arrayBuffer());
+}
+
+function collectInput(event: RequestEvent, raw: Uint8Array): Record<string, unknown> {
   let body: unknown;
-  if (hasBody && event.request.headers.get('content-length') !== '0') {
-    try {
-      body = await event.request.json();
-    } catch {
-      body = undefined; // an unparseable body surfaces as a schema error, not a 500
-    }
+  try {
+    body = JSON.parse(new TextDecoder().decode(raw));
+  } catch {
+    body = undefined; // an unparseable body surfaces as a schema error, not a 500
   }
   return {
     ...(body && typeof body === 'object' ? (body as Record<string, unknown>) : {}),
@@ -80,11 +84,15 @@ async function collectInput(event: RequestEvent): Promise<Record<string, unknown
 function build<S extends z.ZodType, E extends RequestEvent>(
   def: Definition<S, E>,
   auth: EndpointAuth,
-  authenticate: (event: E) => void
+  authenticate: (event: E) => void,
+  /** Runs on the exact body bytes, after `authenticate` and before the schema. */
+  verifyBody?: (event: E, body: Uint8Array) => void
 ) {
   const handle = async (event: E) => {
     authenticate(event);
-    const raw = await collectInput(event);
+    const bytes = await readBody(event);
+    verifyBody?.(event, bytes);
+    const raw = collectInput(event, bytes);
 
     let input = raw as z.output<S>;
     if (def.input) {
@@ -128,22 +136,45 @@ export function defineCasesReadEndpoint<S extends z.ZodType, E extends RequestEv
   });
 }
 
-/** The main app's case-detail credential, POST only (the moderator id travels in the body). */
+// The moderator id travels in the body, so the bearer alone would let its holder name any moderator.
+function requireActorSignature(action: string) {
+  return (event: RequestEvent, body: Uint8Array) => {
+    const signature = verifyActorSignature({
+      action,
+      request: event.request,
+      path: event.url.pathname,
+      body,
+    });
+    if (!signature.ok) error(signature.status, signature.message);
+  };
+}
+
+/** The main app's case-detail credential and actor signature, POST only. */
 export function defineCaseDetailEndpoint<S extends z.ZodType, E extends RequestEvent>(
   def: Definition<S, E>
 ) {
-  return build(def, { kind: 'case-detail' }, (event) => {
-    if (event.locals.tokenClient !== 'case-detail' || !tokenMay(event)) error(401, SEND_A_TOKEN);
-  });
+  return build(
+    def,
+    { kind: 'case-detail' },
+    (event) => {
+      if (event.locals.tokenClient !== 'case-detail' || !tokenMay(event)) error(401, SEND_A_TOKEN);
+    },
+    requireActorSignature('case-detail')
+  );
 }
 
-/** The main app's case-act credential, POST only (the moderator id travels in the body). */
+/** The main app's case-act credential and actor signature, POST only. */
 export function defineCaseActEndpoint<S extends z.ZodType, E extends RequestEvent>(
   def: Definition<S, E>
 ) {
-  return build(def, { kind: 'case-act' }, (event) => {
-    if (event.locals.tokenClient !== 'case-act' || !tokenMay(event)) error(401, SEND_A_TOKEN);
-  });
+  return build(
+    def,
+    { kind: 'case-act' },
+    (event) => {
+      if (event.locals.tokenClient !== 'case-act' || !tokenMay(event)) error(401, SEND_A_TOKEN);
+    },
+    requireActorSignature('case-act')
+  );
 }
 
 /**

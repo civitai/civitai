@@ -35,6 +35,7 @@ export const takedownRequestsConfigured = () => !!env.MOD_CASES_TOKEN;
 const caseDetailClient = createModeratorClient({
   endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
   token: env.MOD_CASE_DETAIL_TOKEN,
+  actorSigningKey: env.MOD_ACTOR_SIGNING_KEY,
   onFailure: (failure) =>
     logToAxiom({
       type: 'error',
@@ -80,6 +81,7 @@ export async function readCaseAs(actor: Actor, ref: string, deps: CaseReadDeps =
 const caseActClient = createModeratorClient({
   endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
   token: env.MOD_CASE_ACT_TOKEN,
+  actorSigningKey: env.MOD_ACTOR_SIGNING_KEY,
   onFailure: (failure) =>
     logToAxiom({
       type: 'error',
@@ -181,13 +183,11 @@ export const getRequestForms = createTtlMemo(async (): Promise<RequestForm[]> =>
     const form = formSchema.safeParse(d);
     if (form.success) forms.push(form.data);
     else
-      logToAxiom(
-        {
-          type: 'error',
-          name: 'takedown-request-form-skipped',
-          payload: { processKey: (d as { key?: unknown } | null)?.key },
-        }
-      );
+      logToAxiom({
+        type: 'error',
+        name: 'takedown-request-form-skipped',
+        payload: { processKey: (d as { key?: unknown } | null)?.key },
+      });
   }
   return forms;
 }, 60_000);

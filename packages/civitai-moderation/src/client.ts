@@ -47,7 +47,7 @@ export type ModeratorClientConfig = {
    * not a working default, and a new integrator should not rely on it. */
   token?: string;
   /** Signs every request (`@civitai/shared/request-signing`, ACTOR_SIGNATURE_HEADERS), which the spoke
-   *  requires on ACTOR_ACTIONS. Only the main app holds it. */
+   *  requires on ACTOR_ACTIONS, caseDetail and caseAct. Only the main app holds it. */
   actorSigningKey?: string;
   /** Override fetch (tests / non-global-fetch runtimes). */
   fetch?: typeof fetch;
