@@ -89,6 +89,71 @@ function memoryStore(seed: Record<string, Buffer> = {}) {
   return store;
 }
 
+/**
+ * The orchestrator for a withheld OUTPUT with the copy switch on: the probe answers withheld, the
+ * manager describes it, and its copy writes the bytes to the presigned url's key in `objects`.
+ */
+function copyingWithheld(objects: Map<string, Buffer>, details: unknown = workflow) {
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    fetched.push(url.pathname);
+    if (url.pathname.startsWith('/v1/manager/workflows/'))
+      return new Response(JSON.stringify(details), { status: 200 });
+    if (url.pathname === `/v1/manager/blobs/${OUTPUT}`)
+      return new Response(
+        JSON.stringify({
+          blobId: OUTPUT,
+          metadata: { 'Content-Length': String(bytes.length), 'Content-Type': 'image/png' },
+        }),
+        { status: 200 }
+      );
+    if (url.pathname === `/v1/manager/blobs/${OUTPUT}/copies`) {
+      const target = new URL((JSON.parse(String(init?.body)) as { url: string }).url);
+      objects.set(decodeURIComponent(target.pathname.slice(1)), bytes);
+      return new Response(
+        JSON.stringify({
+          blobId: OUTPUT,
+          bytes: bytes.length,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+          contentType: 'image/png',
+          blockedReason: 'Withheld',
+        }),
+        { status: 201 }
+      );
+    }
+    if (url.pathname === `/v2/consumer/blobs/${OUTPUT}`)
+      return new Response(null, {
+        status: 308,
+        headers: { location: '/v2/consumer/blobs/blocked/token', 'x-blocked-reason': 'Withheld' },
+      });
+    if (url.pathname.endsWith('/refresh')) return new Response('{}', { status: 200 });
+    if (url.pathname.startsWith('/v2/consumer/blobs/content/'))
+      return new Response(bytes, { status: 200, headers: { 'content-type': 'image/png' } });
+    return new Response(null, {
+      status: 308,
+      headers: { location: '/v2/consumer/blobs/content/token' },
+    });
+  });
+}
+
+function copyingStore() {
+  const objects = new Map<string, Buffer>();
+  const store: EvidenceStore = {
+    ...memoryStore(),
+    head: async (key) => (objects.has(key) ? { bytes: objects.get(key)!.length } : null),
+    sha256: async (key) =>
+      createHash('sha256')
+        .update(objects.get(key) ?? Buffer.alloc(0))
+        .digest('hex'),
+    presignPut: async (key) => `https://evidence.example.invalid/${key}?X-Amz-Signature=fake`,
+  };
+  return { store, objects };
+}
+
+/** The values of each `$executeRaw` call, which is how `trackModActivity` writes its row. */
+const activityWrites = () =>
+  dbMock.dbWrite.$executeRaw.mock.calls.map(([, ...values]) => values as unknown[]);
+
 const fetched: string[] = [];
 const fetchedUrls: string[] = [];
 beforeEach(() => {
@@ -238,6 +303,38 @@ describe('preserveGeneratorEvidence', () => {
     const [job] = createCsamReport.mock.calls[0][0].details.generatedImages;
     expect(job.blobs[0]).toMatchObject({ blobId: OUTPUT, status: 'blocked-unreadable' });
     expect(fetched.filter((p) => p.includes('/blocked/'))).toEqual([]);
+  });
+
+  it('with the copy switch on, preserves a withheld output and records who had it copied', async () => {
+    const withheld = {
+      ...workflow,
+      steps: [
+        {
+          ...workflow.steps[0],
+          output: { images: [{ id: OUTPUT, available: false, blockedReason: 'Withheld' }] },
+        },
+      ],
+    };
+    const { store, objects } = copyingStore();
+    copyingWithheld(objects, withheld);
+    dbMock.dbWrite.$executeRaw.mockClear();
+
+    await preserveGeneratorEvidence(
+      { userId: USER, moderatorId: 1, workflowIds: [WORKFLOW], triggers: [] },
+      { config, store, copyWithheld: async () => true }
+    );
+
+    const [job] = createCsamReport.mock.calls[0][0].details.generatedImages;
+    expect(job.blobs[0]).toMatchObject({
+      blobId: OUTPUT,
+      status: 'preserved',
+      blockedReason: 'Withheld',
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+    });
+    expect(activityWrites()).toEqual([
+      expect.arrayContaining([1, 'csamReport', `generatorEvidence:copyWithheld:${OUTPUT}`, [55]]),
+    ]);
+    expect(JSON.stringify(createCsamReport.mock.calls[0][0])).not.toContain('X-Amz-Signature');
   });
 
   describe('the ids a filed report keeps for each file', () => {
@@ -1545,6 +1642,36 @@ describe('preserveGeneratorEvidence', () => {
 
       expect(result.status).toBe('gone');
       expect(dbMock.dbWrite.csamReport.update).not.toHaveBeenCalled();
+    });
+
+    it('with the copy switch on, re-copies a withheld file, keeping its reason, and records who', async () => {
+      const r = report();
+      Object.assign(r.generatedImages[0].blobs[0], {
+        status: 'blocked-unreadable',
+        blockedReason: 'Withheld',
+        evidenceKey: undefined,
+        sha256: undefined,
+      });
+      dbMock.dbWrite.csamReport.findFirst.mockResolvedValueOnce({ details: r } as never);
+      dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ details: r }] as never);
+      const { store, objects } = copyingStore();
+      copyingWithheld(objects);
+      dbMock.dbWrite.$executeRaw.mockClear();
+
+      const result = await recopyGeneratorEvidenceFile(
+        { reportId: 3, userId: USER, moderatorId: 2, blobId: OUTPUT },
+        { config, store, copyWithheld: async () => true }
+      );
+
+      expect(result.status).toBe('preserved');
+      expect(blobOf(written(), OUTPUT)).toMatchObject({
+        status: 'preserved',
+        blockedReason: 'Withheld',
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      });
+      expect(activityWrites()).toEqual([
+        expect.arrayContaining([2, 'csamReport', `generatorEvidence:copyWithheld:${OUTPUT}`, [3]]),
+      ]);
     });
   });
 });

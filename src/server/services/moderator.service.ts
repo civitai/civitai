@@ -291,7 +291,10 @@ type ServiceDealReviewModActivity = {
 
 type CsamReportModActivity = {
   entityType: 'csamReport';
-  activity: `generatorEvidence:view:${string}` | 'csamReport:clearUnconfirmedOpen';
+  activity:
+    | `generatorEvidence:view:${string}`
+    | `generatorEvidence:copyWithheld:${string}`
+    | 'csamReport:clearUnconfirmedOpen';
 };
 
 type TrainingDataModActivity = {

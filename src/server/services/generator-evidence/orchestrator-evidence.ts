@@ -1,4 +1,6 @@
 import { env } from '~/env/server';
+import { logToAxiom } from '~/server/logging/client';
+import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import {
   getSystemOrchestratorToken,
   isSystemOrchestratorConfigured,
@@ -124,4 +126,110 @@ export async function refreshBlob(config: OrchestratorConfig, blobId: string) {
   );
   void res.body?.cancel();
   return res.ok;
+}
+
+export type ManagerBlob = { bytes?: number; contentType?: string; blockedReason?: string };
+
+/** A blob's stored metadata, by key: its size, type and any screening reason. Never its bytes. */
+export async function describeManagerBlob(
+  config: OrchestratorConfig,
+  blobId: string
+): Promise<ManagerBlob | null> {
+  const res = await fetch(`${config.base}/v1/manager/blobs/${encodeURIComponent(blobId)}`, {
+    headers: { authorization: `Bearer ${await config.token()}`, accept: 'application/json' },
+    signal: fetchTimeoutSignal(20_000),
+  });
+  if (!res.ok) {
+    void res.body?.cancel();
+    if (res.status === 404) return null;
+    throw new Error(`The orchestrator refused the blob read (${res.status}).`);
+  }
+  const body = (await res.json()) as { metadata?: Record<string, unknown> } | null;
+  const metadata = new Map(
+    Object.entries(body?.metadata ?? {}).map(([key, value]) => [key.toLowerCase(), value])
+  );
+  const text = (key: string) => {
+    const value = metadata.get(key);
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  };
+  const bytes = Number(text('content-length'));
+  return {
+    bytes: Number.isSafeInteger(bytes) && bytes > 0 ? bytes : undefined,
+    contentType: text('content-type')?.split(';')[0].trim().toLowerCase(),
+    blockedReason: text('blocked-reason'),
+  };
+}
+
+export type ManagerBlobCopy =
+  | { ok: true; bytes: number; sha256: string; contentType: string; blockedReason?: string }
+  | { ok: false; gone?: boolean; reason: string };
+
+const COPY_REFUSALS: Record<number, string> = {
+  400: 'the orchestrator refused the copy destination',
+  404: 'not found at the orchestrator',
+  409: 'the orchestrator holds a different size than it described',
+  502: 'the evidence store refused the copy',
+};
+
+/**
+ * Has the orchestrator upload a blob's original bytes, withheld or not, to `destination.url`. The url
+ * is a credential: it is sent here and nowhere else, and no refusal echoes it or the orchestrator's
+ * own message.
+ */
+export async function copyManagerBlob(
+  config: OrchestratorConfig,
+  blobId: string,
+  destination: { url: string; bytes: number }
+): Promise<ManagerBlobCopy> {
+  let res: Response;
+  try {
+    res = await fetch(`${config.base}/v1/manager/blobs/${encodeURIComponent(blobId)}/copies`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${await config.token()}`,
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ url: destination.url, bytes: destination.bytes }),
+      // The orchestrator streams up to the evidence size limit before it answers.
+      signal: fetchTimeoutSignal(15 * 60_000),
+    });
+  } catch (e) {
+    return { ok: false, reason: `the copy request did not complete (${(e as Error).name})` };
+  }
+  if (res.status !== 201) {
+    void res.body?.cancel();
+    // The destination is this app's own store, so a refused host is a configuration fault.
+    if (res.status === 400)
+      logToAxiom({
+        type: 'error',
+        name: 'generator-evidence-copy-destination-refused',
+        message: 'the orchestrator refused the evidence store as a copy destination',
+        blobId,
+      });
+    return {
+      ok: false,
+      gone: res.status === 404,
+      reason: COPY_REFUSALS[res.status] ?? `the orchestrator answered ${res.status}`,
+    };
+  }
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  const bytes = body?.bytes;
+  const sha256 = body?.sha256;
+  const contentType = body?.contentType;
+  if (
+    typeof bytes !== 'number' ||
+    typeof sha256 !== 'string' ||
+    !/^[0-9a-f]{64}$/i.test(sha256) ||
+    typeof contentType !== 'string'
+  )
+    return { ok: false, reason: 'the orchestrator did not say what it copied' };
+  return {
+    ok: true,
+    bytes,
+    sha256: sha256.toLowerCase(),
+    contentType: contentType.split(';')[0].trim().toLowerCase(),
+    ...(typeof body?.blockedReason === 'string' &&
+      body.blockedReason && { blockedReason: body.blockedReason }),
+  };
 }
