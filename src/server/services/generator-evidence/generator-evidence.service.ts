@@ -693,7 +693,7 @@ export async function recopyGeneratorEvidenceFile(
     return { status: fresh.status, reason: fresh.reason };
   }
 
-  const { version } = await changeEvidenceFile(input, (current) => {
+  const changed = changeEvidenceFile(input, (current) => {
     if (current.status === 'excluded')
       throw new TRPCError({
         code: 'CONFLICT',
@@ -723,6 +723,9 @@ export async function recopyGeneratorEvidenceFile(
       ],
     };
   });
-  await trackWithheldCopies(input.moderatorId, input.reportId, copied);
+  // The copy exists whether or not the report change commits, so its row is written either way.
+  const { version } = await changed.finally(() =>
+    trackWithheldCopies(input.moderatorId, input.reportId, copied)
+  );
   return { status: fresh.status, version };
 }

@@ -40,7 +40,7 @@ describe('csamEvidenceStore().presignPut', () => {
     ).rejects.toThrow();
   });
 
-  it('refuses a url the SDK builds off the configured host', async () => {
+  it('refuses to sign when the configured store is not https', async () => {
     setEnv({ CSAM_UPLOAD_ENDPOINT: 'http://evidence.example.invalid' });
 
     await expect(csamEvidenceStore().presignPut!(KEY, 1234, 'image/png')).rejects.toThrow();

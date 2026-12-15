@@ -352,6 +352,30 @@ describe('preserveGeneratorEvidence', () => {
     expect(JSON.stringify(createCsamReport.mock.calls[0][0])).not.toContain('X-Amz-Signature');
   });
 
+  it('still returns the filed report when the activity row for a copy cannot be written', async () => {
+    const withheld = {
+      ...workflow,
+      steps: [
+        {
+          ...workflow.steps[0],
+          output: { images: [{ id: OUTPUT, available: false, blockedReason: 'Withheld' }] },
+        },
+      ],
+    };
+    const { store, objects } = copyingStore();
+    copyingWithheld(objects, withheld);
+    dbMock.dbWrite.$executeRaw.mockClear().mockRejectedValueOnce(new Error('write refused'));
+
+    const result = await preserveGeneratorEvidence(
+      { userId: USER, moderatorId: 1, workflowIds: [WORKFLOW], triggers: [] },
+      { config, store, copyWithheld: async () => true }
+    );
+
+    expect(result.reportId).toBe(55);
+    expect(createCsamReport).toHaveBeenCalledTimes(1);
+    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(1);
+  });
+
   describe('the ids a filed report keeps for each file', () => {
     const JOB = 'a1b2c3d4-0000-4000-8000-000000000001';
     const serveWorkflowWith = (outputJobId: unknown) => {
@@ -1723,6 +1747,46 @@ describe('preserveGeneratorEvidence', () => {
         ]),
       ]);
     });
+  });
+});
+
+describe('a withheld re-copy whose report change does not commit', () => {
+  it('still records the copy the orchestrator made', async () => {
+    const details = {
+      generatorEvidence: { version: 1 },
+      generatedImages: [
+        {
+          jobId: WORKFLOW,
+          source: 'workflow',
+          workflowId: WORKFLOW,
+          blobs: [
+            {
+              blobId: OUTPUT,
+              role: 'output',
+              status: 'blocked-unreadable',
+              blockedReason: 'Withheld',
+            },
+          ],
+        },
+      ],
+    };
+    const excluded = structuredClone(details);
+    Object.assign(excluded.generatedImages[0].blobs[0], { status: 'excluded' });
+    dbMock.dbWrite.csamReport.findFirst.mockResolvedValueOnce({ details } as never);
+    dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ details: excluded }] as never);
+    const { store, objects } = copyingStore();
+    copyingWithheld(objects);
+    dbMock.dbWrite.$executeRaw.mockClear();
+
+    await expect(
+      recopyGeneratorEvidenceFile(
+        { reportId: 3, userId: USER, moderatorId: 2, blobId: OUTPUT },
+        { config, store, copyWithheld: async () => true }
+      )
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(activityWrites()).toEqual([
+      expect.arrayContaining([2, 'csamReport', `generatorEvidence:copyWithheld:${OUTPUT}`, [3]]),
+    ]);
   });
 });
 
