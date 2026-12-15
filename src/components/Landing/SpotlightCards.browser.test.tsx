@@ -381,6 +381,29 @@ describe('SpotlightCards (the Stage)', () => {
     expect(stage().contains(document.activeElement)).toBe(true);
   });
 
+  test('choosing an upcoming card from the keyboard keeps focus, and the pause, in the stage', async () => {
+    await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
+    await expect.poll(tiles).toEqual(['Card 2', 'Card 3']);
+    await userEvent.keyboard('{Shift}');
+    await act(async () =>
+      document.querySelector<HTMLElement>('button[aria-label="Show Card 2"]')!.focus()
+    );
+    await userEvent.keyboard('{Enter}');
+    await expect.poll(heroTitle).toBe('Card 2');
+    expect(stage().contains(document.activeElement)).toBe(true);
+    await expect.poll(barState).toBe('paused');
+  });
+
+  test('keyboard focus on the stage shows a ring; a mouse click does not', async () => {
+    await renderWithProviders(withSettings(<SpotlightCards items={[card(1), card(2)]} />));
+    const ring = () => getComputedStyle(stage()).boxShadow;
+    await page.getByText('Hook 1').click();
+    expect(ring()).toBe('none');
+    await userEvent.keyboard('{Shift}');
+    await act(async () => stage().focus());
+    await expect.poll(ring).not.toBe('none');
+  });
+
   test('an upcoming card past the end of the queue still slides in as next', async () => {
     await renderWithProviders(withSettings(<SpotlightCards items={five()} />));
     await act(async () =>

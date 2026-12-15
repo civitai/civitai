@@ -112,6 +112,11 @@ export function SpotlightLayout({
   const active = selected < count ? selected : 0;
   const card = items[active];
   const go = (index: number, direction: 'next' | 'prev' = index < active ? 'prev' : 'next') => {
+    // The focused link, button or tile may belong to the outgoing card and unmount with it.
+    const stage = stageRef.current;
+    if (stage && stage !== document.activeElement && stage.contains(document.activeElement)) {
+      stage.focus({ preventScroll: true });
+    }
     setDir(direction);
     setSelected(((index % count) + count) % count);
     setCycle((n) => n + 1);
@@ -148,8 +153,6 @@ export function SpotlightLayout({
       onKeyDown={(event) => {
         if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
         event.preventDefault();
-        // The focused link or button belongs to the outgoing card and unmounts with it.
-        event.currentTarget.focus();
         if (event.key === 'ArrowRight') go(active + 1, 'next');
         else go(active - 1, 'prev');
       }}
@@ -158,7 +161,7 @@ export function SpotlightLayout({
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
       }}
-      className="relative isolate flex gap-8 overflow-hidden rounded-2xl border outline-none border-solid p-4 transition-colors duration-700 max-md:flex-col max-md:gap-3 max-md:rounded-[14px] max-md:p-3 min-[2200px]:gap-9 min-[2200px]:rounded-[18px] min-[2200px]:p-[18px]"
+      className="relative isolate flex gap-8 overflow-hidden rounded-2xl border outline-none focus-visible:ring-2 focus-visible:ring-white/70 border-solid p-4 transition-colors duration-700 max-md:flex-col max-md:gap-3 max-md:rounded-[14px] max-md:p-3 min-[2200px]:gap-9 min-[2200px]:rounded-[18px] min-[2200px]:p-[18px]"
       style={{ borderColor: panelBorder(card.color) }}
     >
       {/* One layer per colour, crossfading: a gradient itself cannot transition. */}
