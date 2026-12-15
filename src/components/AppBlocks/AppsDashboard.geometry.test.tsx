@@ -235,7 +235,8 @@ describe('Apps Dashboard — Analytics at phone width', () => {
     mocks.analytics = ANALYTICS;
     await renderAtViewport(withNetwork(<AppAnalyticsPanel />), NARROW_PHONE_VIEWPORT);
     assertRealCascade();
-    await rendered('analytics-pick-apb_long');
+    await rendered('analytics-picker-trigger');
+    await rendered('analytics-tile-installs');
     await nextLayout();
 
     assertNoHorizontalOverflow(360);
@@ -245,6 +246,42 @@ describe('Apps Dashboard — Analytics at phone width', () => {
     const loads = box(el('analytics-tile-loads'));
     expect(runs.top).toBe(installs.top);
     expect(loads.top).toBeGreaterThan(installs.top);
+  });
+
+  test('360px: the open picker list fits the window and the trigger stays one row tall', async () => {
+    mocks.apps = APPS;
+    mocks.analytics = ANALYTICS;
+    await renderAtViewport(withNetwork(<AppAnalyticsPanel />), NARROW_PHONE_VIEWPORT);
+    assertRealCascade();
+    await rendered('analytics-picker-trigger');
+    const trigger = box(el('analytics-picker-trigger'));
+    // One row: icon + name + badge, not a stack of cards.
+    expect(trigger.height).toBeLessThan(80);
+    (el('analytics-picker-trigger') as HTMLElement).click();
+    await rendered('analytics-pick-apb_long');
+    await nextLayout();
+    assertNoHorizontalOverflow(360);
+    const dropdown = box(el('analytics-picker-dropdown'));
+    expect(dropdown.left).toBeGreaterThanOrEqual(0);
+    expect(dropdown.right).toBeLessThanOrEqual(360);
+    // The long name is clamped inside its option rather than widening the list.
+    expect(box(el('analytics-pick-apb_long-name')).right).toBeLessThanOrEqual(dropdown.right);
+  });
+
+  test('dark scheme: the picker trigger follows the scheme', async () => {
+    mocks.apps = APPS;
+    mocks.analytics = ANALYTICS;
+    await renderAtViewport(withNetwork(<AppAnalyticsPanel />), NARROW_PHONE_VIEWPORT);
+    assertRealCascade();
+    await rendered('analytics-picker-trigger');
+    const trigger = el('analytics-picker-trigger');
+    const light = getComputedStyle(trigger).backgroundColor;
+    document.documentElement.setAttribute('data-mantine-color-scheme', 'dark');
+    await nextLayout();
+    const dark = getComputedStyle(trigger).backgroundColor;
+    expect(light).toBe('rgb(255, 255, 255)');
+    expect(dark, 'the trigger did not follow the dark scheme').not.toBe(light);
+    assertNoHorizontalOverflow(360);
   });
 
   test('1280px: the four tiles share one row (control)', async () => {
@@ -260,4 +297,57 @@ describe('Apps Dashboard — Analytics at phone width', () => {
     );
     expect(new Set(tops).size).toBe(1);
   });
+});
+
+/**
+ * REGRESSION: an author with dozens of apps saw no figures without scrolling. The old picker
+ * was a grid of one card per app ABOVE the tiles, so the first tile's offset grew with the app
+ * count (measured live with ~34 apps: the first tile at y≈1993px on a 1154px-tall window). The
+ * picker is now one trigger row whatever the count.
+ *
+ * Uses only test ids both the old and the new panel render (`analytics-app-picker`,
+ * `analytics-tile-installs`), so the same case runs against either and goes red on the grid.
+ */
+describe('Apps Dashboard — Analytics with many apps', () => {
+  const MANY_APPS = Array.from({ length: 40 }, (_, i) => ({
+    id: `apb_${i}`,
+    appName: null,
+    blockId: `b${i}`,
+    displayName: `Generated App Number ${i}`,
+    liveStatus: i % 3 === 0 ? 'draft' : 'live',
+    iconUrl: null,
+  }));
+  const VIEW = { width: 1280, height: 800 } as const;
+
+  for (const viewport of [VIEW, NARROW_PHONE_VIEWPORT]) {
+    test(`${viewport.width}px, 40 apps: the first stat tile sits within the first screen`, async () => {
+      mocks.apps = MANY_APPS;
+      mocks.analytics = ANALYTICS;
+      await renderAtViewport(
+        withNetwork(
+          <div data-testid="panel-root">
+            <AppAnalyticsPanel />
+          </div>
+        ),
+        viewport
+      );
+      assertRealCascade();
+      // The picker renders only once `getMyApps` has answered with at least one app, so waiting
+      // for it proves the app list arrived before we measure. It does NOT count the 40 apps;
+      // the component test pins that every app is listed.
+      await rendered('analytics-app-picker');
+      await rendered('analytics-tile-installs');
+      await nextLayout();
+
+      const panelTop = box(el('panel-root')).top;
+      const tile = box(el('analytics-tile-installs'));
+      expect(tile.top - panelTop, 'the first tile is pushed below the picker').toBeLessThan(
+        viewport.width === VIEW.width ? 600 : 300
+      );
+      expect(tile.bottom, 'the first tile is not on the first screen').toBeLessThanOrEqual(
+        viewport.height
+      );
+      assertNoHorizontalOverflow(viewport.width);
+    });
+  }
 });

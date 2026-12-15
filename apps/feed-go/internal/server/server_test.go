@@ -37,7 +37,45 @@ func TestAcceptableOrigin(t *testing.T) {
 			if c.referer != "" {
 				r.Header.Set("Referer", c.referer)
 			}
-			if got := AcceptableOrigin(r, allowed); got != c.want {
+			if got := AcceptableOrigin(r, allowed, nil); got != c.want {
+				t.Fatalf("AcceptableOrigin = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// FEED_GO_PREVIEW_ORIGIN_SUFFIXES: a proper subdomain of a preview suffix is acceptable, by Origin or
+// by Referer; its apex, a look-alike, a port, or no suffixes configured is not.
+func TestAcceptableOriginPreviewSuffixes(t *testing.T) {
+	sfx := []string{".civitaic.com"}
+	cases := []struct {
+		name            string
+		origin, referer string
+		suffixes        []string
+		want            bool
+	}{
+		{"preview origin", "https://pr-123.civitaic.com", "", sfx, true},
+		{"preview origin, case-folded", "https://PR-123.CivitaiC.com", "", sfx, true},
+		{"preview origin, default port", "https://pr-123.civitaic.com:443", "", sfx, true},
+		{"preview referer when no origin", "", "https://pr-123.civitaic.com/models", sfx, true},
+		{"preview origin, no suffixes", "https://pr-123.civitaic.com", "", nil, false},
+		{"the apex", "https://civitaic.com", "", sfx, false},
+		{"a look-alike", "https://evilcivitaic.com", "", sfx, false},
+		{"the suffix mid-host", "https://pr-1.civitaic.com.evil.com", "", sfx, false},
+		{"a non-default port", "https://pr-123.civitaic.com:8443", "", sfx, false},
+		{"origin wins over a preview referer", "https://evil.example", "https://pr-123.civitaic.com/", sfx, false},
+		{"an exact host still", "https://site.example", "", sfx, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+Procedure, nil)
+			if c.origin != "" {
+				r.Header.Set("Origin", c.origin)
+			}
+			if c.referer != "" {
+				r.Header.Set("Referer", c.referer)
+			}
+			if got := AcceptableOrigin(r, allowed, c.suffixes); got != c.want {
 				t.Fatalf("AcceptableOrigin = %v, want %v", got, c.want)
 			}
 		})

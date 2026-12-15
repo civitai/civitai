@@ -205,6 +205,21 @@ describe('the count of what a scan newly sets after a moderator review', () => {
     expect(writtenMinor()).toBe(true);
   });
 
+  it.each([
+    ['review', true],
+    ['reviewOwnerDeleted', true],
+    ['liftRuleBlocked', true],
+    ['resolveAppeal', false],
+  ])('an earlier %s activity counts as a review: %s', async (activity, counts) => {
+    vi.mocked(dbMock.dbRead.$queryRaw).mockImplementation((async (
+      _strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => [{ reviewed: values.flat().includes(activity) }]) as never);
+    await resolveScanOutcome({ image: { ...image, minor: false }, workflowId: 'wf' });
+    await settle();
+    expect(lines().map((line) => line.payload?.priorReview)).toEqual(counts ? [true] : []);
+  });
+
   it('does not count a minor flag the image already had', async () => {
     reviewed(true);
     await resolveScanOutcome({ image: { ...image, minor: true }, workflowId: 'wf' });

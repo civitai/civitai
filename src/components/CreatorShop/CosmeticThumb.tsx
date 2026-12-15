@@ -8,10 +8,13 @@ export function CosmeticThumb({
   data,
   name,
   bare,
+  cover,
 }: {
   data: unknown;
   name: string;
   bare?: boolean;
+  /** Fill the box, cropping: wide backgrounds are unreadable letterboxed at 44px. */
+  cover?: boolean;
 }) {
   const url = (data as { url?: string } | null)?.url;
   return (
@@ -24,9 +27,11 @@ export function CosmeticThumb({
       {url ? (
         <EdgeMedia
           src={url}
-          width={44}
+          width={cover ? 96 : 44}
           alt={name}
-          className="h-auto max-h-full w-auto max-w-full object-contain"
+          className={
+            cover ? 'size-full object-cover' : 'size-auto max-h-full max-w-full object-contain'
+          }
         />
       ) : null}
     </div>

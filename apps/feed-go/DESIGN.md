@@ -573,7 +573,19 @@ the authenticated viewer or for nobody.
 - On the public route, a request whose `Origin` (else `Referer`) host is not on the app's allow-list
   (`SERVER_DOMAIN_*` hosts and aliases, `TRPC_ORIGINS`, `NEXTAUTH_URL`; `isAcceptableOrigin`) is handed
   to the Node app before anything is computed, so it answers as it does today (401 in production for a
-  cookie caller). The exception is the app's own: a request whose API key resolves to a session is
+  cookie caller). `FEED_GO_PREVIEW_ORIGIN_SUFFIXES` (feed-go only, default empty) widens that list for
+  one case the app's exact-host list cannot hold: PR preview deployments forward their tRPC calls to a
+  shared feed-go, and each per-PR host is the preview's own `NEXTAUTH_URL` (so the preview's app
+  accepts it) but is in no exact-host list here. It takes comma-separated host suffixes, each a dot
+  and two or more labels (`.civitaic.com`), lowercased; an entry that is not, or that is a public
+  suffix (`.com`, `.co.uk`), fails startup. A host that is a proper subdomain of one (`pr-123.civitaic.com`;
+  never the apex `civitaic.com`, a look-alike `evilcivitaic.com`, or a host with a port) is on the
+  allow-list for every tRPC origin decision: the one check is `config.OriginHostAllowed`, which
+  `AcceptableOrigin` applies, so the bearer and fixed-answer paths below (§4.2, §6.3) only see the
+  requests it refuses. It never makes an empty exact-host list non-empty (nothing is answered for the
+  app then, `no-allowlist`), and it does not touch the block-app allow-list of `/api/v1/models/[id]`
+  (§16.8). Set it only on the deployment that serves the previews' forwards. Node's own
+  `isAllowedOriginRequest` is unchanged: on a preview, its `NEXTAUTH_URL` already admits the host. The exception is the app's own: a request whose API key resolves to a session is
   accepted from any origin (`isBearerAuth`, `src/server/createContext.ts:45-46`). Such a request is
   resolved first, inside the serve slot, and computed only when the key resolved to a viewer (§4.2);
   a key that resolves to no session is held to the origin like a cookie caller (`origin`). The
@@ -2191,7 +2203,8 @@ None of this is in this PR.
   public route for 8080 only when serving starts.
 - **Secrets / env:** the replica URL, both Redis URLs (plus `REDIS_SYS_SENTINELS` /
   `REDIS_SYS_SENTINEL_NAME`, the same values the Node pools carry, §3), the auth issuer + JWKS URI,
-  `CIVITAI_MODERATION_USER_ID` (§4), `TRPC_ORIGINS` + `NEXTAUTH_URL` (the origin allow-list, serving), the
+  `CIVITAI_MODERATION_USER_ID` (§4), `TRPC_ORIGINS` + `NEXTAUTH_URL` (the origin allow-list, serving;
+  `FEED_GO_PREVIEW_ORIGIN_SUFFIXES` too, only where PR previews forward, §4), the
   `SERVER_DOMAIN_*` hosts, `REGION_RESTRICTION_CONFIG`, `REGION_BLOCK_CONFIG` whenever the Node pools set
   it (§6.2; unset, both use the same generated default), `IMAGE_QUERY_CACHING`, the flag mirrors, and
   `FEED_SERVICE_URL` (the same value as the Node pools) with `FEED_GO_IMAGE_INDEX_FEED` /

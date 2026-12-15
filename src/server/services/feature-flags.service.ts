@@ -694,6 +694,8 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'models-landing',
   },
+  // The /models landing seed; dark: Flipt is its only switch (docs/features/models-landing.md).
+  modelsLandingSeed: { availability: [], fliptKey: 'models-landing-seed' },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
   // The semantic storyline search endpoint. Dark: Flipt is its only switch.

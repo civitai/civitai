@@ -1952,6 +1952,8 @@ func run(log *slog.Logger) error {
 		Infinite:       infinite,
 		V1Models:       v1Models,
 		ServeV1Models:  mc.Serve,
+		// FEED_GO_PREVIEW_ORIGIN_SUFFIXES: PR preview hosts forwarded here (default none).
+		PreviewOriginSuffixes: cfg.PreviewOriginSuffixes,
 		// FEED_GO_SERVE_V1_MODEL_VERSIONS: `GET /api/v1/model-versions/{id}` (DESIGN.md §37).
 		ServeV1ModelVersions: mc.ServeModelVersions,
 		// FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL / _ANSWER_METHOD: its callers and methods (§37.5).

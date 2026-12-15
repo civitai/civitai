@@ -1,6 +1,7 @@
 import { poiWords } from '@civitai/mod-utils/prompt-audit/lists';
 import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
-import { RULE_BLOCK_STATE } from '@civitai/shared/rule-hold-review';
+import { LIFT_KEPT_ACTIVITY } from '@civitai/shared/account-deletion-grace';
+import { LIFT_RULE_BLOCKED_ACTIVITY, RULE_BLOCK_STATE } from '@civitai/shared/rule-hold-review';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { ownerIngestionSignalData } from '~/server/common/image-block-marker';
 import type { TagType } from '~/shared/utils/prisma/enums';
@@ -651,7 +652,9 @@ async function logScanAfterReview(image: ScanImage, toUpdate: Prisma.ImageUpdate
     const [row] = await dbRead.$queryRaw<{ reviewed: boolean }[]>`
       SELECT EXISTS (
         SELECT 1 FROM "ModActivity"
-        WHERE "entityType" = 'image' AND "entityId" = ${image.id} AND activity = 'review'
+        -- A lift kept blocked, for a deleted owner or under its rule's Block, is a moderator review too.
+        WHERE "entityType" = 'image' AND "entityId" = ${image.id}
+          AND activity = ANY(${['review', LIFT_KEPT_ACTIVITY, LIFT_RULE_BLOCKED_ACTIVITY]}::text[])
       ) AS reviewed
     `;
     const priorReview = !!row?.reviewed;
