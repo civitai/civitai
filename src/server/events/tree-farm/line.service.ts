@@ -479,9 +479,14 @@ async function publishTree(treeId: number) {
           WHERE "collectionId" = ${collectionId} AND "imageId" = ${tree.imageId}
         )
       `;
-        await tx.$executeRaw`
+        const [written] = await tx.$queryRaw<{ publishedAt: Date | null }[]>`
         UPDATE "Post" SET "publishedAt" = now() WHERE id = ${tree.postId} AND "publishedAt" IS NULL
+        RETURNING "publishedAt"
       `;
+        // A post a moderator took down stays down (trg_post_a_takedown_keep_unpublished), and so does
+        // its tree's collection item.
+        if (written && !written.publishedAt)
+          throw new Error(`Tree post ${tree.postId} is taken down`);
         return { postId: tree.postId, userId: tree.userId };
       },
       { timeout: 30_000 }
@@ -499,14 +504,22 @@ async function publishTree(treeId: number) {
   return true;
 }
 
-/** Shipped trees whose ship side effects have not all finished, oldest first. */
+/**
+ * Shipped trees whose ship side effects have not all finished, oldest first. A tree whose post a
+ * moderator took down can never finish (publishTree throws), so it is left out: kept in, ten of
+ * them would take every slot and no newer tree would be repaired.
+ */
+export const shippedToRepair = () => dbWrite.$queryRaw<{ id: number }[]>`
+  SELECT t.id FROM "EventTree" t
+  LEFT JOIN "Post" p ON p.id = t."postId"
+  WHERE t.event = ${EVENT} AND t.status = 'shipped' AND t."shipDoneAt" IS NULL
+    AND t."shippedAt" < now() - interval '2 minutes'
+    AND NOT (COALESCE(p.metadata, '{}'::jsonb) ? 'takedown')
+  ORDER BY t."shippedAt" LIMIT 10
+`;
+
 async function repairShipped() {
-  const broken = await dbWrite.$queryRaw<{ id: number }[]>`
-    SELECT id FROM "EventTree"
-    WHERE event = ${EVENT} AND status = 'shipped' AND "shipDoneAt" IS NULL
-      AND "shippedAt" < now() - interval '2 minutes'
-    ORDER BY "shippedAt" LIMIT 10
-  `;
+  const broken = await shippedToRepair();
   for (const { id } of broken)
     await publishTree(id).catch((error) =>
       logToAxiom({

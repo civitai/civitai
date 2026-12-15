@@ -78,6 +78,7 @@ const PACKAGE_EXPORTS = {
   './evidence-archive-queue': './src/evidence-archive-queue.db.ts',
   './content-deletion': './src/content-deletion.db.ts',
   './pending-deletes': './src/pending-deletes.db.ts',
+  './post-takedown': './src/post-takedown.db.ts',
   './blocked-image-queue': './src/blocked-image-queue.db.ts',
   './article-nsfw-level': './src/article-nsfw-level.db.ts',
   './model-file-scan': './src/model-file-scan.db.ts',

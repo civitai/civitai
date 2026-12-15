@@ -29,9 +29,7 @@ vi.mock('~/server/redis/caches', async (importOriginal) => ({
 }));
 
 const { jobQueueJobs } = await import('~/server/jobs/job-queue');
-const { reorderPostImages, unpublishPostAsModerator } = await import(
-  '~/server/services/post.service'
-);
+const { reorderPostImages, takeDownPost } = await import('~/server/services/post.service');
 const { enqueueJobs } = await import('~/server/services/job-queue.service');
 const { modelsSearchIndex } = await import('~/server/search-index/models.search-index');
 const queueModelSearchUpdate = vi.spyOn(modelsSearchIndex, 'queueUpdate').mockResolvedValue();
@@ -238,7 +236,13 @@ describe('model version level after a post edit', () => {
     });
 
     it('the post holding the only PG image drops PG from the version and model', async () => {
-      await unpublishPostAsModerator({ id: POST, userId: 1, reason: 'test' });
+      await takeDownPost({
+        postId: POST,
+        key: 'manual',
+        kind: 'other',
+        moderatorId: 1,
+        reason: 'made-up-reason',
+      });
       await runNsfwJob();
 
       expect(await levels()).toEqual({ version: R, model: R });

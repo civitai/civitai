@@ -70,7 +70,7 @@ vi.mock('~/server/events/points/award', async (importOriginal) => ({
 const events = vi.hoisted(() => ({ list: [] as unknown[] }));
 vi.mock('~/server/events/load-events', () => ({ loadEvents: async () => events.list }));
 
-// unpublishPostAsModerator runs for real against Postgres; its index and cache steps are not points.
+// takeDownPost runs for real against Postgres; its index and cache steps are not points.
 vi.mock('~/server/services/image.service', () => ({ queueImageSearchIndexUpdate: vi.fn() }));
 vi.mock('~/server/redis/caches', () => ({
   userPostCountCache: { refresh: vi.fn() },
@@ -85,7 +85,7 @@ const {
   onStorySparkPostsRestored,
   onStorySparkRemoved,
 } = await import('~/server/events/points/hooks');
-const { unpublishPostAsModerator } = await import('~/server/services/post.service');
+const { takeDownPost } = await import('~/server/services/post.service');
 
 const pg = new PGlite();
 const OWNER = 1; // the image's creator
@@ -462,9 +462,15 @@ describe('chapter 1 hidden by moderation', () => {
     return id;
   };
 
-  it('takes it back when a moderator unpublishes chapter 1 (the CSAM hold decision)', async () => {
+  it('takes it back when a moderator takes chapter 1 down (the CSAM hold decision)', async () => {
     const id = await sparked();
-    await unpublishPostAsModerator({ id, userId: 99, reason: 'csam-text-hold' });
+    await takeDownPost({
+      postId: id,
+      key: 'hold:1',
+      kind: 'rules',
+      moderatorId: 99,
+      reason: 'made-up-reason',
+    });
     // The hook is fire-and-forget after the write.
     await vi.waitFor(() => expect(earning()).toBe(false));
   });

@@ -22,6 +22,17 @@ export const csamHoldLockKey = (entityType: string) => `csam-hold:${entityType}`
 /** `Post.metadata.unpublishedReason` written by a csam-hold removal of a post. */
 export const CSAM_HOLD_POST_UNPUBLISH_REASON = 'csam-text-hold';
 /**
+ * Whether a post (`metadata`: its `Post.metadata` column) was taken down by a csam hold, read from
+ * the reason or from a `hold:<id>` takedown entry, which stays until the hold is dismissed. The entry
+ * covers a post whose shown reason is another takedown's or an earlier unpublish's.
+ */
+export function postCsamHoldRemovedText(metadata: string): string {
+  return `(COALESCE(${metadata} ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}', false)
+    OR EXISTS (SELECT 1 FROM jsonb_object_keys(CASE WHEN jsonb_typeof(${metadata} -> 'takedown') = 'object'
+      THEN ${metadata} -> 'takedown' ELSE '{}'::jsonb END) hk
+      WHERE hk LIKE 'hold:%'))`;
+}
+/**
  * Written by a csam-hold removal of a model and by ordinary moderation alike; both are held until a
  * verified report covers the image.
  */
@@ -211,7 +222,7 @@ export function heldUrlSql(
         OR ${ownerHeldText('hx."userId"')}
         OR (NOT ${imageCoveredText('hx."id"', 'hx."userId"')} AND (
           ${ownerReportedText('hx."userId"')}
-          OR COALESCE(hp.metadata ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}', false)${minorRemoval}
+          OR ${postCsamHoldRemovedText('hp.metadata')}${minorRemoval}
         ))
       )
     )

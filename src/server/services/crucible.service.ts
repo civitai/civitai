@@ -3081,7 +3081,8 @@ export const submitEntry = async ({
     const draftPostId =
       draft?.post?._count.images === 1 &&
       draftMetadata?.[CRUCIBLE_ENTRY_DRAFT_METADATA_KEY] === true &&
-      !draftMetadata.prevPublishedAt
+      !draftMetadata.prevPublishedAt &&
+      !draftMetadata.takedown
         ? draft.postId
         : null;
     if (!isPublished && !draftPostId) {

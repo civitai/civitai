@@ -292,15 +292,17 @@ async function importRadioSong(
   });
   const imageId = post.imageIds[0];
   try {
-    await dbWrite.post.update({
-      where: { id: post.id },
-      data: {
-        metadata: {
-          radioSongId: song.id,
-          radioStationId: song.channel.id,
-        } satisfies RadioPostMetadata,
-      },
-    });
+    // Merged, so no key already on the post is lost.
+    const radio = {
+      radioSongId: song.id,
+      radioStationId: song.channel.id,
+    } satisfies RadioPostMetadata;
+    await dbWrite.$executeRaw`
+      UPDATE "Post" SET "metadata" = COALESCE("metadata", '{}'::jsonb) || ${JSON.stringify(
+        radio
+      )}::jsonb
+      WHERE id = ${post.id}
+    `;
   } catch (error) {
     // Without its radio id a re-run cannot find the post and would post the song again.
     const removed = await deletePost({
