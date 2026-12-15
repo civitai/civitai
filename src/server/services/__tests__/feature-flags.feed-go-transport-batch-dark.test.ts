@@ -24,6 +24,9 @@ import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
  * dark for everyone, moderators included, and only its own Flipt key turns it on: it is the batch's own
  * kill switch, independent of every procedure's transport flag (none of them turns it on, and it turns
  * none of them on).
+ *
+ * Decision: civitai #12596, apps/feed-go/DESIGN.md §38. Rollout: Flipt key `feed-go-transport-batch`,
+ * created OFF in flipt-state #935, ramped only after FEED_GO_SERVE_TRPC_BATCH and the edge batch route.
  */
 describe('feedGoTransportBatch is dark until its own Flipt key turns it on', () => {
   const mod = { id: 9461, isModerator: true, tier: 'free' } as SessionUser;

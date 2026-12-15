@@ -106,22 +106,11 @@ describe("the app's answer to a tRPC batch of two calls", () => {
     if (process.env.UPDATE_TRPC_BATCH_FIXTURE === '1')
       fs.writeFileSync(FIXTURE, JSON.stringify(measured, null, 2) + '\n');
     expect(measured).toEqual(JSON.parse(fs.readFileSync(FIXTURE, 'utf8')));
-  });
-
-  it("is each call's unbatched result, in call order, joined into one JSON array", async () => {
-    for (const write of [superjson.serialize, writeSerializeWithFallback]) {
-      const m = await measure(write);
-      // Unbatched, a call's body is `{"result":{"data":<its envelope>}}`; batched, the same per call.
+    // The format the Go service writes from: each call's unbatched body `{"result":{"data":<its
+    // envelope>}}`, in call order, joined by `,` inside `[` `]`.
+    for (const m of [measured.superjson, measured.devalue]) {
       m.unbatched.forEach((u, i) => expect(u).toBe(`{"result":{"data":${m.envelopes[i]}}}`));
       expect(m.batch).toBe(`[${m.unbatched.join(',')}]`);
     }
-  });
-
-  it('writes the two formats differently (the devalue case is not superjson again)', async () => {
-    const sj = await measure(superjson.serialize);
-    const dv = await measure(writeSerializeWithFallback);
-    expect(sj.envelopes[0].startsWith('{"json":')).toBe(true);
-    expect(dv.envelopes[0].startsWith('"')).toBe(true);
-    expect(dv.batch).not.toBe(sj.batch);
   });
 });

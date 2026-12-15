@@ -677,6 +677,39 @@ func TestTRPCBatchCallerLimit(t *testing.T) {
 	})
 }
 
+// Each batch metric's Help names every reason and outcome it is seeded with, so a reason added to the
+// code cannot be missing from what a dashboard reader sees.
+func TestTRPCBatchMetricHelpNamesItsLabels(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	NewMetrics(reg)
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	help := map[string]string{}
+	for _, mf := range mfs {
+		help[mf.GetName()] = mf.GetHelp()
+	}
+	want := map[string][]string{
+		"feed_go_trpc_batch_total":               append([]string{TRPCBatchServed, TRPCBatchHandedBack}, TRPCBatchReasons...),
+		"feed_go_trpc_batch_calls_total":         {TRPCBatchServed, TRPCBatchHandedBack},
+		"feed_go_trpc_batch_duration_seconds":    {"outcome"},
+		"feed_go_trpc_batch_partial_calls_total": {ReasonBatchPartial, ReasonBatchDeadline, ReasonBatchProcedure, "panic"},
+		"feed_go_trpc_batch_slot_wait_total":     {SlotWaitAcquired, SlotWaitBulkhead},
+	}
+	for name, words := range want {
+		h, ok := help[name]
+		if !ok {
+			t.Fatalf("%s not registered", name)
+		}
+		for _, w := range words {
+			if !strings.Contains(h, w) {
+				t.Errorf("%s Help does not name %q: %s", name, w, h)
+			}
+		}
+	}
+}
+
 // The batch's metrics exist at 0 from construction: every outcome with its reasons, and each
 // batch-served route with its serve switch's reason.
 func TestTRPCBatchMetricsSeeded(t *testing.T) {

@@ -78,18 +78,16 @@ const (
 const MaxTRPCBatchCalls = 30
 
 // MaxTRPCBatchParallel bounds how many calls of one batch compute at once. Each call takes its own
-// serve slot (MaxInFlight, shared by every public route), as it would unbatched. Eight: the web
-// client's batches are its Go-transport reads of one page (the image viewer's are six to eight), so
-// a real batch runs in one wave and costs the time of its slowest call, while one batch can hold at
-// most a third of a pod at the production serve cap (24). The batch's deadline (the request budget)
-// bounds a wider batch's waves.
+// serve slot (MaxInFlight, shared by every public route), as it would unbatched: the bound lets one
+// page's batch run in a single wave (costing its slowest call) without one batch holding most of a
+// pod's slots. The batch's deadline (the request budget) bounds a wider batch's waves.
 const MaxTRPCBatchParallel = 8
 
 // TRPCBatchSlotWait is how long a batch call waits for a serve slot when every one is taken, before it
 // is the `bulkhead` fallback (an unbatched call never waits: the Node bulkhead never queues). One call's
 // bulkhead hands its whole batch back, so the app recomputes every call of it exactly when the pod is
-// busiest; a slot frees as soon as any compute finishes (tens of ms), so a short wait admits most of
-// those calls for a fraction of one call's time, bounded well inside the batch's deadline.
+// busiest; a slot frees as soon as any compute finishes, so a short wait admits most of those calls
+// for a fraction of one call's time, bounded well inside the batch's deadline.
 const TRPCBatchSlotWait = 25 * time.Millisecond
 
 var (
@@ -623,7 +621,7 @@ func writeBatchHandBackOff(w http.ResponseWriter, procs []string, reason string)
 func (m *Metrics) registerTRPCBatch(reg prometheus.Registerer) {
 	m.TRPCBatch = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "feed_go_trpc_batch_total",
-		Help: "tRPC batches (FEED_GO_SERVE_TRPC_BATCH) by outcome: served (every call computed here) or handed_back, with the reason (trpc-batch-off, batch-shape, batch-partial, canceled; empty when served).",
+		Help: "tRPC batches (FEED_GO_SERVE_TRPC_BATCH) by outcome: served (every call computed here) or handed_back, with the reason (trpc-batch-off, batch-shape, batch-partial, batch-deadline, canceled; empty when served).",
 	}, []string{EndpointLabel, "outcome", "reason"})
 	m.TRPCBatchCalls = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "feed_go_trpc_batch_calls_total",
@@ -631,7 +629,7 @@ func (m *Metrics) registerTRPCBatch(reg prometheus.Registerer) {
 	}, []string{EndpointLabel, "outcome"})
 	m.TRPCBatchPartialCalls = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "feed_go_trpc_batch_partial_calls_total",
-		Help: "Calls that made a tRPC batch hand back (batch-partial), by the call's route and its own fallback reason (batch-procedure: a procedure a batch does not serve).",
+		Help: "Calls that made a tRPC batch hand back (batch-partial, batch-deadline), by the call's route and its own reason: its fallback's, batch-procedure (a procedure a batch does not serve), panic (outside its compute) or batch-deadline (still running at the batch's deadline).",
 	}, []string{EndpointLabel, "reason"})
 	m.TRPCBatchDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "feed_go_trpc_batch_duration_seconds",
