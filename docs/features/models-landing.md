@@ -85,5 +85,33 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
   if it passed v1's checks on its model, version, article or song at the time, as cards do not
   re-check what they link to.
 
+## Server seed
+
+- Behind `modelsLandingSeed` (Flipt key `models-landing-seed`, dark: Flipt is the only switch). On,
+  a full load of a bare `/models` (no query parameter at all) prefetches `landingSpotlight.getCards`,
+  `model.getLanding` and `hiddenPreferences.getHidden` with the inputs the landing builds
+  (`models-landing-seed.ts`, shared by both sides), so Featured and Hot are in the HTML. The page has
+  no `getServerSideProps`: `_app.getInitialProps`' server branch decides from the flags it already
+  reads, and only a seeded request loads the seed's server code
+  (`src/server/utils/ssr-models-landing-seed.ts`) and adds `trpcState` and `landingSeed` to the page
+  props. Off, or for any other request, it adds nothing; a client-side navigation never seeds, and
+  costs no round trip. A bot-cache render is not seeded.
+- The seed also renders the page unseeded (never failing it) for a request carrying an
+  `Authorization` header (an API key's scope is not on the request `_app` hands the helpers), when
+  the level the client will ask with is not the one the server would serve (a non-moderator's saved
+  Blocked bit, a level over the domain's cap: the procedure would rewrite the prefetched key), past
+  `MODELS_LANDING_SEED_TIMEOUT_MS` (300 ms), or on any failure. The client's level is computed from
+  what `_app` hands the client, with the same `sessionBrowsingPreference` the session provider uses.
+- Under a seeded landing the feed below it drops its first-row priority (#12543), so the two images
+  below are the page's only priority ones.
+- On a seeded page two images load at once and at high priority (`fetchpriority="high"`): the
+  Featured stage's first cover, by the layout the likely largest image on a phone, and Hot's first
+  card, the likely largest at desktop widths (and on every width when no card is live). Hot's first card renders
+  without waiting for the visibility observer; the others still wait for it.
+- The server cannot read the viewport, so a seeded shelf starts compact when the user agent looks
+  like a phone, and the media query corrects it once mounted (text sizes inside fixed-size cards).
+- Hidden sections are not read on the server: a hidden section renders nothing on either side, so
+  its prefetch goes unused.
+
 Code: `src/components/Model/Landing/`, `src/components/Landing/SpotlightCards.tsx`,
 `src/server/services/model-landing.service.ts`, `src/server/services/landing-spotlight-card.service.ts`.
