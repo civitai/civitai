@@ -50,8 +50,8 @@ const tick = (ms = SPOTLIGHT_ADVANCE_MS) =>
 
 beforeEach(async () => {
   await page.viewport(1440, 900);
-  // The stage pauses for good on pointerenter, and a pointer another test left where it renders would
-  // pause it. Park it in a corner the stage misses.
+  // The stage holds while a pointer is over it, and a pointer another test left where it renders would
+  // hold it. Park it in a corner the stage misses.
   await client().send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 899 });
 });
 
@@ -253,6 +253,44 @@ describe('SpotlightCards (the Stage)', () => {
       expect(heroTitle()).toBe(chosen);
     }
   );
+
+  test('hover and focus hold the stage only while they last, and a touch does not stop it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await renderWithProviders(withSettings(<SpotlightCards items={[card(1), card(2), card(3)]} />));
+    await act(async () => undefined);
+    const stage = document.querySelector<HTMLElement>('section[aria-roledescription="carousel"]')!;
+    const rect = stage.getBoundingClientRect();
+
+    await client().send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: Math.round(rect.left + rect.width / 2),
+      y: Math.round(rect.top + rect.height / 2),
+    });
+    await tick(SPOTLIGHT_ADVANCE_MS * 2);
+    expect(heroTitle()).toBe('Card 1');
+
+    await client().send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 899 });
+    await tick();
+    expect(heroTitle()).toBe('Card 2');
+
+    await act(async () => {
+      stage.dispatchEvent(new TouchEvent('touchstart', { bubbles: true }));
+    });
+    await tick();
+    expect(heroTitle()).toBe('Card 3');
+
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    await act(async () =>
+      document.querySelector<HTMLElement>('button[aria-label="Next featured"]')?.focus()
+    );
+    await tick(SPOTLIGHT_ADVANCE_MS * 2);
+    expect(heroTitle()).toBe('Card 3');
+    await act(async () => outside.focus());
+    await tick();
+    expect(heroTitle()).toBe('Card 1');
+    outside.remove();
+  });
 
   test('does not advance under prefers-reduced-motion', async () => {
     await client().send('Emulation.setEmulatedMedia', {
