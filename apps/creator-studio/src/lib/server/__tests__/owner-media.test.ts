@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ownerMediaAllowed } from '../owner-media';
 
@@ -230,18 +229,18 @@ describe('analytics hand the owner no media for a withholding block', () => {
 
 // The rule above restates the main app's; these pin the lines it restates, so a change there fails here.
 describe('parity with the main app', () => {
-  const root = fileURLToPath(new URL('../../../../../../', import.meta.url));
-  const read = (p: string) => readFileSync(root + p, 'utf8');
+  // Whole-path literals: scripts/ci/assert-apps-paths-filter.mjs reads them to check the apps.yml filter.
+  const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
 
   it('exempt reasons', () => {
-    expect(read('src/shared/utils/image-blocked.ts')).toContain(
+    expect(read('../../../../../../src/shared/utils/image-blocked.ts')).toContain(
       'export const OWNER_MEDIA_EXEMPT_BLOCKS: readonly string[] = [BlockedReason.AiNotVerified];\n'
     );
-    expect(read('src/server/common/enums.ts')).toContain("AiNotVerified = 'AiNotVerified',");
+    expect(read('../../../../../../src/server/common/enums.ts')).toContain("AiNotVerified = 'AiNotVerified',");
   });
 
   it('ownerMediaAllowed, reviewedBlocks off', () => {
-    const src = read('src/server/common/image-block-marker.ts');
+    const src = read('../../../../../../src/server/common/image-block-marker.ts');
     expect(src).toContain('{ reviewedBlocks = false }: { reviewedBlocks?: boolean } = {}');
     expect(src).toContain(
       '  if (image.blockedFor != null)\n    return (\n      isOwnerExemptBlock(image.blockedFor) ||\n      (reviewedBlocks &&'
