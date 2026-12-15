@@ -60,6 +60,7 @@ import { Flags } from '~/shared/utils/flags';
 import {
   assertMayAuthorAppBlocks,
   assertSessionOrFullUserKey,
+  credentialViews,
   runEnforceTokenScope,
 } from '~/server/services/oauth/enforce-token-scope';
 import { errorFormatter } from '~/server/trpc/error-formatter';
@@ -548,6 +549,12 @@ export const isFlagProtected = (...flags: (keyof FeatureAccess)[]) =>
 
     return next();
   });
+
+/** Refuses unless this credential carries moderator rights (`credentialViews(ctx).asModerator`). */
+export const isModeratorView = middleware(({ ctx, next }) => {
+  if (!credentialViews(ctx).asModerator) throw new TRPCError({ code: 'FORBIDDEN' });
+  return next();
+});
 
 const isOnboarded = t.middleware(({ ctx, next }) => {
   const { user } = ctx;

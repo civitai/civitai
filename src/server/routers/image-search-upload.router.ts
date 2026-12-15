@@ -21,29 +21,24 @@ import { searchSemanticImages } from '~/server/services/semantic-image-search.se
 import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
 import {
   isFlagProtected,
-  middleware,
+  isModeratorView,
   moderatorProcedure,
   protectedProcedure,
   router,
 } from '~/server/trpc';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 
-const asModeratorOnly = middleware(({ ctx, next }) => {
-  if (!credentialViews(ctx).asModerator) throw new TRPCError({ code: 'FORBIDDEN' });
-  return next();
-});
-
 const imageSearchUploadProcedure = protectedProcedure
   .meta({ blockApiKeys: true })
   .use(isFlagProtected('imageSearchUpload'))
   .use(isFlagProtected('moreLikeThis'))
   // Moderator-only until further gates, whatever the flag says.
-  .use(asModeratorOnly);
+  .use(isModeratorView);
 
 export const imageSearchUploadRouter = router({
   noSourceRefusalAlerts: moderatorProcedure
     .meta({ blockApiKeys: true })
-    .use(asModeratorOnly)
+    .use(isModeratorView)
     .query(() => getNoSourceRefusalAlerts()),
 
   prepare: imageSearchUploadProcedure
