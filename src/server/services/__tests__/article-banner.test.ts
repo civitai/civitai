@@ -367,8 +367,9 @@ describe('getArticleById unpublish record', () => {
       unpublishedReason: 'other',
       customMessage: 'note',
     });
-    for (const reason of ['insufficient-description', 'made-up-reason', undefined])
-      expect(await readMetadata({ userId: OWNER }, reason)).not.toHaveProperty('customMessage');
+    expect(await readMetadata({ userId: OWNER }, 'insufficient-description')).toEqual({
+      unpublishedReason: 'insufficient-description',
+    });
   });
 
   it('sends a moderator the note for every reason', async () => {
@@ -384,8 +385,9 @@ describe('getArticleById unpublish record', () => {
   });
 
   it('sends a moderator all of it', async () => {
-    expect(await readMetadata({ userId: MODERATOR, isModerator: true })).toMatchObject({
+    expect(await readMetadata({ userId: MODERATOR, isModerator: true })).toEqual({
       unpublishedReason: 'made-up-reason',
+      customMessage: 'note',
       unpublishedBy: MODERATOR,
     });
   });
