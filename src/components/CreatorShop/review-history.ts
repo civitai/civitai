@@ -40,6 +40,8 @@ export type PriorReview = {
   artworkSwaps: number;
   /** Other fields they moved since, newest first, deduped. */
   editedFields: string[];
+  /** The artwork the verdict judged, when it has been swapped since. */
+  reviewedArtworkUrl?: string;
 };
 
 /**
@@ -66,11 +68,15 @@ export const priorReviewFromHistory = (
   if (!isAdverse(verdict.action)) return null;
 
   let artworkSwaps = 0;
+  let reviewedArtworkUrl: string | undefined;
   const editedFields: string[] = [];
   for (let i = history.length - 1; i > index; i--) {
     for (const change of history[i].changes ?? []) {
-      if (change.field === 'artwork') artworkSwaps++;
-      else if (!editedFields.includes(change.field)) editedFields.push(change.field);
+      if (change.field === 'artwork') {
+        artworkSwaps++;
+        // Walking newest to oldest, the last `from` seen is the first swap's: the reviewed art.
+        if (typeof change.from === 'string' && change.from) reviewedArtworkUrl = change.from;
+      } else if (!editedFields.includes(change.field)) editedFields.push(change.field);
     }
   }
 
@@ -81,5 +87,6 @@ export const priorReviewFromHistory = (
     reviewerId: verdict.userId,
     artworkSwaps,
     editedFields,
+    reviewedArtworkUrl,
   };
 };
