@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { getOrchestratorSubmitFailure } from '~/server/services/orchestrator/submit-failure';
 import type { NsfwLevel, Workflow } from '@civitai/orchestration-client';
 import { TRPCError } from '@trpc/server';
 import {
@@ -165,7 +166,7 @@ function openRun(token: unknown, aad: string): SealedRun | null {
 export const REMIX_RUN_LEGACY_UNTIL = Date.parse('2026-12-24T00:00:00Z');
 
 function logSeal(
-  event: 'unsealable' | 'unopened' | 'unbound' | 'bind-skipped' | 'legacy-read',
+  event: 'unsealable' | 'unopened' | 'unbound' | 'bind-skipped' | 'legacy-read' | 'submit-failed',
   type: 'error' | 'info',
   payload: Record<string, unknown>
 ) {
@@ -949,6 +950,17 @@ async function advance({
     sourceProvenance: mint ? [mint] : undefined,
     remixRun,
     classified,
+  }).catch((error: unknown) => {
+    // The run's details ride in the workflow's metadata, so a refused submit is logged with their size.
+    const failure = getOrchestratorSubmitFailure(error);
+    logSeal('submit-failed', 'error', {
+      ...ids,
+      status: failure?.status,
+      attempt: failure?.attempt,
+      message: error instanceof Error ? error.message : String(error),
+      metadataBytes: JSON.stringify(remixRun).length,
+    });
+    throw error;
   });
   await bindRun(result.id as string, unbound, payload, ids, caller);
   bustQueriedWorkflowsCache(caller.user.id).catch(() => null);

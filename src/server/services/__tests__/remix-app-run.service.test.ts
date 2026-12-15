@@ -389,6 +389,7 @@ vi.mock('~/server/services/remix-app-registry.service', async (importOriginal) =
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { fakeRemixRunner } from '~/__tests__/mocks/remix-runner.fake';
+import { annotateOrchestratorSubmitFailure } from '~/server/services/orchestrator/submit-failure';
 import { bumpRemixAppRegistry } from '~/server/services/remix-app-registry.service';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { createHash, createHmac } from 'crypto';
@@ -3826,6 +3827,35 @@ describe('sealed run details', () => {
       code: 'CONFLICT',
       message: expect.stringContaining('not part of this run'),
     });
+  });
+
+  it('a refused submit fails the run at start, logged with the status and the metadata size', async () => {
+    const whatIf = h.submitWorkflow.getMockImplementation()!;
+    h.submitWorkflow.mockImplementation(async (args: { query?: { whatif?: boolean } }) => {
+      if (args.query?.whatif) return whatIf(args);
+      const error = new TRPCError({ code: 'BAD_REQUEST', message: 'Request body too large' });
+      annotateOrchestratorSubmitFailure(error, { attempt: 1, status: 413 });
+      throw error;
+    });
+
+    await expect(
+      startRemixRun({
+        slug: 'pick-of-four',
+        imageId: SOURCE_ID,
+        nonce: 'n-413',
+        quote: 30,
+        caller: caller(),
+      })
+    ).rejects.toMatchObject({ message: 'Request body too large' });
+    expect(h.patchWorkflows).not.toHaveBeenCalled();
+    expect(h.workflows).toHaveLength(0);
+    const [[logged]] = sealLogs('submit-failed');
+    expect(logged.payload).toMatchObject({
+      status: 413,
+      attempt: 1,
+      message: 'Request body too large',
+    });
+    expect(logged.payload.metadataBytes).toBeGreaterThan(0);
   });
 
   it('reads a step without a seal only until the legacy date', async () => {
