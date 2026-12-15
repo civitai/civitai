@@ -57,6 +57,7 @@ const SCHEMA = `
     id int PRIMARY KEY, "modelVersionId" int, url text, "deletedAt" timestamp(3),
     "dataPurged" bool DEFAULT false, metadata jsonb
   );
+  CREATE TABLE "File" (id serial PRIMARY KEY, url text);
   CREATE TABLE "CsamReport" (
     id serial PRIMARY KEY, "reportSentAt" timestamp(3), "archivedAt" timestamp(3), details jsonb
   );
@@ -194,7 +195,7 @@ beforeEach(async () => {
       });
     })
   );
-  await h.pg.exec('DELETE FROM "ModelFile"; DELETE FROM "CsamReport";');
+  await h.pg.exec('DELETE FROM "ModelFile"; DELETE FROM "CsamReport"; DELETE FROM "File";');
   await seedFile(1, 31);
 });
 
@@ -250,6 +251,17 @@ describe('purgeStoredObject', () => {
 
     expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'shared' });
     expect(b2.entriesFor('abc.zip')).toHaveLength(1);
+  });
+
+  it('keeps an object an attachment the resolver does not know records', async () => {
+    resolverHas(1, { backend: 'cloudflare', bucket: SETTLED, key: 'm/abc.zip' });
+    r2.put(SETTLED, 'm/abc.zip');
+    await h.pg.query('INSERT INTO "File" (url) VALUES ($1)', [
+      `https://${DELIVERY}.r2.test/m/abc.zip`,
+    ]);
+
+    expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'shared' });
+    expect(r2.has(SETTLED, 'm/abc.zip')).toBe(true);
   });
 
   it('keeps an object a live file records at the same key in another bucket', async () => {
