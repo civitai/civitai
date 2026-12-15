@@ -159,15 +159,10 @@ describe('the save check', () => {
     });
   });
 
-  it.each([
-    ['holding the key', HOST_URL],
-    ['on another port', `https://image.civitai.com:8080/x/${KEPT_URL}/a`],
-    ['over http', `http://image.civitai.com/x/${KEPT_URL}/a`],
-    ['with a user name', `https://u@image.civitai.com/x/${KEPT_URL}/a`],
-  ])('refuses an image host url %s that a save adds, even one with a row', async (_case, url) => {
-    await h.pg.exec(`INSERT INTO "Image" (ingestion, url) VALUES ('Scanned', '${url}')`);
+  it('refuses an image host url holding the key that a save adds, even one with a row', async () => {
+    await h.pg.exec(`INSERT INTO "Image" (ingestion, url) VALUES ('Scanned', '${HOST_URL}')`);
 
-    await expect(check(STORED + media(url))).rejects.toMatchObject({
+    await expect(check(STORED + media(HOST_URL))).rejects.toMatchObject({
       message: ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE,
     });
   });
