@@ -231,7 +231,7 @@ export const imageRouter = router({
     .input(getOwnScanFailuresSchema)
     .query(getOwnScanFailuresHandler),
   /** The caller's rescan of their own media whose scan failed. */
-  rescanOwnScanFailure: protectedProcedure
+  rescanOwnScanFailure: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(getByIdSchema)
     .mutation(({ input, ctx }) => rescanOwnScanFailure({ id: input.id, userId: ctx.user.id })),
