@@ -61,6 +61,7 @@ export const UPDATED_AT_TABLES = new Set<keyof DB>([
   'KnightsReferenceImage',
   'KnightsYesNoReference',
   'LandingSpotlight',
+  'LandingSpotlightCard',
   'LicensingRoot',
   'MembershipGift',
   'Model',
