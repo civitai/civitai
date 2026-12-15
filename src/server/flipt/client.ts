@@ -288,7 +288,8 @@ export enum FLIPT_FEATURE_FLAGS {
   TRAINING_DATA_PURGE_DRY_RUN = 'training-data-purge-dry-run',
   // Both default off and must exist in Flipt (disabled) before deploy. Locate: the storage resolver's
   // `/locate` lookup, turned on once that route is live. Delete: deletes in purge-replaced-files'
-  // deleted-files branch; off, that branch only reports what it would delete.
+  // deleted-files branch; off, that branch only reports what it would delete. A row a person confirmed
+  // deleting by hand is still dropped once the lookup finds every place empty.
   STORAGE_RESOLVER_LOCATE = 'storage-resolver-locate',
   DELETED_FILE_PURGE_DELETE = 'deleted-file-purge-delete',
   AI_TOOLKIT_SD15 = 'ai-toolkit-sd15',
