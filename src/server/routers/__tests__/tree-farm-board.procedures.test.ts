@@ -210,12 +210,12 @@ describe('claimStarter', () => {
   it("rewrites the strip's ready count once the claim commits", async () => {
     dbMock.dbWrite.$transaction.mockResolvedValueOnce(undefined as never);
     dbMock.dbWrite.$queryRaw.mockResolvedValue([
-      { cosmeticId: 1, name: 'x', data: null, starter: true, hungToday: false },
+      { cosmeticId: 1, name: 'x', data: null, starter: true, readyAt: null },
     ] as never);
     await ctxFor(TESTER).caller.claimStarter({ cosmeticId: 1 });
     expect(redisMock.redis.packed.set).toHaveBeenCalledWith(
-      expect.stringMatching(new RegExp(`^packed:caches:tree-farm-ready-count:${TESTER}:`)),
-      expect.objectContaining({ data: 1 }),
+      `packed:caches:tree-farm-ready-count:${TESTER}`,
+      expect.objectContaining({ data: { ready: 1, nextReadyAt: null } }),
       expect.anything(),
       expect.anything()
     );

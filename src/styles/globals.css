@@ -1137,6 +1137,13 @@ div[data-youtube-video] > iframe {
   flex-direction: column;
 }
 
+/* Reserves the scrollbar's room so a page that first paints shorter than the window does not shift
+   its centered content (the masonry grid above all) when the feed loads. Page scroller only: other
+   ScrollAreas would carry a permanent empty gutter in non-overflowing modals, sidebars and panels. */
+.page-scroller {
+  scrollbar-gutter: stable;
+}
+
 ::selection {
   background: #1864ab;
   color: #fff;

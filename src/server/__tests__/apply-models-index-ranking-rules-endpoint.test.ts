@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '~/__tests__/mocks/logging.mock';
 import '~/__tests__/mocks/db.mock';
-import { MODELS_SEARCH_INDEX } from '~/server/common/constants';
-import { modelsRankingRules } from '~/server/search-index/ranking-rules';
+import { ARTICLES_SEARCH_INDEX, MODELS_SEARCH_INDEX } from '~/server/common/constants';
+import { articlesRankingRules, modelsRankingRules } from '~/server/search-index/ranking-rules';
 import { modelSearchIndexSelect } from '~/server/selectors/model.selector';
 
 const OLD_RULES = [
@@ -16,8 +16,12 @@ const OLD_RULES = [
 
 const { env, getRankingRules, updateRankingRules, getTasks, index } = vi.hoisted(() => {
   const getRankingRules = vi.fn(async () => [] as string[]);
-  const updateRankingRules = vi.fn(async () => ({ taskUid: 99 }));
-  const getTasks = vi.fn(async () => ({ results: [] as { uid: number }[] }));
+  const updateRankingRules = vi.fn<(rules: string[]) => Promise<{ taskUid: number }>>(async () => ({
+    taskUid: 99,
+  }));
+  const getTasks = vi.fn<(query: unknown) => Promise<{ results: { uid: number }[] }>>(async () => ({
+    results: [],
+  }));
   return {
     env: {
       WEBHOOK_TOKEN: 'test-token',
@@ -87,6 +91,14 @@ describe('modelsRankingRules', () => {
   });
 });
 
+describe('articlesRankingRules', () => {
+  it('applies a chosen sort before relevance', () => {
+    // After the relevance rules (Meilisearch's default), "Newest" only broke ties between equally
+    // relevant articles and listed 2023 articles above this year's. Decision: #12504.
+    expect(articlesRankingRules[0]).toBe('sort');
+  });
+});
+
 describe('apply-models-index-ranking-rules', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -106,6 +118,20 @@ describe('apply-models-index-ranking-rules', () => {
     await call({});
 
     expect(index).toHaveBeenCalledWith(MODELS_SEARCH_INDEX);
+  });
+
+  it('writes the articles rules to the ARTICLES index with index=articles', async () => {
+    await call({ index: 'articles', dryRun: 'false' });
+
+    expect(index).toHaveBeenCalledWith(ARTICLES_SEARCH_INDEX);
+    expect(updateRankingRules.mock.calls[0][0]).toEqual([...articlesRankingRules]);
+  });
+
+  it('rejects an index it has no rules for, and writes nothing', async () => {
+    const { statusCode } = await call({ index: 'images', dryRun: 'false' });
+
+    expect(statusCode).toBe(400);
+    expect(updateRankingRules).not.toHaveBeenCalled();
   });
 
   it('writes NOTHING by default, and reports the change', async () => {

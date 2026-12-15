@@ -237,6 +237,47 @@ describe('the stream', () => {
     expect(await sourceOf(question(await getApprentice(db, 1)).item)).toBe('harvested');
   });
 
+  it('fills in with agreement checks Knights answer reliably once core runs out, keeping its answers out of their counts', async () => {
+    await player(1);
+    const core = [];
+    for (let i = 0; i < 3; i++) core.push(await rating(1 + i, { source: 'core' }));
+    const counted = async (
+      imageId: number,
+      answers: number,
+      failures: number,
+      o: { status?: string; source?: string } = {}
+    ) => {
+      const id = await rating(imageId, { pool: 'hiddenCheck', source: 'agreement', ...o });
+      await pg.query(`UPDATE "KnightsReferenceImage" SET "answers"=$2, "failures"=$3 WHERE "id"=$1`, [
+        id,
+        answers,
+        failures,
+      ]);
+      return id;
+    };
+    // 12 of 15 is exactly 80%, where 0.8 in floating point would land a hair above 12.
+    const reliable = await counted(10, 15, 3);
+    await counted(11, 10, 3); // under 80% exact
+    await counted(12, 9, 0); // too few graded answers yet
+    await counted(13, 20, 0, { status: 'probation' });
+    await counted(14, 20, 0, { source: 'harvested' });
+
+    const served = await play(1, 4, false);
+
+    // Every core image comes first, however the shuffle orders them.
+    expect(served.slice(0, 3).map((item) => item.referenceId).sort((a, b) => a - b)).toEqual(core);
+    expect(served[3].referenceId).toBe(reliable);
+    expect((await getApprentice(db, 1)).kind).toBe('exhausted');
+    const { rows } = await pg.query<{ id: number; answers: number; failures: number }>(
+      `SELECT "id","answers","failures" FROM "KnightsReferenceImage" WHERE "id" = ANY($1) ORDER BY "id"`,
+      [[...core, reliable]]
+    );
+    expect(rows).toEqual([
+      ...core.map((id) => ({ id, answers: 1, failures: 1 })),
+      { id: reliable, answers: 15, failures: 3 },
+    ]);
+  });
+
   it('deals a fresh order after every answer, not one fixed order per player', async () => {
     await player(1);
     for (let i = 0; i < 30; i++) await rating(100 + i);
