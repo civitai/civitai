@@ -257,6 +257,21 @@ describe('preserveBlob, copying a withheld blob through the orchestrator', () =>
     expect(calls.some((c) => c.url.pathname.includes('/blocked/'))).toBe(false);
   });
 
+  it('gives the copy an opaque key, a fresh one each time, since the orchestrator logs its path', async () => {
+    const store = copyingStore();
+    routes = orchestrator(store);
+
+    const first = await preserveBlob({ config, store, ...on }, input);
+    const second = await preserveBlob({ config, store, ...on }, input);
+
+    expect(first).toMatchObject({
+      status: 'preserved',
+      evidenceKey: expect.stringMatching(/^[0-9a-f]{32}$/),
+    });
+    expect(second.evidenceKey).toMatch(/^[0-9a-f]{32}$/);
+    expect(second.evidenceKey).not.toBe(first.evidenceKey);
+  });
+
   it('does not call a copy preserved when the store reads back a different sha256', async () => {
     const store = copyingStore({ sha256: vi.fn(async () => 'f'.repeat(64)) });
     routes = orchestrator(store);

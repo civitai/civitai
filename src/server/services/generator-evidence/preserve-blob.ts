@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { Readable, Transform } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import type { EvidenceRole } from '~/server/services/generator-evidence/evidence-refs';
@@ -80,6 +80,12 @@ export const MAX_EVIDENCE_BYTES = 256 * 1024 * 1024;
 export const evidenceKeyFor = (userId: number, jobKey: string, blobId: string) =>
   `generator-evidence/${userId}/${jobKey}/${blobId}`;
 
+/**
+ * Where the orchestrator puts its copy. Its request path is logged on its side, so the key carries
+ * nothing about the file, the user, the job or the report.
+ */
+export const opaqueEvidenceKey = () => randomBytes(16).toString('hex');
+
 function hashing(limit: number) {
   const hash = createHash('sha256');
   let bytes = 0;
@@ -158,7 +164,7 @@ export async function preserveBlob(
       return unavailable(`not media (${contentType || 'none'})`);
     if (!deps.store.presignPut) return unavailable('the evidence store cannot take a copy');
 
-    const evidenceKey = evidenceKeyFor(input.userId, input.jobKey, input.blobId);
+    const evidenceKey = opaqueEvidenceKey();
     const url = await deps.store.presignPut(evidenceKey, bytes, contentType).catch(() => null);
     if (!url) return unavailable('the evidence store did not sign the copy');
     const result = await copyAndVerify(evidenceKey, url, bytes, blockedReason, gone, unavailable);
