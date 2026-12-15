@@ -446,6 +446,12 @@ type Server struct {
 	// Origin (else Referer) host is not on it is handed to Fallback: the app's isAcceptableOrigin then
 	// answers it (401 in production), and this service never serves one the app would refuse.
 	AllowedOrigins map[string]bool
+	// PreviewOriginSuffixes is config.PreviewOriginSuffixes (FEED_GO_PREVIEW_ORIGIN_SUFFIXES): an
+	// Origin (else Referer) host that is a proper subdomain of one is on the allow-list too
+	// (AcceptableOrigin, config.OriginHostAllowed). It never makes an empty AllowedOrigins non-empty:
+	// with no exact hosts configured the origin 401s are still never written (originUndecided's
+	// `no-allowlist`).
+	PreviewOriginSuffixes []string
 
 	// shadowStarts counts shadow samples and probes admitted to their queues; a phase whose start and
 	// end readings differ overlapped another sample (phase CPU is then not attributed).
@@ -1813,13 +1819,15 @@ func countryOf(r *http.Request) string {
 }
 
 // AcceptableOrigin is isAllowedOriginRequest (src/server/utils/origin-helpers.ts): the Origin header's
-// host, else the Referer's, must be on the allow-list; neither header means not acceptable.
-func AcceptableOrigin(r *http.Request, allowed map[string]bool) bool {
+// host, else the Referer's, must be on the allow-list (config.OriginHostAllowed: an exact host, or a
+// subdomain of a preview suffix); neither header means not acceptable. Every tRPC origin decision
+// goes through it: a request it refuses is the one the bearer and fixed-answer paths then decide.
+func AcceptableOrigin(r *http.Request, allowed map[string]bool, previewSuffixes []string) bool {
 	host := config.HostFromURL(r.Header.Get("Origin"))
 	if host == "" {
 		host = config.HostFromURL(r.Header.Get("Referer"))
 	}
-	return host != "" && allowed[host]
+	return config.OriginHostAllowed(host, allowed, previewSuffixes)
 }
 
 // errBulkhead is the `bulkhead` fallback: one value, so a pod shedding under load allocates nothing
@@ -2287,7 +2295,7 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 	} else {
 		switch r, err = s.trpcRequestPolicy(r); {
 		case err != nil:
-		case AcceptableOrigin(r, s.AllowedOrigins):
+		case AcceptableOrigin(r, s.AllowedOrigins, s.PreviewOriginSuffixes):
 			c, err = s.computeServe(r, endpoint, fn)
 		case s.Resolver != nil && s.Resolver.APIKeys != nil && auth.CarriesBearer(r):
 			// createContext accepts any origin for a request whose API key resolved to a session
