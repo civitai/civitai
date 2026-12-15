@@ -479,9 +479,14 @@ async function publishTree(treeId: number) {
           WHERE "collectionId" = ${collectionId} AND "imageId" = ${tree.imageId}
         )
       `;
-        await tx.$executeRaw`
+        const [written] = await tx.$queryRaw<{ publishedAt: Date | null }[]>`
         UPDATE "Post" SET "publishedAt" = now() WHERE id = ${tree.postId} AND "publishedAt" IS NULL
+        RETURNING "publishedAt"
       `;
+        // A post a moderator took down stays down (trg_post_takedown_keep_unpublished), and so does
+        // its tree's collection item.
+        if (written && !written.publishedAt)
+          throw new Error(`Tree post ${tree.postId} is taken down`);
         return { postId: tree.postId, userId: tree.userId };
       },
       { timeout: 30_000 }

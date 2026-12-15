@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
     article: vi.fn(),
   },
   deleteChatMessage: vi.fn(),
-  unpublishPostAsModerator: vi.fn(),
+  takeDownPost: vi.fn(),
   bulkSetCommentV3TosViolation: vi.fn(),
   toggleBan: vi.fn(),
   clearUserProfileFields: vi.fn(),
@@ -60,7 +60,7 @@ vi.mock('~/server/services/model.service', () => ({
   unpublishModelById: mocks.unpublishModelById,
 }));
 vi.mock('~/server/services/post.service', () => ({
-  unpublishPostAsModerator: mocks.unpublishPostAsModerator,
+  takeDownPost: mocks.takeDownPost,
 }));
 vi.mock('~/server/services/article.service', () => ({
   unpublishArticleById: mocks.unpublishArticleById,
@@ -621,9 +621,11 @@ describe('textScan.resolveCsamHold', () => {
     it('unpublishes a post instead of deleting it', async () => {
       findFirst.mockResolvedValue(pendingHold({ entityType: 'Post' }));
       await call({ holdId: 12, textHash: 'h-1', decision: 'remove', reportChoice: 'none' });
-      expect(mocks.unpublishPostAsModerator).toHaveBeenCalledWith({
-        id: 55,
-        userId: 7,
+      expect(mocks.takeDownPost).toHaveBeenCalledWith({
+        postId: 55,
+        key: 'hold:12',
+        kind: 'rules',
+        moderatorId: 7,
         reason: 'csam-text-hold',
       });
     });

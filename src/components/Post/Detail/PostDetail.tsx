@@ -471,6 +471,16 @@ export function PostDetailContent({ postId, deferredSsr }: Props) {
                 <Text size="sm">This post isn&apos;t available right now.</Text>
               </Alert>
             )}
+            {isOwnerOrMod && post.takedownNotice && !post.publishedAt && (
+              <Alert
+                color="yellow"
+                icon={<IconAlertCircle size={16} />}
+                radius="sm"
+                className="shrink-0"
+              >
+                <Text size="sm">{post.takedownNotice}</Text>
+              </Alert>
+            )}
             {isOwnerOrMod && post.wasPublished && !post.publishedAt && (
               <Alert
                 color="yellow"

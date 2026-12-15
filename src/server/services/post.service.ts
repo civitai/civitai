@@ -8,6 +8,13 @@ import {
 } from '@civitai/db-queries/content-deletion';
 import { postsWithDeleteQueued } from '@civitai/db-queries/pending-deletes';
 import {
+  clearPostTakedown as clearPostTakedownRow,
+  takeDownPost as takeDownPostRow,
+  TAKEDOWN_CLEARED_KEY,
+  type PostTakedownKind,
+} from '@civitai/db-queries/post-takedown';
+import { trackModActivity } from '~/server/services/moderator.service';
+import {
   postUnpublishContextOf,
   PUBLISHED_POST_CONTEXT,
   type PostUnpublishContext,
@@ -914,7 +921,7 @@ export const getPostDetail = async ({ id, user }: GetByIdInput & { user?: Sessio
   // `getDbWithoutLag`'s primary-routing right after an unpublish/republish.
   const unpublishContext: PostUnpublishContext = post.publishedAt
     ? PUBLISHED_POST_CONTEXT
-    : await getPostUnpublishContext({ id, db });
+    : await getPostUnpublishContext({ id, db, viewerIsModerator: !!user?.isModerator });
 
   return {
     ...shown,
@@ -1040,9 +1047,11 @@ async function getPostModel({
 async function getPostUnpublishContext({
   id,
   db = dbRead,
+  viewerIsModerator,
 }: {
   id: number;
   db?: typeof dbRead | typeof dbWrite;
+  viewerIsModerator: boolean;
 }): Promise<PostUnpublishContext> {
   const rows = await db.$queryRaw<
     {
@@ -1063,7 +1072,8 @@ async function getPostUnpublishContext({
   return postUnpublishContextOf(
     (row?.metadata ?? {}) as Record<string, unknown>,
     row?.modelId ?? null,
-    queued.has(id)
+    queued.has(id),
+    viewerIsModerator
   );
 }
 
@@ -1577,6 +1587,9 @@ export const updatePost = async ({
       restData.title !== undefined || restData.detail !== undefined
         ? await tx.post.findUnique({ where: { id }, select: { title: true, detail: true } })
         : null;
+    // Only a moderator's publish gets past a takedown (trg_post_takedown_keep_unpublished).
+    if (publishedAt !== undefined && user.isModerator)
+      await tx.$queryRaw`SELECT set_config('civitai.post_takedown_republish', 'on', true)`;
     const updated = await tx.post.update({
       where: { id, userId: !user.isModerator ? user.id : undefined },
       data: {
@@ -1645,6 +1658,12 @@ export const updatePost = async ({
     return updated;
   });
 
+  if (clearedUnpublishStamps.takedown)
+    await trackModActivity(user.id, {
+      entityType: 'post',
+      activity: 'republish',
+      entityId: post.id,
+    });
   await preventReplicationLag('post', post.id);
   if (publishedAtWritten) await preventReplicationLag('userPostedOutputs', post.userId);
   if (publishedAtWritten) await afterPostPublish({ postId: post.id, userId: post.userId });
@@ -1677,6 +1696,8 @@ const POST_UNPUBLISH_STAMPS = [
   'unpublishedBy',
   'prevPublishedAt',
   'unpublishedReason',
+  'takedown',
+  TAKEDOWN_CLEARED_KEY,
 ] as const;
 export type PostUnpublishStamps = Partial<
   Record<(typeof POST_UNPUBLISH_STAMPS)[number], Prisma.JsonValue>
@@ -1751,6 +1772,46 @@ export async function unpublishPostAsModerator({
 
   await afterPostsUnpublish([{ postId: post.id, userId: post.userId }]);
   return { unpublished: true };
+}
+
+/**
+ * A moderator's takedown, for one source (`manual`, or a hold's `hold:<id>`): marks the post so only a
+ * moderator can publish it again, unpublishing it if it is public. Drafts and posts already down are
+ * marked too, so nothing their owner does later puts them up.
+ */
+export async function takeDownPost(args: {
+  postId: number;
+  key: string;
+  kind: PostTakedownKind;
+  moderatorId: number;
+  reason: string;
+}) {
+  const row = await takeDownPostRow(kyselyOver(dbWrite), {
+    postId: args.postId,
+    key: args.key,
+    kind: args.kind,
+    by: args.moderatorId,
+    reason: args.reason,
+  });
+  if (!row) return { takenDown: false };
+  if (row.wasPublic) await afterPostsUnpublish([{ postId: row.id, userId: row.userId }]);
+  return { takenDown: true };
+}
+
+/** Removes a takedown's entries without publishing; refused for a hold that stands confirmed. */
+export async function clearPostTakedown(args: {
+  postId: number;
+  keys: string[];
+  moderatorId: number;
+}) {
+  const result = await clearPostTakedownRow(kyselyOver(dbWrite), args);
+  if (result.cleared)
+    await trackModActivity(args.moderatorId, {
+      entityType: 'post',
+      activity: 'clearTakedown',
+      entityId: args.postId,
+    });
+  return result;
 }
 
 /**

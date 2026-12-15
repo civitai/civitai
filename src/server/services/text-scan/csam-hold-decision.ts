@@ -26,7 +26,8 @@ import {
   MATURE_UNDERAGE_REASON,
 } from '~/server/services/cdn-access.service';
 import { unpublishModelById } from '~/server/services/model.service';
-import { unpublishPostAsModerator } from '~/server/services/post.service';
+import { takeDownPost } from '~/server/services/post.service';
+import { holdTakedownKey } from '@civitai/db-queries/post-takedown';
 import { createStrike } from '~/server/services/strike.service';
 import { archiveUserProfile } from '~/server/services/csam.service-new';
 import { PROFILE_CLEAR_FIELDS } from '~/server/schema/moderator/user';
@@ -145,7 +146,7 @@ type HeldRow = {
   meta: Prisma.JsonValue;
 };
 
-async function removeContent(hold: HeldRow, { actor, tracker }: DecideArgs) {
+async function removeContent(hold: HeldRow, { actor, tracker, holdId }: DecideArgs) {
   const { entityType, entityId } = hold;
   switch (entityType) {
     case 'CommentV3':
@@ -182,10 +183,12 @@ async function removeContent(hold: HeldRow, { actor, tracker }: DecideArgs) {
       // Kept, not deleted: the decision's own update holds it from every reader.
       return;
     case 'Post':
-      // Unpublish, not delete: the post and its images stay, and a republish restores it.
-      await unpublishPostAsModerator({
-        id: entityId,
-        userId: actor.id,
+      // Unpublish, not delete: the post and its images stay, and only a moderator's republish restores it.
+      await takeDownPost({
+        postId: entityId,
+        key: holdTakedownKey(holdId),
+        kind: 'rules',
+        moderatorId: actor.id,
         reason: POST_UNPUBLISH_REASON,
       });
       return;
@@ -197,9 +200,11 @@ async function removeContent(hold: HeldRow, { actor, tracker }: DecideArgs) {
         select: { postId: true },
       });
       if (!song?.postId) return;
-      await unpublishPostAsModerator({
-        id: song.postId,
-        userId: actor.id,
+      await takeDownPost({
+        postId: song.postId,
+        key: holdTakedownKey(holdId),
+        kind: 'rules',
+        moderatorId: actor.id,
         reason: POST_UNPUBLISH_REASON,
       });
       return;

@@ -139,7 +139,10 @@ export function PostEditSidebar({ post }: { post: PostDetailEditable }) {
   const isUnpublishedByParent = post.wasPublished && !post.publishedAt;
   // Kept for now by a delete still queued: its owner cannot publish it, and is not told why.
   const isUnavailable = !!post.unavailable && !post.publishedAt;
-  const publishBlocked = isUnpublishedByParent || isUnavailable;
+  // Taken down by a moderator: only a moderator can publish it again.
+  const takedownNotice = !post.publishedAt ? post.takedownNotice : null;
+  const publishBlocked =
+    isUnpublishedByParent || isUnavailable || (!!takedownNotice && !currentUser?.isModerator);
   const eventCard = postEditEventCard({
     ownerId: post.user.id,
     viewerId: currentUser?.id,
@@ -392,6 +395,8 @@ export function PostEditSidebar({ post }: { post: PostDetailEditable }) {
         <Text size="xs" component="div">
           {isUnavailable ? (
             <>This {postLabel} isn&apos;t available right now.</>
+          ) : takedownNotice ? (
+            <>{takedownNotice}</>
           ) : isUnpublishedByParent ? (
             <>Your {postLabel} is currently hidden because its parent resource was unpublished.</>
           ) : !post.publishedAt ? (

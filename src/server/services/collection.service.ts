@@ -2297,7 +2297,8 @@ export const upsertCollection = async ({
             p."metadata"->>'unpublishedByCollection' = ${String(updated.id)}
             OR NOT p."metadata" ? 'unpublishedByCollection'
           )
-          AND NOT p."metadata" ?| array['unpublishedAt', 'unpublishedBy', 'unpublishedReason', 'repairStampAt']
+          AND NOT p."metadata" ?| array['unpublishedAt', 'unpublishedBy', 'unpublishedReason', 'repairStampAt',
+            'takedown', 'takedownClearedAt']
           AND NOT EXISTS (
             SELECT 1 FROM "User" u WHERE u.id = p."userId" AND u."bannedAt" IS NOT NULL
           )
