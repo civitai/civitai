@@ -24,8 +24,9 @@ export type BlobView = {
   blockedReason: string | null;
   /** The recorded review verdict, as its metadata records it. */
   review: string | null;
-  /** Who last set the rating by hand (`nsfw-level-rated-by`); the request read names them. */
-  ratedBy: { id: string; username: string | null } | null;
+  /** Who last set the rating by hand (`nsfw-level-rated-by`, e.g. `civitai-<userId>`) and when
+   *  (`nsfw-level-rated-at`, Unix seconds, as ISO); the request read names them. */
+  ratedBy: { id: string; username: string | null; at: string | null } | null;
 };
 
 type BlobRead = { url: string | null; meta: Omit<BlobView, 'status'> };
@@ -36,6 +37,20 @@ const CALL_TIMEOUT_MS = 10_000;
 const BUDGET_MS = 20_000;
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+
+const unixSeconds = (v: unknown): string | null => {
+  const seconds = Number(str(v));
+  // Seconds, by the orchestrator's own writes; anything past year 5000 is not, and is dropped.
+  return Number.isFinite(seconds) && seconds > 0 && seconds < 1e11
+    ? new Date(seconds * 1000).toISOString()
+    : null;
+};
+
+/** The Civitai user id in an orchestrator caller id (`civitai-<id>`, or a bare id); null for another. */
+export const civitaiUserIdOf = (callerId: string): number | null => {
+  const match = /^(?:civitai-)?(\d+)$/.exec(callerId);
+  return match ? Number(match[1]) : null;
+};
 
 function readBlob(raw: unknown): BlobRead | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -55,7 +70,9 @@ function readBlob(raw: unknown): BlobRead | null {
       nsfwCeiling: str(m['nsfw-ceiling']),
       blockedReason,
       review: str(m['review']),
-      ratedBy: rater ? { id: rater, username: null } : null,
+      ratedBy: rater
+        ? { id: rater, username: null, at: unixSeconds(m['nsfw-level-rated-at']) }
+        : null,
     },
   };
 }

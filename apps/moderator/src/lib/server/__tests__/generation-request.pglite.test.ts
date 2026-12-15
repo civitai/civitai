@@ -611,6 +611,25 @@ describe('writes on an output', () => {
     expect(writes()).toEqual([]);
   });
 
+  it('says a gone or unread output is that, not a child-safety matter', async () => {
+    setReady(true);
+    const answer = fetchMock.getMockImplementation()!;
+    for (const [status, expected] of [
+      [404, 404],
+      [500, 502],
+    ]) {
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+        new URL(String(url)).pathname === '/v1/manager/blobs/shown.png' && !init?.method
+          ? { ok: false, status, body: null }
+          : answer(url, init)
+      );
+      expect(await act('rerate', { blobId: 'shown.png', nsfwLevel: 'pg13' })).toMatchObject({
+        status: expected,
+      });
+    }
+    expect(writes()).toEqual([]);
+  });
+
   it('keeps release and review to withheld outputs', async () => {
     setReady(true);
     expect(await act('review', { blobId: 'shown.png', verdict: 'notCsam' })).toMatchObject({
@@ -719,10 +738,14 @@ describe('writes on an output', () => {
 });
 
 describe('who rated an output', () => {
-  it('names a moderator who rated it by hand, and shows any other rater as recorded', async () => {
+  it('names a moderator who rated it by hand, with when, and shows any other rater as recorded', async () => {
     await db.exec(`INSERT INTO "User" (id, username) VALUES (990000071, 'mod-rater')`);
     const meta: Record<string, Record<string, string>> = {
-      'served-blocked.png': { 'nsfw-level': 'PG13', 'nsfw-level-rated-by': '990000071' },
+      'served-blocked.png': {
+        'nsfw-level': 'PG13',
+        'nsfw-level-rated-by': 'civitai-990000071',
+        'nsfw-level-rated-at': '1797371021',
+      },
       'withheld.png': { 'nsfw-level': 'PG', 'nsfw-level-rated-by': 'svc:scanner' },
     };
     fetchMock.mockImplementation(async (url: string) => {
@@ -741,8 +764,14 @@ describe('who rated an output', () => {
     const res = await getGenerationRequest(ID, asService);
 
     expect(res.kind === 'found' && res.originals).toMatchObject({
-      'served-blocked.png': { ratedBy: { id: '990000071', username: 'mod-rater' } },
-      'withheld.png': { ratedBy: { id: 'svc:scanner', username: null } },
+      'served-blocked.png': {
+        ratedBy: {
+          id: 'civitai-990000071',
+          username: 'mod-rater',
+          at: new Date(1797371021 * 1000).toISOString(),
+        },
+      },
+      'withheld.png': { ratedBy: { id: 'svc:scanner', username: null, at: null } },
     });
   });
 });

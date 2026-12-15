@@ -70,6 +70,9 @@ export type GeneratedMedia = {
   nsfwLevel: string | null;
 };
 
+/** Whether a served output carries its own blob id; without one the reader keys it by its url. */
+export const hasBlobId = (m: GeneratedMedia) => m.id !== m.url;
+
 export type GeneratedWorkflow = {
   id: string;
   /** This workflow's request view. The reader always sets it; the endpoint clears it for a moderator

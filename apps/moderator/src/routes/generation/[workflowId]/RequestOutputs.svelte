@@ -107,6 +107,29 @@
   {/if}
 {/snippet}
 
+<!-- Only where the blob's record offers its original: never a prohibited, CSAM-reviewed, gone or
+     unread blob. The server checks the same again. -->
+{#snippet actionsFor(id: string | null, view: BlobView | null, withheld: boolean)}
+  {#if id && view?.status === 'original'}
+    <OutputActions blobId={id} {view} {withheld} />
+  {/if}
+{/snippet}
+
+{#snippet blobRecord(view: BlobView | null)}
+  {#if view?.blockedReason}
+    <p data-blob-blocked class="break-all text-dark-2">
+      Blob blocked: <span class="text-red-300"
+        >{orchestratorBlockedReasonLabel(view.blockedReason)}</span
+      >
+    </p>
+  {/if}
+  {#if view?.review}
+    <p data-blob-review class="break-all text-dark-2">
+      Review: <span class="text-white">{view.review}</span>
+    </p>
+  {/if}
+{/snippet}
+
 {#snippet aside(index: number)}
   {@const v = viewables[index]}
   {#if v}
@@ -123,15 +146,9 @@
       <p class="text-dark-2">
         Scanner rating <span class="text-white">{levelLabel(v.output.nsfwLevel)}</span>
       </p>
-      {#if v.kind === 'withheld' && v.view.review}
-        <p class="text-dark-2">Review: <span class="text-white">{v.view.review}</span></p>
-      {/if}
+      {@render blobRecord(v.view)}
       <p class="font-mono break-all text-dark-2">{v.output.id}</p>
-      <!-- Only where the blob's record offers its original: never a prohibited, CSAM-reviewed, gone or
-           unread blob. The server checks the same again. -->
-      {#if v.output.id && v.view?.status === 'original'}
-        <OutputActions blobId={v.output.id} view={v.view} />
-      {/if}
+      {@render actionsFor(v.output.id, v.view, v.kind === 'withheld')}
     </div>
   {/if}
 {/snippet}
@@ -243,24 +260,9 @@
             <p class="text-dark-2">
               Scanner rating <span class="text-white">{levelLabel(output.nsfwLevel)}</span>
             </p>
-            {#if original?.blockedReason}
-              <p data-blob-blocked class="break-all text-dark-2">
-                Blob blocked: <span class="text-red-300"
-                  >{orchestratorBlockedReasonLabel(original.blockedReason)}</span
-                >
-              </p>
-            {/if}
-            {#if original?.review}
-              <p data-blob-review class="break-all text-dark-2">
-                Review: <span class="text-white">{original.review}</span>
-              </p>
-            {/if}
+            {@render blobRecord(original)}
             {#if output.id}<p class="font-mono break-all text-dark-2">{output.id}</p>{/if}
-            <!-- Only where moderators may see the original: never a prohibited, CSAM-reviewed, gone or
-                 unread blob. The server checks the same again. -->
-            {#if output.id && original?.status === 'original'}
-              <OutputActions blobId={output.id} view={original} />
-            {/if}
+            {@render actionsFor(output.id, original, true)}
           </div>
         </li>
       {/each}
@@ -293,10 +295,9 @@
             <p class="text-dark-2">
               Scanner rating <span class="text-white">{levelLabel(output.nsfwLevel)}</span>
             </p>
+            {@render blobRecord(originals[output.id] ?? null)}
             <p class="font-mono break-all text-dark-2">{output.id}</p>
-            {#if originals[output.id]?.status === 'original'}
-              <OutputActions blobId={output.id} view={originals[output.id]} />
-            {/if}
+            {@render actionsFor(output.id, originals[output.id] ?? null, false)}
           </div>
         </li>
       {/each}

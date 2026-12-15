@@ -1,7 +1,12 @@
 import type { GenerationRequestResult, RequestOwner } from './generation-request';
 import { orchestratorSignInFailure } from './moderator-orchestrator';
-import { getUserWorkflowById, type ManagerFetch } from './user-workflows.service';
-import { getBlobViews, originalsToAsk, type BlobView } from './manager-blobs';
+import {
+  getUserWorkflowById,
+  hasBlobId,
+  type GeneratedMedia,
+  type ManagerFetch,
+} from './user-workflows.service';
+import { civitaiUserIdOf, getBlobViews, originalsToAsk, type BlobView } from './manager-blobs';
 import { usersByIds } from './users.service';
 import { parseWorkflowId } from './workflow-id';
 import { nameWorkflowResources } from './workflow-resources.service';
@@ -49,17 +54,19 @@ export async function getGenerationRequest(
     getOwner(ownerId),
     // With the app's credential: the manager blob route is the service's, not the moderator's.
     // Served outputs too: their rating can be corrected, and the actions need the blob's record.
-    getBlobViews([...originalsToAsk(found.withheld), ...found.media.map((m) => m.id)]).then(
+    getBlobViews([...originalsToAsk(found.withheld), ...servedBlobIds(found.media)]).then(
       nameRaters
     ),
   ]);
   return { kind: 'found', workflow, owner, ownerId, originals };
 }
 
-/** Puts a username to each `ratedBy` that is a Civitai user id; any other value is shown as it is. */
+const servedBlobIds = (media: GeneratedMedia[]) => media.filter(hasBlobId).map((m) => m.id);
+
+/** Puts a username to each `ratedBy` that is a Civitai user; any other caller is shown as recorded. */
 async function nameRaters(views: Record<string, BlobView>): Promise<Record<string, BlobView>> {
   const ids = Object.values(views)
-    .map((v) => (v.ratedBy && /^\d+$/.test(v.ratedBy.id) ? Number(v.ratedBy.id) : null))
+    .map((v) => (v.ratedBy ? civitaiUserIdOf(v.ratedBy.id) : null))
     .filter((id): id is number => id !== null);
   if (!ids.length) return views;
   const users = await usersByIds(ids);
@@ -69,7 +76,10 @@ async function nameRaters(views: Record<string, BlobView>): Promise<Record<strin
       v.ratedBy
         ? {
             ...v,
-            ratedBy: { ...v.ratedBy, username: users.get(Number(v.ratedBy.id))?.username ?? null },
+            ratedBy: {
+              ...v.ratedBy,
+              username: users.get(civitaiUserIdOf(v.ratedBy.id) ?? NaN)?.username ?? null,
+            },
           }
         : v,
     ])

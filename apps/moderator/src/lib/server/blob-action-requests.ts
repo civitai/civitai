@@ -41,7 +41,10 @@ async function target(event: Event, action: BlobAction, { includeServed = false 
   // The blob's own record decides too: the workflow read can lack its block, and a CSAM review is kept
   // only on the blob. Only an output whose original moderators may see can be changed here.
   const [view] = Object.values(await getBlobViews([blobId]));
-  if (!view || view.status !== 'original' || isCsamReview(view.review))
+  if (!view || view.status === 'unreadable')
+    return refuse(502, "The orchestrator could not be asked for that output's record; try again.");
+  if (view.status === 'gone') return refuse(404, 'That output no longer exists.');
+  if (view.status !== 'original' || isCsamReview(view.review))
     return refuse(409, 'That output can only be handled through the child-safety review.');
   return { blobId, form, fetchManager, view };
 }

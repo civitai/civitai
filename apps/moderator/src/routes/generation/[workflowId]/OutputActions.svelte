@@ -16,13 +16,16 @@
     REVIEW_VERDICTS,
   } from '$lib/blob-actions';
   import { FormState } from '$lib/form-state.svelte';
+  import { dateTime, relativeTime } from '$lib/format';
   import { denied } from '$lib/permissions';
   import type { BlobView } from '$lib/server/manager-blobs';
 
   // What a moderator can do to one output of a request, withheld or served. Each write goes to the orchestrator as the
   // moderator, behind a confirm and `generation.output.moderate`, and only once its own `BLOB_ACTIONS`
   // entry is ready. Each reloads the page, so the tile shows the blob as the orchestrator now has it.
-  let { blobId, view }: { blobId: string; view: BlobView } = $props();
+  // Release and review apply to withheld outputs only (the server refuses them on a served one);
+  // the rating is any output's.
+  let { blobId, view, withheld }: { blobId: string; view: BlobView; withheld: boolean } = $props();
 
   const canModerate = $derived(!!page.data.grants?.['generation.output.moderate']);
   const why = (action: BlobAction) =>
@@ -125,14 +128,19 @@
     </ToggleGroup>
     {#if view.ratedBy}
       <p class="mt-1 text-[11px] text-dark-2">
-        Rated by {view.ratedBy.username ?? `user ${view.ratedBy.id}`}
+        Rated by {view.ratedBy.username ?? view.ratedBy.id}
+        {#if view.ratedBy.at}
+          <time datetime={view.ratedBy.at} title={dateTime(view.ratedBy.at)}
+            >{relativeTime(view.ratedBy.at)}</time
+          >
+        {/if}
       </p>
     {/if}
     {#if !enabled('rerate')}<p class="mt-1 text-[11px] text-dark-2">{why('rerate')}</p>{/if}
     {#if rerate.error}<p class="mt-1 text-red-300">{rerate.error}</p>{/if}
   </form>
 
-  {#if ceilingHolds}
+  {#if withheld && ceilingHolds}
     <form method="POST" action="?/release" use:enhance={release.enhance}>
       <input type="hidden" name="blobId" value={blobId} />
       <Button
@@ -149,7 +157,8 @@
     </form>
   {/if}
 
-  <form method="POST" action="?/review" use:enhance={review.enhance}>
+{#if withheld}
+    <form method="POST" action="?/review" use:enhance={review.enhance}>
     <input type="hidden" name="blobId" value={blobId} />
     <div class="flex flex-wrap items-center gap-1">
       <span class="mr-1 text-dark-2">Review</span>
@@ -170,6 +179,7 @@
     {#if !enabled('review')}<p class="mt-1 text-[11px] text-dark-2">{why('review')}</p>{/if}
     {#if review.error}<p class="mt-1 text-red-300">{review.error}</p>{/if}
   </form>
+  {/if}
 
   {#if done}<p class="text-emerald-300">{done}</p>{/if}
 </div>
