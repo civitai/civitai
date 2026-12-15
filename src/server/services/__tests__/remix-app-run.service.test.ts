@@ -3786,7 +3786,7 @@ describe('sealed run details', () => {
     await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
       status: 'ask',
     });
-    submits()[0].id = undefined;
+    (submits()[0] as { id?: string }).id = undefined;
 
     await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject({
       code: 'CONFLICT',
@@ -3827,7 +3827,7 @@ describe('sealed run details', () => {
     const runId = await runToPick('nonce-seal-stripped');
     const [workflow] = submits();
     // What an owner can write through `orchestrator.patch`: drop the seal, forge the plaintext.
-    delete remixRunOf(workflow).seal;
+    delete (remixRunOf(workflow) as { seal?: unknown }).seal;
     Object.assign(remixRunOf(workflow), { app: 'anime-it', answers: ['forged'] });
     workflow.metadata = { ...workflow.metadata, remixOfId: SOURCE_ID + 1 };
 
