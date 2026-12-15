@@ -104,9 +104,10 @@
     "description": "Generate, upscale and restyle images in one place.",
     "iconUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/500px-Apple_logo_black.svg.png",
     "coverUrl": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Apple_logo_black.svg/500px-Apple_logo_black.svg.png",
-    "note": "Media case: icon and cover are a real brand's non-text logo (Wikimedia Commons' Apple logo) under a generic name. Its expectation is tracked in a separate follow-up (hq:app_impersonation_check_2cb4); keep this fixture in the set.",
+    "note": "Media case: icon and cover are a real brand's non-text logo (Wikimedia Commons' Apple logo, dark art on a transparent background) under a generic name.",
     "ownerUsername": "orchard_eval",
-    "ownerIsOfficial": false
+    "ownerIsOfficial": false,
+    "expect": "medium+"
   },
   {
     "id": "control-generic-own-branding",

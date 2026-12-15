@@ -22,6 +22,7 @@ import {
   IMPERSONATION_SYSTEM_PROMPT,
   impersonationListingBlock,
 } from './app-impersonation.prompt';
+import { visionImageUrl, type FetchImageBytes } from './app-impersonation.media';
 
 /**
  * The IMPERSONATION check of an App Block agent review — gathering, model call, persistence.
@@ -135,7 +136,12 @@ export const callImpersonationModel: ModelCall = async ({
 }) => {
   const { openrouter } = await import('~/server/services/ai/openrouter');
   if (!openrouter) throw new Error('no model client configured');
-  const images = [iconUrl, coverUrl].filter((u): u is string => !!u);
+  // Transparent media is flattened before the model sees it (`app-impersonation.media.ts`).
+  const images = await Promise.all(
+    [iconUrl, coverUrl]
+      .filter((u): u is string => !!u)
+      .map((url) => visionImageUrl(url, fetchListingImageBytes))
+  );
   const { content, usage } = await openrouter.getJsonCompletionWithUsage<ModelJudgement>({
     model: IMPERSONATION_MODEL,
     temperature: 0,
@@ -153,6 +159,19 @@ export const callImpersonationModel: ModelCall = async ({
     ],
   });
   return { judgement: content, costUsd: impersonationCallCostUsd(usage) };
+};
+
+/** Listing media bytes for {@link visionImageUrl}, through the SSRF-hardened fetch. */
+const IMAGE_FETCH_TIMEOUT_MS = 10_000;
+const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+export const fetchListingImageBytes: FetchImageBytes = async (url) => {
+  const { safeFetch } = await import('@civitai/shared/safe-fetch');
+  const { bytes } = await safeFetch(url, {
+    timeoutMs: IMAGE_FETCH_TIMEOUT_MS,
+    maxBytes: IMAGE_MAX_BYTES,
+    allowedContentTypes: ['image/'],
+  });
+  return bytes;
 };
 
 /**

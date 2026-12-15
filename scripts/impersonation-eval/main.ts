@@ -16,10 +16,14 @@
  * are unchanged by the evidence rule and are not run here; both arms are told "Automatic checks
  * matched nothing."
  *
+ * The images are prepared as production prepares them (`visionImageUrl`: transparent media is
+ * flattened onto a contrasting background), fetched here with plain `fetch`, once per listing.
+ *
  * The import graph is pure (no server, database or model-client modules), so it bundles into
- * one file and runs with plain node:
+ * one file and runs with plain node; `sharp` stays external, so run the bundle from inside the
+ * repo (it resolves `sharp` from the repo's node_modules):
  *   npx esbuild scripts/impersonation-eval/main.ts --bundle --platform=node --format=esm \
- *     --outfile=/tmp/impersonation-eval.mjs
+ *     --external:sharp --outfile=./impersonation-eval.mjs
  *   OPENROUTER_API_KEY=… node /tmp/impersonation-eval.mjs listings.json [--runs 3] \
  *     [--concurrency 4] [--details]
  * With the repo's dev dependencies, `npx tsx scripts/impersonation-eval/main.ts …` works too.
@@ -42,6 +46,7 @@ import {
   parseModelJudgement,
   type ImpersonationSubject,
 } from '../../src/server/services/blocks/app-impersonation.logic';
+import { visionImageUrl } from '../../src/server/services/blocks/app-impersonation.media';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const TIMEOUT_MS = 45_000;
@@ -108,6 +113,18 @@ const EVAL_MODEL = process.env.IMPERSONATION_EVAL_MODEL?.trim() || IMPERSONATION
 
 const orNull = (v: string | null | undefined) => (typeof v === 'string' && v.trim() ? v : null);
 
+async function fetchBytes(url: string): Promise<Buffer> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+/** A listing's images as the model is sent them in production. */
+async function prepareImages(l: EvalListing): Promise<string[]> {
+  const urls = [orNull(l.iconUrl), orNull(l.coverUrl)].filter((u): u is string => !!u);
+  return Promise.all(urls.map((url) => visionImageUrl(url, fetchBytes)));
+}
+
 async function callModel(apiKey: string, system: string, text: string, images: string[]) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
@@ -156,9 +173,9 @@ async function runArm(
   apiKey: string,
   arm: 'old' | 'new',
   l: EvalListing,
+  images: string[],
   details: boolean
 ): Promise<RunResult> {
-  const images = [orNull(l.iconUrl), orNull(l.coverUrl)].filter((u): u is string => !!u);
   const subject: ImpersonationSubject = {
     name: l.name,
     slug: l.slug,
@@ -237,12 +254,17 @@ async function main(): Promise<number> {
   }
   const args = parseArgs(process.argv.slice(2));
   const listings = readListings(args.file);
+  const images = await Promise.all(listings.map(prepareImages));
 
   const tasks: Array<() => Promise<{ i: number; arm: 'old' | 'new'; r: RunResult }>> = [];
   listings.forEach((l, i) => {
     for (let n = 0; n < args.runs; n++) {
       for (const arm of ['old', 'new'] as const) {
-        tasks.push(async () => ({ i, arm, r: await runArm(apiKey, arm, l, args.details) }));
+        tasks.push(async () => ({
+          i,
+          arm,
+          r: await runArm(apiKey, arm, l, images[i], args.details),
+        }));
       }
     }
   });
