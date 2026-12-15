@@ -188,6 +188,7 @@ export function ClaimCosmetic({ id }: { id: number }) {
               leftSection={<IconArrowLeft size={16} />}
               onClick={onClick}
               className="self-start"
+              mb="xs"
             >
               Back
             </Button>
