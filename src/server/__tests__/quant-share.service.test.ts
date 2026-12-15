@@ -9,6 +9,7 @@ import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import type * as EnvOther from '~/env/other';
 import type * as FliptClient from '~/server/flipt/client';
 import { encodeOwnedToken } from '~/server/orchestrator/orchestrator-token-identity';
+import { resetFeatureFlagsStateVersionCacheForTests } from '~/server/services/feature-flags.service';
 import { resetUsageLimitConfigCache } from '~/server/services/usage-limit-config.service';
 import { createLuaRedis } from '~/server/utils/__tests__/redis-lua-harness';
 import type { SessionUser } from '~/types/session';
@@ -18,7 +19,8 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 const { flagOn, shareFlagOn, unreachable, limitsOn, downloadVersions, workflows } = vi.hoisted(
   () => ({
     flagOn: vi.fn<(userId: string) => boolean | undefined>(),
-    shareFlagOn: vi.fn<(userId: string) => boolean | undefined>(),
+    shareFlagOn: vi.fn<(userId: string, context: Record<string, string>) => boolean | undefined>(),
+
     unreachable: { value: false },
     /** Usage limits are skipped under NODE_ENV=test; the cap cases turn them back on. */
     limitsOn: { value: false },
@@ -62,13 +64,14 @@ vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
   ensureFliptInitialized: async () => undefined,
-  isFliptSync: (flag: string, entityId: string) =>
+  isFliptSync: (flag: string, entityId: string, context: Record<string, string> = {}) =>
     flag === 'quantStudio'
       ? flagOn(entityId)
       : flag === 'quantStudioShare'
-      ? shareFlagOn(entityId)
+      ? shareFlagOn(entityId, context)
       : undefined,
 }));
+
 // The download rule's version read, answered from `downloadVersions`; every other Kysely read is empty.
 vi.mock('~/server/db/kyselyDb.lazy', async () => {
   const { pgliteKysely } = await import('~/__tests__/pglite-kysely');
@@ -250,6 +253,8 @@ beforeEach(async () => {
   // Not 'dev', which swaps every user's token for one shared token.
   setEnv({ ORCHESTRATOR_MODE: 'prod' });
   workflows.clear();
+  // The flags are cached per user for seconds; each case sets its own.
+  resetFeatureFlagsStateVersionCacheForTests();
   flagOn.mockImplementation((id) => id !== String(UNFLAGGED));
   shareFlagOn.mockImplementation((id) => id !== String(NOT_SHARING));
   unreachable.value = false;
@@ -364,6 +369,17 @@ describe('shareQuant', () => {
       code: 'FORBIDDEN',
     });
     expect(getWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("reads the moderator cohort from the stored account, not the key's withheld viewer", async () => {
+    // A moderator calling with the Studio's System key arrives with isModerator withheld.
+    shareFlagOn.mockImplementation((_id, context) => context.isModerator === 'true');
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ isModerator: true } as never);
+    quantWorkflow('wf-mod');
+
+    await expect(share('wf-mod', sessionUser(SHARER))).resolves.toMatchObject({
+      id: expect.any(Number),
+    });
   });
 
   it('refuses a quant of a version the user may not download', async () => {

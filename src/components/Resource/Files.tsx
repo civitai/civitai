@@ -1084,8 +1084,9 @@ function FileEditForm({
     versionFile.type &&
     componentFileTypes.includes(versionFile.type as (typeof componentFileTypes)[number]);
   const isComponentFile = !!isComponentFileByType;
-  const isGguf = versionFile.name.endsWith('.gguf');
-  const isZip = versionFile.name.endsWith('.zip');
+  const lowerName = versionFile.name.toLowerCase();
+  const isGguf = lowerName.endsWith('.gguf');
+  const isZip = lowerName.endsWith('.zip');
 
   // Show precision/quant/format for model checkpoint files AND component files
   const showMetadataSelects = isCheckpoint || isComponentFile;

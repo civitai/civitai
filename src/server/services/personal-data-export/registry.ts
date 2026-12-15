@@ -265,6 +265,8 @@ export const EXCLUDED: Record<string, string> = {
   ModActivity: 'staff audit log; the user id there is the moderator',
   LandingSpotlight:
     'staff curation of the landing heroes; names the user only as the moderator (or their agent) who added the row',
+  LandingSpotlightCard:
+    'staff curation of the landing heroes; names the user only as the moderator (or their agent) who added the card',
   FeaturePageCommentMirror:
     'push bookkeeping for Feature Pages comments (ids and states only); the comments themselves are exported as CommentV3',
   FeaturePageAuthorErasure:

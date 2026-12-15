@@ -7,11 +7,8 @@ import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLe
 import { FeedSongPlayButton, SongListProviders } from '~/components/Music/FeedSongList';
 import { SongCard } from '~/components/Music/SongCard';
 import { useSongList } from '~/components/Music/useSongList';
-import {
-  MUSIC_FEED_COLUMN_WIDTH,
-  songCardHeightForWidth,
-  UNTITLED_SONG,
-} from '~/components/Music/song-card.constants';
+import { useMasonryContext } from '~/components/MasonryColumns/MasonryProvider';
+import { songCardHeightForWidth, UNTITLED_SONG } from '~/components/Music/song-card.constants';
 import { songTextBright } from '~/components/Music/song-styles';
 import { SongCardArt } from '~/components/Cards/SongCardArt';
 import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
@@ -28,7 +25,6 @@ import { trpc } from '~/utils/trpc';
 const RISING_TILES = 7;
 // Enough ranked ids to fill the tiles after the feed drops the ones the viewer may not see.
 const RISING_READ = 25;
-const RECENT_CARD_HEIGHT = songCardHeightForWidth(MUSIC_FEED_COLUMN_WIDTH);
 
 /** `ids` read through the image feed, which drops songs the viewer may not see; the rest keep the order of `ids`, at most `max`. */
 export function useSongsInOrder({
@@ -94,14 +90,16 @@ export function RecentlyPlayedSection() {
   const [ids, setIds] = useState(live);
   if (!ids.length && live.length) setIds(live);
   const { songs } = useSongsInOrder({ ids, max: ids.length, enabled: !!features.music });
+  // The feed's column width, so the row lines up with the columns below it.
+  const { columnWidth } = useMasonryContext();
   if (!songs.length) return null;
   return (
     <SongSection title="Recently played" songs={songs}>
       {/* Pencil `sOs9H` */}
       <div className="-mx-1 flex gap-4 overflow-x-auto px-1 pb-1">
         {songs.map((song) => (
-          <div key={song.id} className="shrink-0" style={{ width: MUSIC_FEED_COLUMN_WIDTH }}>
-            <SongCard data={song} height={RECENT_CARD_HEIGHT} />
+          <div key={song.id} className="shrink-0" style={{ width: columnWidth }}>
+            <SongCard data={song} height={songCardHeightForWidth(columnWidth)} />
           </div>
         ))}
       </div>

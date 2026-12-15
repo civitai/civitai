@@ -120,6 +120,7 @@ export const RATE_LIMIT_FALLBACK_SCOPES: readonly string[] = [
   'hatTurf',
   'hiddenPreferences',
   'image',
+  'landingSpotlight',
   'model',
   'placement',
   'platformFeedback',
