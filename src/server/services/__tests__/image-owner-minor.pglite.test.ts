@@ -490,7 +490,11 @@ describe('an unblock out of the minor queue, end to end', () => {
     `)
   );
   // As /api/mod/restore-images calls it: the moderator for the minor ruling only.
-  const unblock = async (ids: number[], removeMinorFlag?: boolean) => {
+  const unblock = async (
+    ids: number[],
+    removeMinorFlag?: boolean,
+    executes = /INSERT INTO "(ModActivity|JobQueue)"/
+  ) => {
     const raw = pgliteRaw(holder.db);
     const sql = (strings: TemplateStringsArray) => strings.join('');
     dbMock.dbWrite.$queryRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
@@ -498,9 +502,7 @@ describe('an unblock out of the minor queue, end to end', () => {
         ? raw.queryRaw(s, ...v)
         : Promise.resolve([])) as never);
     dbMock.dbWrite.$executeRaw.mockImplementation(((s: TemplateStringsArray, ...v: unknown[]) =>
-      /INSERT INTO "ModActivity"/.test(sql(s))
-        ? raw.executeRaw(s, ...v)
-        : Promise.resolve(0)) as never);
+      executes.test(sql(s)) ? raw.executeRaw(s, ...v) : Promise.resolve(0)) as never);
     try {
       await handleUnblockImages({
         ids,
@@ -682,7 +684,7 @@ describe('an unblock out of the minor queue, end to end', () => {
       })) as never
     );
 
-    await unblock([IMAGE, KEPT_IMAGE]);
+    await unblock([IMAGE, KEPT_IMAGE], undefined, /INSERT INTO "ModActivity"/);
 
     expect(
       (await holder.db.query(`SELECT "entityId" FROM "JobQueue" ORDER BY "entityId"`)).rows
