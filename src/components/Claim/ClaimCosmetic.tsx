@@ -11,9 +11,10 @@ import {
   Title,
 } from '@mantine/core';
 import { CosmeticSource } from '~/shared/utils/prisma/enums';
-import { IconCircleCheck, IconX } from '@tabler/icons-react';
+import { IconArrowLeft, IconCircleCheck, IconX } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { NotFound } from '~/components/AppLayout/NotFound';
+import { NavigateBack } from '~/components/BackButton/BackButton';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import {
   refreshHeldCosmetics,
@@ -179,6 +180,19 @@ export function ClaimCosmetic({ id }: { id: number }) {
   return (
     <Container size="xs" mb="lg">
       <Stack gap={0}>
+        <NavigateBack url="/">
+          {({ onClick }) => (
+            <Button
+              variant="subtle"
+              color="gray"
+              leftSection={<IconArrowLeft size={16} />}
+              onClick={onClick}
+              className="self-start"
+            >
+              Back
+            </Button>
+          )}
+        </NavigateBack>
         {cosmeticAvailable && status !== 'unavailable' && (
           <Center>
             <Alert radius="sm" color="blue" className="z-10">
