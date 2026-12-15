@@ -348,6 +348,8 @@ export const updateImageSchema = z.object({
 });
 
 export type IngestImageInput = z.infer<typeof ingestImageSchema>;
+/** What `enqueueImageIngestion` takes: without `type`, a row is scanned as an image, which fails a video. */
+export type QueuedImageInput = IngestImageInput & { type: MediaType };
 export const ingestImageSchema = z.object({
   id: z.number(),
   url: z.string(),

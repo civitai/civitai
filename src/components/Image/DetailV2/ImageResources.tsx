@@ -18,7 +18,14 @@ import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGene
 
 const LIMIT = 3;
 
-export function ImageResources({ imageId }: { imageId: number }) {
+export function ImageResources({
+  imageId,
+  limit = LIMIT,
+}: {
+  imageId: number;
+  /** How many show before "Show more"; `null` shows every one. */
+  limit?: number | null;
+}) {
   const currentUser = useCurrentUser();
   const [showAll, setShowAll] = useSessionStorage<boolean>({
     key: 'showAllImageResources',
@@ -69,65 +76,70 @@ export function ImageResources({ imageId }: { imageId: number }) {
         <Alert>There are no resources associated with this image</Alert>
       ) : (
         <ul className="flex list-none flex-col gap-0.5">
-          {(showAll ? resourcesSorted : resourcesSorted.slice(0, LIMIT)).map((resource) => {
-            return (
-              <li key={`${resource.imageId}_${resource.modelVersionId}`} className="flex flex-col">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
+          {(showAll || limit === null ? resourcesSorted : resourcesSorted.slice(0, limit)).map(
+            (resource) => {
+              return (
+                <li
+                  key={`${resource.imageId}_${resource.modelVersionId}`}
+                  className="flex flex-col"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <Wrapper resource={resource}>
+                        <Text
+                          lineClamp={1}
+                          className={`${resource.modelId ? 'cursor-pointer underline' : ''}`}
+                        >
+                          {resource.modelName}
+                        </Text>
+                      </Wrapper>
+                    </div>
+                    {resource.modelType && (
+                      <div className="flex shrink-0 gap-1">
+                        <Badge color="blue">{getDisplayName(resource.modelType)}</Badge>
+                        {!!resource.strength && (
+                          <Badge color="gray" variant="filled">
+                            {resource.strength}
+                          </Badge>
+                        )}
+                        {currentUser?.isModerator && (
+                          <>
+                            {/* Version-scoped, not model-scoped: an image names the exact version that
+                              produced it, and that is the row a report about this image is about. */}
+                            <ModeratorLookupIcon
+                              path={moderatorModelVersionLookupPath(resource.modelVersionId)}
+                              label="Lookup version"
+                            />
+                            <RemoveResource
+                              imageId={imageId}
+                              modelVersionId={resource.modelVersionId}
+                            />
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  {resource.versionName && (
                     <Wrapper resource={resource}>
                       <Text
                         lineClamp={1}
-                        className={`${resource.modelId ? 'cursor-pointer underline' : ''}`}
+                        c="dimmed"
+                        className={`text-xs ${resource.modelId ? 'cursor-pointer' : ''}`}
                       >
-                        {resource.modelName}
+                        {resource.versionName}
                       </Text>
                     </Wrapper>
-                  </div>
-                  {resource.modelType && (
-                    <div className="flex shrink-0 gap-1">
-                      <Badge color="blue">{getDisplayName(resource.modelType)}</Badge>
-                      {!!resource.strength && (
-                        <Badge color="gray" variant="filled">
-                          {resource.strength}
-                        </Badge>
-                      )}
-                      {currentUser?.isModerator && (
-                        <>
-                          {/* Version-scoped, not model-scoped: an image names the exact version that
-                              produced it, and that is the row a report about this image is about. */}
-                          <ModeratorLookupIcon
-                            path={moderatorModelVersionLookupPath(resource.modelVersionId)}
-                            label="Lookup version"
-                          />
-                          <RemoveResource
-                            imageId={imageId}
-                            modelVersionId={resource.modelVersionId}
-                          />
-                        </>
-                      )}
-                    </div>
                   )}
-                </div>
-                {resource.versionName && (
-                  <Wrapper resource={resource}>
-                    <Text
-                      lineClamp={1}
-                      c="dimmed"
-                      className={`text-xs ${resource.modelId ? 'cursor-pointer' : ''}`}
-                    >
-                      {resource.versionName}
-                    </Text>
-                  </Wrapper>
-                )}
-              </li>
-            );
-          })}
+                </li>
+              );
+            }
+          )}
         </ul>
       )}
-      {resources.length > LIMIT && (
+      {limit !== null && resources.length > limit && (
         <div className="flex justify-start">
           <Text c="blue.4" className="cursor-pointer text-xs" onClick={() => setShowAll((x) => !x)}>
-            {!showAll ? `Show ${resources.length - LIMIT} more` : 'Show less'}
+            {!showAll ? `Show ${resources.length - limit} more` : 'Show less'}
           </Text>
         </div>
       )}

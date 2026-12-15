@@ -28,8 +28,11 @@ import (
 type Redis struct {
 	redis.UniversalClient
 
-	mu      sync.Mutex
-	tx      sync.Mutex // held by TxPipelined
+	mu sync.Mutex
+	tx sync.Mutex // held by TxPipelined
+	// script is held while a script runs (Eval): Redis runs a Lua script atomically, so two concurrent
+	// EVALs of a read-modify-write script never interleave.
+	script  sync.Mutex
 	strings map[string][]byte
 	hashes  map[string]map[string]string
 	sets    map[string]map[string]bool
@@ -717,7 +720,9 @@ func (p *pipe) Eval(ctx context.Context, script string, keys []string, args ...a
 			cmd.SetErr(failErr)
 			return
 		}
+		p.r.script.Lock()
 		v, err := fn(p.r, keys, args)
+		p.r.script.Unlock()
 		cmd.SetVal(v)
 		cmd.SetErr(err)
 	})

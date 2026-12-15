@@ -37,6 +37,9 @@ patchedDependencies:
   '@mantine/hooks':
     hash: b45a85bd4d007c796b93eb90a75d3234b81cce13964921b25721734c7ed79f64
     path: patches/@mantine__hooks.patch
+  '@meilisearch/instant-meilisearch@0.13.5':
+    hash: ded9fb4cabfa476d59ce7511e33995615ad353f74b2a241907532545e965f3b3
+    path: patches/@meilisearch__instant-meilisearch@0.13.5.patch
   '@prisma/client@6.13.0':
     hash: 4f7e71325782452bd56fdd4563c57e9fa8671ce57517f33be5de14898f6045db
     path: patches/@prisma__client@6.13.0.patch
@@ -209,7 +212,7 @@ importers:
         version: 1.3.0(react-dom@18.3.1(patch_hash=7586662a868adda8986f96d46f105f8e03dae2cfcd130fe7bd27df3154e77b14)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)))(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24))
       '@meilisearch/instant-meilisearch':
         specifier: 0.13.5
-        version: 0.13.5
+        version: 0.13.5(patch_hash=ded9fb4cabfa476d59ce7511e33995615ad353f74b2a241907532545e965f3b3)
       '@microsoft/signalr':
         specifier: ^7.0.10
         version: 7.0.14(bufferutil@4.0.9)(utf-8-validate@5.0.10)
@@ -14798,7 +14801,7 @@ snapshots:
       '@types/react': 18.0.14
       react: 18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)
 
-  '@meilisearch/instant-meilisearch@0.13.5':
+  '@meilisearch/instant-meilisearch@0.13.5(patch_hash=ded9fb4cabfa476d59ce7511e33995615ad353f74b2a241907532545e965f3b3)':
     dependencies:
       meilisearch: 0.34.2
     transitivePeerDependencies:

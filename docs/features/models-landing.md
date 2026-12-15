@@ -69,17 +69,22 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
   180 s plus a 30 s stale window, and a browser may keep its copy up to 60 s more.
 - The hero is the **Stage** (`src/components/Landing/SpotlightLayout.tsx`, shared with /music): a
   panel tinted with the active card's `color`, fading to the next card's when it changes. At `md`
-  and up: the card's square cover, then its badges, title (two lines at most) and hook (four on desktop) with the buttons at the bottom,
-  then "Up next": the cards that come next, as many as fit beside the words (two at 1440px, at most four on
-  wider screens, which give the rest of their room to the words), each one fixed portrait shape smaller than the cover, under an "n / N" counter and
+  and up: the card's square cover, then its badges, title (two lines at most) and hook (three lines at
+  most) with the buttons at the bottom, then "Up next": the cards that come next, as many square cards
+  as fit beside the words (two at 1440px, at most three on wider screens), under an "n / N" counter and
   previous/next arrows. The cards are a queue: next brings the first upcoming card on stage and sends
   the current one to the back, and an upcoming card jumps to itself. Where none fits, a thumbnail
   strip with the counter and arrows takes their place.
 - Below `md` (phones and tablets) the Stage stacks: a 16:9 cover, the words, full-width buttons and
-  the thumbnail strip.
-- On every screen the Stage advances every 6 s. It holds while a mouse is over it or focus is inside
-  it, stops for good once a card is chosen by hand (an arrow, tile or thumbnail), and never advances
-  under `prefers-reduced-motion`. Touching or scrolling over it does not stop it.
+  the thumbnail strip, without the visible counter (screen readers still hear it). The strip scrolls
+  to keep the active thumbnail in view and fades the end that has more; swiping the cover moves to
+  the next or previous card.
+- A progress bar along the Stage's bottom edge fills over 6 s, and the next card comes on when it is
+  full. A mouse over the Stage (at `md` and up) or keyboard focus inside it pauses the bar until it
+  leaves. Choosing a card by hand (an arrow, a tile, a thumbnail, a swipe, or ←/→ once the Stage has
+  focus) restarts the bar. A pause button beside the arrows (at the end of the strip on phones)
+  stops the rotation until it is pressed again. Each change slides the new card in from the side it comes from. Under
+  `prefers-reduced-motion` there is no bar, no slide and no rotation.
 - The first spotlight's `LandingSpotlight` table (rows featuring a model or song) is retired, and
   hand-applied migrations copied its rows into cards and then drop it. A row went live as a card only
   if it passed v1's checks on its model, version, article or song at the time, as cards do not

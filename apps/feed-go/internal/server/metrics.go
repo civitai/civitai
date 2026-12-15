@@ -325,6 +325,13 @@ type Metrics struct {
 	// (feed_go_metrics_full_wait_total: feed_endpoint, outcome, one of hydrate.FullWaitOutcomes). Only
 	// the as-posts route marks a request for the full wait, so every count is on it; seeded there.
 	MetricsFullWait *prometheus.CounterVec
+	// TRPCBatch, TRPCBatchCalls, TRPCBatchPartialCalls, TRPCBatchDuration and TRPCBatchSlotWait are the tRPC batch's
+	// (trpc_batch.go, FEED_GO_SERVE_TRPC_BATCH): registered and seeded by registerTRPCBatch.
+	TRPCBatch             *prometheus.CounterVec
+	TRPCBatchCalls        *prometheus.CounterVec
+	TRPCBatchPartialCalls *prometheus.CounterVec
+	TRPCBatchDuration     *prometheus.HistogramVec
+	TRPCBatchSlotWait     *prometheus.CounterVec
 }
 
 // ObserveMetricsFullWait is hydrate.MetricsFullWait's Observe: counted on the as-posts route, the
@@ -896,6 +903,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}, []string{EndpointLabel, "viewer", "result"})
 	reg.MustRegister(m.SSRShadowResults, m.SSRShadowDiffs, m.SSRShadowResponse, m.SSRShadowViewer)
 	m.seedOutcomes()
+	m.registerTRPCBatch(reg)
 	m.seedServeParity()
 	m.seedEvalCapture()
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {

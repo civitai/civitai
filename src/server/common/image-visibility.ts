@@ -264,8 +264,19 @@ export const imageReviewedSql = (alias = 'i') => {
 };
 
 /**
+ * Over `Image` aliased `i`: uploaded by `ownerId` and under any review state but `CSAM_REVIEW_FLAG`,
+ * which no owner is shown. The flag is a literal, not a parameter, so the statements feed-go mirrors
+ * keep their parameter numbering.
+ */
+export const ownerSeesOwnHoldSql = (ownerId: number) =>
+  Prisma.sql`(i."userId" = ${ownerId} AND i."needsReview" IS DISTINCT FROM ${Prisma.raw(
+    `'${CSAM_REVIEW_FLAG}'`
+  )})`;
+
+/**
  * Not under an owner-hidden review hold, or uploaded by `ownerId` (the session user: never an id
- * from input), or held for any review but `CSAM_REVIEW_FLAG` when `moderatorHoldsVisible`.
+ * from input) and not held under `CSAM_REVIEW_FLAG`, or held for any review but `CSAM_REVIEW_FLAG`
+ * when `moderatorHoldsVisible`.
  * `needsReview` is nullable: `notIn` alone would drop every unflagged image.
  */
 export const notHeldForReviewWhere = (
@@ -276,7 +287,7 @@ export const notHeldForReviewWhere = (
     { needsReview: null },
     { needsReview: { notIn: OWNER_HIDDEN_REVIEWS } },
     ...(moderatorHoldsVisible ? [{ needsReview: { not: CSAM_REVIEW_FLAG } }] : []),
-    ...(isUploaderId(ownerId) ? [{ userId: ownerId }] : []),
+    ...(isUploaderId(ownerId) ? [{ userId: ownerId, needsReview: { not: CSAM_REVIEW_FLAG } }] : []),
   ],
 });
 
@@ -289,7 +300,7 @@ export const notHeldForReviewSql = (
     OWNER_HIDDEN_REVIEWS
   )})${
     moderatorHoldsVisible ? Prisma.sql` OR i."needsReview" <> ${CSAM_REVIEW_FLAG}` : Prisma.empty
-  }${isUploaderId(ownerId) ? Prisma.sql` OR i."userId" = ${ownerId}` : Prisma.empty})`;
+  }${isUploaderId(ownerId) ? Prisma.sql` OR ${ownerSeesOwnHoldSql(ownerId)}` : Prisma.empty})`;
 
 /** `servableLevelWhere` as SQL over `Image` aliased `i`. */
 export const servableLevelSql = (levels: number) =>
@@ -477,7 +488,7 @@ export const isImageNotRestricted = (
 export type ServableOptions = {
   /**
    * The viewer acts as a moderator (`actsAsModerator`): keeps a row under any review hold but
-   * `CSAM_REVIEW_FLAG`, which only its uploader is shown.
+   * `CSAM_REVIEW_FLAG`.
    */
   moderatorHoldsVisible?: boolean;
   /**
@@ -487,7 +498,7 @@ export type ServableOptions = {
   everyReviewHolds?: boolean;
   /**
    * The request carries the owner's view (`isSessionOrFullUserKey`): the uploader keeps their own
-   * held row, as `notHeldForReviewSql(ownerSeesHeld ? userId : undefined)` does. Off, a scoped key
+   * held row, except under `CSAM_REVIEW_FLAG`, as `notHeldForReviewSql(ownerSeesHeld ? userId : undefined)` does. Off, a scoped key
    * or app token gets no owner exception for a hold.
    */
   ownerSeesHeld?: boolean;
@@ -508,7 +519,8 @@ export const servableView = ({
 /**
  * Whether `viewerId` may see `image` past its review hold: no hold (owner-hidden, or any with
  * `everyReviewHolds`), their own upload with `ownerSeesHeld` (as `notHeldForReviewWhere` decides), or
- * any hold but `CSAM_REVIEW_FLAG` with `moderatorHoldsVisible`.
+ * any hold but `CSAM_REVIEW_FLAG` with `moderatorHoldsVisible`. `CSAM_REVIEW_FLAG` passes only as
+ * no hold at all, never through an owner or moderator exception.
  */
 export const isClearOfReviewHold = (
   image: Pick<RestrictableImage, 'userId' | 'needsReview'>,
@@ -520,8 +532,9 @@ export const isClearOfReviewHold = (
   }: ServableOptions = {}
 ) =>
   !(everyReviewHolds ? image.needsReview != null : isHeldForReview(image.needsReview)) ||
-  (ownerSeesHeld && isUploaderId(viewerId) && image.userId === viewerId) ||
-  (moderatorHoldsVisible && image.needsReview !== CSAM_REVIEW_FLAG);
+  (image.needsReview !== CSAM_REVIEW_FLAG &&
+    ((ownerSeesHeld && isUploaderId(viewerId) && image.userId === viewerId) ||
+      moderatorHoldsVisible));
 
 /**
  * Whether `viewerId` may see `image`: not restricted, not rated Blocked unless they uploaded it, and
@@ -607,7 +620,7 @@ export function withServableImage<
 
 /**
  * A cover in a moderator-only editor read: kept under any review hold but `CSAM_REVIEW_FLAG`, which
- * only its uploader keeps (with the owner view). A dropped cover is `undefined`, not null, so saving
+ * no reader keeps, its uploader included. A dropped cover is `undefined`, not null, so saving
  * the editor leaves it set instead of clearing it.
  */
 export const moderatorEditorCover = <T extends Pick<RestrictableImage, 'userId' | 'needsReview'>>(
@@ -676,14 +689,14 @@ const OWNER_TAB_SCAN_STATES = [
 
 /**
  * `getAllImages`' review, level and `acceptableMinor` checks outside a collection, with the owner's
- * own media tab (`ownerSeesHeld`) let through for `ownerId`'s images: under any review hold,
- * `acceptableMinor`, unrated, or whose scan is Pending, Rescan or Error. NotFound and Blocked stay
+ * own media tab (`ownerSeesHeld`) let through for `ownerId`'s images: under any review hold but
+ * `CSAM_REVIEW_FLAG`, `acceptableMinor`, unrated, or whose scan is Pending, Rescan or Error. NotFound and Blocked stay
  * out, as does a level outside `browsingLevel`. Another user's image passes only today's checks.
  */
 export const ownerTabImageSql = (ownerId: number, browsingLevel: number) =>
   Prisma.sql`((i."needsReview" IS NULL AND i."acceptableMinor" = FALSE
       AND (i."nsfwLevel" & ${browsingLevel}) != 0 AND i."nsfwLevel" != 0 AND ${imageReviewedSql()})
-    OR (i."userId" = ${ownerId}
+    OR (${ownerSeesOwnHoldSql(ownerId)}
       AND ((i."nsfwLevel" & ${browsingLevel}) != 0 OR i."nsfwLevel" = 0)
       AND (${imageReviewedSql()} OR i."ingestion" IN (${Prisma.join(
     OWNER_TAB_SCAN_STATES.map((s) => Prisma.sql`${s}::"ImageIngestionStatus"`)

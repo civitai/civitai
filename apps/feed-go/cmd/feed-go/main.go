@@ -1949,6 +1949,7 @@ func run(log *slog.Logger) error {
 		TRPCHandBackNestedUndefined: cfg.TRPCHandBackNestedUndefined,
 		InfiniteServeInputEnvelope:  cfg.InfiniteServeInputEnvelope,
 		InfiniteServeBatch:          cfg.InfiniteServeBatch,
+		ServeTRPCBatch:              cfg.ServeTRPCBatch,
 
 		// FEED_GO_V1_MODELS_ID_SERVE_ORIGIN_PREFLIGHT: a preflight whose Origin the block-app allow-list does not accept.
 		V1ModelsIDServeOriginPreflight: mc.IDServeOriginPreflight,
@@ -2367,7 +2368,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_TRPC_ANSWER_MALFORMED", cfg.TRPCAnswerMalformed,
 		"FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED", cfg.TRPCHandBackNestedUndefined,
 		"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", cfg.InfiniteServeInputEnvelope,
-		"FEED_GO_INFINITE_SERVE_BATCH", cfg.InfiniteServeBatch)
+		"FEED_GO_INFINITE_SERVE_BATCH", cfg.InfiniteServeBatch,
+		"FEED_GO_SERVE_TRPC_BATCH", cfg.ServeTRPCBatch)
 	log.Info("public /api/v1/model-versions/{id}", "FEED_GO_SERVE_V1_MODEL_VERSIONS", mc.ServeModelVersions, "mounted", srv.V1Fallback != nil)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound,

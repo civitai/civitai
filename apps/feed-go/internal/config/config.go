@@ -884,6 +884,12 @@ type Config struct {
 	// anything else about it is handed back as it came. Off, every batch is the `input-envelope`
 	// fallback, as before.
 	InfiniteServeBatch bool
+	// ServeTRPCBatch is FEED_GO_SERVE_TRPC_BATCH (default off): a tRPC batch of the procedures served by
+	// their own routes (`/api/trpc/<p1>,<p2>?batch=1`, or `?batch=1` on one of those routes) is served
+	// when every call in it is, as the app writes a batch, and otherwise handed back whole
+	// (server.Server.ServeTRPCBatch). Off, the multi-procedure route hands every batch back
+	// (`trpc-batch-off`) and each route keeps its `input-envelope` hand-back of a batch, as before.
+	ServeTRPCBatch bool
 	// WriteDevalue is TRPC_WRITE_DEVALUE, the main app's own switch, read as the app reads it (exactly
 	// "true" is on; default off): write a public tRPC answer as devalue where the app would
 	// (server.Server.WriteDevalue). Off, every answer is superjson.
@@ -1352,6 +1358,7 @@ func Load() (*Config, error) {
 		TRPCHandBackNestedUndefined:   boolEnv("FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED", false),
 		InfiniteServeInputEnvelope:    boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
 		InfiniteServeBatch:            boolEnv("FEED_GO_INFINITE_SERVE_BATCH", false),
+		ServeTRPCBatch:                boolEnv("FEED_GO_SERVE_TRPC_BATCH", false),
 		WriteDevalue:                  trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
 		ImageLocation:                 os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
 

@@ -80,6 +80,7 @@ export const RUM_EXPERIMENT_FLAGS = [
   },
   { flag: 'feedGoTransportEngagedModels', attr: 'exp_feed_go_transport_engaged_models' },
   { flag: 'feedGoTransportPlacementSpace', attr: 'exp_feed_go_transport_placement_space' },
+  { flag: 'feedGoTransportBatch', attr: 'exp_feed_go_transport_batch' },
   // Client shadow compare cohort, for `shadow_compare` (~/utils/faro/shadowCompare) and its cost.
   { flag: 'clientShadowCompare', attr: 'exp_client_shadow_compare' },
 ] as const satisfies ReadonlyArray<{ flag: FeatureFlagKey; attr: string }>;

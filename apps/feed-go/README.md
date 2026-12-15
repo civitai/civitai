@@ -120,7 +120,9 @@ carry the 400;
 `FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), image.getInfinite's
 tRPC batch of one call computed as that call and, served, written as the app writes a batch (anything
 else about it handed back as it came), `FEED_GO_INFINITE_SERVE_BATCH` (default off: the `input-envelope`
-fallback; DESIGN.md §14.13), and the tRPC routes'
+fallback; DESIGN.md §14.13), a tRPC batch of several batch-served procedures (`/api/trpc/<p1>,<p2>`)
+served when every call in it is, else handed back whole (`batch-partial`), `FEED_GO_SERVE_TRPC_BATCH`
+(default off: `trpc-batch-off`; DESIGN.md §38), and the tRPC routes'
 answer to a request the app certainly refuses, `FEED_GO_TRPC_ANSWER_MALFORMED` (the app's status and
 code, this service's message; a malformed envelope 400, as the app, but for a primitive `json`, which the
 app answers 500 (measured); DESIGN.md §6.3.1).
