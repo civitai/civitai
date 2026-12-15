@@ -392,7 +392,6 @@ export async function placeOrnament({
   };
 }
 
-/** The planter's profile section is on; EventTree_sponsor_active_key means it can only show this tree. */
 async function isOnProfile(
   tx: Pick<typeof dbWrite, '$queryRaw'>,
   tree: { sponsorId: number | null }

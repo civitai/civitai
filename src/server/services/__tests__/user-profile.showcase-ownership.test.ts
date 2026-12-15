@@ -21,8 +21,10 @@ vi.mock('~/server/cloudflare/client', async (importOriginal) => ({
 import {
   assertShowcaseItemsOwned,
   setPinnedItem,
+  setProfileSectionEnabled,
   updateUserProfile,
 } from '~/server/services/user-profile.service';
+import { getAllAvailableProfileSections } from '~/components/Profile/profile.utils';
 import { addEntityToShowcaseHandler } from '~/server/controllers/user-profile.controller';
 import type { ShowcaseItemSchema } from '~/server/schema/user-profile.schema';
 import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fake';
@@ -484,6 +486,51 @@ describe('updateUserProfile — the holiday section', () => {
       { key: 'showcase', enabled: true },
       { key: 'holiday', enabled: true },
     ]);
+  });
+});
+
+describe('setProfileSectionEnabled', () => {
+  const stored = (profileSectionsSettings: unknown) => {
+    db.userProfile.upsert.mockResolvedValue({ profileSectionsSettings } as never);
+    db.userProfile.updateMany.mockResolvedValue({ count: 1 } as never);
+  };
+  const write = () =>
+    db.userProfile.updateMany.mock.calls[0][0] as never as {
+      where: { profileSectionsSettings: { equals: unknown } };
+      data: { profileSectionsSettings: unknown };
+    };
+
+  // The holiday row alone would end a profile's default "Most recent first" layout.
+  it('gives a profile with no saved order the defaults, then turns the section on', async () => {
+    stored([]);
+    await setProfileSectionEnabled({ userId: OWNER_ID, key: 'holiday', enabled: true });
+    const defaults = getAllAvailableProfileSections().filter((s) => s.key !== 'holiday');
+    expect(write().data.profileSectionsSettings).toEqual(
+      expect.arrayContaining([...defaults, { key: 'holiday', enabled: true }])
+    );
+    expect(write().where.profileSectionsSettings).toEqual({ equals: [] });
+  });
+
+  it('toggles a saved row in place, guarded on the list it read', async () => {
+    const saved = [
+      { key: 'recent', enabled: true },
+      { key: 'holiday', enabled: true },
+    ];
+    stored(saved);
+    await setProfileSectionEnabled({ userId: OWNER_ID, key: 'holiday', enabled: false });
+    expect(write().data.profileSectionsSettings).toEqual([
+      { key: 'recent', enabled: true },
+      { key: 'holiday', enabled: false },
+    ]);
+    expect(write().where.profileSectionsSettings).toEqual({ equals: saved });
+  });
+
+  it('refuses when the list changed between the read and the write', async () => {
+    stored([{ key: 'recent', enabled: true }]);
+    db.userProfile.updateMany.mockResolvedValue({ count: 0 } as never);
+    await expect(
+      setProfileSectionEnabled({ userId: OWNER_ID, key: 'holiday', enabled: true })
+    ).rejects.toThrow('Your profile changed while saving');
   });
 });
 

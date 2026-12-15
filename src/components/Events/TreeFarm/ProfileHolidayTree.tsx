@@ -16,7 +16,7 @@ import { useTreeFarmImagesStore } from './tree-farm.store';
 import { TREE_FARM_EVENT } from './tree-farm.types';
 
 /**
- * A player's personal tree on their profile: anyone who can play hangs on it, and others' hangs land
+ * A player's personal tree on their profile: a visitor with the profile-tree flag hangs on it, and others' hangs land
  * live while it is on screen. Renders nothing while the owner has the section off or has no tree.
  */
 export function ProfileHolidayTree({
