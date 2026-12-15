@@ -22,6 +22,7 @@ import {
   type CasePartyViewInput,
   feedbackTriageInput,
   imageModerateInput,
+  imageModerateResponse,
   imageTagModerateInput,
   imageTagModerateResponse,
   relabelBuildBatchInput,
@@ -29,6 +30,7 @@ import {
   type AbuseReportInput,
   type FeedbackTriageInput,
   type ImageModerateInput,
+  type ImageModerateResult,
   type ImageTagModerateInput,
   type ImageTagModerateResult,
   type ModActionName,
@@ -200,8 +202,10 @@ export function createModeratorClient(config: ModeratorClientConfig = {}) {
         await call(MOD_ACTION.blocklistRemove, blocklistRemoveInput.parse(input))
       ).result,
     /** Block or unblock one or more images. Validates the payload locally before the network call. */
-    imageModerate: (input: ImageModerateInput): Promise<unknown> =>
-      call(MOD_ACTION.imageModerate, imageModerateInput.parse(input)),
+    imageModerate: async (input: ImageModerateInput): Promise<ImageModerateResult> =>
+      imageModerateResponse.parse(
+        await call(MOD_ACTION.imageModerate, imageModerateInput.parse(input))
+      ).result,
     /** Write back a Paladin consensus on one flagged tag (Knights). Not retried; an answer it cannot read throws. */
     imageTagModerate: async (input: ImageTagModerateInput): Promise<ImageTagModerateResult> =>
       imageTagModerateResponse.parse(

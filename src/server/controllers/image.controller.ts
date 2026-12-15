@@ -180,7 +180,7 @@ export const moderateImageHandler = async ({
     // We stay the thin authed proxy because the client callers (NeedsReviewBadge, UnblockImage)
     // can't hold the internal token. `violationType`/`violationDetails` aren't forwarded — no
     // live caller sets them, and the spoke derives the same values via mapToViolationType + report details.
-    await moderatorApp.imageModerate({
+    const { restored, kept } = await moderatorApp.imageModerate({
       ids: input.ids,
       reviewAction: input.reviewAction,
       userId: ctx.user.id,
@@ -194,6 +194,7 @@ export const moderateImageHandler = async ({
       await rerateLiftedSongs(input.ids).catch((e: Error) =>
         logToAxiom({ type: 'error', name: 'unblock-rerate', imageIds: input.ids, error: e.message })
       );
+    return { restored, kept };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     // A spoke 4xx is a refusal, not a server fault: surface it as the matching tRPC code with the

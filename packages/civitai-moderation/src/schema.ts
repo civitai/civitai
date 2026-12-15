@@ -73,6 +73,20 @@ export const imageModerateInput = z.object({
 });
 export type ImageModerateInput = z.infer<typeof imageModerateInput>;
 
+/**
+ * How many images an unblock restored, and how many it accepted but left blocked (`kept`). Both are
+ * absent for a block. The moderation has committed by the time this is read, so an answer it cannot
+ * read yields no counts rather than an error.
+ */
+export const imageModerateResult = z.object({
+  restored: z.number().int().nonnegative().optional(),
+  kept: z.number().int().nonnegative().optional(),
+});
+export type ImageModerateResult = z.infer<typeof imageModerateResult>;
+export const imageModerateResponse = z
+  .object({ result: imageModerateResult })
+  .catch({ result: {} });
+
 // abuse.report — one run of an automated abuse detector, with whatever it found.
 //
 // 🔴 This entry breaks the shape every other action here has, deliberately. The rest are invoked BY
