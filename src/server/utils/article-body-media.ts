@@ -270,8 +270,8 @@ export function servedMediumKey(tag: string, src: string) {
   return servedUuid(url);
 }
 
-/** Whether a body media url is a site upload: a bare upload key, or an image CDN url serving one. */
-export const isSiteUploadMediaUrl = (url: string) => !!servedMediumKey('edge-media', url);
+/** Whether a body media url is a site upload: a bare upload key. */
+export const isSiteUploadMediaUrl = (url: string) => isUUID(url);
 
 /** The source of every `img` in `html` the browser would fetch from another host than the site's. */
 export function offSiteImageSources(html: string) {

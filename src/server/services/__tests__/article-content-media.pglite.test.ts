@@ -15,9 +15,9 @@ import { linkContentImagesInTx } from '~/server/services/content-images.service'
 import { ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE } from '~/server/services/image-url-ownership';
 
 /**
- * Article body media must be site uploads: a bare upload key, or an image host url holding one. A
- * save may not add any other media url; one the stored body already holds still saves, gets no
- * row, and keeps a row it already has linked. Against real Postgres rows. Ids are invented.
+ * Article body media must be site uploads: a bare upload key. A save may not add any other media
+ * url; one the stored body already holds still saves, gets no row, and keeps a row it already has
+ * linked. Against real Postgres rows. Ids are invented.
  */
 
 const ARTICLE = 40;
@@ -160,13 +160,23 @@ describe('the save check', () => {
   });
 
   it.each([
+    ['holding the key', HOST_URL],
+    ['on another port', `https://image.civitai.com:8080/x/${KEPT_URL}/a`],
+    ['over http', `http://image.civitai.com/x/${KEPT_URL}/a`],
+    ['with a user name', `https://u@image.civitai.com/x/${KEPT_URL}/a`],
+  ])('refuses an image host url %s that a save adds, even one with a row', async (_case, url) => {
+    await h.pg.exec(`INSERT INTO "Image" (ingestion, url) VALUES ('Scanned', '${url}')`);
+
+    await expect(check(STORED + media(url))).rejects.toMatchObject({
+      message: ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE,
+    });
+  });
+
+  it.each([
     ['a bare image key', media(KEPT_URL)],
     ['a bare video key', media(KEPT_URL, 'video')],
-    ['an image host url holding the key', media(HOST_URL)],
     ['an img on the image host', img(KEPT_URL)],
   ])('saves %s (control)', async (_case, added) => {
-    await h.pg.exec(`INSERT INTO "Image" (ingestion, url) VALUES ('Scanned', '${HOST_URL}')`);
-
     await expect(check(added, null)).resolves.toBeUndefined();
   });
 
