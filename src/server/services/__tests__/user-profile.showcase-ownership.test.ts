@@ -71,6 +71,8 @@ const tx = {
   userProfile: {
     update: vi.fn(async () => ({ userId: OWNER_ID, coverImage: null, sfwCoverImage: null })),
   },
+  // The row-locked re-read of the stored sections.
+  $queryRaw: vi.fn(async (): Promise<unknown[]> => []),
 };
 
 const storeShowcase = (showcaseItems: ShowcaseItemSchema[]) =>
@@ -470,8 +472,30 @@ describe('updateUserProfile — the holiday section', () => {
       ],
     });
 
+  const lockedSections = (sections: unknown[]) =>
+    tx.$queryRaw.mockResolvedValueOnce([{ sections }]);
+
   it('keeps the stored holiday row when the payload turns it on', async () => {
     storeSections([{ key: 'holiday', enabled: false }]);
+    lockedSections([{ key: 'holiday', enabled: false }]);
+    await save();
+    expect(savedSections()).toEqual([
+      { key: 'showcase', enabled: true },
+      { key: 'holiday', enabled: false },
+    ]);
+  });
+
+  it('adds no holiday row to a profile saved before the section existed', async () => {
+    storeSections([{ key: 'showcase', enabled: true }]);
+    lockedSections([{ key: 'showcase', enabled: true }]);
+    await save();
+    expect(savedSections()).toEqual([{ key: 'showcase', enabled: true }]);
+  });
+
+  // The Tree Farm toggle turned it off while this save was in flight.
+  it('keeps the row as it is at write time, not as it was when the save began', async () => {
+    storeSections([{ key: 'holiday', enabled: true }]);
+    lockedSections([{ key: 'holiday', enabled: false }]);
     await save();
     expect(savedSections()).toEqual([
       { key: 'showcase', enabled: true },

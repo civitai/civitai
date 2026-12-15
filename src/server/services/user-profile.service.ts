@@ -681,15 +681,11 @@ export const updateUserProfile = async ({
       );
     }
     // The holiday section opens a private tree to strangers' hangs. Only setProfileSectionEnabled
-    // (the Tree Farm toggle, flag-gated and compare-and-set) changes it; a form save, possibly
-    // stale, keeps the stored row.
-    const storedHoliday = (
-      (current.profile?.profileSectionsSettings ?? []) as ProfileSectionSchema[]
-    ).find((section) => section.key === 'holiday');
-    profile.profileSectionsSettings = [
-      ...profile.profileSectionsSettings.filter((section) => section.key !== 'holiday'),
-      ...(storedHoliday ? [storedHoliday] : []),
-    ];
+    // (the Tree Farm toggle, flag-gated and compare-and-set) changes it; this save puts back the
+    // stored row, read under a lock in the transaction below.
+    profile.profileSectionsSettings = profile.profileSectionsSettings.filter(
+      (section) => section.key !== 'holiday'
+    );
     const sectionKeys = new Set(
       ((current.profile?.showcaseSections ?? []) as ShowcaseSectionSchema[]).map((s) =>
         customShowcaseKey(s.id)
@@ -886,6 +882,17 @@ export const updateUserProfile = async ({
             )
           );
         }
+      }
+
+      if (profile.profileSectionsSettings) {
+        // Locked, so a Tree Farm toggle committed during this save is the row kept, and one made
+        // after it fails its compare-and-set instead of being overwritten.
+        const [locked] = await tx.$queryRaw<{ sections: ProfileSectionSchema[] | null }[]>`
+          SELECT "profileSectionsSettings" AS sections FROM "UserProfile"
+          WHERE "userId" = ${userId} FOR UPDATE
+        `;
+        const storedHoliday = locked?.sections?.find((section) => section.key === 'holiday');
+        if (storedHoliday) profile.profileSectionsSettings.push(storedHoliday);
       }
 
       const updatedProfile = await tx.userProfile.update({
