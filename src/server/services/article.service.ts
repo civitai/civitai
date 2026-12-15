@@ -78,6 +78,7 @@ import {
   type ArticleIngestionErrorState,
 } from '~/server/services/article-ingestion.helpers';
 import { articleIngestionErrorReason } from '~/shared/utils/article-ingestion-error';
+import { articleMetadataForViewer } from '~/server/utils/article-metadata-for-viewer';
 import { hashContent } from '~/server/services/entity-moderation.service';
 import { textScanTextHash } from '~/server/services/text-scan/prompt';
 import { lockAccessTokens, revokeActiveAccessTokens } from '~/server/services/access-token.service';
@@ -1078,7 +1079,10 @@ export const getArticleById = async ({
       contentJson,
       contentImages,
       moderatorContentImages,
-      metadata: (article.metadata as ArticleMetadata) ?? null,
+      metadata: articleMetadataForViewer((article.metadata as ArticleMetadata) ?? null, {
+        isOwner,
+        isModerator,
+      }),
     };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -2332,8 +2336,12 @@ export async function unpublishArticleById({
       if (!article) throw throwNotFoundError(`No article with id ${id}`);
 
       // Permission check (defensive, already checked in middleware)
-      const isOwner = article.userId === userId || isModerator;
-      if (!isOwner) throw throwAuthorizationError('You cannot perform this action');
+      const isOwner = article.userId === userId;
+      if (!isOwner && !isModerator) throw throwAuthorizationError('You cannot perform this action');
+      // A moderator unpublishing their own article is its owner doing it.
+      const takedown = !isOwner;
+      if (takedown && !reason)
+        throw throwBadRequestError('Choose a reason to unpublish this article');
 
       if (!article.publishedAt || article.status !== ArticleStatus.Published) {
         throw throwBadRequestError('Article is not published');
@@ -2341,15 +2349,15 @@ export async function unpublishArticleById({
 
       const unpublishedAt = new Date().toISOString();
 
-      // Build updated metadata
+      // An earlier takedown's reason must not be sent again with this unpublish.
+      const {
+        unpublishedReason: _previousReason,
+        customMessage: _previousMessage,
+        ...kept
+      } = metadata ?? {};
       const updatedMetadata: ArticleMetadata = {
-        ...metadata,
-        ...(reason
-          ? {
-              unpublishedReason: reason,
-              customMessage,
-            }
-          : {}),
+        ...kept,
+        ...(takedown ? { unpublishedReason: reason, customMessage } : {}),
         unpublishedAt,
         unpublishedBy: userId,
       };
@@ -2358,12 +2366,12 @@ export async function unpublishArticleById({
       delete updatedMetadata.statusBeforeViolation;
 
       // An old share link must not reopen what a moderator took down.
-      if (isModerator) await revokeActiveAccessTokens('Article', id, tx);
+      if (takedown) await revokeActiveAccessTokens('Article', id, tx);
 
       const updated = await tx.article.update({
         where: { id },
         data: {
-          status: reason ? ArticleStatus.UnpublishedViolation : ArticleStatus.Unpublished,
+          status: takedown ? ArticleStatus.UnpublishedViolation : ArticleStatus.Unpublished,
           metadata: updatedMetadata,
         },
       });

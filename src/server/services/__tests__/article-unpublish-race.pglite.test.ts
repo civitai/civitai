@@ -105,11 +105,49 @@ describe('an author unpublishing an article', () => {
     });
   });
 
-  // A moderator's restore of an Unpublished article requires a non-author `unpublishedBy`.
-  it('records the moderator as the unpublisher when a moderator unpublishes it', async () => {
+  // An author cannot publish an UnpublishedViolation article again; a plain Unpublished one they can.
+  it("takes another author's article down as a violation, with the moderator's reason", async () => {
     await seed(ArticleStatus.Published);
-    await unpublishArticleById({ id: ARTICLE, userId: 99, isModerator: true });
-    expect(await row()).toMatchObject({ status: 'Unpublished', metadata: { unpublishedBy: 99 } });
+    await unpublishArticleById({ id: ARTICLE, userId: 99, isModerator: true, reason: 'spam' });
+    expect(await row()).toMatchObject({
+      status: 'UnpublishedViolation',
+      metadata: { unpublishedBy: 99, unpublishedReason: 'spam' },
+    });
+  });
+
+  it("refuses a moderator taking another author's article down with no reason", async () => {
+    await seed(ArticleStatus.Published, { theme: 'x' });
+    await expect(
+      unpublishArticleById({ id: ARTICLE, userId: 99, isModerator: true })
+    ).rejects.toThrow('Choose a reason to unpublish this article');
+    expect(await row()).toEqual({ status: 'Published', metadata: { theme: 'x' } });
+  });
+
+  it("unpublishes a moderator's own article as its author, whatever reason is sent", async () => {
+    await seed(ArticleStatus.Published);
+    await unpublishArticleById({ id: ARTICLE, userId: AUTHOR, isModerator: true, reason: 'spam' });
+    const { status, metadata } = await row();
+    expect(status).toBe('Unpublished');
+    expect(metadata).not.toHaveProperty('unpublishedReason');
+  });
+
+  it('never lets an author put their own article into the violation status', async () => {
+    await seed(ArticleStatus.Published);
+    await unpublishArticleById({ id: ARTICLE, userId: AUTHOR, reason: 'spam' });
+    const { status, metadata } = await row();
+    expect(status).toBe('Unpublished');
+    expect(metadata).not.toHaveProperty('unpublishedReason');
+  });
+
+  // The unpublish notification goes out for any article with a reason and a new unpublishedAt.
+  it("does not carry an earlier takedown's reason into the author's own unpublish", async () => {
+    const earlier = { unpublishedReason: 'other', customMessage: 'note' };
+    await seed(ArticleStatus.Published, earlier);
+    // The handler passes the stored metadata in.
+    await unpublishArticleById({ id: ARTICLE, userId: AUTHOR, metadata: earlier });
+    const { metadata } = await row();
+    expect(metadata).not.toHaveProperty('unpublishedReason');
+    expect(metadata).not.toHaveProperty('customMessage');
   });
 
   it('leaves the block standing when one landed after the request first read the article', async () => {

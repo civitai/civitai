@@ -1,6 +1,15 @@
 import { NotificationCategory } from '~/server/common/enums';
-import { getArticleUnpublishReason } from '~/server/common/moderation-helpers';
+import {
+  articleUnpublishReasons,
+  getArticleUnpublishReason,
+} from '~/server/common/moderation-helpers';
 import { createNotificationProcessor } from '~/server/notifications/base.notifications';
+
+// Only a reason a moderator picks sends a notification; anything else sends and stores nothing.
+// The keys are this module's own constants, so quoting them inline is safe.
+const PICKABLE_REASONS_SQL = Object.keys(articleUnpublishReasons)
+  .map((key) => `'${key}'`)
+  .join(', ');
 
 export const articleUnpublishNotifications = createNotificationProcessor({
   'article-unpublished': {
@@ -30,10 +39,12 @@ export const articleUnpublishNotifications = createNotificationProcessor({
             'articleId', a.id,
             'articleTitle', a.title,
             'reason', a.metadata->>'unpublishedReason',
-            'customMessage', a.metadata->>'customMessage'
+            'customMessage', CASE
+              WHEN a.metadata->>'unpublishedReason' = 'other' THEN a.metadata->>'customMessage'
+            END
           ) "details"
         FROM "Article" a
-        WHERE jsonb_typeof(a.metadata->'unpublishedReason') = 'string'
+        WHERE a.metadata->>'unpublishedReason' IN (${PICKABLE_REASONS_SQL})
           AND (a.metadata->>'unpublishedAt')::timestamp > '${lastSent}'
       )
       SELECT
