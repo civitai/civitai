@@ -1,7 +1,6 @@
 import { createManualHandler } from '@/handlers/base';
 import { logger } from '@/utils/logger';
 import { config } from '@/config';
-import type { MetricEventRow } from '@/services/secondary-metric-tee';
 import type { HandlerContext } from '@/types/handlers';
 
 /**
@@ -109,13 +108,13 @@ export const syncSongPlays = createManualHandler<Record<string, never>>({
   events: ['sync-song-plays'],
   // Errors are logged, never thrown: a thrown ClickHouse error is redelivered forever on the
   // consumer every manual event shares, and the next run re-derives its window anyway.
-  processor: async ({ ch, teeMetricRows }) => {
+  processor: async ({ ch, actions, teeMetricRows }) => {
     try {
       const { from, to } = await resolveWindow(ch, new Date());
       if (to > from) {
         const plays = await ch.query<PlayRow>(newPlaysQuery(from, to));
         if (plays.length) {
-          const rows: MetricEventRow[] = plays.map((p) => ({
+          const rows = plays.map((p) => ({
             entityType: 'Image',
             entityId: Number(p.entityId),
             userId: Number(p.userId),
@@ -125,6 +124,11 @@ export const syncSongPlays = createManualHandler<Record<string, never>>({
           }));
           await ch.insert(config.clickhouse.metricEventsTable, rows);
           teeMetricRows?.(rows);
+          // The cards read the metric cache, which only refreshes an hour after its populate.
+          // Its own catch: a cache failure must not skip the sealed-day repair below.
+          await actions
+            .incMetricCache(rows)
+            .catch((err) => logger.error({ err }, 'sync-song-plays: metric cache update failed'));
         }
         logger.info({ from, to, inserted: plays.length }, 'sync-song-plays: copied new plays');
       }

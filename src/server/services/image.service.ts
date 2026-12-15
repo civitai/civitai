@@ -4810,8 +4810,8 @@ const shapeCachedMetricHash = (
     commentCount: count(hash.commentCount),
     Collection: count(hash.Collection),
     tippedAmount: count(hash.tippedAmount),
-    // Absent (not 0) when the hash was cached before `Play` was read; a `notFound` hash is a known 0.
-    Play: hash.Play === undefined && hash.notFound === undefined ? undefined : count(hash.Play),
+    // The populate writes only metrics above zero, so a hash without `Play` is 0 plays.
+    Play: count(hash.Play),
   });
 };
 
