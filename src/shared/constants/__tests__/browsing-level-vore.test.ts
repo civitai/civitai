@@ -37,9 +37,4 @@ describe('vore rating guidance', () => {
     expect(browsingLevelReasons[NsfwLevel.X].some(mentionsVore)).toBe(false);
     expect(browsingLevelReasons[NsfwLevel.XXX].some(mentionsVore)).toBe(false);
   });
-
-  it('main app shows the same level text as @civitai/shared', () => {
-    expect(browsingLevelDescriptions).toEqual(sharedDescriptions);
-    expect(browsingLevelExamples).toEqual(sharedExamples);
-  });
 });

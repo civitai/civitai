@@ -58,8 +58,7 @@ export const browsingLevelDescriptions = {
   [NsfwLevel.R]:
     'Clearly adult, with no genitals shown and no sex act, like nudity without genitals showing or sex toys not in use',
   [NsfwLevel.X]: 'Genitals shown or the focus, with no sex act',
-  [NsfwLevel.XXX]:
-    'Sex acts and their results, fetish content like BDSM, or extremely disturbing content',
+  [NsfwLevel.XXX]: 'Sex acts and their results, BDSM or bondage, or extremely disturbing content',
   [NsfwLevel.Blocked]: 'Violates our terms of service',
 } as const;
 
