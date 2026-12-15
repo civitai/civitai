@@ -132,7 +132,7 @@ function StageWords({ card }: { card: SpotlightCardItem }) {
         )}
       </h3>
       {card.hook && (
-        <p className="line-clamp-4 text-[17px] leading-[1.45] text-dark-0 max-md:line-clamp-3 max-md:text-sm max-md:leading-[1.4] min-[2200px]:text-lg">
+        <p className="line-clamp-3 text-[17px] leading-[1.45] text-dark-0 max-md:text-sm max-md:leading-[1.4] min-[2200px]:text-lg">
           {card.hook}
         </p>
       )}
@@ -167,8 +167,14 @@ function StageTile({ card }: { card: SpotlightCardItem }) {
     <>
       <SpotlightCover cover={card.cover} alt="" width={320} />
       {badge && (
-        <span className="absolute left-0 top-0 p-2.5">
-          <Badge color={badge.color} variant="filled" radius="xl" tt="none" size="sm">
+        <span className="absolute left-0 top-0 p-2">
+          <Badge
+            color={badge.color}
+            variant="filled"
+            radius="xl"
+            tt="none"
+            className="h-4 px-1.5 text-[10px] font-bold"
+          >
             {badge.label}
           </Badge>
         </span>
