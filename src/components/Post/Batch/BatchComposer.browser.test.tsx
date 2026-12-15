@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   },
   scheduleCalls: [] as {
     resourceIds?: number[];
+    hideMeta?: boolean;
     posts: { clientKey?: string; publishedAt: Date; images?: { url: string }[] }[];
   }[],
   /** Throws on these call numbers (1-based), as a call the client stopped waiting for would. */
@@ -266,7 +267,31 @@ describe('BatchComposer', () => {
     await expect.element(page.getByTestId('batch-success-summary')).toBeInTheDocument();
     const [call] = mocks.scheduleCalls;
     expect(call.resourceIds).toEqual([42]);
+    // Prompts stay shown unless the creator asks.
+    expect(call.hideMeta).toBe(false);
     expect(JSON.stringify(call.posts)).not.toContain('civitaiResources');
+  });
+
+  test('Hide prompts reaches every call of the batch', async () => {
+    await uploadPosts(POST_COUNT);
+    await userEvent.click(page.getByRole('switch', { name: 'Hide prompts' }));
+    // Flipping only the switch is a draft change of its own.
+    await expect
+      .poll(() =>
+        [...mocks.drafts.values()].some(
+          (draft) => (draft as { hidePrompts?: boolean }).hidePrompts === true
+        )
+      )
+      .toBe(true);
+    await userEvent.click(page.getByTestId('batch-review-button'));
+    await expect.element(page.getByText(/Shared: prompts hidden/)).toBeInTheDocument();
+    const schedule = page.getByTestId('batch-schedule-button');
+    await expect.element(schedule).toBeEnabled();
+    await userEvent.click(schedule);
+
+    await expect.element(page.getByTestId('batch-success-summary')).toBeInTheDocument();
+    expect(mocks.scheduleCalls.length).toBeGreaterThan(1);
+    expect(mocks.scheduleCalls.every((call) => call.hideMeta === true)).toBe(true);
   });
 
   test('the success screen closes on Escape and leaves a fresh composer', async () => {
