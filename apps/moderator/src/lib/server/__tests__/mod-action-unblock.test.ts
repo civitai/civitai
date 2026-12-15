@@ -53,7 +53,6 @@ vi.mock('../mod-actions/moderator', () => ({
 vi.mock('../image-moderation.service', () => ({
   acceptImage,
   blockImage,
-  isKeptForDeletedOwner: vi.fn(async () => false),
 }));
 
 const { modActions } = await import('../mod-actions/registry');

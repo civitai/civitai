@@ -914,7 +914,7 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
 
     it('an accept out of the appeal review kept under the Hold sends the variant and logs both', async () => {
       await withRule(HOLD, 'appeal');
-      expect(await accept()).toMatchObject({ keptForReview: true });
+      expect(await accept()).toMatchObject({ appeal: { keptForReview: true } });
       expect(noticeDetails()).toEqual({ keptForReview: true });
       expect(await emailed()).toEqual([IMAGE_ID]);
       expect(await activities()).toEqual(['appealKeptForReview', 'review']);
@@ -922,7 +922,7 @@ describe('a lift keeps the review of a rule that still holds the image', () => {
 
     it('an accept out of the appeal review with no Hold sends the normal notice', async () => {
       await withRule(null, 'appeal');
-      expect(await accept()).toMatchObject({ keptForReview: false });
+      expect(await accept()).toMatchObject({ appeal: { keptForReview: false } });
       expect(noticeDetails()).toBeUndefined();
       expect(await activities()).toEqual(['review']);
     });
