@@ -7,15 +7,23 @@ import type * as DailyChallengeUtils from '~/server/games/daily-challenge/daily-
 import type * as GenerativeContent from '~/server/games/daily-challenge/generative-content';
 import type * as Flipt from '~/server/flipt/client';
 import { ChallengeSource } from '~/shared/utils/prisma/enums';
-import '~/__tests__/mocks/logging.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
-const { mockGenerateReview, mockWriteJudgeComment, mockGetActiveChallenges, mockSaveReviewState } =
-  vi.hoisted(() => ({
-    mockSaveReviewState: vi.fn(),
-    mockGenerateReview: vi.fn(),
-    mockWriteJudgeComment: vi.fn(),
-    mockGetActiveChallenges: vi.fn(),
-  }));
+const {
+  mockGenerateReview,
+  mockWriteJudgeComment,
+  mockGetActiveChallenges,
+  mockSaveReviewState,
+  mockRecordEntry,
+  mockToggleReaction,
+} = vi.hoisted(() => ({
+  mockSaveReviewState: vi.fn(),
+  mockGenerateReview: vi.fn(),
+  mockWriteJudgeComment: vi.fn(),
+  mockGetActiveChallenges: vi.fn(),
+  mockRecordEntry: vi.fn(),
+  mockToggleReaction: vi.fn(),
+}));
 
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof Flipt>()),
@@ -23,7 +31,9 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 }));
 vi.mock('~/server/games/daily-challenge/challenge-engine-registry', async (importOriginal) => ({
   ...(await importOriginal<typeof EngineRegistry>()),
-  resolveJudgingEngine: vi.fn().mockResolvedValue({ key: 'absolute', recordEntry: vi.fn() }),
+  resolveJudgingEngine: vi
+    .fn()
+    .mockResolvedValue({ key: 'absolute', recordEntry: mockRecordEntry }),
 }));
 vi.mock('~/server/games/daily-challenge/daily-challenge.utils', async (importOriginal) => ({
   ...(await importOriginal<typeof DailyChallengeUtils>()),
@@ -57,7 +67,7 @@ vi.mock('~/server/services/commentv3/comment-write.service', () => ({
   writeJudgeComment: mockWriteJudgeComment,
 }));
 vi.mock('~/server/services/reaction.service', () => ({
-  toggleReaction: vi.fn().mockResolvedValue('created'),
+  toggleReaction: mockToggleReaction,
 }));
 vi.mock('~/server/services/notification.service', () => ({
   createNotification: vi.fn().mockResolvedValue(undefined),
@@ -151,6 +161,7 @@ function metadataWrite() {
 beforeEach(() => {
   vi.clearAllMocks();
   mockWriteJudgeComment.mockResolvedValue(undefined);
+  mockToggleReaction.mockResolvedValue('created');
 });
 
 describe('reviewEntries — owed reviews', () => {
@@ -218,6 +229,56 @@ describe('reviewEntries — owed reviews', () => {
     await reviewEntries();
 
     expect(metadataWrite()).toEqual({ resolved: [], retry: { '1': 2, '2': 0 } });
+  });
+});
+
+describe('reviewEntries — an entrant who blocked the judge', () => {
+  const dropped = () =>
+    loggingMock.logToAxiom.mock.calls.filter(
+      ([event]) => (event as { name?: string }).name === 'daily-challenge-review-dropped'
+    );
+
+  it('keeps the score and placement, posts nothing, and does not retry the review', async () => {
+    tick({ pendingReview: { '7': MAX_PENDING_REVIEW_ATTEMPTS - 1 }, pending: [entry(7)] });
+    mockGenerateReview.mockResolvedValue(review);
+    mockWriteJudgeComment.mockResolvedValue('blocked');
+
+    await reviewEntries();
+
+    expect(mockGenerateReview).toHaveBeenCalledTimes(1);
+    const scored = vi
+      .mocked(dbMock.dbWrite.$executeRaw)
+      .mock.calls.filter(([strings]) => (strings as string[]).join('?').includes('note = '));
+    expect(scored).toHaveLength(1);
+    expect(mockToggleReaction).not.toHaveBeenCalled();
+    expect(mockRecordEntry).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ imageId: 7 })
+    );
+    expect(metadataWrite()).toEqual({ resolved: ['7'], retry: {} });
+    expect(dropped()).toEqual([]);
+  });
+
+  // Control for the case above: only the block is a success, every other comment failure retries.
+  it('still retries, then drops, a review whose comment failed for another reason', async () => {
+    tick({
+      pendingReview: { '7': MAX_PENDING_REVIEW_ATTEMPTS - 1 },
+      sampled: [entry(8)],
+      pending: [entry(7)],
+    });
+    mockGenerateReview.mockResolvedValue(review);
+    mockWriteJudgeComment.mockImplementation(async ({ imageId }: { imageId: number }) => {
+      if (imageId === 7) throw new Error('comment write failed');
+    });
+
+    await reviewEntries();
+
+    expect(mockRecordEntry).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ imageId: 7 })
+    );
+    expect(dropped()).toHaveLength(1);
+    expect(dropped()[0][0]).toEqual(expect.objectContaining({ imageIds: [7] }));
   });
 });
 
