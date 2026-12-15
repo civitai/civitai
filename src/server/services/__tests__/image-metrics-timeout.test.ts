@@ -226,7 +226,7 @@ describe('getImageMetricsObject serves STALE cached counts when ClickHouse is un
       comment: null,
       collection: null,
       buzz: null,
-      play: null, // the populate writes no field for 0 plays
+      play: null, // the populate writes no field for 0 plays (docs/features/entity-metrics.md)
     });
     expect(result[2]).toBeUndefined();
   });

@@ -1,7 +1,6 @@
 import { createManualHandler } from '@/handlers/base';
 import { logger } from '@/utils/logger';
 import { config } from '@/config';
-import type { MetricEventRow } from '@/services/secondary-metric-tee';
 import type { HandlerContext } from '@/types/handlers';
 
 /**
@@ -115,21 +114,21 @@ export const syncSongPlays = createManualHandler<Record<string, never>>({
       if (to > from) {
         const plays = await ch.query<PlayRow>(newPlaysQuery(from, to));
         if (plays.length) {
-          const updates = plays.map((p) => ({
+          const rows = plays.map((p) => ({
             entityType: 'Image',
             entityId: Number(p.entityId),
             userId: Number(p.userId),
             metricType: 'Play',
             metricValue: 1,
-          }));
-          const rows: MetricEventRow[] = updates.map((u, i) => ({
-            ...u,
-            createdAt: new Date(Number(plays[i].ts) * 1000),
+            createdAt: new Date(Number(p.ts) * 1000),
           }));
           await ch.insert(config.clickhouse.metricEventsTable, rows);
           teeMetricRows?.(rows);
           // The cards read the metric cache, which only refreshes an hour after its populate.
-          await actions.incMetricCache(updates);
+          // Its own catch: a cache failure must not skip the sealed-day repair below.
+          await actions
+            .incMetricCache(rows)
+            .catch((err) => logger.error({ err }, 'sync-song-plays: metric cache update failed'));
         }
         logger.info({ from, to, inserted: plays.length }, 'sync-song-plays: copied new plays');
       }
