@@ -9,7 +9,7 @@ import {
 } from '~/components/Music/FeedSongList';
 import { songTextBright, songTextDimmed } from '~/components/Music/song-styles';
 import { SongCardArt } from '~/components/Cards/SongCardArt';
-import { isOwnScanFailure, ScanFailedAlert } from '~/components/Image/Infinite/OwnScanFailures';
+import { isOwnScanFailure, ScanFailedBadge } from '~/components/Image/Infinite/OwnScanFailures';
 import { useOptionalCivitaiSessionContext } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
@@ -102,7 +102,11 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
             className="rounded-full bg-black/60 hover:bg-black/70 [&_svg]:size-4"
           />
         </div>
-        {scanFailed && <ScanFailedAlert image={data} placement="top" />}
+        {scanFailed && (
+          <div className="absolute left-3 top-3 z-[4]">
+            <ScanFailedBadge image={data} />
+          </div>
+        )}
       </div>
       <div className="flex shrink-0 flex-col gap-1.5 p-3">
         <RoutedDialogLink

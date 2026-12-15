@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import {
   OwnScanFailuresSummary,
-  ScanFailedAlert,
+  ScanFailedBadge,
   useOwnScanFailures,
 } from '~/components/Image/Infinite/OwnScanFailures';
 import type { ScanFailureReason } from '~/server/common/image-visibility';
@@ -10,7 +10,7 @@ import { MediaType } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
-import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
+import { ScriptedTrpcNetwork, scriptedError } from '../../../../test/scriptedTrpcNetwork';
 
 const PINNED_IDS = [20, 19, 18, 17, 16, 15, 14, 13];
 const REST_IDS = [12, 11];
@@ -101,29 +101,31 @@ describe('useOwnScanFailures', () => {
   });
 });
 
-describe('What happened?', () => {
+describe('the Scan failed chip', () => {
   const OWNER = { id: 1 };
   let calls: [string, unknown][] = [];
   beforeEach(() => {
     calls = [];
   });
 
-  const failedAnswer = (scanReason: ScanFailureReason) => (path: string, input: unknown) => {
-    calls.push([path, input]);
-    if (path === 'image.getOwnScanFailures')
-      return {
-        items: [{ id: 40, ingestion: 'Error', postId: 55, scanReason, user: OWNER }],
-        nextCursor: undefined,
-        count: 1,
-      };
-    if (path === 'image.getInfinite')
-      return {
-        items: [{ id: 40, ingestion: 'Error', postId: 55, scanReason, user: OWNER }],
-        nextCursor: undefined,
-      };
-    if (path === 'image.rescanOwnScanFailure') return null;
-    return undefined;
-  };
+  const failedAnswer =
+    (scanReason: ScanFailureReason, rescanAnswer: unknown = null) =>
+    (path: string, input: unknown) => {
+      calls.push([path, input]);
+      if (path === 'image.getOwnScanFailures')
+        return {
+          items: [{ id: 40, ingestion: 'Error', postId: 55, scanReason, user: OWNER }],
+          nextCursor: undefined,
+          count: 1,
+        };
+      if (path === 'image.getInfinite')
+        return {
+          items: [{ id: 40, ingestion: 'Error', postId: 55, scanReason, user: OWNER }],
+          nextCursor: undefined,
+        };
+      if (path === 'image.rescanOwnScanFailure') return rescanAnswer;
+      return undefined;
+    };
 
   function FailedCards() {
     const { images } = useOwnScanFailures({ type: MediaType.image, enabled: true });
@@ -131,7 +133,7 @@ describe('What happened?', () => {
       <ul>
         {images.map((image) => (
           <li key={image.id} data-ingestion={image.ingestion} className="relative size-64">
-            <ScanFailedAlert image={image} />
+            <ScanFailedBadge image={image} />
           </li>
         ))}
       </ul>
@@ -150,16 +152,20 @@ describe('What happened?', () => {
           .flatMap((page) => page.items)
           .map((image) => (
             <li key={image.id} data-ingestion={image.ingestion} className="relative size-64">
-              <ScanFailedAlert image={image} />
+              <ScanFailedBadge image={image} />
             </li>
           ))}
       </ul>
     );
   }
 
-  const renderFailed = (scanReason: ScanFailureReason, Cards = FailedCards) =>
+  const renderFailed = (
+    scanReason: ScanFailureReason,
+    Cards = FailedCards,
+    rescanAnswer?: unknown
+  ) =>
     renderWithProviders(
-      <ScriptedTrpcNetwork answer={failedAnswer(scanReason)} staleTime={Infinity}>
+      <ScriptedTrpcNetwork answer={failedAnswer(scanReason, rescanAnswer)} staleTime={Infinity}>
         <Cards />
       </ScriptedTrpcNetwork>
     );
@@ -167,7 +173,7 @@ describe('What happened?', () => {
   test('explains an unreadable file, warns the same file fails again, and offers both ways out', async () => {
     renderFailed('unreadable');
 
-    await page.getByRole('button', { name: 'What happened?' }).click();
+    await page.getByRole('button', { name: 'Scan failed' }).click();
 
     await expect.element(page.getByText("We couldn't read this file")).toBeVisible();
     await expect
@@ -184,7 +190,7 @@ describe('What happened?', () => {
   test('blames a temporary failure on the scanner, with no re-upload warning', async () => {
     renderFailed('temporary');
 
-    await page.getByRole('button', { name: 'What happened?' }).click();
+    await page.getByRole('button', { name: 'Scan failed' }).click();
 
     await expect.element(page.getByText('Our scanner had a temporary problem')).toBeVisible();
     expect(document.body.textContent).not.toContain('Uploading the same file again');
@@ -195,7 +201,7 @@ describe('What happened?', () => {
     ['feed', FeedCards],
   ])('Rescan from the %s sends that upload and shows it as analyzing', async (_, Cards) => {
     renderFailed('temporary', Cards);
-    await page.getByRole('button', { name: 'What happened?' }).click();
+    await page.getByRole('button', { name: 'Scan failed' }).click();
 
     await page.getByRole('button', { name: 'Rescan' }).click();
 
@@ -203,5 +209,17 @@ describe('What happened?', () => {
       expect(calls).toContainEqual(['image.rescanOwnScanFailure', { id: 40 }])
     );
     await vi.waitFor(() => expect(document.querySelector('li')?.dataset.ingestion).toBe('Pending'));
+  });
+
+  test('says in the popover why a rescan was refused, and stops offering it', async () => {
+    const message = "This upload can't be rescanned. Open its post to delete it.";
+    renderFailed('unreadable', FailedCards, scriptedError('BAD_REQUEST', message));
+    await page.getByRole('button', { name: 'Scan failed' }).click();
+
+    await page.getByRole('button', { name: 'Rescan' }).click();
+
+    await expect.element(page.getByRole('alert').getByText(message)).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Rescan' })).toBeDisabled();
+    expect(document.querySelector('li')?.dataset.ingestion).toBe('Error');
   });
 });

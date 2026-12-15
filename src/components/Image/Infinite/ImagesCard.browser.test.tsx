@@ -543,25 +543,38 @@ describe('an upload whose scan failed', () => {
         </div>
       </IntersectionObserverProvider>
     );
-  const whatHappened = () =>
-    [...card().querySelectorAll('button')].find((b) => b.textContent === 'What happened?');
+  const scanFailedChip = () =>
+    [...card().querySelectorAll('button')].find((b) => b.textContent === 'Scan failed');
 
-  test('tells its owner a permanent failure cannot be fixed by waiting', async () => {
-    renderFailed({ scanFailure: 'permanent' });
+  test("marks its owner's card with a chip that says why", async () => {
+    renderFailed({ scanReason: 'unreadable' });
+    await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
+
+    await act(async () => scanFailedChip()!.click());
+
     await vi.waitFor(() =>
-      expect(card().textContent).toContain("can't be scanned. Only you can see it.")
+      expect(document.body.textContent).toContain("We couldn't read this file")
     );
-    expect(card().textContent).not.toContain("couldn't finish scanning");
-    expect(whatHappened()).toBeDefined();
+    expect(document.body.textContent).toContain('Only you can see it until it scans.');
   });
 
-  // No `scanFailure` (Error reached outside the endpoint) reads as unfinished.
-  test('tells its owner a failure of no known kind did not finish, promising no retry', async () => {
+  // No `scanReason` (Error reached outside the endpoint) reads as an unknown cause.
+  test('gives a failure of no known cause a generic reason', async () => {
     renderFailed({});
-    await vi.waitFor(() => expect(card().textContent).toContain("couldn't finish scanning"));
-    expect(card().textContent).not.toContain('retrying');
-    expect(card().textContent).not.toContain("can't be scanned. Only you can see it.");
-    expect(whatHappened()).toBeDefined();
+    await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
+
+    await act(async () => scanFailedChip()!.click());
+
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('Something went wrong while scanning')
+    );
+  });
+
+  // The owner's rescan leaves the row at Rescan; a reload must not drop the in-between state.
+  test('shows an upload sent for rescan as analyzing', async () => {
+    renderFailed({ ingestion: 'Rescan' });
+    await vi.waitFor(() => expect(card().textContent).toContain('Analyzing'));
+    expect(scanFailedChip()).toBeUndefined();
   });
 
   test('says nothing to anyone else', async () => {
@@ -569,7 +582,7 @@ describe('an upload whose scan failed', () => {
     await vi.waitFor(() => expect(card()).not.toBeNull());
     await act(async () => undefined);
     expect(card().textContent).not.toContain('Scan failed');
-    expect(whatHappened()).toBeUndefined();
+    expect(scanFailedChip()).toBeUndefined();
   });
 
   test("says nothing on the owner's own scanned card", async () => {
@@ -577,6 +590,6 @@ describe('an upload whose scan failed', () => {
     await vi.waitFor(() => expect(card()).not.toBeNull());
     await act(async () => undefined);
     expect(card().textContent).not.toContain('Scan failed');
-    expect(whatHappened()).toBeUndefined();
+    expect(scanFailedChip()).toBeUndefined();
   });
 });

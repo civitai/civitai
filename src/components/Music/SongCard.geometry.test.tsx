@@ -249,8 +249,8 @@ describe('a song whose scan failed', () => {
     postId: 77,
     scanFailure: 'permanent',
   } as unknown as ImagesInfiniteModel;
-  const whatHappened = () =>
-    [...document.querySelectorAll('button')].find((b) => b.textContent === 'What happened?');
+  const scanFailedChip = () =>
+    [...document.querySelectorAll('button')].find((b) => b.textContent === 'Scan failed');
   const renderFor = (viewerId: number) =>
     renderSongs(
       <FixedSessionProvider user={{ id: viewerId }}>
@@ -262,12 +262,9 @@ describe('a song whose scan failed', () => {
 
   test('tells its owner, with a way to find out what happened', async () => {
     await renderFor(OWNER);
-    await vi.waitFor(() =>
-      expect(document.body.textContent).toContain("can't be scanned. Only you can see it.")
-    );
-    expect(whatHappened()).toBeDefined();
+    await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
     // Anchored to the top, so the play button and the duration along the bottom stay clear.
-    const notice = whatHappened()!.closest('[role="alert"]')!.getBoundingClientRect();
+    const notice = scanFailedChip()!.getBoundingClientRect();
     const play = document
       .querySelector('button[aria-label="Play Midnight Arcade"]')!
       .getBoundingClientRect();
@@ -282,6 +279,6 @@ describe('a song whose scan failed', () => {
     await renderFor(OWNER + 1);
     await vi.waitFor(() => expect(title('Midnight Arcade')).toBeTruthy());
     expect(document.body.textContent).not.toContain('Scan failed');
-    expect(whatHappened()).toBeUndefined();
+    expect(scanFailedChip()).toBeUndefined();
   });
 });

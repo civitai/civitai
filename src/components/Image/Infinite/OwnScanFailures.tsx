@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Stack, Text } from '@mantine/core';
+import { Badge, Button, Group, Stack, Text } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -7,7 +7,6 @@ import clsx from 'clsx';
 import { useEffect, useState } from 'react';
 import { NextLink } from '~/components/NextLink/NextLink';
 import type { ScanFailureKind, ScanFailureReason } from '~/server/common/image-visibility';
-import { showErrorNotification } from '~/utils/notifications';
 import { ImageIngestionStatus, type MediaType } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 
@@ -16,12 +15,6 @@ export const SCAN_FAILED_COPY: Record<ScanFailureKind, string> = {
     "This file can't be scanned, so only you can see it. Delete it and upload a different version.",
   retrying:
     "We couldn't finish scanning this, so only you can see it. You can delete it and upload it again.",
-};
-
-/** The card's short form of `SCAN_FAILED_COPY`, so the notice leaves the media mostly in view. */
-export const SCAN_FAILED_CARD_COPY: Record<ScanFailureKind, string> = {
-  permanent: "This file can't be scanned. Only you can see it.",
-  retrying: "We couldn't finish scanning this. Only you can see it.",
 };
 
 /** What the owner is told about why the scan failed, and whether the same file will fail again. */
@@ -57,70 +50,55 @@ type ScanFailedImage = {
   user: { id: number };
 };
 
-/** Whether a feed card shows ScanFailedAlert. */
+/** Whether a feed card shows ScanFailedBadge. */
 export const isOwnScanFailure = (image: ScanFailedImage, viewerId: number | undefined) =>
   image.ingestion === ImageIngestionStatus.Error && viewerId === image.user.id;
 
-export function ScanFailedAlert({
+/** The card's failed-scan chip: one pill, sized like the card's other status chips, whose popover says why and offers the fixes. */
+export function ScanFailedBadge({
   image,
-  placement = 'bottom',
+  className,
 }: {
   image: ScanFailedImage;
-  /** `top` on a song card, whose play button and duration sit along the bottom. */
-  placement?: 'top' | 'bottom';
+  className?: string;
 }) {
-  return (
-    // Under the card's z-[4] corner controls, so its status icons and menus stay in view.
-    <Alert
-      color="red"
-      variant="filled"
-      radius={0}
-      className={clsx(
-        'absolute left-0 z-[3] max-h-[50%] w-full overflow-hidden p-2',
-        // On top, the text keeps clear of the card's top-right menu.
-        placement === 'top' ? 'top-0 pr-10' : 'bottom-0'
-      )}
-      classNames={{ body: 'gap-1' }}
-      title={
-        <div className="flex items-center gap-1">
-          <IconAlertTriangle size={16} />
-          <Text inline size="sm" fw={700}>
-            Scan failed
-          </Text>
-        </div>
-      }
-    >
-      <Text size="xs" lineClamp={2}>
-        {SCAN_FAILED_CARD_COPY[image.scanFailure ?? 'retrying']}
-      </Text>
-      <ScanFailureDetails image={image} />
-    </Alert>
-  );
-}
-
-function ScanFailureDetails({ image }: { image: ScanFailedImage }) {
   const queryClient = useQueryClient();
   const rescan = trpc.image.rescanOwnScanFailure.useMutation({
-    // The row is now at Rescan, which getOwnScanFailures no longer lists: mark the cached item
-    // pending, in the pinned list and in the feed (whose card shows the same notice), so the card
-    // shows the Analyzing state until the feed next loads.
+    // getOwnScanFailures no longer lists a row at Rescan, so mark it pending in both caches rather
+    // than refetching.
     onSuccess: () => {
       const mark = (data: unknown) => markPending(data, image.id);
       queryClient.setQueriesData({ queryKey: getQueryKey(trpc.image.getOwnScanFailures) }, mark);
       queryClient.setQueriesData({ queryKey: getQueryKey(trpc.image.getInfinite) }, mark);
     },
-    onError: (error) => showErrorNotification({ title: "Couldn't rescan", error }),
   });
   const copy = SCAN_REASON_COPY[image.scanReason ?? 'unknown'];
+  // A refusal (not rescannable, or out of rescans for today) will not change on a retry.
+  const refused = (rescan.error?.data?.httpStatus ?? 500) < 500;
 
   return (
-    <Popover width={260} position="top" withArrow withinPortal shadow="md">
+    <Popover width={280} position="bottom-start" withArrow withinPortal trapFocus shadow="md">
       <Popover.Target>
-        <Button size="compact-sm" variant="white" color="red" mt={4}>
-          What happened?
-        </Button>
+        <Badge
+          component="button"
+          type="button"
+          variant="filled"
+          color="red"
+          radius="xl"
+          h={24}
+          leftSection={<IconAlertTriangle size={14} strokeWidth={2.5} />}
+          className={clsx('cursor-pointer', className)}
+          style={{ pointerEvents: 'auto' }}
+          // The card is a link to the image; the chip only opens its popover.
+          onClick={(e: React.MouseEvent) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+        >
+          Scan failed
+        </Badge>
       </Popover.Target>
-      <Popover.Dropdown>
+      <Popover.Dropdown onClick={(e) => e.stopPropagation()}>
         <Stack gap="xs">
           <Text size="sm" fw={700}>
             {copy.title}
@@ -131,10 +109,14 @@ function ScanFailureDetails({ image }: { image: ScanFailedImage }) {
               {copy.tip}
             </Text>
           )}
+          <Text size="xs" c="dimmed">
+            Only you can see it until it scans.
+          </Text>
           <Group gap="xs" grow>
             <Button
               size="compact-sm"
               loading={rescan.isPending}
+              disabled={refused}
               onClick={() => rescan.mutate({ id: image.id })}
             >
               Rescan
@@ -150,6 +132,11 @@ function ScanFailureDetails({ image }: { image: ScanFailedImage }) {
               </Button>
             )}
           </Group>
+          {rescan.error && (
+            <Text size="xs" c="red" role="alert">
+              {refused ? rescan.error.message : "Couldn't rescan. Try again in a moment."}
+            </Text>
+          )}
         </Stack>
       </Popover.Dropdown>
     </Popover>
