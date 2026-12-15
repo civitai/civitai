@@ -120,11 +120,11 @@ export function TreeFarmEventPage() {
               <TreeFarmLineSection />
             </div>
           )}
-          {canPlant && <TreeFarmPrivateTreesSection />}
-          <TreeFarmOrnamentsSection signedIn={signedIn} />
           <GoalSurface>
             <TreeFarmGoalSection goal={goal} mine={signedIn ? mine : []} signedIn={signedIn} />
           </GoalSurface>
+          {canPlant && <TreeFarmPrivateTreesSection />}
+          <TreeFarmOrnamentsSection signedIn={signedIn} />
           <TreeFarmLeaderboardPreview signedIn={signedIn} />
           <TreeFarmShopSection />
           <TreeFarmShippedSection />
