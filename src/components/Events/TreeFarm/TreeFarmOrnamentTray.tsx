@@ -27,7 +27,6 @@ export const fitListToScreen = ({
   elements: { floating: HTMLElement };
 }) => elements.floating.style.setProperty(LIST_SPACE, `${Math.max(120, availableHeight)}px`);
 
-/** `label` heads the tiles; nothing else in the tray says they are the viewer's own. */
 export function TreeFarmOrnamentTray({ tree, label }: { tree: TreeFarmTree; label?: string }) {
   const currentUser = useCurrentUser();
   const { data: mine } = useTreeFarmMine();

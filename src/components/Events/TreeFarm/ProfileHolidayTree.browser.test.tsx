@@ -94,8 +94,8 @@ async function renderAs(viewer: typeof OWNER, mine: TreeFarmMine = visitorsOwn) 
   );
 }
 
-// Ellie, as a visitor, read the unheaded tray under "Their ornaments" as more of the owner's
-// collection and found no way to hang. The heading is the fix: keep it unless the tray moves.
+// The visitor's tray sits under the owner's shelf; without the heading it reads as more of the
+// owner's ornaments. Keep the heading unless the tray moves.
 describe('a visitor on a profile tree', () => {
   test('sees their own ornaments headed as theirs to hang, and a tap drafts one on the tree', async () => {
     await renderAs(VISITOR);
