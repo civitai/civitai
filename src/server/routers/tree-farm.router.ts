@@ -233,7 +233,7 @@ export const treeFarmRouter = router({
         },
       };
     }),
-  // A player's personal tree on their profile, for anyone who can read the event.
+  // A player's personal tree on their profile; null without treeFarm2026Profile.
   getProfileTree: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(z.object({ userId: z.number().int().positive(), browsingLevel: z.number().int() }))

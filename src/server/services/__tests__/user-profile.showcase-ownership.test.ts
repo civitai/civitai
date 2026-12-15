@@ -435,8 +435,9 @@ describe('updateUserProfile — section widths', () => {
   });
 });
 
-// Turning the holiday section on lets strangers hang on the owner's private tree: a save from
-// outside the treeFarm2026Profile rollout must not do it.
+// Decision: only the Tree Farm toggle (setProfileSectionEnabled) changes the holiday section.
+// A Customize profile save can be stale and has no compare-and-set, so it must never turn on
+// a section that lets strangers hang on the owner's private tree. Keep this before loosening it.
 describe('updateUserProfile — the holiday section', () => {
   const storeSections = (profileSectionsSettings: unknown[]) =>
     db.user.findUniqueOrThrow.mockResolvedValue({
@@ -459,32 +460,22 @@ describe('updateUserProfile — the holiday section', () => {
         { data: { profileSectionsSettings: unknown } }
       ][]
     )[0][0].data.profileSectionsSettings;
-  const save = (profileTreeOn: boolean) =>
+  const save = () =>
     updateUserProfile({
       userId: OWNER_ID,
       sessionUserId: OWNER_ID,
-      profileTreeOn,
       profileSectionsSettings: [
         { key: 'showcase', enabled: true },
         { key: 'holiday', enabled: true },
       ],
     });
 
-  it('keeps the stored holiday state when saved without the flag', async () => {
+  it('keeps the stored holiday row when the payload turns it on', async () => {
     storeSections([{ key: 'holiday', enabled: false }]);
-    await save(false);
+    await save();
     expect(savedSections()).toEqual([
       { key: 'showcase', enabled: true },
       { key: 'holiday', enabled: false },
-    ]);
-  });
-
-  it('turns it on with the flag', async () => {
-    storeSections([{ key: 'holiday', enabled: false }]);
-    await save(true);
-    expect(savedSections()).toEqual([
-      { key: 'showcase', enabled: true },
-      { key: 'holiday', enabled: true },
     ]);
   });
 });
@@ -504,9 +495,10 @@ describe('setProfileSectionEnabled', () => {
   it('gives a profile with no saved order the defaults, then turns the section on', async () => {
     stored([]);
     await setProfileSectionEnabled({ userId: OWNER_ID, key: 'holiday', enabled: true });
-    const defaults = getAllAvailableProfileSections().filter((s) => s.key !== 'holiday');
     expect(write().data.profileSectionsSettings).toEqual(
-      expect.arrayContaining([...defaults, { key: 'holiday', enabled: true }])
+      getAllAvailableProfileSections().map((s) =>
+        s.key === 'holiday' ? { ...s, enabled: true } : s
+      )
     );
     expect(write().where.profileSectionsSettings).toEqual({ equals: [] });
   });

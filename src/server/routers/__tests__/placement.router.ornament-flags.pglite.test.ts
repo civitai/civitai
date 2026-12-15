@@ -219,8 +219,6 @@ describe("hanging on a stranger's profile tree follows the placer's own flag", (
     `);
   });
 
-  // Mods and testers try the profile tree before everyone: a visitor without the flag is refused
-  // even though the planter's section is on.
   it('refuses a placer whose flag is off', async () => {
     await expect(hangOnProfileTree(false)).rejects.toThrow('Only friends invited');
     expect(await placements()).toBe(0);

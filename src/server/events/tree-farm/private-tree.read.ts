@@ -130,10 +130,8 @@ export async function getMyPrivateTrees({ viewerId }: { viewerId: number }) {
 }
 
 /**
- * What a player's profile shows: the personal tree it shows, all their ornaments (the showcase pick
- * first) and their board counts. Null while the section is off, the owner is banned, participation-banned or deleted, or no tree is
- * open or full. Counts are
- * the boards', so 0 for a player not on the roster, which keeps that opt-in.
+ * A player's profile tree, all their ornaments (showcase pick first) and their board counts, or
+ * null when profileTreeOnSql fails or no tree is open or full. Counts are 0 off the roster.
  */
 export async function getProfileTree(ownerId: number) {
   const [row] = await dbRead.$queryRaw<PrivateTreeRow[]>`
