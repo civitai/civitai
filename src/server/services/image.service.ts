@@ -131,6 +131,8 @@ import {
   scanKeepsRowSql,
   blockedMediaListConditions,
   ownerCsamMarkedColumnSql,
+  type ScanFailureKind,
+  type ScanFailureReason,
 } from '~/server/common/image-visibility';
 import {
   BLOCKED_IMAGE_DELETE_QUEUE,
@@ -2937,6 +2939,9 @@ type GetAllImagesInput = GetInfiniteImagesOutput & {
 export type ImagesInfiniteModel = AsyncReturnType<typeof getAllImages>['items'][0] & {
   /** Only in the Hat Turf feed of the viewer's own hats: when their hat on it was placed. */
   turfPlacedAt?: Date;
+  /** Only on `image.getOwnScanFailures` items. */
+  scanFailure?: ScanFailureKind;
+  scanReason?: ScanFailureReason;
 };
 
 // Per-call ceiling for the image-feed raw query. The `civitai` postgres role

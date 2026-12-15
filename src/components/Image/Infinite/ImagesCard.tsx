@@ -50,6 +50,7 @@ import { useTourContext } from '~/components/Tours/ToursProvider';
 import { BlockedReason } from '~/server/common/enums';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { RetractedMedia } from '~/components/RetractedMedia/RetractedMedia';
+import { isOwnScanFailure, ScanFailedBadge } from '~/components/Image/Infinite/OwnScanFailures';
 import { useRetractedMedia } from '~/components/RetractedMedia/retracted-media';
 import { useStorylineForPost } from '~/components/Storyline/StorylineBatchProvider';
 import { StorylinePill } from '~/components/Storyline/StorylinePill';
@@ -113,7 +114,10 @@ function ImagesCardContent({
   const storyline = useStorylineForPost(image.postId);
 
   const isBlocked = isImageShownBlocked(image);
-  const isPending = image.ingestion === ImageIngestionStatus.Pending;
+  // A Rescan is a scan in flight too: the owner's rescan of a failed upload leaves the row there.
+  const isPending =
+    image.ingestion === ImageIngestionStatus.Pending ||
+    image.ingestion === ImageIngestionStatus.Rescan;
   const isScanned = image.ingestion === ImageIngestionStatus.Scanned;
   const isModerator = currentUser?.isModerator;
   const {
@@ -240,6 +244,7 @@ function ImagesCardContent({
                   )}
                   {/* This row's chips take the Hat Turf badge's 24px so they read as one line. */}
                   <ImageGuard2.BlurToggle radius="xl" h={24} style={{ pointerEvents: 'auto' }} />
+                  {isOwnScanFailure(image, currentUser?.id) && <ScanFailedBadge image={data} />}
                   {safe && storyline && (
                     <StorylinePill
                       title={storyline.title}
