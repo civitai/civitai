@@ -1587,7 +1587,7 @@ export const updatePost = async ({
       restData.title !== undefined || restData.detail !== undefined
         ? await tx.post.findUnique({ where: { id }, select: { title: true, detail: true } })
         : null;
-    // Only a moderator's publish gets past a takedown (trg_post_takedown_keep_unpublished).
+    // Only a moderator's publish gets past a takedown (trg_post_a_takedown_keep_unpublished).
     if (publishedAt !== undefined && user.isModerator)
       await tx.$queryRaw`SELECT set_config('civitai.post_takedown_republish', 'on', true)`;
     const updated = await tx.post.update({

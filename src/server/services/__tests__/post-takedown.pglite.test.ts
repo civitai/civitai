@@ -154,6 +154,22 @@ describe.each(Object.entries(PUBLISHES))('a publish by %s', (_, publish) => {
   });
 });
 
+// The kept delete's guard nulls the publish too; it must not run first and leave the mark stripped.
+describe.each(Object.entries(PUBLISHES))(
+  'a publish by %s of a post whose delete is also queued',
+  (_, publish) => {
+    it('keeps the takedown mark', async () => {
+      await byHand('rules');
+      await pg.exec(`INSERT INTO "JobQueue" VALUES (${POST}, 'Post', 'PendingDelete')`);
+      const before = await read();
+
+      await pg.query(publish);
+
+      expect(await read()).toEqual(before);
+    });
+  }
+);
+
 describe("a moderator's republish", () => {
   it('goes through, restores the date and drops the mark', async () => {
     await byHold(HOLD_A);

@@ -7,7 +7,7 @@ export type PostTakedownKind = 'rules' | 'other';
 /**
  * One source of a takedown, kept under `Post.metadata.takedown[<key>]`: `manual` for a moderator's own
  * takedown, `hold:<id>` for a hold's. The table refuses to publish a post carrying any
- * (trg_post_takedown_keep_unpublished); only a moderator's republish goes through.
+ * (trg_post_a_takedown_keep_unpublished); only a moderator's republish goes through.
  */
 export type PostTakedownEntry = { kind: PostTakedownKind; at: string; by: number; reason: string };
 

@@ -5,9 +5,11 @@
 -- rather than an error, so a bulk publish still publishes the other posts. A moderator's own republish
 -- sets `civitai.post_takedown_republish` for its transaction and goes through, dropping the mark.
 -- Any publish drops `takedownClearedAt`, the note a cleared takedown leaves for its owner's page.
+-- Named to run before trg_post_pending_delete_keep_unpublished (same-event triggers fire by name), which
+-- would otherwise null the publish first, so this one never fired and a stripped mark was lost.
 --
 -- Additive and idempotent: no data changes. Hand-applied.
--- Rollback: DROP TRIGGER trg_post_takedown_keep_unpublished ON "Post";
+-- Rollback: DROP TRIGGER trg_post_a_takedown_keep_unpublished ON "Post";
 --           DROP FUNCTION post_takedown_keep_unpublished();
 -- Marks already written then stay as an inert key.
 
@@ -33,8 +35,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 
-DROP TRIGGER IF EXISTS trg_post_takedown_keep_unpublished ON "Post";
-CREATE TRIGGER trg_post_takedown_keep_unpublished
+DROP TRIGGER IF EXISTS trg_post_a_takedown_keep_unpublished ON "Post";
+CREATE TRIGGER trg_post_a_takedown_keep_unpublished
   BEFORE UPDATE OF "publishedAt" ON "Post"
   FOR EACH ROW
   WHEN (NEW."publishedAt" IS NOT NULL
