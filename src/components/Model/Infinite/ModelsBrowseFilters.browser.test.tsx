@@ -797,7 +797,7 @@ describe('the tag picker in the /models filters menu', () => {
  */
 /** The cards' own providers, which the toolbar tests never reach (this file stubs the page's masonry
  * container to a plain div): no ads, a scroll area for the virtual grid, a measured container. */
-function FeedFrame({ children }: { children: React.ReactNode }) {
+function FeedFrame({ children }: { children: React.ReactElement }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   return (
     <AdsContext.Provider value={{ adsEnabled: false, adTagAllowed: false, useDirectAds: false }}>
