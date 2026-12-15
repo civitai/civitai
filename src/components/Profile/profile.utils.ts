@@ -66,6 +66,10 @@ const defaultSectionOrder = (unsaved: boolean) => {
   return unsaved ? ['recent' as const, ...keys.filter((k) => k !== 'recent')] : keys;
 };
 
+/** Whether the user's saved settings turn this section on; a section with no row is off. */
+export const isProfileSectionEnabled = (sections: unknown, key: ProfileSectionType) =>
+  ((sections ?? []) as ProfileSectionSchema[]).some((s) => s.key === key && s.enabled);
+
 /** Placed by its `custom:<id>` row; a row with no section is dropped and a section with no row goes last, enabled, so create/delete never rewrites `profileSectionsSettings`. */
 export const getAllAvailableProfileSections = (
   userSections: ProfileSectionSchema[] = [],

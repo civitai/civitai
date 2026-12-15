@@ -4,7 +4,6 @@ import { useEffect } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { Stat } from '~/components/Events/ScoredEvent/roster/RosterStat';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { RouterOutput } from '~/types/router';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
@@ -29,12 +28,12 @@ export function ProfileHolidayTree({
   username: string | null | undefined;
   isOwner: boolean;
 }) {
-  const features = useFeatureFlags();
-  const { canRead } = useTreeFarmAccess({ enabled: !!features.treeFarm2026Profile });
+  // Mounted only under the flag (ProfileSidebar).
+  const { canRead } = useTreeFarmAccess();
   const browsingLevel = useBrowsingLevelDebounced();
   const { data } = trpc.treeFarm.getProfileTree.useQuery(
     { userId, browsingLevel },
-    { enabled: !!features.treeFarm2026Profile && canRead }
+    { enabled: canRead }
   );
   if (!data) return null;
   return <ProfileTreeCard read={data} username={username} isOwner={isOwner} />;

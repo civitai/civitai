@@ -57,10 +57,8 @@ import { constants } from '~/server/common/constants';
 import { trpc } from '~/utils/trpc';
 import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { AlertWithIcon } from '../AlertWithIcon/AlertWithIcon';
-import type {
-  PrivacySettingsSchema,
-  ProfileSectionSchema,
-} from '~/server/schema/user-profile.schema';
+import type { PrivacySettingsSchema } from '~/server/schema/user-profile.schema';
+import { isProfileSectionEnabled } from '~/components/Profile/profile.utils';
 import type { SidebarBackgroundCosmetic } from '~/server/selectors/cosmetic.selector';
 import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
 import { openUserProfileEditModal } from '~/components/Dialog/triggers/user-profile-edit';
@@ -185,9 +183,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   }
 
   const { profile, stats } = user;
-  const holidayOn = ((profile?.profileSectionsSettings ?? []) as ProfileSectionSchema[]).some(
-    (s) => s.key === 'holiday' && s.enabled
-  );
+  const holidayOn = isProfileSectionEnabled(profile?.profileSectionsSettings, 'holiday');
   const shouldDisplayStats = stats && !!Object.values(stats).find((stat) => stat !== 0);
   const avatarUser = withEquippedCosmetics(user);
   const equippedCosmetics = avatarUser.cosmetics;

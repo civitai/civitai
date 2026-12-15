@@ -21,7 +21,7 @@ import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlace
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import type { ProfileSectionSchema } from '~/server/schema/user-profile.schema';
+import { isProfileSectionEnabled } from '~/components/Profile/profile.utils';
 import { showErrorNotification } from '~/utils/notifications';
 import { PRIVATE_TREE_ACCOUNT_TYPES } from '~/shared/constants/treefarm2026.constants';
 import type { RouterOutput } from '~/types/router';
@@ -218,9 +218,7 @@ function ShowOnProfileSwitch() {
     onError: (error) => showErrorNotification({ title: 'Could not save', error }),
   });
   if (!features.treeFarm2026Profile || !profile) return null;
-  const on = ((profile.profile?.profileSectionsSettings ?? []) as ProfileSectionSchema[]).some(
-    (s) => s.key === 'holiday' && s.enabled
-  );
+  const on = isProfileSectionEnabled(profile.profile?.profileSectionsSettings, 'holiday');
   return (
     <Switch
       checked={set.isPending ? !!set.variables?.on : on}
