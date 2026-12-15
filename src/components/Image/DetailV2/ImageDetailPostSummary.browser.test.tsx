@@ -35,6 +35,7 @@ const image = (id: number, nsfwLevel = PG, userId = 7) => ({
   user: { id: userId, username: 'creator' },
   tagIds: [],
   stats: null,
+  minor: false,
 });
 
 let post: Record<string, unknown> = {};

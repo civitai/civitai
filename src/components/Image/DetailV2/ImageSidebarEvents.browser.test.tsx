@@ -114,11 +114,11 @@ describe('image detail sidebar interaction events', () => {
     // DOM clicks: the copy control sits inside the toggle row, where the locator's actionability
     // wait never settles.
     document.querySelector<HTMLElement>('[data-activity="copy:image-meta"]')!.click();
-    header.element().click();
+    (header.element() as HTMLElement).click();
     await expect
       .element(page.getByRole('button', { name: 'Expand Generation data' }))
       .toBeVisible();
-    page.getByRole('button', { name: 'Expand Generation data' }).element().click();
+    (page.getByRole('button', { name: 'Expand Generation data' }).element() as HTMLElement).click();
 
     expect(sent()).toEqual([
       event({ card: 'generationData', action: 'copyAll' }),
@@ -132,11 +132,11 @@ describe('image detail sidebar interaction events', () => {
     const tagLink = page.getByRole('link', { name: 'castle' });
     await expect.element(tagLink).toBeVisible();
 
-    page.getByRole('button', { name: 'Show all tags' }).element().click();
+    (page.getByRole('button', { name: 'Show all tags' }).element() as HTMLElement).click();
     await expect.element(page.getByRole('link', { name: 'tag6' })).toBeVisible();
-    page.getByRole('button', { name: 'Show fewer tags' }).element().click();
+    (page.getByRole('button', { name: 'Show fewer tags' }).element() as HTMLElement).click();
     // A click without navigating: the link's own handler runs, the page stays.
-    const link = tagLink.element();
+    const link = tagLink.element() as HTMLElement;
     link.addEventListener('click', (e) => e.preventDefault(), { once: true });
     link.click();
 
@@ -157,7 +157,9 @@ describe('image detail sidebar interaction events', () => {
       </>
     );
     await expect.element(page.getByRole('link', { name: 'castle' }).nth(1)).toBeVisible();
-    const [outside, inside] = page.getByRole('link', { name: 'castle' }).elements();
+    const [outside, inside] = page
+      .getByRole('link', { name: 'castle' })
+      .elements() as HTMLElement[];
     for (const link of [outside, inside]) {
       link.addEventListener('click', (e) => e.preventDefault(), { once: true });
       link.click();
