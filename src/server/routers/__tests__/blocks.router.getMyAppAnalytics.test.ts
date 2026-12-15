@@ -174,6 +174,7 @@ beforeEach(() => {
     accrued: { count: 0, feeBuzz: 0, byBuzzType: {} },
     settled: { count: 0, feeBuzz: 0, byBuzzType: {} },
     byApp: [],
+    daily: [],
     recent: [],
   });
   mockGetGoodsSalesForOwner.mockReset();
@@ -187,6 +188,7 @@ beforeEach(() => {
       blueGrossBuzz: 0,
     },
     refunded: { count: 0, grossBuzz: 0 },
+    byApp: [],
   });
 });
 
@@ -315,6 +317,14 @@ describe('getMyAppAnalytics — input validation & delegation', () => {
     expect(args.from).toBeInstanceOf(Date);
     expect(args.to).toBeInstanceOf(Date);
     expect(args.from.toISOString()).toBe('2026-06-01T00:00:00.000Z');
+    // Not asked for → not passed: the per-row inline stat must stay one query.
+    expect('withLoadsSeries' in args).toBe(false);
+  });
+
+  it('threads withLoadsSeries (the panel chart) into the service', async () => {
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    await caller.getMyAppAnalytics({ withLoadsSeries: true });
+    expect(mockGetMyAppAnalytics.mock.calls[0][0].withLoadsSeries).toBe(true);
   });
 
   it('rejects an over-long appBlockId (zod max 64)', async () => {
@@ -361,8 +371,38 @@ describe('getMyApps — the card-purchase share is not returned', () => {
         appName: 'One',
         manifest: {},
         role: 'editor',
+        displayName: 'One',
+        liveStatus: 'live',
+        iconUrl: null,
       },
     ]);
+  });
+
+  it('rows carry the LISTING name, status and icon for the dashboard app cards', async () => {
+    // The listing is what the store shows, so its name wins over the OAuth client's, and
+    // its status — not the block's — decides the badge. Every value below is distinct, so
+    // a field read from the wrong source shows up as a different string.
+    mockGetMyAppRoles.mockResolvedValue([{ appBlockId: 'apb_2', role: 'owner' }]);
+    mockDbRead.appBlock.findMany.mockResolvedValue([
+      {
+        id: 'apb_2',
+        blockId: 'blk_two',
+        appId: 'app_2',
+        status: 'approved',
+        manifest: {},
+        app: { name: 'Client Two' },
+        appListing: { name: 'Listing Two', status: 'draft', icon: null },
+      },
+    ]);
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    const [row] = await caller.getMyApps();
+
+    expect(row).toMatchObject({
+      appName: 'Client Two',
+      displayName: 'Listing Two',
+      liveStatus: 'draft',
+      iconUrl: null,
+    });
   });
 });
 
@@ -428,6 +468,7 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
       accrued: { count: 3, feeBuzz: 41, byBuzzType: { yellow: 41 } },
       settled: { count: 5, feeBuzz: 97, byBuzzType: { yellow: 90, blue: 7 } },
       byApp: [],
+      daily: [],
       recent: [],
     };
     mockGetAuthorFeeEarningsForOwner.mockResolvedValue(authorFees);
@@ -441,7 +482,61 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
       to: undefined,
     });
     expect(result.authorFees).toStrictEqual(authorFees);
-    expect(Object.keys(result).sort()).toEqual(['authorFees', 'goods']);
+    expect(Object.keys(result).sort()).toEqual(['apps', 'authorFees', 'goods']);
+  });
+
+  it('flag ON: names every app the fee AND goods rows mention, in one lookup', async () => {
+    // 🔴 THE RAW-ID FIX, at the proc. The per-app cards printed `appBlockId` because the
+    // payload carried nothing else. An app with only goods sales (no fees) needs a name
+    // too, so the lookup takes the UNION of both rails' app ids — and only those: the
+    // ids come from the caller's own owner-scoped aggregates, never from input.
+    const bucket = (feeBuzz: number) => ({ count: 1, feeBuzz, byBuzzType: { yellow: feeBuzz } });
+    mockGetAuthorFeeEarningsForOwner.mockResolvedValue({
+      accrued: bucket(3),
+      settled: bucket(5),
+      byApp: [{ appBlockId: 'apb_fees', accrued: bucket(3), settled: bucket(5) }],
+      daily: [],
+      recent: [],
+    });
+    mockGetGoodsSalesForOwner.mockResolvedValue({
+      sales: {
+        count: 2,
+        grossBuzz: 30,
+        shareBuzz: 21,
+        shareUsdCents: 2,
+        grossUsdCents: 3,
+        blueGrossBuzz: 0,
+      },
+      refunded: { count: 0, grossBuzz: 0 },
+      byApp: [{ appBlockId: 'apb_goods', count: 2, shareBuzz: 21 }],
+    });
+    mockDbRead.appBlock.findMany.mockReset();
+    mockDbRead.appBlock.findMany.mockResolvedValue([
+      {
+        id: 'apb_fees',
+        blockId: 'fee-block',
+        status: 'approved',
+        app: { name: 'Client Fees' },
+        appListing: { name: 'Fee Maker', status: 'approved', icon: null },
+      },
+      {
+        id: 'apb_goods',
+        blockId: 'goods-block',
+        status: 'pending',
+        app: { name: 'Client Goods' },
+        appListing: null,
+      },
+    ]);
+    const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
+    const result = await caller.getMyRevenue({});
+
+    expect(mockDbRead.appBlock.findMany).toHaveBeenCalledTimes(1);
+    const where = (mockDbRead.appBlock.findMany.mock.calls[0]?.[0] as { where: unknown }).where;
+    expect(where).toEqual({ id: { in: ['apb_fees', 'apb_goods'] } });
+    expect(result.apps).toEqual([
+      { appBlockId: 'apb_fees', name: 'Fee Maker', iconUrl: null, status: 'live' },
+      { appBlockId: 'apb_goods', name: 'Client Goods', iconUrl: null, status: 'draft' },
+    ]);
   });
 
   it('flag ON: the DIGITAL-GOODS bridge runs too, scoped and returned', async () => {
@@ -460,6 +555,7 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
         blueGrossBuzz: 0,
       },
       refunded: { count: 0, grossBuzz: 0 },
+      byApp: [{ appBlockId: 'apb_1', count: 1, shareBuzz: 7 }],
     });
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
     const result = await caller.getMyRevenue({ appBlockId: 'apb_1' });
@@ -532,7 +628,8 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
       accrued: { count: 4, feeBuzz: 517, byBuzzType: { yellow: 517 } },
       settled: { count: 0, feeBuzz: 0, byBuzzType: {} },
       byApp: [],
-      recent: [{ id: 'bafa_survivor' }],
+      daily: [{ day: '2026-11-11', count: 4, feeBuzz: 517, pendingBuzz: 517, paidBuzz: 0, byBuzzType: { yellow: 517 } }],
+      recent: [],
     };
     mockGetAuthorFeeEarningsForOwner.mockResolvedValue(survivor);
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
@@ -606,7 +703,8 @@ describe('getMyRevenue — dark-flag short-circuit', () => {
     const caller = blocksRouter.createCaller(fakeCtx(modUser) as never);
     const result = await caller.getMyRevenue({ appBlockId: 'apb_1' });
     expect(result.authorFees.accrued.feeBuzz).toBe(0);
-    expect(result.authorFees.recent).toEqual([]);
+    expect(result.authorFees.daily).toEqual([]);
+    expect(result.apps).toEqual([]);
     expect(mockGetAuthorFeeEarningsForOwner).not.toHaveBeenCalled();
     // The goods read is behind the SAME short-circuit. An aggregate added
     // after the guard would leak live sales to a flag-off caller while every

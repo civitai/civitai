@@ -247,6 +247,9 @@ import {
   unreadableIfGoodsTableMissing,
 } from '~/server/services/blocks/buzz-attribution.service';
 import { getAuthorFeeEarningsForOwner } from '~/server/services/blocks/author-fee-earnings.service';
+import { getAppDisplayMeta } from '~/server/services/blocks/app-display-meta.service';
+import { listingIconUrl } from '~/server/services/blocks/listing-media-url';
+import { appDisplayName, appLiveStatus } from '~/shared/utils/app-display';
 import {
   emptyAnalytics,
   getMyAppAnalytics,
@@ -10878,9 +10881,11 @@ export const blocksRouter = router({
       const user = ctx.user as SessionUser;
       const from = input.from ? new Date(input.from) : undefined;
       const to = input.to ? new Date(input.to) : undefined;
-      // FOUR concurrent reads: three in `getAuthorFeeEarningsForOwner`, one for goods. Acceptable only
-      // because `appDeveloperProcedure` plus the `appBlocks` flag keeps the audience tiny; measure the
-      // live read pool before widening it. The pool size is deployment configuration, not set here.
+      // FOUR concurrent reads: three in `getAuthorFeeEarningsForOwner`, one for goods, then ONE
+      // more for the apps' names and icons (it needs the ids the first four return). Acceptable
+      // only because `appDeveloperProcedure` plus the `appBlocks` flag keeps the audience tiny;
+      // measure the live read pool before widening it. The pool size is deployment
+      // configuration, not set here.
       const [authorFees, goods] = await Promise.all([
         getAuthorFeeEarningsForOwner({
           ownerUserId: user.id,
@@ -10895,7 +10900,13 @@ export const blocksRouter = router({
           { ownerUserId: user.id }
         ),
       ]);
-      return { authorFees, goods };
+      // Names and icons for the per-app cards, for exactly the apps the caller's own
+      // owner-scoped rows mention — see `getAppDisplayMeta` for why that is the only safe input.
+      const apps = await getAppDisplayMeta([
+        ...authorFees.byApp.map((a) => a.appBlockId),
+        ...goods.byApp.map((a) => a.appBlockId),
+      ]);
+      return { authorFees, goods, apps };
     }),
 
   /**
@@ -10988,6 +10999,8 @@ export const blocksRouter = router({
         appBlockId: z.string().min(1).max(64).optional(),
         from: isoDatetimeCompat().optional(),
         to: isoDatetimeCompat().optional(),
+        /** The panel's loads chart. Omitted by the per-row inline stat, which fans out. */
+        withLoadsSeries: z.boolean().optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -11007,6 +11020,7 @@ export const blocksRouter = router({
         appBlockId: input.appBlockId,
         from,
         to,
+        ...(input.withLoadsSeries ? { withLoadsSeries: true } : {}),
       });
     }),
 
@@ -11081,6 +11095,9 @@ export const blocksRouter = router({
         status: true,
         manifest: true,
         app: { select: { name: true } },
+        // The listing's store name, status and icon, for the dashboards' app cards — nested
+        // selects on this same `findMany`, so no per-app query.
+        appListing: { select: { name: true, status: true, icon: { select: { url: true } } } },
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -11092,16 +11109,30 @@ export const blocksRouter = router({
       status: string;
       manifest: unknown;
       app: { name: string } | null;
+      appListing?: { name: string; status: string; icon: { url: string | null } | null } | null;
     };
-    return (apps as AppRow[]).map((a) => ({
-      id: a.id,
-      blockId: a.blockId,
-      appId: a.appId,
-      status: a.status,
-      appName: a.app?.name ?? null,
-      manifest: a.manifest as Record<string, unknown>,
-      role: roleByApp.get(a.id) ?? ('owner' as const),
-    }));
+    return (apps as AppRow[]).map((a) => {
+      const display = {
+        appBlockId: a.id,
+        listingName: a.appListing?.name ?? null,
+        listingStatus: a.appListing?.status ?? null,
+        appName: a.app?.name ?? null,
+        blockId: a.blockId,
+        blockStatus: a.status,
+      };
+      return {
+        id: a.id,
+        blockId: a.blockId,
+        appId: a.appId,
+        status: a.status,
+        appName: a.app?.name ?? null,
+        manifest: a.manifest as Record<string, unknown>,
+        role: roleByApp.get(a.id) ?? ('owner' as const),
+        displayName: appDisplayName(display),
+        liveStatus: appLiveStatus(display),
+        iconUrl: listingIconUrl(a.appListing?.icon ?? null),
+      };
+    });
   }),
 
   /**
