@@ -214,6 +214,8 @@ function VirtualItem<TData>({
           data={data.data}
           width={columnWidth * span + MASONRY_GAP * (span - 1)}
           height={height}
+          // `index` counts down this column, so 0 is the top card of each column: the first row.
+          priority={index === 0}
         />
       );
     case 'ad':

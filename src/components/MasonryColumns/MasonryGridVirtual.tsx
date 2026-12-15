@@ -171,6 +171,7 @@ export function MasonryGridVirtual<TData>({
                     data={item.data}
                     width={columnWidth}
                     height={columnWidth}
+                    priority={virtualRow.index === 0}
                   />
                 );
               }

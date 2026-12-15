@@ -64,9 +64,13 @@ vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => {
   function EdgeMedia2({
     onError,
     mediaRef,
+    loading,
+    priority,
   }: {
     onError?: (e: { target: EventTarget | null }) => void;
     mediaRef?: [HTMLImageElement | null, (img: HTMLImageElement | null) => void];
+    loading?: string;
+    priority?: boolean;
   }) {
     useEffect(() => {
       if (cdn.refuses) onError?.({ target: null });
@@ -76,6 +80,8 @@ vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => {
     return (
       <div
         data-testid="cdn-mock"
+        data-loading={loading}
+        data-priority={String(!!priority)}
         style={{
           width: '100%',
           height: '100%',
@@ -265,6 +271,34 @@ describe('ImagesCard action row', () => {
       .closest('[class*="actionsFooter"]')!;
     (footer as HTMLElement).click();
     expect(onClick).not.toHaveBeenCalled();
+  });
+});
+
+// The /images feed's first row is on screen at first paint; its image is usually the page's LCP.
+// The grid marks that row `priority`, and the card must hand it to its media, which then loads
+// at once instead of lazily (see EdgeImage). The rest of the feed stays lazy.
+describe('a first-row card', () => {
+  function renderFeedCard(priority?: boolean) {
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <div data-testid="shot" style={{ width: 245 }}>
+          <ImagesCard data={imageData(zero)} height={294} priority={priority} />
+        </div>
+      </IntersectionObserverProvider>
+    );
+  }
+  const media = () => document.querySelector<HTMLElement>('[data-testid="cdn-mock"]');
+
+  test('hands priority to its media', async () => {
+    renderFeedCard(true);
+    await vi.waitFor(() => expect(media()).not.toBeNull());
+    expect(media()!.dataset).toMatchObject({ priority: 'true', loading: 'lazy' });
+  });
+
+  test('any other card keeps its media lazy, without priority', async () => {
+    renderFeedCard();
+    await vi.waitFor(() => expect(media()).not.toBeNull());
+    expect(media()!.dataset).toMatchObject({ priority: 'false', loading: 'lazy' });
   });
 });
 

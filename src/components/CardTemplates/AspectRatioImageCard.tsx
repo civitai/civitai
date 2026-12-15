@@ -97,6 +97,11 @@ export type AspectRatioImageCardProps<T extends DialogKey> = {
   impression?: ImpressionTarget;
   /** Safe videos play in place on click, with sound; a corner link opens `routedDialog` when given. */
   playInPlace?: boolean;
+  /**
+   * On screen at first paint (a feed's first row). The media mounts without waiting for the
+   * visibility observer's first report and loads ahead of the rest. See `EdgeMedia`'s `priority`.
+   */
+  priority?: boolean;
 } & ContentTypeProps;
 
 const IMAGE_CARD_WIDTH = 450;
@@ -126,6 +131,7 @@ export function AspectRatioImageCard<T extends DialogKey>({
   impression,
   mediaWidth = IMAGE_CARD_WIDTH,
   playInPlace,
+  priority,
 }: AspectRatioImageCardProps<T>) {
   const features = useFeatureFlags();
   const playsInPlace = !!playInPlace && image?.type === 'video';
@@ -154,7 +160,10 @@ export function AspectRatioImageCard<T extends DialogKey>({
       className={className}
       impressions={impressions}
       render={({ inView }) => {
-        if (!inView) return null;
+        // Off-screen cards mount nothing until the observer reports them. That report comes a
+        // frame and a re-render after the card mounts, which is too late for the cards already
+        // on screen: their images would start loading only then. Those are the priority ones.
+        if (!inView && !priority) return null;
 
         if (!image) {
           return (
@@ -234,6 +243,7 @@ export function AspectRatioImageCard<T extends DialogKey>({
                       hiDpi={features.hiDpiPreviews}
                       sourceWidth={image.width}
                       contain
+                      priority={priority}
                     />
                   )
                 ) : (
@@ -262,6 +272,7 @@ export function AspectRatioImageCard<T extends DialogKey>({
                         : undefined
                     }
                     contain
+                    priority={priority}
                     videoProps={inPlace ? { tapToPlay: true, keepPlaying: true } : undefined}
                   />
                 );

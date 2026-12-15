@@ -14,6 +14,12 @@ export interface MasonryRenderItemProps<Item> {
   data: Item;
 
   visible?: boolean;
+  /**
+   * The cell is in the grid's first row, so it is on screen when the feed first paints.
+   * Its media should load at once and ahead of the rest: see `EdgeMedia`'s `priority`.
+   * Set by the grid, which knows the layout; a card only passes it on.
+   */
+  priority?: boolean;
 }
 
 export type MasonryImageDimensionsFn<TData> = (data: TData) => { height: number; width: number };
