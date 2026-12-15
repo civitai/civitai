@@ -276,7 +276,13 @@ async function runScheduleBatch({
       const imageIds: number[] = [];
       for (const [index, image] of post.images.entries()) {
         const startedAt = performance.now();
-        const attached = await addPostImage({ ...image, postId, index, user });
+        const attached = await addPostImage({
+          ...image,
+          postId,
+          index,
+          user,
+          hideMeta: input.hideMeta,
+        });
         const ms = performance.now() - startedAt;
         steps.images++;
         steps.addImageMs += ms;
