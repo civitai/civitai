@@ -4,6 +4,7 @@ import { beginBeaconGoShadow } from '~/server/beacon/beacon-go-shadow';
 import { Tracker, trackerSends } from '~/server/clickhouse/client';
 import { awardViewPoints, hattedImpressionEntities } from '~/server/events/points/hooks';
 import { parseTrackBatch } from '~/server/schema/track.schema';
+import type { TrackImageSidebarInput } from '~/server/schema/track.schema';
 import { feedEventsRecorder } from '~/server/services/feed-events.service';
 import type { FeedEventViewer } from '~/server/services/feed-events.service';
 import { isPersonalHotLeadViewer } from '~/server/services/personal-hot-lead.service';
@@ -87,6 +88,7 @@ export function createTrackBatchHandler(
     const tracker = new Tracker(req, res);
     shadow?.attach(tracker);
     let feedViewer: Promise<FeedEventViewer | null> | undefined;
+    const sidebarInteractions: TrackImageSidebarInput[] = [];
     for (const event of events) {
       if (event.kind === 'search') {
         // Fire-and-forget: dispatches the insert without awaiting the round-trip,
@@ -124,10 +126,16 @@ export function createTrackBatchHandler(
           shadow ? (row) => shadow.capture('feedEvents', row) : undefined
         );
         shadow?.waitFor(recorded);
+      } else if (event.kind === 'imageSidebar') {
+        sidebarInteractions.push(event.data);
       } else {
         const acted = tracker.action(event.data);
         shadow?.waitFor(acted);
       }
+    }
+    if (sidebarInteractions.length) {
+      const interacted = tracker.imageSidebarInteractions(sidebarInteractions);
+      shadow?.waitFor(interacted);
     }
 
     // Event points for views of hatted content. The in-memory hat check is all a batch without

@@ -70,6 +70,8 @@ const featureFlags = createFeatureFlags({
   oauthApps: { availability: ['mod'], fliptKey: 'oauth-apps' },
   // Landscape images cover two feed columns on /images (3+ columns). Mods only while it is reviewed.
   masonryLandscapeSpan: { availability: ['mod'], fliptKey: 'masonry-landscape-span' },
+  // Image detail sidebar rework (docs/image-sidebar-rework-plan.md), every card at once. Off: today's sidebar.
+  imageDetailSidebarV2: { availability: ['mod'], fliptKey: 'image-detail-sidebar-v2' },
   // App mode of /intent/post (manifest links from approved apps). Off: every intent is open mode.
   appPostIntent: { availability: ['mod'], fliptKey: 'app-post-intent' },
   // Faro RUM frontend observability. Default OFF (mods only); widen the cohort via

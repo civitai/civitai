@@ -50,6 +50,8 @@ import { Currency } from '~/shared/utils/prisma/enums';
 import { REMIX_GALLERY_ROW_WIDTH } from '~/shared/utils/remix-gallery';
 import { formatDate } from '~/utils/date-helpers';
 import { trpc } from '~/utils/trpc';
+import type { RouterOutput } from '~/types/router';
+import { useImageSidebarEvent } from '~/components/Image/DetailV2/ImageSidebarEvents';
 
 // Loaded with the hover, not with the page. The creator card drags in profile
 // cosmetics, live metrics and edge media, and this gallery renders on image
@@ -145,17 +147,16 @@ function GalleryEntryHoverCard({
   );
 }
 
+type RemixGalleryVisibility = RouterOutput['placement']['getRemixGalleryVisibility'];
+
 /**
- * The remix gallery, in the image-detail sidebar above generation data.
- *
- * Renders when the gallery is open **or** when it still holds entries. An owner
- * who stops accepting submissions keeps showing what they were already paid
- * for; only a gallery that is both closed and empty disappears entirely, so
- * content that never opted in shows nothing at all.
+ * Whether the image's remix gallery shows, and the level its entries are read at. `visibility` is
+ * set only when the gallery renders: open, **or** closed while it still holds entries. An owner who
+ * stops accepting submissions keeps showing what they were already paid for; only a gallery that is
+ * both closed and empty disappears entirely, so content that never opted in shows nothing at all.
  */
-export function RemixGalleryCard({ imageId }: { imageId: number }) {
+export function useRemixGalleryVisibility(imageId: number) {
   const features = useFeatureFlags();
-  const currentUser = useCurrentUser();
   const enabled = !!features.remixGallery;
   // Gallery entries are other people's images, so the viewer's own browsing
   // level has to travel with the request. It is also what resolves their
@@ -177,6 +178,114 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
     { enabled }
   );
 
+  return { browsingLevel, visibility: enabled && visibility?.render ? visibility : undefined };
+}
+
+/** The remix gallery, in the image-detail sidebar above generation data. */
+export function RemixGalleryCard({ imageId }: { imageId: number }) {
+  const { browsingLevel, visibility } = useRemixGalleryVisibility(imageId);
+  if (!visibility) return null;
+
+  return (
+    <Card className="flex flex-col gap-3 rounded-xl">
+      <Group justify="space-between" wrap="nowrap">
+        <Text className="flex items-center gap-2 text-xl font-semibold">
+          <IconHierarchy />
+          <span>Remix gallery</span>
+          <InfoPopover size="xs" iconProps={{ size: 14 }} width={340}>
+            <Text size="sm" maw={320} style={{ whiteSpace: 'normal' }}>
+              Creators can charge to feature other people&apos;s remixes here. The creator decides
+              what belongs in their gallery and reviews every submission, so anything off-topic gets
+              declined.
+            </Text>
+          </InfoPopover>
+        </Text>
+        <RemixGalleryManageActions imageId={imageId} visibility={visibility} />
+      </Group>
+      <RemixGalleryBody imageId={imageId} visibility={visibility} browsingLevel={browsingLevel} />
+    </Card>
+  );
+}
+
+/** The owner's manage button (with what is waiting on them) or a moderator's, else nothing. */
+export function RemixGalleryManageActions({
+  imageId,
+  visibility,
+}: {
+  imageId: number;
+  visibility: RemixGalleryVisibility;
+}) {
+  const currentUser = useCurrentUser();
+  const isOwner = currentUser?.id === visibility.ownerId;
+  const isModerator = currentUser?.isModerator ?? false;
+  // Server-side, and zero for anyone who is not the owner.
+  const pendingCount = visibility.pendingCount ?? 0;
+
+  return (
+    <>
+      {/* A moderator gets in on any image so they can take an entry down.
+          Not the same button: `pendingCount` is computed owner-only, so a
+          count here would read "0 waiting" over a gallery with two, and the
+          queue behind it is owner-scoped anyway. Theirs says what it is. */}
+      {!isOwner && isModerator && (
+        <Tooltip label="Moderate this gallery">
+          <ActionIcon
+            variant="subtle"
+            color="red"
+            onClick={() =>
+              dialogStore.trigger({ component: RemixGalleryManageModal, props: { imageId } })
+            }
+          >
+            <IconShieldCheck size={18} />
+          </ActionIcon>
+        </Tooltip>
+      )}
+      {isOwner &&
+        (pendingCount > 0 ? (
+          // A gear icon does not say "two people are waiting on you". The
+          // count was already reachable only by opening the modal, which is
+          // the one place you would not look to find out you needed to.
+          <Button
+            size="compact-sm"
+            variant="light"
+            color="yellow"
+            leftSection={<IconSettings size={16} />}
+            onClick={() =>
+              dialogStore.trigger({ component: RemixGalleryManageModal, props: { imageId } })
+            }
+          >
+            {pendingCount} waiting
+          </Button>
+        ) : (
+          <Tooltip label="Manage your gallery">
+            <ActionIcon
+              variant="subtle"
+              onClick={() =>
+                dialogStore.trigger({ component: RemixGalleryManageModal, props: { imageId } })
+              }
+            >
+              <IconSettings size={18} />
+            </ActionIcon>
+          </Tooltip>
+        ))}
+    </>
+  );
+}
+
+/** Everything inside the remix gallery card but its title row: entries, pitch, submit. */
+export function RemixGalleryBody({
+  imageId,
+  visibility,
+  browsingLevel,
+}: {
+  imageId: number;
+  visibility: RemixGalleryVisibility;
+  browsingLevel: number;
+}) {
+  const features = useFeatureFlags();
+  const currentUser = useCurrentUser();
+  const sendSidebarEvent = useImageSidebarEvent();
+
   // Asked only where there is something to list. `render` is true on nearly
   // every image — an open gallery renders its pitch even when empty — so gating
   // on it fetched an empty page on almost every image view. `hasEntries` is the
@@ -193,7 +302,7 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
   } = trpc.placement.getRemixGallery.useInfiniteQuery(
     { imageId, browsingLevel },
     {
-      enabled: enabled && !!visibility?.hasEntries,
+      enabled: !!visibility.hasEntries,
       getNextPageParam: (lastPage) => lastPage.nextCursor,
     }
   );
@@ -201,11 +310,9 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
   // The feed card's summary, so the stories listed here are the ones its hover strip lists.
   const { data: summaries } = trpc.placement.getRemixGalleryCardSummaries.useQuery(
     { imageIds: [imageId], browsingLevel },
-    { enabled: enabled && !!features.storylines }
+    { enabled: !!features.storylines }
   );
   const storylines = features.storylines ? summaries?.[imageId]?.storylines : undefined;
-
-  if (!enabled || !visibility?.render) return null;
 
   // 🔴 Drawn through `hasEntries`, never straight off `data`. Once it is false the
   // query above is disabled, and a disabled query keeps its cached page and is
@@ -223,73 +330,11 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
   // the owner was paid for permanently unreachable.
   const shown = hasNextPage ? trimToWholeRows(items) : items;
   const isOwner = currentUser?.id === visibility.ownerId;
-  const isModerator = currentUser?.isModerator ?? false;
-  // Server-side, and zero for anyone who is not the owner.
-  const pendingCount = visibility.pendingCount ?? 0;
   // Server-side, and empty for the owner and for signed-out viewers.
   const viewerPending = visibility.viewerPending ?? [];
 
   return (
-    <Card className="flex flex-col gap-3 rounded-xl">
-      <Group justify="space-between" wrap="nowrap">
-        <Text className="flex items-center gap-2 text-xl font-semibold">
-          <IconHierarchy />
-          <span>Remix gallery</span>
-          <InfoPopover size="xs" iconProps={{ size: 14 }} width={340}>
-            <Text size="sm" maw={320} style={{ whiteSpace: 'normal' }}>
-              Creators can charge to feature other people&apos;s remixes here. The creator decides
-              what belongs in their gallery and reviews every submission, so anything off-topic gets
-              declined.
-            </Text>
-          </InfoPopover>
-        </Text>
-        {/* A moderator gets in on any image so they can take an entry down.
-            Not the same button: `pendingCount` is computed owner-only, so a
-            count here would read "0 waiting" over a gallery with two, and the
-            queue behind it is owner-scoped anyway. Theirs says what it is. */}
-        {!isOwner && isModerator && (
-          <Tooltip label="Moderate this gallery">
-            <ActionIcon
-              variant="subtle"
-              color="red"
-              onClick={() =>
-                dialogStore.trigger({ component: RemixGalleryManageModal, props: { imageId } })
-              }
-            >
-              <IconShieldCheck size={18} />
-            </ActionIcon>
-          </Tooltip>
-        )}
-        {isOwner &&
-          (pendingCount > 0 ? (
-            // A gear icon does not say "two people are waiting on you". The
-            // count was already reachable only by opening the modal, which is
-            // the one place you would not look to find out you needed to.
-            <Button
-              size="compact-sm"
-              variant="light"
-              color="yellow"
-              leftSection={<IconSettings size={16} />}
-              onClick={() =>
-                dialogStore.trigger({ component: RemixGalleryManageModal, props: { imageId } })
-              }
-            >
-              {pendingCount} waiting
-            </Button>
-          ) : (
-            <Tooltip label="Manage your gallery">
-              <ActionIcon
-                variant="subtle"
-                onClick={() =>
-                  dialogStore.trigger({ component: RemixGalleryManageModal, props: { imageId } })
-                }
-              >
-                <IconSettings size={18} />
-              </ActionIcon>
-            </Tooltip>
-          ))}
-      </Group>
-
+    <>
       <RemixGalleryExplainer />
 
       {!!storylines?.count && <SparkStorylinesRow storylines={storylines} />}
@@ -309,8 +354,12 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
           {shown.map((item) => (
             <GalleryEntryHoverCard key={item.placementId} item={item}>
               {/* A wrapper because `AspectRatioImageCard` does not forward a
-                  ref, and `HoverCard.Target` needs one on its child. */}
-              <div>
+                ref, and `HoverCard.Target` needs one on its child. */}
+              <div
+                onClick={() =>
+                  sendSidebarEvent('remixGallery', 'click', { targetId: item.image.id })
+                }
+              >
                 <AspectRatioImageCard
                   aspectRatio="square"
                   image={item.image}
@@ -337,8 +386,8 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
         // nothing, and most readers have never seen a remix gallery.
         <Group gap="sm" wrap="nowrap" align="center">
           {/* An unanimated `Skeleton` is the backdrop rather than a colour of our
-              own: it is the same grey the loading row uses, by construction, so
-              the two states cannot drift apart when the palette moves. */}
+            own: it is the same grey the loading row uses, by construction, so
+            the two states cannot drift apart when the palette moves. */}
           <div className="relative aspect-square w-1/4 shrink-0">
             <Skeleton animate={false} className="absolute inset-0 size-full rounded-md" />
             <Center className="absolute inset-0">
@@ -348,7 +397,7 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
             </Center>
           </div>
           {/* Two levels: what this is, then what to do about it. One flat
-              paragraph made the pitch read as fine print. */}
+            paragraph made the pitch read as fine print. */}
           <Stack gap={4}>
             <Text size="sm" fw={600}>
               {isOwner
@@ -358,8 +407,8 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
                 : 'Not accepting remixes'}
             </Text>
             {/* Gated exactly as the submit button is. On `open` alone it told
-                the owner to be the first to add theirs, next to no button,
-                since they are the one person who cannot. */}
+              the owner to be the first to add theirs, next to no button,
+              since they are the one person who cannot. */}
             {isOwner ? (
               <Text size="xs" c="dimmed">
                 Other creators can pay to feature their remixes on this image, and everyone who
@@ -390,10 +439,10 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
       )}
 
       {/* Answers "did that work?". Submitting charged Buzz and changed nothing
-          on the image it was sent to, so the submitter's only evidence was the
-          notification they get when the owner eventually decides. Shown to the
-          submitter alone — the owner has the review queue, and everyone else has
-          no business seeing what is waiting. */}
+        on the image it was sent to, so the submitter's only evidence was the
+        notification they get when the owner eventually decides. Shown to the
+        submitter alone — the owner has the review queue, and everyone else has
+        no business seeing what is waiting. */}
       {viewerPending.length > 0 && (
         <Stack gap={6} className="rounded-md bg-gray-1 p-2 dark:bg-dark-6">
           <Group gap={6} wrap="nowrap">
@@ -415,10 +464,10 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
             ))}
           </Group>
           {/* No username: it wrapped this to two lines, and it was saying what
-              the page already does — this card sits on that creator's own image.
-              The link carries `tab=sent` because the page defaults to `received`,
-              which is the queue of submissions TO you: without it "withdraw"
-              landed on a tab that does not contain the thing being withdrawn. */}
+            the page already does — this card sits on that creator's own image.
+            The link carries `tab=sent` because the page defaults to `received`,
+            which is the queue of submissions TO you: without it "withdraw"
+            landed on a tab that does not contain the thing being withdrawn. */}
           <Text size="xs" c="dimmed">
             Waiting on the creator. You can{' '}
             <Anchor href={REMIX_QUEUE_SENT_URL} size="xs">
@@ -443,8 +492,8 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
       {visibility.open && !isOwner && <TeamRemixButton imageId={imageId} />}
 
       {/* Wrapped rather than hidden. A signed-out visitor could open the modal
-          and be told the gallery was closed — it is open, they are signed out,
-          and nothing said so. */}
+        and be told the gallery was closed — it is open, they are signed out,
+        and nothing said so. */}
       {visibility.open && !isOwner && (
         <LoginRedirect reason="perform-action">
           <Button
@@ -472,9 +521,9 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
       )}
 
       {/* Derived from the owner's actual share rather than asserting one. The
-          split is operator-tunable at runtime, so "all proceeds" compiled into
-          a string is a claim about money that can stop being true without
-          anyone touching this file. It says "all" only when it is all. */}
+        split is operator-tunable at runtime, so "all proceeds" compiled into
+        a string is a claim about money that can stop being true without
+        anyone touching this file. It says "all" only when it is all. */}
       {visibility.open && !isOwner && visibility.ownerUsername && (
         <Text size="xs" ta="center" c="dimmed" mt={-4}>
           {visibility.ownerShare >= 1
@@ -484,7 +533,7 @@ export function RemixGalleryCard({ imageId }: { imageId: number }) {
               }`}
         </Text>
       )}
-    </Card>
+    </>
   );
 }
 
