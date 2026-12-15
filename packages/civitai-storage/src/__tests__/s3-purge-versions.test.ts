@@ -114,10 +114,8 @@ describe('deleteEveryVersion', () => {
     );
     const down = new Error('down');
     const client = {
-      send: (command: unknown, options?: unknown) =>
-        command instanceof DeleteObjectCommand
-          ? Promise.reject(down)
-          : bucket.send(command as never, options as never),
+      send: (command: unknown) =>
+        command instanceof DeleteObjectCommand ? Promise.reject(down) : bucket.send(command),
     };
     await expect(deleteEveryVersion({ client, bucket: 'b', key: KEY })).resolves.toEqual({
       error: down,

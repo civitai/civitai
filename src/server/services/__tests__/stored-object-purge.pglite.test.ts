@@ -103,8 +103,8 @@ let r2: ReturnType<typeof fakeR2>;
 const B2 = () => getUploadBucket('b2');
 const SETTLED = 'civitai-prod-settled';
 const DELIVERY = 'civitai-delivery-worker-prod';
-// Not a url the parser can place, so only the resolver's answer says where the object is.
-const URL_WITHOUT_PLACE = 'not-a-url';
+// An allowlisted address that holds nothing, so the resolver's answer says where the object is.
+const URL_WITHOUT_PLACE = 'https://civitai-delivery-worker-prod.r2.test/recorded/abc.zip';
 const SETTLED_URL = `https://${SETTLED}.r2.test/abc.zip`;
 
 const resolverHas = (
@@ -683,6 +683,20 @@ describe('processDeletedFiles', () => {
     expect(await fileRow(1)).toBeDefined();
   });
 
+  it('keeps the row and the object when the recorded address is outside the allowlist', async () => {
+    await h.pg.query('UPDATE "ModelFile" SET url = $1 WHERE id = 1', [
+      'https://orchestration.example.test/v2/abc.zip',
+    ]);
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
+    b2.putVersion('abc.zip');
+
+    const state = await run();
+
+    expect(state.counts).toEqual({ 'marked:not-allowed': 1 });
+    expect(await fileRow(1)).toBeDefined();
+    expect(b2.entriesFor('abc.zip')).toHaveLength(1);
+  });
+
   it('keeps a purged-flagged row the resolver has no record of, for a person', async () => {
     await h.pg.query('UPDATE "ModelFile" SET "dataPurged" = true WHERE id = 1');
 
@@ -761,7 +775,7 @@ describe('processDeletedFiles', () => {
       counts: { purged: 2, 'marked:shared': 1 },
       needsPerson: [7, 9],
       needsLocateOverdue: 3,
-    } as Parameters<typeof alertText>[0]);
+    });
 
     expect(text).toBe(
       [
@@ -779,7 +793,7 @@ describe('processDeletedFiles', () => {
       counts: { 'marked:object-not-found': 1200 },
       needsPerson: ids,
       needsLocateOverdue: 0,
-    } as Parameters<typeof alertText>[0]);
+    });
 
     expect(text.length).toBeLessThanOrEqual(4096);
     expect(text).toContain('marked:object-not-found: 1200');

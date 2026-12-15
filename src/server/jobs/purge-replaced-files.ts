@@ -380,7 +380,11 @@ export async function processDeletedFiles({
 // Discord rejects an embed description over 4096 characters, and with it the whole alert.
 const NEEDS_PERSON_LISTED = 50;
 
-export function alertText({ counts, needsPerson, needsLocateOverdue }: RunState) {
+export function alertText({
+  counts,
+  needsPerson,
+  needsLocateOverdue,
+}: Pick<RunState, 'counts' | 'needsPerson' | 'needsLocateOverdue'>) {
   const lines = Object.entries(counts)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([key, n]) => `${key}: ${n}`);

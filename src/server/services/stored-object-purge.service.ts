@@ -293,6 +293,8 @@ export async function purgeStoredObject({
     return { outcome: 'already-gone', locate: 'none' };
   }
   const object = locatedObject(located);
+  // A recorded address the delete allowlist cannot place may hold a copy nobody would be told of.
+  if (!resolveModelFileDeleteTarget(url).ok) return { outcome: 'marked', reason: 'not-allowed' };
   // The resolver keeps no bucket for an R2 key, and the buckets it may be in are not all known.
   if (object && !object.bucket) return { outcome: 'marked', reason: 'bucket-unknown' };
   const places = candidatesFor(url, object);
