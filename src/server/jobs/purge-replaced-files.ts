@@ -312,7 +312,7 @@ async function confirmDeletedRows(state: RunState) {
       : !entered
       ? 'not-allowed'
       : await confirmPlacesEmpty(row.url, entered, object);
-    if (check !== 'empty') {
+    if (check !== 'empty' || !located) {
       count(state, `confirm:${check}`);
       await noteConfirm(row.id, check);
       continue;
