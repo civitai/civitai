@@ -183,11 +183,13 @@ export const getRequestForms = createTtlMemo(async (): Promise<RequestForm[]> =>
     const form = formSchema.safeParse(d);
     if (form.success) forms.push(form.data);
     else
-      logToAxiom({
-        type: 'error',
-        name: 'takedown-request-form-skipped',
-        payload: { processKey: (d as { key?: unknown } | null)?.key },
-      });
+      logToAxiom(
+        {
+          type: 'error',
+          name: 'takedown-request-form-skipped',
+          payload: { processKey: (d as { key?: unknown } | null)?.key },
+        }
+      );
   }
   return forms;
 }, 60_000);

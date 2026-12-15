@@ -58,15 +58,15 @@ type Definition<S extends z.ZodType, E extends RequestEvent> = {
   handler: (input: z.output<S>, event: E) => unknown;
 };
 
-// Path params win over query, which wins over the body: the path names the resource, so a body field
-// that disagrees with it is a caller mistake rather than an override. Query and path values are always
-// STRINGS — schemas reading them need `z.coerce`.
 async function readBody(event: RequestEvent): Promise<Uint8Array> {
   const hasBody = event.request.method !== 'GET' && event.request.method !== 'HEAD';
   if (!hasBody || event.request.headers.get('content-length') === '0') return new Uint8Array();
   return new Uint8Array(await event.request.arrayBuffer());
 }
 
+// Path params win over query, which wins over the body: the path names the resource, so a body field
+// that disagrees with it is a caller mistake rather than an override. Query and path values are always
+// STRINGS — schemas reading them need `z.coerce`.
 function collectInput(event: RequestEvent, raw: Uint8Array): Record<string, unknown> {
   let body: unknown;
   try {
