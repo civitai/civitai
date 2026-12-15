@@ -28,7 +28,7 @@ export function TreeFarmSkyArt({
         src={SKY_ART[band][art]}
         width={width}
         className={clsx(layer, className)}
-        fetchPriority="high"
+        priority
         alt=""
       />
     );
