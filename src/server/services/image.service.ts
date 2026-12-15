@@ -103,7 +103,9 @@ import {
   hasBlockMarkerSql,
   imageNotRestrictedSql,
   imageRestrictedSql,
+  imageHasMetaSql,
   imageReviewedSql,
+  ownerTabImageSql,
   isMinorMatureImage,
   keepPermanentScanFailureSql,
   notHeldForReviewSql,
@@ -3158,6 +3160,11 @@ const getAllImagesUncaptured = async (
      * ownership or MANAGE permission in the query.
      */
     reviewCollectionId?: number;
+    /**
+     * The owner's own media tab (`isOwnMediaTabRead`): their held, `acceptableMinor`, unrated and
+     * still-scanning images show. Server-set only, and lifts nothing without the owner's view.
+     */
+    ownerSeesHeld?: boolean;
   }
 ) => {
   // Fail loud rather than serve unfiltered. This path has no way to express a
@@ -3416,11 +3423,7 @@ const getAllImagesUncaptured = async (
   if (songsHidden) AND.push(songsHidden);
 
   // [x]
-  if (include.includes('meta')) {
-    AND.push(
-      Prisma.sql`NOT (i.meta IS NULL OR jsonb_typeof(i.meta) = 'null' OR i."hideMeta" = TRUE)`
-    );
-  }
+  if (include.includes('meta')) AND.push(imageHasMetaSql());
 
   // [x]
   if (fromPlatform) {
@@ -3888,6 +3891,11 @@ const getAllImagesUncaptured = async (
     } else if (ownerId) {
       AND.push(pendingViewerImageSql({ userId: ownerId, browsingLevel, reviewCollectionId }));
     }
+  } else if (input.ownerSeesHeld && ownerId && !collectionId && !requiringMeta) {
+    isPersonalized = true; // the owner's own held images
+    AND.push(ownerTabImageSql(ownerId, browsingLevel));
+    // The feed applies `withMeta`; this read is the owner's tab in its place. Other callers never had it.
+    if (input.withMeta) AND.push(imageHasMetaSql());
   } else {
     AND.push(Prisma.sql`i."needsReview" IS NULL`);
     if (!collectionId) AND.push(Prisma.sql`i."acceptableMinor" = FALSE`);

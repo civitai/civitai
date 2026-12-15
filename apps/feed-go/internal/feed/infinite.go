@@ -908,6 +908,19 @@ func (in *InfiniteInput) dbPath() bool {
 		(in.PublishedOnly && in.UserID != 0)
 }
 
+// ReasonOwnMediaTab is the hand-back for the viewer's own media tab (ownMediaTab): the session's
+// viewer decides it, not the request alone.
+const ReasonOwnMediaTab = "infinite-own-media-tab"
+
+// ownMediaTab is isOwnMediaTabRead (src/server/schema/image.schema.ts): the viewer's own media tab in
+// Newest or Oldest order, which Node reads from Postgres with the owner's held and still-scanning
+// images. This port has no such read, so the shape falls back. viewerID is the session viewer's
+// (req.Viewer), never a key user's: a key has no owner view.
+func (in *InfiniteInput) ownMediaTab(viewerID int) bool {
+	return viewerID != 0 && in.UserID == viewerID && (in.Sort == SortNewest || in.Sort == SortOldest) &&
+		in.HubID == 0 && !in.NotPublished && !in.dbPath()
+}
+
 // withPublishedOnlyScoped is getInfiniteImagesHandler's `scopedInput`: `publishedOnly` beside a
 // `userId` that is not the viewer's own (`unhatted.userId !== user?.id`; signed out or banned, no
 // viewer, so any `userId`) is withdrawn, so it neither routes the request to Postgres nor reaches the
@@ -1417,6 +1430,9 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		user = Viewer{ID: req.KeyUser.ID, CanSeeSongs: req.KeyUser.CanSeeSongs}
 	}
 	in = in.withPublishedOnlyScoped(user.ID)
+	if req.Viewer != nil && in.ownMediaTab(req.Viewer.ID) {
+		return nil, fallback.New(ReasonOwnMediaTab)
+	}
 	now := clock.Now()
 	if d.Now != nil {
 		now = d.Now()

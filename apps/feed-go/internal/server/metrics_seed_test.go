@@ -279,8 +279,9 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// (TestViewerStateFallbackReasonsAreSeeded); and the flag-state serve series, generationDataRequiresLogin's
 	// and imageHotSort's (TestFlagStateFallbackReasonsAreSeeded).
 	// The last 3: model-associated's shadow hand-backs (AssociatedShadowReasons).
-	// The viewer-state 1 + 2: model.getAll's pending hold, model-associated's API key and session.
-	const want = 24*5 + 7*3 + 4*3 + 425 + 2 + 1 + 2 + 8 + 3
+	// The viewer-state 1 + 2 + 1: model.getAll's pending hold, model-associated's API key and session,
+	// image.getInfinite's own media tab.
+	const want = 24*5 + 7*3 + 4*3 + 425 + 2 + 1 + 2 + 1 + 8 + 3
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -619,6 +620,7 @@ var wantKeyStateFallbackReasons = map[string][]string{
 var wantViewerStateFallbackReasons = map[string][]string{
 	EndpointModelGetAll: {"model-getall-pending-held"},
 	EndpointAssociated:  {"model-assoc-api-key", "model-associated-signed-in"},
+	EndpointInfinite:    {"infinite-own-media-tab"},
 }
 
 // The viewer-state reasons exist at 0 for mode serve on their own route only, are modelfeed's own

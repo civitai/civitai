@@ -1132,6 +1132,8 @@ var viewerStateFallbackReasons = map[string][]string{
 	// model.getAssociatedResourcesCardData: the resolved session is an API key's user, or, with
 	// FEED_GO_SERVE_ASSOCIATED_SIGNED_IN off, any session (associated.go).
 	EndpointAssociated: {ReasonAssociatedAPIKey, ReasonAssociatedSignedIn},
+	// image.getInfinite: the session viewer's own media tab in Newest or Oldest order (infinite.go).
+	EndpointInfinite: {feed.ReasonOwnMediaTab},
 }
 
 // flagStateFallbackReasons are, per public route, the hand-back reasons seeded at 0 for mode serve
