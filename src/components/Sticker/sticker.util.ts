@@ -23,7 +23,7 @@ import type { DraftPurchase } from '~/store/sticker-placement-draft.store';
  */
 export function stickerPurchaseTerms(data: unknown) {
   // An ornament has no `uses` either, but it is not "unlimited": it recharges for 24 hours after each hang.
-  if (isOrnamentData(data)) return { usesLabel: '1 hang a day', extraUseLabel: null };
+  if (isOrnamentData(data)) return { usesLabel: '1 hang per 24 hours', extraUseLabel: null };
   const uses = stickerUsesFromCosmeticData(data);
   const pricePerUse = stickerPricePerUseFromCosmeticData(data);
 
