@@ -71,6 +71,9 @@ export const updateCommentV3Schema = z.object({ id: z.number().int().positive(),
 
 export type CommentV3IdInput = z.infer<typeof commentV3IdSchema>;
 export const commentV3IdSchema = z.object({ id: z.number().int().positive() });
+// `hidden` is the state the caller saw the button for; omitted, it flips the stored one.
+export type CommentV3HideInput = z.infer<typeof commentV3HideSchema>;
+export const commentV3HideSchema = commentV3IdSchema.extend({ hidden: z.boolean().optional() });
 
 export type GetTimedCommentsInput = z.infer<typeof getTimedCommentsSchema>;
 export const getTimedCommentsSchema = z.object({ imageId: z.number().int().positive() });
