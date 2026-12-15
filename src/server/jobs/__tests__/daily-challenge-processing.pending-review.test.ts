@@ -238,7 +238,9 @@ describe('reviewEntries — an entrant who blocked the judge', () => {
       ([event]) => (event as { name?: string }).name === 'daily-challenge-review-dropped'
     );
 
-  it('keeps the score and placement, posts nothing, and does not retry the review', async () => {
+  // That a block yields 'blocked' rather than a throw is pinned in judge-comment.test.ts; this pins
+  // what the job does with it.
+  it('treats a blocked comment as a finished review: scored, placed, no reaction', async () => {
     tick({ pendingReview: { '7': MAX_PENDING_REVIEW_ATTEMPTS - 1 }, pending: [entry(7)] });
     mockGenerateReview.mockResolvedValue(review);
     mockWriteJudgeComment.mockResolvedValue('blocked');
