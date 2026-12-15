@@ -185,7 +185,7 @@ const {
   plantPrivateTree,
   refundPrivatePlants,
 } = await import('~/server/events/tree-farm/private-tree.service');
-const { getMyPrivateTrees, getPrivateTree } = await import(
+const { getMyPrivateTrees, getPrivateTree, getProfileTree } = await import(
   '~/server/events/tree-farm/private-tree.read'
 );
 const {
@@ -222,7 +222,8 @@ const PREREQUISITES = `
   );
   CREATE TABLE "User" (
     id INTEGER PRIMARY KEY, "bannedAt" TIMESTAMP(3), "deletedAt" TIMESTAMP(3),
-    flags INTEGER NOT NULL DEFAULT 0, meta JSONB NOT NULL DEFAULT '{}', muted BOOLEAN DEFAULT false
+    flags INTEGER NOT NULL DEFAULT 0, meta JSONB NOT NULL DEFAULT '{}', muted BOOLEAN DEFAULT false,
+    settings JSONB NOT NULL DEFAULT '{}'
   );
   CREATE TABLE "Cosmetic" (
     id INTEGER PRIMARY KEY, "createdById" INTEGER, data JSONB, flags INTEGER NOT NULL DEFAULT 0,
@@ -259,6 +260,7 @@ const PREREQUISITES = `
     "metricAttempts" INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
+  CREATE TABLE "UserProfile" ("userId" INTEGER PRIMARY KEY, "profileSectionsSettings" JSONB NOT NULL DEFAULT '[]');
 `;
 
 const OFFICIAL = constants.system.officialUserId;
@@ -308,7 +310,8 @@ beforeEach(async () => {
   ledger.reset();
   __clearTuningMemosForTests();
   await h.pg.exec(
-    `TRUNCATE "EventTree", "EventTreeMember", "Placement", "Image", "Post", "CollectionItem", "KeyValue"
+    `TRUNCATE "EventTree", "EventTreeMember", "Placement", "Image", "Post", "CollectionItem", "KeyValue",
+       "UserProfile"
      RESTART IDENTITY CASCADE`
   );
 });
@@ -351,8 +354,14 @@ const privateTree = (status: string, opts?: Parameters<typeof tree>[1]) =>
     opts
   );
 
-const hang = (placerId: number, imageId: number) =>
-  placeOrnament({ placerId, imageId, data: { ...pose, cosmeticId: ORNAMENT }, hasTrack: false });
+const hang = (placerId: number, imageId: number, profileTreeOn = true) =>
+  placeOrnament({
+    placerId,
+    imageId,
+    data: { ...pose, cosmeticId: ORNAMENT },
+    hasTrack: false,
+    profileTreeOn,
+  });
 
 async function readyTrees(n: number) {
   await h.pg.query(
@@ -403,6 +412,102 @@ describe('hanging on a private tree (check 1)', () => {
 
   it('refuses a removed member', async () => {
     const { id, imageId } = await privateTree('private_open');
+    await h.pg.exec(
+      `INSERT INTO "EventTreeMember" ("treeId", "userId", "removedAt") VALUES (${id}, ${FRIEND}, now())`
+    );
+    await expect(hang(FRIEND, imageId)).rejects.toThrow('Only friends invited');
+    await h.recover();
+  });
+});
+
+describe("hanging on a tree shown on its planter's profile", () => {
+  const showOnProfile = (on: boolean) =>
+    h.pg.exec(
+      `INSERT INTO "UserProfile" ("userId", "profileSectionsSettings")
+       VALUES (${SPONSOR}, '[{"key": "recent", "enabled": true}, {"key": "holiday", "enabled": ${on}}]')`
+    );
+  const planted = (imageId: number) => privateTree('private_open', { imageId });
+
+  it('lets anyone hang on the shown tree', async () => {
+    const { imageId } = await planted(1000);
+    await showOnProfile(true);
+    await expect(hang(STRANGER, imageId)).resolves.toMatchObject({ status: 'approved' });
+  });
+
+  it('refuses with the section off, or the flag off', async () => {
+    const { imageId } = await planted(1000);
+    await showOnProfile(false);
+    await expect(hang(STRANGER, imageId)).rejects.toThrow('Only friends invited');
+    await h.recover();
+
+    await h.pg.exec(`TRUNCATE "UserProfile"`);
+    await showOnProfile(true);
+    await expect(hang(STRANGER, imageId, false)).rejects.toThrow('Only friends invited');
+    await h.recover();
+  });
+
+  it('refuses on a banned planter’s tree', async () => {
+    const { imageId } = await planted(1000);
+    await showOnProfile(true);
+    await h.pg.exec(`UPDATE "User" SET "bannedAt" = now() WHERE id = ${SPONSOR}`);
+    try {
+      await expect(hang(STRANGER, imageId)).rejects.toThrow('Only friends invited');
+      await h.recover();
+    } finally {
+      await h.pg.exec(`UPDATE "User" SET "bannedAt" = NULL WHERE id = ${SPONSOR}`);
+    }
+  });
+
+  // A participation ban keeps a user out of the event, so their profile tree takes no strangers.
+  it('refuses on a participation-banned planter’s tree', async () => {
+    const { imageId } = await planted(1000);
+    await showOnProfile(true);
+    await h.pg.exec(
+      `UPDATE "User" SET meta = '{"contestBanDetails": {"bannedAt": "2026-12-01T00:00:00Z"}}' WHERE id = ${SPONSOR}`
+    );
+    try {
+      await expect(hang(STRANGER, imageId)).rejects.toThrow('Only friends invited');
+      await h.recover();
+    } finally {
+      await h.pg.exec(`UPDATE "User" SET meta = '{}' WHERE id = ${SPONSOR}`);
+    }
+  });
+
+  it('shows the tree on the profile only while the section is on and the planter in standing', async () => {
+    const { id } = await planted(1000);
+    const shown = async () => (await getProfileTree(SPONSOR))?.tree?.treeId ?? null;
+    const asPlanter = async (set: string, reset: string) => {
+      await h.pg.exec(`UPDATE "User" SET ${set} WHERE id = ${SPONSOR}`);
+      try {
+        return await shown();
+      } finally {
+        await h.pg.exec(`UPDATE "User" SET ${reset} WHERE id = ${SPONSOR}`);
+      }
+    };
+
+    expect(await shown()).toBeNull();
+    await showOnProfile(false);
+    expect(await shown()).toBeNull();
+    await h.pg.exec(`TRUNCATE "UserProfile"`);
+    await showOnProfile(true);
+    expect(await shown()).toBe(id);
+
+    expect(await asPlanter(`"bannedAt" = now()`, `"bannedAt" = NULL`)).toBeNull();
+    expect(await asPlanter(`"deletedAt" = now()`, `"deletedAt" = NULL`)).toBeNull();
+    expect(
+      await asPlanter(
+        `meta = '{"contestBanDetails": {"bannedAt": "2026-12-01T00:00:00Z"}}'`,
+        `meta = '{}'`
+      )
+    ).toBeNull();
+
+    await h.pg.exec(`UPDATE "EventTree" SET status = 'ready' WHERE id = ${id}`);
+    expect(await shown()).toBeNull();
+  });
+
+  it('refuses a friend the planter removed', async () => {
+    const { id, imageId } = await planted(1000);
+    await showOnProfile(true);
     await h.pg.exec(
       `INSERT INTO "EventTreeMember" ("treeId", "userId", "removedAt") VALUES (${id}, ${FRIEND}, now())`
     );

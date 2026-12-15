@@ -73,6 +73,7 @@ const SCHEMA = `
     "acceptableMinor" BOOLEAN NOT NULL DEFAULT false,
     "modelRestricted" BOOLEAN NOT NULL DEFAULT false
   );
+  CREATE TABLE "UserProfile" ("userId" INTEGER PRIMARY KEY, "profileSectionsSettings" JSONB NOT NULL DEFAULT '[]');
   CREATE TABLE "UserEngagement" ("userId" INTEGER NOT NULL, "targetUserId" INTEGER NOT NULL, type TEXT NOT NULL);
   CREATE TABLE "PlacementSuspension" (
     "userId" INTEGER PRIMARY KEY, reason TEXT, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(),
@@ -131,7 +132,8 @@ beforeEach(async () => {
   );
 
   await h.pg.exec(
-    `TRUNCATE "EventTreeMember", "EventTree", "Placement", "Image", "User", "Cosmetic", "UserCosmetic" RESTART IDENTITY`
+    `TRUNCATE "EventTreeMember", "EventTree", "Placement", "Image", "User", "Cosmetic", "UserCosmetic",
+       "UserProfile" RESTART IDENTITY`
   );
   await h.pg.exec(`INSERT INTO "User" (id) VALUES (${PLAYER})`);
   await h.pg.exec(`INSERT INTO "Image" (id) VALUES (${TREE_IMAGE}), (${OTHER_IMAGE})`);
@@ -195,6 +197,36 @@ describe('hanging an ornament with the sticker flags off', () => {
     testerFlag.reset({ testers: [] });
     await expect(hang(ORNAMENT)).rejects.toThrow('The Tree Farm is closed');
     expect(await placements()).toBe(0);
+  });
+});
+
+describe("hanging on a stranger's profile tree follows the placer's own flag", () => {
+  const SPONSOR = 77;
+  const PROFILE_TREE_IMAGE = 3000;
+  const hangOnProfileTree = (treeFarm2026Profile: boolean) =>
+    placementCaller({
+      features: { stickers: false, stickerPlacement: false, treeFarm2026Profile },
+    }).createSticker({ imageId: PROFILE_TREE_IMAGE, data: { ...pose, cosmeticId: ORNAMENT } });
+
+  beforeEach(async () => {
+    await h.pg.exec(`
+      INSERT INTO "User" (id) VALUES (${SPONSOR});
+      INSERT INTO "Image" (id) VALUES (${PROFILE_TREE_IMAGE});
+      INSERT INTO "EventTree" (event, kind, status, recipe, "imageId", "sponsorId", "inviteCode")
+        VALUES ('${EVENT}', 'private', 'private_open', 'test', ${PROFILE_TREE_IMAGE}, ${SPONSOR}, 'CODE1');
+      INSERT INTO "UserProfile" ("userId", "profileSectionsSettings")
+        VALUES (${SPONSOR}, '[{"key": "holiday", "enabled": true}]');
+    `);
+  });
+
+  it('refuses a placer whose flag is off', async () => {
+    await expect(hangOnProfileTree(false)).rejects.toThrow('Only friends invited');
+    expect(await placements()).toBe(0);
+  });
+
+  it('lets a placer whose flag is on hang', async () => {
+    await hangOnProfileTree(true);
+    expect(await placements()).toBe(1);
   });
 });
 

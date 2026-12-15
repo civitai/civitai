@@ -3,9 +3,11 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import { servableProfilePictureSql } from '~/server/services/profile-picture.sql';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { TREE_CAPACITY, TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
-import { treeImagePasses } from './line.service';
+import { getMyTreeFarmRanks, getOwnedOrnaments, getShowcaseOrnaments } from './boards.service';
+import { liveLineTopic, treeImagePasses } from './line.service';
 import { ornamentOnImageSql } from './ornament-row';
 import { PRIVATE_STATUSES, PRIVATE_TREE_MEMBER_CAP } from './private-tree.service';
+import { profileTreeIdSql, profileTreeOnSql } from './profile-tree';
 import { shipsAt } from './tree-farm.service';
 import { getLoadInMs } from './tuning';
 
@@ -125,6 +127,36 @@ export async function getMyPrivateTrees({ viewerId }: { viewerId: number }) {
   );
   // A tree whose image moderation has pulled is left out until it is back.
   return trees.flatMap(({ tree, ...rest }) => (tree ? [{ ...rest, tree }] : []));
+}
+
+/**
+ * A player's profile tree, all their ornaments (showcase pick first) and their board counts, or
+ * null when profileTreeOnSql fails or no tree is open or full. Counts are 0 off the roster.
+ */
+export async function getProfileTree(ownerId: number) {
+  const [row] = await dbRead.$queryRaw<PrivateTreeRow[]>`
+    ${privateTreeSelect}
+    WHERE t.id = (${profileTreeIdSql(ownerId)}) AND ${profileTreeOnSql(ownerId)}
+  `;
+  if (!row) return null;
+  const shelves = getOwnedOrnaments([ownerId]);
+  const [tree, shelf, showcase, ranks, liveTopic] = await Promise.all([
+    getLoadInMs().then((loadInMs) => lineShape(row, loadInMs)),
+    shelves.then((s) => s.get(ownerId) ?? []),
+    getShowcaseOrnaments([ownerId], shelves).then((s) => s.get(ownerId)),
+    getMyTreeFarmRanks(ownerId),
+    liveLineTopic(),
+  ]);
+  if (!tree) return null;
+  return {
+    tree,
+    ornaments: showcase
+      ? [showcase, ...shelf.filter((o) => o.cosmeticId !== showcase.cosmeticId)]
+      : shelf,
+    ornamentsHung: ranks.ornaments.count,
+    treesHelpedShip: ranks.trees.count,
+    liveTopic,
+  };
 }
 
 type PrivateTreeInviteRow = {
