@@ -26,7 +26,9 @@ export function normalizeSelection<R extends Record<string, unknown>>(
  * mid-deploy, and on stored params and presets it reads after a rollback. `normalizeSelection`
  * drops it again.
  */
-export function withLegacyEcosystem<T extends Record<string, unknown>>(values: T): T {
+export function withLegacyEcosystem<T extends Record<string, unknown>>(
+  values: T
+): T & { ecosystem?: string } {
   const baseModel = typeof values.baseModel === 'string' ? values.baseModel : undefined;
   const ecosystem = baseModel && legacyEcosystemsOf([baseModel])[0];
   return ecosystem ? { ...values, ecosystem } : values;
