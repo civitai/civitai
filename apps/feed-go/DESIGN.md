@@ -1253,11 +1253,13 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
   `__proto__` / `prototype` / `constructor`. The app's own
   answer, **measured** 2026-12-01 on the production app (`user.getCreator`, a procedure this service
   does not serve, unbatched GET, accepted origin): **400 `BAD_REQUEST`** for not JSON, `null`, a number,
-  a boolean, an object with no `json` key, `{"json":null}` and a `__proto__` path; **500** only for a
-  `json` that is a primitive (measured for a number and a string: `applyDomainFeature` writes to it). Answered 400
-  here (operator decision 2026-12-01: "400, Go's message"), so on the measured shapes only the message
-  differs from the app, except for a primitive `json` (and where the app's 403 or 429 comes first, below),
-  where the status does too. (This section once said the app answers
+  a boolean, an object with no `json` key, `{"json":null}` and a `__proto__` path; **500** then for a
+  `json` that is a primitive (measured for a number and a string: `applyDomainFeature` wrote to it).
+  Since civitai #12664 `applyDomainFeature` caps a copy of a plain-object input and leaves anything
+  else alone, so a primitive `json` reaches the schema too and the app answers it 400 (read from the
+  code, not re-measured). Answered 400 here (operator decision 2026-12-01: "400, Go's message"), so on
+  these shapes only the message differs from the app, except where the app's 403 or 429 comes first,
+  below. (This section once said the app answers
   all of these 500, from a reading of tRPC's `getInputs`; the measurement refutes it, and what turns the
   transformer's throw into BAD_REQUEST on the app's path is not identified here.) A top-level string or array (either may be a devalue payload the app serves), every meta
   or annotation shape not modelled (the app may apply it), a batch, and an input Go's query parser

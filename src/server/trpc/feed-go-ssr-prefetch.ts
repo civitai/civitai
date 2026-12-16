@@ -215,8 +215,6 @@ export type PrefetchQueryArgs<TInput> = {
    * resolver without asking (`skipped_viewer`), as feed-go would only hand it back.
    */
   viewerServed?: boolean;
-  /** Runs on a served answer, before it is seeded. Never runs when Node's resolver does. */
-  onServed?: () => void;
   /** The page's helpers' query client, where `dehydrateSsgState` reads the query. */
   queryClient: { prefetchQuery(options: never): Promise<void> };
   helper: SsrQueryHelper;
@@ -438,7 +436,6 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
     pageHeaders,
     assertViewer,
     viewerServed,
-    onServed,
     queryClient,
     helper,
     req,
@@ -502,10 +499,7 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
         inFlight--;
       }
       note(answer.outcome, 'reason' in answer ? answer.reason : undefined);
-      if (answer.outcome === 'served') {
-        onServed?.();
-        return answer.value;
-      }
+      if (answer.outcome === 'served') return answer.value;
       return node(context);
     };
 
@@ -553,7 +547,6 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
       procedure: 'image.getGenerationData',
       assertViewer: true,
       viewerServed: !!user && !user.isModerator,
-      onServed: args.onServed,
       queryClient: args.ssg.queryClient,
       helper: args.ssg.image.getGenerationData,
       req: args.req,
@@ -692,8 +685,6 @@ export type PrefetchGenerationDataArgs<TInput> = {
   req: SsrPrefetchRequest;
   session?: Pick<Session, 'user'> | null;
   input: TInput;
-  /** PrefetchQueryArgs.onServed. */
-  onServed?: () => void;
 };
 
 /**

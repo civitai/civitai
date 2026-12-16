@@ -104,8 +104,8 @@ below. The feed controls (audience, sort, filters) stay in the sub-navigation.
 - The seed also renders the page unseeded (never failing it) for a request carrying an
   `Authorization` header (an API key's scope is not on the request `_app` hands the helpers), when
   the level the client will ask with is not the one the server would serve (a non-moderator's saved
-  Blocked bit, a level over the domain's cap: the shelves would hold rows the client's level never
-  asked for), past
+  Blocked bit, a level over the domain's cap; conservative, since the seed would hold the same capped
+  rows the client's fetch returns), past
   `MODELS_LANDING_SEED_TIMEOUT_MS` (300 ms), or on any failure. The client's level is computed from
   what `_app` hands the client, with the same `sessionBrowsingPreference` the session provider uses.
 - Each prefetch is dehydrated under exactly the input the client asks with. The domain-cap

@@ -78,8 +78,9 @@ async function defaultDeps(): Promise<ModelsLandingSeedDeps> {
  *   bootstrap, which does not record the key's credential on this request, so the helpers would
  *   serve it with full scope;
  * - when the client's browsing level is not the one the server would serve (a saved level with a bit
- *   the viewer may not use, or over the domain's cap): the shelves would hold rows for a level the
- *   client never asked for;
+ *   the viewer may not use, or over the domain's cap). Conservative: the seed would hold the same
+ *   capped rows the client's own fetch returns, but the page renders unseeded rather than seeding
+ *   under a level the request did not name;
  * - past `timeoutMs` (`withTimeoutFallback`: the seed keeps running, a late failure is swallowed),
  *   or on any failure.
  */
@@ -100,7 +101,8 @@ export async function seedModelsLandingForRender(
       verifiedBot,
       canViewNsfw: !!features.canViewNsfw,
     });
-    // What the procedure's middleware makes of it (applied to a copy, as the middleware does).
+    // The level the procedure would serve (on a copy, as the middleware applies it). A difference
+    // only means the request named another level; declining then is a conservative choice.
     const served = { browsingLevel };
     applyDomainBrowsingLevels(served, { user, features, req: req as never });
     if (served.browsingLevel !== browsingLevel) return null;
