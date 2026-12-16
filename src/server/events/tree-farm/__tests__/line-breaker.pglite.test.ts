@@ -56,9 +56,9 @@ describe('the generation breaker', () => {
     expect(alerted('breaker')).toBe(true);
   });
 
-  // Decision (hq:line_breaker_scan_ab9k): a scan rating a tree above PG is not an orchestrator
-  // outage. Counting it paused generation and drained the buffer 5 times in 3 days. If you are about
-  // to count gate failures again, read that task first.
+  // Deliberate: a scan rating a tree above PG is not an orchestrator outage. Counting it paused
+  // generation and drained the buffer five times in three days of the 2026 event. Counting gate
+  // failures again brings that back; the gateFailures alert is the signal for them instead.
   it('does not count scan-gate failures', async () => {
     await failMany(14, 'gate: Scanned/2');
     await failMany(4, 'collect: timeout');
