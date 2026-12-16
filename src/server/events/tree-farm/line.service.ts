@@ -73,6 +73,7 @@ export const lockTreePublish = (
 const keys = {
   breaker: `${EVENT}:line:breaker`,
   breakerFailures: `${EVENT}:line:breaker-failures`,
+  gateFailures: `${EVENT}:line:gate-failures`,
   heartbeat: `${EVENT}:line:heartbeat`,
   alert: (type: string) => `${EVENT}:line:alert:${type}`,
   freshTrees: `${EVENT}:line:fresh-trees`,
@@ -196,11 +197,11 @@ export function collectFailReason(image: { ingestion: string; nsfwLevel: number 
 }
 
 /**
- * Non-gate failures in the last hour, counted by when each tree failed: a stale scan or stuck
- * workflow fails only once the tree is over an hour old. A Redis error counts 0 and alerts.
+ * Failures in the last hour, counted by when each tree failed: a stale scan, stuck workflow or gate
+ * on the line fails a tree that is usually over an hour old. A Redis error counts 0 and alerts.
  */
-async function breakerFailuresLastHour(id: number) {
-  const key = keys.breakerFailures as never;
+async function failuresLastHour(window: 'breakerFailures' | 'gateFailures', id: number) {
+  const key = keys[window] as never;
   const now = Date.now();
   try {
     await redis.zAdd(key, { score: now, value: String(id) });
@@ -225,20 +226,16 @@ export async function failTree(id: number, reason: string) {
   `;
   if (!failed) return;
   if (!reason.startsWith('gate')) {
-    const n = await breakerFailuresLastHour(id);
+    const n = await failuresLastHour('breakerFailures', id);
     if (n >= BREAKER_FAILURES) {
       await redis.set(keys.breaker as never, '1', { EX: BREAKER_PAUSE_S });
       await alert('breaker', { failedLastHour: n, lastReason: reason });
     }
     return;
   }
-  const [recent] = await dbWrite.$queryRaw<{ gate: number }[]>`
-    SELECT COUNT(*)::int AS gate FROM "EventTree"
-    WHERE event = ${EVENT} AND status = 'failed' AND "failReason" LIKE 'gate%'
-      AND "createdAt" > now() - interval '1 hour'
-  `;
-  if ((recent?.gate ?? 0) >= GATE_ALERT_FAILURES)
-    await alert('gateFailures', { gateFailedLastHour: recent?.gate, lastReason: reason });
+  const gate = await failuresLastHour('gateFailures', id);
+  if (gate >= GATE_ALERT_FAILURES)
+    await alert('gateFailures', { gateFailedLastHour: gate, lastReason: reason });
 }
 
 /** Turns finished workflows into draft posts, and scanned drafts into ready trees. */

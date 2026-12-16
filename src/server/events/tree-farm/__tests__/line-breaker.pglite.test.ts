@@ -16,8 +16,13 @@ const SCHEMA = `
 `;
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
-const failures = new Map<string, number>();
+/** The Redis sorted sets, by key: member -> score (ms). */
+const windows = new Map<string, Map<string, number>>();
+const BREAKER_KEY = `${EVENT}:line:breaker-failures`;
+const breakerWindow = () => windows.get(BREAKER_KEY) ?? new Map<string, number>();
 const HOUR_MS = 60 * 60 * 1000;
+const seed = (id: string, score: number) =>
+  windows.set(BREAKER_KEY, breakerWindow().set(id, score));
 beforeAll(async () => {
   h = await startPglitePrisma(SCHEMA);
 });
@@ -31,19 +36,21 @@ beforeEach(async () => {
       (h.prisma[m] as (...a: never[]) => unknown)(...args)) as never);
   redisMock.redis.set.mockReset();
   loggingMock.logToAxiom.mockReset();
-  failures.clear();
+  windows.clear();
+  const window = (key: string) =>
+    windows.get(key) ?? windows.set(key, new Map<string, number>()).get(key)!;
   redisMock.redis.zAdd.mockImplementation(
-    (async (_k: string, e: { score: number; value: string }) =>
-      void failures.set(e.value, e.score)) as never
+    (async (k: string, e: { score: number; value: string }) =>
+      void window(k).set(e.value, e.score)) as never
   );
   redisMock.redis.zRemRangeByScore.mockImplementation((async (
-    _k: string,
+    k: string,
     _min: string,
     max: number
   ) => {
-    for (const [v, score] of failures) if (score <= max) failures.delete(v);
+    for (const [v, score] of window(k)) if (score <= max) window(k).delete(v);
   }) as never);
-  redisMock.redis.zCard.mockImplementation((async () => failures.size) as never);
+  redisMock.redis.zCard.mockImplementation((async (k: string) => window(k).size) as never);
   await h.pg.exec(`TRUNCATE "EventTree" RESTART IDENTITY`);
 });
 
@@ -95,7 +102,7 @@ describe('the generation breaker', () => {
   });
 
   it('counts the failures in the Redis window, not the failed rows', async () => {
-    for (const id of ['901', '902', '903', '904']) failures.set(id, Date.now() - 60_000);
+    for (const id of ['901', '902', '903', '904']) seed(id, Date.now() - 60_000);
     await failMany(1, 'workflow failed');
     expect(breakerSet()).toBe(true);
   });
@@ -108,7 +115,7 @@ describe('the generation breaker', () => {
   });
 
   it('drops failures from over an hour ago', async () => {
-    for (const id of ['901', '902', '903', '904']) failures.set(id, Date.now() - 2 * HOUR_MS);
+    for (const id of ['901', '902', '903', '904']) seed(id, Date.now() - 2 * HOUR_MS);
     await failMany(1, 'workflow failed');
     expect(breakerSet()).toBe(false);
   });
@@ -117,7 +124,7 @@ describe('the generation breaker', () => {
   it('counts a tree once, however often it is failed', async () => {
     await failMany(1, 'workflow failed');
     for (let i = 0; i < 4; i++) await failTree(1, 'workflow failed');
-    expect(failures.size).toBe(1);
+    expect(breakerWindow().size).toBe(1);
     expect(breakerSet()).toBe(false);
   });
 
@@ -139,6 +146,12 @@ describe('the generation breaker', () => {
   it('does not count a scanned image collect fails for its rating', async () => {
     await failMany(5, collectFailReason({ ingestion: 'Scanned', nsfwLevel: 2 }));
     expect(breakerSet()).toBe(false);
+  });
+
+  // 'gate on the line' fails a tree already shown, so one usually over an hour old.
+  it('alerts on gate failures of trees made over an hour ago', async () => {
+    await failMany(15, 'gate on the line', TWO_HOURS_AGO);
+    expect(alerted('gateFailures')).toBe(true);
   });
 
   it('alerts without pausing at fifteen scan-gate failures in an hour', async () => {
