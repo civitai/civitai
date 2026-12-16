@@ -20,19 +20,25 @@ export type ProfileLayoutSsrHelpers = SsrHiddenPreferencesHelpers & {
  * no cover, and the browser finds the cover image (often the page's largest paint) only after
  * hydration. No `ssg` (a client-side navigation): nothing.
  */
-export function prefetchProfileLayoutForSsr({
-  ssg,
-  username,
-  req,
-  session,
-  features,
-}: Omit<PrefetchHiddenPreferencesArgs, 'ssg'> & {
-  ssg: ProfileLayoutSsrHelpers | undefined | null;
-  username: string;
-}) {
+export function prefetchProfileLayoutForSsr(
+  {
+    ssg,
+    username,
+    req,
+    session,
+    features,
+  }: Omit<PrefetchHiddenPreferencesArgs, 'ssg'> & {
+    ssg: ProfileLayoutSsrHelpers | undefined | null;
+    username: string;
+  },
+  // Passed in by tests, which read what the page's viewer handed it.
+  prefetchHiddenPreferences: (
+    args: PrefetchHiddenPreferencesArgs
+  ) => Promise<void> = prefetchHiddenPreferencesForSsr
+) {
   return Promise.all([
     ssg?.userProfile.get.prefetch({ username }),
     ssg?.userProfile.overview.prefetch({ username }),
-    prefetchHiddenPreferencesForSsr({ ssg, req, session, features }),
+    prefetchHiddenPreferences({ ssg, req, session, features }),
   ]);
 }
