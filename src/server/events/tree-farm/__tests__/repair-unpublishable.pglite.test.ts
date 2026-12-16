@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import { constants } from '~/server/common/constants';
 import { publishTree, repairShipped } from '~/server/events/tree-farm/line.service';
 import { TREE_FARM_2026_EVENT as EVENT } from '~/shared/constants/treefarm2026.constants';
 
@@ -182,6 +183,23 @@ describe('repairShipped and a tree it cannot publish', () => {
       published: false,
       collected: false,
       kept: null,
+    });
+  });
+
+  // A publish-time gate refusal feeds the gateFailures alert's window, after its transaction commits.
+  it('counts a tree the gate refuses at publish toward the gate alert', async () => {
+    await h.pg.query(`UPDATE "Post" SET "userId" = $1 WHERE id = $2`, [
+      constants.system.officialUserId,
+      post(NORMAL),
+    ]);
+    dbMock.dbWrite.image.findFirst.mockResolvedValue(null as never);
+
+    expect(await publishTree(NORMAL)).toBe(false);
+
+    expect((await tree(NORMAL)).status).toBe('failed');
+    expect(redisMock.redis.zAdd).toHaveBeenCalledWith(`${EVENT}:line:gate-failures`, {
+      score: expect.any(Number),
+      value: String(NORMAL),
     });
   });
 

@@ -233,6 +233,11 @@ export async function failTree(id: number, reason: string) {
     }
     return;
   }
+  await countGateFailure(id, reason);
+}
+
+/** Every gate failure feeds the gateFailures alert: failTree's, and failAtGate's once its transaction commits. */
+async function countGateFailure(id: number, reason: string) {
   const gate = await failuresLastHour('gateFailures', id);
   if (gate >= GATE_ALERT_FAILURES)
     await alert('gateFailures', { gateFailedLastHour: gate, lastReason: reason });
@@ -451,6 +456,7 @@ async function shipTree(
     await dbWrite.$transaction((tx) =>
       failAtGate(tx, { id, imageId, postId, owner }, 'gate at ship')
     );
+    await countGateFailure(id, 'gate at ship');
     return false;
   }
   await countShippedTree();
@@ -535,7 +541,7 @@ export async function publishTree(treeId: number) {
         // moderator blocked in between.
         if (!(await treeImagePasses(tree.imageId))) {
           await failAtGate(tx, { id: treeId, ...tree, owner: tree.userId }, 'gate at publish');
-          return null;
+          return { gated: true as const };
         }
         // A delete's stamp outlives its queue row when the release keeps the post hidden
         // (liftKeptHides); the publish guard no longer stops it then, so this does.
@@ -575,6 +581,10 @@ export async function publishTree(treeId: number) {
       throw error;
     });
   if (!published) return false;
+  if ('gated' in published) {
+    await countGateFailure(treeId, 'gate at publish');
+    return false;
+  }
   if ('settled' in published) {
     logToAxiom({
       name: 'treefarm.settled-unpublished',
