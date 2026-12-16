@@ -162,8 +162,13 @@ re-sent to Next too. So with feed-go missing, broken or exited the app behaves e
 without it. In dev the launcher also
 switches the client's Go-transport flags on (`FLIPT_LOCAL_OVERRIDES` gets
 `feed-go-transport=on,feed-go-transport-model-getall=on` unless you name either key yourself), so a
-signed-in gallery feed actually reaches feed-go. feed-go is read-only here (write-back off) and answers
-nothing it has not ported, so what you see is still Node's answer for everything else.
+signed-in gallery feed actually reaches feed-go. It also turns on feed-go's `model.getAll` (the
+`MODEL_FEED_VARS` in `scripts/dev-feed-go/lib.mjs`, production's switches less the ones that need a
+primary pool or API-key auth), because Node no longer computes it: without them every model listing
+answers 503. A `FEED_GO_*` you set yourself still wins. Two shapes are handed back and fail all the
+same: a text `query` (the search backend) and the signed-in Hot sort (a Flipt flag). feed-go is
+read-only here (write-back off) and answers nothing else it has not ported, so what you see is still
+Node's answer for everything else.
 
 `FEED_GO_LOCAL` (real env or `.env`) picks the mode: unset or `auto` (release binary, else
 `go build`), `source` (always build this directory: use it when changing the Go code), or `off`
