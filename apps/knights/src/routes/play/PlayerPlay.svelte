@@ -46,6 +46,7 @@
     refillCount,
     refusalNote,
     skillCheckCue,
+    SHIELD_CUE,
     type PickedItem,
   } from './optimistic';
   import { BLOCKED_ANSWER, BLOCK_REASONS, asksBlockReason, type BlockReason } from '$lib/block-reasons';
@@ -506,12 +507,12 @@
     }
   });
 
-  // A right hidden-check answer while a smite weighs on the player: a short cue that it counted toward the next heart.
   let cue = $state<string | null>(null);
   // A report's confirmation is the same note, in the quiet border rather than the gold one.
   let cueQuiet = $state(false);
   let cueTimer: ReturnType<typeof setTimeout> | undefined;
   const CUE_MS = 2500;
+  const SHIELD_CUE_MS = 4500;
   const REPORTED_NOTICE = 'Reported, thanks';
   const REPORTED_MS = 2000;
   function confirmReport() {
@@ -526,7 +527,7 @@
     cue = next;
     cueQuiet = false;
     clearTimeout(cueTimer);
-    cueTimer = setTimeout(() => (cue = null), CUE_MS);
+    cueTimer = setTimeout(() => (cue = null), next === SHIELD_CUE ? SHIELD_CUE_MS : CUE_MS);
   }
   function clearCue() {
     cue = null;

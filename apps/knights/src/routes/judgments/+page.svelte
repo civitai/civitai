@@ -89,7 +89,7 @@
         {data.filter === 'all'
           ? 'You have not judged anything yet.'
           : data.filter === 'smites'
-          ? 'No judgment has cost you a smite.'
+          ? 'No judgment has cost you a smite or a shield.'
           : 'Nothing matches this filter.'}
       </p>
     {/each}

@@ -120,7 +120,10 @@ promoted) or `inquisitor` (two agreeing moderators).
 - A wrong answer can cost the player a warning or a smite, decided when the check is graded: the first failure (a `warning`,
   `smite` or `shielded` consequence, never `close`) in `failureWindowHours` is a warning, each later one (or a severe under-rating) a smite, one check at a time,
   unless the player holds a shield: then no smite is written, one shield is spent (`spendShield`) and the vote is stored as
-  `shielded`, which still counts as an earlier failure. A `shielded`, `close` or `high` notice is calm (`isCalmNotice` in `lib/chrome.ts`). It is stored on the
+  `shielded`, which still counts as an earlier failure. A `shielded`, `close` or `high` notice is calm (`isCalmNotice` in `lib/chrome.ts`); a
+  `shielded` one also stays until dismissed, never auto-hiding, and links to the Smites filter of `/judgments` (following the link dismisses it too), which lists both
+  `smite` and `shielded` votes. The vote's own reply carries the consequence, so `/play` cues "Shield used" at once, and the shield
+  icons (rail and header) break when the count drops. The notice is stored on the
   vote (`consequence`) and shown as a notice that the player dismisses (only a notice from the current career, since `startAt`; a
   career reset leaves the old one behind) (`readHiddenNotices`, `dismissHiddenNotices`). There is one notice per check, newest
   first (at most 5), with the image's thumbnail (when still servable), the answer given and the answer the check wanted; reading

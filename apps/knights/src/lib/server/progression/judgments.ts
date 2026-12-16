@@ -66,7 +66,7 @@ export const statusOf = (verdict: string): JudgmentStatus =>
     ? 'inconclusive'
     : 'pending';
 
-/** The filter as SQL over the columns `statusOf` and `smite` read; keep them in step. */
+/** The filter as SQL over the columns `statusOf`, `smite` and `shielded` read; keep them in step. */
 function filterClause(filter: Exclude<JudgmentFilter, 'all'>) {
   switch (filter) {
     case 'pending':
@@ -78,7 +78,7 @@ function filterClause(filter: Exclude<JudgmentFilter, 'all'>) {
     case 'inconclusive':
       return sql<SqlBool>`(j."settledAt" IS NOT NULL AND j."verdict" = 'inconclusive')`;
     case 'smites':
-      return sql<SqlBool>`j."smite"`;
+      return sql<SqlBool>`(j."smite" OR j."shielded")`;
   }
 }
 
