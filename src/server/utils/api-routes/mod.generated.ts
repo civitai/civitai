@@ -46,6 +46,7 @@ export const routes: ApiRoutes = {
   'cosmetic/holdings-removed': () => import('~/server/api-routes/mod/cosmetic/holdings-removed'),
   'cosmetic/refund-box-purchase': () =>
     import('~/server/api-routes/mod/cosmetic/refund-box-purchase'),
+  'cosmetic/refund-purchase': () => import('~/server/api-routes/mod/cosmetic/refund-purchase'),
   'cosmetic/unassign': () => import('~/server/api-routes/mod/cosmetic/unassign'),
   'cosmetic/update': () => import('~/server/api-routes/mod/cosmetic/update'),
   'creator-services/deal-file-url': () =>
