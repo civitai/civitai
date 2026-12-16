@@ -39,7 +39,7 @@ export {
  * send and dropped by every write that ends the attempt). `heldSince` limits it to one sent after
  * that time. False while `IMAGE_RESCAN_RESEND_HOURS` is 0.
  */
-export const rescanInFlightSql = (alias: string, heldSince?: Date) => {
+export const rescanInFlightSql = (alias: 'i' | 'Image', heldSince?: Date) => {
   if (env.IMAGE_RESCAN_RESEND_HOURS <= 0) return Prisma.sql`FALSE`;
   const t = Prisma.raw(`"${alias}"`);
   return Prisma.sql`(${t}."ingestion" = 'Rescan'::"ImageIngestionStatus"

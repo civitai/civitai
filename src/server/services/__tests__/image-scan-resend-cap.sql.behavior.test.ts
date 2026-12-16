@@ -87,7 +87,8 @@ beforeEach(async () => {
     status: 200,
     useImageScanning: false,
   });
-  // The Prisma form of the pull, oldest first, parked rows left out.
+  // The pull as it was before the hold (oldest first, parked rows left out), so these tests
+  // can be run against the code without the fix and fail there.
   dbMock.dbRead.jobQueue.findMany.mockImplementation(
     (async ({ take }: { take: number }) =>
       (

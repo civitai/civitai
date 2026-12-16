@@ -195,7 +195,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // cap — this cron is only the retry/backfill path.
   const maxPerRun = env.IMAGE_SCANNING_MAX_PER_RUN;
 
-  // Pull from JobQueue instead of scanning Image table with partial indexes. A NULL `data` leaves
+  // Pull from JobQueue. A NULL `data` leaves
   // out the parked rows, so they never take a slot in the cap. A Rescan whose scan is still running
   // is left out too, until IMAGE_RESCAN_RESEND_HOURS after it was sent: unpulled, it is neither sent,
   // pruned, nor counted against the send cap, and a backlog of them cannot fill the pull.

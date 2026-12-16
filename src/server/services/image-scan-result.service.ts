@@ -100,7 +100,7 @@ export async function processImageScanWorkflow({
     // transient infra churn (Siglip container instability, 5xx, timeouts,
     // expiry) apart from a genuinely unscannable image. `markImageScanError`
     // stamps a `failureClass` from those signals; the `ingest-images` cron uses
-    // it to pick a retry ceiling. retryCount ALWAYS bumps (the absolute backstop).
+    // it to pick a retry ceiling. retryCount bumps on every recorded failure (the absolute backstop).
     const failedSteps = extractFailedSteps(steps);
     const failureType =
       status === 'expired' ? 'expired' : status === 'canceled' ? 'canceled' : 'workflow-failed';
@@ -152,7 +152,7 @@ export async function processImageScanWorkflow({
     parsed = parseScanSteps({ steps, workflowId });
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'Unknown error';
-    const { retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
+    const { ignored, retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
       await markImageScanError({
         workflowId,
         imageId,
@@ -161,6 +161,7 @@ export async function processImageScanWorkflow({
         failedSteps: extractFailedSteps(steps),
         reason,
       });
+    if (ignored) return;
     logToAxiom(
       {
         name: 'image-scan-result',
@@ -259,7 +260,7 @@ export async function processImageScanWorkflow({
       return;
     }
 
-    const { retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
+    const { ignored, retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
       await markImageScanError({
         workflowId,
         imageId,
@@ -268,6 +269,7 @@ export async function processImageScanWorkflow({
         failedSteps: extractFailedSteps(steps),
         reason,
       });
+    if (ignored) return;
     logToAxiom(
       {
         name: 'image-scan-result',
