@@ -200,7 +200,7 @@ export const CRUCIBLE_CLIP_LENGTH_TOLERANCE_SECONDS = 0.5;
 
 /**
  * Whether a clip may be entered. A crucible with no `maxClipSeconds` takes any length. An unknown
- * duration passes here; `submitEntry` measures such a video before a capped crucible takes it.
+ * duration passes, so a caller that must not admit one has to measure it first.
  */
 export const clipLengthAllowed = (durationSeconds: number | null, maxClipSeconds: number | null) =>
   maxClipSeconds == null ||

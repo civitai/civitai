@@ -3113,8 +3113,7 @@ export const submitEntry = async ({
     }
 
     let clipSeconds = (image.metadata as VideoMetadata | null)?.duration ?? null;
-    // Some files (fragmented MP4s among them) scan without a duration; a capped crucible measures
-    // the stored video rather than take an unknown length.
+    // Some files (fragmented MP4s among them) scan without a duration.
     if (clipSeconds == null && crucible.maxClipSeconds != null && image.type === MediaType.video) {
       clipSeconds = (await probeVideoDimensions(image.url))?.duration ?? null;
       if (clipSeconds == null) return throwBadRequestError(CLIP_LENGTH_UNKNOWN_MESSAGE);
