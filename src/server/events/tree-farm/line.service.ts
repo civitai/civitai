@@ -58,7 +58,8 @@ const BREAKER_PAUSE_S = 30 * 60;
 /** Scan-gate failures in an hour that alert. Alert only: a gated image is a rating, not an outage. */
 const GATE_ALERT_FAILURES = 15;
 const ALERT_EVERY_S = 15 * 60;
-const STUCK_AFTER_MS = 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const STUCK_AFTER_MS = HOUR_MS;
 const TERMINAL_WORKFLOW = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 /** Advisory-lock class for one tree's publish, so the job's repair and a ship cannot both add it. */
 const TREE_PUBLISH_LOCK = 0x74ee0011;
@@ -71,13 +72,20 @@ export const lockTreePublish = (
 
 const keys = {
   breaker: `${EVENT}:line:breaker`,
+  breakerFailures: `${EVENT}:line:breaker-failures`,
+  gateFailures: `${EVENT}:line:gate-failures`,
   heartbeat: `${EVENT}:line:heartbeat`,
   alert: (type: string) => `${EVENT}:line:alert:${type}`,
   freshTrees: `${EVENT}:line:fresh-trees`,
   shipOnRead: `${EVENT}:line:ship-on-read`,
 } as const;
 
-type AlertType = 'bufferLow' | 'breaker' | 'generationFailed' | 'gateFailures';
+type AlertType =
+  | 'bufferLow'
+  | 'breaker'
+  | 'breakerWindowError'
+  | 'generationFailed'
+  | 'gateFailures';
 
 /** One stable Axiom event per alert type, at most once per ALERT_EVERY_S. */
 async function alert(type: AlertType, details: Record<string, unknown>) {
@@ -189,27 +197,50 @@ export function collectFailReason(image: { ingestion: string; nsfwLevel: number 
 }
 
 /**
+ * Failures in the last hour, counted by when each tree failed: a stale scan, stuck workflow or gate
+ * on the line fails a tree that is usually over an hour old. A Redis error counts 0 and alerts.
+ */
+async function failuresLastHour(window: 'breakerFailures' | 'gateFailures', id: number) {
+  const key = keys[window] as never;
+  const now = Date.now();
+  try {
+    await redis.zAdd(key, { score: now, value: String(id) });
+    await redis.zRemRangeByScore(key, '-inf', now - HOUR_MS);
+    await redis.expire(key, HOUR_MS / 1000);
+    return Number(await redis.zCard(key));
+  } catch (error) {
+    await alert('breakerWindowError', { error: String(error) });
+    return 0;
+  }
+}
+
+/**
  * Fails a tree. Every failure but a `gate…` one (the scan rated the image above PG) counts toward
  * the breaker; a rating is not an outage, so gate failures only alert, at GATE_ALERT_FAILURES.
  */
 export async function failTree(id: number, reason: string) {
-  await dbWrite.$executeRaw`
+  const failed = await dbWrite.$executeRaw`
     UPDATE "EventTree" SET status = 'failed', slot = NULL, "failReason" = ${reason}
     WHERE id = ${id}
       AND status IN ('generating', 'ready', 'line', 'full', 'private_open', 'private_full')
   `;
-  const [recent] = await dbWrite.$queryRaw<{ n: number; gate: number }[]>`
-    SELECT COUNT(*) FILTER (WHERE "failReason" IS NULL OR "failReason" NOT LIKE 'gate%')::int AS n,
-      COUNT(*) FILTER (WHERE "failReason" LIKE 'gate%')::int AS gate
-    FROM "EventTree"
-    WHERE event = ${EVENT} AND status = 'failed' AND "createdAt" > now() - interval '1 hour'
-  `;
-  if ((recent?.n ?? 0) >= BREAKER_FAILURES) {
-    await redis.set(keys.breaker as never, '1', { EX: BREAKER_PAUSE_S });
-    await alert('breaker', { failedLastHour: recent?.n, lastReason: reason });
+  if (!failed) return;
+  if (!reason.startsWith('gate')) {
+    const n = await failuresLastHour('breakerFailures', id);
+    if (n >= BREAKER_FAILURES) {
+      await redis.set(keys.breaker as never, '1', { EX: BREAKER_PAUSE_S });
+      await alert('breaker', { failedLastHour: n, lastReason: reason });
+    }
+    return;
   }
-  if ((recent?.gate ?? 0) >= GATE_ALERT_FAILURES)
-    await alert('gateFailures', { gateFailedLastHour: recent?.gate, lastReason: reason });
+  await countGateFailure(id, reason);
+}
+
+/** Every gate failure feeds the gateFailures alert: failTree's, and failAtGate's once its transaction commits. */
+async function countGateFailure(id: number, reason: string) {
+  const gate = await failuresLastHour('gateFailures', id);
+  if (gate >= GATE_ALERT_FAILURES)
+    await alert('gateFailures', { gateFailedLastHour: gate, lastReason: reason });
 }
 
 /** Turns finished workflows into draft posts, and scanned drafts into ready trees. */
@@ -425,6 +456,7 @@ async function shipTree(
     await dbWrite.$transaction((tx) =>
       failAtGate(tx, { id, imageId, postId, owner }, 'gate at ship')
     );
+    await countGateFailure(id, 'gate at ship');
     return false;
   }
   await countShippedTree();
@@ -509,7 +541,7 @@ export async function publishTree(treeId: number) {
         // moderator blocked in between.
         if (!(await treeImagePasses(tree.imageId))) {
           await failAtGate(tx, { id: treeId, ...tree, owner: tree.userId }, 'gate at publish');
-          return null;
+          return { gated: true as const };
         }
         // A delete's stamp outlives its queue row when the release keeps the post hidden
         // (liftKeptHides); the publish guard no longer stops it then, so this does.
@@ -549,6 +581,10 @@ export async function publishTree(treeId: number) {
       throw error;
     });
   if (!published) return false;
+  if ('gated' in published) {
+    await countGateFailure(treeId, 'gate at publish');
+    return false;
+  }
   if ('settled' in published) {
     logToAxiom({
       name: 'treefarm.settled-unpublished',

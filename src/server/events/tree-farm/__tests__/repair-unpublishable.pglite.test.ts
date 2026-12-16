@@ -4,7 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
-import { publishTree, repairShipped } from '~/server/events/tree-farm/line.service';
+import { constants } from '~/server/common/constants';
+import { publishTree, repairShipped, shipDueTrees } from '~/server/events/tree-farm/line.service';
 import { TREE_FARM_2026_EVENT as EVENT } from '~/shared/constants/treefarm2026.constants';
 
 /**
@@ -29,10 +30,14 @@ const SCHEMA = `
   CREATE TYPE "CollectionItemStatus" AS ENUM ('ACCEPTED', 'REVIEW', 'REJECTED');
   CREATE TABLE "EventTree" (
     id int PRIMARY KEY, event text NOT NULL, status text NOT NULL, "imageId" int, "postId" int,
-    "shippedAt" timestamp(3), "shipDoneAt" timestamp(3), "failReason" text
+    "shippedAt" timestamp(3), "shipDoneAt" timestamp(3), "failReason" text, "fullAt" timestamp(3),
+    "sponsorId" int, slot int
   );
   CREATE TABLE "Post" (id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp(3), metadata jsonb);
   CREATE TABLE "JobQueue" ("entityType" text NOT NULL, "entityId" int NOT NULL, type text NOT NULL);
+  CREATE TABLE "Placement" (
+    id serial PRIMARY KEY, surface text, "targetType" text, "targetId" int, status text
+  );
   CREATE TABLE "CollectionItem" (
     id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, "addedById" int,
     status "CollectionItemStatus" NOT NULL
@@ -79,7 +84,7 @@ beforeEach(async () => {
   // afterPostPublish's read of the post's images; none here, so it queues no reindex.
   w.image.findMany.mockResolvedValue([] as never);
 
-  await h.pg.exec(`TRUNCATE "EventTree", "Post", "CollectionItem", "JobQueue"`);
+  await h.pg.exec(`TRUNCATE "EventTree", "Post", "CollectionItem", "JobQueue", "Placement"`);
   for (const id of [...STUCK, NORMAL]) {
     await h.pg.query(`INSERT INTO "Post" (id, "userId", metadata) VALUES ($1, 1, '{}')`, [
       post(id),
@@ -182,6 +187,44 @@ describe('repairShipped and a tree it cannot publish', () => {
       published: false,
       collected: false,
       kept: null,
+    });
+  });
+
+  // A publish-time gate refusal feeds the gateFailures alert's window, after its transaction commits.
+  it('counts a tree the gate refuses at publish toward the gate alert', async () => {
+    await h.pg.query(`UPDATE "Post" SET "userId" = $1 WHERE id = $2`, [
+      constants.system.officialUserId,
+      post(NORMAL),
+    ]);
+    dbMock.dbWrite.image.findFirst.mockResolvedValue(null as never);
+
+    expect(await publishTree(NORMAL)).toBe(false);
+
+    expect((await tree(NORMAL)).status).toBe('failed');
+    expect(redisMock.redis.zAdd).toHaveBeenCalledWith(`${EVENT}:line:gate-failures`, {
+      score: expect.any(Number),
+      value: String(NORMAL),
+    });
+  });
+
+  it('counts a tree the gate refuses at ship toward the gate alert', async () => {
+    const LINE = 50;
+    await h.pg.query(
+      `INSERT INTO "EventTree" (id, event, status, "imageId", "postId") VALUES ($1, $2, 'line', $1, $3)`,
+      [LINE, EVENT, post(LINE)]
+    );
+    await h.pg.query(
+      `INSERT INTO "Placement" (surface, "targetType", "targetId", status) VALUES ('sticker', 'image', $1, 'approved')`,
+      [LINE]
+    );
+    dbMock.dbWrite.image.findFirst.mockResolvedValue(null as never);
+
+    await shipDueTrees({ endOfEvent: true });
+
+    expect((await tree(LINE)).status).toBe('failed');
+    expect(redisMock.redis.zAdd).toHaveBeenCalledWith(`${EVENT}:line:gate-failures`, {
+      score: expect.any(Number),
+      value: String(LINE),
     });
   });
 
