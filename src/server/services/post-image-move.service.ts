@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { uniq } from 'lodash-es';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
+import { notHeldForReviewSql, ownerMediaAllowedSql } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { preventReplicationLag } from '~/server/db/db-lag-helpers';
 import { logToAxiom, safeError } from '~/server/logging/client';
@@ -256,10 +257,12 @@ export async function getImageMoveTargets({
       AND NOT p."tosViolation"
     LEFT JOIN "Collection" c ON c.id = p."collectionId"
     CROSS JOIN LATERAL (
+      -- A blocked image counts but is never the cover.
       SELECT count(*) AS "imageCount",
-             (array_agg(i.url ORDER BY i.index NULLS LAST, i.id))[1] AS "coverUrl"
+             (array_agg(i.url ORDER BY i.index NULLS LAST, i.id)
+               FILTER (WHERE ${ownerMediaAllowedSql()}))[1] AS "coverUrl"
       FROM "Image" i
-      WHERE i."postId" = p.id
+      WHERE i."postId" = p.id AND ${notHeldForReviewSql(userId)}
     ) img
     WHERE src.id = ${fromPostId}
       AND src."userId" = ${userId}

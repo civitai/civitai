@@ -191,7 +191,8 @@ it('a charged purchase succeeds with no cover when the cover read fails', async 
   expect(record).toMatchObject({ code: 'CODE-1', purchasableReward: { id: 3, coverImage: null } });
 });
 
-// civitai/civitai#11750, narrowed: a csam-held cover is withheld from its own uploader too, owner view or not.
+// civitai/civitai#11750, narrowed by civitai/civitai#12610: a csam-held cover is withheld from its
+// own uploader too, owner view or not.
 describe.each([
   [{ userId: 7, asOwner: true }, undefined],
   [{ userId: 7, asOwner: false }, undefined],

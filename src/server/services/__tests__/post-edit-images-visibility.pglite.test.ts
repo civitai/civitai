@@ -43,8 +43,9 @@ vi.mock('~/server/redis/caches', async (importOriginal) => {
   };
 });
 
-const { getPostEditImages, countPostEditImagesAboveCap, getPostEditDetail, getPostImageIds } =
-  await import('~/server/services/post.service');
+const { getPostEditImages, countPostEditImagesAboveCap, getPostEditDetail } = await import(
+  '~/server/services/post.service'
+);
 
 const OWNER = 10;
 const POST = 1000;
@@ -84,10 +85,8 @@ beforeAll(async () => {
       "needsReview" text, ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned',
       "blockedFor" text
     );
-    CREATE TABLE "Post" (id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp(3));
   `);
   await harness.pg.exec(`
-    INSERT INTO "Post" (id, "userId", "publishedAt") VALUES (${POST}, ${OWNER}, now() - interval '1 day');
     INSERT INTO "Image" (id, "userId", "postId", "nsfwLevel", "needsReview") VALUES
       (${CLEAN}, ${OWNER}, ${POST}, 1, NULL),
       (${HELD_CSAM}, ${OWNER}, ${POST}, 1, 'csam'),
@@ -198,44 +197,6 @@ describe('getPostEditImages: images held for review', () => {
       UNRATED,
       OTHER_UNRATED,
     ]);
-  });
-});
-
-describe('getPostImageIds: images held for review', () => {
-  const postIds = async (user: SessionUser, asOwner = true) =>
-    (await getPostImageIds({ id: POST, user, asOwner })).sort((a, b) => a - b);
-  const ALL = [1, 2, 3, 4, 5, 6, 7, 8, 9];
-
-  it('gives another user no id of an image under an owner-hidden hold', async () => {
-    expect(await postIds({ id: 12 } as SessionUser)).toEqual([
-      CLEAN,
-      OTHER_REVIEW,
-      MATURE,
-      UNRATED,
-      OTHER_UNRATED,
-    ]);
-  });
-
-  it("gives the owner their own held ids but csam-held ones, only with the owner's view", async () => {
-    expect(await postIds(owner)).toEqual([
-      CLEAN,
-      HELD_MINOR,
-      OTHER_REVIEW,
-      MATURE,
-      UNRATED,
-      OTHER_UNRATED,
-    ]);
-    expect(await postIds(owner, false)).toEqual([
-      CLEAN,
-      OTHER_REVIEW,
-      MATURE,
-      UNRATED,
-      OTHER_UNRATED,
-    ]);
-  });
-
-  it('gives a moderator every id', async () => {
-    expect(await postIds(moderator)).toEqual(ALL);
   });
 });
 

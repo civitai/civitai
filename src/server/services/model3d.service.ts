@@ -84,7 +84,6 @@ import {
 } from '~/server/services/model3d-rating-v2.service';
 import { NsfwLevel } from '~/server/common/enums';
 import {
-  CSAM_REVIEW_FLAG,
   imageNotRestrictedWhere,
   isClearOfReviewHold,
   notHeldForReviewWhere,

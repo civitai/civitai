@@ -127,7 +127,8 @@ describe('announcement covers follow the site’s browsing levels', () => {
   });
 
   // civitai/civitai#11411.
-  // A csam hold is never sent to its own author, unlike every other hold.
+  // Decision (civitai/civitai#12610): a csam hold is never sent to its own author, unlike every
+  // other hold.
   it.each([
     ['minor', 'cover-key-4'],
     ['csam', null],

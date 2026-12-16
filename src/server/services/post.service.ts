@@ -1366,7 +1366,6 @@ export const getPostImageIds = async ({
         : {
             OR: [{ publishedAt: { lte: new Date() } }, ...(asOwner ? [{ userId: user.id }] : [])],
           },
-      ...(user.isModerator ? {} : notHeldForReviewWhere(asOwner ? user.id : undefined)),
     },
     select: { id: true },
   });

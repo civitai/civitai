@@ -77,13 +77,20 @@ beforeEach(() => {
 
 describe("getAllImages: the owner's pending feed", () => {
   it.each([
-    ['a csam hold', 'csam', 'review'],
     ['a minor hold', 'minor', 'review'],
     ['another review', 'poi', 'review'],
     ['their appeal', 'appeal', 'appeal'],
   ])('tells the owner only that %s is held, and no rule', async (_, needsReview, expected) => {
     expect(await pendingFeed(needsReview, false)).toEqual([
       { needsReview: expected, metadata: { width: 10 } },
+    ]);
+  });
+
+  // The query never returns a csam hold to its owner (civitai/civitai#12610). This mock feeds one
+  // in regardless, to pin that the row mapping alone still names no hold.
+  it('names no hold on a csam-held row, should one reach the mapping', async () => {
+    expect(await pendingFeed('csam', false)).toEqual([
+      { needsReview: 'review', metadata: { width: 10 } },
     ]);
   });
 
