@@ -67,7 +67,7 @@ const row = (userId: number, extra: Record<string, unknown> = {}) => ({
 });
 
 const isFollowProbe = (q: Query) => q.text.includes('"UserEngagement"');
-const isTotal = (q: Query) => q.text.includes('count(DISTINCT c."userId")');
+const isTotal = (q: Query) => q.text.includes('count(DISTINCT ci."addedById")');
 const pageQuery = () =>
   state.queries
     .filter((q) => !isFollowProbe(q) && !isTotal(q) && !q.text.startsWith('SELECT id'))
@@ -145,10 +145,10 @@ describe('getCollectors privacy', () => {
       expect(q?.text).toContain("ci.status = 'ACCEPTED'");
       expect(q?.text).toContain("c.read = 'Public'");
       expect(q?.text).toContain("c.availability = 'Public'");
-      expect(q?.text).toContain('c."userId" <> ');
+      expect(q?.text).toContain('ci."addedById" <> ');
       expect(q?.text).toContain("c.mode IS DISTINCT FROM 'Contest'");
-      expect(q?.text).toContain('ci."addedById" = c."userId"');
       expect(q?.text).toContain('o."deletedAt" IS NULL');
+      expect(q?.text).toContain('a."deletedAt" IS NULL');
       expect(q?.params).toContain(OWNER);
     }
   );
@@ -185,8 +185,8 @@ describe('getCollectors page', () => {
   it('pages older accounts with userId < cursor, descending, without OFFSET', async () => {
     await getCollectors({} as never, OWNER, 'image', IMAGE, { dir: 'after', userId: 500 });
     const q = pageQuery();
-    expect(q?.text).toContain('AND "c"."userId" < $');
-    expect(q?.text).toMatch(/ORDER BY c\."userId" DESC LIMIT/);
+    expect(q?.text).toContain('AND "ci"."addedById" < $');
+    expect(q?.text).toMatch(/ORDER BY ci\."addedById" DESC LIMIT/);
     expect(q?.text).not.toMatch(/offset/i);
     expect(q?.params).toContain(500);
     expect(q?.params).toContain(REACTORS_PAGE_SIZE + 1);
@@ -198,8 +198,8 @@ describe('getCollectors page', () => {
       dir: 'before',
       userId: 500,
     });
-    expect(pageQuery()?.text).toContain('AND "c"."userId" > $');
-    expect(pageQuery()?.text).toMatch(/ORDER BY c\."userId" ASC LIMIT/);
+    expect(pageQuery()?.text).toContain('AND "ci"."addedById" > $');
+    expect(pageQuery()?.text).toMatch(/ORDER BY ci\."addedById" ASC LIMIT/);
     expect(page?.collectors.map((c) => c.userId)).toEqual([502, 501]);
   });
 });
