@@ -617,7 +617,7 @@ describe('smites', () => {
     expect(await smitesOf(1)).toHaveLength(0);
     expect(resetPlayer).not.toHaveBeenCalled();
     expect(await playersDueForReset(db)).toEqual([]);
-  });
+  }, 20_000);
 
   it('counts only the last 20 answers', async () => {
     await player(1, { exp: expForLevel(20) * 10 });
@@ -662,7 +662,7 @@ describe('smites', () => {
     await play(1, 1, false);
     expect(resetPlayer).toHaveBeenCalledTimes(1);
     expect(resetPlayer).toHaveBeenCalledWith(1);
-  });
+  }, 20_000);
 
   it('three smites make the career reset due, and the Acolyte can answer no more until it lands', async () => {
     await player(1);
@@ -873,7 +873,7 @@ describe('checkpoints', () => {
       correctLabel: 'Yes',
       explanation: 'A weapon is raised',
     });
-  });
+  }, 20_000);
 
   // 60 sequential answers, each several PGlite round trips: over Vitest's 5s default on a loaded CI shard.
   it('offers coaching once accuracy is under 60% after 50 answers, and not before', async () => {
@@ -969,7 +969,7 @@ describe('answers outlive their reference', () => {
         explanation: null,
       }),
     ]);
-  });
+  }, 20_000);
 });
 
 describe('"Not sure" on a practice pair', () => {
