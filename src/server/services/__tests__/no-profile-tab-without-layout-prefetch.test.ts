@@ -4,17 +4,11 @@ import path from 'path';
 
 /**
  * SOURCE GATE: every `/user/[username]` page in the profile layout prefetches what the layout
- * reads on the server, the viewer's hidden preferences included (#12659).
+ * reads on the server, the viewer's hidden preferences included. Why: see
+ * `prefetchProfileLayoutForSsr`'s doc.
  *
- * The layout's header renders the profile cover only after `useApplyHiddenPreferences` has
- * filtered it, and that hook answers no items while the preferences load. A page whose server
- * render skips them has no cover in its HTML, so the browser finds the cover image (often the
- * page's largest paint) only after hydration. Nothing errors: the page just paints late.
- *
- * A tab prefetches through `prefetchProfileLayoutForSsr`. Two pages prefetch inline because they
- * also need the profile's answer (`index.tsx`, `about.tsx`); one builds no query helpers at all
- * (`shop/manage.tsx`, `useSSG: false`). The page list is pinned, so a profile page added or
- * removed fails here until it is placed in one of those sets.
+ * A page is a prefetchProfileLayoutForSsr tab, an inline-prefetch page (index, about), or builds no
+ * helpers (shop/manage).
  */
 
 const PAGES_DIR = path.resolve(__dirname, '../../../pages/user/[username]');

@@ -59,7 +59,8 @@
           <p class="prompt">{judgment.prompt}</p>
           <p class="answer">
             Your answer: {judgment.answerLabel}{#if judgment.close && judgment.verdictLabel}
-              <span class="dot">·</span> Close: the answer was {judgment.verdictLabel}, one level off, so no reward and no penalty{:else if judgment.verdictLabel}
+              <span class="dot">·</span> Close: the answer was {judgment.verdictLabel}, one level off, so no reward and no penalty{:else if judgment.high && judgment.verdictLabel}
+              <span class="dot">·</span> Above the Order: the answer was {judgment.verdictLabel}, so no reward and no penalty{:else if judgment.verdictLabel}
               <span class="dot">·</span> The verdict: {judgment.verdictLabel}{/if}
           </p>
           {#if judgment.smite}<p class="smite">Cost you a smite</p>{/if}
@@ -88,7 +89,7 @@
         {data.filter === 'all'
           ? 'You have not judged anything yet.'
           : data.filter === 'smites'
-          ? 'No judgment has cost you a smite.'
+          ? 'No judgment has cost you a smite or a shield.'
           : 'Nothing matches this filter.'}
       </p>
     {/each}
