@@ -11,7 +11,7 @@ import { useQueryCreatorAnnouncements } from '~/components/Announcements/creator
 import { ProfileNavigation } from '~/components/Profile/ProfileNavigation';
 import { ProfileSidebar } from '~/components/Profile/ProfileSidebar';
 import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesignLayout';
-import { ProfileCoverFill } from '~/components/Profile/ProfileCoverFill';
+import { ProfileCoverFill, ProfileCoverImage } from '~/components/Profile/ProfileCoverFill';
 import { shouldShowProfileMessage } from '~/components/Profile/profile.utils';
 import { hideForBannedOwner } from '~/shared/utils/banned-profile';
 import { DaysFromNow } from '~/components/Dates/DaysFromNow';
@@ -21,7 +21,6 @@ import remarkGfm from 'remark-gfm';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
-import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import classes from './ProfileHeader.module.scss';
 import sidebarSurface from './ProfileSidebarSurface.module.scss';
 import clsx from 'clsx';
@@ -91,17 +90,7 @@ export function ProfileHeader({ username }: { username: string }) {
                 ) : redesign ? (
                   <ProfileCoverFill image={image} />
                 ) : (
-                  <EdgeMedia
-                    src={image.url}
-                    name={image.name ?? image.id.toString()}
-                    alt={image.name ?? undefined}
-                    type={image.type}
-                    width={Math.min(image.width ?? 1920, 1920)}
-                    // The cover heads the profile and is usually its largest paint: load it at once.
-                    priority
-                    style={{ maxWidth: '100%' }}
-                    className="w-full max-w-full absolute-center"
-                  />
+                  <ProfileCoverImage image={image} />
                 )}
                 <div className={classes.coverImageNsfwActions}>
                   <ImageGuard2.BlurToggle className="absolute left-2 top-2 z-10" />

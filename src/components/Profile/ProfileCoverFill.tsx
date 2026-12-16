@@ -31,3 +31,20 @@ export function ProfileCoverFill({ image }: { image: CoverImage }) {
     </div>
   );
 }
+
+/** The classic cover: centred in its box at up to its own width. */
+export function ProfileCoverImage({ image }: { image: CoverImage }) {
+  return (
+    <EdgeMedia
+      src={image.url}
+      name={image.name ?? image.id.toString()}
+      alt={image.name ?? undefined}
+      type={image.type}
+      width={Math.min(image.width ?? 1920, 1920)}
+      // The cover heads the profile and is usually its largest paint: load it at once.
+      priority
+      style={{ maxWidth: '100%' }}
+      className="w-full max-w-full absolute-center"
+    />
+  );
+}
