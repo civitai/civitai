@@ -534,14 +534,13 @@ describe('the default limits (no attachment)', () => {
     mode('enforce', true, attachment);
     await call(keyCtx, 'image.get');
     expect(limitsOfCall()).toEqual(DEFAULT_IMAGE_CALL);
-  });
-
-  it('the text "null" is no attachment, not a malformed one: nothing is logged', async () => {
-    mode('enforce', true, 'null');
-    await call(keyCtx, 'image.get');
+    // None of these is malformed, so none is logged. Asserted here and not in a test of its own:
+    // the parsed-attachment cache is module state, so a later test would read this row's cached
+    // answer and log nothing even with the 'null' check removed. This row is the first call that
+    // sees its text, so it is the one that can go red.
     expect(
       loggingMock.logToAxiom.mock.calls.filter(
-        ([e]) => (e as { payload?: { attachment?: string } }).payload?.attachment === 'null'
+        ([e]) => (e as { payload?: { attachment?: string } }).payload?.attachment === attachment
       )
     ).toEqual([]);
   });
