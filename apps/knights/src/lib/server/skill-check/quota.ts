@@ -1,5 +1,5 @@
 import { sql, type ExpressionBuilder, type Kysely, type Transaction } from 'kysely';
-import { REFERENCE_POOL, REFERENCE_STATUS } from '@civitai/db/knights';
+import { REFERENCE_POOL, REFERENCE_SOURCE, REFERENCE_STATUS } from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
 import { BUCKET_LEVELS } from '../queue/feed';
 
@@ -41,6 +41,8 @@ export async function levelNeeds(
       .selectFrom('KnightsReferenceImage')
       .select(['answer', sql<number>`count(*)::int`.as('n')])
       .where('pool', '=', REFERENCE_POOL.skillCheck)
+      // Agreement skill checks fill no moderator quota.
+      .where('source', '=', REFERENCE_SOURCE.inquisitor)
       .where('status', '=', REFERENCE_STATUS.active)
       .where('answer', 'in', levels)
       .groupBy('answer')

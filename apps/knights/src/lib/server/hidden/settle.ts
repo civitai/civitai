@@ -172,13 +172,17 @@ export async function gradeHiddenVotes(
       .set({ status: REFERENCE_STATUS.retired, updatedAt: utc(now) })
       .where('id', 'in', counted)
       .where('status', '=', REFERENCE_STATUS.active)
-      .where('source', 'not in', [REFERENCE_SOURCE.core, REFERENCE_SOURCE.inquisitor])
+      .where('source', 'not in', [
+        REFERENCE_SOURCE.core,
+        REFERENCE_SOURCE.inquisitor,
+        REFERENCE_SOURCE.agreement,
+      ])
       .where('answers', '>=', settings.retireMinAnswers)
       .where(sql<SqlBool>`"failures" > "answers" * ${settings.retireFailureRate}::float8`)
       .execute();
-    // Acolytes answer mod-confirmed checks too, by exact match, so the shared counters would let them retire a check two
-    // moderators agreed on. These retire on Knights' own answers in the ledger instead, counted from when the row entered the
-    // pool (`harvestedAt`), so votes on its earlier life do not count (`unreliableCheck`).
+    // Acolytes answer skill checks too, by exact match, so the shared counters would let them retire one. Skill checks
+    // (mod-confirmed and agreement alike) retire on Knights' own answers in the ledger instead, counted from when the row
+    // entered the pool (`harvestedAt`), so votes on its earlier life do not count (`unreliableCheck`).
     const tallies = await trx
       .selectFrom('KnightsReferenceImage as r')
       .innerJoinLateral(
@@ -202,7 +206,7 @@ export async function gradeHiddenVotes(
       // Not filtered on `active`: a check retired since `known` was read, by any path, must still cost nothing here.
       .select('r.status')
       .where('r.id', 'in', counted)
-      .where('r.source', '=', REFERENCE_SOURCE.inquisitor)
+      .where('r.source', 'in', [REFERENCE_SOURCE.inquisitor, REFERENCE_SOURCE.agreement])
       .execute();
     const unreliable = tallies.flatMap((t) => {
       const reason = t.status === REFERENCE_STATUS.active ? unreliableCheck(t, settings) : null;
