@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import * as z from 'zod';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { removeEmpty } from '~/utils/object-helpers';
 import type { InferGetServerSidePropsType } from 'next';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -88,7 +89,7 @@ const querySchema = z.object({
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
   useSession: true,
-  resolver: async ({ ctx, ssg, features }) => {
+  resolver: async ({ ctx, ssg, session, features }) => {
     if (!features?.bounties) return { notFound: true };
 
     const result = querySchema.safeParse(ctx.query);
@@ -98,7 +99,7 @@ export const getServerSideProps = createServerSideProps({
       await Promise.all([
         ssg.bounty.getById.prefetch({ id: result.data.id }),
         ssg.bountyEntry.getById.prefetch({ id: result.data.entryId }),
-        ssg.hiddenPreferences.getHidden.prefetch(),
+        prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
       ]);
     }
 

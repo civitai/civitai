@@ -120,6 +120,8 @@ export type RatingReviewImage = {
   nsfwLevel: number;
   /** Withheld from this moderator (`withheldCoverImages`): `url` is empty. */
   restricted?: true;
+  /** Blanked because a step of the load failed, not withheld: drawn as a load problem. */
+  unavailable?: true;
 };
 
 const IMAGE_FIELDS = ['i.id', 'i.url', 'i.type', 'i.nsfwLevel'] as const;
@@ -1189,13 +1191,7 @@ export async function resolveRatingReview(input: {
     if (challenge) await applyChallengeOverride(trx, entityId, challenge, appliedLevel);
     else if (crucible) await applyCrucibleOverride(trx, entityId, crucible, appliedLevel);
     else if (song)
-      afterSongRating = await applySongRating(
-        trx,
-        entityId,
-        appliedLevel,
-        moderatorId,
-        csamReview
-      );
+      afterSongRating = await applySongRating(trx, entityId, appliedLevel, moderatorId, csamReview);
     else if (
       exists &&
       entityType !== 'Challenge' &&

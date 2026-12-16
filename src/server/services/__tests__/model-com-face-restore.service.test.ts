@@ -1,23 +1,17 @@
 import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as ModelVersionService from '~/server/services/model-version.service';
 import type * as TextScanPreview from '~/server/services/text-scan/preview';
 
-const { mockPreviewComFaceIntent, mockPreviewTextScanNsfw, mockBust } = vi.hoisted(() => ({
+const { mockPreviewComFaceIntent, mockPreviewTextScanNsfw } = vi.hoisted(() => ({
   mockPreviewComFaceIntent: vi.fn(),
   mockPreviewTextScanNsfw: vi.fn(),
-  mockBust: vi.fn(),
 }));
 
 vi.mock('~/server/services/text-scan/preview', async (importOriginal) => ({
   ...(await importOriginal<typeof TextScanPreview>()),
   previewComFaceIntent: mockPreviewComFaceIntent,
   previewTextScanNsfw: mockPreviewTextScanNsfw,
-}));
-vi.mock('~/server/services/model-version.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof ModelVersionService>()),
-  bustPublicModelResponseCache: mockBust,
 }));
 
 import { dbMock } from '~/__tests__/mocks/db.mock';

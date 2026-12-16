@@ -13,6 +13,7 @@ import { buildUploadKey } from '~/utils/upload-key';
 import { env } from '~/env/server';
 import { logToAxiom } from '~/server/logging/client';
 import { UPLOAD_SCOPE } from '~/server/auth/route-scopes';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 const upload = async (req: NextApiRequest, res: NextApiResponse) => {
   // 5xx attribution: bypasses the endpoint wrappers, so its 500s were
@@ -135,4 +136,4 @@ const upload = async (req: NextApiRequest, res: NextApiResponse) => {
   }
 };
 
-export default upload;
+export default withPreviewApiGate(upload);

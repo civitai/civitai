@@ -17,8 +17,8 @@ export function mainAppBase(): string {
 /** Whether `mainAppBase()` is the in-cluster address. */
 export const mainAppIsInternal = (): boolean => !!env.CIVITAI_INTERNAL_URL;
 
-/**
- * The public host, for a call to the in-cluster address that relays a user's session: the main app
- * picks which session cookie to read by Host, so the request must look like it arrived on the public site.
- */
+/** The main app's public origin, without a trailing slash: what its exchanged tokens name as `aud`. */
+export const mainAppPublicOrigin = (): string => new URL(publicBase()).origin;
+
+/** The public host, for a call to the in-cluster address, so the request looks like it arrived on the public site. */
 export const mainAppPublicHost = (): string => new URL(publicBase()).host;

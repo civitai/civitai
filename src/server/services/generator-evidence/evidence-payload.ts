@@ -5,7 +5,10 @@ import type {
   GeneratorEvidenceDetails,
   StoredEvidenceJob,
 } from '~/server/services/generator-evidence/evidence-meta';
-import { EVIDENCE_MEDIA_TYPES } from '~/server/services/generator-evidence/evidence-meta';
+import {
+  EVIDENCE_MEDIA_TYPES,
+  holdsCopy,
+} from '~/server/services/generator-evidence/evidence-meta';
 import { escapeXml, xmlSafe, xmlText } from '~/server/services/ncmec-xml';
 import type { StoredEvidenceBlob } from '~/server/services/generator-evidence/preserve-blob';
 
@@ -183,6 +186,10 @@ export function evidenceReportInfo(details: GeneratorEvidenceDetails) {
   for (const job of details.generatedImages)
     for (const blob of job.blobs) {
       if (seen.has(blob.blobId) || blob.status === 'preserved') continue;
+      // Known only from a preserve run's manifest and holding no copy: only its workflow's line counts it.
+      if (blob.fromManifest && !blob.evidenceKey) continue;
+      // The notice says the content is preserved, which is false for an excluded file with no copy.
+      if (blob.status === 'excluded' && !holdsCopy(blob)) continue;
       seen.add(blob.blobId);
       counts[blob.status] += 1;
     }
@@ -194,7 +201,38 @@ export function evidenceReportInfo(details: GeneratorEvidenceDetails) {
     counts.external &&
       `${counts.external} input file(s) came from another source and are not attached.`,
     counts.excluded && EXCLUDED_FILES_NOTICE,
+    ...unretrievedInputsLines(details.generatedImages),
   ].filter((line): line is string => !!line);
+}
+
+/**
+ * One line per generation workflow on its input files, unless its manifest confirms the read and the
+ * report holds every input it knows of. The wording is fixed: facts only, no reason.
+ */
+function unretrievedInputsLines(jobs: StoredEvidenceJob[]) {
+  const held = new Set(
+    jobs.flatMap((job) => job.blobs.flatMap((blob) => (holdsCopy(blob) ? [blob.blobId] : [])))
+  );
+  return jobs.map((job) => {
+    if (job.source !== 'workflow' || !job.storedInputs) return null;
+    const id = job.workflowId ?? job.jobId;
+    const known = new Set([
+      ...job.blobs.flatMap((blob) => (blob.role === 'input' ? [blob.blobId] : [])),
+      ...(job.declaredInputs ?? []),
+      ...(job.missingInputs ?? []),
+    ]);
+    const m = known.size;
+    const n = [...known].filter((blobId) => held.has(blobId)).length;
+    if (job.storedInputs === 'from-manifest' || job.storedInputs === 'from-manifest-partial')
+      return n < m
+        ? `Generation workflow ${id}: ${n} of ${m} input files were retrieved when this report was prepared; the rest were not.`
+        : null;
+    if (m === 0)
+      return `Generation workflow ${id}: no input files were retrieved when this report was prepared; whether it had any input files could not be confirmed.`;
+    if (n === m)
+      return `Generation workflow ${id}: ${n} input file(s) were retrieved when this report was prepared; whether it had other input files could not be confirmed.`;
+    return `Generation workflow ${id}: ${n} of ${m} known input files were retrieved when this report was prepared; whether it had other input files could not be confirmed.`;
+  });
 }
 
 export type VerifiedEvidence =

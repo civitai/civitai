@@ -170,6 +170,9 @@ const readModelCardSchema = z.object({
   contentRating: z.string().nullable(),
   iconUrl: z.string().nullable(),
   coverUrl: z.string().nullable(),
+  // Present only for a video cover (`coverUrl` is then its still); absent from an image cover's
+  // card, and from a read model that predates the field.
+  coverVideoUrl: z.string().nullable().optional(),
   creator: z
     .object({ id: z.number(), username: z.string().nullable(), image: z.string().nullable() })
     .nullable(),
@@ -343,6 +346,7 @@ export function servedCardOf(card: ReadModelCard): ListingCard | null {
     contentRating: card.contentRating,
     iconUrl: card.iconUrl,
     coverUrl: card.coverUrl,
+    coverVideoUrl: card.coverVideoUrl ?? null,
     creator: creator ? { id: creator.id, username: creator.username, image: creator.image } : null,
     recommend: {
       recommendedCount: card.recommend.recommendedCount,
@@ -400,6 +404,7 @@ export function cardFieldDiffs(db: ListingCard, rm: ReadModelCard): ReadModelCom
   check('contentRating', sameNullable(db.contentRating, rm.contentRating));
   check('iconUrl', sameNullable(db.iconUrl, rm.iconUrl));
   check('coverUrl', sameNullable(db.coverUrl, rm.coverUrl));
+  check('coverVideoUrl', sameNullable(db.coverVideoUrl, rm.coverVideoUrl));
   check(
     'creator',
     db.creator === null || rm.creator === null

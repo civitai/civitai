@@ -25,6 +25,10 @@ const {
       getMerchantCoins: vi.fn(),
       getFullCurrencies: vi.fn(),
       getMinimumPaymentAmount: vi.fn(),
+      // NowPayments' /estimate at $10 a unit: no fixture here comes near the outcome guard.
+      getPriceEstimate: vi.fn(async ({ amount }: { amount: number }) => ({
+        estimated_amount: amount * 10,
+      })),
     },
     mockGrantBuzzPurchase: vi.fn().mockResolvedValue('tx_123'),
     mockGetTransactionByExternalId: vi.fn().mockResolvedValue(null),
@@ -90,12 +94,12 @@ vi.mock('~/server/utils/cache-helpers', () => ({
 // Import after mocks
 import {
   clearSupportedCurrenciesMemo,
+  getBuzzConversionRate,
   getDepositAddress,
   processDeposit,
   getDepositHistory,
   reconcileDeposits,
   reconcileUserDeposits,
-  reprocessDeposit,
   retryFailedDeposits,
   watchOpenDeposits,
   getOpenDepositReport,
@@ -1111,18 +1115,6 @@ describe('status-built events carry payin_hash into the manual-credit guard', ()
     );
   });
 
-  it('reprocessDeposit', async () => {
-    mockNowpaymentsCaller.getPaymentStatus.mockResolvedValueOnce(
-      makePayment({ payment_id: 12345, payin_hash: PAYIN })
-    );
-
-    await reprocessDeposit(12345);
-
-    expect(mockNowpaymentsCaller.getPaymentStatus).toHaveBeenCalledTimes(1);
-    expect(mockGetTransactionByExternalId).toHaveBeenCalledWith('np-payin-0xpass');
-    expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
-  });
-
   it('retryFailedDeposits', async () => {
     mockDbRead.cryptoDeposit.findMany.mockResolvedValueOnce([
       { paymentId: BigInt(12345), retryCount: 0 },
@@ -1803,16 +1795,6 @@ describe('watchOpenDeposits', () => {
       expect(result.lookupFailed).toBe(1);
     });
 
-    it('reprocessDeposit refuses a NOWPayments answer for a different payment', async () => {
-      mockNowpaymentsCaller.getPaymentStatus.mockResolvedValue(
-        makePayment({ payment_id: 9999, payment_status: 'finished' })
-      );
-
-      await expect(reprocessDeposit(844)).rejects.toThrow('returned payment 9999 for 844');
-      expect(mockGrantBuzzPurchase).not.toHaveBeenCalled();
-      expect(mockDbWrite.cryptoDeposit.upsert).not.toHaveBeenCalled();
-    });
-
     it('holds back a listed late row that support has not cleared for credit', async () => {
       mockKvGet.mockImplementation(async (key: string, d?: unknown) =>
         key === 'nowpayments:watch-payment-ids' ? [840] : d
@@ -2034,5 +2016,27 @@ describe('getOpenDepositReport', () => {
     expect(mockNowpaymentsCaller.getPaymentStatus).not.toHaveBeenCalled();
     expect(mockDbWrite.cryptoDeposit.upsert).not.toHaveBeenCalled();
     expect(mockDbWrite.cryptoDeposit.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('getBuzzConversionRate', () => {
+  // A null rate returned here would be cached for 3 hours; a throw is not cached.
+  it('caches nothing while NowPayments is unavailable', async () => {
+    mockNowpaymentsCaller.getPriceEstimate.mockRejectedValueOnce(
+      new Error('NowPayments /estimate unavailable (HTTP 429)')
+    );
+
+    await expect(getBuzzConversionRate('eur')).rejects.toThrow('HTTP 429');
+  });
+
+  // getPriceEstimate answers null when the pair has no rate, which is not an outage: the card shows no rate.
+  it('returns no rate when NowPayments has none for the pair', async () => {
+    mockNowpaymentsCaller.getPriceEstimate.mockResolvedValueOnce(null);
+
+    await expect(getBuzzConversionRate('eur')).resolves.toEqual({
+      fiat: 'eur',
+      rate: null,
+      buzzPerUnit: null,
+    });
   });
 });

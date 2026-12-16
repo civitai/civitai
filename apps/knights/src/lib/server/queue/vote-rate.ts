@@ -1,9 +1,20 @@
 import type { Kysely, Transaction } from 'kysely';
+import { NEW_ORDER_VOTE_LIMIT_DEFAULTS } from '@civitai/shared/new-order-config';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { dayStart, nextDayStart, utcDay } from '../daily/days';
 
 export type VoteLimit = { windowSeconds: number; max: number };
+/** The limits, or a read of the live ones that pacing waits for. */
+export type VoteLimits = readonly VoteLimit[] | Promise<readonly VoteLimit[]>;
+
+/** The limits a vote is paced by, none for a moderator. Read before the vote's transaction, which must not wait on Redis. */
+export async function paceLimits(
+  input: { isModerator?: boolean },
+  deps: { voteLimits?: VoteLimits }
+): Promise<readonly VoteLimit[] | undefined> {
+  return input.isModerator ? undefined : await deps.voteLimits;
+}
 
 /** The day window counts the UTC day, the one the gold cap resets on, so a trip ends at the next UTC midnight. */
 export const DAY_WINDOW_SECONDS = 86400;
@@ -29,9 +40,9 @@ export function windowSpan(windowSeconds: number, now: Date) {
 
 /** A player may cast at most `max` votes in any trailing `windowSeconds` (the day window: in the UTC day); the tightest window decides. */
 export const VOTE_LIMITS: readonly VoteLimit[] = [
-  { windowSeconds: 60, max: 40 },
-  { windowSeconds: 3600, max: 600 },
-  { windowSeconds: 86400, max: 3000 },
+  { windowSeconds: 60, max: NEW_ORDER_VOTE_LIMIT_DEFAULTS.perMinute },
+  { windowSeconds: 3600, max: NEW_ORDER_VOTE_LIMIT_DEFAULTS.perHour },
+  { windowSeconds: 86400, max: NEW_ORDER_VOTE_LIMIT_DEFAULTS.perDay },
 ];
 
 /** When the player may vote again, or null if they may now. Derived from the vote ledger, so it needs no state and survives a restart. */

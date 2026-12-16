@@ -43,9 +43,11 @@ export const sessionCookiesOf = (
   host: string | undefined
 ): string => pickSessionCookies(siteCookieHeader(cookieHeader ?? '', host)) ?? '';
 
-export type StudioForwardResult = { status: number; body: unknown };
+/** `upstreamStatus` is set only when this app wrote the answer itself: the status the Studio sent,
+ *  or null when it never answered. */
+export type StudioForwardResult = { status: number; body: unknown; upstreamStatus?: number | null };
 
-const UNCONFIRMED: StudioForwardResult = {
+const UNCONFIRMED = {
   status: 502,
   body: {
     message:
@@ -53,7 +55,7 @@ const UNCONFIRMED: StudioForwardResult = {
   },
 };
 
-const NOT_STARTED: StudioForwardResult = {
+const NOT_STARTED = {
   status: 403,
   body: { message: "Training didn't start. Reload the page and try again." },
 };
@@ -82,14 +84,20 @@ export async function forwardToStudio({
   search,
   body,
   sessionCookies,
+  origin = studioOrigin(),
+  failures = { unconfirmed: UNCONFIRMED, notStarted: NOT_STARTED },
 }: {
   route: string;
   method: string;
   search: string;
   body?: unknown;
   sessionCookies: string;
+  /** Another spoke's origin (Quant Studio); the Training Studio's by default. */
+  origin?: string;
+  /** The answers written when the spoke's own answer can't be passed on. */
+  failures?: { unconfirmed: StudioForwardResult; notStarted: StudioForwardResult };
 }): Promise<StudioForwardResult> {
-  const url = `${studioOrigin()}/api/${route}${search}`;
+  const url = `${origin}/api/${route}${search}`;
   let res: Response;
   try {
     res = await outboundFetch(url, {
@@ -104,13 +112,17 @@ export async function forwardToStudio({
       timeoutMs: FORWARD_TIMEOUT_MS,
     });
   } catch {
-    return UNCONFIRMED;
+    return { ...failures.unconfirmed, upstreamStatus: null };
   }
   if ((res.status >= 300 && res.status < 400) || res.status === 401)
     return { status: 401, body: { message: 'Sign in again to continue.' } };
   const json = await readJson(res);
   // No readable JSON. The Studio answers 403 only before anything is submitted (its closed-beta
   // page, a withheld run); any other status, a 2xx included, may follow a submit that landed.
-  if (json === null) return res.status === 403 ? NOT_STARTED : UNCONFIRMED;
+  if (json === null)
+    return {
+      ...(res.status === 403 ? failures.notStarted : failures.unconfirmed),
+      upstreamStatus: res.status,
+    };
   return { status: res.status, body: json };
 }

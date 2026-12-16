@@ -66,6 +66,13 @@ export type FliptVariantDetail = {
   match: boolean;
   variantKey: string | null;
   segmentKeys: readonly string[];
+  /**
+   * The matched variant's attachment: the JSON text of the variant's `attachment` in flag state,
+   * as the engine answers it. `null` when there is no match, the variant has no attachment, or
+   * the answer is a local override (an override names a variant key only). Optional only so a
+   * hand-built detail (a test double) may omit it; this client always sets it.
+   */
+  variantAttachment?: string | null;
 };
 
 export const LOCAL_OVERRIDE_SEGMENT = 'local-override';
@@ -458,6 +465,8 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
       match: evaluation.match,
       variantKey: evaluation.match ? evaluation.variantKey : null,
       segmentKeys: Object.freeze([...(evaluation.segmentKeys ?? [])]),
+      // The engine answers '' for a variant with no attachment.
+      variantAttachment: (evaluation.match && evaluation.variantAttachment) || null,
     });
   }
 
@@ -535,7 +544,12 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
     getVariantDetailSync(flag, entityId = 'global', context = {}) {
       const override = localOverrides[flag];
       if (override !== undefined) {
-        return { match: true, variantKey: override, segmentKeys: [LOCAL_OVERRIDE_SEGMENT] };
+        return {
+          match: true,
+          variantKey: override,
+          segmentKeys: [LOCAL_OVERRIDE_SEGMENT],
+          variantAttachment: null,
+        };
       }
       const client = current();
       if (!client) return null;

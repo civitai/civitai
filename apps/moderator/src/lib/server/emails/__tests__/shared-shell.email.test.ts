@@ -52,6 +52,37 @@ describe('appealResolutionEmail', () => {
     expect(msg.text).toContain('- Image #7 (https://example.test/images/7)');
   });
 
+  // An approval a rule's Hold keeps under review must not say the content was restored.
+  it.each([
+    [
+      'all',
+      'We have reviewed your appeal and approved it. It gets one more review before it shows.',
+    ],
+    [
+      'some',
+      'We have reviewed your appeal and approved it. Some of the content below gets one more review before it shows; the rest has been restored.',
+    ],
+    [
+      undefined,
+      'We have reviewed your appeal and approved it. Any affected content and your account standing have been restored.',
+    ],
+  ] as const)('an approval with %s kept for review says', async (keptForReview, intro) => {
+    await appealResolutionEmail.send({
+      to: 'a@example.test',
+      username: 'eve',
+      approved: true,
+      keptForReview,
+      items: [{ label: 'Image #7' }],
+    });
+    const msg = only();
+    expect(msg.html).toContain(`<p style="margin: 0 0 16px 0;">${intro}</p>`);
+    expect(msg.text).toContain(`Hi eve,
+
+${intro}
+
+`);
+  });
+
   it('keeps the rejection subject and heading', async () => {
     await appealResolutionEmail.send({
       to: 'a@example.test',

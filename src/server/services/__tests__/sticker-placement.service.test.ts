@@ -196,6 +196,7 @@ const {
   getStickerPlacementCounts,
   getStickerPlacementsAndCounts,
   getStickerPlacementTracks,
+  sendHungOrnament,
 } = await import('~/server/services/sticker-placement.service');
 
 /**
@@ -2882,5 +2883,47 @@ describe('a moving sticker is sized by its track, not by the pose it was sent wi
     });
 
     expect(placementCreate).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A hung ornament goes to everyone on the Tree Farm line: as the listing shows it to a non-party.
+describe('the live push of a hung ornament', () => {
+  it('sends the placement once, saying there is a note but never its text', () => {
+    const sent: unknown[] = [];
+    sendHungOrnament(
+      {
+        row: {
+          id: 41,
+          targetId: 4,
+          placerId: 7,
+          ownerId: 1,
+          status: 'approved',
+          amount: 0,
+          free: true,
+          createdAt: new Date('2026-12-10T00:00:00.000Z'),
+          data: {
+            cosmeticId: 9,
+            x: 0.5,
+            y: 0.5,
+            scale: 0.1,
+            rotation: 0,
+            comment: 'merry and bright',
+            waiver: 'event',
+          },
+        },
+        treeId: 3,
+        ornaments: 5,
+        full: false,
+        shipsAt: null,
+      },
+      (push) => void sent.push(push)
+    );
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(sent)).not.toContain('merry and bright');
+    expect(sent[0]).toMatchObject({
+      treeId: 3,
+      ornaments: 5,
+      placement: { id: 41, imageId: 4, placerId: 7, status: 'approved', hasComment: true },
+    });
   });
 });

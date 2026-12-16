@@ -93,6 +93,15 @@ export function secondaryClickhouseConfig(
   };
 }
 
+/**
+ * Whether rows that handlers write to the metric events table themselves (rather than through
+ * the metric batcher) are also handed to the secondary tee. Off unless exactly 'true', and has
+ * no effect while the tee itself is off.
+ */
+export function teeHandlerInsertsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.METRICS_TEE_HANDLER_INSERTS === 'true';
+}
+
 export const config = {
   postgres: {
     connectionString: process.env.DATABASE_URL!,
@@ -108,6 +117,7 @@ export const config = {
     url: process.env.CLICKHOUSE_URL!,
     metricEventsTable: process.env.CLICKHOUSE_METRIC_EVENTS_TABLE ?? 'entityMetricEvents_month',
     secondary: secondaryClickhouseConfig(),
+    teeHandlerInserts: teeHandlerInsertsEnabled(),
   },
   redis: {
     url: process.env.REDIS_URL!,
@@ -221,6 +231,8 @@ export const config = {
   signals: {
     apiUrl: process.env.SIGNALS_API_URL ?? '',
     enabled: process.env.SIGNALS_ENABLED !== 'false',
+    // Detached live-delta sends allowed in flight per process; over it a delta is skipped.
+    maxInFlight: parseInt(process.env.SIGNALS_MAX_IN_FLIGHT ?? '128', 10),
   },
   spine: {
     url: process.env.SPINE_URL ?? '',
@@ -231,6 +243,18 @@ export const config = {
   s3: {
     accessKey: process.env.S3_ACCESS_KEY ?? '',
     secretKey: process.env.S3_SECRET_KEY ?? '',
+  },
+  // The moderation review vector set (vector-sync/review-set). Both off by default: off, the process
+  // refuses to start; with the set on and embedding off, it keeps the rows, sweeps and proves, but
+  // sends nothing to the orchestrator.
+  reviewSet: {
+    enabled: process.env.REVIEW_VECTOR_SET_ENABLED === 'true',
+    embedEnabled: process.env.REVIEW_VECTOR_SET_EMBED_ENABLED === 'true',
+    consumerGroup: process.env.REVIEW_VECTOR_SET_CONSUMER_GROUP ?? 'review-vector-set',
+    // Rows embedded per daily pass.
+    dailyEmbedCap: vectorInt('REVIEW_VECTOR_SET_DAILY_EMBED_CAP', 100, 1, 10_000),
+    // Between the daily passes (sweep, blob deletes, embed, proof).
+    everyMs: vectorInt('REVIEW_VECTOR_SET_EVERY_MS', 24 * 60 * 60_000, 60_000),
   },
   // Semantic image search: see docs/features/semantic-image-search.md at the repo root.
   vectorSync: {

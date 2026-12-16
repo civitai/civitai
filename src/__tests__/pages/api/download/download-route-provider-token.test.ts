@@ -8,6 +8,7 @@ import {
 } from 'kysely';
 import client from 'prom-client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 import type * as GenerationFetch from '~/server/services/download-link/generation-fetch.service';
 import type * as TokenStore from '~/server/services/provider-download/provider-token.store';
 import type * as DeliveryWorker from '~/utils/delivery-worker';
@@ -15,6 +16,12 @@ import type * as DeliveryWorker from '~/utils/delivery-worker';
 // A per-provider download token (`?token=<provider>:<secret>`) on the model download routes. The
 // hash URLs' candidate query is answered from `holder.rows`; its SQL is covered by
 // download-by-hash.sql.behavior.test.ts.
+
+// The hosts are read from the environment at import.
+vi.hoisted(() => {
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+});
 
 const holder = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
@@ -95,8 +102,9 @@ vi.mock('~/server/utils/rate-limiting', () => ({
     getCount: vi.fn(),
   }),
 }));
-vi.mock('~/server/utils/endpoint-helpers', () => ({
+vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
   PublicEndpoint: (handler: (req: NextApiRequest, res: NextApiResponse) => unknown) => handler,
+  sendRestRateLimited: (await importOriginal<typeof EndpointHelpers>()).sendRestRateLimited,
 }));
 vi.mock('~/server/services/provider-download/provider-token.store', async (importOriginal) => ({
   ...(await importOriginal<typeof TokenStore>()),
@@ -321,6 +329,14 @@ describe('a live provider token', () => {
     );
   });
 
+  it.each([
+    ['civitai.com', true],
+    ['civitai.red', false],
+  ])('names the file for the %s download name', async (host, showSfwFace) => {
+    await run({ token: `RunPods:${SECRET}` }, { host });
+    expect(mockCheckGenerationFetch).toHaveBeenCalledWith(expect.objectContaining({ showSfwFace }));
+  });
+
   it("answers the gate's refusal", async () => {
     mockCheckGenerationFetch.mockResolvedValue({ ok: false, error: 'in-review' });
     const { res } = await run({ token: `RunPods:${SECRET}` });
@@ -334,6 +350,15 @@ describe('the hourly ceiling', () => {
     mockCounter.mockResolvedValue(101);
     const { res } = await run({ token: `RunPods:${SECRET}` });
     expect(res.status).toHaveBeenCalledWith(429);
+    // The ceiling counts per clock hour: the retry time is the next hour, at most an hour away.
+    const { rateLimit } = vi.mocked(res.json).mock.calls[0][0] as {
+      rateLimit: { retryAfterSeconds: number; retryAt: string };
+    };
+    const nextHour = (Math.floor(Date.now() / 3_600_000) + 1) * 3_600_000;
+    expect(rateLimit.retryAfterSeconds).toBeGreaterThan(0);
+    expect(rateLimit.retryAfterSeconds).toBeLessThanOrEqual(3600);
+    expect(Math.abs(new Date(rateLimit.retryAt).getTime() - nextHour)).toBeLessThan(2000);
+    expect(res.setHeader).toHaveBeenCalledWith('Retry-After', String(rateLimit.retryAfterSeconds));
     expect(mockCheckGenerationFetch).not.toHaveBeenCalled();
   });
 
@@ -394,7 +419,8 @@ describe('a provider token on a hash URL', () => {
   async function runHash(
     hash: unknown,
     query: Record<string, string | string[]> = {},
-    route = sha256Route
+    route = sha256Route,
+    headers: Record<string, string> = {}
   ) {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(query))
@@ -403,7 +429,7 @@ describe('a provider token on a hash URL', () => {
       method: 'GET',
       url: `/api/download/sha256/${hash}?${search}`,
       query: { hash, ...query },
-      headers: { 'user-agent': 'python-requests/2.31' },
+      headers: { 'user-agent': 'python-requests/2.31', ...headers },
       socket: { remoteAddress: '203.0.113.7' },
     } as unknown as NextApiRequest;
     const res = {
@@ -444,8 +470,18 @@ describe('a provider token on a hash URL', () => {
 
     expect(res.redirect).toHaveBeenCalledWith('https://storage.example/private?sig=1');
     expect(mockCheckGenerationFetch.mock.calls.map(([a]) => a)).toEqual([
-      { modelVersionId: 1001, fileId: 1, principal: { kind: 'provider', provider: 'RunPods' } },
-      { modelVersionId: 1002, fileId: 2, principal: { kind: 'provider', provider: 'RunPods' } },
+      {
+        modelVersionId: 1001,
+        fileId: 1,
+        principal: { kind: 'provider', provider: 'RunPods' },
+        showSfwFace: true,
+      },
+      {
+        modelVersionId: 1002,
+        fileId: 2,
+        principal: { kind: 'provider', provider: 'RunPods' },
+        showSfwFace: true,
+      },
     ]);
     expect(mockModelVersionEvent).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'GenerationFetch', provider: 'RunPods', fileId: 2 })
@@ -532,5 +568,15 @@ describe('a provider token on a hash URL', () => {
       fileId: 2,
       principal: { kind: 'provider', provider: 'RunPods' },
     });
+  });
+
+  it.each([
+    ['civitai.com', true],
+    ['civitai.red', false],
+  ])('names every copy it tries for the %s download name', async (host, showSfwFace) => {
+    await runHash(HASH, { token: `RunPods:${SECRET}` }, sha256Route, { host });
+    expect(mockCheckGenerationFetch).toHaveBeenCalled();
+    for (const [args] of mockCheckGenerationFetch.mock.calls)
+      expect(args).toMatchObject({ showSfwFace });
   });
 });

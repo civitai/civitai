@@ -1,4 +1,4 @@
-import { CacheTTL } from '~/server/common/constants';
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { rateLimit } from '~/server/middleware.trpc';
 import { addPostText, deletePostText, setPostText } from '~/server/services/post-text.service';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
@@ -292,7 +292,7 @@ export const storylineRouter = router({
   // The editor autosaves as the author types, and each save that changes the text bills a scan.
   setText: storylineTextProcedure
     .input(setStorylineTextSchema)
-    .use(rateLimit({ limit: 300, period: CacheTTL.hour }))
+    .use(rateLimit(usageLimits('storylines.text-edits')))
     .mutation(({ input, ctx }) =>
       setPostText({ ...input, userId: ctx.user.id, isModerator: ctx.user.isModerator })
     ),

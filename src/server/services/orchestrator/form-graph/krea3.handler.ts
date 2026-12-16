@@ -5,7 +5,6 @@ import { defineHandler } from '../handlers/handler-factory';
 import type { EcosystemData } from './types';
 
 type Krea3AspectRatio = NonNullable<Krea3ImageGenInput['aspectRatio']>;
-// The client's union predates Ultra ('instant' | 'medium'); the orchestrator is what accepts 'ultra'.
 type Krea3ThinkingMode = Krea3ImageGenInput['thinkingMode'];
 
 export const createKrea3Input = defineHandler<EcosystemData<'Krea3'>, [ImageGenStepTemplate]>(

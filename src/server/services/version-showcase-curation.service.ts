@@ -5,7 +5,6 @@ import {
   imageBlockedForConditions,
   minorMatureImageVisibleSql,
 } from '~/server/common/image-visibility';
-import { bustPublicModelResponseCache } from '~/server/services/public-model-response-cache';
 import {
   communityImageConditions,
   galleryRulesOf,
@@ -166,7 +165,6 @@ async function heldOnlyByImageState(covers: { modelId: number; imageId: number; 
 async function afterShowcaseWrite(modelVersionId: number, modelId: number) {
   await refreshVersionShowcases([modelVersionId]);
   try {
-    await bustPublicModelResponseCache([modelId]);
     await dropInvalidCommunityCovers([modelId]);
   } catch (error) {
     logShowcaseError('version-showcase-cover-drop-failed', error, { modelId });

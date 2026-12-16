@@ -1,4 +1,5 @@
-import { ogImageUrl, modelOgEndpoint } from '~/components/Meta/og-image-url';
+import { ogImageUrl, ogImageUrlOn, modelOgEndpoint } from '~/components/Meta/og-image-url';
+import { getAllServerHosts } from '~/server/utils/server-domain';
 import { env } from '~/env/server';
 import { purgeCache } from '~/server/cloudflare/client';
 import { dbRead } from '~/server/db/client';
@@ -34,6 +35,7 @@ export async function getImageOgCardUrls(imageId: number) {
       select: {
         id: true,
         updatedAt: true,
+        nsfw: true,
         modelVersions: {
           where: { status: ModelStatus.Published },
           select: { id: true, status: true },
@@ -52,14 +54,27 @@ export async function getImageOgCardUrls(imageId: number) {
       select: { entityId: true },
     }),
   ]);
+  // The model page links its card on the host it is viewed on (/api/og draws it by host).
+  const modelCards = models
+    .map(modelOgEndpoint)
+    .flatMap((endpoint) => [
+      ogImageUrl(endpoint),
+      ...getAllServerHosts().map((host) => ogImageUrlOn(`https://${host}`, endpoint)),
+    ]);
   return [
-    `/api/og?type=image&id=${imageId}`,
-    ...(image?.postId ? [`/api/og?type=post&id=${image.postId}`] : []),
-    ...models.map(modelOgEndpoint),
-    ...articles.map(({ id }) => `/api/og?type=article&id=${id}`),
-    ...challenges.map(({ id }) => `/api/og?type=challenge&id=${id}`),
-    ...bounties.map(({ entityId }) => `/api/og?type=bounty&id=${entityId}`),
-  ].map(ogImageUrl);
+    ...new Set([
+      ...[
+        `/api/og?type=image&id=${imageId}`,
+        ...(image?.postId ? [`/api/og?type=post&id=${image.postId}`] : []),
+      ].map((endpoint) => ogImageUrl(endpoint)),
+      ...modelCards,
+      ...[
+        ...articles.map(({ id }) => `/api/og?type=article&id=${id}`),
+        ...challenges.map(({ id }) => `/api/og?type=challenge&id=${id}`),
+        ...bounties.map(({ entityId }) => `/api/og?type=bounty&id=${entityId}`),
+      ].map((endpoint) => ogImageUrl(endpoint)),
+    ]),
+  ];
 }
 
 /**

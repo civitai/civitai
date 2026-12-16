@@ -1,7 +1,7 @@
 /**
  * Fills the models collection, newest model first:
  *   node dist/vector-sync/models/backfill.js --to <id> [--from <id>] [--limit N] [--page 500]
- *     [--dry-run] [--confirm] [--stamp-catalog]
+ *     [--max-rate <writes/s>] [--dry-run] [--confirm] [--no-embed] [--stamp-catalog]
  * Options as in runBackfill.
  */
 import { logger } from '@/utils/logger';

@@ -1,9 +1,10 @@
 import type { TextProps } from '@mantine/core';
 import { Text } from '@mantine/core';
 import type { Key } from 'react';
-import { forwardRef, useEffect, useRef, useState } from 'react';
+import { forwardRef, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { findNearestAncestorWithProps } from '~/utils/html-helpers';
+import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
 import { useResizeObserver } from '~/hooks/useResizeObserver';
 import { useMergedRef } from '@mantine/hooks';
 
@@ -26,29 +27,58 @@ export const LineClamp = forwardRef<
 
 LineClamp.displayName = 'LineClamp';
 
-function useClamped<T extends HTMLElement>(children: React.ReactNode, showMore: boolean) {
-  const [clamped, setClamped] = useState(false);
+/**
+ * Whether the content runs past `lineClamp` lines. Measured under the clamp style every time, applied for the read only,
+ * so the answer is the same whether the box is clamped right now or not. Overflow under half a line is not a line: an
+ * inline sticker taller than its line box stands a few pixels past it.
+ */
+function overflowsClamp(element: HTMLElement, lineClamp: number) {
+  const saved = element.style.cssText;
+  Object.assign(element.style, {
+    display: '-webkit-box',
+    overflow: 'hidden',
+    WebkitBoxOrient: 'vertical',
+    WebkitLineClamp: String(lineClamp),
+  });
+  const overflow = element.scrollHeight - element.clientHeight;
+  const computed = getComputedStyle(element);
+  element.style.cssText = saved;
+  const lineHeight = parseFloat(computed.lineHeight) || parseFloat(computed.fontSize) * 1.2;
+  return overflow > lineHeight / 2;
+}
+
+function useClamped<T extends HTMLElement>(
+  children: React.ReactNode,
+  showMore: boolean,
+  lineClamp: number
+) {
+  // Unknown until the first measure. The server render keeps the clamp style, so long text never shows in full before hydration.
+  const [clamped, setClamped] = useState<boolean>();
   // Expanded text is never taller than its box, so measuring then would hide "Show less".
   const measure = (element: HTMLElement | null) => {
     if (!element || showMore) return;
-    setClamped(element.clientHeight < element.scrollHeight);
+    setClamped(overflowsClamp(element, lineClamp));
   };
 
   const ref = useResizeObserver<T>((entry) => measure(entry.target as HTMLElement));
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     measure(ref.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [children]);
+  }, [children, lineClamp]);
 
-  return { ref, clamped };
+  return { ref, clamped: clamped === true, clampStyle: clamped !== false };
 }
 
 const LineClampInline = forwardRef<HTMLDivElement, LineClampProps>(
   ({ children, lineClamp = 3, className, id, variant, ...props }, ref) => {
     const [showMore, setShowMore] = useState(false);
     const backgroundColorRef = useRef<string | null>(null);
-    const { ref: resizeObserverRef, clamped } = useClamped<HTMLDivElement>(children, showMore);
+    const {
+      ref: resizeObserverRef,
+      clamped,
+      clampStyle,
+    } = useClamped<HTMLDivElement>(children, showMore, lineClamp);
 
     const mergedRef = useMergedRef(resizeObserverRef, ref);
 
@@ -71,7 +101,7 @@ const LineClampInline = forwardRef<HTMLDivElement, LineClampProps>(
         id={id}
         ref={mergedRef}
         component="div"
-        lineClamp={!showMore ? lineClamp : undefined}
+        lineClamp={clampStyle && !showMore ? lineClamp : undefined}
         {...props}
         className={clsx('relative break-words', className)}
       >
@@ -115,11 +145,16 @@ export function LineClampBlock({
   ...props
 }: Omit<LineClampProps, 'variant'>) {
   const [showMore, setShowMore] = useState(false);
-  const { ref, clamped } = useClamped<HTMLDivElement>(children, showMore);
+  const { ref, clamped, clampStyle } = useClamped<HTMLDivElement>(children, showMore, lineClamp);
 
   return (
     <>
-      <Text component="div" ref={ref} lineClamp={!showMore ? lineClamp : undefined} {...props}>
+      <Text
+        component="div"
+        ref={ref}
+        lineClamp={clampStyle && !showMore ? lineClamp : undefined}
+        {...props}
+      >
         {children}
       </Text>
       {clamped && (

@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type * as S3Utils from '~/utils/s3-utils';
+import type * as DeliveryWorker from '~/utils/delivery-worker';
 import type { NextApiRequest, NextApiResponse } from 'next';
 
 /**
@@ -21,9 +23,15 @@ vi.mock('~/server/services/vault.service', () => ({
 
 vi.mock('~/server/services/common.service', () => ({ hasEntityAccess: mockHasEntityAccess }));
 
-vi.mock('~/utils/delivery-worker', () => ({ resolveDownloadUrl: mockResolveDownloadUrl }));
+vi.mock('~/utils/delivery-worker', async (importOriginal) => ({
+  ...(await importOriginal<typeof DeliveryWorker>()),
+  resolveDownloadUrl: mockResolveDownloadUrl,
+}));
 
-vi.mock('~/utils/s3-utils', () => ({ getGetUrlByKey: vi.fn() }));
+vi.mock('~/utils/s3-utils', async (importOriginal) => ({
+  parseKey: (await importOriginal<typeof S3Utils>()).parseKey,
+  getGetUrlByKey: vi.fn(),
+}));
 
 const TEST_USER = { id: 4242, isModerator: false };
 
@@ -36,6 +44,7 @@ vi.mock('~/server/utils/endpoint-helpers', () => ({
 
 import handler from '~/pages/api/download/vault/[vaultItemId]';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 // All three reads are on the REPLICA in the route. The old fixture aliased dbRead's keyValue
 // spy onto dbWrite as well, so a read routed to the primary satisfied it silently.
@@ -75,6 +84,8 @@ function blocklist(...ips: string[]) {
 describe('/api/download/vault/[vaultItemId] — IP blocklist', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    installFakeCacheRedis();
+    dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
     setEnv({ S3_VAULT_BUCKET: 'vault-bucket' });
     mockGetVaultWithStorage.mockResolvedValue({
       updatedAt: new Date(),

@@ -1,6 +1,8 @@
 import { useIsMutating } from '@tanstack/react-query';
 import { cloneElement, useCallback, useEffect } from 'react';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { LoginPopover } from '~/components/LoginPopover/LoginPopover';
+import type { PlanChangeConfirmation } from '~/components/Stripe/PlanChangeCharge';
 import { getClientStripe } from '~/utils/get-client-stripe';
 import { trpc } from '~/utils/trpc';
 import Router from 'next/router';
@@ -10,6 +12,7 @@ import { showErrorNotification } from '~/utils/notifications';
 import { usePaddle } from '~/providers/PaddleProvider';
 import { usePaymentProvider } from '~/components/Payments/usePaymentProvider';
 import { PaymentProvider } from '~/shared/utils/prisma/enums';
+import { PLAN_CHANGE_REFRESH_MESSAGE } from '~/shared/constants/plan-change.constants';
 import type { CheckoutEventsData } from '@paddle/paddle-js';
 import { useActiveSubscription } from '~/components/Stripe/memberships.util';
 import { useHasPaddleSubscription, useMutatePaddle } from '~/components/Paddle/util';
@@ -17,7 +20,14 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { openGreenPurchaseAcknowledgement } from '~/components/Stripe/GreenPurchaseAcknowledgement';
 import { useReferralsContext } from '~/components/Referrals/ReferralsProvider';
 
-function StripeSubscribeButton({ children, priceId, onSuccess, disabled }: Props) {
+function StripeSubscribeButton({
+  children,
+  priceId,
+  onSuccess,
+  disabled,
+  confirmed,
+  isDowngrade,
+}: Props) {
   const queryUtils = trpc.useUtils();
   const currentUser = useCurrentUser();
   const mutateCount = useIsMutating();
@@ -39,7 +49,29 @@ function StripeSubscribeButton({ children, priceId, onSuccess, disabled }: Props
           await stripe.redirectToCheckout({ sessionId });
         }
       },
-      async onError(error) {
+      async onError(error, variables) {
+        // Only the refusal for a change sent without the amount; the lock's and outcome-unknown
+        // CONFLICTs are shown as they are.
+        if (
+          error.data?.code === 'CONFLICT' &&
+          error.message === PLAN_CHANGE_REFRESH_MESSAGE &&
+          variables.confirmedAmountDue === undefined
+        ) {
+          openDialog(
+            () => import('~/components/Stripe/PlanChangeCharge'),
+            'PlanChangeConfirmModal',
+            {
+              priceId: variables.priceId,
+              onConfirm: (confirmation: PlanChangeConfirmation) =>
+                stripeCreateSubscriptionSession({
+                  ...variables,
+                  confirmedAmountDue: confirmation.amountDue,
+                  confirmedCurrency: confirmation.currency,
+                }),
+            }
+          );
+          return;
+        }
         showErrorNotification({
           title: 'Sorry, there was an error while trying to subscribe. Please try again later',
           error: new Error(error.message),
@@ -48,12 +80,16 @@ function StripeSubscribeButton({ children, priceId, onSuccess, disabled }: Props
     });
 
   const proceedWithSubscription = () => {
-    stripeCreateSubscriptionSession({ priceId, refCode });
+    stripeCreateSubscriptionSession({
+      priceId,
+      refCode,
+      confirmedAmountDue: confirmed?.amountDue,
+      confirmedCurrency: confirmed?.currency,
+    });
   };
 
   const handleClick = () => {
-    // Show acknowledgement modal for green subscriptions
-    if (featureFlags.isGreen) {
+    if (featureFlags.isGreen && !isDowngrade) {
       openGreenPurchaseAcknowledgement(proceedWithSubscription, 'membership');
     } else {
       proceedWithSubscription();
@@ -195,7 +231,15 @@ function PaddleSubscribeButton({ children, priceId, onSuccess, disabled }: Props
   );
 }
 
-export function SubscribeButton({ children, priceId, onSuccess, disabled, forceProvider }: Props) {
+export function SubscribeButton({
+  children,
+  priceId,
+  onSuccess,
+  disabled,
+  forceProvider,
+  confirmed,
+  isDowngrade,
+}: Props) {
   const currentUser = useCurrentUser();
   const paymentProvider = usePaymentProvider();
   const featureFlags = useFeatureFlags();
@@ -228,6 +272,8 @@ export function SubscribeButton({ children, priceId, onSuccess, disabled, forceP
     return (
       <StripeSubscribeButton
         priceId={priceId}
+        confirmed={confirmed}
+        isDowngrade={isDowngrade}
         onSuccess={onSuccess}
         disabled={disabled || featureFlags.disablePayments}
       >
@@ -264,4 +310,8 @@ type Props = {
   onSuccess?: () => void;
   disabled?: boolean;
   forceProvider?: PaymentProvider;
+  /** The plan-change amount the member was shown (`PlanChangeCharge`), for an existing membership. */
+  confirmed?: { amountDue: number; currency: string };
+  /** A move to a lower tier; the green purchase acknowledgement does not apply. */
+  isDowngrade?: boolean;
 };

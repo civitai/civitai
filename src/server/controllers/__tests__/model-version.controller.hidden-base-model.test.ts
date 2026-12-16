@@ -30,7 +30,7 @@ import { getFeatureFlags } from '~/server/services/feature-flags.service';
 
 const MODEL = 1;
 const VERSION = 100;
-const HIDDEN = 'Fibo 2.0';
+const HIDDEN = 'Fibo 2.0 Turbo';
 const creator = { id: 7, isModerator: false, tier: 'free', meta: {} } as never;
 const moderator = { id: 9, isModerator: true, tier: 'free', meta: {} } as never;
 

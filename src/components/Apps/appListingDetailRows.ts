@@ -233,10 +233,11 @@ export function buildListingDetailRows(
       label: 'Source',
       // Displayed WITHOUT the scheme (`github.com/owner/repo`): the rail is narrow, and
       // every accepted value is https by construction, so the prefix is eight columns
-      // of no information. The `href` keeps the full absolute URL — stripping it there
-      // would produce a relative link to a path on civitai.com.
+      // of no information. The `href` keeps the full absolute URL for a forge, and for the
+      // app's own published source view (`/apps/source/<slug>`) keeps only the path, so it
+      // opens on the host the store is being read on (an R/X app is visible on one host only).
       value: detail.sourceRepoUrl.replace(/^https:\/\//, ''),
-      href: detail.sourceRepoUrl,
+      href: sourceRowHref(detail.sourceRepoUrl),
     });
   }
 
@@ -360,4 +361,17 @@ export function buildListingDetailRows(
   }
 
   return rows;
+}
+
+/**
+ * A Source link's href: the path alone for this site's own source view. Only that view has the
+ * three-segment `/apps/source/<slug>` shape; an accepted forge link is always `/<owner>/<repo>`.
+ */
+export function sourceRowHref(url: string): string {
+  try {
+    const { pathname } = new URL(url);
+    return /^\/apps\/source\/[^/]+$/.test(pathname) ? pathname : url;
+  } catch {
+    return url;
+  }
 }

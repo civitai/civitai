@@ -8,6 +8,9 @@ import {
   setFeedGoTransportEnabled,
   setFeedGoTransportInfiniteEnabled,
   setFeedGoTransportModelGetAllEnabled,
+  setFeedGoTransportBatchEnabled,
+  setFeedGoTransportRemixCardsEnabled,
+  setFeedGoTransportVotableTagsEnabled,
 } from '~/utils/trpc-go-transport';
 
 /**
@@ -248,6 +251,8 @@ describe('feed_transport measurement: transport tag follows the link the request
       ['image.getImagesAsPostsInfinite', 1],
       ['image.getInfinite', 0.1],
       ['model.getAll', 1],
+      ['model.getResourceSelect', 1],
+      ['placement.getRemixGalleryCardSummaries', 0.02],
     ]);
     for (const p of FEED_TRANSPORT_SAMPLE_RATES.keys())
       expect(GO_TRANSPORT_PROCEDURES.has(p)).toBe(true);
@@ -504,6 +509,34 @@ describe('feed_transport measurement: never on the request path', () => {
   });
 });
 
+describe('feed_transport measurement: a batched request is in neither arm', () => {
+  it('the remix card summaries batched in the batch cohort (flag off) are not measured', async () => {
+    // The card summaries keep batching while their flag is off; a batched request's time includes the
+    // batch window and its siblings, which the go arm (one unbatched GET) can never contain.
+    drawRandom(0.001); // sampled in at the procedure's rate
+    browser(true);
+    setTrpcBatchingEnabled(true);
+    await callQuery('placement.getRemixGalleryCardSummaries', {
+      imageIds: [1, 2],
+      browsingLevel: 1,
+    });
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('batch=1'); // positive control: it did go out batched
+    expect(pushes()).toHaveLength(0);
+
+    // Positive control: the same request unbatched (cohort off) IS measured on the node arm.
+    setTrpcBatchingEnabled(false);
+    await callQuery('placement.getRemixGalleryCardSummaries', {
+      imageIds: [1, 2],
+      browsingLevel: 1,
+    });
+    expect(sent[1].url).not.toContain('batch=1');
+    expect(pushes()).toHaveLength(1);
+    expect(pushes()[0][1]).toMatchObject({ context: { transport: 'node' } });
+  });
+});
+
 describe('feed_transport measurement: carries no user data', () => {
   it('nothing from the input, the URL or the user reaches the beacon', async () => {
     browser(true);
@@ -522,5 +555,66 @@ describe('feed_transport measurement: carries no user data', () => {
       'procedure',
       'transport',
     ]);
+  });
+});
+
+// `feedGoTransportBatch`: a measured procedure batched with another Go-transport call is timed in its
+// own arm, `go_batch`, once per call; never in the go arm (one unbatched GET) or the node arm.
+describe('a batched Go-transport call', () => {
+  const REMIX = 'placement.getRemixGalleryCardSummaries';
+  const REMIX_INPUT = { imageIds: [MODEL_ID], browsingLevel: 1 };
+  const TAGS = 'tag.getVotableTags';
+  const TAGS_INPUT = { id: MODEL_ID, type: 'image' };
+
+  afterEach(() => {
+    setFeedGoTransportBatchEnabled(false);
+    setFeedGoTransportRemixCardsEnabled(false);
+    setFeedGoTransportVotableTagsEnabled(false);
+  });
+
+  it('is measured as go_batch, with its own elapsed time', async () => {
+    expect(FEED_TRANSPORT_SAMPLE_RATES.has(REMIX)).toBe(true);
+    drawRandom(0); // sampled in at any rate
+    browser(true);
+    setTrpcBatchingEnabled(true);
+    setFeedGoTransportBatchEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    setFeedGoTransportVotableTagsEnabled(true);
+    reply = {
+      status: 200,
+      body: JSON.stringify([
+        { result: { data: { json: null } } },
+        { result: { data: { json: null } } },
+      ]),
+      elapsedMs: 37,
+    };
+    await Promise.all([callQuery(REMIX, REMIX_INPUT), callQuery(TAGS, TAGS_INPUT)]);
+    expect(sent.map((s) => s.url.split('?')[0])).toEqual([`/api/trpc-go/${REMIX},${TAGS}`]);
+    // Only the measured procedure is recorded (votable tags is not in the sample set).
+    expect(h.pushMeasurement).toHaveBeenCalledTimes(1);
+    const [payload, options] = h.pushMeasurement.mock.calls[0] as [
+      { values: { feed_transport_ms: number } },
+      { context: Record<string, string> }
+    ];
+    expect(options.context).toMatchObject({
+      procedure: REMIX,
+      transport: 'go_batch',
+      outcome: 'ok',
+    });
+    expect(payload.values.feed_transport_ms).toBe(37);
+  });
+
+  it('with feedGoTransportBatch off, is the go arm as before', async () => {
+    drawRandom(0);
+    browser(true);
+    setTrpcBatchingEnabled(true);
+    setFeedGoTransportRemixCardsEnabled(true);
+    await callQuery(REMIX, REMIX_INPUT);
+    expect(h.pushMeasurement).toHaveBeenCalledTimes(1);
+    const [, options] = h.pushMeasurement.mock.calls[0] as [
+      unknown,
+      { context: Record<string, string> }
+    ];
+    expect(options.context).toMatchObject({ procedure: REMIX, transport: 'go' });
   });
 });

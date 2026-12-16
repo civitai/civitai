@@ -7,6 +7,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { CSAM_LINK_TABLES_SQL } from '../../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import type * as ImageService from '~/server/services/image.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 const { mockIngestImageById } = vi.hoisted(() => ({ mockIngestImageById: vi.fn() }));
 const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
@@ -70,6 +71,7 @@ describe('/api/admin/rescan-images', () => {
       CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb, images jsonb, "reportSentAt" timestamp);
       CREATE TABLE "TagsOnImageDetails" ("imageId" int, "tagId" int, disabled boolean NOT NULL DEFAULT false);
       ${WITHHELD_TABLES}`);
+    await applyCsamReportListing((sql) => holder.db.exec(sql));
   });
 
   it('reports each id on its own when one is missing, instead of failing the batch', async () => {
@@ -124,6 +126,7 @@ describe('/api/admin/rescan-images rows', () => {
     CREATE TABLE "TagsOnImageDetails" ("imageId" int, "tagId" int, disabled boolean NOT NULL DEFAULT false);
     ${WITHHELD_TABLES}
     INSERT INTO "User" (id) VALUES (20), (22);`);
+    await applyCsamReportListing((sql) => db.exec(sql));
   });
 
   beforeEach(async () => {

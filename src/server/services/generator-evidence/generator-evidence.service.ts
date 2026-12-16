@@ -1,7 +1,10 @@
 import { TRPCError } from '@trpc/server';
 import plimit from 'p-limit';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { createCsamReport } from '~/server/services/csam.service';
+import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
+import { trackModActivity } from '~/server/services/moderator.service';
+import { createCsamReport, settleMissingInputs } from '~/server/services/csam.service';
 import { csamEvidenceStore } from '~/server/services/generator-evidence/evidence-store';
 import { getViewedEvidence } from '~/server/services/generator-evidence/evidence-views';
 import type { EvidenceJob, EvidenceRef } from '~/server/services/generator-evidence/evidence-refs';
@@ -10,24 +13,28 @@ import {
   refForSource,
   workflowOwnerId,
 } from '~/server/services/generator-evidence/evidence-refs';
-import type { OrchestratorConfig } from '~/server/services/generator-evidence/orchestrator-evidence';
 import {
   getManagerWorkflow,
   listManagerWorkflows,
   orchestratorEvidenceConfig,
 } from '~/server/services/generator-evidence/orchestrator-evidence';
 import type {
-  EvidenceStore,
+  PreserveBlobDeps,
   StoredEvidenceBlob,
+  WithheldCopy,
 } from '~/server/services/generator-evidence/preserve-blob';
 import { preserveBlob } from '~/server/services/generator-evidence/preserve-blob';
 import { CsamReportType } from '~/shared/utils/prisma/enums';
 import type {
   GeneratorEvidenceDetails,
   StoredEvidenceJob,
+  StoredInputs,
   TriggerRef,
 } from '~/server/services/generator-evidence/evidence-meta';
-import type { AdoptableCopy } from '~/server/services/generator-evidence/evidence-manifest';
+import type {
+  AdoptableCopy,
+  DeclaredInput,
+} from '~/server/services/generator-evidence/evidence-manifest';
 import {
   adoptCopy,
   parseManifest,
@@ -39,6 +46,8 @@ import {
   evidenceVersion,
   GENERATOR_EVIDENCE_VERSION,
   generatorEvidenceReportWhere,
+  holdsCopy,
+  holdsCopyStatus,
   isGeneratorEvidenceDetails,
 } from '~/server/services/generator-evidence/evidence-meta';
 
@@ -134,7 +143,44 @@ export type PreserveInput = {
   manifestKey?: string;
 };
 
-export type PreserveDeps = { config: OrchestratorConfig; store: EvidenceStore; now?: () => Date };
+export type PreserveDeps = PreserveBlobDeps;
+
+export const defaultPreserveDeps = (): PreserveDeps => ({
+  config: orchestratorEvidenceConfig(),
+  store: csamEvidenceStore(),
+  copyWithheld: () => isFlipt(FLIPT_FEATURE_FLAGS.GENERATOR_EVIDENCE_COPY_WITHHELD),
+});
+
+export const evidenceCopyWithheldActivity = (blobId: string) =>
+  `generatorEvidence:copyWithheld:${blobId}` as const;
+
+/**
+ * Records who had the orchestrator copy each withheld file, how it ended, and the key it was signed to
+ * write: a copy that landed but was not verified is otherwise recorded nowhere. On the report, or on the
+ * user when no report was filed.
+ */
+async function trackWithheldCopies(
+  moderatorId: number,
+  on: { entityType: 'csamReport' | 'user'; entityId: number },
+  copies: WithheldCopy[]
+) {
+  for (const { blobId, status, evidenceKey } of copies)
+    await trackModActivity(moderatorId, {
+      ...on,
+      activity: evidenceCopyWithheldActivity(blobId),
+      details: { status, evidenceKey },
+    }).catch((e) =>
+      logToAxiom({
+        type: 'error',
+        name: 'generator-evidence-copy-activity',
+        message: 'the activity row for a withheld copy was not written',
+        entityType: on.entityType,
+        entityId: on.entityId,
+        blobId,
+        error: safeError(e),
+      })
+    );
+}
 
 async function loadJobs(deps: PreserveDeps, input: PreserveInput) {
   const jobs: EvidenceJob[] = [];
@@ -184,6 +230,49 @@ async function loadJobs(deps: PreserveDeps, input: PreserveInput) {
   return { jobs, refused };
 }
 
+/**
+ * Adds the inputs a preserve run's manifest found in the stored workflows and the orchestrator's read
+ * left out. They join after each workflow's own files, so a file the workflow produced stays its output.
+ * `unread` counts the declared inputs of workflows this preserve did not read (refused or not found).
+ */
+function addDeclaredInputs(jobs: EvidenceJob[], declared: DeclaredInput[]) {
+  const byWorkflow = new Map<string, DeclaredInput[]>();
+  for (const d of declared) {
+    const inputs = byWorkflow.get(d.workflowId);
+    if (inputs) inputs.push(d);
+    else byWorkflow.set(d.workflowId, [d]);
+  }
+  const added = new Map<EvidenceRef, DeclaredInput>();
+  const read = new Set(jobs.flatMap((job) => (job.source === 'workflow' ? [job.jobId] : [])));
+  let unread = 0;
+  for (const [workflowId, inputs] of byWorkflow)
+    if (!read.has(workflowId)) unread += new Set(inputs.map((d) => d.blobId)).size;
+  for (const job of jobs) {
+    if (job.source !== 'workflow') continue;
+    const have = new Set(job.refs.flatMap((r) => (r.kind === 'blob' ? [r.blobId] : [])));
+    for (const d of byWorkflow.get(job.jobId) ?? []) {
+      if (have.has(d.blobId)) continue;
+      have.add(d.blobId);
+      const ref: EvidenceRef = {
+        kind: 'blob',
+        blobId: d.blobId,
+        role: 'input',
+        ...(d.stepName && { stepName: d.stepName }),
+      };
+      job.refs.push(ref);
+      added.set(ref, d);
+    }
+  }
+  return { added, unread };
+}
+
+const DECLARED_COUNTS = {
+  unread: 'declared inputs of workflows not read',
+  invalidKey: 'declared inputs with an invalid key',
+  stepName: 'declared input step names dropped',
+  unrecognized: 'stored inputs at a path the run does not recognise',
+} as const;
+
 const jobKeyFor = (job: Pick<EvidenceJob, 'jobId' | 'source'>) =>
   job.source === 'workflow' ? job.jobId : job.jobId.replace(/:/g, '-');
 
@@ -193,9 +282,14 @@ const jobKeyFor = (job: Pick<EvidenceJob, 'jobId' | 'source'>) =>
  */
 export async function preserveGeneratorEvidence(
   input: PreserveInput,
-  deps: PreserveDeps = { config: orchestratorEvidenceConfig(), store: csamEvidenceStore() }
+  deps: PreserveDeps = defaultPreserveDeps()
 ) {
   let copies = new Map<string, AdoptableCopy>();
+  let declared: DeclaredInput[] = [];
+  const manifestWorkflows = new Set<string>();
+  const invalidKeyWorkflows = new Set<string>();
+  let readStored = false;
+  const declaredCounts: Record<string, number> = {};
   if (input.manifestKey) {
     const manifest = parseManifest(
       await readManifest(deps.store, input.manifestKey, input.userId),
@@ -203,6 +297,13 @@ export async function preserveGeneratorEvidence(
       input.userId
     );
     copies = manifest.copies;
+    declared = manifest.inputs;
+    for (const workflowId of manifest.workflowIds) manifestWorkflows.add(workflowId);
+    readStored = manifest.storedInputs?.unrecognized === 0;
+    for (const workflowId of manifest.invalidKeyWorkflows) invalidKeyWorkflows.add(workflowId);
+    declaredCounts[DECLARED_COUNTS.invalidKey] = manifest.dropped.invalidKey;
+    declaredCounts[DECLARED_COUNTS.stepName] = manifest.dropped.stepName;
+    declaredCounts[DECLARED_COUNTS.unrecognized] = manifest.storedInputs?.unrecognized ?? 0;
     input = {
       ...input,
       workflowIds: [...input.workflowIds, ...manifest.workflowIds],
@@ -216,13 +317,16 @@ export async function preserveGeneratorEvidence(
       message: `This request covers ${workflowCount} workflows; at most ${MAX_WORKFLOWS_PER_PRESERVE} can be preserved at once. Preserve them in batches of ${MAX_WORKFLOWS_PER_PRESERVE} or fewer; filing a whole preserve run's manifest larger than that is not available yet.`,
     });
   const { jobs, refused } = await loadJobs(deps, input);
+  const { added: declaredRefs, unread } = addDeclaredInputs(jobs, declared);
+  declaredCounts[DECLARED_COUNTS.unread] = unread;
+  for (const [key, n] of Object.entries(declaredCounts)) if (!n) delete declaredCounts[key];
   const fileCount = jobs.reduce((n, job) => n + job.refs.length, 0);
   if (fileCount > MAX_FILES_PER_PRESERVE)
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: `This request covers ${fileCount} files; at most ${MAX_FILES_PER_PRESERVE} can be preserved at once. Pick fewer workflows or triggers.`,
     });
-  if (!jobs.length) return { reportId: null, refused, counts: {} as Record<string, number> };
+  if (!jobs.length) return { reportId: null, refused, counts: declaredCounts };
 
   const pending = await dbWrite.csamReport.findFirst({
     where: generatorEvidenceReportWhere(input.userId),
@@ -233,15 +337,26 @@ export async function preserveGeneratorEvidence(
   if (isGeneratorEvidenceDetails(pending?.details))
     for (const job of pending.details.generatedImages ?? [])
       for (const blob of job.blobs ?? [])
-        if (blob.status === 'preserved' || blob.status === 'excluded') kept.set(blob.blobId, blob);
+        if (holdsCopyStatus(blob.status) && !holdsCopy(kept.get(blob.blobId)))
+          kept.set(blob.blobId, blob);
 
   const limit = plimit(3);
   const stored: StoredEvidenceJob[] = [];
+  const copiedHere: WithheldCopy[] = [];
+  const blobDeps: PreserveDeps = {
+    ...deps,
+    onWithheldCopy: (copy) => copiedHere.push(copy),
+  };
+  const declaredIds: string[][] = [];
   for (const job of jobs) {
     const outputIds = job.refs.flatMap((r) =>
       r.kind === 'blob' && r.role === 'output' ? [r.blobId] : []
     );
-    const blobs = await Promise.all(job.refs.map((ref) => limit(() => storedBlobFor(ref))));
+    const read = await Promise.all(job.refs.map((ref) => limit(() => storedBlobFor(ref))));
+    const blobs = read.filter((blob): blob is StoredEvidenceBlob => !!blob);
+    declaredIds.push(
+      job.refs.flatMap((ref) => (ref.kind === 'blob' && declaredRefs.has(ref) ? [ref.blobId] : []))
+    );
     const { refs: _refs, ...rest } = job;
     stored.push({ ...rest, blobs });
 
@@ -264,12 +379,13 @@ export async function preserveGeneratorEvidence(
         derivedOutputIds: _derived,
         stepName: _step,
         orchestratorJobId: _job,
+        fromManifest: _manifest,
         ...copy
       } = prior;
       return { ...copy, role: ref.role, ...(ref.stepName && { stepName: ref.stepName }) };
     }
 
-    async function storedBlobFor(ref: EvidenceRef) {
+    async function storedBlobFor(ref: EvidenceRef): Promise<StoredEvidenceBlob | null> {
       let blob: StoredEvidenceBlob;
       if (ref.kind === 'external')
         blob = {
@@ -279,11 +395,29 @@ export async function preserveGeneratorEvidence(
           host: ref.host,
           ...(ref.stepName && { stepName: ref.stepName }),
         };
-      else
+      else if (declaredRefs.has(ref)) {
+        // A declared input is never fetched from the generator.
+        const declaredInput = declaredRefs.get(ref)!;
+        const held = keptAs(ref);
+        const adopted = held ? null : await adoptFromManifest(ref);
+        if (held)
+          blob = kept.get(ref.blobId)?.fromManifest ? { ...held, fromManifest: true } : held;
+        else if (adopted) blob = { ...adopted, fromManifest: true };
+        else if (declaredInput.blocked)
+          blob = {
+            blobId: ref.blobId,
+            role: 'input',
+            status: 'blocked-unreadable',
+            reason: 'The preserve run found this input blocked; it is not fetched.',
+            fromManifest: true,
+            ...(ref.stepName && { stepName: ref.stepName }),
+          };
+        else return null;
+      } else
         blob =
           keptAs(ref) ??
           (await adoptFromManifest(ref)) ??
-          (await preserveBlob(deps, {
+          (await preserveBlob(blobDeps, {
             userId: input.userId,
             jobKey: jobKeyFor(job),
             blobId: ref.blobId,
@@ -300,9 +434,41 @@ export async function preserveGeneratorEvidence(
     }
   }
 
+  // A declared input is missing only if no job of the report, filed now or before, holds its copy.
+  const held = new Set<string>();
+  for (const blob of [...kept.values(), ...stored.flatMap((job) => job.blobs)])
+    if (holdsCopy(blob)) held.add(blob.blobId);
+  let notAdopted = 0;
+  stored.forEach((job, i) => {
+    if (job.source !== 'workflow') return;
+    const declared = [...new Set(declaredIds[i])];
+    const missing = declared.filter((id) => !held.has(id));
+    notAdopted += missing.length;
+    let storedInputs: StoredInputs;
+    if (!input.manifestKey) storedInputs = 'not-read-no-manifest';
+    else if (!manifestWorkflows.has(job.jobId)) storedInputs = 'not-read-not-in-manifest';
+    else if (!readStored || invalidKeyWorkflows.has(job.jobId))
+      storedInputs = 'not-confirmed-no-run-counts';
+    else storedInputs = missing.length ? 'from-manifest-partial' : 'from-manifest';
+    job.storedInputs = storedInputs;
+    if (missing.length) job.missingInputs = missing;
+    if (declared.length) job.declaredInputs = declared;
+  });
+
   const counts: Record<string, number> = {};
   for (const job of stored)
     for (const blob of job.blobs) counts[blob.status] = (counts[blob.status] ?? 0) + 1;
+  const notRead = (why: StoredInputs) => stored.filter((job) => job.storedInputs === why).length;
+  const noManifest = notRead('not-read-no-manifest');
+  if (noManifest) counts['workflows whose stored inputs were not read (no manifest)'] = noManifest;
+  const notInManifest = notRead('not-read-not-in-manifest');
+  if (notInManifest)
+    counts['workflows whose stored inputs were not read (not in the manifest)'] = notInManifest;
+  const unconfirmed = notRead('not-confirmed-no-run-counts');
+  if (unconfirmed)
+    counts['workflows whose manifest does not confirm their stored inputs were read'] = unconfirmed;
+  if (notAdopted) counts['declared inputs not adopted'] = notAdopted;
+  Object.assign(counts, declaredCounts);
 
   const details: GeneratorEvidenceDetails = {
     generatedImages: stored,
@@ -316,7 +482,16 @@ export async function preserveGeneratorEvidence(
     reportedById: input.moderatorId,
     type: CsamReportType.GeneratedImage,
     details,
+  }).catch(async (e) => {
+    await trackWithheldCopies(
+      input.moderatorId,
+      { entityType: 'user', entityId: input.userId },
+      copiedHere
+    );
+    throw e;
   });
+  const onReport = { entityType: 'csamReport', entityId: report.id } as const;
+  await trackWithheldCopies(input.moderatorId, onReport, copiedHere);
   return { reportId: report.id, refused, counts };
 }
 
@@ -344,6 +519,8 @@ export async function getGeneratorEvidenceReport(userId: number, viewerId: numbe
       source: job.source,
       workflowId: job.workflowId,
       restrictionId: job.restrictionId,
+      storedInputs: job.storedInputs,
+      inputsMissing: job.missingInputs?.length,
       dateTime: job.dateTime,
       prompt: job.prompt,
       negativePrompt: job.negativePrompt,
@@ -357,6 +534,7 @@ export async function getGeneratorEvidenceReport(userId: number, viewerId: numbe
         bytes: blob.bytes,
         contentType: blob.contentType,
         refreshedAt: blob.refreshedAt,
+        fromManifest: blob.fromManifest,
         viewed: viewed.has(blob.blobId),
         viewedByMe: viewed.get(blob.blobId)?.includes(viewerId) ?? false,
       })),
@@ -433,14 +611,16 @@ async function changeEvidenceFile(
     if (!locked || !isGeneratorEvidenceDetails(locked.details))
       throw new TRPCError({ code: 'CONFLICT', message: 'This report can no longer be changed.' });
     let found = false;
-    const generatedImages = locked.details.generatedImages.map((job) => ({
-      ...job,
-      blobs: job.blobs.map((blob) => {
-        if (blob.blobId !== input.blobId) return blob;
-        found = true;
-        return change(blob);
-      }),
-    }));
+    const generatedImages = settleMissingInputs(
+      locked.details.generatedImages.map((job) => ({
+        ...job,
+        blobs: job.blobs.map((blob) => {
+          if (blob.blobId !== input.blobId) return blob;
+          found = true;
+          return change(blob);
+        }),
+      }))
+    ) as StoredEvidenceJob[];
     if (!found)
       throw new TRPCError({ code: 'NOT_FOUND', message: 'This report does not name that file.' });
     const details: GeneratorEvidenceDetails = {
@@ -478,7 +658,7 @@ export async function excludeGeneratorEvidenceFile(input: EvidenceFileAction & {
  */
 export async function recopyGeneratorEvidenceFile(
   input: EvidenceFileAction,
-  deps: PreserveDeps = { config: orchestratorEvidenceConfig(), store: csamEvidenceStore() }
+  deps: PreserveDeps = defaultPreserveDeps()
 ) {
   const report = await dbWrite.csamReport.findFirst({
     where: { id: input.reportId, ...generatorEvidenceReportWhere(input.userId) },
@@ -497,19 +677,36 @@ export async function recopyGeneratorEvidenceFile(
       code: 'BAD_REQUEST',
       message: 'Only a generator file still in the report can be copied again.',
     });
+  const uses = report.details.generatedImages.flatMap((j) =>
+    j.blobs.filter((b) => b.blobId === input.blobId)
+  );
+  if (uses.every((b) => b.fromManifest))
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message:
+        "Only a preserve run's manifest names this file, so it is not fetched from the generator.",
+    });
 
   const now = deps.now?.() ?? new Date();
-  const fresh = await preserveBlob(deps, {
-    userId: input.userId,
-    jobKey: `${jobKeyFor(job)}/recopy-${now.getTime()}`,
-    blobId: input.blobId,
-    role: blob.role,
-    blockedReason: blob.blockedReason,
-    moderatorId: input.moderatorId,
-  });
-  if (fresh.status !== 'preserved') return { status: fresh.status, reason: fresh.reason };
+  const copied: WithheldCopy[] = [];
+  const onReport = { entityType: 'csamReport', entityId: input.reportId } as const;
+  const fresh = await preserveBlob(
+    { ...deps, onWithheldCopy: (copy) => copied.push(copy) },
+    {
+      userId: input.userId,
+      jobKey: `${jobKeyFor(job)}/recopy-${now.getTime()}`,
+      blobId: input.blobId,
+      role: blob.role,
+      blockedReason: blob.blockedReason,
+      moderatorId: input.moderatorId,
+    }
+  );
+  if (fresh.status !== 'preserved') {
+    await trackWithheldCopies(input.moderatorId, onReport, copied);
+    return { status: fresh.status, reason: fresh.reason };
+  }
 
-  const { version } = await changeEvidenceFile(input, (current) => {
+  const changed = changeEvidenceFile(input, (current) => {
     if (current.status === 'excluded')
       throw new TRPCError({
         code: 'CONFLICT',
@@ -525,7 +722,7 @@ export async function recopyGeneratorEvidenceFile(
       preservedAt: fresh.preservedAt,
       preservedById: fresh.preservedById,
       reason: undefined,
-      blockedReason: undefined,
+      blockedReason: fresh.blockedReason,
       refreshedAt: undefined,
       replaced: [
         ...(current.replaced ?? []),
@@ -539,5 +736,9 @@ export async function recopyGeneratorEvidenceFile(
       ],
     };
   });
+  // The copy exists whether or not the report change commits, so its row is written either way.
+  const { version } = await changed.finally(() =>
+    trackWithheldCopies(input.moderatorId, onReport, copied)
+  );
   return { status: fresh.status, version };
 }

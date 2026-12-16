@@ -227,7 +227,8 @@ CREATE TABLE "hot_reads_2_parity"."ModelFile" (
   "metadata"          JSONB,
   "visibility"        "hot_reads_2_parity"."ModelFileVisibility"  NOT NULL DEFAULT 'Public',
   "dataPurged"        BOOLEAN                                     NOT NULL DEFAULT false,
-  "replacedAt"        TIMESTAMP(3)
+  "replacedAt"        TIMESTAMP(3),
+  "deletedAt"         TIMESTAMP(3)
 );
 
 CREATE TABLE "hot_reads_2_parity"."ModelFileHash" (

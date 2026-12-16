@@ -25,7 +25,6 @@ const { mockDeleteImages, hooks } = vi.hoisted(() => ({
 vi.mock('~/server/services/image.service', () => ({
   deleteImages: mockDeleteImages,
   queueImageSearchIndexUpdate: vi.fn(async () => undefined),
-  invalidateManyImageExistence: vi.fn(async () => undefined),
 }));
 vi.mock('~/server/services/post.service', () => ({
   bustCachesForPosts: vi.fn(async () => undefined),

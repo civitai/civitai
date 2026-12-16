@@ -69,7 +69,8 @@ export async function pickItem(
       },
       item: {
         id: sealItem(secret, userId, { kind: 'yesno', id: offer.itemId }),
-        key: itemKey('yesno', imageUrl(offer.imageKey)),
+        // The words, not the axis: the feed serves another question on an image the player answered.
+        key: itemKey(`yesno:${offer.prompt}`, imageUrl(offer.imageKey)),
         live: liveKey(secret, offer.itemId),
         src: imageUrl(offer.imageKey),
         width: offer.width,

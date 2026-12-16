@@ -56,6 +56,10 @@
  * `{reason: "too_large"}` rather than serving a truncated set: a per-viewer stream is the viewer's
  * own documents and the gate of their shared read, so it is either whole or not served.
  *
+ * READ-HOOKED. A viewer the predicate admits, on a collection whose approved manifest declares a
+ * `readHook`, has the stream ENDED `{reason: "read_hooked"}` with none of its documents
+ * (`read-hooked.ts`): only the site runs a hook.
+ *
  * NOT RESOLVED. A schema whose collection does not resolve (no approved app, not a shared
  * collection, a major not minted, or the predicate's app is not the catalog's) ends the stream
  * with `end` `{reason: "not_resolved"}`, never a refusal: a catalog lag must not read as one.
@@ -84,12 +88,15 @@ import {
 } from '~/server/registry-adapter/private-feed';
 import type { AdapterContext, Change, Entity, EventMeta } from '~/server/registry-adapter/protocol';
 import { ProtocolError, StreamEnd, cursorExpired } from '~/server/registry-adapter/protocol';
+import type { OnReadHooked } from '~/server/registry-adapter/read-hooked';
+import { readHookedEnd } from '~/server/registry-adapter/read-hooked';
 import { compareCodeUnits, sha256Hex, sortedKeyJson } from '~/server/registry-adapter/release';
 import { parseViewerSchemaUrn, registryUrn } from '~/server/registry-adapter/urn';
 import { ratingAllowedForCeiling } from '~/server/utils/rating-ceiling';
 import { audienceDocLevel, domainDocLevel } from '~/server/services/apps/doc-levels';
 import type { LevelStreamDocument, ViewerFeedVersion } from '~/server/services/apps/doc-store';
 import { resolveViewerBrowsingLevel } from '~/server/services/blocks/block-viewer-ceiling';
+import { manifestDeclaresReadHook } from '~/shared/constants/block-storage.constants';
 import { onlySelectableLevels } from '~/shared/constants/browsingLevel.constants';
 
 /** `REGISTRY_ADAPTER_VIEWER_STREAMS`: exactly `1` turns the per-viewer streams on. */
@@ -144,6 +151,8 @@ export type ViewerFeedOptions = {
   now?: () => number;
   /** {@link parseViewerStreamMaxRecords}; {@link DEFAULT_VIEWER_STREAM_RECORDS} when absent. */
   maxRecords?: number;
+  /** Told each time a stream is ended `read_hooked` (`read-hooked.ts`). */
+  onReadHooked: OnReadHooked;
 };
 
 export const VIEWER_PAGE = 500;
@@ -408,6 +417,12 @@ export function createViewerFeed(opts: ViewerFeedOptions) {
     // with, not a refusal.
     const decl = decision.source.collections.get(s.collection);
     if (decision.source.id !== s.appId || decl?.visibility !== 'shared') throw end('not_resolved');
+    // READ-HOOKED (`read-hooked.ts`): only the site runs a read hook; this stream is the gate of the
+    // level streams, which can run none. Read on every poll, from the row the predicate read.
+    if (manifestDeclaresReadHook(decision.source.manifest, s.collection)) {
+      opts.onReadHooked('viewer');
+      throw readHookedEnd();
+    }
     const keyedBy = decl.keyedBy ?? null;
     const mask = viewerMask(reader as Reader, audience);
     const domain = s.levelsOn

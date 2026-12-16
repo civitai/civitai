@@ -20,9 +20,16 @@ describe('checkIntentMedia', () => {
     });
   });
 
+  it('accepts a 15-minute video', async () => {
+    const d = deps(mp4, { duration: 900, width: 1080, height: 1920 });
+    await expect(checkIntentMedia('https://x.test/a.mp4', d)).resolves.toMatchObject({
+      type: 'video',
+    });
+  });
+
   it('fails a video that is too long instead of reporting success', async () => {
-    const d = deps(mp4, { duration: 300, width: 1080, height: 1920 });
-    await expect(checkIntentMedia('https://x.test/a.mp4', d)).rejects.toThrow(/245 seconds/);
+    const d = deps(mp4, { duration: 901, width: 1080, height: 1920 });
+    await expect(checkIntentMedia('https://x.test/a.mp4', d)).rejects.toThrow(/900 seconds/);
     expect(d.revokeObjectUrl).toHaveBeenCalledWith('blob:1');
   });
 

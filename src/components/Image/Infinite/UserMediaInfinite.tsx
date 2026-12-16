@@ -15,6 +15,10 @@ import { MediaFiltersDropdown } from '~/components/Image/Filters/MediaFiltersDro
 import type { ImageSections } from '~/components/Image/image.utils';
 import { useImageQueryParams } from '~/components/Image/image.utils';
 import ImagesInfinite from '~/components/Image/Infinite/ImagesInfinite';
+import {
+  OwnScanFailuresSummary,
+  useOwnScanFailures,
+} from '~/components/Image/Infinite/OwnScanFailures';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import {
   PROFILE_SONG_SIDE_PADDING,
@@ -100,13 +104,19 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
     if (isAudio) setTabWidth(tabRef.current?.clientWidth ?? 0);
   }, [isAudio]);
 
+  const isSameUser = isViewer(currentUser, user?.id);
+  const isModerator = currentUser?.isModerator ?? false;
+  const viewingReactions = isSameUser && query.section === 'reactions';
+  const scanFailures = useOwnScanFailures({
+    type,
+    notPublished,
+    enabled: isSameUser && !viewingReactions,
+  });
+
   // currently not showing any content if the username is undefined
   if (!profileUsername) return <NotFound />;
 
-  const isSameUser = isViewer(currentUser, user?.id);
-  const isModerator = currentUser?.isModerator ?? false;
-  const section = isSameUser ? query.section ?? 'images' : 'images';
-  const viewingReactions = section === 'reactions';
+  const section: ImageSections = viewingReactions ? 'reactions' : ownMediaSection(type);
 
   const isVideo = type === 'video';
   const jumpToEmpty = viewingReactions ? undefined : jumpToEmptyMessage(query.jumpTo, sort);
@@ -236,6 +246,7 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
               <ImagesInfinite
                 filterType={isVideo ? 'videos' : 'images'}
                 landscapeSpan
+                firstRowPriority
                 // The store merge keeps any key these overrides don't mention, and
                 // every one of them ANDs against this tab's single user.
                 disableStoreFilters
@@ -260,6 +271,16 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
                   requiringMeta,
                   // pending: true,
                 }}
+                pinned={{
+                  images: scanFailures.images,
+                  header: scanFailures.count > 0 && (
+                    <OwnScanFailuresSummary
+                      count={scanFailures.count}
+                      expanded={scanFailures.expanded}
+                      onToggle={scanFailures.onToggle}
+                    />
+                  ),
+                }}
                 // Under a jump the feed is empty on one side of a month, not empty.
                 showEmptyCta={isSameUser && !jumpToEmpty}
                 emptyMessage={jumpToEmpty}
@@ -282,6 +303,12 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
   );
 }
 
+function ownMediaSection(type: MediaType): ImageSections {
+  if (type === MediaType.video) return 'videos';
+  if (type === MediaType.audio) return 'songs';
+  return 'images';
+}
+
 function ContentToggle({
   value,
   onChange,
@@ -300,7 +327,7 @@ function ContentToggle({
       data={[
         {
           label: type === MediaType.audio ? 'My Songs' : `My ${titleCase(type)}s`,
-          value: 'images',
+          value: ownMediaSection(type),
         },
         { label: MY_REACTIONS, value: 'reactions' },
       ]}

@@ -29,6 +29,7 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -57,6 +58,7 @@ export const auctionRouter = router({
       capBidImages(await getMyRecurringBids({ userId: ctx.user.id }), bidImagesFor(ctx))
     ),
   createBid: auctionProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BountiesWrite, blockApiKeys: true })
     .input(createBidInput)
     .mutation(({ input, ctx }) =>
@@ -67,18 +69,22 @@ export const auctionRouter = router({
       })
     ),
   deleteBid: auctionProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BountiesWrite })
     .input(deleteBidInput)
     .mutation(({ input, ctx }) => deleteBid({ ...input, userId: ctx.user.id })),
   deleteRecurringBid: auctionProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BountiesWrite })
     .input(deleteBidInput)
     .mutation(({ input, ctx }) => deleteRecurringBid({ ...input, userId: ctx.user.id })),
   moveRecurringBidToLatest: auctionProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BountiesWrite })
     .input(deleteBidInput)
     .mutation(({ input, ctx }) => moveRecurringBidToLatest({ ...input, userId: ctx.user.id })),
   togglePauseRecurringBid: auctionProcedure
+    .use(refuseImpersonatedMoney)
     .meta({ requiredScope: TokenScope.BountiesWrite })
     .input(togglePauseRecurringBidInput)
     .mutation(({ input, ctx }) => togglePauseRecurringBid({ ...input, userId: ctx.user.id })),

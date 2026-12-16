@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '~/__tests__/mocks/logging.mock';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as ModelService from '~/server/services/model.service';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 
 /**
  * The owner's training lists (`model.getMyTrainingModels`, `modelFile.getRecentTrainingData`) show
@@ -174,5 +175,41 @@ describe("the owner's training lists on a deleted or taken-down model", () => {
 
     expect(await myTrainingModels(state, { id: 7 })).toEqual(withEpochs());
     expect(await recentTrainingData(state)).toEqual(withEpochs());
+  });
+});
+
+describe('model.getMyTrainingModels on a weights-locked version', () => {
+  it('withholds the epoch urls from the owner and moderators alike', async () => {
+    const EPOCH_URL = 'https://orchestration.example.test/blobs/epoch-3.safetensors';
+    // The flag comes back only when the read selects it, as in Postgres.
+    getTrainingModelsByUserId.mockImplementation((async (args: any) => ({
+      items: [
+        {
+          id: 10,
+          trainingStatus: 'InReview',
+          ...(args.select?.flags ? { flags: ModelVersionFlag.WeightsLocked } : {}),
+          model: { id: 1, name: 'm', status: 'Published', mode: null },
+          files: [
+            {
+              id: 2,
+              type: 'Training Data',
+              metadata: {
+                selectedEpochUrl: EPOCH_URL,
+                trainingResults: { version: 2, epochs: [{ epochNumber: 3, modelUrl: EPOCH_URL }] },
+              },
+            },
+          ],
+        },
+      ],
+    })) as never);
+
+    for (const user of [{ id: 7 }, { id: 7, isModerator: true }]) {
+      const result = await getMyTrainingModelsHandler({
+        input: {} as never,
+        ctx: { user, features: {} } as never,
+      });
+      expect(JSON.stringify(result.items)).not.toContain(EPOCH_URL);
+      expect(result.items[0]).not.toHaveProperty('flags');
+    }
   });
 });

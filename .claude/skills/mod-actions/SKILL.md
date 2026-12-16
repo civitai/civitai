@@ -1,6 +1,6 @@
 ---
 name: mod-actions
-description: "Comprehensive moderation toolkit: user actions (ban/mute/DM), strike system, image moderation, report handling, generation moderation, content/training moderation, NCMEC/CSAM reporting, and Creator Shop purchase refunds. All via Civitai tRPC API."
+description: "Comprehensive moderation toolkit: user actions (ban/mute/DM), strike system, image moderation, report handling, generation moderation, content/training moderation, NCMEC/CSAM reporting, Creator Shop purchase refunds, moderator blocklists (profanity, benign words, email domains), and the /models and /music landing heroes (spotlight). All via the Civitai API."
 ---
 
 # Moderator Actions
@@ -42,6 +42,8 @@ cp .claude/skills/mod-actions/.env.example .claude/skills/mod-actions/.env
 | `model3ds.mjs` | 3D Models moderation | list, get, files, unpublish, delete, restore, set-nsfw-level, toggle-tos, toggle-poi, toggle-minor, toggle-nsfw, toggle-unlisted |
 | `csam.mjs` | NCMEC/CSAM reporting | reports, stats, image-resources, create-report |
 | `shop.mjs` | Creator Shop | refund |
+| `blocklists.mjs` | Moderator blocklists | list, add, remove |
+| `spotlight.mjs` | /models and /music landing heroes | `card` list, cover, create, update, enable, disable, delete |
 
 ---
 
@@ -318,23 +320,89 @@ node .claude/skills/mod-actions/csam.mjs create-report 3879899 --type GeneratedI
 ## shop.mjs — Creator Shop
 
 ```bash
-node .claude/skills/mod-actions/shop.mjs refund <buzzTransactionId...> --reason <text> (--clawback | --no-clawback) [--writable]
+node .claude/skills/mod-actions/shop.mjs refund <buzzTransactionId...> --reason <text> (--clawback | --no-clawback) [--include-top-ups] [--writable]
 ```
 
 | Command | R/W | Description |
 |---------|-----|-------------|
-| `refund <ids...>` | WRITE | Refund purchases: Buzz back to the buyer, payouts reversed with `--clawback`, cosmetic revoked, purchase marked refunded (`creatorShop.refundPurchases`) |
+| `refund <ids...>` | WRITE | Refund purchases: Buzz back to the buyer, payouts reversed with `--clawback`, cosmetic revoked, purchase marked refunded; `--include-top-ups` also refunds the buyer's unspent sticker top-up uses (`creatorShop.refundPurchases`) |
 
-Dry run unless `--writable` (the server's dry run lists each purchase's ledger legs). Re-running is safe.
+Dry run unless `--writable` (the server's dry run lists each purchase's ledger legs, and the top-up legs with `--include-top-ups`). Top-ups are refunded only with that flag. Re-running is safe.
 `--no-clawback` means Civitai pays the refund, `--clawback` the creator. Choose per case: an agent's
-`--writable` run needs Justin's approval card, and the card must name the clawback value.
+`--writable` run needs a moderator lead's approval, and the approval must name the clawback value.
 Refusals and behaviour: `docs/features/creator-shop.md` → "Refunding a purchase by hand".
+
+---
+
+## blocklists.mjs — Moderator Blocklists
+
+```bash
+node .claude/skills/mod-actions/blocklists.mjs list <type> [--contains <text>]
+node .claude/skills/mod-actions/blocklists.mjs add <type> <entry...> [--confirm-impact] [--writable]
+node .claude/skills/mod-actions/blocklists.mjs remove <type> <entry...> [--writable]
+```
+
+| Command | R/W | Description |
+|---------|-----|-------------|
+| `list <type>` | READ | One list's entries (`/api/mod/blocklist/list`); `--contains` ignores case and `|` marks |
+| `add <type> <entries...>` | WRITE | Add entries with the `/blocklists` page's checks (`/api/mod/blocklist/add`) |
+| `remove <type> <entries...>` | WRITE | Remove entries with the page's checks (`/api/mod/blocklist/remove`) |
+
+`<type>` is a `/blocklists` tab name: `ProfanityWord`, `ProfanityBenignWord`, `EmailDomain`, ...
+Dry run unless `--writable`. The key's user needs the moderator app's `/blocklists` page grant (and
+`blocklists.scanMinorReview` for `ScanMinorReviewTag`). Each write records a mod activity row, and
+profanity and scan list edits go to the edit log, as on the page. Remove an entry exactly as `list`
+prints it: profanity entries can carry `|` word-boundary marks.
+
+---
+
+## spotlight.mjs — /models and /music Landing Heroes
+
+Plain hero cards with no featured entity: a title, a hook, your own cover (image or video), an
+optional link for the whole card, up to 2 buttons, up to 3 colour badges and a panel colour. Each hero shows the first
+7 enabled cards of its surface that pass their checks; with none live the page shows no hero.
+
+```bash
+node .claude/skills/mod-actions/spotlight.mjs card list --surface Models|Music [--json]
+node .claude/skills/mod-actions/spotlight.mjs card cover <file> --writable
+node .claude/skills/mod-actions/spotlight.mjs card create --surface Models --title <text> --cover <file|key> [--hook <text>] [--href <link>] [--buttons <json>] [--badges <json>] [--color <name>] [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card update <id> [--title ...] [--cover <file|key>] [--href <link>|null] ... [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card enable <id> [--updated-at <iso>] [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card disable <id> [--writable]
+node .claude/skills/mod-actions/spotlight.mjs card delete <id> [--writable]
+```
+
+- Dry run unless `--writable`. `--surface` is required on `card list` and `card create`; a card keeps
+  its surface. Title ≤ 80 and hook ≤ 160 characters, plain text.
+- `--cover <file>` uploads it with your key (image, or mp4/webm/mov) and uses it; `card cover` uploads
+  alone and prints the key. `--cover-id <id> --cover-url <url>` reuses an image a moderator or the
+  official account uploaded (any card's cover from `card list --json`).
+- Links (`--href`, each button's `href`): a site path such as `/models/123` (it resolves on the
+  viewer's domain) or an `https://` URL. Card link only, buttons only, both or neither all work.
+- `--buttons '[{"label":"Try it","href":"/generate","variant":"white","color":"dark"}]'` (≤ 2;
+  `variant` filled/light/outline/white, default first filled and second light; `color` a badge colour, default blue);
+  `--badges '[{"label":"New launch","color":"green"}]'` (≤ 3; colours: dark gray red pink grape
+  violet indigo blue cyan teal green lime yellow orange). Labels ≤ 24 characters. Each replaces the whole list.
+- `--color <name>`: the hero panel's colour while this card is on stage (one of the badge colours,
+  default indigo); the panel fades between cards' colours.
+- `--song <id>` (Music cards only): the song's image id, the number in `/images/<id>`; the hero puts a
+  play button on the cover. `--song null` clears it. The song must be public and rated PG like the
+  cover, or the card stays off the hero (`song hidden or not rated PG`).
+- Every write prints the card with `live` and `skipReason` (`--json` for all of it). A new cover reads
+  `cover not scanned yet` until the scanner rates it; it can go live once it is rated PG.
+- Your key may create, edit and enable cards (`card enable` sends the version you reviewed; a card
+  changed since is refused). Any edit takes a card offline. Ordering, and deleting a live card, need
+  a moderator's signed-in session on the main app's `/moderator/spotlight` page. A 503 after `create`
+  names the saved card's id: `card update` it, do not create it again.
+- To take a card down fast, `card disable` it; signed-out pages can keep showing it for a few minutes
+  (edge copy 180 s plus 30 s stale, then up to 60 s in a browser). The `models-landing` Flipt flag
+  hides the /models hero, the `music` flag the /music one.
 
 ---
 
 ## Global Options
 
-All scripts except `shop.mjs` (dry run by default; `--writable` writes) support:
+All scripts except `shop.mjs`, `blocklists.mjs` and `spotlight.mjs` (dry run by default; `--writable` writes) support:
 
 | Flag | Description |
 |------|-------------|

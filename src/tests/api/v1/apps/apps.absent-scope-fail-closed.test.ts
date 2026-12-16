@@ -92,7 +92,9 @@ vi.mock('~/server/utils/apps-catalog-rate-limit', () => ({
   enforceAppsCatalogRateLimit: mockRateLimit,
 }));
 vi.mock('~/server/utils/pagination-helpers', () => ({ getNextPage: mockGetNextPage }));
-vi.mock('~/server/utils/server-domain', () => ({
+// Spread the real module: the feature-flag context reads other exports (getRequestBoardDomainColor).
+vi.mock('~/server/utils/server-domain', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   isHostForColor: mockIsHostForColor,
   // The consolidated red-host test, driven by the same mock as `isHostForColor`.
   isRedCapableHost: (host: string | null | undefined) => !!host && mockIsHostForColor(host, 'red'),

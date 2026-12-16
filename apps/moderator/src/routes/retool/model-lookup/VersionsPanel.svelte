@@ -1,26 +1,45 @@
 <script lang="ts">
-  import { getBrowsingLevelLabel, getModelVersionFlagLabels } from '@civitai/shared';
+  import { getModelVersionFlagLabels } from '@civitai/shared';
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { bulkImageManagerUrl, modelVersionUrl } from '$lib/entity-url';
-  import { humanizeUnpublishReason } from '$lib/articles';
+  import { modelUnpublishReasonLabel } from '$lib/model-unpublish-reasons';
+  import TrainingDataSheet from '$lib/components/TrainingDataSheet.svelte';
+  import TrainingCaptionsPanel from '$lib/components/TrainingCaptionsPanel.svelte';
+  import TrainingTagsPanel from '$lib/components/TrainingTagsPanel.svelte';
   import { LINK_CLASS, dateTime, num, plural } from '$lib/format';
+  import { previewFileControl } from '$lib/model-preview-file';
+  import { modelLevelBadge } from '$lib/nsfw-levels';
+  import { TRAINING_TAGS_VIEW } from '$lib/training-tags-view';
   import type { PageData } from './$types';
 
   type Result = NonNullable<PageData['result']>;
 
   let {
     modelId,
+    modelNsfw,
     versions,
     highlightVersionId,
     actors,
     civitaiUrl,
+    canViewTrainingData,
   }: {
     modelId: number;
+    /** Versions have no mature flag of their own; the model's applies to them. */
+    modelNsfw: boolean;
     versions: Result['versions'];
     highlightVersionId: number | null;
     actors: Result['actors'];
     civitaiUrl: string;
+    canViewTrainingData: boolean;
   } = $props();
+
+  type Version = Result['versions'][number];
+  const MODEL_FILE_TYPES = new Set<string>(TRAINING_TAGS_VIEW.fileTypes);
+  const hasTrainingData = (v: Version) =>
+    v.files.some((f) => previewFileControl(f).kind === 'view');
+
+  let trainingOpen = $state(false);
+  let trainingVersion = $state<{ id: number; title: string } | null>(null);
 
   /**
    * A version carries its own unpublish record, and a version can be unpublished while the model stays
@@ -36,7 +55,7 @@
     const by = typeof m.unpublishedBy === 'number' ? (actors[m.unpublishedBy] ?? `#${m.unpublishedBy}`) : null;
     return {
       reason:
-        typeof m.unpublishedReason === 'string' ? humanizeUnpublishReason(m.unpublishedReason) : null,
+        typeof m.unpublishedReason === 'string' ? modelUnpublishReasonLabel(m.unpublishedReason) : null,
       at: typeof m.unpublishedAt === 'string' ? m.unpublishedAt : null,
       by,
       message: typeof m.customMessage === 'string' ? m.customMessage : null,
@@ -74,9 +93,10 @@
             {#if v.baseModelType !== 'Standard'}
               <Badge variant="secondary">{v.baseModelType}</Badge>
             {/if}
-            <Badge variant={v.nsfwLevel > 1 ? 'destructive' : 'secondary'}>
-              {getBrowsingLevelLabel(v.nsfwLevel)}
+            <Badge variant={modelLevelBadge(v.nsfwLevel).nsfw ? 'destructive' : 'secondary'}>
+              {modelLevelBadge(v.nsfwLevel).label}
             </Badge>
+            {#if modelNsfw}<Badge variant="destructive">mature</Badge>{/if}
             {#if v.status !== 'Published'}<Badge variant="secondary">{v.status}</Badge>{/if}
             {#if v.availability !== 'Public'}<Badge variant="secondary">{v.availability}</Badge>{/if}
             {#if v.trainingStatus}<Badge variant="secondary">training: {v.trainingStatus}</Badge>{/if}
@@ -114,9 +134,26 @@
             </a>
           </p>
 
+          {#each v.files.filter((f) => MODEL_FILE_TYPES.has(f.type)) as file (file.id)}
+            <TrainingTagsPanel
+              {file}
+              onviewcaptions={canViewTrainingData && hasTrainingData(v)
+                ? () => {
+                    trainingVersion = { id: v.id, title: v.name };
+                    trainingOpen = true;
+                  }
+                : undefined}
+            />
+          {/each}
+
+          {#if v.files.some((f) => f.type === 'Training Data')}
+            <TrainingCaptionsPanel versionId={v.id} />
+          {/if}
+
           {#if u}
             <p class="mt-1 text-xs wrap-break-word text-amber-300">
-              Unpublished{u.reason ? `: ${u.reason}` : ''}{u.at ? ` · ${dateTime(u.at)}` : ''}{u.by
+              <!-- A republish leaves the version's record in place, so a live version's is history. -->
+              {v.status === 'Published' ? 'Previously unpublished' : 'Unpublished'}{u.reason ? `: ${u.reason}` : ''}{u.at ? ` · ${dateTime(u.at)}` : ''}{u.by
                 ? ` · by ${u.by}`
                 : ''}{u.message ? ` · "${u.message}"` : ''}
             </p>
@@ -126,3 +163,11 @@
     </ul>
   {/if}
 </section>
+
+{#if trainingVersion}
+  <TrainingDataSheet
+    bind:open={trainingOpen}
+    versionId={trainingVersion.id}
+    title={trainingVersion.title}
+  />
+{/if}

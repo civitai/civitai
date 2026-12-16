@@ -1,4 +1,8 @@
 import {
+  allowsOnSiteGeneration,
+  usageControlCopy,
+} from '~/components/Resource/Forms/usage-control';
+import {
   ActionIcon,
   Alert,
   Anchor,
@@ -46,6 +50,7 @@ import { RecommendedRangeInputs } from '~/components/Resource/Forms/RecommendedR
 import { scopeRecommendedSettings } from '~/components/Resource/Forms/model-version-settings';
 import { ResourceSelect } from '~/components/ImageGeneration/GenerationForm/ResourceSelect';
 import type { GenerationResource } from '~/shared/types/generation.types';
+import { defaultStrength } from '~/shared/utils/resource.utils';
 import {
   getMetricVisibilityChoices,
   type HiddenModelMetrics,
@@ -359,18 +364,23 @@ export function ModelVersionUpsertForm({
   const showTurboSection =
     !!ecosystemTurboSettings && TURBO_VARIANT_MODEL_TYPES.includes(model?.type as ModelType);
   const showTurboLoraPicker = isCheckpointVersion && !!ecosystemTurboSettings;
-  // The form keeps only the id; the card needs the resource, picked here or fetched for a stored id.
-  const turboLoraId = form.watch('settings.generation.turboLora')?.id;
+  // The form keeps the id and strength; the card needs the resource, picked here or fetched for a stored id.
+  const turboLoraSetting = form.watch('settings.generation.turboLora');
+  const turboLoraId = turboLoraSetting?.id;
   const [pickedTurboLora, setPickedTurboLora] = useState<GenerationResource | null>(null);
   const { data: storedTurboLora } = trpc.generation.getResourceDataByIds.useQuery(
     { ids: [turboLoraId ?? 0] },
     { enabled: isCheckpointVersion && !!turboLoraId && pickedTurboLora?.id !== turboLoraId }
   );
-  const turboLora = !turboLoraId
+  const turboLoraResource = !turboLoraId
     ? null
     : pickedTurboLora?.id === turboLoraId
     ? pickedTurboLora
     : storedTurboLora?.find((r) => r.id === turboLoraId) ?? null;
+  const turboLora = turboLoraResource && {
+    ...turboLoraResource,
+    strength: turboLoraSetting?.strength ?? undefined,
+  };
   const { isDirty } = form.formState;
   const paidAccessConfig = form.watch('paidAccessConfig');
   // The three generation grants the terms model supports. Seeded from the stored config so an existing
@@ -928,6 +938,10 @@ export function ModelVersionUpsertForm({
     !editingCountsTowardCap;
   const resourceLabel = getDisplayName(model?.type ?? '');
   const modelDownloadEnabled = !usageControl || usageControl === ModelUsageControl.Download;
+  const usageCopy = usageControlCopy(
+    allowsOnSiteGeneration(model?.allowCommercialUse),
+    usageControl
+  );
   // Moderator-managed: the server refuses an owner's change to or from these.
   const usageControlLocked =
     !currentUser?.isModerator &&
@@ -1043,8 +1057,10 @@ export function ModelVersionUpsertForm({
                     description={
                       usageControlLocked
                         ? 'Managed by moderators.'
-                        : "Determines what other users can do with your model. Choose On-Site Generation Only to keep your files private: people can generate with this version on Civitai but can't download it. You can change this setting at any time."
+                        : usageCopy.offNotice ??
+                          "Determines what other users can do with your model. Choose On-Site Generation Only to keep your files private: people can generate with this version on Civitai but can't download it. You can change this setting at any time."
                     }
+                    error={usageCopy.error}
                     disabled={usageControlLocked}
                     placeholder="Select how this resource can be used"
                     withAsterisk
@@ -1052,15 +1068,9 @@ export function ModelVersionUpsertForm({
                     data={Object.values(ModelUsageControl)
                       .map((x) => ({
                         value: x,
-                        label: getDisplayName(x, {
-                          overwrites: {
-                            [ModelUsageControl.Download]: 'Download & On-Site Generation',
-                            [ModelUsageControl.Generation]: 'On-Site Generation Only',
-                            [ModelUsageControl.InternalGeneration]: 'Internal API Generation Only',
-                            [ModelUsageControl.ExternalGeneration]:
-                              'External API Generation (no files)',
-                          },
-                        }),
+                        label: getDisplayName(x, { overwrites: usageCopy.labels }),
+                        disabled:
+                          x === ModelUsageControl.Generation && usageCopy.generationDisabled,
                       }))
                       .filter(
                         // Mod-only options: hide unless already selected or user is a moderator.
@@ -1075,9 +1085,7 @@ export function ModelVersionUpsertForm({
 
                   <Alert color="blue">
                     {modelDownloadEnabled ? (
-                      <Text>
-                        People will be able to download & generate with this model version.
-                      </Text>
+                      <Text>{usageCopy.downloadSummary}</Text>
                     ) : (
                       <Text>
                         People will be able to generate with this model version, but will{' '}
@@ -1279,9 +1287,18 @@ export function ModelVersionUpsertForm({
                           value={turboLora}
                           onChange={(resource) => {
                             setPickedTurboLora(resource);
+                            // The card hands back its slider value; at the LoRA's default, store none.
+                            const strength =
+                              resource &&
+                              resource.id === turboLoraId &&
+                              'strength' in resource &&
+                              typeof resource.strength === 'number' &&
+                              resource.strength !== defaultStrength(resource)
+                                ? resource.strength
+                                : undefined;
                             form.setValue(
                               'settings.generation.turboLora',
-                              resource ? { id: resource.id } : null,
+                              resource ? { id: resource.id, strength } : null,
                               { shouldDirty: true }
                             );
                           }}
@@ -1294,17 +1311,6 @@ export function ModelVersionUpsertForm({
                             turboOnly: true,
                           }}
                         />
-                        {turboLora && (
-                          <InputNumber
-                            name="settings.generation.turboLora.strength"
-                            label="Turbo LoRA strength"
-                            description={`Leave empty for the LoRA's own default (${turboLora.settings.strength.default}).`}
-                            min={turboLora.settings.strength.min}
-                            max={turboLora.settings.strength.max}
-                            decimalScale={2}
-                            step={0.05}
-                          />
-                        )}
                         {turboLora && (turboLora.isPrivate || !turboLora.canGenerate) && (
                           <Text size="xs" c="yellow.6">
                             This LoRA is not published or not generatable right now. The generator

@@ -35,6 +35,10 @@
  * be read (a Flipt outage refuses everyone) ends the stream `unavailable` instead of sending
  * `Delete`s ({@link PrivateFeedOptions.runGateReadable}), and so does any failed read.
  *
+ * READ-HOOKED. A granted stream of a collection whose approved manifest (the source app's, through
+ * an import) declares a `readHook` ENDS `{reason: "read_hooked"}`, at the snapshot, the resume or
+ * any later poll, and sends none of its documents (`read-hooked.ts`): only the site runs a hook.
+ *
  * CURSORS. The stored state records the token subject, and a cursor is refused before its state is
  * used for another subject: the request binding in `subscription.ts` is a public digest, so it
  * cannot keep one subject's cursor from another. Cursors expire after
@@ -83,7 +87,9 @@ import type { SnapshotStore } from '~/server/registry-adapter/cursor';
 import type { CollectionStream } from '~/server/registry-adapter/doc-feed';
 import { createClaimer, docRev, familyDigest } from '~/server/registry-adapter/doc-feed';
 import type { AdapterContext, Change, Entity, EventMeta } from '~/server/registry-adapter/protocol';
-import { ProtocolError, cursorExpired } from '~/server/registry-adapter/protocol';
+import { ProtocolError, StreamEnd, cursorExpired } from '~/server/registry-adapter/protocol';
+import type { OnReadHooked } from '~/server/registry-adapter/read-hooked';
+import { readHookedEnd } from '~/server/registry-adapter/read-hooked';
 import type {
   LiveTimer,
   PrivateFeedStep,
@@ -99,6 +105,7 @@ import type {
   DataReader,
 } from '~/server/services/apps/data-read-grant';
 import type { PrivateFeedDocument, PrivateFeedVersion } from '~/server/services/apps/doc-store';
+import { manifestDeclaresReadHook } from '~/shared/constants/block-storage.constants';
 
 /** How long a private stream's cursor may be resumed from after it was issued. */
 export const PRIVATE_CURSOR_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -207,6 +214,8 @@ export type PrivateFeedOptions = {
    * Without it nothing is timed.
    */
   timing?: PrivateFeedTiming;
+  /** Told each time a stream is ended `read_hooked` (`read-hooked.ts`): `private` or `import`. */
+  onReadHooked: OnReadHooked;
 };
 
 export const PRIVATE_PAGE = 500;
@@ -456,6 +465,14 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     // declare the collection private.
     if (decision.source.id !== appId) return nothing();
     if (decision.source.collections.get(collection)?.visibility !== 'private') return nothing();
+    // READ-HOOKED (`read-hooked.ts`): only the site runs a read hook, so a collection whose approved
+    // manifest declares one (the SOURCE app's, through an import: `decision.source`) is never served
+    // here. Read on every poll, so a live stream ends once an approval adds a hook. After the
+    // decision: a refused subscriber is still told nothing.
+    if (manifestDeclaresReadHook(decision.source.manifest, collection)) {
+      opts.onReadHooked(decision.basis === 'grant' ? 'import' : 'private');
+      throw readHookedEnd();
+    }
     if (prev?.appId && prev.appId !== appId) {
       throw cursorExpired('the collection now belongs to a different app');
     }
@@ -531,7 +548,7 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     try {
       return await fn();
     } catch (err) {
-      if (err instanceof ProtocolError) throw err;
+      if (err instanceof ProtocolError || err instanceof StreamEnd) throw err;
       opts.onError?.(err);
       throw new ProtocolError('unavailable', 'the private document feed could not be read');
     }
@@ -560,9 +577,23 @@ export function createPrivateDocFeed(opts: PrivateFeedOptions) {
     try {
       while (!ctx.signal.aborted) {
         const before = state;
-        const { next, entities, head, current } =
-          pending ?? (await guarded(() => advance(schema, before, ctx.reader, audience)));
+        let step: Awaited<ReturnType<typeof advance>> | StreamEnd;
+        if (pending !== null) step = pending;
+        else {
+          try {
+            step = await guarded(() => advance(schema, before, ctx.reader, audience));
+          } catch (err) {
+            if (!(err instanceof StreamEnd)) throw err;
+            step = err;
+          }
+        }
         pending = null;
+        // Ended on purpose (READ-HOOKED): the `end` alone, nothing after it.
+        if (step instanceof StreamEnd) {
+          if (!ctx.signal.aborted) yield { end: step.meta };
+          return;
+        }
+        const { next, entities, head, current } = step;
         // The same, against the newest head this stream SENT (a head-only move is not saved in the
         // state, so `advance` compares with an older one).
         if (head !== null && sentHead !== null && head < sentHead) {

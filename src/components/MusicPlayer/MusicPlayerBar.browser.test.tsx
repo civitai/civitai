@@ -45,6 +45,7 @@ vi.mock('~/components/MusicPlayer/MusicPlayerAudio', async (importOriginal) => (
 }));
 
 import {
+  savedSongs,
   songCovers,
   songDetails,
   timedComments,
@@ -100,6 +101,7 @@ beforeEach(async () => {
   await page.viewport(1440, 800);
   vi.clearAllMocks();
   songCovers.reset();
+  savedSongs.reset();
   mocks.browsingLevel = 1;
   window.isAuthed = true;
   player().close();
@@ -331,6 +333,60 @@ describe('the global player bar', () => {
         }
       });
 
+  test.each([1280, 1100, 1000, 900, 770])(
+    'at %ipx every control is inside the bar, none overlaps another, and the waveform has room',
+    async (width) => {
+      await page.viewport(width, 800);
+      await renderWithProviders(<MusicPlayerBar />);
+      await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
+      const edge = bar().getBoundingClientRect();
+      const controls = [
+        ...bar().querySelectorAll<HTMLElement>('button, a, [role="slider"]'),
+      ].filter((el) => el.getClientRects().length > 0);
+      const boxes = controls.map((el) => ({
+        name: el.getAttribute('aria-label') ?? el.textContent,
+        box: el.getBoundingClientRect(),
+      }));
+      for (const { name, box } of boxes) {
+        expect(box.left, `${name} starts inside`).toBeGreaterThanOrEqual(edge.left);
+        expect(box.right, `${name} ends inside`).toBeLessThanOrEqual(edge.right);
+      }
+      // The cover and title links share the song; the waveform spans the row between the controls.
+      const row = boxes.filter(({ name }) => name !== 'Song progress');
+      for (let i = 0; i < row.length; i++)
+        for (let j = i + 1; j < row.length; j++) {
+          const [a, b] = [row[i].box, row[j].box];
+          const apart =
+            a.right <= b.left + 0.5 ||
+            b.right <= a.left + 0.5 ||
+            a.bottom <= b.top + 0.5 ||
+            b.bottom <= a.top + 0.5;
+          expect(apart, `${row[i].name} / ${row[j].name}`).toBe(true);
+        }
+      const waveform = page.getByRole('slider', { name: 'Song progress' }).element();
+      expect(waveform.getBoundingClientRect().width).toBeGreaterThanOrEqual(120);
+      for (const name of ['Minimize player', 'Previous', 'Pause', 'Next', 'Save', 'Up next'])
+        await expect.element(button(name)).toBeVisible();
+      for (const name of ['Mute', 'Close player']) await expect.element(button(name)).toBeVisible();
+      await expect
+        .element(button('Show timed comments').or(button('Hide timed comments')))
+        .toBeVisible();
+      // What makes room on a narrower bar: the volume slider below 1024px; shuffle, repeat and
+      // the times below 900px (shuffle and repeat stay in Up next).
+      const shown = (el: Element | null) => !!el && el.getClientRects().length > 0;
+      expect(shown(page.getByRole('slider', { name: 'Volume' }).query())).toBe(width >= 1024);
+      for (const name of ['Shuffle', 'Repeat'])
+        expect(shown(button(name).query()), name).toBe(width >= 900);
+      for (const time of ['1:24', '3:32'])
+        expect(shown(page.getByText(time, { exact: true }).query()), time).toBe(width >= 900);
+      // The times inside the bar sit within it, the elapsed one left of the waveform.
+      if (width >= 900) {
+        const elapsed = page.getByText('1:24', { exact: true }).element().getBoundingClientRect();
+        expect(elapsed.right).toBeLessThanOrEqual(waveform.getBoundingClientRect().left);
+      }
+    }
+  );
+
   test('is slim: 72px tall on desktop', async () => {
     await renderWithProviders(<MusicPlayerBar />);
     await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
@@ -559,9 +615,9 @@ describe('the global player bar', () => {
     expect(bar()).toBeNull();
   });
 
-  test('a song that failed to load stays on the bar, not playing, and can be skipped', async () => {
-    player().addToUpNext({ ...song, id: 3, title: 'Palm Static' });
+  test('a song that failed to load with nothing to skip to stays on the bar, not playing', async () => {
     act(() => player().markError());
+    player().addToUpNext({ ...song, id: 3, title: 'Palm Static' });
     await renderWithProviders(<MusicPlayerBar />);
     await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
     await expect.element(button('Play')).toBeInTheDocument();
@@ -610,9 +666,10 @@ describe('on a phone', () => {
       .elements()
       .map((el) => el.getAttribute('aria-label'));
     expect(names).toEqual(['Open now playing', 'Pause']);
+    // It opens the song's detail on its Discussion.
     await expect
       .element(region.getByRole('link', { name: 'Comments' }))
-      .toHaveAttribute('href', expect.stringContaining(`/images/${SONG_ID}`));
+      .toHaveAttribute('href', `/images/${SONG_ID}?comments=1`);
     expect(page.getByRole('slider').elements()).toHaveLength(0);
     expect(document.querySelector('[data-testid="timed-comment-strip"]')).toBeNull();
     expect(document.querySelector('[data-testid="timed-comment-label"]')).toBeNull();
@@ -772,7 +829,7 @@ describe('on a phone', () => {
     expect(document.querySelector('[data-testid="now-playing-lyrics"]')).toBeNull();
   });
 
-  test('the bottom row counts the song’s comments, which open the song, beside the like and Up next', async () => {
+  test('the bottom row counts the song’s comments, which open the song, beside Up next', async () => {
     songDetails.images = {
       [SONG_ID]: {
         id: SONG_ID,
@@ -792,8 +849,8 @@ describe('on a phone', () => {
       .element(sheet().getByRole('link', { name: '56 comments' }))
       .toHaveAttribute('href', expect.stringContaining(`/images/${SONG_ID}`));
     await expect.element(inSheet('Up next')).toBeVisible();
-    // Signed out: shown, but it cannot be pressed.
-    await expect.element(inSheet('Like')).toBeDisabled();
+    // Signed out: nothing to save songs to.
+    await expect.element(inSheet('Add to Liked Songs')).not.toBeInTheDocument();
     await expect.element(inSheet('Remix this')).not.toBeInTheDocument();
   });
 
@@ -810,5 +867,73 @@ describe('on a phone', () => {
     const above = art.top - grab.bottom;
     const below = title.top - art.bottom;
     expect(Math.abs(below - above)).toBeLessThanOrEqual(4);
+  });
+});
+
+describe('the Liked Songs heart', () => {
+  // No flags are provided here, so only the moderator half of the music gate can open it.
+  const moderator = { user: { id: 5, username: 'listener', isModerator: true } };
+  const heart = (name: string) =>
+    page.getByRole('region', { name: 'Music player' }).getByRole('button', { name, exact: true });
+  const precedes = (a: Element, b: Element) =>
+    !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+  test('on the bar, after the song and before the transport, it shows and flips the saved state', async () => {
+    savedSongs.set([SONG_ID]);
+    await renderWithProviders(<MusicPlayerBar />, moderator);
+
+    const saved = heart('Remove from Liked Songs');
+    await expect.element(saved).toHaveAttribute('aria-pressed', 'true');
+    expect(precedes(page.getByText('neonwave').element(), saved.element())).toBe(true);
+    expect(precedes(saved.element(), button('Shuffle').element())).toBe(true);
+
+    await saved.click();
+    await expect.element(heart('Add to Liked Songs')).toHaveAttribute('aria-pressed', 'false');
+    expect(savedSongs.toggles).toEqual([SONG_ID]);
+  });
+
+  test('ignores a click before the saved list arrives, so a saved song is not removed', async () => {
+    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await heart('Add to Liked Songs').click();
+    expect(savedSongs.toggles).toEqual([]);
+
+    savedSongs.set([SONG_ID]);
+    await expect.element(heart('Remove from Liked Songs')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('is not offered without music', async () => {
+    savedSongs.set([]);
+    await renderWithProviders(<MusicPlayerBar />, { user: { id: 5, username: 'listener' } });
+    await expect.element(button('Save')).toBeInTheDocument();
+    await expect.element(heart('Add to Liked Songs')).not.toBeInTheDocument();
+  });
+
+  test('on the phone bar it sits between the comments and play', async () => {
+    await page.viewport(390, 800);
+    savedSongs.set([]);
+    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await expect.element(heart('Add to Liked Songs')).toBeInTheDocument();
+    const controls = [
+      ...bar().querySelectorAll<HTMLElement>('button[aria-label], a[aria-label]'),
+    ].map((el) => el.getAttribute('aria-label'));
+    expect(controls).toEqual(['Open now playing', 'Comments', 'Add to Liked Songs', 'Pause']);
+
+    await heart('Add to Liked Songs').click();
+    await expect.element(heart('Remove from Liked Songs')).toHaveAttribute('aria-pressed', 'true');
+    expect(savedSongs.toggles).toEqual([SONG_ID]);
+  });
+
+  test('the now-playing sheet has the heart in place of a reaction', async () => {
+    await page.viewport(390, 800);
+    savedSongs.set([SONG_ID]);
+    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await button('Open now playing').click();
+    const sheet = page.getByRole('dialog', { name: 'Now playing' });
+    await expect
+      .element(sheet.getByRole('button', { name: 'Remove from Liked Songs', exact: true }))
+      .toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .element(sheet.getByRole('button', { name: 'Like', exact: true }))
+      .not.toBeInTheDocument();
   });
 });

@@ -3,12 +3,13 @@ package server
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
-	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
@@ -31,6 +32,14 @@ import (
 // row and the model's lag flag read clean; v1models.Answer.Absent). Kept apart from `served` (no model
 // was answered) and from the fallbacks (nothing went to the app). Serve mode, `[id]` only.
 const OutcomeNotFound = "not_found"
+
+// OutcomeTrainingDataOmitted is the feed_go_requests_total outcome of a public model answer written
+// here with every Training Data file left out because nothing vouched for this build's Training Data
+// rules (FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT, on a hand-back-off route; computed
+// trainingDataOmitted). Kept apart from `served` (it is not Node's answer while Node lists one of those
+// files) and from the fallbacks (nothing went to the app, no 503 was written). Serve mode, the two model
+// routes only.
+const OutcomeTrainingDataOmitted = "training_data_omitted"
 
 // errV1ModelsOff is the `v1-models-off` fallback: a public model route with ServeV1Models off.
 var errV1ModelsOff = fallback.New("v1-models-off")
@@ -86,6 +95,8 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 	if err == nil {
 		served := "served"
 		switch {
+		case c.trainingDataOmitted:
+			served = OutcomeTrainingDataOmitted
 		case c.absent:
 			served = OutcomeNotFound
 		case c.trivial:
@@ -103,7 +114,7 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 			replay = s.sampleParity(r, endpoint, c, viewer)
 		}
 		c.release()
-		s.countOwnList(own, OwnListAnswered)
+		s.countOwnList(own, OwnListAnswered, "")
 		setOutcome(span, served)
 		s.Metrics.Requests.WithLabelValues(endpoint, "serve", served).Inc()
 		tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(endpoint, "serve", served), time.Since(start).Seconds())
@@ -119,13 +130,13 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 		if a, _ := nodeanswer.From(err); a.Kind == nodeanswer.V1ModelsOwnListUnauthorized {
 			outcome = OwnListUnauthorized
 		}
-		s.countOwnList(own, outcome)
+		s.countOwnList(own, outcome, "")
 		return
 	}
 	if fallback.Reason(err) == v1models.ErrFavoritesMissing {
-		s.countOwnList(own, OwnListFavoritesMissing)
+		s.countOwnList(own, OwnListFavoritesMissing, "")
 	} else {
-		s.countOwnList(own, OwnListHandedBack)
+		s.countOwnList(own, OwnListHandedBack, ownListReason(err))
 	}
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
 		return
@@ -135,12 +146,13 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 }
 
 // countOwnList counts a public list request whose own-list caller was decided (o.caller set) under
-// outcome (feed_go_v1_models_own_list_total); nothing for any other request.
-func (s *Server) countOwnList(o *ownListObs, outcome string) {
+// outcome and reason (feed_go_v1_models_own_list_total: "" but on handed-back, ownListReason); nothing
+// for any other request.
+func (s *Server) countOwnList(o *ownListObs, outcome, reason string) {
 	if o == nil || o.caller == "" {
 		return
 	}
-	s.Metrics.V1ModelsOwnList.WithLabelValues(EndpointV1Models, o.caller, outcome).Inc()
+	s.Metrics.V1ModelsOwnList.WithLabelValues(EndpointV1Models, o.caller, outcome, reason).Inc()
 }
 
 // writeV1Models writes a computed answer as Node's res.json does: c.headers (v1models.ResponseHeaders),
@@ -181,9 +193,10 @@ func writeV1Models(w http.ResponseWriter, c *computed, is304 bool) {
 // V1ListAnonSessions a session cookie's on a request with no API credential (v1ListSession,
 // §16.13); the port (computeV1Models / computeV1ModelsID); then the body as JSON.stringify
 // writes it (v1models.NodeBody) and the headers Node sends with it (v1models.ResponseHeaders).
-// Serving, a not-found `[id]` is answered with Node's 404 when the port knows Node's statement finds
-// no row (c.absent, FEED_GO_V1_MODELS_ANSWER_NOT_FOUND), and falls back (`v1-models-not-found`)
-// otherwise; its headers are computed over the not-found body as over any other. In the shadow a list
+// Serving, a not-found `[id]` is answered with Node's 404 when the port knows Node answers it so
+// (c.absent, FEED_GO_V1_MODELS_ANSWER_NOT_FOUND: the statement finds no row, or with
+// FEED_GO_V1_MODELS_ID_ANSWER_ROWS_DROPPED a row getModelsWithVersions drops), and falls back
+// (`v1-models-not-found`) otherwise; its headers are computed over the not-found body as over any other. In the shadow a list
 // sample with a session cookie or an `etag` query is still computed and its body compared; an `etag` query's headers are not computed (v1ModelsHeadersUnknown),
 // so its response compare is `uncompared`.
 func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Context, *http.Request) (*computed, error) {
@@ -207,28 +220,41 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		bearer := s.V1BearerAuth && detail
 		// V1ModelsServeCredential, the public list only: a credentialed request is decided below
 		// (v1ListCredential) instead of preflight's `bearer-token`.
-		listKey := serving && !detail && s.V1ModelsServeCredential && carriesListCredential(r)
+		// V1ModelsServeKeyNone, the public list only: an Authorization header with no token part is read
+		// as resolveSession reads it, by the cookies (keyNone), not as an API credential.
+		keyNone := serving && !detail && s.V1ModelsServeKeyNone && carriesListCredential(r) && auth.ListKeyNone(r)
+		listKey := serving && !detail && s.V1ModelsServeCredential && carriesListCredential(r) && !keyNone
 		// V1ListAnonSessions, the public list only: a session cookie on a request carrying no API
 		// credential is read below (v1ListSession) instead of the serve-only `v1-models-session-cookie`.
-		listSession := serving && !detail && s.V1ListAnonSessions && !carriesListCredential(r) && v1models.HasSessionCookie(r.Header)
-		if !bearer && !listKey {
+		listSession := serving && !detail && s.V1ListAnonSessions && (keyNone || !carriesListCredential(r)) && v1models.HasSessionCookie(r.Header)
+		// V1ModelsServeBearerWithCookie, the public list only: an Authorization header that gives
+		// readRequestBearerToken a token makes resolveSession skip the cookies, so a session cookie beside
+		// it is not the serve-only `v1-models-session-cookie`: the request is decided as the token alone
+		// (v1ListCredential below). The cookie is never read; the headers stay the credentialed arm.
+		bearerCookie := listKey && s.V1ModelsServeBearerWithCookie && auth.ListHeaderBearer(r)
+		if keyNone && v1models.HasSessionCookie(r.Header) && !listSession {
+			return nil, fallback.New("v1-models-key-none")
+		}
+		switch {
+		case !keyNone && !bearer && !listKey:
 			if err := v1ModelsPreflight(r); err != nil {
 				return nil, err
 			}
-		} else if r.Method != http.MethodGet {
+		case r.Method != http.MethodGet:
+			// A credential decided below (or none, keyNone): only preflight's method check.
 			return nil, fallback.New("method")
 		}
 		blockCORS := false
 		if serving {
 			var err error
-			if blockCORS, err = s.v1ModelsServeOnly(ctx, r, detail, listSession); err != nil {
+			if blockCORS, err = s.v1ModelsServeOnly(ctx, r, detail, listSession || bearerCookie); err != nil {
 				return nil, err
 			}
 		}
 		if listKey {
-			// After the serve-only checks (a session cookie, an `etag` query, a conditional request
-			// this service does not decide all still fall back first) and before the port, whose 400s
-			// and 429 Node writes only after MixedAuthEndpoint resolved the session.
+			// After the serve-only checks (a session cookie unless bearerCookie, an `etag` query, a
+			// conditional request this service does not decide all still fall back first) and before
+			// the port, whose 400s and 429 Node writes only after MixedAuthEndpoint resolved the session.
 			var err error
 			if ctx, err = s.v1ListCredential(ctx, r); err != nil {
 				return nil, err
@@ -238,10 +264,20 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 			// After the serve-only checks (an `etag` query and a conditional request this service does not
 			// decide still fall back first) and before the port, whose 400s and 429 Node writes only after
 			// MixedAuthEndpoint resolved the session (and refused a banned one).
+			sr := r
+			if keyNone {
+				// resolveSession reads the cookies alone once readRequestBearerToken gave no token.
+				sr = withoutCredential(r.Clone(ctx))
+			}
 			var err error
-			if ctx, err = s.v1ListSession(ctx, r); err != nil {
+			if ctx, err = s.v1ListSession(ctx, sr); err != nil {
 				return nil, err
 			}
+		}
+		if keyNone && listViewer(ctx) == nil {
+			// No session (no cookie, or one that resolves to nobody): the signed-out body, as for a
+			// request carrying no credential at all.
+			ctx = context.WithValue(ctx, listSignedOutKey{}, true)
 		}
 		// V1BearerAuth, `[id]` only: the credential decided as the Node route decides it, after the
 		// checks above and before the port (which then answers as for any caller).
@@ -254,6 +290,10 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		}
 		c, err := inner(ctx, r)
 		if err != nil {
+			if blockCORS {
+				// An answer the port marked is written after setBlockCors too (writeV1Fixed).
+				err = nodeanswer.WithBlockCORS(err)
+			}
 			return nil, err
 		}
 		if apiKey {
@@ -274,7 +314,7 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		}
 		if serving && c.notFound && !c.absent {
 			c.release()
-			return nil, fallback.New("v1-models-not-found")
+			return nil, fallback.Safef("v1-models-not-found", "%s", c.notFoundWhy)
 		}
 		in := v1models.HeaderInput{
 			Detail:          detail,
@@ -289,6 +329,8 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 				return nil, err
 			}
 			in.Nsfw = list.Nsfw
+			// Node's downloadNameVariesByRegion: file names follow the caller's region on a red board.
+			in.NoStore = s.Hosts.BoardColorOf(r.Host, s.HostPrimaries) == "red"
 		}
 		body, ok := v1models.NodeBody(c.payload)
 		if !ok {
@@ -297,7 +339,7 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		}
 		// body is c.payload, or a copy when an escape was rewritten; c.buf still owns the pooled bytes.
 		c.payload = body
-		if !v1ModelsHeadersUnknown(r, detail) {
+		if !s.v1ModelsHeadersUnknown(r, detail) {
 			c.headers = v1models.ResponseHeaders(in, body)
 			if blockCORS {
 				// setBlockCors's one header PublicEndpoint does not set again (v1models.BlockOrigins).
@@ -315,6 +357,17 @@ func (s *Server) v1ModelsDeps() *v1models.Deps {
 		return nil
 	}
 	return s.V1Models.Deps
+}
+
+// v1ListDecoding is FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING and FEED_GO_V1_MODELS_SERVE_QUERY_UTF8
+// (v1models.Config.ServeQueryEncoding, ServeQueryUTF8): every reader of the list query decodes it as
+// the port does.
+func (s *Server) v1ListDecoding() v1models.QueryDecoding {
+	d := s.v1ModelsDeps()
+	if d == nil {
+		return v1models.QueryDecoding{}
+	}
+	return v1models.QueryDecoding{Lenient: d.Config.ServeQueryEncoding, UTF8: d.Config.ServeQueryUTF8}
 }
 
 // notModified is Next's `fresh(req.headers, { etag })` for the answer c (v1models.Fresh, over the
@@ -354,8 +407,10 @@ func v1ModelsPreflight(r *http.Request) error {
 //     conditional request is computed and answered 304 or 200 as Next's fresh decides (notModified);
 //   - the list: a cookie under a session cookie name (`v1-models-session-cookie`): the list serves
 //     signed-out callers only, and the cookie, valid or not, also switches Node's cache headers to the
-//     credentialed arm. With listSession (FEED_GO_V1_MODELS_SERVE_SESSION_ANON, a request carrying no
-//     API credential) the cookie is read instead (v1ListSession), and the headers are computed on the
+//     credentialed arm. With cookieDecided the cookie is not this check's: FEED_GO_V1_MODELS_SERVE_SESSION_ANON
+//     on a request carrying no API credential (the cookie is read instead, v1ListSession), or
+//     FEED_GO_V1_MODELS_SERVE_BEARER_WITH_COOKIE on an Authorization header that gives a token (Node
+//     never reads the cookie then, auth.ListHeaderBearer); either way the headers are computed on the
 //     credentialed arm (v1models.CarriesCallerCredentials); an `etag` query value (`v1-models-etag`):
 //     MixedAuthEndpoint checks it against the database and may add X-Expires;
 //   - `[id]`: an Origin header (`v1-models-origin`): withBlockScope adds its CORS headers for an
@@ -367,7 +422,7 @@ func v1ModelsPreflight(r *http.Request) error {
 //
 // In the shadow these do not drop a sample: of them the sampler forwards only the session cookie and
 // the query, and such a list sample is computed and compared (v1ModelsHeadersUnknown for its headers).
-func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail, listSession bool) (blockCORS bool, err error) {
+func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail, cookieDecided bool) (blockCORS bool, err error) {
 	if v1models.ConditionalUnsupported(r.Header) {
 		return false, fallback.New("v1-models-conditional")
 	}
@@ -384,10 +439,10 @@ func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail,
 		}
 		return s.BlockOrigins.Allowed(ctx, origins)
 	}
-	if !listSession && v1models.HasSessionCookie(r.Header) {
+	if !cookieDecided && v1models.HasSessionCookie(r.Header) {
 		return false, fallback.New("v1-models-session-cookie")
 	}
-	if etagChecked(r) {
+	if etagCheckedWith(r, s.v1ListDecoding()) {
 		return false, fallback.New("v1-models-etag")
 	}
 	return false, nil
@@ -395,14 +450,19 @@ func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail,
 
 // v1ModelsHeadersUnknown: on the list, an `etag` query lets Node add X-Expires read from its
 // database, so the headers are not computed here and the shadow's response compare is `uncompared`.
-func v1ModelsHeadersUnknown(r *http.Request, detail bool) bool {
-	return !detail && etagChecked(r)
+func (s *Server) v1ModelsHeadersUnknown(r *http.Request, detail bool) bool {
+	return !detail && etagCheckedWith(r, s.v1ListDecoding())
 }
 
 // etagChecked is MixedAuthEndpoint's `!!req.query.etag && req.query.etag !== ""`: one empty value is
 // no check; a non-empty value, or the key repeated (an array, truthy), is.
 func etagChecked(r *http.Request) bool {
-	params, err := feed.ParseSearch(r.URL.RawQuery)
+	return etagCheckedWith(r, v1models.QueryDecoding{})
+}
+
+// etagCheckedWith is etagChecked over the list query as the list reads it (v1models.ParseSearch).
+func etagCheckedWith(r *http.Request, dec v1models.QueryDecoding) bool {
+	params, err := v1models.ParseSearch(r.URL.RawQuery, dec)
 	if err != nil {
 		return false
 	}
@@ -412,4 +472,22 @@ func etagChecked(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// withoutCredential is r with its Authorization header and `token` query values removed: what
+// resolveSession reads once readRequestBearerToken gave no token (the cookies alone).
+func withoutCredential(r *http.Request) *http.Request {
+	r.Header.Del("Authorization")
+	u := *r.URL
+	var kept []string
+	for _, pair := range strings.Split(u.RawQuery, "&") {
+		key, _, _ := strings.Cut(pair, "=")
+		if k, err := url.QueryUnescape(key); err == nil && k == "token" {
+			continue
+		}
+		kept = append(kept, pair)
+	}
+	u.RawQuery = strings.Join(kept, "&")
+	r.URL = &u
+	return r
 }

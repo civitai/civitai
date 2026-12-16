@@ -50,11 +50,12 @@ const IMPORTS: [RegExp, string][] = [
   ],
   [
     /import \{[^}]*\} from '\$lib\/held-media';/,
-    'const { MEDIA_UNPROCESSED, probeRetractedRefusal, RETRACTED_REFUSED, retractedMediaUrl } = globalThis.__tileLib.heldMedia;',
+    'const { MEDIA_UNPROCESSED, probeRetractedRefusal, RETRACTED_REFUSED, RETRACTED_UNAVAILABLE, retractedMediaUrl } = globalThis.__tileLib.heldMedia;',
   ],
 ];
 
 let Tile: unknown;
+let Host: unknown;
 let svelte: {
   mount: (c: unknown, o: { target: Element; props: unknown }) => unknown;
   unmount: (app: unknown) => void;
@@ -62,7 +63,10 @@ let svelte: {
 };
 
 beforeAll(async () => {
-  emit('Edge', `<script>let { src } = $props();</script><img alt="" {src} />`);
+  emit(
+    'Edge',
+    `<script>let { src, cacheBust } = $props();</script><img alt="" {src} data-v={cacheBust} />`
+  );
   let tile = readFileSync(
     path.resolve(import.meta.dirname, '../CdnOrRetractedMedia.svelte'),
     'utf8'
@@ -73,6 +77,13 @@ beforeAll(async () => {
   }
   emit('Tile', tile);
   Tile = (await import(/* @vite-ignore */ pathToFileURL(path.join(work, 'Tile.js')).href)).default;
+  // A parent that re-renders the tile with a new width, as a resized grid does.
+  emit(
+    'Host',
+    `<script>import Tile from './Tile.js'; let { item } = $props(); let width = $state(450);
+    export function widen() { width += 100; }</script><Tile {item} {width} />`
+  );
+  Host = (await import(/* @vite-ignore */ pathToFileURL(path.join(work, 'Host.js')).href)).default;
   svelte = await import(/* @vite-ignore */ clientEntry('svelte'));
 });
 
@@ -100,6 +111,8 @@ const failImage = (target: Element) => {
   svelte.flushSync();
 };
 const settle = () => new Promise((r) => setTimeout(r, 0));
+const unavailable = () =>
+  new Response(JSON.stringify({ message: heldMedia.RETRACTED_UNAVAILABLE }), { status: 404 });
 
 describe('a tile the CDN cannot serve', () => {
   it('says an unprocessed upload did not process, and asks storage for nothing', async () => {
@@ -113,10 +126,9 @@ describe('a tile the CDN cannot serve', () => {
     svelte.unmount(app);
   });
 
-  it('falls back to storage otherwise, and says the file is unavailable when the route does', async () => {
-    fetchMock.mockResolvedValue(
-      new Response(JSON.stringify({ message: heldMedia.RETRACTED_UNAVAILABLE }), { status: 404 })
-    );
+  it('falls back to storage otherwise, and retries the CDN once when the route says the file is unavailable', async () => {
+    // A restored image: the CDN refused it while blocked, and storage no longer serves it.
+    fetchMock.mockResolvedValue(unavailable());
     const { target, app } = mountTile(false);
     failImage(target);
     expect(target.querySelector('img')?.getAttribute('src')).toBe(heldMedia.retractedMediaUrl(ID));
@@ -124,7 +136,52 @@ describe('a tile the CDN cannot serve', () => {
     await settle();
     await settle();
     expect(fetchMock).toHaveBeenCalledWith(`${heldMedia.retractedMediaUrl(ID)}?probe=1`);
+    const img = target.querySelector('img');
+    expect(img?.getAttribute('src')).toBe(`key-${ID}`);
+    expect(img?.getAttribute('data-v')).toMatch(/^\d+$/);
+    expect(target.textContent).not.toContain(heldMedia.RETRACTED_UNAVAILABLE);
+    svelte.unmount(app);
+  });
+
+  it('says the file is unavailable when that one retry fails too, and asks nothing more', async () => {
+    fetchMock.mockResolvedValue(unavailable());
+    const { target, app } = mountTile(false);
+    failImage(target);
+    failImage(target);
+    await settle();
+    await settle();
+    failImage(target);
+    await settle();
+    expect(target.querySelector('img')).toBeNull();
     expect(target.textContent).toContain(heldMedia.RETRACTED_UNAVAILABLE);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    svelte.unmount(app);
+  });
+
+  it('keeps one cache-bust value for the retry across re-renders', async () => {
+    fetchMock.mockResolvedValue(unavailable());
+    const now = vi.spyOn(Date, 'now');
+    let tick = 1000;
+    now.mockImplementation(() => ++tick);
+    const target = document.createElement('div');
+    document.body.append(target);
+    const app = svelte.mount(Host, {
+      target,
+      props: { item: { id: ID, url: `key-${ID}`, type: 'image' } },
+    }) as { widen: () => void };
+    svelte.flushSync();
+    failImage(target);
+    failImage(target);
+    await settle();
+    await settle();
+    const first = target.querySelector('img')?.getAttribute('data-v');
+    expect(first).toMatch(/^\d+$/);
+    app.widen();
+    svelte.flushSync();
+    app.widen();
+    svelte.flushSync();
+    expect(target.querySelector('img')?.getAttribute('data-v')).toBe(first);
+    now.mockRestore();
     svelte.unmount(app);
   });
 

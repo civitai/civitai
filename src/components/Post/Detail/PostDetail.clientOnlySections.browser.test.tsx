@@ -112,14 +112,10 @@ vi.mock('~/components/MantineOverlays', async (o) => ({
 }));
 const stub = vi.hoisted(() => () => null);
 vi.mock('~/components/TrackView/TrackView', () => ({ TrackView: () => null }));
-vi.mock('~/components/Ads/AdUnit', async (o) => ({
+vi.mock('~/components/Ads/AdPlacements', async (o) => ({
   ...(await o<object>()),
-  AdUnitSide_1: stub,
-  AdUnitSide_2: stub,
-}));
-vi.mock('~/components/Ads/AdUnitOutstream', async (o) => ({
-  ...(await o<object>()),
-  RenderAdUnitOutstream: stub,
+  AdSideTall: stub,
+  AdSide: stub,
 }));
 vi.mock('~/components/RatingReview/OwnerRatingControls', async (o) => ({
   ...(await o<object>()),

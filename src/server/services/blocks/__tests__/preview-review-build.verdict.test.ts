@@ -84,7 +84,13 @@ describe('preview e2e: review-build verdict', () => {
     const decided = STORED_REVIEW_PREVIEW_STATES.filter(
       (s) => reviewBuildVerdict({ state: s }).done
     );
-    expect(decided).toEqual(['preview-deploying', 'preview-live', 'preview-failed']);
+    // `preview-retrying` keeps polling: the platform retries the build on its own.
+    expect(decided).toEqual([
+      'preview-deploying',
+      'preview-live',
+      'preview-failed',
+      'preview-build-failed',
+    ]);
   });
 });
 

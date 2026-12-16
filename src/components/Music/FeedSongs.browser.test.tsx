@@ -48,6 +48,7 @@ vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (importOrigina
 }));
 // The feed's loaded items, as `ImagesInfinite` hands them to its cards.
 vi.mock('~/components/Image/Providers/ImagesProvider', () => ({
+  ImagesProvider: ({ children }: { children: ReactNode }) => children,
   useImagesContext: () => ({ getImages: () => feed.images }),
 }));
 vi.mock('~/components/Music/SongContextMenu', () => ({
@@ -252,9 +253,58 @@ describe('the Song Card', () => {
     expect(page.getByLabelText(/plays$/).elements()).toHaveLength(2);
     expect(songPlays.requests).toEqual([[1, 2, 3]]);
   });
+
+  test('counts every reaction, as post cards do', async () => {
+    const reacted = {
+      ...songs[0],
+      stats: {
+        likeCountAllTime: 3,
+        heartCountAllTime: 2,
+        laughCountAllTime: 1,
+        cryCountAllTime: 4,
+        commentCountAllTime: 1,
+      },
+    } as ImagesInfiniteModel;
+    await renderWithProviders(<SongCard data={reacted} height={360} />);
+    await expect.element(page.getByLabelText('10 reactions')).toHaveTextContent('10');
+  });
+});
+
+describe('the Song Card play button', () => {
+  const opacity = (name: string) =>
+    getComputedStyle(page.getByRole('button', { name }).element()).opacity;
+
+  test('on a pointer that hovers, shows only while the card is hovered', async () => {
+    await renderWithProviders(<SongCard data={songs[0]} height={360} />);
+    await expect.poll(() => opacity('Play Midnight Arcade')).toBe('0');
+    // The badge's overlay takes no pointer events; the hover lands on the cover under it.
+    await page.getByText('3:05').hover({ force: true });
+    await expect.poll(() => opacity('Play Midnight Arcade')).toBe('1');
+  });
+
+  test('stays shown while its song plays, and hides again once it is paused', async () => {
+    useMusicPlayerStore.setState({ current: songTrack(songs[0]), playing: true });
+    await renderWithProviders(
+      <>
+        <button type="button">elsewhere</button>
+        <SongCard data={songs[0]} height={360} />
+      </>
+    );
+    // An earlier test can leave the pointer where this card renders.
+    await page.getByRole('button', { name: 'elsewhere' }).hover();
+    await expect.poll(() => opacity('Pause Midnight Arcade')).toBe('1');
+    useMusicPlayerStore.setState({ playing: false });
+    await expect.poll(() => opacity('Play Midnight Arcade')).toBe('0');
+  });
 });
 
 describe('the Song Row', () => {
+  test('shows the reaction and comment counts', async () => {
+    await renderWithProviders(<SongRow data={songs[0]} index={0} />);
+    await expect.element(page.getByLabelText('3 reactions')).toHaveTextContent('3');
+    await expect.element(page.getByLabelText('1 comments')).toHaveTextContent('1');
+  });
+
   test('shows the play count', async () => {
     songPlays.served = { 1: 12400 };
     await renderWithProviders(<SongRow data={songs[0]} index={0} />);
@@ -289,8 +339,10 @@ describe('the Song Row', () => {
     songPlays.served = { 1: 12400 };
     await renderWithProviders(<SongRow data={songs[0]} index={0} />);
     await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
-    // The row's own cover read went out, so the row did read; only plays are held back.
-    expect(songCovers.requests.length).toBeGreaterThan(0);
+    // The server refuses both reads without the flag, so neither is sent. A row outside a feed reads
+    // its cover in a batch that leaves 80ms after it mounts; wait well past that before looking.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(songCovers.requests.flat()).toEqual([]);
     expect(songPlays.requests).toEqual([]);
     expect(page.getByLabelText(/plays$/).elements()).toHaveLength(0);
   });

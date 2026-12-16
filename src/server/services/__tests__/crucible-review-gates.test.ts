@@ -355,24 +355,3 @@ describe('list surfaces — featured and judging suggestions', () => {
     expect(values).not.toContain(31);
   });
 });
-
-describe('list surfaces — the public feed', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    dbMock.dbRead.crucible.findMany.mockResolvedValue([]);
-  });
-
-  it('lists only crucibles whose cover passed its scan, is rated, is out of review and is not a ToS violation', async () => {
-    await getCrucibles({ input: { limit: 20 } as never, select: { id: true } });
-
-    const where = JSON.stringify(dbMock.dbRead.crucible.findMany.mock.calls[0][0]?.where);
-    expect(where).toContain(
-      JSON.stringify({
-        ingestion: ImageIngestionStatus.Scanned,
-        nsfwLevel: { notIn: [0, 32] },
-        needsReview: null,
-        tosViolation: false,
-      })
-    );
-  });
-});

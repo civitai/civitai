@@ -16,7 +16,7 @@ import {
 import { prepareWordRegex, prepareWordRegexBody } from '@civitai/mod-utils/prompt-audit/word-regex';
 import {
   ages,
-  canonicalNumberWords,
+  buildAgePattern,
   templateParts,
   templates,
 } from '@civitai/mod-utils/prompt-audit/lists/ages';
@@ -583,11 +583,6 @@ export function __getAgesForTest() {
 const yearsPattern = templateParts.years.join('|');
 const oldPattern = templateParts.old.join('|');
 
-// The trailing `\b` goes on canonical spellings only; `canonicalNumberWords` in
-// `lists/ages.ts` carries why the typo variants must not get one.
-const buildAgePattern = (matches: string[]) =>
-  matches.map((m) => (canonicalNumberWords.has(m) ? `${m}\\b` : m)).join('|');
-
 const perAgeRegexes = ages.map((ageEntry) => {
   const agePattern = buildAgePattern(ageEntry.matches);
   const regexes = templates.map((template) => {
@@ -980,6 +975,7 @@ export function includesInappropriate(
   nsfw?: boolean
 ) {
   if (!input.prompt) return false;
+  const unstripped = input.prompt;
   input.prompt = input.prompt.replace(/'|\.|\-/g, '');
 
   const harmfulCombo = includesHarmfulCombinations(input.prompt);
@@ -996,7 +992,9 @@ export function includesInappropriate(
   }
 
   if (includesPoi(input.prompt)) return 'poi';
-  if (includesMinor(input.prompt, input.negativePrompt)) return 'minor';
+  if (includesMinorAge(unstripped).found || includesMinor(input.prompt, input.negativePrompt)) {
+    return 'minor';
+  }
   return false;
 }
 
@@ -1040,6 +1038,7 @@ function findInappropriateEnriched(
 ): InappropriateMatch[] {
   const hits: InappropriateMatch[] = [];
   if (!input.prompt) return hits;
+  const unstripped = input.prompt;
   input.prompt = input.prompt.replace(/'|\.|\-/g, '');
   const done = () => !collectAll;
 
@@ -1095,7 +1094,9 @@ function findInappropriateEnriched(
   }
 
   // Minor — check each sub-check individually to capture the matched word
-  const ageCheck = findMinorAge(input.prompt);
+  // Stripping hyphens joins "five-year-old" into one word the age patterns cannot read.
+  const unstrippedAge = findMinorAge(unstripped);
+  const ageCheck = unstrippedAge.found ? unstrippedAge : findMinorAge(input.prompt);
   if (ageCheck.found && ageCheck.age != null) {
     hits.push({
       type: 'minor',

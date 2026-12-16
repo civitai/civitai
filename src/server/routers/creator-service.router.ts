@@ -38,6 +38,7 @@ import {
 } from '~/server/trpc';
 import { domainServableLevels, resolveRequestBrowsingLevels } from '~/server/utils/browsing-level';
 import { ServiceOfferingStatus } from '~/shared/utils/prisma/enums';
+import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
 
 // Services live inside the Creator Shop, so every entry needs both flags. Exits do not: a seller
 // who loses the flags must still find their offerings and pause or remove them, or an Active one
@@ -82,13 +83,18 @@ async function reviewViewer(
 export const creatorServiceRouter = router({
   getSellEligibility: servicesProcedure.query(({ ctx }) => getServiceSellEligibility(ctx.user.id)),
   getMine: protectedProcedure.query(({ ctx }) =>
-    getMyServiceOfferings({ sellerId: ctx.user.id, servable: domainServableLevels(ctx) })
+    getMyServiceOfferings({
+      sellerId: ctx.user.id,
+      servable: domainServableLevels(ctx),
+      ownerView: isSessionOrFullUserKey(ctx),
+    })
   ),
   upsert: servicesGuardedProcedure.input(upsertServiceOfferingSchema).mutation(({ input, ctx }) =>
     upsertServiceOffering({
       sellerId: ctx.user.id,
       input,
       licenseEditor: guardFlagEnabled(ctx, 'creatorServicesNext'),
+      ownerView: isSessionOrFullUserKey(ctx),
     })
   ),
   setStatus: protectedProcedure.input(setServiceOfferingStatusSchema).mutation(({ input, ctx }) => {

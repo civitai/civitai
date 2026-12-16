@@ -27,8 +27,9 @@ import (
 // a write Node would make first (`v1-models-own-list-favorites-missing`), a bookmark collection Node
 // would pick among several (`-favorites-multiple`), a collection gone between the two reads
 // (`-favorites-gone`) or not the viewer's (`-favorites-permission`), a Recently Added favorites list
-// (`-favorites-recently-added`: its collection join and ordering are not ported) and an own list with no
-// viewer (`v1-models-own-list-signed-out`).
+// without Config.ServeOwnListRecent (`-favorites-recently-added`; with it, RawQuery's CollectionItem join
+// ordered by the item id, model.service.ts:1211-1215 and :1254) and an own list with no viewer
+// (`v1-models-own-list-signed-out`).
 
 // ErrFavoritesMissing is the reason of a favorites request whose Article or Model bookmark collection
 // does not exist yet: Node creates them before it answers (a write), so the request goes to Node.
@@ -57,12 +58,26 @@ func (o ownLists) apply(raw *RawInput) {
 // readOwnLists reads the lists in names for viewer v on the replica, as the handler and getModelsRaw
 // read them. Nothing is read for a query naming no own list as truthy.
 func (d *Deps) readOwnLists(ctx context.Context, in *ListInput, v *ListViewer) (ownLists, error) {
+	if in.followedSignedOut && v != nil && v.ID != 0 {
+		// `followed` was read under ListPorts.FollowedSignedOut (OwnList off), which covers a caller with
+		// no user only. A viewer's own `followed` is their follow list, read only with
+		// FEED_GO_V1_MODELS_SERVE_OWN_LIST (OwnList): handed back as it was before that lift, whatever the
+		// value, never read here.
+		return ownLists{}, fallback.New("v1-models-followed")
+	}
 	if !in.ownList() {
 		return ownLists{}, nil
 	}
 	if v == nil || v.ID == 0 {
-		// `hidden && sessionUser?.id` and the rest: a list with no viewer (followed alone, Node's
-		// signed-out search with hidePrivateModels off) is not ported.
+		if in.followedSignedOut && !in.Favorites && !in.Hidden {
+			// `followed` read for a caller with no user (ListPorts.FollowedSignedOut): `followed &&
+			// sessionUser?.id` adds no clause; hidePrivateModels reads in.Followed.
+			return ownLists{}, nil
+		}
+		// An own-list caller (OwnList) naming a list as truthy with no viewer: `hidden && sessionUser?.id`
+		// and the rest. Not ported for that caller, whatever the lists; a caller with no user and OwnList off
+		// naming `followed` alone is the branch above (FollowedSignedOut), and `favorites` / `hidden`
+		// without OwnList are the authedOnly 401 at parse.
 		return ownLists{}, fallback.New("v1-models-own-list-signed-out")
 	}
 	if d.DB == nil {
@@ -70,7 +85,7 @@ func (d *Deps) readOwnLists(ctx context.Context, in *ListInput, v *ListViewer) (
 	}
 	o := ownLists{viewerID: v.ID}
 	if in.Favorites {
-		if in.Sort == SortRecentlyAdded {
+		if in.Sort == SortRecentlyAdded && !d.Config.ServeOwnListRecent {
 			return ownLists{}, fallback.New("v1-models-own-list-favorites-recently-added")
 		}
 		id, err := d.favoritesCollection(ctx, v.ID)

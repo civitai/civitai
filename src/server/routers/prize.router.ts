@@ -1,3 +1,4 @@
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { rateLimit } from '~/server/middleware.trpc';
 import { claimPrizeSchema, getMyPrizesSchema, getPrizeSchema } from '~/server/schema/prize.schema';
 import {
@@ -6,7 +7,7 @@ import {
   getPrize,
   getRequestPrizeBuzzChoices,
 } from '~/server/services/prize.service';
-import { protectedProcedure, router } from '~/server/trpc';
+import { protectedProcedure, router, refuseImpersonatedMoney } from '~/server/trpc';
 
 // protectedProcedure, not guardedProcedure: a muted winner still collects what they won.
 export const prizeRouter = router({
@@ -21,7 +22,8 @@ export const prizeRouter = router({
       getPrize({ id: input.id, userId: ctx.user.id, choices: getRequestPrizeBuzzChoices(ctx.req) })
     ),
   claim: protectedProcedure
-    .use(rateLimit({ limit: 30, period: 60 }))
+    .use(refuseImpersonatedMoney)
+    .use(rateLimit(usageLimits('prizes.claims')))
     .input(claimPrizeSchema)
     .mutation(({ ctx, input }) =>
       claimPrize({

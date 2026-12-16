@@ -170,6 +170,15 @@ describe('isScopeGrantable', () => {
     expect(isScopeGrantable(CEILING | worker, CATALOG, 'client_credentials')).toBe(true);
   });
 
+  it('never lets a user grant carry ModerationImageRating (bit 34), even within the ceiling', () => {
+    const rating = 17179869184n;
+    expect(isScopeGrantable(CEILING | rating, rating, 'user')).toBe(false);
+    expect(isScopeGrantable(CEILING | rating, rating | TokenScope.UserRead, 'user')).toBe(false);
+    expect(isScopeGrantable(CEILING | rating, rating, 'client_credentials')).toBe(false);
+    // The same ceiling still grants a user scope it holds.
+    expect(isScopeGrantable(CEILING | rating, TokenScope.AIServicesWrite, 'user')).toBe(true);
+  });
+
   it('lets a user grant carry AppsRead and AppDataRead (bits 31, 32) within the ceiling', () => {
     const apps = 2147483648n | 4294967296n;
     expect(isScopeGrantable(TokenScope.UserRead | apps, apps | TokenScope.UserRead, 'user')).toBe(

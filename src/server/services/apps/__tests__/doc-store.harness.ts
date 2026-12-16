@@ -112,6 +112,16 @@ export const MIGRATION_MAINT_RUN_DOWN = path.resolve(
   '../migrations/20261123120000_appdata_maint_run.down.sql'
 );
 
+/** The closed-keys table. ON by default; a suite opts out (`docClosed: false`). */
+export const MIGRATION_DOC_CLOSED_UP = path.resolve(
+  __dirname,
+  '../migrations/20261210143000_appdata_doc_closed.sql'
+);
+export const MIGRATION_DOC_CLOSED_DOWN = path.resolve(
+  __dirname,
+  '../migrations/20261210143000_appdata_doc_closed.down.sql'
+);
+
 /** The batched backfill of `doc.record_id` (a data script; never applied by the harness). */
 export const MIGRATION_RECORD_ID_BACKFILL = path.resolve(
   __dirname,
@@ -120,7 +130,14 @@ export const MIGRATION_RECORD_ID_BACKFILL = path.resolve(
 
 export type Row = Record<string, unknown>;
 
-export type StatementRecord = { sql: string; params: unknown[]; app: string; ns: string };
+export type StatementRecord = {
+  sql: string;
+  params: unknown[];
+  app: string;
+  ns: string;
+  /** The `statement_timeout` its transaction's BEGIN set, when it set one. */
+  statementTimeoutMs?: number;
+};
 
 export type Harness = {
   label: string;
@@ -145,7 +162,7 @@ export type Harness = {
 };
 
 const BEGIN_SETTINGS =
-  /^BEGIN; SELECT set_config\('appdata\.app_id', '([^']*)', true\), set_config\('appdata\.ns', '([^']*)', true\), set_config\('lock_timeout', '[0-9]+s', true\)$/;
+  /^BEGIN; SELECT set_config\('appdata\.app_id', '([^']*)', true\), set_config\('appdata\.ns', '([^']*)', true\), set_config\('lock_timeout', '[0-9]+s', true\)(?:, set_config\('statement_timeout', '([0-9]+)ms', true\))?$/;
 /** The store's review-maintenance transaction: no namespace, maintenance on, app id or none. */
 const BEGIN_MAINTENANCE =
   /^BEGIN; SELECT set_config\('appdata\.app_id', '([^']*)', true\), set_config\('appdata\.ns', '', true\), set_config\('appdata\.review_maintenance', 'on', true\), set_config\('lock_timeout', '[0-9]+s', true\)$/;
@@ -175,6 +192,7 @@ function recording(inner: DocStoreClient, h: Pick<Harness, 'statements' | 'viola
     app: string;
     ns: string;
     maintenance: boolean;
+    statementTimeoutMs?: number;
     /** The user id an account-wipe enumeration transaction is bound to. */
     wipeUid?: number;
     /** The app id an app-purge enumeration transaction is bound to. */
@@ -189,8 +207,14 @@ function recording(inner: DocStoreClient, h: Pick<Harness, 'statements' | 'viola
       const mw = BEGIN_ACCOUNT_WIPE.exec(sql);
       const mp = BEGIN_APP_PURGE.exec(sql);
       const ml = BEGIN_RATER_LOOKUP.exec(sql);
-      if (m) bound = { app: m[1], ns: m[2], maintenance: false };
-      else if (ml) bound = { app: '', ns: '', maintenance: false, lookupId: Number(ml[1]) };
+      if (m) {
+        bound = {
+          app: m[1],
+          ns: m[2],
+          maintenance: false,
+          ...(m[3] === undefined ? {} : { statementTimeoutMs: Number(m[3]) }),
+        };
+      } else if (ml) bound = { app: '', ns: '', maintenance: false, lookupId: Number(ml[1]) };
       else if (mp) bound = { app: '', ns: '', maintenance: false, purgeApp: mp[1] };
       else if (mm) bound = { app: mm[1], ns: '', maintenance: true };
       else if (mw) bound = { app: '', ns: '', maintenance: false, wipeUid: Number(mw[1]) };
@@ -239,7 +263,15 @@ function recording(inner: DocStoreClient, h: Pick<Harness, 'statements' | 'viola
             h.violations.push(`$1 does not match the bound account-wipe user: ${sql}`);
           }
         } else {
-          h.statements.push({ sql, params: p, app: bound.app, ns: bound.ns });
+          h.statements.push({
+            sql,
+            params: p,
+            app: bound.app,
+            ns: bound.ns,
+            ...(bound.statementTimeoutMs === undefined
+              ? {}
+              : { statementTimeoutMs: bound.statementTimeoutMs }),
+          });
           const maintenanceShape = isReviewMaintenanceStatement(sql);
           if (maintenanceShape !== bound.maintenance) {
             h.violations.push(
@@ -290,6 +322,8 @@ export async function createPgliteHarness(opts: {
   markHead?: boolean;
   /** Apply the maintenance-run migration too (default true). */
   maintRun?: boolean;
+  /** Apply the closed-keys migration too (default true). */
+  docClosed?: boolean;
 }): Promise<Harness> {
   const pg = new PGlite();
   await pg.exec(readFileSync(MIGRATION_UP, 'utf8'));
@@ -304,10 +338,12 @@ export async function createPgliteHarness(opts: {
   }
   if (opts.markHead !== false) await pg.exec(readFileSync(MIGRATION_MARK_HEAD_UP, 'utf8'));
   if (opts.maintRun !== false) await pg.exec(readFileSync(MIGRATION_MAINT_RUN_UP, 'utf8'));
+  if (opts.docClosed !== false) await pg.exec(readFileSync(MIGRATION_DOC_CLOSED_UP, 'utf8'));
   if (!opts.rls) {
     for (const t of APPDATA_SCHEMA_TABLES) {
       if (t === 'mark_head' && opts.markHead === false) continue;
       if (t === 'maint_run' && opts.maintRun === false) continue;
+      if (t === 'doc_closed' && opts.docClosed === false) continue;
       await pg.exec(`ALTER TABLE appdata.${t} DISABLE ROW LEVEL SECURITY`);
     }
   }
@@ -396,6 +432,7 @@ export async function createRealPgHarness(): Promise<Harness> {
   await su.query(readFileSync(MIGRATION_MARK_HEAD_UP, 'utf8'));
   // The maintenance-run table, as on PGlite: every mark reads its freeze.
   await su.query(readFileSync(MIGRATION_MAINT_RUN_UP, 'utf8'));
+  await su.query(readFileSync(MIGRATION_DOC_CLOSED_UP, 'utf8'));
   const open = new Set<Client>();
   // Ends started by release() and not awaited there. close() waits for them before the FORCE drop:
   // a client still closing when its backend is killed gets a FATAL 57P01 with no 'error' listener,

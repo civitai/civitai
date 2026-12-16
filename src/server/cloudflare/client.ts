@@ -57,12 +57,46 @@ function tagPurgeTargets(paths: string[], hosts: string[], zones: Map<string, st
 }
 
 const zoneIds = parseZoneIds(env.CF_ZONE_IDS, env.CF_ZONE_ID);
+/** Whether a purge can reach this host's edge cache: false when no zone is configured for it. */
+export function hasPurgeZone(host: string | undefined) {
+  return !!host && zoneIds.has(host.toLowerCase());
+}
+
+const servedHosts = () => new Set(getAllServerHosts().map((host) => host.toLowerCase()));
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return '';
+  }
+};
 const loggedSkippedHosts = new Set<string>();
 
 export async function purgeCache({ urls, tags }: { urls?: string[]; tags?: string[] }) {
   if (!env.CF_ZONE_ID || !client) return;
   const byZone = new Map<string, string[]>();
-  if (urls?.length) byZone.set(env.CF_ZONE_ID, [...urls]);
+  // A URL goes to its host's zone. Another site of ours with no zone listed is skipped, never sent
+  // to CF_ZONE_ID: a URL outside a zone can fail that zone's whole batch. Any other host (the
+  // image host included) stays on CF_ZONE_ID.
+  const unzoned = new Set<string>();
+  const served = servedHosts();
+  for (const url of urls ?? []) {
+    const host = hostOf(url);
+    const zone = zoneIds.get(host);
+    if (!zone && host !== DEFAULT_HOST && served.has(host)) {
+      unzoned.add(host);
+      continue;
+    }
+    const target = zone ?? env.CF_ZONE_ID;
+    const zoneUrls = byZone.get(target);
+    if (zoneUrls) zoneUrls.push(url);
+    else byZone.set(target, [url]);
+  }
+  for (const host of unzoned)
+    logToAxiom(
+      { name: 'cloudflare-purge-no-zone', type: 'error', payload: { host, source: 'urls' } },
+      'civitai-prod'
+    );
   if (tags) {
     // `edgeCacheIt` records each tag slugged, so read it the same way.
     const paths = (
@@ -151,6 +185,9 @@ function refusal(error: unknown) {
   return `${statusCode} ${(body ?? '').slice(0, 500)}`;
 }
 
+/** The urls a `purgeUrlsOrThrow` failure left unpurged: its failed batches and any it never sent. */
+export const unpurgedUrls = (error: unknown) => (error as { unpurged?: string[] } | null)?.unpurged;
+
 /**
  * `purgeCache` for a caller that must know the purge happened. Every batch is attempted, in order,
  * and any failure throws once all have been tried; a 429 stops the rest, which would be refused too.
@@ -161,7 +198,9 @@ function refusal(error: unknown) {
 export async function purgeUrlsOrThrow(urls: string[], { timeoutMs = 5_000 } = {}) {
   if (!env.CF_ZONE_ID || !client) return;
   const errors: unknown[] = [];
-  for (const files of chunk(urls, PURGE_BATCH_SIZE)) {
+  const batches = chunk(urls, PURGE_BATCH_SIZE);
+  const unpurged: string[] = [];
+  for (const [i, files] of batches.entries()) {
     // The client takes no abort signal; a hung request must not hold the caller indefinitely.
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -173,16 +212,24 @@ export async function purgeUrlsOrThrow(urls: string[], { timeoutMs = 5_000 } = {
       ]);
     } catch (error) {
       errors.push(error);
-      if (isRateLimited(error)) break;
+      unpurged.push(...files);
+      if (isRateLimited(error)) {
+        unpurged.push(...batches.slice(i + 1).flat());
+        break;
+      }
     } finally {
       clearTimeout(timer);
     }
   }
   if (!errors.length) return;
-  if (errors.every(isRateLimited)) throw new CloudflarePurgeBusyError(errors);
+  if (errors.every(isRateLimited))
+    throw Object.assign(new CloudflarePurgeBusyError(errors), { unpurged });
   const refused = errors.map(refusal).find((r) => r !== undefined);
-  throw new AggregateError(
-    errors,
-    `${errors.length} cloudflare purge batch(es) failed${refused ? `; refused: ${refused}` : ''}`
+  throw Object.assign(
+    new AggregateError(
+      errors,
+      `${errors.length} cloudflare purge batch(es) failed${refused ? `; refused: ${refused}` : ''}`
+    ),
+    { unpurged }
   );
 }

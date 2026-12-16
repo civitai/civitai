@@ -29,6 +29,7 @@ export const settingPanes: Record<string, string> = {
   ads: 'content',
   'mature-content': 'content',
   topics: 'content',
+  'preferred-base-models': 'content',
   'hidden-tags': 'content',
   'hidden-users': 'content',
   'hidden-models': 'content',
@@ -41,6 +42,7 @@ export const settingPanes: Record<string, string> = {
   'payment-methods': 'billing',
   payments: 'billing',
   'membership-gifts': 'billing',
+  'redeem-code': 'billing',
 
   accounts: 'security',
   'api-keys': 'security',

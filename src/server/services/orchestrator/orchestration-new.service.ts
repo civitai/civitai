@@ -10,7 +10,7 @@
  * 1. WORKFLOW DISCRIMINATOR (first level):
  *    - vid2vid:interpolate → videoInterpolation step
  *    - vid2vid:upscale → videoUpscaler step
- *    - img2img:upscale → comfy step (img2img-upscale)
+ *    - img2img:upscale → imageUpscaler step (one per non-excluded image)
  *    - img2img:remove-background → imageBackgroundRemoval step
  *    - img2img:preprocess → preprocessImage step
  *    - vid2vid:preprocess → preprocessVideo step
@@ -24,17 +24,15 @@ import { assertGenerationLicenseAccepted } from '~/server/services/generation-li
 import { dbWrite } from '~/server/db/client';
 import type {
   ImageBackgroundRemovalModel,
-  ImageBackgroundRemovalStepTemplate,
-  PreprocessImageInput,
-  PreprocessImageStepTemplate,
-  WorkflowCost,
-  WorkflowStepTemplate,
-} from '@civitai/orchestration-client';
-// The pinned @civitai/orchestration-client predates preprocessVideo; this comes from
-// orchestration-client.
-import type {
+  ImageBackgroundRemovalStepTemplateWritable,
+  ImageUpscalerStepTemplateWritable,
   Priority as DownloadPriority,
-  PreprocessVideoStepTemplate,
+  PreprocessImageInputWritable,
+  PreprocessImageStepTemplateWritable,
+  VideoInterpolationStepTemplateWritable,
+  VideoUpscalerStepTemplateWritable,
+  WorkflowCost,
+  WorkflowStepTemplateWritable,
 } from '@civitai/orchestration-client';
 import type { DownloadPreparation } from '~/shared/orchestrator/download-preparation';
 import {
@@ -42,16 +40,22 @@ import {
   BOOST_REQUIRED_MESSAGE,
   normalizePreparation,
 } from '~/shared/orchestrator/download-preparation';
-import { createVideoPreprocessStep } from './handlers/video-preprocess.handler';
+import {
+  createVideoPreprocessStep,
+  type VideoPreprocessData,
+} from './handlers/video-preprocess.handler';
 import { collectStepWarnings } from './step-warnings';
 import type { GenerationData, LooseGenerationData } from './form-graph/types';
 import { AVATAR_WORKFLOW } from '~/shared/constants/avatar-styles.constants';
+import { upscalerStepModel } from '~/shared/form-graph/generation/workflows/image-upscale.graph';
 import { capsGenerationOutput, outputRestrictions } from './form-graph/output-restrictions';
 import {
   getInputTypeForWorkflow,
   isWorkflowAvailable,
   workflowConfigByKey,
 } from '~/shared/generation/config/workflows';
+import { audioAuditTextOf } from '~/shared/generation/audio-creative-text';
+import { WHAT_IF_CONTENT_DEFAULTS } from '~/shared/generation/whatif-content';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { resourceSchema, type ResourceData } from '~/shared/generation/values';
 import {
@@ -85,7 +89,7 @@ import {
 } from '~/server/services/generation-input-urls';
 import type { GenerationInputCaller } from '~/server/services/generation-input-urls';
 import { buildWorkflowTips } from '~/server/services/orchestrator/workflow-tips';
-import { withoutTrainingWeightHandles } from '~/server/services/orchestrator/training/workflow-epoch-urls';
+import { withoutTrainingWeightHandlesFor } from '~/server/services/orchestrator/training/studio-withheld-outputs';
 import {
   getWorkflow,
   setWorkflowDownloadPriority,
@@ -106,7 +110,7 @@ import {
   type RawAirResource,
 } from '~/shared/utils/air';
 import type { WorkflowUpdateSchema } from '~/server/schema/orchestrator/workflows.schema';
-import type { ColorDomain } from '~/shared/constants/domain.constants';
+import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.constants';
 import { CacheTTL } from '~/server/common/constants';
 import { canGenerateWithEpoch } from '~/server/common/model-helpers';
 import {
@@ -158,8 +162,7 @@ import { createAvatarSteps, expandAvatarData } from './form-graph/avatar.handler
 import { substitutionsFromNotes } from '~/shared/generation/model-substitution';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
-import { createComfyInput, resourcesToImageMetadataResources } from './handlers/comfy-input';
-import { withImageMetadata } from './step-image-metadata';
+import { resourcesToImageMetadataResources, withImageMetadata } from './step-image-metadata';
 import { sanitizeStepErrors } from './provider-errors';
 import { resolveSourceImageIds, signProvenance, unionSourceImageIds } from './remix-provenance';
 import { removeEmpty } from '~/utils/object-helpers';
@@ -266,21 +269,20 @@ export type WhatIfOptions = {
   downloadPriority?: DownloadPriority;
   /** The generator's opt-in to boost-to-load. See `coverageAudience`. */
   acceptBoostRequired?: boolean;
+  /** Both tip rates, as the submit sends them; omitted, the estimate leaves tips out. */
+  civitaiTip?: number;
+  creatorTip?: number;
 };
 
 /**
- * Step input returned by step creators.
- * Based on WorkflowStepTemplate with required $type and input.
- * Allows optional overrides for priority and metadata at the creator level.
+ * Step input returned by step creators. `input` is `unknown` here, so each
+ * creator annotates its step with its `…StepTemplateWritable` type.
  *
  * Step creators that need per-step source metadata (e.g., upscale, remove-bg,
  * or chained workflows) should call `buildResolvedSource` and set the
  * `resolvedSource` field so the wrapper uses pre-computed source metadata.
  */
-type StepInput = Omit<WorkflowStepTemplate, 'priority'> & {
-  // orchestration-client steps (preprocessVideo, ming, qwen) carry its wider
-  // Priority, which adds 'idle'
-  priority?: WorkflowStepTemplate['priority'] | DownloadPriority;
+type StepInput = Omit<WorkflowStepTemplateWritable, 'input'> & {
   input: unknown;
   /** Pre-computed source metadata from step creators via `buildResolvedSource`. */
   resolvedSource?: { metadata: Record<string, unknown>; imageMetadata: string };
@@ -331,7 +333,7 @@ export type GenerationHandlerCtx = {
   /**
    * The user initiating the generation request.
    */
-  user: { id: number; isModerator: boolean };
+  user: { id: number; isModerator: boolean; isMember: boolean };
   /**
    * Index in the final flat steps array at which this handler's first step
    * will sit. Handlers that emit cross-step `$ref` objects (e.g. preprocess
@@ -931,7 +933,9 @@ function refuseGatedSelection(data: GenerationData, externalCtx: GenerationCtx) 
 /**
  * Handle vid2vid:interpolate workflow
  */
-function createVideoInterpolationInput(data: LooseGenerationData): StepInput {
+function createVideoInterpolationInput(
+  data: LooseGenerationData
+): VideoInterpolationStepTemplateWritable {
   if (!data.video?.url) {
     throw throwBadRequestError('Video URL is required for video interpolation');
   }
@@ -948,7 +952,7 @@ function createVideoInterpolationInput(data: LooseGenerationData): StepInput {
 /**
  * Handle vid2vid:upscale workflow
  */
-function createVideoUpscaleInput(data: LooseGenerationData): StepInput {
+function createVideoUpscaleInput(data: LooseGenerationData): VideoUpscalerStepTemplateWritable {
   const { video, scaleFactor, videoUpscaler } = data;
 
   if (!video?.url) {
@@ -969,11 +973,11 @@ function createVideoUpscaleInput(data: LooseGenerationData): StepInput {
  * Handle img2img:upscale workflow.
  * Returns an array of step inputs — one per non-excluded image in the batch.
  */
-async function createImageUpscaleSteps(
+export function createImageUpscaleSteps(
   data: LooseGenerationData,
-  handlerCtx: GenerationHandlerCtx,
+  handlerCtx: Pick<GenerationHandlerCtx, 'airs'>,
   sourceCtx?: SourceCtx
-): Promise<StepInput[]> {
+): StepInput[] {
   const images = data.images ?? [];
   const targetDimensions = Array.isArray(data.targetDimensions) ? data.targetDimensions : [];
 
@@ -983,7 +987,7 @@ async function createImageUpscaleSteps(
   const upscalerAir = handlerCtx.airs.getOrThrow(data.upscaler.id);
 
   // Build steps for non-null entries (images that can be upscaled)
-  const steps: Promise<StepInput>[] = [];
+  const steps: StepInput[] = [];
   for (let i = 0; i < images.length; i++) {
     const dims = targetDimensions[i];
     if (!dims) continue; // null = excluded
@@ -993,20 +997,18 @@ async function createImageUpscaleSteps(
       throw throwBadRequestError(`Invalid image data at index ${i}`);
     }
 
+    const step: ImageUpscalerStepTemplateWritable = {
+      $type: 'imageUpscaler',
+      input: removeEmpty({
+        engine: 'comfy',
+        image: image.url,
+        model: upscalerStepModel(data.upscaler.id, upscalerAir, image),
+        scale: dims.effectiveMultiplier,
+        outputFormat: data.outputFormat,
+      }),
+    };
     steps.push(
-      createComfyInput({
-        key: 'img2img-upscale',
-        params: {
-          image: image.url,
-          upscaleWidth: dims.width,
-          upscaleHeight: dims.height,
-          outputFormat: data.outputFormat,
-          upscaler: upscalerAir,
-        },
-      }).then((step) => {
-        if (!sourceCtx) return step;
-        return { ...step, resolvedSource: buildResolvedSource(image.url, sourceCtx) };
-      })
+      sourceCtx ? { ...step, resolvedSource: buildResolvedSource(image.url, sourceCtx) } : step
     );
   }
 
@@ -1014,7 +1016,7 @@ async function createImageUpscaleSteps(
     throw throwBadRequestError('No images can be upscaled with the selected settings');
   }
 
-  return Promise.all(steps);
+  return steps;
 }
 
 /**
@@ -1029,14 +1031,14 @@ function createImageRemoveBackgroundInput(
     throw throwBadRequestError('Image URL is required for background removal');
   }
 
-  const step = {
+  const step: ImageBackgroundRemovalStepTemplateWritable = {
     $type: 'imageBackgroundRemoval',
     input: {
       image: sourceImage.url,
       format: 'png',
       model: data.backgroundRemovalModel as ImageBackgroundRemovalModel | undefined,
     },
-  } as ImageBackgroundRemovalStepTemplate as StepInput;
+  };
 
   if (!sourceCtx) return step;
   return { ...step, resolvedSource: buildResolvedSource(sourceImage.url, sourceCtx) };
@@ -1066,12 +1068,9 @@ async function createImagePreprocessInput(
     kind: data.preprocessKind,
     image: sourceImage.url,
     resolution: data.preprocessResolution,
-  }) as unknown as PreprocessImageInput;
+  }) as unknown as PreprocessImageInputWritable;
 
-  const step: StepInput = {
-    $type: 'preprocessImage',
-    input,
-  } as PreprocessImageStepTemplate as StepInput;
+  const step: PreprocessImageStepTemplateWritable = { $type: 'preprocessImage', input };
 
   if (!sourceCtx) return step;
   return { ...step, resolvedSource: buildResolvedSource(sourceImage.url, sourceCtx) };
@@ -1115,7 +1114,7 @@ async function createStepInputs(
       break;
 
     case 'img2img:upscale':
-      rawResult = await createImageUpscaleSteps(
+      rawResult = createImageUpscaleSteps(
         data as LooseGenerationData,
         handlerCtx,
         metadataCtx.sourceCtx
@@ -1137,7 +1136,7 @@ async function createStepInputs(
       break;
 
     case 'vid2vid:preprocess':
-      rawResult = createVideoPreprocessStep(data as never) as StepInput;
+      rawResult = createVideoPreprocessStep(data as VideoPreprocessData);
       break;
 
     case 'img2img:avatar':
@@ -1210,7 +1209,11 @@ async function createStepInputs(
       input: withImageMetadata(
         rest.input as object,
         rest.$type,
-        buildImageMetadata(mergedMeta.params, mergedMeta.resources, metadataCtx.provenance)
+        buildImageMetadata(
+          withStepSeed(mergedMeta.params, rest.input),
+          mergedMeta.resources,
+          metadataCtx.provenance
+        )
       ),
       metadata: handlerMeta,
     };
@@ -1350,7 +1353,7 @@ export async function createWorkflowStepsFromGraph({
   /** The requester's `music` flag (`GenerationHandlerCtx.canUseMusic`). */
   canUseMusic?: boolean;
 }): Promise<{
-  steps: WorkflowStepTemplate[];
+  steps: WorkflowStepTemplateWritable[];
   workflowMetadata?: Record<string, unknown>;
   /**
    * Extra workflow tags this assembly contributed (e.g. `wildcards` when the
@@ -1423,7 +1426,11 @@ export async function createWorkflowStepsFromGraph({
   for (const r of rawAirResources) airs.set(r.id, r.air);
   const handlerCtx: GenerationHandlerCtx = {
     airs,
-    user: { id: user?.id ?? 0, isModerator: !!user?.isModerator },
+    user: {
+      id: user?.id ?? 0,
+      isModerator: !!user?.isModerator,
+      isMember: !!user?.tier && user.tier !== 'free',
+    },
     // Updated per variant inside the snippets-overlay loop below.
     baseStepIndex: 0,
     canUseMusic,
@@ -1563,16 +1570,18 @@ export async function createWorkflowStepsFromGraph({
     // `orchestration.jobs`, which is what makes the remix product loop measurable.
     // See civitai-orchestration#216. Kept on workflow.metadata as well for the
     // app's own replay/normalization path (NormalizedWorkflowMetadata.remixOfId).
-    // Intermediate steps (videoInterpolation) don't get outputFormat injected.
     const wrappedSteps = steps.map((step) => ({
       $type: step.$type,
       input: {
         ...(step.input as object),
-        // A handler-set outputFormat wins (e.g. model3DPreview pins 'png');
-        // otherwise inherit the workflow's image outputFormat choice. For
-        // non-image workflows `data.outputFormat` is undefined, so this also
-        // avoids clobbering an intermediate step's own format with undefined.
-        outputFormat: (step.input as { outputFormat?: string }).outputFormat ?? data.outputFormat,
+        // A handler-set outputFormat wins (e.g. model3DPreview pins 'png'). Hidden (suppressOutput)
+        // steps inherit none: a png/webp there bills non-members a format fee for output that is
+        // shown only if a later step fails.
+        outputFormat:
+          (step.input as { outputFormat?: string }).outputFormat ??
+          ((step.metadata as { suppressOutput?: boolean } | undefined)?.suppressOutput
+            ? undefined
+            : data.outputFormat),
       },
       priority: data.priority,
       metadata: isWhatIf
@@ -1581,7 +1590,7 @@ export async function createWorkflowStepsFromGraph({
             ...((step.metadata as object) ?? {}),
             ...(remixOfId != null ? { remixOfId } : {}),
           } as object),
-    })) as WorkflowStepTemplate[];
+    })) as WorkflowStepTemplateWritable[];
 
     // Build workflow-level metadata — the form input snapshot for workflow-level
     // replay. `params.snippets` rides along automatically because it's a
@@ -1668,7 +1677,7 @@ export async function createWorkflowStepsFromGraphInput({
   isGreen?: boolean;
   inputGate: GenerationInputGate;
 }): Promise<{
-  steps: WorkflowStepTemplate[];
+  steps: WorkflowStepTemplateWritable[];
   workflowMetadata?: Record<string, unknown>;
   capOutput: boolean;
 }> {
@@ -2028,22 +2037,16 @@ export async function generateFromGraph({
     }
   }
 
-  // Audit ACE Audio creative fields (musicDescription + lyrics). Routed through
-  // the same auditor as image/video prompts so regex + external moderation apply.
-  const musicDescription =
-    'musicDescription' in data && typeof data.musicDescription === 'string'
-      ? data.musicDescription
-      : undefined;
-  const lyrics = 'lyrics' in data && typeof data.lyrics === 'string' ? data.lyrics : undefined;
-  if ((musicDescription && musicDescription.trim()) || (lyrics && lyrics.trim())) {
+  const audioAuditText = audioAuditTextOf(data);
+  if (audioAuditText) {
     await auditPromptServer({
-      prompt: [musicDescription, lyrics].filter((v) => v && v.trim()).join('\n'),
+      prompt: audioAuditText,
       userId,
       isGreen: !!isGreen,
       isModerator,
       track,
       acknowledgedSoftBlock,
-      // Same population as the prompt audit above — the ACE Audio creative fields go through the
+      // Same population as the prompt audit above — the audio creative fields go through the
       // same auditor on the same submission, so they must carry the same label or the `generate`
       // count would undercount its own calls.
       moderationSource: clampExternalModerationSource(
@@ -2275,21 +2278,13 @@ export async function whatIfFromGraph({
   downloadPriority,
   acceptBoostRequired,
   inputGate,
+  civitaiTip,
+  creatorTip,
 }: WhatIfOptions) {
-  // Provide fallback for fields that don't affect cost estimation.
-  // The client excludes content fields (prompt/negativePrompt for image/video,
-  // musicDescription/lyrics for ACE audio) from whatIf queries for optimization,
-  // so we default them to pass validation when not provided.
-  const whatIfInput = {
-    prompt: 'cost-estimation',
-    negativePrompt: '',
-    musicDescription: 'cost-estimation',
-    lyrics: 'cost-estimation',
-    ...input,
-  };
+  const whatIfInput = { ...WHAT_IF_CONTENT_DEFAULTS, ...input };
   const { data, computedKeys } = validateInput(whatIfInput, externalCtx);
   await assertGraphInputsUsable(data, userId, inputGate);
-  const { steps, boostRequired } = await createWorkflowStepsFromGraph({
+  const { steps, boostRequired, hasTipEligibleResource } = await createWorkflowStepsFromGraph({
     data,
     computedKeys,
     isWhatIf: true,
@@ -2308,6 +2303,7 @@ export async function whatIfFromGraph({
       // @ts-ignore - BuzzSpendType is properly supported
       currencies: currencies ? BuzzTypes.toOrchestratorType(currencies) : undefined,
       ...(downloadPriority ? { downloadPriority } : {}),
+      tips: buildWorkflowTips({ civitaiTip, creatorTip, hasTipEligibleResource }),
       // Priced as the submit will send it, or a free account reads the free lane's price.
       ...(boostRequired && downloadPriority === 'high' ? { tier: BOOST_TO_LOAD_BODY.tier } : {}),
     },
@@ -2378,11 +2374,8 @@ import type { workflowQuerySchema } from '~/server/schema/orchestrator/workflows
 import { queryWorkflows } from './workflows';
 import { parseAIR } from '~/shared/utils/air';
 import { getModel3DPreviewNsfwLevel } from '~/shared/orchestrator/model3d-output';
-import {
-  exceedsNsfwLevel,
-  isMature,
-  maxNsfwLevel,
-} from '~/shared/constants/orchestrator.constants';
+import { NSFW_CAPPED, WorkflowData } from '~/shared/orchestrator/workflow-data';
+import { maxNsfwLevel } from '~/shared/constants/orchestrator.constants';
 
 // =============================================================================
 // Types
@@ -2566,8 +2559,7 @@ export type StepMetadataTransformation = {
 
 const readPreparation = (step: WorkflowStep) =>
   normalizePreparation((step as { preparation?: unknown }).preparation);
-const readDownloadPriority = (workflow: Workflow) =>
-  (workflow as { downloadPriority?: DownloadPriority | null }).downloadPriority ?? undefined;
+const readDownloadPriority = (workflow: Workflow) => workflow.downloadPriority ?? undefined;
 
 /** Normalized workflow step */
 export interface NormalizedStep {
@@ -2811,6 +2803,7 @@ export function normalizeStepOutput(step: StepWithOutput): NormalizedBlobItem[] 
     case 'comfy':
       return output.blobs?.map((blob) => ({ ...blob, type: 'image' as const })) ?? [];
     case 'imageGen':
+    case 'imageFaceFix':
     case 'textToImage':
     // model3DPreview renders 2D preview image(s) of a prior polyGen mesh; its
     // output shape mirrors an image step. The queue card reads these as the
@@ -2888,6 +2881,15 @@ export function normalizeStepOutput(step: StepWithOutput): NormalizedBlobItem[] 
 export { getModel3DPreviewNsfwLevel };
 
 /**
+ * A step's own seed wins over the workflow's: SD face fix and hires run one step per image, each
+ * with that image's seed.
+ */
+function withStepSeed(params: Record<string, unknown> | undefined, input: unknown) {
+  const seed = (input as { seed?: unknown } | null | undefined)?.seed;
+  return typeof seed === 'number' ? { ...params, seed } : { ...params };
+}
+
+/**
  * Formats step outputs into normalized images array
  */
 export function formatStepOutputs(
@@ -2898,7 +2900,7 @@ export function formatStepOutputs(
   const items = normalizeStepOutput(step);
   const metadata = (step.metadata as Record<string, unknown>) ?? {};
   const params = resolvedParams ?? ((metadata.params ?? {}) as Record<string, unknown>);
-  const seed = params.seed as number | undefined;
+  const seed = withStepSeed(params, step.input).seed as number | undefined;
   const transformations = (metadata.transformations ?? []) as Array<{
     params?: Record<string, unknown>;
   }>;
@@ -3123,6 +3125,22 @@ export function formatStepOutputs(
 // =============================================================================
 
 /**
+ * Whether a step's output is kept from the user. Hires and face fix workflows submitted between
+ * #11640 and its fix carry `suppressOutput` on the txt2img first pass, but that pass is the base
+ * image both deliver and charge for, so it is shown. Remove 30 days after the fix deploys, once
+ * those workflows are past orchestrator retention.
+ */
+function isOutputSuppressed(step: WorkflowStep, workflowMetadata?: Record<string, unknown> | null) {
+  if ((step.metadata as { suppressOutput?: boolean } | null)?.suppressOutput !== true) return false;
+  const params = workflowMetadata?.params as { workflow?: unknown } | undefined;
+  const isBasePass =
+    (params?.workflow === 'txt2img:hires-fix' || params?.workflow === 'txt2img:face-fix') &&
+    step.$type === 'imageGen' &&
+    (step.input as { operation?: unknown } | undefined)?.operation === 'createImage';
+  return !isBasePass;
+}
+
+/**
  * Simplified step formatting that works for all step types.
  * Uses mapDataToGraphInput to handle workflow/ecosystem/aspectRatio resolution uniformly.
  *
@@ -3261,7 +3279,7 @@ function formatStep(
         // the `output` parent path in orchestrator storage).
         output: (metadata as any).output as NormalizedStepMetadata['output'],
         images: metadata.images as NormalizedStepMetadata['images'],
-        suppressOutput: metadata.suppressOutput as boolean | undefined,
+        suppressOutput: isOutputSuppressed(step, workflowMetadata) || undefined,
         // Flag (not a pre-merge): tells the client to spread the small `params` delta over
         // workflow params. Kept as a flag so the API payload stays minimal.
         partialParams: partialParams && finalParams ? true : undefined,
@@ -3278,12 +3296,10 @@ function formatStep(
 }
 
 /**
- * Simplified formatGenerationResponse.
- */
-/**
  * The orchestrator charges the yellow-Buzz unlock without lifting the workflow's `nsfwLevel` cap, so
  * the unlock is allowed only when it releases something: the workflow is locked
- * (`allowMatureContent === false`) and at least one output is rated mature and within the cap.
+ * (`allowMatureContent === false`) and the queue would offer the unlock on at least one shown
+ * output (`WorkflowData.shownOutput`), within the cap.
  */
 export async function assertUnlockReleasesOutput({
   token,
@@ -3323,14 +3339,21 @@ export async function assertUnlockReleasesOutput({
         .replace('PG13', 'PG-13')}, so unlocking it would not show its mature results.`
     );
   if (cap === 'pg' || cap === 'pg13') throw capRefusal();
-  const matureLevels = (workflow.steps ?? [])
-    .flatMap((step) => normalizeStepOutput(step as StepWithOutput))
-    .map((item) => item.nsfwLevel)
-    .filter((level): level is NsfwLevel => !!isMature(level));
-  if (!matureLevels.length)
-    throw throwBadRequestError('Nothing in this generation needs unlocking yet.');
-  if (cap && matureLevels.every((level) => exceedsNsfwLevel(level, cap))) throw capRefusal();
+  // Same WorkflowData the queue uses to offer the unlock; a separate rating check drifts from it.
+  const [normalized] = await formatGenerationResponse2([workflow], undefined, {
+    skipResourceEnrichment: true,
+  });
+  const shown = new WorkflowData(normalized, { domain: unlockableDomain }).shownOutput;
+  if (shown.some((output) => output.canUpgrade)) return;
+  if (shown.some((output) => output.blockedReason === NSFW_CAPPED)) throw capRefusal();
+  throw throwBadRequestError('Nothing in this generation needs unlocking yet.');
 }
+
+// Green would report `siteRestricted`, never `canUpgrade`; callers refuse green first.
+const unlockableDomain = Object.fromEntries(colorDomainNames.map((c) => [c, false])) as Record<
+  ColorDomain,
+  boolean
+>;
 
 type UnlockViewer = { domain: ColorDomain };
 
@@ -3373,10 +3396,8 @@ export async function formatGenerationResponse2(
     skipResourceEnrichment?: boolean;
   } = {}
 ): Promise<NormalizedWorkflow[]> {
-  // A training run's weights are moderators-only on every workflow read (`withoutTrainingWeightHandles`).
-  const workflows = rawWorkflows.map((workflow) =>
-    withoutTrainingWeightHandles(workflow, { isModerator: user?.isModerator })
-  );
+  // A training run's weights are moderators-only on every workflow read, and no one's when locked.
+  const workflows = await withoutTrainingWeightHandlesFor(user, rawWorkflows);
   // Collect all resource IDs from all steps AND workflow metadata
   // getResourceRefsFromStep handles both regular format and video format (AIR strings)
   const allResourceRefs: Array<{ id: number; epoch?: number }> = [];
@@ -3761,14 +3782,18 @@ export type WorkflowStatusUpdate = Awaited<ReturnType<typeof getWorkflowStatusUp
 export async function getWorkflowStatusUpdate({
   token,
   workflowId,
+  userId,
   isModerator,
 }: {
   token: string;
   workflowId: string;
+  userId?: number;
   isModerator?: boolean;
 }) {
   const fetched = await getWorkflow({ token, path: { workflowId } });
-  const result = fetched && withoutTrainingWeightHandles(fetched, { isModerator });
+  const [result] = fetched
+    ? await withoutTrainingWeightHandlesFor({ id: userId, isModerator }, [fetched])
+    : [];
   if (result) {
     const wfMeta = (result.metadata ?? {}) as Record<string, unknown>;
     const wfParams = (wfMeta.params ?? {}) as Record<string, unknown>;
@@ -3779,6 +3804,7 @@ export async function getWorkflowStatusUpdate({
       status: result.status!,
       downloadPriority: readDownloadPriority(result),
       nsfwCap: result.nsfwLevel,
+      transactions: result.transactions?.list,
       steps: result.steps?.map((step) => {
         const metadata = (step.metadata ?? {}) as Record<string, unknown>;
 

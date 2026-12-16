@@ -12,7 +12,15 @@ import { inheritedMetricPrivacy } from '~/components/Resource/Forms/metric-priva
  * prod bug: the version form says "Follows the owner's account default" under a model-level hide.
  */
 
-const { mockGetVersionById } = vi.hoisted(() => ({ mockGetVersionById: vi.fn() }));
+const { mockGetVersionById } = vi.hoisted(() => {
+  // As in production: civitai.red is both the blue and the red domain. Read when the modules load.
+  Object.assign(process.env, {
+    SERVER_DOMAIN_GREEN: 'civitai.com',
+    SERVER_DOMAIN_BLUE: 'civitai.red',
+    SERVER_DOMAIN_RED: 'civitai.red',
+  });
+  return { mockGetVersionById: vi.fn() };
+});
 
 // The controller reaches the orchestrator caller through training.service, which throws on a
 // missing token at import. Nothing on this path calls it.
@@ -60,6 +68,7 @@ const versionRow = {
     status: 'Published',
     user: { id: OWNER_ID },
     meta: { hideBuzz: true, unpublishedReason: 'other', customMessage: 'mod note' },
+    modelVersions: [{ id: 3369669, status: 'Published', publishedAt: null }],
   },
 };
 
@@ -261,5 +270,128 @@ describe('modelVersion.getById: a Private version read by a user holding a grant
 
   it('control: without the grant the version is not found', async () => {
     await expect(load(false)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+});
+
+// The model page's version data makes the model page's call (`servedModelFace`), so the version
+// name and notes agree with model.getById for the same viewer and host
+// (model.get-model-sfw-face-owner.test.ts pins the page side with the same fixture).
+describe('modelVersion.getById: the model face the model page shows', () => {
+  const NOTES = '<p>Red version notes</p>';
+  const matureModel = {
+    ...versionRow.model,
+    name: 'Red title',
+    sfwName: 'Com title',
+    nsfw: true,
+    nsfwLevel: 29,
+    sfwCoverImageId: 5,
+    meta: null,
+  };
+  const loadOn = (host: string, user: object | null, model: object = matureModel) => {
+    mockGetVersionById.mockImplementation(async ({ select }) =>
+      project({ ...versionRow, description: NOTES, model }, select)
+    );
+    return getModelVersionHandler({
+      input: { id: versionRow.id },
+      ctx: { user, features: { canViewNsfw: host === 'civitai.red' }, req: { headers: { host } } },
+    } as never);
+  };
+
+  it('civitai.red gives a signed-out viewer the .com name and no version notes', async () => {
+    const version = await loadOn('civitai.red', null);
+    expect(version.model.name).toBe('Com title');
+    expect(version.description).toBeNull();
+    // Read only to decide the face, not served.
+    expect(version.model).not.toHaveProperty('nsfwLevel');
+    expect(version.model).not.toHaveProperty('sfwCoverImageId');
+  });
+
+  it('civitai.red gives a viewer browsing mature content the .red name and the notes', async () => {
+    const version = await loadOn('civitai.red', { id: 30, showNsfw: true, browsingLevel: 31 });
+    expect(version.model.name).toBe('Red title');
+    expect(version.description).toBe(NOTES);
+  });
+
+  it('the owner keeps the .red name, since this seeds the editor', async () => {
+    const version = await loadOn('civitai.red', { id: OWNER_ID });
+    expect(version.model.name).toBe('Red title');
+  });
+
+  it('civitai.com names a mature model not listed there by its own title', async () => {
+    const version = await loadOn('civitai.com', null, { ...matureModel, sfwCoverImageId: null });
+    expect(version.model.name).toBe('Red title');
+  });
+
+  describe('the version text of a mature model not listed on civitai.com', () => {
+    const PUBLISHED = { status: 'Published', publishedAt: null };
+    const unlisted = {
+      ...matureModel,
+      sfwCoverImageId: null,
+      // Display order: the newest first. The draft is not on the page, so this version is V2.
+      modelVersions: [
+        { id: 3369670, ...PUBLISHED },
+        { id: versionRow.id, ...PUBLISHED },
+        { id: 3369671, status: 'Draft', publishedAt: null },
+        { id: 3369668, ...PUBLISHED },
+      ],
+    };
+    const redVersion = {
+      ...versionRow,
+      name: 'Red version',
+      trainedWords: ['red trigger'],
+      trainingDetails: {
+        type: 'Character',
+        samplePrompts: ['red sample prompt'],
+        negativePrompt: 'red negative',
+      },
+      files: [
+        {
+          id: 1,
+          name: 'red-file.safetensors',
+          overrideName: 'red-override.safetensors',
+          type: 'Model',
+          visibility: 'Public',
+        },
+      ],
+    };
+    const loadVersion = (host: string, user: object | null, model: object) => {
+      mockGetVersionById.mockImplementation(async ({ select }) =>
+        project({ ...redVersion, model }, select)
+      );
+      return getModelVersionHandler({
+        input: { id: versionRow.id, withFiles: true },
+        ctx: { user, features: {}, req: { headers: { host } } },
+      } as never);
+    };
+
+    it('civitai.com serves it as stored', async () => {
+      const version = await loadVersion('civitai.com', null, unlisted);
+      expect(version.name).toBe('Red version');
+      expect(version.trainedWords).toEqual(['red trigger']);
+      expect(version.files[0]).toMatchObject({
+        name: 'red-file.safetensors',
+        overrideName: 'red-override.safetensors',
+      });
+    });
+
+    it('a viewer the model is listed for gets the version text as stored, without the custom file name', async () => {
+      const version = await loadVersion('civitai.com', null, {
+        ...unlisted,
+        sfwCoverImageId: 5,
+      });
+      expect(version.name).toBe('Red version');
+      expect(version.trainedWords).toEqual(['red trigger']);
+      expect(version.files[0]).toMatchObject({
+        name: 'red-file.safetensors',
+        overrideName: null,
+      });
+    });
+
+    it('control: the owner keeps the stored text, since this seeds the editor', async () => {
+      const version = await loadVersion('civitai.com', { id: OWNER_ID }, unlisted);
+      expect(version.name).toBe('Red version');
+      expect(version.trainingDetails).toMatchObject({ samplePrompts: ['red sample prompt'] });
+      expect(version.files[0].overrideName).toBe('red-override.safetensors');
+    });
   });
 });

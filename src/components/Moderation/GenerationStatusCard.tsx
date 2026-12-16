@@ -70,6 +70,7 @@ type StatusCardBaseProps = {
   isSaving: boolean;
   /** Whether this toggle has an editable status message (false → mode only). */
   showMessage?: boolean;
+  compact?: boolean;
   // Returns a promise that settles when the save round-trip is done. We hold
   // `dirty` until it resolves so the effect below doesn't snap the local mode
   // back to the stale query value before the optimistic/refetched value lands.
@@ -89,6 +90,7 @@ function StatusCardBase({
   currentUpdatedBy,
   isSaving,
   showMessage = true,
+  compact = false,
   onSave,
 }: StatusCardBaseProps) {
   const [mode, setMode] = useState<GenerationStatusMode>('enabled');
@@ -119,12 +121,12 @@ function StatusCardBase({
   const restricted = mode !== 'enabled';
 
   return (
-    <Card withBorder radius="md" p="lg">
-      <Stack gap="md">
+    <Card withBorder radius="md" p={compact ? 'sm' : 'lg'}>
+      <Stack gap={compact ? 'sm' : 'md'}>
         <Group gap="sm" align="center" justify="space-between">
           <Group gap="sm" align="center">
             {icon}
-            <Title order={4}>{title}</Title>
+            <Title order={compact ? 5 : 4}>{title}</Title>
           </Group>
           {!isLoading &&
             currentMode &&
@@ -152,6 +154,8 @@ function StatusCardBase({
                   setDirty(true);
                 }}
                 data={MODE_OPTIONS}
+                size={compact ? 'xs' : 'sm'}
+                fullWidth={compact}
               />
               <Text size="xs" c="dimmed">
                 {modeDescription[mode]}
@@ -163,6 +167,7 @@ function StatusCardBase({
             {showMessage && (
               <>
                 <Textarea
+                  size={compact ? 'xs' : 'sm'}
                   label="Status message"
                   description="Shown to blocked users when generation is restricted. Leave blank for a default message."
                   placeholder={`e.g. ${generationStatusDefaultMessage}`}
@@ -185,7 +190,12 @@ function StatusCardBase({
               </>
             )}
             <Group justify="flex-end">
-              <Button onClick={handleSave} loading={isSaving} disabled={!dirty}>
+              <Button
+                size={compact ? 'xs' : 'sm'}
+                onClick={handleSave}
+                loading={isSaving}
+                disabled={!dirty}
+              >
                 Save
               </Button>
             </Group>
@@ -196,7 +206,7 @@ function StatusCardBase({
   );
 }
 
-export function GenerationStatusCard() {
+export function GenerationStatusCard({ compact }: { compact?: boolean }) {
   const utils = trpc.useUtils();
   const { data, isLoading } = trpc.generation.getStatusModerator.useQuery();
   const setStatus = trpc.generation.setStatus.useMutation({
@@ -232,7 +242,8 @@ export function GenerationStatusCard() {
   return (
     <StatusCardBase
       title="Image Generation"
-      icon={<IconPhoto size={20} />}
+      icon={<IconPhoto size={compact ? 16 : 20} />}
+      compact={compact}
       modeDescription={GLOBAL_MODE_DESCRIPTION}
       isLoading={isLoading}
       currentMode={data?.mode}
@@ -244,7 +255,7 @@ export function GenerationStatusCard() {
   );
 }
 
-export function SelfHostedGenerationStatusCard() {
+export function SelfHostedGenerationStatusCard({ compact }: { compact?: boolean }) {
   const utils = trpc.useUtils();
   const { data, isLoading } = trpc.generation.getStatusModerator.useQuery();
   const setStatus = trpc.generation.setSelfHostedStatus.useMutation({
@@ -278,7 +289,8 @@ export function SelfHostedGenerationStatusCard() {
   return (
     <StatusCardBase
       title="Self-Hosted Generation"
-      icon={<IconServer size={20} />}
+      icon={<IconServer size={compact ? 16 : 20} />}
+      compact={compact}
       modeDescription={SELF_HOSTED_MODE_DESCRIPTION}
       isLoading={isLoading}
       currentMode={data?.selfHostedMode}

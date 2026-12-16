@@ -9,6 +9,7 @@ import {
 import { Kysely } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000 });
 
@@ -36,7 +37,8 @@ vi.mock('../deferred-block-effects', async (importOriginal) => ({
 const { releaseHeldUserCsamFlags, clearRemovedFlagsUnlessHeld, RELEASABLE_LEGS, RELEASE_TABLE } =
   await import('../csam-flag-clear');
 
-const SCHEMA = `
+const SCHEMA =
+  `
 ${TEXT_SCAN_HOLD_TABLE_SQL}
 CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'PendingManualAssignment');
 CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "bannedAt" TIMESTAMP(3), "meta" JSONB);
@@ -57,7 +59,7 @@ CREATE TABLE "CsamReport" (
 CREATE TABLE "ModActivity" (
   "id" SERIAL PRIMARY KEY, "userId" INTEGER, "entityType" TEXT, "entityId" INTEGER, "activity" TEXT
 );
-`;
+` + csamReportListingSql();
 
 // The migration itself, so a column it adds that the release does not write fails here.
 const RELEASE_TABLE_SQL = readFileSync(

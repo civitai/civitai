@@ -71,12 +71,17 @@ const depsAt = (now: Date): QueueDeps => ({ applyConsensus, now: () => now });
 const deps = () => depsAt(NOW);
 const afterMinutes = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
 
+/**
+ * When a player's career started. Pinned before every vote in this file: left to the column's `CURRENT_TIMESTAMP`
+ * default it follows the real clock, and once that passes `NOW` the votes predate the career and stop counting.
+ */
+const CAREER_START = '2026-10-01 00:00:00';
+
 async function player(userId: number, rankType: string, exp = 0) {
-  await pg.query(`INSERT INTO "NewOrderPlayer" ("userId","rankType","exp") VALUES ($1,$2,$3)`, [
-    userId,
-    rankType,
-    exp,
-  ]);
+  await pg.query(
+    `INSERT INTO "NewOrderPlayer" ("userId","rankType","exp","startAt") VALUES ($1,$2,$3,$4)`,
+    [userId, rankType, exp, CAREER_START]
+  );
 }
 
 /** A player who has voted recently, which is what makes a rank count as served. Any vote will do. */
@@ -418,22 +423,43 @@ describe('getFeed', () => {
 
   it('reads at most STAGE_SCAN_MAX_PRIORITIES row budgets per pick', async () => {
     await player(1, 'Knight');
-    // 150 PG items at each of priorities 1 to 3, then an X item at priority 4. A 100-row budget is used up in each of the
-    // first three priorities, and the scan stops there instead of reading a fourth.
+    // 150 PG items at each of priorities 1 to 4, then an X item at priority 5. A 100-row budget is used up in each of the
+    // first four priorities, and the scan stops there instead of reading a fifth.
     const pgs = Array<number>(150).fill(1);
-    const ids = await sameAgeStage([...pgs, ...pgs, ...pgs, 8], 100_000, [
+    const ids = await sameAgeStage([...pgs, ...pgs, ...pgs, ...pgs, 8], 100_000, [
       ...pgs,
       ...pgs.map(() => 2),
       ...pgs.map(() => 3),
-      4,
+      ...pgs.map(() => 4),
+      5,
     ]);
     const watched = watchFeedReads();
 
     const feed = await getFeed(watched.db, 1, { scanRowBudget: 100, limit: 50 });
-    expect(STAGE_SCAN_MAX_PRIORITIES).toBe(3);
-    expect(watched.rounds.map((r) => r.length)).toEqual([100, 100, 100]);
-    expect(watched.rounds.map((r) => r[0])).toEqual([ids[0], ids[150], ids[300]]);
-    expect(feed?.items.map((i) => i.id)).not.toContain(ids[450]);
+    expect(STAGE_SCAN_MAX_PRIORITIES).toBe(4);
+    expect(watched.rounds.map((r) => r.length)).toEqual([100, 100, 100, 100]);
+    expect(watched.rounds.map((r) => r[0])).toEqual([ids[0], ids[150], ids[300], ids[450]]);
+    expect(feed?.items.map((i) => i.id)).not.toContain(ids[600]);
+  });
+
+  it('stops the priority-0 scan at one full bucket, so a priority-0 backlog past the budget still lets priorities 1 to 3 in', async () => {
+    await player(1, 'Knight');
+    // 300 R items at priority 0, more than the 250-row budget, then one PG, X and XXX item at priorities 1, 2 and 3. The
+    // priority-0 scan fills the R bucket in its first round and stops there, instead of reading its whole budget.
+    const levels = [...Array<number>(300).fill(4), 1, 8, 16];
+    const ids = await sameAgeStage(levels, 100_000, [...Array<number>(300).fill(0), 1, 2, 3]);
+    const later = ids.slice(300);
+    const watched = watchFeedReads();
+
+    const served =
+      (await getFeed(watched.db, 1, { scanRowBudget: 250, limit: 50 }))?.items.map((i) => i.id) ??
+      [];
+    expect(watched.rounds.map((r) => r.length)).toEqual([STAGE_SCAN_FIRST_ROUND, 1, 1, 1]);
+    expect(watched.rounds.slice(1).flat()).toEqual(later);
+    // Every pick serves priority 0 while the window holds any; the other priorities follow.
+    expect(served).toHaveLength(13);
+    expect(served.slice(0, 10).every((id) => ids.indexOf(id) < 300)).toBe(true);
+    expect([...served.slice(10)].sort((a, b) => a - b)).toEqual(later);
   });
 
   it('never reads or serves an image the gate refuses when the row budget cuts the scan short', async () => {
@@ -763,6 +789,7 @@ describe('resolution', () => {
     expect(applyConsensus).toHaveBeenCalledTimes(1);
     expect(applyConsensus).toHaveBeenCalledWith({
       questionKey: Q,
+      itemId: id,
       imageId: 10,
       value: '4',
       actorId: 4,
@@ -871,6 +898,41 @@ describe('resolution', () => {
     expect((await verdicts(id)).every((v) => v.verdict === 'pending')).toBe(true);
   });
 
+  it('applies a rating any number of levels below the current one when down-ratings are not restricted', async () => {
+    await fiveKnights();
+    await image(10, 16);
+    const id = await item(10);
+    const unrestricted = { ...deps(), restrictDownRating: () => false };
+    for (const u of [1, 2, 3, 4])
+      await castVote(db, { userId: u, itemId: id, answer: '1' }, unrestricted);
+
+    expect(await itemRow(id)).toMatchObject({
+      status: 'Resolved',
+      resolvedValue: '1',
+      escalationReason: null,
+    });
+    expect(applyConsensus).toHaveBeenCalledWith(
+      expect.objectContaining({ itemId: id, value: '1' })
+    );
+  });
+
+  it('still hands a Blocked consensus to the Inquisitors when down-ratings are not restricted', async () => {
+    await fiveKnights();
+    await image(10, 16);
+    const id = await item(10);
+    const unrestricted = { ...deps(), restrictDownRating: () => false };
+    for (const u of [1, 2, 3, 4]) {
+      await castVote(
+        db,
+        { userId: u, itemId: id, answer: '32', blockReason: 'Other' },
+        unrestricted
+      );
+    }
+
+    expect(await itemRow(id)).toMatchObject({ status: 'Inquisitor', escalationReason: 'blocked' });
+    expect(applyConsensus).not.toHaveBeenCalled();
+  });
+
   it('allows a one-level down-rating', async () => {
     await fiveKnights();
     await image(10, 8);
@@ -925,6 +987,7 @@ describe('resolution', () => {
     expect(applyConsensus).toHaveBeenCalledTimes(2);
     expect(applyConsensus).toHaveBeenLastCalledWith({
       questionKey: Q,
+      itemId: id,
       imageId: 10,
       value: '4',
       actorId: 4,
@@ -1261,6 +1324,7 @@ describe('writing a settled rating back', () => {
 
     it.each([
       ['blocked', { kind: 'Inquisitor', reason: 'blocked' }],
+      ['held', { kind: 'Inquisitor', reason: 'held' }],
       ['missing', { kind: 'Closed', reason: 'missing' }],
       ['locked', { kind: 'Closed', reason: 'moderator-ruled' }],
     ] as const)('treats the main app refusing as %s as final', async (reason, expected) => {
@@ -1272,6 +1336,26 @@ describe('writing a settled rating back', () => {
       expect(await pendingRun(600)).toEqual({ applied: 0, failed: 0, rerouted: 0 });
       expect(applyConsensus).toHaveBeenCalledTimes(2);
     });
+
+    it.each(['blocked', 'held'] as const)(
+      'leaves the votes of an item refused as %s pending for the Inquisitors, and counts the escalation',
+      async (reason) => {
+        const id = await settledItem();
+        applyConsensus.mockResolvedValue({ outcome: 'skipped', reason, currentLevel: 4 });
+        const before = await counterValue('knights_escalations_total', { reason });
+
+        expect(await pendingRun(10)).toEqual({ applied: 0, failed: 0, rerouted: 1 });
+        expect(await itemRow(id)).toMatchObject({
+          status: 'Inquisitor',
+          minRank: 'Inquisitor',
+          reason,
+          resolvedValue: null,
+          appliedAt: null,
+        });
+        expect((await verdicts(id)).map((v) => v.verdict)).toEqual(Array(4).fill('pending'));
+        expect(await counterValue('knights_escalations_total', { reason })).toBe(before + 1);
+      }
+    );
 
     it('takes a refusal on the first try off the retry path at once', async () => {
       await fiveKnights();
@@ -2784,6 +2868,7 @@ describe('no consensus at the end of the path', () => {
     expect(applyConsensus).toHaveBeenCalledTimes(1);
     expect(applyConsensus).toHaveBeenCalledWith({
       questionKey: Q,
+      itemId: id,
       imageId: 10,
       value: '8',
       actorId: 9,
@@ -2858,6 +2943,7 @@ describe('no consensus at the end of the path', () => {
     });
     expect(applyConsensus).toHaveBeenCalledWith({
       questionKey: Q,
+      itemId: id,
       imageId: 10,
       value: '2',
       actorId: 3,

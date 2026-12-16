@@ -28,6 +28,7 @@
     type = 'image',
     original,
     skip,
+    cacheBust,
     fadeIn = false,
     alt = '',
     class: className,
@@ -52,6 +53,7 @@
       type,
       original,
       skip,
+      cacheBust,
     })
   );
 

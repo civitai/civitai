@@ -1,9 +1,10 @@
 import type { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
 import {
-  getBlockCheckOwnerIds,
-  throwIfBlockedByOwners,
-} from '~/server/services/block-check.service';
+  type CommentMetricEmit,
+  emitCommentMetricDeltas,
+} from '~/server/services/commentv3/comment-metrics';
+import { getBlockCheckOwnerIds, isBlockedByAnyOwner } from '~/server/services/block-check.service';
 import { throwOnBlockedCommentContent } from '~/server/services/blocklist.service';
 import {
   getStoredComment,
@@ -128,20 +129,29 @@ export async function writeCommentEdit({
   return saved.row;
 }
 
-/** The challenge judge's comment on an image. Automated, so no event points. */
-export async function writeJudgeComment({
-  userId,
-  imageId,
-  content,
-}: {
-  userId: number;
-  imageId: number;
-  content: string;
-}) {
-  await throwOnBlockedCommentContent(content, { isModerator: false });
-  await throwIfBlockedByOwners({
+/**
+ * The challenge judge's comment on an image. Automated, so no event points, but it counts on the
+ * image's comment metric as any top-level comment does, since deleting it takes 1 off. Writes
+ * nothing and returns `'blocked'` when the image's owner has blocked the judge.
+ */
+export async function writeJudgeComment(
+  {
     userId,
-    ownerIds: await getBlockCheckOwnerIds({ entityType: 'image', entityId: imageId }),
-  });
+    imageId,
+    content,
+  }: {
+    userId: number;
+    imageId: number;
+    content: string;
+  },
+  emit?: CommentMetricEmit
+) {
+  await throwOnBlockedCommentContent(content, { isModerator: false });
+  const ownerIds = await getBlockCheckOwnerIds({ entityType: 'image', entityId: imageId });
+  if (await isBlockedByAnyOwner({ userId, ownerIds })) return 'blocked' as const;
   await writeNewComment({ userId, section: { entityType: 'image', entityId: imageId }, content });
+  void emitCommentMetricDeltas(
+    [{ entityType: 'image', entityId: imageId, userId, delta: 1 }],
+    emit
+  );
 }

@@ -13,15 +13,11 @@ const mocks = vi.hoisted(() => ({
   createStrike: vi.fn(),
   loadSubjects: vi.fn(),
   refreshModelData: vi.fn(),
-  bustPublicModelResponseCache: vi.fn(),
 }));
 
 // Hand-listed: the real modules build search-index and cache clients at load.
 vi.mock('~/server/services/model.service', () => ({
   unpublishModelById: mocks.unpublishModelById,
-}));
-vi.mock('~/server/services/public-model-response-cache', () => ({
-  bustPublicModelResponseCache: mocks.bustPublicModelResponseCache,
 }));
 vi.mock('~/server/controllers/model.controller', () => ({
   publishModelHandler: mocks.publishModelHandler,

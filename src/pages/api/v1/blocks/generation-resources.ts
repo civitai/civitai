@@ -10,6 +10,8 @@ import {
 import { handleEndpointError } from '~/server/utils/endpoint-helpers';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { getResourceData } from '~/server/services/generation/generation.service';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { modelFaceSite } from '~/shared/utils/model-sfw-face';
 import { resourceExceedsCatalogCeiling } from '~/server/utils/block-catalog-maturity';
 import { resolveCatalogViewerMaturity } from '~/server/utils/block-catalog-viewer-level';
 import { checkBlockCatalogRateLimit } from '~/server/utils/block-catalog-rate-limit';
@@ -106,7 +108,10 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
   try {
     // Anon read (like models.ts, the viewer is NOT threaded — the clamp is the
     // whole authority surface; personalization would leak favorites/hidden prefs).
-    const resources = await getResourceData(parsed.data.ids);
+    const resources = await getResourceData(parsed.data.ids, {
+      browsingLevel,
+      site: modelFaceSite(getRequestBoardDomainColor(req)),
+    });
 
     const items = resources
       // PUBLIC-ONLY gate: getResourceData's backing fetch has NO status/availability

@@ -186,6 +186,31 @@ describe('(1) disabled by default: no secondary client, primary unchanged', () =
     expect(p.metricBatcher.secondary).toBeInstanceOf(SecondaryMetricTee);
   });
 
+  test("EventProcessor hands handlers the batcher's own tee only when the handler switch is on", () => {
+    config.clickhouse.secondary = enabledCfg;
+    const original = config.clickhouse.teeHandlerInserts;
+    try {
+      config.clickhouse.teeHandlerInserts = false;
+      const off = new EventProcessor(1) as unknown as { teeMetricRows: unknown };
+      expect(off.teeMetricRows).toBeUndefined();
+
+      config.clickhouse.teeHandlerInserts = true;
+      const on = new EventProcessor(1) as unknown as {
+        teeMetricRows: (r: MetricEventRow[]) => void;
+        metricBatcher: { secondary: SecondaryMetricTee };
+      };
+      const enqueue = vi
+        .spyOn(on.metricBatcher.secondary, 'enqueue')
+        .mockImplementation(() => undefined);
+      const handlerRows = rows(2, 41);
+      on.teeMetricRows(handlerRows);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(enqueue).toHaveBeenCalledWith(handlerRows);
+    } finally {
+      config.clickhouse.teeHandlerInserts = original;
+    }
+  });
+
   test('with no tee the batcher inserts and commits exactly as before', async () => {
     const primary = fakeClient(async () => undefined);
     const batcher = new MetricEventBatcher(primary.client as never, 60_000);
@@ -568,5 +593,65 @@ describe('(5) a bad URL, deferred encoding and the row bound', () => {
     release();
     await t.idle();
     expect((await secondaryTeeMetrics.queueRows.get()).values[0].value).toBe(0);
+  });
+});
+
+describe('(6) a failed flush of a large backlog', () => {
+  // A backlog this size builds up during an outage (the queue cap is 500k). Re-queueing it by
+  // spreading it into one call's arguments overflows the stack well below that cap.
+  test('is re-queued whole with its offsets kept, and lands whole on recovery', async () => {
+    let down = true;
+    const primary = fakeClient(async () => {
+      if (down) throw new Error('primary down');
+    });
+    // maxBatchSize above the backlog, so add() never starts a flush of its own.
+    const batcher = new MetricEventBatcher(primary.client as never, 60_000, 1_000_000);
+    const commits: Map<string, string>[] = [];
+    batcher.onFlushed((s) => void commits.push(s));
+
+    const backlog = events(150_007, 37);
+    for (const e of backlog) batcher.add(e);
+    batcher.markOffset({ topic: 'metrics', partition: 4, offset: '150006' });
+
+    await expect(batcher.flush()).rejects.toThrow('primary down');
+    expect(batcher.getStats().currentQueueSize).toBe(150_007);
+    expect(batcher.getStats().partitionsTracked).toBe(1);
+    expect(commits).toEqual([]);
+
+    down = false;
+    await batcher.flush();
+    const landed = primary.inserts[primary.inserts.length - 1].values;
+    expect(landed).toHaveLength(150_007);
+    expect(landed[0].entityId).toBe(backlog[0].entityId);
+    expect(landed[150_006].entityId).toBe(backlog[150_006].entityId);
+    expect(commits).toEqual([new Map([['metrics:4', '150006']])]);
+  });
+
+  test('goes back ahead of events added while it was in flight, which are kept', async () => {
+    let failInsert!: (err: Error) => void;
+    let call = 0;
+    const primary = fakeClient(() => {
+      call += 1;
+      if (call === 1) return new Promise((_, reject) => (failInsert = reject));
+      return Promise.resolve();
+    });
+    const batcher = new MetricEventBatcher(primary.client as never, 60_000, 1_000_000);
+
+    const first = events(5, 11);
+    for (const e of first) batcher.add(e);
+    const flushing = batcher.flush();
+    await new Promise((r) => setImmediate(r));
+    expect(primary.inserts).toHaveLength(1); // the first batch is in flight
+
+    const during = events(3, 97);
+    for (const e of during) batcher.add(e);
+    failInsert(new Error('primary down'));
+    await expect(flushing).rejects.toThrow('primary down');
+    expect(batcher.getStats().currentQueueSize).toBe(8);
+
+    await batcher.flush();
+    expect(primary.inserts[1].values.map((r) => r.entityId)).toEqual(
+      [...first, ...during].map((e) => e.entityId)
+    );
   });
 });

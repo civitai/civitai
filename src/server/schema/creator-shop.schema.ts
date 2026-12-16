@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import * as z from 'zod';
 import { CosmeticShopSort } from '~/server/common/enums';
 import {
@@ -133,6 +134,7 @@ export const creatorCosmeticTypes = [
 ] as const;
 
 const SUBMISSION_FEE_DEFAULT = 10000;
+const SIDEBAR_BACKGROUND_SUBMISSION_FEE_DEFAULT = 5000;
 /**
  * Packs list for less. The fee prices the review a submission costs, and a pack
  * has no artwork to validate — every member was reviewed and paid for when it
@@ -145,6 +147,8 @@ const MYSTERY_PACK_SUBMISSION_FEE_DEFAULT = 1000;
 /** What a creator pays to submit this cosmetic type for review. */
 export const submissionFeeDefault = (type: CosmeticType): number => {
   switch (type) {
+    case CosmeticType.SidebarBackground:
+      return SIDEBAR_BACKGROUND_SUBMISSION_FEE_DEFAULT;
     case CosmeticType.Sticker:
     case CosmeticType.Badge:
     case CosmeticType.ProfileDecoration:
@@ -248,6 +252,25 @@ export const isPackShopItem = (item: {
 
 /** `isPackShopItem` as a `CosmeticShopItem` where clause. */
 export const PACK_SHOP_ITEM_WHERE = { cosmeticId: null, itemDefinitionId: null } as const;
+
+/**
+ * Leaves out shop items whose seller deleted their account: a creator item's creator, or a pack's
+ * lister or the creator of any of its members (each is paid from the sale). An official item (a cosmetic with no creator) has no seller to check; its addedById is the
+ * moderator who listed it. Read at query time, so an account brought back by restoreUser sells again.
+ */
+export const LIVE_SELLER_SHOP_ITEM_WHERE: Prisma.CosmeticShopItemWhereInput = {
+  OR: [
+    {
+      cosmeticId: null,
+      OR: [{ addedById: null }, { addedBy: { deletedAt: null } }],
+      members: { none: { cosmetic: { creator: { deletedAt: { not: null } } } } },
+    },
+    {
+      cosmeticId: { not: null },
+      cosmetic: { OR: [{ createdById: null }, { creator: { deletedAt: null } }] },
+    },
+  ],
+};
 
 export type PackMemberPricing = {
   cosmeticId: number;
@@ -800,6 +823,8 @@ export type RefundShopPurchasesInput = z.infer<typeof refundShopPurchasesSchema>
 export const refundShopPurchasesSchema = z.object({
   buzzTransactionIds: z.array(z.string().min(1)).min(1).max(50),
   clawback: z.boolean(),
+  /** Also refund each buyer's unspent sticker top-up uses, on the same terms. */
+  includeTopUps: z.boolean().default(false),
   reason: z.string().min(1).max(1000),
   dryRun: z.boolean().default(true),
 });
@@ -807,31 +832,57 @@ export const refundShopPurchasesSchema = z.object({
 export const reviewQueueSortValues = ['oldest', 'newest'] as const;
 export type ReviewQueueSort = (typeof reviewQueueSortValues)[number];
 
+// 'Pack' is not a CosmeticType — a pack has no cosmetic and therefore no type.
+// It rides in this filter because to a moderator it is one more kind of thing
+// in the same queue. So does a creator's mystery pack.
+const reviewQueueType = z.union([
+  z.enum(CosmeticType),
+  z.literal(PACK_FILTER_VALUE),
+  z.literal(MYSTERY_PACK_FILTER_VALUE),
+]);
+
+export const reviewQueueResaleValues = ['resellable', 'ownerOnly'] as const;
+export const reviewQueueEventTagValues = ['tagged', 'untagged'] as const;
+export const reviewQueueQuantityValues = ['limited', 'unlimited'] as const;
+
+export type ReviewQueueFilters = z.infer<typeof reviewQueueFiltersSchema>;
+const reviewQueueFiltersSchema = z.object({
+  // No status = every status except Archived (the queue's All tab).
+  status: z.enum(CosmeticShopItemStatus).optional(),
+  username: z.string().optional(),
+  userId: z.number().optional(),
+  cosmeticTypes: z.array(reviewQueueType).optional(),
+  // A title, `@creator`, event tag or item id (`#123` or `123`).
+  query: z
+    .string()
+    .trim()
+    .max(100)
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  resale: z.enum(reviewQueueResaleValues).optional(),
+  eventTags: z.enum(reviewQueueEventTagValues).optional(),
+  quantity: z.enum(reviewQueueQuantityValues).optional(),
+});
+
 export type GetReviewQueueInput = z.infer<typeof getReviewQueueSchema>;
-export const getReviewQueueSchema = z.object({
+export const getReviewQueueSchema = reviewQueueFiltersSchema.extend({
   limit: z.number().min(1).max(100).default(20),
   page: z.number().min(1).optional(),
   // Oldest-first is the triage order the queue has always used, so it stays the
   // default; a moderator scanning an already-processed status wants newest.
   sort: z.enum(reviewQueueSortValues).default('oldest'),
-  // Defaults to PendingReview in the service; moderators can also review
-  // Published / Rejected / Archived, and filter to a single creator (by
-  // username or id) and/or cosmetic types.
-  status: z.enum(CosmeticShopItemStatus).optional(),
-  username: z.string().optional(),
-  userId: z.number().optional(),
-  // 'Pack' is not a CosmeticType — a pack has no cosmetic and therefore no type.
-  // It rides in this filter because to a moderator it is one more kind of thing
-  // in the same queue. So does a creator's mystery pack.
-  cosmeticTypes: z
-    .array(
-      z.union([
-        z.enum(CosmeticType),
-        z.literal(PACK_FILTER_VALUE),
-        z.literal(MYSTERY_PACK_FILTER_VALUE),
-      ])
-    )
-    .optional(),
+});
+
+export type GetReviewQueueCountsInput = z.infer<typeof getReviewQueueCountsSchema>;
+export const getReviewQueueCountsSchema = reviewQueueFiltersSchema.extend({
+  // The type chips to count within `status`; each is counted alone, ignoring `cosmeticTypes`.
+  countTypes: z.array(reviewQueueType).max(10).default([]),
+});
+
+export const getCreatorReviewRecordSchema = z.object({ userId: z.number().int().positive() });
+
+export const getReviewActorsSchema = z.object({
+  userIds: z.array(z.number().int().positive()).min(1).max(100),
 });
 
 export type GetManageItemsInput = z.infer<typeof getManageItemsSchema>;

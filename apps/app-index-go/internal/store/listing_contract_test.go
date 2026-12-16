@@ -494,6 +494,7 @@ func TestListingFromEntity(t *testing.T) {
 		{"no url", `"url": "https://img.invalid/cover", `, ``, "media[1]: url missing"},
 		{"bad caption", `"caption": "first"`, `"caption": 1`, "media[2]: caption: not a string or null"},
 		{"bad coverUrl", `"coverUrl": "https://img.invalid/s1-cover"`, `"coverUrl": {}`, "media[2]: coverUrl: not a string or null"},
+		{"bad videoUrl", `"url": "https://img.invalid/cover", "nsfwLevel": 2, "rating": "pg13"}`, `"url": "https://img.invalid/cover", "nsfwLevel": 2, "rating": "pg13", "videoUrl": 5}`, "media[1]: videoUrl: not a string or null"},
 		// A body without subListings is from an adapter that does not publish them: its listing would
 		// read as having none, so it is unusable rather than a listing with no items.
 		{"no subListings", `"subListings": [`, `"subListingsX": [`, "subListings missing"},

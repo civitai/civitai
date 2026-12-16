@@ -8,6 +8,7 @@ import {
   allBrowsingLevelsFlag,
   publicBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 // Booting PGlite (WASM Postgres) can exceed the default 10s hook timeout on a
 // contended runner.
@@ -316,6 +317,7 @@ beforeAll(async () => {
     ${serverCopyTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
 });
 
 const showsEveryImage = () => true;
@@ -328,6 +330,7 @@ async function coversFor(
   const rows = await getCollectionCoverImages({
     collectionIds: [collectionId],
     imagesPerCollection: 10,
+    withMeta: true,
     browsingLevel,
     showsImage,
     viewer: undefined,
@@ -419,6 +422,7 @@ describe('getCollectionCoverImages', () => {
     const rows = await getCollectionCoverImages({
       collectionIds: [SHARED_UPLOAD_OWNER_ADDED, SHARED_UPLOAD_STRANGER_ADDED],
       imagesPerCollection: 10,
+      withMeta: true,
       browsingLevel: allBrowsingLevelsFlag,
       showsImage: showsEveryImage,
       viewer: undefined,
@@ -497,5 +501,36 @@ describe('getCollectionCoverImages', () => {
     ['an unrated', UNRATED_IMAGE_ITEM],
   ])('skips %s cover even at a level that names Blocked', async (_, collectionId) => {
     expect(await coversFor(collectionId, allBrowsingLevelsFlag | 32)).toEqual([]);
+  });
+
+  describe('generation data (meta)', () => {
+    // A ComfyUI workflow is stored in `meta` as one long string: the bulk of a feed response.
+    const META = { prompt: 'a lighthouse', comfy: '{"nodes":[1,2,3]}' };
+    const metaOf = async (withMeta: boolean) => {
+      await holder.db.query(`UPDATE "Image" SET meta = $1::jsonb WHERE id = 100`, [
+        JSON.stringify(META),
+      ]);
+      try {
+        const rows = await getCollectionCoverImages({
+          collectionIds: [IMAGE_ITEM],
+          imagesPerCollection: 10,
+          withMeta,
+          browsingLevel: allBrowsingLevelsFlag,
+          showsImage: showsEveryImage,
+          viewer: undefined,
+        });
+        return rows.map(({ image }) => [image?.id, image?.meta]);
+      } finally {
+        await holder.db.query(`UPDATE "Image" SET meta = NULL WHERE id = 100`);
+      }
+    };
+
+    it('reads it when asked (control)', async () => {
+      expect(await metaOf(true)).toEqual([[100, META]]);
+    });
+
+    it('does not read it otherwise: the cover comes back with meta null', async () => {
+      expect(await metaOf(false)).toEqual([[100, null]]);
+    });
   });
 });

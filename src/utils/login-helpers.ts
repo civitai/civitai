@@ -44,6 +44,7 @@ export const loginRedirectReasons = {
   'create-challenge': 'You need to be logged in to create a challenge',
   'submit-challenge': 'You need to be logged in to submit entries to a challenge',
   'view-content': 'You need to log in to view this content',
+  'view-generation-data': 'You need to be logged in to see generation data',
   'create-crucible': 'You need to be logged in to create a crucible',
   'judge-crucible': 'You need to be logged in to judge crucible entries',
   'submit-appeal': 'You need to be logged in to submit an appeal',

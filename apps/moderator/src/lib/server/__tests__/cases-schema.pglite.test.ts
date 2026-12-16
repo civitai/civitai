@@ -7,6 +7,7 @@ import { freshPglite } from '../../../test/pglite';
 import { Kysely } from 'kysely';
 import { executableSchemaSql, pgliteDialect } from './abuse-detection-pglite.harness';
 import { readPiiLockdown } from '../cases/pii-lockdown';
+import { IMPORTED_TEXT, shownEntity, showsStoredText } from '../cases/cases-tables';
 import {
   CASE_NOTICE_STATUSES,
   CASE_PARTY_ROLES,
@@ -77,7 +78,7 @@ describe('cases/schema.sql', () => {
       `SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = 'public' AND tablename = ANY($1)`,
       [TABLES]
     );
-    expect(rows[0].n).toBe(7);
+    expect(rows[0].n).toBe(TABLES.length);
   });
 
   it('has exactly the columns cases-tables.ts declares, and the header states their count', async () => {
@@ -104,7 +105,7 @@ describe('cases/schema.sql', () => {
     const total = Object.values(CASES_COLUMNS).reduce((n, cols) => n + cols.length, 0);
     expect(rows).toHaveLength(total);
     // The read-back in the file's header prints this count as its 5th column.
-    const header = RAW.match(/Expected: 7 \| 7 \| 2 \| t \| (\d+)/);
+    const header = RAW.match(/Expected: 8 \| 8 \| 2 \| t \| (\d+)/);
     expect(header?.[1]).toBe(String(total));
   });
 
@@ -182,6 +183,15 @@ describe('cases/schema.sql', () => {
       TABLES.map((t) => [t, !closed.has(t), false])
     );
     expect(await lockdown()).toBe('ok');
+  });
+
+  it.each(CASE_CLOSED_TABLES)("the header's read-back reports a read grant on %s", async (t) => {
+    await db.exec(`CREATE ROLE internal_tools_ro`);
+    await db.exec(DDL);
+    await db.exec(`GRANT SELECT ON ${t} TO internal_tools_ro`);
+    expect((await headerReadBack())[3]).toBe(false);
+    await db.exec(DDL);
+    expect((await headerReadBack())[3]).toBe(true);
   });
 
   it('gives PUBLIC nothing on any case table', async () => {
@@ -280,13 +290,468 @@ describe('cases/schema.sql', () => {
     await expect(seedCase()).resolves.toBeDefined(); // source 'import' is admitted again
   });
 
+  describe('case feed views', () => {
+    // The disclosure to the read-only role, as the case owners agreed it. Never the submitter, the
+    // parties, a target's url, an uploader or the content's hash.
+    const FEED_COLUMNS = {
+      case_feed_v: [
+        'id',
+        'public_ref',
+        'process_key',
+        'state',
+        'is_test',
+        'source',
+        'imported',
+        'minor_flag',
+        'received_at',
+        'warn_at',
+        'due_at',
+        'decided_at',
+        'restore_earliest_at',
+        'restore_latest_at',
+        'updated_at',
+      ],
+      case_target_feed_v: ['id', 'case_id', 'entity_type', 'entity_id', 'state', 'acted_at'],
+    };
+    const VIEWS = Object.keys(FEED_COLUMNS);
+
+    const VIEWS_QUERY = (() => {
+      const block = RAW.match(/-- Read back the feed views[^\n]*\n((?:-- {3}.*\n)+)/);
+      return block![1]
+        .split('\n')
+        .map((l) => l.replace(/^-- {3}/, ''))
+        .join('\n');
+    })();
+    const MASK_QUERY = (() => {
+      const block = RAW.match(/-- Read back the mask[^\n]*\n((?:-- {3}.*\n)+)/);
+      return block![1]
+        .split('\n')
+        .map((l) => l.replace(/^-- {3}/, ''))
+        .join('\n');
+    })();
+    const viewsReadBack = async () =>
+      (await db.query<unknown[]>(VIEWS_QUERY, [], { rowMode: 'array' })).rows[0].map((v) =>
+        typeof v === 'bigint' ? Number(v) : v
+      );
+
+    /** Run `sql` as the read-only role, as an agent on that login would. */
+    const asRo = async <T>(sql: string) => {
+      await db.exec('SET ROLE internal_tools_ro');
+      try {
+        return (await db.query<T>(sql)).rows;
+      } finally {
+        await db.exec('RESET ROLE');
+      }
+    };
+
+    beforeEach(async () => {
+      await db.exec(`CREATE ROLE internal_tools_ro`);
+      await db.exec(DDL);
+    });
+
+    it('expose exactly the agreed columns', async () => {
+      const { rows } = await db.query<{ table_name: string; column_name: string }>(
+        `SELECT table_name, column_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = ANY($1)`,
+        [VIEWS]
+      );
+      const actual = Object.fromEntries(
+        VIEWS.map((v) => [
+          v,
+          rows
+            .filter((r) => r.table_name === v)
+            .map((r) => r.column_name)
+            .sort(),
+        ])
+      );
+      expect(actual).toEqual(
+        Object.fromEntries(Object.entries(FEED_COLUMNS).map(([v, c]) => [v, [...c].sort()]))
+      );
+    });
+
+    it('give the read-only role neither the views nor the tables behind them', async () => {
+      await seedCase('TD-26-FEEDAA');
+      for (const t of ['case_feed_v', 'case_target_feed_v', 'case_record', 'case_target'])
+        await expect(asRo(`SELECT 1 FROM ${t}`)).rejects.toThrow(/permission denied/);
+      expect(await lockdown()).toBe('ok');
+      // PGlite connects as postgres, so `owned` reads 0 here and 2 under internal_tools.
+      expect(await viewsReadBack()).toEqual([false, 0]);
+    });
+
+    it('show nothing an import file said, and a form case as stored', async () => {
+      const canary = 'CANARY Jane Doe';
+      const { rows } = await db.query<{ id: string; public_ref: string }>(
+        `INSERT INTO case_record (public_ref, process_key, state, source, received_at)
+         VALUES ('TD-26-IMPAAA', $1, $1, 'import', now()), ('TD-26-FORMAA', 'dmca-notice', 'Open', 'form', now())
+         RETURNING id, public_ref`,
+        [canary]
+      );
+      const imported = rows.find((r) => r.public_ref === 'TD-26-IMPAAA')!.id;
+      await db.query(
+        `INSERT INTO case_target (case_id, url, entity_type, entity_id, uploader_user_id, p_hash)
+         VALUES ($1, $2, $2, 9, 2, 'ph')`,
+        [imported, `https://elsewhere.test/${canary}`]
+      );
+      const cases = (
+        await db.query<Record<string, unknown>>(`SELECT * FROM case_feed_v ORDER BY public_ref`)
+      ).rows;
+      const targets = (await db.query<Record<string, unknown>>(`SELECT * FROM case_target_feed_v`))
+        .rows;
+      expect(JSON.stringify([cases, targets])).not.toContain('CANARY');
+      const shown = (source: string, process: string, state: string) =>
+        showsStoredText(source, false)
+          ? [process, state]
+          : [IMPORTED_TEXT.process, IMPORTED_TEXT.state];
+      expect(cases.map((c) => [c.public_ref, c.process_key, c.state])).toEqual([
+        ['TD-26-FORMAA', ...shown('form', 'dmca-notice', 'Open')],
+        ['TD-26-IMPAAA', ...shown('import', canary, canary)],
+      ]);
+      expect(targets.map((t) => [t.entity_type, t.entity_id])).toEqual([[null, null]]);
+    });
+
+    it('show a target item by the same rule as shownEntity', async () => {
+      const caseId = await seedCase();
+      // 'İmage': a locale-aware lower() folds it onto 'image'; toLowerCase() and COLLATE "C" don't.
+      // PGlite runs in the C locale, so this row alone can't catch a lost COLLATE "C": checked below.
+      const types = ['Model', 'image', 'POST', 'Article', 'Civitai', 'İmage', '', null];
+      for (const [i, type] of types.entries())
+        await db.query(
+          `INSERT INTO case_target (case_id, url, entity_type, entity_id, uploader_user_id, p_hash)
+           VALUES ($1, 'https://example.test/' || $3::int, $2, $3, 2, 'ph')`,
+          [caseId, type, i + 1]
+        );
+      const { rows } = await db.query<{
+        entity_type: string | null;
+        entity_id: string | number | null;
+      }>(`SELECT entity_type, entity_id FROM case_target_feed_v ORDER BY id`);
+      expect(
+        rows.map((r) => [r.entity_type, r.entity_id === null ? null : Number(r.entity_id)])
+      ).toEqual(
+        types.map((type, i) => {
+          const { entityType, entityId } = shownEntity(type, i + 1, false);
+          return [entityType, entityId];
+        })
+      );
+      const { rows: def } = await db.query<{ d: string }>(
+        `SELECT pg_get_viewdef('case_target_feed_v'::regclass) AS d`
+      );
+      expect(def[0].d.match(/COLLATE "C"/g)).toHaveLength(2);
+    });
+
+    it('the mask read-back counts no unmasked row, with imported cases present', async () => {
+      const caseId = await seedCase();
+      await db.query(
+        `INSERT INTO case_target (case_id, url, entity_type, entity_id, uploader_user_id, p_hash)
+         VALUES ($1, 'https://elsewhere.test/x', 'gallery', 5, 2, 'ph')`,
+        [caseId]
+      );
+      const counts = async () =>
+        Object.values((await db.query<Record<string, bigint | number>>(MASK_QUERY)).rows[0]).map(
+          Number
+        );
+      expect(await counts()).toEqual([0, 0, 1]);
+
+      // The same views unmasked, as an older copy of this file made them: the read-back must see both.
+      await db.exec(`
+        CREATE OR REPLACE VIEW case_feed_v AS
+          SELECT id, public_ref, process_key, state, is_test, source,
+                 (import_batch_id IS NOT NULL) AS imported, minor_flag, received_at, warn_at, due_at,
+                 decided_at, restore_earliest_at, restore_latest_at, updated_at
+          FROM case_record;
+        CREATE OR REPLACE VIEW case_target_feed_v AS
+          SELECT id, case_id, entity_type, entity_id, state, acted_at FROM case_target;`);
+      expect(await counts()).toEqual([1, 1, 1]);
+    });
+
+    it('lose a grant made after the apply on a re-run', async () => {
+      await db.exec(`GRANT SELECT, UPDATE ON case_feed_v TO internal_tools_ro`);
+      expect((await headerReadBack())[3]).toBe(false);
+      expect((await viewsReadBack())[0]).toBe(true);
+      await db.exec(DDL);
+      expect((await headerReadBack())[3]).toBe(true);
+      expect((await viewsReadBack())[0]).toBe(false);
+      await expect(asRo(`SELECT 1 FROM case_feed_v`)).rejects.toThrow(/permission denied/);
+    });
+
+    // Both views are auto-updatable: a write grant on one writes the closed table behind it.
+    it.each([
+      ['to the role', `GRANT UPDATE ON case_feed_v TO internal_tools_ro`],
+      ['to PUBLIC', `GRANT DELETE ON case_target_feed_v TO PUBLIC`],
+      [
+        'through SET ROLE',
+        `CREATE ROLE writers; GRANT INSERT ON case_target_feed_v TO writers;
+         GRANT writers TO internal_tools_ro WITH INHERIT FALSE`,
+      ],
+    ])('report a write grant on one made %s as open', async (_, grant) => {
+      expect(await lockdown()).toBe('ok');
+      await db.exec(grant);
+      expect(await lockdown()).toBe('open');
+      expect((await headerReadBack())[3]).toBe(false);
+    });
+
+    it.each([
+      ['directly', `GRANT SELECT ON case_target_feed_v TO internal_tools_ro`],
+      [
+        'through SET ROLE',
+        `CREATE ROLE feedreaders; GRANT SELECT ON case_feed_v TO feedreaders;
+         GRANT feedreaders TO internal_tools_ro WITH INHERIT FALSE`,
+      ],
+    ])('a read grant on either view made %s is reported by every check', async (_, grant) => {
+      expect(await lockdown()).toBe('ok');
+      await db.exec(grant);
+      expect(await viewsReadBack()).toEqual([true, 0]);
+      expect(await lockdown()).toBe('open');
+      expect((await headerReadBack())[3]).toBe(false);
+    });
+
+    it('stop a re-run, naming the view, when another role owns one', async () => {
+      await db.exec(
+        `CREATE ROLE someone_else; ALTER VIEW case_target_feed_v OWNER TO someone_else`
+      );
+      await expect(db.exec(DDL)).rejects.toThrow(/case_target_feed_v \(someone_else\)/);
+    });
+
+    it('do not open the lockdown before the re-run creates them', async () => {
+      await db.exec(`DROP VIEW case_feed_v, case_target_feed_v`);
+      expect(await lockdown()).toBe('ok');
+      expect((await headerReadBack())[3]).toBe(true);
+    });
+
+    it('give PUBLIC nothing, and a re-run takes back a grant made since', async () => {
+      await db.exec(`GRANT SELECT ON case_feed_v, case_target_feed_v TO PUBLIC`);
+      await db.exec(DDL);
+      const { rows } = await db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM unnest($1::text[]) v
+         WHERE has_table_privilege('public', v, 'SELECT')`,
+        [VIEWS]
+      );
+      expect(rows[0].n).toBe(0);
+    });
+  });
+
+  describe('Legal DMCA notice view', () => {
+    // Never a target's uploader, a content hash, the parties or the messages: a column added here is
+    // disclosed to the Legal desk. Decided in civitai/civitai#11759.
+    const LEGAL_COLUMNS = [
+      'case_id',
+      'public_ref',
+      'process_key',
+      'state',
+      'received_at',
+      'due_at',
+      'submitter',
+      'statements',
+      'details',
+      'target_id',
+      'target_url',
+      'entity_type',
+      'entity_id',
+    ];
+
+    const LEGAL_QUERY = (() => {
+      const block = RAW.match(/-- Read back the Legal view[^\n]*\n((?:-- {3}.*\n)+)/);
+      return block![1]
+        .split('\n')
+        .map((l) => l.replace(/^-- {3}/, ''))
+        .join('\n');
+    })();
+    const legalReadBack = async () =>
+      (await db.query<unknown[]>(LEGAL_QUERY, [], { rowMode: 'array' })).rows[0].map((v) =>
+        typeof v === 'bigint' ? Number(v) : v
+      );
+
+    const as = async <T>(role: string, sql: string) => {
+      await db.exec(`SET ROLE ${role}`);
+      try {
+        return (await db.query<T>(sql)).rows;
+      } finally {
+        await db.exec('RESET ROLE');
+      }
+    };
+
+    /** A form whose only non-contact field is `works`. */
+    const formVersion = async () => {
+      const { rows } = await db.query<{ id: string }>(
+        `WITH d AS (INSERT INTO process_definition (key) VALUES ('form-' || gen_random_uuid()) RETURNING id)
+         INSERT INTO process_definition_version (definition_id, definition, created_by_id)
+         SELECT id, '{"fields": [{"id": "name"}, {"id": "works"}]}', 1 FROM d RETURNING id`
+      );
+      return rows[0].id;
+    };
+
+    // Details carry a key the form doesn't have, as an import or a stray write could.
+    const fileCase = async (
+      publicRef: string,
+      processKey: string,
+      { isTest = false, imported = false } = {}
+    ) => {
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO case_record (public_ref, process_key, state, source, received_at, is_test,
+           definition_version_id, submitter, statements, details)
+         VALUES ($1, $2, 'Open', $3, now(), $4, $5, '{"name": "C", "email": "c@example.test"}',
+           '[{"id": "good_faith", "label": "Good faith", "value": true, "ip_hash": "x"}]',
+           '{"works": "My work", "uploader_email": "u@example.test"}')
+         RETURNING id`,
+        [
+          publicRef,
+          processKey,
+          imported ? 'import' : 'form',
+          isTest,
+          imported ? null : await formVersion(),
+        ]
+      );
+      await db.query(
+        `INSERT INTO case_target (case_id, url, entity_type, entity_id, uploader_user_id, p_hash)
+         VALUES ($1, 'https://example.test/i/1', 'Image', 1, 2, 'ph')`,
+        [rows[0].id]
+      );
+      return rows[0].id;
+    };
+
+    beforeEach(async () => {
+      await db.exec(`CREATE ROLE internal_tools_ro; CREATE ROLE internal_tools_legal`);
+      await db.exec(DDL);
+    });
+
+    it('exposes exactly the agreed columns', async () => {
+      const { rows } = await db.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'case_legal_dmca_notice_v'`
+      );
+      expect(rows.map((r) => r.column_name).sort()).toEqual([...LEGAL_COLUMNS].sort());
+    });
+
+    it("gives the Legal role a DMCA notice's and counter-notice's fields, and no other case", async () => {
+      await fileCase('TD-26-NOTICE', 'dmca-notice');
+      await fileCase('TD-26-COUNTR', 'dmca-counter-notice');
+      await fileCase('TD-26-OTHERR', 'backlog-2026-11');
+      await fileCase('TD-26-TESTTT', 'dmca-notice', { isTest: true });
+      await fileCase('TD-26-TESTCN', 'dmca-counter-notice', { isTest: true });
+      const row = {
+        submitter: { name: 'C', email: 'c@example.test' },
+        statements: [{ id: 'good_faith', label: 'Good faith', value: true }],
+        details: { works: 'My work' },
+        target_url: 'https://example.test/i/1',
+        entity_id: 1,
+      };
+      expect(
+        await as(
+          'internal_tools_legal',
+          `SELECT public_ref, process_key, submitter, statements, details, target_url, entity_id
+           FROM case_legal_dmca_notice_v ORDER BY public_ref`
+        )
+      ).toEqual([
+        { public_ref: 'TD-26-COUNTR', process_key: 'dmca-counter-notice', ...row },
+        { public_ref: 'TD-26-NOTICE', process_key: 'dmca-notice', ...row },
+      ]);
+    });
+
+    it('shows no details of an imported notice, which has no form to vouch for its keys', async () => {
+      await fileCase('TD-26-IMPORT', 'dmca-notice', { imported: true });
+      expect(
+        await as('internal_tools_legal', `SELECT public_ref, details FROM case_legal_dmca_notice_v`)
+      ).toEqual([{ public_ref: 'TD-26-IMPORT', details: {} }]);
+    });
+
+    it('shuts the Legal role out of everything else', async () => {
+      for (const t of ['case_record', 'case_target', 'case_party', 'case_feed_v'])
+        await expect(as('internal_tools_legal', `SELECT 1 FROM ${t}`)).rejects.toThrow(
+          /permission denied/
+        );
+      expect(await legalReadBack()).toEqual([true, true, 0]);
+    });
+
+    it('is closed to the read-only role, and a grant on it reads as open until a re-run', async () => {
+      await expect(
+        as('internal_tools_ro', `SELECT 1 FROM case_legal_dmca_notice_v`)
+      ).rejects.toThrow(/permission denied/);
+      expect(await lockdown()).toBe('ok');
+      await db.exec(`GRANT SELECT ON case_legal_dmca_notice_v TO internal_tools_ro`);
+      expect(await lockdown()).toBe('open');
+      expect((await headerReadBack())[3]).toBe(false);
+      await db.exec(DDL);
+      expect(await lockdown()).toBe('ok');
+    });
+
+    it.each(CASE_CLOSED_TABLES)(
+      'reports a grant on %s to the Legal role, and a re-run takes it back',
+      async (t) => {
+        await db.exec(`GRANT SELECT ON ${t} TO internal_tools_legal`);
+        expect((await legalReadBack())[1]).toBe(false);
+        await db.exec(DDL);
+        expect(await legalReadBack()).toEqual([true, true, 0]);
+      }
+    );
+
+    it.each([
+      ['a read of a case table', `GRANT SELECT ON case_record TO internal_tools_legal`],
+      ['a write on its view', `GRANT UPDATE ON case_legal_dmca_notice_v TO internal_tools_legal`],
+      // The read-only role may read the definitions, so only the Legal check can call this one open.
+      ['a read through PUBLIC', `GRANT SELECT ON process_definition TO PUBLIC`],
+      [
+        'a read through SET ROLE',
+        `CREATE ROLE readers; GRANT SELECT ON case_target TO readers;
+         GRANT readers TO internal_tools_legal WITH INHERIT FALSE`,
+      ],
+    ])('reports %s by the Legal role as open, in the app and the read-back', async (_, grant) => {
+      expect(await lockdown()).toBe('ok');
+      await db.exec(grant);
+      expect(await lockdown()).toBe('open');
+      expect((await legalReadBack())[1]).toBe(false);
+    });
+
+    // A cheap function in a query is planned before the view's filter unless the view is a barrier.
+    it('never lets a function in a query see the cases the filter drops', async () => {
+      await fileCase('TD-26-NOTICE', 'dmca-notice');
+      await fileCase('TD-26-OTHERR', 'backlog-2026-11');
+      await db.exec(`
+        CREATE TABLE seen (ref text);
+        CREATE FUNCTION peek(ref text) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER COST 0.0000001
+          AS $$ BEGIN INSERT INTO seen VALUES (ref); RETURN true; END $$;
+        GRANT EXECUTE ON FUNCTION peek(text) TO internal_tools_legal`);
+      const seenRefs = async () => {
+        await db.exec(`TRUNCATE seen`);
+        // A seq scan, as on a large table: an index on the filtered column would hide the leak.
+        await db.exec(`SET enable_indexscan = off; SET enable_bitmapscan = off`);
+        await as(
+          'internal_tools_legal',
+          `SELECT 1 FROM case_legal_dmca_notice_v WHERE peek(public_ref)`
+        );
+        return (await db.query<{ ref: string }>(`SELECT ref FROM seen ORDER BY ref`)).rows.map(
+          (r) => r.ref
+        );
+      };
+      expect(await seenRefs()).toEqual(['TD-26-NOTICE']);
+      // The control: without the barrier the same query sees the other case.
+      await db.exec(`ALTER VIEW case_legal_dmca_notice_v RESET (security_barrier)`);
+      expect(await seenRefs()).toContain('TD-26-OTHERR');
+    });
+
+    it('applies without the Legal role, giving the view no reader', async () => {
+      await db.exec(`DROP VIEW case_legal_dmca_notice_v`);
+      await db.exec(`DROP OWNED BY internal_tools_legal; DROP ROLE internal_tools_legal`);
+      await db.exec(DDL);
+      const { rows } = await db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM information_schema.role_table_grants
+         WHERE table_name = 'case_legal_dmca_notice_v' AND grantee <> current_user`
+      );
+      expect(rows[0].n).toBe(0);
+    });
+
+    it('does not open the lockdown before the re-run creates it', async () => {
+      await db.exec(`DROP VIEW case_legal_dmca_notice_v`);
+      expect(await lockdown()).toBe('ok');
+      expect((await headerReadBack())[3]).toBe(true);
+    });
+  });
+
   // The read-back in the header is what an applier runs in production; run it here, as written.
   it("the header's read-back tells an unapplied database from an applied one", async () => {
     await db.exec(`CREATE ROLE internal_tools_ro`);
     expect(await headerReadBack()).toEqual([0, 0, 0, false, 0]);
     await db.exec(DDL);
-    // PGlite connects as postgres, so the owner column reads 0 here and 7 under internal_tools.
-    expect(await headerReadBack()).toEqual([7, 0, 2, true, 84]);
+    // PGlite connects as postgres, so the owner column reads 0 here and 8 under internal_tools.
+    expect(await headerReadBack()).toEqual([8, 0, 2, true, 88]);
     expect(await lockdown()).toBe('ok');
   });
 });

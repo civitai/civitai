@@ -8,6 +8,7 @@
     IconPalette,
     IconPhoto,
     IconRosetteDiscount,
+    IconShield,
     IconSticker,
     IconTextSize,
   } from '@tabler/icons-svelte';
@@ -64,6 +65,8 @@
 >
   {#if kind === 'buzz_pack'}
     <IconBolt class="size-1/2 text-yellow-400" />
+  {:else if kind === 'shield'}
+    <IconShield class="size-1/2 text-blue-4" />
   {:else if kind === 'membership'}
     <IconCrown class={cn('size-1/2', TIER_TONE[tier ?? ''] ?? 'text-dark-1')} />
   {:else if media}

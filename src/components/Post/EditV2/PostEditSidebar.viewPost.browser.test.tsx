@@ -26,7 +26,12 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
         'storyline.getPendingForPost': { useQuery: () => ({ data: null, isLoading: false }) },
         'post.update': { useMutation: () => ({ mutate: vi.fn(), isPending: false }) },
       },
-      { useUtils: () => ({ image: { getImagesAsPostsInfinite: { invalidate: vi.fn() } } }) }
+      {
+        useUtils: () => ({
+          image: { getImagesAsPostsInfinite: { invalidate: vi.fn() } },
+          orchestrator: { getPostedOutputs: { invalidate: vi.fn() } },
+        }),
+      }
     ),
   };
 });

@@ -100,7 +100,13 @@ const view: SellerView = {
   version: 2,
   team: undefined,
   art: null,
-  listing: { shopItemId: 5, title: 'Neon Night Pack', unitAmount: 650, availableTo: null },
+  listing: {
+    shopItemId: 5,
+    title: 'Neon Night Pack',
+    unitAmount: 650,
+    availableTo: null,
+    dailyBlue: null,
+  },
   packListing: null,
   tiers,
   contents,
@@ -193,6 +199,7 @@ export const CatalogCard = () => (
             tiers,
             contents: contents.map(({ contentId, tierId }) => ({ contentId, tierId, team: null })),
             teams: [],
+            art: null,
             seller: { id: 77, username: 'testcreator' },
           } satisfies CatalogEntry
         }

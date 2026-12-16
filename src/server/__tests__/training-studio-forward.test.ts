@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
 import type * as EndpointHelpers from '~/server/utils/endpoint-helpers';
 
 /** The embed's forward to the Studio server: which requests leave this app, to where, carrying what,
  *  and what comes back to the browser. The outbound request is caught at `fetch`. */
 
-const access = vi.hoisted(() => ({ allow: vi.fn(async (..._args: unknown[]) => true) }));
+const access = vi.hoisted(() => ({
+  allow: vi.fn(async (..._args: unknown[]) => true),
+  userId: 7,
+  quantStudioFor: new Set<string>(),
+}));
 vi.mock('~/server/utils/training-studio-access', () => ({
   allowTrainingStudio: (...args: unknown[]) => access.allow(...args),
 }));
@@ -16,12 +21,20 @@ vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
   AuthedEndpoint:
     (handler: (req: unknown, res: unknown, user: unknown) => unknown) =>
     (req: unknown, res: unknown) =>
-      handler(req, res, { id: 7 }),
+      handler(req, res, { id: access.userId }),
+}));
+// Flipt is a network service: only Quant Studio's per-user evaluation is answered here.
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  ensureFliptInitialized: async () => undefined,
+  isFliptSync: (flag: string, entityId: string) =>
+    flag === 'quantStudio' ? access.quantStudioFor.has(entityId) : undefined,
 }));
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import quantHandler from '~/pages/api/quant-studio/studio/[...path]';
 import handler, { config } from '~/pages/api/training-studio/studio/[route]';
 import { studioOrigin } from '~/server/services/training-studio-forward.service';
 
@@ -34,12 +47,15 @@ function call({
   query = {},
   body = { runs: [] },
   headers = {},
+  quant = false,
 }: {
   route: unknown;
   method?: string;
   query?: Record<string, string | string[]>;
   body?: unknown;
   headers?: Record<string, string>;
+  /** Quant Studio's forward, whose catch-all takes the route as `path` segments. */
+  quant?: boolean;
 }) {
   const res = {
     statusCode: 200,
@@ -60,7 +76,7 @@ function call({
   };
   const req = {
     method,
-    query: { ...query, route },
+    query: quant ? { ...query, path: route } : { ...query, route },
     body,
     headers: {
       cookie: COOKIES,
@@ -71,13 +87,15 @@ function call({
     },
   };
   return Promise.resolve(
-    (handler as unknown as (q: unknown, s: unknown) => unknown)(req, res)
+    ((quant ? quantHandler : handler) as unknown as (q: unknown, s: unknown) => unknown)(req, res)
   ).then(() => res);
 }
 
 const fetchMock = vi.fn();
 beforeEach(() => {
   access.allow.mockReset().mockResolvedValue(true);
+  access.userId = 7;
+  access.quantStudioFor = new Set(['7']);
   loggingMock.logToAxiom.mockClear();
   fetchMock.mockReset().mockResolvedValue(Response.json({ workflowIds: ['wf-1'] }));
   vi.stubGlobal('fetch', fetchMock);
@@ -255,6 +273,44 @@ describe('/api/training-studio/studio/[route]', () => {
     expect(res.body).toEqual({ message: expect.stringMatching(/check your runs/) });
   });
 
+  // A 502 at Start otherwise leaves no trace: the Studio's log is not shipped anywhere readable.
+  it.each([
+    [
+      "the Studio's own failure, with its reason",
+      () =>
+        fetchMock.mockResolvedValueOnce(
+          Response.json({ message: 'Could not start training: bad model.' }, { status: 502 })
+        ),
+      // Its own 502 carries no upstreamStatus: that marks an answer this app wrote.
+      { message: 'Could not start training: bad model.', payload: undefined },
+    ],
+    [
+      'a page the Studio answered with, with its status',
+      () =>
+        fetchMock.mockResolvedValueOnce(new Response('<html>bad gateway</html>', { status: 503 })),
+      { payload: { upstreamStatus: 503 } },
+    ],
+    [
+      'a Studio that never answered',
+      () => fetchMock.mockRejectedValueOnce(new TypeError('fetch failed')),
+      { payload: { upstreamStatus: null } },
+    ],
+  ])('logs %s as a failed forward', async (_label, arrange, logged) => {
+    arrange();
+    const res = await call({ route: 'train' });
+    expect(res.statusCode).toBeGreaterThanOrEqual(500);
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'training-studio-forward-failed',
+        type: 'error',
+        userId: 7,
+        route: 'train',
+        status: res.statusCode,
+        ...logged,
+      })
+    );
+  });
+
   it("sends the session cookie's bytes as the browser sent them", async () => {
     const raw = '__Host-civ-token=a%2fb.c';
     await call({ route: 'train', headers: { cookie: `x=1; ${raw}` } });
@@ -325,5 +381,71 @@ describe('/api/training-studio/studio/[route] body limit', () => {
     expect(MAX_RUNS).toBeGreaterThan(0);
     expect(MAX_DATASET_BLOBS).toBeGreaterThan(0);
     expect(Buffer.byteLength(body)).toBeLessThan(Number(forward![1]) * 1024 * 1024);
+  });
+});
+
+describe('/api/quant-studio/studio/[...path]', () => {
+  const QUANT_ORIGIN = 'https://quant.civitai.com';
+  const quant = (path: string[], opts: Omit<Parameters<typeof call>[0], 'route' | 'quant'> = {}) =>
+    call({ ...opts, route: path, quant: true });
+
+  it.each([
+    ['GET', ['source'], { modelVersionId: '12' }, '/api/source?modelVersionId=12'],
+    [
+      'GET',
+      ['quote'],
+      { modelVersionId: '12', format: 'fp8' },
+      '/api/quote?modelVersionId=12&format=fp8',
+    ],
+    ['GET', ['quants'], {}, '/api/quants'],
+    ['POST', ['quants'], {}, '/api/quants'],
+    ['GET', ['quants', 'wf-1'], {}, '/api/quants/wf-1'],
+    ['POST', ['quants', 'wf-1', 'download'], {}, '/api/quants/wf-1/download'],
+    ['POST', ['quants', 'wf-1', 'share'], {}, '/api/quants/wf-1/share'],
+  ] as const)(
+    'forwards %s %j to the same route on Quant Studio',
+    async (method, path, query, url) => {
+      const res = await quant([...path], { method, query: { ...query } });
+
+      expect(res.statusCode).toBe(200);
+      expect(outbound()[0]).toBe(`${QUANT_ORIGIN}${url}`);
+      expect(outbound()[1].method).toBe(method);
+      expect(outbound()[1].headers.cookie).toBe(SESSION);
+    }
+  );
+
+  it.each([
+    [['train']],
+    [['quants', 'wf-1', 'delete']],
+    [['quants', '..', 'admin']],
+    [['quants', 'wf/1']],
+    [['source', 'x']],
+    [[]],
+  ])('answers 404 for %j, a route it does not forward', async (path) => {
+    expect((await quant(path, { method: 'GET' })).statusCode).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['POST', ['source']],
+    ['GET', ['quants', 'wf-1', 'share']],
+    ['POST', ['quants', 'wf-1']],
+  ] as const)('answers 405 to %s %j', async (method, path) => {
+    expect((await quant([...path], { method })).statusCode).toBe(405);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('answers 415 to a POST that is not JSON', async () => {
+    const res = await quant(['quants'], { headers: { 'content-type': 'text/plain' } });
+    expect(res.statusCode).toBe(415);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('answers 403 to a user Quant Studio is off for', async () => {
+    // Flag answers are cached per user, so this is a user no other case has asked about.
+    access.userId = 8;
+    const res = await quant(['quants'], { method: 'GET' });
+    expect(res.statusCode).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

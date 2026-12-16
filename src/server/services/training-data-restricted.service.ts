@@ -5,6 +5,7 @@ import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import { ModelFileVisibility, ScanResultCode } from '~/shared/utils/prisma/enums';
+import { isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import {
   trainingDataServableOnHost,
   trainingDataVisibility,
@@ -119,13 +120,13 @@ export function trainingDataListingSql(candidates: number[]): Prisma.Sql {
 
 /**
  * The version of `trainingDataListing`'s JS decision (its whole body, between the feed-go-rules
- * markers, src/shared/utils/training-data-visibility.ts, and the values of sfwBrowsingLevelsFlag and
- * ScanResultCode.Success it reads). feed-go mirrors it (TrainingDataRulesVersion in
- * apps/feed-go/internal/v1models/trainingdata.go) and lists Training Data files only for a Node
- * sending the same version. feed-go-training-data-listing.parity.test.ts hashes that source and fails
+ * markers, src/shared/utils/training-data-visibility.ts, the source of isAboveSfwLevel, and the
+ * values of sfwBrowsingLevelsFlag and ScanResultCode.Success it reads). feed-go mirrors it
+ * (TrainingDataRulesVersion in apps/feed-go/internal/v1models/trainingdata.go) and lists Training
+ * Data files only for a Node sending the same version. feed-go-training-data-listing.parity.test.ts hashes that source and fails
  * until this is bumped (in both places) whenever it changes.
  */
-export const TRAINING_DATA_LISTING_RULES_VERSION = 2;
+export const TRAINING_DATA_LISTING_RULES_VERSION = 3;
 
 let listingSqlSha256: string | undefined;
 /**
@@ -234,6 +235,36 @@ export function trainingDataOwnerView<
       ? { ...file, metadata: withoutServerOnlyKeys(file.metadata) }
       : file
   ) as T;
+}
+
+/**
+ * A weights-locked version's files: moderators get them without epoch urls or hashes; everyone
+ * else, the owner included, gets none (on the reads that apply this, not `getMyTrainingModels`).
+ */
+export function lockedVersionFiles<
+  T extends { url?: unknown; metadata?: unknown; hashes?: unknown }[] | null | undefined
+>(files: T, { isModerator }: { isModerator: boolean }): T {
+  if (!files) return files;
+  if (!isModerator) return [] as unknown as T;
+  return withoutEpochUrls(files)!.map((file) =>
+    'hashes' in file ? { ...file, hashes: [] } : file
+  ) as T;
+}
+
+/** The version-level `hashes` is derived from the files, so it is emptied alongside them. */
+export function lockedVersion<
+  T extends {
+    flags: number;
+    files: { url?: unknown; metadata?: unknown; hashes?: unknown }[];
+    hashes?: unknown[];
+  }
+>(version: T, viewer: { isModerator: boolean }): T {
+  if (!isWeightsLocked(version.flags)) return version;
+  return {
+    ...version,
+    files: lockedVersionFiles(version.files, viewer),
+    ...('hashes' in version ? { hashes: [] } : {}),
+  };
 }
 
 /**

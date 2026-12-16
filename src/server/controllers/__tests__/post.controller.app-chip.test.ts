@@ -67,6 +67,7 @@ vi.mock('~/server/services/blocks/post-app-chip.service', () => ({
 }));
 
 import { getPostHandler } from '~/server/controllers/post.controller';
+import { NsfwLevel } from '~/server/common/enums';
 
 const POST_ID = 31107522;
 const AUTHOR_ID = 5;
@@ -201,7 +202,7 @@ describe('the chip is resolved AFTER authorisation, for the right post and viewe
     expect(mockReadPostAppChip).toHaveBeenCalledTimes(0);
   });
 
-  it('falls back to an empty host when the request carries none', async () => {
+  it('falls back to an empty host and PG when the request carries none', async () => {
     // Fail-closed: `ratingAllowedOnHost('')` refuses a mature app, so a missing
     // host under-links rather than over-links. `undefined` would instead throw at
     // the maturity term.
@@ -210,7 +211,7 @@ describe('the chip is resolved AFTER authorisation, for the right post and viewe
       postId: POST_ID,
       user: VIEWER,
       host: '',
-      viewerBrowsingLevel: VIEWER_LEVEL,
+      viewerBrowsingLevel: NsfwLevel.PG,
     });
   });
 

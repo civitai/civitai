@@ -283,6 +283,10 @@ func TestEverySharedRefusalHasItsAnswer(t *testing.T) {
 		{&session.EndedError{Reason: "not_resolved"}, 503, "not_resolved"},
 		{errors.Join(session.ErrCoolingDown, &session.EndedError{Reason: "not_resolved"}), 503, "not_resolved"},
 		{&session.EndedError{Reason: "levels_on"}, 503, "ended"},
+		// 🔴 READ-HOOKED: a read-hooked collection is refused, fail closed, never from REST (checked
+		// below) and never a 401: only the site runs a read hook, and shared reads never go there.
+		{&session.EndedError{Reason: "read_hooked"}, 503, "read_hooked"},
+		{errors.Join(session.ErrCoolingDown, &session.EndedError{Reason: "read_hooked"}), 503, "read_hooked"},
 		{session.ErrBlockSpent, 401, "block_token_spent"},
 		{session.ErrRefused, 401, "exchange_refused"},
 		{session.ErrInvalidToken, 401, "invalid_token"},
@@ -491,6 +495,10 @@ func TestEverySharedRefusalIsCountedByItsReason(t *testing.T) {
 		{"floor not met", "floor_not_met", func() { f.err = session.ErrFloorNotMet }, notesPath, "civitai_shared-m"},
 		{"not resolved", "not_resolved", func() { f.err = &session.EndedError{Reason: "not_resolved"} }, notesPath, "civitai_shared-m"},
 		{"ended", "ended", func() { f.err = &session.EndedError{Reason: "levels_on"} }, notesPath, "civitai_shared-m"},
+		{"read hooked", "read_hooked", func() { f.err = &session.EndedError{Reason: "read_hooked"} }, notesPath, "civitai_shared-m"},
+		{"read hooked, cooling down", "read_hooked", func() {
+			f.err = errors.Join(session.ErrCoolingDown, &session.EndedError{Reason: "read_hooked"})
+		}, notesPath + "/k-1", "civitai_shared-m"},
 		{"service token refused by the registry", "service_token_refused", func() { f.err = shared.ErrServiceToken }, notesPath, "civitai_shared-m"},
 		{"service token refused by the hub", "service_token_refused", func() { f.err = shared.ErrServiceTokenRefused }, notesPath, "civitai_shared-m"},
 		{"service token unavailable", "service_token_unavailable", func() { f.err = shared.ErrServiceTokenUnavailable }, notesPath, "civitai_shared-m"},

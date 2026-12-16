@@ -737,7 +737,7 @@ describe('media: every image rated on its own, narrowed per audience (red overri
       {
         slot: 'cover',
         host: 'any',
-        url: listingCoverUrl({ url: 'covers/own-r-b2' }, null),
+        url: listingCoverUrl({ url: 'covers/own-r-b2', type: 'image' }, null),
         nsfwLevel: 4,
         rating: 'r',
       },
@@ -762,7 +762,7 @@ describe('media: every image rated on its own, narrowed per audience (red overri
       {
         slot: 'cover',
         host: 'red',
-        url: listingCoverUrl({ url: 'covers/red-r-d4' }, null),
+        url: listingCoverUrl({ url: 'covers/red-r-d4', type: 'image' }, null),
         nsfwLevel: 4,
         rating: 'r',
       },

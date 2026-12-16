@@ -1,0 +1,25 @@
+{
+  "path": "placement.getSpace,tag.getVotableTags",
+  "superjson": {
+    "envelopes": [
+      "{\"json\":{\"id\":7,\"createdAt\":\"2026-12-15T12:30:00.000Z\",\"name\":\"a \\\"quoted\\\" naïve <tag>\",\"note\":null},\"meta\":{\"values\":{\"createdAt\":[\"Date\"],\"note\":[\"undefined\"]},\"v\":1}}",
+      "{\"json\":[{\"id\":1,\"name\":\"one\",\"score\":2.5},{\"id\":2,\"name\":\"two\",\"score\":-1}]}"
+    ],
+    "batch": "[{\"result\":{\"data\":{\"json\":{\"id\":7,\"createdAt\":\"2026-12-15T12:30:00.000Z\",\"name\":\"a \\\"quoted\\\" naïve <tag>\",\"note\":null},\"meta\":{\"values\":{\"createdAt\":[\"Date\"],\"note\":[\"undefined\"]},\"v\":1}}}},{\"result\":{\"data\":{\"json\":[{\"id\":1,\"name\":\"one\",\"score\":2.5},{\"id\":2,\"name\":\"two\",\"score\":-1}]}}}]",
+    "unbatched": [
+      "{\"result\":{\"data\":{\"json\":{\"id\":7,\"createdAt\":\"2026-12-15T12:30:00.000Z\",\"name\":\"a \\\"quoted\\\" naïve <tag>\",\"note\":null},\"meta\":{\"values\":{\"createdAt\":[\"Date\"],\"note\":[\"undefined\"]},\"v\":1}}}}",
+      "{\"result\":{\"data\":{\"json\":[{\"id\":1,\"name\":\"one\",\"score\":2.5},{\"id\":2,\"name\":\"two\",\"score\":-1}]}}}"
+    ]
+  },
+  "devalue": {
+    "envelopes": [
+      "\"[{\\\"id\\\":1,\\\"createdAt\\\":2,\\\"name\\\":3,\\\"note\\\":-1},7,[\\\"Date\\\",\\\"2026-12-15T12:30:00.000Z\\\"],\\\"a \\\\\\\"quoted\\\\\\\" naïve \\\\u003Ctag>\\\"]\"",
+      "\"[[1,5],{\\\"id\\\":2,\\\"name\\\":3,\\\"score\\\":4},1,\\\"one\\\",2.5,{\\\"id\\\":6,\\\"name\\\":7,\\\"score\\\":8},2,\\\"two\\\",-1]\""
+    ],
+    "batch": "[{\"result\":{\"data\":\"[{\\\"id\\\":1,\\\"createdAt\\\":2,\\\"name\\\":3,\\\"note\\\":-1},7,[\\\"Date\\\",\\\"2026-12-15T12:30:00.000Z\\\"],\\\"a \\\\\\\"quoted\\\\\\\" naïve \\\\u003Ctag>\\\"]\"}},{\"result\":{\"data\":\"[[1,5],{\\\"id\\\":2,\\\"name\\\":3,\\\"score\\\":4},1,\\\"one\\\",2.5,{\\\"id\\\":6,\\\"name\\\":7,\\\"score\\\":8},2,\\\"two\\\",-1]\"}}]",
+    "unbatched": [
+      "{\"result\":{\"data\":\"[{\\\"id\\\":1,\\\"createdAt\\\":2,\\\"name\\\":3,\\\"note\\\":-1},7,[\\\"Date\\\",\\\"2026-12-15T12:30:00.000Z\\\"],\\\"a \\\\\\\"quoted\\\\\\\" naïve \\\\u003Ctag>\\\"]\"}}",
+      "{\"result\":{\"data\":\"[[1,5],{\\\"id\\\":2,\\\"name\\\":3,\\\"score\\\":4},1,\\\"one\\\",2.5,{\\\"id\\\":6,\\\"name\\\":7,\\\"score\\\":8},2,\\\"two\\\",-1]\"}}"
+    ]
+  }
+}

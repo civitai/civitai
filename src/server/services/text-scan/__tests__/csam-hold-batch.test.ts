@@ -14,7 +14,7 @@ vi.mock('~/server/services/user.service', () => ({
 }));
 vi.mock('~/server/services/strike.service', () => ({ createStrike: vi.fn() }));
 vi.mock('~/server/services/model.service', () => ({ unpublishModelById: vi.fn() }));
-vi.mock('~/server/services/post.service', () => ({ unpublishPostAsModerator: vi.fn() }));
+vi.mock('~/server/services/post.service', () => ({ takeDownPost: vi.fn() }));
 vi.mock('~/server/redis/caches', () => ({ dataForModelsCache: { refresh: vi.fn() } }));
 vi.mock('~/server/services/text-scan/actions/csam-hold', () => ({ lockCsamHold: vi.fn() }));
 vi.mock('~/server/services/service-offering-moderation.adapter', () => ({

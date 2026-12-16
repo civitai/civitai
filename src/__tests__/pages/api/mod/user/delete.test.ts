@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { PGlite } from '@electric-sql/pglite';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
@@ -43,6 +46,21 @@ vi.mock('~/server/clickhouse/client', () => ({
     userActivity = mockUserActivity;
   },
 }));
+// The review vector set removal runs for real, on a PGlite holding that migration's tables.
+const reviewVectors = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => reviewVectors.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
+beforeEach(async () => {
+  reviewVectors.db = new PGlite();
+  await reviewVectors.db.exec(
+    readFileSync(
+      'packages/civitai-db-schema/prisma/migrations/20280107120000_review_vector_set/migration.sql',
+      'utf8'
+    )
+  );
+});
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (fn: unknown) => fn }));
 // The REAL envelope: the moderator app reads the refusal out of exactly this body.
 vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
@@ -626,5 +644,35 @@ describe('user.delete — appeal training copies', () => {
       expect.objectContaining({ message: `owner ${hash}: db down` }),
     ]);
     expect(JSON.stringify(appealFailures())).not.toContain(String(TARGET));
+  });
+});
+
+describe('user.delete — review vector set rows', () => {
+  it("removes the account's rows and queues their blob keys, and leaves other accounts' rows", async () => {
+    await reviewVectors.db.exec(`
+      INSERT INTO "ReviewVector" ("imageId", "userId", lane, "orchBlobKey") VALUES
+        (1, ${TARGET}, 'open', 'blob-1'), (2, ${TARGET}, 'blocked', NULL), (3, 5, 'open', 'blob-3');
+    `);
+    liveTarget();
+    expect((await call({ userId: String(TARGET), username: NAME })).status).toBe(200);
+    const left = await reviewVectors.db.query(`SELECT "imageId" FROM "ReviewVector" ORDER BY 1`);
+    expect(left.rows).toEqual([{ imageId: 3 }]);
+    const keys = await reviewVectors.db.query(`SELECT key FROM "ReviewVectorBlobDeletion"`);
+    expect(keys.rows).toEqual([{ key: 'blob-1' }]);
+  });
+
+  it('still deletes the account, and logs, when the removal fails', async () => {
+    await reviewVectors.db.exec(`DROP TABLE "ReviewVector"`);
+    liveTarget();
+    expect(
+      (await call({ userId: String(TARGET), username: NAME, removeImages: true })).status
+    ).toBe(200);
+    expect(deleteUser).toHaveBeenCalled();
+    expect(
+      vi
+        .mocked(loggingMock.logToAxiom)
+        .mock.calls.map(([e]) => (e as { name?: string }).name)
+        .filter((name) => name === 'mod-delete-review-vectors-failed')
+    ).toHaveLength(1);
   });
 });

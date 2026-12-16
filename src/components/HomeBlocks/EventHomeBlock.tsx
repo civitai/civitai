@@ -10,7 +10,7 @@ import { useNavBannersDismissed } from '~/components/AppLayout/NavAnnouncementSl
 import { HomeBlockWrapper } from '~/components/HomeBlocks/HomeBlockWrapper';
 import {
   eventHomeBlockCollapseId,
-  eventHomeBlockDismissId,
+  eventHomeBlockCollapsedIds,
   eventHomeBlockDisplay,
 } from '~/components/HomeBlocks/scored-event-home-block.utils';
 import { ScoredEventHomeBlock } from '~/components/HomeBlocks/ScoredEventHomeBlock';
@@ -26,9 +26,7 @@ export function EventHomeBlock({ showAds, ...props }: Props) {
   const { dismissed, dismiss, restore } = useNavBannersDismissed();
   const showEventCosmetics = useShowEventCosmetics();
   if (!event) return null;
-  const display = eventHomeBlockDisplay(event, dismissed);
-  if (display === 'hidden') return null;
-  const collapsed = display === 'collapsed';
+  const collapsed = eventHomeBlockDisplay(event, dismissed) === 'collapsed';
   // Event cosmetics off: a scored event's block (Hat Turf's) goes entirely, with no space held for it.
   if (!showEventCosmetics)
     return (
@@ -41,12 +39,8 @@ export function EventHomeBlock({ showAds, ...props }: Props) {
         event={event}
         metadata={props.metadata}
         collapsed={collapsed}
-        onClose={() =>
-          collapsed
-            ? dismiss(eventHomeBlockDismissId(event), eventHomeBlockCollapseId(event))
-            : dismiss(eventHomeBlockCollapseId(event))
-        }
-        onExpand={() => restore(eventHomeBlockCollapseId(event))}
+        onCollapse={() => dismiss(eventHomeBlockCollapseId(event))}
+        onExpand={() => restore(...eventHomeBlockCollapsedIds(event))}
       />
     </HomeBlockWrapper>
   );
@@ -61,7 +55,7 @@ function EventHomeBlockBody({
   event: string;
   metadata: HomeBlockMetaSchema;
   collapsed: boolean;
-  onClose: () => void;
+  onCollapse: () => void;
   onExpand: () => void;
 }) {
   const { ref, inView } = useInView();

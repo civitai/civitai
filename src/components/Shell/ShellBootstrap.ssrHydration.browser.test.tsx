@@ -204,7 +204,7 @@ const JARS: [string, string[], Record<string, string>][] = [
   [
     'consent rejected, hidden content shown, a referral',
     ['civitai-consent=rejected', 'disableHidden=false', 'ref_code=abc', 'ref_landing_page=%2Fx'],
-    { 'civitai:adengine': 'staging' },
+    {},
   ],
   [
     'consent accepted, a colour scheme, an apps-rail cookie',

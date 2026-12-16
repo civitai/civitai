@@ -1,8 +1,8 @@
 import { sql, type Kysely, type Transaction } from 'kysely';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { DAILY, dailyGoldCapFor, goldWithinCap, streakBonusGold } from './config';
-import { dayLabel, dayStart, nextDayStart, utcDay, type Day } from './days';
+import { DAILY, dailyGoldCapFor, goldWithinCap, shieldCapFor, streakBonusGold } from './config';
+import { addDays, dayLabel, dayStart, nextDayStart, utcDay, type Day } from './days';
 import {
   advanceStreak,
   grantWeeklyShield,
@@ -99,14 +99,69 @@ export async function ensureKeeper(trx: Executor, playerId: number, today: Day) 
     .execute();
 }
 
+/**
+ * Shields after the week's grant, under the KnightsPlayer row lock. Lock the player's NewOrderPlayer row first, as the
+ * vote path does. Persist with `saveShields`.
+ */
+export async function lockShields(
+  trx: Executor,
+  { playerId, rank, now }: { playerId: number; rank: string; now: Date }
+): Promise<StreakState> {
+  const today = utcDay(now);
+  await ensureKeeper(trx, playerId, today);
+  const stored = (await readKeeper(trx, playerId, true)) ?? newPlayerState(today);
+  return grantWeeklyShield(stored, today, shieldCapFor(rank));
+}
+
+/** Shields held now, after the week's grant. No lock. */
+export async function heldShields(
+  db: Executor,
+  { playerId, rank, now }: { playerId: number; rank: string; now: Date }
+): Promise<number> {
+  const today = utcDay(now);
+  const stored = (await readKeeper(db, playerId)) ?? newPlayerState(today);
+  return grantWeeklyShield(stored, today, shieldCapFor(rank)).shields;
+}
+
+export async function saveShields(trx: Executor, playerId: number, state: StreakState) {
+  await trx
+    .updateTable('KnightsPlayer')
+    .set({ shields: state.shields, shieldWeek: dateOf(state.shieldWeek) })
+    .where('playerId', '=', playerId)
+    .execute();
+}
+
+/** Adds one bought shield; false at the rank's cap. */
+export async function grantShield(
+  trx: Executor,
+  player: { playerId: number; rank: string; now: Date }
+): Promise<boolean> {
+  const state = await lockShields(trx, player);
+  if (state.shields >= shieldCapFor(player.rank)) return false;
+  await saveShields(trx, player.playerId, { ...state, shields: state.shields + 1 });
+  return true;
+}
+
+/** Spends one shield to block a failed skill check's smite. False when none is held. */
+export async function spendShield(
+  trx: Executor,
+  player: { playerId: number; rank: string; now: Date }
+): Promise<boolean> {
+  const state = await lockShields(trx, player);
+  if (state.shields <= 0) return false;
+  await saveShields(trx, player.playerId, { ...state, shields: state.shields - 1 });
+  return true;
+}
+
 async function completeWatch(
   trx: Executor,
   playerId: number,
   today: Day,
-  startAt: Date
+  startAt: Date,
+  rank: string
 ): Promise<number> {
   const before = (await readStreakState(trx, playerId, startAt, true)) ?? newPlayerState(today);
-  const { shieldUsed: _spent, ...after } = advanceStreak(before, today);
+  const { shieldUsed: _spent, ...after } = advanceStreak(before, today, shieldCapFor(rank));
   await trx
     .updateTable('KnightsPlayer')
     .set({
@@ -159,7 +214,7 @@ export async function recordVoteDay(
   const recorded = goldWithinCap(dailyGoldCapFor(rank, level), row.goldRecorded, gold);
   const votes = (await votesSinceMidDayReset(trx, playerId, today, startAt)) ?? row.votes + 1;
   const watchCompleted = !watchStands(row.watchCompletedAt, startAt) && votes >= DAILY.watchSize;
-  const bonus = watchCompleted ? await completeWatch(trx, playerId, today, startAt) : 0;
+  const bonus = watchCompleted ? await completeWatch(trx, playerId, today, startAt, rank) : 0;
 
   await trx
     .updateTable('KnightsPlayerDay')
@@ -186,11 +241,23 @@ export type DailyStatus = {
   maxShields: number;
   /** Missing today would still leave the streak alive, because a shield will cover it. */
   shieldCoversToday: boolean;
+  /** Today's Watch kept the streak through a missed yesterday, so a shield was spent on it. */
+  shieldKeptStreak: boolean;
   /** Paid when today's Watch completes; what was paid once it has. */
   bonusGold: number;
   /** Names today's Watch in this career: a new day or a career reset starts a new one. */
   watch: string;
 };
+
+async function watchedOn(db: Executor, playerId: number, day: Day, startAt: Date) {
+  const row = await db
+    .selectFrom('KnightsPlayerDay')
+    .select('watchCompletedAt')
+    .where('playerId', '=', playerId)
+    .where('day', '=', dateOf(day))
+    .executeTakeFirst();
+  return watchStands(row?.watchCompletedAt ?? null, startAt);
+}
 
 export async function getDailyStatus(
   db: Executor,
@@ -209,9 +276,14 @@ export async function getDailyStatus(
     votesSinceMidDayReset(db, playerId, today, startAt),
   ]);
   const state = stored ?? newPlayerState(today);
+  const cap = shieldCapFor(rank);
   const watchDone = watchStands(row?.watchCompletedAt ?? null, startAt);
   const goldCap = dailyGoldCapFor(rank, level);
   const goldRecorded = row?.goldRecorded ?? 0;
+  const streak = liveStreak(state, today, cap);
+  // Derived, not stored: a streak of 2+ with no Watch yesterday means a shield covered the gap.
+  const shieldKeptStreak =
+    watchDone && streak >= 2 && !(await watchedOn(db, playerId, addDays(today, -1), startAt));
 
   return {
     votes: sinceReset ?? row?.votes ?? 0,
@@ -220,12 +292,13 @@ export async function getDailyStatus(
     goldRecorded,
     goldCap,
     capReached: goldCap > 0 && goldRecorded >= goldCap,
-    streak: liveStreak(state, today),
-    shields: grantWeeklyShield(state, today).shields,
-    maxShields: DAILY.maxShields,
-    shieldCoversToday: shieldCoversToday(state, today),
+    streak,
+    shields: grantWeeklyShield(state, today, cap).shields,
+    maxShields: cap,
+    shieldCoversToday: shieldCoversToday(state, today, cap),
+    shieldKeptStreak,
     bonusGold:
-      watchDone && row ? row.bonusGold : streakBonusGold(advanceStreak(state, today).streak),
+      watchDone && row ? row.bonusGold : streakBonusGold(advanceStreak(state, today, cap).streak),
     watch: `${today}:${startAt.toISOString()}`,
   };
 }

@@ -315,7 +315,9 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
       ...(isPolyGenRemix ? { ecosystem: model3dEcosystem } : {}),
       workflow: resolvedWorkflow,
       model: split.model,
-      upscaler: split.upscaler,
+      // Spread, not `upscaler: split.upscaler`: a source without one would overwrite the
+      // kept pick with undefined.
+      ...(split.upscaler && { upscaler: split.upscaler }),
       resources: split.resources,
       vae: split.vae,
     };

@@ -1,0 +1,43 @@
+{
+  "description": "imageCount is null unless every dataset has a count",
+  "input": {
+    "ss_tag_frequency": {
+      "a": {
+        "blue sky": 1
+      },
+      "b": {
+        "blue sky": 1
+      }
+    },
+    "ss_dataset_dirs": {
+      "a": {
+        "n_repeats": 1,
+        "img_count": 4
+      }
+    }
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "a",
+        "imageCount": 4,
+        "tagCount": 1
+      },
+      {
+        "name": "b",
+        "imageCount": null,
+        "tagCount": 1
+      }
+    ],
+    "tags": [
+      {
+        "tag": "blue sky",
+        "count": 2
+      }
+    ],
+    "distinctTags": 1,
+    "truncated": false
+  }
+}

@@ -431,6 +431,18 @@ describe('"KnightsImageGate" on a file another image row shares', () => {
     }
   });
 
+  it('keeps an image out of the skill checks when its file has the pHash of an image listed on a CsamReport', async () => {
+    await seedImage(pg, 2);
+    await seedImage(pg, 4);
+    await pg.query(`UPDATE "Image" SET "pHash"=55 WHERE id IN (2, 4)`);
+    await pg.query(
+      `INSERT INTO "CsamReport" ("images") VALUES (jsonb_build_array(jsonb_build_object('id',4)))`
+    );
+    const view = await fromView([2]);
+    expect(view.get(2)).toMatchObject({ skillCheckEligible: false, skillCheckLasting: false });
+    expect(view).toEqual(await fromTables([2]));
+  });
+
   it('keeps serving an image whose file a clean row shares, or whose held neighbour is on another file', async () => {
     await seedSharedFile(async () => undefined);
     await seedImage(pg, 4);
@@ -650,6 +662,14 @@ describe('"KnightsImageGate" on an image whose post, model or owner is held', ()
           [id]
         ),
     ],
+    [
+      "its post carrying a hold's takedown entry under another takedown's reason",
+      (id) =>
+        pg.query(
+          `UPDATE "Post" SET metadata='{"unpublishedReason":"other","takedown":{"manual":{},"hold:9":{}}}' WHERE id=$1`,
+          [id]
+        ),
+    ],
     ['its model unpublished as mature-underage', (id) => onModel(id, 'Model', 'mature-underage')],
     [
       'its version unpublished as photo-real-underage',
@@ -686,6 +706,14 @@ describe('"KnightsImageGate" on an image whose post, model or owner is held', ()
       'its post unpublished for another reason',
       (id) =>
         pg.query(`UPDATE "Post" SET metadata='{"unpublishedReason":"other"}' WHERE id=$1`, [id]),
+    ],
+    [
+      "its post carrying only another takedown's entry",
+      (id) =>
+        pg.query(
+          `UPDATE "Post" SET metadata='{"unpublishedReason":"other","takedown":{"manual":{}}}' WHERE id=$1`,
+          [id]
+        ),
     ],
     ['its model unpublished for another reason', (id) => onModel(id, 'Model', 'other')],
     ['a dismissed CSAM hold on its post', (id) => hold('Post', id, 'Dismissed')],

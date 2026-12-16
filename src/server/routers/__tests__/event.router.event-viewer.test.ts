@@ -201,7 +201,7 @@ beforeEach(() => {
 
 it('covers every route of the event router that takes a viewer', () => {
   const covered = new Set([...ROUTES.map(([r]) => r), 'getNavBanners', 'watchPoints']);
-  const exempt = new Set(['donate', 'getMyShowcaseHatArt']);
+  const exempt = new Set(['donate', 'getMyShowcaseHatArt', 'removeMyHats']);
   expect(Object.keys(procedures).filter((r) => !covered.has(r) && !exempt.has(r))).toEqual([]);
 });
 

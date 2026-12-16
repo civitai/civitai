@@ -19,6 +19,7 @@ import { bountyNsfwFlagLevel } from '~/server/services/bounty-rated-level';
 import { upsertBountyEntryInputSchema } from '~/server/schema/bounty-entry.schema';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 const {
   mockAssert,
@@ -1352,6 +1353,7 @@ describe("bounty entry images and the owner's view, against the real image query
       INSERT INTO "ImageConnection" VALUES (${CLEAN}, 3, 'BountyEntry'), (${HELD}, 3, 'BountyEntry'),
         (${UNSCANNED}, 3, 'BountyEntry'), (${IN_REVIEW}, 3, 'BountyEntry');
     `);
+    await applyCsamReportListing((sql) => pg.exec(sql));
   });
   afterAll(() => pg.close());
 
@@ -1390,15 +1392,17 @@ describe("bounty entry images and the owner's view, against the real image query
     // Decision (civitai/civitai#11120): an owner learns only that their image is held, never which
     // hold or which rule; a reduced-scope key reads as a non-moderator.
     it('tells the uploader only that an image is held, with no rule or reason', async () => {
-      const image = await held(session);
+      const image = (await images(session)).find((i) => i.id === IN_REVIEW);
       expect(image?.needsReview).toBe('review');
-      expect(image?.metadata).toEqual({ size: 10 });
       expect(JSON.stringify(await images(session))).not.toMatch(/csam/i);
     });
-    it('gives a moderator the hold and the rule that matched', async () => {
-      const image = await held(moderatorSession);
-      expect(image?.needsReview).toBe('csam');
-      expect(image?.metadata).toMatchObject({ ruleId: 12, ruleReason: 'CSAM hash match' });
+    // Decision: a csam hold is never shown to its own uploader, unlike every other hold.
+    it('never lists a csam-held image to its uploader', async () => {
+      expect(await held(session)).toBeUndefined();
+    });
+    it('never lists a csam-held image to a moderator on a session', async () => {
+      expect(await held(moderatorSession)).toBeUndefined();
+      expect(await imageIds(moderatorSession)).toEqual([CLEAN, UNSCANNED, IN_REVIEW]);
     });
     it('lists a moderator on a MediaRead-scoped key only what another signed-in user sees', async () => {
       const scopedModerator = {
@@ -1408,8 +1412,8 @@ describe("bounty entry images and the owner's view, against the real image query
       expect(await imageIds(scopedModerator)).toEqual([CLEAN]);
       expect(await held(scopedModerator)).toBeUndefined();
     });
-    it('shows the held, unscanned and in-review images to their uploader on a session', async () => {
-      expect(await imageIds(session)).toEqual([CLEAN, HELD, UNSCANNED, IN_REVIEW]);
+    it('shows the unscanned and in-review images to their uploader on a session', async () => {
+      expect(await imageIds(session)).toEqual([CLEAN, UNSCANNED, IN_REVIEW]);
     });
     it('keeps them from their uploader on a MediaRead-scoped key', async () => {
       expect(await imageIds(scopedKey)).toEqual([CLEAN]);
@@ -1456,6 +1460,7 @@ describe('who the bounty reads serve a report-listed image', () => {
       INSERT INTO "ImageConnection" VALUES (${CLEAN}, 9, 'Bounty'), (${LISTED}, 9, 'Bounty');
       INSERT INTO "CsamReport" ("userId", images) VALUES (${UPLOADER}, '[${LISTED}]');
     `);
+    await applyCsamReportListing((sql) => pg.exec(sql));
   });
   afterAll(() => pg.close());
 
@@ -1797,4 +1802,47 @@ describe("bounty image reads give a scoped key no owner's view", () => {
       expect(askedAs(mock)).toBe(OWNER);
     }
   );
+});
+
+// `generationDataRequiresLogin`: while it is on, a signed-out viewer gets the bounty's images
+// without `meta` (prompt, settings), so the carousel shows no prompt popover. Off, or signed in,
+// unchanged.
+// Access policy: civitai/civitai#11617 (generationDataRequiresLogin)
+describe('bounty images and generationDataRequiresLogin', () => {
+  const META = { prompt: 'a lighthouse at dusk', seed: 42 };
+  const publicBounty = {
+    id: 9,
+    name: 'B',
+    availability: 'Public',
+    poi: false,
+    user: { id: 5 },
+    details: null,
+    tags: [],
+    meta: {},
+  };
+  const metaOf = async (user: object | undefined, flagOn: boolean) => {
+    dbMock.dbRead.bounty.findUnique.mockResolvedValue(publicBounty);
+    mockAssert.mockResolvedValue(undefined);
+    mockBountyImages.mockResolvedValue([
+      { id: 10, entityId: 0, nsfwLevel: NsfwLevel.PG, tags: [], meta: { ...META } },
+    ]);
+    const ctx = {
+      user,
+      features: { canViewNsfw: true, ...(flagOn ? { generationDataRequiresLogin: true } : {}) },
+      req: { headers: { host: 'example.test' } },
+    };
+    const { images } = await getBountyHandler({ input: { id: 9 }, ctx: ctx as never });
+    return images.map((image) => image.meta);
+  };
+
+  it('ON, signed out: no meta', async () => {
+    expect(await metaOf(undefined, true)).toEqual([null]);
+  });
+
+  it.each([
+    ['OFF, signed out', undefined, false],
+    ['ON, signed in', { id: 6 }, true],
+  ] as const)('%s: unchanged', async (_l, user, flagOn) => {
+    expect(await metaOf(user, flagOn)).toEqual([META]);
+  });
 });

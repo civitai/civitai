@@ -86,6 +86,14 @@ describe('requestAttachment', () => {
     expect(h.request).toHaveBeenCalledTimes(1);
   });
 
+  // The bucket the procedure counted in before it had a registry entry: another key would reset
+  // every user's window at deploy.
+  it('counts in the bucket it always has', () => {
+    expect(serviceDealAttachmentRateLimits.bucketKey).toBe(
+      'creatorServiceDealFile:requestAttachment'
+    );
+  });
+
   it('does not reach the service once the limit refuses', async () => {
     h.refuse = true;
     await expect(caller().requestAttachment(input)).rejects.toMatchObject({

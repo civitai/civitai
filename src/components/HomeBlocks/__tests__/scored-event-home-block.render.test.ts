@@ -195,7 +195,7 @@ const unplaced = (n: number) => ({ ...placed(n, 0), placedOn: null });
 
 let root: ReturnType<typeof createRoot> | undefined;
 let host: HTMLElement | undefined;
-const onClose = vi.fn();
+const onCollapse = vi.fn();
 const onExpand = vi.fn();
 beforeEach(() => {
   h.user = null;
@@ -216,7 +216,7 @@ beforeEach(() => {
   vi.mocked(setCookie).mockClear();
   h.join.mockClear();
   h.trigger.mockClear();
-  onClose.mockClear();
+  onCollapse.mockClear();
   onExpand.mockClear();
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
@@ -240,7 +240,7 @@ const block = (collapsed = false, eventData = data) =>
       event: 'birthday2026',
       data: eventData,
       collapsed,
-      onClose,
+      onCollapse,
       onExpand,
     })
   );
@@ -574,7 +574,7 @@ describe('ended, still settling', () => {
 });
 
 describe('collapsed', () => {
-  it('is one line with Show and a close', () => {
+  it('is one line with Show, and no close', () => {
     joinAs('Pink');
     h.hats = [placed(1, 512)];
     const el = block(true);
@@ -584,8 +584,7 @@ describe('collapsed', () => {
     );
     act(() => button(el, 'Show')!.click());
     expect(onExpand).toHaveBeenCalledTimes(1);
-    act(() => el.querySelector<HTMLButtonElement>('button[aria-label="Hide this event"]')!.click());
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(el.querySelectorAll('button')).toHaveLength(1);
   });
 });
 
@@ -631,17 +630,29 @@ describe('the Event home block row', () => {
     el = row();
     expect(bar(el)).not.toBeNull();
     act(() => root?.unmount());
-    h.dismissed = ['home:event:birthday2026:collapsed', 'home:event:birthday2026'];
-    el = row();
-    expect(full(el)).toBeNull();
-    expect(bar(el)).toBeNull();
+    // What the bar's old close wrote, alone or beside the collapse: the bar, never nothing.
+    for (const dismissed of [
+      ['home:event:birthday2026'],
+      ['home:event:birthday2026:collapsed', 'home:event:birthday2026'],
+    ]) {
+      act(() => root?.unmount());
+      h.dismissed = dismissed;
+      el = row();
+      expect(full(el)).toBeNull();
+      expect(bar(el)).not.toBeNull();
+    }
   });
 
   // Must stay last: the dismissed store it writes is module scope.
-  it('the first close collapses it, Show brings it back, and the bar close hides it', () => {
-    h.dismissed = ['event:birthday2026', 'home:event:other'];
+  it('its close collapses it and Show brings it back, clearing the old hide entry too', () => {
+    // The bar's old close wrote the hide entry; Show must clear it or the bar never opens.
+    h.dismissed = ['event:birthday2026', 'home:event:other', 'home:event:birthday2026'];
     const saved = () => JSON.parse(vi.mocked(setCookie).mock.calls.at(-1)![1] as string);
     const el = row();
+    expect(bar(el)).not.toBeNull();
+    act(() => button(el, 'Show')!.click());
+    expect(full(el)).not.toBeNull();
+    expect(saved()).toEqual(['event:birthday2026', 'home:event:other']);
     const collapse = () =>
       el.querySelector<HTMLButtonElement>('button[aria-label="Collapse this event"]')!.click();
     act(collapse);
@@ -655,12 +666,6 @@ describe('the Event home block row', () => {
     act(() => button(el, 'Show')!.click());
     expect(full(el)).not.toBeNull();
     expect(saved()).toEqual(['event:birthday2026', 'home:event:other']);
-    act(collapse);
-    act(() => el.querySelector<HTMLButtonElement>('button[aria-label="Hide this event"]')!.click());
-    expect(full(el)).toBeNull();
-    expect(bar(el)).toBeNull();
-    // The hide replaces the collapse entry: one item holds one of the cookie's capped slots.
-    expect(saved()).toEqual(['event:birthday2026', 'home:event:other', 'home:event:birthday2026']);
     expect(vi.mocked(setCookie).mock.calls.at(-1)![0]).toBe('nav-banners-dismissed');
   });
 });

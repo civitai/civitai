@@ -168,6 +168,7 @@ const caller = (
   isGreenDomain: false,
   isApiCaller: false,
   ownerView: true,
+  moderatorView: !!user.isModerator,
   ...over,
 });
 
@@ -357,6 +358,18 @@ describe('a menu app run → graph input', () => {
       nonce: 'nonce-0005',
       caller: caller({}, { isModerator: true }),
     });
+    expect(h.generateFromGraph).toHaveBeenCalledTimes(1);
+
+    // A moderator whose credential gives no moderator view (a scoped key) is refused like anyone.
+    await expect(
+      startRun({
+        quote: 30,
+        slug: 'make-it-real',
+        imageId: 5,
+        nonce: 'nonce-0006',
+        caller: caller({ moderatorView: false }, { isModerator: true }),
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(h.generateFromGraph).toHaveBeenCalledTimes(1);
   });
 
@@ -672,6 +685,17 @@ describe('team remix', () => {
     await expect(quoteTeam(31)).resolves.toBeNull();
     expect(h.generateFromGraph).not.toHaveBeenCalled();
     expect(h.whatIfFromGraph).not.toHaveBeenCalled();
+  });
+
+  it("quotes a moderator a hidden image's team remix only with the moderator view", async () => {
+    addImage(39, { ownerId: OWNER, hidden: true });
+    sameTeam('Green');
+    const quoteAs = (moderatorView: boolean) => {
+      const { token: _token, ...rest } = caller({ moderatorView }, { isModerator: true });
+      return quoteTeamRemix({ imageId: 39, caller: rest, getToken: vi.fn(async () => 'token') });
+    };
+    await expect(quoteAs(true)).resolves.not.toBeNull();
+    await expect(quoteAs(false)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it("offers and runs nothing once today's free team submits are spent", async () => {

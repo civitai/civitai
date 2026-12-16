@@ -26,6 +26,7 @@ import {
 import { canOwnerEditListing, getOwnerEditHref } from '~/components/Apps/appListingCardView';
 import { listingEditHref } from '~/components/Apps/appListingEditorTabs';
 import { ListingTakedownModal } from '~/components/Apps/ListingTakedownModal';
+import { WorkOnAppMenuItem } from '~/components/Apps/WorkOnAppAction';
 import { ListingVisibilityMenuModal } from '~/components/Apps/ListingVisibilityMenuModal';
 import { MessageAppOwnerModal } from '~/components/Apps/MessageAppOwnerModal';
 import { ModListingVisibilityModal } from '~/components/Apps/ModListingVisibilityModal';
@@ -393,6 +394,12 @@ export function AppListingActionsMenu({
                 Edit
               </Menu.Item>
             )}
+            {/* "Work on this app" — the team's own code in App Assistant. Reads the
+                server's answer only while this dropdown is open (Mantine mounts it then);
+                renders nothing for anyone outside the team. */}
+            {listing.kind === 'onsite' && (
+              <WorkOnAppMenuItem listingId={listing.id} slug={listing.slug} />
+            )}
             {/* Owner "Visibility" — opens the per-listing level picker. Its inputs are
                 fetched when clicked; see `ListingVisibilityMenuModal`. */}
             {showOwnerVisibility && (
@@ -528,7 +535,9 @@ export function AppListingActionsMenu({
               onClose={reviewModal.close}
             />
           )}
-          {canReport && <ReportListingModal appListingId={listing.id} {...report.modalProps} />}
+          {canReport && (
+            <ReportListingModal input={{ appListingId: listing.id }} {...report.modalProps} />
+          )}
           {/* `MessageAppOwnerModal` is REUSED, not forked: it names no recipient by
               design (the owner is resolved server-side, and for an on-site listing
               that resolution can disagree with the listing's own `userId` column). */}
@@ -561,7 +570,13 @@ export function AppListingActionsMenu({
             <ModListingVisibilityModal
               target={
                 modVisibilityOpened
-                  ? { id: listing.id, slug: listing.slug, status: modStatus }
+                  ? {
+                      id: listing.id,
+                      slug: listing.slug,
+                      status: modStatus,
+                      // The typed kind (`kindData`), not the DTO's plain-string `kind`.
+                      kind: listing.kindData.kind,
+                    }
                   : null
               }
               onClose={modVisibilityModal.close}

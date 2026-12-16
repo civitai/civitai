@@ -136,8 +136,18 @@ const LEDGER: Record<string, { count: number; why: string }> = {
   // Refresh-family revoke (Refresh + Access) and the offline-decline Refresh delete: OAuth rows.
   'apps/auth/src/lib/server/oauth/offline-grant.ts': { count: 3, why: NOT_CACHED },
   'apps/auth/src/routes/api/auth/oauth/revoke/+server.ts': { count: 2, why: NOT_CACHED },
+  // Removes the runner grant's own access tokens for that user and client once expired.
+  'apps/auth/src/lib/server/oauth/runner-grant.ts': { count: 1, why: NOT_CACHED },
   'apps/auth/src/lib/server/oauth/worker-grant.ts': { count: 2, why: WORKER_ONLY },
   'apps/auth/src/lib/server/oauth/worker-admin.ts': { count: 1, why: WORKER_ONLY },
+  // A copy of training-studio's mint below.
+  'apps/quant-studio/src/lib/server/orchestrator-token.ts': {
+    count: 3,
+    why:
+      'insert, and a delete of its own system keys within 30 s of expiry; a cached entry never ' +
+      'outlives expiresAt. The update expires a key it just inserted and never returned, so no ' +
+      'bearer request can have cached it.',
+  },
   'apps/training-studio/src/lib/server/orchestrator-token.ts': {
     count: 3,
     why:

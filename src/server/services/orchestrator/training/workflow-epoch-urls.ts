@@ -104,6 +104,12 @@ function runsTraining(value: unknown, depth = 0): boolean {
  * `repeat`) or is one of its runs, or reads from such a step directly or through others, loses its
  * input, output and metadata, as does a step reading a step the workflow does not name.
  */
+/** Whether a workflow trains, or runs a training step, so its steps can name epoch weights. */
+export const trainsWeights = (workflow: Workflow) =>
+  ((workflow?.steps ?? []) as TrainingStep[]).some(
+    (step) => isTrainingStep(step) || runsTraining(step.input)
+  );
+
 export function withoutTrainingWeightHandles<W extends Workflow>(
   workflow: W,
   { isModerator }: { isModerator?: boolean }

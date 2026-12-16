@@ -15,7 +15,13 @@ import type { GenerationResourceValue } from '~/shared/types/generation.types';
 import { useGenerationPanelStore } from '~/store/generation-panel.store';
 import { useMobileGeneratorStore } from '~/store/mobile-generator.store';
 import { remixStore } from '~/store/remix.store';
-import { trpcVanilla } from '~/utils/trpc';
+import { isAuthedBrowser, trpcVanilla } from '~/utils/trpc';
+import { openLoginHere } from '~/components/Login/requireLogin';
+import { isGenerationDataRequiresLogin } from '~/store/generation-data-login-flag';
+import {
+  generationDataSignInRequired,
+  isMediaGenerationDataType,
+} from '~/shared/utils/generation-data-access';
 
 // =============================================================================
 // Constants
@@ -250,6 +256,15 @@ export async function withExternalFetch<T>(
   }
 }
 
+/** True while `generationDataRequiresLogin` is on and this browser is signed out, for an image or video. */
+export function mediaGenerationDataNeedsSignIn(type: string) {
+  if (!isGenerationDataRequiresLogin() || !isMediaGenerationDataType(type)) return false;
+  return generationDataSignInRequired({
+    signedIn: isAuthedBrowser(),
+    features: { generationDataRequiresLogin: true },
+  });
+}
+
 export function fetchGenerationData(input: GetGenerationDataInput): Promise<GenerationData> {
   const key = buildGenerationDataKey(input);
 
@@ -282,6 +297,10 @@ export const useGenerationGraphStore = create<GenerationGraphState>()(
       openSequence: 0,
 
       open: async (input, options) => {
+        if (input && mediaGenerationDataNeedsSignIn(input.type)) {
+          openLoginHere('image-gen');
+          return;
+        }
         const preserveEntryAction = options?.preserveEntryAction === true;
         // Increment sequence synchronously so any subsequent open() — even
         // one that runs before this function's first await — supersedes us.

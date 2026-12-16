@@ -62,6 +62,11 @@ describe('noticeTone', () => {
     expect(noticeTone([{ consequence: 'smite' }])).toBe('alarm');
     expect(noticeTone([])).toBe('alarm');
   });
+
+  it('is calm for a smite a shield blocked, which cost no heart, unless a warning or smite shares the toast', () => {
+    expect(noticeTone([{ consequence: 'shielded' }, { consequence: 'close' }])).toBe('calm');
+    expect(noticeTone([{ consequence: 'shielded' }, { consequence: 'smite' }])).toBe('alarm');
+  });
 });
 
 describe('watchStrip', () => {

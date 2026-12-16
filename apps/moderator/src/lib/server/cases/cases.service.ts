@@ -3,6 +3,7 @@ import { moderatorDbStatus, storeUnavailableMessage } from '$lib/moderator-db-st
 import { logAxiomError } from '../axiom';
 import { getSysRedis } from '../redis';
 import { exportState, exportUnsent } from './backlog-import';
+import { decisionAtSql, partyNotifiedSql } from './case-decide';
 import { pauseSends } from './brake';
 import { acquireRunLock, releaseRunLock, renewRunLock, runLockKey } from './run-lock';
 import { casesDb, noticesOfBatch, type CasesDb } from './cases.db';
@@ -10,7 +11,7 @@ import { readPiiLockdown, type PiiLockdown } from './pii-lockdown';
 import { defaultSendDeps, sendBatch } from './send-notice';
 
 const LOCKDOWN_MESSAGES: Record<Exclude<PiiLockdown, 'ok'>, string> = {
-  open: 'The read-only database role can reach case data (run the read-back in apps/moderator/cases/schema.sql). Case data stays hidden and imports stay off until an infra owner closes it.',
+  open: 'The read-only or Legal database role can reach more case data than it should, or a case table is missing (run the read-backs in apps/moderator/cases/schema.sql; a missing table means the file needs re-running). Case data stays hidden and imports stay off until it is fixed.',
   'no-role':
     'The read-only database role does not exist yet, so the access check cannot pass. Case data stays hidden and imports stay off until it is created and cases/schema.sql is re-run.',
 };
@@ -71,6 +72,9 @@ export async function listFiledCases({
       'c.due_at as dueAt',
       'c.minor_flag as minor',
       'c.is_test as isTest',
+      'c.decision',
+      decisionAtSql(sql.ref('c.id')).as('decidedAt'),
+      partyNotifiedSql(sql.ref('c.id')).as('partyNotified'),
       sql<
         string | null
       >`(SELECT n.status FROM case_notice n WHERE n.case_id = c.id ORDER BY n.id DESC LIMIT 1)`.as(

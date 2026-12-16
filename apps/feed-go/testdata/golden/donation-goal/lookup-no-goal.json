@@ -1,0 +1,68 @@
+{
+  "name": "lookup-no-goal",
+  "now": "2026-12-04T10:00:00.000Z",
+  "viewer": {
+    "id": 7001
+  },
+  "request": {
+    "input": "{\"json\":{\"id\":506}}"
+  },
+  "redis": {
+    "packed:caches:paid-access:ModelVersion:506": {
+      "value": {
+        "entityId": 506,
+        "notFound": true,
+        "cachedAt": {
+          "$date": "2026-12-04T09:30:00.000Z"
+        }
+      },
+      "packed": "3gADqGVudGl0eUlkzQH6qG5vdEZvdW5kw6hjYWNoZWRBdNb/axKIGA=="
+    }
+  },
+  "rows": {
+    "visibility": {
+      "id": 506,
+      "status": "Published",
+      "publishedAt": "2026-11-20T00:00:00.000Z",
+      "availability": "Public",
+      "model": {
+        "userId": 9106,
+        "status": "Published",
+        "availability": "Public",
+        "poi": false
+      }
+    },
+    "paidAccess": [],
+    "users": []
+  },
+  "expect": {
+    "statements": [
+      {
+        "name": "exists",
+        "client": "kysely",
+        "sql": "select \"ModelVersion\".\"id\" from \"ModelVersion\" where \"ModelVersion\".\"id\" in ($1)",
+        "args": [
+          506
+        ],
+        "rows": [
+          {
+            "id": 506
+          }
+        ]
+      },
+      {
+        "name": "goals",
+        "client": "kysely",
+        "sql": "select \"DonationGoal\".\"id\", \"DonationGoal\".\"goalAmount\", \"DonationGoal\".\"title\", \"DonationGoal\".\"active\", \"DonationGoal\".\"userId\", \"DonationGoal\".\"createdAt\", \"DonationGoal\".\"description\", \"DonationGoal\".\"entityId\" from \"DonationGoal\" where \"DonationGoal\".\"entityType\" = $1 and \"DonationGoal\".\"entityId\" in ($2) and \"DonationGoal\".\"active\" = $3",
+        "args": [
+          "ModelVersion",
+          506,
+          true
+        ],
+        "rows": []
+      }
+    ],
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":null}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[null]\"}}"
+  }
+}

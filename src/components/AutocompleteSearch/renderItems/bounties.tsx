@@ -12,7 +12,6 @@ import { MediaHash } from '~/components/ImageHash/ImageHash';
 import type { SearchIndexDataMap } from '~/components/Search/search.utils2';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { constants } from '~/server/common/constants';
-import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { abbreviateNumber } from '~/utils/number-helpers';
 import styles from './common.module.scss';
@@ -25,9 +24,8 @@ export const BountiesSearchItem = forwardRef<
 
   const { user, images, nsfwLevel, stats } = hit;
   const [image] = images;
-  const alt = truncate((image.meta as ImageMetaProps)?.prompt, {
-    length: constants.altTruncateLength,
-  });
+  // The bounty's name, not the image's prompt: search documents carry no generation data.
+  const alt = truncate(hit.name, { length: constants.altTruncateLength });
 
   const nsfw = !getIsSafeBrowsingLevel(image.nsfwLevel);
 

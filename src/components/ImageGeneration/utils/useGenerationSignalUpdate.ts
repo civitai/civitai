@@ -189,6 +189,8 @@ export function applyStatusUpdates(
         const finished = COMPLETE_STATUSES.includes(item.status);
         // Outside the `!finished` guard on purpose: the orchestrator can set the cap after submit.
         item.nsfwCap = update.nsfwCap ?? item.nsfwCap;
+        // Also outside: a length-priced run is credited its unused quote as it finishes.
+        item.transactions = update.transactions ?? item.transactions;
         if (!finished) {
           item.status = update.status;
           item.downloadPriority = update.downloadPriority;

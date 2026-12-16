@@ -11,6 +11,7 @@ import {
   sampleStickerTrack,
   STICKER_TRACK_EASES,
 } from '~/shared/utils/sticker-track';
+import { DECORATION_HIT_ATTR } from '~/components/EdgeMedia/video-control-strip';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
 
@@ -258,5 +259,19 @@ describe('a keyed sticker plays its keys', () => {
     seek(0.5);
     await expect.poll(hidden).toBe(false);
     expect(opacity()).toBe('opacity(0.5)');
+  });
+});
+
+// Image detail switches the pointer off on `data-decoration-hit` parts that overlap a video's
+// control strip (video-control-strip.ts); a placed sticker without the mark would keep covering them.
+describe('a placed sticker over a video', () => {
+  test('is marked, so the control strip can pass the pointer through', async () => {
+    const { box } = await render(path);
+    expect(box().hasAttribute(DECORATION_HIT_ATTR)).toBe(true);
+  });
+
+  test('a pending sticker is marked too, so its select-by-click box (crowded mode) is click-through in the strip; its approve and decline buttons are unmarked', async () => {
+    const { box } = await render(path, 0, { ...placed, isPending: true, status: 'Pending' });
+    expect(box().hasAttribute(DECORATION_HIT_ATTR)).toBe(true);
   });
 });

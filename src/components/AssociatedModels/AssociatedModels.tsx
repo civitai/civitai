@@ -52,7 +52,7 @@ export function AssociatedModels({
   return (
     <MasonryProvider maxColumnCount={4}>
       <MasonryContainer>
-        <Stack className="py-5">
+        <Stack>
           <Group>
             <Title order={2}>{label}</Title>
             {isOwnerOrModerator && (

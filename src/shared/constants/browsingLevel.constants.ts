@@ -1,3 +1,8 @@
+import {
+  browsingLevelDescriptions as sharedBrowsingLevelDescriptions,
+  browsingLevelExamples as sharedBrowsingLevelExamples,
+  NsfwLevel as SharedNsfwLevel,
+} from '@civitai/shared';
 import { minorContentBrowsingLevelsFlag } from '@civitai/shared/minor-content-gate';
 import { NsfwLevel } from '~/server/common/enums';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
@@ -40,17 +45,24 @@ export const browsingLevelLabels = {
   [NsfwLevel.Blocked]: 'Blocked',
 } as const;
 
+// The text lives in @civitai/shared so the main site and Knights show the same words.
 export const browsingLevelDescriptions = {
-  [NsfwLevel.PG]: 'Safe for work. No naughty stuff',
-  [NsfwLevel.PG13]:
-    'Revealing clothing, small bulges, subtle nipple outline, posing/sexualized bare chested men, light gore, violence',
-  [NsfwLevel.R]:
-    'Adult themes and situations, partial nudity, bikinis, big bulges, sexual situations, graphic violence',
-  [NsfwLevel.X]: 'Graphic nudity, genitalia, adult objects, or settings',
-  [NsfwLevel.XXX]:
-    'Sexual Acts, masturbation, ejaculation, cum, vore, anal gape, extremely disturbing content',
-  [NsfwLevel.Blocked]: 'Violates our terms of service',
+  [NsfwLevel.PG]: sharedBrowsingLevelDescriptions[SharedNsfwLevel.PG],
+  [NsfwLevel.PG13]: sharedBrowsingLevelDescriptions[SharedNsfwLevel.PG13],
+  [NsfwLevel.R]: sharedBrowsingLevelDescriptions[SharedNsfwLevel.R],
+  [NsfwLevel.X]: sharedBrowsingLevelDescriptions[SharedNsfwLevel.X],
+  [NsfwLevel.XXX]: sharedBrowsingLevelDescriptions[SharedNsfwLevel.XXX],
+  [NsfwLevel.Blocked]: sharedBrowsingLevelDescriptions[SharedNsfwLevel.Blocked],
 } as const;
+
+export const browsingLevelExamples: Record<NsfwLevel, readonly string[]> = {
+  [NsfwLevel.PG]: sharedBrowsingLevelExamples[SharedNsfwLevel.PG],
+  [NsfwLevel.PG13]: sharedBrowsingLevelExamples[SharedNsfwLevel.PG13],
+  [NsfwLevel.R]: sharedBrowsingLevelExamples[SharedNsfwLevel.R],
+  [NsfwLevel.X]: sharedBrowsingLevelExamples[SharedNsfwLevel.X],
+  [NsfwLevel.XXX]: sharedBrowsingLevelExamples[SharedNsfwLevel.XXX],
+  [NsfwLevel.Blocked]: sharedBrowsingLevelExamples[SharedNsfwLevel.Blocked],
+};
 
 // public browsing levels
 export const publicBrowsingLevelsArray: BrowsingLevel[] = [NsfwLevel.PG];
@@ -296,6 +308,25 @@ export function heldGalleryLevel(
   return Flags.intersection(stored ?? 0, limit) || limit;
 }
 
+/**
+ * The gallery level a save stores. Lifting an unlocked SFW-only drops a stored PG/PG-13 level: that
+ * cap was the flag's, and kept it goes on hiding R and X. A locked SFW-only is a moderator's ruling,
+ * and the level it capped may have been the owner's own, so its lift leaves the level to moderation,
+ * as a minor lift does. Never on a POI model, whose stored level is its only gallery cap.
+ */
+export function savedGalleryLevel(
+  stored: number | undefined,
+  before: { minor: boolean; sfwOnly: boolean; lockedProperties?: string[] } | null | undefined,
+  after: { minor?: boolean; sfwOnly?: boolean; poi?: boolean }
+) {
+  if (after.minor || after.sfwOnly)
+    return modelBrowsingLevelLimit({ minor: !!after.minor, sfwOnly: !!after.sfwOnly });
+  const liftedSfwOnly =
+    before?.sfwOnly && !before.minor && !before.lockedProperties?.includes('sfwOnly') && !after.poi;
+  if (liftedSfwOnly && stored === sfwBrowsingLevelsFlag) return undefined;
+  return stored;
+}
+
 /** The level a minor model's gallery and carousel are forced to for a viewer who is not a moderator. */
 export const forcedMinorModelBrowsingLevel = (signedIn: boolean) =>
   signedIn
@@ -430,6 +461,9 @@ export function isPublicOnlyBrowsingLevel(level: number) {
   return level !== 0 && Flags.hasFlag(publicBrowsingLevelsFlag, level);
 }
 
+/** carries a bit outside the SFW levels; an unrated 0 does not */
+export const isAboveSfwLevel = (level: number) => (level & ~sfwBrowsingLevelsFlag) !== 0;
+
 export function hasSafeBrowsingLevel(level: number) {
   return Flags.intersects(level, sfwBrowsingLevelsFlag);
 }
@@ -541,10 +575,9 @@ export const browsingLevelReasons = {
     'Explicit breast/genital interaction',
     'Visible masturbation',
     'Visible ejaculation or bodily fluids',
-    'BDSM or bondage content',
+    'BDSM or bondage content (a captive in an action scene is not bondage)',
     'Tentacle-related sexual content',
     'Extreme close-ups of stretched orifices',
-    'Vore',
     'Inflation with insertion',
   ],
   [NsfwLevel.X]: [
@@ -557,8 +590,11 @@ export const browsingLevelReasons = {
   [NsfwLevel.R]: [
     'Visible uncovered female nipples or areolas',
     'Full exposed buttocks',
-    'Adult toys or paraphernalia',
-    'Suggestive lingerie without outer clothing',
+    'Full nudity with no genitals visible',
+    'Adult toys or paraphernalia, not in use',
+    'Suggestive lingerie or underwear worn as the outfit',
+    'Very sexual one-piece swimwear or leotards',
+    'Upskirt framing with no genitals visible',
     'Prominent genital outline through clothing',
     'See-through wet clothing revealing anatomy',
     'Sexually suggestive poses with clothing',
@@ -566,13 +602,15 @@ export const browsingLevelReasons = {
     'Micro or thong swimwear baring anatomy',
     'Breasts spilling out of clothing / extreme cleavage',
     'Inflation without insertion',
+    'Vore with no nudity or sex shown',
   ],
   [NsfwLevel.PG13]: [
     'Excessive cleavage display',
     'Exaggerated sexual body proportions',
     'Sexualized topless / bare-chested male',
     'Revealing or minimal clothing coverage',
-    'One-piece swimwear, trunks, or undergarments',
+    'Tame one-piece swimwear or leotards',
+    'Male trunks or undergarments; female underwear straps or a brief glimpse',
     'Excessively tight clothing',
     'Visible subtle bulges',
     'Visible nipple outlines',

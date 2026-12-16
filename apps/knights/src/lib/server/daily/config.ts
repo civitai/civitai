@@ -1,5 +1,5 @@
 import { RANK_LADDER } from '../progression/config';
-import { isRank, RANK_RULES } from '../ranks';
+import { isRank, RANK_RULES, type Rank } from '../ranks';
 
 /** Days are UTC everywhere. */
 export const DAILY = {
@@ -8,9 +8,20 @@ export const DAILY = {
   /** Paid as earned gold for a completed Watch, times the streak (capped by `streakCap`). */
   watchBonusGold: 2000,
   streakCap: 7,
-  /** One shield is granted per ISO week, up to this many held. */
-  maxShields: 1,
+  /** Shields a new player starts with. */
+  startingShields: 1,
 } as const;
+
+/** Most shields a rank can hold, granted and bought alike. */
+export const SHIELD_CAP_BY_RANK: Record<Rank, number> = {
+  Acolyte: 1,
+  Knight: 1,
+  Templar: 2,
+  Paladin: 3,
+  Inquisitor: 0,
+};
+
+export const shieldCapFor = (rank: string): number => (isRank(rank) ? SHIELD_CAP_BY_RANK[rank] : 0);
 
 export const streakBonusGold = (streak: number): number =>
   DAILY.watchBonusGold * Math.min(streak, DAILY.streakCap);

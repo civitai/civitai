@@ -74,7 +74,7 @@ beforeAll(async () => {
       "updatedAt" timestamp(3), status "ModelStatus", "publishedAt" timestamp(3),
       "trainedWords" text[], "trainingStatus" text, "trainingDetails" jsonb, "baseModel" text,
       "baseModelType" text, description text, "uploadType" text, "usageControl" text,
-      availability text
+      availability text, flags int NOT NULL DEFAULT 0
     );
     CREATE TABLE "RecommendedResource" ("resourceId" int, "sourceId" int, settings jsonb);
     CREATE TABLE "ModelVersionMetric" (
@@ -85,7 +85,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, url text, "sizeKB" float, name text, "overrideName" text, type text,
       visibility text, metadata jsonb, "pickleScanResult" text, "pickleScanMessage" text,
       "virusScanResult" text, "virusScanMessage" text, "scannedAt" timestamp(3),
-      "modelVersionId" int
+      "modelVersionId" int, "deletedAt" timestamp(3)
     );
     CREATE TABLE "ModelFileHash" ("fileId" int, type text, hash text);
 
@@ -155,6 +155,29 @@ describe('GET /api/v1/model-versions/{id} — the raw SQL carries overrideName',
     expect(byId[12].name).toBe('creator-picked.safetensors');
     expect(byId[11].overrideName).toBeNull();
     expect(byId[11].name).not.toBe('creator-picked.safetensors');
+  });
+});
+
+describe('GET /api/v1/model-versions/{id} — a weights-locked version', () => {
+  const setFlags = (flags: number) =>
+    db.query(`UPDATE "ModelVersion" SET flags = $1 WHERE id = $2`, [flags, VERSION_ID]);
+  afterEach(() => setFlags(0));
+
+  it('lists no files and no download url, and does not return the flags', async () => {
+    await db.query(`INSERT INTO "ModelFileHash" VALUES (11, 'SHA256', 'ABCD1234')`);
+    const control = await getVersion();
+    expect(control.body.files).toHaveLength(2);
+    expect(JSON.stringify(control.body)).toContain('ABCD1234');
+
+    await setFlags(128);
+    const { statusCode, body } = await getVersion();
+
+    expect(statusCode).toBe(200);
+    expect(body.files).toEqual([]);
+    expect(body.downloadUrl).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain('ABCD1234');
+    expect(body).not.toHaveProperty('flags');
+    await db.query(`DELETE FROM "ModelFileHash" WHERE "fileId" = 11`);
   });
 });
 

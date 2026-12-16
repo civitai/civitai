@@ -113,10 +113,11 @@ type Site = { isGreen: boolean; viewerId?: number };
 // The cover ids a CsamReport lists, as the report-listed lookup answers them.
 let listedIds: number[] = [];
 const listedLookup = (strings: TemplateStringsArray | Prisma.Sql, values: unknown[]) =>
-  (Array.isArray(strings)
-    ? Prisma.sql(strings as TemplateStringsArray, ...(values as never[])).sql
-    : (strings as Prisma.Sql).sql
-  ).includes('"CsamReport"')
+  /"CsamReport(ListedImage)?"/.test(
+    Array.isArray(strings)
+      ? Prisma.sql(strings as TemplateStringsArray, ...(values as never[])).sql
+      : (strings as Prisma.Sql).sql
+  )
     ? listedIds.map((id) => ({ id }))
     : undefined;
 

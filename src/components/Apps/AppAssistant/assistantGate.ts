@@ -5,28 +5,60 @@ import type {
   ChatToolResult,
 } from '@civitai/components-chat/civitai-chat';
 import {
+  CAPTURE_APP_SCREENSHOTS,
   CREATE_APP,
+  SET_APP_ICON,
   WAKE_APP,
   GENERATE_APP_COVER,
+  PUBLISH_APP_SOURCE,
+  UPDATE_LISTING_TEXT,
   REPORT_READY,
   SET_FEEDBACK_STATUS,
   SET_CHECKLIST,
+  SHOW_LISTING,
   SUBMIT_FOR_REVIEW,
   USE_OPEN_APP,
+  addKeptScreenshots,
+  createShowListingTool,
+  captureOfferedScreenshots,
   createCoverArt,
   createFeedbackTools,
+  createListingMediaTools,
+  makeOfferedIcon,
+  setCroppedIcon,
   createGateCore,
+  createSourcePublishTools,
+  createListingTextTools,
+  listingStatusFrom,
   makeOfferedCover,
   normalizeChecklist,
+  unconfiguredFeedbackSource,
   type AppFeedbackSource,
+  type AssistantListing,
+  type AssistantListingDeps,
+  type CaptureDeps,
   type CoverArtDeps,
   type CoverPressDeps,
+  type IconPressDeps,
+  type ListingMediaDeps,
+  type ResubmitSource,
+  type ScreenshotPressDeps,
 } from '@civitai/app-assistant';
 import { createCoverCards } from '~/components/Apps/AppAssistant/assistantCover';
+import {
+  createIconCards,
+  createScreenshotCards,
+  openAppToCapture,
+} from '~/components/Apps/AppAssistant/assistantListingMedia';
 import type { SetFeedbackStatus } from '~/components/Apps/AppAssistant/assistantFeedback';
 import { createFeedbackStatusCards } from '~/components/Apps/AppAssistant/assistantFeedback';
+import type { SetSourcePublic } from '~/components/Apps/AppAssistant/assistantSourcePublish';
+import { createSourcePublishCards } from '~/components/Apps/AppAssistant/assistantSourcePublish';
+import type { ListingTextCardDeps } from '~/components/Apps/AppAssistant/assistantListingText';
+import { createListingTextCards } from '~/components/Apps/AppAssistant/assistantListingText';
 import type { SubmitCardsDeps } from '~/components/Apps/AppAssistant/assistantSubmit';
 import { createSubmitCards } from '~/components/Apps/AppAssistant/assistantSubmit';
+import { createListingCards } from '~/components/Apps/AppAssistant/assistantListing';
 
 // The gate's rules live in `@civitai/app-assistant`, so the server runner applies the same ones; the
 // page adds what only it can do: the checklist, ready, Submit for review and feedback status cards.
@@ -78,7 +110,13 @@ export function createAssistantGate({
   openApp,
   feedback,
   cover,
+  listingMedia,
+  sourcePublish,
+  listingText,
+  tell,
   onAppChanged,
+  resubmit,
+  listing,
 }: {
   /** The page's own refusal for a call, if any; counted against the per-reply limit like any call. */
   refuse?: (name: string) => string | null;
@@ -97,10 +135,54 @@ export function createAssistantGate({
   feedback?: { source: AppFeedbackSource; setStatus: SetFeedbackStatus };
   /** The store cover: what its offer reads and what its card's press does. Without it, no tool. */
   cover?: { offer: Omit<CoverArtDeps, 'nextId'>; press: CoverPressDeps };
+  /**
+   * The store screenshots and icon: what their offers read, how a screenshot offer is captured, a
+   * cover cropped, and what each card's press does. Without it, no `capture_app_screenshots` or
+   * `set_app_icon`.
+   */
+  listingMedia?: {
+    offer: Omit<ListingMediaDeps, 'nextId'>;
+    capture: CaptureDeps;
+    screenshots: ScreenshotPressDeps;
+    icon: IconPressDeps<File>;
+    cropCover(url: string, focus: number, signal?: AbortSignal): Promise<File>;
+  };
+  /** What a press on a "make the source public" card does. Without it, no `publish_app_source`. */
+  sourcePublish?: { setPublic: SetSourcePublic };
+  /**
+   * What an "update the listing text" card reads and what its press writes (the open app's
+   * block.manifest.json). Without it, no `update_listing_text`.
+   */
+  listingText?: ListingTextCardDeps;
+  /**
+   * Sends a chat message as the user. Once a press on a listing-text, screenshot or icon card did
+   * what it offered, the card says so through it, and App Assistant replies with the next step.
+   */
+  tell?: (text: string) => void;
   /** Told after a call changed the open app's files (`createGateCore`): the source-repo save. */
   onAppChanged?: (app: string) => void;
+  /**
+   * The user's own version of the open app in review, and its block.manifest.json version: a
+   * submit_for_review offer says it replaces that version, bumping a same version first.
+   */
+  resubmit?: ResubmitSource;
+  /**
+   * The open app's store listing (`listing-state.ts`), and each card's re-read (`refresh`, which
+   * makes no draft). Without it, no `show_listing` and no listing gate.
+   */
+  listing?: { deps: AssistantListingDeps; refresh(app: string): Promise<AssistantListing | null> };
 } = {}): AssistantGate {
-  const submitCards = submit ? createSubmitCards(submit) : null;
+  const listingCards = listing
+    ? createListingCards({ refresh: listing.refresh, openApp: () => openApp?.() ?? null, tell })
+    : null;
+  const submitCards = submit
+    ? createSubmitCards({
+        ...submit,
+        ...(listingCards
+          ? { listingCard: listingCards.cardFor, sentListingCard: listingCards.cardForApp }
+          : {}),
+      })
+    : null;
   const feedbackCards = feedback ? createFeedbackStatusCards(feedback) : null;
   let feedbackOffers = 0;
   const feedbackPrefix = Math.random().toString(36).slice(2, 10);
@@ -123,6 +205,77 @@ export function createAssistantGate({
         nextId: () => `${feedbackPrefix}-cover-${++coverOffers}`,
       })[GENERATE_APP_COVER]!
     : null;
+  // Store screenshots and icon: offered by the tools (here or on the runner), done by the cards.
+  let mediaOffers = 0;
+  const screenshotCards = listingMedia
+    ? createScreenshotCards({
+        currentApp: () => openApp?.() ?? null,
+        // Each capture reads the open app's sandbox: one that changed app before or during a
+        // capture is not this offer's app, so what it gave is dropped (a failure line, no image).
+        capture: (offer, signal) => {
+          const stillOpen = () => {
+            if ((openApp?.() ?? null) !== offer.app) throw new Error(openAppToCapture(offer.app));
+          };
+          const { check, responsive } = listingMedia.capture;
+          return captureOfferedScreenshots(
+            {
+              check: async (args, s) => {
+                stillOpen();
+                const got = await check(args, s);
+                stillOpen();
+                return got;
+              },
+              responsive: async (s) => {
+                stillOpen();
+                const yes = await responsive(s);
+                stillOpen();
+                return yes;
+              },
+            },
+            offer,
+            signal
+          );
+        },
+        keep: (offer, kept, signal) =>
+          addKeptScreenshots(listingMedia.screenshots, offer, kept, signal),
+        tell,
+      })
+    : null;
+  const iconCards = listingMedia
+    ? createIconCards({
+        crop: async (offer, signal) => {
+          const file = await listingMedia.cropCover(offer.coverUrl, offer.focus, signal);
+          return { file, url: URL.createObjectURL(file) };
+        },
+        setCropped: (offer, file, signal) => setCroppedIcon(listingMedia.icon, offer, file, signal),
+        make: (offer, signal) => makeOfferedIcon(listingMedia.icon, offer, signal),
+        tell,
+      })
+    : null;
+  const mediaTools = listingMedia
+    ? createListingMediaTools({
+        ...listingMedia.offer,
+        nextId: () => `${feedbackPrefix}-media-${++mediaOffers}`,
+      })
+    : null;
+  let sourceOffers = 0;
+  const sourceCards = sourcePublish ? createSourcePublishCards(sourcePublish) : null;
+  const sourceTool: ChatTool | null = sourcePublish
+    ? createSourcePublishTools({
+        current: () => openApp?.() ?? null,
+        nextId: () => `${feedbackPrefix}-source-${++sourceOffers}`,
+        // Offered only for an approved listing; without a feedback read, civitai's check decides.
+        listingStatus: listingStatusFrom(feedback?.source ?? unconfiguredFeedbackSource),
+      })[PUBLISH_APP_SOURCE]!
+    : null;
+  let listingTextOffers = 0;
+  const listingTextCards = listingText ? createListingTextCards({ ...listingText, tell }) : null;
+  const listingTextTool: ChatTool | null = listingText
+    ? createListingTextTools({
+        current: () => openApp?.() ?? null,
+        nextId: () => `${feedbackPrefix}-listing-text-${++listingTextOffers}`,
+      })[UPDATE_LISTING_TEXT]!
+    : null;
   const core = createGateCore({
     refuse,
     onReply: () => {
@@ -133,11 +286,27 @@ export function createAssistantGate({
     },
     openApp,
     onAppChanged,
+    ...(resubmit ? { resubmit } : {}),
+    ...(listing ? { listing: listing.deps } : {}),
   });
 
   const set_checklist: ChatTool = { ...core.tools[SET_CHECKLIST], render: renderChecklist };
 
-  const report_ready: ChatTool = { ...core.tools[REPORT_READY], render: renderReady };
+  // A passing report_ready made the listing's draft: its card carries the listing it read.
+  const report_ready: ChatTool = {
+    ...core.tools[REPORT_READY],
+    render: listingCards
+      ? (call) => {
+          const card = renderReady(call);
+          const listed = card ? listingCards.render(call) : undefined;
+          if (card && listed) card.append(listed);
+          return card;
+        }
+      : renderReady,
+  };
+  const show_listing: ChatTool | null = listing
+    ? { ...createShowListingTool(listing.deps)[SHOW_LISTING]!, render: listingCards!.render }
+    : null;
   const submit_for_review: ChatTool = {
     ...core.tools[SUBMIT_FOR_REVIEW],
     ...(submitCards ? { render: submitCards.render } : {}),
@@ -150,14 +319,20 @@ export function createAssistantGate({
     beforeToolCall: core.beforeToolCall,
     onToolResult: (result) => {
       core.onToolResult(result);
+      listingCards?.onToolResult(result);
       submitCards?.onToolResult(result, currentApp?.() ?? null);
       feedbackCards?.onToolResult(result);
       coverCards?.onToolResult(result);
+      screenshotCards?.onToolResult(result);
+      iconCards?.onToolResult(result);
+      sourceCards?.onToolResult(result);
+      listingTextCards?.onToolResult(result);
     },
     tools: {
       [SET_CHECKLIST]: set_checklist,
       [REPORT_READY]: report_ready,
       [SUBMIT_FOR_REVIEW]: submit_for_review,
+      ...(show_listing ? { [SHOW_LISTING]: show_listing } : {}),
       ...feedbackTools,
       ...(feedbackCards
         ? {
@@ -169,6 +344,21 @@ export function createAssistantGate({
         : {}),
       ...(coverTool && coverCards
         ? { [GENERATE_APP_COVER]: { ...coverTool, render: coverCards.render } }
+        : {}),
+      ...(sourceTool && sourceCards
+        ? { [PUBLISH_APP_SOURCE]: { ...sourceTool, render: sourceCards.render } }
+        : {}),
+      ...(mediaTools && screenshotCards && iconCards
+        ? {
+            [CAPTURE_APP_SCREENSHOTS]: {
+              ...mediaTools[CAPTURE_APP_SCREENSHOTS]!,
+              render: screenshotCards.render,
+            },
+            [SET_APP_ICON]: { ...mediaTools[SET_APP_ICON]!, render: iconCards.render },
+          }
+        : {}),
+      ...(listingTextTool && listingTextCards
+        ? { [UPDATE_LISTING_TEXT]: { ...listingTextTool, render: listingTextCards.render } }
         : {}),
     },
     restoringChoices: (tools, chatId) => {

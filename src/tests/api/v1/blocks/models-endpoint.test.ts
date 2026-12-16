@@ -31,6 +31,13 @@ const { mockRunModelSearch, mockResolveModelSearchIds, mockCheckRateLimit } = vi
 // current test. Set per-test before invoking the handler.
 const claimsBox: { claims: BlockTokenClaims | undefined } = { claims: undefined };
 
+// As in production: civitai.red is both the blue and the red domain.
+vi.hoisted(() => {
+  vi.stubEnv('SERVER_DOMAIN_GREEN', 'civitai.com');
+  vi.stubEnv('SERVER_DOMAIN_BLUE', 'civitai.red');
+  vi.stubEnv('SERVER_DOMAIN_RED', 'civitai.red');
+});
+
 vi.mock('~/server/services/model-search.service', () => ({
   runModelSearch: mockRunModelSearch,
   resolveModelSearchIds: mockResolveModelSearchIds,
@@ -86,7 +93,8 @@ vi.mock('~/server/utils/pagination-helpers', () => ({
  * DOMAIN clamp reads the domain alone; the viewer-level cases set it.
  */
 function fakeClaims(over: Partial<BlockTokenClaims>): BlockTokenClaims {
-  const viewer = 'viewerBrowsingLevel' in over ? {} : { viewerBrowsingLevel: over.maxBrowsingLevel };
+  const viewer =
+    'viewerBrowsingLevel' in over ? {} : { viewerBrowsingLevel: over.maxBrowsingLevel };
   return {
     iss: 'civitai',
     aud: 'civitai-app-block',
@@ -131,14 +139,14 @@ function fakeRes() {
   return res as NextApiResponse & { statusCode?: number; body?: any };
 }
 
-async function invoke(query: Record<string, unknown>) {
+async function invoke(query: Record<string, unknown>, headers: Record<string, string> = {}) {
   // Import after mocks are registered.
   const mod = await import('~/pages/api/v1/blocks/models');
   const handler = mod.default as (req: NextApiRequest, res: NextApiResponse) => Promise<void>;
   const req = {
     method: 'GET',
     query,
-    headers: {},
+    headers,
     url: '/api/v1/blocks/models',
   } as unknown as NextApiRequest;
   const res = fakeRes();
@@ -568,5 +576,29 @@ describe('/api/v1/blocks/models — modelVersionIds', () => {
   it('absent → no version filter forwarded', async () => {
     await invoke({});
     expect(mockRunModelSearch.mock.calls[0][0].modelVersionIds).toBeUndefined();
+  });
+});
+
+// Files are named under the .com face whenever the token holds the viewer to SFW, whatever the host:
+// the stored .red names must not reach a block the clamp keeps to SFW.
+describe('/api/v1/blocks/models — file-name face follows the clamp', () => {
+  const red = { host: 'civitai.red' };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    regionBox.restricted = false;
+    mockRunModelSearch.mockResolvedValue({ items: [], nextCursor: undefined });
+    mockCheckRateLimit.mockResolvedValue({ allowed: true });
+  });
+
+  it('an SFW-ceiling token on a .red host, unrestricted region, names files under the .com face', async () => {
+    claimsBox.claims = fakeClaims({ maxBrowsingLevel: sfwBrowsingLevelsFlag, domain: 'red' });
+    await invoke({}, red);
+    expect(mockRunModelSearch.mock.calls[0][1].fileShowSfwFace).toBe(true);
+  });
+
+  it('an unclamped token on a .red host names files as the download does (stored face)', async () => {
+    claimsBox.claims = fakeClaims({ maxBrowsingLevel: allBrowsingLevelsFlag, domain: 'red' });
+    await invoke({}, red);
+    expect(mockRunModelSearch.mock.calls[0][1].fileShowSfwFace).toBe(false);
   });
 });

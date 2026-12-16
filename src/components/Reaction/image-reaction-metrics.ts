@@ -29,3 +29,13 @@ export function imageStatsToReactionMetrics(
     tippedAmountCount: stats?.tippedAmountCountAllTime ?? 0,
   };
 }
+
+/** Likes, hearts, laughs and cries; excludes dislikes and tips. */
+export function totalReactionCount(stats: ImageReactionStats | null | undefined) {
+  return (
+    (stats?.likeCountAllTime ?? 0) +
+    (stats?.heartCountAllTime ?? 0) +
+    (stats?.laughCountAllTime ?? 0) +
+    (stats?.cryCountAllTime ?? 0)
+  );
+}

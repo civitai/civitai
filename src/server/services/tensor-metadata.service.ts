@@ -33,9 +33,131 @@
  * origin parse.
  */
 
+import { Prisma } from '@prisma/client';
 import { LRUCache } from 'lru-cache';
+import { dbWrite } from '~/server/db/client';
 import { cacheHitCounter, cacheMissCounter } from '~/server/prom/client';
-import type { ModelTensorAnalysis } from '~/utils/model-tensor-metadata';
+import type { ModelTensorAnalysis, ModelTensorSummary } from '~/utils/model-tensor-metadata';
+import {
+  CHECKPOINT_WEIGHT_FILE_TYPES,
+  STANDALONE_WEIGHT_FILE_TYPES,
+  SUMMARISED_MODEL_TYPES,
+} from '~/utils/model-tensor-metadata';
+
+// Readers ignore a row stored under another version. Bumping it also means setting the column back
+// to NULL and resetting the backfill cursor (see the fill job), which reads only NULL rows.
+const TENSOR_SUMMARY_VERSION = 1;
+
+/**
+ * Why a file has no summary. A file still being read, or whose read the host or network failed, is
+ * `retryable`: the fill job reads it again after `retryAt`, until `attempts` runs out and it is
+ * stored as `hostFailed`. A plain `{ error }` is a file that itself can't be read.
+ */
+export type TensorSummaryFailure =
+  | { error: string; hostFailed?: true }
+  | { error: string; retryable: true; attempts: number; retryAt: string; postponements?: number };
+
+/** What the fill wrote: the header's summary, or why the file has none. */
+export type StoredTensorSummary = { version: number } & (ModelTensorSummary | TensorSummaryFailure);
+
+function isCurrentTensorSummary(stored: unknown): stored is StoredTensorSummary {
+  return (
+    typeof stored === 'object' &&
+    stored !== null &&
+    'version' in stored &&
+    stored.version === TENSOR_SUMMARY_VERSION
+  );
+}
+
+/** The summary on `ModelFile.tensorSummary`; null when the file hasn't been read or couldn't be. */
+export function readStoredTensorSummary(stored: unknown): ModelTensorSummary | null {
+  if (!isCurrentTensorSummary(stored) || 'error' in stored) return null;
+  const { version: _version, ...summary } = stored;
+  return summary;
+}
+
+/** A retry marker: the file is waiting to be read again. */
+export type RetryMarker = Extract<TensorSummaryFailure, { retryable: true }> & { version: number };
+
+function isRetryMarker(stored: StoredTensorSummary): stored is RetryMarker {
+  return 'retryable' in stored;
+}
+
+export function readRetryMarker(stored: unknown): RetryMarker | null {
+  return isCurrentTensorSummary(stored) && isRetryMarker(stored) ? stored : null;
+}
+
+/** The file itself was found unreadable, not just its host down at the time. */
+export function isUnreadableTensorSummary(stored: unknown) {
+  return (
+    isCurrentTensorSummary(stored) &&
+    'error' in stored &&
+    !('retryable' in stored) &&
+    !('hostFailed' in stored)
+  );
+}
+
+/**
+ * Writes only over `replacing` (NULL by default) and only while the file is still on the scan that
+ * was read, so a second writer changes nothing, a file reset or rescanned mid-read keeps its state,
+ * and a deleted file is skipped. Returns what it stored, or null when the guard skipped the write.
+ */
+export async function storeTensorSummary(
+  file: { id: number; scannedAt: Date | null },
+  result: ModelTensorSummary | TensorSummaryFailure,
+  replacing: StoredTensorSummary | null = null
+): Promise<StoredTensorSummary | null> {
+  const stored: StoredTensorSummary = { ...result, version: TENSOR_SUMMARY_VERSION };
+  const { count } = await dbWrite.modelFile.updateMany({
+    where: {
+      id: file.id,
+      scannedAt: file.scannedAt,
+      tensorSummary: { equals: replacing ?? Prisma.DbNull },
+    },
+    data: { tensorSummary: stored },
+  });
+  return count ? stored : null;
+}
+
+/** Takes a retry marker off a file no longer in scope, so the fill job stops selecting it. */
+export async function clearRetryMarker(file: { id: number }, marker: StoredTensorSummary) {
+  await dbWrite.modelFile.updateMany({
+    where: { id: file.id, tensorSummary: { equals: marker } },
+    data: { tensorSummary: Prisma.DbNull },
+  });
+}
+
+/**
+ * Marks the scanned files in scope, of these files or this model, that have no summary yet as due
+ * for the fill job, which reads them on its next run: after a relabel or a model's type change
+ * brings files into scope without a rescan.
+ */
+export async function queueTensorSummaryReads(scope: { fileIds: number[] } | { modelId: number }) {
+  const due: StoredTensorSummary = {
+    error: 'not read yet',
+    retryable: true,
+    attempts: 0,
+    retryAt: new Date().toISOString(),
+    version: TENSOR_SUMMARY_VERSION,
+  };
+  await dbWrite.modelFile.updateMany({
+    where: {
+      ...('fileIds' in scope
+        ? { id: { in: scope.fileIds } }
+        : { modelVersion: { modelId: scope.modelId } }),
+      tensorSummary: { equals: Prisma.DbNull },
+      scannedAt: { not: null },
+      OR: [
+        { type: { in: STANDALONE_WEIGHT_FILE_TYPES } },
+        {
+          type: { in: [...CHECKPOINT_WEIGHT_FILE_TYPES] },
+          modelVersion: { model: { type: { in: SUMMARISED_MODEL_TYPES } } },
+        },
+      ],
+    },
+    data: { tensorSummary: due },
+  });
+}
 
 const CACHE_NAME = 'tensor-metadata-full';
 
@@ -45,9 +167,7 @@ const MAX_ITEMS = Number(process.env.TENSOR_METADATA_LRU_MAX_ITEMS ?? 64);
 
 // Byte cap (approximate, on the decoded object) so a burst of large distinct models
 // cannot grow the resident set unbounded. Default ~256 MiB of decoded analyses.
-const MAX_SIZE_BYTES = Number(
-  process.env.TENSOR_METADATA_LRU_MAX_SIZE_BYTES ?? 256 * 1024 * 1024
-);
+const MAX_SIZE_BYTES = Number(process.env.TENSOR_METADATA_LRU_MAX_SIZE_BYTES ?? 256 * 1024 * 1024);
 
 // Optional TTL (ms). 0 = no time-based eviction (the data is immutable by file content,
 // so we rely on LRU + byte/count caps rather than time). Tunable via env.

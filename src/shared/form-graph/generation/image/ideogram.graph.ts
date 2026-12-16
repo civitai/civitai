@@ -7,6 +7,7 @@ import {
   SEED,
   aspectRatioDef,
   boolDef,
+  transparentDef,
   enumDef,
   img2imgImages,
   type ResourceData,
@@ -83,7 +84,7 @@ function falQualityDef<T extends string>(options: readonly [T, ...T[]]) {
 
 const ideogramVersionOf = versionModeOf<IdeogramVersion>(ideogramVersionIds, 'v4.0');
 
-type IdeogramVersionExt = FamilyExt & { model?: ResourceData | number };
+type IdeogramVersionExt = FamilyExt & { model?: ResourceData | number; outputFormat?: string };
 
 const ideogram4 = defineGraph<IdeogramVersionExt>()
   .field('resources', familyResources)
@@ -127,7 +128,7 @@ const ideogram46 = defineGraph<IdeogramVersionExt>()
         })
   )
   // ideogram46 accepts a background only on text-to-image and regular edits
-  .field('transparent', ({ editPrecision }) => (editPrecision === 'high' ? null : boolDef(false)));
+  .field('transparent', (bag) => (bag.editPrecision === 'high' ? null : transparentDef(bag)));
 
 /** Tagged: the picked key is stamped into state as `ideogramVersion`. */
 const versions = branch(

@@ -28,6 +28,7 @@ import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-tok
 import { OnboardingSteps } from '~/server/common/enums';
 import { getServerSideProps } from '~/pages/models/train/from-orchestrator';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 
 const session = { user: { id: 5, muted: false, onboarding: OnboardingSteps.Buzz } };
 
@@ -66,6 +67,9 @@ const resolve = (s: unknown = session, query: Record<string, string> = {}) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  installFakeCacheRedis();
+  // No version is weights-locked.
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
   dbMock.dbWrite.model.findFirst.mockResolvedValue(null);
 });
 
@@ -98,6 +102,12 @@ describe('from-orchestrator SSR — refusals render a reason', () => {
   it('answers a run whose model was taken down as not found', async () => {
     mockGetWorkflow.mockResolvedValue(run('approved'));
     dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ workflowId: 'wf-1' }] as never);
+    await expect(resolve()).resolves.toEqual({ props: { session, refusal: 'not-found' } });
+  });
+
+  it('answers a run that trained a weights-locked version as not found', async () => {
+    mockGetWorkflow.mockResolvedValue(run('approved'));
+    dbMock.dbRead.$queryRaw.mockResolvedValue([{ workflowId: 'wf-1' }] as never);
     await expect(resolve()).resolves.toEqual({ props: { session, refusal: 'not-found' } });
   });
 

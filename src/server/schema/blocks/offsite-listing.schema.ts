@@ -18,6 +18,7 @@ import {
   OFFSITE_MOD_REASON_MIN,
 } from '~/server/schema/blocks/offsite-moderation.schema';
 import { MARKETPLACE_CATEGORIES } from '~/server/services/blocks/marketplace-categories.constants';
+import { OFFSITE_CHANGELOG_MAX, stripNulChars } from '~/shared/utils/app-release-notes';
 import {
   LEGACY_TOKEN_SCOPE_MASK,
   SCOPE_JUSTIFICATION_MAX_LENGTH,
@@ -54,7 +55,8 @@ export type OffsiteContentRating = (typeof OFFSITE_CONTENT_RATINGS)[number];
 export const OFFSITE_NAME_MAX = 120;
 export const OFFSITE_TAGLINE_MAX = 140;
 export const OFFSITE_DESCRIPTION_MAX = 2000;
-export const OFFSITE_CHANGELOG_MAX = 2000;
+// Lives with the release-notes rule so the hosted submit schema can share it without a cycle.
+export { OFFSITE_CHANGELOG_MAX } from '~/shared/utils/app-release-notes';
 
 /**
  * Upper bound on the author-supplied BETA NOTE (`AppListing.betaMessage`).
@@ -163,7 +165,7 @@ export const submitExternalListingSchema = z
     // silently treated as mature.
     contentRating: z.enum(OFFSITE_CONTENT_RATINGS).default('g'),
     // Optional "what is this app" changelog note (AppListingPublishRequest.changelog).
-    changelog: z.string().max(OFFSITE_CHANGELOG_MAX).optional(),
+    changelog: z.string().max(OFFSITE_CHANGELOG_MAX).transform(stripNulChars).optional(),
     // Accepted-but-forbidden on-platform surface fields (rejected below).
     page: z.unknown().optional(),
     targets: z.unknown().optional(),
@@ -394,7 +396,7 @@ export type UpdateRevisionDraftInput = z.infer<typeof updateRevisionDraftSchema>
  */
 export const submitListingRevisionSchema = z.object({
   shadowId: z.string().min(1).max(64),
-  changelog: z.string().max(OFFSITE_CHANGELOG_MAX).optional(),
+  changelog: z.string().max(OFFSITE_CHANGELOG_MAX).transform(stripNulChars).optional(),
 });
 export type SubmitListingRevisionInput = z.infer<typeof submitListingRevisionSchema>;
 

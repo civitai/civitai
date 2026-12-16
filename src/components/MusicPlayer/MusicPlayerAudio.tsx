@@ -4,6 +4,8 @@ import { resolveEdgeUrl } from '~/client-utils/edge-url';
 import type { MusicPlayerState } from '~/store/music-player.store';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
 import { clampPlaybackTime } from '~/utils/audio-player';
+import { showNotification } from '@mantine/notifications';
+import { IconExclamationMark } from '@tabler/icons-react';
 
 let activeElement: HTMLAudioElement | null = null;
 
@@ -16,11 +18,40 @@ export function seekMusicPlayer(time: number) {
   useMusicPlayheadStore.setState({ currentTime: next });
 }
 
+/**
+ * The current song failed to load (its `error`, or its own play refused after the load failed):
+ * skip it while it plays, saying so, or stop on its error.
+ */
+function loadFailed() {
+  const store = useMusicPlayerStore.getState();
+  const failed = store.current;
+  if (!failed || !store.markError()) return;
+  const next = useMusicPlayerStore.getState().current?.title;
+  showNotification({
+    // At the top: the bottom corners are where the docked player is, the whole width on a phone.
+    position: 'top-center',
+    icon: <IconExclamationMark size={18} />,
+    color: 'orange',
+    title: `Couldn't play ${failed.title || 'this song'}`,
+    message: next ? `Playing ${next} instead.` : 'Skipped to the next song.',
+  });
+}
+
 function startPlaying(media: HTMLAudioElement) {
+  const playbackId = useMusicPlayerStore.getState().playback?.playbackId;
   media.play().catch((error: unknown) => {
     // A newer source or a pause interrupted this play; the newer call is the one that counts.
     if (error instanceof DOMException && error.name === 'AbortError') return;
-    // Refused (no user gesture) or unplayable: a failed load also fires `error` on the element.
+    // The refusal of a song no longer playing: Chromium refuses a failed song's play only after its
+    // `error` has already skipped to the next one, whose load has no source yet either.
+    if (useMusicPlayerStore.getState().playback?.playbackId !== playbackId) return;
+    if (error instanceof DOMException && error.name === 'NotSupportedError') {
+      // While its load is in flight, `error` follows and handles it. A load that already failed
+      // fires nothing more, so the refusal is the only signal.
+      if (media.error || media.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) loadFailed();
+      return;
+    }
+    // Refused (no user gesture).
     if (useMusicPlayerStore.getState().playing) useMusicPlayerStore.getState().pause();
   });
 }
@@ -115,9 +146,7 @@ export function MusicPlayerAudio() {
         useMusicPlayheadStore.setState({ duration });
         store().reportDuration(duration);
       }}
-      onError={() => {
-        if (store().current) store().markError();
-      }}
+      onError={loadFailed}
     />
   );
 }

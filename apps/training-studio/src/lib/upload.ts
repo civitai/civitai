@@ -38,6 +38,9 @@ export function uploadProblem(text: string, status: number): string {
   } catch {
     // not JSON
   }
+  // A bare plain-text 5xx ("Internal Server Error") says nothing the user can act on.
+  if (status >= 500)
+    return `Upload failed (${status}): the server couldn't process this file. Retry, or try a different file.`;
   const trimmed = text.trim();
   if (trimmed && trimmed.length < 200) return trimmed;
   return `Upload failed (${status})`;

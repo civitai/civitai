@@ -6,7 +6,7 @@ import { stickerPurchaseTerms } from '~/components/Sticker/sticker.util';
 describe('stickerPurchaseTerms for a Tree Farm ornament', () => {
   it('says once a day, not unlimited', () => {
     expect(stickerPurchaseTerms({ url: 'x', event: 'treefarm2026', ornament: true })).toEqual({
-      usesLabel: '1 hang a day',
+      usesLabel: '1 hang per 24 hours',
       extraUseLabel: null,
     });
   });

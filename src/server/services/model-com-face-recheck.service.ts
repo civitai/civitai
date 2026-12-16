@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { addToQueue, checkoutQueue } from '~/server/redis/queues';
 import type { ComFaceRemovedReason, ModelMeta } from '~/server/schema/model.schema';
@@ -12,6 +12,7 @@ import {
 import type { SfwFaceVerdict } from '~/server/services/model-sfw-face.service';
 import type { NotifyTextScanRatingRaisedArgs } from '~/server/services/text-scan/notify';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
+import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 import { backoffDelay } from '~/utils/backoff';
 
@@ -253,9 +254,6 @@ async function finishRemoval(modelId: number) {
     });
     throw error;
   }
-  // Imported here: model-version.service imports this module.
-  const { bustPublicModelResponseCache } = await import('~/server/services/model-version.service');
-  await bustPublicModelResponseCache(modelId);
   await rescanTextAfterFaceLoss(modelId);
 }
 
@@ -292,6 +290,58 @@ export async function rescanTextAfterFaceLoss(modelId: number) {
       error: (error as Error).message,
     });
   }
+}
+
+/**
+ * Of the models whose .com cover is one of these images, those whose cover is now gone or no longer
+ * .com-safe (`isComSafeLevel`): the text scan no longer counts their face. A model with no .com
+ * title never relied on the face, and a Deleted one is not scanned, so neither is returned.
+ */
+export async function findModelsWithLostComCover(
+  db: Pick<typeof dbRead, '$queryRaw'>,
+  imageIds: number[]
+) {
+  if (!imageIds.length) return [];
+  const rows = await db.$queryRaw<{ id: number }[]>`
+    SELECT m.id
+    FROM "Model" m
+    LEFT JOIN "Image" i ON i.id = m."sfwCoverImageId"
+    WHERE m."sfwCoverImageId" = ANY(${imageIds}::int[])
+      AND m."sfwName" IS NOT NULL
+      AND m.status <> 'Deleted'
+      AND (
+        i.id IS NULL
+        OR i."nsfwLevel" = 0
+        OR (i."nsfwLevel" & ${sfwBrowsingLevelsFlag}) <> i."nsfwLevel"
+      )
+    ORDER BY m.id
+  `;
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Text rescans for `findModelsWithLostComCover`. A failed replica read is retried on the primary:
+ * the caller deletes the job rows next, so nothing else would re-derive the loss. Never throws, so a
+ * failing lookup cannot stall the image jobs; if both reads fail, the log carries the image ids for
+ * a manual re-run.
+ */
+export async function rescanTextAfterCoverLoss(imageIds: number[]) {
+  let modelIds: number[];
+  try {
+    modelIds = await findModelsWithLostComCover(dbRead, imageIds).catch(() =>
+      findModelsWithLostComCover(dbWrite, imageIds)
+    );
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'com-face-recheck',
+      message: 'cover-loss text rescan lookup failed',
+      error: (error as Error).message,
+      imageIds,
+    });
+    return;
+  }
+  for (const modelId of modelIds) await rescanTextAfterFaceLoss(modelId);
 }
 
 /** A model whose face the re-check removed waits here, after a listing edit, for one restore check. */
@@ -385,8 +435,6 @@ export async function restoreComFace(modelId: number, armed: ArmedRow): Promise<
     return updated > 0;
   });
   if (!restored) return 'skipped';
-  const { bustPublicModelResponseCache } = await import('~/server/services/model-version.service');
-  await bustPublicModelResponseCache(modelId);
   return 'restored';
 }
 

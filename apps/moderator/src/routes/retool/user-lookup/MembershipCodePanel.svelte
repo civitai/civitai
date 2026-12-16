@@ -10,7 +10,6 @@
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import { dateTime } from '$lib/format';
   import {
-    MEMBERSHIP_CODE_DAILY_CAP,
     MEMBERSHIP_CODE_EXPIRY_DAYS,
     MEMBERSHIP_CODE_MAX_MONTHS,
     MEMBERSHIP_CODE_TIER_LABELS,
@@ -97,8 +96,7 @@
   <p class="mb-3 text-xs text-dark-2">
     Mints one redeem code that only this account can redeem. Codes are Civitai memberships (yellow
     Buzz, claimed monthly by the customer), last up to {MEMBERSHIP_CODE_MAX_MONTHS} months, and expire
-    unredeemed after {MEMBERSHIP_CODE_EXPIRY_DAYS} days. At most {MEMBERSHIP_CODE_DAILY_CAP} per moderator
-    per day.
+    unredeemed after {MEMBERSHIP_CODE_EXPIRY_DAYS} days. There is a daily cap per moderator.
   </p>
 
   {#if form.error}

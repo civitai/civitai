@@ -65,8 +65,12 @@ export async function bustProfilePictures(
       }).catch((error) =>
         logAxiomError(error, { event: 'profile-picture-cache-bust', cache: 'search' })
       ),
-      bustCachedObject(REDIS_KEYS.CACHES.PROFILE_PICTURES, userIds).catch((error) =>
-        logAxiomError(error, { event: 'profile-picture-cache-bust' })
+      // The previous key too, until every app reading it runs the new one (client.ts).
+      ...[REDIS_KEYS.CACHES.PROFILE_PICTURES, REDIS_KEYS.CACHES.PROFILE_PICTURES_PREVIOUS].map(
+        (key) =>
+          bustCachedObject(key, userIds).catch((error) =>
+            logAxiomError(error, { event: 'profile-picture-cache-bust' })
+          )
       ),
     ]);
   } catch (error) {

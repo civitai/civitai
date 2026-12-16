@@ -309,6 +309,60 @@ func TestAttachImageResourcesSwitch(t *testing.T) {
 	}
 }
 
+// FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP alone starts the image-resource-use-write switch (with
+// FLIPT_URL) for image.getGenerationData's lookup, without the public images endpoint's computation:
+// c's question stays unanswered, so those misses keep falling back. The lookup reads the replica only
+// while the flag reads off; without the env, a switch or FLIPT_URL there is no lookup.
+func TestGenerationDataResourcesLookupSwitch(t *testing.T) {
+	fsrv, setFlag, _ := fliptServer(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	sources := &hydrate.Sources{Replica: &testkit.DB{}}
+
+	t.Setenv("FEED_GO_COMPUTE_IMAGE_RESOURCES_MISS", "")
+	t.Setenv("FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP", "")
+	cfg := loadConfig(t, map[string]string{"FLIPT_URL": fsrv.URL, "FLIPT_FETCHER_SECRET": "flipt-tok"})
+	c := dedicatedCompute(t, cfg)
+	if sw, err := attachImageResourcesSwitch(ctx, cfg, c, log); sw != nil || err != nil {
+		t.Fatalf("both off: switch %v, %v; want none", sw, err)
+	}
+	if l := generationDataResources(cfg, sources, nil); l != nil {
+		t.Fatalf("off: lookup %v, want nil", l)
+	}
+
+	t.Setenv("FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP", "true")
+	cfg = loadConfig(t, map[string]string{"FLIPT_URL": "", "FLIPT_FETCHER_SECRET": "flipt-tok"})
+	if sw, err := attachImageResourcesSwitch(ctx, cfg, c, log); sw != nil || err != nil {
+		t.Fatalf("no FLIPT_URL: switch %v, %v; want none", sw, err)
+	}
+	if l := generationDataResources(cfg, sources, nil); l != nil {
+		t.Fatalf("no switch: lookup %v, want nil", l)
+	}
+
+	cfg = loadConfig(t, map[string]string{"FLIPT_URL": fsrv.URL, "FLIPT_FETCHER_SECRET": "flipt-tok"})
+	for _, mc := range []*hydrate.MissCompute{nil, dedicatedCompute(t, cfg)} {
+		sw, err := attachImageResourcesSwitch(ctx, cfg, mc, log)
+		if sw == nil || err != nil {
+			t.Fatalf("compute %v: switch %v, %v; want one", mc != nil, sw, err)
+		}
+		if mc != nil && mc.ImageResourcesFromReplica != nil {
+			t.Fatal("the public images endpoint's computation was turned on by the generation-data switch")
+		}
+		l, ok := generationDataResources(cfg, sources, sw).(*hydrate.ImageResourceLookup)
+		if !ok || l.Sources != sources || l.FromReplica == nil {
+			t.Fatalf("lookup %#v, want one over sources reading the switch", l)
+		}
+		for _, v := range []bool{true, false} {
+			setFlag(v)
+			sw.Refresh(ctx)
+			if got := l.FromReplica(); got != !v {
+				t.Fatalf("flag %v: FromReplica %v, want %v", v, got, !v)
+			}
+		}
+	}
+}
+
 // The switch attachImageResourcesSwitch starts (imageResourcesSwitch), on a fake clock and never
 // started: an off read 59 s old still counts as off, 61 s old does not, so the misses fall back, well
 // inside the shared 10-minute default; a fresh read restores it.

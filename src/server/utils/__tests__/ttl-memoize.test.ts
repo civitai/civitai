@@ -97,7 +97,7 @@ describe('createTtlMemo', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
-  it('clear() during a pending fetch starts a new one, but the stale load can still write the cache when it settles', async () => {
+  it('clear() during a pending fetch starts a new one, and the older load cannot write the cache when it settles', async () => {
     const clock = makeClock();
     const releases: ((v: string) => void)[] = [];
     const fetcher = vi.fn(() => new Promise<string>((r) => releases.push(r)));
@@ -112,8 +112,8 @@ describe('createTtlMemo', () => {
     expect(await fresh).toBe('fresh');
     releases[0]('stale');
     expect(await stale).toBe('stale');
-    // Current behaviour: clear() does not cancel the older load, which settles last and wins.
-    expect(await memo()).toBe('stale');
+    // The older load still answers its own caller, but the slot keeps what the newer load wrote.
+    expect(await memo()).toBe('fresh');
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 

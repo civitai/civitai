@@ -1,9 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { guardCheck } = vi.hoisted(() => ({
+const { guardCheck, warm, appEnv } = vi.hoisted(() => ({
   guardCheck: vi.fn(async (..._: unknown[]) => ({} as unknown)),
+  warm: vi.fn(async () => 'ready' as const),
+  appEnv: { building: false },
 }));
-vi.mock('$lib/server/auth', () => ({ guard: { check: guardCheck } }));
+vi.mock('$lib/server/auth', () => ({ guard: { check: guardCheck }, isRevoked: { warm } }));
+vi.mock('$app/environment', () => ({
+  get building() {
+    return appEnv.building;
+  },
+}));
 const { accessFor } = vi.hoisted(() => ({
   accessFor: vi.fn(async (..._: unknown[]) => 'closed' as 'allow' | 'closed'),
 }));
@@ -13,13 +20,17 @@ const { getStanding } = vi.hoisted(() => ({
   getStanding: vi.fn(async (..._: unknown[]) => ({ banned: false, muted: false })),
 }));
 vi.mock('$lib/server/standing', () => ({ getStanding }));
-const { getSysRedis, getCacheRedis, readinessCheck } = vi.hoisted(() => ({
+const { getSysRedis, getCacheRedis, readinessCheck, readinessProvide } = vi.hoisted(() => ({
   getSysRedis: vi.fn(),
   getCacheRedis: vi.fn(),
   readinessCheck: vi.fn(() => new Promise<boolean>(() => {})),
+  readinessProvide: vi.fn(),
 }));
 vi.mock('$lib/server/redis', () => ({ getSysRedis, getCacheRedis }));
-vi.mock('$lib/server/readiness', () => ({ readiness: { check: readinessCheck } }));
+vi.mock('$lib/server/readiness', () => ({
+  CSAM_REPORT_LISTING_GATE: 'csam-report-listing',
+  readiness: { check: readinessCheck, provide: readinessProvide },
+}));
 
 const { handle, init } = await import('../hooks.server');
 
@@ -29,11 +40,12 @@ const page = (url: URL) => new Request(url, { headers: { 'sec-fetch-mode': 'navi
 async function run(path = '/', routeId: string | null = path.split('?')[0]) {
   const url = new URL(`https://knights.civitai.com${path}`);
   const resolve = vi.fn(async () => new Response('game', { status: 200 }));
+  const locals: Record<string, unknown> = {};
   const response = await (handle as unknown as (arg: unknown) => Promise<Response>)({
-    event: { url, request: page(url), locals: {}, route: { id: routeId } },
+    event: { url, request: page(url), locals, route: { id: routeId } },
     resolve,
   });
-  return { response, resolve };
+  return { response, resolve, locals };
 }
 
 const signedIn = (user: object) => ({ status: 'ok', user, setCookies: [] });
@@ -42,6 +54,8 @@ beforeEach(() => {
   guardCheck.mockReset();
   accessFor.mockReset().mockResolvedValue('closed');
   getStanding.mockReset().mockResolvedValue({ banned: false, muted: false });
+  for (const m of [warm, getSysRedis, getCacheRedis, readinessCheck, readinessProvide])
+    m.mockClear();
 });
 
 describe('knights access gate', () => {
@@ -68,6 +82,16 @@ describe('knights access gate', () => {
     const { response, resolve } = await run();
     expect(resolve).toHaveBeenCalled();
     expect(await response.text()).toBe('game');
+  });
+
+  it('keeps the session token that signed the user in, for the Inquisitor to exchange', async () => {
+    accessFor.mockResolvedValue('allow');
+    guardCheck.mockResolvedValue({
+      ...signedIn({ id: 1, isModerator: true }),
+      sessionToken: 'guard-session',
+    });
+    const { locals } = await run('/play');
+    expect(locals.sessionToken).toBe('guard-session');
   });
 
   it('shows everyone else the not-open-yet page', async () => {
@@ -129,16 +153,47 @@ describe('knights access gate', () => {
     }
   );
 
-  it('server init opens both Redis clients and starts readiness without waiting on either', () => {
-    // readinessCheck never settles: init must still return at once.
-    const returned = (init as unknown as () => unknown)();
-    expect(returned).toBeUndefined();
+  it('server init opens both Redis clients and starts readiness without waiting on either', async () => {
+    // readinessCheck never settles: init must still finish.
+    await (init as unknown as () => Promise<void>)();
     expect(getSysRedis).toHaveBeenCalledTimes(1);
     expect(getCacheRedis).toHaveBeenCalledTimes(1);
     expect(readinessCheck).toHaveBeenCalledTimes(1);
+    // The listing gate is supplied before the first check, or readiness never passes.
+    expect(readinessProvide).toHaveBeenCalledWith('csam-report-listing', expect.any(Function));
+    expect(readinessProvide.mock.invocationCallOrder[0]).toBeLessThan(
+      readinessCheck.mock.invocationCallOrder[0]
+    );
   });
 
-  it('server init survives a Redis client that cannot be built, and still opens the other', () => {
+  it('server init does not finish until the session store is connected', async () => {
+    let finish!: () => void;
+    warm.mockImplementationOnce(
+      () => new Promise((resolve) => (finish = () => resolve('ready' as const)))
+    );
+    let settled = false;
+    const booting = (init as unknown as () => Promise<void>)().then(() => (settled = true));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(warm).toHaveBeenCalledOnce();
+    // Readiness starts while the store is still connecting.
+    expect(readinessCheck).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+    finish();
+    await booting;
+    expect(settled).toBe(true);
+  });
+
+  it('server init does not touch the session store while building', async () => {
+    appEnv.building = true;
+    try {
+      await (init as unknown as () => Promise<void>)();
+    } finally {
+      appEnv.building = false;
+    }
+    expect(warm).not.toHaveBeenCalled();
+  });
+
+  it('server init survives a Redis client that cannot be built, and still opens the other', async () => {
     getSysRedis.mockReset().mockImplementationOnce(() => {
       throw Object.assign(new TypeError('Invalid URL'), {
         code: 'ERR_INVALID_URL',
@@ -147,7 +202,7 @@ describe('knights access gate', () => {
     });
     getCacheRedis.mockReset();
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    expect(() => (init as unknown as () => unknown)()).not.toThrow();
+    await expect((init as unknown as () => Promise<void>)()).resolves.toBeUndefined();
     expect(getCacheRedis).toHaveBeenCalledTimes(1);
     expect(error).toHaveBeenCalledWith('[knights] redis-init-failed (sys)', {
       error: 'TypeError',

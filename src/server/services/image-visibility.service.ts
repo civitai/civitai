@@ -1,4 +1,5 @@
 import { ownerViewerId } from '~/server/auth/full-user-credential';
+import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import { Prisma } from '@prisma/client';
 import { imageBlockedForConditions } from '~/server/common/image-visibility';
 import { reportListedImageSql } from '~/server/services/report-listed-visibility';
@@ -11,6 +12,7 @@ import {
   imageReviewedSql,
   minorMatureImageVisibleSql,
   notHeldForReviewSql,
+  ownerSeesOwnHoldSql,
   ownerMediaSql,
 } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -71,7 +73,8 @@ export const countableImageSql = () =>
 /**
  * Which images attached to an entity (a bounty, a bounty entry) a viewer is served, as SQL over
  * `"Image" i`. Held, unscanned, unrated, blocked, ToS-removed, acceptable-minor and
- * minor-restricted images are the owner's and moderators' alone; base-model restricted images are
+ * minor-restricted images are the owner's and moderators' alone, but for a `CSAM_REVIEW_FLAG` hold,
+ * which neither is served; base-model restricted images are
  * the owner's alone. Images listed on a CsamReport are the uploader's (`ownerSeesReportListed`) and
  * `seesReportListed` viewers' alone, moderators included.
  */
@@ -89,7 +92,8 @@ export function entityImageVisibilityConditions({
   ownerSeesReportListed?: boolean;
 }): Prisma.Sql[] {
   const AND: Prisma.Sql[] = [];
-  if (!isModerator) {
+  if (isModerator) AND.push(notHeldForReviewSql(undefined, { moderatorHoldsVisible: true }));
+  else {
     AND.push(
       Prisma.sql`(i."ingestion" = ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus"${
         userId ? Prisma.sql` OR i."userId" = ${userId}` : Prisma.sql``
@@ -99,7 +103,7 @@ export function entityImageVisibilityConditions({
         : Prisma.sql`i."nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})`,
       userId
         ? Prisma.sql`(${Prisma.join(
-            [Prisma.sql`i."needsReview" IS NULL`, Prisma.sql`i."userId" = ${userId}`],
+            [Prisma.sql`i."needsReview" IS NULL`, ownerSeesOwnHoldSql(userId)],
             ' OR '
           )})`
         : Prisma.sql`(${Prisma.join([Prisma.sql`i."needsReview" IS NULL`], ' OR ')})`,
@@ -123,7 +127,8 @@ export { reportListedImageSql };
 
 /**
  * Who may fetch a single image by id, as SQL over `"Image" i` with `"Post" p` LEFT JOINed on
- * `i."postId"`. Moderators see everything. An image with a post needs it published and not
+ * `i."postId"`. A moderator (`actsAsModerator`) sees every image but a csam hold and what
+ * `moderatorWithheldSql` withholds. An image with a post needs it published and not
  * Private (or the viewer to own it), on a model the viewer may see or a post the viewer wrote
  * (`postModelVisibleSql`). A postless image needs the
  * viewer to own it, or to be the cover of a readable article, or an image of a viewable bounty. A
@@ -182,20 +187,17 @@ export function imageVisibilityConditions({
     seesReportListed,
     ownerSeesReportListed,
   });
-  if (isModerator) return [reportListedVisible];
+  // A moderator skips the gates below, review holds included, but not what the CSAM review withholds
+  // (a csam hold among it), grant or not: its reviewers use the moderator app's held media.
+  if (isModerator)
+    return [
+      reportListedVisible,
+      Prisma.sql`NOT ${Prisma.raw(moderatorWithheldSql('i', { csamReview: false }))}`,
+    ];
   return [
     reportListedVisible,
-    Prisma.sql`(
-      i."needsReview" IS NULL AND ${imageReviewedSql()}
-      -- A manager of the collection the image owner's own post was submitted to, once reviewed.
-      OR p."collectionId" IS NOT NULL AND p."userId" = i."userId" AND ${imageReviewedSql()} AND EXISTS (
-        SELECT 1 FROM "CollectionContributor" cc
-        WHERE cc."collectionId" = p."collectionId"
-          AND cc."userId" = ${userId}
-          AND cc."permissions" && ARRAY['MANAGE']::"CollectionContributorPermission"[]
-      )
-      OR i."userId" = ${userId}
-    )`,
+    // No collection-manager exception: a held entry is not judgeable until review clears it.
+    Prisma.sql`(i."needsReview" IS NULL AND ${imageReviewedSql()} OR i."userId" = ${userId})`,
     // Post gates sit in the WHERE, not the JOIN: an image outlives a deleted post (`Image.postId`
     // is ON DELETE SET NULL) and an inner join drops it before ownership is tested. Nothing on
     // `Image` separates that from a never-posted upload, so a postless image is owner-only unless
@@ -464,10 +466,16 @@ export async function getImageIdsVisibleToViewer({
   ids,
   userId,
   isModerator,
+  ownerKeepsBlockedRow = true,
 }: {
   ids: number[];
   userId?: number;
   isModerator?: boolean;
+  /**
+   * `imageVisibilityConditions`' option. False for a read that returns the image's url: the owner
+   * then keeps only what `ownerMediaSql` allows, as in a media list.
+   */
+  ownerKeepsBlockedRow?: boolean;
 }): Promise<Set<number>> {
   const wanted = [...new Set(ids)];
   if (wanted.length === 0) return new Set();
@@ -480,7 +488,8 @@ export async function getImageIdsVisibleToViewer({
       WHERE ${Prisma.join(
         [
           Prisma.sql`i.id IN (${Prisma.join(idList)})`,
-          ...imageVisibilityConditions({ userId, isModerator, ownerKeepsBlockedRow: true }),
+          ...imageVisibilityConditions({ userId, isModerator, ownerKeepsBlockedRow }),
+          ...(ownerKeepsBlockedRow || isModerator ? [] : [ownerMediaSql(userId)]),
         ],
         ' AND '
       )}

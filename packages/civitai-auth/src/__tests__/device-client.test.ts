@@ -52,7 +52,21 @@ describe('createDeviceAccountClient', () => {
     const [url, init] = fetch.mock.calls[0];
     expect(url).toBe('https://auth.test/api/auth/switch');
     expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body ?? '{}')).toEqual({ userId: 9 });
+    expect(JSON.parse(init.body ?? '{}')).toMatchObject({ userId: 9 });
+  });
+
+  it("switch asks the hub to follow, naming the caller's host, and returns the ticket it gives", async () => {
+    const fetch = stubFetch(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ token: 'jwt.x.y', followTicket: 'ticket-1' }),
+    }));
+    expect(await createDeviceAccountClient().switch('c=1', 9, 'civitai.com')).toEqual({
+      token: 'jwt.x.y',
+      followTicket: 'ticket-1',
+    });
+    const [, init] = fetch.mock.calls[0];
+    expect(JSON.parse(init.body ?? '{}')).toEqual({ userId: 9, follow: true, host: 'civitai.com' });
   });
 
   it('switch returns null when the hub declines', async () => {

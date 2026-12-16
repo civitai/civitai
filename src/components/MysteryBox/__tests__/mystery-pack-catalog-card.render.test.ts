@@ -27,6 +27,7 @@ const box = (seller?: { id: number; username: string | null }) =>
     description: null,
     unitAmount: 650,
     pack: null,
+    art: null,
     tiers: [
       { id: 1, key: 'common', name: 'Common', color: null, weight: 8000, sortOrder: 0 },
       { id: 2, key: 'rare', name: 'Rare', color: null, weight: 2000, sortOrder: 1 },

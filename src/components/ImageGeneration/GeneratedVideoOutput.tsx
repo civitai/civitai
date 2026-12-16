@@ -26,8 +26,10 @@ export function GeneratedVideoOutput({
 }) {
   function handleDragVideo(e: DragEvent<HTMLVideoElement>) {
     const url = image.url;
-    const meta = getStepMeta(step);
-    if (meta) mediaDropzoneData.setData(url, meta);
+    mediaDropzoneData.setData(url, getStepMeta(step) ?? {}, {
+      workflowId: image.workflowId,
+      blobId: image.id,
+    });
     e.dataTransfer.setData('text/uri-list', url);
   }
 

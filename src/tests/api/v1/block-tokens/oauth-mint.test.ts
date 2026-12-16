@@ -75,7 +75,12 @@ vi.mock('~/server/utils/server-domain', () => ({
   isMatureContentRating: () => false,
 }));
 vi.mock('~/server/services/feature-flags.service', () => ({
-  getFeatureFlags: () => ({ appBlocks: true, appBlocksPages: true, canViewNsfw: false }),
+  getFeatureFlags: () => ({
+    appBlocks: true,
+    appBlocksModelSlots: true,
+    appBlocksPages: true,
+    canViewNsfw: false,
+  }),
 }));
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksAuthorEnabled: vi.fn(async () => false),
@@ -220,6 +225,7 @@ describe('POST /api/v1/block-tokens — auth: "oauth" manifests', () => {
       userId: 42,
       appBlockId: 'apb_page',
       scopes: expect.arrayContaining(['models:read:self']),
+      origin: 'mint',
     });
     expect(mockHub.mintAppToken).toHaveBeenCalledWith({
       userId: 42,

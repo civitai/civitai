@@ -136,6 +136,35 @@ describe('getImageHandler pending deletion', () => {
   });
 });
 
+// `image-metrics-anon-guard` serves `pageClientRead` reads by a signed-out viewer from the cache
+// alone; the server render keeps its own short ClickHouse budget and so is never one.
+describe('getImageHandler metric read guard', () => {
+  it.each([
+    ['a signed-out client read', {}, { mode: 'fill', anonymous: true, pageClientRead: true }],
+    [
+      'a signed-in client read',
+      { user: { id: 5 } },
+      { mode: 'fill', anonymous: false, pageClientRead: true },
+    ],
+    [
+      'a signed-out server render',
+      { ssr: true },
+      { mode: 'ssr', anonymous: true, pageClientRead: false },
+    ],
+    [
+      'a signed-in server render',
+      { ssr: true, user: { id: 5 } },
+      { mode: 'ssr', anonymous: false, pageClientRead: false },
+    ],
+  ])('%s', async (_, viewer, metricsGuard) => {
+    await getImageHandler({ input: { id: 1 }, ctx: ctxFor(viewer) });
+    expect(getImage).toHaveBeenCalledTimes(1);
+    expect(
+      ((getImage.mock.calls[0] as unknown[])[0] as { metricsGuard: object }).metricsGuard
+    ).toEqual(metricsGuard);
+  });
+});
+
 describe('image.get stays per-viewer', () => {
   it('has no cache middleware', () => {
     const router = readFileSync(join(process.cwd(), 'src/server/routers/image.router.ts'), 'utf8');

@@ -55,7 +55,8 @@ export interface AppAssistantChatProps {
   /** Set to the chat element once it has started. */
   chatRef?: MutableRefObject<CivitaiChat | null>;
   /** Told before each message goes out; `queue()` keeps it waiting (see `listenBeforeSend`). */
-  onBeforeSend?: (text: string, queue: BeforeSendDetail['queue']) => void;
+  /** `edit`: the user edited their latest message (or the page asked it again), not a new one. */
+  onBeforeSend?: (text: string, queue: BeforeSendDetail['queue'], edit: boolean) => void;
   /** Asked before the chat asks again for a failed reply (no `before-send`); true keeps it from asking. */
   onReplyResume?: (trigger: ReplyResumeDetail['trigger']) => boolean;
   onChatChange?: (chatId: string | null) => void;

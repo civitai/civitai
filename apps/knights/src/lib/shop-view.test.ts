@@ -36,6 +36,8 @@ const REFUSALS = [
   'not-approved',
   'insufficient',
   'has-membership',
+  'shields-full',
+  'shield-this-week',
   'bad-key',
 ] as const satisfies readonly Refusal[];
 

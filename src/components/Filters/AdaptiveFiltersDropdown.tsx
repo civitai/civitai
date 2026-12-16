@@ -13,6 +13,7 @@ import { IconFilter, IconChevronDown } from '@tabler/icons-react';
 import { useState } from 'react';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import { useIsClient } from '~/providers/IsClientProvider';
+import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
 import classes from './AdaptiveFiltersDropdown.module.scss';
 import clsx from 'clsx';
 
@@ -123,13 +124,14 @@ export function AdaptiveFiltersDropdown({
       shadow="md"
       radius={12}
       onClose={() => setOpened(false)}
-      middlewares={{ flip: true, shift: true }}
+      middlewares={fitPopoverMiddlewares}
       classNames={{ dropdown: '!w-full' }}
       withinPortal
     >
       <Popover.Target>{target}</Popover.Target>
-      <Popover.Dropdown maw={468} p={footer ? 0 : undefined}>
+      <Popover.Dropdown maw={468} p={footer ? 0 : undefined} style={fitDropdownStyle}>
         <ScrollArea.Autosize
+          mih={0}
           classNames={{ root: dropdownProps?.className }}
           type="hover"
           mah={'calc(90vh - var(--header-height) - 56px)'}

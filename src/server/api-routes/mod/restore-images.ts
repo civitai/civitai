@@ -62,14 +62,20 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
     }
 
     // Counted and tracked only as the service restored them: it re-checks each image itself, and one
-    // it kept blocked (its owner is deleted) is not restored.
+    // it kept blocked (its owner is deleted, or a rule blocks it) is not restored.
     const restoredIds = new Set<number>();
     const keptIds = new Set<number>();
     for (const chunkIds of chunk(
       candidates.map((x) => x.id),
       batchSize
     )) {
-      const { restored, kept } = await handleUnblockImages({ ids: chunkIds, csamReview });
+      // The acting moderator logs only a restore out of the minor queue, as a ruling on the flag. Not
+      // `moderatorId`: its other rows (a takedown-class review on every restore) were never written here.
+      const { restored, kept } = await handleUnblockImages({
+        ids: chunkIds,
+        csamReview,
+        minorRulingModeratorId: userId,
+      });
       for (const image of restored) restoredIds.add(image.id);
       for (const image of kept) keptIds.add(image.id);
     }

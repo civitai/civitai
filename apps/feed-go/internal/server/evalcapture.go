@@ -316,7 +316,7 @@ func (s *Server) captureParity(rep *parityReplay, node []byte, nodeHeaders map[s
 		Source:  evalcapture.SourceServeParity,
 		Request: evalRequest(rep.endpoint, &rep.url, policyHeader(rep.header, rep.crawler, rep.crawlerDecided), rep.host),
 		Viewer:  rep.viewer, ViewerKnown: rep.viewerKnown, ViewerErr: rep.viewerErr,
-		Weight:     rateWeight(s.Parity.Rate),
+		Weight:     rateWeight(s.Parity.rateFor(rep.endpoint)),
 		ProdResult: out.result, DiffCategories: out.categories, HeaderResult: out.header,
 		NodeBody: node, NodeHeaders: nodeHeaders,
 	})
@@ -329,6 +329,12 @@ func (s *Server) captureParity(rep *parityReplay, node []byte, nodeHeaders map[s
 func (s *Server) sampleServeCapture(r *http.Request, endpoint string, obs *viewerObs, err error) {
 	e := s.EvalCapture
 	if !e.on() || e.ServeRate <= 0 || !evalcapture.Supported(endpoint) {
+		return
+	}
+	if batchOriginal(r.Context()) != nil {
+		// A tRPC batch (FEED_GO_INFINITE_SERVE_BATCH): a corpus request holds one unbatched input, so
+		// neither the batch (its `input` is the batch object) nor the call computed in its place (whose
+		// fixed answers the batch never gets) replays as what production answered. Not captured.
 		return
 	}
 	random := e.Random

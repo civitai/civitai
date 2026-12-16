@@ -159,6 +159,37 @@ func ResolveAddons(addons []Addon, level int, isModerator bool, scope string) Re
 	return r
 }
 
+// ResolveStrictest is resolveStrictestAddons: ResolveAddons over every non-empty subset of levels' bits,
+// each exclusion on if it is on for any of them.
+func ResolveStrictest(addons []Addon, levels int) Resolved {
+	var bits []int
+	for b := 1; b <= levels; b <<= 1 {
+		if levels&b != 0 {
+			bits = append(bits, b)
+		}
+	}
+	var r Resolved
+	seen := map[int]bool{}
+	for mask := 1; mask < 1<<len(bits); mask++ {
+		level := 0
+		for i, b := range bits {
+			if mask&(1<<i) != 0 {
+				level |= b
+			}
+		}
+		resolved := ResolveAddons(addons, level, false, "")
+		r.DisablePoi = r.DisablePoi || resolved.DisablePoi
+		r.DisableMinor = r.DisableMinor || resolved.DisableMinor
+		for _, id := range resolved.ExcludedTagIDs {
+			if !seen[id] {
+				seen[id] = true
+				r.ExcludedTagIDs = append(r.ExcludedTagIDs, id)
+			}
+		}
+	}
+	return r
+}
+
 func ptr(b bool) *bool { return &b }
 
 // peopleTagIDs / childTagIDs are the tag groups the default addons exclude.

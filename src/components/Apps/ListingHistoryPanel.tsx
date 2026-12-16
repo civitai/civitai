@@ -5,6 +5,11 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
 import { DeployFailureDetail } from '~/components/Apps/DeployFailureDetail';
 import {
+  ReviewBuildCheckNotice,
+  reviewBuildCheckChip,
+} from '~/components/Apps/ReviewBuildCheckNotice';
+import type { ReviewBuildAuthorView } from '~/shared/utils/review-build-author-view';
+import {
   deployElapsedMs,
   deployRefetchInterval,
   formatElapsed,
@@ -49,20 +54,15 @@ import { reviewThreadDeveloperUrl } from '~/shared/utils/app-review-thread';
  *     Had only the panel moved, that population would have lost its history entirely —
  *     which is why the route change and this move are one PR.
  *
- *     🔴 `rejected` IS **NOT** A SECOND SUCH POPULATION, and an earlier draft of this
- *     comment said it was. Measured across all 33 `appListing` write sites: nothing writes
- *     `AppListing.status = 'rejected'`. An on-site reject DELETES the pre-approval draft
- *     listing (releasing the slug) and an off-site reject writes `removed` via
- *     `closeTerminalListing`; the two `status:'rejected'` writes in the tree are both on the
- *     publish-REQUEST tables, which are a different column entirely. So the `rejected`
- *     branch is a FAIL-SAFE for a value the DB CHECK permits and legacy rows may carry — it
- *     is right to keep and right to test, but it serves nobody today, and describing it as a
- *     stranded population overstates what this move rescues. The authors of rejected first
- *     versions are served by the orphan group, which stays on `/apps/mine` untouched.
- *   - a submission whose LISTING WAS DELETED (a first version rejected or withdrawn
- *     releases the slug). That population has no listing and therefore no authoring page at
- *     all; it is served by the "Submissions without a listing" group, which STAYS on
- *     `/apps/mine` untouched. Moving it here would have been the strand.
+ *     🔴 `rejected` IS **NOT** A SECOND SUCH POPULATION. Nothing writes
+ *     `AppListing.status = 'rejected'` (the `status:'rejected'` writes are on the
+ *     publish-REQUEST tables). So the `rejected` branch is a FAIL-SAFE for a value the DB CHECK permits and legacy rows
+ *     may carry — it is right to keep and right to test, but it serves nobody today, and
+ *     describing it as a stranded population overstates what this move rescues.
+ *   - a submission whose LISTING WAS DELETED (a mod purge, or an expired draft another user
+ *     superseded; a reject or a withdraw keeps the draft). That population has no listing and
+ *     therefore no authoring page at all; it is served by the "Submissions without a listing"
+ *     group, which STAYS on `/apps/mine` untouched.
  *
  * 🔴 BOTH ROLES, EVERY STATUS. `appListings.listingHistory` authorizes through
  * `resolveListingAccess` — the owner OR an accepted seat — and reads no status at all, so
@@ -109,6 +109,11 @@ export type ListingHistoryEntry = {
    */
   buildSignals?: BuildAttemptSignals | null;
   /**
+   * A PENDING version's build check (`reviewBuildAuthorView`, server-computed). Optional because
+   * the moderator projection never carries it; absent reads as nothing to show.
+   */
+  reviewBuild?: ReviewBuildAuthorView | null;
+  /**
    * The SERVER's verdict on whether this caller may withdraw this request. Both withdraw
    * procs are submitter-scoped, so a collaborator / transfer recipient / mod-claimed owner
    * offered the button gets a guaranteed red toast. Optional on the type only so a fixture
@@ -125,7 +130,19 @@ export type ListingHistoryEntry = {
    * current owner, on a decided request. An editor sees this history but not the thread.
    */
   canConverse?: boolean;
+  /**
+   * The newer version its submitter sent while this one waited for review, which replaced it
+   * (status `withdrawn`). Optional: absent reads as not replaced.
+   */
+  replacedBy?: { publishRequestId: string; version: string } | null;
 };
+
+/** The status badge's text: a replaced version says so, rather than a bare `withdrawn`. */
+export function historyStatusLabel(e: Pick<ListingHistoryEntry, 'status' | 'replacedBy'>): string {
+  return e.status === 'withdrawn' && e.replacedBy
+    ? `replaced by v${e.replacedBy.version}`
+    : e.status;
+}
 
 function formatWhen(value: string | Date | null | undefined): string {
   if (!value) return '—';
@@ -202,6 +219,16 @@ function useTickingNow(active: boolean): number {
  * building), and below the row the failure detail or the stranded notice.
  */
 function versionBuildStatus(e: ListingHistoryEntry, isCurrentlyPublished: boolean, now: number) {
+  // A PENDING version: its build check (the build gate) — a chip, and the app's own build failure
+  // with its excerpt below the row.
+  if (e.source === 'version' && e.status === 'pending' && e.reviewBuild) {
+    return {
+      chip: reviewBuildCheckChip(e.reviewBuild, `apps-history-build-check-${e.id}`) ?? undefined,
+      below: (
+        <ReviewBuildCheckNotice view={e.reviewBuild} testId={`apps-history-build-failed-${e.id}`} />
+      ),
+    };
+  }
   if (!isApprovedVersion(e)) return { chip: undefined, below: null };
   const row = asLifecycleRow(e);
   const badge = deployStatusBadge(row, { isCurrentlyPublished, now });
@@ -360,7 +387,7 @@ export function ListingHistoryEntryRow({
         color={historyStatusColor(e.status)}
         data-testid={`apps-history-status-${e.id}`}
       >
-        {e.status}
+        {historyStatusLabel(e)}
       </Badge>
       <Text size="xs" c="dimmed">
         {formatWhen(e.submittedAt)}
@@ -449,6 +476,14 @@ export function ListingHistoryEntryRow({
   );
 }
 
+/** How often the history re-reads while a pending version's build is being checked. */
+export const REVIEW_BUILD_CHECK_POLL_MS = 15_000;
+
+/** Is a pending version's build check still running (the author is waiting on its result)? */
+export function hasBuildCheckInProgress(entries: ListingHistoryEntry[] | undefined): boolean {
+  return (entries ?? []).some((e) => e.reviewBuild?.state === 'checking');
+}
+
 /** The approved-version lifecycle rows a history payload carries, for the poll cadence. */
 export function historyLifecycleRows(entries: ListingHistoryEntry[] | undefined) {
   return (entries ?? []).filter(isApprovedVersion).map(asLifecycleRow);
@@ -462,37 +497,19 @@ export function ListingHistoryPanel({ appListingId }: { appListingId: string }) 
     {
       retry: false,
       // Poll while any approved version is in flight (`deployRefetchInterval`) so its
-      // chip and failure detail arrive without a reload.
-      refetchInterval: (q) => deployRefetchInterval(historyLifecycleRows(q.state.data)),
+      // chip and failure detail arrive without a reload — and, more slowly, while a pending
+      // version's build is being checked, so its result does too.
+      refetchInterval: (q) =>
+        deployRefetchInterval(historyLifecycleRows(q.state.data)) ||
+        (hasBuildCheckInProgress(q.state.data) ? REVIEW_BUILD_CHECK_POLL_MS : false),
     }
   );
   const utils = trpc.useUtils();
 
   /**
-   * 🔴 FOUR READS, AND THE TWO ADDED AFTER REVIEW ARE THE ONES A WITHDRAW ACTUALLY MOVES.
-   *
-   * A withdraw is not only a status flip on a request row. `withdrawRequest` calls
-   * `deleteOnsiteDraftListingForSlug`, which HARD-DELETES the pre-approval `draft` listing
-   * to release the slug — and `draft` is authorable, so this panel is reachable on exactly
-   * the listing that is about to stop existing. Withdrawing a first version therefore
-   * deletes the row out from under the page it was clicked on.
-   *
-   * 🔴 THIS PATH DID NOT EXIST BEFORE THIS PR. On `/apps/mine` the history panel was a row
-   * disclosure, and its container invalidated THREE reads including
-   * `listMyOrphanedSubmissions` — which is precisely where a withdrawn first version goes
-   * once its listing is gone. Moving the panel here created a surface where the same click
-   * can invalidate the page's own identity, and the first version of this callback dropped
-   * both of the reads that notice:
-   *
-   *   - `getAuthoringContext` — the read the WHOLE TAB SET derives from. Without it the
-   *     page keeps rendering Details/Collaborators/Publishing for a listing that no longer
-   *     exists, and every one of those tabs is a query that will now NOT_FOUND.
-   *   - `listMyOrphanedSubmissions` — the only surface the withdrawn submission still has.
-   *     Stale until a full reload, which is the same "it looks like it vanished" impression
-   *     the orphan group exists to stop giving.
-   *
-   * Invalidating a read that did not change is free; failing to invalidate one that did is
-   * a page rendering a listing that is gone.
+   * A withdraw changes the listing's status, its history and the orphan list, so all four reads
+   * that show them are invalidated: `listingHistory`, `listMine`, `getAuthoringContext` (the
+   * tab set derives from it) and `listMyOrphanedSubmissions`.
    */
   const refetchHistory = useCallback(() => {
     void utils.appListings.listingHistory.invalidate();

@@ -5,6 +5,7 @@ import type { HookFaultCause, HookResult } from './result.ts';
 import {
   SandboxDisposeError,
   classifyVmError,
+  disposeAll,
   evaluateOn,
   isPromiseState,
   loadModule,
@@ -264,16 +265,10 @@ function readOne(
     }
     return validateReadReturn(copied);
   } finally {
-    let failed = false;
-    for (const h of held.reverse()) {
-      try {
-        if (h.alive) h.dispose();
-      } catch {
-        failed = true;
-      }
+    if (!disposeAll(held)) {
+      // eslint-disable-next-line no-unsafe-finally
+      throw new SandboxDisposeError('disposing a document of the page failed');
     }
-    // eslint-disable-next-line no-unsafe-finally
-    if (failed) throw new SandboxDisposeError('disposing a document of the page failed');
   }
 }
 

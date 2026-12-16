@@ -8,7 +8,8 @@ import {
   mintDownloadLinks,
 } from '~/server/services/download-link/download-link.service';
 import { MAX_LINK_TTL_SECONDS } from '~/server/services/download-link/download-link.store';
-import { handleEndpointError } from '~/server/utils/endpoint-helpers';
+import { handleEndpointError, sendRestRateLimited } from '~/server/utils/endpoint-helpers';
+import { rateLimitMetaFor } from '~/server/utils/rate-limit-error';
 
 export const config = { api: { bodyParser: { sizeLimit: '32kb' } } };
 
@@ -68,10 +69,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const outcome = await mintDownloadLinks(minter.credential, items);
     if (outcome.status === 503)
       return res.status(503).json({ error: 'Download links are disabled' });
-    if (outcome.status === 429) {
-      res.setHeader('Retry-After', String(outcome.retryAfterSeconds));
-      return res.status(429).json({ error: 'Too many requests' });
-    }
+    if (outcome.status === 429)
+      return sendRestRateLimited(
+        res,
+        'Too many requests',
+        rateLimitMetaFor(outcome.retryAfterSeconds)
+      );
     return res.status(200).json({ items: outcome.items });
   } catch (error) {
     logToAxiom({

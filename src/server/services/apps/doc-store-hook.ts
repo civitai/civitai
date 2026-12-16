@@ -83,13 +83,25 @@ export const HOOK_RUNNER_NETWORK_ALLOWANCE_MS = 100;
 /** `retryAfter` on a `hook_unavailable` refusal. */
 export const HOOK_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
 
+/**
+ * A hook's `timeoutMs` clamp: `fallback` when unset or not finite, else rounded into [min, max].
+ * Shared by the write and read hooks, each with its own bounds.
+ */
+export function clampTimeoutMs(
+  ms: number | undefined,
+  bounds: { min: number; max: number; fallback: number }
+): number {
+  if (ms === undefined || !Number.isFinite(ms)) return bounds.fallback;
+  return Math.min(bounds.max, Math.max(bounds.min, Math.round(ms)));
+}
+
 /** The runner's `timeoutMs` clamp, which the manifest parser already enforces. */
 export function clampHookTimeoutMs(ms: number | undefined): number {
-  if (ms === undefined || !Number.isFinite(ms)) return APP_STORAGE_HOOK_TIMEOUT_DEFAULT_MS;
-  return Math.min(
-    APP_STORAGE_HOOK_TIMEOUT_MAX_MS,
-    Math.max(APP_STORAGE_HOOK_TIMEOUT_MIN_MS, Math.round(ms))
-  );
+  return clampTimeoutMs(ms, {
+    min: APP_STORAGE_HOOK_TIMEOUT_MIN_MS,
+    max: APP_STORAGE_HOOK_TIMEOUT_MAX_MS,
+    fallback: APP_STORAGE_HOOK_TIMEOUT_DEFAULT_MS,
+  });
 }
 
 /**
@@ -128,8 +140,9 @@ export type HookInput = {
   app: { blockId: string };
   from: string | null;
   /**
-   * On a viewer-keyed collection only (`keyedBy`): the parent key the viewer's `@me` write names,
-   * or null under `keyedBy: "viewer"`, so a hook can check it without parsing the derived key.
+   * On a viewer-keyed collection only (`keyedBy`): the parent key (under `"author"`, the key) the
+   * viewer's `@me` write names, or null under `keyedBy: "viewer"`, so a hook can check it without
+   * parsing the derived key.
    * Absent on every other collection, so their hooks are called exactly as before.
    */
   parent?: string | null;
@@ -175,12 +188,23 @@ export function normalizeHookRunnerSecret(raw: string | undefined): string {
   return (raw ?? '').trim();
 }
 
-/** The runner's URL and secret from the environment, or null when either is unset or blank. */
-export function hookRunnerConfig(): HookRunnerConfig | null {
-  const url = (env.STORAGE_HOOK_RUNNER_URL ?? '').trim();
-  const secret = normalizeHookRunnerSecret(env.STORAGE_HOOK_RUNNER_SECRET);
+/**
+ * A runner's config from its URL and secret: null when the URL is blank or the secret (normalised)
+ * is under 32 characters; the URL loses trailing slashes. Shared by the write and read runners.
+ */
+export function hookRunnerConfigFrom(
+  rawUrl: string | undefined,
+  rawSecret: string | undefined
+): HookRunnerConfig | null {
+  const url = (rawUrl ?? '').trim();
+  const secret = normalizeHookRunnerSecret(rawSecret);
   if (!url || secret.length < 32) return null;
   return { url: url.replace(/\/+$/, ''), secret };
+}
+
+/** The runner's URL and secret from the environment, or null when either is unset or blank. */
+export function hookRunnerConfig(): HookRunnerConfig | null {
+  return hookRunnerConfigFrom(env.STORAGE_HOOK_RUNNER_URL, env.STORAGE_HOOK_RUNNER_SECRET);
 }
 
 export const sha256Hex = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
@@ -233,7 +257,7 @@ function readResult(result: unknown): HookVerdict {
  */
 export async function postToHookRunner(
   config: HookRunnerConfig | null,
-  path: '/v1/check' | '/v1/remix/replay',
+  path: '/v1/check' | '/v1/remix/replay' | '/v1/read',
   payload: Record<string, unknown>,
   clientTimeoutMs: number,
   opts: {

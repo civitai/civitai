@@ -5,6 +5,7 @@ import { useRouter } from 'next/router';
 import { useCallback, useMemo } from 'react';
 import { FilterButton } from '~/components/Buttons/FilterButton';
 import { FilterChip } from '~/components/Filters/FilterChip';
+import { fitDropdownStyle, fitPopoverMiddlewares } from '~/components/Filters/fitPopover';
 import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { IsClient } from '~/components/IsClient/IsClient';
@@ -240,13 +241,13 @@ export function ChallengeFiltersDropdown() {
         onChange={(next) => {
           if (!next) close();
         }}
-        middlewares={{ flip: true, shift: true }}
+        middlewares={fitPopoverMiddlewares}
         withinPortal
         withArrow
       >
         <Popover.Target>{target}</Popover.Target>
-        <Popover.Dropdown maw={468} p={0} w="100%">
-          <ScrollArea.Autosize mah="calc(90vh - var(--header-height) - 156px)" type="hover">
+        <Popover.Dropdown maw={468} p={0} w="100%" style={fitDropdownStyle}>
+          <ScrollArea.Autosize mih={0} mah="calc(90vh - var(--header-height) - 156px)" type="hover">
             {dropdownBody}
           </ScrollArea.Autosize>
           {dropdownFooter}

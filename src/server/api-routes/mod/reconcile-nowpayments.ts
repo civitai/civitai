@@ -65,5 +65,5 @@ export default ModEndpoint(
       return res.status(500).json({ error: error.message });
     }
   },
-  ['GET']
+  ['POST']
 );

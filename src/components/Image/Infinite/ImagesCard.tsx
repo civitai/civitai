@@ -40,6 +40,9 @@ import { CollectionItemStatus, ImageIngestionStatus, MediaType } from '~/shared/
 import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMenu';
 import { MoreLikeThisButton } from '~/components/Image/MoreLikeThisButton';
 import { REMIX_FRAME } from '~/components/RemixGallery/remix-card-state';
+import { useTreeCard } from '~/components/Events/TreeFarm/TreeCardBatchProvider';
+import { TreeCardFooter } from '~/components/Events/TreeFarm/TreeCardFooter';
+import { TREE_CARD_FRAME } from '~/shared/constants/treefarm2026.constants';
 import { useRemixCardData } from '~/components/RemixGallery/use-remix-card-data';
 import { RemixedCardFlyout } from '~/components/RemixGallery/RemixedCardFlyout';
 import { tourClickThroughZIndex } from '~/shared/constants/app-layout.constants';
@@ -48,6 +51,7 @@ import { useTourContext } from '~/components/Tours/ToursProvider';
 import { BlockedReason } from '~/server/common/enums';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { RetractedMedia } from '~/components/RetractedMedia/RetractedMedia';
+import { isOwnScanFailure, ScanFailedBadge } from '~/components/Image/Infinite/OwnScanFailures';
 import { useRetractedMedia } from '~/components/RetractedMedia/retracted-media';
 import { useStorylineForPost } from '~/components/Storyline/StorylineBatchProvider';
 import { StorylinePill } from '~/components/Storyline/StorylinePill';
@@ -73,17 +77,20 @@ export function ImagesCard({
   data,
   height,
   width,
+  priority,
 }: {
   data: ImagesInfiniteModel;
   height: number;
   width?: number;
+  /** In the feed's first row: its image loads at once rather than lazily. See `EdgeMedia`. */
+  priority?: boolean;
 }) {
   const features = useFeatureFlags();
   if (features.music && data.type === MediaType.audio)
     return <SongCard data={data} height={height} />;
   return (
     <HatTurfCardProvider>
-      <ImagesCardContent data={data} height={height} width={width} />
+      <ImagesCardContent data={data} height={height} width={width} priority={priority} />
     </HatTurfCardProvider>
   );
 }
@@ -92,10 +99,12 @@ function ImagesCardContent({
   data,
   height,
   width,
+  priority,
 }: {
   data: ImagesInfiniteModel;
   height: number;
   width?: number;
+  priority?: boolean;
 }) {
   const { getImages, ...contextProps } = useImagesContext();
   const features = useFeatureFlags();
@@ -106,7 +115,10 @@ function ImagesCardContent({
   const storyline = useStorylineForPost(image.postId);
 
   const isBlocked = isImageShownBlocked(image);
-  const isPending = image.ingestion === ImageIngestionStatus.Pending;
+  // A Rescan is a scan in flight too: the owner's rescan of a failed upload leaves the row there.
+  const isPending =
+    image.ingestion === ImageIngestionStatus.Pending ||
+    image.ingestion === ImageIngestionStatus.Rescan;
   const isScanned = image.ingestion === ImageIngestionStatus.Scanned;
   const isModerator = currentUser?.isModerator;
   const {
@@ -144,7 +156,9 @@ function ImagesCardContent({
   // The hook is called first and unconditionally — inside the `??` it sits after
   // a short-circuit, which is a conditional hook call.
   const remix = useRemixCardData(image.id);
-  const cosmetic = image.cosmetic?.data ?? (remix.any ? REMIX_FRAME : undefined);
+  const tree = useTreeCard(image.id);
+  const cosmetic =
+    image.cosmetic?.data ?? (tree ? TREE_CARD_FRAME : remix.any ? REMIX_FRAME : undefined);
 
   const twCardStyle = useMemo(() => {
     return !cosmetic ? { height } : undefined;
@@ -202,6 +216,7 @@ function ImagesCardContent({
                       placeholder="empty"
                       contain
                       loading="lazy"
+                      priority={priority}
                       imageId={image.id}
                       onError={onCdnError}
                       mediaRef={mediaRef}
@@ -215,7 +230,7 @@ function ImagesCardContent({
                 {safe && features.stickerPlacement && (
                   <CardStickerOverlay
                     imageId={image.id}
-                    revealStickers={contextProps.revealStickers}
+                    revealStickers={contextProps.revealStickers || !!tree}
                   />
                 )}
                 {safe && <HatTurfLayer imageId={image.id} />}
@@ -230,6 +245,7 @@ function ImagesCardContent({
                   )}
                   {/* This row's chips take the Hat Turf badge's 24px so they read as one line. */}
                   <ImageGuard2.BlurToggle radius="xl" h={24} style={{ pointerEvents: 'auto' }} />
+                  {isOwnScanFailure(image, currentUser?.id) && <ScanFailedBadge image={data} />}
                   {safe && storyline && (
                     <StorylinePill
                       title={storyline.title}
@@ -307,7 +323,7 @@ function ImagesCardContent({
                         </HoverActionButton>
                       </RemixMenu>
                     )}
-                    <MoreLikeThisButton image={image} />
+                    <MoreLikeThisButton image={image} withPreview />
                     {scheduled && (
                       <Tooltip label="Scheduled">
                         <ThemeIcon size={30} radius="xl" variant="filled" color="blue">
@@ -435,7 +451,8 @@ function ImagesCardContent({
                 )}
                 {onSite && <OnsiteIndicator isRemix={isRemix} />}
               </div>
-              {!contextProps.hideReactions && (
+              {!contextProps.hideReactions && tree && <TreeCardFooter tree={tree} width={width} />}
+              {!contextProps.hideReactions && !tree && (
                 <ImageReactions
                   width={width}
                   image={image}

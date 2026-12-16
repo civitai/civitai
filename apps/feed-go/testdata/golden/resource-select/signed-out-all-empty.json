@@ -1,0 +1,26 @@
+{
+  "name": "signed-out-all-empty",
+  "request": {
+    "input": "{\"json\":{\"tab\":\"all\",\"selectSource\":\"generation\",\"query\":\"nothing\",\"resources\":[{\"type\":\"Checkpoint\"}]}}",
+    "viewerId": null
+  },
+  "official": [
+    {
+      "id": 10,
+      "type": "Checkpoint"
+    }
+  ],
+  "bookmarks": null,
+  "pin": null,
+  "expect": {
+    "search": {
+      "q": "nothing",
+      "filter": "(availability != \"Private\" AND type = \"Checkpoint\" AND NOT tags.name = \"celebrity\")",
+      "offset": 0,
+      "limit": 20
+    },
+    "meiliResponse": "{\"hits\":[],\"query\":\"nothing\",\"processingTimeMs\":3,\"limit\":20,\"offset\":0,\"estimatedTotalHits\":1000}",
+    "superjsonBody": "{\"result\":{\"data\":{\"json\":{\"items\":[],\"nextCursor\":null,\"coverageNext\":true,\"member\":true},\"meta\":{\"values\":{\"nextCursor\":[\"undefined\"]},\"v\":1}}}}",
+    "devalueBody": "{\"result\":{\"data\":\"[{\\\"items\\\":1,\\\"nextCursor\\\":-1,\\\"coverageNext\\\":2,\\\"member\\\":2},[],true]\"}}"
+  }
+}

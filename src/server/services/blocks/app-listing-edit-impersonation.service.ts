@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import {
   callImpersonationModel,
   loadComparisonSet,
+  loadImpersonationOwner,
   runImpersonationChecks,
   type ModelCall,
 } from './app-impersonation-check.service';
@@ -105,7 +106,7 @@ type EditTarget = {
     iconId: number | null;
     coverId: number | null;
     icon: { url: string } | null;
-    cover: { url: string } | null;
+    cover: { url: string; type: string } | null;
   };
   parent: { id: string; name: string; slug: string; userId: number };
   changed: ListingIdentityField[];
@@ -134,7 +135,7 @@ async function loadEditTarget(publishRequestId: string): Promise<EditTarget | nu
       coverId: true,
       revisionOfId: true,
       icon: { select: { url: true } },
-      cover: { select: { url: true } },
+      cover: { select: { url: true, type: true } },
     },
   });
   if (!shadow?.revisionOfId) return null;
@@ -247,6 +248,8 @@ export async function runListingEditImpersonationCheck(
       tagline: shadow.tagline,
       description: shadow.description,
       forkOfListingId,
+      // The live listing's owner, from the account: a revision never changes who owns the app.
+      owner: await loadImpersonationOwner(parent.userId),
     };
     const result = await runImpersonationChecks(
       {

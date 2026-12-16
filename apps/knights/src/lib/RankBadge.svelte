@@ -23,13 +23,10 @@
     flex: none;
     width: var(--badge-size);
     height: var(--badge-size);
-    overflow: hidden;
-    border-radius: 50%;
-    background: #000;
   }
   img {
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
   }
 </style>

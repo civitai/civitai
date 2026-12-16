@@ -222,4 +222,49 @@ describe('purgeResizeCache', () => {
       expect(Object.values(headers)).not.toContain('undefined');
     });
   });
+
+  // A 2xx retraction that may have left copies behind is not confirmed, so the delete's own retry
+  // sends it again.
+  describe('retraction shortfall', () => {
+    const whole = {
+      candidates: 2,
+      retracted: 2,
+      unverified: 0,
+      failed: 0,
+      notRetracted: 0,
+      lookupErrors: 0,
+    };
+    const answer = (body: unknown) =>
+      mockFetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => body } as any);
+    const retract = () => purgeResizeCache({ url: UUID, retractPublicBlobs: true });
+
+    it('confirms a whole retraction', async () => {
+      answer({ publicBlobRetraction: whole });
+      await expect(retract()).resolves.toBe('confirmed');
+    });
+
+    it.each([
+      ['a failed delete', { publicBlobRetraction: { ...whole, failed: 1 } }],
+      ['a skipped delete', { publicBlobRetraction: { ...whole, notRetracted: 1 } }],
+      ['a failed lookup', { publicBlobRetraction: { ...whole, lookupErrors: 1 } }],
+      ['no candidates', { publicBlobRetraction: { ...whole, candidates: 0, retracted: 0 } }],
+      ['no counts', {}],
+    ])('leaves a retraction unconfirmed after %s', async (_, body) => {
+      answer(body);
+      await expect(retract()).resolves.toBe('unconfirmed');
+    });
+
+    // 🔴 `unverified` is a success. Whoever retries on it resends every retraction.
+    it('confirms a retraction whose only shortfall is unverified deletes', async () => {
+      answer({ publicBlobRetraction: { ...whole, unverified: 2 } });
+      await expect(retract()).resolves.toBe('confirmed');
+    });
+
+    it('still confirms a plain purge, which carries no counts', async () => {
+      answer({});
+      await expect(purgeResizeCache({ url: UUID, waitForInvalidationMs: 1000 })).resolves.toBe(
+        'confirmed'
+      );
+    });
+  });
 });

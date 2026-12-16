@@ -195,3 +195,26 @@ describe('classicTrainerOff', () => {
     expect(flags.classicTrainerOff).toBe(true);
   });
 });
+
+describe('modelsLanding toggle', () => {
+  const overlayFor = (stored: Record<string, boolean> | undefined, granted: boolean) => {
+    fliptAnswers({ 'models-landing': granted });
+    return computeUserFeatureFlagsOverlay(
+      stored,
+      {} as FeatureAccess,
+      getFliptGatedEligibility({ user: regularUser })
+    );
+  };
+
+  it('shows the shelves to a Flipt-granted user who never touched the switch', () => {
+    expect(overlayFor(undefined, true).modelsLanding).toBe(true);
+  });
+
+  it('keeps a stored opt-out', () => {
+    expect(overlayFor({ modelsLanding: false }, true).modelsLanding).toBe(false);
+  });
+
+  it('withholds the key from a user Flipt has not granted, even with the switch on', () => {
+    expect(overlayFor({ modelsLanding: true }, false).modelsLanding).toBeUndefined();
+  });
+});

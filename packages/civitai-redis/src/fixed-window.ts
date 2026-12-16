@@ -5,7 +5,10 @@ export type FixedWindowCounter = {
   ttl(key: never): Promise<number>;
 };
 
-export type FixedWindowResult = { allowed: true } | { allowed: false; retryAfterSeconds: number };
+/** A refusal's `count` is the window's count including this hit; absent when the store failed. */
+export type FixedWindowResult =
+  | { allowed: true }
+  | { allowed: false; retryAfterSeconds: number; count?: number };
 
 /**
  * Counts one hit on `key` in a fixed window of `windowSeconds` and reports whether it is within
@@ -28,6 +31,7 @@ export async function checkFixedWindowWith(
     return {
       allowed: false,
       retryAfterSeconds: Number.isFinite(ttl) && ttl > 0 ? ttl : windowSeconds,
+      count,
     };
   } catch {
     return failOpen ? { allowed: true } : { allowed: false, retryAfterSeconds: windowSeconds };

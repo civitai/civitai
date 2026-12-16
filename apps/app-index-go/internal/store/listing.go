@@ -187,6 +187,7 @@ type ListingMedia struct {
 	Rating    string // pg, pg13, r, x or xxx
 	Caption   string // screenshot only
 	CoverURL  string // screenshot only: its rendition as a cover
+	VideoURL  string // a video cover only: its playable rendition, URL being its still
 }
 
 // The enums of a media item (src/server/registry-adapter/schemas.ts, STORE_LISTING_SCHEMA_DOCUMENT).
@@ -245,6 +246,7 @@ type mediaBody struct {
 	Rating    *string         `json:"rating"`
 	Caption   json.RawMessage `json:"caption"`
 	CoverURL  json.RawMessage `json:"coverUrl"`
+	VideoURL  json.RawMessage `json:"videoUrl"`
 }
 
 // ListingFromEntity checks the fields of a store-listing@v1 body this read model relies on and
@@ -469,6 +471,9 @@ func mediaFrom(raw json.RawMessage) (m ListingMedia, keep bool, err error) {
 	}
 	if m.CoverURL, err = nullableString(mb.CoverURL); err != nil {
 		return ListingMedia{}, false, fmt.Errorf("coverUrl: %w", err)
+	}
+	if m.VideoURL, err = nullableString(mb.VideoURL); err != nil {
+		return ListingMedia{}, false, fmt.Errorf("videoUrl: %w", err)
 	}
 	return m, true, nil
 }

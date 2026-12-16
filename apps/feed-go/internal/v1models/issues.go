@@ -61,11 +61,66 @@ type listIssueSet struct {
 	// values are, per enum key, the values its issue lists (the schema's own enum): only a value
 	// outside them is answered, so an enum value the app adds is never answered as a 400.
 	values map[string]map[string]bool
+	// bounds are the named out-of-bounds issues (inputschema.Issues.Bounds).
+	bounds map[string]string
+	// enumArray are, per union of an enum and its array, its issue for an array split around its array
+	// arm's element issues: arrayHead + the element issues (each elemHead + index + elemTail, comma
+	// separated) + arrayTail (inputschema.Issues.EnumArray).
+	enumArray map[string]enumArrayIssue
+}
+
+type enumArrayIssue struct{ arrayHead, arrayTail, elemHead, elemTail string }
+
+// text is the union's issue for an array whose elements at bad are outside the enum.
+func (e enumArrayIssue) text(bad []int) string {
+	var b strings.Builder
+	b.WriteString(e.arrayHead)
+	for i, idx := range bad {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(e.elemHead + strconv.Itoa(idx) + e.elemTail)
+	}
+	b.WriteString(e.arrayTail)
+	return b.String()
+}
+
+// readEnumArray splits a compacted union issue t (its array arm holding one element issue at index 0).
+func readEnumArray(t string) (enumArrayIssue, bool) {
+	var issue struct {
+		Errors [][]json.RawMessage `json:"errors"`
+	}
+	if json.Unmarshal([]byte(t), &issue) != nil || len(issue.Errors) != 2 || len(issue.Errors[1]) != 1 {
+		return enumArrayIssue{}, false
+	}
+	elem := string(issue.Errors[1][0])
+	const at = `"path":[0]`
+	if strings.Count(t, elem) != 1 || strings.Count(elem, at) != 1 {
+		return enumArrayIssue{}, false
+	}
+	i, j := strings.Index(t, elem), strings.Index(elem, at)
+	return enumArrayIssue{
+		arrayHead: t[:i], arrayTail: t[i+len(elem):],
+		elemHead: elem[:j] + `"path":[`, elemTail: elem[j+len(at)-1:],
+	}, true
 }
 
 func loadListIssueTexts(src *inputschema.Issues) *listIssueSet {
 	s := &listIssueSet{order: map[string]int{}, repeated: map[string]string{}, invalid: map[string]string{},
-		itemHead: map[string]string{}, itemTail: map[string]string{}, values: map[string]map[string]bool{}}
+		itemHead: map[string]string{}, itemTail: map[string]string{}, values: map[string]map[string]bool{},
+		bounds: map[string]string{}, enumArray: map[string]enumArrayIssue{}}
+	for k, raw := range src.EnumArray {
+		if t, ok := nodeanswer.CompactASCII(raw); ok {
+			if e, ok := readEnumArray(t); ok {
+				s.enumArray[k] = e
+			}
+		}
+	}
+	for k, raw := range src.Bounds {
+		if t, ok := nodeanswer.CompactASCII(raw); ok {
+			s.bounds[k] = t
+		}
+	}
 	for i, k := range src.Order {
 		s.order[k] = i
 	}

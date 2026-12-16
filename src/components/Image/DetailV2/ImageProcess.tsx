@@ -4,7 +4,7 @@ import { Popover } from '~/components/MantineOverlays';
 import { IconChartBubble, IconMessage } from '@tabler/icons-react';
 import { LineClamp } from '~/components/LineClamp/LineClamp';
 import { slugit } from '~/utils/string-helpers';
-import { trpc } from '~/utils/trpc';
+import { useImageProcessData } from '~/components/Image/DetailV2/useImageProcessData';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 
 const toolPriorityColor: Record<number, MantineColor> = {
@@ -14,12 +14,16 @@ const toolPriorityColor: Record<number, MantineColor> = {
   4: 'orange.5',
 };
 
-export function ImageProcess({ imageId }: { imageId: number }) {
-  const { data } = trpc.image.getGenerationData.useQuery({ id: imageId });
-  if (!data) return null;
+type ProcessData = NonNullable<ReturnType<typeof useImageProcessData>['data']>;
 
-  const { tools, techniques } = data;
-  if (!tools.length && !techniques.length) return null;
+/** Whether an image has a process to show: the rule the Process card and tab both use. */
+export function hasImageProcess(data: ProcessData | undefined): data is ProcessData {
+  return !!data && (data.tools.length > 0 || data.techniques.length > 0);
+}
+
+export function ImageProcess({ imageId }: { imageId: number }) {
+  const { data } = useImageProcessData(imageId);
+  if (!hasImageProcess(data)) return null;
 
   return (
     <Card className="flex flex-col gap-3 rounded-xl">
@@ -27,6 +31,15 @@ export function ImageProcess({ imageId }: { imageId: number }) {
         <IconChartBubble />
         <span>Process</span>
       </Text>
+      <ImageProcessBody data={data} />
+    </Card>
+  );
+}
+
+/** Tools and techniques, without a card (the "How it was made" Process tab). */
+export function ImageProcessBody({ data: { tools, techniques } }: { data: ProcessData }) {
+  return (
+    <>
       {!!tools.length && (
         <div className="flex flex-col gap-1">
           <div className="flex items-center justify-between">
@@ -91,6 +104,6 @@ export function ImageProcess({ imageId }: { imageId: number }) {
           </ul>
         </div>
       )}
-    </Card>
+    </>
   );
 }

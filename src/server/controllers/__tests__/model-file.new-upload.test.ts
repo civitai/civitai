@@ -3,6 +3,7 @@ import type * as OrchestratorService from '~/server/services/orchestrator/orches
 import type * as StorageResolver from '~/utils/storage-resolver';
 import type * as S3Utils from '~/utils/s3-utils';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { envMock } from '~/__tests__/mocks/env.mock';
 import '~/__tests__/mocks/logging.mock';
 
@@ -50,7 +51,8 @@ vi.mock('~/server/services/orchestrator/models', () => ({
   bustOrchestratorAirs: vi.fn(() => Promise.resolve()),
   bustOrchestratorScannedFileCache: vi.fn(() => Promise.resolve()),
 }));
-vi.mock('~/server/db/db-lag-helpers', () => ({
+vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   preventModelVersionLag: vi.fn(() => Promise.resolve()),
 }));
 
@@ -122,6 +124,9 @@ const ctx = (isModerator = false) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // No version is weights-locked unless a test says so.
+  installFakeCacheRedis();
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
   // NEW_URL is a checkpoint copied to the file's own version in an upload bucket.
   envMock.set({ S3_UPLOAD_B2_BUCKET: 'model-bucket' });
   // The guarded raw delete of the old record.

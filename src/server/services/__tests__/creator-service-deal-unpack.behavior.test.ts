@@ -30,6 +30,7 @@ import {
   type FixtureEntry,
 } from '~/server/utils/__tests__/zip-fixture';
 import { childSafetyCaseTablesSql } from '~/server/services/__tests__/child-safety-case-tables';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -178,6 +179,7 @@ const {
   SERVICE_FINAL_SCAN_MAX_ATTEMPTS,
   SERVICE_FINAL_SCAN_RETRY_MS,
   SERVICE_FINAL_SCAN_STALE_MS,
+  SERVICE_FINAL_VIDEO_MAX_BYTES,
   SERVICE_UNPACK_STALE_MS,
   SERVICE_ZIP_MAX_ENTRIES,
   SERVICE_ZIP_MAX_ENTRY_BYTES,
@@ -255,7 +257,15 @@ const dealStatus = async (id: number) =>
   )[0];
 
 const charged = { transactionIds: [], totalAmount: 500, transactionCount: 1 };
-const body = (bytes: Buffer) => ({ Body: { transformToByteArray: async () => bytes } });
+const body = (bytes: Buffer, served = bytes) => ({
+  Body: {
+    transformToByteArray: async () => served,
+    async *[Symbol.asyncIterator]() {
+      yield served;
+    },
+  },
+  ContentLength: bytes.length,
+});
 
 async function accepted() {
   await q(`UPDATE "ServiceOffering" SET "previewKind" = 'None'::"ServicePreviewKind"`);
@@ -291,7 +301,19 @@ async function final(dealId: number, fileName: string, content: Buffer) {
     size: content.byteLength,
   });
   s3.headObject.mockResolvedValue({ status: 'present', size: content.byteLength });
-  s3.send.mockResolvedValue(body(content.subarray(0, 64)));
+  // A file over one part is copied in parts (`copyObject`).
+  s3.send.mockImplementation(async (command: { constructor: { name: string } }) => {
+    switch (command.constructor.name) {
+      case 'HeadObjectCommand':
+        return { ContentLength: content.byteLength, ETag: '"v1"' };
+      case 'CreateMultipartUploadCommand':
+        return { UploadId: 'up-1' };
+      case 'UploadPartCopyCommand':
+        return { CopyPartResult: { ETag: '"part"' } };
+      default:
+        return body(content.subarray(0, 64));
+    }
+  });
   await files.completeServiceDealUpload({ fileId, userId: SELLER });
   const row = await fileRow(fileId);
   expect(row.status).toBe('Ready');
@@ -418,6 +440,7 @@ beforeAll(async () => {
   await holder.db.exec(`
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS "userId" int, ADD COLUMN IF NOT EXISTS "blockedFor" text;
     ALTER TABLE "CsamReport" ADD COLUMN IF NOT EXISTS images jsonb NOT NULL DEFAULT '[]';`);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
 });
 
 beforeEach(async () => {
@@ -455,7 +478,7 @@ beforeEach(async () => {
   });
   images.deleteImages.mockImplementation(deleteImagesIn(holder.db));
   await holder.db.exec(`
-    TRUNCATE "ServiceDealFilePurge", "ServiceDealReviewImage", "ServiceDealReview", "ServiceDealTransaction", "ServiceDealEvent", "ServiceDealFileEntry", "ServiceDealFile", "ServiceDeal", "ServiceOfferingReport", "ServiceOffering", "UserEngagement", "Image", "Report", "ImageReport", "CsamReport", "CsamQueueSetAside" RESTART IDENTITY;
+    TRUNCATE "ServiceDealFilePurge", "ServiceDealReviewImage", "ServiceDealReview", "ServiceDealTransaction", "ServiceDealEvent", "ServiceDealFileEntry", "ServiceDealFile", "ServiceDeal", "ServiceOfferingReport", "ServiceOffering", "UserEngagement", "Image", "Report", "ImageReport", "CsamReport", "CsamReportListedImage", "CsamQueueSetAside" RESTART IDENTITY;
     DELETE FROM "User";
     INSERT INTO "User" (id) VALUES (${SELLER}), (${BUYER});
     INSERT INTO "ServiceOffering" ("sellerId", title, description, price, "deliveryDays", "revisionsIncluded", "previewKind", status, ingestion, "updatedAt")
@@ -2260,6 +2283,14 @@ describe('copies of scanned images', () => {
         'listed on a CSAM report',
         `INSERT INTO "CsamReport" ("userId", images) VALUES (9, '[{"id": 1}]')`,
       ],
+      // The purge reads the report itself, so a listing table out of step cannot let the copy go.
+      [
+        'listed on a CSAM report the listing table has lost',
+        `INSERT INTO "CsamReport" ("userId", images) VALUES (9, '[{"id": 1}]');
+         ALTER TABLE "CsamReportListedImage" DISABLE TRIGGER "CsamReportListedImage_refuse_direct";
+         DELETE FROM "CsamReportListedImage";
+         ALTER TABLE "CsamReportListedImage" ENABLE ALWAYS TRIGGER "CsamReportListedImage_refuse_direct";`,
+      ],
       [
         'under an open child-safety report',
         `INSERT INTO "Report" (status, reason) VALUES ('Pending', 'CSAM');
@@ -2968,6 +2999,59 @@ describe('the finals malware scan', () => {
         'Failed',
       ],
       [
+        'clean, but a signature was found',
+        workflow('succeeded', [
+          {
+            $type: 'modelClamScan',
+            output: {
+              status: 'clean',
+              scannedFileCount: 1,
+              output: '/m/a.zip: Win.Test.EICAR_HDB-1 FOUND\n',
+            },
+          },
+          NOT_PICKLE,
+        ]),
+        'Failed',
+      ],
+      // Deliberate: an unread-part alert fails rather than retries, as the encrypted and
+      // limitsExceeded statuses above do, because a rescan of the same bytes reads no more.
+      [
+        'clean, but the only alert is a limit: fails, not a retry',
+        workflow('succeeded', [
+          {
+            $type: 'modelClamScan',
+            output: {
+              status: 'clean',
+              scannedFileCount: 1,
+              output: '/m/a.zip: Heuristics.Limits.Exceeded.MaxFiles FOUND\n',
+            },
+          },
+          NOT_PICKLE,
+        ]),
+        'Failed',
+      ],
+      [
+        'a signature found while the workflow still runs',
+        workflow('processing', [
+          {
+            $type: 'modelClamScan',
+            output: { status: 'clean', output: '/m/a.zip: Win.Test.EICAR_HDB-1 FOUND\n' },
+          },
+        ]),
+        'Failed',
+      ],
+      [
+        'clean, and its lines found nothing',
+        workflow('succeeded', [
+          {
+            $type: 'modelClamScan',
+            output: { status: 'clean', scannedFileCount: 1, output: '/m/a.zip: OK\n' },
+          },
+          NOT_PICKLE,
+        ]),
+        'Passed',
+      ],
+      [
         'encrypted content while the workflow still runs',
         workflow('processing', [
           { $type: 'modelClamScan', output: { status: 'encrypted', scannedFileCount: 1 } },
@@ -2991,6 +3075,14 @@ describe('the finals malware scan', () => {
       $type: 'modelPickleScan',
       output: { status: 'parseError', dangerousImportsFound: false },
     };
+    /**
+     * A parse error after the scan had read part of a pickle: dangerousImportsFound stays false.
+     * Import lists hold the orchestrator's tuple repr of each global, `'module', 'name'`.
+     */
+    const pickleReadOne = (read: object) => ({
+      $type: 'modelPickleScan',
+      output: { status: 'parseError', dangerousImportsFound: false, ...read },
+    });
     const clam = (status: string, extra = {}) => ({
       $type: 'modelClamScan',
       output: { status, infected: false, scannedFileCount: 1, ...extra },
@@ -2999,25 +3091,25 @@ describe('the finals malware scan', () => {
     it.each([
       [
         'a video with a clean virus scan',
-        { video: true },
+        { acceptedAs: 'video' as const },
         workflow('succeeded', [CLEAN, pickleParseError]),
         'Passed',
       ],
       [
         'a video the virus scan could not read in full',
-        { video: true },
+        { acceptedAs: 'video' as const },
         workflow('succeeded', [clam('limitsExceeded'), pickleParseError]),
         'Failed',
       ],
       [
         'a video the virus scan found infected',
-        { video: true },
+        { acceptedAs: 'video' as const },
         workflow('succeeded', [EICAR, pickleParseError]),
         'Failed',
       ],
       [
         'a video the virus scan called clean without reading a file',
-        { video: true },
+        { acceptedAs: 'video' as const },
         workflow('succeeded', [
           { $type: 'modelClamScan', output: { status: 'clean', infected: false } },
           pickleParseError,
@@ -3026,13 +3118,13 @@ describe('the finals malware scan', () => {
       ],
       [
         'a video the virus scan errored on',
-        { video: true },
+        { acceptedAs: 'video' as const },
         workflow('succeeded', [CLAM_ERROR, pickleParseError]),
         'Retry',
       ],
       [
         'a video with dangerous imports',
-        { video: true },
+        { acceptedAs: 'video' as const },
         workflow('succeeded', [
           CLEAN,
           {
@@ -3043,7 +3135,163 @@ describe('the finals malware scan', () => {
         'Failed',
       ],
       [
-        'a file not accepted as video',
+        'a text document with a clean virus scan',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [CLEAN, pickleParseError]),
+        'Passed',
+      ],
+      [
+        'a text document whose parse error reports empty import lists',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: [], dangerousImports: [], dangerousGlobalCount: null }),
+        ]),
+        'Passed',
+      ],
+      [
+        'a text document the scan read an import from before it stopped',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ["'builtins', 'print'"] })]),
+        'Failed',
+      ],
+      [
+        'a text document whose first lines the scan read as an import',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ["'aption,file', 'red dress,10'"] }),
+        ]),
+        'Passed',
+      ],
+      [
+        'a text document the scan read an unknown module import from',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ["'somemodule', 'somefunc'"] }),
+        ]),
+        'Failed',
+      ],
+      [
+        'a CSV whose header and first row the scan read as an import',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ["'aption,file', 'red,10'"] }),
+        ]),
+        'Passed',
+      ],
+      [
+        'a text document whose first lines the scan read as an instruction',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ["'ntro', 'some text'"] })]),
+        'Passed',
+      ],
+      [
+        'a text document the scan read an encoded import from',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ['%27somemodule%27%2C%20%27somefunc%27'] }),
+        ]),
+        'Failed',
+      ],
+      [
+        'a text document the scan listed an undecodable import from',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ globalImports: ['%E0%A4%A'] })]),
+        'Failed',
+      ],
+      [
+        'a video the scan read an import from before it stopped',
+        { acceptedAs: 'video' as const },
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ["'somemodule', 'somefunc'"] }),
+        ]),
+        'Failed',
+      ],
+      [
+        'a text document the scan found a dangerous import in before it stopped',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousImports: ["'os', 'system'"] })]),
+        'Failed',
+      ],
+      [
+        'a text document the scan counted a dangerous global in before it stopped',
+        { acceptedAs: 'text' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousGlobalCount: 1 })]),
+        'Failed',
+      ],
+      [
+        'an image with a clean virus scan',
+        { acceptedAs: 'image' as const },
+        workflow('succeeded', [CLEAN, pickleParseError]),
+        'Passed',
+      ],
+      [
+        'an image the virus scan could not read in full',
+        { acceptedAs: 'image' as const },
+        workflow('succeeded', [clam('limitsExceeded'), pickleParseError]),
+        'Failed',
+      ],
+      [
+        'an image the virus scan called clean without reading a file',
+        { acceptedAs: 'image' as const },
+        workflow('succeeded', [
+          { $type: 'modelClamScan', output: { status: 'clean', infected: false } },
+          pickleParseError,
+        ]),
+        'Retry',
+      ],
+      [
+        'an image with dangerous imports',
+        { acceptedAs: 'image' as const },
+        workflow('succeeded', [
+          CLEAN,
+          {
+            $type: 'modelPickleScan',
+            output: { status: 'parseError', dangerousImportsFound: true },
+          },
+        ]),
+        'Failed',
+      ],
+      [
+        'an image the scan read an import from before it stopped',
+        { acceptedAs: 'image' as const },
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ["'somemodule', 'somefunc'"] }),
+        ]),
+        'Failed',
+      ],
+      [
+        'an image the scan found a dangerous import in before it stopped',
+        { acceptedAs: 'image' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousImports: ["'os', 'system'"] })]),
+        'Failed',
+      ],
+      [
+        'a video the scan found a dangerous import in before it stopped',
+        { acceptedAs: 'video' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousImports: ["'os', 'system'"] })]),
+        'Failed',
+      ],
+      [
+        'a video the scan counted a dangerous global in before it stopped',
+        { acceptedAs: 'video' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousGlobalCount: 1 })]),
+        'Failed',
+      ],
+      [
+        'an image the scan counted a dangerous global in before it stopped',
+        { acceptedAs: 'image' as const },
+        workflow('succeeded', [CLEAN, pickleReadOne({ dangerousGlobalCount: 1 })]),
+        'Failed',
+      ],
+      [
+        'a file unpack accepted as neither video, image nor text',
         {},
         workflow('succeeded', [CLEAN, pickleParseError]),
         'Failed',
@@ -3060,9 +3308,10 @@ describe('the finals malware scan', () => {
           ? body(videoClip.subarray(0, 16))
           : {
               Body: {
-                transformToByteArray: async () => videoClip,
+                ...body(videoClip).Body,
                 transformToWebStream: () => ({ streamOf: command.input.Key }),
               },
+              ContentLength: videoClip.length,
               ETag: '"v1"',
               VersionId: 'ver1',
             }
@@ -3120,11 +3369,113 @@ describe('the finals malware scan', () => {
       expect((await fileRow(fileId)).malwareScanStatus).toBe('Failed');
     });
 
-    it('fails an image whose pickle scan could not read it', async () => {
+    it('passes an image unpack accepted, which the pickle scan could not read', async () => {
       const { fileId } = await delivered();
       expect(await scannedEtagOf(fileId)).toBeNull();
       workflows.set('wf-1', workflow('succeeded', [CLEAN, pickleParseError]));
+      expect(await run()).toMatchObject({ scansPassed: 1, finalsPassed: 1 });
+      expect(await fileRow(fileId)).toMatchObject({
+        scanStatus: 'Passed',
+        malwareScanStatus: 'Passed',
+      });
+    });
+
+    it('does not pass an image whose virus scan found it infected', async () => {
+      const { fileId } = await delivered();
+      workflows.set('wf-1', workflow('succeeded', [EICAR, pickleParseError]));
       expect(await run()).toMatchObject({ scansPassed: 0, scansFailed: 1 });
+      expect((await fileRow(fileId)).malwareScanStatus).toBe('Failed');
+    });
+
+    it('fails a file that only has an image name', async () => {
+      const { fileId } = await delivered();
+      // The name is the same; the entry unpack made from the bytes is gone.
+      await q(`DELETE FROM "ServiceDealFileEntry" WHERE "fileId" = $1`, [fileId]);
+      workflows.set('wf-1', workflow('succeeded', [CLEAN, pickleParseError]));
+      expect(await run()).toMatchObject({ scansPassed: 0, scansFailed: 1 });
+      expect((await fileRow(fileId)).malwareScanStatus).toBe('Failed');
+    });
+
+    it.each([
+      ['an archive, whose entries are its contents', 'result.zip', true, null, false],
+      ['a video, which has its own marker', 'clip.mp4', true, '"v1"', false],
+      ['a video name without the video marker', 'clip.mp4', true, null, false],
+      ['a file unpack made no entry for', 'notes.txt', false, null, false],
+      ['a single image', 'a.png', true, null, true],
+      ['a single image under a text name', 'notes.txt', true, null, true],
+    ])(
+      'counts as accepted as an image: %s',
+      (_name, fileName, hasEntries, scannedEtag, expected) => {
+        expect(unpack.acceptedAsImage({ fileName, hasEntries, scannedEtag })).toBe(expected);
+      }
+    );
+
+    it('passes a text Final unpack read as text, which the pickle scan could not read', async () => {
+      const { fileId } = await delivered('notes.txt', Buffer.from('plain words for the buyer\n'));
+      workflows.set('wf-1', workflow('succeeded', [CLEAN, pickleParseError]));
+      expect(await run()).toMatchObject({ scansPassed: 1, finalsPassed: 1 });
+      expect(await fileRow(fileId)).toMatchObject({
+        scanStatus: 'Passed',
+        malwareScanStatus: 'Passed',
+      });
+    });
+
+    it('does not pass a text Final whose pickle scan found dangerous imports', async () => {
+      const { fileId } = await delivered('notes.txt', Buffer.from('plain words for the buyer\n'));
+      workflows.set(
+        'wf-1',
+        workflow('succeeded', [
+          CLEAN,
+          {
+            $type: 'modelPickleScan',
+            output: { status: 'parseError', dangerousImportsFound: true },
+          },
+        ])
+      );
+      expect(await run()).toMatchObject({ scansFailed: 1, finalsPassed: 0 });
+      expect((await fileRow(fileId)).malwareScanStatus).toBe('Failed');
+    });
+
+    it('fails a text Final holding a pickle the scan read imports from before it stopped', async () => {
+      const { fileId } = await delivered('notes.txt', Buffer.from('notes about the delivery\n'));
+      workflows.set(
+        'wf-1',
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ["'somemodule', 'somefunc'"] }),
+        ])
+      );
+      expect(await run()).toMatchObject({ scansPassed: 0, scansFailed: 1 });
+      expect((await fileRow(fileId)).malwareScanStatus).toBe('Failed');
+    });
+
+    it('passes a CSV whose header line the pickle scan read as an import', async () => {
+      const { fileId } = await delivered('notes.csv', Buffer.from('caption,file\nred dress,10\n'));
+      workflows.set(
+        'wf-1',
+        workflow('succeeded', [
+          CLEAN,
+          pickleReadOne({ globalImports: ["'aption,file', 'red dress,10'"] }),
+        ])
+      );
+      expect(await run()).toMatchObject({ scansPassed: 1, finalsPassed: 1 });
+      expect((await fileRow(fileId)).malwareScanStatus).toBe('Passed');
+    });
+
+    it('fails a model Final whose pickle scan could not read it', async () => {
+      const gguf = Buffer.concat([Buffer.from('GGUF'), Buffer.alloc(60)]);
+      const { fileId } = await delivered('m.gguf', gguf);
+      expect((await fileRow(fileId)).failReason).toBeNull();
+      workflows.set('wf-1', workflow('succeeded', [CLEAN, pickleParseError]));
+      expect(await run()).toMatchObject({ scansPassed: 0, scansFailed: 1 });
+      expect((await fileRow(fileId)).malwareScanStatus).toBe('Failed');
+    });
+
+    it('passes an image under a text name, which unpack read as an image', async () => {
+      const { fileId } = await delivered('notes.txt', IMAGE_A);
+      workflows.set('wf-1', workflow('succeeded', [CLEAN, pickleParseError]));
+      expect(await run()).toMatchObject({ scansPassed: 1, scansFailed: 0 });
+      expect((await fileRow(fileId)).malwareScanStatus).toBe('Passed');
     });
 
     it('leaves scannedEtag empty for a refused .mp4 name, an image and a zip: only unpackVideo sets it', async () => {
@@ -3134,11 +3485,10 @@ describe('the finals malware scan', () => {
       const zip = await zipFinal(dealId, [{ name: 'a.png', data: IMAGE_A }]);
       s3.send.mockImplementation(async (command: { input: { Key: string; Range?: string } }) => {
         const data = bucket.objects.get(command.input.Key) ?? Buffer.alloc(0);
+        const served = body(command.input.Range ? data.subarray(0, 16) : data);
         return {
-          Body: {
-            transformToByteArray: async () => (command.input.Range ? data.subarray(0, 16) : data),
-            transformToWebStream: () => ({ streamOf: command.input.Key }),
-          },
+          ...served,
+          Body: { ...served.Body, transformToWebStream: () => ({ streamOf: command.input.Key }) },
           ETag: '"v1"',
         };
       });
@@ -3549,6 +3899,20 @@ describe('a video Final', () => {
     probe.video.mockResolvedValue({ width: 640, height: 360, duration: 10.1 });
   });
 
+  it('is retried, not refused, when the read ends before its stated length', async () => {
+    const dealId = await accepted();
+    const fileId = await final(dealId, 'clip.mp4', CLIP);
+    s3.send.mockImplementation(async (command: { input: { Range?: string } }) =>
+      command.input.Range
+        ? body(CLIP.subarray(0, 16))
+        : { ...body(CLIP, CLIP.subarray(0, CLIP.length - 1)), ETag: '"v1"', VersionId: 'ver1' }
+    );
+    expect(await unpack.unpackFinals({ probeVideo: probe.video })).toBe(0);
+    expect(images.createImage).not.toHaveBeenCalled();
+    expect(await fileRow(fileId)).toMatchObject({ unpackedAt: null, failReason: null });
+    expect((await entries(fileId)).map((r) => r.scanKey)).toEqual([null]);
+  });
+
   it('never stamped and rated off this domain, is refused, with no link to the other domain', async () => {
     const { dealId, fileId } = await videoFinal(4);
     await judged(fileId, 4);
@@ -3907,13 +4271,25 @@ describe('a video Final', () => {
     const dealId = await accepted();
     const fileId = await final(dealId, 'clip.mp4', CLIP);
     await q(`UPDATE "ServiceDealFile" SET size = $1 WHERE id = $2`, [
-      constants.mediaUpload.maxVideoFileSize + 1,
+      SERVICE_FINAL_VIDEO_MAX_BYTES + 1,
       fileId,
     ]);
     serveClip();
     await unpack.unpackFinals({ probeVideo: probe.video });
     expect((await fileRow(fileId)).failReason).toMatch(/too large/);
     expect(s3.uploadImageBufferToStore).not.toHaveBeenCalled();
+  });
+
+  it('does not refuse a stored video at exactly the size cap', async () => {
+    const dealId = await accepted();
+    const fileId = await final(dealId, 'clip.mp4', CLIP);
+    await q(`UPDATE "ServiceDealFile" SET size = $1 WHERE id = $2`, [
+      SERVICE_FINAL_VIDEO_MAX_BYTES,
+      fileId,
+    ]);
+    serveClip();
+    await unpack.unpackFinals({ probeVideo: probe.video });
+    expect((await fileRow(fileId)).failReason ?? '').not.toMatch(/too large/);
   });
 
   it('refuses, without retrying or copying, a video whose container cannot be read', async () => {

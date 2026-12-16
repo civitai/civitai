@@ -20,6 +20,11 @@ const KINDS: { ext: string; media: Media; mime: string }[] = [
   { ext: 'm4a', media: 'audio', mime: 'audio/mp4' },
 ];
 
+/** The extensions the orchestrator trains on; it refuses a dataset item of any other kind above. */
+const TRAINABLE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'mp4', 'webm', 'mp3', 'wav']);
+
+export const isTrainableExt = (ext: string) => TRAINABLE_EXTS.has(ext.toLowerCase());
+
 export function mediaOfExt(ext: string): Media | undefined {
   const lower = ext.toLowerCase();
   return KINDS.find((k) => k.ext === lower)?.media;
@@ -49,3 +54,9 @@ export function extOfAir(air: string): string | undefined {
   const ext = path.slice(dot + 1).toLowerCase();
   return /^\w+$/.test(ext) ? ext : undefined;
 }
+
+/** An image blob, by its extension: the only kind the dataset rating rates. */
+export const isImageAir = (air: string): boolean => {
+  const ext = extOfAir(air);
+  return ext !== undefined && mediaOfExt(ext) === 'image';
+};

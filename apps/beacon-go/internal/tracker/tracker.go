@@ -67,6 +67,13 @@ type Client struct {
 	Attempts int
 	// Prepare, when set, finishes each request (credentials, content type).
 	Prepare func(r *http.Request)
+	// AttemptFailed, when set, is called for every attempt that did not end in a 2xx, with the Write's
+	// table, the attempt number (1-based), the HTTP status (0 when no response came back) and the
+	// transport error (nil when a status came back). It never sees the Write's body.
+	AttemptFailed func(table string, attempt, status int, err error)
+	// Retried, when set, is called once for every Write that was sent more than once, with the result
+	// the last attempt gave it (the Write's result).
+	Retried func(table, result string)
 
 	queue  chan beacon.Write
 	wg     sync.WaitGroup
@@ -369,23 +376,34 @@ func (c *Client) Send(ctx context.Context, w beacon.Write) string {
 	if c.Attempts > 0 {
 		attempts = c.Attempts
 	}
+	sent := 0
+	result := ResultFailed
 	for attempt := 1; attempt <= attempts; attempt++ {
 		if attempt > 1 {
 			c.sleep(ctx, Delay(attempt, rand.Float64())) //nolint:gosec // G404: retry jitter, not a secret
 		}
 		// A cancelled ctx (Close gave up on this row) starts no further attempt.
 		if ctx.Err() != nil {
-			return ResultFailed
+			break
 		}
+		sent = attempt
 		status, err := c.post(ctx, client, url, w.Body)
-		switch {
-		case err == nil && status >= 200 && status < 300:
-			return ResultOK
-		case err == nil && status >= 400 && status < 500:
-			return ResultRejected
+		if err == nil && status >= 200 && status < 300 {
+			result = ResultOK
+			break
+		}
+		if c.AttemptFailed != nil {
+			c.AttemptFailed(w.Table, attempt, status, err)
+		}
+		if err == nil && status >= 400 && status < 500 {
+			result = ResultRejected
+			break
 		}
 	}
-	return ResultFailed
+	if sent > 1 && c.Retried != nil {
+		c.Retried(w.Table, result)
+	}
+	return result
 }
 
 func (c *Client) post(ctx context.Context, client *http.Client, url string, body []byte) (int, error) {

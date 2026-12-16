@@ -1,6 +1,9 @@
 import { TRPCError } from '@trpc/server';
 
-import { listingAssetTooLargeReason } from '~/server/schema/blocks/app-listing.schema';
+import {
+  LISTING_ANIMATED_IMAGE_REASON,
+  listingAssetTooLargeReason,
+} from '~/server/schema/blocks/app-listing.schema';
 import { validateExternalUrl } from '~/server/schema/blocks/external-app.schema';
 import type {
   FetchListingMetaInput,
@@ -8,7 +11,8 @@ import type {
   IngestListingAssetFromUrlInput,
 } from '~/server/schema/blocks/listing-meta.schema';
 import { extractListingMeta, type ListingMetaSuggestion } from '~/server/utils/og-metadata';
-import { SafeFetchError, safeFetch } from '~/server/utils/safe-fetch';
+import { isAnimatedRaster } from '~/server/utils/image-animation';
+import { SafeFetchError, safeFetch } from '@civitai/shared/safe-fetch';
 
 /**
  * App Store Listings (W13) — external-listing METADATA AUTO-PULL service.
@@ -141,12 +145,14 @@ export async function fetchListingMeta(
 export async function ingestListingAssetFromUrl(opts: {
   input: IngestListingAssetFromUrlInput;
   userId: number;
+  /** The SSRF-safe fetch. A parameter so a test can hand in bytes; callers pass nothing. */
+  fetchImage?: typeof safeFetch;
 }): Promise<{ imageId: number }> {
-  const { input, userId } = opts;
+  const { input, userId, fetchImage = safeFetch } = opts;
 
   let fetched;
   try {
-    fetched = await safeFetch(input.url, {
+    fetched = await fetchImage(input.url, {
       timeoutMs: META_IMAGE_TIMEOUT_MS,
       maxBytes: META_IMAGE_MAX_BYTES,
       allowedContentTypes: ['image/'],
@@ -162,11 +168,13 @@ export async function ingestListingAssetFromUrl(opts: {
   let width: number | undefined;
   let height: number | undefined;
   let format: string | undefined;
+  let animated = false;
   try {
     const meta = await sharp(fetched.bytes).metadata();
     width = meta.width;
     height = meta.height;
     format = meta.format;
+    animated = isAnimatedRaster(meta, fetched.bytes);
   } catch {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -180,6 +188,11 @@ export async function ingestListingAssetFromUrl(opts: {
       code: 'BAD_REQUEST',
       message: 'Unsupported image type — upload a PNG, JPEG or WebP manually.',
     });
+  }
+
+  // These bytes are stored as fetched, so an animated source would reach the store as-is.
+  if (animated) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: LISTING_ANIMATED_IMAGE_REASON });
   }
 
   // Ceiling on either side — the byte cap alone doesn't bound decoded dimensions

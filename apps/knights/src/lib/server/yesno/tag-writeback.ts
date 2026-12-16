@@ -86,6 +86,9 @@ export function createTagReviewPort({
   };
 }
 
+/** The moderator app's `ineligible` reason for a minimum-vote removal that would lower the image's rating. */
+const LOWERS_LEVEL = 'lowers-level';
+
 /** The moderator call gives up well before the lease ends, so no second tick calls while one is still waiting. */
 export const TAG_WRITEBACK_TIMEOUT_MS = 30_000;
 /** How soon an item waiting on a moderator app that is not ready is tried again. Not counted as an attempt. */
@@ -107,7 +110,8 @@ export type TagWriteBackResult = {
  * player who closed the consensus. Each item is claimed with a short lease, so two ticks never call for the same one.
  *
  * `applied` stamps `appliedAt` and ends the flag episode. Every other answer is final too and stamps `appliedAt` with the
- * outcome as `reason`; `already-ruled` also ends the episode (the flag is clear), `ineligible` and `missing` do not.
+ * outcome as `reason`; `already-ruled` also ends the episode (the flag is clear), `ineligible` and `missing` do not,
+ * except an `ineligible` for `lowers-level`, which ends it as `lowers-level` so tag review asks again.
  * A moderator app that is not ready leaves the item to the next try without spending an attempt. Any other failure
  * backs off (`backoffMinutes`) and counts; at `MAX_APPLY_ATTEMPTS` the item stops as `attempts-exhausted`, still a paid
  * consensus, and its tag stays in the moderators' queue. Never handed to the Inquisitors.
@@ -187,13 +191,16 @@ export async function writeBackTagReviews(
         userId: claimed.resolvedBy,
         settledAtMinimum: settledAtNeeded(answers, claimed.minRank),
       });
-      const endsEpisode = answer.outcome === 'applied' || answer.outcome === 'already-ruled';
+      // Settled while another tag still held the level; it lowers the rating only now that another removal landed.
+      const askAgain = answer.outcome === 'ineligible' && answer.reason === LOWERS_LEVEL;
+      const endsEpisode =
+        answer.outcome === 'applied' || answer.outcome === 'already-ruled' || askAgain;
       const recorded = await db
         .updateTable('KnightsQueueItem')
         .set({
           appliedAt: utc(now),
           nextAttemptAt: null,
-          reason: answer.outcome === 'applied' ? null : answer.outcome,
+          reason: answer.outcome === 'applied' ? null : askAgain ? LOWERS_LEVEL : answer.outcome,
           updatedAt: utc(now),
           ...(endsEpisode ? { meta: mergeMeta({ [EPISODE_ENDED_META_KEY]: true }) } : {}),
         })

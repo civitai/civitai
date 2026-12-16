@@ -1,9 +1,10 @@
 import { IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { RewardsBonusBanner } from '~/components/Buzz/RewardsBonusBanner';
 import { EdgeImage } from '~/components/EdgeMedia/EdgeImage';
 import { dismissHint } from '~/components/Events/event-promos';
+import { TreeFarmReadyBadge } from '~/components/Events/TreeFarm/TreeFarmReadyBadge';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { SiteAlertStrips } from '~/components/SiteAlerts/SiteAlertStrips';
 import {
@@ -12,6 +13,7 @@ import {
 } from '~/components/AppLayout/NavAnnouncementSlot/nav-banners-dismissed';
 import { NAV_BANNERS_STALE_TIME } from '~/providers/AppProvider';
 import type { NavBanner } from '~/shared/constants/nav-banner.constants';
+import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import { showInfoNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -44,6 +46,7 @@ export function EventNavBanners() {
         <NavBannerStrip
           key={banner.id}
           banner={banner}
+          badge={banner.id === `event:${TREE_FARM_2026_EVENT}` ? <TreeFarmReadyBadge /> : null}
           onDismiss={() => {
             dismiss(banner.id);
             const hint = dismissHint(banner, data);
@@ -64,9 +67,12 @@ export function EventNavBanners() {
 export function NavBannerStrip({
   banner,
   onDismiss,
+  badge,
 }: {
   banner: NavBanner;
   onDismiss: () => void;
+  /** Viewer-specific, beside the CTA and shown at every width. */
+  badge?: ReactNode;
 }) {
   const background = banner.background ?? DEFAULT_BACKGROUND;
   const { theme } = banner;
@@ -96,7 +102,10 @@ export function NavBannerStrip({
             hiDpi
             alt=""
             className={clsx(
-              'absolute right-8 top-1/2 h-[260%] w-auto max-w-none translate-y-[-54%] [mask-image:linear-gradient(to_right,transparent,black_70%)] sm:[mask-image:linear-gradient(to_right,transparent,black_45%)]',
+              'absolute right-8 top-1/2 h-[260%] w-auto max-w-none translate-y-[-54%] [mask-image:linear-gradient(to_right,transparent,black_70%)]',
+              banner.imageFade === 'both'
+                ? 'sm:[mask-image:linear-gradient(to_right,transparent,black_28%,black_72%,transparent)]'
+                : 'sm:[mask-image:linear-gradient(to_right,transparent,black_45%)]',
               banner.cta && 'sm:right-36'
             )}
           />
@@ -130,6 +139,7 @@ export function NavBannerStrip({
             </span>
           )}
         </span>
+        {badge}
         {banner.cta && (
           <span
             className={clsx(

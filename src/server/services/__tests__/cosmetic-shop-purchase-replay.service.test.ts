@@ -259,6 +259,28 @@ describe('purchaseCosmeticShopItem with a previously used transaction id', () =>
     expect(claims.rows.get(TX)?.status).toBe('paid');
   });
 
+  // A moderator may still edit the window of a refused creator cosmetic; an open window must not make it sellable.
+  it.each(['Rejected', 'Archived'])(
+    'refuses a %s creator item whose cosmetic window is open, before any charge',
+    async (status) => {
+      mocks.shopItemFindUnique.mockResolvedValue({
+        ...row,
+        status,
+        cosmetic: {
+          ...row.cosmetic,
+          createdById: 500,
+          availableStart: new Date(Date.now() - 60_000),
+          availableEnd: new Date(Date.now() + 86_400_000),
+        },
+      });
+      mocks.createMultiTx.mockResolvedValue(legs(false));
+
+      await expect(purchase()).rejects.toThrow('not available');
+      expect(mocks.createMultiTx).not.toHaveBeenCalled();
+      expect(mocks.userCosmeticCreate).not.toHaveBeenCalled();
+    }
+  );
+
   // Deliberately NOT on the grant transaction (see countShopItemSaleAfterGrant): a queue on the
   // listing row there holds each buyer's lock and pushes paid grants toward a refund.
   it('counts the sale once the grant has committed and the creator is paid', async () => {

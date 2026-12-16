@@ -2,7 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { rateLimit } from '~/server/middleware.trpc';
 import { deleteSleepingAppSchema, sleepingAppSchema } from '~/server/schema/app-hibernation.schema';
 import { isAppHibernateEnabled } from '~/server/services/app-blocks-flag';
-import { protectedProcedure, router } from '~/server/trpc';
+import { protectedProcedure, rejectImpersonation, router } from '~/server/trpc';
 import { usageLimits } from '~/shared/constants/usage-limits';
 
 /**
@@ -24,6 +24,8 @@ async function service() {
 }
 
 const NO_SUCH_APP = 'No sleeping app by that name';
+const WAKE_REFUSED = "Sleeping apps can't be woken while impersonating";
+const DELETE_REFUSED = "Sleeping apps can't be deleted while impersonating";
 
 export const appHibernationRouter = router({
   listMine: sleepingAppsProcedure.meta({ blockApiKeys: true }).query(async ({ ctx }) => {
@@ -39,6 +41,7 @@ export const appHibernationRouter = router({
    */
   getWakeSeed: sleepingAppsProcedure
     .meta({ blockApiKeys: true })
+    .use(rejectImpersonation(WAKE_REFUSED))
     .input(sleepingAppSchema)
     .use(rateLimit(usageLimits('apps.sleeping-reads')))
     .mutation(async ({ ctx, input }) => {
@@ -69,6 +72,7 @@ export const appHibernationRouter = router({
    */
   deleteMine: sleepingAppsProcedure
     .meta({ blockApiKeys: true })
+    .use(rejectImpersonation(DELETE_REFUSED))
     .input(deleteSleepingAppSchema)
     .use(rateLimit(usageLimits('apps.sleeping-deletes')))
     .mutation(async ({ ctx, input }) => {

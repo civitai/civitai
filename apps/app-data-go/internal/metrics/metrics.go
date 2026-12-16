@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/civitai/civitai/apps/app-data-go/internal/exchange"
+	"github.com/civitai/civitai/apps/app-data-go/internal/registration"
 	"github.com/civitai/civitai/apps/app-data-go/internal/token"
 )
 
@@ -22,11 +23,12 @@ var Sources = []string{"registry", "rest", "none"}
 // FallbackReasons are the `reason` values of app_data_fallbacks_total: why a read went to REST.
 // `empty` is a stream that holds nothing, which the origin also answers a token it refuses.
 // `unkeyed` is a `keyPrefix` read of a stream whose records carry no key (an adapter that predates
-// private keys), which cannot be filtered.
+// private keys), which cannot be filtered. `read_hooked` is a collection whose approved manifest
+// declares a read hook, which only the site runs: the adapter ended its stream (api.ReadHookedReason).
 var FallbackReasons = []string{
 	"registry_off", "token_not_exchangeable", "empty", "capacity", "token_capacity", "not_live", "stalled",
 	"cooling_down", "invalid_token", "exchange_refused", "not_private", "too_large", "ended", "failed", "closed",
-	"block_spent", "block_cache_full", "unkeyed", "cursor_expired",
+	"block_spent", "block_cache_full", "unkeyed", "cursor_expired", "read_hooked",
 }
 
 // SharedRefusalReasons are the `reason` values of app_data_shared_refusals_total: why a shared or
@@ -36,9 +38,10 @@ var FallbackReasons = []string{
 //   - viewer_refused, block_mismatch (both answer `refused`), block_token_refused (`unauthenticated`:
 //     a signed-out block token the verifier refused), signed_out_busy (`capacity`: shared.ErrSignedOutBusy;
 //     `capacity` itself is the stream caps, session.ErrCapacity);
-//   - the stream reasons (capacity … cursor_expired, failed) are the ones app_data_fallbacks_total
-//     names, from the same mapping (api.fallbackReason), but a shared read never goes to REST, so no
-//     read is counted in both;
+//   - the stream reasons (capacity … cursor_expired, failed, read_hooked) are the ones
+//     app_data_fallbacks_total names, from the same mapping (api.fallbackReason), but a shared read
+//     never goes to REST, so no read is counted in both (`read_hooked`: a read-hooked collection,
+//     refused 503, fail closed);
 //   - `other` is a reason not in this list: never expected, and a sign this list needs the new one.
 //
 // Not refusals, not counted: 200, 404 not_found, and a 400 (a request this service does not take).
@@ -48,7 +51,7 @@ var SharedRefusalReasons = []string{
 	"service_token_refused", "service_token_unavailable", "signed_out_busy",
 	"capacity", "token_capacity", "not_live", "stalled", "cooling_down", "invalid_token", "exchange_refused",
 	"not_private", "ended", "closed", "block_spent", "block_cache_full", "cursor_expired", "failed",
-	"other",
+	"read_hooked", "other",
 }
 
 // CloseReasons are the `reason` values of app_data_streams_closed_total (session.Close*).
@@ -153,9 +156,13 @@ type Metrics struct {
 	// SharedRefusals counts shared and signed-out reads answered with a refusal, by reason
 	// (SharedRefusalReasons; ObserveSharedRefusal); zero while APP_DATA_WRITES is off.
 	SharedRefusals *prometheus.CounterVec
-	// ServiceTokenFetches counts each call to the hub's token endpoint for the level streams' service
-	// token, by outcome (token.Outcomes: ok, refused, unavailable); zero without a service client.
+	// ServiceTokenFetches counts each call to the hub's token endpoint for the service token (the level
+	// streams' and the registration's: one token), by outcome (token.Outcomes: ok, refused,
+	// unavailable); zero without a service client.
 	ServiceTokenFetches *prometheus.CounterVec
+	// Registrations counts the calls to the registry adapter's service registration API, by outcome
+	// (registration.Outcomes); zero while APP_DATA_REGISTRATION_URL is unset.
+	Registrations *prometheus.CounterVec
 	// CacheOps counts the shared cache's operations by kind, op and outcome (CacheOps), and Resumes the
 	// private streams resumed from a snapshot, by outcome (ResumeOutcomes). Both nil, and not
 	// registered, unless EnableCache was called (APP_DATA_CACHE_URL set).
@@ -210,6 +217,15 @@ func (m *Metrics) ObserveResume(outcome string) {
 // ObserveServiceTokenFetch is token.Source.OnFetch: it counts each fetch by its outcome.
 func (m *Metrics) ObserveServiceTokenFetch(err error) {
 	m.ServiceTokenFetches.WithLabelValues(token.Outcome(err)).Inc()
+}
+
+// ObserveRegistration counts one registration call by its outcome (registration.Registrar.Observe). An
+// outcome outside registration.Outcomes is not counted, so the label set stays the registered one.
+func (m *Metrics) ObserveRegistration(outcome string) {
+	if !slices.Contains(registration.Outcomes, outcome) {
+		return
+	}
+	m.Registrations.WithLabelValues(outcome).Inc()
 }
 
 // Stats is what the session manager holds now (session.Stats), read at scrape time.
@@ -283,7 +299,11 @@ func New(reg prometheus.Registerer, stats Stats) *Metrics {
 		}, []string{"reason"}),
 		ServiceTokenFetches: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "app_data_service_token_fetch_total",
-			Help: "Calls to the hub's token endpoint for the level streams' service token, by outcome (ok; refused: the hub refused this client; unavailable: unreachable, a 429 or 5xx, or no token in the answer).",
+			Help: "Calls to the hub's token endpoint for the service token (level streams, registration), by outcome (ok; refused: the hub refused this client; unavailable: unreachable, a 429 or 5xx, or no token in the answer).",
+		}, []string{"outcome"}),
+		Registrations: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "app_data_registration_total",
+			Help: "Calls to the registry adapter's service registration API keeping this service's entity registered, by outcome (registered, renewed; lease_lost: registering again; conflict, unauthorized, forbidden, invalid, token_failed, unavailable: retried with backoff).",
 		}, []string{"outcome"}),
 	}
 	gauge := func(name, help string, pick func(s, l, r, b int) int) prometheus.Collector {
@@ -293,6 +313,7 @@ func New(reg prometheus.Registerer, stats Stats) *Metrics {
 	}
 	reg.MustRegister(m.Reads, m.Fallbacks, m.StreamsOpened, m.StreamsClosed, m.ReadTime, m.StreamOpen, m.BlockExchanges, m.UserExchangeGuard,
 		m.Writes, m.WriteForward, m.FloorReopens, m.ImpliedMajor, m.Overlays, m.SignedOutReads, m.SharedRefusals, m.ServiceTokenFetches,
+		m.Registrations,
 		gauge("app_data_streams_open", "Per-user registry streams open now (each counts against the origin's subscription caps).",
 			func(s, _, _, _ int) int { return s }),
 		gauge("app_data_streams_live", "Open streams that have sent Live, so reads are answered from them.",
@@ -341,6 +362,9 @@ func New(reg prometheus.Registerer, stats Stats) *Metrics {
 	}
 	for _, o := range token.Outcomes {
 		m.ServiceTokenFetches.WithLabelValues(o)
+	}
+	for _, o := range registration.Outcomes {
+		m.Registrations.WithLabelValues(o)
 	}
 	for _, o := range GuardOutcomes {
 		m.UserExchangeGuard.WithLabelValues(o)

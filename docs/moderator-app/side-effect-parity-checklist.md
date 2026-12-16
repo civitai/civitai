@@ -53,7 +53,7 @@ deferred), #4 (user moderation, out of scope), #8 (dispute auto-resolve, needs a
         same statement, `ImageStorageDelete` (the main app's `image-storage-deletes` job deletes the file, with URL
         dedup), `UpdateNsfwLevel` for the post and, when asked, `CdnAccessSync`; the helper then removes the image's collection
         links. After commit, `finishImageDeletes`:
-        `IMAGE_EXISTS` sysRedis false → bust `imageMeta`/`imageMetadata` → `syncSearchIndex('image', delete)`.
+        bust `imageMeta`/`imageMetadata` → `syncSearchIndex('image', delete)`.
         An image the hold check refuses (CSAM review or block) is left untouched, keeps its search entry, and is
         returned as `review`, with nothing queued. One that reaches the delete in an open child-safety case is
         left in place, queued by the same statement as a `PendingDelete` for the main app's `pending-deletes`

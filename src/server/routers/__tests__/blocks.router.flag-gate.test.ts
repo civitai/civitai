@@ -81,6 +81,8 @@ vi.mock('~/server/services/block-registry.service', () => ({
     toggleEnabled: vi.fn(),
     uninstallFromModel: vi.fn(),
     resolveBlockInstance: vi.fn(),
+    // A non-null answer, so a gate that lets the call through is visible in the result.
+    getEffectiveCheckpoint: vi.fn(async () => 'ckpt_reached_registry'),
   },
 }));
 // rateLimit pulls in redis + heavy deps; the gate under test is the flag
@@ -113,13 +115,16 @@ function fakeCtx(user: unknown) {
     user,
     apiKeyId: null,
     tokenScope: TokenScope.Full,
-    req: { headers: {} } as never,
+    req: { headers: { host: 'example.test' } } as never,
     res: { setHeader: () => undefined } as never,
     cache: { edgeTTL: 0 },
-    // ctx.features.appBlocks mirrors the client gate. For the listForModel
-    // happy path we set it true for the mod so the registry is reached; the
-    // middleware gate is the unit under test.
-    features: { appBlocks: !!(user as { isModerator?: boolean })?.isModerator } as never,
+    // ctx.features mirrors the client gate. For the listForModel happy path we
+    // set both model-slot flags (`appBlocks` and `appBlocksModelSlots`) true for
+    // the mod so the registry is reached; the middleware gate is the unit under test.
+    features: {
+      appBlocks: !!(user as { isModerator?: boolean })?.isModerator,
+      appBlocksModelSlots: !!(user as { isModerator?: boolean })?.isModerator,
+    } as never,
     track: undefined,
   };
 }
@@ -176,6 +181,68 @@ describe('enforceAppBlocksFlag — query (listForModel)', () => {
     expect(result).toEqual([]);
     expect(mockListForModel).not.toHaveBeenCalled();
     expect(mockIsAppBlocksEnabled).toHaveBeenCalledWith({ user: undefined });
+  });
+});
+
+/**
+ * 🔴 THE MODEL-PAGE SLOT HAS ITS OWN FLAG. `app-blocks-enabled` is to widen to every signed-in
+ * user while the model-page slot stays with its cohort, so `appBlocks` (and the middleware's
+ * `isAppBlocksEnabled`) passing must NOT be enough: without `appBlocksModelSlots` the slot's
+ * procedures answer empty and never reach the registry. The viewer here passes every OTHER
+ * gate (moderator, flag middleware on, `appBlocks` on), so the new flag is the only thing that
+ * can refuse.
+ */
+describe('🔴 the model-slot flag (appBlocksModelSlots) gates listForModel + getEffectiveCheckpoint', () => {
+  const ctxWith = (appBlocksModelSlots: boolean | undefined) => ({
+    ...fakeCtx(modUser),
+    features: { appBlocks: true, appBlocksModelSlots } as never,
+  });
+
+  it.each([false, undefined])(
+    'appBlocks on, appBlocksModelSlots %s: listForModel → [], registry NOT consulted',
+    async (flag) => {
+      const caller = blocksRouter.createCaller(ctxWith(flag) as never);
+      const result = await caller.listForModel(listInput);
+      expect(result).toEqual([]);
+      expect(mockListForModel).not.toHaveBeenCalled();
+      // The middleware DID pass, so the refusal is the new flag, not the kill switch.
+      expect(mockIsAppBlocksEnabled).toHaveBeenCalledWith({ user: modUser });
+    }
+  );
+
+  it('appBlocks on, appBlocksModelSlots on: listForModel reaches the registry', async () => {
+    const caller = blocksRouter.createCaller(ctxWith(true) as never);
+    expect(await caller.listForModel(listInput)).toEqual([{ id: 'blk_1' }]);
+    expect(mockListForModel).toHaveBeenCalledTimes(1);
+  });
+
+  it('appBlocksModelSlots on WITHOUT appBlocks: [] (app-blocks-enabled stays the kill switch)', async () => {
+    const caller = blocksRouter.createCaller({
+      ...fakeCtx(modUser),
+      features: { appBlocks: false, appBlocksModelSlots: true },
+    } as never);
+    expect(await caller.listForModel(listInput)).toEqual([]);
+    expect(mockListForModel).not.toHaveBeenCalled();
+  });
+
+  it('getEffectiveCheckpoint: null checkpoint without appBlocksModelSlots', async () => {
+    const caller = blocksRouter.createCaller(ctxWith(false) as never);
+    const result = await caller.getEffectiveCheckpoint({
+      blockInstanceId: 'bki_1',
+      modelId: 7,
+      slotId: 'model.sidebar_top',
+    });
+    expect(result).toEqual({ checkpoint: null });
+  });
+
+  it('getEffectiveCheckpoint: reaches the registry WITH appBlocksModelSlots (positive control)', async () => {
+    const caller = blocksRouter.createCaller(ctxWith(true) as never);
+    const result = await caller.getEffectiveCheckpoint({
+      blockInstanceId: 'bki_1',
+      modelId: 7,
+      slotId: 'model.sidebar_top',
+    });
+    expect(result).toEqual({ checkpoint: 'ckpt_reached_registry' });
   });
 });
 

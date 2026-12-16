@@ -10,7 +10,8 @@ import type * as FileService from '~/server/services/file.service';
 /**
  * article.getById body media: whoever is not the owner or a moderator gets no uuid of a body image
  * that is unscanned, blocked, awaiting review or a violation, nor of a video with no linked row; csam-held media is withheld from its
- * owner too. A servable image above the viewer's level still comes back, for the page to blur.
+ * owner too, and media with no row linked to the article from the owner and moderators as well. A
+ * servable image above the viewer's level still comes back, for the page to blur.
  */
 
 vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
@@ -64,6 +65,11 @@ const ROWLESS = uuid(9);
 const OTHERS_LINKED = 'aaaaaaaa-0000-4000-8000-00000000000a';
 /** Another user's row, in the body split by a newline a url parser drops. */
 const OTHERS_SPLIT = 'bbbbbbbb-0000-4000-8000-00000000000b';
+/** Another user's row, linked to the article and held for review. */
+const OTHERS_HELD = 'cccccccc-0000-4000-8000-00000000000c';
+/** Blocked for csam, and a row listed on a CsamReport: neither may reach the page as a url. */
+const CSAM_BLOCKED = 'dddddddd-0000-4000-8000-00000000000d';
+const REPORT_LISTED = 'eeeeeeee-0000-4000-8000-00000000000e';
 
 const imageUrl = (id: string) => `https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${id}/x.jpeg`;
 
@@ -90,7 +96,11 @@ const member = { id: 2, isModerator: false, tier: 'free', muted: false, bannedAt
 const moderator = { id: 1, isModerator: true, tier: 'free', muted: false, bannedAt: null };
 const owner = { id: OWNER_ID, isModerator: false, tier: 'free', muted: false, bannedAt: null };
 
-async function getById(user?: unknown) {
+let lastContentImages: Array<{ url: string; needsReview: string | null }> = [];
+
+let lastModeratorImages: Array<{ id: number; url: string | null; ingestion: string }> | undefined;
+
+async function getById(user?: unknown, features: Record<string, boolean> = {}) {
   dbMock.dbRead.article.findFirst.mockResolvedValue({
     id: 7,
     userId: OWNER_ID,
@@ -115,7 +125,11 @@ async function getById(user?: unknown) {
     image(5, VIOLATION, { tosViolation: true }),
     image(6, CSAM_HELD, { needsReview: 'csam' }),
     image(10, OTHERS_LINKED, { userId: OWNER_ID + 1 }),
+    image(11, OTHERS_HELD, { userId: OWNER_ID + 1, needsReview: 'poi' }),
+    image(12, CSAM_BLOCKED, { ingestion: 'Blocked', blockedFor: 'TOS, CSAM' }),
+    image(13, REPORT_LISTED),
   ];
+  dbMock.dbRead.$queryRaw.mockResolvedValue([{ id: 13 }] as never);
   // Every image row by url, whoever owns it.
   const rowUrls = [...rows.map(({ image }) => image.url), OTHERS_ROW, OTHERS_SPLIT];
   dbMock.dbRead.image.findMany.mockImplementation((async ({ where }: any) =>
@@ -135,10 +149,12 @@ async function getById(user?: unknown) {
     req: { headers: {} } as never,
     res: { setHeader: () => undefined } as never,
     cache: null,
-    features: {} as never,
+    features: features as never,
     track: undefined,
   };
   const article = await articleRouter.createCaller(ctx as never).getById({ id: 7 });
+  lastContentImages = article.contentImages;
+  lastModeratorImages = article.moderatorContentImages;
   const sent = JSON.stringify({
     content: article.content,
     contentJson: article.contentJson,
@@ -178,26 +194,70 @@ describe('article.getById body media', () => {
     async (_, user) => {
       const sent = await getById(user);
 
-      for (const id of [OTHERS_ROW, OTHERS_LINKED, OTHERS_SPLIT.slice(20)])
+      // Changed in civitai/civitai#11366.
+      for (const id of [OTHERS_ROW, OTHERS_LINKED, OTHERS_SPLIT.slice(20), ROWLESS])
         expect(sent(id)).toBe(false);
-      // Content with no row at all is served as before.
-      expect(sent(ROWLESS)).toBe(true);
     }
   );
 
-  it('🔴 the owner gets their own unscanned and violation media, but not blocked or csam-held', async () => {
+  it('🔴 the owner gets their own unscanned and violation media, but not blocked, csam-held or unlinked', async () => {
     const sent = await getById(owner);
 
-    for (const id of [SERVABLE, ABOVE_LEVEL, PENDING, VIOLATION, UNLINKED, OTHERS_ROW, ROWLESS])
-      expect(sent(id)).toBe(true);
+    for (const id of [SERVABLE, ABOVE_LEVEL, PENDING, VIOLATION]) expect(sent(id)).toBe(true);
     // A block refuses its owner the media (`ownerMediaAllowed`).
     expect(sent(BLOCKED)).toBe(false);
     expect(sent(CSAM_HELD)).toBe(false);
+    // Changed in civitai/civitai#11366.
+    for (const id of [UNLINKED, OTHERS_ROW, ROWLESS]) expect(sent(id)).toBe(false);
   });
 
-  it('a moderator gets all of it', async () => {
+  it('🔴 the owner gets only that a body image is held for review, not why', async () => {
+    await getById(owner);
+
+    const held = lastContentImages.find((image) => image.url === OTHERS_HELD);
+    expect(held?.needsReview).toBe('review');
+  });
+
+  it('a moderator gets the review reason (control)', async () => {
+    await getById(moderator);
+
+    const held = lastContentImages.find((image) => image.url === OTHERS_HELD);
+    expect(held?.needsReview).toBe('poi');
+  });
+
+  it('a moderator gets every linked medium, and nothing unlinked', async () => {
     const sent = await getById(moderator);
 
-    for (const id of [...ALL, UNLINKED, 'legacy-key']) expect(sent(id)).toBe(true);
+    for (const id of ALL) expect(sent(id)).toBe(true);
+    // Changed in civitai/civitai#11366.
+    for (const id of [UNLINKED, 'legacy-key', OTHERS_ROW, ROWLESS]) expect(sent(id)).toBe(false);
+  });
+
+  it('a moderator with the csamReports grant gets csam-marked media by id with no url, and a normal image with one (control)', async () => {
+    await getById(moderator, { csamReports: true });
+
+    const byId = new Map(lastModeratorImages!.map((image) => [image.id, image]));
+    for (const id of [6, 12, 13]) expect(byId.get(id)).toMatchObject({ id, url: null });
+    expect(byId.get(1)).toMatchObject({ url: SERVABLE, ingestion: 'Scanned' });
+    expect(byId.get(4)?.url).toBe(BLOCKED);
+  });
+
+  it('a moderator without the grant gets no row for a report-listed image, and the rest as before (control)', async () => {
+    await getById(moderator);
+
+    const ids = lastModeratorImages!.map((image) => image.id);
+    expect(ids).not.toContain(13);
+    expect(ids).toEqual(expect.arrayContaining([1, 6, 12]));
+    expect(lastModeratorImages!.find((image) => image.id === 6)?.url).toBeNull();
+  });
+
+  it.each([
+    ['a signed-out reader', undefined],
+    ['a signed-in reader', member],
+    ['the owner', owner],
+  ])('%s gets no moderator image list (control)', async (_, user) => {
+    await getById(user);
+
+    expect(lastModeratorImages).toBeUndefined();
   });
 });

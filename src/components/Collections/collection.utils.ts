@@ -33,6 +33,7 @@ import type {
 } from '~/server/schema/collection.schema';
 import type { CollectionItemExpanded } from '~/server/services/collection.service';
 import {
+  CollectionItemStatus,
   CollectionMode,
   CollectionReadConfiguration,
   CollectionType,
@@ -85,6 +86,12 @@ export const useCollectionQueryParams = () => {
       },
     };
   }, [query, pathname, push]);
+};
+
+export const collectionItemStatusColor: Record<CollectionItemStatus, string> = {
+  [CollectionItemStatus.ACCEPTED]: 'green',
+  [CollectionItemStatus.REJECTED]: 'red',
+  [CollectionItemStatus.REVIEW]: 'yellow',
 };
 
 export const getCollectionItemReviewData = (collectionItem: CollectionItemExpanded) => {
@@ -424,8 +431,36 @@ export const useOnCollectionItemsReviewed = () => {
   );
 };
 
-export const useMutateCollection = () => {
+/** Refetch what shows a collection's items after items of `type` were added or removed. */
+export const useRefreshCollectionFeeds = () => {
   const queryUtils = trpc.useUtils();
+  return useCallback(
+    async (type: CollectionType | null | undefined, collectionId: number) => {
+      const feeds: Promise<unknown>[] = [
+        queryUtils.collection.getById.invalidate({ id: collectionId }),
+        queryUtils.collection.getEntryCount.invalidate({ id: collectionId }),
+        queryUtils.collection.getAllCollectionItems.invalidate({ collectionId }),
+      ];
+      if (type === CollectionType.Model)
+        feeds.push(queryUtils.model.getAll.invalidate({ collectionId }));
+      if (type === CollectionType.Image || type === CollectionType.Music)
+        feeds.push(queryUtils.image.getInfinite.invalidate({ collectionId }));
+      if (type === CollectionType.Music)
+        feeds.push(queryUtils.user.getBookmarkedSongs.invalidate());
+      if (type === CollectionType.Model3D)
+        feeds.push(queryUtils.model3d.getInfinite.invalidate({ collectionId }));
+      if (type === CollectionType.Post)
+        feeds.push(queryUtils.post.getInfinite.invalidate({ collectionId }));
+      if (type === CollectionType.Article)
+        feeds.push(queryUtils.article.getInfinite.invalidate({ collectionId }));
+      await Promise.all(feeds);
+    },
+    [queryUtils]
+  );
+};
+
+export const useMutateCollection = () => {
+  const refreshCollectionFeeds = useRefreshCollectionFeeds();
   const removeCollectionItemMutation = trpc.collection.removeFromCollection.useMutation({
     onSuccess: async (res, req) => {
       showSuccessNotification({
@@ -434,20 +469,7 @@ export const useMutateCollection = () => {
         message: 'Item has been removed from collection and is no longer visible.',
       });
 
-      if (res.type === CollectionType.Model) {
-        // Attempt to update the data:
-        await queryUtils.model.getAll.invalidate();
-      }
-
-      if (res.type === CollectionType.Image || res.type === CollectionType.Music) {
-        await queryUtils.image.getInfinite.invalidate();
-      }
-
-      if (res.type === CollectionType.Model3D) {
-        await queryUtils.model3d.getInfinite.invalidate();
-      }
-
-      await queryUtils.collection.getById.invalidate({ id: req.collectionId as number });
+      await refreshCollectionFeeds(res.type, req.collectionId as number);
     },
     onError(error) {
       showErrorNotification({

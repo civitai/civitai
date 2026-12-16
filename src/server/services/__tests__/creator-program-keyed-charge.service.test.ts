@@ -325,7 +325,7 @@ describe('bank deposit with a client key', () => {
     await outcome(bank(KEY, CAP));
     ledger.clearFaults();
 
-    await expect(bank(KEY, CAP)).resolves.toBeUndefined();
+    await expect(bank(KEY, CAP)).resolves.toEqual({ banked: CAP, requested: CAP });
     expect(ledger.charges()).toHaveLength(1);
   });
 
@@ -342,32 +342,32 @@ describe('bank deposit with a client key', () => {
     expect(ledger.charges()).toHaveLength(1);
   });
 
-  it('a retry with the asked amount continues from a deposit the cap reduced, banking nothing more', async () => {
-    // 6,000 of cap left: asking 10,000 banks 6,000, and that answer is lost.
+  it('a retry continues from a held deposit of another amount, banking nothing more', async () => {
+    // Deposits from before over-limit requests were refused could hold less than was asked:
+    // 6,000 is held under the key, and its answer was lost.
     await bank(OTHER_KEY, CAP - 6_000);
     ledger.queueFault('lose-response');
     ledger.queueFault('lose-response');
-    await outcome(bank(KEY, 10_000));
+    await outcome(bank(KEY, 6_000));
     ledger.clearFaults();
 
-    // The client resends the same action: the asked amount, under the same key.
-    await expect(bank(KEY, 10_000)).resolves.toBeUndefined();
+    await expect(bank(KEY, 10_000)).resolves.toEqual({ banked: 6_000, requested: 10_000 });
 
     expect(ledger.charges().map((t) => t.amount)).toEqual([CAP - 6_000, 6_000]);
   });
 
-  it('a retry whose lookups lag, clamped to another amount, continues from the earlier deposit', async () => {
+  it('a retry whose first lookup lags continues from the earlier deposit instead of refusing', async () => {
     // 16,000 of cap left: the first attempt banks the full 10,000, and its answer is lost.
     await bank(OTHER_KEY, CAP - 16_000);
     ledger.queueFault('lose-response');
     ledger.queueFault('lose-response');
     await outcome(bank(KEY, 10_000));
     ledger.clearFaults();
-    // The retry's two lookups before sending miss that deposit, so it is clamped to the 6,000
-    // left and sent; the ledger answers with the earlier 10,000 deposit, which the read-back finds.
-    buzz.getTransactionByExternalId.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    // The retry's first lookup misses that deposit, so the limits read 6,000 left; before refusing,
+    // the second lookup finds the earlier 10,000 deposit and the retry continues from it.
+    buzz.getTransactionByExternalId.mockResolvedValueOnce(null);
 
-    await expect(bank(KEY, 10_000)).resolves.toBeUndefined();
+    await expect(bank(KEY, 10_000)).resolves.toEqual({ banked: 10_000, requested: 10_000 });
 
     expect(ledger.charges().map((t) => t.amount)).toEqual([CAP - 16_000, 10_000]);
   });
@@ -431,15 +431,17 @@ describe('bank deposit with a client key', () => {
   });
 
   describe('keeps every limit for a new deposit', () => {
-    it('clamps to the cap left', async () => {
+    it('refuses more than the cap left instead of banking less', async () => {
       await bank(OTHER_KEY, CAP - 4_000);
-      await bank(KEY, DEPOSIT);
-      expect(ledger.charges().map((t) => t.amount)).toEqual([CAP - 4_000, 4_000]);
+      await expect(bank(KEY, DEPOSIT)).rejects.toThrow(
+        'You can bank at most 4,000 Buzz right now.'
+      );
+      expect(ledger.charges().map((t) => t.amount)).toEqual([CAP - 4_000]);
     });
 
     it('refuses once the cap is used up', async () => {
       await bank(OTHER_KEY, CAP);
-      await expect(bank(KEY)).rejects.toThrow('Amount exceeds cap');
+      await expect(bank(KEY)).rejects.toThrow('You have reached your banking cap for this month.');
       expect(ledger.charges()).toHaveLength(1);
     });
 

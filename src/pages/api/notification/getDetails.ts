@@ -1,3 +1,4 @@
+import { modelFaceReader } from '~/server/utils/browsing-level';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 import { notifications } from '~/server/notifications/client';
@@ -5,8 +6,6 @@ import { populateNotificationDetails } from '~/server/notifications/detail-fetch
 import type { SessionUser } from '~/types/session';
 import { AuthedEndpoint, handleEndpointError } from '~/server/utils/endpoint-helpers';
 import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
-import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
-import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
@@ -59,9 +58,7 @@ export default AuthedEndpoint(
 
       const notification = { id: stored.id, type: stored.type, details: stored.details };
       const features = getFeatureFlagsLazy({ user, req });
-      await populateNotificationDetails([notification], {
-        showSfwFace: showsSfwFace(getRequestBrowsingLevel({ features, user })),
-      });
+      await populateNotificationDetails([notification], modelFaceReader({ features, user, req }));
       return res.json(notification);
     } catch (error) {
       // civitai#3845 (population B): `populateNotificationDetails` fans out over

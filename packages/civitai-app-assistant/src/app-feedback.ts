@@ -1,3 +1,5 @@
+import { withListingFixes } from './listing-fixes';
+import { sourcePublishAllowed } from './source-publish';
 import type { AssistantTool, ToolResult } from './tool';
 
 /**
@@ -76,8 +78,11 @@ export const feedbackNotRead = (ids: readonly number[]) =>
 export interface ReviewListing {
   /** `draft | pending | approved | rejected | removed`. */
   status: string;
-  /** What My builds lists under "cannot be published yet" (`blocking`) or recommends (the rest). */
-  problems: { label: string; blocking: boolean }[];
+  /**
+   * What My builds lists under "cannot be published yet" (`blocking`) or recommends (the rest), with
+   * civitai's problem `code` (`listing-fixes.ts` names each one's fix; absent from an older civitai).
+   */
+  problems: { code?: string; label: string; blocking: boolean }[];
 }
 
 /** One moderator review of the app: a version of its code, or a change to its store listing. */
@@ -94,6 +99,36 @@ export interface ReviewSubmission {
   deployState: string | null;
   /** Why an approved version failed to build or deploy (sanitized build output), else null. */
   deployProblem: string | null;
+  /**
+   * A PENDING version's build check (civitai's build gate): `checking`, `passed`, or `failed`
+   * (the app's own build failed: moderators will not review it until a fixed version is
+   * submitted). `buildOutput` is the redacted build-log excerpt, `failed` only. Absent from an
+   * older civitai or on a decided submission.
+   */
+  buildCheck?: {
+    state: 'checking' | 'passed' | 'failed';
+    headline: string;
+    failedStep: string | null;
+    buildOutput: string | null;
+  } | null;
+  /**
+   * A PENDING version the user submitted themselves: a new submit replaces it (civitai's rule; its
+   * store listing and media are kept). Absent from an older civitai and on every other submission.
+   */
+  replaceable?: boolean;
+  /** A `withdrawn` version replaced by a newer submission: that submission's version. */
+  replacedByVersion?: string;
+}
+
+/**
+ * The user's own version waiting for review, which a new submit replaces: the newest version
+ * submission, when it is pending and theirs. Null when there is none (or no review to read).
+ */
+export function ownVersionInReview(review: ReviewFeedback | null): { version: string } | null {
+  const latest = review?.submissions.find((s) => s.kind === 'version');
+  return latest?.status === 'pending' && latest.replaceable === true && latest.version
+    ? { version: latest.version }
+    : null;
 }
 
 export interface ReviewFeedback {
@@ -133,6 +168,12 @@ export interface AppFeedbackSource {
   userFeedback(app: string, query: UserFeedbackQuery): Promise<UserFeedbackPage | null>;
 }
 
+/** The status of the user's listing for `app` through `source`, or null when there is none. */
+export const listingStatusFrom =
+  (source: AppFeedbackSource) =>
+  async (app: string): Promise<string | null> =>
+    (await source.review(app))?.listing.status ?? null;
+
 // ── One source over civitai's own author reads (the page's tRPC calls, civitai's services) ──────
 
 /** A row of civitai's `appListings.listMine` (`MyAppListing`), as far as this reads it. */
@@ -142,7 +183,7 @@ export interface MyListingRow {
   status: string;
   /** `owner | editor | …`: the feedback inbox is the owner's and an editor's only. */
   role: string;
-  problems: { label: string; severity: string }[];
+  problems: { code?: string; label: string; severity: string }[];
 }
 
 /** An entry of civitai's `appListings.listingHistory` (`ListingHistoryEntry`), as far as this reads it. */
@@ -156,6 +197,17 @@ export interface ListingHistoryRow {
   approvalNotes: string | null;
   deployState: string | null;
   deployDetail: string | null;
+  /** civitai's `reviewBuildAuthorView` for a pending version (absent from an older civitai). */
+  reviewBuild?: {
+    state: string;
+    headline: string;
+    failedStepLabel: string | null;
+    excerpt: string | null;
+  } | null;
+  /** civitai's verdict on whether this user may withdraw it: a pending request they submitted. */
+  canWithdraw?: boolean;
+  /** A version replaced by a newer submission while it waited for review (absent from an older civitai). */
+  replacedBy?: { version: string } | null;
 }
 
 /** An item of civitai's `appFeedback.listForListing` (`OwnerFeedbackDto`), as far as this reads it. */
@@ -198,6 +250,19 @@ const itemStatus = (raw: string | null): FeedbackItemStatus =>
  * session, civitai's internal endpoint with the run grant's user). The app is looked up by its key
  * among `listMine`'s rows ONLY, so a key naming someone else's listing finds nothing.
  */
+const BUILD_CHECK_STATES = ['checking', 'passed', 'failed'] as const;
+
+/** civitai's author view of a pending version's build check, or null when absent or unknown. */
+function buildCheckOf(view: ListingHistoryRow['reviewBuild']): ReviewSubmission['buildCheck'] {
+  if (!view || !(BUILD_CHECK_STATES as readonly string[]).includes(view.state)) return null;
+  return {
+    state: view.state as (typeof BUILD_CHECK_STATES)[number],
+    headline: view.headline,
+    failedStep: view.failedStepLabel ?? null,
+    buildOutput: view.state === 'failed' ? view.excerpt ?? null : null,
+  };
+}
+
 export function createAppFeedbackSource(reads: AuthorReads): AppFeedbackSource {
   const listingOf = async (app: string) =>
     (await reads.listMine()).find((row) => row.slug === app) ?? null;
@@ -210,12 +275,14 @@ export function createAppFeedbackSource(reads: AuthorReads): AppFeedbackSource {
         listing: {
           status: listing.status,
           problems: listing.problems.map((p) => ({
+            ...(typeof p.code === 'string' ? { code: p.code } : {}),
             label: p.label,
             blocking: p.severity === 'blocking',
           })),
         },
-        submissions: history.slice(0, REVIEW_SUBMISSIONS_LIMIT).map(
-          (entry): ReviewSubmission => ({
+        submissions: history.slice(0, REVIEW_SUBMISSIONS_LIMIT).map((entry): ReviewSubmission => {
+          const buildCheck = buildCheckOf(entry.reviewBuild);
+          return {
             kind: entry.source === 'listing' ? 'listing' : 'version',
             version: entry.version,
             status: entry.status,
@@ -225,8 +292,16 @@ export function createAppFeedbackSource(reads: AuthorReads): AppFeedbackSource {
             approvalNotes: entry.approvalNotes,
             deployState: entry.deployState,
             deployProblem: entry.deployDetail,
-          })
-        ),
+            // Only for a pending version a civitai with the build gate reported on.
+            ...(buildCheck ? { buildCheck } : {}),
+            ...(entry.source !== 'listing' &&
+            entry.status === 'pending' &&
+            entry.canWithdraw === true
+              ? { replaceable: true }
+              : {}),
+            ...(entry.replacedBy?.version ? { replacedByVersion: entry.replacedBy.version } : {}),
+          };
+        }),
       };
     },
     async userFeedback(app, { status, limit, cursor }) {
@@ -370,13 +445,23 @@ export function createFeedbackTools({
 
   const get_review_feedback: AssistantTool = {
     description:
-      'Read the moderator review of the open app, as the user sees it on My builds: each submission (newest first) with its status (pending, approved, rejected, withdrawn), dates and the moderator’s rejection reason or approval notes, whether an approved version is live or failed to build, and the store-listing problems that keep it from being published (cannot publish yet) or are recommended. Call it when the user asks why the app was rejected, what the review said, whether it is live, or before sending it for review again.',
+      'Read the moderator review of the open app, as the user sees it on My builds: each submission (newest first) with its status (pending, approved, rejected, withdrawn; replacedByVersion on one a newer submission replaced; replacedByNextSubmit on the user’s own version in review, which a new submit replaces), dates and the moderator’s rejection reason or approval notes, whether an approved version is live or failed to build, and the store-listing problems that keep it from being published (cannot publish yet) or are recommended, each with its fix (a tool of yours, a block.manifest.json key, or needs_user: what the user must do). Call it when the user asks why the app was rejected, what the review said, whether it is live, or before sending it for review again.',
     activity: 'Reading your app’s review…',
     inputSchema: { properties: {} },
     async execute() {
       const app = openApp();
       const review = await guarded(() => source.review(app));
       const latest = review.submissions[0];
+      // Each with what fixes it (`listing-fixes.ts`): a tool of the assistant's, the manifest, or the user.
+      // Publishing the source is a fix only for an approved listing (civitai refuses it before).
+      const problems = withListingFixes(
+        review.listing.problems,
+        sourcePublishAllowed(review.listing.status)
+      );
+      const shown = (blocking: boolean) =>
+        problems
+          .filter((p) => p.blocking === blocking)
+          .map(({ code, label, fix }) => ({ ...(code ? { code } : {}), label, fix }));
       const clip = clipTo(
         feedbackTextCap(
           review.submissions.reduce(
@@ -384,7 +469,8 @@ export function createFeedbackTools({
               n +
               Number(!!s.rejectionReason) +
               Number(!!s.approvalNotes) +
-              Number(!!s.deployProblem),
+              Number(!!s.deployProblem) +
+              Number(!!s.buildCheck?.buildOutput),
             0
           )
         )
@@ -392,8 +478,8 @@ export function createFeedbackTools({
       return {
         app,
         listingStatus: review.listing.status,
-        cannotPublishYet: review.listing.problems.filter((p) => p.blocking).map((p) => p.label),
-        recommended: review.listing.problems.filter((p) => !p.blocking).map((p) => p.label),
+        cannotPublishYet: shown(true),
+        recommended: shown(false),
         submissions: review.submissions.map((s) => ({
           kind: s.kind,
           ...(s.version ? { version: s.version } : {}),
@@ -404,13 +490,35 @@ export function createFeedbackTools({
           ...(s.approvalNotes ? { untrustedApprovalNotes: clip(s.approvalNotes) } : {}),
           ...(s.deployState ? { deployState: s.deployState } : {}),
           ...(s.deployProblem ? { untrustedDeployProblem: clip(s.deployProblem) } : {}),
+          ...(s.replaceable ? { replacedByNextSubmit: true } : {}),
+          ...(s.replacedByVersion ? { replacedByVersion: s.replacedByVersion } : {}),
+          ...(s.buildCheck
+            ? {
+                buildCheck: {
+                  state: s.buildCheck.state,
+                  summary: s.buildCheck.headline,
+                  ...(s.buildCheck.failedStep ? { failedStep: s.buildCheck.failedStep } : {}),
+                  ...(s.buildCheck.buildOutput
+                    ? { untrustedBuildOutput: clip(s.buildCheck.buildOutput) }
+                    : {}),
+                },
+              }
+            : {}),
         })),
         notice: UNTRUSTED_FEEDBACK_NOTICE,
         note:
           review.submissions.length === 0
             ? 'No submission has been reviewed for this app yet.'
+            : latest?.status === 'pending' && latest.buildCheck?.state === 'failed'
+            ? "The latest submission's build failed because of a problem in the app, so moderators will not review it (it is not a rejection). Explain the error in buildCheck.untrustedBuildOutput to the user in plain words and say exactly what you would change; change the app only once they agree, and once the fix passes report_ready, offer to send the fixed version with submit_for_review (it replaces the failed one)."
+            : latest?.status === 'pending' && latest.replaceable
+            ? `Version ${
+                latest.version ?? ''
+              } is waiting for moderator review (replacedByNextSubmit): it is not live until a moderator approves it. Explain that in plain words. If the user wants to change the app before it is reviewed, make the change once they agree, pass report_ready, then offer submit_for_review: the new submission replaces the version in review, and the app's store listing and its images are kept.`
             : latest?.status === 'rejected'
             ? 'The latest submission was rejected. Explain the reason to the user in plain words and tell them exactly what you would change for it (and for any cannotPublishYet item); change the app only once they agree, and once the fix passes report_ready, offer to send it for review again with submit_for_review.'
+            : review.listing.problems.length
+            ? 'Explain what this means for the user in plain words, then offer with ask_choice to fix the listing problems whose fix you can do (cannotPublishYet first), and say exactly what the user must do for the needs_user ones.'
             : 'Explain what this means for the user in plain words.',
       };
     },

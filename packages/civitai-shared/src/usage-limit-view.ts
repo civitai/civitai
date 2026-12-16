@@ -4,8 +4,11 @@
  * page and the Creator Studio dashboard, each with its own markup.
  */
 
-/** `fixed`: starts at first use and resets all at once (the orchestrator's free tier). */
-export type UsageLimitWindow = 'rolling' | 'utc-day' | 'utc-month' | 'fixed';
+/**
+ * `fixed`: starts at first use and resets all at once (the orchestrator's free tier). `standing`:
+ * counts what is running now, and frees only when one ends.
+ */
+export type UsageLimitWindow = 'rolling' | 'utc-day' | 'utc-month' | 'fixed' | 'standing';
 
 /** One row of `GET /api/v1/me/limits` / `user.getUsageLimits`. */
 export type UsageLimitRow = {
@@ -19,6 +22,8 @@ export type UsageLimitRow = {
   window?: UsageLimitWindow | null;
   nextAt: string | null;
   resetAt: string | null;
+  /** `more`: under "More limits" on the Usage page. Unset reads as shown. */
+  display?: 'shown' | 'more';
 };
 
 export type UsageLimitTone = 'ok' | 'warn' | 'full' | 'exempt';
@@ -88,6 +93,16 @@ export function describeUsageLimit(
   const at = (iso: string) => formatWhen(Date.parse(iso), nowMs, timeZone);
   const window = row.window ?? 'rolling';
 
+  if (window === 'standing') {
+    return {
+      percent,
+      tone,
+      usedText,
+      when: remaining === 0 ? 'frees when one ends' : null,
+      whenDetail: null,
+    };
+  }
+
   if (window === 'fixed') {
     return {
       percent,
@@ -140,6 +155,7 @@ export function windowCaption(rows: UsageLimitRow[]): string | null {
   if (window === 'utc-day') return 'UTC day';
   if (window === 'utc-month') return 'UTC month';
   if (window === 'fixed') return 'free allowance';
+  if (window === 'standing') return 'at once';
   const seconds = new Set(rows.map((row) => row.windowSeconds).filter((s) => s !== null));
   if (seconds.size !== 1) return 'rolling';
   const [s] = seconds as Set<number>;

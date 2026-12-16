@@ -232,6 +232,7 @@ describe('both migrations applied', () => {
       icon: {
         id: R_IMG,
         url: 'r.png',
+        type: 'image',
         nsfwLevel: NsfwLevel.R,
         ingestion: 'Scanned',
         needsReview: 'poi',

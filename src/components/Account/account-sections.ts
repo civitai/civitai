@@ -140,6 +140,7 @@ export const accountSections: AccountSection[] = [
       'stripe',
       'tipalti',
       'gift',
+      'redeem code',
     ],
   },
   {

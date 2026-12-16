@@ -85,6 +85,75 @@ export { manualPayinCreditExternalId };
 const DEPOSIT_HELD_MESSAGE = 'Deposit held: a hand grant cites this payment';
 
 
+/**
+ * NowPayments' outcome may exceed the USD value of what was paid by this much before a deposit is
+ * held. The invoice price is no ceiling: a deposit address takes any amount. Real deposits settle
+ * a little under the value paid (fees), and the slack covers the rate moving before a late credit.
+ */
+const OUTCOME_MAX_RATIO_TO_PAID = 1.5;
+const OUTCOME_SLACK_USD = 5;
+const DEPOSIT_OUTCOME_HELD_MESSAGE = 'Deposit held: outcome out of line with the amount paid';
+const DEPOSIT_NO_RATE_HELD_MESSAGE =
+  'Deposit held: NowPayments has no USD rate for the currency paid';
+
+/**
+ * Currencies NowPayments takes but /estimate cannot price, keyed by the pay_currency code it sends.
+ * Consulted only when /estimate gives no rate (or refuses short of a 5xx), never over a rate it gives.
+ */
+const UNPRICED_CURRENCY_RATES: Record<string, { usd: number } | { priceAs: string }> = {
+  arcusdc: { usd: 1 }, // USDC on Arc
+  btcb: { priceAs: 'btc' }, // Bitcoin on BNB Chain
+};
+
+/**
+ * Values what was paid in USD at NowPayments' rate and holds an outcome far above it, or a payment
+ * with nothing to value or no rate to value it at. Outcomes settle in USDC, which
+ * outcomeAmountToBuzz already counts as USD. Throws when NowPayments is unavailable (on a listed
+ * currency's own lookup, only a 5xx or no answer), so the credit fails and the retry sweep tries again.
+ */
+export const checkDepositOutcome = async (
+  event: NOWPayments.WebhookEvent
+): Promise<
+  | { ok: true; paidUsd: number }
+  | {
+      ok: false;
+      reason: 'outcome_exceeds_paid' | 'paid_value_unknown' | 'paid_rate_unknown';
+      paidUsd: number | null;
+    }
+> => {
+  const paid = event.actually_paid;
+  if (!paid || paid <= 0 || !event.pay_currency)
+    return { ok: false, reason: 'paid_value_unknown', paidUsd: null };
+  const usdPerUnit = async (currency: string, amount: number) => {
+    const estimate = await nowpaymentsCaller.getPriceEstimate({
+      amount,
+      currency_from: currency,
+      currency_to: 'usd',
+    });
+    const usd = Number(estimate?.estimated_amount);
+    return Number.isFinite(usd) && usd > 0 ? usd / amount : null;
+  };
+  // NP /estimate errors below a per-currency minimum amount: dust is under it, and so is 1 unit
+  // of a low-value coin. One of the two clears it.
+  const estimateUnitUsd = async (currency: string) =>
+    (await usdPerUnit(currency, paid)) ?? (paid !== 1 ? await usdPerUnit(currency, 1) : null);
+  const listed = UNPRICED_CURRENCY_RATES[event.pay_currency.toLowerCase()];
+  // For a listed currency, an HTTP refusal short of a 5xx (429, 401, 403, 408) reads as no rate:
+  // /estimate 429s arcusdc under the reconcile job's burst of lookups.
+  let unitUsd = await estimateUnitUsd(event.pay_currency).catch((e: unknown) => {
+    const status = (e as { status?: unknown } | null)?.status;
+    if (listed && typeof status === 'number' && status < 500) return null;
+    throw e;
+  });
+  if (!unitUsd && listed)
+    unitUsd = 'usd' in listed ? listed.usd : await estimateUnitUsd(listed.priceAs);
+  if (!unitUsd) return { ok: false, reason: 'paid_rate_unknown', paidUsd: null };
+  const paidUsd = paid * unitUsd;
+  if ((event.outcome_amount ?? 0) > paidUsd * OUTCOME_MAX_RATIO_TO_PAID + OUTCOME_SLACK_USD)
+    return { ok: false, reason: 'outcome_exceeds_paid', paidUsd };
+  return { ok: true, paidUsd };
+};
+
 // The IPN body carries no payin_hash, so an IPN-driven event costs one status lookup. A null on
 // the event is not trusted as "no hash": the status response is the authority.
 const resolvePayinHash = async (paymentId: number, event: NOWPayments.WebhookEvent) => {
@@ -365,6 +434,28 @@ export const processDeposit = async (
                 matches: decision.matches.map((m) => `${m.strength}:${m.ref} (${m.why})`),
                 unscanned: decision.unscanned,
               });
+            return HELD;
+          }
+
+          const outcomeCheck = await checkDepositOutcome(event);
+          if (!outcomeCheck.ok) {
+            heldReason = outcomeCheck.reason;
+            await log({
+              type: 'warning',
+              message:
+                outcomeCheck.reason === 'paid_rate_unknown'
+                  ? DEPOSIT_NO_RATE_HELD_MESSAGE
+                  : DEPOSIT_OUTCOME_HELD_MESSAGE,
+              paymentId,
+              userId,
+              reason: outcomeCheck.reason,
+              payload: {
+                payCurrency: event.pay_currency,
+                actuallyPaid: event.actually_paid,
+                paidUsd: outcomeCheck.paidUsd,
+                outcomeAmount,
+              },
+            });
             return HELD;
           }
 
@@ -658,31 +749,6 @@ export const processDeposit = async (
   });
 
   return { userId, buzzAmount, transactionId, heldReason, failure };
-};
-
-/**
- * Reprocess a deposit by fetching its current state from NowPayments.
- * Used by the mod reprocess-order endpoint when the webhook was missed.
- */
-export const reprocessDeposit = async (paymentId: number) => {
-  const payment = await nowpaymentsCaller.getPaymentStatus(paymentId);
-  if (!payment) {
-    throw new Error(`Payment ${paymentId} not found on NowPayments`);
-  }
-  if (Number(payment.payment_id) !== paymentId) {
-    throw new Error(`NowPayments returned payment ${payment.payment_id} for ${paymentId}`);
-  }
-
-  if (!isDepositComplete(payment.payment_status)) {
-    throw new Error(`Payment ${paymentId} is not complete (status: ${payment.payment_status})`);
-  }
-
-  const orderId = payment.order_id;
-  if (!orderId || !orderId.startsWith('user:')) {
-    throw new Error(`Payment ${paymentId} has invalid order_id: ${orderId}`);
-  }
-
-  return processDeposit(paymentId, payment.payment_status, eventFromPayment(payment));
 };
 
 /** A webhook-like event built from NowPayments' own record of the payment (GET /payment/:id). */
@@ -1626,6 +1692,8 @@ export const getBuzzConversionRate = async (fiat: string) => {
   return fetchThroughCache(
     cacheKey,
     async () => {
+      // Throws while NowPayments is unavailable, so no null rate is cached for the TTL; the deposit
+      // card renders a failed query as no rate.
       const estimate = await nowpaymentsCaller.getPriceEstimate({
         amount: 1,
         currency_from: 'usdcbase',

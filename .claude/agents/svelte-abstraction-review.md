@@ -1,6 +1,6 @@
 ---
 name: svelte-abstraction-review
-description: Reviews a feature segment in any SvelteKit app (apps/moderator, apps/auth, apps/creator-studio, apps/training-studio) for duplication and missing abstractions — what should be a shared component, helper, or service, and where it belongs. Use before calling a segment done, alongside svelte-correctness-review and svelte-idiom-review.
+description: Reviews a feature segment in any SvelteKit app (apps/moderator, apps/auth, apps/creator-studio, apps/training-studio, apps/quant-studio) for duplication and missing abstractions — what should be a shared component, helper, or service, and where it belongs. Use before calling a segment done, alongside svelte-correctness-review and svelte-idiom-review.
 model: sonnet
 tools: Read, Grep, Glob, Bash
 ---
@@ -8,7 +8,7 @@ tools: Read, Grep, Glob, Bash
 # Abstraction review — SvelteKit apps
 
 **Scope is the app directory you are given** (`apps/moderator`, `apps/auth`, `apps/creator-studio`,
-`apps/training-studio`).
+`apps/training-studio`, `apps/quant-studio`).
 Read that app's `CLAUDE.md` and [`docs/svelte-app-standard.md`](../../docs/svelte-app-standard.md) for
 the placement rules you review against.
 
@@ -43,6 +43,8 @@ does before concluding it's novel.
   the shell and the web component can host them. A host-specific import (`$app/*`, `$env/*`) in flow
   code belongs behind `$lib/host.ts` or `$lib/backend.ts`. Its `src/lib/data/trainingModels.ts` is a
   deliberate vendored mirror of the main app's catalog, not duplication to flag.
+- `apps/quant-studio`: the same seam, with flow components in `src/lib/components/` and the web
+  component in `element/`.
 
 Flag both directions: a page-only component sitting in `$lib`, and a component with two real consumers
 still living beside one page.

@@ -8,7 +8,7 @@ import React, {
   useState,
 } from 'react';
 import type { Dialog } from '~/components/Dialog/dialogStore';
-import { DialogIdContext, useDialogId } from '~/components/Dialog/dialogId';
+import { CLOSING_DIALOG_ID, DialogIdContext, useDialogId } from '~/components/Dialog/dialogId';
 import { dialogStore, useDialogStore, useIsTopDialog } from '~/components/Dialog/dialogStore';
 import { useHistoryLayer } from '~/hooks/useHistoryLayer';
 import { useMobileGeneratorStore } from '~/store/mobile-generator.store';
@@ -108,7 +108,7 @@ const DialogProviderInner = memo(function DialogProviderInner({
         'aria-hidden': closing ? true : undefined,
       }}
     >
-      <DialogIdContext.Provider value={dialog.id}>
+      <DialogIdContext.Provider value={closing ? CLOSING_DIALOG_ID : dialog.id}>
         {/* `openDialog` opens a React.lazy component; it renders once its module loads. */}
         <Suspense fallback={null}>
           <Dialog {...dialog.props} />

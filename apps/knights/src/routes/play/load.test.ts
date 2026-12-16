@@ -323,6 +323,7 @@ describe('play load', () => {
       voteWeight: 1.5,
       goldMultiplier: 1.25,
       dailyGoldCap: { from: 140_000, to: 180_000 },
+      shieldCap: 2,
     });
     expect(page.progress).not.toHaveProperty('previous');
   });
@@ -642,6 +643,18 @@ describe('play load yes/no questions', () => {
     expect(page.banner).toEqual({ heading: 'Violence' });
     expect(page.category).toEqual({ heading: 'Violence' });
     expect(JSON.stringify(page)).not.toContain('90417');
+  });
+
+  it('keys a question by its words and image, so another question on an answered image is not taken for it', async () => {
+    pickYesNo.mockResolvedValueOnce(offer);
+    const first = await run();
+    pickYesNo.mockResolvedValueOnce({ ...offer, itemId: 90418, prompt: 'Is it raining?' });
+    const sibling = await run();
+    pickYesNo.mockResolvedValueOnce({ ...offer, itemId: 90419 });
+    const sameWords = await run();
+
+    expect(sibling.item.key).not.toBe(first.item.key);
+    expect(sameWords.item.key).toBe(first.item.key);
   });
 
   it('serves a due question before rolling for a hidden check, and rolls the check only on a rating slot', async () => {

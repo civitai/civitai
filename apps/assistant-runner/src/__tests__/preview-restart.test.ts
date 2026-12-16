@@ -19,6 +19,7 @@ import {
   type PreviewRestarts,
   type RestartOutcome,
 } from '../app-assistant/preview-restart';
+import { devServerWarmUp } from '../app-assistant/preview';
 import { AppSandbox } from '../app-assistant/sandbox';
 import { MintRefusedError } from '../minter';
 import type { RunService } from '../core/service';
@@ -123,6 +124,9 @@ function restarter(
     ...options,
   });
 }
+
+/** The warm-up's script, up to the numbers it is run with (it holds no single quote of its own). */
+const WARM_UP_SCRIPT = devServerWarmUp().slice(0, devServerWarmUp().lastIndexOf("'") + 1);
 
 const tunnelCalls = () => fake.calls.filter((c) => c.tool.startsWith('tunnel_')).map((c) => c.tool);
 
@@ -329,6 +333,8 @@ describe('PreviewRestarter', () => {
         installRunning?: () => string;
         /** What its `npm install` answers; by default it exits 0 and installs. */
         install?: (args: Record<string, unknown>) => string;
+        /** What the dev server's warm-up answers; by default it exits 0. */
+        warmUp?: () => string;
       } = {}
     ) {
       const state = {
@@ -372,6 +378,10 @@ describe('PreviewRestarter', () => {
           );
         }
         if (command.includes('/cmdline')) return options.installRunning?.() ?? runResult(0, 'idle');
+        if (command.startsWith(WARM_UP_SCRIPT)) {
+          warmUps.push(command.slice(WARM_UP_SCRIPT.length).trim().split(' ').map(Number));
+          return options.warmUp?.() ?? runResult(0, '/ 200, 12 modules');
+        }
         if (command.includes('npm install')) {
           if (options.install) return options.install(args);
           state.deps = 'installed';
@@ -382,6 +392,11 @@ describe('PreviewRestarter', () => {
       });
       return state;
     }
+    /** Each warm-up's numbers, as `devServerWarmUp` puts them: port, budget, listen, cap, concurrency. */
+    let warmUps: number[][] = [];
+    beforeEach(() => {
+      warmUps = [];
+    });
     const starts = () => fake.calls.filter((c) => c.tool === 'dev_server_start').map((c) => c.args);
     /** Every sandbox call, as `tool` or `run_command: <command>`, in order. */
     const steps = () =>
@@ -525,6 +540,133 @@ describe('PreviewRestarter', () => {
       // Started before the tunnel was asked for.
       const order = fake.calls.map((c) => c.tool);
       expect(order.indexOf('dev_server_start')).toBeLessThan(order.indexOf('tunnel_key'));
+    });
+
+    describe('Start on a paused app: the dev server it started is warmed before the preview opens', () => {
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+      const WARMED = (step: string) => step.startsWith(`run_command: ${WARM_UP_SCRIPT}`);
+
+      it('loads its page and module graph once, after it listens and before the tunnel is asked for', async () => {
+        const call = vi.spyOn(AppSandbox.prototype, 'call');
+        fake.add(APP);
+        const state = resumed({ quietProbes: 1 });
+        expect(await restarter().restart('u-1', APP, 'g')).toEqual({
+          ok: true,
+          blockId: MANIFEST_BLOCK,
+          host: HOST,
+        });
+        const order = steps();
+        const warm = order.findIndex(WARMED);
+        expect(warm, 'the resumed dev server was never warmed').toBeGreaterThan(-1);
+        expect(order.filter(WARMED)).toHaveLength(1);
+        // After the start and the port probe that found it listening; before the tunnel's key.
+        expect(state.probes).toBe(2);
+        expect(order.indexOf('dev_server_start')).toBeLessThan(warm);
+        const probes = order.flatMap((step, i) => (step.includes('net.connect') ? [i] : []));
+        expect(probes).toHaveLength(2);
+        expect(probes[1]).toBeLessThan(warm);
+        expect(warm).toBeLessThan(order.indexOf('tunnel_key'));
+        // The new-app warm-up's own numbers: port 5173, 45 s, 20 s for the port, 400 modules, 6 at once.
+        expect(warmUps).toEqual([[5173, 45_000, 20_000, 400, 6]]);
+        const warmCall = call.mock.calls.find((args) =>
+          String(args[1]?.command).startsWith(WARM_UP_SCRIPT)
+        );
+        expect(warmCall?.[1]).toMatchObject({ timeout_ms: 47_000 });
+        expect(warmCall?.[3]).toEqual({ timeoutMs: 57_000 });
+      });
+
+      it('warms nothing when the dev server already runs (the control: nothing was started cold)', async () => {
+        fake.add(APP);
+        const state = resumed();
+        state.running = true;
+        state.command = devCommand('web');
+        expect(await restarter().restart('u-1', APP, 'g')).toMatchObject({ ok: true });
+        expect(starts()).toEqual([]);
+        expect(warmUps).toEqual([]);
+      });
+
+      it.each([
+        ['exits 4 (out of time)', () => runResult(4, 'out of time, 3 modules')],
+        ['answers with no exit code', () => 'killed'],
+        [
+          'fails as a tool error',
+          () => {
+            throw new Error('the warm-up failed');
+          },
+        ],
+      ])('still opens the preview when the warm-up %s', async (_, warmUp) => {
+        fake.add(APP);
+        resumed({ warmUp });
+        expect(await restarter().restart('u-1', APP, 'g')).toEqual({
+          ok: true,
+          blockId: MANIFEST_BLOCK,
+          host: HOST,
+        });
+        expect(warmUps).toHaveLength(1);
+        expect(tunnels.started).toHaveLength(1);
+      });
+
+      it('takes only the time the grant leaves before its tunnel start', async () => {
+        fake.add(APP);
+        resumed();
+        // 30 s left before the start's deadline: the warm-up and its answer must end inside it.
+        expect(
+          await restarter().restart(
+            'u-1',
+            APP,
+            'g',
+            new Date(Date.now() + TUNNEL_START_BUDGET_MS + 30_000)
+          )
+        ).toMatchObject({ ok: true });
+        expect(warmUps).toHaveLength(1);
+        const budget = warmUps[0]![1]!;
+        // Its own bound, plus 2 s to exit and 10 s for the answer, fits in the 30 s.
+        expect(budget).toBeGreaterThan(10_000);
+        expect(budget).toBeLessThanOrEqual(18_000);
+        expect(tunnels.started).toHaveLength(1);
+      });
+
+      it('ends within 60 s of the request, so its one answer stays inside the edge proxy’s ~100 s', async () => {
+        fake.add(APP);
+        resumed();
+        // The request arrived 30 s ago (a slow start, say): 60 - 30 - 12 s for the answer leaves 18 s.
+        const arrivedAgo = (ms: number) => () => Date.now() - ms;
+        expect(await restarter({ now: arrivedAgo(30_000) }).restart('u-1', APP, 'g')).toMatchObject(
+          { ok: true }
+        );
+        expect(warmUps).toHaveLength(1);
+        expect(warmUps[0]![1]).toBeGreaterThan(10_000);
+        expect(warmUps[0]![1]).toBeLessThanOrEqual(18_000);
+        expect(tunnels.started).toHaveLength(1);
+      });
+
+      it('warms nothing when the request has already used its warm-up time, and still opens', async () => {
+        fake.add(APP);
+        resumed();
+        expect(
+          await restarter({ now: () => Date.now() - 50_000 }).restart('u-1', APP, 'g')
+        ).toMatchObject({ ok: true });
+        expect(warmUps).toEqual([]);
+        expect(tunnels.started).toHaveLength(1);
+      });
+
+      it('warms nothing when the grant leaves too little before its tunnel start, and still opens', async () => {
+        fake.add(APP);
+        resumed();
+        // 5 s left: less than the warm-up's answer alone may take.
+        expect(
+          await restarter().restart(
+            'u-1',
+            APP,
+            'g',
+            new Date(Date.now() + TUNNEL_START_BUDGET_MS + 5_000)
+          )
+        ).toMatchObject({ ok: true });
+        expect(warmUps).toEqual([]);
+        expect(tunnels.started).toHaveLength(1);
+      });
     });
 
     it('starts it in the app key’s own project when that holds the manifest', async () => {

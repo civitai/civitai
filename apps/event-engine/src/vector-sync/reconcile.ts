@@ -9,7 +9,8 @@ import type { Pool } from 'pg';
 import { assertVectorSyncConfig } from '@/config';
 import { vectorPgPool } from './pg';
 import { logger } from '@/utils/logger';
-import { eligibleSql } from './eligibility';
+import { eligibleSql, failedRule } from './eligibility';
+import { getImageRows } from './source';
 import { Embedder } from './embedder';
 import { VectorStore } from './qdrant';
 import { addStats, embedBlockedReason, emptyStats, syncImageIds, type SyncDeps } from './sync';
@@ -35,6 +36,28 @@ export async function eligibleIdsInRange(
   return rows.map((r) => r.id);
 }
 
+/** Extra rows a dry run reads per bucket to explain them; the rest are counted as `unread`. */
+export const EXTRA_READ_CAP = 5000;
+const EXTRA_SAMPLES = 3;
+
+/**
+ * Why each extra id is not eligible: the first rule its row fails, `no-row` when the row is gone,
+ * `passes-rules` when it is eligible again by the time it is read. Ids and rule names only.
+ */
+export async function explainExtra(pg: Pick<Pool, 'query'>, extra: number[]) {
+  const read = extra.slice(0, EXTRA_READ_CAP);
+  const rows = await getImageRows(pg as Pool, read);
+  const reasons = new Map(rows.map((row) => [row.id, failedRule(row) ?? 'passes-rules']));
+  const byRule: Record<string, number> = {};
+  for (const id of read) {
+    const reason = reasons.get(id) ?? 'no-row';
+    byRule[reason] = (byRule[reason] ?? 0) + 1;
+  }
+  if (extra.length > read.length) byRule.unread = extra.length - read.length;
+  const sample = read.slice(0, EXTRA_SAMPLES).map((id) => [id, reasons.get(id) ?? 'no-row']);
+  return { byRule, sample };
+}
+
 export function diffIds(postgres: number[], qdrant: number[]) {
   const inQdrant = new Set(qdrant);
   const inPostgres = new Set(postgres);
@@ -48,7 +71,14 @@ export async function reconcile(
   { from, to, bucket }: { from: number; to: number; bucket: number },
   deps: SyncDeps & { store: SyncDeps['store'] & Pick<VectorStore, 'idsInRange'> }
 ) {
-  const total = { ...emptyStats(), buckets: 0, drifted: 0, missing: 0, extra: 0 };
+  const total = {
+    ...emptyStats(),
+    buckets: 0,
+    drifted: 0,
+    missing: 0,
+    extra: 0,
+    extraByRule: {} as Record<string, number>,
+  };
   // Newest first, like the backfill: recent drift matters most.
   for (let hi = to; hi > from; hi -= bucket) {
     const lo = Math.max(from, hi - bucket);
@@ -65,6 +95,10 @@ export async function reconcile(
       total.drifted++;
       if (!deps.dryRun) addStats(total, await syncImageIds([...missing, ...extra], deps));
     }
+    // A dry run explains its extra ids; a write run re-reads them in syncImageIds instead.
+    const why = deps.dryRun && extra.length ? await explainExtra(deps.pg, extra) : undefined;
+    for (const [reason, n] of Object.entries(why?.byRule ?? {}))
+      total.extraByRule[reason] = (total.extraByRule[reason] ?? 0) + n;
     logger.info(
       {
         lo,
@@ -73,6 +107,7 @@ export async function reconcile(
         qdrant: qdrantIds.length,
         missing: missing.length,
         extra: extra.length,
+        ...(why && { extraByRule: why.byRule, extraSample: why.sample }),
         ms: Date.now() - started,
       },
       'vector-reconcile: bucket'

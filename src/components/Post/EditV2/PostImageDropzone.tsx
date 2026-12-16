@@ -21,11 +21,11 @@ import type { PostDetailEditable } from '~/server/services/post.service';
 import {
   orchestratorMediaTransmitter,
   useExternalMetaStore,
+  useGeneratorMediaReceiver,
   useOrchestratorUrlStore,
 } from '~/store/post-image-transmitter.store';
 import { hideNotification, showNotification } from '@mantine/notifications';
-import { downloadGeneratorImages } from '~/utils/generator-import';
-import { showErrorNotification } from '~/utils/notifications';
+import { downloadGeneratorImages, notifyGeneratorImportFailures } from '~/utils/generator-import';
 import { trpc } from '~/utils/trpc';
 import { isDefined } from '~/utils/type-guards';
 import { isPickSnapshot } from '~/utils/unreadable-pick';
@@ -63,6 +63,8 @@ export function PostImageDropzone({
         else images.push({ type: 'added', data: { ...data, index: data.index! } });
         return images;
       });
+      // An output added to an already-published post is posted now; publish never runs for it.
+      queryUtils.orchestrator.getPostedOutputs.invalidate();
     },
     onError: (_err, payload) => {
       // Release the dedupe slot so a retry (if ever wired up) isn't blocked.
@@ -111,6 +113,7 @@ export function PostImageDropzone({
             height: props.metadata.height,
             hash: props.metadata.hash,
             generationWorkflowId: props.generationWorkflowId,
+            generatedOutput: props.generatedOutput,
             externalDetailsUrl,
           });
 
@@ -211,7 +214,7 @@ export function PostImageDropzone({
     });
   }
 
-  const handleDrop = (args: { file: File; meta?: Record<string, unknown> }[]) => {
+  const handleDrop = (args: MediaUploadFile[]) => {
     for (const { file } of args) if (!isPickSnapshot(file)) pickedFilesRef.current.add(file);
     setUnreadablePicks(0);
     handleUpload(args);
@@ -237,7 +240,8 @@ export function PostImageDropzone({
         type: asset.type === 'video' ? 'video' : 'image',
       })),
       async () => {
-        const goodFiles = await downloadGeneratorImages(assets);
+        const { files: goodFiles, failedCount } = await downloadGeneratorImages(assets);
+        notifyGeneratorImportFailures(failedCount);
         if (goodFiles.length > 0) await handleUpload(goodFiles);
       }
     );
@@ -266,6 +270,7 @@ export function PostImageDropzone({
   };
   // #endregion
 
+  useGeneratorMediaReceiver();
   const orchestratorTransferredMedia = useOrchestratorUrlStore((state) => state.data);
   // #region [orchestrator files]
   useEffect(() => {
@@ -282,17 +287,12 @@ export function PostImageDropzone({
           if (result.files.length) await handleUpload([...result.files]);
         }
       );
-      if (failedCount)
-        showErrorNotification({
-          title: `${failedCount} file${
-            failedCount !== 1 ? 's' : ''
-          } from the generator didn't load`,
-          error: { message: 'Add them with Import from Generator below.' },
-          autoClose: false,
-        });
+      notifyGeneratorImportFailures(failedCount, 'Add them with Import from Generator below.');
     }
     handleSrc();
-  }, [orchestratorTransferredMedia]); // eslint-disable-line
+    // `src` too: the generator fills the slot before it puts `src` in the query of an editor
+    // that is already mounted, so the slot alone fires while `src` is still unset.
+  }, [orchestratorTransferredMedia, src]); // eslint-disable-line
   // #endregion
 
   return (

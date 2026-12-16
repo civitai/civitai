@@ -148,6 +148,7 @@ export default MixedAuthEndpoint(async function handler(req, res, user) {
       viewerBrowsingLevel: getRequestBrowsingLevel({
         features: getFeatureFlagsLazy({ user, req }),
         user,
+        req,
       }),
     } satisfies ListAvailableListingsOpts;
     // Behind `app-listings-read-model`. At `serve`, the page is read from the listings read model

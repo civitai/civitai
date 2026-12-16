@@ -1,4 +1,12 @@
-import { ColorSwatch, Group, Input, Stack, Text, UnstyledButton } from '@mantine/core';
+import {
+  ColorSwatch,
+  Group,
+  Input,
+  Stack,
+  Text,
+  UnstyledButton,
+  useComputedColorScheme,
+} from '@mantine/core';
 import { IconBan, IconPlus } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useState } from 'react';
@@ -6,10 +14,10 @@ import { Popover, Tooltip } from '~/components/MantineOverlays';
 import { CustomColor } from '~/components/Profile/CardColorPicker';
 import {
   darkenHex,
-  defaultSidebarColor,
   profileCardInk,
-  profileSidebarBackground,
+  profileSidebarSurface,
   suggestedCardColor,
+  themePanel,
 } from '~/components/Profile/profile-card-color';
 
 type HashedImage = { hash?: string | null } | null | undefined;
@@ -20,7 +28,7 @@ const selectedRing = 'ring-2 ring-blue-5 ring-offset-2 ring-offset-transparent';
 
 /**
  * The sidebar's own colour (members only, profile redesign), apart from the card colour: a
- * preview of the sidebar's gradient, the default dark, darkened colours from the member's banner
+ * preview of the sidebar's gradient, the default (the theme's panel colour), darkened colours from the member's banner
  * and background, a few dark presets, and any colour behind "+".
  */
 export function SidebarColorPicker({
@@ -47,8 +55,9 @@ export function SidebarColorPicker({
     (swatch, i, all) => all.findIndex((other) => other.color === swatch.color) === i
   );
   const isCustom = !!value && !swatches.some((swatch) => swatch.color === value);
-  const shown = value ?? defaultSidebarColor;
-  const ink = profileCardInk(shown, 100, 'dark') === 'dark' ? '#212529' : '#f1f3f5';
+  const scheme = useComputedColorScheme('dark');
+  const shown = value ?? themePanel[scheme];
+  const ink = profileCardInk(shown, 100, scheme) === 'dark' ? '#212529' : '#f1f3f5';
 
   return (
     <Input.Wrapper
@@ -60,7 +69,7 @@ export function SidebarColorPicker({
           aria-hidden
           className="flex h-24 w-20 shrink-0 flex-col items-center gap-1.5 rounded-md border border-dark-4 pt-3"
           style={{
-            background: profileSidebarBackground(shown),
+            background: profileSidebarSurface(value, scheme),
             color: ink,
           }}
         >
@@ -71,10 +80,10 @@ export function SidebarColorPicker({
         </div>
         <Stack gap={8} className="min-w-0 flex-1">
           <Group gap={8}>
-            <Tooltip label="The default dark">
+            <Tooltip label="The default, your theme's panel colour">
               <UnstyledButton
                 onClick={() => onChange(null)}
-                aria-label="Use the default dark"
+                aria-label="Use the default colour"
                 className={clsx(
                   'flex size-7 items-center justify-center rounded-full border border-gray-4 dark:border-dark-3',
                   value == null && selectedRing
@@ -117,7 +126,7 @@ export function SidebarColorPicker({
                 </Tooltip>
               </Popover.Target>
               <Popover.Dropdown>
-                <CustomColor fallback={defaultSidebarColor} value={value} onChange={onChange} />
+                <CustomColor fallback={themePanel[scheme]} value={value} onChange={onChange} />
               </Popover.Dropdown>
             </Popover>
           </Group>

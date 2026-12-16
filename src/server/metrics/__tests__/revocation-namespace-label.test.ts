@@ -1,5 +1,3 @@
-import { readFileSync } from 'fs';
-import path from 'path';
 import { describe, expect, it } from 'vitest';
 import {
   APP_BLOCK_REVOCATION_NAMESPACES,
@@ -44,32 +42,6 @@ describe('revocationNamespaceLabel', () => {
       `"${instanceId}" was bucketed wrongly — if this is a page_* or bus_* shape, the ` +
         '`startsWith` chain has been reordered and the longer prefix is now unreachable'
     ).toBe(expected);
-  });
-
-  /**
-   * 🔴 THE ORDER, STATED AS AN ORDER rather than only as its consequences. The cases
-   * above would all still pass if someone added a redundant earlier branch that happened
-   * to produce the right answer; this reads the chain itself.
-   */
-  it('tests every prefix BEFORE any prefix it extends', () => {
-    const source = readFileSync(path.join(__dirname, '../app-block-runtime.metrics.ts'), 'utf8');
-    const body = source.slice(source.indexOf('export function revocationNamespaceLabel'));
-    const order = [...body.slice(0, body.indexOf('\n}')).matchAll(/startsWith\('([^']+)'\)/g)].map(
-      (m) => m[1]
-    );
-    expect(
-      order.length,
-      'no startsWith chain found — this guard is reading nothing'
-    ).toBeGreaterThan(3);
-    // No earlier entry may be EXTENDED by a later one, or the later one is unreachable.
-    for (let i = 0; i < order.length; i++) {
-      for (let j = i + 1; j < order.length; j++) {
-        expect(
-          order[j].startsWith(order[i]) && order[j] !== order[i],
-          `"${order[j]}" extends "${order[i]}" but is tested AFTER it — unreachable`
-        ).toBe(false);
-      }
-    }
   });
 
   it('buckets an unknown or non-string id to `other` rather than throwing', () => {

@@ -65,3 +65,15 @@ export type BuildAttemptSignals = {
   failedStep: string | null;
   failureClass: string | null;
 };
+
+/**
+ * THE ONE text rule that attributes a BUILD-step failure to the author: the platform build's
+ * pre-checks print their author-facing message as the excerpt's FIRST line, starting `ERROR:`
+ * (anchored, so a quoted command line echoing the recipe does not match). Shared by the author UI
+ * (`describeBuildFailure`) and the review build gate's classifier (`review-build-failure`), so the
+ * two cannot disagree.
+ */
+export function isBuildPrecheckErrorExcerpt(excerpt: string | null | undefined): boolean {
+  if (!excerpt) return false;
+  return /^ERROR:/.test(excerpt.split('\n', 1)[0]);
+}

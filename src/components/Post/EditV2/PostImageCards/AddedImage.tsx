@@ -51,6 +51,7 @@ import { openSetBrowsingLevelModal } from '~/components/Dialog/triggers/set-brow
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { WithheldMedia } from '~/components/EdgeMedia/WithheldMedia';
+import { SCAN_FAILED_COPY } from '~/components/Image/Infinite/OwnScanFailures';
 import { RefreshImageResources } from '~/components/Image/RefreshImageResources/RefreshImageResources';
 import { UnblockImage } from '~/components/Image/UnblockImage/UnblockImage';
 import { ResourceSelectMultiple } from '~/components/ImageGeneration/GenerationForm/ResourceSelectMultiple';
@@ -130,6 +131,7 @@ import { isDefined } from '~/utils/type-guards';
 import { RemixSourcesCard } from '~/components/RemixGallery/RemixSourcesCard';
 import { CustomCard } from './CustomCard';
 import { SongDetails } from './SongDetails';
+import { songPromptOf } from '~/components/Music/song-prompt';
 import { SongMedia } from './SongMedia';
 import { SongGenreSelect, SongTags } from './SongGenreTags';
 import { SongRemixSwitch } from './SongRemixSwitch';
@@ -736,6 +738,8 @@ function EditDetail() {
 
   const { meta, hideMeta, resourceHelper: resources, blockedFor } = image;
   const isAudio = image.type === MediaType.audio;
+  const songPrompt = isAudio ? songPromptOf(meta) : undefined;
+  const promptText = songPrompt ? songPrompt.text : meta?.prompt;
   const hidePromptDescriptionId = useId();
 
   // Unrated resources stay expanded so they can be rated in place; only rated ones collapse.
@@ -963,9 +967,14 @@ function EditDetail() {
                   Lyrics stay visible.
                 </Text>
               )}
-              {meta?.prompt && (
+              {songPrompt?.text && songPrompt.label === 'Style' && (
+                <Text size="xs" fw={600} c="dimmed" className={hideMeta ? 'opacity-20' : undefined}>
+                  Style
+                </Text>
+              )}
+              {promptText && (
                 <Text className={`line-clamp-3 leading-5 ${hideMeta ? 'opacity-20' : ''}`}>
-                  {meta.prompt}
+                  {promptText}
                 </Text>
               )}
               {meta?.negativePrompt && (
@@ -1335,11 +1344,7 @@ function EditDetail() {
             className="rounded-lg p-2"
             classNames={{ message: 'flex items-center justify-center gap-2' }}
           >
-            <Text align="center">
-              We couldn&apos;t finish analyzing this image, so it won&apos;t be visible to others.
-              We&apos;ll keep retrying for a while — if this message is still here later, remove the
-              image and upload it again, or contact support.
-            </Text>
+            <Text align="center">{SCAN_FAILED_COPY[image.scanFailure ?? 'retrying']}</Text>
           </Alert>
         )}
         {isScanNotFound && (

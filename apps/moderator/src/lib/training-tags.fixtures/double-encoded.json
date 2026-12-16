@@ -1,0 +1,25 @@
+{
+  "description": "ss_tag_frequency JSON-encoded twice",
+  "input": {
+    "ss_tag_frequency": "\"{\\\"1_set\\\": {\\\"yellow hat\\\": 2}}\""
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "1_set",
+        "imageCount": null,
+        "tagCount": 1
+      }
+    ],
+    "tags": [
+      {
+        "tag": "yellow hat",
+        "count": 2
+      }
+    ],
+    "distinctTags": 1,
+    "truncated": false
+  }
+}

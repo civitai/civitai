@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as AppListingRating from '~/server/services/blocks/app-listing-rating';
 import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import { VERIFIED_REVIEW_BUILD } from './review-build-gate.fixture';
 // Publish paths here run as a developer who accepted the App Developer Terms; a test that needs the
 // refusal overrides the stub.
 vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
@@ -213,6 +214,7 @@ function pendingRow() {
     submittedByUserId: 4242,
     appBlockId: 'apb_1',
     deployState: null,
+    ...VERIFIED_REVIEW_BUILD,
   };
 }
 
@@ -248,6 +250,13 @@ beforeAll(async () => {
   zip.file('index.html', '<html></html>');
   holder.zipBytes = await zip.generateAsync({ type: 'uint8array' });
 });
+
+/** The request's approved flips (a compare-and-set `updateMany` on `pending`). */
+const approvedWrites = () =>
+  db.write.appBlockPublishRequest.updateMany.mock.calls.filter(
+    (c: unknown[]) =>
+      (c[0] as { data?: { status?: string } } | undefined)?.data?.status === 'approved'
+  );
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -782,7 +791,7 @@ describe('approveRequest — on-site publish floor (icon + cover)', () => {
     expect(db.write.appBlock.create).not.toHaveBeenCalled();
     expect(db.write.oauthClient.update).not.toHaveBeenCalled();
     expect(db.write.appListing.updateMany).not.toHaveBeenCalled();
-    expect(db.write.appBlockPublishRequest.update).not.toHaveBeenCalled();
+    expect(approvedWrites()).toEqual([]);
     expect(forgejo.commitFiles).not.toHaveBeenCalled();
   }
 
@@ -1023,7 +1032,7 @@ describe('approveRequest — media removed between the floor check and the trans
     );
     // Refused before the commit/build and before the request is finalised.
     expect(forgejo.commitFiles).not.toHaveBeenCalled();
-    expect(db.write.appBlockPublishRequest.update).not.toHaveBeenCalled();
+    expect(approvedWrites()).toEqual([]);
   });
 
   it('a 0-row transition whose draft still has both (already approved / cleaned) does not refuse', async () => {
@@ -1040,7 +1049,7 @@ describe('approveRequest — media removed between the floor check and the trans
     await expect(
       approveRequest({ publishRequestId: 'req_1', reviewerUserId: 9 })
     ).resolves.toMatchObject({ publishRequestId: 'req_1' });
-    expect(db.write.appBlockPublishRequest.update).toHaveBeenCalledOnce();
+    expect(approvedWrites()).toHaveLength(1);
   });
 });
 
@@ -1132,6 +1141,7 @@ function vkPendingRow(manifest: unknown = VK_NEW_MANIFEST) {
     submittedByUserId: 4243,
     appBlockId: 'apb_vk',
     deployState: null,
+    ...VERIFIED_REVIEW_BUILD,
   };
 }
 

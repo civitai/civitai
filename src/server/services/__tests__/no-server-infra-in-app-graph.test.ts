@@ -136,6 +136,12 @@ const KNOWN_REACHABLE: { file: string; reason: string }[] = [
 const SERVER_ONLY_EDGES: { file: string; spec: string; reason: string }[] = [
   {
     file: 'src/pages/_app.tsx',
+    spec: '~/server/auth/preview-access',
+    reason:
+      'the preview access check, which reads the shared Flipt client; runs on a server render only.',
+  },
+  {
+    file: 'src/pages/_app.tsx',
     spec: '~/server/bot-cache/bot-cache',
     reason: 'server-only: reads the server env and Flipt.',
   },
@@ -168,6 +174,12 @@ const SERVER_ONLY_EDGES: { file: string; spec: string; reason: string }[] = [
     spec: '~/server/utils/app-frame-domains',
     reason:
       'the App Block frame roots (APPS_DOMAIN, APP_ASSISTANT_PREVIEW_DOMAIN), read per server render; server-only because it reads the server env.',
+  },
+  {
+    file: 'src/pages/_app.tsx',
+    spec: '~/server/utils/ssr-models-landing-seed',
+    reason:
+      'the /models landing seed (modelsLandingSeed), loaded only for a seeded /models server render; server-only because it builds the tRPC server-side helpers over the app router.',
   },
   {
     file: 'src/pages/_app.tsx',

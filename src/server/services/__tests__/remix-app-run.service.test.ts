@@ -6,7 +6,7 @@ import type * as InputUrls from '~/server/services/generation-input-urls';
 import type * as CacheHelpers from '~/server/utils/cache-helpers';
 import type * as OrchestrationNew from '~/server/services/orchestrator/orchestration-new.service';
 import type * as RemixProvenance from '~/server/services/orchestrator/remix-provenance';
-import type { RemixApp, RemixImage } from '~/shared/remix-apps/define';
+import type { RemixAnswer, RemixApp, RemixImage } from '~/shared/remix-apps/define';
 import type * as Registry from '~/server/services/remix-app-registry.service';
 
 /**
@@ -15,6 +15,7 @@ import type * as Registry from '~/server/services/remix-app-registry.service';
  * Harness shape from `orchestration-new.submit-reply-coverage.test.ts`.
  */
 
+type FakeBlob = { url: string; available?: boolean; nsfwLevel?: string; [field: string]: unknown };
 type FakeWorkflow = {
   id: string;
   status: string;
@@ -23,16 +24,15 @@ type FakeWorkflow = {
   callbacks?: unknown[];
   allowMatureContent?: boolean;
   externalId?: string;
+  /** Set by a delete, which keeps the workflow and its externalId. */
+  deletedAt?: string;
   createdAt: string;
-  /** As the orchestrator returns them: `$type` decides whether images sit under `images` or `blobs`. */
+  /** As the orchestrator returns them: `$type` decides whether images sit under `images` or `blob`. */
   steps: {
     $type?: string;
     name?: string;
     status?: string;
-    output?: Record<
-      string,
-      { url: string; available?: boolean; nsfwLevel?: string; [field: string]: unknown }[]
-    >;
+    output?: Record<string, FakeBlob[] | FakeBlob>;
   }[];
   cost: { total: number };
 };
@@ -48,6 +48,8 @@ const h = vi.hoisted(() => ({
   headlessPost: vi.fn(),
   patchTags: vi.fn(),
   patchWorkflows: vi.fn(),
+  getWorkflow: vi.fn(),
+  deleteWorkflow: vi.fn(),
   /** What the whatIf prices an upscale at, apart from every other workflow. */
   upscalePrice: 12,
   /** The cache cluster, where the option prices are cached (named before they moved there). */
@@ -64,10 +66,8 @@ vi.mock('@civitai/orchestration-client', async () => ({
 vi.mock('~/server/services/orchestrator/workflows', () => ({
   submitWorkflow: h.submitWorkflow,
   queryWorkflows: h.queryWorkflows,
-  deleteWorkflow: vi.fn(async () => undefined),
-  getWorkflow: vi.fn(async ({ path }: { path: { workflowId: string } }) =>
-    h.workflows.find((w) => w.id === path.workflowId)
-  ),
+  deleteWorkflow: h.deleteWorkflow,
+  getWorkflow: h.getWorkflow,
   patchWorkflowTags: h.patchTags,
   patchWorkflows: h.patchWorkflows,
 }));
@@ -391,13 +391,18 @@ vi.mock('~/server/services/remix-app-registry.service', async (importOriginal) =
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { fakeRemixRunner } from '~/__tests__/mocks/remix-runner.fake';
+import { annotateOrchestratorSubmitFailure } from '~/server/services/orchestrator/submit-failure';
 import { bumpRemixAppRegistry } from '~/server/services/remix-app-registry.service';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { createHash, createHmac } from 'crypto';
+import { openToken, sealToken } from '~/server/utils/sealed-token';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { OnboardingSteps } from '~/server/common/enums';
-import { verifyProvenance } from '~/server/services/orchestrator/remix-provenance';
+import {
+  resolveSourceImageIds,
+  verifyProvenance,
+} from '~/server/services/orchestrator/remix-provenance';
 import {
   advanceRemixRun,
   MAX_RUN_SEGMENTS,
@@ -409,6 +414,7 @@ import {
   startRemixRun,
 } from '~/server/services/remix-app-run.service';
 import { REMIX_APP_UNAVAILABLE } from '~/server/services/remix-app-registry.service';
+import { REMIX_RUN_RESTART } from '~/shared/constants/remix-apps.constants';
 import { REMIX_SYSTEM_ACTOR } from '~/shared/remix-apps/row.schema';
 import {
   buildRuntimeRequest,
@@ -469,10 +475,35 @@ const caller = (over: Partial<RemixAppCaller> = {}): RemixAppCaller => ({
   isGreenDomain: false,
   isApiCaller: false,
   ownerView: true,
+  moderatorView: false,
   ...over,
 });
 
 const submits = () => h.workflows;
+
+const RUN_SEAL = { domain: 'remix-run:v1', prefix: 'r1' };
+type RunDetails = { app: string; version: number; shape?: string; answers: unknown[] };
+
+/** The aad a segment's seal is bound to once its workflow exists. */
+function boundAad(workflow: FakeWorkflow, userId = USER_ID) {
+  const tag = (prefix: string) =>
+    workflow.tags.find((t) => t.startsWith(prefix))!.slice(prefix.length);
+  const parts = [userId, tag('remix-run:'), Number(tag('remix-seg:')), workflow.externalId];
+  return JSON.stringify([...parts, workflow.id]);
+}
+
+const remixRunOf = (workflow: FakeWorkflow) =>
+  workflow.metadata!.remixRun as RunDetails & { seal: string; [key: string]: unknown };
+const sealedOf = (workflow: FakeWorkflow) =>
+  openToken(remixRunOf(workflow).seal, { ...RUN_SEAL, aad: boundAad(workflow) }) as RunDetails;
+
+/** Writes a segment's seal as the server would have: what the server submitted, not a forgery. */
+function resealAs(workflow: FakeWorkflow, changes: Partial<RunDetails>) {
+  const aad = boundAad(workflow);
+  const seal = sealToken({ ...sealedOf(workflow), ...changes }, { ...RUN_SEAL, aad })!;
+  Object.assign(remixRunOf(workflow), changes, { seal });
+}
+
 const whatIfs = () =>
   h.submitWorkflow.mock.calls.filter(([args]) => (args as { query?: object }).query);
 
@@ -485,7 +516,7 @@ function finish(
 ) {
   const workflow = h.workflows.find((w) => w.id === workflowId)!;
   workflow.status = 'succeeded';
-  // An imageGen step's blobs carry their size; a comfy step's (the upscaler's) never do.
+  // An imageGen step's blobs carry their size; the upscaler's are left unsized here.
   const sized = !workflow.tags.includes('img2img:upscale');
   const blobs = urls.map((url) => ({
     url,
@@ -493,12 +524,10 @@ function finish(
     nsfwLevel: nsfwLevel[url],
     ...(sized && !unsized.includes(url) ? { width: 1024, height: 1536 } : {}),
   }));
-  workflow.steps = [
-    // img2img:upscale runs as a comfy step, whose output is `blobs`, not `images`.
-    workflow.tags.includes('img2img:upscale')
-      ? { $type: 'comfy', output: { blobs: blobs.map((b) => ({ ...b, type: 'image' })) } }
-      : { $type: 'imageGen', output: { images: blobs } },
-  ];
+  // img2img:upscale runs one imageUpscaler step per image, each with a single `blob`.
+  workflow.steps = workflow.tags.includes('img2img:upscale')
+    ? blobs.map((b) => ({ $type: 'imageUpscaler', output: { blob: { ...b, type: 'image' } } }))
+    : [{ $type: 'imageGen', output: { images: blobs } }];
 }
 
 /** A pick-then-edit run stopped at its pick, with four takes. */
@@ -519,6 +548,8 @@ async function runToPick(nonce: string, viewer = caller()) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // clearAllMocks keeps implementations: a test's override would leak into every later test.
+  vi.mocked(resolveSourceImageIds).mockResolvedValue([]);
   h.images.clear();
   h.workflows = [];
   h.price = 30;
@@ -539,7 +570,7 @@ beforeEach(() => {
   h.submitWorkflow.mockImplementation(
     async ({ body, query }: { body: Record<string, unknown>; query?: { whatif?: boolean } }) => {
       if (query?.whatif) {
-        const upscale = JSON.stringify(body).includes('upscale');
+        const upscale = JSON.stringify(body).includes('imageUpscaler');
         return { cost: { total: upscale ? h.upscalePrice : h.price }, steps: [] };
       }
       const existing = h.workflows.find((w) => w.externalId && w.externalId === body.externalId);
@@ -562,7 +593,7 @@ beforeEach(() => {
     }
   );
   h.queryWorkflows.mockImplementation(async ({ tags }: { tags: string[] }) => ({
-    items: h.workflows.filter((w) => tags.every((tag) => w.tags.includes(tag))),
+    items: h.workflows.filter((w) => !w.deletedAt && tags.every((tag) => w.tags.includes(tag))),
   }));
   h.headlessPost.mockResolvedValue({ postId: 500, imageIds: [1], deduped: false });
   h.patchTags.mockResolvedValue(undefined);
@@ -570,27 +601,49 @@ beforeEach(() => {
   const { sys } = h;
   sys.clear();
   redisMock.redis.get.mockImplementation((async (key: string) => sys.get(key) ?? null) as never);
-  redisMock.redis.set.mockImplementation((async (key: string, value: string) => {
+  redisMock.redis.set.mockImplementation((async (
+    key: string,
+    value: string,
+    options?: { NX?: boolean }
+  ) => {
+    if (options?.NX && sys.has(key)) return null;
     sys.set(key, value);
     return 'OK';
   }) as never);
-  // `add` at /metadata/remixRun/<key>: the one patch the run service writes.
+  h.getWorkflow.mockImplementation(async ({ path }: { path: { workflowId: string } }) => {
+    const workflow = h.workflows.find((w) => w.id === path.workflowId);
+    if (!workflow || workflow.deletedAt) throw new TRPCError({ code: 'NOT_FOUND' });
+    return workflow;
+  });
+  // As the orchestrator: a soft delete. Reads skip it; a submit with its externalId still returns it.
+  h.deleteWorkflow.mockImplementation(async ({ workflowId }: { workflowId: string }) => {
+    h.workflows.find((w) => w.id === workflowId)!.deletedAt = new Date().toISOString();
+  });
+  // Ops at /metadata/remixRun/<key>, the only ones the run service writes. As RFC 6902: a failed
+  // `test` applies none of its document.
   h.patchWorkflows.mockImplementation(
     async ({
       input,
+      throwOnError,
     }: {
-      input: { workflowId: string; patches: { path: string; value: unknown }[] }[];
+      input: { workflowId: string; patches: { op: string; path: string; value: unknown }[] }[];
+      throwOnError?: boolean;
     }) => {
       for (const { workflowId, patches } of input) {
         const workflow = h.workflows.find((w) => w.id === workflowId)!;
-        for (const { path, value } of patches) {
-          const key = path.replace('/metadata/remixRun/', '');
-          (workflow.metadata!.remixRun as Record<string, unknown>)[key] = value;
+        const remixRun = workflow.metadata!.remixRun as Record<string, unknown>;
+        const key = (path: string) => path.replace('/metadata/remixRun/', '');
+        if (patches.some(({ op, path, value }) => op === 'test' && remixRun[key(path)] !== value)) {
+          if (throwOnError) throw new Error('test failed');
+          continue;
         }
+        for (const { op, path, value } of patches) if (op !== 'test') remixRun[key(path)] = value;
       }
     }
   );
 });
+
+afterEach(() => vi.useRealTimers());
 
 describe('remix app runs', () => {
   it('submits Anime it with its run tags, the callbacks and a provenance token for the source', async () => {
@@ -620,11 +673,19 @@ describe('remix app runs', () => {
       (workflow.callbacks as { url: string }[]).map(({ url }) => url.split('/').pop())
     ).toEqual(['orchestrator:text-to-image-update', 'orchestrator:remix-app-update']);
     expect(verifyProvenance(workflow.metadata?.provenance, USER_ID)).toEqual([SOURCE_ID]);
-    expect(workflow.metadata?.remixRun).toEqual({
+    expect(workflow.metadata?.remixRun).toEqual({ seal: expect.stringMatching(/^r1\./) });
+    expect(sealedOf(workflow)).toMatchObject({
       app: 'anime-it',
       version: 1,
       shape: expect.any(String),
       answers: [],
+    });
+    // Bound to this workflow after the submit.
+    expect(sealedOf(workflow)).toMatchObject({
+      v: 1,
+      app: 'anime-it',
+      answers: [],
+      source: SOURCE_ID,
     });
   });
 
@@ -712,7 +773,7 @@ describe('remix app runs', () => {
 
     const second = submits()[1];
     expect(second.tags).toContain('remix-seg:1');
-    expect(second.metadata?.remixRun).toMatchObject({ answers: [2] });
+    expect(sealedOf(second)).toMatchObject({ answers: [2] });
     expect(JSON.stringify(second.metadata)).toContain('polish it');
     expect(verifyProvenance(second.metadata?.provenance, USER_ID)).toEqual([SOURCE_ID]);
 
@@ -721,26 +782,6 @@ describe('remix app runs', () => {
       status: 'done',
       outputs: [{ url: blob('final') }],
     });
-  });
-
-  it('will not continue a run whose source its signed provenance does not vouch for', async () => {
-    addImage(SOURCE_ID);
-    addImage(SOURCE_ID + 1);
-    const { runId } = await startRemixRun({
-      slug: 'pick-then-edit',
-      imageId: SOURCE_ID,
-      nonce: 'nonce-0007',
-      quote: 30,
-      caller: caller(),
-    });
-    finish(submits()[0].id, ['a', 'b'].map(blob));
-    // What a user can write through `orchestrator.patch`: the metadata, not the sealed token.
-    submits()[0].metadata = { ...submits()[0].metadata, remixOfId: SOURCE_ID + 1 };
-
-    await expect(
-      advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() })
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
-    expect(submits()).toHaveLength(1);
   });
 
   it('refuses a price raised after the ask, and submits nothing for that step', async () => {
@@ -791,7 +832,7 @@ describe('remix app runs', () => {
     const running = await startRemixRun({ ...args, answers: ['anime'], quote: 30 });
     expect(running).toMatchObject({ status: 'running' });
     expect(submits()).toHaveLength(1);
-    expect(submits()[0].metadata?.remixRun).toMatchObject({ answers: ['anime'] });
+    expect(sealedOf(submits()[0])).toMatchObject({ answers: ['anime'] });
 
     // The run replays from its workflow alone: the answer lives there, and a repeat tap reloads it.
     finish(submits()[0].id, [blob('styled')]);
@@ -827,8 +868,7 @@ describe('remix app runs', () => {
 
   it('will not continue a run started on another version of the app', async () => {
     const runId = await runToPick('nonce-0014');
-    const meta = submits()[0].metadata!;
-    submits()[0].metadata = { ...meta, remixRun: { ...(meta.remixRun as object), version: 2 } };
+    resealAs(submits()[0], { version: 2 });
     await expect(
       advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() })
     ).rejects.toMatchObject({ code: 'CONFLICT', message: expect.stringContaining('app changed') });
@@ -878,7 +918,7 @@ describe('remix app runs', () => {
       finish(submits()[1].id, [blob('pg'), blob('unrated')], { [blob('pg')]: 'pg' });
       expect(await advanceRemixRun({ runId, caller: viewer })).toMatchObject({ status: 'running' });
 
-      submits()[1].steps[0].output!.images[1].nsfwLevel = 'pg13';
+      (submits()[1].steps[0].output!.images as FakeBlob[])[1].nsfwLevel = 'pg13';
       expect(urls(await advanceRemixRun({ runId, caller: viewer }))).toEqual([
         blob('pg'),
         blob('unrated'),
@@ -1183,9 +1223,17 @@ describe('Pick of four', () => {
     // The priced body is the upscaler run on the picked take. Graph values nested under `input`
     // would validate as an empty form and price the default model instead, silently.
     const [[{ body }]] = whatIfs().slice(-1) as [[{ body: unknown }]];
-    const priced = JSON.stringify(body);
-    expect(priced).toContain('ImageUpscaleWithModel');
-    expect(priced).toContain(takes[2]);
+    expect((body as { steps: unknown[] }).steps).toEqual([
+      expect.objectContaining({
+        $type: 'imageUpscaler',
+        input: expect.objectContaining({
+          engine: 'comfy',
+          image: takes[2],
+          scale: 2,
+          model: 'relayvsr',
+        }),
+      }),
+    ]);
     expect(submits()).toHaveLength(1);
   });
 
@@ -1247,7 +1295,7 @@ describe('Pick of four', () => {
     );
   });
 
-  it('ends an upscaled pick done and postable, from the comfy step the upscale graph returns', async () => {
+  it('ends an upscaled pick done and postable, from the upscaler step the upscale graph returns', async () => {
     const { runId } = await atFinish('nonce-p4-upscaled');
     await advanceRemixRun({
       runId,
@@ -1258,24 +1306,22 @@ describe('Pick of four', () => {
     const upscale = submits()[1];
     const upscaled = blob('upscaled');
     upscale.status = 'succeeded';
-    // As the orchestrator returns img2img:upscale: one comfy step, its image under `blobs`.
+    // As the orchestrator returns img2img:upscale: one imageUpscaler step, its image under `blob`.
     upscale.steps = [
       {
-        $type: 'comfy',
+        $type: 'imageUpscaler',
         name: '0',
         status: 'succeeded',
         output: {
-          blobs: [
-            {
-              type: 'image',
-              id: 'upscaled.jpeg',
-              available: true,
-              url: upscaled,
-              nsfwLevel: 'pg',
-              width: 2048,
-              height: 2048,
-            },
-          ],
+          blob: {
+            type: 'image',
+            id: 'upscaled.jpeg',
+            available: true,
+            url: upscaled,
+            nsfwLevel: 'pg',
+            width: 2048,
+            height: 2048,
+          },
         },
       },
     ];
@@ -1468,7 +1514,7 @@ describe('replay', () => {
     finish(submits()[1].id, [blob('polished')]);
     // POSITIVE CONTROL: as recorded, the run is done.
     expect(await advanceRemixRun({ runId, caller: caller() })).toMatchObject({ status: 'done' });
-    (submits()[1].metadata!.remixRun as { answers: unknown[] }).answers = [9];
+    resealAs(submits()[1], { answers: [9] });
 
     await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject({
       code: 'CONFLICT',
@@ -1664,7 +1710,8 @@ describe('a row-defined app', () => {
     const [edit] = submits();
     expect(JSON.stringify(edit)).toContain('Redraw this image as a modern comic panel.');
     expect(edit.tags).toEqual(expect.arrayContaining(['remix-app:comic-it', 'remix:runtime']));
-    expect(edit.metadata?.remixRun).toEqual({
+    expect(edit.metadata?.remixRun).toEqual({ seal: expect.stringMatching(/^r1\./) });
+    expect(sealedOf(edit)).toMatchObject({
       app: 'comic-it',
       version: 1,
       shape: expect.any(String),
@@ -1818,7 +1865,7 @@ describe('an image ask', () => {
     await start([REF_ID], h.price);
     const [edit] = submits();
     expect(JSON.stringify(edit)).toContain(refUrl());
-    expect(edit.metadata?.remixRun).toMatchObject({ answers: [REF_ID] });
+    expect(sealedOf(edit)).toMatchObject({ answers: [REF_ID] });
     expect(verifyProvenance(edit.metadata?.provenance, USER_ID)).toEqual([SOURCE_ID, REF_ID]);
   });
 
@@ -2005,7 +2052,7 @@ describe('a user app', () => {
     const { getRemixAppRegistry } = await import('~/server/services/remix-app-registry.service');
     const mine = (await getRemixAppRegistry()).find((app) => app.slug === `u${author}-mine`)!;
     const segment = submits().at(-1)!;
-    Object.assign(segment.metadata!.remixRun as object, { app: mine.slug, shape: mine.shape });
+    resealAs(segment, { app: mine.slug, shape: mine.shape });
     finish(segment.id, [blob('out')], { [blob('out')]: 'pg' });
     return runId;
   }
@@ -2135,6 +2182,288 @@ describe('a user app', () => {
         caller: flagOn(),
       });
 
+    describe('an image ask', () => {
+      const REF_ID = 21;
+      const HANDLE = 'remix-image:1';
+      // Its text, so the ask-text audit reads every string it shows.
+      const WEAR_SOURCE = `export default defineRemixApp({ async run(ctx) { return []; } }); const t = ['Pick the jacket', 'How?', 'up', 'Upscale it', 'edit', 'Wear it']`;
+      /** Asks for an image, then whether to upscale it or wear it; the prompt names what it was handed. */
+      const wearApp: Pick<RemixApp, 'run'> = {
+        async run(ctx) {
+          const jacket = (await ctx.ask({
+            kind: 'image',
+            prompt: 'Pick the jacket',
+          })) as RemixImage;
+          const how = await ctx.ask({
+            kind: 'choice',
+            prompt: 'How?',
+            options: [
+              { value: 'up', label: 'Upscale it' },
+              { value: 'edit', label: 'Wear it' },
+            ],
+          });
+          if (how === 'up')
+            return (await ctx.workflow({ kind: 'upscale', image: jacket, scale: 2 })).images;
+          const worn = await ctx.workflow({
+            kind: 'image',
+            prompt: `wear ${jacket.url}`,
+            images: [ctx.source, jacket],
+            aspectRatio: 'source',
+            quantity: 1,
+          });
+          // A second segment, so a re-read replays over a log with a workflow in it.
+          return (await ctx.workflow({ kind: 'upscale', image: worn.images[0], scale: 2 })).images;
+        },
+      };
+      const FIVE_SOURCE = `export default defineRemixApp({ async run(ctx) { return []; } }); const t = ['One more?']`;
+      const fiveApp: Pick<RemixApp, 'run'> = {
+        async run(ctx) {
+          for (let i = 0; i < 5; i++) await ctx.ask({ kind: 'image', prompt: 'One more?' });
+          return [];
+        },
+      };
+      const rowOf = (source: string) => {
+        const row = userRow();
+        (row.manifest.remix as { source: string }).source = source;
+        return row;
+      };
+      /** Listed, and read back as the source a run loads. */
+      const serveSource = (source: string) => {
+        serve(rowOf(source));
+        dbMock.dbWrite.appBlock.findUnique.mockResolvedValue(rowOf(source) as never);
+      };
+      const refUrl = () => getRemixSourceUrl(h.images.get(REF_ID) as never);
+      const sourceUrl = () => getRemixSourceUrl(h.images.get(SOURCE_ID) as never);
+      const sentTo = (calls: unknown[]) => JSON.stringify(calls);
+      let imageRunner: ReturnType<typeof fakeRemixRunner>;
+      beforeEach(() => {
+        imageRunner = fakeRemixRunner({
+          secret: SECRET,
+          apps: {
+            [createHash('sha256').update(WEAR_SOURCE).digest('hex')]: wearApp,
+            [createHash('sha256').update(FIVE_SOURCE).digest('hex')]: fiveApp,
+          },
+        });
+        vi.stubGlobal('fetch', imageRunner.fetchImpl);
+        addImage(REF_ID, { userId: USER_ID, width: 600, height: 900 });
+        serveSource(WEAR_SOURCE);
+      });
+      const startWith = (answers: RemixAnswer[], quote?: number) =>
+        startRemixRun({
+          slug: 'u5-mine',
+          imageId: SOURCE_ID,
+          nonce: `nonce-image-${nonce++}`,
+          answers,
+          quote,
+          caller: flagOn(),
+        });
+
+      it('hands the runner a handle, prices the choice after it, and submits the image itself', async () => {
+        expect(await startWith([REF_ID])).toMatchObject({
+          status: 'ask',
+          ask: { kind: 'choice' },
+          // Each option replays with the reference: neither is left unpriced.
+          prices: { up: h.upscalePrice, edit: h.price },
+        });
+        expect(imageRunner.calls.at(-1)).toMatchObject({
+          input: { references: [{ imageId: REF_ID, url: HANDLE, width: 600, height: 900 }] },
+        });
+        await startWith([REF_ID, 'edit'], h.price);
+        const [edit] = submits();
+        // The prompt keeps the handle; the step's input is the image.
+        expect(JSON.stringify(edit)).toContain(`wear ${HANDLE}`);
+        expect(JSON.stringify(edit)).toContain(refUrl());
+        expect(verifyProvenance(edit.metadata?.provenance, USER_ID)).toEqual([SOURCE_ID, REF_ID]);
+        // The sandbox never holds the image's address.
+        expect(sentTo(imageRunner.calls)).not.toContain(refUrl());
+      });
+
+      it('swaps the handle in every graph it builds: the option prices, the submit, an upscale', async () => {
+        await startWith([REF_ID]);
+        await startWith([REF_ID, 'up'], h.upscalePrice);
+        const bodies = [...whatIfs().map(([args]) => args), ...submits()];
+        expect(bodies.length).toBeGreaterThan(2);
+        for (const body of bodies) {
+          // Outside the prompt, which keeps the handle, no graph names one; each names a real image.
+          const inputs = JSON.stringify(body).replace(/"prompt":"(?:[^"\\]|\\.)*"/g, '');
+          expect(inputs).not.toContain('remix-image:');
+          expect(inputs.includes(refUrl()) || inputs.includes(sourceUrl())).toBe(true);
+        }
+        // The upscale of the reference is sized from its row.
+        expect(JSON.stringify(submits().at(-1))).toContain(refUrl());
+        expect(JSON.stringify(submits().at(-1))).toContain('"width":600,"height":900');
+      });
+
+      it('numbers the reference the same on a re-read, in one runner call', async () => {
+        const { runId } = await startWith([REF_ID, 'edit'], h.price);
+        finish(submits()[0].id, [blob('worn')], { [blob('worn')]: 'pg' });
+        const before = imageRunner.calls.length;
+        expect(await advanceRemixRun({ runId, caller: flagOn() })).toMatchObject({
+          status: 'priced',
+        });
+        // Seeded from the segment's signed sourceImageIds: no replay stops for a load.
+        expect(imageRunner.calls.length - before).toBe(1);
+        expect(imageRunner.calls.at(-1)).toMatchObject({
+          input: { references: [{ imageId: REF_ID, url: HANDLE }] },
+        });
+      });
+
+      it('numbers the source answered as a reference in the same one call on a re-read', async () => {
+        addImage(SOURCE_ID, { userId: USER_ID });
+        const { runId } = await startWith([SOURCE_ID, 'edit'], h.price);
+        finish(submits()[0].id, [blob('worn')], { [blob('worn')]: 'pg' });
+        const before = imageRunner.calls.length;
+        await advanceRemixRun({ runId, caller: flagOn() });
+        expect(imageRunner.calls.length - before).toBe(1);
+        expect(imageRunner.calls.at(-1)).toMatchObject({
+          input: { references: [{ imageId: SOURCE_ID, url: HANDLE }] },
+        });
+      });
+
+      it('loads only answered images from provenance, not the rows its input urls resolve to', async () => {
+        // An input url resolving to an older row the viewer does not own (Image.url is not unique).
+        const ALIAS = 99;
+        addImage(ALIAS, { userId: USER_ID + 1 });
+        vi.mocked(resolveSourceImageIds).mockResolvedValue([ALIAS]);
+        const { runId } = await startWith([REF_ID, 'edit'], h.price);
+        expect(verifyProvenance(submits()[0].metadata?.provenance, USER_ID)).toContain(ALIAS);
+        finish(submits()[0].id, [blob('worn')], { [blob('worn')]: 'pg' });
+        expect(await advanceRemixRun({ runId, caller: flagOn() })).toMatchObject({
+          status: 'priced',
+        });
+        expect(imageRunner.calls.at(-1)).toMatchObject({
+          input: { references: [{ imageId: REF_ID, url: HANDLE }] },
+        });
+      });
+
+      it('refuses the next submit once a reference is deleted mid-run', async () => {
+        const { runId } = await startWith([REF_ID, 'edit'], h.price);
+        finish(submits()[0].id, [blob('worn')], { [blob('worn')]: 'pg' });
+        // POSITIVE CONTROL: still there, the upscale is priced.
+        expect(await advanceRemixRun({ runId, caller: flagOn() })).toMatchObject({
+          status: 'priced',
+        });
+        h.images.delete(REF_ID);
+        await expect(
+          advanceRemixRun({ runId, quote: h.upscalePrice, caller: flagOn() })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN', message: /no longer available/ });
+        expect(submits()).toHaveLength(1);
+      });
+
+      it('reads a finished run back after its reference is deleted', async () => {
+        const { runId } = await startWith([REF_ID, 'edit'], h.price);
+        finish(submits()[0].id, [blob('worn')], { [blob('worn')]: 'pg' });
+        await advanceRemixRun({ runId, quote: h.upscalePrice, caller: flagOn() });
+        finish(submits()[1].id, [blob('big')], { [blob('big')]: 'pg' });
+        h.images.delete(REF_ID);
+        expect(await advanceRemixRun({ runId, caller: flagOn() })).toMatchObject({
+          status: 'done',
+          outputs: [{ url: blob('big') }],
+        });
+        // Sent as the handle it had, never as the image or a marker the runner refuses.
+        expect(imageRunner.calls.at(-1)).toMatchObject({
+          input: { references: [{ imageId: REF_ID, url: HANDLE }] },
+        });
+      });
+
+      it('refuses a fifth image ask after four loads, before a fifth', async () => {
+        serveSource(FIVE_SOURCE);
+        const ids = [31, 32, 33, 34, 35];
+        for (const id of ids) addImage(id, { userId: USER_ID });
+        const loaded = () =>
+          new Set(
+            dbMock.dbRead.image.findUnique.mock.calls
+              .map(([args]) => (args as { where: { id: number } }).where.id)
+              .filter((id) => ids.includes(id))
+          );
+        const sent = imageRunner.calls.length;
+        await expect(startWith(ids)).rejects.toMatchObject({ code: 'CONFLICT' });
+        expect(imageRunner.calls.length - sent).toBe(5);
+        // The four, and never the fifth.
+        expect(loaded()).toEqual(new Set(ids.slice(0, 4)));
+      });
+
+      it('quotes a user app that asks for an image, on the stand-in for the source', async () => {
+        const {
+          prices: [quote],
+        } = await quoteRemixApps({
+          imageId: SOURCE_ID,
+          slug: 'u5-mine',
+          caller: flagOn(),
+        });
+        expect(quote).toMatchObject({ slug: 'u5-mine' });
+        expect(quote).not.toHaveProperty('refusal');
+        expect(JSON.stringify(whatIfs().at(-1))).not.toContain('remix-image:');
+      });
+
+      it("refuses an image ask whose prompt is not in the app's source", async () => {
+        const unread = WEAR_SOURCE.replace("'Pick the jacket', ", '');
+        imageRunner = fakeRemixRunner({
+          secret: SECRET,
+          apps: { [createHash('sha256').update(unread).digest('hex')]: wearApp },
+        });
+        vi.stubGlobal('fetch', imageRunner.fetchImpl);
+        serveSource(unread);
+        await expect(startWith([])).rejects.toMatchObject({ code: 'CONFLICT' });
+        // POSITIVE CONTROL: the source that names it asks it.
+        serveSource(WEAR_SOURCE);
+        await bumpRemixAppRegistry();
+        imageRunner = fakeRemixRunner({
+          secret: SECRET,
+          apps: { [createHash('sha256').update(WEAR_SOURCE).digest('hex')]: wearApp },
+        });
+        vi.stubGlobal('fetch', imageRunner.fetchImpl);
+        await expect(startWith([])).resolves.toMatchObject({ ask: { kind: 'image' } });
+      });
+
+      it('builds no graph from a handle the run has no image for', () => {
+        const build = (handle: string) =>
+          buildRuntimeRequest({
+            app: {
+              name: 'Mine',
+              engine: { safe: { ecosystem: 'NanoBanana', versionId: NANO_V2_LITE } },
+            },
+            image: h.images.get(SOURCE_ID) as never,
+            request: {
+              kind: 'image',
+              prompt: 'p',
+              images: [{ url: handle }],
+              aspectRatio: 'source',
+              quantity: 1,
+            },
+            viewer: { isGreen: false, showNsfw: true },
+            author: { userId: OTHER_AUTHOR },
+            log: [],
+            references: [{ ...(h.images.get(REF_ID) as object), handle: HANDLE } as never],
+          });
+        // POSITIVE CONTROL: the handle it has an image for is swapped.
+        expect(build(HANDLE).inputUrls).toEqual([refUrl()]);
+        expect(() => build('remix-image:2')).toThrow('no longer available');
+      });
+
+      it.each([
+        ["another user's image", () => addImage(REF_ID, { userId: USER_ID + 1 }), 'FORBIDDEN'],
+        ['a video', () => addImage(REF_ID, { userId: USER_ID, type: 'video' }), 'BAD_REQUEST'],
+        [
+          // The reference rates the run: this app has no mature engine.
+          'a mature image for an app with no mature engine',
+          () => addImage(REF_ID, { userId: USER_ID, nsfwLevel: 8 }),
+          'FORBIDDEN',
+        ],
+        [
+          'an unscanned image',
+          () => addImage(REF_ID, { userId: USER_ID, ingestion: 'Pending' }),
+          'FORBIDDEN',
+        ],
+      ])('refuses %s as the answer', async (_, change, code) => {
+        // POSITIVE CONTROL: the viewer's own scanned image is taken.
+        await expect(startWith([REF_ID])).resolves.toMatchObject({ status: 'ask' });
+        change();
+        await expect(startWith([REF_ID])).rejects.toMatchObject({ code });
+        expect(submits()).toHaveLength(0);
+      });
+    });
+
     it("refuses a marked author's app on a mature source, through the real runner path", async () => {
       // POSITIVE CONTROL: unmarked, the same app runs on the same mature source.
       serve(matureRow());
@@ -2146,26 +2475,6 @@ describe('a user app', () => {
       await bumpRemixAppRegistry();
       await expect(startOn(MATURE_SOURCE)).rejects.toThrow('Mine does not run on mature images.');
       expect(submits()).toHaveLength(1);
-    });
-
-    it.each([
-      ['an over-long text answer', ['x'.repeat(1001)]],
-      ['a negative number', [-1]],
-      ['a fraction', [0.5]],
-      ['more answers than a run has steps', Array.from({ length: 17 }, () => 'a')],
-      ['something that is not an answer', [{}]],
-    ])('never sends the runner a recorded answer that is %s', async (_, answers) => {
-      serve(userRow());
-      addImage(SOURCE_ID);
-      const { runId } = await startOn(SOURCE_ID);
-      const workflow = h.workflows[h.workflows.length - 1];
-      finish(workflow.id, [blob('made')]);
-      const sent = runner.calls.length;
-      (workflow.metadata!.remixRun as { answers: unknown[] }).answers = answers;
-      await expect(advanceRemixRun({ runId, caller: flagOn() })).rejects.toMatchObject({
-        code: 'CONFLICT',
-      });
-      expect(runner.calls).toHaveLength(sent);
     });
 
     describe('an upscale', () => {
@@ -2186,13 +2495,12 @@ describe('a user app', () => {
         expect(submitted).toEqual(expect.arrayContaining(sizesOf(whatIfs().at(-1))));
       };
       const sizeBlobs = (workflow: (typeof h.workflows)[number], size?: object) => {
-        for (const step of workflow.steps!)
-          for (const out of (step.output as unknown as { blobs: Record<string, unknown>[] })
-            .blobs) {
-            delete out.width;
-            delete out.height;
-            Object.assign(out, size);
-          }
+        for (const step of workflow.steps!) {
+          const out = (step.output as unknown as { blob: Record<string, unknown> }).blob;
+          delete out.width;
+          delete out.height;
+          Object.assign(out, size);
+        }
       };
       beforeEach(async () => {
         serve(shrinksRow());
@@ -2213,7 +2521,7 @@ describe('a user app', () => {
       });
 
       const upscaleWhatIfs = () =>
-        whatIfs().filter((call) => JSON.stringify(call).includes('ImageUpscaleWithModel'));
+        whatIfs().filter((call) => JSON.stringify(call).includes('imageUpscaler'));
 
       it("of a user app is priced at its ask's options at the size the host knows", async () => {
         const row = shrinksRow();
@@ -2320,7 +2628,7 @@ describe('a user app', () => {
       const { runId } = await startOn(SOURCE_ID);
       const workflow = h.workflows[h.workflows.length - 1];
       finish(workflow.id, [blob('huge')]);
-      const [image] = workflow.steps![0].output!.images;
+      const [image] = workflow.steps![0].output!.images as FakeBlob[];
       Object.assign(image, { width: 2.5, height: 200_000 });
       await expect(advanceRemixRun({ runId, caller: flagOn() })).resolves.toMatchObject({
         status: 'done',
@@ -3351,15 +3659,402 @@ describe('a user app', () => {
 
   it('never replays a run recorded on another shape of the app, or on none', async () => {
     const runId = await runOfMine(flagOn());
-    const meta = submits()[0].metadata!.remixRun as Record<string, unknown>;
-    meta.shape = 'a-deleted-app';
+    resealAs(submits()[0], { shape: 'a-deleted-app' });
     await expect(advanceRemixRun({ runId, caller: flagOn() })).rejects.toMatchObject({
       code: 'CONFLICT',
     });
     // Only a system app's run may predate shapes; a user app's with none is refused, not replayed.
-    delete meta.shape;
+    resealAs(submits()[0], { shape: undefined });
     await expect(advanceRemixRun({ runId, caller: flagOn() })).rejects.toMatchObject({
       code: 'CONFLICT',
     });
+  });
+});
+
+describe('sealed run details', () => {
+  const takes = ['a', 'b', 'c', 'd'].map(blob);
+  const notVerified = { code: 'CONFLICT', message: expect.stringContaining('do not verify') };
+  const sealLogs = (event: string) =>
+    vi.mocked(logToAxiom).mock.calls.filter(([e]) => e.message === `remix-run-seal: ${event}`);
+  /** The submit, not the whatIfs. */
+  const realSubmits = () =>
+    h.submitWorkflow.mock.calls.filter(([args]) => !(args as { query?: object }).query);
+
+  beforeEach(() => addImage(SOURCE_ID));
+  afterEach(() => setEnv({ NEXTAUTH_SECRET: 'test-secret' }));
+
+  /** Pick of four, finished on the third take and "keep": no workflow after the first. */
+  async function keptRun(nonce: string) {
+    const { runId } = await startRemixRun({
+      slug: 'pick-of-four',
+      imageId: SOURCE_ID,
+      nonce,
+      quote: 30,
+      caller: caller(),
+    });
+    finish(submits()[0].id, takes, Object.fromEntries(takes.map((url) => [url, 'pg'])));
+    const before = remixRunOf(submits()[0]).seal;
+    const done = await advanceRemixRun({ runId, answers: [2, 'keep'], caller: caller() });
+    expect(done).toMatchObject({ status: 'done', outputs: [{ url: takes[2] }] });
+    return { runId, before };
+  }
+
+  it('reads the run from its seal, not the plaintext beside it', async () => {
+    const runId = await runToPick('nonce-seal-forged');
+    const plain = remixRunOf(submits()[0]);
+    // Each of these, read, would refuse the run or change what it submits.
+    Object.assign(plain, { app: 'anime-it', version: 2, answers: [9], tail: [9] });
+    submits()[0].metadata!.remixOfId = SOURCE_ID + 1;
+
+    await expect(
+      advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() })
+    ).resolves.toMatchObject({ status: 'running' });
+    expect(submits()).toHaveLength(2);
+    expect(submits()[1].metadata?.remixOfId).toBe(SOURCE_ID);
+  });
+
+  it('records a tail in the seal, and keeps it from a forged plaintext tail', async () => {
+    const { runId } = await keptRun('nonce-seal-tail');
+    expect(sealedOf(submits()[0])).toMatchObject({ tail: [2, 'keep'] });
+
+    remixRunOf(submits()[0]).tail = [0, 'keep'];
+    expect(await advanceRemixRun({ runId, caller: caller() })).toMatchObject({
+      status: 'done',
+      outputs: [{ url: takes[2] }],
+    });
+  });
+
+  it('stores only the seal, and records a tail by replacing it alone', async () => {
+    await keptRun('nonce-seal-only');
+    expect(Object.keys(remixRunOf(submits()[0]))).toEqual(['seal']);
+
+    const [{ input }] = h.patchWorkflows.mock.calls.at(-1) as [{ input: { patches: unknown[] }[] }];
+    expect(input[0].patches).toEqual([
+      { op: 'replace', path: '/metadata/remixRun/seal', value: expect.any(String) },
+    ]);
+  });
+
+  it('asks the tail again when a seal from before it is put back', async () => {
+    const { runId, before } = await keptRun('nonce-seal-rollback');
+    remixRunOf(submits()[0]).seal = before;
+
+    expect(await advanceRemixRun({ runId, caller: caller() })).toMatchObject({
+      status: 'ask',
+      ask: { kind: 'pick' },
+    });
+  });
+
+  it('refuses a seal copied from another segment', async () => {
+    const runId = await runToPick('nonce-seal-segment');
+    await advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() });
+    finish(submits()[1].id, [blob('edit')], { [blob('edit')]: 'pg' });
+    // POSITIVE CONTROL: as sealed, the run reads.
+    await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
+      status: 'done',
+    });
+
+    remixRunOf(submits()[0]).seal = remixRunOf(submits()[1]).seal;
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
+  });
+
+  it.each([
+    ['user', 0, USER_ID + 1],
+    ['run', 1, 'r00000000000000000000'],
+  ])("refuses a seal the server made for another %s's segment", async (_, at, value) => {
+    const runId = await runToPick(`nonce-seal-other-${at}`);
+    const [workflow] = submits();
+    await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
+      status: 'ask',
+    });
+    const aad = JSON.parse(boundAad(workflow));
+    aad[at] = value;
+    remixRunOf(workflow).seal = sealToken(sealedOf(workflow), {
+      ...RUN_SEAL,
+      aad: JSON.stringify(aad),
+    })!;
+
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
+  });
+
+  it('refuses a step whose externalId is not this segment', async () => {
+    const runId = await runToPick('nonce-seal-external');
+    // POSITIVE CONTROL
+    await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
+      status: 'ask',
+    });
+    submits()[0].externalId = 'remix-run_planted';
+
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('not part of this run'),
+    });
+  });
+
+  it('refuses a step with no workflow id rather than reading its seal as unbound', async () => {
+    const runId = await runToPick('nonce-seal-no-id');
+    // POSITIVE CONTROL
+    await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
+      status: 'ask',
+    });
+    (submits()[0] as { id?: string }).id = undefined;
+
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('not part of this run'),
+    });
+  });
+
+  it('a refused submit fails the run at start, logged with the status and the metadata size', async () => {
+    const whatIf = h.submitWorkflow.getMockImplementation()!;
+    h.submitWorkflow.mockImplementation(async (args: { query?: { whatif?: boolean } }) => {
+      if (args.query?.whatif) return whatIf(args);
+      const error = new TRPCError({ code: 'BAD_REQUEST', message: 'Request body too large' });
+      annotateOrchestratorSubmitFailure(error, { attempt: 1, status: 413 });
+      throw error;
+    });
+
+    await expect(
+      startRemixRun({
+        slug: 'pick-of-four',
+        imageId: SOURCE_ID,
+        nonce: 'n-413',
+        quote: 30,
+        caller: caller(),
+      })
+    ).rejects.toMatchObject({ message: 'Request body too large' });
+    expect(h.patchWorkflows).not.toHaveBeenCalled();
+    expect(h.workflows).toHaveLength(0);
+    const [[logged]] = sealLogs('submit-failed');
+    expect(logged.payload).toMatchObject({
+      status: 413,
+      attempt: 1,
+      message: 'Request body too large',
+    });
+    expect(logged.payload.metadataBytes).toBeGreaterThan(0);
+  });
+
+  it('never reads a step whose seal was patched off, whatever plaintext sits beside it', async () => {
+    const runId = await runToPick('nonce-seal-stripped');
+    const [workflow] = submits();
+    // What an owner can write through `orchestrator.patch`: drop the seal, forge the plaintext.
+    delete (remixRunOf(workflow) as { seal?: unknown }).seal;
+    Object.assign(remixRunOf(workflow), { app: 'anime-it', answers: ['forged'] });
+    workflow.metadata = { ...workflow.metadata, remixOfId: SOURCE_ID + 1 };
+
+    await expect(
+      advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('missing its run details'),
+    });
+    expect(submits()).toHaveLength(1);
+  });
+
+  it('binds the seal to the workflow with a compare-and-swap on the seal it submitted', async () => {
+    await runToPick('nonce-seal-bind');
+    const [workflow] = submits();
+    const [[{ input }]] = h.patchWorkflows.mock.calls as [[{ input: { patches: unknown[] }[] }]];
+    const [test, replace] = input[0].patches as { op: string; value: string }[];
+
+    expect(test.op).toBe('test');
+    // The seal it tested opens only unbound: the one this submit made.
+    const unbound = JSON.parse(boundAad(workflow)).slice(0, 4);
+    expect(openToken(test.value, { ...RUN_SEAL, aad: JSON.stringify(unbound) })).toMatchObject({
+      v: 1,
+    });
+    expect(replace).toMatchObject({ op: 'replace', value: remixRunOf(workflow).seal });
+    expect(sealedOf(workflow)).toMatchObject({ app: 'pick-then-edit' });
+  });
+
+  it('leaves a step it could not re-read, and refuses it once it succeeds unbound', async () => {
+    h.patchWorkflows.mockRejectedValue(new Error('orchestrator down'));
+    h.getWorkflow.mockRejectedValueOnce(new Error('orchestrator down'));
+    const { runId } = await startRemixRun({
+      slug: 'anime-it',
+      imageId: SOURCE_ID,
+      nonce: 'nonce-seal-unbound',
+      quote: 30,
+      caller: caller(),
+    });
+    // Whose step it is could not be checked, so nothing is removed: the read catches it.
+    expect(h.patchWorkflows).toHaveBeenCalledTimes(1);
+    expect(h.deleteWorkflow).not.toHaveBeenCalled();
+    expect(sealLogs('bind-unchecked')).toHaveLength(1);
+
+    await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
+      status: 'running',
+    });
+    finish(submits()[0].id, [blob('out')], { [blob('out')]: 'pg' });
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
+    expect(sealLogs('unbound')).toHaveLength(1);
+  });
+
+  it('removes its own step when binding fails twice, and fails the start', async () => {
+    const apply = h.patchWorkflows.getMockImplementation()!;
+    h.patchWorkflows.mockRejectedValue(Object.assign(new Error('bad gateway'), { status: 502 }));
+    await expect(
+      startRemixRun({
+        slug: 'anime-it',
+        imageId: SOURCE_ID,
+        nonce: 'nonce-seal-bind-fails',
+        quote: 30,
+        caller: caller(),
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT', message: REMIX_RUN_RESTART });
+    const [removed] = h.workflows;
+    expect(h.patchWorkflows).toHaveBeenCalledTimes(2);
+    expect(h.getWorkflow).toHaveBeenCalledTimes(2);
+    expect(h.deleteWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({ workflowId: removed.id })
+    );
+    expect(removed.deletedAt).toBeDefined();
+    expect(sealLogs('bind-failed')).toHaveLength(1);
+
+    // The same nonce names the same externalId, which the deleted workflow still holds: the
+    // orchestrator returns it, and it is never reported running. A new nonce starts a new run.
+    h.patchWorkflows.mockImplementation(apply);
+    const again = (nonce: string) =>
+      startRemixRun({ slug: 'anime-it', imageId: SOURCE_ID, nonce, quote: 30, caller: caller() });
+    await expect(again('nonce-seal-bind-fails')).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: REMIX_RUN_RESTART,
+    });
+    expect(h.workflows).toHaveLength(1);
+    expect(h.deleteWorkflow).toHaveBeenCalledTimes(1);
+    await expect(again('nonce-seal-bind-fails-2')).resolves.toMatchObject({ status: 'running' });
+  });
+
+  it('refuses to continue a run whose later step was removed', async () => {
+    const runId = await runToPick('nonce-seal-later-removed');
+    h.patchWorkflows.mockRejectedValue(Object.assign(new Error('bad gateway'), { status: 502 }));
+    const next = () => advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() });
+    await expect(next()).rejects.toMatchObject({ message: REMIX_RUN_RESTART });
+    expect(h.workflows[1].deletedAt).toBeDefined();
+
+    await expect(next()).rejects.toMatchObject({ code: 'CONFLICT', message: REMIX_RUN_RESTART });
+    expect(h.workflows).toHaveLength(2);
+    expect(h.deleteWorkflow).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a run whose sealed source a segment's signed provenance does not name", async () => {
+    const runId = await runToPick('nonce-seal-provenance');
+    delete submits()[0].metadata!.provenance;
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('source image could not be verified'),
+    });
+  });
+
+  it('keeps a step whose bind landed though its response was lost', async () => {
+    const apply = h.patchWorkflows.getMockImplementation()!;
+    h.patchWorkflows.mockImplementationOnce(async (args) => {
+      await apply(args);
+      throw new Error('socket hang up');
+    });
+    const runId = await runToPick('nonce-seal-lost-response');
+
+    expect(h.patchWorkflows).toHaveBeenCalledTimes(1);
+    expect(h.deleteWorkflow).not.toHaveBeenCalled();
+    expect(sealLogs('bind-skipped')).toHaveLength(1);
+    await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
+      status: 'ask',
+    });
+  });
+
+  it('never removes the workflow a dedupe hit returns, even when the bind gets a 5xx', async () => {
+    const runId = await runToPick('nonce-seal-dedupe-5xx');
+    const [first] = submits();
+    const externalId = `remix-run_${createHash('sha256')
+      .update(JSON.stringify([USER_ID, runId, 1]))
+      .digest('hex')
+      .slice(0, 32)}`;
+    // Another tap's segment 1, already submitted: same externalId, its own seal.
+    const other: FakeWorkflow = {
+      ...first,
+      id: `${USER_ID}-20261105000098`,
+      status: 'processing',
+      tags: first.tags.filter((tag) => !tag.startsWith('remix-')),
+      externalId,
+      metadata: { ...first.metadata, remixRun: { ...remixRunOf(first) } },
+      steps: [],
+    };
+    h.workflows.push(other);
+    h.patchWorkflows.mockClear();
+    h.patchWorkflows.mockRejectedValue(Object.assign(new Error('server error'), { status: 500 }));
+
+    await advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() });
+    expect(h.patchWorkflows).toHaveBeenCalledTimes(1);
+    expect(h.deleteWorkflow).not.toHaveBeenCalled();
+    expect(h.workflows).toContain(other);
+    expect(sealLogs('bind-skipped')).toHaveLength(1);
+  });
+
+  it('never binds a workflow it did not submit, which a dedupe hit returns', async () => {
+    const runId = await runToPick('nonce-seal-planted');
+    const [first] = submits();
+    // Planted by the owner before the server submits segment 1: its externalId, a seal of theirs.
+    const externalId = `remix-run_${createHash('sha256')
+      .update(JSON.stringify([USER_ID, runId, 1]))
+      .digest('hex')
+      .slice(0, 32)}`;
+    const planted: FakeWorkflow = {
+      ...first,
+      id: `${USER_ID}-20261105000099`,
+      status: 'processing',
+      tags: first.tags.filter((tag) => !tag.startsWith('remix-')),
+      externalId,
+      metadata: { ...first.metadata, remixRun: { ...remixRunOf(first) } },
+      steps: [],
+    };
+    h.workflows.push(planted);
+    h.patchWorkflows.mockClear();
+
+    await advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() });
+    // The orchestrator returned the planted workflow, and the swap found another seal on it.
+    expect(submits()).toHaveLength(2);
+    // Another seal on it, so the bind is not retried.
+    expect(h.patchWorkflows.mock.calls.map(([{ input }]) => input[0].workflowId)).toEqual([
+      planted.id,
+    ]);
+    // Seen only because the bind asks for a refused `test` to throw.
+    expect(sealLogs('bind-skipped')).toHaveLength(1);
+    expect(h.deleteWorkflow).not.toHaveBeenCalled();
+    expect(remixRunOf(planted).seal).toBe(remixRunOf(first).seal);
+
+    planted.tags = [...first.tags.filter((tag) => tag !== 'remix-seg:0'), 'remix-seg:1'];
+    finish(planted.id, [blob('edit')], { [blob('edit')]: 'pg' });
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
+  });
+
+  it('a seal that does not open with the workflow it is on is refused', async () => {
+    const runId = await runToPick('nonce-seal-moved');
+    const [workflow] = submits();
+    // The same bound seal on a resubmitted workflow: same tags and externalId, a new id.
+    h.workflows[0] = { ...workflow, id: `${USER_ID}-20261105009999` };
+
+    // A polled run reads the step again and again; it is logged once.
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
+    expect(sealLogs('unopened')).toHaveLength(1);
+  });
+
+  it('submits nothing without a usable secret, and refuses a sealed step', async () => {
+    const runId = await runToPick('nonce-seal-secret');
+    const submitted = realSubmits().length;
+    setEnv({ NEXTAUTH_SECRET: '' });
+
+    await expect(
+      startRemixRun({
+        slug: 'anime-it',
+        imageId: SOURCE_ID,
+        nonce: 'nonce-seal-secret-2',
+        quote: 30,
+        caller: caller(),
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(realSubmits()).toHaveLength(submitted);
+    expect(sealLogs('unsealable')).toHaveLength(1);
+
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
   });
 });

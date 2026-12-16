@@ -6,7 +6,8 @@ import { KNIGHTS_STAGE_RANKS, KNIGHTS_STAGE_TTL_HOURS } from '@civitai/shared/ne
 
 export type EnqueueItemInput = {
   imageId: number;
-  priority: 1 | 2 | 3;
+  /** 0 is the restricted-review tier, served before 1-3; the route's generic mode accepts only 1-3. */
+  priority: 0 | 1 | 2 | 3;
   minRank?: string;
   votesNeeded?: number;
   /** Omit for one stage from now; `null` for never. */
@@ -156,7 +157,7 @@ export async function enqueueKnightsItems(
     const minRank = item.minRank ?? question.minRank;
     const votesNeeded = item.votesNeeded ?? question.votesToResolve;
 
-    if (![1, 2, 3].includes(item.priority)) return refuse('bad-priority');
+    if (![0, 1, 2, 3].includes(item.priority)) return refuse('bad-priority');
     if (!isStageRank(minRank)) return refuse('bad-rank');
     if (!Number.isInteger(votesNeeded) || votesNeeded < 1) return refuse('bad-votes');
     const expiresAt =

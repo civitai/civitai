@@ -8,6 +8,8 @@ export type ComFaceCover = {
   nsfwLevel: number;
   /** Withheld from this moderator (`withheldCoverImages`): `url` is empty. */
   restricted?: true;
+  /** Blanked because a step of the load failed, not withheld: drawn as a load problem. */
+  unavailable?: true;
 };
 
 /** A model's civitai.com face: its `.com` title and cover, and the model's page on civitai.com.

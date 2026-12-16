@@ -4,11 +4,19 @@ import { checkpointDef } from '../checkpoint';
 import { optionFallback, aspectRatioDef, boolDef, img2imgImages } from '../defs';
 import { familyScope, promptOnlyTextBlock, type FamilyExt } from '../shared';
 
-/** FLUX 3 Image (fal). No LoRA/cfg/steps/seed fields: Flux3FalImageGenInput takes none of them. */
+/** FLUX 3 / 3.1 Image (fal). No LoRA/cfg/steps/seed fields: Flux3FalImageGenInput takes none of them. */
+
+export const flux3VersionIds = {
+  '3': 3376170,
+  '3.1': 3502625,
+} as const;
+
+const flux3VersionOptions = [
+  { label: '3', value: flux3VersionIds['3'] },
+  { label: '3.1', value: flux3VersionIds['3.1'], newUntil: new Date('2026-12-18') },
+];
 
 // ---- copied from flux3-graph.ts, which dies with the data-graph engine ------
-
-export const flux3VersionId = 3376170;
 
 /** Flux3FalImageGenInput.aspectRatio minus 'auto' (which create would render square). Dims at 1K. */
 const flux3AspectRatios = [
@@ -41,8 +49,8 @@ export const flux3 = defineGraph<FamilyExt>({ scope: familyScope })
       ecosystem: _ext.ecosystem,
       workflow: _ext.workflow,
       ext: _ext,
-      modelLocked: true,
-      defaultModelId: flux3VersionId,
+      versions: { options: flux3VersionOptions },
+      defaultModelId: flux3VersionIds['3.1'],
     })
   )
   .use(promptOnlyTextBlock)

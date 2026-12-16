@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatToolResult } from '@civitai/components-chat/civitai-chat';
 import {
+  SUBMIT_FOR_REVIEW,
+  manifestResubmitSource,
+  nextPatchVersion,
+  sameVersionInReview,
+} from '@civitai/app-assistant';
+import {
   APP_ASSISTANT_TURN_TOOL_CALL_LIMIT,
   REPORT_READY,
   SET_CHECKLIST,
@@ -715,5 +721,107 @@ describe('sandbox__run_checks', () => {
       refuse:
         'Not ready yet. The last typecheck failed. Fix it, then run cd <blockId> && npx tsc --noEmit again. Then call report_ready again.',
     });
+  });
+});
+
+// RESUBMIT REPLACES: a submit while the user's own version waits for review replaces it, and a
+// manifest declaring that same version is bumped to the next patch first (operator choices: the
+// new submit replaces the version in review; auto-bump the patch).
+describe('submit_for_review over a version in review', () => {
+  const MANIFEST =
+    '{\n    "blockId": "my-app",\n    "name": "My App",\n    "version": "0.1.0"\n}\n';
+
+  function resubmitGate({
+    inReview,
+    writeFails = false,
+  }: {
+    inReview: () => Promise<{ version: string } | null>;
+    writeFails?: boolean;
+  }) {
+    const files = { manifest: MANIFEST, writes: [] as string[] };
+    const changed: string[] = [];
+    const gate = createAssistantGate({
+      openApp: () => 'my-app',
+      onAppChanged: (app) => changed.push(app),
+      resubmit: manifestResubmitSource({
+        inReview,
+        readManifest: async () => files.manifest,
+        writeManifest: async (text) => {
+          if (writeFails) throw new Error('the sandbox refused the write');
+          files.writes.push(text);
+          files.manifest = text;
+        },
+      }),
+    });
+    return { gate, files, changed };
+  }
+
+  /** The chat that made the app passes every check, then calls submit_for_review. */
+  async function offer(gate: ReturnType<typeof createAssistantGate>) {
+    expect(gate.beforeToolCall('create_app', {}, ctx)).toEqual({ allow: true });
+    gate.onToolResult({ name: 'create_app', input: {}, output: { app: 'my-app' }, isError: false });
+    await allPassing(gate);
+    expect(readyDecision(gate)).toEqual({ allow: true });
+    gate.onToolResult({
+      name: REPORT_READY,
+      input: CIVITAI,
+      output: await gate.tools[REPORT_READY].execute(CIVITAI, toolCtx),
+      isError: false,
+    });
+    expect(gate.beforeToolCall(SUBMIT_FOR_REVIEW, {}, ctx)).toEqual({ allow: true });
+    return (await gate.tools[SUBMIT_FOR_REVIEW].execute({}, toolCtx)) as Record<string, unknown>;
+  }
+
+  it('🔴 the same version as the one in review: bumps the patch in block.manifest.json, keeping the rest, and says so', async () => {
+    const { gate, files, changed } = resubmitGate({ inReview: async () => ({ version: '0.1.0' }) });
+    const out = await offer(gate);
+    expect(out.replaces).toEqual({ version: '0.1.0', bumped: { from: '0.1.0', to: '0.1.1' } });
+    expect(files.writes).toEqual([
+      '{\n    "blockId": "my-app",\n    "name": "My App",\n    "version": "0.1.1"\n}\n',
+    ]);
+    // The bump is a change to the app: its source repo saves it.
+    expect(changed).toEqual(['my-app']);
+    expect(out.note).toMatch(/this submission replaces it/);
+    expect(out.note).toMatch(/its version is now 0\.1\.1: tell the user you changed it and why/);
+  });
+
+  it('a different version from the one in review: says it replaces it, changes nothing', async () => {
+    const { gate, files } = resubmitGate({ inReview: async () => ({ version: '0.0.9' }) });
+    const out = await offer(gate);
+    expect(out.replaces).toEqual({ version: '0.0.9' });
+    expect(files.writes).toEqual([]);
+  });
+
+  it('nothing of the user’s in review, or a review that cannot be read: an ordinary offer', async () => {
+    for (const inReview of [
+      async () => null,
+      async () => {
+        throw new Error('review unreachable');
+      },
+    ]) {
+      const { gate, files } = resubmitGate({ inReview });
+      const out = await offer(gate);
+      expect(out).not.toHaveProperty('replaces');
+      expect(out.awaitsUser).toBe(true);
+      expect(files.writes).toEqual([]);
+    }
+  });
+
+  it('a bump that cannot be written refuses the call with the exact version to set', async () => {
+    const { gate } = resubmitGate({
+      inReview: async () => ({ version: '0.1.0' }),
+      writeFails: true,
+    });
+    await expect(offer(gate)).rejects.toThrow(sameVersionInReview('0.1.0', '0.1.1'));
+  });
+
+  it.each([
+    ['0.1.0', '0.1.1'],
+    ['1.2.9', '1.2.10'],
+    ['2.0.0-beta.3', '2.0.1'],
+    ['3.4.5+build.7', '3.4.6'],
+    ['not-a-version', null],
+  ])('nextPatchVersion(%s) = %s', (from, to) => {
+    expect(nextPatchVersion(from)).toBe(to);
   });
 });

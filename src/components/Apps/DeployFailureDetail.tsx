@@ -46,29 +46,39 @@ export function DeployFailureDetail({
           </Text>
         )}
         <Text size="sm">{failure.guidance}</Text>
-        {failure.excerpt && (
-          // Plain <pre>, not <Code block>: the wrap, the height cap and the both-axis
-          // scroll must not depend on Mantine's CSS.
-          <pre
-            data-testid={`${testId}-excerpt`}
-            style={{
-              margin: 0,
-              padding: '0.5rem 0.65rem',
-              borderRadius: 4,
-              fontSize: '0.75rem',
-              lineHeight: 1.45,
-              fontFamily: 'var(--mantine-font-family-monospace, monospace)',
-              background: 'var(--mantine-color-default, rgba(0,0,0,0.06))',
-              whiteSpace: 'pre-wrap',
-              overflowWrap: 'anywhere',
-              maxHeight: '14rem',
-              overflow: 'auto',
-            }}
-          >
-            {failure.excerpt}
-          </pre>
-        )}
+        {failure.excerpt && <BuildExcerpt excerpt={failure.excerpt} testId={`${testId}-excerpt`} />}
       </Stack>
     </Alert>
+  );
+}
+
+/**
+ * A build-log excerpt as text. The excerpt is the app's own build output, sanitized and redacted
+ * on the server; it is rendered only through React text interpolation (which escapes), never as
+ * markup. Shared by the approved-version failure above and a pending version's failed build check
+ * (`ReviewBuildCheckNotice`). Author surfaces only: moderators never receive the excerpt.
+ */
+export function BuildExcerpt({ excerpt, testId }: { excerpt: string; testId: string }) {
+  return (
+    // Plain <pre>, not <Code block>: the wrap, the height cap and the both-axis
+    // scroll must not depend on Mantine's CSS.
+    <pre
+      data-testid={testId}
+      style={{
+        margin: 0,
+        padding: '0.5rem 0.65rem',
+        borderRadius: 4,
+        fontSize: '0.75rem',
+        lineHeight: 1.45,
+        fontFamily: 'var(--mantine-font-family-monospace, monospace)',
+        background: 'var(--mantine-color-default, rgba(0,0,0,0.06))',
+        whiteSpace: 'pre-wrap',
+        overflowWrap: 'anywhere',
+        maxHeight: '14rem',
+        overflow: 'auto',
+      }}
+    >
+      {excerpt}
+    </pre>
   );
 }

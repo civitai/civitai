@@ -125,3 +125,45 @@ describe('hasEntityAccess with ignorePaidAccess', () => {
     expect(await check(true)).toBe(false);
   });
 });
+
+// Comments ignore a permanent paid-download gate but not a timed Early Access window, whose purpose is
+// to keep non-buyers out of the version's discussion until it ends.
+describe('hasEntityAccess with ignorePermanentPaidAccess', () => {
+  const DAY = 86_400_000;
+  const asVersion = (availability: string, paid: object) => {
+    const entity = { entityId: ENTITY_ID, userId: OWNER, availability };
+    mocks.lookup.mockResolvedValue({ [ENTITY_ID]: entity });
+    mocks.getPaidAccess.mockResolvedValue({ [ENTITY_ID]: paid });
+  };
+  const permanent = { endsAt: null, timeframeDays: null };
+  const check = async (ignorePermanentPaidAccess?: boolean) =>
+    (
+      await hasEntityAccess({
+        entityType: 'ModelVersion',
+        entityIds: [ENTITY_ID],
+        userId: VIEWER,
+        ignorePermanentPaidAccess,
+      })
+    )[0].hasAccess;
+
+  it('opens a Public permanent paid version to a non-buyer only when asked to', async () => {
+    asVersion('Public', permanent);
+    expect(await check()).toBe(false);
+    expect(await check(true)).toBe(true);
+  });
+
+  it('still refuses a non-buyer an open Early Access window', async () => {
+    asVersion('Public', { endsAt: new Date(Date.now() + DAY), timeframeDays: 7 });
+    expect(await check(true)).toBe(false);
+  });
+
+  it('still refuses a timed gate whose endsAt is not set yet', async () => {
+    asVersion('Public', { endsAt: null, timeframeDays: 7 });
+    expect(await check(true)).toBe(false);
+  });
+
+  it('still refuses a non-owner a Private version', async () => {
+    asVersion('Private', permanent);
+    expect(await check(true)).toBe(false);
+  });
+});

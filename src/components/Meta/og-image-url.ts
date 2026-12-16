@@ -10,7 +10,11 @@ export const OG_CARD_VERSION = 2;
 
 /** `v` goes last so one card keeps one CDN key. */
 export function ogImageUrl(ogEndpoint: string) {
-  return `${env.NEXT_PUBLIC_BASE_URL}${ogEndpoint}&v=${OG_CARD_VERSION}`;
+  return ogImageUrlOn(env.NEXT_PUBLIC_BASE_URL, ogEndpoint);
+}
+
+export function ogImageUrlOn(origin: string | undefined, ogEndpoint: string) {
+  return `${origin}${ogEndpoint}&v=${OG_CARD_VERSION}`;
 }
 
 /**
@@ -21,9 +25,13 @@ export function modelOgEndpoint(model: {
   id: number;
   modelVersions: { id: number; status: ModelStatus }[];
   updatedAt?: Date | string | null;
+  nsfw: boolean;
 }) {
   const version = model.modelVersions.find((v) => v.status === ModelStatus.Published);
   // Saving the .com face or a cover changes what the card draws, and bumps `updatedAt`.
   const edited = model.updatedAt ? `&u=${new Date(model.updatedAt).getTime()}` : '';
-  return `/api/og?type=model&id=${model.id}${version ? `&mv=${version.id}` : ''}${edited}`;
+  // Mature cards vary by host (`servedModelFace`). Bump `m` whenever the title a mature card draws
+  // changes, so a card cached under the old title is not reused.
+  const mature = model.nsfw ? '&m=2' : '';
+  return `/api/og?type=model&id=${model.id}${version ? `&mv=${version.id}` : ''}${edited}${mature}`;
 }

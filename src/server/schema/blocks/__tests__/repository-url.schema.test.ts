@@ -240,3 +240,45 @@ describe('validateRepositoryUrl — LENGTH and non-string input', () => {
     expect(expectRejected(input)).toMatch(/must be a string/);
   });
 });
+
+describe('validateRepositoryUrl — the app’s own source view on this site', () => {
+  // The link the source-publish service writes: `/apps/source/<slug>` on the site's own host.
+  const view = { siteUrl: 'https://site.example.test', slug: 'pixel-garden' };
+
+  it('accepts exactly that page, in its canonical form', () => {
+    for (const input of [
+      'https://site.example.test/apps/source/pixel-garden',
+      'https://SITE.example.test/Apps/Source/Pixel-Garden/',
+    ])
+      expect(validateRepositoryUrl(input, view)).toEqual({
+        ok: true,
+        url: 'https://site.example.test/apps/source/pixel-garden',
+      });
+  });
+
+  it.each([
+    ['another app’s source view', 'https://site.example.test/apps/source/other-app'],
+    ['the app’s store page', 'https://site.example.test/apps/store-preview/pixel-garden'],
+    ['a file deep link', 'https://site.example.test/apps/source/pixel-garden/src'],
+    ['the site root', 'https://site.example.test/'],
+  ])('refuses %s on that host', (_label, input) => {
+    expect(validateRepositoryUrl(input, view)).toEqual({
+      ok: false,
+      error:
+        "sourceRepoUrl on site.example.test must be this app's own source view (https://site.example.test/apps/source/pixel-garden)",
+    });
+  });
+
+  it('refuses the site’s host when no app is named, as authors’ links always were', () => {
+    expect(expectRejected('https://site.example.test/apps/source/pixel-garden')).toMatch(
+      /is not an accepted source host/
+    );
+  });
+
+  it('still accepts the allowlisted hosts alongside it', () => {
+    expect(validateRepositoryUrl('https://github.com/o/r', view)).toEqual({
+      ok: true,
+      url: 'https://github.com/o/r',
+    });
+  });
+});

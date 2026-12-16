@@ -94,6 +94,15 @@ export function safeDecodeURIComponent(value: string): string {
   }
 }
 
+/**
+ * The keys `getDownloadUrl` asks the delivery worker for, in order. Some of our old file keys
+ * should not be decoded, and a malformed one decodes to itself, so the raw key is always tried too.
+ */
+export function deliveryKeyCandidates(fileUrl: string) {
+  const { key } = parseKey(fileUrl);
+  return [safeDecodeURIComponent(key), key];
+}
+
 export type BucketInfo = {
   name: string;
   createdDate: Date;
@@ -315,12 +324,7 @@ export async function getDownloadUrl(
   fileName?: string,
   { movedAttachmentFallback = true }: { movedAttachmentFallback?: boolean } = {}
 ) {
-  const { key } = parseKey(fileUrl);
-  // Some of our old file keys should not be decoded. `safeDecodeURIComponent`
-  // never throws on a malformed/already-encoded key — it falls back to the raw
-  // key, which is already the second candidate, so a bad key still tries the raw
-  // form instead of 500ing the whole download.
-  const keys = [safeDecodeURIComponent(key), key];
+  const keys = deliveryKeyCandidates(fileUrl);
 
   let i = 0;
   let response: Response = new Response();

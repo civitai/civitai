@@ -16,7 +16,10 @@ const m = vi.hoisted(() => ({
 }));
 
 vi.mock('~/server/services/bounty-visibility', () => ({ assertBountyVisible: m.bountyVisible }));
-vi.mock('~/server/services/crucible.service', () => ({ assertCrucibleVisible: m.crucibleVisible }));
+vi.mock('~/server/services/crucible.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  assertCrucibleVisible: m.crucibleVisible,
+}));
 vi.mock('~/server/services/storyline.service', () => ({
   assertStorylineVisible: m.storylineVisible,
 }));
@@ -93,6 +96,10 @@ describe('visibility', () => {
     await expect(
       commentSurface('featurePage').assertVisible?.(1, moderator)
     ).resolves.toBeUndefined();
+    const scopedModerator = { user: { id: 9, isModerator: true }, apiKeyId: 9, tokenScope: 1n };
+    await expect(
+      commentSurface('featurePage').assertVisible?.(1, scopedModerator as never)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 });
 
@@ -105,8 +112,11 @@ describe('a post', () => {
     vi.useFakeTimers({ now: new Date('2026-11-13T00:00:00Z'), toFake: ['Date'] });
     try {
       dbMock.dbRead.post.findFirst.mockResolvedValue(null as never);
-      // The post detail rule, for each viewer: published and rated, theirs, or a collection they judge.
-      const { getPostDetailVisibility } = await import('~/server/services/post-detail-visibility');
+      // The post detail rule, for each viewer: published and rated, theirs, or a collection they judge;
+      // less a ToS-removed or Private post, which only its owner and moderators keep.
+      const { getPostCommentsVisibility } = await import(
+        '~/server/services/post-detail-visibility'
+      );
       for (const [ctx, user] of [
         [stranger, { id: 3, isModerator: false }],
         [anon, undefined],
@@ -114,12 +124,23 @@ describe('a post', () => {
         dbMock.dbRead.post.findFirst.mockClear();
         await expect(visible(7, ctx)).rejects.toMatchObject({ code: 'NOT_FOUND' });
         expect(dbMock.dbRead.post.findFirst).toHaveBeenCalledWith(
-          expect.objectContaining({ where: { id: 7, ...getPostDetailVisibility(user) } })
+          expect.objectContaining({ where: { id: 7, ...getPostCommentsVisibility(user) } })
         );
       }
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("reads a moderator's session with no restriction, a ToS-removed or Private post included", async () => {
+    dbMock.dbRead.post.findFirst.mockResolvedValue({ id: 7 } as never);
+    dbMock.dbRead.post.findFirst.mockClear();
+    await expect(
+      visible(7, { user: { id: 3, isModerator: true } } as never)
+    ).resolves.toBeUndefined();
+    expect(dbMock.dbRead.post.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 7, OR: undefined } })
+    );
   });
 
   it('is readable when the rule finds the post (control)', async () => {
@@ -380,6 +401,15 @@ describe('a model', () => {
     await expect(visible(moderator)).resolves.toBeUndefined();
   });
 
+  it("hides the owner's own poi model and own draft from their scoped key, as the model page does", async () => {
+    const scopedOwner = { ...owner, apiKeyId: 9, tokenScope: 1n };
+    dbMock.dbRead.model.findUnique.mockResolvedValue(model({ poi: true }) as never);
+    await expect(visible(scopedOwner)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    dbMock.dbRead.model.findUnique.mockResolvedValue(model({ status: 'Draft' }) as never);
+    await expect(visible(scopedOwner)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(visible(owner)).resolves.toBeUndefined();
+  });
+
   it('keeps a locked model readable', async () => {
     dbMock.dbRead.model.findUnique.mockResolvedValue(model({ locked: true }) as never);
     await expect(visible(member)).resolves.toBeUndefined();
@@ -444,7 +474,17 @@ describe('a model', () => {
         entityIds: [70],
         userId: 2,
         isModerator: false,
+        ignorePermanentPaidAccess: true,
       })
     );
+  });
+
+  // Don't swap in ignorePaidAccess: an open Early Access window must keep non-buyers out of comments.
+  it('keeps a timed Early Access window gating comments on a lone published version', async () => {
+    dbMock.dbRead.model.findUnique.mockResolvedValue(
+      model({ modelVersions: [{ id: 70 }] }) as never
+    );
+    await writable(member);
+    expect(m.access.mock.lastCall?.[0]).not.toHaveProperty('ignorePaidAccess');
   });
 });

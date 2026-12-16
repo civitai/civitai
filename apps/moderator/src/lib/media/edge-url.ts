@@ -25,6 +25,8 @@ export type EdgeUrlOptions = {
   type?: MediaType;
   original?: boolean;
   skip?: number;
+  /** Sent as `?v=`, so the CDN answers afresh instead of from a refusal it cached. */
+  cacheBust?: string | number;
 };
 
 const typeExtensions: Record<MediaType, string> = {
@@ -77,6 +79,7 @@ export function getEdgeUrl(src: string, options: EdgeUrlOptions = {}): string {
     gamma,
     optimized,
     skip,
+    cacheBust,
   } = options;
 
   if (!width && !height && original === undefined) original = true;
@@ -116,7 +119,8 @@ export function getEdgeUrl(src: string, options: EdgeUrlOptions = {}): string {
   else name = name + extension;
 
   const base = env.PUBLIC_IMAGE_LOCATION ?? '';
-  return [base, src, params, name].filter(Boolean).join('/');
+  const url = [base, src, params, name].filter(Boolean).join('/');
+  return cacheBust == null ? url : `${url}?v=${cacheBust}`;
 }
 
 /**

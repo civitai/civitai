@@ -9,7 +9,6 @@
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import { dateTime, num } from '$lib/format';
   import {
-    CREATOR_SCORE_GRANT_DAILY_CAP,
     CREATOR_SCORE_GRANT_REASON_MAX,
     type CreatorScoreGrantResult,
   } from '$lib/creator-score-grant';
@@ -83,7 +82,7 @@
   <p class="mb-3 text-xs text-dark-2">
     Adds points to this account's Creator Score as "Staff awarded", which the owner sees in their
     score breakdown. They do not see the reason. Up to {num(maxAmount)} points per
-    grant, at most {CREATOR_SCORE_GRANT_DAILY_CAP} grants per moderator per day. A revoke takes the points
+    grant, with a daily cap on grants per moderator. A revoke takes the points
     back; a tier the grant already earned stays earned.
   </p>
 

@@ -57,6 +57,18 @@ type Site = 'red' | 'com';
 
 const CHECK_DEBOUNCE_MS = 800;
 
+/** Asks before the civitai.com card is removed: by its button, or by saving an emptied title. */
+export function confirmSameCardOnBothSites(onConfirm: () => void) {
+  openConfirm({
+    title: 'Use the same card on both sites?',
+    message:
+      'The civitai.com title, description and cover are removed, and civitai.com shows the same card as civitai.red.',
+    labels: { confirm: 'Use the same card on both sites', cancel: 'Keep it' },
+    confirmProps: { color: 'red' },
+    onConfirm,
+  });
+}
+
 /**
  * The model's listing per site. The civitai.red tab holds the title and description passed in as
  * `redFields`; the civitai.com tab is the same listing until the creator gives .com its own. A null
@@ -82,8 +94,9 @@ export function ModelListingTabs({
   });
   const { errors, submitCount } = useFormState({ control: form.control });
   const features = useFeatureFlags();
-  const [site, setSite] = useState<Site>(features.isGreen ? 'com' : 'red');
   const ownComContent = sfwName != null;
+  // Without a .com override the title and description live only on the .red tab, so open there.
+  const [site, setSite] = useState<Site>(features.isGreen && ownComContent ? 'com' : 'red');
   const cardState: CardState = ownComContent ? 'custom' : nsfw ? 'redOnly' : 'same';
   const coverNotListed = ownComContent && nsfw && comCoverState ? comCoverState : null;
   const comCardState: CardState = coverNotListed ? 'notListed' : cardState;
@@ -231,15 +244,7 @@ function ComListing({
     });
   };
 
-  const handleUseRed = () =>
-    openConfirm({
-      title: 'Use the same card on both sites?',
-      message:
-        'The civitai.com title, description and cover are removed, and civitai.com shows the same card as civitai.red.',
-      labels: { confirm: 'Use the same card on both sites', cancel: 'Keep it' },
-      confirmProps: { color: 'red' },
-      onConfirm: () => setComContent(null, null),
-    });
+  const handleUseRed = () => confirmSameCardOnBothSites(() => setComContent(null, null));
 
   const draftButton = (
     <Button
@@ -260,6 +265,7 @@ function ComListing({
             ? 'This model is marked mature, so it doesn’t appear on civitai.com until you set up its civitai.com card with a cover.'
             : 'civitai.com shows the same card as civitai.red.'}
         </Text>
+        {!nsfw && <Text size="sm">The title and description come from the civitai.red tab.</Text>}
         <Text size="sm" c="dimmed">
           Set up a civitai.com card to give this model its own title, description and cover there.
           civitai.com is for a general audience, so its card is checked for that.

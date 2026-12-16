@@ -35,6 +35,7 @@ const POSITIONAL_GATES = [
   'withoutHiddenEventDecorations',
   'filterViewableHomeBlocks',
   'markEventPointsWatched',
+  'getEventAccess',
 ];
 /** Every export of this module gates on the event: its `viewer` and `user` fields are viewers. */
 const EVENT_SERVICE = '~/server/services/event.service';
@@ -49,6 +50,8 @@ const MODERATOR_FLAG_GATES = [
   'equipCosmeticToEntity',
   'getShopSectionsWithItems',
   'purchaseCosmeticShopItem',
+  'createStickerPlacement',
+  'placeFlagHats',
 ];
 const MODERATOR_FLAG_CALL = new RegExp(
   `\\b(${MODERATOR_FLAG_GATES.join('|')})${TYPE_ARGS}\\(`,
@@ -201,10 +204,10 @@ function findViolations(files: { name: string; text: string }[]) {
     }
     for (const m of source.matchAll(MODERATOR_FLAG_CALL)) {
       const args = callArgs(source, m.index + m[0].length - 1);
-      for (const v of args.matchAll(/[{,]\s*isModerator\b\s*(:\s*)?/g)) {
-        const value = v[1] ? valueAt(args, v.index + v[0].length) : 'isModerator';
+      for (const v of args.matchAll(/[{,]\s*((?:placer)?[iI]sModerator)\b\s*(:\s*)?/g)) {
+        const value = v[2] ? valueAt(args, v.index + v[0].length) : v[1];
         if (!isEventViewer(value, source, '.isModerator'))
-          hits.push(`${where(m.index)}: ${m[1]} isModerator`);
+          hits.push(`${where(m.index)}: ${m[1]} ${v[1]}`);
       }
     }
     const eventServiceFns = importedNames(source, EVENT_SERVICE).filter(
@@ -285,6 +288,8 @@ describe('no-raw-event-viewer', () => {
       'getCollectionBlockAudience({ blockUserId, collectionId, viewer: ctx.user });',
       'markEventPointsWatched(input, ctx.user);',
       'getShopSectionsWithItems({ ...input, isModerator: ctx?.user?.isModerator });',
+      'getEventAccess(treefarm2026, ctx.user);',
+      'createStickerPlacement({ ...input, placerIsModerator: ctx.user.isModerator });',
     ].join('\n');
     expect(findViolations([{ name: 'fixture.ts', text }])).toEqual([
       'fixture.ts:1: getViewerEventAccess viewer',
@@ -295,7 +300,9 @@ describe('no-raw-event-viewer', () => {
       'fixture.ts:6: setHomeBlocksOrder viewer',
       'fixture.ts:7: getCollectionBlockAudience viewer',
       'fixture.ts:8: markEventPointsWatched viewer',
+      'fixture.ts:10: getEventAccess viewer',
       'fixture.ts:9: getShopSectionsWithItems isModerator',
+      'fixture.ts:11: createStickerPlacement placerIsModerator',
     ]);
   });
 
@@ -355,6 +362,8 @@ describe('no-raw-event-viewer', () => {
       'getViewerEventAccess({ event, viewer: undefined });',
       'withoutHiddenEventDecorations([{ cosmetic }], eventViewer);',
       'equipCosmeticToEntity({ ...input, isModerator: eventViewerOf(ctx).isModerator });',
+      'getEventAccess(treefarm2026, eventViewerOf(ctx));',
+      'createStickerPlacement({ ...input, placerIsModerator: eventViewerOf(ctx).isModerator });',
     ].join('\n');
     expect(findViolations([{ name: 'fixture.ts', text }])).toEqual([]);
   });

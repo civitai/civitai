@@ -6,7 +6,12 @@ import {
   upsertGiftNoticeSchema,
   deleteGiftNoticeSchema,
 } from '~/server/schema/redeemableCode.schema';
-import { moderatorProcedure, protectedProcedure, router } from '~/server/trpc';
+import {
+  moderatorProcedure,
+  protectedProcedure,
+  router,
+  refuseImpersonatedMoney,
+} from '~/server/trpc';
 import {
   consumeRedeemableCode,
   createRedeemableCodes,
@@ -45,7 +50,8 @@ export const redeemableCodeRouter = router({
     await ctx.track.redeemableCode('delete', { code: input.code });
   }),
   consume: protectedProcedure
-    .meta({ requiredScope: TokenScope.Full })
+    .use(refuseImpersonatedMoney)
+    .meta({ requiredScope: TokenScope.Full, blockApiKeys: true })
     .input(consumeRedeemableCodeSchema)
     .mutation(async ({ input, ctx }) => {
       const attempts = await redemptionCounter.incrementBy(ctx.user.id);

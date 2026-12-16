@@ -90,7 +90,7 @@ beforeAll(async () => {
     CREATE TYPE "ModelModifier" AS ENUM ('Archived', 'TakenDown');
     CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
     CREATE TABLE "Model" (
-      id int PRIMARY KEY,
+      id int PRIMARY KEY, "nsfwLevel" int DEFAULT 0,
       name text NOT NULL,
       "sfwName" text,
       "coverImageId" int,

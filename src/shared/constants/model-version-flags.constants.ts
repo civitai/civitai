@@ -6,6 +6,7 @@ export {
   getModelVersionFlagLabels,
   isGenerationDisabled,
   isEvictable,
+  isWeightsLocked,
   isAdditionalResourceFeeWaived,
   getPartnerDisclosure,
   toPublicApiVersionFlags,

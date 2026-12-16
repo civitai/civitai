@@ -1,4 +1,8 @@
-import { stickerPoseStyle } from '~/components/Sticker/sticker-pose-style';
+import {
+  DECORATION_HIT_ATTR,
+  VIDEO_CONTROL_STRIP_PX,
+} from '~/components/EdgeMedia/video-control-strip';
+import { stickerAnchorVars, stickerPoseStyle } from '~/components/Sticker/sticker-pose-style';
 import { Button } from '@mantine/core';
 import { IconEye, IconEyeOff } from '@tabler/icons-react';
 import clsx from 'clsx';
@@ -14,7 +18,7 @@ import { PENDING_CONTROL_Z } from '~/components/Sticker/placement-layers';
 import type { PeekToggleCorner } from '~/components/Sticker/peek-toggle-corner';
 import {
   PEEK_TOGGLE_CORNER_CLASS,
-  peekToggleCorner,
+  peekTogglePlacement,
 } from '~/components/Sticker/peek-toggle-corner';
 import { StickerPlacementActions } from '~/components/Sticker/StickerPlacementActions';
 import { StickerPendingBar } from '~/components/Sticker/StickerPendingBar';
@@ -30,6 +34,7 @@ import {
 } from '~/components/Sticker/treatments/sticker-treatments';
 import styles from '~/components/Sticker/placement-reveal.module.scss';
 import { useRevealSpeed } from '~/store/sticker-reveal-speed.store';
+import { isStickerHighlighted, useStickerHighlightStore } from '~/store/sticker-highlight.store';
 import {
   useCallback,
   useEffect,
@@ -52,9 +57,6 @@ const CONTROL_GAP_PX = 14;
 
 /** Height reserved for the crowded-image bar, which wraps to two rows on a phone. */
 const PENDING_BAR_STRIP_PX = 96;
-
-/** Clearance above a video's own controls, which run along the bottom edge. */
-const VIDEO_CONTROLS_CLEARANCE_PX = 64;
 
 /** Shared so the two in-box marks cannot drift apart in size or weight. */
 const PLACEMENT_MARK_CLASS =
@@ -96,6 +98,7 @@ export function StickerPlacementOverlay({
   artworkWidth = 512,
   treatment = STILL_STICKER_TREATMENT,
   surface = 'detail',
+  liftOnLayer = false,
   stagger = false,
   armed = false,
   paced = true,
@@ -166,6 +169,12 @@ export function StickerPlacementOverlay({
    */
   surface?: StickerSurface;
   /**
+   * Draw the Lift shadow once on the whole layer instead of on each sticker:
+   * a drop-shadow is a filter pass per element, which a sticker-heavy card pays
+   * on every scroll frame. It differs only where stickers overlap.
+   */
+  liftOnLayer?: boolean;
+  /**
    * Reveal the stickers one at a time, oldest first, instead of all at once.
    *
    * Detail view only. A feed draws dozens of these and a staggered reveal there
@@ -215,6 +224,7 @@ export function StickerPlacementOverlay({
   // Only for the moderator flag. Who the viewer is comes from `viewerId`, which
   // the surfaces already pass and the server-side render has.
   const currentUser = useCurrentUser();
+  const highlighted = useStickerHighlightStore((state) => state.held);
   const ordered = useMemo(() => orderPlacements(placements), [placements]);
   // Off the full history, not off the visible slice: stepping through a replay
   // must not re-pace the stickers already on screen.
@@ -254,7 +264,11 @@ export function StickerPlacementOverlay({
   >({});
 
   const measureBox = useCallback((node: HTMLDivElement | null) => {
-    if (!node) return;
+    if (!node) {
+      boxObserver.current?.disconnect();
+      boxObserver.current = null;
+      return;
+    }
     const read = () =>
       setControlBox((current) =>
         current.width === node.offsetWidth && current.height === node.offsetHeight
@@ -379,6 +393,15 @@ export function StickerPlacementOverlay({
     if (!armed) setReplayed(false);
   }, [armed]);
 
+  const anyPending = placements.some((placement) => placement.isPending);
+  const lift = resolveTreatment({ treatment, surface, isPending: false });
+  // Not while anything is pending: a pending sticker draws with no treatment, and a shadow on the
+  // whole layer would lift it, its outline and its mark with everything else.
+  const layerFilter =
+    liftOnLayer && lift.key === 'lift' && !anyPending
+      ? lift.imageStyle?.[surface]?.filter
+      : undefined;
+
   const answering =
     interactive &&
     viewerId != null &&
@@ -399,10 +422,30 @@ export function StickerPlacementOverlay({
     ? visible.filter((placement) => placement.isPending && placement.ownerId === viewerId)
     : [];
   const crowded = ownerPending.length >= 2;
+  const readingOrder = crowded
+    ? [...ownerPending].sort((a, b) => a.data.y - b.data.y || a.data.x - b.data.x)
+    : [];
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const selected = crowded
-    ? ownerPending.find((placement) => placement.id === selectedId)
-    : undefined;
+  // Escape opts out of the preselection until the owner picks one again.
+  const [cleared, setCleared] = useState(false);
+  const picked = readingOrder.find((placement) => placement.id === selectedId);
+  const selected = picked ?? (cleared ? undefined : readingOrder[0]);
+  const selectedIndex = selected ? readingOrder.indexOf(selected) : -1;
+  const selectPending = (id: number) => {
+    setSelectedId(id);
+    setCleared(false);
+  };
+  const stepSelection = (delta: -1 | 1) => {
+    if (selectedIndex < 0) return;
+    selectPending(
+      readingOrder[(selectedIndex + delta + readingOrder.length) % readingOrder.length].id
+    );
+  };
+  // Moves on before the refetch drops the answered one, which would otherwise fall back to the first.
+  const advanceSelection = () => {
+    const next = readingOrder[selectedIndex + 1] ?? readingOrder[selectedIndex - 1];
+    if (next) selectPending(next.id);
+  };
   // If both strips are blocked the bar stays at the bottom; covered stickers stay
   // reachable by keyboard and the queue.
   const barEdge = (() => {
@@ -415,15 +458,18 @@ export function StickerPlacementOverlay({
         const centre = data.y * controlBox.height;
         return edge === 'bottom'
           ? centre + half >
-              controlBox.height - PENDING_BAR_STRIP_PX - (isVideo ? VIDEO_CONTROLS_CLEARANCE_PX : 0)
+              controlBox.height - PENDING_BAR_STRIP_PX - (isVideo ? VIDEO_CONTROL_STRIP_PX : 0)
           : centre - half < PENDING_BAR_STRIP_PX;
       });
     if (isVideo) return reaches('top') ? ('bottom' as const) : ('top' as const);
     return reaches('bottom') && !reaches('top') ? ('top' as const) : ('bottom' as const);
   })();
   useEffect(() => {
-    if (selectedId != null && !selected) setSelectedId(null);
-  }, [selectedId, selected]);
+    if (selectedId != null && !picked) setSelectedId(null);
+  }, [selectedId, picked]);
+  useEffect(() => {
+    if (!crowded) setCleared(false);
+  }, [crowded]);
 
   if (!placements.length) return null;
 
@@ -431,20 +477,27 @@ export function StickerPlacementOverlay({
   // every placed sticker and not just the one they belong to; isolation would cap
   // them at the layer's own z-index.
   const pendingControls: ReactElement[] = [];
-  const toggleCorner = peekToggleCorner(
-    visible
-      .filter((placement) => placement.isPending && placement.ownerId === viewerId)
-      .map(({ data }) => data),
-    crowded
-      ? [
-          ...(takenCorners ?? []),
-          // On a video the bottom corners are the player's controls, so the pill
-          // keeps the top and the bar makes room for it.
-          ...(barEdge === 'top' && !isVideo
-            ? (['top-left', 'top-right'] as const)
-            : (['bottom-left', 'bottom-right'] as const)),
-        ]
-      : takenCorners
+  // On a video the bottom corners are the player's controls, so the pill keeps the top and the
+  // bar makes room for it. If a hat and the stickers leave no top corner free, the pill sits over
+  // one of them rather than over the controls.
+  const bottomCorners = ['bottom-left', 'bottom-right'] as const;
+  const crowdedTaken: PeekToggleCorner[] = [
+    ...(takenCorners ?? []),
+    ...(barEdge === 'top' && !isVideo ? (['top-left', 'top-right'] as const) : bottomCorners),
+  ];
+  const videoTaken: PeekToggleCorner[] = [...(takenCorners ?? []), ...bottomCorners];
+  const toggleTakenCorners = crowded
+    ? crowdedTaken
+    : isVideo
+    ? videoTaken.includes('top-left') && videoTaken.includes('top-right')
+      ? [...bottomCorners]
+      : videoTaken
+    : takenCorners;
+  // Every sticker drawn, not only the viewer's pending ones: the pill hides a placed one just the same.
+  const { corner: toggleCorner, compact: compactToggle } = peekTogglePlacement(
+    visible.map(({ data }) => data),
+    toggleTakenCorners,
+    controlBox.width
   );
 
   return (
@@ -457,8 +510,11 @@ export function StickerPlacementOverlay({
           the z-index it had before this change, and the ordering inside it is
           purely internal. */}
       <div
-        ref={measureBox}
+        // Only a pending placement draws anything against the box (marks, the owner's
+        // controls, the bar). The read forces a layout mid-commit, once per card on a feed.
+        ref={anyPending ? measureBox : undefined}
         className={clsx('pointer-events-none absolute inset-0 isolate overflow-hidden', className)}
+        style={layerFilter ? { filter: layerFilter } : undefined}
       >
         {visible.map((placement, index) => {
           const art = artwork.get(placement.data.cosmeticId);
@@ -560,11 +616,13 @@ export function StickerPlacementOverlay({
               // A fixed request width rather than a measured one: a sticker has
               // a natural size and the element scales it down in layout.
               options={{ width: artworkWidth, anim: art.animated, optimized: true }}
+              loading={surface === 'card' ? 'lazy' : undefined}
+              decoding={surface === 'card' ? 'async' : undefined}
               style={{
                 width: '100%',
                 height: 'auto',
                 display: 'block',
-                ...dressed.imageStyle?.[surface],
+                ...(layerFilter ? null : dressed.imageStyle?.[surface]),
                 ...appearance,
               }}
             />
@@ -578,16 +636,17 @@ export function StickerPlacementOverlay({
                 ? {
                     role: 'button',
                     tabIndex: 0,
-                    'aria-pressed': selectedId === placement.id,
+                    'aria-pressed': selected?.id === placement.id,
                     'aria-label': `Select ${art.name}`,
-                    onClick: () => setSelectedId(selectedId === placement.id ? null : placement.id),
+                    onClick: () => selectPending(placement.id),
                     onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
                       if (event.key !== 'Enter' && event.key !== ' ') return;
                       event.preventDefault();
-                      setSelectedId(selectedId === placement.id ? null : placement.id);
+                      selectPending(placement.id);
                     },
                   }
                 : null)}
+              {...(interactive ? { [DECORATION_HIT_ATTR]: '' } : null)}
               className={clsx(
                 'absolute',
                 interactive && 'pointer-events-auto',
@@ -598,6 +657,7 @@ export function StickerPlacementOverlay({
               )}
               style={{
                 ...stickerPoseStyle(placement.data),
+                ...stickerAnchorVars(art.anchor, placement.data.flip),
                 zIndex: layer,
                 ...delayStyle,
               }}
@@ -631,10 +691,11 @@ export function StickerPlacementOverlay({
               {placement.isPending && (
                 <span
                   className={clsx(
-                    'pointer-events-none absolute rounded border-2 border-yellow-6',
-                    selectedId === placement.id && crowded
-                      ? 'border-solid bg-yellow-6/20'
-                      : 'border-dashed',
+                    'pointer-events-none absolute rounded border-2',
+                    // Not amber: the selection must not read as one more "awaiting review" outline.
+                    selected?.id === placement.id
+                      ? 'border-solid border-white ring-2 ring-blue-5'
+                      : 'border-dashed border-yellow-6',
                     // Inside the artwork's own box on a card, outside it in the
                     // detail view. A card draws this inside two `overflow-hidden`
                     // layers over `object-fit: cover` media, so an outset ring on
@@ -648,6 +709,15 @@ export function StickerPlacementOverlay({
                     surface === 'card' ? 'inset-0' : '-inset-1'
                   )}
                   style={peekStyle}
+                />
+              )}
+
+              {/* The sticker a link came to show (`?placements=`). */}
+              {surface === 'detail' && isStickerHighlighted(highlighted, placement.id) && (
+                <span
+                  aria-hidden
+                  data-testid="sticker-highlight"
+                  className="pointer-events-none absolute -inset-2 animate-pulse rounded-full border-2 border-solid border-white ring-4 ring-pink-500"
                 />
               )}
 
@@ -726,6 +796,7 @@ export function StickerPlacementOverlay({
             gap: CONTROL_GAP_PX,
             control: controlSizes[placement.id] ?? { width: 0, height: 0 },
             box: controlBox,
+            bottomReserve: isVideo ? VIDEO_CONTROL_STRIP_PX : 0,
           });
 
           if (isOwner && stickerExtent > 0 && !crowded)
@@ -842,7 +913,13 @@ export function StickerPlacementOverlay({
                 count={ownerPending.length}
                 selected={selected}
                 selectedName={selected ? artwork.get(selected.data.cosmeticId)?.name : undefined}
-                onClear={() => setSelectedId(null)}
+                position={selectedIndex + 1}
+                onStep={stepSelection}
+                onAnswered={advanceSelection}
+                onClear={() => {
+                  setSelectedId(null);
+                  setCleared(true);
+                }}
                 edge={barEdge}
                 lifted={isVideo}
                 clearPill={
@@ -861,11 +938,26 @@ export function StickerPlacementOverlay({
             radius="xl"
             variant="default"
             className={clsx('pointer-events-auto absolute', PEEK_TOGGLE_CORNER_CLASS[toggleCorner])}
-            leftSection={peek ? <IconEye size={16} /> : <IconEyeOff size={16} />}
+            w={compactToggle ? 44 : undefined}
+            px={compactToggle ? 0 : undefined}
+            leftSection={
+              compactToggle ? undefined : peek ? <IconEye size={16} /> : <IconEyeOff size={16} />
+            }
             aria-pressed={peek}
+            aria-label={peek ? 'Show controls' : 'Hide controls'}
             onClick={() => setPeeking(!peek)}
           >
-            {peek ? 'Show controls' : 'Hide controls'}
+            {compactToggle ? (
+              peek ? (
+                <IconEye size={18} />
+              ) : (
+                <IconEyeOff size={18} />
+              )
+            ) : peek ? (
+              'Show controls'
+            ) : (
+              'Hide controls'
+            )}
           </Button>
         </div>
       )}

@@ -1,7 +1,10 @@
 import { showcaseOptOutChanged } from '~/shared/constants/version-showcase.constants';
 import { assertCollectionItemsVisibleToViewer } from '~/server/services/collection-item-visibility';
 import { TRPCError } from '@trpc/server';
-import { isSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
+import {
+  credentialViews,
+  isSessionOrFullUserKey,
+} from '~/server/services/oauth/enforce-token-scope';
 import { orderBy } from 'lodash-es';
 import { env } from '~/env/server';
 import { clickhouse } from '~/server/clickhouse/client';
@@ -159,7 +162,13 @@ import {
   withRetries,
 } from '~/server/utils/errorHandling';
 import { boundExcludedUserIds } from '~/server/utils/excluded-user-ids';
-import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
+import {
+  assertPaginationDepth,
+  capPagingDepth,
+  DEFAULT_PAGE_SIZE,
+  getPagination,
+  getPagingData,
+} from '~/server/utils/pagination-helpers';
 import { refreshSession } from '~/server/auth/session-invalidation';
 import { couldAwaitTosReacceptance } from '~/server/common/tos-reacceptance';
 import { releaseStrikeMuteOnTosAcceptance } from '~/server/services/strike.service';
@@ -352,12 +361,14 @@ export const checkUserNotificationsHandler = async ({ ctx }: { ctx: ProtectedCon
       // getUserNotificationCount: an under-reported badge for one session beats
       // taking the notification bell down with it.
       getPendingPlacementCounts({ ownerId: id }).catch(() => ({ sticker: 0, remix: 0 })),
-      getPendingCollectionReviewCounts({ userId: id, levels: requestServableLevels(ctx) }).catch(
-        () => ({
-          total: 0,
-          byCollection: {},
-        })
-      ),
+      getPendingCollectionReviewCounts({
+        userId: id,
+        levels: requestServableLevels(ctx),
+        views: credentialViews(ctx),
+      }).catch(() => ({
+        total: 0,
+        byCollection: {},
+      })),
     ]);
 
     // `pendingPlacements` rides along here rather than getting its own query:
@@ -1002,6 +1013,7 @@ export const getUserEngagedModelVersionsHandler = async ({
 export const getCreatorsHandler = async ({ input }: { input: Partial<GetAllSchema> }) => {
   const { limit = DEFAULT_PAGE_SIZE, page, query } = input;
   const { take, skip } = getPagination(limit, page);
+  assertPaginationDepth({ take, skip, page });
 
   try {
     const results = await getCreators({
@@ -1024,7 +1036,7 @@ export const getCreatorsHandler = async ({ input }: { input: Partial<GetAllSchem
       profilePicture: avatarAtLevel(item.profilePicture, publicBrowsingLevelsFlag),
     }));
 
-    return getPagingData({ ...results, items }, take, page);
+    return capPagingDepth(getPagingData({ ...results, items }, take, page), take);
   } catch (error) {
     throw throwDbError(error);
   }
@@ -1881,6 +1893,7 @@ export const restoreAlertHandler = async ({
 export const getUserBookmarkCollectionsHandler = async ({ ctx }: { ctx: ProtectedContext }) => {
   return getUserBookmarkCollections({
     userId: ctx.user.id,
+    canUseMusic: !!ctx.features.music || !!ctx.user.isModerator,
   });
 };
 

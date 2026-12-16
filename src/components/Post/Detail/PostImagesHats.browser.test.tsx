@@ -61,7 +61,7 @@ vi.mock('~/components/Sticker/StickerPlacementBatchProvider', async (importOrigi
   ...(await importOriginal<object>()),
   StickerPlacementBatchProvider: ({ children }: any) => <>{children}</>,
 }));
-vi.mock('~/components/Ads/AdUnit', () => ({ AdUnitTop: () => null }));
+vi.mock('~/components/Ads/AdPlacements', () => ({ AdPostBanner: () => null }));
 vi.mock('~/components/ImageHash/ImageHash', () => ({ MediaHash: () => null }));
 vi.mock('~/components/Reaction/Reactions', () => ({ Reactions: () => null }));
 vi.mock('~/components/Image/ContextMenu/ImageContextMenu', () => ({

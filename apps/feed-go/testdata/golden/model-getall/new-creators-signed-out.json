@@ -529,7 +529,7 @@
       },
       "packed": "3gACpGRhdGGRzQPqqGNhY2hlZEF0y0J57LHfpAAA"
     },
-    "packed:caches:profile-pictures:v4:1002": {
+    "packed:caches:profile-pictures:v5:1002": {
       "value": {
         "userId": 1002,
         "notFound": true,
@@ -737,6 +737,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "2026-06-11 10:00:00.125|5002"
           },
           {
@@ -774,6 +775,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "2026-06-03 10:00:00|5009"
           }
         ],

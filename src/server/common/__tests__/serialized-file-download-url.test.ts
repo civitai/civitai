@@ -223,3 +223,45 @@ describe('toApiModelFile — the owning version id survives the reduction', () =
     ).toBeNull();
   });
 });
+
+/**
+ * `fileId` suppresses every soft discriminator: a URL pinned to one file must not also carry the
+ * type/format/size/fp/quantType of the request, or they would ride along and the download route's
+ * misalignment check could 404 a URL the API just advertised. Moved here from the deleted Node
+ * `GET /api/v1/models/[id]` suite: the helper is still the model-version routes' (and the Go feed
+ * service's download URLs mirror it).
+ */
+describe('createModelFileDownloadUrl — `fileId` is exclusive', () => {
+  it('suppresses type/format/size/fp/quantType even when they are supplied', () => {
+    const url = new URL(
+      `https://x.test${createModelFileDownloadUrl({
+        versionId: 4242,
+        fileId: 11,
+        type: 'Model',
+        meta: { format: 'GGUF', size: 'full', fp: 'fp32', quantType: 'Q8_0' },
+      })}`
+    );
+    expect(url.pathname).toBe('/api/download/models/4242');
+    expect([...url.searchParams.keys()]).toEqual(['fileId']);
+    expect(url.searchParams.get('fileId')).toBe('11');
+  });
+
+  it('still emits the discriminators when NO fileId is given (unchanged behavior)', () => {
+    // Positive control for the test above: the suppression really is keyed on `fileId`, not on the
+    // helper ignoring these fields outright.
+    const url = new URL(
+      `https://x.test${createModelFileDownloadUrl({
+        versionId: 4242,
+        type: 'Model',
+        meta: { format: 'GGUF', size: 'full', fp: 'fp32', quantType: 'Q8_0' },
+      })}`
+    );
+    expect([...url.searchParams.keys()].sort()).toEqual([
+      'format',
+      'fp',
+      'quantType',
+      'size',
+      'type',
+    ]);
+  });
+});

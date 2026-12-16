@@ -221,6 +221,19 @@ describe('a song its own scan still decides', () => {
     expect(await rate()).toBeNull();
     expect(await level()).toBe(PG);
   });
+
+  // A moderator's rating (PR #11931): a later, higher verdict neither raises it nor unlocks it.
+  it("keeps a moderator's locked rating and its lock against a higher verdict", async () => {
+    await song(`"nsfwLevelLocked" = true, "nsfwLevel" = ${PG13}`);
+    await lyricsVerdict(R);
+
+    expect(await rate()).toBeNull();
+    const { rows } = await h.pg.query<{ nsfwLevel: number; nsfwLevelLocked: boolean }>(
+      `SELECT "nsfwLevel", "nsfwLevelLocked" FROM "Image" WHERE id = ${SONG}`
+    );
+    expect(rows[0]).toEqual({ nsfwLevel: PG13, nsfwLevelLocked: true });
+    expect(onRated).not.toHaveBeenCalled();
+  });
 });
 
 describe('a cover', () => {

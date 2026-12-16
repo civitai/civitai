@@ -60,5 +60,5 @@ during the window — a recovery window instead of irreversible deletion.
 | Link-on-hash server path | `linkOfficialFileByHash` in `server/services/model-version.service.ts` |
 | Quarantine flag + active-file filter | `markFileReplaced`, `activeModelFileWhere` in `server/services/model-file.service.ts` |
 | Reclaim job | `server/jobs/dedupe-official-uploads.ts` |
-| 30-day purge job | `server/jobs/purge-replaced-files.ts` |
+| 30-day purge job (replaced files, and owner-deleted Training Data) | `server/jobs/purge-replaced-files.ts` |
 | `replacedAt` column | migration `20260703120000_add_modelfile_replacedat` (applied manually) |

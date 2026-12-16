@@ -19,6 +19,7 @@ import {
   type WriteBackOptions,
 } from './tag-review.fixtures';
 import { runTagReview } from './tag-review';
+import { castYesNoVote } from './vote';
 import {
   createTagReviewPort,
   TAG_WRITEBACK_TIMEOUT_MS,
@@ -114,6 +115,58 @@ describe('writing a tag review consensus back', () => {
       userId: 3,
       settledAtMinimum: false,
     });
+  });
+
+  it('two removals on one image: the one refused for now lowering the rating is asked again and needs a third "no"', async () => {
+    await pg.exec(`INSERT INTO "Tag" VALUES (12, 'x too', 'Moderation', ${X})`);
+    await flagTag(pg, 100, 12);
+    await runTagReview(db, { now: NOW, enabled: true, walk: { after: null } });
+    const ids = (
+      await pg.query<{ id: number }>(`SELECT id FROM "KnightsQueueItem" ORDER BY id`)
+    ).rows.map((r) => r.id);
+    expect(ids).toHaveLength(2);
+    // Each removal alone leaves the other X tag holding the level, so both settle on the minimum.
+    for (const id of ids)
+      for (const userId of [1, 2])
+        await castYesNoVote(db, { userId, itemId: id, answer: 'no' }, { now: () => NOW });
+    for (const id of ids) expect((await item(id)).status).toBe('Consensus');
+
+    // The moderator app removes tag 10 first; tag 12 alone now holds X, so its minimum-vote removal is refused.
+    moderator.state.answer = () => {
+      const { tagId } = moderator.state.calls.at(-1)!.body;
+      if (tagId === 12)
+        return Response.json({
+          ok: true,
+          result: { outcome: 'ineligible', reason: 'lowers-level' },
+        });
+      return ruleTag(pg, 100, 10, true).then(() =>
+        Response.json({ ok: true, result: { outcome: 'applied' } })
+      );
+    };
+    expect(await writeBack()).toMatchObject({ applied: 1, skipped: 1 });
+    expect(await item(ids[1])).toMatchObject({
+      status: 'Consensus',
+      reason: 'lowers-level',
+      appliedAt: expect.any(Date),
+      meta: { tagId: 12, episode: 1, episodeEnded: true },
+    });
+
+    await runTagReview(db, { now: NOW, enabled: true, walk: { after: null } });
+    const again = (
+      await pg.query<{ id: number; meta: Record<string, unknown>; status: string }>(
+        `SELECT id, meta, status FROM "KnightsQueueItem" WHERE id > $1 ORDER BY id`,
+        [ids[1]]
+      )
+    ).rows;
+    expect(again).toEqual([
+      { id: expect.any(Number), meta: { tagId: 12, episode: 2 }, status: 'Open' },
+    ]);
+    await seedPlayer(pg, 4, 'Paladin');
+    for (const userId of [3, 4])
+      await castYesNoVote(db, { userId, itemId: again[0].id, answer: 'no' }, { now: () => NOW });
+    expect((await item(again[0].id)).status).toBe('Open');
+    await castYesNoVote(db, { userId: 1, itemId: again[0].id, answer: 'no' }, { now: () => NOW });
+    expect((await item(again[0].id)).status).toBe('Consensus');
   });
 
   it.each([

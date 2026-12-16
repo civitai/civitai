@@ -3,7 +3,7 @@ import { Announcements } from '~/components/Announcements/Announcements';
 import { Popover } from '~/components/MantineOverlays';
 import { IconArrowRight, IconInfoCircle } from '@tabler/icons-react';
 import React, { useEffect, useState } from 'react';
-import { AdUnitTop } from '~/components/Ads/AdUnit';
+import { AdBanner } from '~/components/Ads/AdPlacements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { BrowsingLevelProvider } from '~/components/BrowsingLevel/BrowsingLevelProvider';
@@ -14,6 +14,7 @@ import { EventHomeBlock } from '~/components/HomeBlocks/EventHomeBlock';
 import { FeaturedModelVersionHomeBlock } from '~/components/HomeBlocks/FeaturedModelVersionHomeBlock';
 import { HomeBlocksSkeleton } from '~/components/HomeBlocks/HomeBlockSkeleton';
 import { homeBlockContentId } from '~/components/HomeBlocks/homeBlockContentId';
+import { firstCardBlockIndex } from '~/components/HomeBlocks/homeBlockPriority';
 import { FeedHomeBlock } from '~/components/HomeBlocks/FeedHomeBlock';
 import { LeaderboardsHomeBlock } from '~/components/HomeBlocks/LeaderboardsHomeBlock';
 import { SocialHomeBlock } from '~/components/HomeBlocks/SocialHomeBlock';
@@ -45,6 +46,7 @@ export function Home() {
   const { ref, inView } = useInView();
 
   const isLoading = isLoadingHomeBlocks;
+  const priorityBlockIndex = firstCardBlockIndex(homeBlocks);
 
   useEffect(() => {
     if (inView && !displayModelsInfiniteFeed) {
@@ -68,6 +70,8 @@ export function Home() {
           <BrowsingLevelProvider browsingLevel={sfwBrowsingLevelsFlag}>
             {homeBlocks.map((homeBlock, i) => {
               const showAds = i % 2 === 1 && i > 0;
+              // The first block of cards is on screen at first paint: its first cards load first.
+              const priority = i === priorityBlockIndex;
               // Placed and keyed by its own row; its content read by the id it shares with every
               // other viewer of the block (a system block's clone reads its source's).
               const contentId = homeBlockContentId(homeBlock);
@@ -78,6 +82,7 @@ export function Home() {
                       homeBlockId={contentId}
                       metadata={homeBlock.metadata}
                       blockIndex={i}
+                      priority={priority}
                     />
                   )}
                   {homeBlock.type === HomeBlockType.FeaturedCollections && (
@@ -85,6 +90,7 @@ export function Home() {
                       homeBlockId={contentId}
                       metadata={homeBlock.metadata}
                       blockIndex={i}
+                      priority={priority}
                     />
                   )}
                   {/* {homeBlock.type === HomeBlockType.Announcement && (
@@ -95,6 +101,7 @@ export function Home() {
                       homeBlockId={contentId}
                       metadata={homeBlock.metadata}
                       blockIndex={i}
+                      priority={priority}
                     />
                   )}
                   {homeBlock.type === HomeBlockType.Leaderboard && (
@@ -117,9 +124,10 @@ export function Home() {
                       homeBlockId={contentId}
                       metadata={homeBlock.metadata}
                       blockIndex={i}
+                      priority={priority}
                     />
                   )}
-                  {showAds && <AdUnitTop className="py-3" />}
+                  {showAds && <AdBanner />}
                 </React.Fragment>
               );
             })}

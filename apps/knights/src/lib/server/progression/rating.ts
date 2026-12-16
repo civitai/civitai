@@ -1,5 +1,5 @@
 import { RANK_RULES, type Rank } from '../ranks';
-import { DAILY_GOLD_CAP_BY_LEVEL, dailyGoldCapOf } from '../daily/config';
+import { DAILY_GOLD_CAP_BY_LEVEL, dailyGoldCapOf, shieldCapFor } from '../daily/config';
 import { RANK_LADDER, RATING } from './config';
 
 export type Ledger = { correct: number; graded: number };
@@ -83,4 +83,5 @@ export const rankTable = () =>
     minDaysPlayed: entry.minDaysPlayed,
     ...RANK_RULES[entry.rank],
     dailyGoldCap: goldCapRange(index),
+    shieldCap: shieldCapFor(entry.rank),
   }));

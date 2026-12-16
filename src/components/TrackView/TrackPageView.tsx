@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react';
-import { adUnitsLoaded } from '~/components/Ads/ads.utils';
 import { useBrowserRouter } from '~/components/BrowserRouter/BrowserRouterProvider';
 import { removeEmpty } from '~/utils/object-helpers';
 
@@ -91,23 +90,16 @@ export function TrackPageView() {
 function trackPageView({ path, duration }: { path: string; duration: number }) {
   if (duration < 1000) return;
 
-  const ads = Object.keys(adUnitsLoaded).length > 0;
-
   fetch('/api/internal/ping', {
     method: 'post',
     keepalive: true,
     body: JSON.stringify(
       removeEmpty({
         duration,
-        ads: ads ? true : undefined,
         path,
         windowWidth: window.outerWidth,
         windowHeight: window.outerHeight,
       })
     ),
   });
-
-  for (const key in adUnitsLoaded) {
-    delete adUnitsLoaded[key];
-  }
 }

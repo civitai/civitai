@@ -8,6 +8,9 @@ declare global {
       message: string;
       /** A 409 from a training submit: how many mature images the server found. */
       matureCount?: number;
+      /** With `matureCount`: the ratings the server counted by, per blob id. */
+      verdicts?: Record<string, boolean>;
+      levels?: Record<string, string>;
       /** `auto_label_unavailable`: the auto-label stub's 503, our own refusal before any orchestrator work. */
       code?: 'auto_label_unavailable' | typeof FILES_PROCESSING_CODE;
     }

@@ -7,6 +7,7 @@ import {
   ReviewPreviewSection,
   type OnsiteReviewSelection,
 } from '~/components/Apps/OnsiteReviewModal';
+import { ReleaseNotesReviewCard } from '~/components/Apps/ReleaseNotesReviewCard';
 import { ReviewConsoleSummary } from '~/components/Apps/ReviewConsole';
 import { ReviewListingMediaLive } from '~/components/Apps/ReviewListingMediaLive';
 import { groupBlockScopes } from '~/components/Apps/listingPermissions';
@@ -50,6 +51,12 @@ export function ReviewOverviewPanel({
     >
       <Grid.Col span={12}>
         <ManifestDescription manifest={manifest} />
+      </Grid.Col>
+      <Grid.Col span={12}>
+        <ReleaseNotesReviewCard
+          publishRequestId={request.id}
+          editable={selection.mode === 'pending'}
+        />
       </Grid.Col>
       <Grid.Col span={{ base: 12, md: 5 }}>
         <Stack gap="md">

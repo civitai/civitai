@@ -15,6 +15,7 @@ import type {
   GetUserProfileSchema,
   PrivacySettingsSchema,
   ProfileSectionSchema,
+  ProfileSectionType,
   SetPinnedItemSchema,
   SetShowcaseSectionsSchema,
   ShowcaseItemSchema,
@@ -24,6 +25,7 @@ import type {
 import {
   customShowcaseKey,
   customShowcaseKeyPrefix,
+  pageThemeColors,
   profilePinnedItemsLimit,
   showcaseSectionLimits,
   showcaseSectionTypes,
@@ -43,6 +45,7 @@ import { servableProfilePicture } from '~/server/services/profile-picture.servab
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { isRestrictedImage } from '~/shared/utils/restricted-image';
+import { hideForBannedOwner } from '~/shared/utils/banned-profile';
 import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { getProfilePictureOfUser } from '~/server/services/profile-picture.sql';
 import { enqueueImageIngestion } from '~/server/services/image.service';
@@ -67,6 +70,7 @@ import {
   getUserContentOverviewSfw as getUserContentOverviewSfwFromCache,
 } from '~/server/redis/caches';
 import { userUpdateCounter } from '~/server/prom/client';
+import { getAllAvailableProfileSections } from '~/components/Profile/profile.utils';
 import { usersSearchIndex } from '~/server/search-index';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
@@ -155,10 +159,11 @@ export const getUserWithProfile = async ({
   const readRow = (db: typeof dbRead | typeof dbWrite) =>
     viaKysely
       ? readUserWithProfileAndPictureGateViaKysely(kyselyMatching(db), { id, username })
-      : // No blockedFor on the Prisma read: the servable-profile-picture extension already gated it.
+      : // No gate fields on the Prisma read: the servable-profile-picture extension already gated it.
         readUserWithProfileViaPrisma(db, { id, username }).then((user) => ({
           user,
           pictureBlockedFor: null,
+          pictureNeedsReview: null,
         }));
 
   const ownView =
@@ -183,7 +188,11 @@ export const getUserWithProfile = async ({
     return row;
   };
 
-  const getUser = async ({ user, pictureBlockedFor }: Awaited<ReturnType<typeof readRow>>) => {
+  const getUser = async ({
+    user,
+    pictureBlockedFor,
+    pictureNeedsReview,
+  }: Awaited<ReturnType<typeof readRow>>) => {
     // Becuase this is a view, it might be slow and we prefer to get the stats in a separate query
     // Ideally, using dbRead.
     const stats = await dbRead.userStat.findFirst({
@@ -228,6 +237,11 @@ export const getUserWithProfile = async ({
     const defaultCoverImage = shapeCoverImage(profile?.coverImage ?? null);
     const sfwCoverImage = shapeCoverImage(profile?.sfwCoverImage ?? null);
 
+    const hideBannedProfile = hideForBannedOwner({
+      bannedAt: user.bannedAt,
+      isOwner: sameUser,
+      isModerator,
+    });
     const green = domain === 'green';
     const useSfwBio = green && profile?.sfwBio != null;
     const useSfwMessage = green && profile?.sfwMessage != null;
@@ -260,10 +274,9 @@ export const getUserWithProfile = async ({
           user.profilePicture ??
             (viaKysely ? null : await getProfilePictureOfUser(dbWrite, user.id))
         )
-      : // A held picture is already dropped upstream for every viewer.
-        servableProfilePicture(
+      : servableProfilePicture(
           user.profilePicture,
-          null,
+          pictureNeedsReview,
           await isPictureModelRestricted(user.profilePicture),
           pictureBlockedFor
         );
@@ -296,12 +309,18 @@ export const getUserWithProfile = async ({
         showcaseSections: showcaseSections.filter(
           (section) => !hiddenSectionKeys.has(customShowcaseKey(section.id))
         ),
-        bio: (useSfwBio ? profile?.sfwBio : profile?.bio) ?? null,
-        message: (useSfwMessage ? profile?.sfwMessage : profile?.message) ?? null,
-        messageAddedAt:
-          (useSfwMessage ? profile?.sfwMessageAddedAt : profile?.messageAddedAt) ?? null,
-        coverImageId: (useSfwCoverImage ? profile?.sfwCoverImageId : profile?.coverImageId) ?? null,
-        coverImage: useSfwCoverImage ? sfwCoverImage : defaultCoverImage,
+        location: hideBannedProfile ? null : profile?.location ?? null,
+        bio: hideBannedProfile ? null : (useSfwBio ? profile?.sfwBio : profile?.bio) ?? null,
+        message: hideBannedProfile
+          ? null
+          : (useSfwMessage ? profile?.sfwMessage : profile?.message) ?? null,
+        messageAddedAt: hideBannedProfile
+          ? null
+          : (useSfwMessage ? profile?.sfwMessageAddedAt : profile?.messageAddedAt) ?? null,
+        coverImageId: hideBannedProfile
+          ? null
+          : (useSfwCoverImage ? profile?.sfwCoverImageId : profile?.coverImageId) ?? null,
+        coverImage: hideBannedProfile ? null : useSfwCoverImage ? sfwCoverImage : defaultCoverImage,
         // Both stored variants, for the profile editor only. A visitor on the green
         // domain must never receive the mature copy it is being shown instead of.
         defaultBio: canEdit ? profile?.bio ?? null : null,
@@ -580,7 +599,7 @@ export const updateUserProfile = async ({
   backgroundImage,
   sfwBackgroundImage,
   pageTheme,
-  sfwPageTheme,
+  sfwPageTheme: sfwPageThemeInput,
   // leaderboardShowcase,
   // profilePicture,
   creatorCardStatsPreferences,
@@ -595,7 +614,7 @@ export const updateUserProfile = async ({
   /** The moderator view the editor's profile read had (`actsAsModerator`). */
   asModerator?: boolean;
   domain?: ColorDomain;
-  /** Without it a save touching the redesign's page fields is refused, and hidden tabs stay as stored. */
+  /** Without it a save touching the redesign's page fields is refused, and hidden tabs and section widths stay as stored. */
   profileRedesign?: boolean;
   /** Who saved it: a moderator may save another user's profile, and is answered as a viewer. */
   sessionUserId: number;
@@ -627,6 +646,7 @@ export const updateUserProfile = async ({
   // withheld from anyone who can't edit the profile. Drop it and both read back null, so every
   // save looks like a changed announcement and re-stamps `messageAddedAt`.
   const current = await getUserWithProfile({ id: userId, sessionUserId: userId }); // Ensures user exists && has a profile record.
+  const sfwPageTheme = sfwPageThemeInput && pageThemeColors(sfwPageThemeInput);
 
   await assertPageCustomizationAllowed({
     userId,
@@ -660,6 +680,12 @@ export const updateUserProfile = async ({
         }
       );
     }
+    // The holiday section opens a private tree to strangers' hangs. Only setProfileSectionEnabled
+    // (the Tree Farm toggle, flag-gated and compare-and-set) changes it; this save puts back the
+    // stored row, read under a lock in the transaction below.
+    profile.profileSectionsSettings = profile.profileSectionsSettings.filter(
+      (section) => section.key !== 'holiday'
+    );
     const sectionKeys = new Set(
       ((current.profile?.showcaseSections ?? []) as ShowcaseSectionSchema[]).map((s) =>
         customShowcaseKey(s.id)
@@ -858,6 +884,17 @@ export const updateUserProfile = async ({
         }
       }
 
+      if (profile.profileSectionsSettings) {
+        // Locked, so a Tree Farm toggle committed during this save is the row kept, and one made
+        // after it fails its compare-and-set instead of being overwritten.
+        const [locked] = await tx.$queryRaw<{ sections: ProfileSectionSchema[] | null }[]>`
+          SELECT "profileSectionsSettings" AS sections FROM "UserProfile"
+          WHERE "userId" = ${userId} FOR UPDATE
+        `;
+        const storedHoliday = locked?.sections?.find((section) => section.key === 'holiday');
+        if (storedHoliday) profile.profileSectionsSettings.push(storedHoliday);
+      }
+
       const updatedProfile = await tx.userProfile.update({
         select: {
           userId: true,
@@ -1011,6 +1048,39 @@ export async function setPinnedItem({
     data: { pinnedItems: next },
   });
   if (!count) throw throwConflictError('Your pinned items changed while saving. Try again.');
+  return next;
+}
+
+/**
+ * Turns one profile section on or off, leaving the rest as saved. A profile with no saved order is
+ * given the default one first, or the new row alone would end its "Most recent first" default.
+ */
+export async function setProfileSectionEnabled({
+  userId,
+  key,
+  enabled,
+}: {
+  userId: number;
+  key: ProfileSectionType;
+  enabled: boolean;
+}) {
+  const profile = await dbWrite.userProfile.upsert({
+    where: { userId },
+    create: { userId },
+    update: {},
+    select: { profileSectionsSettings: true },
+  });
+  const stored = (profile.profileSectionsSettings ?? []) as ProfileSectionSchema[];
+  const current = stored.length ? stored : getAllAvailableProfileSections();
+  const next = current.some((s) => s.key === key)
+    ? current.map((s) => (s.key === key ? { ...s, enabled } : s))
+    : [...current, { key, enabled }];
+  // Only over the list just read, so a Customize profile save in between is not overwritten.
+  const { count } = await dbWrite.userProfile.updateMany({
+    where: { userId, profileSectionsSettings: { equals: profile.profileSectionsSettings ?? [] } },
+    data: { profileSectionsSettings: next },
+  });
+  if (!count) throw throwConflictError('Your profile changed while saving. Try again.');
   return next;
 }
 

@@ -118,7 +118,7 @@ async function getEngagementTasks(ctx: MetricProcessorRunContext) {
   return tasks;
 }
 
-async function getCommentTasks(ctx: MetricProcessorRunContext) {
+export async function getCommentTasks(ctx: MetricProcessorRunContext) {
   const affected = await getAffected(ctx)`
     -- get recent bounty comments
     SELECT c."entityId" as id
@@ -135,16 +135,17 @@ async function getCommentTasks(ctx: MetricProcessorRunContext) {
       -- Aggregate bounty comment metrics into JSON
       WITH metric_data AS (
         SELECT
-          c."entityId" AS "bountyId",
+          b.id AS "bountyId",
           tf.timeframe,
-          ${snippets.timeframeSum('c."createdAt"')} as "commentCount"
-        FROM "CommentV3" c
-        JOIN "Bounty" b ON b.id = c."entityId" -- ensure the bounty exists
+          ${snippets.timeframeSum('c."createdAt"', '1', 'c.id IS NOT NULL')} as "commentCount"
+        FROM "Bounty" b
         CROSS JOIN (SELECT unnest(enum_range(NULL::"MetricTimeframe")) AS timeframe) tf
-        WHERE c."entityType" = 'bounty' AND c."parentId" IS NULL AND c."deletedAt" IS NULL
+        -- Outer join, so a bounty left with no live top-level comment is written 0, not skipped
+        LEFT JOIN "CommentV3" c ON c."entityId" = b.id
+          AND c."entityType" = 'bounty' AND c."parentId" IS NULL AND c."deletedAt" IS NULL
           AND c."tosViolation" = false
-          AND c."entityId" = ANY(${ids}::int[])
-        GROUP BY c."entityId", tf.timeframe
+        WHERE b.id = ANY(${ids}::int[])
+        GROUP BY b.id, tf.timeframe
       )
       SELECT jsonb_agg(
         jsonb_build_object(

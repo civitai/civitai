@@ -134,10 +134,11 @@ func ShadowPath(endpoint string) string { return "/internal/shadow" + Routes[end
 
 // serve answers one beacon, or proxies it to the Node app on a fallback.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request, endpoint string) {
+	start := time.Now()
 	if endpoint == beacon.EndpointTrackBatch && !s.TrackBatchServe {
 		// The switch is off: the request goes to the Node app as it came, body unread.
 		s.Metrics.Fallbacks.WithLabelValues(endpoint, "serve", ReasonDisabled).Inc()
-		s.Metrics.Requests.WithLabelValues(endpoint, "fallback").Inc()
+		s.count(endpoint, "fallback", start)
 		s.proxy(w, r)
 		return
 	}
@@ -145,7 +146,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, endpoint string) 
 	body, err := io.ReadAll(io.LimitReader(r.Body, beacon.MaxBody+1))
 	if err != nil {
 		// The client went away mid-body: there is nobody to answer.
-		s.Metrics.Requests.WithLabelValues(endpoint, "error").Inc()
+		s.count(endpoint, "error", start)
 		return
 	}
 	req := beacon.FromHTTP(r, body)
@@ -161,14 +162,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, endpoint string) 
 				reason = "panic"
 			}
 		}
-		s.fallBack(w, r, endpoint, reason, body)
+		s.fallBack(w, r, endpoint, reason, body, start)
 		return
 	}
 	if reason := s.enqueue(endpoint, out.Writes); reason != "" {
-		s.fallBack(w, r, endpoint, reason, body)
+		s.fallBack(w, r, endpoint, reason, body, start)
 		return
 	}
-	s.Metrics.Requests.WithLabelValues(endpoint, "served").Inc()
+	s.count(endpoint, "served", start)
 	if endpoint == beacon.EndpointTrackBatch {
 		s.Metrics.TrackBatchAnswered.WithLabelValues("serve", beacon.SinksLabel(out.Sinks), "served").Inc()
 		s.Metrics.countRows("serve", out.Writes)
@@ -176,11 +177,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, endpoint string) 
 	WriteResponse(w, out.Response)
 }
 
+// count counts a public request under its endpoint and outcome, in beacon_go_requests_total and, with
+// the seconds since start, beacon_go_request_duration_seconds. It is the only place either is
+// written, so per label pair the histogram's _count equals the counter.
+func (s *Server) count(endpoint, outcome string, start time.Time) {
+	s.Metrics.Requests.WithLabelValues(endpoint, outcome).Inc()
+	s.Metrics.RequestDuration.WithLabelValues(endpoint, outcome).Observe(time.Since(start).Seconds())
+}
+
 // fallBack counts a served-path fallback and proxies the request to the Node app with its whole body
-// (body is what was already read).
-func (s *Server) fallBack(w http.ResponseWriter, r *http.Request, endpoint, reason string, body []byte) {
+// (body is what was already read). start is when serve began.
+func (s *Server) fallBack(w http.ResponseWriter, r *http.Request, endpoint, reason string, body []byte, start time.Time) {
 	s.Metrics.Fallbacks.WithLabelValues(endpoint, "serve", reason).Inc()
-	s.Metrics.Requests.WithLabelValues(endpoint, "fallback").Inc()
+	s.count(endpoint, "fallback", start)
 	// The proxy reads the body from the start: what was read, then whatever is left.
 	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), r.Body))
 	s.proxy(w, r)

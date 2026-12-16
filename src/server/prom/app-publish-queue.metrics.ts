@@ -29,6 +29,7 @@
 //
 // prom-client GOTCHA: Next.js can load this module twice and prom-client throws on a duplicate
 // name, so registration is a get-or-create guard on the default registry, like every module here.
+import { MODERATOR_VISIBLE_PENDING_SQL } from '~/shared/constants/app-review-build-gate';
 import client, { type Registry } from 'prom-client';
 
 export const APP_PUBLISH_QUEUE_KINDS = ['block', 'listing'] as const;
@@ -91,8 +92,10 @@ async function queryAppPublishQueue(): Promise<AppPublishQueueRow[]> {
     await db.query('BEGIN');
     await db.query(`SET LOCAL statement_timeout = ${APP_PUBLISH_QUEUE_STATEMENT_TIMEOUT_MS}`);
     const result = await db.query<AppPublishQueueRow>(
+      // On-site: only what a moderator can act on (the build gate): a version whose build is
+      // still being checked, or whose own build failed, is not waiting on a moderator.
       `SELECT 'block' AS kind, count(*)::int AS pending, min(submitted_at) AS oldest
-         FROM app_block_publish_requests WHERE status = 'pending'
+         FROM app_block_publish_requests WHERE status = 'pending' AND ${MODERATOR_VISIBLE_PENDING_SQL}
        UNION ALL
        SELECT 'listing' AS kind, count(*)::int AS pending, min(submitted_at) AS oldest
          FROM app_listing_publish_requests WHERE status = 'pending'`

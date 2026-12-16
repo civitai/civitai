@@ -21,6 +21,7 @@ vi.mock('~/env/client', () => ({ env: { NEXT_PUBLIC_IMAGE_LOCATION: 'https://ima
 
 import { NsfwLevel } from '~/server/common/enums';
 import {
+  gatedListingCover,
   gatedListingCoverUrl,
   gatedListingIconUrl,
   gatedListingScreenshots,
@@ -30,13 +31,18 @@ import {
   SFW_PUBLIC_MEDIA,
   type ListingMediaImage,
 } from '~/server/services/blocks/listing-media-audience';
-import { listingCoverUrl, listingIconUrl } from '~/server/services/blocks/listing-media-url';
+import {
+  listingCoverUrl,
+  listingCoverVideoUrl,
+  listingIconUrl,
+} from '~/server/services/blocks/listing-media-url';
 
 const { PG } = NsfwLevel;
 
-function img(url: string) {
+function img(url: string, type: 'image' | 'video' = 'image') {
   return {
     url,
+    type,
     nsfwLevel: PG,
     ingestion: 'Scanned',
     needsReview: null,
@@ -71,13 +77,15 @@ describe('listingIconUrl', () => {
 
 describe('listingCoverUrl', () => {
   it('asks the CDN for the optimized variant', () => {
-    expect(listingCoverUrl({ url: 'cover-key-b2' }, null)).toBe(
+    expect(listingCoverUrl({ url: 'cover-key-b2', type: 'image' }, null)).toBe(
       'https://image.test/cover-key-b2/anim=false,width=1200,optimized=true/cover-key-b2.jpeg'
     );
   });
 
   it('asks for a single frame, so an animated cover does not play', () => {
-    const params = listingCoverUrl({ url: 'cover-key-k1' }, null)!.split('/')[4].split(',');
+    const params = listingCoverUrl({ url: 'cover-key-k1', type: 'image' }, null)!
+      .split('/')[4]
+      .split(',');
     expect(params).toContain('anim=false');
     expect(params).toContain('optimized=true');
   });
@@ -125,6 +133,8 @@ describe('the gated public projections use the optimized variant', () => {
         'https://image.test/icon-key-g7/anim=false,width=320,optimized=true/icon-key-g7.jpeg',
       coverUrl:
         'https://image.test/shot-key-h8/anim=false,width=1200,optimized=true/shot-key-h8.jpeg',
+      // A screenshot standing in for the cover never plays.
+      coverVideoUrl: null,
       screenshots: [
         {
           url: 'https://image.test/shot-key-h8/anim=false,width=1200,optimized=true/shot-key-h8.jpeg',
@@ -134,6 +144,88 @@ describe('the gated public projections use the optimized variant', () => {
     };
     expect(projectListingMedia(row, SFW_PUBLIC_MEDIA)).toEqual(expected);
     expect(projectListingMedia(row, MODERATOR_REVIEW_MEDIA)).toEqual(expected);
+  });
+});
+
+/**
+ * A VIDEO cover (`Image.type === 'video'`). Every surface that gets only `coverUrl` must get a
+ * STILL frame; only `coverVideoUrl` plays, and only for a cover the viewer may see. Keys are
+ * distinct from the image-cover keys above, so a mutant that ignores `type` produces a URL these
+ * literals cannot match.
+ */
+describe('a video cover: a still everywhere, plus a playable rendition', () => {
+  const STILL = (key: string) =>
+    `https://image.test/${key}/anim=false,transcode=true,width=1200,optimized=true/${key}.jpeg`;
+  const VIDEO = (key: string) =>
+    `https://image.test/${key}/transcode=true,width=1200,optimized=true/${key}.mp4`;
+
+  it("listingCoverUrl is the video's still frame, never the video key as an image", () => {
+    expect(listingCoverUrl({ url: 'vid-key-n1', type: 'video' }, null)).toBe(STILL('vid-key-n1'));
+  });
+
+  it('listingCoverVideoUrl is the MP4 rendition for a video, null for an image or none', () => {
+    expect(listingCoverVideoUrl({ url: 'vid-key-p2', type: 'video' })).toBe(VIDEO('vid-key-p2'));
+    expect(listingCoverVideoUrl({ url: 'img-key-q3', type: 'image' })).toBeNull();
+    expect(listingCoverVideoUrl(null)).toBeNull();
+    expect(listingCoverVideoUrl({ url: null, type: 'video' })).toBeNull();
+  });
+
+  it('the public projection carries both for a visible video cover', () => {
+    const row = {
+      contentRating: 'g',
+      icon: null,
+      cover: img('vid-key-r4', 'video'),
+      screenshots: [{ caption: null, image: img('shot-key-s5') }],
+    };
+    expect(projectListingMedia(row, SFW_PUBLIC_MEDIA, { gallery: false })).toEqual({
+      iconUrl: null,
+      coverUrl: STILL('vid-key-r4'),
+      coverVideoUrl: VIDEO('vid-key-r4'),
+      screenshots: [],
+    });
+  });
+
+  it('a video cover the viewer may not see neither shows nor plays; the screenshot stands in', () => {
+    const hidden = { ...img('vid-key-t6', 'video'), nsfwLevel: NsfwLevel.R };
+    expect(gatedListingCover(hidden, [{ image: img('shot-key-u7') }], PG)).toEqual({
+      coverUrl:
+        'https://image.test/shot-key-u7/anim=false,width=1200,optimized=true/shot-key-u7.jpeg',
+      coverVideoUrl: null,
+    });
+  });
+
+  it('a hidden video OVERRIDE never plays when the visible own cover stands in for it', () => {
+    const hiddenOverride = { ...img('vid-key-x1', 'video'), nsfwLevel: NsfwLevel.R };
+    expect(gatedListingCover(hiddenOverride, [], PG, img('img-key-y2'))).toEqual({
+      coverUrl:
+        'https://image.test/img-key-y2/anim=false,width=1200,optimized=true/img-key-y2.jpeg',
+      coverVideoUrl: null,
+    });
+  });
+
+  it('the moderator review projection plays it too (the reviewer must see the motion)', () => {
+    const row = {
+      contentRating: 'g',
+      icon: null,
+      cover: { ...img('vid-key-v8', 'video'), nsfwLevel: NsfwLevel.X },
+      screenshots: [],
+    };
+    expect(projectListingMedia(row, MODERATOR_REVIEW_MEDIA)).toMatchObject({
+      coverUrl: STILL('vid-key-v8'),
+      coverVideoUrl: VIDEO('vid-key-v8'),
+    });
+  });
+
+  it('the link preview is a still JPEG frame of a video cover', () => {
+    const row = {
+      contentRating: 'g',
+      icon: null,
+      cover: img('vid-key-w9', 'video'),
+      screenshots: [],
+    };
+    expect(listingSocialImage(row, { redCapable: false })?.url).toBe(
+      'https://image.test/vid-key-w9/anim=false,transcode=true,width=1200/vid-key-w9.jpeg'
+    );
   });
 });
 

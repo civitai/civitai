@@ -7,6 +7,7 @@ import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
 import type * as ModRules from '~/server/utils/mod-rules';
 import type * as NotificationService from '~/server/services/notification.service';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * A CSAM block is lifted or re-labelled only by a moderator's CSAM review. No scan verdict does it:
@@ -115,6 +116,8 @@ beforeAll(async () => {
     ALTER TABLE "User" ADD "bannedAt" timestamp(3), ADD "deletedAt" timestamp(3);
     ALTER TABLE "CsamReport" ADD "archivedAt" timestamp(3);
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "entityType" text, "entityId" int, activity text, "createdAt" timestamp(3) DEFAULT now());
+    CREATE TABLE IF NOT EXISTS "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL, "enabled" BOOLEAN NOT NULL DEFAULT true);
+    CREATE TABLE IF NOT EXISTS "ModerationRuleVersion" (id serial PRIMARY KEY, "ruleId" int NOT NULL, action text NOT NULL);
     CREATE TABLE "Image" (
       id int PRIMARY KEY,
       "userId" int NOT NULL REFERENCES "User"(id),
@@ -148,6 +151,7 @@ beforeAll(async () => {
       status "AppealStatus" NOT NULL DEFAULT 'Pending'
     );
   `);
+  await applyCsamReportListing((sql) => holder.db.exec(sql));
 });
 
 const runOnPglite = async (strings: TemplateStringsArray, values: unknown[]) => {
@@ -214,7 +218,7 @@ beforeEach(async () => {
   holder.csamLandsAfterRead = null;
   holder.banLandsAfterRead = null;
   await holder.db.exec(`
-    TRUNCATE "Image", "User", "CsamReport";
+    TRUNCATE "Image", "User", "CsamReport", "CsamReportListedImage";
     INSERT INTO "User" (id, "bannedAt") VALUES (${OWNER}, NULL), (${OTHER_OWNER}, NULL);
     INSERT INTO "Image" (id, "userId", ingestion, "blockedFor", "nsfwLevel") VALUES
       (${CSAM}, ${OWNER}, 'Blocked', 'CSAM', 32),

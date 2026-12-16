@@ -9,7 +9,7 @@ import { Availability } from '~/shared/utils/prisma/enums';
 import { AIR_URN_PREFIX } from '~/server/services/blocks/steps';
 import type { ComfyGraph } from '~/server/services/blocks/recipes';
 import { INLINE_NODE_REFUSED_ERROR_CODE } from '~/shared/constants/block-scope.constants';
-import { isPublicHttpsUrl } from '~/server/utils/ssrf-hostname';
+import { isPublicHttpsUrl } from '@civitai/shared/ssrf-hostname';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // App Blocks customComfy INLINE-GRAPH belt.

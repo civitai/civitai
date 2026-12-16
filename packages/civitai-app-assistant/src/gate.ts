@@ -1,9 +1,26 @@
 import { CREATE_APP, USE_OPEN_APP, WAKE_APP } from './app-tools';
 import { letStepCallsReachGate, type AssistantTool, type ToolGate, type ToolResult } from './tool';
 import type { SandboxFeatures } from './sandbox-tools';
-import { SUBMIT_FOR_REVIEW, createSubmitTool } from './submit';
+import { SUBMIT_FOR_REVIEW, createSubmitTool, type ResubmitSource } from './submit';
 import { themeAdvisoriesFrom, type Advisory, type ThemeEvidence } from './theme-evidence';
 import { nativeDialogRefusal, type NativeDialogFinding } from './native-dialogs';
+import {
+  LISTING_UNLISTED,
+  ListingRefusedError,
+  listingNeedsNote,
+  listingSubmitBlockers,
+  listingSubmitRefusal,
+  readOpenAppListing,
+  type AssistantListing,
+  type AssistantListingDeps,
+  type AssistantListingRefusal,
+} from './listing-state';
+import {
+  BUILD_CHECK_TIMEOUT_MS,
+  buildCheckRefusal,
+  buildCheckSkippedNote,
+  type BuildCheckOutcome,
+} from './build-check';
 
 /** The sandbox MCP server's id; the chat offers each of its tools as `sandbox__<tool>`. */
 export const SANDBOX_SERVER_ID = 'sandbox';
@@ -298,6 +315,70 @@ export interface GateCoreOptions {
    * nothing. The runner sets it; the page does not.
    */
   nativeDialogs?: () => Promise<readonly NativeDialogFinding[]>;
+  /**
+   * The pre-submit build check (`build-check.ts`): the platform build's own strict install and
+   * build of the open app, in a clean copy in its sandbox. Set, submit_for_review runs it once
+   * every other refusal has passed, and is refused (`buildCheckRefusal`, quoting the failing tool)
+   * when the platform build would fail. A check that could not run (`skipped`), throws, or
+   * outlasts `BUILD_CHECK_GATE_TIMEOUT_MS` refuses nothing: the offer's note says it did not run.
+   * The runner sets it; the page does not.
+   */
+  buildCheck?: () => Promise<BuildCheckOutcome>;
+  /**
+   * The user's own version of the open app waiting for review, and the open app's
+   * block.manifest.json version (`ResubmitSource`). Set, a submit_for_review that passed says it
+   * replaces that version, bumping the manifest's patch first when it declares the same one (a
+   * bump is told to `onAppChanged`, as any change to the app). Both the runner and the page set it.
+   */
+  resubmit?: ResubmitSource;
+  /**
+   * The open app's store listing (`listing-state.ts`). Set, a FIRST submission is refused while a
+   * required piece is missing, and the gate fails closed when the listing cannot be read; the
+   * text pieces are judged on the manifest, never the row.
+   */
+  listing?: AssistantListingDeps;
+}
+
+/** What submit_for_review is refused with when the listing could not be read: nothing is offered. */
+export const listingUnreadableRefusal = (why: string) =>
+  `Not offered: ${why.replace(
+    /\.?$/,
+    '.'
+  )} The store listing is checked before every submit, so call submit_for_review again in a moment.`;
+
+/** The longest submit_for_review waits for the build check: the sandbox's own bound, plus slack. */
+export const BUILD_CHECK_GATE_TIMEOUT_MS = BUILD_CHECK_TIMEOUT_MS + 20_000;
+
+/** The build check's answer for the submit tool, never throwing and never waiting past the bound. */
+async function readBuildCheck(
+  buildCheck: (() => Promise<BuildCheckOutcome>) | undefined,
+  app: string,
+  tool: string,
+  timeoutMs = BUILD_CHECK_GATE_TIMEOUT_MS
+): Promise<{ refusal: string } | { note: string } | null> {
+  if (!buildCheck) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const run = (async () => buildCheck())();
+  let outcome: BuildCheckOutcome;
+  try {
+    outcome = await Promise.race([
+      run,
+      new Promise<BuildCheckOutcome>((resolve) => {
+        timer = setTimeout(
+          () => resolve({ kind: 'skipped', reason: 'it did not finish in time' }),
+          timeoutMs
+        );
+      }),
+    ]);
+  } catch {
+    outcome = { kind: 'skipped', reason: 'the sandbox did not answer' };
+  } finally {
+    clearTimeout(timer);
+    run.catch(() => undefined);
+  }
+  if (outcome.kind === 'failed') return { refusal: buildCheckRefusal(outcome, app, tool) };
+  if (outcome.kind === 'skipped') return { note: buildCheckSkippedNote(outcome.reason) };
+  return null;
 }
 
 /** The longest report_ready waits for the native dialog read before it answers without it. */
@@ -401,10 +482,13 @@ export function createGateCore({
   checklistApp,
   openApp,
   unjustifiedScopes,
+  buildCheck,
   sandboxFeatures,
   onAppChanged,
   themeEvidence,
   nativeDialogs,
+  resubmit,
+  listing,
 }: GateCoreOptions = {}): GateCore {
   const runChecks = () => sandboxFeatures?.()?.runChecks === true;
   let conversationId: string | null = null;
@@ -716,9 +800,21 @@ export function createGateCore({
       const data = dataSourceOf(input.data);
       // Advice about the look, never a refusal: `ready` is the same with or without it.
       const advisories = await readyAdvisories(themeEvidence);
+      // The app is ready: its store listing's draft is made now (when it has none), so the media
+      // and text go on it before the submit. Never a refusal: a failed read only says so.
+      const drafted = listing ? await readListingFor(listing) : null;
       return {
         ready: true,
         data,
+        ...(!drafted
+          ? {}
+          : 'listing' in drafted
+          ? { listing: drafted.listing, listingNote: listingNeedsNote(drafted.listing) }
+          : 'unlisted' in drafted
+          ? { listingNote: LISTING_UNLISTED }
+          : drafted.refused
+          ? { listingNote: drafted.error }
+          : { listingNote: `The app's store listing could not be read: ${drafted.error}` }),
         ...(advisories.length
           ? {
               advisories,
@@ -728,19 +824,52 @@ export function createGateCore({
           : {}),
         note:
           data === 'sample'
-            ? 'Tell the user the app is ready for review, that it shows sample data, not real Civitai data, and what was checked: the preview check, the tests, the typecheck and each checklist item. The user sees a card saying these checks passed and that the data is sample data. If they want it in the App Store, call submit_for_review when they ask.'
-            : 'Tell the user the app is ready for review, and what was checked: the preview check, the tests, the typecheck and each checklist item. The user sees a card saying these checks passed. If they want it in the App Store, call submit_for_review when they ask.',
+            ? `Tell the user the app is ready for review, that it shows sample data, not real Civitai data, and what was checked: the preview check, the tests, the typecheck and each checklist item. The user sees a card saying these checks passed and that the data is sample data. ${readyNext(
+                !!listing
+              )}`
+            : `Tell the user the app is ready for review, and what was checked: the preview check, the tests, the typecheck and each checklist item. The user sees a card saying these checks passed. ${readyNext(
+                !!listing
+              )}`,
       };
     },
   };
 
+  // Read fresh at the gate, every time: the listing changes by the user's presses on cards.
+  const listingCheck = listing
+    ? async (): Promise<{ refusal: string } | { listing: AssistantListing | null }> => {
+        // The text pieces are judged on the manifest the submission carries, never the row.
+        const read = await readListingFor(listing, { requireManifest: true });
+        if ('error' in read)
+          return { refusal: read.refused ? read.error : listingUnreadableRefusal(read.error) };
+        // An approved app with no listing row: an update, which no listing piece holds back.
+        if ('unlisted' in read) return { listing: null };
+        return listingSubmitBlockers(read.listing).length
+          ? { refusal: listingSubmitRefusal(read.listing) }
+          : read;
+      }
+    : undefined;
+
   const submit_for_review = createSubmitTool({
+    ...(listingCheck ? { listing: listingCheck } : {}),
     refusal: async () =>
       runningRefusal(SUBMIT_FOR_REVIEW) ??
       submitRefusal() ??
       (await manifestRefusal(SUBMIT_FOR_REVIEW)) ??
       (await dialogRefusal(SUBMIT_FOR_REVIEW)),
     nextId: () => `${checklistPrefix}-submit-${++submitOffers}`,
+    buildCheck: buildCheck
+      ? () => readBuildCheck(buildCheck, openApp?.() ?? '<blockId>', SUBMIT_FOR_REVIEW)
+      : undefined,
+    resubmit: resubmit && {
+      inReview: () => resubmit.inReview(),
+      manifestVersion: () => resubmit.manifestVersion(),
+      // The bump changed the app's files: its source repo saves it, as after any change.
+      setManifestVersion: async (to) => {
+        await resubmit.setManifestVersion(to);
+        const app = openApp?.() ?? null;
+        if (app) onAppChanged?.(app);
+      },
+    },
   });
 
   return {
@@ -780,6 +909,36 @@ export function createGateCore({
       if (app !== null && !chosenLive.has(id)) chosenApps.set(id, app);
     },
   };
+}
+
+/** What report_ready's note says comes next: the listing, when the gate reads one. */
+function readyNext(withListing: boolean): string {
+  return withListing
+    ? "Then complete the app's store listing, as listingNote says, before you offer submit_for_review; the user asks to submit only once it is complete."
+    : 'If they want it in the App Store, call submit_for_review when they ask.';
+}
+
+/**
+ * The open app's listing, or why there is none; never throws. `refused`: civitai would make it no
+ * listing (its name is taken, or the draft limit), and `error` says what to do, as it is.
+ */
+async function readListingFor(
+  deps: AssistantListingDeps,
+  opts: { requireManifest?: boolean } = {}
+): Promise<
+  | { listing: AssistantListing }
+  | { unlisted: 'approved' }
+  | { error: string; refused: AssistantListingRefusal | null }
+> {
+  try {
+    const read = await readOpenAppListing(deps, undefined, opts);
+    return 'listingId' in read ? { listing: read } : read;
+  } catch (error) {
+    return {
+      error: error instanceof Error && error.message ? error.message : 'it could not be read',
+      refused: error instanceof ListingRefusedError ? error.code : null,
+    };
+  }
 }
 
 /** report_ready's description: the checks as the open app's sandbox runs them. */

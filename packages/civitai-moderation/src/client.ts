@@ -1,26 +1,41 @@
+import { signRequest } from '@civitai/shared/request-signing';
 import {
   MOD_ACTION,
   abuseReportInput,
+  blocklistAddInput,
+  blocklistEditResponse,
+  blocklistRemoveInput,
+  type BlocklistAddInput,
+  type BlocklistEditResult,
+  type BlocklistRemoveInput,
   caseDefinitionsInput,
   caseIntakeInput,
   casePartyActionInput,
   casePartyViewInput,
+  caseDetailInput,
+  type CaseDetailInput,
+  caseActInput,
+  type CaseActInput,
   caseTickInput,
   type CaseIntakeInput,
   type CasePartyActionInput,
   type CasePartyViewInput,
   feedbackTriageInput,
   imageModerateInput,
+  imageModerateResponse,
   imageTagModerateInput,
   imageTagModerateResponse,
   relabelBuildBatchInput,
+  v3LabHashPurgeInput,
   type AbuseReportInput,
   type FeedbackTriageInput,
   type ImageModerateInput,
+  type ImageModerateResult,
   type ImageTagModerateInput,
   type ImageTagModerateResult,
   type ModActionName,
   type RelabelBuildBatchInput,
+  ACTOR_SIGNATURE_HEADERS,
 } from './schema';
 
 export type ModeratorClientConfig = {
@@ -33,6 +48,9 @@ export type ModeratorClientConfig = {
    * The fallback is kept only so an existing caller does not change shape on this commit — it is
    * not a working default, and a new integrator should not rely on it. */
   token?: string;
+  /** Signs every request (`@civitai/shared/request-signing`, ACTOR_SIGNATURE_HEADERS), which the spoke
+   *  requires on ACTOR_ACTIONS, caseDetail and caseAct. Only the main app holds it. */
+  actorSigningKey?: string;
   /** Override fetch (tests / non-global-fetch runtimes). */
   fetch?: typeof fetch;
   /** Per-request timeout in ms. Default 15s. */
@@ -64,18 +82,36 @@ export class ModeratorClientError extends Error {
 export function createModeratorClient(config: ModeratorClientConfig = {}) {
   const doFetch = config.fetch ?? fetch;
 
-  async function call(
-    action: ModActionName,
+  async function post(
+    path: string,
+    action: string,
     body: unknown,
     { timeoutMs = config.timeoutMs ?? 15_000 }: { timeoutMs?: number } = {}
   ): Promise<unknown> {
     const endpoint = (config.endpoint ?? process.env.MODERATOR_APP_URL ?? '').replace(/\/$/, '');
     const token = config.token ?? process.env.WEBHOOK_TOKEN;
     try {
-      const res = await doFetch(`${endpoint}/api/mod/${action}`, {
+      // Signed as the string fetch sends; both encode it as UTF-8.
+      const payload = JSON.stringify(body);
+      const headers: Record<string, string> = {
+        'content-type': 'application/json',
+        authorization: `Bearer ${token ?? ''}`,
+      };
+      const key = config.actorSigningKey?.trim();
+      if (key) {
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        headers[ACTOR_SIGNATURE_HEADERS.timestamp] = timestamp;
+        headers[ACTOR_SIGNATURE_HEADERS.signature] = signRequest(key, {
+          method: 'POST',
+          path,
+          timestamp,
+          body: payload,
+        });
+      }
+      const res = await doFetch(`${endpoint}${path}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${token ?? ''}` },
-        body: JSON.stringify(body),
+        headers,
+        body: payload,
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) {
@@ -114,6 +150,9 @@ export function createModeratorClient(config: ModeratorClientConfig = {}) {
     }
   }
 
+  const call = (action: ModActionName, body: unknown, opts?: { timeoutMs?: number }) =>
+    post(`/api/mod/${action}`, action, body, opts);
+
   /** Public intake is on a person's request path, so it fails fast rather than hold the page. */
   const CASE_TIMEOUT_MS = 5_000;
 
@@ -132,20 +171,41 @@ export function createModeratorClient(config: ModeratorClientConfig = {}) {
       call(MOD_ACTION.casePartyView, casePartyViewInput.parse(input), {
         timeoutMs: CASE_TIMEOUT_MS,
       }),
+    /** One case for the moderator `userId` names. Not a mod action: it has its own path and credential. */
+    caseDetail: (input: CaseDetailInput): Promise<unknown> =>
+      post('/api/cases/detail', 'case-detail', caseDetailInput.parse(input)),
+    /** Decide or reopen one case as the moderator `userId` names. Its own path and credential, like caseDetail. */
+    caseAct: (input: CaseActInput): Promise<unknown> =>
+      post('/api/cases/act', 'case-act', caseActInput.parse(input)),
     /** A party's public action on its case (a counter-notice, say), through its link token. */
     casePartyAction: (input: CasePartyActionInput): Promise<unknown> =>
       call(MOD_ACTION.casePartyAction, casePartyActionInput.parse(input), {
         timeoutMs: CASE_TIMEOUT_MS,
       }),
+    /** Clear the V3 Lab's kept upload hashes past their year. */
+    v3LabHashPurge: (): Promise<unknown> =>
+      call(MOD_ACTION.v3LabHashPurge, v3LabHashPurgeInput.parse({})),
     /** Evaluate every open case's clocks and alert on the thresholds crossed. */
     caseTick: (): Promise<unknown> =>
       call(MOD_ACTION.caseTick, caseTickInput.parse({}), { timeoutMs: 2 * 60_000 }),
     /** Set one feedback report's triage status as the moderator queue does. Not retried. */
     feedbackTriage: (input: FeedbackTriageInput): Promise<unknown> =>
       call(MOD_ACTION.feedbackTriage, feedbackTriageInput.parse(input)),
+    /** Add entries to one blocklist as the `/blocklists` page does. Not retried; a refusal throws. */
+    blocklistAdd: async (input: BlocklistAddInput): Promise<BlocklistEditResult> =>
+      blocklistEditResponse.parse(
+        await call(MOD_ACTION.blocklistAdd, blocklistAddInput.parse(input))
+      ).result,
+    /** Remove entries from one blocklist as the `/blocklists` page does. Not retried; a refusal throws. */
+    blocklistRemove: async (input: BlocklistRemoveInput): Promise<BlocklistEditResult> =>
+      blocklistEditResponse.parse(
+        await call(MOD_ACTION.blocklistRemove, blocklistRemoveInput.parse(input))
+      ).result,
     /** Block or unblock one or more images. Validates the payload locally before the network call. */
-    imageModerate: (input: ImageModerateInput): Promise<unknown> =>
-      call(MOD_ACTION.imageModerate, imageModerateInput.parse(input)),
+    imageModerate: async (input: ImageModerateInput): Promise<ImageModerateResult> =>
+      imageModerateResponse.parse(
+        await call(MOD_ACTION.imageModerate, imageModerateInput.parse(input))
+      ).result,
     /** Write back a Paladin consensus on one flagged tag (Knights). Not retried; an answer it cannot read throws. */
     imageTagModerate: async (input: ImageTagModerateInput): Promise<ImageTagModerateResult> =>
       imageTagModerateResponse.parse(

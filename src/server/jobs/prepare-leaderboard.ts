@@ -178,7 +178,8 @@ export async function populateLeaderboard(
     return false;
   }
 
-  await markLeaderboardPopulated(id, addDays);
+  const date = await markLeaderboardPopulated(id, addDays);
+  await warnIfLeaderboardShrank(id, date);
   return true;
 }
 
@@ -204,7 +205,7 @@ export async function populateLeaderboard(
  * leaving ~58 minutes of margin — fixing it properly means threading one date through
  * every population path, which is a change to shared cron behavior for all 34 boards.
  */
-export async function markLeaderboardPopulated(id: string, addDays: number) {
+export async function markLeaderboardPopulated(id: string, addDays: number): Promise<string> {
   const { rows } = await pgDbWrite.query<{ date: string }>(
     `SELECT (current_date + interval '${addDays} days')::date::text as date`
   );
@@ -213,6 +214,48 @@ export async function markLeaderboardPopulated(id: string, addDays: number) {
     create: { key: leaderboardPopulatedKey(id), value: rows[0].date },
     update: { value: rows[0].date },
   });
+  return rows[0].date;
+}
+
+const LEADERBOARD_SHRINK_RATIO = 0.5;
+/** Keeps small boards' routine churn (3 rows to 1) out of the signal. */
+const LEADERBOARD_SHRINK_MIN_ROWS = 50;
+
+/**
+ * Board queries that filter on hard-coded upstream values (orchestrator `jobType`s, for one)
+ * return almost nothing once those values are renamed, and nothing else fails.
+ * Compares against the board's last earlier date, not strictly yesterday, so a skipped run still compares.
+ * Never throws: a failed check must not fail or retry a board that populated.
+ */
+export async function warnIfLeaderboardShrank(id: string, date: string) {
+  try {
+    // Primary: the replica may lag the rows this run just inserted.
+    const { rows } = await pgDbWrite.query<{ current: number; previous: number }>(
+      `
+      WITH previous AS (
+        SELECT MAX(r.date) AS date FROM "LeaderboardResult" r
+        WHERE r."leaderboardId" = $1 AND r.date < $2::date
+      )
+      SELECT
+        (SELECT COUNT(*) FROM "LeaderboardResult" r
+          WHERE r."leaderboardId" = $1 AND r.date = $2::date)::int AS current,
+        (SELECT COUNT(*) FROM "LeaderboardResult" r, previous p
+          WHERE r."leaderboardId" = $1 AND r.date = p.date)::int AS previous
+      `,
+      [id, date]
+    );
+    const { current, previous } = rows[0] ?? {};
+    if (!previous || current >= previous * LEADERBOARD_SHRINK_RATIO) return;
+    if (previous - current < LEADERBOARD_SHRINK_MIN_ROWS) return;
+    logToAxiom({ type: 'warning', name: 'leaderboard-shrank', id, count: current, previous });
+  } catch (e) {
+    logToAxiom({
+      type: 'error',
+      name: 'leaderboard-shrink-check-failed',
+      id,
+      message: (e as Error).message,
+    });
+  }
 }
 
 type LegendsBoardResult = {

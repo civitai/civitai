@@ -8,11 +8,12 @@ import { MysteryBoxOddsBar } from '~/components/MysteryBox/MysteryBoxOddsBar';
 import type { MysteryBoxSource, MysteryBoxView } from '~/components/MysteryBox/mystery-box.utils';
 import {
   boxActions,
+  boxEventOf,
   boxNoun,
   collectedCount,
   MYSTERY_BOX_FALLBACK_DESCRIPTION,
   MYSTERY_PACK_FALLBACK_DESCRIPTION,
-  guaranteedTierSummaries,
+  packGuarantee,
   tierSummaries,
 } from '~/components/MysteryBox/mystery-box.utils';
 import { numberWithCommas } from '~/utils/number-helpers';
@@ -31,7 +32,7 @@ export function MysteryBoxCard({
   const { collected, total } = collectedCount(view);
   const actions = boxActions(view);
   const held = view.heldBoxItemIds.length;
-  const show = (start?: 'buy' | 'open') =>
+  const show = (start?: 'buy' | 'buyBlue' | 'open') =>
     dialogStore.trigger({
       component: MysteryBoxModal,
       props: { source, boxDefinitionId: view.boxDefinitionId, color, start },
@@ -82,7 +83,7 @@ export function MysteryBoxCard({
             color={color}
             size="sm"
             className="max-w-72 flex-1"
-            aria-label={`${boxNoun(view)}s collected`}
+            aria-label={`${boxNoun(view, boxEventOf(source, view))}s collected`}
           />
           <Text size="xs" className="shrink-0">
             <b>{collected}</b> / {total} collected
@@ -104,13 +105,30 @@ export function MysteryBoxCard({
         ) : (
           actions.canBuy &&
           view.listing && (
-            <BuzzTransactionButton
-              buzzAmount={view.listing.unitAmount}
-              accountTypes={[buzzType]}
-              label="Buy and open"
-              onPerformTransaction={() => show('buy')}
-              data-testid="box-card-buy"
-            />
+            <>
+              <BuzzTransactionButton
+                buzzAmount={view.listing.unitAmount}
+                accountTypes={[buzzType]}
+                label="Buy and open"
+                onPerformTransaction={() => show('buy')}
+                data-testid="box-card-buy"
+              />
+              {view.listing.dailyBlue &&
+                (view.listing.dailyBlue.usedToday ? (
+                  <Button variant="default" disabled data-testid="box-card-blue-used">
+                    Come back tomorrow
+                  </Button>
+                ) : (
+                  <BuzzTransactionButton
+                    buzzAmount={view.listing.unitAmount}
+                    exactAccountTypes={['blue']}
+                    colorType="blue"
+                    label="Buy with Blue (1/day)"
+                    onPerformTransaction={() => show('buyBlue')}
+                    data-testid="box-card-buy-blue"
+                  />
+                ))}
+            </>
           )
         )}
       </Stack>
@@ -135,8 +153,7 @@ export function MysteryBoxPackCard({
   const pack = view.packListing;
   if (!pack) return null;
   const actions = boxActions(view);
-  const guaranteed = guaranteedTierSummaries(view, pack.guaranteedTierIds);
-  const names = guaranteed.map((t) => t.tier.name).join(' or ');
+  const guarantee = packGuarantee(view, pack);
   const freeBox = view.listing && pack.unitAmount === view.listing.unitAmount * (pack.size - 1);
   const show = (start?: 'buyPack') =>
     dialogStore.trigger({
@@ -153,7 +170,7 @@ export function MysteryBoxPackCard({
       }}
       data-testid="mystery-box-pack-card"
     >
-      <MysteryBoxArt art={view.art} color={color} size={140} className="mx-auto" />
+      <MysteryBoxArt art={view.packArt ?? view.art} color={color} size={140} className="mx-auto" />
       <Stack gap={6}>
         <Group gap="xs">
           <Badge variant="filled" color="yellow">
@@ -170,16 +187,16 @@ export function MysteryBoxPackCard({
         </Text>
         <Text size="sm" c="dimmed">
           {pack.size} boxes for {numberWithCommas(pack.unitAmount)} Buzz. The first is guaranteed{' '}
-          {names}; the other {pack.size - 1} use the box&apos;s usual odds.
+          {guarantee.promise}; the other {pack.size - 1} use the box&apos;s usual odds.
         </Text>
       </Stack>
       <Stack gap="xs">
         <Button variant="light" onClick={() => show()} data-testid="box-pack-odds">
-          See the odds
+          Look inside
         </Button>
         {actions.canBuyPack ? (
           <BuzzTransactionButton
-            color="yellow"
+            colorType={buzzType}
             buzzAmount={pack.unitAmount}
             accountTypes={[buzzType]}
             label={`Buy ${pack.size}`}

@@ -15,6 +15,7 @@ import type {
 } from '~/server/schema/tag.schema';
 import { canViewerOpenModel } from '~/server/services/model-visibility.service';
 import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { getHomeExcludedTags } from '~/server/services/system-cache';
 import {
   addTags,
@@ -27,7 +28,12 @@ import {
   removeTagVotes,
 } from '~/server/services/tag.service';
 import { throwDbError } from '~/server/utils/errorHandling';
-import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
+import {
+  assertPaginationDepth,
+  DEFAULT_PAGE_SIZE,
+  getPagination,
+  getPagingData,
+} from '~/server/utils/pagination-helpers';
 
 export const getTagWithModelCountHandler = ({ input: { name } }: { input: GetTagByNameInput }) => {
   try {
@@ -43,8 +49,12 @@ export const getAllTagsHandler = async ({ input, ctx }: { input?: GetTagsInput; 
   try {
     const { limit = DEFAULT_PAGE_SIZE, page } = input || {};
     const { take, skip } = getPagination(limit, page);
+    assertPaginationDepth({ take, skip, page });
 
-    if (input?.modelId && !(await canViewerOpenModel(input.modelId, ctx.user)))
+    if (
+      input?.modelId &&
+      !(await canViewerOpenModel(input.modelId, ctx.user, { owner: ownerOrModeratorViewer(ctx) }))
+    )
       return getPagingData({ items: [] as TagListItem[] }, take, page);
 
     const results = await getTags({
@@ -126,7 +136,7 @@ export const getVotableTagsHandler = async ({
     const results = await getVotableTags({
       ...input,
       userId: ownerOrModeratorViewer(ctx)?.id,
-      isModerator: ctx.user?.isModerator,
+      isModerator: actsAsModerator(ctx),
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
       music: !!ctx.features?.music,
     });
@@ -164,7 +174,12 @@ export const removeTagVotesHandler = async ({
   ctx: ProtectedContext;
 }) => {
   try {
-    await removeTagVotes({ ...input, userId: ctx.user.id, isModerator: ctx.user.isModerator });
+    await removeTagVotes({
+      ...input,
+      userId: ctx.user.id,
+      isModerator: ctx.user.isModerator,
+      csamReview: !!ctx.features?.csamReports,
+    });
   } catch (error) {
     throw throwDbError(error);
   }

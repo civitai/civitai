@@ -8,7 +8,8 @@ import {
 } from '~/server/schema/app-storage.schema';
 import { appRecordConfig } from '~/server/services/apps/app-record';
 import { isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
-import { protectedProcedure, router } from '~/server/trpc';
+import { protectedProcedure, rejectImpersonation, router } from '~/server/trpc';
+import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { usageLimits } from '~/shared/constants/usage-limits';
 
 /**
@@ -46,6 +47,7 @@ export const appStorageRouter = router({
 
   /** Empty the user's data in one app (private documents; shared ones only when asked). */
   emptyMine: appStorageUserProcedure
+    .use(rejectImpersonation(ACTION_UNAVAILABLE_WHILE_IMPERSONATING))
     .meta({ blockApiKeys: true })
     .input(emptyMyAppStorageSchema)
     .use(rateLimit(usageLimits('apps.storage-empties')))

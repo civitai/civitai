@@ -1,5 +1,5 @@
 import { browsingLevelDescriptions, browsingLevelLabels, NsfwLevel } from '@civitai/shared';
-import { DAILY, DAILY_GOLD_CAP_BY_LEVEL, streakBonusGold } from './daily/config';
+import { DAILY, DAILY_GOLD_CAP_BY_LEVEL, shieldCapFor, streakBonusGold } from './daily/config';
 import { goldForRank, PROGRESSION, RATING } from './progression/config';
 import { rankTable } from './progression/rating';
 import { SMITES } from './smites/config';
@@ -66,7 +66,13 @@ export function rulesFacts() {
       size: DAILY.watchSize,
       bonusGold: streakBonusGold(1),
       streakCap: DAILY.streakCap,
-      maxShields: DAILY.maxShields,
+      startingShields: DAILY.startingShields,
+      shieldCaps: {
+        Acolyte: shieldCapFor('Acolyte'),
+        Knight: shieldCapFor('Knight'),
+        Templar: shieldCapFor('Templar'),
+        Paladin: shieldCapFor('Paladin'),
+      },
       badgeStreaks: badgeStreaksOf(STREAK_BADGE_IDS),
     },
     fervor: {

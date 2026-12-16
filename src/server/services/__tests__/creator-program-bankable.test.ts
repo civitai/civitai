@@ -13,11 +13,15 @@ vi.mock('~/server/clickhouse/client', () => ({ clickhouse: mockClickhouse }));
 
 import {
   BANKABLE_EARNING_PREDICATE_SQL,
+  bankableMarkConditions,
+  bankableMarkSql,
+  clickhouseDateTime,
   generationTipsPaidSql,
   getBankableAmount,
   LAST_PRE_CUTOVER_COMPENSATION_PREFIX,
   paidToUsersSql,
   PEAK_EARNING_PREDICATE_SQL,
+  PLATFORM_PURCHASE_SQL,
   PRE_CUTOVER_PEAK_EARNING_PREDICATE_SQL,
   RECEIVED_FROM_USER_SQL,
   receivedFromUsersSql,
@@ -48,6 +52,7 @@ function mockLedger({
   spent = 0,
   spentToday = 0,
   consumed,
+  bought = 0,
   ingestSettled = true,
 }: {
   snapshot?: number;
@@ -56,6 +61,8 @@ function mockLedger({
   spent?: number;
   spentToday?: number;
   consumed: number;
+  /** Bought from Civitai since the cutover. */
+  bought?: number;
   ingestSettled?: boolean;
 }) {
   mockClickhouse.$query.mockImplementation(async (parts: string[] | string) => {
@@ -63,7 +70,7 @@ function mockLedger({
     if (sql.includes('AS balance')) return [{ balance: String(snapshot ?? 0) }];
     if (sql.includes('AS settled')) return ingestSettled ? [{ settled: 1 }] : [];
     if (sql.includes('AS consumed'))
-      return [{ earned: String(earned), consumed: String(consumed) }];
+      return [{ earned: String(earned), bought: String(bought), consumed: String(consumed) }];
     if (sql.includes('AS spent'))
       return [{ spent: String(sql.includes('AND date < ') ? spent : spentToday) }];
     throw new Error(`unexpected query: ${sql}`);
@@ -125,7 +132,11 @@ describe('getBankableAmount', () => {
       earned: 50_000,
       spent: 0,
       consumed: 30_000,
+      bought: 0,
       remaining: 100_000,
+      banked: 50_000,
+      shortfall: 0,
+      boughtBankable: false,
     });
   });
 
@@ -172,12 +183,63 @@ describe('getBankableAmount', () => {
     expect((await getBankableAmount(userId, 0, afterSettle))?.remaining).toBe(0);
   });
 
-  it('never reports a negative remaining amount', async () => {
+  describe('with bought Buzz bankable', () => {
+    const on = { boughtBankable: true };
+
+    it('adds Buzz bought from Civitai only when the flag is on', async () => {
+      mockLedger({ snapshot: 0, earned: 10_000, bought: 50_000, consumed: 0 });
+
+      expect((await getBankableAmount(userId, 0, afterSettle))?.remaining).toBe(10_000);
+      expect((await getBankableAmount(userId, 0, afterSettle, on))?.remaining).toBe(60_000);
+    });
+
+    it('leaves no shortfall after paying other users with bought Buzz', async () => {
+      mockLedger({ snapshot: 0, earned: 0, bought: 500_000, spent: 500_000, consumed: 0 });
+      expect((await getBankableAmount(userId, 0, afterSettle, on))?.remaining).toBe(0);
+
+      mockLedger({ snapshot: 0, earned: 20_000, bought: 500_000, spent: 500_000, consumed: 0 });
+      expect((await getBankableAmount(userId, 0, afterSettle, on))?.remaining).toBe(20_000);
+    });
+
+    it('still takes what was paid to other users beyond what was earned and bought', async () => {
+      mockLedger({ snapshot: 0, earned: 10_000, bought: 10_000, spent: 30_000, consumed: 0 });
+      expect((await getBankableAmount(userId, 0, afterSettle, on))?.remaining).toBe(0);
+    });
+
+    it('counts purchases, membership Buzz and redeemed codes, not renewal bonuses', async () => {
+      mockLedger({ snapshot: 0, earned: 0, consumed: 0 });
+      await getBankableAmount(userId, 0, afterSettle, on);
+
+      const sql = issuedSql('AS bought');
+      expect(sql).toContain("type = 'purchase' AND fromAccountId = 0");
+      expect(sql).toContain("externalTransactionId NOT LIKE 'renewalBonus:%'");
+      expect(sql).toContain("description LIKE 'Redeemed code SH-%'");
+      // The earning predicate must stay inside its sumIf: in the WHERE it would drop every purchase.
+      expect(sql).toMatch(/sumIf\(amount, \( type IN \('licenseFee'/);
+    });
+  });
+
+  it('never reports a negative remaining amount, and reports the excess as a shortfall', async () => {
     mockLedger({ snapshot: 10_000, earned: 0, consumed: 0 });
 
     const result = await getBankableAmount(userId, 25_000, afterSettle);
 
     expect(result?.remaining).toBe(0);
+    expect(result?.shortfall).toBe(15_000);
+  });
+
+  it('reports what was paid out with nothing bankable left as a shortfall that earnings refill first', async () => {
+    mockLedger({ snapshot: 0, earned: 50_000, spent: 110, consumed: 50_000 });
+    expect(await getBankableAmount(userId, 0, afterSettle)).toMatchObject({
+      remaining: 0,
+      shortfall: 110,
+    });
+
+    mockLedger({ snapshot: 0, earned: 50_200, spent: 110, consumed: 50_000 });
+    expect(await getBankableAmount(userId, 0, afterSettle)).toMatchObject({
+      remaining: 90,
+      shortfall: 0,
+    });
   });
 
   it('recomputes a stored snapshot that is not a number', async () => {
@@ -243,7 +305,11 @@ describe('getBankableAmount', () => {
       earned: 2_000,
       spent: 0,
       consumed: 0,
+      bought: 0,
       remaining: 2_000,
+      banked: 0,
+      shortfall: 0,
+      boughtBankable: false,
     });
     expect(sysRedis.hSet).toHaveBeenCalledWith(
       REDIS_SYS_KEYS.CREATOR_PROGRAM.BANKABLE_SNAPSHOT,
@@ -295,7 +361,7 @@ describe('getBankableAmount', () => {
     );
   });
 
-  it('computes earned and consumed from the right accounts and dates', async () => {
+  it('computes earned, bought and consumed from the right accounts and dates', async () => {
     mockLedger({ snapshot: 0, earned: 0, consumed: 0 });
 
     await getBankableAmount(userId, 0, afterSettle);
@@ -303,11 +369,12 @@ describe('getBankableAmount', () => {
     const cutover = String(BANKABLE_CUTOVER);
     const monthStart = String(new Date('2026-12-01T00:00:00Z'));
     expect(issuedSql('AS consumed')).toBe(
-      squash(`SELECT
-        ( SELECT sum(amount) FROM buzzTransactions
+      squash(`SELECT tupleElement(received, 1) AS earned, tupleElement(received, 2) AS bought,
+        consumed FROM ( SELECT
+        ( SELECT tuple( sumIf(amount, ${BANKABLE_EARNING_PREDICATE_SQL}),
+            sumIf(amount, ${PLATFORM_PURCHASE_SQL}) ) FROM buzzTransactions
           WHERE toAccountId = ${userId} AND toAccountType IN (${buzzBankTypesSql})
-            AND date >= ${cutover}
-            AND ${BANKABLE_EARNING_PREDICATE_SQL} ) AS earned,
+            AND date >= ${cutover} ) AS received,
         ( SELECT sumIf(amount, type = 'bank')
             + sumIf(amount, type = 'fee' AND description = 'Extraction fee')
           FROM buzzTransactions
@@ -316,7 +383,7 @@ describe('getBankableAmount', () => {
         - ( SELECT sum(amount) FROM buzzTransactions
           WHERE toAccountId = ${userId} AND toAccountType IN (${buzzBankTypesSql})
             AND type = 'extract'
-            AND date >= ${cutover} AND date < ${monthStart} ) AS consumed`)
+            AND date >= ${cutover} AND date < ${monthStart} ) AS consumed )`)
     );
   });
 
@@ -740,5 +807,77 @@ describe('peak-earning predicates', () => {
   type IN ('compensation', 'licenseFee')
   OR (type = 'purchase' AND fromAccountId != 0)
 )`);
+  });
+});
+
+// The transaction-history marks (docs/features/creator-program.md, "Transaction history marks").
+describe('bankableMarkConditions', () => {
+  const marks = bankableMarkConditions(userId);
+  const cutoverLiteral = clickhouseDateTime(BANKABLE_CUTOVER);
+
+  /** The rows the ledger's `received` subquery reads, and the two predicates it sums over them. */
+  async function ledgerReceived() {
+    mockLedger({ snapshot: 0, earned: 0, consumed: 0 });
+    await getBankableAmount(userId, 0, afterSettle);
+    const match = issuedSql('AS consumed').match(
+      /\( SELECT tuple\( sumIf\(amount, (.*?)\), sumIf\(amount, (.*?)\) \) FROM buzzTransactions WHERE (.*?) \) AS received/
+    );
+    expect(match).not.toBeNull();
+    const [, earned, bought, rows] = match as RegExpMatchArray;
+    return { earned, bought, rows };
+  }
+  const inlined = (condition: string) =>
+    squash(condition.replace(cutoverLiteral, String(BANKABLE_CUTOVER)));
+
+  // The ledger sums bought Buzz too, and `withBankedThisMonth` counts it only when it is bankable.
+  it('marks as bankable exactly the rows the ledger sums as earned, not bought, by default', async () => {
+    const { earned, bought, rows } = await ledgerReceived();
+    expect(bought).toBe(squash(PLATFORM_PURCHASE_SQL));
+    // The ledger passes the cutover as a query parameter; the list inlines it.
+    expect(inlined(marks.bankable)).toBe(`${rows} AND ${earned}`);
+  });
+
+  it('marks as bankable the rows the ledger sums as earned or bought when bought Buzz is bankable', async () => {
+    const { earned, bought, rows } = await ledgerReceived();
+    const withBought = bankableMarkConditions(userId, { boughtBankable: true });
+    expect(inlined(withBought.bankable)).toBe(`${rows} AND (${earned} OR ${bought})`);
+    // Only `bankable` reads the flag.
+    expect({ ...withBought, bankable: undefined }).toEqual({ ...marks, bankable: undefined });
+  });
+
+  it('marks as banked the bank rows from the accounts the ledger counts as consumed', async () => {
+    mockLedger({ snapshot: 0, earned: 0, consumed: 0 });
+    await getBankableAmount(userId, 0, afterSettle);
+
+    const consumedFrom = squash(
+      `FROM buzzTransactions WHERE fromAccountId = ${userId} AND fromAccountType IN (${buzzBankTypesSql}) AND date >= ${String(
+        BANKABLE_CUTOVER
+      )}`
+    );
+    expect(issuedSql('AS consumed')).toContain(consumedFrom);
+    expect(squash(marks.banked.replace(cutoverLiteral, String(BANKABLE_CUTOVER)))).toBe(
+      `${consumedFrom.replace('FROM buzzTransactions WHERE ', '')} AND type = 'bank'`
+    );
+  });
+
+  it("marks as not bankable the other users' credits the earned query reads, but no extractions", async () => {
+    const { rows } = await ledgerReceived();
+    expect(inlined(marks.notBankable)).toBe(
+      `${rows} AND fromAccountId != ${userId} AND type != 'extract'`
+    );
+  });
+
+  it('tries the marks in precedence order, earnings before the not-bankable catch-all', () => {
+    const labels = [...bankableMarkSql(userId).matchAll(/\), '(\w+)'/g)].map((m) => m[1]);
+    expect(labels).toEqual(['bankable', 'usesBankable', 'banked', 'notBankable']);
+    expect(bankableMarkSql(userId)).toMatch(/, ''\)$/);
+  });
+
+  it('marks as using bankable exactly the direct payments the ledger counts as spent', () => {
+    expect(squash(paidToUsersSql(userId, { from: BANKABLE_CUTOVER }))).toContain(
+      squash(
+        `SELECT toInt64(amount) AS amount FROM buzzTransactions WHERE ${marks.usesBankable} UNION ALL`
+      )
+    );
   });
 });

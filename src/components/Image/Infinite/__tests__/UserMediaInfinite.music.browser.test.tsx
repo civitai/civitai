@@ -167,3 +167,30 @@ describe('the profile music tab', () => {
     expect(page.getByText(/\d+ songs?$/).query()).toBeNull();
   });
 });
+
+describe("the owner's own-media toggle", () => {
+  test.each([
+    [MediaType.image, 'My Images', 'images'],
+    [MediaType.video, 'My Videos', 'videos'],
+    [MediaType.audio, 'My Songs', 'songs'],
+  ])('on the %s tab, leaving Reactions names the tab in the URL', async (type, label, section) => {
+    state.viewer = { id: 7, username: 'Alice' };
+    useRouter().query = { username: 'alice', section: 'reactions' };
+    const replace = vi.mocked(useRouter().replace);
+    replace.mockClear();
+    renderWithProviders(<UserMediaInfinite type={type} />);
+
+    await page.getByText(label).click();
+    await expect
+      .poll(() => (replace.mock.lastCall?.[0] as { query?: { section?: string } })?.query?.section)
+      .toBe(section);
+  });
+
+  test('an older ?section=images link still opens the songs, not the reactions', async () => {
+    state.viewer = { id: 7, username: 'Alice' };
+    useRouter().query = { username: 'alice', section: 'images' };
+    renderWithProviders(<UserMediaInfinite type={MediaType.audio} />);
+
+    await expect.poll(() => state.feed?.filters.userId).toBe(7);
+  });
+});

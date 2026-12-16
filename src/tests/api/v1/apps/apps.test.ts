@@ -545,11 +545,11 @@ describe("GET /api/v1/apps — the caller's browsing level", () => {
 
   it('a signed-in caller who enabled R is passed their own level (list + detail)', async () => {
     mockIsHostForColor.mockReturnValue(true);
-    const list = createMocks();
+    const list = createMocks({ headers: { host: 'civitai.red' } });
     await (listHandler as unknown as Handler)(list.req, list.res, R_VIEWER);
     expect(mockList.mock.calls[0][1]).toMatchObject({ viewerBrowsingLevel: 7 });
 
-    const one = createMocks({ query: { slug: 'a' } });
+    const one = createMocks({ query: { slug: 'a' }, headers: { host: 'civitai.red' } });
     await (detailHandler as unknown as Handler)(one.req, one.res, R_VIEWER);
     expect(mockDetail.mock.calls[0][1]).toMatchObject({ viewerBrowsingLevel: 7 });
   });

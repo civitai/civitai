@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 /**
  * A linear softmax head over an image embedding. The weights are deployment config, never part of
  * this repo.
@@ -47,4 +49,17 @@ export function scoreRatingHead(head: RatingHead, vector: ArrayLike<number>): nu
   const e = z.map((s) => Math.exp(s - max));
   const sum = e.reduce((a, b) => a + b, 0);
   return e.map((x) => x / sum);
+}
+
+/**
+ * A 12-hex id for a head's weights, the `@<sha>` in a producer's sourceRef. Hashed from the parsed
+ * head, so two deployments holding the same weights formatted differently get the same id.
+ */
+export function ratingHeadSha(head: RatingHead): string {
+  const canonical = JSON.stringify({
+    classes: head.classes,
+    dimensions: head.dimensions,
+    W: Array.from(head.W),
+  });
+  return createHash('sha256').update(canonical).digest('hex').slice(0, 12);
 }

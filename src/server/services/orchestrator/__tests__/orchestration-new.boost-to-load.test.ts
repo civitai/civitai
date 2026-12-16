@@ -162,10 +162,12 @@ function submit({
   tier = 'free',
   acceptBoostRequired = true,
   boost = true,
+  tips = {},
 }: {
   tier?: string;
   acceptBoostRequired?: boolean;
   boost?: boolean;
+  tips?: { civitaiTip?: number; creatorTip?: number };
 } = {}) {
   return generateFromGraph({
     input: {
@@ -193,6 +195,7 @@ function submit({
     experimental: false,
     acceptBoostRequired,
     downloadPriority: boost ? 'high' : undefined,
+    ...tips,
   } as never);
 }
 
@@ -306,7 +309,15 @@ describe('the tier pin is for boost-to-load submits only', () => {
   });
 });
 
-function price({ tier = 'free', boost = false }: { tier?: string; boost?: boolean } = {}) {
+function price({
+  tier = 'free',
+  boost = false,
+  tips = {},
+}: {
+  tier?: string;
+  boost?: boolean;
+  tips?: { civitaiTip?: number; creatorTip?: number };
+} = {}) {
   return whatIfFromGraph({
     input: {
       workflow: 'txt2img',
@@ -332,6 +343,7 @@ function price({ tier = 'free', boost = false }: { tier?: string; boost?: boolea
     experimental: false,
     acceptBoostRequired: true,
     downloadPriority: boost ? 'high' : undefined,
+    ...tips,
   } as never);
 }
 
@@ -356,5 +368,14 @@ describe('whatIfFromGraph — the price the generator shows', () => {
 
   it('says nothing for a member', async () => {
     await expect(price({ tier: 'bronze' })).resolves.not.toHaveProperty('boostRequired');
+  });
+
+  it('prices the same tips the submit sends', async () => {
+    const tips = { civitaiTip: 0.1, creatorTip: 0.25 };
+    await price({ tier: 'bronze', tips });
+    await submit({ tier: 'bronze', tips });
+    const priced = whatIfs()[0][0].body.tips;
+    expect(priced).toEqual({ civitai: 0.1, creators: 0.25 });
+    expect(submittedBody().tips).toEqual(priced);
   });
 });

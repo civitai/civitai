@@ -14,8 +14,9 @@ import {
   throwBadRequestError,
   throwConflictError,
   throwNotFoundError,
-  throwRateLimitError,
 } from '~/server/utils/errorHandling';
+import { throwRollingUsageLimited } from '~/server/utils/rate-limit-error';
+import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import { PaymentProvider, RedeemableCodeType } from '~/shared/utils/prisma/enums';
 
 export {
@@ -77,22 +78,33 @@ export async function mintSupportMembershipCode({
   });
   if (!target || target.deletedAt) throw throwNotFoundError(`No live user with id ${forUserId}.`);
 
+  // Outside the lock, so a slow config read never holds it.
+  const { limit: dailyLimit } = await resolveUsageLimit('moderation.membership-codes', undefined);
+
   return dbWrite.$transaction(async (tx) => {
     // Serialises one moderator's mints so two concurrent requests cannot both pass the cap.
     // Both arguments int4: Prisma binds a JS number as int8, and there is no (int4, int8) overload.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(${MINT_LOCK_CLASS}::int, ${moderatorId}::int)`;
 
-    const minted = await tx.modActivity.count({
-      where: {
-        userId: moderatorId,
-        activity: { startsWith: ACTIVITY_PREFIX },
-        createdAt: { gt: dayjs().subtract(24, 'hour').toDate() },
-      },
-    });
-    if (minted >= limits.dailyPerModerator)
-      throw throwRateLimitError(
-        `Daily limit of ${limits.dailyPerModerator} membership codes per moderator reached.`
-      );
+    const inWindow = {
+      userId: moderatorId,
+      activity: { startsWith: ACTIVITY_PREFIX },
+      createdAt: { gt: dayjs().subtract(24, 'hour').toDate() },
+    };
+    const minted = await tx.modActivity.count({ where: inWindow });
+    if (minted >= dailyLimit) {
+      const oldest = await tx.modActivity.findFirst({
+        where: inWindow,
+        orderBy: { createdAt: 'asc' },
+        select: { createdAt: true },
+      });
+      throwRollingUsageLimited('moderation.membership-codes', {
+        limit: dailyLimit,
+        used: minted,
+        oldestAt: oldest?.createdAt ?? undefined,
+        message: `Daily limit of ${dailyLimit} membership codes per moderator reached.`,
+      });
+    }
 
     const code = generateRedeemCode('MB');
     // UTC: a local-time day add drifts by an hour across a DST change.

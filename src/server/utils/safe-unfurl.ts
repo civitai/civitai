@@ -1,5 +1,5 @@
 import { unfurl } from 'unfurl.js';
-import { safeFetch } from '~/server/utils/safe-fetch';
+import { safeFetch } from '@civitai/shared/safe-fetch';
 
 /**
  * Link previews for chat. unfurl.js fetches the page and then any oEmbed document the

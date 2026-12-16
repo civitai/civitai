@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * `assertSafeMediaUrls` (training.service) reconciled onto the canonical lexical SSRF guard
- * `isPublicHttpsUrl` (`~/server/utils/ssrf-hostname`), replacing a LOCAL `PRIVATE_HOST_PATTERNS`
+ * `isPublicHttpsUrl` (`@civitai/shared/ssrf-hostname`), replacing a LOCAL `PRIVATE_HOST_PATTERNS`
  * array that had drifted weaker than it.
  *
  * 🔴 WHAT THIS PINS, and what it deliberately does NOT claim. The drift was MEASURED against

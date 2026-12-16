@@ -14,6 +14,7 @@ import { IconHistory, IconShieldCheck, IconShieldHalfFilled } from '@tabler/icon
 import type { ReactNode } from 'react';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import ModelChangeHistoryModal from '~/components/Model/ModelVersions/ModelChangeHistoryModal';
+import { getUnpublishReason } from '~/server/common/moderation-helpers';
 import { getBrowsingLevelLabel } from '~/shared/constants/browsingLevel.constants';
 import { getModelVersionFlagLabels } from '~/shared/constants/model-version-flags.constants';
 import { formatDate } from '~/utils/date-helpers';
@@ -324,7 +325,10 @@ export function ModelModerationCard({
                             .map((rule) => rule.subject ?? `rule ${rule.id}`)
                             .join(', ')}`
                         : data.unpublishedReason
-                        ? ` — ${data.unpublishedReason}`
+                        ? ` — ${
+                            getUnpublishReason(data.unpublishedReason)?.optionLabel ??
+                            data.unpublishedReason
+                          }`
                         : ''}
                     </Text>
                   )}

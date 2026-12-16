@@ -1,4 +1,4 @@
-import { resolveAppsPageAccess } from '~/components/Apps/resolveAppsPageAccess';
+import { resolveStorePageGate } from '~/components/Apps/resolveStorePageGate';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 
 /**
@@ -16,8 +16,12 @@ type Props = { rateLimited?: boolean };
 export const getServerSideProps = createServerSideProps<Props>({
   useSession: true,
   resolver: async ({ ctx, session, features }) => {
-    const access = resolveAppsPageAccess({ features });
-    if ('notFound' in access) return { notFound: true };
+    const access = resolveStorePageGate({
+      features,
+      user: session?.user,
+      resolvedUrl: ctx.resolvedUrl,
+    });
+    if (!('props' in access)) return access;
 
     const { checkAppVisitRateLimit } = await import('~/server/utils/app-visit-rate-limit');
     const limit = await checkAppVisitRateLimit({

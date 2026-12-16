@@ -208,7 +208,7 @@ func loadZodGolden(t *testing.T) zodGolden {
 func TestPortPageAnswersTheAppsZodError(t *testing.T) {
 	answered, handedBack := 0, 0
 	for _, c := range loadZodGolden(t).Cases {
-		m, err := trpc.DecodeEnvelope([]byte(c.Input))
+		m, err := trpc.DecodeEnvelope([]byte(c.Input), trpc.DecodeOptions{})
 		if err != nil {
 			t.Fatalf("%s: decode: %v", c.Name, err)
 		}

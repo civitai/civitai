@@ -233,8 +233,28 @@ describe('createHeadlessPost', () => {
     });
     expect(h.deletePost).not.toHaveBeenCalled();
     expect(h.submitGallery).toHaveBeenCalledWith(
-      expect.objectContaining({ placerId: USER_ID, imageId: 1, free: true, teamWaiver: false })
+      expect.objectContaining({
+        placerId: USER_ID,
+        viewer: ctx,
+        imageId: 1,
+        free: true,
+        teamWaiver: false,
+      })
     );
+  });
+
+  it('keeps the post and says why when the host is not an image the poster can see', async () => {
+    h.submitGallery.mockRejectedValue(
+      new TRPCError({ code: 'NOT_FOUND', message: 'remix gallery: that image no longer exists' })
+    );
+
+    const result = await post({
+      remixGallery: { hostImageId: HOST_IMAGE_ID, method: 'paid', expectedPrice: 250 },
+    } as never);
+
+    expect(result.postId).toBe(POST_ID);
+    expect(result.gallery).toEqual({ submitted: false, reason: 'That image no longer exists' });
+    expect(h.deletePost).not.toHaveBeenCalled();
   });
 
   it('forwards the price a paid submission was shown, so a changed price is refused', async () => {

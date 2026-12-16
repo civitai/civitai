@@ -145,7 +145,8 @@
     },
     "requireAuth": false,
     "usageControl": "Download",
-    "baseModel": "SDXL 1.0"
+    "baseModel": "SDXL 1.0",
+    "flags": 0
   },
   "file-version:a gated version of a taken-down model": {
     "id": 5921,
@@ -169,7 +170,8 @@
     },
     "requireAuth": true,
     "usageControl": "ExternalGeneration",
-    "baseModel": "Flux.2 Klein 9B"
+    "baseModel": "Flux.2 Klein 9B",
+    "flags": 128
   },
   "file-version:a missing version": null,
   "file-version:a published version": {
@@ -196,7 +198,8 @@
     },
     "requireAuth": false,
     "usageControl": "Download",
-    "baseModel": "SDXL 1.0"
+    "baseModel": "SDXL 1.0",
+    "flags": 0
   },
   "file-version:an orphaned version (its model is gone)": null,
   "keyvalue:array": {

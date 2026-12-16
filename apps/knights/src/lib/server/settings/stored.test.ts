@@ -8,12 +8,16 @@ describe('createStoredSettingsSource', () => {
       JSON.stringify({
         enabled: true,
         yesNoShare: 0,
-        game: { shopDisabled: true, yesNoStretch: 3 },
+        game: { shopDisabled: true, hiddenCheckRate: 0.1 },
       })
     );
     const source = createStoredSettingsSource({ read, ttlMs: 30_000, now: () => clock });
 
-    expect(await source.load()).toEqual({ yesNoShare: 0, shopDisabled: true, yesNoStretch: 3 });
+    expect(await source.load()).toEqual({
+      yesNoShare: 0,
+      shopDisabled: true,
+      hiddenCheckRate: 0.1,
+    });
     clock = 29_000;
     await source.load();
     expect(read).toHaveBeenCalledTimes(1);
@@ -33,7 +37,7 @@ describe('createStoredSettingsSource', () => {
     expect(await absent.load()).toEqual({});
   });
 
-  it('is empty when nothing is saved, so every reader stays on the environment', async () => {
+  it('is empty when nothing is saved, so every reader uses its default', async () => {
     const source = createStoredSettingsSource({ read: async () => null });
     expect(await source.load()).toEqual({});
   });
@@ -72,7 +76,7 @@ describe('createStoredSettingsSource', () => {
   });
 
   it('shares one read between concurrent loads', async () => {
-    const read = vi.fn(async () => JSON.stringify({ game: { yesNoStretch: 2 } }));
+    const read = vi.fn(async () => JSON.stringify({ game: { shopDisabled: true } }));
     const source = createStoredSettingsSource({ read });
     await Promise.all([source.load(), source.load(), source.load()]);
     expect(read).toHaveBeenCalledTimes(1);

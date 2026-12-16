@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import {
   songScanLevel,
   TRACK_LYRICS_ENTITY_TYPE,
@@ -40,6 +41,65 @@ export async function songLevel(song: { id: number; userId: number }) {
   ]);
 
   return songScanLevel(song, verdicts ?? [], track?.coverImage);
+}
+
+/**
+ * Marks songs whose title differs from `scannedTitle` as scanned with it and returns them: the
+ * caller scans exactly those. The marker, not the text scan's contentHash dedupe, is what stops
+ * a resend on the XGuard and shadow paths. `onlyPublished` claims only songs whose post is
+ * public (or scheduled), checked in the same UPDATE.
+ */
+export async function claimSongTitleScans(
+  imageIds: number[],
+  { onlyPublished = false }: { onlyPublished?: boolean } = {}
+) {
+  if (!imageIds.length) return [];
+  const published = onlyPublished
+    ? Prisma.sql`AND EXISTS (SELECT 1 FROM "Post" p WHERE p.id = "Image"."postId" AND p."publishedAt" IS NOT NULL)`
+    : Prisma.empty;
+  return dbWrite.$queryRaw<{ id: number; title: string | null }[]>`
+    UPDATE "Image"
+    SET "metadata" = CASE WHEN COALESCE("metadata", '{}'::jsonb) ? 'title'
+      THEN COALESCE("metadata", '{}'::jsonb) || jsonb_build_object('scannedTitle', "metadata"->'title')
+      ELSE COALESCE("metadata", '{}'::jsonb) - 'scannedTitle' END
+    WHERE id = ANY(${imageIds}::int[]) AND type = 'audio'
+      AND ("metadata"->>'title') IS DISTINCT FROM ("metadata"->>'scannedTitle')
+      ${published}
+    RETURNING id, "metadata"->>'title' AS title
+  `;
+}
+
+/** Gives back a claim whose scan was never sent, unless a later claim replaced it. */
+async function releaseSongTitleScan(imageId: number, title: string | null) {
+  await dbWrite.$executeRaw`
+    UPDATE "Image" SET "metadata" = "metadata" - 'scannedTitle'
+    WHERE id = ${imageId} AND ("metadata"->>'scannedTitle') IS NOT DISTINCT FROM ${title}
+  `;
+}
+
+/**
+ * Runs `submit`, the scan of a song whose title `claim` holds. A submit that throws wrote no pending
+ * scan for the retry job, so the claim is given back for the next save or publish; the error is
+ * rethrown for the caller to log.
+ */
+export async function submitClaimedTitleScan<T>(
+  claim: { id: number; title: string | null } | undefined,
+  submit: () => Promise<T>
+) {
+  try {
+    return await submit();
+  } catch (error) {
+    if (claim)
+      await releaseSongTitleScan(claim.id, claim.title).catch((releaseError: Error) =>
+        logToAxiom({
+          name: 'song-title-scan',
+          type: 'error',
+          message: releaseError.message,
+          payload: { songId: claim.id },
+        })
+      );
+    throw error;
+  }
 }
 
 /** Reads before giving up on a level another writer keeps moving: a race, not a loop. */
@@ -139,22 +199,28 @@ export function setSongReRater(next: SongReRater) {
   globalThis.__civitaiSongReRater = next;
 }
 
+/** Re-rates a song through the registered re-rater, logging rather than throwing. `source` names the
+ *  caller in the log. */
+export async function rerateSongSafely(songId: number, source: string) {
+  try {
+    const rerate = globalThis.__civitaiSongReRater;
+    if (!rerate) throw new Error('song re-rater not registered');
+    await rerate(songId);
+  } catch (error) {
+    logToAxiom({
+      name: 'song-rating',
+      type: 'error',
+      message: (error as Error).message,
+      payload: { songId, source },
+    });
+  }
+}
+
 /** Re-rates the song whose own cover this image is, after the image's level changed. Never throws. */
 export async function rerateSongOfRatedCover(coverId: number) {
   try {
     const songId = await songOfCover(coverId);
-    if (songId === null) return;
-    const rerate = globalThis.__civitaiSongReRater;
-    if (!rerate) {
-      logToAxiom({
-        name: 'song-rating',
-        type: 'error',
-        message: 'song re-rater not registered',
-        payload: { songId },
-      });
-      return;
-    }
-    await rerate(songId);
+    if (songId !== null) await rerateSongSafely(songId, 'cover');
   } catch (error) {
     logToAxiom({
       name: 'song-rating',

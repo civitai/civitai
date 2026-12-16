@@ -1,4 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
+import { PRE_CUTOFF_VOID_REASON } from '@civitai/shared/scan-label-void';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -182,6 +183,79 @@ describe('recordScanLabelFlag', () => {
     expect(await flags()).toHaveLength(2);
   });
 
+  describe('on an item a void closed', () => {
+    const voidAs = (reason: string) =>
+      holder.db.query(
+        `UPDATE "ScanLabelItem" SET status = 'void', "voidReason" = $1, votes = 2, "blockVotes" = 1`,
+        [reason]
+      );
+    const row = async () =>
+      (
+        await holder.db.query<{
+          status: string;
+          voidReason: string | null;
+          firstFlaggedAt: Date;
+          votes: number;
+          blockVotes: number;
+        }>(
+          `SELECT status, "voidReason", "firstFlaggedAt", votes, "blockVotes" FROM "ScanLabelItem"`
+        )
+      ).rows[0];
+
+    it('reopens a pre-cutoff void as new on a new flag, votes kept', async () => {
+      await flag();
+      await voidAs(PRE_CUTOFF_VOID_REASON);
+      // Ahead of now, so the flag's own time is the later one.
+      const ahead = new Date(Date.now() + 30 * 86_400_000);
+
+      await flag({ workflowId: 'wf-2', flaggedAt: ahead });
+
+      expect(await row()).toEqual({
+        status: 'open',
+        voidReason: null,
+        firstFlaggedAt: ahead,
+        votes: 2,
+        blockVotes: 1,
+      });
+      expect(await flags()).toHaveLength(2);
+    });
+
+    it('reopens it no earlier than now on a late workflow dated before the cutoff', async () => {
+      await flag();
+      await voidAs(PRE_CUTOFF_VOID_REASON);
+      const start = Date.now();
+
+      await flag({ workflowId: 'wf-late', flaggedAt: new Date('2026-11-01T00:00:00Z') });
+
+      const reopened = await row();
+      expect(reopened).toMatchObject({ status: 'open', voidReason: null });
+      expect(reopened.firstFlaggedAt.getTime()).toBeGreaterThanOrEqual(start - 1000);
+    });
+
+    it('does not reopen it on a redelivered flag', async () => {
+      await flag();
+      await voidAs(PRE_CUTOFF_VOID_REASON);
+
+      await flag();
+
+      expect(await row()).toMatchObject({ status: 'void', voidReason: PRE_CUTOFF_VOID_REASON });
+    });
+
+    it.each(['csam-hold', 'blocked-elsewhere'])('does not reopen a %s void', async (reason) => {
+      await flag();
+      await voidAs(reason);
+
+      await flag({ workflowId: 'wf-2', flaggedAt: new Date('2026-12-20T00:00:00Z') });
+
+      expect(await row()).toMatchObject({
+        status: 'void',
+        voidReason: reason,
+        firstFlaggedAt: new Date('2026-10-13T12:00:00Z'),
+      });
+      expect(await flags()).toHaveLength(2);
+    });
+  });
+
   it('leaves a control-lane item in its lane', async () => {
     await holder.db.exec(
       `INSERT INTO "ScanLabelItem" ("imageId", lane, "firstFlaggedAt") VALUES (${IMAGE}, 'control', now())`
@@ -304,7 +378,7 @@ describe('recordScanLabelFlag', () => {
 
       await flag({ imageId: 101, workflowId: 'wf-101' });
 
-      expect(ops.map((o) => o.via)).toEqual(['tx', 'tx']);
+      expect(ops.every((o) => o.via === 'tx')).toBe(true);
       expect(ops[0].sql).toContain('pg_advisory_xact_lock(?::int, "postId")');
       expect(ops[0].values).toEqual([0x5c1a0001, 101]);
       expect(ops[1].sql).toContain('INSERT INTO "ScanLabelItem"');

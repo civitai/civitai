@@ -637,9 +637,9 @@
   </button>
 
   <!-- Below lg the actions float over a long pair list instead of waiting at its end. Embedded, they
-       clear the host's sticky footer (`--footer-height`); standalone the var is unset and adds 0. -->
+       clear the host's bottom chrome (`--training-studio-bottom-inset`); standalone it is unset and adds 0. -->
   <div
-    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--footer-height,0px)+var(--safe-area-inset-bottom-unpaid,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
+    class="flex items-center justify-between gap-3 border-t border-dark-4 pt-5 max-lg:sticky max-lg:bottom-[calc(0.75rem+var(--training-studio-bottom-inset,0px))] max-lg:z-20 max-lg:rounded-xl max-lg:border max-lg:bg-dark-6 max-lg:p-3 max-lg:shadow-lg"
   >
     <civitai-button variant="outline" onclick={onBack}>
       <span slot="left"><IconArrowLeft size={15} stroke={2} /></span>Back

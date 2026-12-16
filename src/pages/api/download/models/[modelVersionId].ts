@@ -8,16 +8,22 @@ import {
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
-import { REDIS_SYS_KEYS } from '~/server/redis/client';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { getFileForModelVersion } from '~/server/services/file.service';
+import { downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import { bustUserDownloadsCache } from '~/server/services/user.service';
-import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
+import { PublicEndpoint, sendRestRateLimited } from '~/server/utils/endpoint-helpers';
+import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
+import { usageLimitMeta } from '~/server/utils/rate-limit-error';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { createLimiter } from '~/server/utils/rate-limiting';
 import { countsTowardDownloadLimit } from '~/server/utils/download-repeats';
-import { getDownloadBlocklistValue } from '~/server/services/download-blocklist.service';
+import {
+  getDownloadBlocklistValue,
+  isUserDownloadBlocklisted,
+} from '~/server/services/download-blocklist.service';
 import { takeProviderToken } from '~/server/services/provider-download/provider-token';
-import { getTrustedClientIp, parseIpBlocklist, parseUserBlocklist } from '~/server/utils/client-ip';
+import { getTrustedClientIp, parseIpBlocklist } from '~/server/utils/client-ip';
 import { fetchDownloadCount } from '~/server/utils/download-count';
 import {
   isRequestFromBrowser,
@@ -45,14 +51,18 @@ const schema = z.object({
   fp: z.string().max(64).optional(),
   quantType: z.string().max(64).optional(),
   fileId: z.preprocess((val) => (val ? Number(val) : undefined), z.number().optional()),
+  // A shared quant of this version.
+  quantId: z.preprocess((val) => (val ? Number(val) : undefined), z.number().int().optional()),
 });
 
+const DOWNLOAD_WINDOW_SECONDS = 24 * 60 * 60;
 const downloadLimiter = createLimiter({
-  counterKey: REDIS_SYS_KEYS.DOWNLOAD.COUNT,
-  limitKey: REDIS_SYS_KEYS.DOWNLOAD.LIMITS,
+  counterKey: REDIS_KEYS.DOWNLOAD.COUNT,
   // Extracted to ~/server/utils/download-count so the key-shape validation that
   // makes this query safe to build has a test of its own.
   fetchCount: fetchDownloadCount,
+  // Counters lapse while the limit is off, so the first read after it is enabled seeds the count.
+  fetchOnUnknown: true,
 });
 
 /**
@@ -86,13 +96,18 @@ function logSchemaRejection(error: z.ZodError, repaired: boolean) {
 
 type GateArgs = Omit<
   Parameters<typeof getFileForModelVersion>[0],
-  'user' | 'direct' | 'attribution' | 'redCapable'
+  'user' | 'direct' | 'attribution' | 'redCapable' | 'showSfwFace'
 >;
 type FileResult = Awaited<ReturnType<typeof getFileForModelVersion>>;
 /** `getFileForModelVersion` with this request's caller and host already applied. */
 export type DownloadGate = (args: GateArgs) => Promise<FileResult>;
 /** The file to serve, or the refusal, and the version the browser redirects name. */
-export type PickedFile = { fileResult: FileResult; modelVersionId?: number };
+export type PickedFile = {
+  fileResult: FileResult;
+  modelVersionId?: number;
+  /** Set for a shared quant: `fileResult` is its source file's, with the quant's URL when served. */
+  quant?: 'served' | 'expired' | 'unknown';
+};
 /** Chooses and serves the file for a caller holding a per-provider download token. */
 export type ProviderPick = (args: {
   req: NextApiRequest;
@@ -132,6 +147,10 @@ function parseVersionRequest(req: NextApiRequest, repaired: boolean): DownloadRe
       return serveProviderDownload({ req, res, provider, modelVersionId, fileId, selectors });
     },
     async pick(gate) {
+      if (input.quantId) {
+        const { pickQuantDownload } = await import('~/server/services/quant-share.service');
+        return pickQuantDownload({ quantId: input.quantId, modelVersionId, gate });
+      }
       const fileResult = await gate(input);
       // Skipped when fileId is used — we already found the exact file.
       if (fileResult.status === 'success' && !input.fileId) {
@@ -217,7 +236,10 @@ export function createModelDownloadHandler(
             '~/server/services/provider-download/provider-download.service'
           );
           const authorized = await authorizeProviderToken(providerToken.token);
-          if (!authorized.ok) return res.status(authorized.status).json(authorized.body);
+          if (!authorized.ok)
+            return authorized.body.rateLimit
+              ? sendRestRateLimited(res, authorized.body.error, authorized.body.rateLimit)
+              : res.status(authorized.status).json(authorized.body);
           const request = parseRequest(req, repaired);
           if (!request.ok) return refuseRequest(request);
           const served = await request.providerPick({ req, res, provider: authorized.provider });
@@ -236,12 +258,8 @@ export function createModelDownloadHandler(
         });
         if (credential.refuse) return res.status(403).json(DOWNLOAD_SCOPE_REFUSED);
         const user = credential.effectiveUser;
-        if (!!user) {
-          const userBlacklist = parseUserBlocklist(
-            await getDownloadBlocklistValue('user-blacklist')
-          );
-          if (userBlacklist.includes(user.id.toString())) return errorResponse(403, 'Forbidden');
-        }
+        if (!!user && (await isUserDownloadBlocklisted(user.id)))
+          return errorResponse(403, 'Forbidden');
 
         // Check if user has a concerning number of downloads
         //
@@ -260,26 +278,36 @@ export function createModelDownloadHandler(
         // of whom did anything the limit was aimed at. The people it lands on are
         // exactly the ones who reached us without edge transit.
         //
-        // The COUPLING is the point. `hasExceededLimit` reads a bucket's
-        // threshold out of a redis hash, and the two cases are symmetric: a
-        // bucket whose threshold is unset is counted but not enforced, and a
-        // bucket whose threshold is set shares one counter across every
-        // non-edge-attested anonymous caller. Neither is a property of this
-        // file — the hash decides which one applies, so this code is correct
-        // under both and the design question is unaffected by which holds.
-        //
-        // Before setting a threshold for the anonymous bucket, give this surface
-        // a key that does not collapse, or scope the limit to edge-attested
-        // requests.
-        const isAuthed = !!user;
+        // So the limit, `downloads.daily` in the usage-limit registry, refuses
+        // a signed-in caller only: an anonymous download is counted, never
+        // refused. Before limiting anonymous downloads, give this surface a key
+        // that does not collapse, or scope the limit to edge-attested requests.
         const userKey = user?.id?.toString() ?? ip;
         if (!userKey) return errorResponse(403, 'Forbidden');
-        const fallbackKey = isAuthed ? 'authed' : 'anon';
-        if (await downloadLimiter.hasExceededLimit(userKey, fallbackKey)) {
-          return errorResponse(
-            429,
-            `We've noticed an unusual amount of downloading from your account. Contact support@civitai.com or come back later.`
-          );
+        // While the limit does not apply, nothing is counted either.
+        const downloads = await resolveUsageLimit('downloads.daily', user);
+        if (user && downloads.applies) {
+          const count = await downloadLimiter.getCount(userKey);
+          if (count !== undefined && count > downloads.limit) {
+            // The whole window: the counter is re-seeded from the last 24 hours' downloads each
+            // hour, so its own expiry would send the caller back into another refusal.
+            const rateLimit = usageLimitMeta('downloads.daily', DOWNLOAD_WINDOW_SECONDS, {
+              limit: downloads.limit,
+              used: count,
+              windowSeconds: DOWNLOAD_WINDOW_SECONDS,
+            });
+            if (!isBrowser)
+              return sendRestRateLimited(
+                res,
+                `We've noticed an unusual amount of downloading from your account. Contact support@civitai.com or come back later.`,
+                rateLimit
+              );
+            res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
+            return errorResponse(
+              429,
+              `We've noticed an unusual amount of downloading from your account. Contact support@civitai.com or come back later.`
+            );
+          }
         }
 
         const request = parseRequest(req, repaired);
@@ -298,8 +326,23 @@ export function createModelDownloadHandler(
             direct,
             attribution: { caller: 'download-route', actor: resolveActorFor(user) },
             redCapable: isRedCapableHost(req.headers.host),
+            showSfwFace: downloadNameShowsSfwFace(req),
           });
-        const { fileResult, modelVersionId } = await request.pick(gate, user);
+        const { fileResult, modelVersionId, quant } = await request.pick(gate, user);
+        if (quant === 'expired') {
+          res.setHeader('Cache-Control', 'private, no-store');
+          return errorResponse(
+            410,
+            'This quantized copy has expired. It can be re-created in Quant Studio.'
+          );
+        }
+        if (quant === 'unknown') {
+          res.setHeader('Cache-Control', 'private, no-store');
+          return errorResponse(
+            503,
+            'This quantized copy is unavailable right now. Try again soon.'
+          );
+        }
 
         if (fileResult.status === 'not-found') return errorResponse(404, 'File not found');
         if (fileResult.status === 'resolve-failed') {
@@ -324,6 +367,8 @@ export function createModelDownloadHandler(
         }
         if (fileResult.status === 'archived')
           return errorResponse(410, 'Model archived, not available for download');
+        if (fileResult.status === 'data-removed')
+          return errorResponse(410, 'Training data removed after 30 days');
         if (fileResult.status === 'early-access') {
           if (!isBrowser)
             return res.status(403).json({
@@ -369,7 +414,7 @@ export function createModelDownloadHandler(
 
         // Track download
         try {
-          if (!fileResult.isDownloadable) {
+          if (!fileResult.isDownloadable && !fileResult.grantedDownload) {
             throw new Error(
               'File not downloadable. Either a moderator or the resource owner disabled downloads for this version'
             );
@@ -381,7 +426,8 @@ export function createModelDownloadHandler(
           // fetches the file minutes after upload, which was landing a Download event and leaving every
           // draft showing 1 download before it went live.
           const tracker = new Tracker(req, res, session);
-          if (fileResult.published && countsAsPublicDownload(user))
+          // A quant download is not a download of its source file.
+          if (!quant && fileResult.published && countsAsPublicDownload(user))
             await tracker.modelVersionEvent({
               type: 'Download',
               modelId: fileResult.modelId,
@@ -393,7 +439,7 @@ export function createModelDownloadHandler(
             });
 
           // Bust the downloads cache so the user sees their download immediately
-          if (user?.id) {
+          if (user?.id && !quant) {
             bustUserDownloadsCache(user.id).catch(() => {
               // ignore
             });
@@ -401,7 +447,7 @@ export function createModelDownloadHandler(
 
           // Increment download count for user. A resume re-enters here for the same file, so only the
           // first request for a file and repeats past the free allowance count.
-          if (await countsTowardDownloadLimit(userKey, fileResult.fileId))
+          if (downloads.applies && (await countsTowardDownloadLimit(userKey, fileResult.fileId)))
             await downloadLimiter.increment(userKey);
         } catch (error) {
           // Don't return error to user

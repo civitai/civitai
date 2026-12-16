@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   moderationActionEmail,
-  SUPPORT_URL,
   type ModerationActionEmailData,
   type ModerationActionKind,
 } from '~/server/email/templates/moderation/moderationAction.email';
@@ -10,6 +9,11 @@ import { sendEmail } from '~/server/email/client';
 vi.mock('~/server/email/client', () => ({ sendEmail: vi.fn() }));
 
 const mockSendEmail = vi.mocked(sendEmail);
+
+const SUPPORT_PAGE = 'https://civitai.com/support';
+const SUPPORT_MAILBOX_HREF = 'mailto:support@civitai.com';
+const OLD_SUPPORT_HOST = 'support.civitai.com';
+const hrefs = (html: string) => [...html.matchAll(/href="([^"]*)"/g)].map((m) => m[1]);
 
 const cases: Array<{
   kind: ModerationActionKind;
@@ -55,10 +59,7 @@ const cases: Array<{
   },
 ];
 
-const baseData = (
-  kind: ModerationActionKind,
-  reason?: string
-): ModerationActionEmailData => ({
+const baseData = (kind: ModerationActionKind, reason?: string): ModerationActionEmailData => ({
   to: 'user@example.com',
   username: 'TestUser',
   kind,
@@ -93,24 +94,31 @@ describe('moderationActionEmail', () => {
     }
   );
 
-  it.each(cases)(
-    'omits reason block when reason absent for $kind',
-    ({ kind }) => {
-      const html = moderationActionEmail.getHtml(baseData(kind));
-      expect(html).not.toContain('Reason:');
-    }
-  );
+  it.each(cases)('omits reason block when reason absent for $kind', ({ kind }) => {
+    const html = moderationActionEmail.getHtml(baseData(kind));
+    expect(html).not.toContain('Reason:');
+  });
 
   it.each(cases)(
-    'renders Contact Support button only for negative kinds ($kind)',
+    'links Contact Support to the site support page only for negative kinds ($kind)',
     ({ kind, positive }) => {
-      const html = moderationActionEmail.getHtml(baseData(kind));
+      const data = baseData(kind);
+      const html = moderationActionEmail.getHtml(data);
+      const text = moderationActionEmail.getText(data);
+      expect(html).not.toContain(OLD_SUPPORT_HOST);
+      expect(text).not.toContain(OLD_SUPPORT_HOST);
       if (positive) {
-        expect(html).not.toContain(SUPPORT_URL);
+        expect(hrefs(html)).not.toContain(SUPPORT_PAGE);
         expect(html).not.toContain('Contact Support');
+      } else if (kind === 'account-banned') {
+        // A signed-in banned user gets the ban screen on every site page, so /support is no use.
+        expect(hrefs(html)).toContain(SUPPORT_MAILBOX_HREF);
+        expect(hrefs(html)).not.toContain(SUPPORT_PAGE);
+        expect(text).toContain(`Contact Support: ${SUPPORT_MAILBOX_HREF}`);
       } else {
-        expect(html).toContain(SUPPORT_URL);
+        expect(hrefs(html)).toContain(SUPPORT_PAGE);
         expect(html).toContain('Contact Support');
+        expect(text).toContain(`Contact Support: ${SUPPORT_PAGE}`);
       }
     }
   );
@@ -127,7 +135,7 @@ describe('moderationActionEmail', () => {
       ctaUrl: 'https://civitai.com/appeal/123',
     });
     expect(html).toContain('https://civitai.com/appeal/123');
-    expect(html).not.toContain(SUPPORT_URL);
+    expect(hrefs(html)).not.toContain(SUPPORT_PAGE);
   });
 
   it.each(['appeal-approved', 'appeal-rejected'] as const)(

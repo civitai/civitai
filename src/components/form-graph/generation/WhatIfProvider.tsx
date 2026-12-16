@@ -28,7 +28,12 @@ import { applyWhatIfFingerprints } from '~/shared/generation/whatif-fingerprints
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
 import { defaultWorkflowCost } from '~/shared/orchestrator/workflow-data';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useTipStore } from '~/store/tip.store';
+import type { SelectedResources } from '~/components/Generate/paid-access-gate';
+import { generationTipRates, hasTipEligibleSelection } from './creator-tip';
 import type { GenerationStore } from './store';
+import { WHAT_IF_CONTENT_DEFAULTS, WHAT_IF_CONTENT_KEYS } from '~/shared/generation/whatif-content';
 
 const fieldLabel = (key: string) =>
   key
@@ -66,27 +71,11 @@ export function getMissingField(
   return first ? { key: first[0], message: `${fieldLabel(first[0])} is invalid.` } : null;
 }
 
-/** Fields whose content never affects cost — placeholdered for estimation. */
-const CONTENT_PLACEHOLDERS = {
-  prompt: 'cost estimation',
-  musicDescription: 'cost estimation',
-  lyrics: 'cost estimation',
-};
-const CONTENT_KEYS = ['prompt', 'negativePrompt', 'musicDescription', 'lyrics', 'styleReferences'];
-
-export function useWhatIfFromStore({
-  store,
-  ext,
-  enabled = true,
-}: {
-  store: GenerationStore;
-  ext: GenerationCtx;
-  enabled?: boolean;
-}) {
-  const currentUser = useCurrentUser();
-  const { isLoading: resourcesLoading } = useResourceDataContext();
-  const imagesPending = useImagesUploadingOrVerifying();
-
+/**
+ * The estimation parse, re-run when a cost-relevant slice of the store changes. `revision`
+ * bumps with each such change.
+ */
+export function useEstimationParse(store: GenerationStore, ext: GenerationCtx) {
   // Re-render only when a cost-relevant slice of state changes
   const [revision, incrementRevision] = useReducer((r: number) => r + 1, 0);
   const prevRelevantRef = useRef<Record<string, unknown> | null>(null);
@@ -98,6 +87,9 @@ export function useWhatIfFromStore({
         store.getComputedKeys()
       );
     prevRelevantRef.current = buildRelevant();
+    // Children's mount effects (remix, deep link, model write-back) write the store before this
+    // subscribes, so the first render may have parsed state that is already stale.
+    incrementRevision();
     return store.subscribe(() => {
       const relevant = buildRelevant();
       if (!isEqual(relevant, prevRelevantRef.current)) {
@@ -115,25 +107,57 @@ export function useWhatIfFromStore({
     revision;
     const state = store.getSnapshot().state as Record<string, unknown>;
     const raw: Record<string, unknown> = { ...state };
-    for (const [key, placeholder] of Object.entries(CONTENT_PLACEHOLDERS)) {
+    for (const [key, placeholder] of Object.entries(WHAT_IF_CONTENT_DEFAULTS)) {
       if (!raw[key]) raw[key] = placeholder;
     }
     return generationHub.parse(reconcileSelectors(raw).raw, ext);
   }, [revision, store, ext]);
 
+  return { revision, parseResult };
+}
+
+export function useWhatIfFromStore({
+  store,
+  ext,
+  enabled = true,
+}: {
+  store: GenerationStore;
+  ext: GenerationCtx;
+  enabled?: boolean;
+}) {
+  const currentUser = useCurrentUser();
+  const features = useFeatureFlags();
+  const { creatorTip, civitaiTip } = useTipStore();
+  const { isLoading: resourcesLoading, resources: resourceData } = useResourceDataContext();
+  const imagesPending = useImagesUploadingOrVerifying();
+
+  const { revision, parseResult } = useEstimationParse(store, ext);
+
   const canEstimateCost = parseResult.success;
 
   const queryPayload = useMemo(() => {
     if (!parseResult.success) return null;
-    const outputSnapshot = omit(parseResult.data as Record<string, unknown>, CONTENT_KEYS);
+    const outputSnapshot = omit(parseResult.data as Record<string, unknown>, WHAT_IF_CONTENT_KEYS);
     if ('yue2Abc' in outputSnapshot) {
       outputSnapshot.yue2Abc =
         typeof outputSnapshot.yue2Abc === 'string' && outputSnapshot.yue2Abc.trim()
           ? 'provided score'
           : '';
     }
-    return filterSnapshotForSubmit(outputSnapshot, { computedKeys: store.getComputedKeys() });
-  }, [parseResult, store]);
+    const tips = generationTipRates({
+      creatorComp: !!features.creatorComp,
+      hasCreatorTip: hasTipEligibleSelection(
+        store.getSnapshot().state as SelectedResources,
+        resourceData
+      ),
+      creatorTip,
+      civitaiTip,
+    });
+    return {
+      ...filterSnapshotForSubmit(outputSnapshot, { computedKeys: store.getComputedKeys() }),
+      ...tips,
+    };
+  }, [parseResult, store, resourceData, features.creatorComp, creatorTip, civitaiTip]);
 
   const workflow = (store.getSnapshot().state as { workflow?: string }).workflow;
   const isNoSubmit = workflowConfigByKey.get(workflow ?? '')?.noSubmit === true;

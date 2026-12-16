@@ -260,7 +260,7 @@ describe('liveCatalogReadDeps({ listings: true }).loadListingExtras', () => {
         {
           slot: 'cover',
           host: 'any',
-          url: listingCoverUrl({ url: 'covers/own-b2' }, null),
+          url: listingCoverUrl({ url: 'covers/own-b2', type: 'image' }, null),
           nsfwLevel: 2,
           rating: 'pg13',
         },
@@ -286,7 +286,7 @@ describe('liveCatalogReadDeps({ listings: true }).loadListingExtras', () => {
         {
           slot: 'cover',
           host: 'red',
-          url: listingCoverUrl({ url: 'covers/red-e5' }, null),
+          url: listingCoverUrl({ url: 'covers/red-e5', type: 'image' }, null),
           nsfwLevel: 16,
           rating: 'xxx',
         },

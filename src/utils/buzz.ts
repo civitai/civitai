@@ -215,6 +215,21 @@ export const getBuzzTypeDistribution = ({
   return data;
 };
 
+// The account types holding a share of the balance, in gradient order.
+const getActiveBuzzShares = (typeDistribution: BuzzTypeDistribution) =>
+  Object.entries(typeDistribution.pct).filter(([, pct]) => (pct || 0) > 0) as [
+    BuzzSpendType,
+    number
+  ][];
+
+export const getBuzzDistributionEdgeColors = (typeDistribution?: BuzzTypeDistribution) => {
+  const shares = typeDistribution ? getActiveBuzzShares(typeDistribution) : [];
+  if (shares.length === 0) return undefined;
+  const colorOf = (type: BuzzSpendType) =>
+    getCurrencyThemeConfig({ currency: Currency.BUZZ, type }).color;
+  return { top: colorOf(shares[0][0]), bottom: colorOf(shares[shares.length - 1][0]) };
+};
+
 // Create gradient from distribution
 export const createBuzzDistributionGradient = ({
   typeDistribution,
@@ -225,13 +240,13 @@ export const createBuzzDistributionGradient = ({
 }) => {
   if (!typeDistribution) return undefined;
 
-  const entries = Object.entries(typeDistribution.pct).filter(([, pct]) => (pct || 0) > 0);
+  const entries = getActiveBuzzShares(typeDistribution);
   if (entries.length <= 1) {
     if (entries.length === 0) return undefined;
 
     const config = getCurrencyThemeConfig({
       currency: Currency.BUZZ,
-      type: entries[0]?.[0] as BuzzSpendType,
+      type: entries[0][0],
     });
 
     return config.color;
@@ -241,7 +256,7 @@ export const createBuzzDistributionGradient = ({
   const gradientStops = entries.map(([accountType, pct]) => {
     const typeConfig = getCurrencyThemeConfig({
       currency: Currency.BUZZ,
-      type: accountType as BuzzSpendType,
+      type: accountType,
     });
 
     const startPct = currentPct;

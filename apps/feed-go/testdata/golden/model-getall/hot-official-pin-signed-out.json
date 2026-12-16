@@ -761,7 +761,7 @@
       },
       "packed": "3gACpGRhdGGU3gAComlkzROMpHR5cGWqQ2hlY2twb2ludN4AAqJpZM0TiqR0eXBlpExPUkHeAAKiaWTNE5GkdHlwZapDaGVja3BvaW503gAComlkzRPqpHR5cGWqQ2hlY2twb2ludKhjYWNoZWRBdMtCeeyyY3oAAA=="
     },
-    "packed:caches:profile-pictures:v4:1001": {
+    "packed:caches:profile-pictures:v5:1001": {
       "value": {
         "id": 8901,
         "name": null,
@@ -783,7 +783,7 @@
       },
       "packed": "3gAMomlkzSLFpG5hbWXAo3VybNkkMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDA4OTAxqW5zZndMZXZlbAGkaGFzaKhVUFJPRklMRaZ1c2VySWTNA+mpaW5nZXN0aW9up1NjYW5uZWSkdHlwZaVpbWFnZaV3aWR0aM0CAKZoZWlnaHTNAgCobWV0YWRhdGHeAAKld2lkdGjNAgCmaGVpZ2h0zQIAqGNhY2hlZEF01v9qL+gU"
     },
-    "packed:caches:profile-pictures:v4:1002": {
+    "packed:caches:profile-pictures:v5:1002": {
       "value": {
         "userId": 1002,
         "notFound": true,
@@ -1027,6 +1027,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "900|5009"
           },
           {
@@ -1068,6 +1069,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1001,
+            "modelNsfwLevel": 1,
             "cursorId": "800|5004"
           }
         ],
@@ -1116,6 +1118,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "700|5005"
           },
           {
@@ -1153,6 +1156,7 @@
               "tippedAmountCount": 5
             },
             "userId": 1002,
+            "modelNsfwLevel": 1,
             "cursorId": "600|5002"
           }
         ],

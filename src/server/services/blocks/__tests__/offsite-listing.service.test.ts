@@ -1549,14 +1549,13 @@ describe('persistListingAssetImage (scan invariant)', () => {
     expect('skipIngestion' in arg && arg.skipIngestion === true).toBe(false);
     // Sanity: the persisted row carries the byte size the P1 validator reads.
     expect(arg).toMatchObject({ url: persistInput.url, type: 'image', userId: CALLER });
-    // Sanity: the persisted row carries the byte size the P1 validator reads, PLUS
-    // the store's tag for the object those measurements came from — the evidence the
+    // Sanity: the persisted row carries the byte size the P1 validator reads, and — through
+    // createImage's server-owned `storedObjectReading`, never `metadata` — the store's tag for
+    // the object those measurements came from plus its animation reading: the evidence the
     // attach gate re-checks so a row cannot outlive the bytes it describes.
     const bytes = await flatPng(512, 512);
-    expect(arg.metadata).toEqual({
-      size: bytes.byteLength,
-      storedEtag: etagOf(bytes).replaceAll('"', ''),
-    });
+    expect(arg.metadata).toEqual({ size: bytes.byteLength });
+    expect(arg.storedObjectReading).toEqual({ etag: etagOf(bytes), animated: false });
   });
 
   it('binds the owner to the caller even for a different user id', async () => {
@@ -1567,8 +1566,9 @@ describe('persistListingAssetImage (scan invariant)', () => {
   });
 
   /**
-   * A backend that reports no tag records NOTHING rather than a null entry, so the
-   * attach gate reads one representation of "no evidence". The persist itself is
+   * A backend that reports no tag passes a null etag, which records NOTHING rather than a
+   * null entry (`storedObjectEtagMetadata`), so the attach gate reads one representation of
+   * "no evidence". The persist itself is
    * unaffected — an unverifiable row is still a perfectly good row.
    */
   it('records no tag at all when the store returns none', async () => {
@@ -1580,6 +1580,7 @@ describe('persistListingAssetImage (scan invariant)', () => {
 
     const arg = mockCreateImage.mock.calls[0][0] as Record<string, unknown>;
     expect(arg.metadata).toEqual({ size: (await flatPng(512, 512)).byteLength });
+    expect(arg.storedObjectReading).toEqual({ etag: null, animated: false });
   });
 });
 

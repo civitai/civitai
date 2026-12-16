@@ -56,25 +56,34 @@ The newer pattern (the “v2 + watcher” cutover, ~v5.0.1871). Counters are a
 **running sum of delta events**.
 
 ```
-events                         ClickHouse (materialized views)                read path
-──────                  ──────────────────────────────────────        ────────────────────
-a tip / view / read ──►  entityMetricEvents_month
-                              │  (every metric is kind='additive')
-                              ▼
-                          entityMetricSum_v3  ──►  entityMetricTotal_v3  ──►  entityMetricDailyAgg_v2 (view)
-                              (sumState)            (refresher, every 1m)             │
-                                                                                       ▼
-                                                                          MetricService (image feed)
-                                                                          (Redis-cached) ──► router
+events                         ClickHouse                                           read path
+──────                  ─────────────────────────────────────────────        ────────────────────
+Postgres CDC, outbox,   entityMetricEvents_month (written only by the event-engine)
+manual_events     ──►        │                       │
+(event-engine)               ▼                       ▼
+                  entityMetricDailyAgg_today_v2   entityMetricDirty_v3
+                  (2-min refresh, today+yesterday)  (enqueued on insert)
+                  entityMetricDailyAgg_history_v2      │
+                  (sealed daily at 01:00)              ▼
+                             └──► entityMetricDailyAgg_v2_prev ──► entityMetricTotal_v3 (additive refresher,
+                                  (per-day view)                   every 1m, dirty entities) ──► MetricService
 ```
+
+Rows the app's tracker writes to the raw `entityMetricEvents` table do **not** reach
+`entityMetricEvents_month`: only the event-engine writes it. An app-originated metric has to go
+through the event-engine, as compensation and song plays do via `kafka.manual_events`.
 
 - `total = sum(metricValue)` over all events for `(entityType, entityId, metricType)`.
 - Read through `MetricService` (images), Redis-cached over ClickHouse.
+- feed-go fills the same `metrics:Image:<id>` cache from its own copy of `ENTITY_METRIC_TYPES.Image`
+  (`apps/feed-go/internal/hydrate/imagemetrics.go`), and each fill replaces the whole hash, so a
+  metric missing there is erased from the cache. A new image metric type goes in both lists
+  (`TestImageMetricTypesMatchNode` fails until it does); porting another entity's populate to Go
+  needs a copy and a test like these.
 - **Key property: NOT self-healing.** Nothing reconciles the running sum against
-  a source of truth, so a dropped event under-counts forever and a duplicate
-  over-counts forever. (`entityMetricSum_v3` also consumes each insert *before*
-  ReplacingMergeTree dedups, so duplicate inserts inflate the total even when the
-  raw event table looks correct.)
+  a source of truth, so a dropped event under-counts forever. Totals are recomputed from the
+  per-day rollups for entities in the dirty queue, which inserts into
+  `entityMetricEvents_month` fill (a direct history repair has to enqueue its entities itself).
 - Good for **event-only** counters that have no DB ledger (`viewCount`,
   `generationCount`) and for very high read volume (the image feed). (Comic reads
   *used* to live here — see the comics example for why they moved to Postgres.)
@@ -108,10 +117,20 @@ of the song was considered and rejected: it makes long songs need minutes of lis
   most one play, the same listener's plays of a song are at least the song's length (and at least 30 s) apart, each
   listener is rate-limited, and when Redis is unavailable nothing is counted. A play whose event
   fails to emit is lost, never retried.
+- **Reaching the rollups.** The tracker row alone reaches no rollup (see above). Every 5 minutes
+  the `sync-song-plays` job (`src/server/jobs/sync-song-plays.ts`) sends a `sync-song-plays` manual
+  event; the event-engine handler (`apps/event-engine/src/handlers/manual/sync-song-plays.ts`)
+  copies the Play rows `entityMetricEvents_month` does not have yet (logged-out plays, `userId 0`,
+  as `-1`) and adds them to the cached `metrics:Image:<id>` hashes, rewrites any sealed day in the last 31 whose total differs from
+  `entityMetricDailyAgg_history_v2` (plays that landed after the 01:00 seal), and enqueues those
+  songs for a new total. It derives its window from `entityMetricEvents_month`, so a failed or
+  missed run is covered by the next one; errors are logged, never redelivered. The
+  `disable-app-entity-metrics` flag stops the job as well as the emit.
 - **Read** by `MetricService` (`Play` is in `ENTITY_METRIC_TYPES.Image`, `event-engine-common`) for
   the play count on Song Cards and Song Rows (`image.getSongPlays`), and from the day rows of
   `entityMetricDailyAgg_v2_prev` for "Rising this week" on `/music` (plays over today and the 6 days
-  before). Not part of `image.getInfinite`'s stats.
+  before). Not part of `image.getInfinite`'s stats. The populate caches only metrics above zero, so
+  a cached hash without a `Play` field reads as 0 plays.
 - `Play` is a value of the Postgres enum `EntityMetric_MetricType_Type` because the tracker is typed
   on it. Deploy the regenerated client before applying its migration
   (`20270106120000_entity_metric_play`); no code writes the value to Postgres.

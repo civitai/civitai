@@ -10,6 +10,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 )
@@ -82,6 +83,91 @@ func sampleKeyHash(desc string) (string, bool) {
 // System (isCacheableApiKey), so every such token, cached or not, falls back
 // (`bearer-key-uncacheable`, or the miss); TestDetailCredentialRefusesOAuthTokens holds it.
 func (r *Resolver) DetailCredential(ctx context.Context, req *http.Request) error {
+	return r.DetailCredentialWith(ctx, req, DetailOptions{})
+}
+
+// DetailOptions are the `[id]` route's credential switches (DetailCredentialWith).
+type DetailOptions struct {
+	// InnerSpace is FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE: a bearer holding an ASCII space or tab
+	// between other characters (`Bearer abc def`, `Bearer Bearer abc`) is read on as any other bearer
+	// (its hash looked up as getSessionFromBearerToken looks it up) instead of handed back
+	// (`bearer-malformed`). No key or token the app issues holds whitespace, so the lookup finds no
+	// row: with the key-miss fill and FEED_GO_V1_ANSWER_UNKNOWN_KEY it is the unknown key Node hands to
+	// PublicEndpoint (counted in feed_go_v1_unknown_key_total), and without them the miss.
+	InnerSpace bool
+	// Latin1 is FEED_GO_V1_MODELS_ID_SERVE_BEARER_LATIN1: a bearer holding a byte above 0x7f is read as
+	// withBlockScope reads it (latin1Bearer) instead of handed back (`bearer-malformed`): Node reads the
+	// header as latin-1, JS-trims it (which strips a leading or trailing 0xa0, NBSP) and hashes what is
+	// left as UTF-8. What is left may be a real key (`Bearer k-full\xa0`), decided as any bearer; a key
+	// still holding such a byte is no key the app issues, so its lookup finds no row: with the key-miss
+	// fill and FEED_GO_V1_ANSWER_UNKNOWN_KEY it is the unknown key Node hands to PublicEndpoint. A control
+	// byte (below 0x20 but tab, or 0x7f) left inside the bearer is still `bearer-malformed`.
+	Latin1 bool
+	// OAuthKey is FEED_GO_V1_MODELS_ID_SERVE_OAUTH_KEY: a principal-cache miss whose primary row the app
+	// never caches (an OAuth client's key, an `Access` token) is read from that row (readPrincipalWith)
+	// instead of handed back (`bearer-key-uncacheable`), and decided as withBlockScope decides it
+	// (detailOAuthKey). It needs FEED_GO_BEARER_KEY_MISS_FILL (APIKeys.Primary).
+	OAuthKey bool
+}
+
+// The `[id]` hand-backs of an OAuth client's key (DetailOptions.OAuthKey), the cases withBlockScope may
+// turn into block claims or its 401, which the app still decides:
+//
+//   - `v1-models-block-oauth-dev`: a dev-tunnel client (`appdev-…`): resolveDevTunnelHubClaims may mint
+//     claims;
+//   - `v1-models-block-oauth-app`: the client has an AppBlock row (any status): approved block claims,
+//     an owner's dev tunnel over an owned block, or a suspended app's 401;
+//   - `v1-models-block-oauth-read`: the AppBlock read failed, or the primary is not configured.
+
+// DevTunnelClientPrefix is DEV_TUNNEL_CLIENT_PREFIX (packages/civitai-auth/src/self-only-client.ts):
+// the OAuth client a never-submitted app borrows in its author's dev tunnel.
+const DevTunnelClientPrefix = "appdev-"
+
+// sqlAppBlockForClient reads whether any AppBlock row names the OAuth client (`app_blocks.app_id`, the
+// leading column of app_blocks_app_block_uniq), whatever its status or owner.
+const sqlAppBlockForClient = `SELECT 1 FROM "app_blocks" WHERE "app_id" = $1 LIMIT 1`
+
+// detailOAuthKey decides an uncacheable key (apiKey.uncacheable) on `[id]` as withBlockScope's
+// resolveHubTokenClaims decides it: only a key whose subject is `oauth` (a clientId) can become block
+// claims or its 401, and only through an AppBlock row naming that client (the approved block, the
+// owner's dev tunnel over an owned block, the suspended app) or a dev-tunnel client id. Every other
+// such key, an `Access` token with no client included, comes back null, and withBlockScope hands the
+// request to PublicEndpoint: nil, the anonymous body. A client with an AppBlock row, a dev-tunnel
+// client and a failed read are handed back. The read is broader than the app's (any status, any
+// owner), so it can only hand back more than the app would turn into claims, never less.
+func (k *APIKeys) detailOAuthKey(ctx context.Context, apiKey *cachedAPIKey) error {
+	if !apiKey.oauthClient() {
+		return nil
+	}
+	if strings.HasPrefix(apiKey.clientID, DevTunnelClientPrefix) {
+		return fallback.New("v1-models-block-oauth-dev")
+	}
+	if k.Primary == nil {
+		return fallback.New("v1-models-block-oauth-read")
+	}
+	timeout := k.ReadTimeout
+	if timeout <= 0 {
+		timeout = 400 * time.Millisecond
+	}
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	rows, err := k.Primary.Query(rctx, sqlAppBlockForClient, apiKey.clientID)
+	if err != nil {
+		return fallback.Wrap("v1-models-block-oauth-read", err)
+	}
+	defer rows.Close()
+	found := rows.Next()
+	if err := rows.Err(); err != nil {
+		return fallback.Wrap("v1-models-block-oauth-read", err)
+	}
+	if found {
+		return fallback.New("v1-models-block-oauth-app")
+	}
+	return nil
+}
+
+// DetailCredentialWith is DetailCredential with the switches opts turns on.
+func (r *Resolver) DetailCredentialWith(ctx context.Context, req *http.Request, opts DetailOptions) error {
 	if desc, ok := sampleCredentialOf(req); ok && r.APIKeys != nil {
 		switch desc {
 		case SampleCredentialNone, SampleCredentialProvider, SampleCredentialService:
@@ -110,7 +196,7 @@ func (r *Resolver) DetailCredential(ctx context.Context, req *http.Request) erro
 	if len(values) == 0 {
 		return nil
 	}
-	token, isBearer, err := blockBearer(values[0])
+	token, isBearer, err := blockBearer(values[0], opts.Latin1)
 	if err != nil || !isBearer || token == "" {
 		return err
 	}
@@ -121,15 +207,42 @@ func (r *Resolver) DetailCredential(ctx context.Context, req *http.Request) erro
 	if strings.TrimSpace(k.Secret) == "" {
 		return fallback.New("bearer-unconfigured")
 	}
-	if !plainToken(token) {
+	// blockBearer let through printable ASCII and tab only (with Latin1, also a byte above 0x7f, as
+	// UTF-8), and trimmed both ends: what fails plainToken here is a space or tab inside the token, which
+	// InnerSpace reads on as Node does, or such a byte, which Latin1 reads on.
+	if inner, high := tokenShape(token); (inner && !opts.InnerSpace) || (high && !opts.Latin1) {
 		return fallback.New("bearer-malformed")
 	}
 	// getSessionFromBearerToken answers these without a lookup.
 	if strings.Contains(token, ":") || k.isOrchestratorServiceToken(token) {
 		return nil
 	}
-	_, err = k.readPrincipal(ctx, SecretHash(token, k.Secret), k.now())
-	return err
+	ctx = r.withSignalClient(ctx, req)
+	apiKey, err := k.readPrincipalWith(ctx, SecretHash(token, k.Secret), k.now(), opts.OAuthKey)
+	if err != nil {
+		return err
+	}
+	if apiKey.uncacheable {
+		// Read only because OAuthKey asked for it.
+		return k.detailOAuthKey(ctx, apiKey)
+	}
+	// withBlockScope's getSessionFromBearerToken reads the key's user; this route does not need it.
+	r.noteKey(ctx, apiKey, false, nil, nil)
+	return nil
+}
+
+// tokenShape reports what plainToken refuses in a trimmed bearer: an ASCII space or tab inside it
+// (inner), and a character above 0x7f (high: a latin-1 byte, which latin1Bearer re-encoded as UTF-8).
+func tokenShape(token string) (inner, high bool) {
+	for i := 0; i < len(token); i++ {
+		switch c := token[i]; {
+		case c == ' ' || c == '\t':
+			inner = true
+		case c > 0x7e:
+			high = true
+		}
+	}
+	return inner, high
 }
 
 // The key classes of a credentialed list request (ListCredential), the class label of
@@ -183,6 +296,12 @@ type ListOptions struct {
 	// ListKey.Scope), for the route's own-list decision. Off, a scoped key reads nothing past its
 	// principal, as before.
 	ScopedUser bool
+	// NoSessionToken is FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER: a token getSessionFromBearerToken answers
+	// with no session without a lookup (a per-provider download token holding `:`, the orchestrator
+	// service token) is decided as signed out (class ListKeyOther, nil error) instead of handed back
+	// (`v1-models-key-provider`, `v1-models-key-service`). resolveSession reads no cookie once there is
+	// a bearer, so the request is Node's signed-out one.
+	NoSessionToken bool
 }
 
 // ListKey is ListCredentialKey's reading of a list request's API credential.
@@ -212,8 +331,9 @@ type ListKey struct {
 // takes its session from getSessionFromBearerToken alone: the cookies are not read. The handler then
 // hands runModelSearch searchViewer's viewer, which is undefined for every credential other than a
 // session or a full-scope personal key, unless the viewer kept moderator rights (only the system
-// user, id -1, on its own keys: withholdsModerator) or the query names the caller's own `hidden`,
-// `followed` or `favorites` list (the route hands those back after this read: ListOwnListKeys). So:
+// user, id -1, on its own read-only keys: withholdsModerator) or the query names the caller's own
+// `hidden`, `followed` or `favorites` list (the route hands those back after this read:
+// ListOwnListKeys). So:
 //
 //   - a full-scope personal key: `v1-models-key-full` (its search runs as the user; served only by
 //     ListCredentialViewer's caller, FEED_GO_V1_MODELS_SERVE_SIGNED_IN);
@@ -262,7 +382,8 @@ func (r *Resolver) ListCredentialViewer(ctx context.Context, req *http.Request) 
 // OauthConsent row it reads after is the spend limit alone) is never isFullScopeUserKey (an OAuth
 // client's key has an `oauth` subject; an `Access` token is no `User` key), so searchViewer gives the
 // search no viewer: withModeratorRightsFor withholds a moderator's rights from it (withholdsModerator
-// keeps them only for the system user's `apiKey` subject, and readPrincipal refuses that user). Node's
+// keeps them only for the system user's read-only `apiKey` subject, and readPrincipal refuses that
+// user). Node's
 // body is the signed-out one, whatever its user, as for a scoped key: class ListKeyUncacheable, nil.
 func (r *Resolver) ListCredentialWith(ctx context.Context, req *http.Request, opts ListOptions) (class string, viewer *SessionUser, err error) {
 	opts.ScopedUser = false
@@ -275,19 +396,23 @@ func (r *Resolver) ListCredentialWith(ctx context.Context, req *http.Request, op
 // principal is still read exactly once). A failed user read (`session-cache-miss`,
 // `bearer-system-account`, ...) is returned as the error, with the class.
 func (r *Resolver) ListCredentialKey(ctx context.Context, req *http.Request, opts ListOptions) (ListKey, error) {
-	class, apiKey, err := r.listPrincipal(ctx, req, opts.Uncacheable)
+	ctx = r.withSignalClient(ctx, req)
+	class, apiKey, err := r.listPrincipal(ctx, req, opts.Uncacheable, opts.NoSessionToken)
 	if err != nil {
 		return ListKey{Class: class}, err
 	}
 	if class == ListKeyScoped {
 		if !opts.ScopedUser {
+			// getSessionFromBearerToken reads the key's user; the signed-out body does not need it.
+			r.noteKey(ctx, apiKey, false, nil, nil)
 			return ListKey{Class: class}, nil
 		}
 		k := ListKey{Class: class, Scope: apiKey.scope, ScopedRead: true}
-		if apiKey.scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
+		if apiKey.scope&scopeMintOnly != 0 {
 			return k, nil
 		}
 		u, err := r.keyUser(ctx, apiKey)
+		r.noteKey(ctx, apiKey, true, u, err)
 		if err != nil {
 			return ListKey{Class: class}, err
 		}
@@ -298,9 +423,11 @@ func (r *Resolver) ListCredentialKey(ctx context.Context, req *http.Request, opt
 		return ListKey{Class: class}, nil
 	}
 	if !opts.SignedIn {
+		// Handed back: the app resolves the key, and records it, itself.
 		return ListKey{Class: ListKeyFull}, fallback.New("v1-models-key-full")
 	}
 	u, err := r.keyUser(ctx, apiKey)
+	r.noteKey(ctx, apiKey, true, u, err)
 	switch {
 	case err != nil:
 		return ListKey{Class: ListKeyFull}, err
@@ -314,7 +441,7 @@ func (r *Resolver) ListCredentialKey(ctx context.Context, req *http.Request, opt
 // decided as signed out (ListKeyScoped, or ListKeyUncacheable with uncacheable) or a full-scope
 // personal key (ListKeyFull) or a scoped key (ListKeyScoped), each with its entry; otherwise the class
 // and the fallback.
-func (r *Resolver) listPrincipal(ctx context.Context, req *http.Request, uncacheable bool) (class string, apiKey *cachedAPIKey, err error) {
+func (r *Resolver) listPrincipal(ctx context.Context, req *http.Request, uncacheable, noSessionToken bool) (class string, apiKey *cachedAPIKey, err error) {
 	if r == nil || r.APIKeys == nil || credentialsRedacted(ctx) {
 		return ListKeyOther, nil, fallback.New("bearer-token")
 	}
@@ -331,9 +458,15 @@ func (r *Resolver) listPrincipal(ctx context.Context, req *http.Request, uncache
 	}
 	// getSessionFromBearerToken answers these two without a lookup: no session.
 	if strings.Contains(key, ":") {
+		if noSessionToken {
+			return ListKeyOther, nil, nil
+		}
 		return ListKeyOther, nil, fallback.New("v1-models-key-provider")
 	}
 	if k.isOrchestratorServiceToken(key) {
+		if noSessionToken {
+			return ListKeyOther, nil, nil
+		}
 		return ListKeyOther, nil, fallback.New("v1-models-key-service")
 	}
 	apiKey, err = k.readPrincipalWith(ctx, SecretHash(key, k.Secret), k.now(), uncacheable)
@@ -368,46 +501,109 @@ const (
 // FEED_GO_V1_MODELS_SERVE_OWN_LIST answers it (the route's scopedOwnList).
 var ListOwnListKeys = []string{"favorites", "hidden", "followed"}
 
+// ListKeyNone reports whether readRequestBearerToken reads no token from a list request that carries
+// an Authorization header or a `?token=` (listBearer's `v1-models-key-none`): a header with no token
+// part, or no header and an empty first `token` value. resolveSession then reads the cookies.
+func ListKeyNone(req *http.Request) bool {
+	_, err := listBearer(req)
+	return fallback.Reason(err) == "v1-models-key-none"
+}
+
+// ListHeaderBearer reports whether readRequestBearerToken reads the list request's token from its
+// Authorization header (listToken's fromHeader): one header line, not empty, whose second
+// space-separated part (`header.split(' ')[1]`, whatever the scheme) is not empty. resolveSession then
+// takes the session from getSessionFromBearerToken alone and never reads the cookies, so a session
+// cookie beside such a header changes nothing Node answers. Every other shape is false: no header, or
+// an empty one (the `?token=` is read then, and a webhook token there is no bearer, so the cookies are
+// read), a header with no token part (the cookies are read), and several lines (not decided here:
+// listBearer's `bearer-multiple-headers`).
+func ListHeaderBearer(req *http.Request) bool {
+	_, fromHeader, err := listToken(req)
+	return err == nil && fromHeader
+}
+
 // listBearer is readRequestBearerToken for the list: the Authorization header when it is set and not
 // empty (its second space-separated part, `header.split(' ')[1]`, whatever the scheme; a header with
 // no second part, or an empty one, gives no token and the query is NOT read), else the first `token`
 // query value as URLSearchParams.get reads it (firstQueryValue). An empty one, or none, is no bearer:
 // `v1-models-key-none`.
 func listBearer(req *http.Request) (string, error) {
+	token, _, err := listToken(req)
+	return token, err
+}
+
+// listToken is listBearer, also reporting whether the token came from the Authorization header
+// (fromHeader) rather than the `?token=` query: the one reading both listBearer and ListHeaderBearer
+// derive from, so the served shapes cannot drift from the parsed token.
+func listToken(req *http.Request) (token string, fromHeader bool, err error) {
 	values := req.Header.Values("Authorization")
 	if len(values) > 1 {
 		// Node keeps the first and discards the rest; a proxy in between may not. Not decided here.
-		return "", fallback.New("bearer-multiple-headers")
+		return "", false, fallback.New("bearer-multiple-headers")
 	}
 	if len(values) == 1 && values[0] != "" {
 		parts := strings.Split(values[0], " ")
 		if len(parts) < 2 || parts[1] == "" {
-			return "", fallback.New("v1-models-key-none")
+			return "", false, fallback.New("v1-models-key-none")
 		}
-		return parts[1], nil
+		return parts[1], true, nil
 	}
 	if v, _ := firstQueryValue(req.URL.RawQuery, "token"); v != "" {
-		return v, nil
+		return v, false, nil
 	}
-	return "", fallback.New("v1-models-key-none")
+	return "", false, fallback.New("v1-models-key-none")
 }
 
 // blockBearer is withBlockScope's bearer: the header lowercased starts with `bearer `, and the bearer
 // is the rest, JS-trimmed. Node reads a header as latin-1 and JS's trim also strips non-ASCII space,
 // so a rest holding a byte outside printable ASCII and tab is malformed here. A header that does not
 // start with `bearer ` (in ASCII; no latin-1 letter lowercases to one of its letters) is no bearer.
-func blockBearer(h string) (token string, isBearer bool, err error) {
+//
+// With latin1 (DetailOptions.Latin1) the rest is read as Node reads it instead (latin1Bearer).
+func blockBearer(h string, latin1 bool) (token string, isBearer bool, err error) {
 	const prefix = "bearer "
 	if len(h) < len(prefix) || !strings.EqualFold(h[:len(prefix)], prefix) || !isASCII(h[:len(prefix)]) {
 		return "", false, nil
 	}
 	rest := h[len(prefix):]
+	if latin1 {
+		token, err := latin1Bearer(rest)
+		return token, true, err
+	}
 	for i := 0; i < len(rest); i++ {
 		if c := rest[i]; c != '\t' && (c < 0x20 || c > 0x7e) {
 			return "", true, fallback.New("bearer-malformed")
 		}
 	}
 	return strings.Trim(rest, " \t"), true, nil
+}
+
+// latin1Bearer is withBlockScope's `authHeader.slice(7).trim()` over the bytes after `bearer `: Node's
+// http parser decodes a header value as latin-1 (one character per byte), and String.prototype.trim
+// strips, of the latin-1 range, tab, LF, VT, FF, CR, space and NBSP (0xa0) from both ends; 0x85 is not
+// JS whitespace. The trimmed characters are returned UTF-8 encoded, as generateSecretHash hashes them
+// (`createHash('sha512').update(key + secret)`, in effect). A control character left (below 0x20 but tab,
+// or 0x7f) is `bearer-malformed`: not decided here.
+func latin1Bearer(rest string) (string, error) {
+	isJSSpace := func(c byte) bool {
+		return c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r' || c == ' ' || c == 0xa0
+	}
+	start, end := 0, len(rest)
+	for start < end && isJSSpace(rest[start]) {
+		start++
+	}
+	for end > start && isJSSpace(rest[end-1]) {
+		end--
+	}
+	var b strings.Builder
+	for i := start; i < end; i++ {
+		c := rest[i]
+		if (c < 0x20 && c != '\t') || c == 0x7f {
+			return "", fallback.New("bearer-malformed")
+		}
+		b.WriteRune(rune(c))
+	}
+	return b.String(), nil
 }
 
 func isASCII(s string) bool {

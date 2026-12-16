@@ -87,6 +87,11 @@ function matches(row: Record<string, any>, where: Record<string, any>): boolean 
     const ops = Object.keys(cond);
     if (ops.length === 1 && ops[0] === 'in') return cond.in.includes(value);
     if (ops.length === 1 && ops[0] === 'notIn') return !cond.notIn.includes(value);
+    if (ops.length === 1 && ops[0] === 'not') return value !== cond.not;
+    if (ops.every((op) => op === 'gt' || op === 'lt'))
+      return (
+        (cond.gt === undefined || value > cond.gt) && (cond.lt === undefined || value < cond.lt)
+      );
     if (value && typeof value === 'object' && !Array.isArray(value)) return matches(value, cond);
     throw new Error(`matches: unsupported filter on ${key}: ${JSON.stringify(cond)}`);
   });
@@ -119,6 +124,10 @@ describe('crucible escalated by a text scan', () => {
         modelRestricted: false,
         needsReview: null,
         tosViolation: false,
+        blockedFor: null,
+        minor: false,
+        acceptableMinor: false,
+        poi: false,
       },
       takenDownAt: null,
     };

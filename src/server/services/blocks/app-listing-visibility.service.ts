@@ -145,6 +145,36 @@ export async function readListingVisibility(
 }
 
 /**
+ * Read the level of the listing that backs an App Block, keyed by the block's id or by its
+ * `block_id` slug, degrading to {@link VISIBILITY_UNAVAILABLE} when the manual-apply column is
+ * not there yet. For the run gate (`page-run-visibility.service.ts`).
+ *
+ * `app_listings.app_block_id` is `@unique`, so a block has at most one backing listing; a
+ * revision shadow carries `app_block_id = NULL` and is never matched. No row (an app with no
+ * listing) reads `{ available: true, visibility: null }`, the same as an unset level.
+ *
+ * The slug key exists so the run page can issue this read CONCURRENTLY with its block
+ * resolve instead of after it. `app_blocks.block_id` is unique too, so both keys name the
+ * same row. Errors other than the missing column propagate, as {@link readListingVisibility}.
+ */
+export async function readAppBlockListingVisibility(
+  key: { appBlockId: string } | { blockId: string },
+  db: VisibilityReadClient
+): Promise<ListingVisibilityRead> {
+  const query =
+    'appBlockId' in key
+      ? Prisma.sql`SELECT al."visibility" FROM "app_listings" al WHERE al."app_block_id" = ${key.appBlockId} LIMIT 1`
+      : Prisma.sql`SELECT al."visibility" FROM "app_listings" al JOIN "app_blocks" ab ON ab."id" = al."app_block_id" WHERE ab."block_id" = ${key.blockId} LIMIT 1`;
+  try {
+    const rows = (await db.$queryRaw(query)) as VisibilityRow[];
+    return readFromRow(rows[0] ?? null);
+  } catch (err) {
+    if (isMissingColumnError(err)) return VISIBILITY_UNAVAILABLE;
+    throw err;
+  }
+}
+
+/**
  * Read the level for a PAGE of listings, as a `Map` keyed by listing id.
  *
  * 🔴 ONE STATEMENT FOR N LISTINGS. The post-app chip surface resolves every candidate

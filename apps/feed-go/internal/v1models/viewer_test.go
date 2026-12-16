@@ -22,7 +22,7 @@ import (
 // pass. Red on origin/main by construction (RawInput.ViewerID does not exist there).
 func TestRawQuerySignedInViewer(t *testing.T) {
 	in := func(viewer int) *RawInput {
-		return &RawInput{
+		return &RawInput{IncludeWithheld: true,
 			ViewerID: viewer, Sort: SortHighestRated, Archived: true, Period: "AllTime", PeriodMode: "published",
 			BrowsingLevel: 1, DisablePoi: true, DisableMinor: true, ExcludedTagIDs: []int{13, 14},
 		}

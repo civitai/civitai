@@ -767,6 +767,7 @@ catalog), not this path: app-data-go reads the adapter directly, not through `re
      | `too_large`, private stream | `503 too_large` for every read of that collection on that token. A private stream over its bound is closed (`DESIGN.md:336-337`), and a private collection is the user's own, so it is never served in part |
      | `too_large`, level stream | the window: list answers are unchanged for the app ("The bound is at least the app's own read"); a keyed `get` or `update` outside it is `503 too_large` |
      | `unkeyed` | `503`: an adapter without keys cannot serve a cut-over app, so the adapter release is a prerequisite |
+     | `read_hooked` (the adapter's `end` for a collection whose approved manifest declares a `readHook`) | the one exception: a private list goes to the site's REST read, where the hook runs; the private keyed `get` and every shared read are `503 read_hooked`, never REST. The site's mint gate (`resolveAppDataInit`, `app-data-writes-routing.ts`) does not send an app here when, AT MINT TIME, its own approved manifest or the approved manifest of a source it imports declares a `readHook` on a collection it declares or imports; a `readHook` approved after the mint still reaches this path until the next mint, so these refusals remain the backstop |
 
    - **the site's counter**, which does not exist on `main`: `app_storage_requests_total{app, op, via,
      viewer, token_kind}`, `via` in `direct|service`, counted on both routes for every op. A series that

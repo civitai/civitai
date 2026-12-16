@@ -61,7 +61,12 @@ export const DEV_SERVER_WARM_UP_LISTEN_MS = DEV_SERVER_WAIT_MS;
 export const DEV_SERVER_WARM_UP_MODULES = 400;
 export const DEV_SERVER_WARM_UP_CONCURRENCY = 6;
 /** The sandbox's bound on the warm-up command: the script's own, plus a little to exit. */
-export const WARM_UP_COMMAND_MS = DEV_SERVER_WARM_UP_MS + 2_000;
+const WARM_UP_EXIT_MS = 2_000;
+export const WARM_UP_COMMAND_MS = DEV_SERVER_WARM_UP_MS + WARM_UP_EXIT_MS;
+/** How much past the script's own bound the warm-up's answer may take: to exit, then to answer. */
+const WARM_UP_ANSWER_SLACK_MS = WARM_UP_EXIT_MS + CALL_SLACK_MS;
+/** A warm-up shorter than this is not tried: the preview opens at once. */
+const WARM_UP_MIN_MS = 1_000;
 
 /**
  * A `sandbox__run_command` command that waits up to `listenMs` for something to listen on `port`
@@ -427,20 +432,64 @@ export class RunnerPreview {
   }
 
   /**
+   * The page's Restart preview (and Start on a paused app, which runs it) after `startDevServer`
+   * started the dev server a resumed sandbox did not run: the same bounded warm-up
+   * `openAfterDevServer` does (`#warmUp`), before `reopen` opens the frame. A resumed dev server
+   * serves its first page and pre-bundled modules slowly, and the frame was seen to time out on it.
+   * `by` (epoch ms): the latest its call may end, besides `tunnelStartBy`; the Restart passes one
+   * that keeps the warm-up itself from pushing its request past the time an edge proxy waits for
+   * the answer (`RESTART_WARM_UP_BY_MS`). The steps before and after it are not bounded by it.
+   * Never throws but for an abort of the call itself.
+   */
+  warmUp(signal?: AbortSignal, { by }: { by?: number } = {}): Promise<void> {
+    return this.#serial(async () => {
+      const app = this.#deps.sandbox.active;
+      if (this.#closed || !app || app.state !== 'running') return;
+      await this.#warmUp(signal, by);
+    });
+  }
+
+  /**
    * Loads the app's page and its module graph from inside the sandbox (`devServerWarmUp`), so the
    * dev server's first pre-bundle and compile are done before the preview frame loads. Bounded by
-   * `DEV_SERVER_WARM_UP_MS` in the sandbox and by the call's own timeout past that. Whatever it
-   * answers (nothing listening, out of time, a tool error, no answer) is logged and the start goes
-   * on; only an abort of the call itself propagates.
+   * `DEV_SERVER_WARM_UP_MS` in the sandbox and by the call's own timeout past that. With a
+   * `tunnelStartBy` (a Restart's grant) or a `by`, its own call ends by the earlier of them, its
+   * answer included, and none is made when too little is left. The steps of the start after it (the status, the manifest,
+   * the key) are not reserved for: a sandbox slow on those as well can still reach `tunnelStartBy`
+   * late and answer `unavailable`, which the next click's fresh grant fixes. Whatever it answers
+   * (nothing listening, out of time, a tool error, no answer) is logged and the start goes on;
+   * only an abort of the call itself propagates.
    */
-  async #warmUp(signal?: AbortSignal): Promise<void> {
+  async #warmUp(signal?: AbortSignal, by?: number): Promise<void> {
+    const deadlines = [this.#deps.tunnelStartBy, by].filter((d): d is number => d !== undefined);
+    const budgetMs = deadlines.length
+      ? Math.min(
+          DEV_SERVER_WARM_UP_MS,
+          Math.min(...deadlines) - Date.now() - WARM_UP_ANSWER_SLACK_MS
+        )
+      : DEV_SERVER_WARM_UP_MS;
+    if (budgetMs < WARM_UP_MIN_MS) {
+      this.#deps.log.info(
+        {
+          runId: this.#deps.runId,
+          budgetMs,
+          byGrant: by === undefined || (this.#deps.tunnelStartBy ?? Infinity) <= by,
+        },
+        'no time left to warm the dev server; opening the preview'
+      );
+      return;
+    }
+    const commandMs = budgetMs + WARM_UP_EXIT_MS;
     let answer: { text: string; isError: boolean };
     try {
       answer = await this.#deps.sandbox.call(
         'run_command',
-        { command: devServerWarmUp(), timeout_ms: WARM_UP_COMMAND_MS },
+        {
+          command: devServerWarmUp(DEV_SERVER_PORT, budgetMs),
+          timeout_ms: commandMs,
+        },
         signal,
-        { timeoutMs: WARM_UP_COMMAND_MS + CALL_SLACK_MS }
+        { timeoutMs: commandMs + CALL_SLACK_MS }
       );
     } catch (error) {
       if (signal?.aborted) throw error;

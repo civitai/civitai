@@ -461,11 +461,17 @@ export async function resolveAppAccess(
 
 /**
  * Whether `userId` may queue a new version of the existing app `appBlockId` (`submitVersion`):
- * its owner (`AppBlock.app.userId`) or an ACCEPTED editor, as the version-commit path allows.
+ * its owner (`AppBlock.app.userId`) or an ACCEPTED editor, as the version-commit path allows;
+ * with `ownerOnly`, the owner alone.
  * Moderators are decided by the caller.
  */
-export async function mayShipAppVersion(appBlockId: string, userId: number): Promise<boolean> {
-  return !!(await resolveAppAccess(appBlockId, userId))?.role;
+export async function mayShipAppVersion(
+  appBlockId: string,
+  userId: number,
+  opts: { ownerOnly?: boolean } = {}
+): Promise<boolean> {
+  const role = (await resolveAppAccess(appBlockId, userId))?.role;
+  return opts.ownerOnly ? role === 'owner' : !!role;
 }
 
 /**
@@ -1120,7 +1126,7 @@ async function hydrateMyAppListings(
       appBlockId: true,
       updatedAt: true,
       icon: { select: { url: true } },
-      cover: { select: { url: true } },
+      cover: { select: { url: true, type: true } },
       iconId: true,
       coverId: true,
       description: true,
@@ -1221,7 +1227,7 @@ async function hydrateMyAppListings(
       appBlockId: string | null;
       updatedAt?: Date | null;
       icon?: { url: string | null } | null;
-      cover?: { url: string | null } | null;
+      cover?: { url: string | null; type: string } | null;
       iconId?: number | null;
       coverId?: number | null;
       description?: string | null;

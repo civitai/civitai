@@ -1,4 +1,4 @@
-import type { KohyaTrainingInputWritable } from '@civitai/orchestration-client';
+import type { KohyaTrainingInput, KohyaTrainingInputWritable } from '@civitai/orchestration-client';
 import { baseModelSupportsClipSkip } from '@civitai/shared/basemodel.constants';
 import { KOHYA_SDXL_ECOSYSTEMS } from '@civitai/shared/training-kohya-replay';
 import {
@@ -11,7 +11,7 @@ import {
 export type KohyaInput = Omit<KohyaTrainingInputWritable, 'usesStepPricing'>;
 export type KohyaOptions = Partial<
   Pick<
-    KohyaInput,
+    KohyaTrainingInput,
     | 'numRepeats'
     | 'enableBucket'
     | 'clipSkip'
@@ -77,8 +77,10 @@ export function kohyaDefaults(version: ModelVersionInfo): RunParamDefaults {
     epochs: flow ? 5 : 10,
     unetLr: pony ? 1 : anima ? 3e-4 : 5e-4,
     textEncoderLr: flow ? 0 : pony ? 1 : anime ? 1e-4 : 5e-5,
-    networkDim: anime || anima ? 16 : 32,
-    networkAlpha: anime ? 8 : version.key === 'flux_dev' ? 2 : 16,
+    // Flux keeps AI Toolkit's 32/16: lower settings left a Flux LoRA nearly untrained. Chroma's dim
+    // of 2 mirrors the main trainer and covers its custom checkpoints too.
+    networkDim: version.ecosystem === 'chroma' ? 2 : anime || anima ? 16 : 32,
+    networkAlpha: anime ? 8 : pony ? 32 : 16,
     resolution: sd1 ? 512 : 1024,
     batchSize: flow ? 1 : version.key === 'realistic' ? 2 : sd1 ? 6 : pony ? 5 : 4,
     noiseOffset: flow ? 0 : pony ? 0.03 : 0.1,

@@ -1,5 +1,4 @@
 import type { Prisma } from '@prisma/client';
-import { FP_RESTRICT_SET } from '@civitai/db-queries/feature-page-comments';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
 
 /**
@@ -188,10 +187,13 @@ export async function updateCommentContent(
   return row;
 }
 
-export type RemovedCommentV3 = { id: number; userId: number; entityType: string; entityId: number };
-
-/** Who took a comment away, which the Feature Pages mirror pushes as a retraction or a removal. */
-export type CommentGoneCause = 'author' | 'moderator' | 'refused';
+export type RemovedCommentV3 = {
+  id: number;
+  userId: number;
+  entityType: string;
+  entityId: number;
+  parentId: number | null;
+};
 
 /**
  * Deletes comments under D6: a comment with replies, or one a clamped reply answers, becomes a
@@ -203,11 +205,7 @@ export type CommentGoneCause = 'author' | 'moderator' | 'refused';
  * waits out a reply being written under one (it holds the parent `FOR KEY SHARE`), so a reply that
  * commits first makes it a tombstone and one that commits after finds the parent gone.
  */
-export async function deleteComments(
-  db: SqlRunner,
-  ids: number[],
-  cause: CommentGoneCause = 'moderator'
-) {
+export async function deleteComments(db: SqlRunner, ids: number[]) {
   if (!ids.length) return [];
   const list = (xs: number[]) => xs.join(',');
   const IDS = `string_to_array($1, ',')::int[]`;
@@ -215,7 +213,13 @@ export async function deleteComments(
   const live = (rows: (RemovedCommentV3 & { deletedAt: Date | null })[]) =>
     rows
       .filter((r) => !r.deletedAt)
-      .map(({ id, userId, entityType, entityId }) => ({ id, userId, entityType, entityId }));
+      .map(({ id, userId, entityType, entityId, parentId }) => ({
+        id,
+        userId,
+        entityType,
+        entityId,
+        parentId,
+      }));
 
   const locked = await db.query<{ id: number }>(
     `SELECT id FROM "CommentV3" WHERE id = ANY(${IDS}) ORDER BY id FOR UPDATE`,
@@ -228,7 +232,6 @@ export async function deleteComments(
     const { rows } = await db.query<
       RemovedCommentV3 & {
         deletedAt: Date | null;
-        parentId: number | null;
         replyToId: number | null;
       }
     >(
@@ -259,7 +262,8 @@ export async function deleteComments(
     const { rows } = await db.query<RemovedCommentV3 & { deletedAt: Date | null }>(
       `UPDATE "CommentV3" SET "deletedAt" = now(), content = '', "pinnedAt" = NULL, "updatedAt" = now()
        WHERE id = ANY(${IDS}) AND "deletedAt" IS NULL
-       RETURNING id, "userId", "entityType"::text AS "entityType", "entityId", NULL::timestamptz AS "deletedAt"`,
+       RETURNING id, "userId", "entityType"::text AS "entityType", "entityId", "parentId",
+                 NULL::timestamptz AS "deletedAt"`,
       [list(kept)]
     );
     removed.push(...live(rows));
@@ -269,14 +273,6 @@ export async function deleteComments(
         list(rows.map((r) => r.id)),
       ]);
   }
-  // Only Feature Pages rows touch the mirror table, so a delete elsewhere never reads it.
-  const mirrored = removed.filter((r) => r.entityType === 'featurePage').map((r) => r.id);
-  if (mirrored.length)
-    await db.query(
-      `UPDATE "FeaturePageCommentMirror" SET "goneCause" = $2, "goneAt" = now(), ${FP_RESTRICT_SET}
-       WHERE "commentId" = ANY(${IDS}) AND "goneCause" IS NULL`,
-      [list(mirrored), cause]
-    );
   return removed;
 }
 
@@ -313,9 +309,6 @@ export async function hideComments(db: SqlRunner, ids: number[]) {
  * Sets moderation flags on live comments; returns the rows it changed. Locks every id first, in id
  * order, so what the caller reads afterwards is read under the lock even when nothing changed. A
  * hide stamps `hiddenAt` (the given one, else now) on the rows it turns hidden; a show clears it.
- * A Feature Pages comment is never unhidden or ToS-cleared here: it stays hidden until a lift exists
- * that the platform can order. Hiding one owes the platform that restriction, recorded in the same
- * transaction.
  */
 export async function setCommentFlags(
   db: SqlRunner,
@@ -345,38 +338,20 @@ export async function setCommentFlags(
     add('"pinnedAt"', flags.pinned, 'CASE WHEN $::boolean THEN COALESCE("pinnedAt", now()) END');
   if (!sets.length || !ids.length) return [];
   await lockComments(db, ids);
-  const lifts = flags.hidden === false || flags.tosViolation === false;
-  const hides = flags.hidden === true || flags.tosViolation === true;
-  // Compared as text, so it runs before the featurePage label exists.
   const { rows } = await db.query<{
-    changed: { id: number; userId: number }[];
-    fp: number[] | null;
+    changed: { id: number; userId: number; entityType: string; entityId: number }[];
   }>(
     `WITH changed AS (
        UPDATE "CommentV3" SET ${sets.join(', ')}, "updatedAt" = now()
        WHERE id = ANY(string_to_array($1, ',')::int[]) AND "deletedAt" IS NULL AND (${changed.join(
          ' OR '
-       )})${lifts ? ` AND "entityType"::text <> 'featurePage'` : ''}
-       RETURNING id, "userId")
-     SELECT
-       (SELECT coalesce(json_agg(json_build_object('id', id, 'userId', "userId")), '[]'::json)
-        FROM changed) AS changed,
-       ${
-         hides
-           ? `(SELECT array_agg(id) FROM "CommentV3"
-              WHERE id = ANY(string_to_array($1, ',')::int[]) AND "entityType"::text = 'featurePage')`
-           : 'NULL::int[]'
-       } AS fp`,
+       )})
+       RETURNING id, "userId", "entityType"::text AS "entityType", "entityId")
+     SELECT coalesce(json_agg(json_build_object('id', id, 'userId', "userId",
+          'entityType', "entityType", 'entityId', "entityId")), '[]'::json) AS changed
+     FROM changed`,
     params
   );
-  const fp = rows[0]?.fp ?? [];
-  // A hide through here replaces the scan's, so the scan's record of its hide no longer applies.
-  if (fp.length)
-    await db.query(
-      `UPDATE "FeaturePageCommentMirror" SET ${FP_RESTRICT_SET}, "scanHiddenAt" = NULL
-       WHERE "commentId" = ANY(string_to_array($1, ',')::int[])`,
-      [fp.join(',')]
-    );
   return rows[0]?.changed ?? [];
 }
 
@@ -458,4 +433,102 @@ export async function toggleTopicMute(
     [userId, entityType, entityId]
   );
   return { muted: true };
+}
+
+export type MovedCommentV3 = {
+  id: number;
+  userId: number;
+  deletedAt: Date | null;
+  locked: boolean;
+  replyToId: number | null;
+};
+
+/** Most rows one move takes; a bigger thread is refused, never moved in part. */
+export const MOVE_THREAD_MAX_ROWS = 5000;
+
+/**
+ * Moves a root comment and every reply under it to another section. `path`, `rootId` and `depth`
+ * hold comment ids only, so they stay valid; the topic counts are moved by hand because the count
+ * trigger fires on INSERT and DELETE only. Every refusal throws, so a caller in a transaction writes
+ * nothing.
+ *
+ * The tree is locked `FOR UPDATE` first: a plain UPDATE takes only FOR NO KEY UPDATE, which does not
+ * wait for a reply being written under the parent it holds `FOR KEY SHARE`. The row checks then run
+ * on the UPDATE's own rows, whose fresh snapshot includes a reply that committed while the lock waited;
+ * a reply that starts later wakes to the new section and `insertComment` refuses it.
+ */
+export async function moveCommentThread(
+  db: SqlRunner,
+  {
+    id,
+    entityType,
+    entityId,
+    maxRows = MOVE_THREAD_MAX_ROWS,
+  }: { id: number; entityType: string; entityId: number; maxRows?: number }
+) {
+  const root = await getStoredComment(db, id, 'FOR UPDATE');
+  if (!root) throw throwNotFoundError(`No comment with id ${id}`);
+  if (root.parentId)
+    throw throwBadRequestError('Only a top-level comment can be moved, with its replies.');
+  if (root.entityType === entityType && root.entityId === entityId)
+    throw throwBadRequestError('The comment is already on that section.');
+  const from = { entityType: root.entityType, entityId: root.entityId };
+  const to = { entityType, entityId };
+
+  try {
+    await db.query(
+      `INSERT INTO "CommentTopic" ("entityType", "entityId") VALUES ($1::"CommentEntityType", $2)
+       ON CONFLICT ("entityId", "entityType") DO NOTHING`,
+      [entityType, entityId]
+    );
+  } catch (error) {
+    if (isForeignKeyViolation(error))
+      throw throwNotFoundError(`Not moved: no ${entityType} ${entityId}.`);
+    throw error;
+  }
+
+  const locked = await db.query<{ id: number; pinned: boolean }>(
+    `SELECT id, "pinnedAt" IS NOT NULL AS pinned FROM "CommentV3" WHERE "rootId" = $1 ORDER BY id FOR UPDATE`,
+    [id]
+  );
+  const tooBig = (n: number) =>
+    throwBadRequestError(
+      `Not moved: the thread has ${n} comments, more than the ${maxRows} one move takes.`
+    );
+  if (locked.rows.length > maxRows) throw tooBig(locked.rows.length);
+  // `locked` is read under the row lock, so a section locked while the tree lock waited is seen.
+  const topics = await db.query<{ entityType: string; entityId: number; locked: boolean }>(
+    `SELECT "entityType"::text AS "entityType", "entityId", locked FROM "CommentTopic"
+     WHERE ("entityType", "entityId") IN (($1::"CommentEntityType", $2), ($3::"CommentEntityType", $4))
+     ORDER BY "entityType", "entityId" FOR NO KEY UPDATE`,
+    [from.entityType, from.entityId, entityType, entityId]
+  );
+  if (topics.rows.some((t) => t.entityType === entityType && t.entityId === entityId && t.locked))
+    throw throwBadRequestError('Not moved: the target comment section is locked.');
+
+  const { rows } = await db.query<MovedCommentV3>(
+    `UPDATE "CommentV3" SET "entityType" = $2::"CommentEntityType", "entityId" = $3, "pinnedAt" = NULL
+     WHERE "rootId" = $1
+     RETURNING id, "userId", "deletedAt", locked, "replyToId"`,
+    [id, entityType, entityId]
+  );
+  if (rows.length > maxRows) throw tooBig(rows.length);
+  if (rows.some((r) => r.locked))
+    throw throwBadRequestError('Not moved: the thread is locked. Unlock it first.');
+  const ids = new Set(rows.map((r) => r.id));
+  if (rows.some((r) => r.replyToId && !ids.has(r.replyToId)))
+    throw throwBadRequestError('Not moved: a reply in the thread answers a comment outside it.');
+
+  await db.query(
+    `UPDATE "CommentTopic" SET "commentCount" = GREATEST("commentCount" - $3, 0)
+     WHERE "entityType" = $1::"CommentEntityType" AND "entityId" = $2`,
+    [from.entityType, from.entityId, rows.length]
+  );
+  await db.query(
+    `UPDATE "CommentTopic" SET "commentCount" = "commentCount" + $3
+     WHERE "entityType" = $1::"CommentEntityType" AND "entityId" = $2`,
+    [entityType, entityId, rows.length]
+  );
+
+  return { from, to, rows, unpinned: locked.rows.filter((r) => r.pinned).length };
 }

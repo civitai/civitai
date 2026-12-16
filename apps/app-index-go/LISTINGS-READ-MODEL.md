@@ -69,7 +69,7 @@ public store card or detail page, or in `GET /api/v1/apps`.
 | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `app`, `slug`, `name`, `kind`, `contentRating`, `tagline`, `category`, `iconUrl`                   | the same values the app entity publishes (`appContentRating`, `registryIconUrl`)                                                                                |
 | `description`                                                                                      | `app_listings.description`                                                                                                                                      |
-| `media[{slot, host, url, nsfwLevel, rating, caption?, coverUrl?}]`                                 | every image the store may show, each rated on its own, including the civitai.red overrides (`host: red`). See Media below                                       |
+| `media[{slot, host, url, nsfwLevel, rating, caption?, coverUrl?, videoUrl?}]`                      | every image the store may show, each rated on its own, including the civitai.red overrides (`host: red`). See Media below                                       |
 | `creator{id, username, image}`                                                                     | the card's creator chip                                                                                                                                         |
 | `isBeta`, `isOfficial`                                                                             | the card                                                                                                                                                        |
 | `hasPage`, `liveUrl` (on-site), `externalUrl` (off-site)                                           | the card's kind data                                                                                                                                            |
@@ -215,6 +215,9 @@ The adapter (`registryListingMedia`, `catalog-media.ts`):
   and the host rule (`redHostMediaCeiling`), below.
 - Marks an override `host: red`, so the main host never shows it.
 - Gives a screenshot item a `coverUrl` as well: its rendition at cover width, for the cover fallback.
+- Gives a video cover item a `videoUrl` as well: its playable rendition, `url` being its still. An
+  image cover's item has none, so it is exactly what it was before the field. The card's
+  `coverVideoUrl` is the chosen cover item's `videoUrl`, never a screenshot's.
 
 What today's DB path does, which the read model must mirror (`projectListingMedia`,
 `listingMediaCeiling` and `redHostMediaCeiling` in
@@ -382,8 +385,11 @@ compared the other way round (Serving, below).
     sides only page or order it differently, which is an order mismatch. A database card and a
     read-model card left unmatched that share a slug are one slug naming two listings: the `id`
     identity field, counted as `identity_field`, never as visibility or order;
-  - a listing on both pages: its gated media (`iconUrl`, `coverUrl`) is a **media** mismatch when it
-    differs; an **identity field** (`name`, `tagline`, `category`, `contentRating`, `creator`,
+  - a listing on both pages: its gated media (`iconUrl`, `coverUrl`, `coverVideoUrl`) is a
+    **media** mismatch when it differs (`coverVideoUrl` only for a video cover; until the adapter,
+    the read model and the site all carry the field, such a listing shows it as one, so read a
+    `coverVideoUrl` mismatch during that rollout as a deploy skew, not a gating defect); an
+    **identity field** (`name`, `tagline`, `category`, `contentRating`, `creator`,
     `isBeta`, `isOfficial`, `kindData` with its `appBlockId`) an `identity_field` mismatch; and a
     **stats field** (`recommendedCount`, `notRecommendedCount`, `recommendPct`, `reviewCount`,
     `openCount`, `updatedAt`) a `stats_field` mismatch. Identity fields say what the listing is, and
@@ -475,8 +481,8 @@ page, from `GET /listings` instead of from the database, when the read model can
 - **Media ceilings.** The viewer token is signed from the options the database read would have
   been given (`host` from `redCapable`, `level` from `viewerBrowsingLevel`, `scope`), and the read
   model gates each item by `listingMediaCeiling` and `redHostMediaCeiling` (`listingread.ProjectMedia`,
-  pinned to the site's rule by `media-parity.json`). The site serves its `iconUrl` and `coverUrl`
-  as they are; it holds no media of its own for a served page.
+  pinned to the site's rule by `media-parity.json`). The site serves its `iconUrl`, `coverUrl`
+  and `coverVideoUrl` as they are; it holds no media of its own for a served page.
 - **Paging.** The client's cursor is always the database's format: a database cursor is moved to
   the read model's terms as the shadow does, and a served page's next cursor (`rm2`) is re-encoded
   as a database cursor at the same `(sort key, id, mean)` (`decodeReadModelCursor`,

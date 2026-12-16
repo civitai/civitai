@@ -6,7 +6,7 @@ import { useMemo } from 'react';
 import type { AdFeedItem } from '~/components/Ads/ads.utils';
 import { useCreateAdFeed } from '~/components/Ads/ads.utils';
 import { useAdsContext } from '~/components/Ads/AdsProvider';
-import { AdUnitIncontent_1 } from '~/components/Ads/AdUnit';
+import { AdFeed } from '~/components/Ads/AdPlacements';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 
@@ -80,7 +80,7 @@ export function useMasonryColumns<TData>(
             {
               width: 300,
               height: 250,
-              AdUnit: AdUnitIncontent_1,
+              AdUnit: AdFeed,
             },
           ]
         : undefined,

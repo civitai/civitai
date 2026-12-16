@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import type * as KeyGenerator from '~/server/utils/key-generator';
 import type * as PrincipalCache from '~/server/auth/api-key-principal-cache';
@@ -101,5 +102,66 @@ describe('every bearer credential that resolves to a session records its token s
     expect(await resolve(req)).toBeNull();
     expect(req.context?.tokenScope).toBeUndefined();
     expect(h.getHubSession).not.toHaveBeenCalled();
+  });
+});
+
+// The API-key client signals (api-key-client-accounts.ts: the MULTI; privileged-route-rejections.ts:
+// the GET of the address's refusal count) run on this path without being awaited. They must see
+// personal keys only, and a failing or hung cache cluster must change nothing about the session.
+describe('the API-key client signals on the bearer path', () => {
+  const fromClient = (authorization: string) => {
+    const req = request({ authorization });
+    req.headers['cf-connecting-ip'] = '203.0.113.7';
+    req.headers['cf-ray'] = 'test-ray';
+    return req;
+  };
+  const multiReturning = (exec: () => Promise<unknown>) => () => {
+    const chain = { hSetNX: () => chain, expire: () => chain, hLen: () => chain, exec };
+    return chain;
+  };
+  const healthyStore = () => {
+    // Fixture thresholds: the signals are off while unset.
+    setEnv({ API_KEY_CLIENT_ACCOUNTS_THRESHOLD: 4, API_KEY_REJECTED_CLIENT_THRESHOLD: 7 });
+    redisMock.redis.multi.mockReset().mockImplementation(multiReturning(async () => [1, 1, 1]));
+    redisMock.redis.get.mockReset().mockResolvedValue(null);
+  };
+  const flush = async () => {
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  };
+
+  it('records a personal API key, and no other credential kind', async () => {
+    healthyStore();
+    for (const key of ['system-key', 'oauth-access']) await resolve(fromClient(`Bearer ${key}`));
+    await flush();
+    expect(redisMock.redis.multi).not.toHaveBeenCalled();
+    expect(redisMock.redis.get).not.toHaveBeenCalled();
+
+    await resolve(fromClient('Bearer user-key'));
+    await vi.waitFor(() => {
+      expect(redisMock.redis.multi).toHaveBeenCalledTimes(1);
+      expect(redisMock.redis.get).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it.each([
+    ['rejects', () => Promise.reject(new Error('connection lost'))],
+    ['never answers', () => new Promise<never>(() => undefined)],
+  ])('leaves the session unchanged when the cache cluster %s', async (_, failing) => {
+    healthyStore();
+    const healthy = await resolve(fromClient('Bearer user-key'));
+    expect(healthy?.user?.id).toBe(5);
+
+    redisMock.redis.multi.mockReset().mockImplementation(multiReturning(failing));
+    redisMock.redis.get.mockReset().mockImplementation(failing);
+    const req = fromClient('Bearer user-key');
+    // Not held up by the store: the session is back well inside the 1 s cluster-call deadline.
+    const late = new Promise((r) => setTimeout(() => r('held up'), 500));
+    expect(await Promise.race([resolve(req), late])).toEqual(healthy);
+    expect(req.context?.apiKeyId).toBe(1);
+    // Both signals did run against the failing store.
+    await vi.waitFor(() => {
+      expect(redisMock.redis.multi).toHaveBeenCalledTimes(1);
+      expect(redisMock.redis.get).toHaveBeenCalledTimes(1);
+    });
   });
 });

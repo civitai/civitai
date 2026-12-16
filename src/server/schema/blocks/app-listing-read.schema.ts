@@ -241,8 +241,15 @@ export type ListingCard = {
   category: string | null;
   contentRating: string | null;
   iconUrl: string | null;
-  /** Cover image, or the first screenshot as a fallback, or null. */
+  /** Cover image, or the first screenshot as a fallback, or null. A STILL for a video cover. */
   coverUrl: string | null;
+  /**
+   * The cover's playable MP4 rendition when the cover is a short video, else absent/null.
+   * `coverUrl` is then its poster. Optional: a producer that predates the field leaves it out,
+   * and the card shows the still. The read model carries it from the stream's cover item
+   * (`videoUrl`, `registryListingMedia`).
+   */
+  coverVideoUrl?: string | null;
   creator: ListingCreatorChip | null;
   recommend: ListingRecommendRollup;
   /** Total reviews reflected in the recommend rollup (recommended + not). */
@@ -482,6 +489,8 @@ export type ListingDetail = {
   contentRating: string | null;
   iconUrl: string | null;
   coverUrl: string | null;
+  /** See {@link ListingCard.coverVideoUrl}. */
+  coverVideoUrl?: string | null;
   creator: ListingCreatorChip | null;
   /**
    * PUBLIC BYLINE — the app's ACCEPTED collaborators who have opted IN to display
@@ -783,6 +792,28 @@ export const startForkSchema = z.object({ listingId: z.string().min(1).max(64) }
 
 /** `appListings.getForkSession` — the fork slug the App Assistant page was sent to. */
 export const getForkSessionSchema = z.object({ forkSlug: z.string().min(3).max(40) });
+
+/**
+ * `appListings.getWorkTarget` — the listing whose "Work on this app" target to read: by id (the
+ * entry points) or by slug (the App Assistant page's `?work=<slug>`), exactly one.
+ */
+export const workListingRefSchema = z
+  .object({
+    listingId: z.string().min(1).max(64).optional(),
+    slug: z.string().min(1).max(64).optional(),
+  })
+  .refine((v) => (v.listingId === undefined) !== (v.slug === undefined), {
+    message: 'Give exactly one of listingId or slug',
+  });
+
+/** A parsed {@link workListingRefSchema}, as `resolveWorkTarget` takes it. */
+export function toWorkListingRef(v: {
+  listingId?: string;
+  slug?: string;
+}): { listingId: string } | { slug: string } {
+  return v.listingId !== undefined ? { listingId: v.listingId } : { slug: v.slug as string };
+}
+export const getWorkTargetSchema = workListingRefSchema;
 
 /** One fork in a parent's fork list — only what the list renders. */
 export type ListingForkItem = { id: string; slug: string; name: string };

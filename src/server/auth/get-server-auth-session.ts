@@ -11,8 +11,11 @@ import {
   sessionCookieMode,
 } from '@civitai/auth';
 import { env } from '~/env/server';
-import { readRequestBearerToken } from './request-bearer-token';
-import { getSessionFromBearerToken } from './bearer-token';
+import { isDevDatabasePreview, isPreviewApiAllowed } from './preview-access';
+import { isPageRenderAuthContext } from './page-render-auth-context';
+import { readRequestBearerCredential } from './request-bearer-token';
+import { authenticateRequestBearer } from './api-key-auth-throttle';
+import { recordPersonalApiKeyAuthentication } from './api-key-client-signals';
 import { applySessionScope, type SessionScope } from './session-scope';
 import { refuseModerationAccountSession } from './moderation-account';
 import { decodePreviewSessionCookie, previewCookieSignInEnabled } from './preview-session-cookie';
@@ -59,26 +62,71 @@ export const getServerAuthSession = async ({
   scope,
   query,
 }: ServerAuthSessionArgs): Promise<Session | null> =>
-  applySessionScope(req, await resolveSession(req, res), scope, query).session;
+  applySessionScope(
+    req,
+    // Refused once, refused for the whole request: no second resolve.
+    isPreviewApiRefused(req)
+      ? null
+      : await previewGatedSession(req, await resolveSession(req, res)),
+    scope,
+    query
+  ).session;
+
+const PREVIEW_API_REFUSED = 'previewApiRefused';
+const PREVIEW_API_ALLOWED = 'previewApiAllowed';
+
+/** True once the preview gate refused this request (see `previewGatedSession`). */
+export function isPreviewApiRefused(req: AuthRequest): boolean {
+  return req.context?.[PREVIEW_API_REFUSED] === true;
+}
+
+/**
+ * Dev-database previews only: an `/api/` request the preview gate refuses gets no session, whichever
+ * wrapper (or none) the route uses. Page renders keep the session, including the in-process lookups they
+ * make under an `/api/` URL (`pageRenderAuthContext`): `_app` sends that user to `/preview-restricted`,
+ * which needs it.
+ */
+async function previewGatedSession(req: AuthRequest, session: Session | null) {
+  if (!isDevDatabasePreview()) return session;
+  const path = (req.url ?? '').split('?', 1)[0];
+  if (!path.startsWith('/api/')) return session;
+  if (!req.context) req.context = {};
+  if (isPageRenderAuthContext(req.context)) return session;
+  // Decided once per request: a route and its wrapper both resolve the session.
+  if (req.context[PREVIEW_API_ALLOWED] === true) return session;
+  if (await isPreviewApiAllowed(path, session)) {
+    req.context[PREVIEW_API_ALLOWED] = true;
+    return session;
+  }
+  req.context[PREVIEW_API_REFUSED] = true;
+  // Readers of the memoized session (`req.context.session`) must not see the user either.
+  req.context.session = null;
+  return null;
+}
 
 async function resolveSession(req: AuthRequest, res: AuthResponse): Promise<Session | null> {
   if (req.context?.session) return req.context.session as Session | null;
 
-  const token = readRequestBearerToken(req);
+  const credential = readRequestBearerCredential(req);
+  const token = credential.token;
 
   if (!req.context) req.context = {};
   if (token) {
     if (!req.context?.session) {
-      const result = await getSessionFromBearerToken(token);
+      // Through the failed-key throttle: a throttled source's key is not looked up (enforce), and an
+      // unknown key is counted against its source (api-key-auth-throttle.ts).
+      const result = await authenticateRequestBearer(req, token);
       // The session can reach page props, so it carries the scope as a number. Scope checks must read
       // the bigint `req.context.tokenScope`: a bitwise op on the number is 32-bit and drops bits 31-32.
       req.context.session = result && { ...result, tokenScope: Number(result.tokenScope) };
       if (result && 'tokenScope' in result) {
         req.context.tokenScope = result.tokenScope;
         req.context.buzzLimit = (result as any).buzzLimit ?? null;
+        req.context.buzzLimitSource = (result as any).buzzLimitSource ?? null;
         req.context.apiKeyId = (result as any).apiKeyId ?? null;
         req.context.apiKeyType = (result as any).apiKeyType ?? null;
         req.context.subject = (result as any).subject ?? null;
+        recordPersonalApiKeyAuthentication(req, result, credential);
       }
     }
     return req.context.session as Session | null;

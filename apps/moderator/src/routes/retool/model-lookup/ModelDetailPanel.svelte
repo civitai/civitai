@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { getBrowsingLevelLabel } from '@civitai/shared';
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { bulkImageManagerUrl, entityUrl, userLookupUrl, userUrl } from '$lib/entity-url';
-  import { humanizeUnpublishReason } from '$lib/articles';
+  import { modelUnpublishReasonLabel } from '$lib/model-unpublish-reasons';
   import { LINK_CLASS, dateTime, num } from '$lib/format';
+  import { modelLevelBadge } from '$lib/nsfw-levels';
   import type { PageData } from './$types';
 
   type Result = NonNullable<PageData['result']>;
@@ -15,6 +15,7 @@
   }: { model: Result['model']; actors: Result['actors']; civitaiUrl: string } = $props();
 
   const modelHref = $derived(entityUrl(civitaiUrl, 'model', model.id));
+  const level = $derived(modelLevelBadge(model.nsfwLevel));
   const actor = (id: number | null | undefined) =>
     id ? (actors[id] ?? `#${id}`) : null;
 
@@ -66,7 +67,7 @@
         [
           'Unpublish reason',
           typeof meta.unpublishedReason === 'string'
-            ? humanizeUnpublishReason(meta.unpublishedReason)
+            ? modelUnpublishReasonLabel(meta.unpublishedReason)
             : null,
         ],
         ['Message to author', asText(meta.customMessage)],
@@ -114,9 +115,8 @@
     {#if model.tosViolation}<Badge variant="destructive">ToS violation</Badge>{/if}
     <!-- From the EFFECTIVE level, not the author's `nsfw` checkbox: the two disagree, and the badge row
          is what a moderator scans. -->
-    <Badge variant={model.nsfwLevel > 1 ? 'destructive' : 'secondary'}>
-      {getBrowsingLevelLabel(model.nsfwLevel)}
-    </Badge>
+    <Badge variant={level.nsfw ? 'destructive' : 'secondary'}>{level.label}</Badge>
+    {#if model.nsfw}<Badge variant="destructive">mature</Badge>{/if}
     {#if model.poi}<Badge variant="destructive">POI</Badge>{/if}
     {#if model.minor}<Badge variant="destructive">minor</Badge>{/if}
     {#if model.sfwOnly}<Badge variant="secondary">SFW only</Badge>{/if}

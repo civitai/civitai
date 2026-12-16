@@ -227,10 +227,15 @@ export const cacheRevalidateCounter = registerCounterWithLabels({
 // that's the router count), so this emits ~870 x (buckets+sum+count) series PER
 // POD. It is gated OPT-IN behind TRPC_PROCEDURE_METRICS (see trpc.ts) so only the
 // pools we point it at (api-primary, api-heavy) pay the cost. Buckets kept lean.
+//
+// `via` (src/server/prom/trpc-procedure-via.ts) is set for image.getInfinite only: how the call
+// reached the app (forwarded-handback, batch, unbatched-get, post, ssr, other). Every other path
+// carries the constant `-`, so the label adds series on that one path only, and a `sum by (path)`
+// reads what it read before.
 export const trpcProcedureDuration = registerHistogram({
   name: 'trpc_procedure_duration_seconds',
-  help: 'tRPC procedure wall-clock duration (full chain + resolver) by path',
-  labelNames: ['path'] as const,
+  help: 'tRPC procedure wall-clock duration (full chain + resolver) by path. via is how an image.getInfinite call reached the app (forwarded-handback, batch, unbatched-get, post, ssr, other), and - on every other path.',
+  labelNames: ['path', 'via'] as const,
   // Trimmed 7→6 explicit boundaries (le 8→7 incl. +Inf, ~12% fewer _bucket
   // series) to cut Prometheus cardinality on this high-`path` histogram while
   // keeping boundaries near typical p95/p99. Dropped only the 50ms floor; the

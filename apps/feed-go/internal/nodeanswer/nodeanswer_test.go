@@ -1,6 +1,7 @@
 package nodeanswer
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -22,5 +23,22 @@ func TestWrapKeepsTheFallback(t *testing.T) {
 	}
 	if _, ok := From(fb); ok {
 		t.Fatal("an unmarked fallback carries an answer")
+	}
+}
+
+// WithBlockCORS marks the answer a wrapped error carries (seen through a further wrap), keeps its
+// fallback, and leaves an error with no answer as it is.
+func TestWithBlockCORS(t *testing.T) {
+	fb := fallback.New("v1-models-id")
+	err := WithBlockCORS(fmt.Errorf("outer: %w", Wrap(fb, Answer{Kind: V1ModelsIDInvalid, Status: 400})))
+	a, ok := From(err)
+	if !ok || !a.BlockCORS || a.Kind != V1ModelsIDInvalid || fallback.Reason(err) != "v1-models-id" {
+		t.Errorf("marked: %+v %v %q, want BlockCORS on the v1-models-id answer", a, ok, fallback.Reason(err))
+	}
+	if a, ok := From(Wrap(fb, Answer{Kind: V1ModelsIDInvalid})); !ok || a.BlockCORS {
+		t.Errorf("unmarked: %+v, want BlockCORS off", a)
+	}
+	if got := WithBlockCORS(fb); !errors.Is(got, fb) {
+		t.Errorf("no answer: %v, want the same error back", got)
 	}
 }

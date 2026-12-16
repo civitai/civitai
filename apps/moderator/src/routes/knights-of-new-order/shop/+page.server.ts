@@ -1,7 +1,7 @@
 import { fail } from '@sveltejs/kit';
 import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
-import { utcDay } from '@civitai/shared/knights-shop';
+import { SHOP_KINDS, utcDay } from '@civitai/shared/knights-shop';
 import { requireAccess } from '$lib/server/access';
 import { parseForm } from '$lib/server/query';
 import type { Outcome } from '$lib/server/knights/coreset.service';
@@ -30,7 +30,6 @@ const isDay = (value: string | null): value is string =>
   new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
 
 const STATUSES = ['live', 'retired', 'all'] as const;
-const KINDS = ['buzz_pack', 'membership', 'cosmetic'] as const;
 
 const intParam = (value: string | null) =>
   value && /^\d{1,9}$/.test(value) ? Number(value) : undefined;
@@ -58,7 +57,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
     query: {
       q: (url.searchParams.get('q') ?? '').trim().slice(0, 100),
       status: STATUSES.find((s) => s === status) ?? 'live',
-      kind: KINDS.find((k) => k === kind) ?? ('' as const),
+      kind: SHOP_KINDS.find((k) => k === kind) ?? ('' as const),
     },
     todayStock: stockView(items, today).stock.map(({ item, price, deal, hidden }) => ({
       id: item.id,

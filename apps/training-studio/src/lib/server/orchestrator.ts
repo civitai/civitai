@@ -64,9 +64,10 @@ export function getTrainingWorkflow(
 export function createEpochArchive(
   token: string,
   workflowId: string,
-  kind: ArchiveKind
+  kind: ArchiveKind,
+  archive: core.ArchiveParts
 ): Promise<core.EpochArchive[]> {
-  return core.createEpochArchive(orchestratorClient(token), workflowId, kind);
+  return core.createEpochArchive(orchestratorClient(token), workflowId, kind, archive);
 }
 
 export function getRunDataset(

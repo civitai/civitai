@@ -116,7 +116,7 @@ Open follow-ups (intentionally deferred per plan):
 - ClickHouse download event emission (Model3DMetric.downloadCount currently stays 0)
 - Post-edit page surfacing Model3D-specific fields (currently passes `?model3dId=` through but doesn't render the form)
 - Reviews pagination switched from page-based to cursor-based if scale demands it
-- Dedicated `model3d` Meilisearch index implementation (search-parser is registered but routes nowhere yet)
+- ~~Dedicated `model3d` Meilisearch index~~ — superseded: 3D models search on the semantic path (`semanticModel3DSearch`, flag `semantic-model3d-search`), on `/3d-models` and as the header search's 3D Models target; `models_3d_v1` has no writer.
 - User uploads (Phase 3, schema is upload-ready)
 
 ## Active agents — Wave 1 (done, merged)

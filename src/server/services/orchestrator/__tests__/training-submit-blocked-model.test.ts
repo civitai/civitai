@@ -91,4 +91,48 @@ describe('createTrainingWorkflow on a blocked base model', () => {
       expect(submitWorkflow).not.toHaveBeenCalled();
     });
   });
+
+  // Checkpoint-only custom bases and the AIR/version model match were decided in PR #11873.
+  describe('on a custom base that does not resolve', () => {
+    const AIR = 'urn:air:sdxl:checkpoint:civitai:133005@782602';
+    const submitWithVersion = (versionRows: unknown[]) => {
+      status.value = { available: true, blockedModels: [] };
+      dbMock.dbWrite.$queryRaw
+        .mockResolvedValueOnce([
+          {
+            trainingDetails: { baseModel: AIR, params: { engine: 'ai-toolkit' } },
+            userId: 7,
+            modelVersionId: 55,
+          },
+        ])
+        .mockResolvedValueOnce(versionRows);
+      return submit();
+    };
+
+    it.each([
+      { case: 'no version', rows: [], message: /could not be found/ },
+      {
+        case: 'a version of another model',
+        rows: [{ fmt: 'SafeTensor', modelId: 699409, modelType: 'LORA' }],
+        message: /could not be found/,
+      },
+      {
+        case: 'a version that is not a checkpoint',
+        rows: [{ fmt: 'SafeTensor', modelId: 133005, modelType: 'LORA' }],
+        message: /not a checkpoint/,
+      },
+    ])('refuses $case before submitting', async ({ rows, message }) => {
+      await expect(submitWithVersion(rows)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringMatching(message),
+      });
+      expect(submitWorkflow).not.toHaveBeenCalled();
+    });
+
+    it('lets a SafeTensor checkpoint of the named model through to the next gate', async () => {
+      await expect(
+        submitWithVersion([{ fmt: 'SafeTensor', modelId: 133005, modelType: 'Checkpoint' }])
+      ).rejects.toThrow('AI Toolkit training is not currently enabled');
+    });
+  });
 });

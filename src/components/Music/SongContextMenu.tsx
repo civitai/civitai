@@ -26,6 +26,7 @@ import { useReportTosViolation } from '~/components/Image/hooks/useReportTosViol
 import { useRescanImage } from '~/components/Image/hooks/useRescanImage';
 import { useReportCsamImages } from '~/components/Image/image.utils';
 import { useImageContext } from '~/components/Image/ImageProvider';
+import { useOptionalImageDetailContext } from '~/components/Image/Detail/ImageDetailProvider';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { Menu } from '~/components/MantineOverlays';
 import { ModeratorLookupMenuItem } from '~/components/Moderation/ModeratorLookupMenuItem';
@@ -41,6 +42,11 @@ import {
 import { CollectionType } from '~/shared/utils/prisma/enums';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { RemoveSongCoverMenuItem } from '~/components/Music/RemoveSongCoverMenuItem';
+import {
+  SaveSongToggle,
+  saveSongLabel,
+  SongHeartIcon,
+} from '~/components/MusicPlayer/SaveSongToggle';
 import { storedSongDurationSec } from '~/shared/utils/song-play';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
@@ -96,7 +102,7 @@ export function canDisputeSongRating({
 }
 
 /**
- * A song's ⋯ menu (Pencil `rUDmm`): play, save to a playlist, share, open and report, with the
+ * A song's ⋯ menu (Pencil `rUDmm`): play, save to a playlist or Liked Songs, share, open and report, with the
  * owner's rating dispute and delete, and the moderator tools that apply to a song. Image-only actions (showcase,
  * decorations, minor/POI flags, storylines, More like this) are not offered.
  */
@@ -112,7 +118,8 @@ function SongMenuItems({ image, leadingMenuItems, additionalMenuItems }: SongCon
   const rescanImage = useRescanImage();
   const reportTos = useReportTosViolation();
   const reportCsamMutation = useReportCsamImages();
-  const onSongPage = router.pathname.startsWith('/images/');
+  // A dialog over another page keeps that page's pathname, so test for the detail context, not the route.
+  const inDetailView = useOptionalImageDetailContext() != null;
   // A collection's own page removes from the collection, not the site.
   const canDelete = !router.pathname.includes('/collections');
 
@@ -139,13 +146,23 @@ function SongMenuItems({ image, leadingMenuItems, additionalMenuItems }: SongCon
           </Menu.Item>
         </LoginRedirect>
       )}
+      <SaveSongToggle songId={imageId} notify>
+        {({ saved, toggle }) => (
+          <Menu.Item
+            leftSection={<SongHeartIcon saved={saved} size={16} stroke={1.5} />}
+            onClick={toggle}
+          >
+            {saveSongLabel(saved)}
+          </Menu.Item>
+        )}
+      </SaveSongToggle>
       <Menu.Item
         leftSection={<IconShare3 size={16} stroke={1.5} />}
         onClick={() => shareSong(imageId, (url) => trackShare({ platform: 'clipboard', url }))}
       >
         Share
       </Menu.Item>
-      {!onSongPage && (
+      {!inDetailView && (
         <Menu.Item
           component={NextLink}
           href={`/images/${imageId}`}

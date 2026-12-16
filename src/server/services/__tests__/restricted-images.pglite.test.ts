@@ -21,7 +21,12 @@ vi.mock('~/server/redis/caches', async (importOriginal) => ({
   imageResourcesCache: { refresh: vi.fn(async () => undefined) },
 }));
 
-const { createImageResources } = await import('~/server/services/image.service');
+const {
+  createImageResources,
+  detectImageResources,
+  reconcileDetectedImageResources,
+  refreshImageResources,
+} = await import('~/server/services/image.service');
 const { flagImagesOnRestrictedVersions } = await import(
   '~/server/services/restricted-images.service'
 );
@@ -157,6 +162,84 @@ describe('createImageResources', () => {
       // Rolled back: the image and the trigger are gone with the transaction.
       expect(await db.query(`SELECT 1 FROM "Image"`)).toMatchObject({ rows: [] });
     });
+  });
+});
+
+describe('refreshImageResources', () => {
+  const STALE_VERSION = 3;
+  const USER_ADDED_VERSION = 4;
+  const UNVIEWABLE_VERSION = 5;
+  const resourceRows = async () =>
+    (
+      await db.query<{ modelVersionId: number; detected: boolean }>(
+        `SELECT "modelVersionId", detected FROM "ImageResourceNew" ORDER BY "modelVersionId"`
+      )
+    ).rows;
+
+  beforeEach(() =>
+    db.exec(`
+      INSERT INTO "Image" VALUES (1, 7, false);
+      INSERT INTO "ImageResourceNew" VALUES
+        (1, ${OPEN_VERSION}, 0.5, true), (1, ${STALE_VERSION}, NULL, true),
+        (1, ${USER_ADDED_VERSION}, NULL, false);
+      INSERT INTO detected_resources VALUES (1, ${OPEN_VERSION}, 'lora', 'aaaaaaaaaa', 0.8, true);
+    `)
+  );
+
+  it('drops detected rows detection no longer finds and keeps user-added ones', async () => {
+    await refreshImageResources(1);
+
+    expect(await resourceRows()).toEqual([
+      { modelVersionId: OPEN_VERSION, detected: true },
+      { modelVersionId: USER_ADDED_VERSION, detected: false },
+    ]);
+  });
+
+  it("drops a meta-asserted version the image's owner cannot view, as detectImageResources reports", async () => {
+    // No hash: the version id came straight from meta.civitaiResources. The mocked image has no
+    // owner, so no asserted version is viewable.
+    await db.exec(`
+      INSERT INTO "ImageResourceNew" VALUES (1, ${UNVIEWABLE_VERSION}, NULL, true);
+      INSERT INTO detected_resources VALUES (1, ${UNVIEWABLE_VERSION}, 'lora', NULL, NULL, true);
+    `);
+
+    const kept = (await detectImageResources({ imageId: 1 })).map((r) => r.modelversionid);
+    const removed = await reconcileDetectedImageResources(1);
+
+    expect(kept).toEqual([OPEN_VERSION]);
+    expect(removed.sort()).toEqual([STALE_VERSION, UNVIEWABLE_VERSION]);
+    expect(await resourceRows()).toEqual([
+      { modelVersionId: OPEN_VERSION, detected: true },
+      { modelVersionId: USER_ADDED_VERSION, detected: false },
+    ]);
+  });
+
+  it('drops every detected row when detection finds nothing', async () => {
+    await db.exec(`TRUNCATE detected_resources`);
+
+    await refreshImageResources(1);
+
+    expect(await resourceRows()).toEqual([{ modelVersionId: USER_ADDED_VERSION, detected: false }]);
+  });
+
+  it('keeps the detected rows when detection fails', async () => {
+    const real = dbMock.dbWrite.$queryRaw.getMockImplementation()!;
+    dbMock.dbWrite.$queryRaw.mockImplementation(((...call: unknown[]) =>
+      (call[0] as string[]).join('').includes('get_image_resources')
+        ? Promise.reject(new Error('statement timeout'))
+        : real(...(call as Parameters<typeof real>))) as never);
+
+    try {
+      await expect(refreshImageResources(1)).rejects.toThrow('statement timeout');
+    } finally {
+      dbMock.dbWrite.$queryRaw.mockImplementation(real);
+    }
+
+    expect(await resourceRows()).toEqual([
+      { modelVersionId: OPEN_VERSION, detected: true },
+      { modelVersionId: STALE_VERSION, detected: true },
+      { modelVersionId: USER_ADDED_VERSION, detected: false },
+    ]);
   });
 });
 

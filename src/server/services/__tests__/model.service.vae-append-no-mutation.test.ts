@@ -83,9 +83,10 @@ const { kyselyReadSentinel } = vi.hoisted(() => ({ kyselyReadSentinel: { name: '
 vi.mock('~/server/db/kyselyDb.lazy', () => ({
   loadKyselyDb: async () => ({ kyselyRead: kyselyReadSentinel, kyselyWrite: {} }),
 }));
-vi.mock('~/server/services/blocked-browsing-tags.service', () => ({
+vi.mock('~/server/services/blocked-browsing-tags.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   enforceBlockedBrowsingTagsForModels: vi.fn().mockResolvedValue({ emptyResult: false }),
-  getShowcaseImageFilter: vi.fn(async () => () => true),
+  getShowcaseImageFilterByImageLevel: vi.fn(async () => () => true),
 }));
 vi.mock('~/server/services/paid-access.service', () => ({
   getPaidAccess: vi.fn(),

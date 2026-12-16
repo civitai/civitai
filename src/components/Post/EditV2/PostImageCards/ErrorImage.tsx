@@ -59,9 +59,7 @@ function EditDetail({ image }: { image: PostEditMediaDetail }) {
         )}
       </div>
       <CustomCard className="flex flex-1 flex-col items-center justify-center gap-3 overflow-hidden">
-        <Text className="text-center text-2xl font-semibold leading-none">
-          {failedCopy(image)}
-        </Text>
+        <Text className="text-center text-2xl font-semibold leading-none">{failedCopy(image)}</Text>
         <Button color="red" onClick={handleRemoveClick}>
           Remove
         </Button>

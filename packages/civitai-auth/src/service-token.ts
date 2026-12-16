@@ -9,6 +9,13 @@ export interface MintServiceTokenInput {
   signal?: AbortSignal;
 }
 
+/** The HTTP Basic credentials a confidential client authenticates with at the hub (RFC 6749 §2.3.1). */
+export function clientBasicAuth(clientId: string, clientSecret: string): string {
+  return `Basic ${Buffer.from(
+    `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`
+  ).toString('base64')}`;
+}
+
 export class ServiceTokenError extends Error {
   constructor(public readonly status: number) {
     super(`hub service token refused: ${status}`);
@@ -31,14 +38,11 @@ export async function mintServiceToken({
   resource,
   signal,
 }: MintServiceTokenInput): Promise<{ accessToken: string; expiresIn: number }> {
-  const basic = Buffer.from(
-    `${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`
-  ).toString('base64');
   const res = await hubFetch('/api/auth/oauth/token', {
     signal,
     method: 'POST',
     headers: {
-      authorization: `Basic ${basic}`,
+      authorization: clientBasicAuth(clientId, clientSecret),
       'content-type': 'application/x-www-form-urlencoded',
     },
     body: new URLSearchParams({ grant_type: 'client_credentials', resource }),
@@ -163,4 +167,100 @@ export function createServiceTokenSource(
       rejected = true;
     },
   };
+}
+
+export type ServiceTokenSource = ReturnType<typeof createServiceTokenSource>;
+
+/**
+ * A drop-in `fetch` that sends `credential()`'s token as the bearer and invalidates it when the
+ * resource answers 401. A failed mint rejects, as a transport failure does; with no credential the
+ * request goes out as it came.
+ */
+export function serviceTokenFetch(
+  credential: () => Pick<ServiceTokenSource, 'token' | 'invalidate'> | null
+): typeof fetch {
+  return async (input, init) => {
+    const source = credential();
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined)
+    );
+    if (source) headers.set('Authorization', `Bearer ${await source.token()}`);
+    const res = await fetch(input, { ...init, headers });
+    if (res.status === 401) source?.invalidate();
+    return res;
+  };
+}
+
+export const ORCHESTRATION_RESOURCE = 'https://orchestration.civitai.com';
+
+export type SystemOrchestratorEnv = {
+  ORCHESTRATOR_CLIENT_ID?: string;
+  ORCHESTRATOR_CLIENT_SECRET?: string;
+  ORCHESTRATOR_ACCESS_TOKEN?: string;
+  ORCHESTRATOR_MODE?: string;
+  // So a whole env object (`process.env`, `$env/dynamic/private`) can be passed.
+  [key: string]: string | undefined;
+};
+
+export type OrchestratorCredential = Pick<ServiceTokenSource, 'token' | 'invalidate'> & {
+  kind: 'service' | 'classic';
+};
+
+const orchestratorSources = new Map<string, ServiceTokenSource>();
+
+export type OrchestratorMisconfiguration = {
+  endpointOrigin: string | null;
+  resourceOrigin: string;
+};
+
+const originOf = (url: string | undefined) => {
+  try {
+    return url ? new URL(url).origin : null;
+  } catch {
+    return null;
+  }
+};
+const reportedMisconfigurations = new Set<string>();
+
+/**
+ * An app's own orchestrator credential: a hub service token when `ORCHESTRATOR_CLIENT_ID` and
+ * `ORCHESTRATOR_CLIENT_SECRET` are set, and only that; else the classical `ORCHESTRATOR_ACCESS_TOKEN`;
+ * else null. `ORCHESTRATOR_MODE=dev` stays classical, since the service resource is the prod
+ * orchestrator. With the client set but `ORCHESTRATOR_ENDPOINT` on another origin than that resource, it is
+ * null, and `onMisconfigured` hears of it once. The main app's counterpart, `getSystemOrchestratorToken`, has
+ * neither the dev nor the origin rule, deliberately.
+ */
+export function systemOrchestratorCredential(
+  env: SystemOrchestratorEnv,
+  { onMisconfigured }: { onMisconfigured?: (detail: OrchestratorMisconfiguration) => void } = {}
+): OrchestratorCredential | null {
+  const { ORCHESTRATOR_CLIENT_ID: clientId, ORCHESTRATOR_CLIENT_SECRET: clientSecret } = env;
+  if (clientId && clientSecret && env.ORCHESTRATOR_MODE !== 'dev') {
+    // The token's audience is the prod orchestrator: never send it to any other host, and never
+    // fall back to the classical key when the client is configured.
+    const endpointOrigin = originOf(env.ORCHESTRATOR_ENDPOINT);
+    const resourceOrigin = new URL(ORCHESTRATION_RESOURCE).origin;
+    if (endpointOrigin !== resourceOrigin) {
+      const reportKey = `${clientId}\n${endpointOrigin}`;
+      if (!reportedMisconfigurations.has(reportKey)) {
+        reportedMisconfigurations.add(reportKey);
+        onMisconfigured?.({ endpointOrigin, resourceOrigin });
+      }
+      return null;
+    }
+    const key = `${clientId}\n${clientSecret}`;
+    let source = orchestratorSources.get(key);
+    if (!source) {
+      source = createServiceTokenSource({
+        clientId,
+        clientSecret,
+        resource: ORCHESTRATION_RESOURCE,
+      });
+      orchestratorSources.set(key, source);
+    }
+    return { kind: 'service', token: source.token, invalidate: source.invalidate };
+  }
+  const classic = env.ORCHESTRATOR_ACCESS_TOKEN;
+  if (!classic) return null;
+  return { kind: 'classic', token: async () => classic, invalidate: () => undefined };
 }

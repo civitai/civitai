@@ -2,10 +2,7 @@ import { sdxlFullAspectRatioBuckets } from '~/shared/constants/generation.consta
 import type { AspectRatioOption } from '~/shared/form-graph/generation/defs';
 import { grokImageAspectRatios } from '~/shared/form-graph/generation/image/grok.graph';
 import { nanoBananaBaseAspectRatios } from '~/shared/form-graph/generation/image/nano-banana.graph';
-import {
-  openaiGpt1AspectRatios,
-  openaiGpt2AspectRatios,
-} from '~/shared/form-graph/generation/image/openai.graph';
+import { openaiGpt2AspectRatios } from '~/shared/form-graph/generation/image/openai.graph';
 import { qwenAspectRatios } from '~/shared/form-graph/generation/image/qwen.graph';
 import { seedreamAspectRatios2K } from '~/shared/form-graph/generation/image/seedream.graph';
 
@@ -23,8 +20,6 @@ export const PRESET_MODEL_GRAPH_SIZES = {
   Flux2: sdxlFullAspectRatioBuckets,
   Seedream: seedreamAspectRatios2K,
   SeedreamLite: seedreamAspectRatios2K,
-  OpenAI: openaiGpt1AspectRatios,
-  OpenAI2: openaiGpt2AspectRatios,
   OpenAI25Flare: openaiGpt2AspectRatios,
   OpenAI25Sunburst: openaiGpt2AspectRatios,
   Qwen: qwenAspectRatios,

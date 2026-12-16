@@ -89,7 +89,9 @@ const givenVersion = ({
   // so the cases below reach them.
   dbMock.dbWrite.$queryRaw.mockImplementation(((strings: TemplateStringsArray) =>
     Promise.resolve(
-      strings.join('').includes("'format'") ? [{ fmt: 'SafeTensor', modelId: 1 }] : versionRow
+      strings.join('').includes("'format'")
+        ? [{ fmt: 'SafeTensor', modelId: 1, modelType: 'Checkpoint' }]
+        : versionRow
     )) as never);
   dbMock.dbWrite.modelFile.count.mockResolvedValue(1);
 };
@@ -115,6 +117,7 @@ const ROLLOUT_FLAG_BY_MODEL: Record<string, string> = {
   minimaxh3image: 'minimaxh3ImageTraining',
   ming: 'mingTraining',
   qwen21: 'qwen21Training',
+  fibo2: 'fibo2Training',
   yue2: 'yue2Training',
 };
 const ALL_ON = Object.fromEntries(

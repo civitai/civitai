@@ -269,6 +269,7 @@ describe('(c) the author edit prefill', () => {
       cover: {
         imageId: 82,
         url: 'https://image.test/ed-cover-s4/anim=false,width=1200,optimized=true/ed-cover-s4.jpeg',
+        videoUrl: null,
       },
       screenshots: [
         {
@@ -300,6 +301,7 @@ describe('(c) the author edit prefill', () => {
       cover: {
         imageId: RED_COVER,
         url: 'https://image.test/ed-red-cover-h3/anim=false,width=1200,optimized=true/ed-red-cover-h3.jpeg',
+        videoUrl: null,
       },
     });
   });

@@ -14,7 +14,8 @@
     "./buzz-limit": "./src/buzz-limit.ts",
     "./secret-hash": "./src/secret-hash.ts",
     "./plain-email": "./src/plain-email.ts",
-    "./browsing-level-claim": "./src/browsing-level-claim.ts"
+    "./browsing-level-claim": "./src/browsing-level-claim.ts",
+    "./token-claims": "./src/token-claims.ts"
   },
   "scripts": {
     "test": "vitest run",

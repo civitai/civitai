@@ -181,6 +181,7 @@ async function submitToGallery(
   try {
     await createRemixGallerySubmission({
       placerId: ctx.user.id,
+      viewer: ctx,
       hostImageId,
       imageId,
       expectedPrice,

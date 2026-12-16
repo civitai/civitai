@@ -82,7 +82,7 @@ func TestPortPoiMinorOnlyParse(t *testing.T) {
 func TestBuildPoiMinorOnly(t *testing.T) {
 	base := func(mod bool, baseModels []string) PageQuery {
 		return PageQuery{Take: 2, Sort: SortHighestRated, BrowsingLevel: 31, ViewerID: 3, IsModerator: mod,
-			ExcludedTagIDs: []int{9}, TagID: 77, BaseModels: baseModels}
+			ExcludedTagIDs: []int{9}, TagIDs: []int{77}, BaseModels: baseModels}
 	}
 	for _, c := range []struct {
 		name       string

@@ -38,7 +38,16 @@ export interface Entity {
   version?: number;
   createdAt?: string;
   updatedAt?: string;
+  /**
+   * The spec's `Entity.meta`: a JSON object; absent is none. Only signing sets it, its `signing`
+   * (`signing.ts`), on the entities this source signs; sent by both bindings. An entity that is not
+   * signed has none, and is sent exactly as it was before signing existed.
+   */
+  meta?: EntityMeta;
 }
+
+/** An entity's `meta` (the spec's `Entity.meta`): a JSON object. */
+export type EntityMeta = Record<string, unknown>;
 
 /**
  * What a `live`, `progress` or `end` event tells its consumer beside the cursor (the spec's
@@ -51,8 +60,9 @@ export type EventMeta = Record<string, unknown>;
 /**
  * An adapter ending a stream on purpose, with the `meta` its `end` event carries (its `reason`):
  * thrown by `snapshot` or `changes` before anything is sent, so the subscription is answered with
- * that `end` alone, or yielded mid-stream as a {@link Change}. Only the level feed ends a stream
- * this way (`level-feed.ts`); every other `end` carries no meta.
+ * that `end` alone, or yielded mid-stream as a {@link Change}. The level, per-viewer and private
+ * feeds end a stream this way (`level-feed.ts`, `viewer-feed.ts`, `private-feed.ts`; `read_hooked`:
+ * `read-hooked.ts`); every other `end` carries no meta.
  */
 export class StreamEnd extends Error {
   readonly meta: EventMeta;

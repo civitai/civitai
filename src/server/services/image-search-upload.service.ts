@@ -1,20 +1,29 @@
+import { SEARCH_UPLOAD_CAPACITY_MESSAGE } from '~/shared/constants/site-usage-limits';
+import { usageLimits } from '~/shared/constants/usage-limits';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { TRPCError } from '@trpc/server';
 import { createHash, randomUUID } from 'crypto';
 import type { NextApiRequest } from 'next';
 import { dbRead } from '~/server/db/client';
+import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import type { SearchUploadSource } from '~/server/schema/semantic-image-search.schema';
 import { logToAxiom } from '~/server/logging/client';
 import { countSearchUpload } from '~/server/metrics/semantic-search.metrics';
 import { delIfValue } from '~/server/redis/atomic';
-import { redis, REDIS_KEYS, type RedisKeyTemplateCache } from '~/server/redis/client';
+import {
+  redis,
+  REDIS_KEYS,
+  REDIS_SYS_KEYS,
+  sysRedis,
+  type RedisKeyTemplateCache,
+} from '~/server/redis/client';
+import { notifyModAlert } from '~/server/common/mod-alert';
 import { uploadedSourceBlobId } from '~/server/services/blocks/block-generation-source.service';
 import { readBlobState } from '~/server/services/orchestrator/blobRatings';
 import { submitSearchUploadScan } from '~/server/services/orchestrator/orchestrator.service';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import {
   readSearchUploadScan,
-  searchUploadFaceAnimeMin,
   searchUploadVerdict,
   type SearchUploadDecision,
   type SearchUploadRefusal,
@@ -26,21 +35,30 @@ import type { SessionUser } from '~/types/session';
 
 /** The only thing a refused upload's owner is told. */
 export const SEARCH_UPLOAD_REFUSED_MESSAGE = "This image can't be used for search.";
+/** The scan itself failed, so nothing was decided about the image: a new upload may pass. */
+export const SEARCH_UPLOAD_SCAN_FAILED_MESSAGE = "We couldn't check this image. Please try again.";
 export const SEARCH_UPLOAD_BUSY_MESSAGE =
   'Your last image is still being checked. Try again shortly.';
-export const SEARCH_UPLOAD_CAPACITY_MESSAGE = 'Search by image is busy right now. Try again later.';
+export { SEARCH_UPLOAD_CAPACITY_MESSAGE };
 
-/** An upload can be searched from this long after it was prepared; the orchestrator expires the blob. */
+/**
+ * An upload can be searched from this long after it was prepared. Only our record expires then: the
+ * blob's retention is the orchestrator's, not set here.
+ */
 export const SEARCH_UPLOAD_TTL_MS = 60 * 60 * 1000;
 /** A scan with no answer by now is refused, never left pending. */
 export const SEARCH_UPLOAD_SCAN_TIMEOUT_MS = 10 * 60 * 1000;
-export const SEARCH_UPLOAD_GLOBAL_DAILY_CAP = 5000;
-/** Site-wide upload search pages per day: each is an embed and a vector query. */
-export const SEARCH_UPLOAD_GLOBAL_DAILY_SEARCH_CAP = 10_000;
-/** Per user per day, moderators included: generous for case work, a ceiling on scan and embed spend. */
-export const SEARCH_UPLOAD_USER_DAILY_LIMITS = { prepare: 100, search: 1000 } as const;
+/** Each viewer's daily uploads and search pages, by action. */
+export const SEARCH_UPLOAD_USER_DAILY_LIMITS = {
+  prepare: usageLimits('search.image-uploads-user-daily'),
+  search: usageLimits('search.image-searches-user-daily'),
+} as const;
 // Every viewer draws from one bucket: the rate-limit engine keys a bucket by user id.
 const GLOBAL_BUCKET_USER = { id: 0 } as SessionUser;
+
+type KeptSearchUploadSource =
+  | Exclude<SearchUploadSource, { kind: 'none' }>
+  | { kind: 'none'; id: number };
 
 /** What is kept of an upload: ids only, never the blob's URL. */
 export type SearchUploadRecord = {
@@ -48,10 +66,12 @@ export type SearchUploadRecord = {
   blobId: string;
   workflowId: string;
   createdAt: number;
-  /** The site item the moderator started from. */
-  source: SearchUploadSource;
+  /** The site item the moderator started from, or for none, the uploader. */
+  source: KeptSearchUploadSource;
   /** A hash of the URL that was scanned: the search must embed that same URL. */
   urlHash: string;
+  /** The scanned URL's host and its query parameter names, sorted: a re-upload must match both. */
+  urlShape?: string;
   /** The scan once it ended, so later pages do not read the workflow again. */
   scan?: Exclude<SearchUploadScan, { state: 'pending' }>;
   /** The blob's verdict once rated, so a later page's failed read cannot undo a pass. */
@@ -61,13 +81,26 @@ export type SearchUploadRecord = {
 };
 
 const hashUrl = (url: string) => createHash('sha256').update(url).digest('hex');
+// Matches host and parameter names only: values vary per signing, but a new or foreign parameter or
+// host could serve different bytes. Safe while a blob URL carries only signature and expiry params.
+const urlShape = (url: string) => {
+  const parsed = new URL(url);
+  return JSON.stringify([parsed.host, [...parsed.searchParams.keys()].sort()]);
+};
 
 const recordKey = (uploadId: string) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}` as RedisKeyTemplateCache;
 // Set apart from the record, and only once, so no save of an older copy of the record undoes it.
 const refusedKey = (uploadId: string) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:refused` as RedisKeyTemplateCache;
-const refKey = (userId: number, blobId: string, source: SearchUploadSource) =>
+// Held while one decide() keeps a no-source alert; it expires, so a process lost mid-alert is retried.
+const alertClaimKey = (uploadId: string) =>
+  `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:alerting` as RedisKeyTemplateCache;
+const ALERT_CLAIM_SECONDS = 60;
+// One key per re-signed url, apart from the record so a concurrent save of the record cannot drop it.
+const urlKey = (uploadId: string, urlHash: string) =>
+  `${REDIS_KEYS.CACHES.SEARCH_UPLOAD}:${uploadId}:url:${urlHash}` as RedisKeyTemplateCache;
+const refKey = (userId: number, blobId: string, source: KeptSearchUploadSource) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD_REF}:${userId}:${blobId}:${source.kind}:${source.id}` as RedisKeyTemplateCache;
 const pendingKey = (userId: number) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD_PENDING}:${userId}` as RedisKeyTemplateCache;
@@ -89,17 +122,21 @@ export async function claimSearchUploadSearchSlot(req: NextApiRequest) {
 }
 
 const GLOBAL_BUCKETS = {
-  prepare: { keyName: 'imageSearchUpload:global', limit: SEARCH_UPLOAD_GLOBAL_DAILY_CAP },
+  prepare: {
+    keyName: 'imageSearchUpload:global',
+    rules: usageLimits('search.image-uploads-site-daily'),
+  },
+  // Each search page is an embed and a vector query.
   search: {
     keyName: 'imageSearchUpload:global-search',
-    limit: SEARCH_UPLOAD_GLOBAL_DAILY_SEARCH_CAP,
+    rules: usageLimits('search.image-searches-site-daily'),
   },
 } as const;
 
 async function claimSearchUploadGlobal(req: NextApiRequest, action: keyof typeof GLOBAL_BUCKETS) {
-  const { keyName, limit } = GLOBAL_BUCKETS[action];
+  const { keyName, rules } = GLOBAL_BUCKETS[action];
   const record = await claimRateLimitAttempt({
-    rules: [{ limit, period: 24 * 60 * 60, errorMessage: SEARCH_UPLOAD_CAPACITY_MESSAGE }],
+    rules,
     keyName,
     scope: `imageSearchUpload.${action}`,
     user: GLOBAL_BUCKET_USER,
@@ -121,6 +158,7 @@ async function sourceExists(source: SearchUploadSource) {
     case 'modelVersion':
       return !!(await dbRead.modelVersion.findUnique({ where: { id: source.id }, select }));
     case 'case':
+    case 'none':
       return true;
   }
 }
@@ -139,13 +177,7 @@ export async function claimSearchUploadUserDay({
   req: NextApiRequest;
 }) {
   const record = await claimRateLimitAttempt({
-    rules: [
-      {
-        limit: SEARCH_UPLOAD_USER_DAILY_LIMITS[action],
-        period: 24 * 60 * 60,
-        errorMessage: SEARCH_UPLOAD_CAPACITY_MESSAGE,
-      },
-    ],
+    rules: SEARCH_UPLOAD_USER_DAILY_LIMITS[action],
     keyName: `imageSearchUpload:user-${action}`,
     scope: `imageSearchUpload.${action}`,
     // Only the id: the moderator exemption must not apply here.
@@ -189,7 +221,7 @@ export async function withSearchUploadSearch<T>(userId: number, run: () => Promi
 
 /**
  * Scans the uploaded consumer blob with the imageScanning step. Nothing is written to the database:
- * the upload is a cache record for an hour, and the orchestrator expires the blob. Returns at once;
+ * the upload is a cache record for an hour; the blob's retention is the orchestrator's. Returns at once;
  * the client polls {@link getSearchUploadStatus}.
  */
 export async function prepareSearchUpload({
@@ -209,9 +241,25 @@ export async function prepareSearchUpload({
   if (!blobId)
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'That is not an uploaded image.' });
 
-  const existing = await redis.packed.get<string>(refKey(userId, blobId, source));
-  if (existing && (await redis.packed.get<SearchUploadRecord>(recordKey(existing))))
+  const kept: KeptSearchUploadSource =
+    source.kind === 'none'
+      ? { kind: 'none', id: userId }
+      : ({ kind: source.kind, id: source.id } as KeptSearchUploadSource);
+  const existing = await redis.packed.get<string>(refKey(userId, blobId, kept));
+  const [reused, reusedRefusal] = existing
+    ? await Promise.all([
+        redis.packed.get<SearchUploadRecord>(recordKey(existing)),
+        redis.packed.get<SearchUploadRefusal>(refusedKey(existing)),
+      ])
+    : [null, null];
+  // A record written before urlShape was kept is never reused, nor one whose scan failed: the
+  // uploader was told to try again.
+  if (existing && reused && reused.urlShape === urlShape(url) && reusedRefusal !== 'scan-failed') {
+    const urlHash = hashUrl(url);
+    if (urlHash !== reused.urlHash)
+      await redis.set(urlKey(existing, urlHash), '1', { EX: secondsLeft(reused.createdAt) });
     return { uploadId: existing };
+  }
   const uploadId = randomUUID();
   // The scan timeout runs from before the submit, so a slow submit cannot stretch it.
   const createdAt = Date.now();
@@ -239,14 +287,30 @@ export async function prepareSearchUpload({
     blobId,
     workflowId,
     createdAt,
-    source: { kind: source.kind, id: source.id } as SearchUploadSource,
+    source: kept,
     urlHash: hashUrl(url),
+    urlShape: urlShape(url),
   };
   const ttl = secondsLeft(record.createdAt);
-  await Promise.all([
+  // Settled together, so neither store failing drops the other: the sweep alerts an upload whose
+  // record is gone, and the uploader's poll decides one the sweep never got.
+  const written = await Promise.allSettled([
+    kept.kind === 'none' ? enqueueNoSourceSweep({ uploadId, ...record }) : undefined,
     redis.packed.set(recordKey(uploadId), record, { EX: ttl }),
-    redis.packed.set(refKey(userId, blobId, source), uploadId, { EX: ttl }),
+    redis.packed.set(refKey(userId, blobId, kept), uploadId, { EX: ttl }),
   ]);
+  const failed = written.find((result) => result.status === 'rejected');
+  if (failed) {
+    logToAxiom({
+      type: 'error',
+      name: 'search-upload-prepare-write-failed',
+      message: failed.reason instanceof Error ? failed.reason.message : String(failed.reason),
+      userId,
+      workflowId,
+      payload: { written: written.map((result) => result.status) },
+    });
+    throw failed.reason;
+  }
   countSearchUpload('prepared');
   return { uploadId };
 }
@@ -301,9 +365,116 @@ const finishedLate = (scan: SearchUploadScan, createdAt: number) =>
   scan.state === 'done' &&
   !(scan.completedAt && Date.parse(scan.completedAt) - createdAt <= SEARCH_UPLOAD_SCAN_TIMEOUT_MS);
 
-async function decide(uploadId: string, record: SearchUploadRecord, isModerator: boolean) {
+/** `scan-failed` is logged with every refusal, but not alerted. */
+const NO_SOURCE_ALERT_REASONS: ReadonlySet<SearchUploadRefusal> = new Set([
+  'minor',
+  'blocked',
+  'blob-blocked',
+]);
+/** The alert reason for a no-source upload's decision, for the status read and the sweep alike. */
+const noSourceAlertReason = (decision: SearchUploadDecision) =>
+  decision.verdict === 'refused' && NO_SOURCE_ALERT_REASONS.has(decision.reason)
+    ? decision.reason
+    : null;
+/** `scan-incomplete`: by the sweep deadline, decide() kept throwing or the record was gone. */
+type NoSourceAlertReason = SearchUploadRefusal | 'scan-incomplete';
+export const NO_SOURCE_ALERT_TITLE = 'Upload search refusal (no source)';
+const NO_SOURCE_ALERT_READ_DAYS = 7;
+const NO_SOURCE_ALERTS_MAX = 1000;
+
+/** Ids, the reason and the time only: never the image's URL or blob id. */
+export type NoSourceRefusalAlert = {
+  reason: NoSourceAlertReason;
+  userId: number;
+  workflowId: string;
+  at: string;
+};
+
+async function keepNoSourceAlert(alert: NoSourceRefusalAlert) {
+  try {
+    await kyselyWrite
+      .insertInto('SearchUploadAlert')
+      .values({
+        userId: alert.userId,
+        reason: alert.reason,
+        workflowId: alert.workflowId,
+        createdAt: new Date(alert.at),
+      })
+      .execute();
+    return true;
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'search-upload-no-source-alert-failed',
+      message: error instanceof Error ? error.message : String(error),
+      reason: alert.reason,
+      userId: alert.userId,
+      workflowId: alert.workflowId,
+      at: alert.at,
+    });
+    return false;
+  }
+}
+
+/** Discord is an outside store, so the alert omits the workflow; it stays in the table. */
+async function notifyNoSourceAlert(alert: NoSourceRefusalAlert) {
+  const outcome = await notifyModAlert(
+    NO_SOURCE_ALERT_TITLE,
+    `Reason: ${alert.reason}\nUser: ${alert.userId}\nAt: ${alert.at}\nSee imageSearchUpload.noSourceRefusalAlerts`
+  );
+  if (outcome !== 'delivered')
+    logToAxiom({
+      type: 'error',
+      name: 'search-upload-no-source-alert-undelivered',
+      outcome,
+      reason: alert.reason,
+      userId: alert.userId,
+      workflowId: alert.workflowId,
+      at: alert.at,
+    });
+}
+
+/** For the sweep's last word on an upload: moderators are told even when the row cannot be kept. */
+async function alertNoSourceRefusal(alert: NoSourceRefusalAlert) {
+  await keepNoSourceAlert(alert);
+  await notifyNoSourceAlert(alert);
+}
+
+export async function getNoSourceRefusalAlerts(): Promise<NoSourceRefusalAlert[]> {
+  const since = new Date(Date.now() - NO_SOURCE_ALERT_READ_DAYS * 24 * 60 * 60 * 1000);
+  const rows = await kyselyRead
+    .selectFrom('SearchUploadAlert')
+    .select(['reason', 'userId', 'workflowId', 'createdAt'])
+    .where('createdAt', '>=', since)
+    .orderBy('createdAt', 'desc')
+    .orderBy('id', 'desc')
+    .limit(NO_SOURCE_ALERTS_MAX)
+    .execute();
+  return rows.map(({ createdAt, reason, ...ids }) => ({
+    reason: reason as NoSourceAlertReason,
+    ...ids,
+    at: createdAt.toISOString(),
+  }));
+}
+
+export async function purgeNoSourceRefusalAlerts() {
+  const before = new Date();
+  before.setUTCFullYear(before.getUTCFullYear() - 1);
+  const { numDeletedRows } = await kyselyWrite
+    .deleteFrom('SearchUploadAlert')
+    .where('createdAt', '<', before)
+    .executeTakeFirst();
+  return Number(numDeletedRows);
+}
+
+async function decide(uploadId: string, record: SearchUploadRecord) {
   const kept = await redis.packed.get<SearchUploadRefusal>(refusedKey(uploadId));
-  if (kept) return { scan: record.scan, decision: { verdict: 'refused' as const, reason: kept } };
+  if (kept)
+    return {
+      scan: record.scan,
+      decision: { verdict: 'refused' as const, reason: kept },
+      unsettled: false,
+    };
   const scan = await scanFor(uploadId, record);
   const blob =
     scan.state === 'done' ? await blobFor(uploadId, record) : { verdict: 'pending' as const };
@@ -311,17 +482,42 @@ async function decide(uploadId: string, record: SearchUploadRecord, isModerator:
     finishedLate(scan, record.createdAt) || record.blobLate
       ? { verdict: 'refused', reason: 'timed-out' }
       : searchUploadVerdict(scan, blob, {
-          isModerator,
-          faceAnimeMin: searchUploadFaceAnimeMin(),
           timedOut: Date.now() - record.createdAt > SEARCH_UPLOAD_SCAN_TIMEOUT_MS,
         });
+  // A no-source refusal still to be alerted: the sweep keeps the upload until it is.
+  let unsettled = false;
   if (decision.verdict === 'refused') {
-    // The face rule depends on the viewer's moderator view; every other refusal is the image's.
-    if (decision.reason !== 'faces')
-      await redis.packed.set(refusedKey(uploadId), decision.reason, {
+    const keep = () =>
+      redis.packed.set(refusedKey(uploadId), decision.reason, {
         EX: secondsLeft(record.createdAt),
         NX: true,
       });
+    const alertReason = record.source.kind === 'none' ? noSourceAlertReason(decision) : null;
+    if (alertReason) {
+      // Kept only once its alert row is, so an alert lost on the way is sent by the next decide.
+      unsettled = true;
+      const claimed = await redis.set(alertClaimKey(uploadId), '1', {
+        NX: true,
+        EX: ALERT_CLAIM_SECONDS,
+      });
+      if (claimed !== null) {
+        const alert = {
+          reason: alertReason,
+          userId: record.userId,
+          workflowId: record.workflowId,
+          at: new Date().toISOString(),
+        };
+        try {
+          if (await keepNoSourceAlert(alert)) {
+            await keep();
+            unsettled = false;
+            void notifyNoSourceAlert(alert);
+          }
+        } finally {
+          await redis.del(alertClaimKey(uploadId));
+        }
+      }
+    } else await keep();
     await releaseBusy(uploadId, record.userId);
     countSearchUpload('refused');
     logToAxiom({
@@ -333,22 +529,170 @@ async function decide(uploadId: string, record: SearchUploadRecord, isModerator:
       payload: { sourceKind: record.source.kind, sourceId: String(record.source.id) },
     });
   }
-  return { scan, decision };
+  return { scan, decision, unsettled };
 }
+
+/**
+ * A timed-out upload's content verdict, read on past the timeout for the sweep: the alert reason,
+ * null when there is none, or undefined while the scan or the blob verdict is still to come.
+ */
+async function lateContent(
+  uploadId: string,
+  record: SearchUploadRecord
+): Promise<SearchUploadRefusal | null | undefined> {
+  const scan = await scanFor(uploadId, record);
+  if (scan.state === 'pending') return undefined;
+  const blob =
+    scan.state === 'done' ? await blobFor(uploadId, record) : { verdict: 'pending' as const };
+  const verdict = searchUploadVerdict(scan, blob, { timedOut: false });
+  if (verdict.verdict === 'pending') return undefined;
+  return noSourceAlertReason(verdict);
+}
+
+const SWEEP_KEY = REDIS_SYS_KEYS.SYSTEM.SEARCH_UPLOAD_NO_SOURCE_SWEEP;
+/** The uploader's own poll usually decides first; the sweep leaves an upload this long. */
+export const NO_SOURCE_SWEEP_GRACE_MS = 60 * 1000;
+/** Past the scan timeout, so any upload still undecided here will not be decided by waiting. */
+export const NO_SOURCE_SWEEP_DEADLINE_MS = 20 * 60 * 1000;
+export const NO_SOURCE_SWEEP_BATCH = 200;
+
+/** Kept on the sweep entry itself, so an upload whose record is gone can still be alerted. */
+type NoSourceSweepEntry = {
+  uploadId: string;
+  userId: number;
+  workflowId: string;
+  createdAt: number;
+};
+
+async function enqueueNoSourceSweep({
+  uploadId,
+  userId,
+  workflowId,
+  createdAt,
+}: NoSourceSweepEntry) {
+  const entry: NoSourceSweepEntry = { uploadId, userId, workflowId, createdAt };
+  await sysRedis.zAdd(SWEEP_KEY, { score: createdAt, value: JSON.stringify(entry) });
+}
+
+function parseSweepEntry(member: string): NoSourceSweepEntry | undefined {
+  try {
+    const entry = JSON.parse(member) as Partial<NoSourceSweepEntry>;
+    if (
+      typeof entry.uploadId === 'string' &&
+      typeof entry.userId === 'number' &&
+      typeof entry.workflowId === 'string' &&
+      typeof entry.createdAt === 'number'
+    )
+      return entry as NoSourceSweepEntry;
+  } catch {}
+  return undefined;
+}
+
+/**
+ * Decides every no-source upload the uploader has not, so a refusal is kept and alerted without a
+ * poll. Oldest first, at most one batch a run. A `timed-out` upload stays queued until its scan and
+ * blob verdicts are final, and is alerted on them. `scan-incomplete` fires when no final verdict has
+ * come by the deadline, or the record is gone; only the run that removes its entry alerts it.
+ */
+export async function sweepNoSourceUploads(now = Date.now()) {
+  const due = now - NO_SOURCE_SWEEP_GRACE_MS;
+  const members = (
+    await sysRedis.zRange(SWEEP_KEY, -Infinity, due, {
+      BY: 'SCORE',
+      LIMIT: { offset: 0, count: NO_SOURCE_SWEEP_BATCH },
+    })
+  ).map((member) => (Buffer.isBuffer(member) ? member.toString('utf8') : String(member)));
+
+  const counts = { decided: 0, incomplete: 0, waiting: 0 };
+  for (const member of members) {
+    const entry = parseSweepEntry(member);
+    if (!entry) {
+      // Unreadable, so it can name no one; logged rather than left to block the oldest slot.
+      await sysRedis.zRem(SWEEP_KEY, member);
+      logToAxiom({
+        type: 'error',
+        name: 'search-upload-no-source-sweep-unreadable',
+        payload: { member },
+      });
+      continue;
+    }
+    let decided = false;
+    let vanished = false;
+    let lateReason: SearchUploadRefusal | null = null;
+    try {
+      const record = await redis.packed.get<SearchUploadRecord>(recordKey(entry.uploadId));
+      if (!record) vanished = true;
+      else {
+        const { decision, unsettled } = await decide(entry.uploadId, record);
+        if (decision.verdict === 'refused' && decision.reason === 'timed-out') {
+          const late = await lateContent(entry.uploadId, record);
+          decided = late !== undefined;
+          lateReason = late ?? null;
+        } else decided = decision.verdict !== 'pending' && !unsettled;
+      }
+    } catch (error) {
+      logToAxiom({
+        type: 'error',
+        name: 'search-upload-no-source-sweep-failed',
+        message: error instanceof Error ? error.message : String(error),
+        userId: entry.userId,
+        workflowId: entry.workflowId,
+      });
+    }
+    if (decided) {
+      if ((await sysRedis.zRem(SWEEP_KEY, member)) && lateReason)
+        await alertNoSourceRefusal({
+          reason: lateReason,
+          userId: entry.userId,
+          workflowId: entry.workflowId,
+          at: new Date(now).toISOString(),
+        });
+      counts.decided++;
+    } else if (vanished || now - entry.createdAt >= NO_SOURCE_SWEEP_DEADLINE_MS) {
+      if (await sysRedis.zRem(SWEEP_KEY, member)) {
+        await alertNoSourceRefusal({
+          reason: 'scan-incomplete',
+          userId: entry.userId,
+          workflowId: entry.workflowId,
+          at: new Date(now).toISOString(),
+        });
+        counts.incomplete++;
+      }
+    } else counts.waiting++;
+  }
+  const left =
+    members.length < NO_SOURCE_SWEEP_BATCH
+      ? 0
+      : Math.max(0, (await sysRedis.zCount(SWEEP_KEY, -Infinity, due)) - counts.waiting);
+  if (left)
+    logToAxiom({
+      type: 'warning',
+      name: 'search-upload-no-source-sweep-backlog',
+      payload: { left },
+    });
+  return { ...counts, left };
+}
+
+/** `failed`: the scan failed, so the image was never judged; the uploader may try again. */
+export type SearchUploadStatus = SearchUploadVerdict | 'failed';
+
+const refusalMessage = (reason: SearchUploadRefusal) =>
+  reason === 'scan-failed' ? SEARCH_UPLOAD_SCAN_FAILED_MESSAGE : SEARCH_UPLOAD_REFUSED_MESSAGE;
 
 export async function getSearchUploadStatus({
   userId,
   uploadId,
-  isModerator,
 }: {
   userId: number;
   uploadId: string;
-  isModerator: boolean;
-}): Promise<{ status: SearchUploadVerdict; message?: string }> {
+}): Promise<{ status: SearchUploadStatus; message?: string }> {
   const record = await ownedUpload(userId, uploadId);
-  const { decision } = await decide(uploadId, record, isModerator);
+  const { decision } = await decide(uploadId, record);
   if (decision.verdict === 'refused')
-    return { status: 'refused', message: SEARCH_UPLOAD_REFUSED_MESSAGE };
+    return {
+      status: decision.reason === 'scan-failed' ? 'failed' : 'refused',
+      message: refusalMessage(decision.reason),
+    };
   return { status: decision.verdict };
 }
 
@@ -357,23 +701,27 @@ export async function resolveSearchUploadAnchor({
   userId,
   uploadId,
   url,
-  isModerator,
 }: {
   userId: number;
   uploadId: string;
   /** The blob's URL, sent again by the client: only the blob id is kept, so it must match. */
   url: string;
-  isModerator: boolean;
 }) {
   const record = await ownedUpload(userId, uploadId);
-  if (uploadedSourceBlobId(url) !== record.blobId || hashUrl(url) !== record.urlHash)
+  const urlHash = hashUrl(url);
+  if (
+    uploadedSourceBlobId(url) !== record.blobId ||
+    (urlHash !== record.urlHash && !(await redis.exists(urlKey(uploadId, urlHash))))
+  )
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'That is not the uploaded image.' });
-  const { scan, decision } = await decide(uploadId, record, isModerator);
+  const { scan, decision } = await decide(uploadId, record);
   if (decision.verdict !== 'ready' || scan?.state !== 'done')
     throw new TRPCError({
       code: decision.verdict === 'pending' ? 'PRECONDITION_FAILED' : 'FORBIDDEN',
       message:
-        decision.verdict === 'pending'
+        decision.verdict === 'refused'
+          ? refusalMessage(decision.reason)
+          : decision.verdict === 'pending'
           ? 'The image is still being checked.'
           : SEARCH_UPLOAD_REFUSED_MESSAGE,
     });

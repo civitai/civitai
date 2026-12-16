@@ -1,7 +1,11 @@
 import { json } from '@sveltejs/kit';
 import { randomUUID } from 'crypto';
 import { env } from '$env/dynamic/private';
-import { maybeCreateSessionSigner, type SessionSigner } from '@civitai/auth';
+import {
+  maybeCreateSessionSigner,
+  type BuzzPaymentAuthorization,
+  type SessionSigner,
+} from '@civitai/auth';
 import { generateSecretHash } from '@civitai/auth/secret-hash';
 import { logToAxiom } from '$lib/server/axiom';
 import { authenticatedConfidentialClient, clientIdMismatch } from './client-auth';
@@ -18,6 +22,11 @@ import {
   tokenExchangeExhausted,
   type OAuthRateLimitBucket,
 } from './rate-limit';
+import {
+  parsePaymentAuthorization,
+  PAYMENT_VOUCHER_SCOPE,
+  PAYMENT_VOUCHER_TTL,
+} from './payment-voucher';
 import { parseScopeRequest } from './scope';
 import {
   EXCHANGED_TOKEN_MAX_TTL,
@@ -42,6 +51,7 @@ type ExchangeError =
   | 'unauthorized_client'
   | 'invalid_grant'
   | 'invalid_scope'
+  | 'invalid_authorization_details'
   | 'rate_limited'
   | 'server_error'
   | 'temporarily_unavailable';
@@ -53,6 +63,7 @@ const STATUS: Record<Exclude<ExchangeError, 'rate_limited'>, number> = {
   unauthorized_client: 400,
   invalid_grant: 400,
   invalid_scope: 400,
+  invalid_authorization_details: 400,
   server_error: 500,
   temporarily_unavailable: 503,
 };
@@ -64,6 +75,7 @@ const DESCRIPTION: Record<ExchangeError, string> = {
   unauthorized_client: 'This client may not exchange this token for this resource',
   invalid_grant: 'The subject token cannot be exchanged',
   invalid_scope: 'Invalid scope',
+  invalid_authorization_details: 'Invalid authorization details',
   rate_limited: 'Too many token requests',
   server_error: 'Internal error',
   temporarily_unavailable: 'Try again',
@@ -83,6 +95,7 @@ interface LogContext {
   userId?: number;
   jti?: string;
   scope?: string;
+  payment?: string;
 }
 
 function log(result: 'issued' | 'refused', ctx: LogContext, error?: string, reason?: string) {
@@ -147,6 +160,13 @@ export async function handleUserTokenExchange(input: UserExchangeInput): Promise
     }
     const resourceId = input.resources[0];
     ctx.resource = resourceId;
+    let payment: BuzzPaymentAuthorization | undefined;
+    if (body.authorization_details !== undefined) {
+      const parsed = parsePaymentAuthorization(body.authorization_details);
+      if (!parsed.ok) return refuse('invalid_authorization_details', parsed.reason);
+      payment = parsed.payment;
+      ctx.payment = `${payment.max_amount} ${payment.asset} to ${payment.pay_to}`;
+    }
 
     // 2. Client authentication. Only failed checks are charged to the caller's IP, so a caller whose
     // secret checks out is never refused by that limit.
@@ -239,6 +259,12 @@ export async function handleUserTokenExchange(input: UserExchangeInput): Promise
         return refuse('invalid_scope', 'scope outside grant');
       scope = requested.scope;
     }
+    if (payment) {
+      if ((scope & PAYMENT_VOUCHER_SCOPE) === 0n) {
+        return refuse('invalid_scope', 'payment needs AIServicesWrite');
+      }
+      scope = PAYMENT_VOUCHER_SCOPE;
+    }
     if (scope === 0n) return refuse('invalid_scope', 'empty scope');
     ctx.scope = scopeNames(scope);
 
@@ -257,7 +283,7 @@ export async function handleUserTokenExchange(input: UserExchangeInput): Promise
     const iat = Math.floor(now.getTime() / 1000);
     const exp = Math.min(
       Math.floor(subject.expiresAt.getTime() / 1000),
-      iat + EXCHANGED_TOKEN_MAX_TTL
+      iat + (payment ? PAYMENT_VOUCHER_TTL : EXCHANGED_TOKEN_MAX_TTL)
     );
     if (exp <= iat) return refuse('invalid_grant', 'subject token expiring');
     const jti = randomUUID();
@@ -276,6 +302,7 @@ export async function handleUserTokenExchange(input: UserExchangeInput): Promise
         iat,
         exp,
         ...(actor ? { act: { sub: actor } } : {}),
+        ...(payment ? { authorization_details: [payment] } : {}),
       },
       {
         subjectKeyId: subject.id,
@@ -299,6 +326,7 @@ export async function handleUserTokenExchange(input: UserExchangeInput): Promise
         token_type: 'Bearer',
         expires_in: exp - iat,
         scope: ctx.scope,
+        ...(payment ? { authorization_details: [payment] } : {}),
       },
       { headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' } }
     );

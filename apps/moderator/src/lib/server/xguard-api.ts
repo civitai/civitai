@@ -1,9 +1,10 @@
 import { error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import type { OrchestratorConfig } from '../../../xguard-lab/xguard-client';
+import { orchestratorCredential } from './orchestrator';
 
-// Config the lab's CLI cores need, read the way SvelteKit reads env. The cores fall back to
-// `process.env`, which is populated in dev but not guaranteed under the node adapter — passing it
-// explicitly is the difference between a route that works in prod and one that 500s there only.
+// Config the lab's CLI cores need, read the way SvelteKit reads env. `process.env` is not guaranteed
+// under the node adapter, so a route passes it explicitly; an override is final (see orchestratorConfig).
 
 export function labConnectionString(): string {
   const url = env.MODERATOR_DATABASE_URL;
@@ -27,10 +28,11 @@ export function labConnectionString(): string {
   return url;
 }
 
-export function orchestratorEnv() {
+export function orchestratorEnv(): Partial<OrchestratorConfig> {
+  const credential = orchestratorCredential();
   return {
     endpoint: env.ORCHESTRATOR_ENDPOINT,
-    token: env.ORCHESTRATOR_ACCESS_TOKEN ?? env.ORCHESTRATOR_TOKEN,
+    token: credential ?? undefined,
   };
 }
 

@@ -55,6 +55,143 @@ const pickerInput = {
   publishedOnly: true,
 } as never;
 
+describe('getInfiniteImagesHandler and the Hot sort', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getAllImagesIndexMock.mockResolvedValue({ nextCursor: '10', items: [], source: 'feed' });
+  });
+  const hotInput = { ...(indexBoundInput as object), sort: 'Hot' } as never;
+  const sentSort = () => getAllImagesIndexMock.mock.calls[0][0].sort;
+
+  // `sort` is a plain input: an open tab or a shared link sends Hot whatever the menu offers.
+  it('asks for Most Reactions while imageHotSort is off', async () => {
+    await getInfiniteImagesHandler({ input: hotInput, ctx });
+    expect(sentSort()).toBe('Most Reactions');
+  });
+
+  it('asks for Hot with imageHotSort on, and passes on the sort a refusal was served in', async () => {
+    const hotCtx = {
+      ...ctx,
+      features: { ...(ctx as unknown as { features: object }).features, imageHotSort: true },
+    } as typeof ctx;
+    getAllImagesIndexMock.mockResolvedValue({
+      items: [],
+      source: 'feed',
+      servedSort: 'Most Reactions',
+    });
+    const result = await getInfiniteImagesHandler({ input: hotInput, ctx: hotCtx });
+    expect(sentSort()).toBe('Hot');
+    expect(result).toMatchObject({ servedSort: 'Most Reactions' });
+  });
+
+  // getAllImages has no Hot order: left as Hot, the page would come back newest-first under a Hot menu.
+  it('serves a DB-path Hot request as Most Reactions and says so', async () => {
+    const hotCtx = {
+      ...ctx,
+      features: { ...(ctx as unknown as { features: object }).features, imageHotSort: true },
+    } as typeof ctx;
+    getAllImagesMock.mockResolvedValue({ nextCursor: undefined, items: [] });
+    const input = { ...(dbBoundInput as object), sort: 'Hot' } as never;
+    const result = await getInfiniteImagesHandler({ input, ctx: hotCtx });
+    expect(getAllImagesMock.mock.calls[0][0].sort).toBe('Most Reactions');
+    expect(result).toMatchObject({ source: 'db', servedSort: 'Most Reactions' });
+  });
+});
+
+describe('getInfiniteImagesHandler and a sort the feed menu withholds', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    getAllImagesIndexMock.mockResolvedValue({ nextCursor: '10', items: [], source: 'feed' });
+  });
+  const sentSort = () => getAllImagesIndexMock.mock.calls[0][0].sort;
+  const withViewer = (user: object | undefined, canViewNsfw: boolean) =>
+    ({
+      ...ctx,
+      user,
+      features: { ...(ctx as unknown as { features: object }).features, canViewNsfw },
+    } as typeof ctx);
+  // Every mature level asked for, and a showNsfw the input schema has no field for: neither is
+  // the viewer's setting.
+  const asking = (sort: string, extra: object = {}) =>
+    ({
+      ...(indexBoundInput as object),
+      browsingLevel: 31,
+      showNsfw: true,
+      sort,
+      ...extra,
+    } as never);
+
+  it('serves a signed-out Newest request as Most Reactions whatever the input says', async () => {
+    await getInfiniteImagesHandler({ input: asking('Newest'), ctx: withViewer(undefined, true) });
+    expect(sentSort()).toBe('Most Reactions');
+  });
+
+  it('serves Oldest as Most Reactions where mature content is not viewable', async () => {
+    const user = { id: 7, isModerator: false, showNsfw: true };
+    await getInfiniteImagesHandler({ input: asking('Oldest'), ctx: withViewer(user, false) });
+    expect(sentSort()).toBe('Most Reactions');
+  });
+
+  it('keeps Newest for a viewer with mature content on, and for a moderator anywhere', async () => {
+    const user = { id: 7, isModerator: false, showNsfw: true };
+    await getInfiniteImagesHandler({ input: asking('Newest'), ctx: withViewer(user, true) });
+    const moderator = { id: 8, isModerator: true, showNsfw: false };
+    await getInfiniteImagesHandler({ input: asking('Newest'), ctx: withViewer(moderator, false) });
+    expect(getAllImagesIndexMock.mock.calls.map(([input]) => input.sort)).toEqual([
+      'Newest',
+      'Newest',
+    ]);
+  });
+
+  // The edge cache keys on the URL, not the region: an answer the region alone decides is not cached.
+  it('turns the edge cache off when the region alone decides the sort', async () => {
+    const guestOn = (canViewNsfw: boolean) =>
+      ({
+        ...withViewer(undefined, canViewNsfw),
+        domain: 'blue',
+        cache: { edgeTTL: 60, browserTTL: 60 },
+      } as unknown as typeof ctx & { cache: { edgeTTL: number; browserTTL: number } });
+    const restricted = guestOn(false);
+    await getInfiniteImagesHandler({ input: asking('Oldest'), ctx: restricted });
+    expect(restricted.cache).toEqual({ edgeTTL: 0, browserTTL: 0 });
+    // A signed-out Newest is Most Reactions in every region: still cacheable.
+    const open = guestOn(true);
+    await getInfiniteImagesHandler({ input: asking('Newest'), ctx: open });
+    expect(open.cache).toEqual({ edgeTTL: 60, browserTTL: 60 });
+  });
+
+  it("keeps Newest on the session user's own media, not on another user's", async () => {
+    getAllImagesMock.mockResolvedValue({ nextCursor: undefined, items: [] });
+    const user = { id: 7, isModerator: false, showNsfw: false };
+    await getInfiniteImagesHandler({
+      input: asking('Newest', { userId: 7 }),
+      ctx: withViewer(user, false),
+    });
+    // The owner exemption is the session's id: a guest or another user naming userId 7 gets none.
+    await getInfiniteImagesHandler({
+      input: asking('Newest', { userId: 7 }),
+      ctx: withViewer(undefined, true),
+    });
+    const other = { id: 8, isModerator: false, showNsfw: false };
+    await getInfiniteImagesHandler({
+      input: asking('Newest', { userId: 7 }),
+      ctx: withViewer(other, true),
+    });
+    // The owner's own tab in Newest order is read from Postgres ("the owner's own media tab", below).
+    expect(getAllImagesMock.mock.calls.map(([input]) => input.sort)).toEqual(['Newest']);
+    expect(getAllImagesIndexMock.mock.calls.map(([input]) => input.sort)).toEqual([
+      'Most Reactions',
+      'Most Reactions',
+    ]);
+  });
+
+  it('keeps Newest on the music feed for a signed-out viewer where mature content is viewable', async () => {
+    const input = asking('Newest', { types: ['audio'] });
+    await getInfiniteImagesHandler({ input, ctx: withViewer(undefined, true) });
+    expect(sentSort()).toBe('Newest');
+  });
+});
+
 describe('getInfiniteImagesHandler names the backend that served the page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -232,5 +369,98 @@ describe('getInfiniteImagesHandler names the backend that served the page', () =
     const result = await getInfiniteImagesHandler({ input: indexBoundInput, ctx });
 
     expect(result.source).toBe('db');
+  });
+});
+
+/**
+ * The owner's own media tab in Newest or Oldest order is read from Postgres with `ownerSeesHeld`, so
+ * their held and still-scanning images show; the feed has neither. The owner is the session user,
+ * never the `userId` in the input, and every other viewer and shape keeps the path it had.
+ */
+describe("the owner's own media tab", () => {
+  beforeEach(() => vi.clearAllMocks());
+  const OWNER = 7;
+  const ctxFor = (user: object | undefined, extra: object = {}) =>
+    ({
+      user,
+      features: { imageIndexFeed: true, canViewNsfw: true, datapacketRead: false },
+      req: { headers: {} },
+      ip: '127.0.0.1',
+      ...extra,
+    } as unknown as Context);
+  const owner = { id: OWNER, isModerator: false, showNsfw: true };
+  const tab = (extra: object = {}) =>
+    ({
+      limit: 50,
+      browsingLevel: 1,
+      include: [],
+      userId: OWNER,
+      username: 'owner',
+      sort: 'Newest',
+      ...extra,
+    } as never);
+
+  /** Which read served the request, and the `ownerSeesHeld` a Postgres read was given. */
+  async function served(input: never, ctx: Context) {
+    vi.clearAllMocks();
+    getAllImagesMock.mockResolvedValue({ nextCursor: undefined, items: [] });
+    getAllImagesIndexMock.mockResolvedValue({ nextCursor: undefined, items: [], source: 'feed' });
+    await getInfiniteImagesHandler({ input, ctx });
+    if (getAllImagesIndexMock.mock.calls.length) {
+      expect(getAllImagesMock).not.toHaveBeenCalled();
+      return 'index';
+    }
+    expect(getAllImagesMock).toHaveBeenCalledTimes(1);
+    return getAllImagesMock.mock.calls[0][0].ownerSeesHeld ? 'db, owner' : 'db';
+  }
+
+  it.each(['Newest', 'Oldest'])(
+    'is read from Postgres with ownerSeesHeld in %s order',
+    async (sort) => {
+      expect(await served(tab({ sort }), ctxFor(owner))).toBe('db, owner');
+    }
+  );
+
+  it('stays on the feed under a reaction sort (a known limit: held images do not show there)', async () => {
+    expect(await served(tab({ sort: 'Most Reactions' }), ctxFor(owner))).toBe('index');
+  });
+
+  it('is decided by the session user: another viewer naming the owner in userId gets the feed', async () => {
+    const stranger = { id: 8, isModerator: false, showNsfw: true };
+    expect(await served(tab(), ctxFor(stranger))).toBe('index');
+    expect(await served(tab(), ctxFor(undefined))).toBe('index');
+  });
+
+  it("gives a moderator on someone else's profile the feed, as before", async () => {
+    const moderator = { id: 9, isModerator: true, showNsfw: true };
+    expect(await served(tab(), ctxFor(moderator))).toBe('index');
+  });
+
+  it('treats a moderator on their own profile as its owner', async () => {
+    const moderator = { id: OWNER, isModerator: true, showNsfw: true };
+    expect(await served(tab(), ctxFor(moderator))).toBe('db, owner');
+  });
+
+  it("does not lift holds for the owner's scoped API key, which has no owner view", async () => {
+    const key = {
+      apiKeyId: 1,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 1 },
+      tokenScope: 1n,
+    };
+    expect(await served(tab(), ctxFor(owner, key))).toBe('index');
+  });
+
+  it("leaves the owner's drafts and submit pickers on the reads they had", async () => {
+    expect(await served(tab({ notPublished: true }), ctxFor(owner))).toBe('index');
+    // The picker is a Postgres read already; it must not start listing held images.
+    expect(await served(tab({ publishedOnly: true }), ctxFor(owner))).toBe('db');
+  });
+
+  it('passes ownerSeesHeld only for the owner when the feed is off', async () => {
+    const off = { imageIndexFeed: false, canViewNsfw: true, datapacketRead: false };
+    expect(await served(tab(), { ...ctxFor(owner), features: off } as Context)).toBe('db, owner');
+    const stranger = { id: 8, isModerator: false, showNsfw: true };
+    expect(await served(tab(), { ...ctxFor(stranger), features: off } as Context)).toBe('db');
   });
 });

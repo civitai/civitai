@@ -5,18 +5,26 @@ import {
   imageReviewedSql,
   notHeldForReviewSql,
 } from '~/server/common/image-visibility';
+import type { PictureViewer } from '@civitai/db-queries/profile-picture-clear';
 import type { ProfileImage } from '~/server/selectors/image.selector';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 
-/** When a profile picture may be served to anyone but its owner; any other picture is served as none. */
-export const servableProfilePictureSql = Prisma.sql`
+/**
+ * When a profile picture may be served to `viewer` (`PictureViewer`); any other picture is served as
+ * none. Its owner still sees it under a hold other than the owner-hidden ones; anyone else sees no
+ * held picture. `servablePictureTextFor` is its twin for the other apps: change both together.
+ */
+export const servableProfilePictureSqlFor = (viewer: PictureViewer) => Prisma.sql`
   i.ingestion <> 'Blocked'::"ImageIngestionStatus"
   AND i."nsfwLevel" != 0
-  AND ${notHeldForReviewSql()}
+  AND ${viewer === 'owner' ? notHeldForReviewSql() : Prisma.sql`i."needsReview" IS NULL`}
   AND ${imageReviewedSql('i')}
   AND ${imageNotRestrictedSql()}
   AND NOT ${hasBlockMarkerSql('i')}
 `;
+
+/** `servableProfilePictureSqlFor('other')`: the rule for a read shown to anyone but the owner. */
+export const servableProfilePictureSql = servableProfilePictureSqlFor('other');
 
 export {
   fallbackUserImageColumn,

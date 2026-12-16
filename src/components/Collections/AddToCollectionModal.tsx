@@ -366,6 +366,7 @@ function CollectionListForm({
 
           // TODO.optimization: Invalidate only the collection that was updated
           await queryUtils.collection.getUserCollectionItemsByItem.invalidate();
+          if (type === CollectionType.Music) await queryUtils.user.getBookmarkedSongs.invalidate();
           // await endpointTarget?.invalidate();
         },
         onError(error) {

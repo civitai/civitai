@@ -32,6 +32,10 @@ export function refusalText(
       return `${count(shortfall ?? 0)} gold short.`;
     case 'has-membership':
       return 'You already have a membership. You can buy a week once it has ended.';
+    case 'shields-full':
+      return 'You already carry as many shields as your rank allows.';
+    case 'shield-this-week':
+      return "You have bought this week's shield. The next one is on sale Monday (UTC).";
     case 'bad-key':
       return 'That purchase could not be started. Try again.';
   }
@@ -63,6 +67,8 @@ export const REFUSAL_STATUS: Record<Refusal, number> = {
   'not-approved': 409,
   insufficient: 409,
   'has-membership': 409,
+  'shields-full': 409,
+  'shield-this-week': 409,
   'bad-key': 400,
 };
 
@@ -120,6 +126,8 @@ export const cardBlurb = (card: CardLike) =>
   card.description ||
   (card.kind === 'buzz_pack'
     ? `${count(card.buzz ?? 0)} Yellow Buzz, sent to your Civitai wallet.`
+    : card.kind === 'shield'
+    ? 'Keeps your streak through one missed day, or blocks the smite of a failed skill check. Used up automatically.'
     : card.kind === 'membership'
     ? `${tierName(card.tier)} perks on Civitai${
         card.days === null ? '' : ` for ${durationLabel(card.days)}`
@@ -135,9 +143,11 @@ export const packNote = (card: Pick<CardLike, 'cosmeticType' | 'uses'>) =>
 export const cosmeticIcon = (
   kind: string | null,
   type: string | null
-): 'zap' | 'crown' | 'sticker' | 'award' | 'id-card' | 'sparkles' =>
+): 'zap' | 'crown' | 'shield' | 'sticker' | 'award' | 'id-card' | 'sparkles' =>
   kind === 'buzz_pack'
     ? 'zap'
+    : kind === 'shield'
+    ? 'shield'
     : kind === 'membership'
     ? 'crown'
     : type === 'Sticker'

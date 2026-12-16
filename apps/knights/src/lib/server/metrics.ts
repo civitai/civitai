@@ -2,6 +2,7 @@
 // item id. Every counter is seeded with its full label set so each series exports 0 before its first event.
 import { Counter, Registry, collectDefaultMetrics } from 'prom-client';
 import type { RevocationOutcome } from '@civitai/auth';
+import { SHOP_KINDS } from '@civitai/shared/knights-shop';
 import {
   KNIGHTS_ESCALATION_REASONS,
   KNIGHTS_STAGE_RANKS,
@@ -18,7 +19,7 @@ const VOTE_KINDS = ['rating', 'yesno', 'hidden_check'] as const;
 const GOLD_SOURCES = ['vote', 'hidden_check', 'streak_bonus', 'acolyte_level'] as const;
 const RESET_TRIGGERS = ['smites', 'restart'] as const;
 const NOTIFY_KINDS = ['verdicts', 'streak', 'new-images'] as const;
-const SHOP_ITEM_KINDS = ['buzz_pack', 'cosmetic', 'membership'] as const;
+const SHOP_ITEM_KINDS = SHOP_KINDS;
 const SHOP_OUTCOMES = ['granted', 'pending', 'failed'] as const;
 const BUZZ_OUTCOMES = ['paid', 'failed', 'retry'] as const;
 const ESCALATION_REASONS = [
@@ -32,7 +33,7 @@ const ESCALATION_REASONS = [
   ...new Set([...KNIGHTS_ESCALATION_REASONS, ...KNIGHTS_WRITEBACK_REASONS]),
 ] as const;
 const HIDDEN_VERDICTS = ['correct', 'failed', 'inconclusive'] as const;
-const SKILL_CHECK_RETIRE_REASONS = ['cap', 'failures'] as const;
+const SKILL_CHECK_RETIRE_REASONS = ['cap', 'failures', 'misses', 'overruled'] as const;
 const REVIEW_OUTCOMES = ['confirmed', 'split', 'excluded', 'expired'] as const;
 const SKILL_CHECK_READ_SITES = [
   'pool-insert',
@@ -105,10 +106,6 @@ function counter(name: string, help: string, labels: LabelValues = {}) {
 const bounded = (value: string, allowed: readonly string[]) =>
   allowed.includes(value) ? value : 'other';
 
-const harvestSkipped = counter(
-  'knights_harvest_skipped_rulings_total',
-  'Moderator rulings the harvest passed over because they were older than its window when it reached them.'
-);
 const sessionCookieSlot = counter(
   'knights_session_cookie_slot_total',
   'Authenticated requests by the session cookie slot they were read from (host | shared).',
@@ -164,6 +161,10 @@ const hiddenChecksGraded = counter(
   { verdict: HIDDEN_VERDICTS }
 );
 const smites = counter('knights_smites_total', 'Smites issued by hidden-check grading.');
+const smitesPardoned = counter(
+  'knights_smites_pardoned_total',
+  'Active hidden-check smites lifted because the skill check that cost them was retired as unreliable.'
+);
 const reviewsClosed = counter(
   'knights_inquisitor_reviews_closed_total',
   'In-game inquisitor reviews closed, by outcome: two agreeing moderators, a split, or excluded (ruled, blocked, moved, held, or sent to the Inquisitors).',
@@ -180,7 +181,7 @@ const overridesUnclosed = counter(
 );
 const skillChecksRetired = counter(
   'knights_skill_checks_retired_total',
-  'Mod-confirmed skill checks retired, by reason: pushed out by the pool cap, or failed by too many Knights.',
+  'Mod-confirmed skill checks retired, by reason: pushed out by the pool cap, hard-failed or missed by too many Knights, or overruled by two moderators.',
   { reason: SKILL_CHECK_RETIRE_REASONS }
 );
 const careerResets = counter(
@@ -229,10 +230,6 @@ export const metrics = {
   revocationCheck: (outcome: RevocationOutcome) =>
     safely(() => revocationChecks.inc({ outcome: bounded(outcome, REVOCATION_OUTCOMES) })),
   vote: (kind: VoteKind) => safely(() => votes.inc({ kind })),
-  harvestSkipped: (count: number) =>
-    safely(() => {
-      if (count > 0) harvestSkipped.inc(count);
-    }),
   goldEarned: (source: GoldSource, gold: number) =>
     safely(() => {
       if (gold > 0) goldEarned.inc({ source }, gold);
@@ -251,6 +248,10 @@ export const metrics = {
   hiddenCheckGraded: (verdict: string) =>
     safely(() => hiddenChecksGraded.inc({ verdict: bounded(verdict, HIDDEN_VERDICTS) })),
   smite: () => safely(() => smites.inc()),
+  smitesPardoned: (count: number) =>
+    safely(() => {
+      if (count > 0) smitesPardoned.inc(count);
+    }),
   reviewClosed: (outcome: ReviewOutcome) => safely(() => reviewsClosed.inc({ outcome })),
   overrideUnclosed: () => safely(() => overridesUnclosed.inc()),
   skillCheckReadUnreadable: (site: SkillCheckReadSite) =>

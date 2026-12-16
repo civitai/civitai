@@ -11,8 +11,14 @@ type Handler = (payload: unknown) => void;
 const handlers = new Map<string, Set<Handler>>();
 const bound = new Set<string>();
 const topics = new Map<string, number>();
-// Topics the hub has confirmed on the current connection; `topics` is only what was asked for.
-const confirmed = new Set<string>();
+// The hub stops sending a topic to a connection whose last subscribe is older than this, its topic expiry, and says
+// nothing when it does; renewing well inside it keeps the topic flowing.
+const TOPIC_EXPIRY_MS = 90_000;
+const TOPIC_KEEP_ALIVE_MS = 50_000;
+// When the hub last confirmed each topic on the current connection; `topics` is only what was asked for.
+const confirmed = new Map<string, number>();
+// Subscribes the hub has not answered yet, by when they were asked: a renewal does not queue behind a slow hub.
+const pending = new Map<string, number>();
 // Bumped when the hub may have dropped its subscriptions (reconnecting, close). SignalR keeps the same HubConnection across
 // an automatic reconnect, so a subscribe still pending from before it is told apart by its epoch, not its connection.
 let epoch = 0;
@@ -37,13 +43,24 @@ async function fetchToken(): Promise<string> {
 const invoke = (method: 'subscribe' | 'unsubscribe', topic: string) => {
   if (connection?.state !== 'Connected') return;
   const asked = epoch;
-  connection.invoke(method, topic).then(
-    () => {
-      // A confirmation that lands after the topic was left, or after a reconnect or close since it was asked, does not count.
-      if (method === 'subscribe' && topics.has(topic) && asked === epoch) confirmed.add(topic);
-    },
-    () => {}
-  );
+  if (method === 'subscribe') pending.set(topic, Date.now());
+  const settled = () => {
+    if (asked === epoch) pending.delete(topic);
+  };
+  connection.invoke(method, topic).then(() => {
+    settled();
+    // A confirmation that lands after the topic was left, or after a reconnect or close since it was asked, does not count.
+    if (method === 'subscribe' && topics.has(topic) && asked === epoch)
+      confirmed.set(topic, Date.now());
+  }, settled);
+};
+
+// A subscribe the hub never answered is given up on after an expiry, or its topic would never be renewed again.
+const awaitingHub = (topic: string) =>
+  Date.now() - (pending.get(topic) ?? -Infinity) < TOPIC_EXPIRY_MS;
+
+const renew = () => {
+  for (const topic of topics.keys()) if (!awaitingHub(topic)) invoke('subscribe', topic);
 };
 
 /** Opens the connection once; a no-op on the server or without `PUBLIC_SIGNALS_ENDPOINT`. */
@@ -71,7 +88,14 @@ export function connectSignals() {
   const dropSubscriptions = () => {
     epoch += 1;
     confirmed.clear();
+    pending.clear();
   };
+  const keepAlive = setInterval(renew, TOPIC_KEEP_ALIVE_MS);
+  // Browsers may run a hidden tab's timers as rarely as once a minute, so it can come back with its topics expired.
+  const onVisible = () => {
+    if (document.visibilityState === 'visible') renew();
+  };
+  document.addEventListener('visibilitychange', onVisible);
   conn.onreconnecting(dropSubscriptions);
   conn.onreconnected(resubscribe);
   // A connection that failed to open, or gave up reconnecting, is forgotten so the next /play visit tries again.
@@ -80,6 +104,8 @@ export function connectSignals() {
       connection = null;
       bound.clear();
       dropSubscriptions();
+      clearInterval(keepAlive);
+      document.removeEventListener('visibilitychange', onVisible);
     }
   };
   conn.onclose(forget);
@@ -119,6 +145,8 @@ export function joinTopic(topic: string): () => void {
 export function signalsAt(wanted: readonly string[]): PressSignals {
   const connected = connection?.state === 'Connected';
   const subscribed =
-    connected && wanted.length > 0 && wanted.every((topic) => confirmed.has(topic));
+    connected &&
+    wanted.length > 0 &&
+    wanted.every((topic) => Date.now() - (confirmed.get(topic) ?? -Infinity) < TOPIC_EXPIRY_MS);
   return { connected, subscribed };
 }

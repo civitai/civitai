@@ -9,7 +9,7 @@ const meta = {
   ecosystem: 'MiniMaxMusic3',
   seed: 1945495925,
   duration: 30,
-  minimaxMusicMode: 'custom',
+  musicMode: 'custom',
   musicDescription: 'synthwave, female vocals, driving bass',
   lyrics: '[Verse 1] City lights are fading on the water',
 };
@@ -24,6 +24,22 @@ describe("a song's generation data", () => {
     await expect.element(page.getByText('synthwave, female vocals, driving bass')).toBeVisible();
     await expect.element(page.getByText('MiniMax Music v3.0')).toBeVisible();
     await expect.element(page.getByText('1945495925')).toBeVisible();
+  });
+
+  test('shows the prompt of a song made from a single prompt', async () => {
+    const prompted = {
+      workflow: 'txt2music',
+      ecosystem: 'SeedAudio',
+      seed: 309164513,
+      prompt: 'Podcast interview, 20 seconds. Lo-fi hip-hop under two voices.',
+    };
+    renderWithProviders(<SongMeta meta={prompted} />);
+
+    await expect.element(page.getByText('Prompt', { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByText('Podcast interview, 20 seconds. Lo-fi hip-hop under two voices.'))
+      .toBeVisible();
+    await expect.element(page.getByText('No style prompt')).not.toBeInTheDocument();
   });
 
   test("names an on-site song's generator Civitai, and one made elsewhere External", async () => {

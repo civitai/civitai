@@ -11,7 +11,12 @@ describe('feed tokens', () => {
     const token = sealItem('s', 7, { kind: 'queue', id: 1 });
     expect(openItem('s', 8, token)).toBeNull();
     expect(openItem('other', 7, token)).toBeNull();
-    expect(openItem('s', 7, token.slice(0, -2) + 'AA')).toBeNull();
+    // Flip a ciphertext bit: rewriting base64 chars can leave the decoded bytes unchanged.
+    const raw = Buffer.from(token, 'base64url');
+    raw[raw.length - 1] ^= 1;
+    const tampered = raw.toString('base64url');
+    expect(tampered).not.toBe(token);
+    expect(openItem('s', 7, tampered)).toBeNull();
     expect(openItem('s', 7, 'nonsense')).toBeNull();
   });
 

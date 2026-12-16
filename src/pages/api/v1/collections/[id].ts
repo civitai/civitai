@@ -7,7 +7,11 @@ import {
   getCollectionById,
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
-import { MixedAuthEndpoint, handleEndpointError } from '~/server/utils/endpoint-helpers';
+import {
+  MixedAuthEndpoint,
+  handleEndpointError,
+  sendRestRateLimited,
+} from '~/server/utils/endpoint-helpers';
 import { checkPublicApiRateLimit } from '~/server/utils/public-api-rate-limit';
 import {
   getCoverBrowsingLevels,
@@ -61,11 +65,12 @@ async function handler(
   // CF-Connecting-IP / userId — guards only the cache-MISS path; the response
   // body itself never varies by user.
   const rateLimit = await checkPublicApiRateLimit({ req, family: 'collections', userId: user?.id });
-  if (!rateLimit.allowed) {
-    res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
-    res.setHeader('Cache-Control', 'no-store');
-    return res.status(429).json({ error: 'Rate limit exceeded, please retry shortly.' });
-  }
+  if (!rateLimit.allowed)
+    return sendRestRateLimited(
+      res,
+      'Rate limit exceeded, please retry shortly.',
+      rateLimit.rateLimit
+    );
 
   const parsedParams = schema.safeParse(req.query);
   if (!parsedParams.success)

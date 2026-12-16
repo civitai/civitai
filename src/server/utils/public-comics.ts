@@ -17,6 +17,7 @@ import {
   type PublicComicsCtx,
 } from '~/server/services/comics/public-comics.service';
 import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
+import { sendRestRateLimited } from '~/server/utils/endpoint-helpers';
 import { checkPublicApiRateLimit } from '~/server/utils/public-api-rate-limit';
 import { apiBrowsingLevel } from '~/server/utils/browsing-level';
 import { getBaseUrl } from '~/server/utils/url-helpers';
@@ -136,9 +137,7 @@ export async function admitComicsRequest(
   }
   const rateLimit = await checkPublicApiRateLimit({ req, family: 'comics', userId: user?.id });
   if (!rateLimit.allowed) {
-    res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
-    res.setHeader('Cache-Control', 'no-store');
-    res.status(429).json({ error: 'Rate limit exceeded, please retry shortly.' });
+    sendRestRateLimited(res, 'Rate limit exceeded, please retry shortly.', rateLimit.rateLimit);
     return false;
   }
   return true;

@@ -2,6 +2,7 @@
 
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
+import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 
 const restricted = async (req: NextApiRequest, res: NextApiResponse) => {
   const session = await getApiAuthSession({ req, res }, { whenBanned: 'anonymous' });
@@ -17,4 +18,4 @@ const restricted = async (req: NextApiRequest, res: NextApiResponse) => {
   }
 };
 
-export default restricted;
+export default withPreviewApiGate(restricted);

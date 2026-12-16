@@ -279,6 +279,7 @@ describe('the public sibling reads of a version', () => {
     dbMock.dbRead.modelVersion.findMany.mockImplementation(async (args: any) =>
       rows.filter((r) => args.where.id.in.includes(r.id))
     );
+    dbMock.dbRead.model.findMany.mockResolvedValue([]);
     mockExistingIds.mockImplementation(async (_db: unknown, ids: number[]) =>
       rows.filter((r) => ids.includes(r.id)).map((r) => ({ id: r.id }))
     );
@@ -311,6 +312,30 @@ describe('the public sibling reads of a version', () => {
     (
       await getVersionsByIdsHandler({ input: { ids: [100, 101] }, ctx: ctxFor(viewer, credential) })
     ).map((v) => v.id);
+
+  it('modelVersion.getVersionsByIds names a mature model not listed on civitai.com by its own title', async () => {
+    serveRows([row(100), row(101)]);
+    dbMock.dbRead.model.findMany.mockResolvedValue([
+      {
+        id: 1,
+        name: 'm',
+        type: 'LORA',
+        nsfw: true,
+        nsfwLevel: 28,
+        sfwName: null,
+        sfwCoverImageId: null,
+        meta: null,
+      },
+    ] as never);
+    const versions = await getVersionsByIdsHandler({
+      input: { ids: [100, 101] },
+      ctx: ctxFor('anon'),
+    });
+    expect(versions.map((v) => [v.modelName, v.name])).toEqual([
+      ['m', 'v100'],
+      ['m', 'v101'],
+    ]);
+  });
 
   const STRATEGIES = [{ partnerId: 3 }];
   const PROMPTS = [{ name: 'p', prompt: 'a cat', index: 0, modelVersionId: 100 }];

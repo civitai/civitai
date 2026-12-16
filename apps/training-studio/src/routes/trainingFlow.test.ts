@@ -49,6 +49,7 @@ import {
   recommendedCardFor,
   kohyaSeedCard,
   cardSupportsKohya,
+  customOnlyOnKohya,
   runExtraCapabilities,
   runEngine,
   runParamsKey,
@@ -601,6 +602,7 @@ describe('optimizer learning-rate coupling', () => {
     'minimaxh3image',
     'ming',
     'qwen21',
+    'fibo2',
     'yue2',
     'acestep',
   ])('locks the text-encoder rate at 0, Prodigy included (%s)', (type) => {
@@ -973,12 +975,43 @@ describe('Kohya engine selection and options', () => {
     });
   });
 
+  it.each([
+    ['flux', '32', '16'],
+    ['chroma', '2', '16'],
+    ['sdxl', '32', '16'],
+    ['pony', '32', '32'],
+  ])('defaults Kohya %s to the main trainer network dim/alpha', (cardType, dim, alpha) => {
+    const kohya = { ...run(cardType), engine: 'kohya' };
+    expect(defaultRunParams(kohya)).toMatchObject({ networkDim: dim, networkAlpha: alpha });
+  });
+
   it.each(['flux', 'chroma'])('offers custom %s checkpoints only for Kohya', (cardType) => {
     const card = cardByType(cardType)!;
     expect(versionOptions(card).some((v) => v.key === CUSTOM_VERSION_KEY)).toBe(false);
     expect(versionOptions(card, undefined, 'kohya').some((v) => v.key === CUSTOM_VERSION_KEY)).toBe(
       true
     );
+  });
+
+  it('points AI Toolkit users at Kohya only where Custom needs it', () => {
+    expect(customOnlyOnKohya(cardByType('chroma')!)).toBe(true);
+    expect(customOnlyOnKohya(cardByType('flux')!)).toBe(true);
+    // Custom on both engines, and no Kohya at all.
+    expect(customOnlyOnKohya(cardByType('sdxl')!)).toBe(false);
+    expect(customOnlyOnKohya(cardByType('qwen')!)).toBe(false);
+  });
+
+  // Kohya Flux Dev mirrors the main trainer's Kohya override (`TrainingParams.tsx`: dim 2), so its
+  // dim differs from AI Toolkit's 32 on purpose. Its alpha matches AI Toolkit's 16, never the old 2.
+  it('gives Kohya Flux Dev the same network dim and alpha as AI Toolkit', () => {
+    const original = run('flux', 'flux_dev');
+    const kohya = { ...original, engine: 'kohya' };
+    expect(defaultRunParams(original)).toMatchObject({ networkDim: '32', networkAlpha: '16' });
+    expect(defaultRunParams(kohya)).toMatchObject({ networkDim: '32', networkAlpha: '16' });
+    expect(runTrainingParams(kohya, defaultRunParams(kohya), 'tag')).toMatchObject({
+      networkDim: 32,
+      networkAlpha: 16,
+    });
   });
 
   it('keeps Kohya resolution editable while AI Toolkit resolution is locked', () => {
@@ -1355,6 +1388,18 @@ describe('v2 verdicts on tiles', () => {
     expect(applyRatingAnswer([], { matureCount: 0, verdicts: {} })).toBe(0);
     // An answer from a server without verdicts changes nothing, rather than throwing.
     expect(applyRatingAnswer([tile], { matureCount: 1 })).toBe(1);
+  });
+
+  // The reported mismatch: the server counted 3 mature images, the Data step's Mature view showed 0.
+  it('an image the server counted mature by its upload rating counts mature on its tile too', () => {
+    const [unrated, pg, verdict] = [img('a', undefined), img('b', 'pg'), img('c', 'pg')];
+    applyRatingAnswer([unrated, pg, verdict], {
+      matureCount: 3,
+      verdicts: { c: true },
+      levels: { a: 'r', b: 'x', c: 'pg' },
+    });
+    expect([unrated, pg, verdict].filter(isImgMature)).toHaveLength(3);
+    expect(imgRatingLabel(pg)).toBe('X');
   });
 });
 

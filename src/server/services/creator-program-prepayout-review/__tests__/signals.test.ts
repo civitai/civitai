@@ -78,6 +78,14 @@ describe('evaluateCreator', () => {
   });
 
   it.each([
+    [false, []],
+    [true, ['refunded-payment']],
+  ])('refunded-payment: %s', (refundedPayment, expected) => {
+    const account = { muted: false, pendingRestriction: false, refundedPayment };
+    expect(fired(clean({ account }))).toEqual(expected);
+  });
+
+  it.each([
     [500, 834, []], // share 0.5995
     [499, 800, []], // share 0.62, amount under
     [500, 833, ['single-payer']], // share 0.6002, amount at the limit

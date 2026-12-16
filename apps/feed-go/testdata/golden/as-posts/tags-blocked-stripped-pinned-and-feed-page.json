@@ -99,7 +99,55 @@
       },
       "packed": "3gADrGVxdWlwcGVkVG9JZM0fqKhub3RGb3VuZMOoY2FjaGVkQXTW/2ov6BQ="
     },
-    "packed:caches:profile-pictures:v4:1001": {
+    "packed:caches:image-resources:8101": {
+      "value": {
+        "imageId": 8101,
+        "resources": [
+          {
+            "imageId": 8101,
+            "modelVersionId": 6301,
+            "strength": null,
+            "detected": true,
+            "modelId": 5004,
+            "modelName": "Golden model 5004",
+            "modelType": "Checkpoint",
+            "versionName": "v6301",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH6WpcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzR+lrm1vZGVsVmVyc2lvbklkzRidqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0TjKltb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDSpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjYzMDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:image-resources:8104": {
+      "value": {
+        "imageId": 8104,
+        "resources": [
+          {
+            "imageId": 8104,
+            "modelVersionId": 6301,
+            "strength": null,
+            "detected": true,
+            "modelId": 5004,
+            "modelName": "Golden model 5004",
+            "modelType": "Checkpoint",
+            "versionName": "v6301",
+            "baseModel": "SDXL 1.0",
+            "poi": false,
+            "minor": false
+          }
+        ],
+        "cachedAt": {
+          "$date": "2026-06-15T11:55:00.000Z"
+        }
+      },
+      "packed": "3gADp2ltYWdlSWTNH6ipcmVzb3VyY2Vzkd4AC6dpbWFnZUlkzR+orm1vZGVsVmVyc2lvbklkzRidqHN0cmVuZ3RowKhkZXRlY3RlZMOnbW9kZWxJZM0TjKltb2RlbE5hbWWxR29sZGVuIG1vZGVsIDUwMDSpbW9kZWxUeXBlqkNoZWNrcG9pbnSrdmVyc2lvbk5hbWWldjYzMDGpYmFzZU1vZGVsqFNEWEwgMS4wo3BvacKlbWlub3LCqGNhY2hlZEF01v9qL+gU"
+    },
+    "packed:caches:profile-pictures:v5:1001": {
       "value": {
         "id": 8901,
         "name": null,
@@ -121,7 +169,7 @@
       },
       "packed": "3gAMomlkzSLFpG5hbWXAo3VybNkkMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDA4OTAxqW5zZndMZXZlbAGkaGFzaLJVR09MREVOUFJPRklMRTg5MDGmdXNlcklkzQPpqWluZ2VzdGlvbqdTY2FubmVkpHR5cGWlaW1hZ2Wld2lkdGjNAgCmaGVpZ2h0zQIAqG1ldGFkYXRh3gACpXdpZHRozQIApmhlaWdodM0CAKhjYWNoZWRBdNb/ai/oFA=="
     },
-    "packed:caches:profile-pictures:v4:1002": {
+    "packed:caches:profile-pictures:v5:1002": {
       "value": {
         "userId": 1002,
         "notFound": true,
@@ -919,7 +967,9 @@
                 "poi": false,
                 "restricted": false,
                 "thumbnailUrl": null,
-                "modelVersionIds": [],
+                "modelVersionIds": [
+                  6301
+                ],
                 "modelVersionIdsManual": [],
                 "user": {
                   "id": 1002,
@@ -1034,7 +1084,9 @@
                 "poi": false,
                 "restricted": false,
                 "thumbnailUrl": null,
-                "modelVersionIds": [],
+                "modelVersionIds": [
+                  6301
+                ],
                 "modelVersionIdsManual": [],
                 "user": {
                   "id": 1001,

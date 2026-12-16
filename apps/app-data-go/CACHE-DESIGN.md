@@ -117,7 +117,9 @@ close, and at shutdown (`SIGTERM` closes every stream). Never a stream not yet l
 
 **Dropped:** when a stream ends because its token or its data was refused (`exchange_refused`,
 `revoked`, `invalid_token`, `not_private`, `too_large`, `malformed`, `end`, `cursor_expired`, a
-classified exchange failure). A token refusal (`exchange_refused`, `revoked`, `invalid_token`) also
+classified exchange failure). An `end` includes the adapter's `read_hooked` (a collection that declares
+a read hook): its snapshot is dropped, and a resumed one is never answered past it (the resume waits
+for the sync, and the end comes first). A token refusal (`exchange_refused`, `revoked`, `invalid_token`) also
 drops the token's cached exchange.
 
 **Resume, at a stream's open** (`session.Manager.follow`):

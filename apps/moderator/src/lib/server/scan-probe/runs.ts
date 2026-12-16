@@ -1,4 +1,5 @@
 import { sql, type Kysely } from 'kysely';
+import { auditRows } from '../run-audit';
 import type { Generated, Timestamp } from '../moderator-db/types';
 import { SCAN_PROBE_LIMITS, type ProbeRun, type RunStatus } from '$lib/scan-probe';
 import type { ScanVerdict } from './workflow';
@@ -52,9 +53,10 @@ export type ReserveResult =
   | { ok: false; reason: ReserveRefusal };
 
 /**
- * Writes one `pending` row per image, or none. The rows ARE the counters and the breaker, so every
- * check and the insert share one transaction under an advisory lock: two runs racing cannot both
- * read the state from before the other's insert.
+ * Writes one row per requested image, or none: `pending` for each it will submit, `refused` (already
+ * settled) for the rest. Every row counts toward the limits. The rows ARE the counters and the
+ * breaker, so every check and the insert share one transaction under an advisory lock: two runs
+ * racing cannot both read the state from before the other's insert.
  *
  * 🔴 Refuses while the breaker is tripped, and while ANY earlier run is unresolved: a scan's verdict
  * is only known once it finishes, so one batch in flight at a time is what bounds how many blocks
@@ -63,7 +65,7 @@ export type ReserveResult =
 export async function reserveRuns(
   db: ScanProbeDb,
   moderatorId: number,
-  imageIds: number[]
+  requested: { imageId: number; refused: boolean }[]
 ): Promise<ReserveResult> {
   return db.transaction().execute(async (trx) => {
     await sql`SELECT pg_advisory_xact_lock(hashtext('image_scan_probe_run'))`.execute(trx);
@@ -75,7 +77,7 @@ export async function reserveRuns(
         ),
         // 🔴 No age limit: a run whose verdict never arrives must hold the probe, not time out of it.
         sql<number>`count(*) FILTER (WHERE workflow_status IS NULL
-          AND status <> 'submit-failed')::int`.as('inFlight'),
+          AND status IN ('pending', 'submitted'))::int`.as('inFlight'),
         sql<number>`count(*) FILTER (WHERE moderator_id = ${moderatorId}
           AND created_at > now() - interval '1 hour')::int`.as('hourly'),
         sql<number>`count(*) FILTER (WHERE created_at > now() - interval '1 day')::int`.as('daily'),
@@ -83,20 +85,22 @@ export async function reserveRuns(
       .executeTakeFirstOrThrow();
     if (state.tripped > 0) return { ok: false, reason: 'breaker' } as const;
     if (state.inFlight > 0) return { ok: false, reason: 'in-flight' } as const;
-    if (state.hourly + imageIds.length > SCAN_PROBE_LIMITS.perModeratorPerHour)
+    if (state.hourly + requested.length > SCAN_PROBE_LIMITS.perModeratorPerHour)
       return { ok: false, reason: 'moderator-hourly' } as const;
-    if (state.daily + imageIds.length > SCAN_PROBE_LIMITS.globalPerDay)
+    if (state.daily + requested.length > SCAN_PROBE_LIMITS.globalPerDay)
       return { ok: false, reason: 'global-daily' } as const;
 
     const rows = await trx
       .insertInto('image_scan_probe_run')
-      .values(imageIds.map((imageId) => ({ moderator_id: moderatorId, image_id: imageId })))
-      .returning(['id', 'image_id'])
+      .values(auditRows(requested, { moderator_id: moderatorId }))
+      .returning(['id', 'image_id', 'status'])
       .execute();
-    if (rows.length !== imageIds.length) throw new Error('scan probe audit insert incomplete');
+    if (rows.length !== requested.length) throw new Error('scan probe audit insert incomplete');
     return {
       ok: true,
-      runs: rows.map((r) => ({ id: String(r.id), imageId: r.image_id })),
+      runs: rows
+        .filter((r) => r.status === 'pending')
+        .map((r) => ({ id: String(r.id), imageId: r.image_id })),
     } as const;
   });
 }
@@ -259,7 +263,7 @@ export async function inFlightRuns(db: ScanProbeDb) {
     .selectFrom('image_scan_probe_run')
     .select(['id', 'image_id', 'created_at'])
     .where('workflow_status', 'is', null)
-    .where('status', '<>', 'submit-failed')
+    .where('status', 'in', ['pending', 'submitted'])
     .orderBy('id')
     .execute();
   return rows.map((r) => ({
@@ -313,7 +317,7 @@ export async function abandonInFlight(
     })
     .where('id', 'in', runIds)
     .where('workflow_status', 'is', null)
-    .where('status', '<>', 'submit-failed')
+    .where('status', 'in', ['pending', 'submitted'])
     .executeTakeFirst();
   return Number(result.numUpdatedRows);
 }
@@ -323,6 +327,7 @@ export async function recentOwnRuns(db: ScanProbeDb, moderatorId: number): Promi
     .selectFrom('image_scan_probe_run')
     .select(['id', 'image_id', 'created_at', 'status'])
     .where('moderator_id', '=', moderatorId)
+    .where('status', '<>', 'refused')
     .orderBy('id', 'desc')
     .limit(SCAN_PROBE_LIMITS.perRun * 2)
     .execute();

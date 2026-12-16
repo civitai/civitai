@@ -28,6 +28,11 @@ export const birthday2026 = createEvent(name, {
     // The 42-second cut. Its duration is the file's own (mvhd 42411 / 1000); re-read it on a new cut.
     heroVideo: { id: 'ecd5aeef-b4d5-497d-bdd7-51750c302122', title: 'Hats On', duration: 42.411 },
     dates: 'Nov 1 to Nov 30',
+    survey: {
+      text: 'Tell us how Team Hats went and earn a badge.',
+      cta: 'Take the survey',
+      href: 'https://survey.civitai.com/s/team-hats-2026',
+    },
     summary:
       'Four color teams. Put party hats on your images, models and articles. Views, reactions, comments, stickers, accepted remixes and stories, and model likes from signed-in members all score for your team.',
     steps: [

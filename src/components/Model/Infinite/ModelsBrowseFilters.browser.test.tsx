@@ -1,9 +1,10 @@
-import { useReducer } from 'react';
+import { useReducer, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { useRouter } from 'next/router';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
-import { renderWithProviders } from '../../../../test/component-setup';
+import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../../test/component-setup';
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 import type * as BrowsingLevelProvider from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import type * as ModelCardContext from '~/components/Cards/ModelCardContext';
 import type * as ModelUtils from '~/components/Model/model.utils';
@@ -16,7 +17,14 @@ import { ModelFeedFilters } from '~/components/Filters/FeedFilters/ModelFeedFilt
 import ModelsPage from '~/pages/models/index';
 import { ModelsInfinite } from '~/components/Model/Infinite/ModelsInfinite';
 import { FiltersProvider } from '~/providers/FiltersProvider';
+import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { IsClientProvider } from '~/providers/IsClientProvider';
+import { CivitaiLinkProvider } from '~/components/CivitaiLink/CivitaiLinkProvider';
+import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
+import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
+import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
+import { AdsContext } from '~/components/Ads/AdsProvider';
+import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 
 /**
  * The /models toolbar and feed, mounted together the way SubNav and the page mount them: two
@@ -30,6 +38,10 @@ const mocks = vi.hoisted(() => ({
   requested: [] as Record<string, unknown>[],
   versionRedirect: [] as (boolean | undefined)[],
   features: {} as Record<string, boolean>,
+  /** What the feed's query answers; empty unless a test needs cards. */
+  models: [] as unknown[],
+  /** The page's `landingSeed` prop, as `_app` passes it on a seeded render. */
+  landingSeed: undefined as { compact: boolean } | undefined,
 }));
 
 vi.mock('~/hooks/useIsMobile', async (importOriginal) => ({
@@ -69,7 +81,6 @@ vi.mock('~/hooks/useEngagedModelMembership', async (importOriginal) => ({
 }));
 vi.mock('~/components/AppLayout/Page', () => ({ Page: (component: unknown) => component }));
 vi.mock('~/components/AppLayout/FeedLayout', () => ({ FeedLayout: () => null }));
-vi.mock('~/components/CategoryTags/CategoryTags', () => ({ CategoryTags: () => null }));
 vi.mock('~/components/Meta/Meta', () => ({ Meta: () => null }));
 vi.mock('~/components/Filters/FollowedFilter', () => ({ FollowedFilter: () => null }));
 vi.mock('~/components/MasonryColumns/MasonryContainer', () => ({
@@ -79,7 +90,7 @@ vi.mock('~/components/Model/model.utils', async (importOriginal) => ({
   ...(await importOriginal<typeof ModelUtils>()),
   useQueryModels: (filters: Record<string, unknown>) => {
     mocks.requested.push(filters);
-    return { models: [], fetchNextPage: vi.fn(), hasNextPage: false, isFetching: false };
+    return { models: mocks.models, fetchNextPage: vi.fn(), hasNextPage: false, isFetching: false };
   },
 }));
 
@@ -107,19 +118,43 @@ function Toolbar() {
   return (
     <>
       <ModelFeedFilters />
-      <ModelsPage />
+      <ModelsPage landingSeed={mocks.landingSeed} />
     </>
   );
 }
 
-const mount = async () =>
-  renderWithProviders(
-    <IsClientProvider>
-      <FiltersProvider>
-        <Toolbar />
-      </FiltersProvider>
-    </IsClientProvider>
-  );
+// The category chips above the feed, and the tags the menu's tag search finds.
+const categoryTags = [
+  { id: 10, name: 'anime', nsfwLevel: 1 },
+  { id: 11, name: 'style', nsfwLevel: 1 },
+];
+const searchableTags = [
+  { id: 1, name: 'cat ears' },
+  { id: 2, name: 'cats' },
+];
+const answerTags = (path: string, input: unknown) => {
+  if (path === 'hiddenPreferences.getHidden') return {};
+  if (path !== 'tag.getAll') return undefined;
+  const { categories, query = '' } = input as { categories?: boolean; query?: string };
+  const items = categories
+    ? categoryTags
+    : searchableTags.filter((tag) => tag.name.startsWith(query));
+  return { items, nextCursor: undefined };
+};
+
+// A new `visit` remounts the store, as a page load does, so it reads localStorage again.
+const tree = (visit = 0) => (
+  <ScriptedTrpcNetwork key={visit} answer={answerTags}>
+    <HiddenPreferencesProvider>
+      <IsClientProvider>
+        <FiltersProvider>
+          <Toolbar />
+        </FiltersProvider>
+      </IsClientProvider>
+    </HiddenPreferencesProvider>
+  </ScriptedTrpcNetwork>
+);
+const mount = async () => renderWithProviders(tree());
 
 /** The filters the feed most recently asked the server for. */
 const lastRequest = () => mocks.requested.at(-1) ?? {};
@@ -129,6 +164,8 @@ beforeEach(() => {
   mocks.requested.length = 0;
   mocks.versionRedirect.length = 0;
   mocks.features = { imageGeneration: true, canViewNsfw: true };
+  mocks.models = [];
+  mocks.landingSeed = undefined;
   router.query = {};
   router.isReady = true;
   router.pathname = '/models';
@@ -148,23 +185,41 @@ describe('/models filters and the address bar', () => {
     expect(lastRequest().types).toEqual(['LORA']);
   });
 
+  test('Download Available is written to the URL and applied to the feed', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByText('Download Available', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.downloadable).toBe(true);
+    expect(lastRequest().downloadable).toBe(true);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters', exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Clear all filters' }));
+
+    await expect.poll(() => lastRequest().downloadable).toBeFalsy();
+    expect(router.query.downloadable).toBeUndefined();
+  });
+
   test('a URL carrying filters loads filtered, and the URL is left as it was', async () => {
     // The stored filters differ on purpose: a bookmark must not inherit the visitor's own.
     localStorage.setItem(
       'model-filters',
       JSON.stringify({ types: ['Checkpoint'], checkpointType: 'Merge' })
     );
-    router.query = { types: 'LORA', baseModels: ['SDXL 1.0'] };
+    router.query = { types: 'LORA', baseModels: ['SDXL 1.0'], downloadable: 'true' };
 
     await mount();
 
     await expect.poll(() => lastRequest().baseModels).toEqual(['SDXL 1.0']);
     expect(lastRequest().types).toEqual(['LORA']);
+    expect(lastRequest().downloadable).toBe(true);
     // Not even on the first render, before the store has caught up with the URL.
     expect(mocks.requested.map((request) => request.checkpointType)).toEqual(
       mocks.requested.map(() => undefined)
     );
-    expect(router.query).toEqual({ types: 'LORA', baseModels: ['SDXL 1.0'] });
+    expect(router.query).toEqual({ types: 'LORA', baseModels: ['SDXL 1.0'], downloadable: 'true' });
     // Nothing may have stripped the params, and the stored filters must not have leaked in.
     expect(router.replace).not.toHaveBeenCalled();
   });
@@ -266,6 +321,65 @@ describe('/models filters and the address bar', () => {
     await expect.poll(() => lastRequest().publishedFrom).toBeUndefined();
   });
 
+  test('a published range picked in the menu does not come back on the next bare visit', async () => {
+    const view = await mount();
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Published from'), '2024-12-01');
+    await userEvent.click(page.getByText('LoRA', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => router.query.types).toEqual(['LORA']);
+    expect(router.query.publishedFrom).toBe('2024-12-01');
+    expect(router.query.publishedTo).toBe('2024-12-01');
+
+    // A fresh page load: the store is read back from localStorage, the URL is bare.
+    router.query = {};
+    mocks.requested.length = 0;
+    await view.rerender(tree(1));
+
+    await expect.poll(() => router.query.types).toEqual(['LORA']);
+    expect(router.query.publishedFrom).toBeUndefined();
+    expect(mocks.requested.map((request) => request.publishedFrom)).toEqual(
+      mocks.requested.map(() => undefined)
+    );
+  });
+
+  test('a published range left in the stored filters does not come back on a bare /models', async () => {
+    localStorage.setItem(
+      'model-filters',
+      JSON.stringify({
+        types: ['Checkpoint'],
+        publishedFrom: '2026-11-26',
+        publishedTo: '2026-11-26',
+      })
+    );
+
+    await mount();
+
+    await expect.poll(() => router.query.types).toEqual(['Checkpoint']);
+    expect(router.query.publishedFrom).toBeUndefined();
+    expect(mocks.requested.map((request) => request.publishedFrom)).toEqual(
+      mocks.requested.map(() => undefined)
+    );
+  });
+
+  test('a stored range alone is not shown, nor carried along by the next filter picked', async () => {
+    localStorage.setItem(
+      'model-filters',
+      JSON.stringify({ publishedFrom: '2026-11-26', publishedTo: '2026-11-26' })
+    );
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await expect.element(page.getByLabelText('Published from')).toHaveValue('');
+    await userEvent.click(page.getByText('LoRA', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.types).toEqual(['LORA']);
+    await expect.poll(() => lastRequest().types).toEqual(['LORA']);
+    expect(router.query.publishedFrom).toBeUndefined();
+    expect(lastRequest().publishedFrom).toBeUndefined();
+  });
+
   test('a sort picked in the toolbar is written to the URL', async () => {
     await mount();
 
@@ -351,6 +465,92 @@ describe('/models filters and the address bar', () => {
     await mount();
 
     await expect.poll(() => lastRequest().onSale).toBe(true);
+  });
+
+  test('a price range typed in the menu is written to the URL and sent with the feed request', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Minimum price'), '100');
+    await userEvent.fill(page.getByLabelText('Maximum price'), '500');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => lastRequest().priceMin).toBe(100);
+    expect(lastRequest().priceMax).toBe(500);
+    expect(String(router.query.priceMin)).toBe('100');
+    expect(String(router.query.priceMax)).toBe('500');
+  });
+
+  // A minimum selects paid models and Hide Paid hides them: together the feed would be empty.
+  test('a price clears Hide Paid, and Hide Paid clears the price', async () => {
+    router.query = { hidePaid: 'true' };
+    await mount();
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Minimum price'), '100');
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Paid' })).not.toBeChecked();
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => lastRequest().priceMin).toBe(100);
+    expect(lastRequest().hidePaid).toBeUndefined();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters', exact: true }));
+    await userEvent.click(page.getByText('Hide Paid', { exact: true }));
+    await expect.element(page.getByLabelText('Minimum price')).toHaveValue('');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+    expect(lastRequest().priceMin).toBeUndefined();
+  });
+
+  test('Hide Free asks for paid models only and clears Hide Paid', async () => {
+    router.query = { hidePaid: 'true' };
+    await mount();
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByText('Hide Free', { exact: true }));
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Free' })).toBeChecked();
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Paid' })).not.toBeChecked();
+    await expect.element(page.getByLabelText('Minimum price')).toHaveValue('1');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => lastRequest().priceMin).toBe(1);
+    expect(lastRequest().hidePaid).toBeUndefined();
+    expect(String(router.query.priceMin)).toBe('1');
+  });
+
+  // The chip stands for a minimum of 1 only, so it can't claim (or, unticked, wipe) a typed minimum.
+  test('a typed minimum price above 1 leaves Hide Free unticked', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.fill(page.getByLabelText('Minimum price'), '100');
+    await expect.element(page.getByLabelText('Minimum price')).toHaveValue('100');
+    await expect.element(page.getByRole('checkbox', { name: 'Hide Free' })).not.toBeChecked();
+  });
+
+  test('a commercial use picked in the menu sends every license value it stands for', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByText('Run on generation services', { exact: true }));
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect
+      .poll(() => [...((lastRequest().allowCommercialUse as string[]) ?? [])].sort())
+      .toEqual(['Rent', 'RentCivit']);
+  });
+
+  // The URL's order is the visitor's, not the menu's.
+  test('a URL carrying a commercial use loads with its chip picked, whatever the order', async () => {
+    router.query = { allowCommercialUse: ['SellMerge', 'Sell'], allowNoCredit: 'true' };
+    await mount();
+
+    await expect.poll(() => lastRequest().allowNoCredit).toBe(true);
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await expect
+      .element(page.getByRole('radio', { name: 'Sell the model or merges' }))
+      .toBeChecked();
+    await expect.element(page.getByRole('checkbox', { name: 'No credit required' })).toBeChecked();
   });
 });
 
@@ -496,5 +696,180 @@ describe('the models toolbar while the semantic search answers a query', () => {
     mocks.features = { canViewNsfw: true };
     await mountToolbar();
     await expect.element(periodNotice()).toBeVisible();
+  });
+});
+
+describe('the tag picker in the /models filters menu', () => {
+  const tagInput = () => page.getByRole('textbox', { name: 'Tag' });
+  const pickTag = async (search: string, name: string) => {
+    await userEvent.fill(tagInput(), search);
+    await userEvent.click(page.getByRole('option', { name, exact: true }));
+  };
+  const filterCount = () =>
+    document.querySelector('.mantine-Indicator-indicator')?.textContent ?? null;
+  /** The feed's request follows the URL by a render; it must arrive and then stay. */
+  const expectFeedTag = async (tag: string | string[]) => {
+    await expect.poll(() => lastRequest().tag).toEqual(tag);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(lastRequest().tag).toEqual(tag);
+  };
+
+  test('a tag picked in the menu goes in the URL, counts as a filter and reaches the feed', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await pickTag('cat', 'cat ears');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.tag).toBe('cat ears');
+    await expectFeedTag('cat ears');
+    expect(filterCount()).toBe('1');
+    // URL only, like the category chips: the next bare visit does not inherit it.
+    expect(localStorage.getItem('model-filters') ?? '').not.toContain('cat ears');
+  });
+
+  test('Clear all filters drops the tag', async () => {
+    router.query = { tag: 'cats' };
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await userEvent.click(page.getByRole('button', { name: 'Clear all filters' }));
+
+    await expect.poll(() => router.replace.mock.calls.length).toBeGreaterThan(0);
+    await expect.poll(() => router.query.tag).toBeUndefined();
+  });
+
+  test('two picked tags both go in the URL and reach the feed, each counted', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await pickTag('cat', 'cat ears');
+    await pickTag('cat', 'cats');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.tag).toEqual(['cat ears', 'cats']);
+    await expectFeedTag(['cat ears', 'cats']);
+    expect(filterCount()).toBe('2');
+  });
+
+  test('the tags a URL holds show in the picker, and a picked one adds to them', async () => {
+    router.query = { tag: ['cat ears', 'anime'] };
+    await mount();
+    await expectFeedTag(['cat ears', 'anime']);
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await pickTag('cats', 'cats');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.tag).toEqual(['cat ears', 'anime', 'cats']);
+  });
+
+  test('a category chip and then the picker leave both tags', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'anime', exact: true }));
+    await expect.poll(() => router.query.tag).toBe('anime');
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await pickTag('cat', 'cats');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+
+    await expect.poll(() => router.query.tag).toEqual(['anime', 'cats']);
+    await expectFeedTag(['anime', 'cats']);
+  });
+
+  test('the picker and then a category chip leave one tag, the chip', async () => {
+    await mount();
+
+    await userEvent.click(page.getByRole('button', { name: 'Filters' }));
+    await pickTag('cat', 'cats');
+    await userEvent.click(page.getByRole('button', { name: 'Apply filters' }));
+    await expect.poll(() => router.query.tag).toBe('cats');
+    await userEvent.click(page.getByRole('button', { name: 'style', exact: true }));
+
+    await expect.poll(() => router.query.tag).toBe('style');
+    await expectFeedTag('style');
+  });
+});
+
+/**
+ * The feed's first row loads at high priority (#12543) unless a seeded landing sits above it: then
+ * the landing's two seeded images are the page's priority ones and the feed is below the fold.
+ */
+/** The cards' own providers, which the toolbar tests never reach (this file stubs the page's masonry
+ * container to a plain div): no ads, a scroll area for the virtual grid, a measured container. */
+function FeedFrame({ children }: { children: React.ReactElement }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  return (
+    <AdsContext.Provider value={{ adsEnabled: false, adTagAllowed: false, useDirectAds: false }}>
+      <ScrollAreaContext.Provider value={{ ref: scrollRef as React.RefObject<HTMLDivElement> }}>
+        <ContainerProvider containerName="main" style={{ width: 1400 }}>
+          <div ref={scrollRef} style={{ height: 900, width: 1400, overflowY: 'auto' }}>
+            <MasonryProvider style={{ width: 1400 }}>
+              <IntersectionObserverProvider>
+                <CivitaiLinkProvider>{children}</CivitaiLinkProvider>
+              </IntersectionObserverProvider>
+            </MasonryProvider>
+          </div>
+        </ContainerProvider>
+      </ScrollAreaContext.Provider>
+    </AdsContext.Provider>
+  );
+}
+
+describe('the feed first row under the landing', () => {
+  const feedModel = (id: number) => ({
+    id,
+    name: `Feed model ${id}`,
+    type: 'LORA',
+    nsfw: false,
+    nsfwLevel: 1,
+    poi: false,
+    minor: false,
+    availability: 'Public',
+    mode: null,
+    earlyAccessDeadline: null,
+    hasActivePaidAccess: false,
+    canGenerate: false,
+    rank: null,
+    hashes: [],
+    tags: [],
+    cosmetic: null,
+    user: { id: 2, username: 'someone', image: null, deletedAt: null, cosmetics: [] },
+    version: { id: id * 10, baseModel: 'SDXL 1.0', trainingStatus: null },
+    images: [
+      {
+        id: id * 100,
+        url: LOADABLE_IMAGE_DATA_URI,
+        type: 'image',
+        name: `feed-${id}.jpeg`,
+        metadata: null,
+        nsfwLevel: 1,
+        userId: 2,
+        width: 450,
+        height: 600,
+        hash: null,
+        tags: [],
+      },
+    ],
+  });
+  const feedPriority = () =>
+    Array.from(document.querySelectorAll<HTMLImageElement>('img'))
+      .filter((img) => img.alt.startsWith('feed-'))
+      .map((img) => img.getAttribute('fetchpriority'));
+
+  beforeEach(() => {
+    mocks.models = [feedModel(1), feedModel(2)];
+  });
+
+  test.each([
+    ['without the landing', {}, undefined, 'high'],
+    ['under an unseeded landing', { modelsLanding: true }, undefined, 'high'],
+    ['under a seeded landing', { modelsLanding: true }, { compact: false }, null],
+  ] as const)('%s, the first feed image priority is %j', async (_, flags, seed, expected) => {
+    mocks.features = { ...mocks.features, ...flags };
+    mocks.landingSeed = seed;
+    renderWithProviders(<FeedFrame>{tree()}</FeedFrame>);
+    await expect.poll(() => feedPriority().length).toBeGreaterThan(0);
+    expect(feedPriority()[0]).toBe(expected);
   });
 });

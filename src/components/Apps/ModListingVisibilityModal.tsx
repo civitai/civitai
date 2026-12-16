@@ -3,11 +3,13 @@ import { IconInfoCircle } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 
 import {
+  modVisibilityNote,
   visibilityCeilingReason,
   visibilityOptionsFor,
   visibilitySummaryLabel,
 } from '~/components/Apps/listingVisibilityCopy';
 import { OFFSITE_MOD_REASON_MIN } from '~/server/schema/blocks/offsite-moderation.schema';
+import type { ListingKind } from '~/shared/constants/app-capabilities.constants';
 import { isAppListingVisibility } from '~/shared/utils/app-listing-visibility';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -23,8 +25,9 @@ import { trpc } from '~/utils/trpc';
  * is not told "too short" only after pressing Save.
  *
  * 🔴 IT SHARES THE OWNER MODAL'S COPY MODULE, NOT ITS COMPONENT. The level semantics are
- * identical for both audiences — same enum, same review ceiling, same "`private` means not
- * discoverable, NOT inaccessible" caveat — so `listingVisibilityCopy.ts` is the one
+ * identical for both audiences — same enum, same review ceiling, same per-kind meaning of
+ * `private` (on-site: only the owner, collaborators and moderators can open the app; off-site:
+ * not discoverable, but the link stays open) — so `listingVisibilityCopy.ts` is the one
  * spelling, under the blocking unit project. What differs is the audience and the reason
  * field, which is what justifies a second component rather than a prop on the first.
  *
@@ -41,7 +44,8 @@ export function ModListingVisibilityModal({
   onClose,
   onDone,
 }: {
-  target: { id: string; slug: string; status: string } | null;
+  /** `kind` decides what `private` means in the copy (see `visibilityLevelDescription`). */
+  target: { id: string; slug: string; status: string; kind: ListingKind } | null;
   onClose: () => void;
   onDone: () => Promise<void> | void;
 }) {
@@ -72,7 +76,7 @@ export function ModListingVisibilityModal({
 
   if (!target) return null;
 
-  const options = visibilityOptionsFor(target.status);
+  const options = visibilityOptionsFor(target.status, target.kind);
   const ceilingReason = visibilityCeilingReason(target.status);
   const reasonTooShort = reason.trim().length < OFFSITE_MOD_REASON_MIN;
   const chosenIsSettable =
@@ -96,10 +100,7 @@ export function ModListingVisibilityModal({
           icon={<IconInfoCircle size={16} />}
           data-testid="apps-mod-visibility-note"
         >
-          <Text size="sm">
-            This changes who can DISCOVER the listing in the store. It does not take the app offline
-            and does not revoke access for anyone holding its link — use Hide for that.
-          </Text>
+          <Text size="sm">{modVisibilityNote(target.kind)}</Text>
         </Alert>
 
         {ceilingReason ? (

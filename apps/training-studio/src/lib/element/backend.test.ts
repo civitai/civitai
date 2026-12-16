@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
+const refreshBlob = vi.fn();
 vi.mock('@civitai/orchestration-client', () => ({
   createCivitaiClient: () => ({ interceptors: { response: { use: () => undefined } } }),
+  refreshBlob: (...args: unknown[]) => refreshBlob(...args),
 }));
 
 import { elementBackend, type StudioElementHost } from './backend';
@@ -54,9 +56,9 @@ describe('elementBackend paid helpers go through the Studio server', () => {
     },
     {
       name: 'epochArchive',
-      run: (b: ReturnType<typeof elementBackend>) => b.epochArchive('wf 1', 'samples'),
+      run: (b: ReturnType<typeof elementBackend>) => b.epochArchive('wf 1', 'weights'),
       reply: [{ url: 'https://blob.example/a.zip', entryCount: 2 }],
-      path: '/api/epoch-archive?id=wf+1&kind=samples',
+      path: '/api/epoch-archive?id=wf+1&kind=weights',
       body: {},
       result: [{ url: 'https://blob.example/a.zip', entryCount: 2 }],
     },
@@ -172,4 +174,132 @@ describe('elementBackend keep training', () => {
     await expect(backend.continueRun('wf', 1, 2, ['green'], 0)).rejects.toThrow(/unavailable/);
     expect(backend.datasetRating).toBeUndefined();
   });
+});
+
+// Mature-content gating of the user's own dataset (Blue-paid restriction from #9439): a run whose
+// mature content is restricted serves a mature dataset item as the blocked placeholder, so only
+// civitai.red (`buzzMode: 'yellow'`) reads outside the run.
+describe('elementBackend datasetBlob: unblurred dataset only on the yellow domain', () => {
+  const runUrl = 'https://orchestrator.example/v2/consumer/blobs/ABC123.png?workflowId=wf-1';
+  const signedUrl = 'https://orchestrator.example/v2/consumer/blobs/ABC123.png?sig=s';
+  const air = 'urn:air:other:other:civitai-r2:blob@ABC123.png';
+  const elementHost = (buzzMode?: 'yellow' | 'green'): StudioElementHost => ({
+    ...host(),
+    config: { orchestratorEndpoint: 'https://orchestrator.example', buzzMode },
+  });
+
+  it('reads the blob itself, outside the run, on the yellow domain', async () => {
+    refreshBlob.mockClear();
+    refreshBlob.mockResolvedValueOnce({
+      data: {
+        url: 'https://orchestrator.example/v2/consumer/blobs/ABC123.png?sig=s',
+        nsfwLevel: 'x',
+      },
+    });
+    const fetchMock = vi.fn(async () => new Response(new Blob(['raw'], { type: 'image/png' })));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const { blob, nsfwLevel } = await elementBackend(elementHost('yellow')).datasetBlob(
+        air,
+        'wf-1'
+      );
+      expect(await blob.text()).toBe('raw');
+      expect(nsfwLevel).toBe('x');
+      expect(refreshBlob).toHaveBeenCalledTimes(1);
+      expect(refreshBlob.mock.calls[0]![0]).toMatchObject({ path: { blobId: 'ABC123.png' } });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith(signedUrl);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['the signed URL answers 403', { data: { url: signedUrl } }, 403],
+    ['the browser refuses the signed URL', { data: { url: signedUrl } }, 'throw'],
+    ['refreshBlob returns no URL', { data: undefined, response: { status: 404 } }, 200],
+  ] as const)(
+    'falls back to the run read on the yellow domain when %s',
+    async (_, reply, signed) => {
+      refreshBlob.mockClear();
+      refreshBlob.mockResolvedValueOnce(reply);
+      const fetchMock = vi.fn(async (url: string) => {
+        if (url === signedUrl) {
+          if (signed === 'throw') throw new TypeError('Failed to fetch');
+          return new Response('<html>denied</html>', { status: signed });
+        }
+        return new Response(new Blob(['placeholder']));
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      try {
+        const { blob } = await elementBackend(elementHost('yellow')).datasetBlob(air, 'wf-1');
+        expect(await blob.text()).toBe('placeholder');
+        expect(fetchMock).toHaveBeenLastCalledWith(runUrl, {
+          headers: { Authorization: 'Bearer token' },
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
+  it('rejects with the unavailable message when both reads fail', async () => {
+    refreshBlob.mockClear();
+    refreshBlob.mockResolvedValueOnce({ data: { url: signedUrl } });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('', { status: 403 }))
+    );
+    try {
+      await expect(elementBackend(elementHost('yellow')).datasetBlob(air, 'wf-1')).rejects.toThrow(
+        'Dataset image unavailable (403)'
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([['green' as const], [undefined]])('reads through the run on a %s host', async (mode) => {
+    refreshBlob.mockClear();
+    const fetchMock = vi.fn(async () => new Response(new Blob(['placeholder'])));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await elementBackend(elementHost(mode)).datasetBlob(air, 'wf-1');
+      expect(refreshBlob).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledWith(runUrl, {
+        headers: { Authorization: 'Bearer token' },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('elementBackend sampleBlob: always through the run', () => {
+  const runUrl = 'https://orchestrator.example/v2/consumer/blobs/S1.png?workflowId=wf-1';
+  const sample = 'https://orchestrator.example/v2/consumer/blobs/S1.png?sig=s&exp=x';
+
+  // Samples are generated output: a non-member's mature samples stay blurred on a Blue-paid run, even
+  // on the yellow domain where the user's own dataset reads unblurred.
+  it.each([['yellow' as const], ['green' as const]])(
+    'never reads a sample outside the run on a %s host',
+    async (buzzMode) => {
+      refreshBlob.mockClear();
+      const fetchMock = vi.fn(async () => new Response(new Blob(['placeholder'])));
+      vi.stubGlobal('fetch', fetchMock);
+      try {
+        const blob = await elementBackend({
+          ...host(),
+          config: { orchestratorEndpoint: 'https://orchestrator.example', buzzMode },
+        }).sampleBlob(sample, 'wf-1');
+        expect(await blob.text()).toBe('placeholder');
+        expect(refreshBlob).not.toHaveBeenCalled();
+        expect(fetchMock).toHaveBeenCalledWith(runUrl, {
+          headers: { Authorization: 'Bearer token' },
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
 });

@@ -364,9 +364,30 @@ describe('getMyAppAnalytics (impressions wiring)', () => {
     expect(arg.appBlockIds).toEqual([OWNED_ID, OWNED_ID_2]);
     expect(arg.from.getTime()).toBe(from.getTime());
     expect(arg.to.getTime()).toBe(to.getTime());
-    // No `granularity`: the impressions read is a single rollup with no time
-    // series, so a bucket size would be dead weight passed across the seam.
+    // No series unless asked: without `withLoadsSeries` the impressions read is a single
+    // rollup, which is what keeps the per-row inline stat's fan-out at one query per row.
     expect(arg.granularity).toBeUndefined();
+    expect(arg.series).toBeUndefined();
+  });
+
+  it('asks for the loads series, at the range granularity, only with withLoadsSeries', async () => {
+    // 20 days → day buckets; 90 days → week buckets (`resolveRange`).
+    await getMyAppAnalytics({
+      userId: OWNER_ID,
+      from: new Date('2026-06-01T00:00:00Z'),
+      to: new Date('2026-06-21T00:00:00Z'),
+      withLoadsSeries: true,
+    });
+    expect(mockGetAppViews.mock.calls[0][0].series).toEqual({ granularity: 'day' });
+
+    mockGetAppViews.mockClear();
+    await getMyAppAnalytics({
+      userId: OWNER_ID,
+      from: new Date('2026-03-01T00:00:00Z'),
+      to: new Date('2026-05-30T00:00:00Z'),
+      withLoadsSeries: true,
+    });
+    expect(mockGetAppViews.mock.calls[0][0].series).toEqual({ granularity: 'week' });
   });
 
   it('narrows the impressions read to a single requested owned id', async () => {
@@ -505,10 +526,10 @@ describe('installsNotApplicable (the three-state predicate)', () => {
     ).toBe(false);
   });
 
-  // The state-(1) guard. Not hypothetical: upsertSubscription applies no slot
-  // check and assertLaunchAppForCaller admits any page-declaring app, so a row
-  // CAN exist against a stateless app. If one does, the author must see the
-  // number rather than an "n/a" that hides it.
+  // The state-(1) guard. upsertSubscription now refuses an app with no install
+  // slot, but a row written before that check can still exist against a
+  // stateless app. If one does, the author must see the number rather than an
+  // "n/a" that hides it.
   it('(1) NEVER hides a non-zero count behind "not applicable", even for a page app', () => {
     expect(
       installsNotApplicable({ ownedApps: [{ manifest: PAGE_MANIFEST }], total: 2, active: 0 })

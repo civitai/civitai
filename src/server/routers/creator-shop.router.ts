@@ -12,6 +12,9 @@ import {
   getEarlyAccessPricesSchema,
   getManageItemsSchema,
   getPublicShopItemsSchema,
+  getCreatorReviewRecordSchema,
+  getReviewActorsSchema,
+  getReviewQueueCountsSchema,
   getReviewQueueSchema,
   getSimilarCosmeticsSchema,
   getShopItemResellersSchema,
@@ -47,7 +50,9 @@ import {
   removeResoldItem,
   reorderResoldItems,
   getCreatorShopReviewQueue,
-  getCreatorShopReviewQueueCreators,
+  getCreatorShopReviewQueueCounts,
+  getCreatorReviewRecord,
+  getReviewActors,
   getCreatorShopSettings,
   reviewCreatorShopItem,
   submitCreatorShopItem,
@@ -90,6 +95,7 @@ import {
   protectedProcedure,
   publicProcedure,
   router,
+  refuseImpersonatedMoney,
 } from '~/server/trpc';
 
 // Every Creator Shop endpoint is gated on the `creatorShop` feature flag
@@ -119,6 +125,7 @@ const assertMysteryPacksEnabled = (features: FeatureAccess) => {
 export const creatorShopRouter = router({
   // #region [Creator: submit & manage]
   submitItem: creatorShopProcedure
+    .use(refuseImpersonatedMoney)
     .use(opensShop)
     .input(submitCreatorShopItemSchema)
     .mutation(({ input, ctx }) => {
@@ -127,6 +134,7 @@ export const creatorShopRouter = router({
     }),
   // #region [Packs]
   submitPack: creatorShopProcedure
+    .use(refuseImpersonatedMoney)
     .use(opensShop)
     .input(submitCreatorShopPackSchema)
     .mutation(({ input, ctx }) => {
@@ -175,6 +183,7 @@ export const creatorShopRouter = router({
   // #endregion
   // #region [Mystery packs] guardedProcedure: a muted creator is refused before the service runs.
   submitMysteryPack: guardedProcedure
+    .use(refuseImpersonatedMoney)
     .use(opensShop)
     .input(submitMysteryPackSchema)
     .mutation(({ input, ctx }) => {
@@ -368,9 +377,18 @@ export const creatorShopRouter = router({
     .use(isFlagProtected('creatorShop'))
     .input(getReviewQueueSchema)
     .query(({ input }) => getCreatorShopReviewQueue(input)),
-  getReviewQueueCreators: moderatorProcedure
+  getReviewQueueCounts: moderatorProcedure
     .use(isFlagProtected('creatorShop'))
-    .query(() => getCreatorShopReviewQueueCreators()),
+    .input(getReviewQueueCountsSchema)
+    .query(({ input }) => getCreatorShopReviewQueueCounts(input)),
+  getCreatorReviewRecord: moderatorProcedure
+    .use(isFlagProtected('creatorShop'))
+    .input(getCreatorReviewRecordSchema)
+    .query(({ input }) => getCreatorReviewRecord(input)),
+  getReviewActors: moderatorProcedure
+    .use(isFlagProtected('creatorShop'))
+    .input(getReviewActorsSchema)
+    .query(({ input }) => getReviewActors(input)),
   // Flag-gated so the flag turns the LOOKUP off, not just the panel: a match list
   // built on a hash too narrow to separate imitations from unrelated artwork is
   // worse than no list, because a mod reads a ranked list as a ranking.

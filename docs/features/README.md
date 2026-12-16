@@ -25,8 +25,10 @@ Operational runbooks, security reviews, incident handoffs and content-policy rec
 | Edit LoRA training (Training Studio before/after pairs) | [docs/features/edit-lora-training.md](edit-lora-training.md) |
 | Rating Disputes | [docs/features/rating-dispute.md](rating-dispute.md) |
 | Buzz Accounts | [docs/features/buzz-accounts.md](buzz-accounts.md) |
+| App Blocks delegate mint (agent access to one app) | [docs/features/app-blocks-delegate-mint.md](app-blocks-delegate-mint.md) |
 | Monetization rules (paid access / fees / donation goals) | [docs/features/monetization-rules.md](monetization-rules.md) |
 | Model gift links (free claims of gated versions) | [docs/features/model-gift-links.md](model-gift-links.md) |
+| Weights lock (generation-only model versions) | [docs/features/weights-lock.md](weights-lock.md) |
 | Usage limits: adding a new limit (registry, 429, /me/limits) | [docs/features/usage-limits.md](usage-limits.md) |
 | Comped membership gifts (moderator, no charge) | [docs/features/membership-gift-comps.md](membership-gift-comps.md) |
 | Notifications | [docs/features/notifications.md](notifications.md) |
@@ -56,6 +58,7 @@ Operational runbooks, security reviews, incident handoffs and content-policy rec
 | Model civitai.com face (separate .com title, description and cover) | [docs/features/model-com-face.md](model-com-face.md) |
 | Semantic image search (image vectors in Qdrant, kept in sync by CDC) | [docs/features/semantic-image-search.md](semantic-image-search.md) |
 | Semantic model search (model vectors in Qdrant for the search service) | [docs/features/semantic-model-search.md](semantic-model-search.md) |
+| Models landing (Spotlight hero and shelves above the /models feed) | [docs/features/models-landing.md](models-landing.md) |
 | Semantic video search (video vectors in Qdrant, the `video` content domain) | [docs/features/semantic-video-search.md](semantic-video-search.md) |
 | Service Requests page: link sellers to Incoming requests | [docs/features/service-requests-seller-link.md](service-requests-seller-link.md) |
 | Creator Services: deal file retention (30/90 days, holds, purge record) | [docs/features/service-deal-file-retention.md](service-deal-file-retention.md) |

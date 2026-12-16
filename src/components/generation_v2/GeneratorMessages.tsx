@@ -1,16 +1,20 @@
 /** Mod-authored generator messages, rendered above the submit row. */
 
-import { Alert, Text } from '@mantine/core';
+import { Alert, Anchor, Text } from '@mantine/core';
 import { IconCoin, IconInfoCircle, IconTool } from '@tabler/icons-react';
 import { useEffect, useMemo } from 'react';
+
+import { NextLink } from '~/components/NextLink/NextLink';
 
 import { useGenerationConfig } from '~/components/ImageGeneration/GenerationForm/generation.utils';
 import { useIsClient } from '~/providers/IsClientProvider';
 import {
+  DEFAULT_MESSAGE_LINK_LABEL,
   messageDismissId,
   messagesForSelection,
   type GeneratorMessage,
   type MessageKind,
+  type MessageLink,
 } from '~/shared/generation/messages';
 import { generatorMessageDismissals } from '~/store/generator-message-dismissal.store';
 
@@ -22,7 +26,25 @@ const KIND_STYLE: Record<MessageKind, { color: string; Icon: typeof IconInfoCirc
   info: { color: 'blue', Icon: IconInfoCircle },
 };
 
-function GeneratorMessageAlert({ message }: { message: GeneratorMessage }) {
+function MessageLinkAnchor({ link }: { link: MessageLink }) {
+  const label = link.label || DEFAULT_MESSAGE_LINK_LABEL;
+  return (
+    <>
+      {' '}
+      {link.url.startsWith('/') ? (
+        <Anchor component={NextLink} href={link.url} size="xs">
+          {label}
+        </Anchor>
+      ) : (
+        <Anchor href={link.url} target="_blank" rel="noopener" size="xs">
+          {label}
+        </Anchor>
+      )}
+    </>
+  );
+}
+
+export function GeneratorMessageAlert({ message }: { message: GeneratorMessage }) {
   const dismissId = messageDismissId(message);
   const dismissed = generatorMessageDismissals.useDismissed().includes(dismissId);
   const isClient = useIsClient();
@@ -47,7 +69,10 @@ function GeneratorMessageAlert({ message }: { message: GeneratorMessage }) {
         message.dismissible ? () => generatorMessageDismissals.dismiss(dismissId) : undefined
       }
     >
-      <Text size="xs">{message.message}</Text>
+      <Text size="xs">
+        {message.message}
+        {message.link && <MessageLinkAnchor link={message.link} />}
+      </Text>
     </Alert>
   );
 }

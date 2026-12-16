@@ -40,7 +40,7 @@ func TestRequestFilterKeys(t *testing.T) {
 		{"REST query", EndpointV1Images, httptest.NewRequestWithContext(context.Background(), http.MethodGet,
 			"/api/v1/images?username=someone&limit=2&zzz=1&token=k", nil), []string{"limit", "username"}, 2},
 	} {
-		keys, other := requestFilterKeys(c.endpoint, c.r)
+		keys, other := (&Server{}).requestFilterKeys(c.endpoint, c.r)
 		if !reflect.DeepEqual(keys, c.keys) || other != c.other {
 			t.Errorf("%s: keys %v other %d, want %v %d", c.name, keys, other, c.keys, c.other)
 		}

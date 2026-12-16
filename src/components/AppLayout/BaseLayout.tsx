@@ -23,6 +23,12 @@ const RemixTrayMount = dynamic(
   () => import('~/components/Image/Remix/RemixTray').then((mod) => mod.RemixTrayMount),
   { ssr: false }
 );
+// Client only: the list it guards lives in this browser's storage.
+const RecentlyPlayedTracking = dynamic(
+  () =>
+    import('~/components/Music/RecentlyPlayedTracking').then((mod) => mod.RecentlyPlayedTracking),
+  { ssr: false }
+);
 const MediaOverlapDetectorMount = dynamic(
   () =>
     import('~/components/EdgeMedia/MediaOverlapDetectorMount').then(
@@ -77,6 +83,7 @@ export function BaseLayout({ children }: { children: React.ReactNode }) {
       </div>
       {/* The bar is the last row of the column: it pushes the page up instead of covering it. */}
       <MusicPlayerSlot enabled={showSidebar && !!features?.music} />
+      {features?.music && <RecentlyPlayedTracking />}
     </>
   );
 }

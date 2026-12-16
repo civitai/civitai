@@ -262,6 +262,10 @@ const REST_ROUTE_RATIONALE: Record<string, { exposure: RestExposure; why: string
     exposure: 'READ_VIEWER_SCOPED',
     why: 'Lists the DIGITAL GOODS the viewer owns from THIS app — the goodId, the manifest-sourced payload and the grant time of every entitlement the app has sold them. Scoped to claims.appBlockId in the query, so it discloses nothing about what the viewer bought elsewhere, which is why it is not a broader read; but a suspended app left reachable here keeps reading a signed-in user’s purchase history with this app after the takedown, and the payload is whatever that app chose to put on the entitlement.',
   },
+  'src/pages/api/v1/blocks/generation-sources/persist.ts': {
+    exposure: 'WRITE',
+    why: 'Keeps one finished output of the viewer’s own workflow as a private generation source in their library, for a delegate agent token only. A suspended app left reachable here would keep writing images into a signed-in user’s account from generations it started before the takedown.',
+  },
   'src/pages/api/v1/blocks/goods/purchase.ts': {
     exposure: 'SPEND',
     why: 'Debits the viewer’s Buzz for a manifest-declared good and pays the app owner 70% immediately. The third SPEND route this table carries, and the only one whose counterparty is the app’s own owner: a suspended app left reachable here would keep selling its catalog to signed-in users and keep paying its own owner out of their balances, which is precisely the revenue a takedown exists to stop. The charge is bounded per purchase and per viewer per day, but neither bound is a substitute for refusing a suspended app.',
@@ -312,7 +316,7 @@ const REST_ROUTE_RATIONALE: Record<string, { exposure: RestExposure; why: string
   },
   'src/pages/api/v1/models/[id].ts': {
     exposure: 'READ_PUBLIC',
-    why: 'Dual-auth. With no block JWT this is a plain PublicEndpoint, so the body a block receives here is byte-for-byte what an unauthenticated caller can already fetch: refusing it removes NO exposure. It inherits the gate to keep one rule in one place.',
+    why: 'Dual-auth. With no block JWT this is a plain PublicEndpoint, and with one the request is forwarded to the Go feed service exactly as an anonymous one (its Node implementation is deleted), so the body a block receives here is never more than what an unauthenticated caller can already fetch: refusing it removes NO exposure. It inherits the gate to keep one rule in one place.',
   },
 };
 
@@ -370,7 +374,7 @@ const LOOKUP_FAILURE_SERVE_RATIONALE: Record<string, string> = {
   'src/pages/api/v1/blocks/tools.ts':
     'GET is a static in-process registry; POST is a catalog search on the same clamped path models.ts serves. No requiredScope, nothing viewer-scoped, nothing written.',
   'src/pages/api/v1/models/[id].ts':
-    'Dual-auth: the block-JWT branch differs from the anonymous one only in skipping the origin cache — same builder, same arguments, same body. An unauthenticated caller already gets this at 200, so refusing it on a replica blip removes NO exposure and costs a 503.',
+    'Dual-auth: the block-JWT branch is forwarded to the Go feed service exactly as the anonymous one (its Node implementation is deleted), so it answers nothing an unauthenticated caller does not already get at 200. Refusing it on a replica blip removes NO exposure and costs a 503.',
 };
 
 /**
@@ -1380,6 +1384,8 @@ describe('no unguarded block-REST token verification', () => {
     // reaching the second keeps reading what it sold them.
     'src/pages/api/v1/blocks/entitlements.ts',
     'src/pages/api/v1/blocks/goods/purchase.ts',
+    // A delegate agent keeping a finished output in the viewer's library: WRITE.
+    'src/pages/api/v1/blocks/generation-sources/persist.ts',
     'src/pages/api/v1/blocks/me.ts',
     // The report moderation API: files a report in the viewer's name.
     'src/pages/api/v1/blocks/moderation/reports.ts',

@@ -42,6 +42,7 @@ const account = (over: Partial<AccountState> = {}): AccountState => ({
   createdAt: new Date('2024-01-01'),
   muted: false,
   pendingRestriction: false,
+  refundedPayment: false,
   banned: false,
   programBanned: false,
   ...over,
@@ -155,6 +156,19 @@ describe('runPrepayoutReview', () => {
     expect(store.saveFlag.mock.calls.map(([f]) => [f.userId, f.signals])).toEqual([
       [4, ['payout-jump']],
     ]);
+  });
+
+  it('holds a creator with a refunded or charged-back payment', async () => {
+    const { deps, store } = makeDeps(batchRows, {
+      loadAccounts: async (ids) =>
+        new Map(ids.map((id) => [id, account({ refundedPayment: id === 1 })])),
+    });
+
+    await runPrepayoutReview(deps);
+
+    expect(store.saveFlag).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 1, signals: ['refunded-payment'] })
+    );
   });
 
   it('does not review after the 14th, when the batch has already settled', async () => {

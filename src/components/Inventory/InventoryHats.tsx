@@ -5,6 +5,7 @@ import { useTeamColor } from '~/components/Events/events.utils';
 import { MyHatCard } from '~/components/Events/ScoredEvent/MyHatCard';
 import PlaceHatModal from '~/components/Events/ScoredEvent/PlaceHatModal';
 import { minutesUntilMovable } from '~/components/Events/ScoredEvent/scored-event.utils';
+import { useRemoveHats } from '~/components/Events/ScoredEvent/useRemoveHats';
 import type { UserCosmetics } from '~/components/Inventory/inventory-cosmetics';
 import { hatsOf, useInventoryCosmetics } from '~/components/Inventory/inventory-cosmetics';
 import { CosmeticCard } from '~/components/Inventory/InventoryCosmetics';
@@ -64,6 +65,7 @@ function EventHats({ event, owned }: { event: string; owned: OwnedHat[] }) {
     { enabled: !!hats?.some((h) => h.placedOn), staleTime: 5 * 60_000, retry: false }
   );
   const teamColor = useTeamColor();
+  const { confirmRemove } = useRemoveHats(event);
   const definition = getEventDecorationDefinition(event);
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -128,6 +130,7 @@ function EventHats({ event, owned }: { event: string; owned: OwnedHat[] }) {
                       })
                   : undefined
               }
+              onRemove={() => confirmRemove(hat)}
             />
           ))}
         </SimpleGrid>

@@ -75,6 +75,9 @@ vi.mock('~/server/services/app-assistant/app-assistant.service', async (importOr
 const db = dbMock.dbRead;
 const { signRunGrant } = await import('~/server/services/app-assistant/assistant-runner-tokens');
 const listingRoute = (await import('~/pages/api/internal/app-assistant/cover/listing')).default;
+const { runnerAssistantListingRoute } = await import(
+  '~/server/services/app-assistant/runner-assistant-listing-route'
+);
 
 // TEST-ONLY values: a key pair generated for this run and a placeholder secret.
 const SECRET = 'test-only-runner-secret-for-covers';
@@ -159,7 +162,13 @@ describe('cover/listing', () => {
     });
     expect(status).toBe(200);
     expect(json).toEqual({
-      listing: { listingId: 'apl_owned', blockedReason: null, status: 'approved' },
+      listing: {
+        listingId: 'apl_owned',
+        blockedReason: null,
+        status: 'approved',
+        // The listing media tools' read: no icon, no cover, no screenshots on this fake row.
+        media: { icon: false, coverImageId: null, coverUrl: null, screenshots: 0 },
+      },
     });
     expect(runnerUserMock).toHaveBeenCalledWith(OWNER);
     // The owner was decided by the access read (the block's owner), not the listing's column.
@@ -211,7 +220,12 @@ describe('cover/listing', () => {
     seats.add(`apl_others:${OWNER}`);
     const { json } = await call(listingRoute, { grant: await grantFor(OWNER), app: OTHERS_APP });
     expect(json).toEqual({
-      listing: { listingId: 'apl_others', blockedReason: null, status: 'draft' },
+      listing: {
+        listingId: 'apl_others',
+        blockedReason: null,
+        status: 'draft',
+        media: { icon: false, coverImageId: null, coverUrl: null, screenshots: 0 },
+      },
     });
   });
 
@@ -303,5 +317,102 @@ describe('cover/listing', () => {
     }
     expect(runnerUserMock).not.toHaveBeenCalled();
     expect(db.appListing.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('cover/assistant-listing', () => {
+  /** The listing service, at the route's boundary: what it was asked, and what it answers. */
+  function route(answer: () => Promise<unknown>) {
+    const reads: Record<string, unknown>[] = [];
+    const accesses: Record<string, unknown>[] = [];
+    const handler = runnerAssistantListingRoute({
+      read: (async (args: Record<string, unknown>) => {
+        reads.push(args);
+        return answer();
+      }) as never,
+      access: ((args: Record<string, unknown>) => {
+        accesses.push(args);
+        return { marker: 'access-for-grant-user' };
+      }) as never,
+    });
+    return { handler, reads, accesses };
+  }
+  const MANIFEST = { name: 'Alpha', description: 'An app' };
+
+  it('reads for the grant’s user, never one the body names, and never impersonating', async () => {
+    const { handler, reads, accesses } = route(async () => null);
+    const { status } = await call(handler, {
+      grant: await grantFor(OWNER),
+      app: OWNED_APP,
+      ensure: true,
+      manifest: MANIFEST,
+      userId: OTHER,
+      impersonatedBy: MODERATOR,
+    });
+    expect(status).toBe(200);
+    expect(reads).toEqual([
+      {
+        userId: OWNER,
+        app: OWNED_APP,
+        ensure: true,
+        manifest: MANIFEST,
+        access: { marker: 'access-for-grant-user' },
+      },
+    ]);
+    expect(accesses).toEqual([{ userId: OWNER, app: OWNED_APP, impersonatedBy: null }]);
+  });
+
+  it.each([
+    ['a refusal', { refused: 'name_taken' }],
+    ['an approved app with no listing row', { unlisted: 'approved' }],
+    ['no listing', null],
+  ])('passes %s through as a 200', async (_, answer) => {
+    const { handler } = route(async () => answer);
+    const { status, json } = await call(handler, {
+      grant: await grantFor(OWNER),
+      app: OWNED_APP,
+      ensure: false,
+      manifest: null,
+    });
+    expect(status).toBe(200);
+    expect(json).toEqual({ listing: answer });
+  });
+
+  it('a service failure is a 503 with the fixed body, and none of the error’s text', async () => {
+    const { handler } = route(async () => {
+      throw new Error('relation "app_listings" column "secret_detail" does not exist');
+    });
+    const { status, json } = await call(handler, {
+      grant: await grantFor(OWNER),
+      app: OWNED_APP,
+      ensure: true,
+      manifest: null,
+    });
+    expect(status).toBe(503);
+    expect(json).toEqual({
+      error: 'Your app’s store listing could not be read right now.',
+      code: 'unavailable',
+    });
+    expect(JSON.stringify(json)).not.toContain('secret_detail');
+  });
+
+  it('is behind the runner’s gates: a stranger, or a body with no app, reads nothing', async () => {
+    const { handler, reads } = route(async () => null);
+    const stranger = await call(
+      handler,
+      { grant: await grantFor(OWNER), app: OWNED_APP, ensure: true, manifest: null },
+      { authorization: 'Bearer not-the-secret' }
+    );
+    expect(stranger.status).toBe(401);
+    const noApp = await call(handler, {
+      grant: await grantFor(OWNER),
+      ensure: true,
+      manifest: null,
+    });
+    expect(noApp).toEqual({
+      status: 400,
+      json: { error: 'Expected { grant, app, ensure, manifest }' },
+    });
+    expect(reads).toEqual([]);
   });
 });

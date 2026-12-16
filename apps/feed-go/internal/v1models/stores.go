@@ -3,6 +3,7 @@ package v1models
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"time"
 
@@ -16,14 +17,13 @@ import (
 
 // Cache keys (REDIS_KEYS.CACHES), without the per-id suffix.
 const (
-	KeyDataForModel        = "packed:caches:data-for-model-2"
-	KeyModelTags           = "packed:caches:model-tags"
-	KeyBasicTags           = "packed:caches:basic-tags"
-	KeyFilesForVersion     = hydrate.KeyVersionFiles
-	KeyPaidAccessVersion   = "packed:caches:paid-access:ModelVersion"
-	KeyMetricPrivacy       = "packed:caches:user-metric-privacy-defaults"
-	KeyMembershipValid     = "packed:caches:creator-membership-valid"
-	KeyPublicModelResponse = "packed:caches:public-model-response"
+	KeyDataForModel      = "packed:caches:data-for-model-2"
+	KeyModelTags         = "packed:caches:model-tags"
+	KeyBasicTags         = "packed:caches:basic-tags"
+	KeyFilesForVersion   = hydrate.KeyVersionFiles
+	KeyPaidAccessVersion = "packed:caches:paid-access:ModelVersion"
+	KeyMetricPrivacy     = "packed:caches:user-metric-privacy-defaults"
+	KeyMembershipValid   = "packed:caches:creator-membership-valid"
 )
 
 // The TTL of the caches whose stale entries Node revalidates (staleWhileRevalidate on): a stale entry
@@ -325,13 +325,14 @@ func (d *Deps) lookupTagNames(ctx context.Context, ids []int, into map[int]any) 
 	return nil
 }
 
-// paidAccessGates is getModelPaidAccessGates: the models with a live gate.
-func (d *Deps) paidAccessGates(ctx context.Context, modelIDs []int) (map[int]bool, error) {
-	out := map[int]bool{}
+// paidAccessGates is getModelPaidAccessGates: the models with a live gate, each with its gated
+// versions (`versionIds`, which Hide Paid drops from the card).
+func (d *Deps) paidAccessGates(ctx context.Context, modelIDs []int) (map[int][]int, error) {
+	out := map[int][]int{}
 	if len(modelIDs) == 0 {
 		return out, nil
 	}
-	rows, err := queryRows(ctx, d.DB, `SELECT mv."modelId", MAX(pa."endsAt") AS deadline
+	rows, err := queryRows(ctx, d.DB, `SELECT mv."modelId", MAX(pa."endsAt") AS deadline, array_agg(pa."entityId") AS "versionIds"
     FROM "PaidAccess" pa
     JOIN "ModelVersion" mv ON mv.id = pa."entityId"
     WHERE pa."entityType" = 'ModelVersion'
@@ -343,9 +344,23 @@ func (d *Deps) paidAccessGates(ctx context.Context, modelIDs []int) (map[int]boo
 		return nil, err
 	}
 	for _, r := range rows {
-		if id, ok := intOf(r["modelId"]); ok {
-			out[id] = true
+		id, ok := intOf(r["modelId"])
+		if !ok {
+			continue
 		}
+		list, ok := r["versionIds"].([]any)
+		if !ok {
+			return nil, fmt.Errorf("v1models: paid access gate of model %d without versionIds (%T)", id, r["versionIds"])
+		}
+		versions := make([]int, 0, len(list))
+		for _, v := range list {
+			n, ok := intOf(v)
+			if !ok {
+				return nil, fmt.Errorf("v1models: paid access gate of model %d holds a version id %T", id, v)
+			}
+			versions = append(versions, n)
+		}
+		out[id] = versions
 	}
 	return out, nil
 }
@@ -493,7 +508,7 @@ func (d *Deps) versionParts(ctx context.Context, raws []*rawItem, in RawInput, n
 		}
 		p.images[vid] = imgs
 	}
-	if err := curatedShowcaseGuard(ctx, d.Sources, showcaseRead, listed, in.misses.showcase); err != nil {
+	if err := curatedShowcaseGuard(ctx, d.Sources, showcaseRead, listed, in.misses.showcase, in.misses.showcaseStale); err != nil {
 		return nil, err
 	}
 	p.showsImage = viewerShowcaseFilter(d.showcaseFilter(ctx, in), in.ViewerID)
@@ -825,11 +840,14 @@ func (d *Deps) heldLevels(ctx context.Context, flagged []*rawItem, computeMiss b
 	return out, nil
 }
 
-// showcaseFilter is getShowcaseImageFilter for a signed-out viewer: the addons at the request's level
-// (none skipped: the rules target names no owner), plus the input's excluded tags, tested against
-// each image's `tags` (the appendFn's tag ids, VersionImages).
+// showcaseFilter is getShowcaseImageFilterByImageLevel for a signed-out viewer: the addons at the
+// request's level (none skipped: the rules target names no owner), plus the input's excluded tags,
+// tested against each image's `tags` (the appendFn's tag ids, VersionImages). The minor rule holds a
+// rated SFW image only if it is on for some SFW level; an unrated one is held to it like a mature one.
 func (d *Deps) showcaseFilter(ctx context.Context, in RawInput) func(superjson.Object) bool {
-	resolved := d.resolvedAddons(ctx, in.BrowsingLevel)
+	addons := d.addons(ctx)
+	resolved := resolveAt(addons, in.BrowsingLevel)
+	minorExcludedWithinSFW := browsing.ResolveStrictest(addons, browsing.SFWLevels).DisableMinor
 	excluded := map[int]bool{}
 	for _, id := range resolved.ExcludedTagIDs {
 		excluded[id] = true
@@ -842,7 +860,9 @@ func (d *Deps) showcaseFilter(ctx context.Context, in RawInput) func(superjson.O
 			return false
 		}
 		if resolved.DisableMinor && getVal(img, "minor") == true {
-			return false
+			if hydrate.IsMinorRestrictedLevel(getVal(img, "nsfwLevel")) || minorExcludedWithinSFW {
+				return false
+			}
 		}
 		if len(excluded) == 0 {
 			return true
@@ -887,12 +907,18 @@ func viewerShowcaseFilter(filter func(superjson.Object) bool, viewerID int) func
 // a failed query, a failed cache GET or a failed lag-flag read is v1-models-showcase-miss-failed, never
 // a curation or a miss). With readThrough (missServe.showcase) a miss Node's fetch would look up is
 // decided as Node decides it (hydrate.Sources.ShowcaseStateReadThrough: a debounce marker looked up,
-// a lag-flagged version on the primary). Not gated on Node's
+// a lag-flagged version on the primary). With revalidate too (missServe.showcaseStale) a stale
+// uncurated entry is answered as Node's reader that wins the revalidate lock answers it
+// (hydrate.Sources.ShowcaseStateRevalidating: the replica, unless a recent write flagged the version,
+// which keeps v1-models-showcase-stale). Not gated on Node's
 // `model-version-showcase-serve` flag: off, a fallback here is only a lost answer, never a different
 // one (DESIGN.md §16.9).
-func curatedShowcaseGuard(ctx context.Context, s *hydrate.Sources, r *hydrate.ShowcaseRead, listed []int, readThrough bool) error {
+func curatedShowcaseGuard(ctx context.Context, s *hydrate.Sources, r *hydrate.ShowcaseRead, listed []int, readThrough, revalidate bool) error {
 	state := s.ShowcaseState
-	if readThrough {
+	switch {
+	case readThrough && revalidate:
+		state = s.ShowcaseStateRevalidating
+	case readThrough:
 		state = s.ShowcaseStateReadThrough
 	}
 	st, err := state(ctx, r, listed)

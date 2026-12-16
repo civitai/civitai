@@ -158,6 +158,23 @@ const manifest = {
     },
   },
 };
+/** The block's enforced (approved) manifest: `manifest` unless a case approves another. */
+let blockManifest: unknown;
+/** Every `read_hooked` end the level feed reported. */
+let readHookedEnds: string[];
+/** `manifest` with a `readHook` declared on `collection`. */
+const hookedOn = (collection: 'records' | 'kv') => ({
+  ...manifest,
+  storage: {
+    collections: {
+      ...manifest.storage.collections,
+      [collection]: {
+        ...manifest.storage.collections[collection],
+        readHook: { file: 'hooks/board-view.mjs', sha256: '9e'.repeat(32) },
+      },
+    },
+  },
+});
 const catalog = (): CatalogApp[] => [
   {
     listing: {
@@ -179,7 +196,7 @@ const catalog = (): CatalogApp[] => [
       version: '1.0.0',
       status: 'approved',
       contentRating: 'pg13',
-      manifest,
+      manifest: blockManifest,
     },
     approved: approved.map((m, i) => ({
       id: `pr-${i + 1}`,
@@ -219,6 +236,7 @@ const levelFeed = () =>
     sleep,
     maxRecords: BOUND,
     fill,
+    onReadHooked: (feed) => void readHookedEnds.push(feed),
   });
 
 /** The public feed, as today: it serves this collection nothing (not exported). */
@@ -326,6 +344,8 @@ const cursorOf = (events: StreamEvent[]) =>
   [...events].reverse().find((e) => 'cursor' in e && e.cursor !== '') as { cursor: string };
 
 beforeEach(() => {
+  blockManifest = manifest;
+  readHookedEnds = [];
   docs = new Map();
   tombs = new Map();
   head = 0;
@@ -814,5 +834,60 @@ describe('the bound: a board past it keeps each stream’s newest documents by k
     const ratio = fill.byLevel().get('4')?.ratio ?? 0;
     expect(ratio).toBeCloseTo((BOUND - 1003) / BOUND, 6);
     await close(run);
+  });
+});
+
+describe('🔴 READ-HOOKED: a level stream of a read-hooked collection is never served', () => {
+  const READ_HOOKED_END = { type: 'end', meta: { reason: 'read_hooked' } };
+
+  it('a snapshot is an end naming read_hooked, with no document and no read of the store', async () => {
+    seedBoard();
+    blockManifest = hookedOn('records');
+    const run = await open(4);
+    await run.done;
+    expect(run.events).toEqual([READ_HOOKED_END]);
+    expect(reads).toEqual([]);
+    expect(readHookedEnds).toEqual(['level']);
+  });
+
+  it('with levels off too (level none): read_hooked wins over the mode', async () => {
+    seedBoard();
+    levelsOn = false;
+    blockManifest = hookedOn('records');
+    const run = await open('none');
+    await run.done;
+    expect(run.events).toEqual([READ_HOOKED_END]);
+  });
+
+  it('control: a readHook on another collection of the app leaves this stream served', async () => {
+    seedBoard();
+    blockManifest = hookedOn('kv');
+    const run = await open(4);
+    expect(keysOf(run.events)).toEqual(['01K2R']);
+    expect(readHookedEnds).toEqual([]);
+    await close(run);
+  });
+
+  it('🔴 a LIVE stream ends read_hooked on the first poll after an approval adds a hook, with no write of that poll sent', async () => {
+    seedBoard();
+    const run = await open(4);
+    expect(keysOf(run.events)).toEqual(['01K2R']);
+    put('01K9R2', { t: 'r-doc-after-hook' }, 4);
+    blockManifest = hookedOn('records');
+    const batch = await poll(run);
+    await run.done;
+    expect(batch).toEqual([READ_HOOKED_END]);
+    expect(JSON.stringify(run.events)).not.toContain('r-doc-after-hook');
+  });
+
+  it('a resume after a hook was approved: the end alone, before live', async () => {
+    seedBoard();
+    const run = await open(4);
+    const { cursor } = cursorOf(run.events);
+    await close(run);
+    blockManifest = hookedOn('records');
+    const resumed = subscribe(composed(), servicePrincipal(LEVEL_CLIENT), { level: 4 }, cursor);
+    await resumed.done;
+    expect(resumed.events).toEqual([READ_HOOKED_END]);
   });
 });

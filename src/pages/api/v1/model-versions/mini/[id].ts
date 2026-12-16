@@ -25,6 +25,7 @@ import { CacheTTL } from '~/server/common/constants';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import { logToAxiom } from '~/server/logging/client';
+import { countMiniModerationCaller } from '~/server/prom/mini-moderation-caller.metrics';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { matchesOrchestratorServiceToken } from '~/server/auth/orchestrator-service-token';
 import {
@@ -35,7 +36,8 @@ import { getConsumerBlobId, shouldRefreshBlobUrl } from '~/shared/orchestrator/b
 import { getEpochJobAndFileName, getPrimaryFile } from '~/server/utils/model-helpers';
 import { getGenerationFile } from '~/server/utils/resource-air';
 import { getBaseUrl } from '~/server/utils/url-helpers';
-import { getDownloadFilename } from '~/server/services/file.service';
+import { resolveModelFileName, servedModelFileName } from '~/utils/model-file-naming';
+import { getServedModelNamesForResponse } from '~/server/services/model-sfw-face.service';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import type {
@@ -59,15 +61,15 @@ import {
 } from '~/server/utils/mini-moderation-state';
 import { stringifyAIR } from '~/shared/utils/air';
 import { Flags } from '~/shared/utils/flags';
-import { apiBrowsingLevel } from '~/server/utils/browsing-level';
+import { apiBrowsingLevel, downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import {
   allBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import { showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
-import { isEvictable } from '~/shared/constants/model-version-flags.constants';
+import { isEvictable, isWeightsLocked } from '~/shared/constants/model-version-flags.constants';
 import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
@@ -82,6 +84,7 @@ import {
 import { downloadCredentialGate, scopeRefusalMode } from '~/server/utils/download-credential-gate';
 import { miniResponseExpiresAt } from '~/server/utils/mini-expires';
 import { MODEL_VIEW_SCOPES } from '~/server/auth/route-scopes';
+import { readStoredTensorSummary } from '~/server/services/tensor-metadata.service';
 
 const MINI_ROUTE = '/api/v1/model-versions/mini/[id]';
 const MINI_SCOPES = { anyOfScopes: MODEL_VIEW_SCOPES };
@@ -154,6 +157,7 @@ type VersionRow = {
   ownerBannedAt: Date | null;
   nsfwLevel: number;
   sfwName: string | null;
+  modelNsfw: boolean;
   modelDeletedAt: Date | null;
 };
 type FileRow = {
@@ -169,6 +173,7 @@ type FileRow = {
   replacedAt: Date | null;
   pickleScanResult: ScanResultCode | null;
   virusScanResult: ScanResultCode | null;
+  tensorSummary: unknown;
 };
 
 export default MixedAuthEndpoint(handler, ['GET'], { scope: 'selfGated' });
@@ -234,6 +239,7 @@ async function handler(
       m."deletedAt" AS "modelDeletedAt",
       mv."nsfwLevel",
       m."sfwName",
+      m.nsfw AS "modelNsfw",
       pa."endsAt" AS "earlyAccessEndsAt",
       mv."requireAuth",
       mv."usageControl",
@@ -351,11 +357,11 @@ async function handler(
     }
   }
 
-  // Above SFW, unrated, or with a civitai.com name, the answer depends on the caller's region, which
-  // the shared cache does not key on.
+  // Above SFW, unrated, with a civitai.com name or on a mature model, the answer depends on the
+  // caller's region, which the shared cache does not key on.
   const withinSfw =
     !!modelVersion.nsfwLevel && Flags.hasFlag(sfwBrowsingLevelsFlag, modelVersion.nsfwLevel);
-  if (!withinSfw || modelVersion.sfwName != null)
+  if (!withinSfw || modelVersion.sfwName != null || modelVersion.modelNsfw)
     res.setHeader('Cache-Control', 'private, no-store');
   // A restricted region is served the levels /api/v1/model-versions/[id] serves it (unrated fails
   // closed), with the civitai.com name. The orchestrator, on its verified service token, is exempt:
@@ -366,10 +372,14 @@ async function handler(
     !Flags.intersects(modelVersion.nsfwLevel, servedLevel)
   )
     return modelNotFound(res);
-  const modelName = resolveModelFace(
-    { name: modelVersion.modelName, sfwName: modelVersion.sfwName },
-    showsSfwFace(servedLevel)
-  ).name;
+  const showSfwFace = showsSfwFace(servedLevel);
+  // Files are named as the download route names them for this request.
+  const { served, fileServed } = await getServedModelNamesForResponse(
+    [modelVersion.modelId],
+    showSfwFace,
+    downloadNameShowsSfwFace(req)
+  );
+  const modelName = served.models.get(modelVersion.modelId) ?? modelVersion.modelName;
 
   const files = await dbWrite.$queryRaw<FileRow[]>`
     SELECT 
@@ -384,6 +394,7 @@ async function handler(
       mf."replacedAt",
       mf."pickleScanResult",
       mf."virusScanResult",
+      mf."tensorSummary",
       COALESCE(
         JSON_OBJECT_AGG(mfh.type, mfh.hash) FILTER (WHERE mfh.hash IS NOT NULL),
         '{}'::json
@@ -391,6 +402,7 @@ async function handler(
     FROM "ModelFile" mf
     LEFT JOIN "ModelFileHash" mfh ON mfh."fileId" = mf.id
     WHERE mf."modelVersionId" = ${id}
+      AND mf."deletedAt" IS NULL
     GROUP BY mf.id, mf.type, mf.visibility, mf.url, mf.metadata, mf."sizeKB", mf.name, mf."overrideName", mf."replacedAt",
       mf."pickleScanResult", mf."virusScanResult"
     -- requestedFile below calls the bare getPrimaryFile, which settles a full tie by input order,
@@ -590,6 +602,7 @@ async function handler(
   }
 
   const downloadUrls = [downloadUrl];
+  const weightsLocked = isWeightsLocked(modelVersion.versionFlags);
   const sha256 = targetFile.hashes.SHA256;
   // Anything else would lead with a url that refuses where the id url serves.
   const hashRouteServes = hashRouteServesEveryone({
@@ -606,6 +619,7 @@ async function handler(
   });
   if (
     !trainingResults &&
+    !weightsLocked &&
     hashRouteServes &&
     sha256 &&
     // A scan that never ran writes 64 zeros, which every such file would share.
@@ -804,8 +818,13 @@ async function handler(
     status: modelVersion.status,
     model: { status: modelVersion.modelStatus, mode: modelVersion.modelMode },
   };
+  // A locked version's url goes only to the generation service.
+  const withholdLockedUrl =
+    weightsLocked && !orchestrator && !(await isLockedWeightsCaller(req, isScopeRefused));
   const withholdEpochUrl =
-    !!trainingResults && !user?.isModerator && (isModelDeleted(gated) || isModelTakenDown(gated));
+    !!trainingResults &&
+    (withholdLockedUrl ||
+      (!user?.isModerator && (isModelDeleted(gated) || isModelTakenDown(gated))));
 
   // The stored url was signed once, at publish, and is signed again here for a caller it is served
   // to. Each refresh also extends the blob's life on the orchestrator, so never for a withheld url.
@@ -846,6 +865,20 @@ async function handler(
       : undefined;
 
   const includeModeration = receivesMiniModeration(req, user);
+  const fileNaming = {
+    modelId: modelVersion.modelId,
+    model: { name: modelVersion.modelName, type: modelVersion.type },
+    modelVersion: { name: modelVersion.versionName, trainedWords: modelVersion.trainedWords },
+    file: targetFile,
+    versionFiles: files,
+  };
+  // An epoch response downloads the epoch, not the file this summary describes.
+  const storedSummary = trainingResults ? null : readStoredTensorSummary(targetFile.tensorSummary);
+  const tensorSummary =
+    storedSummary?.format !== 'PickleTensor' ||
+    (await isFlipt(FLIPT_FEATURE_FLAGS.UPSCALER_PICKLE_ARCHITECTURE))
+      ? storedSummary
+      : null;
   const data = {
     air,
     defaultFileId: getGenerationFile(files)?.id ?? null,
@@ -855,21 +888,24 @@ async function handler(
     baseModel: modelVersion.baseModel,
     availability: modelVersion.availability,
     publishedAt: modelVersion.publishedAt,
-    size: targetFile.sizeKB, // nullable
+    size: withholdLockedUrl ? null : targetFile.sizeKB, // nullable
     fileType: targetFile.type,
-    // Same name the download route serves, not the stored targetFile.name.
-    fileName: safeDecodeURIComponent(
-      getDownloadFilename({
-        model: { name: modelVersion.modelName, type: modelVersion.type },
-        modelVersion: { name: modelVersion.versionName, trainedWords: modelVersion.trainedWords },
-        file: targetFile,
-        versionFiles: files,
-      })
-    ),
+    // A viewer gets the name the download route serves under its face. The orchestrator is not a
+    // viewer, so it keeps the stored-name download name.
+    fileName: withholdLockedUrl
+      ? null
+      : safeDecodeURIComponent(
+          orchestrator
+            ? resolveModelFileName(fileNaming)
+            : servedModelFileName(fileNaming, fileServed)
+        ),
     // nullable - hashes (all available hash types)
-    hashes: targetFile.hashes,
-    downloadUrls: withholdEpochUrl ? [] : downloadUrls, // nullable
+    hashes: withholdLockedUrl ? null : targetFile.hashes,
+    downloadUrls: withholdEpochUrl || withholdLockedUrl ? [] : downloadUrls, // nullable
+    weightsLocked,
     format, // nullable
+    precision: tensorSummary?.precision ?? null,
+    upscalerArchitecture: tensorSummary?.upscalerArchitecture ?? null,
     canGenerate,
     isFeatured,
     isPromoted: modelVersion.isPromoted,
@@ -891,8 +927,9 @@ async function handler(
     ...(includeModeration ? { moderation } : {}),
     ...(downloadLink ? { downloadLink } : {}),
   };
-  logMiniModerationCaller(req, user, modelVersion, includeModeration);
-  if (includeModeration || downloadLink) res.setHeader('Cache-Control', 'private, no-store');
+  countMiniModerationCallerFor(req, user, modelVersion, includeModeration);
+  if (includeModeration || downloadLink || weightsLocked)
+    res.setHeader('Cache-Control', 'private, no-store');
   const preset = res.getHeader?.('X-Expires');
   const presetAt = typeof preset === 'string' ? Date.parse(preset) : undefined;
   // Built while the gate rules are unreadable (every version marked gated): kept briefly, so
@@ -951,11 +988,27 @@ async function providerDownloadLink(
   return minted?.ok ? { url: minted.url, expiresAt: minted.expiresAt } : undefined;
 }
 
-/** Logs which principal the request's credential resolves to. */
-function logMiniModerationCaller(
+/** Whether the request's API key may fetch a weights-locked version (`mayFetchLockedWeights`). */
+async function isLockedWeightsCaller(
+  req: NextApiRequest,
+  isScopeRefused: () => Promise<boolean>
+): Promise<boolean> {
+  const [{ headerApiKeyCredential }, { mayFetchLockedWeights }] = await Promise.all([
+    import('~/server/services/download-link/download-link-minter'),
+    import('~/server/services/download-link/download-link.store'),
+  ]);
+  const credential = headerApiKeyCredential(req);
+  return !!credential && mayFetchLockedWeights(credential) && !(await isScopeRefused());
+}
+
+/**
+ * Counts which principal the request's credential resolves to. A counter, not a log event: the
+ * orchestrator's calls are all credentialed, and an event each sent one outbound write per call.
+ */
+function countMiniModerationCallerFor(
   req: NextApiRequest,
   user: Session['user'] | undefined,
-  { id: modelVersionId, modelUserId: ownerId }: { id: number; modelUserId: number },
+  { modelUserId: ownerId }: { modelUserId: number },
   moderationIncluded: boolean
 ) {
   const orchestrator = matchesOrchestratorServiceToken(req);
@@ -968,14 +1021,7 @@ function logMiniModerationCaller(
     : user?.id && user.id === ownerId
     ? 'owner'
     : 'other';
-  logToAxiom({
-    type: 'info',
-    name: 'mini-moderation-caller',
-    modelVersionId,
-    resolvedAs,
-    principal,
-    moderationIncluded,
-  });
+  countMiniModerationCaller(resolvedAs, principal, moderationIncluded);
 }
 
 const RESIGN_TIMEOUT_MS = 3000;

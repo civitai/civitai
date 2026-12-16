@@ -1,6 +1,7 @@
 import { QS } from '~/utils/qs';
 import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import { handleLogError } from '../utils/errorHandling';
+import { getRetryAfterSeconds } from '~/server/services/orchestrator/retry-after';
 
 export abstract class HttpCaller {
   private baseUrl: string;
@@ -25,6 +26,8 @@ export abstract class HttpCaller {
       status: response.status,
       ok: response.ok,
       data: (await response.json().catch(() => null)) as TData | null,
+      /** A 429's `Retry-After`, in seconds, when the vendor sent one. */
+      retryAfterSeconds: response.status === 429 ? getRetryAfterSeconds(response) : undefined,
     };
   }
 

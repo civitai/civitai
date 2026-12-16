@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyConsensusToMainApp } from './main-app';
 
-const application = { questionKey: 'knights.image.nsfwLevel', imageId: 12, value: '8', actorId: 9 };
+const application = {
+  questionKey: 'knights.image.nsfwLevel',
+  itemId: 77,
+  imageId: 12,
+  value: '8',
+  actorId: 9,
+};
 const fetchMock = vi.fn<typeof fetch>();
 const answer = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -20,14 +26,19 @@ afterEach(() => {
 });
 
 describe('applyConsensusToMainApp', () => {
-  it('posts the rating to the Knights endpoint with the shared token in a header', async () => {
+  it('posts the rating and the settled item to the Knights endpoint with the shared token in a header', async () => {
     fetchMock.mockResolvedValue(applied());
     await applyConsensusToMainApp(application);
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe('https://main.example/api/mod/image/kono-set-nsfw-level');
     expect(new Headers(init?.headers).get('x-webhook-token')).toBe('secret');
-    expect(JSON.parse(String(init?.body))).toEqual({ imageId: 12, nsfwLevel: 8, userId: 9 });
+    expect(JSON.parse(String(init?.body))).toEqual({
+      imageId: 12,
+      nsfwLevel: 8,
+      userId: 9,
+      itemId: 77,
+    });
   });
 
   it('reports the main app applying the rating', async () => {
@@ -35,7 +46,7 @@ describe('applyConsensusToMainApp', () => {
     expect(await applyConsensusToMainApp(application)).toEqual({ outcome: 'applied' });
   });
 
-  it.each(['missing', 'blocked', 'locked'] as const)(
+  it.each(['missing', 'blocked', 'locked', 'held'] as const)(
     'reports a %s skip as an outcome, not an error',
     async (reason) => {
       fetchMock.mockResolvedValue(

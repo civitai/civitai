@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 // Verifies deleteFile's post-commit cleanup: deleting ONE file now deregisters
@@ -225,7 +226,15 @@ describe('deleteFile — a dataset awaiting an epoch pick, under review or denie
     expect(sql.replace(/\s+/g, ' ')).toContain(
       `AND NOT (mf.type = 'Training Data' AND COALESCE(mv."trainingStatus"::text, '') IN (?,?,?,?,?))`
     );
-    expect(values).toEqual([FILE_ID, 'Paused', 'Denied', 'Submitted', 'Processing', 'InReview']);
+    expect(values).toEqual([
+      FILE_ID,
+      ModelVersionFlag.WeightsLocked,
+      'Paused',
+      'Denied',
+      'Submitted',
+      'Processing',
+      'InReview',
+    ]);
   });
 
   it("leaves a moderator's DELETE without the check", async () => {

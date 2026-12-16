@@ -4,6 +4,13 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import type { TagSource } from '@civitai/db-schema/enums';
 import { NsfwLevel } from '@civitai/shared';
+import {
+  MINOR_TAGS_DISABLED_ACTIVITY,
+  minorTagsDisabledActivityRows,
+  type MinorTagsDisabledKind,
+} from '@civitai/shared/minor-review-activity';
+import { minorTagsToDisableSql } from '@civitai/shared/minor-ruling-tags';
+import { notWithheldImage } from './withheld-write';
 import { dbRead, dbWrite } from './db';
 import { getRedis } from './redis';
 import { syncSearchIndexBulk } from './search-index';
@@ -71,11 +78,62 @@ function applyTagRules(args: TagOnImageArgs[], rules: TagRule[]): TagOnImageArgs
   return [...seen.values()];
 }
 
-export async function upsertTagsOnImageNew(args: TagOnImageArgs[]): Promise<void> {
+export type WithheldFor = { csamReview: boolean };
+
+/**
+ * With `withheldFor`, each row re-checks inside the write that its image is not withheld from that
+ * moderator, so an image withheld after the caller's check keeps its tags as they were.
+ */
+export async function upsertTagsOnImageNew(
+  args: TagOnImageArgs[],
+  { withheldFor }: { withheldFor?: WithheldFor } = {}
+): Promise<void> {
   if (!args.length) return;
   const items = await withTagRules(args);
-  await writeTagRows(dbWrite, items);
+  await writeTagRows(dbWrite, items, { withheldFor });
   await afterTagWrite(items);
+}
+
+/**
+ * A moderator ruled these images do not show a minor: disable their live minor-related tags
+ * (`minorTagsToDisableSql`), with an undo row per image (`minorTagsDisabledActivityRows`). The main
+ * app's `disableMinorTagsAfterRuling` is the same rule on its own DB client.
+ */
+export async function disableMinorTagsAfterRuling({
+  imageIds,
+  moderatorId,
+  kind,
+}: {
+  imageIds: number[];
+  moderatorId: number;
+  kind: MinorTagsDisabledKind;
+}): Promise<{ imageId: number; tagId: number }[]> {
+  if (!imageIds.length) return [];
+  const { rows } = await sql<{ imageId: number; tagId: number; attributes: number }>`${sql.raw(
+    minorTagsToDisableSql(imageIds)
+  )}`.execute(dbWrite);
+  if (!rows.length) return rows;
+  await upsertTagsOnImageNew(
+    rows.map(({ imageId, tagId }) => ({
+      imageId,
+      tagId,
+      automated: false,
+      disabled: true,
+      needsReview: false,
+    })),
+    { withheldFor: { csamReview: false } }
+  );
+  const activity = minorTagsDisabledActivityRows(rows, { moderatorId, kind });
+  await sql`
+    INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity, details, "createdAt")
+    VALUES ${sql.join(
+      activity.map(
+        (row) =>
+          sql`(${row.userId}, 'image', ${row.entityId}, ${MINOR_TAGS_DISABLED_ACTIVITY}, ${row.details}::jsonb, clock_timestamp())`
+      )
+    )}
+  `.execute(dbWrite);
+  return rows;
 }
 
 /** The rows a write of `args` touches once the tag rules (Replace, Append) are applied. */
@@ -87,7 +145,8 @@ export async function withTagRules(args: TagOnImageArgs[]): Promise<TagOnImageAr
 // preserve existing bits. `db` may be a transaction; the side effects (`afterTagWrite`) run after it commits.
 export async function writeTagRows(
   db: Kysely<DB> | Transaction<DB>,
-  items: TagOnImageArgs[]
+  items: TagOnImageArgs[],
+  { withheldFor }: { withheldFor?: WithheldFor } = {}
 ): Promise<void> {
   if (!items.length) return;
   const values = sql.join(
@@ -105,6 +164,7 @@ export async function writeTagRows(
       t."imageId", t."tagId", t."source", t."confidence", t."automated", t."disabled", t."needsReview"
     )
     FROM (VALUES ${values}) AS t("imageId", "tagId", "source", "confidence", "automated", "disabled", "needsReview")
+    ${withheldFor ? sql`WHERE ${notWithheldImage('t."imageId"', withheldFor.csamReview)}` : sql``}
   `.execute(db);
 }
 

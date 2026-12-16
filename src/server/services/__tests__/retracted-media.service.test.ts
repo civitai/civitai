@@ -17,7 +17,12 @@ import {
   heldUserSql,
 } from '@civitai/shared/held-media';
 import { heldUrlSql } from '@civitai/shared/held-url';
+import {
+  moderatorWithheldLegSql,
+  moderatorWithheldSql,
+} from '@civitai/shared/retracted-media-tier';
 import { semanticImageHeldText } from '~/server/services/semantic-image-flags.sql';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
  * Which images `/api/mod/retracted-media` serves, and to whom: the shared `retracted-media-tier`
@@ -100,6 +105,7 @@ beforeAll(async () => {
     );
     ${WITHHELD_TABLES_SQL}
   `);
+  await applyCsamReportListing((sql) => pg.exec(sql));
   for (const r of rows)
     await pg.query(
       `INSERT INTO "Image" (id, url, ingestion, "needsReview", "blockedFor", minor, "nsfwLevel", "userId",
@@ -688,6 +694,23 @@ describe('rows sharing its url, its post text and its articles', () => {
           url: target.url,
           held: true,
         });
+    }
+  );
+
+  // The scan's refusal log names the leg; it must refuse exactly what the rule withholds.
+  it.each([{ label: 'nothing', mark: () => '' }, ...CSAM_RESTRICTION_CASES])(
+    'names a withheld leg exactly when the rule withholds, with $label',
+    async ({ mark }) => {
+      await pg.exec(mark(target));
+      const [row] = (
+        await pg.query<{ withheld: boolean; leg: string | null }>(
+          `SELECT ${moderatorWithheldSql('i', { csamReview: false })} AS withheld,
+            ${moderatorWithheldLegSql('i', { csamReview: false })} AS leg
+          FROM "Image" i WHERE i.id = $1`,
+          [target.id]
+        )
+      ).rows;
+      expect(row.leg !== null).toBe(row.withheld);
     }
   );
 

@@ -658,7 +658,12 @@ export function AppListingsModerationTable({
       <ModListingVisibilityModal
         target={
           visibilityRow
-            ? { id: visibilityRow.id, slug: visibilityRow.slug, status: visibilityRow.status }
+            ? {
+                id: visibilityRow.id,
+                slug: visibilityRow.slug,
+                status: visibilityRow.status,
+                kind: visibilityRow.kind,
+              }
             : null
         }
         onClose={() => setVisibilityRow(null)}

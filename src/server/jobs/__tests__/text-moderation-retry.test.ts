@@ -96,6 +96,42 @@ describe('retryFailedTextModeration', () => {
     expect(await run()).toMatchObject({ retried: 0, missing: 0, errors: 2 });
     expect(dbMock.dbWrite.entityModeration.deleteMany).not.toHaveBeenCalled();
   });
+
+  it('resends a Pending row with a workflow after 3 hours, and one without after 30 minutes', async () => {
+    const now = new Date('2026-12-03T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    try {
+      await run();
+    } finally {
+      vi.useRealTimers();
+    }
+    type Branch = { status: unknown; workflowId?: unknown; updatedAt: { lte: Date } };
+    const [{ where }] = dbMock.dbRead.entityModeration.findMany.mock.calls[0] as unknown as [
+      { where: { OR: Branch[] } }
+    ];
+    const minutesAgo = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
+    const selected = (row: { workflowId: string | null; updatedAt: Date }) =>
+      where.OR.some(
+        (branch) =>
+          branch.status === 'Pending' &&
+          (branch.workflowId === undefined ||
+            (branch.workflowId === null ? row.workflowId === null : row.workflowId !== null)) &&
+          row.updatedAt <= branch.updatedAt.lte
+      );
+
+    expect({
+      queuedTwoHours: selected({ workflowId: 'wf', updatedAt: minutesAgo(120) }),
+      queuedOverThreeHours: selected({ workflowId: 'wf', updatedAt: minutesAgo(181) }),
+      unsentTwentyMinutes: selected({ workflowId: null, updatedAt: minutesAgo(20) }),
+      unsentOverThirtyMinutes: selected({ workflowId: null, updatedAt: minutesAgo(31) }),
+    }).toEqual({
+      queuedTwoHours: false,
+      queuedOverThreeHours: true,
+      unsentTwentyMinutes: false,
+      unsentOverThirtyMinutes: true,
+    });
+  });
 });
 
 describe('review text while its scan cannot ask every label (civitai/civitai#10118)', () => {

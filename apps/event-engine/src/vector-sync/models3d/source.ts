@@ -17,7 +17,7 @@ export const MODEL3D_ELIGIBLE_SQL = `(m.status = 'Published' AND m."deletedAt" I
   AND EXISTS (SELECT 1 FROM "Image" ti WHERE ti.id = m."thumbnailImageId"
     AND ti.ingestion = 'Scanned' AND ti."needsReview" IS NULL AND NOT ti."tosViolation"
     AND ti."blockedFor" IS NULL AND ti."nsfwLevel" NOT IN (0, ${BLOCKED})
-    AND ti."userId" = m."userId" AND NOT ti.minor AND NOT ti.poi
+    AND ti."userId" = m."userId" AND NOT ti.minor AND NOT ti."acceptableMinor" AND NOT ti.poi
     AND NOT ${csamFlaggedImageSql('ti')}))`;
 
 /** The thumbnail `ti`'s level, the site's `model3dThumbnailLevelText`, pinned by the parity test. */

@@ -49,6 +49,8 @@ type SubListingHydrateRow = {
   parent_category: string | null;
   parent_content_rating: string | null;
   parent_cover_url: string | null;
+  /** `Image.type` of the parent cover — `video` for an MP4/WebM cover, rendered here as its still. */
+  parent_cover_type?: string | null;
   parent_cover_nsfw_level: number | null;
   parent_cover_ingestion: ListingMediaImage['ingestion'] | null;
   parent_cover_needs_review: string | null;
@@ -155,6 +157,9 @@ function parentImage(row: SubListingHydrateRow, which: 'cover' | 'icon'): Listin
   if (!url || ingestion == null) return null;
   return {
     url,
+    // Only a cover may be a video; an icon is always an image.
+    type: ((which === 'cover' ? row.parent_cover_type : null) ??
+      'image') as ListingMediaImage['type'],
     ingestion,
     nsfwLevel: row[`parent_${which}_nsfw_level` as const] ?? 0,
     needsReview: row[`parent_${which}_needs_review` as const],
@@ -242,7 +247,8 @@ const subListingHydrateColumns = () => Prisma.sql`
            al.id AS parent_id, al.app_block_id AS parent_app_block_id, al.slug AS parent_slug, al.name AS parent_name,
            al.kind AS parent_kind, al.category AS parent_category,
            al.content_rating AS parent_content_rating,
-           pc.url AS parent_cover_url, pc."nsfwLevel" AS parent_cover_nsfw_level,
+           pc.url AS parent_cover_url, pc.type::text AS parent_cover_type,
+           pc."nsfwLevel" AS parent_cover_nsfw_level,
            pc.ingestion::text AS parent_cover_ingestion,
            pc."needsReview" AS parent_cover_needs_review, pc.poi AS parent_cover_poi,
            pc.minor AS parent_cover_minor, pc."tosViolation" AS parent_cover_tos_violation,

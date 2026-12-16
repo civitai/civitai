@@ -11,9 +11,11 @@ import type { AppRouter } from '~/server/routers';
  *
  * `transport` is STRUCTURAL: `~/utils/trpc` puts this link inside each branch of its
  * `shouldUseGoTransport` split, so the tag is the link the request left on, never a re-derived
- * predicate. Like-for-like: both arms are GET-sized, unbatched requests. The procedures are in
- * `NEVER_BATCH_PROCEDURES` (`~/utils/trpc`), and the node arm skips a request that would be sent as
- * POST (`skip`), which the go arm can never carry. Not recorded: a signed-out request (it can never take the Go path, so it is in
+ * predicate. Like-for-like: both arms are GET-sized, unbatched requests. The node arm skips a request
+ * that would be sent as POST or batched (`skip`), which the go arm can never carry: the feed procedures
+ * are never batched (`NEVER_BATCH_PROCEDURES`), and a Go-transport call batched with others
+ * (`feedGoTransportBatch`) is its own third arm, `go_batch`, timed per call from its send to its own
+ * result, so the go arm stays one unbatched GET. Not recorded: a signed-out request (it can never take the Go path, so it is in
  * neither arm), an aborted one (a cancel is neither arm's latency), and a request sampled out.
  *
  * Sampling is per request and blind to the transport: each arm's link draws once per request from
@@ -32,6 +34,9 @@ export const FEED_TRANSPORT_SAMPLE_RATES: ReadonlyMap<string, number> = new Map(
   ['image.getImagesAsPostsInfinite', 1],
   ['model.getAll', 1],
   ['image.getInfinite', 0.1],
+  // ~85 signed-in calls a second: 2% is enough to compare the arms.
+  ['placement.getRemixGalleryCardSummaries', 0.02],
+  ['model.getResourceSelect', 1],
 ]);
 
 /**
@@ -50,7 +55,7 @@ export function feedTransportSampledIn(rate: number, random: () => number): bool
 /** Faro measurement type (→ Loki `type=feed_transport`). */
 export const FEED_TRANSPORT_MEASUREMENT = 'feed_transport';
 
-export type FeedTransport = 'go' | 'node';
+export type FeedTransport = 'go' | 'node' | 'go_batch';
 export type FeedTransportOutcome = 'ok' | 'http_error' | 'network_error';
 
 type PushMeasurement = (

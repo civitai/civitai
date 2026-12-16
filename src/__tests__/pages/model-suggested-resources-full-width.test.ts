@@ -37,10 +37,10 @@ function jsxAncestries(tag: string) {
 
 describe('model page: Suggested Resources and Discussion render below the rail region', () => {
   it('Suggested Resources is not inside the rail region or any width-capped container', () => {
-    expect(jsxAncestries('AssociatedModels')).toEqual([['Gated']]);
+    expect(jsxAncestries('AssociatedModels')).toEqual([['Gated', 'div']]);
   });
 
   it('Discussion is below the rail region, in its own xl Container', () => {
-    expect(jsxAncestries('ModelDiscussion')).toEqual([['Gated', 'Container']]);
+    expect(jsxAncestries('ModelDiscussion')).toEqual([['Gated', 'div', 'Container']]);
   });
 });

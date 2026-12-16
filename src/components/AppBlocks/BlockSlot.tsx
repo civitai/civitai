@@ -1,5 +1,6 @@
 import dynamic from 'next/dynamic';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { canMountModelSlot } from '~/shared/utils/app-blocks-access';
 import type { ModelSlotContext } from './types';
 import { slotRemountKey } from './types';
 
@@ -11,21 +12,19 @@ interface BlockSlotProps {
 // Lazy + client-only. The server returns null and lets the client decide
 // whether to mount — this avoids the empty wrapper-div eating a 16px gap row
 // inside the sidebar Stack in v1 (zero installs in prod).
-const BlockSlotClient = dynamic(
-  () => import('./BlockSlotClient').then((m) => m.BlockSlotClient),
-  {
-    ssr: false,
-    loading: () => null,
-  }
-);
+const BlockSlotClient = dynamic(() => import('./BlockSlotClient').then((m) => m.BlockSlotClient), {
+  ssr: false,
+  loading: () => null,
+});
 
 /**
  * Renders all enabled block installs for a (slotId, modelId) pair. Capped at
  * 3 installs per slot by the server (see BlockRegistry.listForModel).
  *
- * Gated by the `appBlocks` feature flag — when off (default for v1), this
- * renders nothing and no token-issuance traffic fires. The flag is the
- * launch lever for the app-blocks substrate as a whole; the per-block
+ * Gated by `canMountModelSlot` (`appBlocks && appBlocksModelSlots`) — when off,
+ * this renders nothing and no token-issuance traffic fires. `appBlocks` is the
+ * kill switch for the app-blocks substrate as a whole; `appBlocksModelSlots`
+ * keeps this slot on its own cohort when the runtime widens. The per-block
  * emergency kill list (system:blocks:emergency-kill-list) is the
  * fine-grained tool for ops to disable a specific runaway block.
  *
@@ -33,7 +32,7 @@ const BlockSlotClient = dynamic(
  */
 export function BlockSlot({ slotId, context }: BlockSlotProps) {
   const features = useFeatureFlags();
-  if (!features.appBlocks) return null;
+  if (!canMountModelSlot(features)) return null;
   // The wrapper div is rendered by BlockSlotClient only when there are
   // installs to show; otherwise BlockSlot returns null entirely (no empty
   // gap row in the sidebar Stack).

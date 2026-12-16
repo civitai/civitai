@@ -7,7 +7,7 @@ import {
 } from '@civitai/auth';
 import { hubRevocationDeniedCachedTotal, hubRevocationFailOpenTotal } from '../metrics';
 import { getSysRedis } from '../redis';
-import { waitForRedisReady } from '../redis-ready';
+import { waitForRedisReady } from '@civitai/redis';
 import { markUnconfirmedSession } from './unconfirmed-session';
 
 // The shared revocation check (the same one the main app and the spokes use). When the read fails it answers
@@ -15,7 +15,7 @@ import { markUnconfirmedSession } from './unconfirmed-session';
 // must not log everyone out — and it is bounded by REDIS_SYS_READ_TIMEOUT_MS (default 1000ms), so a hung store
 // cannot hold every hub request either. Without a sys redis configured there is nothing to check, the same
 // as the registry's no-op fallback.
-const checkRevocation = createRevocationCheck({
+export const checkRevocation = createRevocationCheck({
   redis: () => getSysRedis() as unknown as SessionRegistryRedis,
   // SESSION_REVOCATION_CACHE=off|0|false (any case) turns off the record of seen revocations; anything else,
   // unset included, keeps it on. The same parse as @civitai/shared/env-switch, which the hub does not depend on.

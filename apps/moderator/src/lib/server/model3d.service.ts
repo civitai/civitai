@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import { dbRead, dbWrite } from './db';
 import { bustCachedObject } from './cache';
@@ -36,9 +37,23 @@ export async function unpublishModel3d({
     .executeTakeFirst();
   if (!existing || existing.deletedAt) return;
 
+  // The owner cannot republish over this stamp; their own unpublish leaves none.
+  const stamp =
+    existing.userId === userId
+      ? null
+      : JSON.stringify({
+          unpublishedReason: 'other',
+          unpublishedAt: new Date().toISOString(),
+          unpublishedBy: userId,
+        });
   await dbWrite
     .updateTable('Model3D')
-    .set({ status: 'Unpublished' })
+    .set({
+      status: 'Unpublished',
+      ...(stamp && {
+        meta: sql`(CASE WHEN jsonb_typeof(meta) = 'object' THEN meta ELSE '{}'::jsonb END) || ${stamp}::jsonb`,
+      }),
+    })
     .where('id', '=', id)
     .execute();
 

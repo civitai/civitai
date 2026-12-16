@@ -47,6 +47,7 @@ vi.mock('~/server/utils/browsing-level', async (importOriginal) => ({
 }));
 
 const { getServerSideProps } = await import('~/pages/models/[id]/[[...slug]]');
+const { resolveModelDetailPageData } = await import('~/server/page-data/model-detail');
 
 const PUBLIC_VERSION = {
   id: F.VERSION_IDS[0],
@@ -105,6 +106,7 @@ async function run({
   url = `/models/${F.MODEL_ID}/${SLUG}`,
   getById = 'model',
   id = String(F.MODEL_ID),
+  pageData = false,
 }: {
   flag: boolean;
   viewer?: Viewer;
@@ -117,10 +119,15 @@ async function run({
   url?: string;
   getById?: GetById;
   id?: string;
+  /** Drive the shared resolver as the static shell's page-data endpoint does. */
+  pageData?: boolean;
 }) {
   const calls: Call[] = [];
   const req: Record<string, unknown> = { url, headers, ...reqMarks };
-  const resolver = getServerSideProps as unknown as (args: unknown) => Promise<unknown>;
+  const resolver = (pageData
+    ? (args: Parameters<typeof resolveModelDetailPageData>[0]) =>
+        resolveModelDetailPageData({ ...args, pageData: true })
+    : getServerSideProps) as unknown as (args: unknown) => Promise<unknown>;
   const result = await resolver({
     ssg: recordingSsg(calls, getById),
     ctx: {
@@ -296,6 +303,39 @@ describe.each(ARMS)('model page 404 and redirect outcomes — $name', ({ flag, v
         destination: `/models/${F.MODEL_ID}/${SLUG}?modelVersionId=${F.VERSION_IDS[0]}`,
         permanent: false,
       },
+    });
+  });
+});
+
+/**
+ * The static shell's page data (`GET /api/page-data/models/[id]/[[...slug]]`, behind the dark
+ * `shellModels`) calls the page's own resolver with `pageData`: the `skip` arm's two queries, in
+ * any trial state, and no cohort mark — the request renders no page, so the A/B must not count it.
+ */
+describe('model page resolver — pageData (static shell page data)', () => {
+  it.each<[string, boolean, Viewer]>([
+    ['trial OFF, signed in', false, 'signed-in'],
+    ['trial ON, signed in', true, 'signed-in'],
+    ['trial OFF, anonymous', false, 'anonymous'],
+  ])('%s: only model.getById and the hidden preferences, no cohort', async (_, flag, viewer) => {
+    const { result, procs, cohort, route } = await run({ flag, viewer, pageData: true });
+
+    expect(procs).toEqual(['fetch model.getById', 'prefetch hiddenPreferences.getHidden']);
+    expect(result).toEqual(page(true));
+    expect(cohort).toBeUndefined();
+    expect(route).toBeUndefined();
+  });
+
+  it('the same 404 as the page', async () => {
+    const { result, procs } = await run({ flag: false, getById: 'not-found', pageData: true });
+    expect(result).toEqual({ notFound: true });
+    expect(procs).toEqual(['fetch model.getById']);
+  });
+
+  it('the same slug redirect as the page', async () => {
+    const { result } = await run({ flag: false, slug: null, pageData: true });
+    expect(result).toEqual({
+      redirect: { destination: `/models/${F.MODEL_ID}/${SLUG}`, permanent: true },
     });
   });
 });

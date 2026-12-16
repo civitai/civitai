@@ -279,13 +279,27 @@ describe('scanEntity', () => {
     const hash = vi.mocked(em.upsert).mock.calls[0][0].update.contentHash;
     vi.clearAllMocks();
     em.findUnique.mockResolvedValueOnce(
-      row({ status: 'Pending', contentHash: hash, updatedAt: new Date(Date.now() - 31 * 60_000) })
+      row({ status: 'Pending', contentHash: hash, updatedAt: new Date(Date.now() - 120 * 60_000) })
+    );
+    expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toEqual({
+      status: 'skipped',
+      reason: 'in-flight',
+    });
+    em.findUnique.mockResolvedValueOnce(
+      row({ status: 'Pending', contentHash: hash, updatedAt: new Date(Date.now() - 181 * 60_000) })
     );
     expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toMatchObject({
       status: 'submitted',
     });
     em.findUnique.mockResolvedValueOnce(
       row({ status: 'Pending', contentHash: 'other', updatedAt: new Date() })
+    );
+    expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toMatchObject({
+      status: 'submitted',
+    });
+    // Reset without a workflow (a shared draft's new text): nothing is in flight to wait for.
+    em.findUnique.mockResolvedValueOnce(
+      row({ status: 'Pending', contentHash: hash, workflowId: null, updatedAt: new Date() })
     );
     expect(await scanEntity({ entityType: 'Post', entityId: 7 })).toMatchObject({
       status: 'submitted',

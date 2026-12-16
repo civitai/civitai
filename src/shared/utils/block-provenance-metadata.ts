@@ -1,5 +1,7 @@
 import { FEEDBACK_CAPTURE_METADATA_KEY } from '@civitai/shared/feedback-capture';
 import { GRACE_PRIOR_KEYS } from '@civitai/shared/account-deletion-grace';
+import { SONG_CSAM_HOLD_KEY } from '@civitai/shared/song-csam-hold';
+import { KEPT_HIDE_MARKER } from '@civitai/shared/kept-hide-marker';
 
 /**
  * `Image.metadata` keys that record which App Block app produced an image. They are
@@ -100,6 +102,13 @@ export const BLOCK_GENERATION_SOURCE_APP_ID_META_KEY =
  */
 export const BLOCK_GENERATION_SOURCE_REF_META_KEY = 'blockGenerationSourceRef' as const;
 
+/**
+ * The delegate agent client that kept a private generation source under a user's delegated grant
+ * (`POST /api/v1/blocks/generation-sources/persist`). Attribution only: no read decides anything
+ * on it. Absent on a source the viewer's own page kept.
+ */
+export const BLOCK_GENERATION_SOURCE_DELEGATE_META_KEY = 'blockDelegateClientId' as const;
+
 /** The provenance keys a post-from-app `published` source accepts. */
 export const BLOCK_POSTABLE_APP_ID_META_KEYS = [
   BLOCK_PUBLISHED_APP_ID_META_KEY,
@@ -110,12 +119,24 @@ export const BLOCK_POSTABLE_APP_ID_META_KEYS = [
 export const JUDGE_RATING_METADATA_KEY = 'judgeRating';
 
 /**
+ * A measuring persist path's reading of the stored object (`stored-object-integrity`): the
+ * entity tag it measured and whether it was animated. The listing attach gate TRUSTS both — a
+ * recorded `storedAnimated: false` skips its own measurement — so neither may come from a client:
+ * they reach a row only through `createImage`'s `storedObjectReading`.
+ */
+export const STORED_OBJECT_ETAG_META_KEY = 'storedEtag' as const;
+export const STORED_OBJECT_ANIMATED_META_KEY = 'storedAnimated' as const;
+
+/**
  * Other server-owned `Image.metadata` keys, dropped from client input the same way:
  *  - `feedbackCapture`: the report a page capture belongs to (`createImage`'s `feedbackCapture`).
  *  - `judgeRating`: see `JUDGE_RATING_METADATA_KEY`.
  *  - `ruleId` / `ruleReason`: the moderation rule that matched the image; whether a removal counts as
  *    a rule's or a moderator's is read from them.
  *  - the prior state an account-deletion grace block records, which an account restore writes back.
+ *  - `storedEtag` / `storedAnimated`: see `STORED_OBJECT_ETAG_META_KEY`.
+ *  - `csamHold`: see `SONG_CSAM_HOLD_KEY`; a release reads it.
+ *  - `keptHide`: see `KEPT_HIDE_MARKER`; article rating reads it.
  */
 export const OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS = [
   FEEDBACK_CAPTURE_METADATA_KEY,
@@ -123,6 +144,10 @@ export const OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS = [
   'ruleId',
   'ruleReason',
   ...GRACE_PRIOR_KEYS,
+  STORED_OBJECT_ETAG_META_KEY,
+  STORED_OBJECT_ANIMATED_META_KEY,
+  SONG_CSAM_HOLD_KEY,
+  KEPT_HIDE_MARKER,
 ] as const;
 
 const isServerOwnedMetadataKey = (key: string) =>

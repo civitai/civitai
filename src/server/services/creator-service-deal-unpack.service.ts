@@ -28,13 +28,13 @@ import {
 } from '~/server/services/creator-service-deal-file.service';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import { readVideoLengths } from '~/server/utils/video-lengths';
+import { id3TagLength } from '~/shared/utils/mp3-magic-bytes';
 import { buildEntryScanCopy, PreviewRejectedError } from '~/server/utils/service-deal-preview';
 import {
   openZip,
   readEntry,
   openEntryStream,
   s3ZipSource,
-  id3TagLength,
   listZipPaths,
   MAX_ID3_TAGS,
   everyEntryHead,
@@ -42,6 +42,7 @@ import {
   isMediaName,
   sniffEntry,
   SNIFF_BYTES,
+  torchArchiveDataPkl,
   ZipRejectedError,
   type OpenedZip,
   type ZipEntry,
@@ -52,6 +53,7 @@ import {
   SERVICE_FINAL_SCAN_GIVE_UP_MS,
   SERVICE_FINAL_VIDEO_EXTENSIONS,
   SERVICE_FINAL_VIDEO_LENGTH_UNCLEAR,
+  SERVICE_FINAL_VIDEO_MAX_BYTES,
   SERVICE_FINAL_VIDEO_TOO_LONG,
   SERVICE_FINAL_SCAN_MAX_ATTEMPTS,
   SERVICE_FINAL_SCAN_RETRY_MS,
@@ -320,9 +322,6 @@ const AUDIO_FORMATS: Record<string, (head: Buffer) => boolean> = {
   ogg: (head) => head.subarray(0, 4).toString('latin1') === 'OggS',
 };
 
-/** Entries torch.save and torch.jit.save write, all under one root folder. */
-const TORCH_ENTRY =
-  /^[^/]+\/(data\.pkl|constants\.pkl|attributes\.pkl|version|byteorder|\.format_version|\.storage_alignment|serialization_id|\.data\/(serialization_id|version)|(data|constants)\/\d+|code\/__torch__(\/.+)?\.(py|pkl|py\.debug_pkl)|extra\/.+)$/;
 const TORCH_MAX_ENTRIES = 50_000;
 /** Tensor storage: torch.save's data/N and torch.jit.save's constants/N. */
 const TORCH_TENSOR = /^[^/]+\/(data|constants)\/\d+$/;
@@ -332,13 +331,7 @@ const ICON_LIKE = Buffer.from([0, 0, 1, 0]);
 async function isTorchArchive(file: ClaimedFinal) {
   const source = s3ZipSource(getS3Client(), await getBucket(), file.s3Key, file.size);
   const paths = await listZipPaths(source, TORCH_MAX_ENTRIES);
-  const roots = new Set(paths.map((path) => path.split('/')[0]));
-  if (
-    roots.size !== 1 ||
-    !paths.some((path) => /^[^/]+\/data\.pkl$/.test(path)) ||
-    !paths.every((path) => path.endsWith('/') || TORCH_ENTRY.test(path))
-  )
-    return false;
+  if (!torchArchiveDataPkl(paths)) return false;
   // Unzipped, every entry is a file of its own, and the archive is delivered without its images
   // being scanned: none may be a picture, a video or an archive. Tensor bytes are opaque, so a
   // stream is looked for only where a file of one would start, and only the image formats a
@@ -459,6 +452,40 @@ async function isTheDocumentItsNamed(name: string, { open }: DocumentBytes) {
   return true;
 }
 
+/**
+ * Whether unpack accepted this Final as a text document. A Final with a text name and no entries (an
+ * image under a text name has one) was unpacked only by passing `isTheDocumentItsNamed`, which read
+ * every byte. Any other way for a text-named Final to be unpacked without an entry widens what this
+ * lets through.
+ */
+export const acceptedAsText = (file: { fileName: string; hasEntries: boolean }) =>
+  TEXT_EXTENSIONS.has(fileExtension(file.fileName)) && !file.hasEntries;
+
+/**
+ * Whether unpack accepted this Final as an image: not an archive, not a video name, without the
+ * video marker, and holding the entry `unpackImage` writes once the preview step has read its bytes
+ * as an image. Its malware scan is submitted only after unpack succeeded, and that entry must still
+ * pass its content scan for the Final to pass.
+ */
+export const acceptedAsImage = (file: {
+  fileName: string;
+  hasEntries: boolean;
+  scannedEtag: string | null;
+}) =>
+  file.hasEntries &&
+  fileExtension(file.fileName) !== 'zip' &&
+  !isFinalVideoName(file.fileName) &&
+  !acceptedAsVideo(file);
+
+const acceptedAs = (file: { fileName: string; hasEntries: boolean; scannedEtag: string | null }) =>
+  acceptedAsVideo(file)
+    ? 'video'
+    : acceptedAsImage(file)
+    ? 'image'
+    : acceptedAsText(file)
+    ? 'text'
+    : undefined;
+
 async function finalBytes(file: ClaimedFinal): Promise<DocumentBytes> {
   const source = s3ZipSource(getS3Client(), await getBucket(), file.s3Key, file.size);
   return { open: () => source.readRange(0, file.size) };
@@ -488,13 +515,29 @@ const VIDEO_UNREADABLE =
 const VIDEO_LENGTH_TOLERANCE_SECONDS = 1;
 
 /**
+ * One buffer of the stated length, filled as the body arrives: `transformToByteArray` collects the
+ * chunks and then joins them, holding several copies of a video at once.
+ */
+async function readWhole(body: AsyncIterable<Uint8Array>, length: number) {
+  const bytes = Buffer.allocUnsafe(length);
+  let read = 0;
+  for await (const chunk of body) {
+    if (read + chunk.byteLength > length) throw new Error('Video read ran past its stated length');
+    bytes.set(chunk, read);
+    read += chunk.byteLength;
+  }
+  if (read !== length) throw new Error('Video read ended before its stated length');
+  return bytes;
+}
+
+/**
  * A video Final has a single entry: the video itself, scanned as a site upload is. The scan copy is
  * the exact version of the held object the buyer will be served, and that version's ETag is recorded
  * on the file, so a download can refuse bytes the scan did not see. A video longer than site uploads
  * allow is refused before its copy is scanned.
  */
 async function unpackVideo(file: ClaimedFinal, probeVideo: typeof probeVideoDimensions) {
-  if (file.size > constants.mediaUpload.maxVideoFileSize)
+  if (file.size > SERVICE_FINAL_VIDEO_MAX_BYTES)
     throw new ZipRejectedError('That video is too large to deliver.');
   await dbWrite.$executeRaw`
     INSERT INTO "ServiceDealFileEntry" ("fileId", "dealId", "entryIndex", "path", "size")
@@ -508,10 +551,9 @@ async function unpackVideo(file: ClaimedFinal, probeVideo: typeof probeVideoDime
   const object: GetObjectCommandOutput = await getS3Client().send(
     new GetObjectCommand({ Bucket: await getBucket(), Key: file.s3Key })
   );
-  if (!object.Body || !object.ETag) throw new Error('Video read returned no body or ETag');
-  // A view over the bytes read, not a copy: one video's size in memory, not two.
-  const read = await object.Body.transformToByteArray();
-  const original = Buffer.from(read.buffer, read.byteOffset, read.byteLength);
+  if (!object.Body || !object.ETag || object.ContentLength === undefined)
+    throw new Error('Video read returned no body, ETag or length');
+  const original = await readWhole(object.Body as AsyncIterable<Uint8Array>, object.ContentLength);
   if (sniffEntry(original.subarray(0, 16)) !== 'video')
     throw new ZipRejectedError(VIDEO_UNREADABLE);
   // The header's length is the writer's claim; the samples are what plays. Both are measured.
@@ -710,25 +752,34 @@ export async function settleMalwareScans({
   };
 
   const waiting = await dbWrite.$queryRaw<
-    { id: number; workflowId: string; stale: boolean; scannedEtag: string | null }[]
+    {
+      id: number;
+      workflowId: string;
+      stale: boolean;
+      scannedEtag: string | null;
+      fileName: string;
+      hasEntries: boolean;
+    }[]
   >`
-    SELECT "id", "malwareScanWorkflowId" AS "workflowId", "scannedEtag",
+    SELECT "id", "malwareScanWorkflowId" AS "workflowId", "scannedEtag", "fileName",
+      EXISTS (SELECT 1 FROM "ServiceDealFileEntry" e WHERE e."fileId" = f."id") AS "hasEntries",
       "malwareScanSubmittedAt" < now() - (${SERVICE_FINAL_SCAN_STALE_MS}::int * interval '1 millisecond') AS "stale"
-    FROM "ServiceDealFile"
+    FROM "ServiceDealFile" f
     WHERE ${WAITING_FOR_MALWARE_SCAN} AND "malwareScanWorkflowId" IS NOT NULL
     ORDER BY "id" LIMIT 50`;
-  for (const { id, workflowId, stale, scannedEtag } of waiting) {
+  for (const file of waiting) {
+    const { id, workflowId, stale } = file;
     if (shouldStop()) return counts;
-    const reading = await getFinalScanReading(workflowId, {
-      video: acceptedAsVideo({ scannedEtag }),
-    }).catch((error) => {
-      logUnpack(
-        'malware scan read failed',
-        { fileId: id, workflowId, error: (error as Error)?.message },
-        'error'
-      );
-      return null;
-    });
+    const reading = await getFinalScanReading(workflowId, { acceptedAs: acceptedAs(file) }).catch(
+      (error) => {
+        logUnpack(
+          'malware scan read failed',
+          { fileId: id, workflowId, error: (error as Error)?.message },
+          'error'
+        );
+        return null;
+      }
+    );
     const sameWorkflow = Prisma.sql`"id" = ${id}::int AND "malwareScanWorkflowId" = ${workflowId}::text
       AND "malwareScanStatus" = 'Pending'::"ServiceDealFileScanStatus"`;
     if (reading === 'Passed' || reading === 'Failed') {

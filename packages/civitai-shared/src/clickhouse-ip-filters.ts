@@ -43,13 +43,15 @@ export const NON_PUBLIC_IP_RANGES: readonly string[] = [
 const SQL_COLUMN_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
- * `ip != '' AND NOT isIPAddressInRange(ip, '…') AND …` — the WHERE fragment.
+ * `(isIPv4String(ip) OR isIPv6String(ip)) AND NOT isIPAddressInRange(<ip or 0.0.0.0>, '…') AND …` —
+ * the WHERE fragment. Rows whose value is not an address (blank, or `'unknown'` on a Tracker row
+ * written without a request, such as an automatic mute) are excluded.
  *
- * 🔴 `ip != ''` IS A GUARD, NOT A TIDY-UP, AND ITS POSITION IS PART OF IT. `isIPAddressInRange`
- * RAISES on an empty string and `userActivities` holds a handful of them, so whether the query
- * throws depends on whether a blank row lands in the range being scanned — it passes in testing and
- * breaks later, once, for one reader. It is emitted first for that reason, and a caller must not
- * reorder the conjunction.
+ * 🔴 EVERY `isIPAddressInRange` GETS A VALUE THAT IS ALWAYS AN ADDRESS. The function RAISES on
+ * anything else, and ClickHouse does not promise to evaluate a conjunction left to right or to apply
+ * the query's other filters first: a guard placed before it in the `AND` still let `'unknown'` reach
+ * it and fail the whole query. So the substitution happens inside the argument, where no evaluation
+ * order can skip it; the leading check is what keeps those rows out of the result.
  *
  * The column is a parameter only so a reader whose column is not called `ip` can use it.
  *
@@ -67,8 +69,10 @@ export function publicIpOnlySql(column = 'ip'): string {
     throw new Error(
       `publicIpOnlySql: column must be a bare SQL identifier, got ${JSON.stringify(column)}`
     );
+  const isAddress = `(isIPv4String(${column}) OR isIPv6String(${column}))`;
+  const address = `if(${isAddress}, ${column}, '0.0.0.0')`;
   return [
-    `${column} != ''`,
-    ...NON_PUBLIC_IP_RANGES.map((range) => `NOT isIPAddressInRange(${column}, '${range}')`),
+    isAddress,
+    ...NON_PUBLIC_IP_RANGES.map((range) => `NOT isIPAddressInRange(${address}, '${range}')`),
   ].join(' AND ');
 }

@@ -106,7 +106,7 @@ class RevocationReadTimeout extends Error {
   }
 }
 
-function raceDeadline(read: Promise<boolean>, ms: number): Promise<boolean> {
+function raceDeadline<T>(read: Promise<T>, ms: number): Promise<T> {
   if (!ms || ms <= 0) return read;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
@@ -173,7 +173,20 @@ export type RevocationCheck = ((
    * request on `unavailable` and leaves the session as it is.
    */
   confirmElevated: (claims: SessionClaims) => Promise<ElevatedRevocationVerdict>;
+  /**
+   * Opens the store connection and waits, up to `timeoutMs` (default REVOCATION_WARM_TIMEOUT_MS), until it
+   * answers a read, so the first request's read does not pay for the connect. For an app's startup, before
+   * it takes traffic. Never throws, and confirms no session.
+   */
+  warm: (opts?: { timeoutMs?: number }) => Promise<RevocationWarmOutcome>;
 };
+
+/** `warm`'s answer: `ready` = the store answered; `timeout` = it had not by the cap; `error` = no store. */
+export type RevocationWarmOutcome = 'ready' | 'timeout' | 'error';
+
+/** Bounds how long startup waits on the store: a store that is down delays readiness by this, no more. */
+export const REVOCATION_WARM_TIMEOUT_MS = 5000;
+const WARM_RETRY_MS = 100;
 
 export function createRevocationCheck(config: RevocationCheckConfig): RevocationCheck {
   const cacheOn = config.markerCache ?? true;
@@ -183,12 +196,14 @@ export function createRevocationCheck(config: RevocationCheckConfig): Revocation
     redis: markers.reader(),
     keys: SESSION_REGISTRY_KEYS,
   });
+  let store: SessionRegistryRedis | undefined;
+  const storeOf = () => (store ??= config.redis());
   let registry: ReturnType<typeof createSessionRegistry> | undefined;
   const registryOf = () => {
     if (registry) return registry;
-    const store = config.redis();
+    const target = storeOf();
     return (registry = createSessionRegistry({
-      redis: cacheOn ? markers.observe(store) : store,
+      redis: cacheOn ? markers.observe(target) : target,
       keys: SESSION_REGISTRY_KEYS,
     }));
   };
@@ -244,5 +259,42 @@ export function createRevocationCheck(config: RevocationCheckConfig): Revocation
   const confirmElevated = async (claims: SessionClaims): Promise<ElevatedRevocationVerdict> =>
     answered.has(claims) ? 'ok' : 'unavailable';
 
-  return Object.assign(check, { confirmElevated });
+  // A client that rejects commands until connected answers at once, so the read is retried until the cap.
+  // It reads the store directly: nothing reaches `answered`, the marker record or onError/onOutcome.
+  const warm = async (opts?: { timeoutMs?: number }): Promise<RevocationWarmOutcome> => {
+    const ms = opts?.timeoutMs ?? REVOCATION_WARM_TIMEOUT_MS;
+    const started = Date.now();
+    const deadline = started + ms;
+    let outcome: RevocationWarmOutcome = 'timeout';
+    let lastError: string | undefined;
+    try {
+      const target = storeOf();
+      for (let left = ms; left > 0; left = deadline - Date.now()) {
+        try {
+          await raceDeadline(
+            Promise.resolve().then(() => target.get(SESSION_REGISTRY_KEYS.all)),
+            left
+          );
+          return 'ready';
+        } catch (err) {
+          if (reasonOf(err) === 'timeout') break;
+          lastError = (err as { name?: string } | null)?.name ?? 'Error';
+          await sleep(Math.min(WARM_RETRY_MS, Math.max(0, deadline - Date.now())));
+        }
+      }
+    } catch (err) {
+      outcome = 'error';
+      lastError = (err as { name?: string } | null)?.name ?? 'Error';
+    }
+    quietly(() =>
+      console.info('[@civitai/auth] revocation store warm-up did not finish', {
+        outcome,
+        ms: Date.now() - started,
+        lastError,
+      })
+    );
+    return outcome;
+  };
+
+  return Object.assign(check, { confirmElevated, warm });
 }

@@ -1,7 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { utc } from '@civitai/db/kysely';
-import { NO_CONSENSUS_RERATE_REASON } from '../queue/reasons';
+import { NO_CONSENSUS_RERATE_REASON } from '@civitai/shared/new-order';
 import { logGaveUp, MAX_REFUSALS, notRecentlyFailed, type LabelLog } from './labels';
 
 /**

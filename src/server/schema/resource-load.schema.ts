@@ -2,9 +2,9 @@ import * as z from 'zod';
 import { preparationSchema } from '~/shared/orchestrator/download-preparation';
 
 /**
- * `ResourceInfo.availability` as the orchestrator actually returns it. The generated SDK types it as
- * `{ status: string }` with the four shapes declared separately, so it is parsed here rather than
- * asserted.
+ * `ResourceInfo.availability` as the orchestrator actually returns it, parsed rather than asserted:
+ * the client's union has no queue position on `unavailable` (the pre-beta.105 queued shape, below),
+ * and a shape outside this schema must become `unknown` rather than be trusted.
  *
  * 🔴 Two generations of the queued shape both parse. Before the orchestrator's beta.105 a queued
  * resource was `unavailable` with a `queuePosition`; from beta.105 it is `queued`, and `unavailable`

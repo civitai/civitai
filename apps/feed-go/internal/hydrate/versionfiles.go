@@ -29,7 +29,7 @@ var versionFilesSpec = lookupSpec{cache: MissVersionFiles, reason: "v1-models-fi
 	idKey: "modelVersionId", ttl: 2 * VersionFilesTTL, notFoundTTL: 2 * VersionFilesTTL}
 
 // sqlVersionFiles is fetchModelFilesForCache's `modelFile.findMany({ where: { modelVersionId: { in:
-// ids }, replacedAt: null }, select: modelFileSelect })` (src/server/selectors/modelFile.selector.ts),
+// ids }, replacedAt: null, deletedAt: null }, select: modelFileSelect })` (src/server/selectors/modelFile.selector.ts),
 // its columns in the select's order, the enums as their names (as Prisma hands them over) and the
 // jsonb `metadata` as text (JSON.parse order, jsonColumn). No ORDER BY: Prisma sends none, so the
 // files are in the replica's row order, here as in Node's own lookup.
@@ -37,7 +37,7 @@ const sqlVersionFiles = `SELECT id, url, "sizeKB", name, "overrideName", type, v
   "pickleScanResult"::text AS "pickleScanResult", "pickleScanMessage", "virusScanResult"::text AS "virusScanResult",
   "virusScanMessage", "scannedAt", "modelVersionId", metadata::text AS metadata
 FROM "ModelFile"
-WHERE "modelVersionId" = ANY($1::int[]) AND "replacedAt" IS NULL`
+WHERE "modelVersionId" = ANY($1::int[]) AND "replacedAt" IS NULL AND "deletedAt" IS NULL`
 
 // sqlVersionFileHashes is the select's `hashes: { select: { type, hash } }` relation read (Prisma's
 // second query, by file id; no ORDER BY, as Prisma sends none).

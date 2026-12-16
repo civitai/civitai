@@ -317,7 +317,8 @@ export async function removeBlocklistItems({
   items,
   userId,
 }: {
-  id: number;
+  /** Absent removes from the row the type enforces, as `upsertBlocklist` adds to it. */
+  id?: number;
   type: string;
   items: string[];
   userId: number;

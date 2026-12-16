@@ -44,7 +44,10 @@ import {
   isAccessTokenJwt,
 } from '@civitai/auth';
 import { isBrowsingLevelClaim } from '@civitai/auth/browsing-level-claim';
+import { USER_ID_SUB_RE } from '@civitai/auth/token-claims';
 import { ALL_SCOPES, TokenScope } from '~/shared/constants/token-scope.constants';
+import type { RegistrantCheck, VerifyRegistrant } from '~/server/registry-adapter/registrations';
+import { SERVICE_REGISTRANT_ROLE } from '~/server/registry-adapter/registrations';
 import type {
   TokenBlockBinding,
   TokenUser,
@@ -120,8 +123,6 @@ export type HubJwtDeps = {
   /** The user a bearer for `userId` with `tokenScope` acts as, or null (`getBearerTokenUser`). */
   loadUser: (userId: number, tokenScope: bigint) => Promise<TokenUser | null>;
 };
-
-const USER_ID_RE = /^[1-9][0-9]{0,15}$/;
 
 const BLOCK_CLAIMS = [
   'civitai_token_kind',
@@ -217,7 +218,7 @@ export function createHubJwtVerifier(config: HubJwtConfig, deps: HubJwtDeps): Ve
     const binding = blockBindingOf(payload as Record<string, unknown>);
     if (binding.kind === 'invalid') return null;
     // No user: the client as itself. Read only for a client the allowlist names, holding AppsRead.
-    if (sub === clientId && !USER_ID_RE.test(sub)) {
+    if (sub === clientId && !USER_ID_SUB_RE.test(sub)) {
       if (!serviceClients.has(clientId)) return null;
       // A block binding belongs to a viewer's token: never to a service's.
       if (binding.kind !== 'none') return null;
@@ -233,7 +234,7 @@ export function createHubJwtVerifier(config: HubJwtConfig, deps: HubJwtDeps): Ve
         expiresAt: new Date(exp * 1000),
       };
     }
-    if (!USER_ID_RE.test(sub)) return null;
+    if (!USER_ID_SUB_RE.test(sub)) return null;
     const userId = Number(sub);
     const user = await deps.loadUser(userId, scopeBitsAssumingUnknownIsAll(payload.scope));
     if (!user) return null;
@@ -262,4 +263,52 @@ export function routeVerifyToken({
   jwt: VerifyToken;
 }): VerifyToken {
   return (token) => (isAccessTokenJwt(token) ? jwt(token) : opaque(token));
+}
+
+/**
+ * Verifies the bearer of a service registration call (`registrations.ts`): a hub access token
+ * issued for this source, verified exactly as {@link createHubJwtVerifier} verifies one (signature,
+ * `typ: at+jwt`, `iss`, `aud`, times), then:
+ *   - a client acting as itself: `sub == client_id`, not a user id, and no block binding;
+ *   - carrying {@link SERVICE_REGISTRANT_ROLE} in `roles`;
+ *   - its client listed in `registrants` (REGISTRY_ADAPTER_REGISTRANTS).
+ * A token that fails the first step, or is no hub access token at all, is `invalid` (401); one
+ * that passes it and fails another is `forbidden` (403). Throws when the hub's keys cannot be read.
+ * Separate from the read path: a registrant need not be a service client, and is granted no reads.
+ */
+export function createRegistrantVerifier(
+  config: Pick<HubJwtConfig, 'issuer' | 'jwksUri' | 'audience'> & {
+    registrants: ReadonlySet<string> | ReadonlyMap<string, unknown>;
+  }
+): VerifyRegistrant {
+  const { audience, registrants } = config;
+  const invalid: RegistrantCheck = { kind: 'invalid' };
+  if (!audience) return async () => invalid;
+  const verifyJwt = createAccessTokenJwtVerifier({ jwksUri: config.jwksUri, audience });
+  const forbidden = (message: string): RegistrantCheck => ({ kind: 'forbidden', message });
+  return async (token) => {
+    if (!isAccessTokenJwt(token)) return invalid;
+    const payload = await verifyJwt(token, config.issuer);
+    if (!payload) return invalid;
+    const {
+      sub,
+      client_id: clientId,
+      roles,
+    } = payload as typeof payload & {
+      client_id?: unknown;
+      roles?: unknown;
+    };
+    if (typeof sub !== 'string' || typeof clientId !== 'string' || clientId === '') return invalid;
+    if (sub !== clientId || USER_ID_SUB_RE.test(sub)) {
+      return forbidden('registration takes a service token (a client as itself), not a user token');
+    }
+    if (blockBindingOf(payload as Record<string, unknown>).kind !== 'none') {
+      return forbidden('registration takes a service token, not a block-exchange token');
+    }
+    if (!Array.isArray(roles) || !roles.includes(SERVICE_REGISTRANT_ROLE)) {
+      return forbidden(`the token lacks the ${SERVICE_REGISTRANT_ROLE} role`);
+    }
+    if (!registrants.has(clientId)) return forbidden('this client may not register services');
+    return { kind: 'ok', clientId };
+  };
 }

@@ -1,0 +1,47 @@
+{
+  "description": "our stored headerData: the scan callback has already decoded ss_tag_frequency to an object",
+  "input": {
+    "ss_tag_frequency": {
+      "10_fruit": {
+        "red apple": 3,
+        "blue sky": 1
+      },
+      "5_scenery": {
+        "blue sky": 4,
+        "green field": 2
+      }
+    }
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "10_fruit",
+        "imageCount": null,
+        "tagCount": 2
+      },
+      {
+        "name": "5_scenery",
+        "imageCount": null,
+        "tagCount": 2
+      }
+    ],
+    "tags": [
+      {
+        "tag": "blue sky",
+        "count": 5
+      },
+      {
+        "tag": "red apple",
+        "count": 3
+      },
+      {
+        "tag": "green field",
+        "count": 2
+      }
+    ],
+    "distinctTags": 3,
+    "truncated": false
+  }
+}

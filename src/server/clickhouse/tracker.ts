@@ -16,6 +16,7 @@ import type { AddImageRatingInput } from '~/server/schema/games/new-order.schema
 import type {
   ImpressionEntityType,
   ImpressionSurface,
+  TrackImageSidebarInput,
   VIEW_ENTITY_TYPES,
   VIEW_TYPES,
 } from '~/server/schema/track.schema';
@@ -674,7 +675,8 @@ export class Tracker {
 
   private async sendMany(
     table: string,
-    data: object[] | ((args: { session: Session | null; actor: TrackRequest }) => object[])
+    data: object[] | ((args: { session: Session | null; actor: TrackRequest }) => object[]),
+    logDetails?: Record<string, unknown>
   ) {
     if (!clickhouse) return;
     await this.resolveSession();
@@ -695,10 +697,11 @@ export class Tracker {
         {
           type: 'error',
           name: 'Failed to track',
-          details: { table, data: JSON.stringify(data) },
-          message: error.message,
-          stack: error.stack,
-          cause: error.cause,
+          details: logDetails ? { table, ...logDetails } : { table, data: JSON.stringify(data) },
+          // A ClickHouse parse error quotes the row it failed on.
+          ...(logDetails
+            ? { message: error.name }
+            : { message: error.message, stack: error.stack, cause: error.cause }),
         },
         'clickhouse'
       );
@@ -730,18 +733,22 @@ export class Tracker {
   private async trackMany(
     table: string,
     custom: object[] | ((session: Session | null) => object[]),
-    options?: { skipActorMeta: boolean }
+    options?: { skipActorMeta?: boolean; logDetails?: Record<string, unknown> }
   ) {
-    const { skipActorMeta = false } = options ?? {};
+    const { skipActorMeta = false, logDetails } = options ?? {};
 
-    await this.sendMany(table, ({ session, actor }) => {
-      const actorMeta = skipActorMeta ? { userId: actor.userId } : { ...actor };
-      const customData = typeof custom === 'function' ? custom(session) : custom;
-      return customData.map((custom) => ({
-        ...actorMeta,
-        ...custom,
-      }));
-    });
+    await this.sendMany(
+      table,
+      ({ session, actor }) => {
+        const actorMeta = skipActorMeta ? { userId: actor.userId } : { ...actor };
+        const customData = typeof custom === 'function' ? custom(session) : custom;
+        return customData.map((custom) => ({
+          ...actorMeta,
+          ...custom,
+        }));
+      },
+      logDetails
+    );
   }
 
   public view(values: {
@@ -793,6 +800,21 @@ export class Tracker {
       // It also means impressions carry no IP. Anything wanting per-viewer
       // forensics on this data needs a deliberate decision to start collecting it,
       // rather than finding it already there.
+      { skipActorMeta: true }
+    );
+  }
+
+  // One insert per beacon batch, like impressions (migrations/2026-12-07-image-sidebar-interactions.sql).
+  public imageSidebarInteractions(values: TrackImageSidebarInput[]) {
+    return this.trackMany(
+      'imageSidebarInteractions',
+      values.map(({ imageId, card, action, tab, targetId }) => ({
+        imageId,
+        card,
+        action,
+        tab: tab ?? '',
+        targetId: targetId ?? 0,
+      })),
       { skipActorMeta: true }
     );
   }
@@ -1167,13 +1189,31 @@ export class Tracker {
   // Entity change/audit log (docs/entity-change-tracking-plan.md). One row per
   // changed field, one insert per save (batched via trackMany → direct CH
   // insert). Flag-gated so the app can deploy before the table exists.
+  // Written after the save commits and never retried, so a lost write shows only in this log. The
+  // log names the fields, never their old or new values.
   public async entityChanges(rows: EntityChangeRow[]) {
     if (!rows.length) return;
-    if (!(await isFlipt(ENTITY_CHANGE_TRACKING_FLAG))) return;
-    return this.trackMany(
-      'entityChangeEvents',
-      rows.map((row) => ({ ...row, via: this.provenance.via }))
-    );
+    const logDetails = {
+      rows: rows.map(({ entityType, entityId, field }) => ({ entityType, entityId, field })),
+    };
+    try {
+      if (!(await isFlipt(ENTITY_CHANGE_TRACKING_FLAG))) return;
+      await this.trackMany(
+        'entityChangeEvents',
+        rows.map((row) => ({ ...row, via: this.provenance.via })),
+        { logDetails }
+      );
+    } catch (e) {
+      logToAxiom(
+        {
+          type: 'error',
+          name: 'Failed to track',
+          details: { table: 'entityChangeEvents', ...logDetails },
+          message: (e as Error).message,
+        },
+        'clickhouse'
+      );
+    }
   }
 
   // Chat moderation audit (docs/features/chat-dm-redesign.md). Deleting a message
@@ -1225,6 +1265,27 @@ export class Tracker {
     return this.track(
       'collectionAiReviewEvents',
       { ...values, applied: values.applied ? 1 : 0, createdAt: new Date() },
+      { skipActorMeta: true }
+    );
+  }
+
+  /** Civchan's hangs, refusals and the switches that steer her (tree-farm/auto-hang.service.ts). */
+  public treeFarmAutoHang(
+    rows: {
+      tick: string;
+      userId: number;
+      cosmeticId: number;
+      kind: 'hang' | 'refused' | 'toggle';
+      code: string;
+      treeId: number;
+      placementId: number;
+    }[]
+  ) {
+    if (!rows.length) return Promise.resolve();
+    const ts = new Date();
+    return this.trackMany(
+      'treeFarmAutoHangEvents',
+      rows.map((row) => ({ ...row, ts })),
       { skipActorMeta: true }
     );
   }

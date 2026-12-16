@@ -518,11 +518,18 @@ describe('syncEventHats -> engine', () => {
         'Image:102',
       ]);
       await db.pg.exec(`UPDATE "EventCosmeticPlacement" SET "endedAt" = now()`);
-      await syncOwnersEventHats([
-        { userId: OWNER, entityType: 'Image', entityId: 100 },
-        { userId: OWNER, entityType: 'Image', entityId: 101 },
-        { userId: OTHER, entityType: 'Image', entityId: 102 },
-      ]);
+      // syncOwnersEventHats takes no clock and reads the real date: pin it inside the event.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(LIVE);
+      try {
+        await syncOwnersEventHats([
+          { userId: OWNER, entityType: 'Image', entityId: 100 },
+          { userId: OWNER, entityType: 'Image', entityId: 101 },
+          { userId: OTHER, entityType: 'Image', entityId: 102 },
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
       expect(Object.fromEntries(hashes.get(keys.hats)!)).toEqual({});
       expect(log.slice(3).map((e) => e.v)).toEqual(['', '', '']);
     });

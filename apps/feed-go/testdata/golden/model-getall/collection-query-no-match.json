@@ -1,0 +1,75 @@
+{
+  "name": "collection-query-no-match",
+  "description": "A query beside a Public collection that no item matches: the page query answers no row, an empty page with no nextCursor.",
+  "now": "2026-06-15T12:00:00.000Z",
+  "config": {
+    "baseModelMetrics": true,
+    "modelImagesSlim": true,
+    "coverageNext": true,
+    "loadingOpenToAll": true,
+    "decorationEvents": [],
+    "serveInputQuery": true,
+    "serveInputCollectionQuery": true
+  },
+  "request": {
+    "input": "{\"json\":{\"collectionId\":41,\"sort\":\"Newest\",\"limit\":3,\"browsingLevel\":31,\"query\":\"zebra\"}}",
+    "headers": {
+      "host": "green.example.test"
+    },
+    "session": null
+  },
+  "redis": {
+    "system:blocked-browsing-tags": {
+      "raw": "[{\"id\":703,\"name\":\"BlockedName\"}]"
+    }
+  },
+  "sysRedis": {
+    "system:browsing-setting-addons": {
+      "raw": "[{\"type\":\"some\",\"nsfwLevels\":[4,8,16],\"disableMinor\":true,\"excludedTagIds\":[9911]},{\"type\":\"some\",\"nsfwLevels\":[1,2,4,8,16],\"disablePoi\":true,\"excludedTagIds\":[9901]}]"
+    }
+  },
+  "db": {
+    "modelPages": [
+      {
+        "cursor": null,
+        "bound": null,
+        "rows": [],
+        "nameQuery": "%zebra%",
+        "collection": {
+          "collectionId": 41,
+          "addedById": null,
+          "tagId": null
+        }
+      }
+    ],
+    "paidAccess": [],
+    "coverImages": [],
+    "tags": [],
+    "creators": [],
+    "collections": [
+      {
+        "id": 41,
+        "read": "Public",
+        "userId": 1002,
+        "contributors": []
+      }
+    ]
+  },
+  "expect": {
+    "envelope": {
+      "json": {
+        "items": [],
+        "nextCursor": null
+      },
+      "meta": {
+        "values": {
+          "nextCursor": [
+            "undefined"
+          ]
+        },
+        "v": 1
+      }
+    },
+    "writes": {}
+  }
+}

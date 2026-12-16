@@ -28,6 +28,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { useMemo } from 'react';
 import { NotFound } from '~/components/AppLayout/NotFound';
+import { resolveStorePageGate } from '~/components/Apps/resolveStorePageGate';
 import { appListingDescriptionToPlainText } from '~/components/Apps/appListingDescriptionText';
 import { AppListingDescription } from '~/components/Apps/AppListingDescription';
 import { openAppSettingsModal } from '~/components/Apps/AppSettingsModal';
@@ -149,7 +150,7 @@ export const getServerSideProps = createServerSideProps({
   // `slug: ab.blockId`), so reading `blockId` would usually produce the same
   // string — but it would answer the WRONG question. The destination
   // (`appListings.getAppDetail`) resolves BY LISTING, approved-only; a pending,
-  // rejected or never-approved app has a `blockId` and no listing, so a
+  // rejected or never-approved app has a `blockId` and no approved listing, so a
   // `blockId`-keyed redirect would bounce that owner to a store URL that refuses
   // to serve it instead of 404-ing here. Reading the listing row makes the
   // existence of an approved listing the actual precondition of the redirect —
@@ -163,8 +164,18 @@ export const getServerSideProps = createServerSideProps({
   // `app-listings-public-external` is enabled an external-only viewer would pass
   // the (now-widened) page gate and get a 302 carrying an on-site listing's slug.
   // See the block comment on `resolveLegacyAppRoute`.
-  resolver: async ({ ctx, features, session }) =>
-    resolveLegacyAppRoute({
+  //
+  // The store gate runs FIRST and on its own (`resolveStorePageGate`): a viewer without store
+  // access is sent to Request access (or sign-in) before the id is read, so that redirect is the
+  // same for every id, real or not. `resolveLegacyAppRoute` keeps its own store gate too.
+  resolver: async ({ ctx, features, session }) => {
+    const gate = resolveStorePageGate({
+      features,
+      user: session?.user,
+      resolvedUrl: ctx.resolvedUrl,
+    });
+    if (!('props' in gate)) return gate;
+    return resolveLegacyAppRoute({
       features,
       storeScope: await resolveStoreVisibilityScope({ user: session?.user }),
       appBlockId: ctx.params?.appBlockId,
@@ -178,7 +189,8 @@ export const getServerSideProps = createServerSideProps({
             getServerBrowsingLevel({ canViewNsfw: !!features?.canViewNsfw, user: session?.user })
           )
         ),
-    }),
+    });
+  },
 });
 
 function slotLabel(slotId?: string): string {

@@ -2,12 +2,12 @@ import type { ImageMetaProps } from '~/server/schema/image.schema';
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { createBlurHash } from '~/utils/blurhash';
 import { createImageElement } from '~/utils/image-utils';
-import { getMetadata } from '~/utils/metadata';
+import { dropOversizedComfy, getMetadata } from '~/utils/metadata';
 import { auditPostImageMeta } from '~/utils/metadata/audit';
 
 export const preprocessImage = async (file: File, options?: { allowAnimatedWebP?: boolean }) => {
   const img = await createImageElement(file);
-  const meta = await getMetadata(file);
+  const meta = dropOversizedComfy(await getMetadata(file));
 
   if (!options?.allowAnimatedWebP && file.type === 'image/webp' && (await isAnimatedWebP(file))) {
     throw new Error(

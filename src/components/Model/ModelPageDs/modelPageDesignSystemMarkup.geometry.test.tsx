@@ -53,7 +53,11 @@ vi.mock('~/server/utils/server-side-helpers', () => ({
 }));
 vi.mock('~/server/services/common.service', () => ({ hasEntityAccess: vi.fn() }));
 vi.mock('~/server/services/model-version.service', () => ({ getDefaultModelVersion: vi.fn() }));
-vi.mock('~/server/trpc/feed-go-ssr-prefetch', () => ({ prefetchImageInfiniteForSsr: vi.fn() }));
+vi.mock('~/server/trpc/feed-go-ssr-prefetch', () => ({
+  prefetchImageInfiniteForSsr: vi.fn(),
+  prefetchUserCreatorForSsr: vi.fn(),
+  prefetchHiddenPreferencesForSsr: vi.fn(),
+}));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => {
   const flags = () => ({
@@ -91,12 +95,8 @@ vi.mock('~/components/Tours/ToursProvider', async (importOriginal) => ({
 vi.mock('~/components/Ads/AdsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof AdsProviderModule>()),
   useAdsContext: () => ({
-    ready: false,
-    consent: false,
     adsEnabled: false,
     useDirectAds: false,
-    adEngine: 'none',
-    isMember: false,
   }),
 }));
 vi.mock('~/components/Signals/SignalsProvider', async (importOriginal) => ({
@@ -159,15 +159,12 @@ vi.mock('~/components/AssociatedModels/AssociatedModels', async (importOriginal)
   ...(await importOriginal<Record<string, unknown>>()),
   AssociatedModels: stub('associated'),
 }));
-vi.mock('~/components/Ads/AdUnit', async (importOriginal) => ({
+vi.mock('~/components/Ads/AdPlacements', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  AdUnitSide_1: stub('ad'),
-  AdUnitSide_2: stub('ad'),
-  AdUnitTop: stub('ad'),
-}));
-vi.mock('~/components/Ads/AdUnitOutstream', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  RenderAdUnitOutstream: stub('ad'),
+  AdSideTall: stub('ad'),
+  AdSideTallComOnly: stub('ad'),
+  AdSide: stub('ad'),
+  AdBanner: stub('ad'),
 }));
 vi.mock('~/components/AppBlocks/BlockSlot', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -274,6 +271,28 @@ async function renderPage({
   if (document.documentElement.getAttribute('data-mantine-color-scheme') !== scheme)
     throw new Error(`colour scheme did not stick at ${scheme}`);
   await parkPointer();
+  await descriptionClampSettled();
+}
+
+function showMoreButton() {
+  const button = [...region().querySelectorAll('button')].find(
+    (b) => b.textContent === 'Show More'
+  );
+  if (!button) throw new Error('the description is not collapsed behind "Show More"');
+  return button;
+}
+
+/** The description's clamp follows the sidebar through a ResizeObserver, so it lands frames after the sidebar does. */
+async function descriptionClampSettled() {
+  const top = () => showMoreButton().getBoundingClientRect().top;
+  let stable = 0;
+  for (let last = top(), frames = 0; stable < 5 && frames < 120; frames++) {
+    await nextLayout();
+    const now = top();
+    stable = now === last ? stable + 1 : 0;
+    last = now;
+  }
+  if (stable < 5) throw new Error('description clamp did not settle');
 }
 
 const SELECTOR = [
@@ -549,6 +568,24 @@ function bubbleLook(bubble: HTMLElement, target: HTMLElement) {
     radius: s.borderTopLeftRadius,
   };
 }
+
+describe('model page design-system markup: the collapsed description', () => {
+  test.each([true, false])('desktop, ds=%s: ends where the sidebar ends', async (ds) => {
+    await renderPage({ ds, scheme: 'light', viewport: DESKTOP });
+    const sidebar = region().querySelector('[class*="sidebarSection"], [class*="sidebarCol"]');
+    const sidebarEnd = sidebar?.lastElementChild?.getBoundingClientRect().bottom ?? 0;
+    // Tight enough that dropping the hook's room for the "Show More" control fails.
+    expect(Math.abs(showMoreButton().getBoundingClientRect().bottom - sidebarEnd)).toBeLessThan(12);
+  });
+
+  test('phone: keeps the fixed 460px collapse', async () => {
+    await renderPage({ ds: true, scheme: 'light', viewport: PHONE });
+    const content = showMoreButton()
+      .closest('.mantine-Spoiler-root')
+      ?.querySelector('.mantine-Spoiler-content');
+    expect(content?.getBoundingClientRect().height).toBe(460);
+  });
+});
 
 describe('model page design-system markup: tooltips', () => {
   test.each(['light', 'dark'] as const)(

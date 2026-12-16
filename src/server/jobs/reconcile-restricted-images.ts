@@ -4,6 +4,7 @@ import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { matureRestrictedBaseModels } from '~/shared/constants/basemodel.constants';
 import { bustCachesForPosts } from '~/server/services/post.service';
+import { queueRestrictedReviewForKnights } from '~/server/services/knights/sources';
 import {
   flagRestrictedImages,
   getRestrictedModelVersionIds,
@@ -48,10 +49,12 @@ export const reconcileRestrictedImages = createJob(
     const versions = await getRestrictedModelVersionIds(dbWrite);
 
     let flagged = 0;
+    const flaggedImageIds: number[] = [];
     for (const ids of chunk(versions, VERSIONS_PER_CHUNK)) {
       ctx.checkIfCanceled();
       const chunkResult = await flagRestrictedImages(dbWrite, { modelVersionIds: ids });
       flagged += chunkResult.flagged;
+      flaggedImageIds.push(...chunkResult.imageIds);
       // A newly restricted mature image would otherwise stay in a cached version showcase for a day.
       // Logged, not thrown: the flags are committed, so no later run selects these images again.
       if (chunkResult.postIds.length)
@@ -69,6 +72,8 @@ export const reconcileRestrictedImages = createJob(
         );
       await reindexRestrictedImages(chunkResult, 'reconcile-restricted-images');
     }
+    // Once per run: the arrivals limit is per call, so a per-chunk call would multiply it. The rest is left to the backlog mode.
+    await queueRestrictedReviewForKnights(flaggedImageIds);
 
     // Reported, never acted on. This is also the recovery query if a model owner
     // ever sets a version's base model to a restricted value and back: `baseModel`

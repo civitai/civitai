@@ -12,6 +12,7 @@ import { decodeRedisString } from '~/server/redis/buffer-decode';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { getActiveDevTunnel } from '~/server/services/blocks/dev-tunnel.service';
 import { boundedClusterCall as bounded } from '~/server/utils/cluster-window-count';
+import { REDACTED, redactSecrets } from '~/server/utils/redact-secret-shapes';
 
 /**
  * The errors an app's own code reported in its LIVE DEV PREVIEW, kept for App Assistant's
@@ -49,29 +50,8 @@ export const previewErrorReportSchema = z.object({
 });
 export type PreviewErrorReport = z.infer<typeof previewErrorReportSchema>;
 
-export const REDACTED = '[redacted]';
-
-/**
- * Removes what looks like a credential from text an app reported: JWTs, `Bearer <token>`,
- * `sk-`-style API keys, and the value of a token-like query parameter (`?token=`, `?dev=`, …).
- * Shape-based, so it also catches a credential the app was never meant to hold.
- */
-export function redactSecrets(text: string): string {
-  return (
-    text
-      // A JWT: three base64url segments, the first a JSON header (`eyJ`).
-      .replace(/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g, REDACTED)
-      // `Bearer <token>` in a header echoed into an error.
-      .replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED}`)
-      // `sk-…`, `sk_live_…`, `pk_test_…`, `rk-…` style API keys.
-      .replace(/\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}/g, REDACTED)
-      // A credential in a URL's query: the dev tunnel's own entry token travels as `?dev=`.
-      .replace(
-        /([?&](?:token|access_token|id_token|refresh_token|api_key|apikey|key|secret|password|dev|auth)=)[^&#\s"'<>]+/gi,
-        `$1${REDACTED}`
-      )
-  );
-}
+// One rule for credential-shaped text, shared with the build-failure excerpt.
+export { REDACTED, redactSecrets };
 
 const clip = (text: string, max: number) =>
   text.length <= max ? text : `${text.slice(0, max)}… (cut)`;

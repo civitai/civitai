@@ -1,4 +1,3 @@
-import { constants } from '~/server/common/constants';
 import {
   SERVICE_ATTACHMENT_MAX_FILES,
   SERVICE_FINAL_EXTENSIONS,
@@ -7,6 +6,7 @@ import {
   SERVICE_FINAL_MAX_FILES,
   SERVICE_FINAL_VIDEO_EXTENSIONS,
   SERVICE_FINAL_VIDEO_NOT_MP4_OR_WEBM,
+  SERVICE_FINAL_VIDEO_MAX_BYTES,
   SERVICE_FINAL_VIDEO_TOO_LARGE,
   SERVICE_PREVIEW_ANIMATED_MAX_BYTES,
   SERVICE_PREVIEW_MAX_BYTES,
@@ -109,8 +109,7 @@ export function uploadRefusal(
     return `.${extension || '(none)'} files can't be ${verb}. Use a .zip for anything else.`;
   if (file.size > SERVICE_FINAL_MAX_BYTES)
     return `That file is too large to be ${verb} (max 2 GB).`;
-  if (finalVideo && file.size > constants.mediaUpload.maxVideoFileSize)
-    return SERVICE_FINAL_VIDEO_TOO_LARGE;
+  if (finalVideo && file.size > SERVICE_FINAL_VIDEO_MAX_BYTES) return SERVICE_FINAL_VIDEO_TOO_LARGE;
   return null;
 }
 

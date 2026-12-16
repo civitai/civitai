@@ -112,6 +112,9 @@ export const cosmeticShopItemMeta = z.object({
   // Creator opt-in: buyers may pay with Blue Buzz (fully or partially). The
   // creator is paid blue for the blue-paid portion of each sale.
   acceptsBlueBuzz: z.boolean().optional(),
+  // A house event ornament sold under the daily Blue allowance: one a UTC day across every such
+  // listing, paid all in Blue at the listing's own price (`payWith: 'blue'`).
+  dailyBlue: z.boolean().optional(),
   // Creator Shop: who affirmed they hold the rights to sell this artwork, when,
   // and the exact wording they accepted. Re-recorded whenever the artwork is
   // replaced, so it always describes the art currently on the item. Absent on
@@ -194,6 +197,8 @@ export const upsertCosmeticInput = z
     // { url, animated?, type? }; NamePlate carries text styling. Free-form so
     // moderators can author types we haven't built UI for yet.
     data: z.record(z.string(), z.unknown()).optional(),
+    // On an update, `data` merges key by key; these keys are dropped.
+    unsetData: z.array(z.string()).max(50).optional(),
   })
   .refine((value) => value.id != null || (value.name && value.type && value.source), {
     message: 'name, type, and source are required when creating a new cosmetic',
@@ -277,8 +282,9 @@ export const purchaseCosmeticShopItemInput = z.object({
   viaShopUserId: z.number().optional(),
   // Buyer's payment choice for items that accept Blue Buzz: the domain color
   // only (default), or blue first with the remainder in the domain color.
-  // Rejected server-side if the item doesn't accept blue.
-  payWith: z.enum(['default', 'blue-first']).optional(),
+  // Rejected server-side if the item doesn't accept blue. 'blue' (all in Blue)
+  // is the event's daily mystery box, or an ornament listed with `meta.dailyBlue`.
+  payWith: z.enum(['default', 'blue-first', 'blue']).optional(),
   // One buying intent, so a retry or a double-click cannot be charged twice.
   // Only stickers can be bought more than once, which is what makes a second
   // charge for one intent reachable at all — every other type is still refused

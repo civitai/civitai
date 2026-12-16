@@ -388,18 +388,19 @@ function ReactionBadge({
     <Button
       radius="xs"
       variant={hasReacted ? 'light' : 'subtle'}
-      className={clsx(classes.reactionBadge, hasReacted && classes.hasReacted)}
+      className={clsx(classes.reactionBadge, 'overflow-visible', hasReacted && classes.hasReacted)}
       disabled={!canClick}
       pl={2}
       pr={3}
       color={color}
       size="compact-xs"
-      classNames={{ label: 'flex gap-1' }}
+      // An emoji font can draw past the line box, and Mantine's button and label are overflow:hidden.
+      classNames={{ label: 'flex gap-1 overflow-visible' }}
       aria-label={`${reaction} reaction`}
       {...buttonStyling?.(reaction, hasReacted)}
       {...buttonProps}
     >
-      <Text style={{ fontSize: '1.2em', lineHeight: 1.1 }}>
+      <Text className="inline-flex items-center" style={{ fontSize: '1.2em', lineHeight: 1 }}>
         {constants.availableReactions[reaction]}
       </Text>{' '}
       {!hideReactionCount && (

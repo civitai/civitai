@@ -14,6 +14,7 @@ import {
   USAGE_LIMITS_KEY,
   type UsageLimitConfig,
   type UsageLimitDef,
+  type UsageLimitDisplay,
   type UsageLimitFallback,
   type UsageLimitId,
   type UsageLimitResolution,
@@ -91,6 +92,11 @@ export function resetUsageLimitConfigCache() {
   lastFallbackSignature = '';
 }
 
+/** Tests only: serve `config` as freshly loaded, past the registry's bounds checks. */
+export function setUsageLimitConfigForTests(config: UsageLimitConfig) {
+  current = { config, loadedAt: Date.now() };
+}
+
 export type ResolvedUsageLimit = UsageLimitResolution & { def: UsageLimitDef; applies: boolean };
 
 /** The caller's limit for `id` under the current config. */
@@ -147,6 +153,23 @@ export async function resolveUsageLimitRules(
 export async function getDailyPostLimit(subject: UsageLimitSubject): Promise<number> {
   const resolved = await resolveUsageLimit('posts.daily', subject);
   return resolved.applies ? resolved.limit : Number.POSITIVE_INFINITY;
+}
+
+/** Where the entry appears on the Usage page, from the live config. */
+export async function resolveUsageLimitDisplay(id: string): Promise<UsageLimitDisplay> {
+  const config = await getUsageLimitConfig();
+  return config.get(id)?.display ?? getUsageLimitDef(id).display ?? 'shown';
+}
+
+/** The entry's limit for each membership tier at Creator Score 0, from the live config. */
+export async function resolveUsageLimitByTier(
+  id: UsageLimitId
+): Promise<Record<UsageLimitTier, number>> {
+  const config = await getUsageLimitConfig();
+  const values = config.get(id) ?? getUsageLimitDef(id);
+  return Object.fromEntries(
+    usageLimitTiers.map((tier) => [tier, resolveUsageLimitValues(values, { tier }).limit])
+  ) as Record<UsageLimitTier, number>;
 }
 
 export type UsageLimitTierEntry = {

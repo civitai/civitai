@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
+	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
@@ -186,6 +188,27 @@ func TestServeV1ModelsOnServesTheList(t *testing.T) {
 	}
 	if s.InFlight() != 0 {
 		t.Fatalf("serve slot not released: %d", s.InFlight())
+	}
+}
+
+// On a red board the list's file names follow the caller's region (Node's downloadNameVariesByRegion),
+// which the shared cache does not key on: the 200 is `private, no-store` there, and public elsewhere.
+func TestServeV1ModelsListOnRedBoardIsNotShared(t *testing.T) {
+	for _, tc := range []struct {
+		host, cc string
+	}{
+		{"red.example.test", "private, no-store"},
+		{"green.example.test", "public, s-maxage=300, stale-while-revalidate=150"},
+	} {
+		s, _, _ := serveV1Server(t, prometheus.NewRegistry(), true)
+		s.Hosts = browsing.HostColors{"green": {"green.example.test"}, "red": {"red.example.test"}}
+		r := v1Request("/api/v1/models?limit=2", nil)
+		r.Host = tc.host
+		w := httptest.NewRecorder()
+		s.ServeV1ModelsHTTP(w, r)
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != tc.cc {
+			t.Fatalf("%s: code=%d Cache-Control=%q, want 200 %q", tc.host, w.Code, w.Header().Get("Cache-Control"), tc.cc)
+		}
 	}
 }
 
@@ -554,7 +577,7 @@ func notFoundV1Server(t *testing.T, reg *prometheus.Registry, answerNotFound boo
 		Gallery: &feed.GalleryStore{Cache: cache, DB: db},
 		Addons:  (&feed.AddonSource{Sys: testkit.NewRedis()}).Addons,
 		Config: v1models.Config{
-			ImageLocation: "https://i.example", BaseURL: "https://s.example", ResponseCacheTTL: 180 * time.Second,
+			ImageLocation: "https://i.example", BaseURL: "https://s.example",
 			AnswerNotFound: answerNotFound,
 		},
 		Now: func() time.Time { return now },
@@ -629,19 +652,20 @@ func TestServeV1ModelsAnswersNotFound(t *testing.T) {
 		t.Errorf("with a session cookie: code=%d Vary=%q, want 404 and the credentialed Vary", w.Code, w.Header().Get("Vary"))
 	}
 
-	// Control: a fresh origin cache entry for the model is Node's 200 (fetchModelResponseCached reads
-	// it before any statement), never the 404, whatever the statement would find.
+	// A fresh entry under the old origin cache key changes nothing: it is not read (its only writer,
+	// the Node app's deleted `[id]` handler, is gone), so the statement's no-row is still the 404.
 	reg2 := prometheus.NewRegistry()
 	s2, up2, cache2 := notFoundV1Server(t, reg2, true)
-	cache2.SetString(v1models.KeyPublicModelResponse+":v2:42:31", jspack.Pack(jspack.Obj{
+	cache2.SetString("packed:caches:public-model-response:v2:42:31", jspack.Pack(jspack.Obj{
 		{K: "data", V: jspack.Obj{{K: "id", V: int64(42)}, {K: "name", V: "cached"}}},
 		{K: "cachedAt", V: float64(time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC).Add(-time.Minute).UnixMilli())},
 	}))
 	w = httptest.NewRecorder()
 	s2.ServeV1ModelsIDHTTP(w, v1Request("/api/v1/models/42", nil))
-	if w.Code != http.StatusOK || up2.count() != 0 ||
-		v1Count(t, reg2, EndpointV1ModelsID, "feed_go_requests_total", map[string]string{"outcome": "served_cached"}) != 1 {
-		t.Errorf("cached model: code=%d proxied=%d body=%s, want the cached 200", w.Code, up2.count(), w.Body.String())
+	if w.Code != http.StatusNotFound || up2.count() != 0 ||
+		v1Count(t, reg2, EndpointV1ModelsID, "feed_go_requests_total", map[string]string{"outcome": OutcomeNotFound}) != 1 ||
+		v1Count(t, reg2, EndpointV1ModelsID, "feed_go_requests_total", map[string]string{"outcome": "served_cached"}) != 0 {
+		t.Errorf("old cache entry: code=%d proxied=%d body=%s, want the 404, never the cached 200", w.Code, up2.count(), w.Body.String())
 	}
 
 	// The lag flag set: a recent write the replica may not show yet, handed to the app.
@@ -662,6 +686,83 @@ func TestServeV1ModelsAnswersNotFound(t *testing.T) {
 		v1Count(t, reg, EndpointV1ModelsID, "feed_go_fallback_total", map[string]string{"reason": "v1-models-not-found"}) != 1 ||
 		v1Count(t, reg, EndpointV1ModelsID, "feed_go_requests_total", map[string]string{"outcome": OutcomeNotFound}) != 0 {
 		t.Fatalf("switch off: code=%d proxied=%d, want a v1-models-not-found fallback", w.Code, up.count())
+	}
+}
+
+// FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED (with ANSWER_NOT_FOUND): a model the statement finds no row
+// for, its lag flag SET, is answered with Node's 404 (Node reads the replica without the flag), counted
+// not_found and not as a fallback; off, it is handed back as before. Red before the change: handed back
+// with the switch on too.
+func TestServeV1ModelsNotFoundLagFlagged(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		reg := prometheus.NewRegistry()
+		s, up, cache := notFoundV1Server(t, reg, true)
+		s.V1Models.Deps.Config.IDAnswerLagFlagged = on
+		cache.SetString("lag-helper:model:42", []byte("1"))
+		w := httptest.NewRecorder()
+		s.ServeV1ModelsIDHTTP(w, v1Request("/api/v1/models/42", nil))
+		if on {
+			if w.Code != http.StatusNotFound || w.Body.String() != `{"error":"No model with id 42"}` || up.count() != 0 ||
+				v1Count(t, reg, EndpointV1ModelsID, "feed_go_requests_total", map[string]string{"outcome": OutcomeNotFound}) != 1 {
+				t.Errorf("on: code=%d body=%s proxied=%d, want Node's 404 answered here", w.Code, w.Body.String(), up.count())
+			}
+			continue
+		}
+		if w.Code != http.StatusTeapot || up.count() != 1 ||
+			v1Count(t, reg, EndpointV1ModelsID, "feed_go_fallback_total", map[string]string{"reason": "v1-models-not-found"}) != 1 {
+			t.Errorf("off: code=%d proxied=%d, want a v1-models-not-found hand-back", w.Code, up.count())
+		}
+	}
+	// A lag flag this service cannot read is still handed back with the switch on (`lag-unread`).
+	reg0 := prometheus.NewRegistry()
+	s0, up0, _ := notFoundV1Server(t, reg0, true)
+	s0.V1Models.Deps.Config.IDAnswerLagFlagged = true
+	s0.V1Models.Deps.Sources.Packed = nil
+	var buf bytes.Buffer
+	s0.Events = &EventLog{Log: slog.New(slog.NewJSONHandler(&buf, nil)), FallbackPerMinute: 1000}
+	s0.ServeV1ModelsIDHTTP(httptest.NewRecorder(), v1Request("/api/v1/models/42", nil))
+	if up0.count() != 1 || !strings.Contains(buf.String(), `"reason":"v1-models-not-found","detail":"lag-unread"`) {
+		t.Errorf("flag unread: proxied=%d log=%s, want the lag-unread hand-back", up0.count(), buf.String())
+	}
+	// The switch without ANSWER_NOT_FOUND answers nothing.
+	reg := prometheus.NewRegistry()
+	s, up, cache := notFoundV1Server(t, reg, false)
+	s.V1Models.Deps.Config.IDAnswerLagFlagged = true
+	cache.SetString("lag-helper:model:42", []byte("1"))
+	s.ServeV1ModelsIDHTTP(httptest.NewRecorder(), v1Request("/api/v1/models/42", nil))
+	if up.count() != 1 {
+		t.Errorf("ANSWER_NOT_FOUND off: proxied=%d, want the hand-back", up.count())
+	}
+}
+
+// A `v1-models-not-found` hand-back logs why the 404 was not answered here, a fixed word (its detail):
+// `not-serving` with FEED_GO_V1_MODELS_ANSWER_NOT_FOUND off, `lag-flagged` with the model's lag flag set.
+// The reason and its count are unchanged. Red before the change: no detail was logged.
+func TestServeV1ModelsNotFoundDetail(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		on     bool
+		flag   bool
+		detail string
+	}{
+		{"switch off", false, false, "not-serving"},
+		{"lag flag set", true, true, "lag-flagged"},
+	} {
+		reg := prometheus.NewRegistry()
+		s, up, cache := notFoundV1Server(t, reg, c.on)
+		var buf bytes.Buffer
+		s.Events = &EventLog{Log: slog.New(slog.NewJSONHandler(&buf, nil)), FallbackPerMinute: 1000}
+		if c.flag {
+			cache.SetString("lag-helper:model:42", []byte("1"))
+		}
+		s.ServeV1ModelsIDHTTP(httptest.NewRecorder(), v1Request("/api/v1/models/42", nil))
+		if up.count() != 1 || v1Count(t, reg, EndpointV1ModelsID, "feed_go_fallback_total", map[string]string{"reason": "v1-models-not-found"}) != 1 {
+			t.Fatalf("%s: proxied=%d, want one v1-models-not-found hand-back", c.name, up.count())
+		}
+		want := `"reason":"v1-models-not-found","detail":"` + c.detail + `"`
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("%s: log %s, want %s", c.name, buf.String(), want)
+		}
 	}
 }
 
@@ -959,36 +1060,33 @@ func TestV1ModelsShadowComparesResponseHeaders(t *testing.T) {
 	settled("the uncompared sample", func() bool { return responseResult(t, reg, "uncompared") == 1 })
 }
 
-// `[id]` reads the origin cache as Node's handler does when serving (any entry within the TTL), and as
-// a sample when the request is one (an entry younger than NodeBuiltWindow is the one Node built for
-// the sample, so it is not read). Through the real compute.
-func TestComputeV1ModelsIDCacheWindowByMode(t *testing.T) {
+// `[id]` builds every request: the origin response cache (`packed:caches:public-model-response:*`)
+// is not read, a fresh entry there included (its only writer, the Node app's deleted `[id]` handler,
+// is gone; operator 2026-12-02, "Drop the read"). Public and sampled requests alike.
+func TestComputeV1ModelsIDNeverReadsTheOriginCache(t *testing.T) {
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
-	cache := testkit.NewRedis()
-	cache.SetString(v1models.KeyPublicModelResponse+":v2:42:31", jspack.Pack(jspack.Obj{
-		{K: "data", V: jspack.Obj{{K: "id", V: int64(42)}, {K: "name", V: "cached"}}},
+	s, cache, _ := trainingDataModelServer(t, now, false)
+	cache.SetString("packed:caches:public-model-response:v2:5001:31", jspack.Pack(jspack.Obj{
+		{K: "data", V: jspack.Obj{{K: "id", V: int64(5001)}, {K: "name", V: "cached"}}},
 		{K: "cachedAt", V: float64(now.Add(-time.Second).UnixMilli())},
 	}))
-	db := &testkit.DB{Routes: []testkit.Route{{Match: `as "cursorId"`, Rows: func([]any) (*testkit.Rows, error) {
-		return testkit.NewRows([]string{"id"}), nil
-	}}}}
-	packed := &hydrate.PackedReader{Redis: cache, Now: func() time.Time { return now }}
-	s := &Server{V1Models: &V1ModelsDeps{Deps: &v1models.Deps{
-		DB: db, Packed: packed, Sources: &hydrate.Sources{Packed: packed, Cache: cache, Replica: db},
-		Gallery: &feed.GalleryStore{Cache: cache, DB: db},
-		Addons:  (&feed.AddonSource{Sys: testkit.NewRedis()}).Addons,
-		Config:  v1models.Config{ImageLocation: "https://i.example", BaseURL: "https://s.example", ResponseCacheTTL: 180 * time.Second},
-		Now:     func() time.Time { return now },
-	}}}
 	ctx := context.Background()
-	c, err := s.computeV1ModelsID(ctx, v1Request("/api/v1/models/42", nil))
-	// The cached body, through the Training Data listing (no versions: none listed).
-	if err != nil || !c.cached || string(c.payload) != `{"id":42,"name":"cached","modelVersions":[]}` {
-		t.Fatalf("public request: %+v %v, want the cached entry", c, err)
-	}
-	c, err = s.computeV1ModelsID(ctx, v1Request("/api/v1/models/42", nil).WithContext(withSampled(ctx)))
-	if err != nil || c.cached || !c.notFound {
-		t.Fatalf("sample: %+v %v, want a build (no row: not found)", c, err)
+	for _, r := range []*http.Request{
+		v1Request("/api/v1/models/5001", nil),
+		v1Request("/api/v1/models/5001", nil).WithContext(withSampled(ctx)),
+	} {
+		c, err := s.computeV1ModelsID(r.Context(), r)
+		if err != nil {
+			t.Fatalf("compute: %v", err)
+		}
+		// Positive control: the build answered (the statement's model, its version's file).
+		if c.cached || !strings.Contains(string(c.payload), `"id":5001`) || !strings.Contains(string(c.payload), "a.safetensors") {
+			t.Fatalf("payload %s cached=%v, want the built model", c.payload, c.cached)
+		}
+		if strings.Contains(string(c.payload), `"cached"`) {
+			t.Fatalf("payload %s holds the cache entry", c.payload)
+		}
+		c.release()
 	}
 	r, err := SyntheticV1ModelsRequest(ctx, ShadowRequest{Path: "/api/v1/models/42"})
 	if err != nil || !isSampled(r.Context()) {
@@ -998,29 +1096,14 @@ func TestComputeV1ModelsIDCacheWindowByMode(t *testing.T) {
 
 // Go never serves a Training Data file by its own rules unless the Node app vouched for them. On a
 // public request the statement-hash header is a client's, so it is not read: the vouch is the rule
-// sets the Node builds now answering published (V1ModelsDeps.Rules), and only exactly this build's
+// set the Node app published (V1ModelsDeps.Rules), and only exactly this build's
 // lets the listing go on; none, another build's, or a client's header falls back
 // (`v1-models-training-data-drift`). A sample's header is Node's: with this build's hash the listing
-// goes on. Going on reads the replica (here one with no rows route: `v1-models-training-data-unread`).
+// goes on. Going on reads the replica (here one whose Training Data read fails:
+// `v1-models-training-data-unread`).
 func TestV1ModelsTrainingDataHashOnlyFromASample(t *testing.T) {
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
-	cache := testkit.NewRedis()
-	cache.SetString(v1models.KeyPublicModelResponse+":v2:42:31", jspack.Pack(jspack.Obj{
-		{K: "data", V: jspack.Obj{{K: "id", V: int64(42)}, {K: "modelVersions", V: []any{jspack.Obj{
-			{K: "id", V: int64(7)},
-			{K: "files", V: []any{jspack.Obj{{K: "id", V: int64(1)}, {K: "type", V: "Training Data"}}}},
-		}}}}},
-		{K: "cachedAt", V: float64(now.Add(-time.Minute).UnixMilli())},
-	}))
-	db := &testkit.DB{}
-	packed := &hydrate.PackedReader{Redis: cache, Now: func() time.Time { return now }}
-	s := &Server{V1Models: &V1ModelsDeps{Deps: &v1models.Deps{
-		DB: db, Packed: packed, Sources: &hydrate.Sources{Packed: packed, Cache: cache, Replica: db},
-		Gallery: &feed.GalleryStore{Cache: cache, DB: db},
-		Addons:  (&feed.AddonSource{Sys: testkit.NewRedis()}).Addons,
-		Config:  v1models.Config{ImageLocation: "https://i.example", BaseURL: "https://s.example", ResponseCacheTTL: 180 * time.Second},
-		Now:     func() time.Time { return now },
-	}}}
+	s, _, _ := trainingDataModelServer(t, now, true)
 	ctx := context.Background()
 	hash := map[string]string{v1models.TrainingDataSQLHeader: v1models.TrainingDataSQLHash}
 	this := map[string]string{v1models.TrainingDataSQLHash: "1"}
@@ -1044,11 +1127,11 @@ func TestV1ModelsTrainingDataHashOnlyFromASample(t *testing.T) {
 			live.SetHash(v1models.KeyTrainingDataRulesLive, c.live)
 		}
 		s.V1Models.Rules = &v1models.TrainingDataRules{Redis: live}
-		r := v1Request("/api/v1/models/42", c.headers)
+		r := v1Request("/api/v1/models/5001", c.headers)
 		if c.sampled {
 			r = r.WithContext(withSampled(ctx))
 		}
-		_, err := s.computeV1ModelsID(ctx, r)
+		_, err := s.computeV1ModelsID(r.Context(), r)
 		if got := fallback.Reason(err); got != c.reason {
 			t.Errorf("%s: %q (%v), want %q", c.name, got, err, c.reason)
 		}
@@ -1061,39 +1144,25 @@ func TestV1ModelsTrainingDataHashOnlyFromASample(t *testing.T) {
 // decides the second (here another build's starts a rollout: the second falls back as drift).
 func TestV1ModelsTrainingDataRulesReadPerRequestThatNeedsThem(t *testing.T) {
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
-	cache := testkit.NewRedis()
-	entry := func(id int64, fileType string) []byte {
-		return jspack.Pack(jspack.Obj{
-			{K: "data", V: jspack.Obj{{K: "id", V: id}, {K: "modelVersions", V: []any{jspack.Obj{
-				{K: "id", V: int64(7)},
-				{K: "files", V: []any{jspack.Obj{{K: "id", V: int64(1)}, {K: "type", V: fileType}}}},
-			}}}}},
-			{K: "cachedAt", V: float64(now.Add(-time.Minute).UnixMilli())},
-		})
-	}
-	cache.SetString(v1models.KeyPublicModelResponse+":v2:42:31", entry(42, "Training Data"))
-	cache.SetString(v1models.KeyPublicModelResponse+":v2:43:31", entry(43, "Model"))
-	db := &testkit.DB{}
-	packed := &hydrate.PackedReader{Redis: cache, Now: func() time.Time { return now }}
 	live := testkit.NewRedis()
 	live.SetHash(v1models.KeyTrainingDataRulesLive, map[string]string{v1models.TrainingDataSQLHash: "1"})
-	s := &Server{V1Models: &V1ModelsDeps{Deps: &v1models.Deps{
-		DB: db, Packed: packed, Sources: &hydrate.Sources{Packed: packed, Cache: cache, Replica: db},
-		Gallery: &feed.GalleryStore{Cache: cache, DB: db},
-		Addons:  (&feed.AddonSource{Sys: testkit.NewRedis()}).Addons,
-		Config:  v1models.Config{ImageLocation: "https://i.example", BaseURL: "https://s.example", ResponseCacheTTL: 180 * time.Second},
-		Now:     func() time.Time { return now },
-	}, Rules: &v1models.TrainingDataRules{Redis: live}}}
+	rules := &v1models.TrainingDataRules{Redis: live}
+	plain, _, _ := trainingDataModelServer(t, now, false)
+	plain.V1Models.Rules = rules
+	withTD, _, _ := trainingDataModelServer(t, now, true)
+	withTD.V1Models.Rules = rules
 	ctx := context.Background()
 
-	if _, err := s.computeV1ModelsID(ctx, v1Request("/api/v1/models/43", nil)); err != nil {
+	if c, err := plain.computeV1ModelsID(ctx, v1Request("/api/v1/models/5001", nil)); err != nil {
 		t.Fatalf("no Training Data file: %v", err)
+	} else {
+		c.release()
 	}
 	if live.Calls != 0 {
 		t.Fatalf("no Training Data file: %d reads of the published rules, want 0", live.Calls)
 	}
-	// Vouched: the listing goes on to the replica (no rows route here).
-	_, err := s.computeV1ModelsID(ctx, v1Request("/api/v1/models/42", nil))
+	// Vouched: the listing goes on to the replica (whose Training Data read fails here).
+	_, err := withTD.computeV1ModelsID(ctx, v1Request("/api/v1/models/5001", nil))
 	if got := fallback.Reason(err); got != "v1-models-training-data-unread" || live.Calls != 1 {
 		t.Fatalf("first Training Data request: %q after %d reads, want %q after 1", got, live.Calls, "v1-models-training-data-unread")
 	}
@@ -1101,27 +1170,32 @@ func TestV1ModelsTrainingDataRulesReadPerRequestThatNeedsThem(t *testing.T) {
 		v1models.TrainingDataSQLHash: "1",
 		"0000000000000000000000000000000000000000000000000000000000000000;rules=2": "1",
 	})
-	_, err = s.computeV1ModelsID(ctx, v1Request("/api/v1/models/42", nil))
+	_, err = withTD.computeV1ModelsID(ctx, v1Request("/api/v1/models/5001", nil))
 	if got := fallback.Reason(err); got != "v1-models-training-data-drift" || live.Calls != 2 {
 		t.Fatalf("second Training Data request: %q after %d reads, want %q after 2", got, live.Calls, "v1-models-training-data-drift")
 	}
 	// A sample is vouched for by its own header: the published rules are not read.
-	r := v1Request("/api/v1/models/42", map[string]string{v1models.TrainingDataSQLHeader: v1models.TrainingDataSQLHash})
-	_, err = s.computeV1ModelsID(ctx, r.WithContext(withSampled(ctx)))
+	r := v1Request("/api/v1/models/5001", map[string]string{v1models.TrainingDataSQLHeader: v1models.TrainingDataSQLHash})
+	_, err = withTD.computeV1ModelsID(ctx, r.WithContext(withSampled(ctx)))
 	if got := fallback.Reason(err); got != "v1-models-training-data-unread" || live.Calls != 2 {
 		t.Fatalf("sample: %q after %d reads, want %q after 2", got, live.Calls, "v1-models-training-data-unread")
 	}
 }
 
-// The list route is vouched for as `[id]` is: on a public request the published rule sets
-// (V1ModelsDeps.Rules) decide a page with a Training Data candidate, so only exactly this build's
-// lets the listing go on to the replica (`v1-models-training-data-unread`: its rows route fails
-// here); none, or another build's, falls back before the read (`v1-models-training-data-drift`).
-// One model, one version with a Training Data file: the cases differ only in the live hash.
-func TestV1ModelsListTrainingDataVouchedByPublishedRules(t *testing.T) {
-	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+// trainingDataModelServer is a compute world of one public model (5001) with one Published version
+// (6001), every cache it reads filled, and a model file; with trainingData, a Training Data file too.
+// The statement answers that model whatever ids it binds; the Training Data read (`AS restricted`)
+// fails and records the candidates it bound (reads). The list route and `[id]` both build over it.
+func trainingDataModelServer(t *testing.T, now time.Time, trainingData bool) (*Server, *testkit.Redis, *[][]int) {
+	t.Helper()
 	at := now.Add(-time.Minute)
 	cache := testkit.NewRedis()
+	files := []any{jspack.Obj{{K: "id", V: int64(7001)}, {K: "name", V: "a.safetensors"}, {K: "type", V: "Model"}, {K: "visibility", V: "Public"},
+		{K: "modelVersionId", V: int64(6001)}, {K: "hashes", V: []any{}}, {K: "metadata", V: jspack.Obj{{K: "format", V: "SafeTensor"}}}}}
+	if trainingData {
+		files = append(files, jspack.Obj{{K: "id", V: int64(7002)}, {K: "name", V: "d.zip"}, {K: "type", V: "Training Data"}, {K: "visibility", V: "Public"},
+			{K: "modelVersionId", V: int64(6001)}, {K: "hashes", V: []any{}}, {K: "metadata", V: jspack.Obj{}}})
+	}
 	for k, v := range map[string]jspack.Obj{
 		v1models.KeyDataForModel + ":5001": {{K: "modelId", V: int64(5001)}, {K: "hashes", V: []any{}}, {K: "tags", V: []any{}}, {K: "versions", V: []any{jspack.Obj{
 			{K: "id", V: int64(6001)}, {K: "index", V: int64(0)}, {K: "name", V: "v1"}, {K: "earlyAccessTimeFrame", V: int64(0)},
@@ -1136,12 +1210,7 @@ func TestV1ModelsListTrainingDataVouchedByPublishedRules(t *testing.T) {
 		hydrate.KeyVersionImages + ":6001": {{K: "modelVersionId", V: int64(6001)}, {K: "images", V: []any{jspack.Obj{
 			{K: "id", V: int64(8001)}, {K: "url", V: "u1"}, {K: "nsfwLevel", V: int64(1)}, {K: "type", V: "image"}, {K: "poi", V: false}, {K: "minor", V: false},
 		}}}, {K: "cachedAt", V: at}},
-		v1models.KeyFilesForVersion + ":6001": {{K: "modelVersionId", V: int64(6001)}, {K: "files", V: []any{
-			jspack.Obj{{K: "id", V: int64(7001)}, {K: "name", V: "a.safetensors"}, {K: "type", V: "Model"}, {K: "visibility", V: "Public"},
-				{K: "modelVersionId", V: int64(6001)}, {K: "hashes", V: []any{}}, {K: "metadata", V: jspack.Obj{{K: "format", V: "SafeTensor"}}}},
-			jspack.Obj{{K: "id", V: int64(7002)}, {K: "name", V: "d.zip"}, {K: "type", V: "Training Data"}, {K: "visibility", V: "Public"},
-				{K: "modelVersionId", V: int64(6001)}, {K: "hashes", V: []any{}}, {K: "metadata", V: jspack.Obj{}}},
-		}}, {K: "cachedAt", V: at}},
+		v1models.KeyFilesForVersion + ":6001": {{K: "modelVersionId", V: int64(6001)}, {K: "files", V: files}, {K: "cachedAt", V: at}},
 		// The default addons exclude tags at every level, so the image's tag ids are read.
 		hydrate.KeyTagIDs + ":8001":         {{K: "imageId", V: int64(8001)}, {K: "tags", V: []any{int64(1)}}, {K: "cachedAt", V: at}},
 		v1models.KeyMetricPrivacy + ":1001": {{K: "hideModelBuzz", V: false}, {K: "hideModelDownloads", V: false}, {K: "hideModelGenerations", V: false}},
@@ -1154,7 +1223,7 @@ func TestV1ModelsListTrainingDataVouchedByPublishedRules(t *testing.T) {
 	none := func(cols ...string) func([]any) (*testkit.Rows, error) {
 		return func([]any) (*testkit.Rows, error) { return rows(cols), nil }
 	}
-	var reads [][]int // the candidates each Training Data read bound
+	reads := &[][]int{} // the candidates each Training Data read bound
 	db := &testkit.DB{Routes: []testkit.Route{
 		{Match: `as "cursorId"`, Rows: func([]any) (*testkit.Rows, error) {
 			return rows([]string{"id", "name", "allowCommercialUse", "type", "nsfwLevel", "status", "availability", "userId", "cursorId", "meta", "minor", "sfwOnly"},
@@ -1167,7 +1236,7 @@ func TestV1ModelsListTrainingDataVouchedByPublishedRules(t *testing.T) {
 		{Match: `FROM "ModelMetric" WHERE`, Rows: none("modelId", "downloadCount", "thumbsUpCount", "thumbsDownCount", "commentCount", "tippedAmountCount")},
 		{Match: `AS restricted`, Rows: func(args []any) (*testkit.Rows, error) {
 			ids, _ := args[0].([]int)
-			reads = append(reads, ids)
+			*reads = append(*reads, ids)
 			return nil, errors.New("no Training Data rows here")
 		}},
 	}}
@@ -1176,9 +1245,20 @@ func TestV1ModelsListTrainingDataVouchedByPublishedRules(t *testing.T) {
 		DB: db, Packed: packed, Sources: &hydrate.Sources{Packed: packed, Cache: cache, Replica: db},
 		Gallery: &feed.GalleryStore{Cache: cache, DB: db},
 		Addons:  (&feed.AddonSource{Sys: testkit.NewRedis()}).Addons,
-		Config:  v1models.Config{ImageLocation: "https://i.example", BaseURL: "https://s.example", ResponseCacheTTL: 180 * time.Second},
+		Config:  v1models.Config{ImageLocation: "https://i.example", BaseURL: "https://s.example"},
 		Now:     func() time.Time { return now },
 	}}}
+	return s, cache, reads
+}
+
+// The list route is vouched for as `[id]` is: on a public request the published rule sets
+// (V1ModelsDeps.Rules) decide a page with a Training Data candidate, so only exactly this build's
+// lets the listing go on to the replica (`v1-models-training-data-unread`: its rows route fails
+// here); none, or another build's, falls back before the read (`v1-models-training-data-drift`).
+// One model, one version with a Training Data file: the cases differ only in the live hash.
+func TestV1ModelsListTrainingDataVouchedByPublishedRules(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	s, _, readsP := trainingDataModelServer(t, now, true)
 	ctx := context.Background()
 	for _, c := range []struct {
 		name   string
@@ -1195,8 +1275,9 @@ func TestV1ModelsListTrainingDataVouchedByPublishedRules(t *testing.T) {
 			live.SetHash(v1models.KeyTrainingDataRulesLive, c.live)
 		}
 		s.V1Models.Rules = &v1models.TrainingDataRules{Redis: live}
-		reads = nil
+		*readsP = nil
 		_, err := s.computeV1Models(ctx, v1Request("/api/v1/models?limit=2", nil))
+		reads := *readsP
 		if got := fallback.Reason(err); got != c.reason {
 			t.Errorf("%s: %q (%v), want %q", c.name, got, err, c.reason)
 		}

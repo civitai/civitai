@@ -160,6 +160,9 @@ query resolves. The field's largest group, model detail, had a different cause
 
 ## P0 — Global adhesive footer: tried, then REVERTED
 
+Now desktop `FooterAd` (inside `AppFooter`) and phone `AdhesiveAd`; on .com both are Sparteo's
+`civ-p-sticky-footer` box, and neither reserves space on .com.
+
 Hypothesis was that the in-flow (`relative`) footer expanding 0→~90px when the ad
 fills squeezed the content and shifted it, so `<AdhesiveAd preserveLayout />`
 would reserve the space. **Reverted** — it doesn't hold here: the page **does not

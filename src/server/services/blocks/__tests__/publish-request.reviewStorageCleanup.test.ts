@@ -4,6 +4,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import type { DocStore, DocStoreMaintenance } from '~/server/services/apps/doc-store';
 import type * as RuntimeMetrics from '~/server/metrics/app-block-runtime.metrics';
 import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import { VERIFIED_REVIEW_BUILD } from './review-build-gate.fixture';
 // Publish paths here run as a developer who accepted the App Developer Terms; a test that needs the
 // refusal overrides the stub.
 vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
@@ -217,6 +218,7 @@ function pending(slug: string, extra: Partial<Req> = {}): Req {
     submittedByUserId: SUBMITTER,
     appBlockId: 'apb_existing',
     deployState: null,
+    ...VERIFIED_REVIEW_BUILD,
     ...extra,
   };
   h.requests.set(r.id, r);

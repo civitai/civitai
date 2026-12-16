@@ -79,6 +79,7 @@ function gateCall() {
 
 async function submitModel(metadata: Record<string, unknown>) {
   return validateContestCollectionEntry({
+    impersonatedBy: null,
     collectionId: COLLECTION_ID,
     userId: USER_ID,
     modelIds: [MODEL_ID],

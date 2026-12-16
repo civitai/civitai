@@ -687,7 +687,7 @@ async function writeOrDelete(
 }
 
 /** `sandbox__read_file`'s text, only when it is the whole file. */
-function exactTextOf(answer: string): string | null {
+export function exactTextOf(answer: string): string | null {
   try {
     const read = JSON.parse(answer) as { content?: unknown; size?: unknown; truncated?: unknown };
     if (typeof read.content !== 'string' || read.truncated === true) return null;

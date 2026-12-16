@@ -215,11 +215,11 @@ var (
 	r3 = note("urn:apps.civitai.com:todo-app/notes/r3", "k3", 13)
 )
 
-// readWithin is a read that waits at most d.
-func readWithin(m *Manager, token string, d time.Duration) ([]registry.Entity, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), d)
+// readWithin is tok-a's read that waits at most 2s.
+func readWithin(m *Manager) ([]registry.Entity, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	return m.ReadAt(ctx, token, schemaA, 0)
+	return m.ReadAt(ctx, "tok-a", schemaA, 0)
 }
 
 // liveA opens tok-a's stream at cursorC0 holding r1 and r2, its cursors known to the origin.
@@ -289,7 +289,7 @@ func TestAResumedStreamDeliversTheMissedDeleteBeforeItIsRead(t *testing.T) {
 	}
 	done := make(chan answer, 1)
 	go func() {
-		ents, err := readWithin(r.m, "tok-a", 2*time.Second)
+		ents, err := readWithin(r.m)
 		done <- answer{ents, err}
 	}()
 	eventually(t, "the resume", func() bool { return len(r.o.resumed()) == 1 })
@@ -378,7 +378,7 @@ func TestACursorRefusedBeforeTheSyncStartsOver(t *testing.T) {
 	r.restart()
 	r.o.records["tok-a"] = []registry.Entity{r3}
 	done := make(chan []registry.Entity, 1)
-	go func() { got, _ := readWithin(r.m, "tok-a", 2*time.Second); done <- got }()
+	go func() { got, _ := readWithin(r.m); done <- got }()
 	eventually(t, "the resume", func() bool { return len(r.o.resumed()) == 1 })
 	r.o.last(t, "tok-a").push(t, step{err: &registry.Error{Code: registry.CursorExpired}})
 	if got := <-done; urns(got) != r3.URN {
@@ -464,7 +464,7 @@ func TestAResumedStreamIsRecheckedFromTheHubsLastCheck(t *testing.T) {
 	// The cached exchange was checked 1m50s ago.
 	checked = r.c.now().Add(-110 * time.Second)
 	done := make(chan error, 1)
-	go func() { _, err := readWithin(r.m, "tok-a", 2*time.Second); done <- err }()
+	go func() { _, err := readWithin(r.m); done <- err }()
 	eventually(t, "the resume", func() bool { return len(r.o.resumed()) == 1 })
 	st := r.o.last(t, "tok-a")
 	st.push(t, step{ev: registry.Event{Type: registry.Progress, Cursor: cursorC0, Meta: json.RawMessage(`{"sync":"done"}`)}})
@@ -550,6 +550,54 @@ func TestWhatAStreamsEndDoesToItsSnapshot(t *testing.T) {
 		t.Fatal("no error")
 	}
 	eventually(t, "the drop", func() bool { _, _, ok := rc.snaps.of(); return !ok })
+}
+
+// 🔴 READ-HOOKED: the adapter ends a read-hooked collection's stream `read_hooked`. Its saved snapshot
+// is dropped, a read meeting the end (or its cooldown) answers the reason and none of the records, and
+// a stream resumed from a snapshot saved before a hook was approved serves nothing from it either.
+func TestAReadHookedEndDropsTheCacheAndServesNothing(t *testing.T) {
+	readHooked := func(err error) bool {
+		var ended *EndedError
+		return errors.As(err, &ended) && ended.Reason == "read_hooked"
+	}
+	end := registry.Event{Type: registry.End, Meta: json.RawMessage(`{"reason":"read_hooked"}`)}
+
+	// A live stream, saved, then ended.
+	r := newCacheRig(t, Options{})
+	st := r.liveA()
+	r.m.Sweep()
+	if _, _, ok := r.snaps.of(); !ok {
+		t.Fatal("not saved")
+	}
+	st.push(t, step{ev: end})
+	eventually(t, "the drop", func() bool { _, _, ok := r.snaps.of(); return !ok })
+	if got, err := read(t, r.m, "tok-a", schemaA); !readHooked(err) || len(got) != 0 {
+		t.Fatalf("🔴 after the end: %q %v, want read_hooked and nothing", urns(got), err)
+	}
+
+	// A snapshot saved before the hook, resumed: the end arrives before the sync, nothing is served.
+	rb := newCacheRig(t, Options{})
+	rb.liveA()
+	rb.restart()
+	if _, _, ok := rb.snaps.of(); !ok {
+		t.Fatal("not saved at shutdown")
+	}
+	type answer struct {
+		ents []registry.Entity
+		err  error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		ents, err := readWithin(rb.m)
+		done <- answer{ents, err}
+	}()
+	eventually(t, "the resume", func() bool { return len(rb.o.resumed()) == 1 })
+	rb.o.last(t, "tok-a").push(t, step{ev: end})
+	a := <-done
+	if !readHooked(a.err) || len(a.ents) != 0 {
+		t.Fatalf("🔴 a resumed snapshot was served past a read_hooked end: %q %v", urns(a.ents), a.err)
+	}
+	eventually(t, "the drop", func() bool { _, _, ok := rb.snaps.of(); return !ok })
 }
 
 // A stream reopened for a floor is a fresh snapshot, never a resume.

@@ -4,9 +4,11 @@ vi.mock('~/server/utils/created-image-media-probe', () => ({
   probeCreatedImageMedia: vi.fn(async () => 'present'),
 }));
 
+import { KEPT_HIDE_MARKER } from '@civitai/shared/kept-hide-marker';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { imageSchema } from '~/server/schema/image.schema';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { profilePictureSchema } from '~/server/schema/user.schema';
 import {
   createEntityImages,
@@ -19,6 +21,7 @@ import {
   stripBlockProvenanceMetadata,
 } from '~/shared/utils/block-provenance-metadata';
 
+// Who sees which block metadata: docs/features/image-rating.md, "Who can see it".
 const KEY = '3f6c2b91-0d84-4a15-9e70-c2b8a4d15e33';
 const SERVER_APP_ID = 'verified-app-77';
 
@@ -215,6 +218,37 @@ describe('createImage', () => {
     expect(createdMetadata()).toEqual(UNRELATED);
   });
 
+  it('drops a client stored-object reading, which the listing attach gate trusts', async () => {
+    const forged = { storedAnimated: false, storedEtag: 'forged-tag' };
+    const parsed = imageSchema.parse({ url: KEY, metadata: { size: 1, ...forged } });
+    expect(parsed.metadata).toEqual({ size: 1 });
+
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, ...forged },
+    } as never);
+    expect(createdMetadata()).toEqual(UNRELATED);
+  });
+
+  it('writes the stored-object reading only from storedObjectReading', async () => {
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, storedAnimated: false },
+      storedObjectReading: { etag: '"measured-tag"', animated: true },
+    } as never);
+    expect(createdMetadata()).toEqual({
+      ...UNRELATED,
+      storedEtag: 'measured-tag',
+      storedAnimated: true,
+    });
+  });
+
   it('drops a client account-deletion prior state, which an account restore writes back', async () => {
     const forged = {
       accountDeletionPriorIngestion: 'Scanned',
@@ -234,6 +268,55 @@ describe('createImage', () => {
       metadata: { ...CLIENT_METADATA, ...forged },
     } as never);
     expect(createdMetadata()).toEqual(UNRELATED);
+  });
+
+  it('drops a client song csam-hold marker, which a release reads', async () => {
+    const forged = { csamHold: { lyrics: 5, prior: 'minor' } };
+    const parsed = imageSchema.parse({ url: KEY, metadata: { size: 1, ...forged } });
+    expect(parsed.metadata).toEqual({ size: 1 });
+
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, ...forged },
+    } as never);
+    expect(createdMetadata()).toEqual(UNRELATED);
+  });
+
+  it('drops a client kept-hide marker from the schema, a single create and both bulk writers', async () => {
+    const forged = { [KEPT_HIDE_MARKER]: 'client-hide' };
+    const parsed = imageSchema.parse({ url: KEY, metadata: { size: 1, ...forged } });
+    expect(parsed.metadata).toEqual({ size: 1 });
+
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, ...forged },
+    } as never);
+    expect(createdMetadata()).toEqual(UNRELATED);
+
+    const images = [{ url: KEY, type: 'image', metadata: { ...CLIENT_METADATA, ...forged } }];
+    await createEntityImages({ images: images as never, userId: 1 });
+    await updateEntityImages({
+      entityId: 5,
+      entityType: 'Bounty',
+      images: images as never,
+      userId: 1,
+    });
+    const bulkRows = dbMock.dbWrite.image.createMany.mock.calls.flatMap(
+      ([arg]) => arg.data as { metadata: unknown }[]
+    );
+    expect(bulkRows.map((r) => r.metadata)).toEqual([UNRELATED, UNRELATED]);
+  });
+
+  it("keeps a song's csam-hold marker from a non-moderator reader and gives it to a moderator", () => {
+    const song = { metadata: { duration: 3, csamHold: { cover: 9, prior: 'minor' } } };
+    expect(imageForViewer(song, false).metadata).toEqual({ duration: 3 });
+    expect(imageForViewer(song, true).metadata).toEqual(song.metadata);
   });
 
   it('leaves metadata absent when neither is given', async () => {

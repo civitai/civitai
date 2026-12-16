@@ -181,6 +181,7 @@ export const BM = {
   url: 'https://...',
   notice: 'Optional legal notice text',
   poweredBy: 'Optional powered by text',
+  usageTerms: ['Using X means you agree to the ', { text: 'X License', href: '/content/licenses/x' }, '.'], // Optional; relative hrefs. See fiboUsageTerms
 },
 ```
 
@@ -313,6 +314,8 @@ export const BM = {
   },
 },
 ```
+
+**Default model coverage**: the default version (here, or a graph's own `defaultModelId`) needs an `EcosystemCheckpoints` row unless it is `ExternalGeneration`; see "A generator default must not depend on its model's licence" in `.claude/skills/add-generation-support/SKILL.md`.
 
 **Note**: Generation parameters like sampler, steps, CFG, and resolution are configured in the graph's field defs and `src/shared/generation/config/workflows.ts`, not in ecosystem settings.
 

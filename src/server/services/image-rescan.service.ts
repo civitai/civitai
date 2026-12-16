@@ -29,5 +29,5 @@ export async function rescanImageById({ id, csamReview }: GetByIdInput & { csamR
       AND NOT ${blockKeptByBanSql('Image')}
       AND NOT ${graceBlockedSql}
   `;
-  return ingestImageById({ id });
+  return ingestImageById({ id, operatorInitiated: true });
 }

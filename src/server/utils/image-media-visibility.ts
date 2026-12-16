@@ -9,10 +9,15 @@ import {
   requestVerifiedCrawler,
 } from '~/server/utils/browsing-level';
 import { storedSourceImageIds } from '~/server/utils/source-image-ids';
-import { ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
-import { imageVisibilityConditions } from '~/server/services/image-visibility.service';
+import { imageForViewer } from '~/shared/utils/image-blocked';
+import {
+  assertImageVisibleToViewer,
+  canSeeSongs,
+  imageVisibilityConditions,
+} from '~/server/services/image-visibility.service';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
+import { throwNotFoundError } from '~/server/utils/errorHandling';
 import {
   credentialViews,
   isSessionOrFullUserKey,
@@ -36,6 +41,10 @@ export type MediaCredentialViewer = Pick<Context, 'user' | 'features' | 'req'> &
 /** A moderator on a session or a full-access key: the one viewer a block leaves the media to. */
 export const actsAsModerator = (ctx: Pick<Context, 'user'> & Credential) =>
   credentialViews(ctx).asModerator;
+
+/** The viewer as a visibility or block-list check takes it: the moderator view from the credential. */
+export const credentialViewer = (ctx: Pick<Context, 'user'> & Credential) =>
+  ctx.user && { id: ctx.user.id, isModerator: actsAsModerator(ctx) };
 
 /**
  * Whether a single-image response may carry the media: the request's domain cap on the image's own
@@ -82,8 +91,8 @@ export function withoutMedia<T extends { url: string | null; metadata?: unknown 
 
 /**
  * The owner's view of their image when its block refuses them the media (`ownerMediaAllowed`):
- * the row and its block notice (`ingestion`, and `blockedFor` only when the owner may see it,
- * `ownerVisibleBlockedFor`), with no media, blur hash or media references in its generation meta.
+ * the row as `imageForViewer` gives it to a non-moderator, with no media, blur hash or media
+ * references in its generation meta.
  */
 export function ownerBlockedNotice<
   T extends {
@@ -98,10 +107,9 @@ export function ownerBlockedNotice<
     image.meta && typeof image.meta === 'object' ? withoutMediaReferences(image.meta) : image.meta
   ) as T['meta'];
   return {
-    ...withoutMedia(image),
+    ...withoutMedia(imageForViewer(image, false)),
     hash: null,
     meta,
-    ...('blockedFor' in image && { blockedFor: ownerVisibleBlockedFor(image.blockedFor) }),
   } as Omit<T, 'url' | 'hash'> & { url: null; hash: null };
 }
 
@@ -139,7 +147,9 @@ export type MediaViewer = Pick<Context, 'user' | 'features' | 'req'> &
 
 /**
  * `canViewImageMedia` with the post-collection manager exemption `getImageHandler` grants, for an
- * image fetched by id. The collection lookup only runs when it could change the answer.
+ * image fetched by id. The collection lookup only runs when it could change the answer. It does not
+ * read what the CSAM review withholds from moderators: a caller's row must come through
+ * `imageVisibilityConditions`, which does (pinned in `image-media-gate-callers.test.ts`).
  */
 export async function viewerCanSeeImageMedia(
   ctx: MediaViewer,
@@ -175,6 +185,70 @@ export async function viewerCanSeeImageMedia(
       })));
   if (canSee) keepCrawlerAnswerOutOfEdgeCache(ctx);
   return canSee;
+}
+
+/**
+ * NOT_FOUND unless the viewer may open the image and see its media: the image page's rule
+ * (published, scanned, not blocked, not hidden from them) plus the domain's rating cap. For any
+ * action that puts something on someone else's image (a sticker, an auto-track, a remix gallery
+ * submission), called before anything else so a hidden image answers as a missing one.
+ */
+export async function assertImageMediaVisible(
+  ctx: MediaViewer,
+  imageId: number,
+  { assertVisible = assertImageVisibleToViewer, canSeeMedia = viewerCanSeeImageMedia } = {}
+) {
+  const visible = await assertVisible({
+    id: imageId,
+    userId: ownerOrModeratorViewer(ctx)?.id,
+    isModerator: actsAsModerator(ctx),
+    music: canSeeSongs(ctx.user ?? undefined),
+  });
+  if (!(await canSeeMedia(ctx, visible))) throw throwNotFoundError();
+}
+
+/**
+ * `assertImageMediaVisible` over several images, in two halves: select this column and
+ * `imageMediaVisibleFields` over `"Image" i LEFT JOIN "Post" p`, then pass the rows to
+ * `mediaVisibleImageIds`.
+ */
+export const imageMediaVisibleColumn = (ctx: MediaViewer) =>
+  Prisma.sql`(${Prisma.join(
+    imageVisibilityConditions({
+      userId: ownerOrModeratorViewer(ctx)?.id,
+      isModerator: actsAsModerator(ctx),
+      music: canSeeSongs(ctx.user ?? undefined),
+      ownerKeepsBlockedRow: true,
+    }),
+    ' AND '
+  )}) IS TRUE`;
+
+export const imageMediaVisibleFields = Prisma.sql`i."userId", i."nsfwLevel", i."postId",
+  i.ingestion::text AS ingestion, i."blockedFor"`;
+
+type MediaVisibleRow = Parameters<typeof viewerCanSeeImageMedia>[1] & {
+  id: number;
+  /** `imageMediaVisibleColumn`. */
+  visible: boolean;
+};
+
+/** The ids among `rows` that `assertImageMediaVisible` would admit. */
+export async function mediaVisibleImageIds(ctx: MediaViewer, rows: MediaVisibleRow[]) {
+  const viewerId = ownerOrModeratorViewer(ctx)?.id;
+  const open = rows.filter((row) => row.visible);
+  let blockedBy = new Set<number>();
+  if (viewerId && !actsAsModerator(ctx) && open.length) {
+    // As `assertImageVisibleToViewer` imports it: the cycle guards count dynamic imports.
+    const { amIBlockedByUser } = await import('~/server/services/user.service');
+    const owners = [...new Set(open.map((row) => row.userId))];
+    const blocked = await Promise.all(
+      owners.map((targetUserId) => amIBlockedByUser({ userId: viewerId, targetUserId }))
+    );
+    blockedBy = new Set(owners.filter((_, index) => blocked[index]));
+  }
+  const unblocked = open.filter((row) => !blockedBy.has(row.userId));
+  const canSee = await Promise.all(unblocked.map((row) => viewerCanSeeImageMedia(ctx, row)));
+  return new Set(unblocked.filter((_, index) => canSee[index]).map((row) => row.id));
 }
 
 /**

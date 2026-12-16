@@ -8,10 +8,8 @@ export function useAdUnitImpressionTracked(adunit: string) {
       if (e.detail === adunit) setTimeout(() => setTracked(true), 1000);
     }) as EventListener;
 
-    window.addEventListener('civitai-ad-impression', listener);
     window.addEventListener('civitai-custom-ad-impression', listener);
     return () => {
-      window.removeEventListener('civitai-ad-impression', listener);
       window.removeEventListener('civitai-custom-ad-impression', listener);
     };
   }, [adunit]);

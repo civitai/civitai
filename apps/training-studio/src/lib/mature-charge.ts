@@ -30,17 +30,68 @@ export function matureSpend(args: {
   return { amount: price - Math.max(0, blue), currency, uncertain: false };
 }
 
+/** Per blob id: the stored v2 verdict, and the upload rating (X-NSFW-Level). */
+export interface DatasetBlobRatings {
+  verdicts: Record<string, boolean>;
+  levels: Record<string, string>;
+}
+
+export type ChargeSplit = {
+  /** Charged to Blue. */
+  blue: number;
+  /** Charged to `currency`, the account after Blue. */
+  rest: number;
+  currency: SpendCurrency;
+};
+
+/** What a price displays as when Blue spends first: the Blue part, then the remainder in the paid account
+ *  (Yellow for a mature dataset, never Green). Display only: the orchestrator does the real split from the
+ *  `spendOrder` it is sent. `blueFirst` off puts the whole price in the paid account; with it on, a null
+ *  means the Blue balance is unknown, so the split can't be shown. */
+export function chargeSplit(args: {
+  price: number;
+  blue: number | undefined;
+  mode: SpendCurrency;
+  mature: boolean;
+  blueFirst: boolean;
+}): ChargeSplit | null {
+  const { price, blue, mode, mature, blueFirst } = args;
+  const currency: SpendCurrency = mature ? 'yellow' : mode;
+  if (!blueFirst) return { blue: 0, rest: price, currency };
+  if (typeof blue !== 'number') return null;
+  const fromBlue = Math.min(price, Math.max(0, blue));
+  return { blue: fromBlue, rest: price - fromBlue, currency };
+}
+
+/** `chargeSplit` for several runs charged together: Blue is used up in run order, so the parts add up to
+ *  the split of the total. A missing price gives null, and so does an unknown balance with Blue first on. */
+export function chargeSplits(
+  prices: (number | null)[],
+  args: { blue: number | undefined; mode: SpendCurrency; mature: boolean; blueFirst: boolean }
+): (ChargeSplit | null)[] {
+  let left = args.blue;
+  return prices.map((price) => {
+    if (price == null) return null;
+    const split = chargeSplit({ ...args, price, blue: left });
+    if (split && typeof left === 'number') left -= split.blue;
+    return split;
+  });
+}
+
 /** The server rated a dataset mature that the client priced as not mature, on a charge that would spend
  *  Green: nothing was charged, and the client reprices it (Yellow, not Green) before the user starts again. */
 export class MatureRepriceError extends Error {
   readonly matureCount: number;
-  constructor(matureCount: number) {
+  readonly ratings: DatasetBlobRatings;
+  /** `ratings` is what the server counted by, so the Data step can show the same images it counted. */
+  constructor(matureCount: number, ratings: DatasetBlobRatings = { verdicts: {}, levels: {} }) {
     super(
       `This dataset has ${matureCount} mature image${
         matureCount === 1 ? '' : 's'
       }, which Green Buzz can't pay for, so anything beyond your Blue Buzz is charged in Yellow. Nothing was charged; check the price and start again.`
     );
     this.matureCount = matureCount;
+    this.ratings = ratings;
   }
 }
 

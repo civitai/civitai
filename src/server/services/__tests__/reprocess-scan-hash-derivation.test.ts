@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as SessionModule from '~/server/auth/get-server-auth-session';
 
 /**
  * Behavioural half of the `ModelFileHash` writer seam (structural half:
@@ -56,10 +57,10 @@ vi.mock('~/server/flipt/client', () => ({
   },
 }));
 
-// ModEndpoint wraps the handler in a moderator session check. Unwrap it — this file is about the
-// hash rows, and auth is covered by moderator-endpoint.test.ts.
-vi.mock('~/server/utils/endpoint-helpers', () => ({
-  ModEndpoint: (handler: (req: NextApiRequest, res: NextApiResponse) => unknown) => handler,
+// A moderator session, so requests go through the route's real method and auth gate.
+vi.mock('~/server/auth/get-server-auth-session', async (importOriginal) => ({
+  ...(await importOriginal<typeof SessionModule>()),
+  getServerAuthSession: async () => ({ user: { id: 7, isModerator: true } }),
 }));
 
 import handler from '~/server/api-routes/mod/reprocess-scan';
@@ -90,11 +91,17 @@ const FILE_ID = 4242;
 
 const runHandler = async () => {
   const req = {
-    method: 'GET',
+    method: 'POST',
     query: { modelFileIds: String(FILE_ID) },
+    headers: {},
   } as unknown as NextApiRequest;
   const json = vi.fn().mockReturnThis();
-  const res = { status: vi.fn().mockReturnThis(), json } as unknown as NextApiResponse;
+  const res = {
+    status: vi.fn().mockReturnThis(),
+    json,
+    setHeader: vi.fn(),
+    on: vi.fn(),
+  } as unknown as NextApiResponse;
   await handler(req, res);
   return { json };
 };

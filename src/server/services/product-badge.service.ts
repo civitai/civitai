@@ -30,7 +30,7 @@ const BADGE_TARGET_SIZE = 200;
  * delivery jobs compare it (`::date` in deliverMonthlyCosmetics and deliver-purchased-cosmetics).
  * Windows open at a time of day, so a timestamp compare misses the 1st until then.
  */
-function liveDay(now: Date) {
+export function liveDay(now: Date) {
   const today = startOfDay(now, { utc: true });
   return { today, tomorrow: new Date(today.getTime() + 86_400_000) };
 }

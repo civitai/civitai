@@ -1,4 +1,9 @@
-import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL, LISTED_IMAGE_IDS_SQL, sqlRef } from './held-media';
+import {
+  CSAM_REPORT_LISTED_IMAGE_IDS_SQL,
+  csamReportListsImageSql,
+  LISTED_IMAGE_IDS_SQL,
+  sqlRef,
+} from './held-media';
 import { liveLyricsHoldSql } from './song-csam-hold';
 
 /**
@@ -16,6 +21,17 @@ export const csamHoldLockKey = (entityType: string) => `csam-hold:${entityType}`
 
 /** `Post.metadata.unpublishedReason` written by a csam-hold removal of a post. */
 export const CSAM_HOLD_POST_UNPUBLISH_REASON = 'csam-text-hold';
+/**
+ * Whether a post (`metadata`: its `Post.metadata` column) was taken down by a csam hold, read from
+ * the reason or from a `hold:<id>` takedown entry, which stays until the hold is dismissed. The entry
+ * covers a post whose shown reason is another takedown's or an earlier unpublish's.
+ */
+export function postCsamHoldRemovedText(metadata: string): string {
+  return `(COALESCE(${metadata} ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}', false)
+    OR EXISTS (SELECT 1 FROM jsonb_object_keys(CASE WHEN jsonb_typeof(${metadata} -> 'takedown') = 'object'
+      THEN ${metadata} -> 'takedown' ELSE '{}'::jsonb END) hk
+      WHERE hk LIKE 'hold:%'))`;
+}
 /**
  * Written by a csam-hold removal of a model and by ordinary moderation alike; both are held until a
  * verified report covers the image.
@@ -81,7 +97,7 @@ export function postHeldImageSql(image: string): string {
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
     WHERE ph_p.id = ${image}."postId" AND (
-      ph_p.metadata ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}'
+      ${postCsamHoldRemovedText('ph_p.metadata')}
       OR ph_mv.meta ->> 'unpublishedReason' IN (${minorReasons})
       OR ph_mo.meta ->> 'unpublishedReason' IN (${minorReasons})
       OR EXISTS (SELECT 1 FROM "PostText" ph_t
@@ -206,7 +222,7 @@ export function heldUrlSql(
         OR ${ownerHeldText('hx."userId"')}
         OR (NOT ${imageCoveredText('hx."id"', 'hx."userId"')} AND (
           ${ownerReportedText('hx."userId"')}
-          OR COALESCE(hp.metadata ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}', false)${minorRemoval}
+          OR ${postCsamHoldRemovedText('hp.metadata')}${minorRemoval}
         ))
       )
     )
@@ -239,9 +255,30 @@ export function heldUrlSql(
  */
 export function reportListedUrlSql(
   url: string,
-  { exceptImageId }: { exceptImageId?: string } = {}
+  { exceptImageId, probe = false }: { exceptImageId?: string; probe?: boolean } = {}
 ): string {
   const u = sqlRef(url);
+  if (probe) {
+    if (exceptImageId != null) throw new Error('reportListedUrlSql: probe takes no exceptImageId');
+    if (/^rl_/.test(u)) throw new Error(`Alias taken inside reportListedUrlSql: ${u}`);
+    return `(
+    EXISTS (SELECT 1 FROM "Image" rl_i WHERE rl_i.url = ${u} AND ${csamReportListsImageSql(
+      'rl_i.id'
+    )})
+    OR EXISTS (
+      SELECT 1 FROM "ImageCdnModeratorDelete" rl_d
+      WHERE rl_d.url = ${u} AND ${csamReportListsImageSql('rl_d."imageId"')}
+    )
+    OR EXISTS (
+      SELECT 1 FROM "Image" rl_p
+      WHERE rl_p.url = ${u} AND rl_p."pHash" IS NOT NULL AND EXISTS (
+        SELECT 1 FROM "Image" rl_x
+        WHERE rl_x."pHash" = rl_p."pHash" AND ${csamReportListsImageSql('rl_x.id')}
+        OFFSET 0
+      )
+    )
+  )`;
+  }
   if (/^rl_/.test(u)) throw new Error(`Alias taken inside reportListedUrlSql: ${u}`);
   const except = exceptImageId == null ? null : sqlRef(exceptImageId);
   if (except != null && /^rl_/.test(except))

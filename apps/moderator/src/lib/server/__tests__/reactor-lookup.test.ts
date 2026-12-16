@@ -454,7 +454,9 @@ describe('getSharedIps', () => {
     await getSharedIps(twoAccounts, { targetId: TARGET });
 
     for (const range of ['10.0.0.0/8', '192.168.0.0/16', 'fc00::/7']) {
-      expect(chQueries[0]).toContain(`NOT isIPAddressInRange(ip, '${range}')`);
+      expect(chQueries[0]).toContain(
+        `NOT isIPAddressInRange(if((isIPv4String(ip) OR isIPv6String(ip)), ip, '0.0.0.0'), '${range}')`
+      );
     }
   });
 
@@ -467,16 +469,15 @@ describe('getSharedIps', () => {
 });
 
 describe('PUBLIC_IP_ONLY', () => {
-  it('guards the empty string before any range check', async () => {
+  it('never range-checks a value that is not an address', async () => {
     chRows.push([], []);
     await getSharedIps([1, 2], { targetId: 3 });
 
-    // 🔴 `isIPAddressInRange` RAISES on '', and `userActivities` holds a few. Without this the
-    // stickers and collections panels fail only when a blank row lands in the scanned range — so it
-    // passes in testing and breaks later, for one moderator, once.
+    // 🔴 `isIPAddressInRange` RAISES on '' and 'unknown', and ClickHouse does not evaluate an AND in
+    // order: every call gets the substituted value, and such rows are excluded.
     const q = chQueries[0];
-    expect(q).toContain("ip != ''");
-    expect(q.indexOf("ip != ''")).toBeLessThan(q.indexOf('isIPAddressInRange'));
+    expect(q).toContain('(isIPv4String(ip) OR isIPv6String(ip)) AND ');
+    expect(q).not.toContain('isIPAddressInRange(ip,');
   });
 });
 

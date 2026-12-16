@@ -10,6 +10,7 @@ import {
   queryVerdictLevel,
   refusedTextCandidates,
   resolveSemanticBrowsingLevel,
+  searchViewer,
 } from '~/server/services/semantic-query-guard';
 import {
   MAX_HITS_PER_USER,
@@ -63,15 +64,19 @@ export async function eligibleStorylineIds(ids: number[], browsingLevel: number)
 
 export async function searchSemanticStorylines({
   input,
-  user,
+  user: sessionUser,
+  asModerator,
   track,
   candidateSource = searchServiceCandidates,
 }: {
   input: SemanticStorylineSearchInput;
   user?: SessionUser;
+  /** `actsAsModerator(ctx)`: the moderator view comes from the credential, not the account's role. */
+  asModerator: boolean;
   track?: QueryTracker;
   candidateSource?: CandidateSource;
 }) {
+  const user = searchViewer(sessionUser, asModerator);
   const none = {
     items: [] as HydratedStoryline[],
     nextCursor: undefined,

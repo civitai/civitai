@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, test } from 'vitest';
-import { page } from 'vitest/browser';
 import { AnimatedCount } from '~/components/Metrics/AnimatedCount';
 import { CustomNumberFlow } from '~/components/Metrics/CustomNumberFlow';
-import { nextLayout, renderWithProviders } from '../../../test/geometry-setup';
+import { nextLayout, pixelRows, renderWithProviders } from '../../../test/geometry-setup';
 
 /**
  * A digit's window shows that digit and nothing of its neighbours in the stack, even when the
@@ -16,40 +15,6 @@ const DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 afterEach(() => {
   document.documentElement.style.fontSize = '';
 });
-
-/** Per device-pixel row inside `box`, how many pixels match `hit`, from a screenshot of `host`. */
-async function pixelRows(
-  host: Element,
-  box: DOMRect,
-  hit: (r: number, g: number, b: number) => boolean
-) {
-  const base64 = await page.elementLocator(host).screenshot({ save: false });
-  const img = new Image();
-  img.src = `data:image/png;base64,${base64}`;
-  await img.decode();
-  const canvas = document.createElement('canvas');
-  canvas.width = img.width;
-  canvas.height = img.height;
-  const ctx = canvas.getContext('2d')!;
-  ctx.drawImage(img, 0, 0);
-  const { data } = ctx.getImageData(0, 0, img.width, img.height);
-  const hostBox = host.getBoundingClientRect();
-  const scale = img.width / hostBox.width;
-  const x0 = Math.floor((box.left - hostBox.left) * scale);
-  const x1 = Math.ceil((box.right - hostBox.left) * scale);
-  const y0 = Math.floor((box.top - hostBox.top) * scale);
-  const y1 = Math.ceil((box.bottom - hostBox.top) * scale);
-  const rows: number[] = [];
-  for (let y = y0; y < y1; y++) {
-    let n = 0;
-    for (let x = x0; x < x1; x++) {
-      const i = (y * img.width + x) * 4;
-      if (hit(data[i], data[i + 1], data[i + 2])) n++;
-    }
-    rows.push(n);
-  }
-  return rows;
-}
 
 const inkRows = (host: Element, box: DOMRect) => pixelRows(host, box, (r) => r < 128);
 /** The gradient's red half. */
@@ -85,7 +50,10 @@ async function windowBands(shiftPx: number, gap?: string) {
   for (const n of DIGITS) {
     const row = document.querySelector(`[data-testid="row${n}"]`)!;
     const digit = row.querySelector<HTMLElement>('[data-testid="cnf-digit"]')!;
-    if (gap) digit.parentElement!.style.setProperty('--cnf-gap', gap);
+    if (gap) {
+      digit.parentElement!.style.setProperty('--cnf-gap', gap);
+      digit.parentElement!.style.setProperty('--cnf-bleed', '0px');
+    }
     (digit.firstElementChild as HTMLElement).style.translate = `0 ${shiftPx}px`;
     await nextLayout();
     out[n] = bands(await inkRows(row, digit.getBoundingClientRect()));
@@ -102,7 +70,7 @@ describe('CustomNumberFlow digit window', () => {
     }
   });
 
-  // Control: with the rows touching, the same shift shows a neighbour, so the cases above test it.
+  // Control: with the rows touching (no gap, no bleed), the same shift shows a neighbour, so the cases above test it.
   test('shows a neighbour with the stack 3px off when the rows touch', async () => {
     const perDigit = await windowBands(-3, '0px');
 

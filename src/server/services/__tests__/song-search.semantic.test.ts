@@ -62,6 +62,7 @@ function search(
     user?: never;
     servableLevels?: number;
     isGreen?: boolean;
+    textOnly?: boolean;
   } = {}
 ) {
   return searchSongs({
@@ -72,6 +73,7 @@ function search(
     servableLevels: viewer.servableLevels ?? allBrowsingLevelsFlag,
     semanticSource: source,
     isGreen: viewer.isGreen,
+    textOnly: viewer.textOnly,
     semanticPrelude: (async (args: unknown) => {
       h.preludeArgs.push(args);
       return h.prelude;
@@ -90,6 +92,16 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation((async () =>
       (h.visible ?? [11, 12, 13, 14, 21, 22, 23]).map((id) => ({ id, userId: 5 }))) as never);
+  // The image rows the text-only hits read their current level from.
+  dbMock.dbRead.image.findMany.mockImplementation((async (args: {
+    where: { id: { in: number[] } };
+  }) =>
+    args.where.id.in.map((id) => ({
+      id,
+      poi: false,
+      minor: false,
+      nsfwLevel: NsfwLevel.PG,
+    }))) as never);
 });
 
 describe('relevance search with semantic matches', () => {
@@ -214,6 +226,14 @@ describe('relevance search with semantic matches', () => {
     await search(source, {}, { music: false, user: { id: 5 } as never });
     expect(calls).toEqual([]);
     expect(h.meili[2].options.sort).toEqual(['sortAtUnix:desc']);
+  });
+
+  it('the text-only search never asks the semantic source, even with the flag on', async () => {
+    const { source, calls } = semanticSource([21, 22]);
+    const { ids } = await search(source, {}, { textOnly: true });
+    expect(calls).toEqual([]);
+    // Control: the text matches still come back.
+    expect(ids).toEqual([11, 12]);
   });
 
   it('a moderator gets semantic matches without the music flag', async () => {

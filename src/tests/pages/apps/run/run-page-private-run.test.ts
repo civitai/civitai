@@ -450,10 +450,12 @@ describe('private-run SSR — the inherited gates [REG]', () => {
       audience: 'moderator',
       block: BLOCK(),
     });
+    // Each with store access (`appListings`), so this is the runtime-flag 404 and not the
+    // Request access redirect a viewer without store access gets (`run-page-maturity.test.ts`).
     for (const features of [
-      { appBlocks: false, appBlocksPages: true },
-      { appBlocks: true, appBlocksPages: false },
-      { appBlocks: false, appBlocksPages: false },
+      { appListings: true, appBlocks: false, appBlocksPages: true },
+      { appListings: true, appBlocks: true, appBlocksPages: false },
+      { appListings: true, appBlocks: false, appBlocksPages: false },
     ]) {
       const c = ctx();
       const res = await resolver()({ ...c, features });

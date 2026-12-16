@@ -202,7 +202,7 @@ describe('Your hats cards', () => {
     const move = [...card.querySelectorAll('button')].find((b) => b.textContent === 'Move')!;
     const picture = card.querySelector('[data-testid="thumb"]')!.parentElement!;
     expect(picture.contains(move)).toBe(true);
-    expect(move.className).toContain('absolute');
+    expect(move.closest('.absolute')).not.toBeNull();
     // No line saying what it's on: the picture shows it (2026-10-09).
     expect(card.textContent).toContain('Party Cap - Blue');
     expect(card.textContent).not.toMatch(/\bOn\b|Not on anything/);
@@ -220,20 +220,18 @@ describe('Your hats cards', () => {
 
   // Decided in #5626: hats are kept after the event, so they can still be moved and
   // placed; only buying another is gone.
-  it('still offers Move and Place it once the event has ended, but not another hat', () => {
+  it('still offers Move, Place it and Remove once the event has ended, but not another hat', () => {
     const el = cards([hat({ placedOn: placed }), hat({ cosmeticId: 32 })], true);
     expect(el.querySelectorAll('[data-testid="my-hat"]')).toHaveLength(2);
-    expect([...el.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
-      'Move',
-      'Place it',
-    ]);
+    expect(
+      [...el.querySelectorAll('button')].map((b) => b.textContent || b.getAttribute('aria-label'))
+    ).toEqual(['Remove all hats', 'Move', 'Remove Party Cap - Blue', 'Place it']);
     expect(el.querySelector('[data-testid="get-another-hat"]')).toBeNull();
   });
 
   it('keeps the move cooldown once the event has ended', () => {
     const el = cards([hat({ placedOn: placed, moveCooldownLeftMs: 5 * 60 * 1000 })], true);
-    const move = el.querySelector<HTMLButtonElement>('button')!;
-    expect(move.textContent).toBe('Move');
+    const move = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Move')!;
     expect(move.disabled).toBe(true);
     expect(el.textContent).toContain('Can move in 5 min');
   });
@@ -341,7 +339,7 @@ describe('team shelf tiers', () => {
   });
 
   it('dresses each tier up: plain, then a team border and tint, then a gold foil', () => {
-    const tiles = [...shelf(items).querySelectorAll<HTMLButtonElement>('button[data-tier]')];
+    const tiles = [...shelf(items).querySelectorAll<HTMLElement>('[data-tier]')];
     expect(tiles.map((t) => t.dataset.tier)).toEqual(['0', '0', '1', '2']);
     const prop = (t: HTMLElement, name: string) => t.style.getPropertyValue(name);
     expect(tiles[0].getAttribute('style')).toBeNull();
@@ -364,9 +362,7 @@ describe('team shelf tiers', () => {
 
   it('keeps the foil on every tier above the third', () => {
     const tiles = [
-      ...shelf([...items, item(5, 'Comet', 5000)]).querySelectorAll<HTMLButtonElement>(
-        'button[data-tier]'
-      ),
+      ...shelf([...items, item(5, 'Comet', 5000)]).querySelectorAll<HTMLElement>('[data-tier]'),
     ];
     expect(tiles.at(-1)!.dataset.tier).toBe('3');
     expect(tiles.at(-1)!.style.getPropertyValue('--tier-bg')).toContain('#fcc419');
@@ -374,7 +370,7 @@ describe('team shelf tiers', () => {
 
   it('does not offer to buy a tile with nothing to buy', () => {
     const el = shelf([{ ...item(9, 'Broken', 500), cosmetic: null }]);
-    const tile = el.querySelector<HTMLButtonElement>('button[data-tier]')!;
+    const tile = el.querySelector<HTMLButtonElement>('[data-tier] button')!;
     expect(tile.disabled).toBe(true);
     expect(tile.getAttribute('aria-label')).toBe('Broken');
   });
@@ -401,7 +397,7 @@ describe('team shelf tiers', () => {
   });
 
   it('says Buy and the price on every tile that can be bought', () => {
-    const tiles = [...shelf(items).querySelectorAll('button[data-tier]')];
+    const tiles = [...shelf(items).querySelectorAll('[data-tier]')];
     expect(tiles.map((t) => t.querySelector('[data-testid="tile-buy"]')?.textContent)).toEqual([
       'Buy500',
       'Buy500',
@@ -479,7 +475,7 @@ describe('one card surface', () => {
     );
     const surfaces = [
       el.querySelector('[data-testid="standings-rows"] .mantine-Paper-root')!,
-      el.querySelector('button[data-tier]')!,
+      el.querySelector('[data-tier]')!,
       el.querySelector('[data-testid="my-hat"]')!,
     ];
     surfaces.forEach((s) =>

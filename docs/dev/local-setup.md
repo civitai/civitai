@@ -50,7 +50,7 @@ Local dev never uses real mail credentials. Every email goes to the Mailpit catc
 
 ## Analytics and ads on a local origin
 
-A local build (including `next build` + `next start`) can send tracker, Google Analytics and ad requests; they are off by default when `NEXT_PUBLIC_CIVITAI_LINK` is a loopback origin (or unset outside production). Set `NEXT_PUBLIC_LOCAL_TRACKER_ENABLED=true` (tracker and Google Analytics) or `NEXT_PUBLIC_LOCAL_ADS_ENABLED=true` (ads) to opt in.
+A local build (including `next build` + `next start`) can send tracker, Google Analytics and ad requests; they are off by default when `NEXT_PUBLIC_CIVITAI_LINK` is a loopback origin (or unset outside production). Set `NEXT_PUBLIC_LOCAL_TRACKER_ENABLED=true` (tracker and Google Analytics) or `NEXT_PUBLIC_LOCAL_ADS_ENABLED=true` (ads) to opt in. Under `pnpm dev` that opt-in loads the same ad tags as production; open a page with `?fc=alwaysshow&fctype=gdpr` to force its GDPR message, which Google serves only if it serves messages for that host.
 
 ## Traps that cost hours
 

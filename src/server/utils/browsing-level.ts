@@ -2,6 +2,8 @@ import type { NextApiRequest } from 'next';
 import type { Context } from '~/server/createContext';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
 import { getRegion, isRegionRestricted } from '~/server/utils/region-blocking';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { modelFaceSite, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { parseVerifiedBotHeader, VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
 import { resolveBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
 import {
@@ -78,9 +80,37 @@ export async function getServerImageQueryFilters(
   return { browsingLevel, excludedTagIds, disablePoi, disableMinor };
 }
 
+/**
+ * A request with no Host (or no req) is served PG: with no host every domain-gated flag passes,
+ * `canViewNsfw` included, so the domain cannot be known.
+ */
+const hasNoHost = (req: Pick<NextApiRequest, 'headers'> | undefined) => !req?.headers?.host;
+
 /** `getServerBrowsingLevel` for a request whose feature flags are already resolved. */
-export const getRequestBrowsingLevel = ({ features, user }: Pick<Context, 'features' | 'user'>) =>
-  getServerBrowsingLevel({ canViewNsfw: !!features.canViewNsfw, user });
+export const getRequestBrowsingLevel = ({
+  features,
+  user,
+  req,
+}: Pick<Context, 'features' | 'user'> & { req: Pick<NextApiRequest, 'headers'> | undefined }) =>
+  hasNoHost(req)
+    ? publicBrowsingLevelsFlag
+    : getServerBrowsingLevel({ canViewNsfw: !!features.canViewNsfw, user });
+
+/**
+ * The host and browsing level a request serves a model's face by (`servedModelFace`), and the level
+ * notification details are rendered at.
+ */
+export const modelFaceReader = (
+  request: Pick<Context, 'features' | 'user'> & { req: Pick<NextApiRequest, 'headers'> | undefined }
+) => {
+  const browsingLevel = getRequestBrowsingLevel(request);
+  return {
+    site: modelFaceSite(getRequestBoardDomainColor(request.req ?? { headers: {} })),
+    showSfwFace: showsSfwFace(browsingLevel),
+    browsingLevel,
+    domainCap: requestDomainBrowsingLevelCap(request) ?? null,
+  };
+};
 
 /**
  * What the viewer may see, with the SFW domain applied.
@@ -133,11 +163,11 @@ export const requestVerifiedCrawler = (req: Pick<NextApiRequest, 'headers'> | un
 /**
  * `domainBrowsingLevelCap` for a request. A verified search crawler counts as signed in
  * where mature content is allowed (the `Gated` paywall bypass) and as signed out elsewhere.
- * A request with no Host gets PG: with no host every domain-gated flag passes, `canViewNsfw`
- * included, so the domain cannot be known.
  */
-export function requestDomainBrowsingLevelCap(ctx: Pick<Context, 'user' | 'features' | 'req'>) {
-  if (!ctx.req?.headers?.host) return publicBrowsingLevelsFlag;
+export function requestDomainBrowsingLevelCap(
+  ctx: Pick<Context, 'user' | 'features'> & { req: Pick<NextApiRequest, 'headers'> | undefined }
+) {
+  if (hasNoHost(ctx.req)) return publicBrowsingLevelsFlag;
   const canViewNsfw = !!ctx.features.canViewNsfw;
   const isAuthorized = !!ctx.user || (requestVerifiedCrawler(ctx.req) !== null && canViewNsfw);
   return domainBrowsingLevelCap({ isAuthorized, canViewNsfw });
@@ -202,6 +232,21 @@ export function clampRequestBrowsingLevels(input: RequestBrowsingLevels, cap: nu
 }
 
 /**
+ * `applyDomainFeature`'s effect on a request's raw input, in place: the Blocked bit dropped unless a
+ * moderator asked, then the levels held to the domain cap. It mutates the object the caller passed, and
+ * a server-side helper's query key holds that same object, so a caller that answers without the
+ * middleware must apply it to leave the same key.
+ */
+export function applyDomainBrowsingLevels(
+  input: RequestBrowsingLevels,
+  ctx: Pick<Context, 'user' | 'features'> & { req: Pick<NextApiRequest, 'headers'> | undefined }
+) {
+  stripBlockedForNonModerator(input, ctx.user?.isModerator);
+  const maxAllowed = requestDomainBrowsingLevelCap(ctx);
+  if (maxAllowed !== undefined) clampRequestBrowsingLevels(input, maxAllowed);
+}
+
+/**
  * Resolves a feed request's browsing levels in place:
  *
  * 1. A signed-in caller who sent no `browsingLevel` gets their own
@@ -245,4 +290,20 @@ export function relatedPostsBrowsingLevel(
 /** The levels the public API v1 serves: every level, or only the safe ones in a restricted region. */
 export function apiBrowsingLevel(req: NextApiRequest) {
   return isRegionRestricted(getRegion(req)) ? sfwBrowsingLevelsFlag : allBrowsingLevelsFlag;
+}
+
+/**
+ * Whether a downloaded file is named under the model's .com face: in a restricted region, or on a
+ * civitai.com request, which names the file as the model page lists it. API v1 advertises the
+ * name the download serves.
+ */
+export function downloadNameShowsSfwFace(req: NextApiRequest) {
+  return (
+    showsSfwFace(apiBrowsingLevel(req)) || modelFaceSite(getRequestBoardDomainColor(req)) === 'com'
+  );
+}
+
+/** Whether `downloadNameShowsSfwFace` turns on the caller's region: only off a .com board. */
+export function downloadNameVariesByRegion(req: NextApiRequest) {
+  return modelFaceSite(getRequestBoardDomainColor(req)) !== 'com';
 }

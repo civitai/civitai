@@ -19,9 +19,7 @@ export const unpublishNotifications = createNotificationProcessor({
           : `Your ${details.modelName} - ${details.modelVersionName} model has been unpublished: ${
               details.customMessage ?? ''
             }`,
-      url: `/models/${details.modelId}/${slugit(details.modelName)}?modelVersionId=${
-        details.modelVersionId
-      }`,
+      url: `/models/${details.modelId}/${slugit(details.modelName)}?modelVersionId=${details.modelVersionId}`,
     }),
     prepareQuery: ({ lastSent }) => `
       WITH unpublished AS (

@@ -37,7 +37,7 @@ import {
   resolveBlockWorkflowStep,
 } from './block-workflow-steps';
 import { APP_BLOCK_TAG_PREFIX } from '~/shared/utils/app-block-tags';
-import { safeQuoteReason } from './pass-through-quote-failure';
+import { stepFailureReason, workflowFailure } from './workflow-failure';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { dbRead } from '~/server/db/client';
 import { nsfwLevelFromContentRating } from '~/shared/constants/browsingLevel.constants';
@@ -193,7 +193,7 @@ export function snapshotFromWorkflow(
       const extracted = isRepeatStepType(step.$type)
         ? EMPTY_STEP_EXTRACT
         : extractSnapshotStep(step, true);
-      const stepOutputList = classifyOutputs(extracted.media, step, workflow, view);
+      const stepOutputList = classifyOutputsWithKind(extracted.media, step, workflow, view);
       const stepUrls = unrestrictedUrls(stepOutputList);
       if (!member.suppressOutput) {
         imageUrls.push(...stepUrls);
@@ -224,7 +224,7 @@ export function snapshotFromWorkflow(
       continue;
     }
     const extracted = extractSnapshotStep(step, step.name === BLOCK_STEP_NAME);
-    const stepOutputList = classifyOutputs(extracted.media, step, workflow, view);
+    const stepOutputList = classifyOutputsWithKind(extracted.media, step, workflow, view);
     const stepUrls = unrestrictedUrls(stepOutputList);
     imageUrls.push(...stepUrls);
     outputs.push(...stepOutputList);
@@ -273,7 +273,9 @@ export function snapshotFromWorkflow(
     : readModelSubstitutionsFromMetadata(workflow.metadata);
   const publishedModel = readBlockPublishedModel(workflow);
   const eta = selectWorkflowEta(workflow.steps ?? [], workflowTerminal);
-  return {
+  // Failed or expired only — see `workflowFailure`.
+  const failure = workflowFailure(workflow);
+  const snapshot: BlockWorkflowSnapshot = {
     // The orchestrator stamps a server-minted id on EVERY workflow it returns,
     // whatIf included (`WorkflowGrain.TryInitializeAsync` sets `Id` from the
     // grain key before the estimate-only early return), so `workflow.id` is not
@@ -315,7 +317,22 @@ export function snapshotFromWorkflow(
     ...(steps.length > 0 ? { steps } : {}),
     // See the field's own doc in `schema/blocks/workflow.schema`. Omitted when null.
     ...(eta ? { eta } : {}),
+    ...(failure ?? {}),
   };
+  submittedCreatedAt.set(snapshot, workflow.createdAt);
+  return snapshot;
+}
+
+/**
+ * The orchestrator's createdAt for the workflow a snapshot was built from, kept off the snapshot
+ * the app sees. A submit can return an existing workflow (an idempotency key dedupes to an
+ * earlier one), and only the creation time tells the two apart. `undefined` for any object
+ * `snapshotFromWorkflow` did not return.
+ */
+const submittedCreatedAt = new WeakMap<object, string | undefined>();
+
+export function snapshotWorkflowCreatedAt(snapshot: object): string | undefined {
+  return submittedCreatedAt.get(snapshot);
 }
 
 /**
@@ -360,6 +377,22 @@ function classifyOutputs(
           { neverRated: m.neverRated === true }
         );
   });
+}
+
+function withOutputKind(output: BlockWorkflowOutput, type: string | null): BlockWorkflowOutput {
+  if (!isUnrestrictedOutput(output) || (type !== 'image' && type !== 'video')) return output;
+  return { ...output, kind: type };
+}
+
+function classifyOutputsWithKind(
+  slots: readonly StepOutputSlot[],
+  step: Parameters<typeof classifyOutputs>[1],
+  workflow: Workflow,
+  view: BlockOutputView
+): BlockWorkflowOutput[] {
+  return classifyOutputs(slots, step, workflow, view).map((output, i) =>
+    withOutputKind(output, slots[i].type)
+  );
 }
 
 /**
@@ -855,25 +888,6 @@ export function buildBlockWorkflowStepsMetadata(
   }));
 }
 
-/** Orchestrator step statuses for which a failure reason is worth reporting. */
-const UNSUCCESSFUL_STEP_STATUSES: ReadonlySet<string> = new Set(['failed', 'expired', 'canceled']);
-
-/**
- * The orchestrator's reason for a step that did not succeed — the first of its
- * jobs to give one — and only when it is plain prose (`safeQuoteReason`).
- */
-function stepFailureReason(step: NonNullable<Workflow['steps']>[number]): string | undefined {
-  if (!UNSUCCESSFUL_STEP_STATUSES.has(step.status)) return undefined;
-  // The SDK stopped declaring `jobs` on a step at 0.2.0-beta.125; the response may still carry them.
-  const jobs = (step as { jobs?: Array<{ reason?: unknown }> | null }).jobs;
-  for (const job of jobs ?? []) {
-    const reason = job.reason;
-    if (typeof reason !== 'string' || reason.length === 0) continue;
-    return safeQuoteReason(reason, '');
-  }
-  return undefined;
-}
-
 type SnapshotStepExtract = {
   /** Output positions (surfaceable and blocked), in the order the step produced them. */
   media: StepOutputSlot[];
@@ -994,7 +1008,11 @@ function nativeStepOutputMedia(step: { $type: string; output?: unknown }): StepO
     | Partial<Record<'images' | 'blobs', OrchestratorBlobLike[] | null>>
     | null
     | undefined;
-  return mediaSlotsFromBlobs(output?.[key]);
+  const slots = mediaSlotsFromBlobs(output?.[key]);
+  if (key !== 'images') return slots;
+  // `output.images` is `ImageBlob[]`, but a workflow stored before the orchestrator sent
+  // `type` has untyped blobs there, which would leave the output's `kind` unknown.
+  return slots.map((slot) => (slot.type === null ? { ...slot, type: 'image' } : slot));
 }
 
 /** `step_type` label for a pass-through step: its `$type` is app-supplied, an open set. */
@@ -1234,7 +1252,12 @@ export function projectAppWorkflow(
  * `output` is restricted, so it must NEVER be handed to a block — callers check
  * `output` first and refuse a restricted position.
  */
-export type AppWorkflowOutputPosition = { image: AppWorkflowImage; output: BlockWorkflowOutput };
+export type AppWorkflowOutputPosition = {
+  image: AppWorkflowImage;
+  output: BlockWorkflowOutput;
+  /** The orchestrator blob's media type (`'image'`, `'video'`, …), or null when it declared none. */
+  mediaType: string | null;
+};
 
 /**
  * {@link projectAppWorkflow}, plus the server-side media at each output position.
@@ -1258,7 +1281,7 @@ export function projectAppWorkflowWithPositions(
   const outputs: BlockWorkflowOutput[] = [];
   const add = (step: Parameters<typeof classifyOutputs>[1], slots: readonly StepOutputSlot[]) => {
     available.push(...slots);
-    outputs.push(...classifyOutputs(slots, step, workflow, view));
+    outputs.push(...classifyOutputsWithKind(slots, step, workflow, view));
   };
   const trainedEpochs: TrainedEpoch[] = [];
   const model3dOutputs: BlockModel3dOutput[] = [];
@@ -1351,7 +1374,11 @@ export function projectAppWorkflowWithPositions(
       ...(outputs.length > 0 ? { outputs } : {}),
       ...(anyPending(outputs) ? { ratingPending: true as const } : {}),
     },
-    positions: available.map((m, i) => ({ image: toAppWorkflowImage(m), output: outputs[i] })),
+    positions: available.map((m, i) => ({
+      image: toAppWorkflowImage(m),
+      output: outputs[i],
+      mediaType: m.type,
+    })),
   };
 }
 

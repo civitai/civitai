@@ -106,9 +106,14 @@ import {
   createImageIngestionRequest,
   createModelFileScanRequest,
   ModelFileScanSubmissionError,
+  videoFrameSampling,
 } from '~/server/services/orchestrator/orchestrator.service';
 import { DeliveryWorkerError, StorageResolverError } from '~/utils/delivery-worker';
 import { constants } from '~/server/common/constants';
+import {
+  classifyImageScanFailure,
+  ImageScanFailureClass,
+} from '~/server/services/image-scan-failure';
 
 const baseInput = {
   fileId: 1,
@@ -802,10 +807,7 @@ describe('createImageIngestionRequest', () => {
     ],
     [true, [['imageScanning', 'image']]],
   ])('repeats the per-frame steps over video frames (flag %s)', async (flagOn, templates) => {
-    // The spread step has its own suite below.
-    mockIsFlipt.mockImplementation(async (flag: string) =>
-      flag === 'video-scan-spread-frames' ? false : flagOn
-    );
+    mockIsFlipt.mockResolvedValue(flagOn);
     await createImageIngestionRequest({ imageId: 1, url: 'video-key', type: 'video' });
     const steps = submittedSteps() as Array<{
       $type: string;
@@ -825,8 +827,12 @@ describe('createImageIngestionRequest', () => {
         maxFrames: 50,
       },
     });
-    expect(steps.slice(1)).toHaveLength(templates.length);
-    steps.slice(1).forEach((step, i) => {
+    // The spread extractions have their own suite below.
+    const overFirst = steps.filter(
+      (step) => (step.input.for as { $ref?: string } | undefined)?.$ref === 'videoFrames'
+    );
+    expect(overFirst).toHaveLength(templates.length);
+    overFirst.forEach((step, i) => {
       const [type, urlField] = templates[i];
       expect(step.$type).toBe('repeat');
       expect(step.input.for).toEqual({ $ref: 'videoFrames', path: 'output.frames', as: 'frame' });
@@ -899,8 +905,11 @@ describe('createImageIngestionRequest video frame sampling', () => {
     expect(input.maxFrames).toBe(MAX_SPREAD_FRAMES);
     expect(framesEmitted(input, duration)).toBeLessThanOrEqual(MAX_SPREAD_FRAMES);
   };
+  // Unmeasured: the floor spread, plus coverage out to the upload cap whatever the report says.
   const expectFallbackSpread = () => {
-    const [first, spread] = extractions();
+    const cap = constants.mediaUpload.maxVideoDurationSeconds;
+    const [first, spread, coverage, ...rest] = extractions();
+    expect(rest).toEqual([]);
     expect(first).toEqual(todaysFirstExtraction);
     expect(spread.name).toBe('videoFramesSpread');
     expectEverySampleKeptWithinCap(spread.input, SCAN_FLOOR_SECONDS);
@@ -908,6 +917,9 @@ describe('createImageIngestionRequest video frame sampling', () => {
       SCAN_FLOOR_SECONDS * 0.95
     );
     expect(repeatsOver('videoFramesSpread')).toHaveLength(2);
+    expectEverySampleKeptWithinCap(coverage.input, cap);
+    expect(lastSampleSeconds(coverage.input, cap)).toBeGreaterThanOrEqual(cap * 0.95);
+    expect(repeatsOver(coverage.name as string)).toHaveLength(2);
   };
   const durationLog = () =>
     mockLogToAxiom.mock.calls
@@ -917,39 +929,11 @@ describe('createImageIngestionRequest video frame sampling', () => {
   beforeEach(() => {
     mockDbWrite.image.findUnique.mockReset().mockResolvedValue(null);
     mockInvokeVideoMetadata.mockReset();
-    mockIsFlipt
-      .mockReset()
-      .mockImplementation(async (flag: string) => flag === 'video-scan-spread-frames');
+    mockIsFlipt.mockReset().mockResolvedValue(false);
     mockSubmitWorkflow.mockResolvedValue({
       data: { id: 'workflow-1' },
       response: { status: 200, headers: new Headers() },
     });
-  });
-
-  it('submits exactly the single extraction, with no probe, when the flag is off', async () => {
-    mockIsFlipt.mockReset().mockResolvedValue(false);
-    probedDuration(240);
-    await submitVideo();
-
-    expect(submittedSteps()).toEqual([
-      todaysFirstExtraction,
-      {
-        $type: 'repeat',
-        input: {
-          for: { $ref: 'videoFrames', path: 'output.frames', as: 'frame' },
-          template: expect.objectContaining({ $type: 'wdTagging' }),
-        },
-      },
-      {
-        $type: 'repeat',
-        input: {
-          for: { $ref: 'videoFrames', path: 'output.frames', as: 'frame' },
-          template: expect.objectContaining({ $type: 'mediaRating' }),
-        },
-      },
-    ]);
-    expect(mockInvokeVideoMetadata).not.toHaveBeenCalled();
-    expect(mockDbWrite.image.findUnique).not.toHaveBeenCalled();
   });
 
   it.each([101, 240, 480, 3000])(
@@ -1042,13 +1026,142 @@ describe('createImageIngestionRequest video frame sampling', () => {
     }
   );
 
-  it('spreads once at the floor spacing when the probe has no answer and the report is shorter', async () => {
+  // With no length from either source, the scan still covers the longest video an upload may be.
+  it('keeps the floor spread and covers the upload cap when neither length is known', async () => {
+    probedDuration(undefined);
+    await submitVideo();
+
+    const cap = constants.mediaUpload.maxVideoDurationSeconds;
+    const [first, floor, coverage, ...rest] = extractions();
+    expect(rest).toEqual([]);
+    expect(first).toEqual(todaysFirstExtraction);
+    expectEverySampleKeptWithinCap(floor.input, SCAN_FLOOR_SECONDS);
+    expect(lastSampleSeconds(floor.input, SCAN_FLOOR_SECONDS)).toBeGreaterThanOrEqual(
+      SCAN_FLOOR_SECONDS * 0.95
+    );
+    expectEverySampleKeptWithinCap(coverage.input, cap);
+    expect(lastSampleSeconds(coverage.input, cap)).toBeGreaterThanOrEqual(cap * 0.95);
+    expect(repeatsOver(coverage.name as string)).toHaveLength(2);
+  });
+
+  // No flag gates the spread: with every flag answering off, a video at the upload cap is still
+  // covered to its end.
+  it('covers a video at the upload cap with every flag off', async () => {
+    const cap = constants.mediaUpload.maxVideoDurationSeconds;
+    reportedDuration(cap);
+    probedDuration(cap);
+    await submitVideo();
+
+    const [first, spread, ...rest] = extractions();
+    expect(rest).toEqual([]);
+    expect(first).toEqual(todaysFirstExtraction);
+    expect(spread.name).toBe('videoFramesSpread');
+    expectEverySampleKeptWithinCap(spread.input, cap);
+    expect(lastSampleSeconds(spread.input, cap)).toBeGreaterThanOrEqual(cap * 0.95);
+    expect(repeatsOver('videoFramesSpread')).toHaveLength(2);
+  });
+
+  describe('an unmeasured video the ingest cron keeps retrying', () => {
+    const retried = (retryCount: number, duration?: number, ingestion = 'Error') =>
+      mockDbWrite.image.findUnique.mockResolvedValue({
+        metadata: duration === undefined ? {} : { duration },
+        scanJobs: { retryCount },
+        ingestion,
+      });
+
+    // An attempt never thins coverage: every scan that runs reaches the reported length.
+    it.each([0, 3, 9])(
+      'covers a reported 3600s on retry %s when the probe has no answer',
+      async (retryCount) => {
+        retried(retryCount, 3600);
+        probedDuration(undefined);
+        await submitVideo();
+
+        const [, floor, coverage, ...rest] = extractions();
+        expect(rest).toEqual([]);
+        expect(lastSampleSeconds(floor.input, SCAN_FLOOR_SECONDS)).toBeGreaterThanOrEqual(
+          SCAN_FLOOR_SECONDS * 0.95
+        );
+        expect(lastSampleSeconds(coverage.input, 3600)).toBeGreaterThanOrEqual(3600 * 0.9);
+      }
+    );
+
+    it('still scans a video with neither length at full coverage on its second retry', async () => {
+      retried(2);
+      probedDuration(undefined);
+      await submitVideo();
+
+      expectFallbackSpread();
+    });
+
+    it.each([3, 4])(
+      'stops resubmitting a video with neither length at retry %s, as a permanent failure',
+      async (retryCount) => {
+        retried(retryCount);
+        probedDuration(undefined);
+        const result = await submitVideo();
+
+        expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+        expect(result.data).toBeUndefined();
+        // The ingest cron's retry ceiling for this class is one attempt, so it never resends.
+        expect(classifyImageScanFailure({ reason: (result.error as Error).message })).toBe(
+          ImageScanFailureClass.Permanent
+        );
+      }
+    );
+
+    // An owner's article-image rescan, a system rescan and the cron all resubmit a Rescan row
+    // without the operator flag.
+    it('stops resubmitting a Rescan row with neither length at retry 3', async () => {
+      retried(3, undefined, 'Rescan');
+      probedDuration(undefined);
+      const result = await submitVideo();
+
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+      expect(classifyImageScanFailure({ reason: (result.error as Error).message })).toBe(
+        ImageScanFailureClass.Permanent
+      );
+    });
+
+    it("scans a moderator's submit with neither length at retry 3 at full coverage", async () => {
+      retried(3);
+      probedDuration(undefined);
+      await createImageIngestionRequest({
+        imageId: 7,
+        url: 'video-key',
+        type: 'video',
+        operatorInitiated: true,
+      });
+
+      expectFallbackSpread();
+    });
+
+    it('scans to the upload cap when the row cannot be read', async () => {
+      mockDbWrite.image.findUnique.mockRejectedValue(new Error('db down'));
+      probedDuration(undefined);
+      await submitVideo();
+
+      expectFallbackSpread();
+    });
+
+    // CONTROL: a measured retry is sampled exactly as a first attempt.
+    it('keeps the spread by the probed duration on a retry once the probe answers', async () => {
+      retried(5);
+      probedDuration(400);
+      await submitVideo();
+
+      const [, spread, ...rest] = extractions();
+      expect(rest).toEqual([]);
+      expect(spread.input.frameRate).toBeCloseTo(99 / 400, 10);
+    });
+  });
+
+  it('covers the upload cap when the probe has no answer and the report is shorter', async () => {
     reportedDuration(200);
     probedDuration(undefined);
     await submitVideo();
 
     expectFallbackSpread();
-    expect(extractions()).toHaveLength(2);
   });
 
   it('adds no coverage when the reported and probed lengths agree', async () => {
@@ -1127,6 +1240,15 @@ describe('createImageIngestionRequest video frame sampling', () => {
     expectFallbackSpread();
   });
 
+  it('covers the upload cap 3s into a probe that never answers, with no report', async () => {
+    mockInvokeVideoMetadata.mockReturnValueOnce(new Promise(() => undefined));
+    const submitted = submitVideo();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await submitted;
+
+    expectFallbackSpread();
+  });
+
   it('submits at the fallback spacing 3s into a probe that never answers', async () => {
     reportedDuration(30);
     mockInvokeVideoMetadata.mockReturnValueOnce(new Promise(() => undefined));
@@ -1178,5 +1300,49 @@ describe('createImageIngestionRequest video frame sampling', () => {
     expect(mockDbWrite.image.findUnique).not.toHaveBeenCalled();
     expect(durationLog()).toEqual([]);
     expect(extractions()).toEqual([]);
+  });
+});
+
+describe('videoFrameSampling for a clip shorter than one second', () => {
+  it('keeps the usual first pass and adds one fast enough to catch a frame', () => {
+    const { first, spreadRates } = videoFrameSampling(0.4);
+    expect(first).toEqual(videoFrameSampling(30).first);
+    expect(Math.max(...spreadRates)).toBeGreaterThan(1 / 0.4);
+  });
+
+  it('adds the fast pass when a longer reported length also adds coverage', () => {
+    const { first, spreadRates } = videoFrameSampling(0.4, 300);
+    expect(first).toEqual(videoFrameSampling(50, 300).first);
+    expect(spreadRates).toEqual(expect.arrayContaining(videoFrameSampling(50, 300).spreadRates));
+    expect(Math.max(...spreadRates)).toBeGreaterThan(1 / 0.4);
+  });
+
+  it('adds no fast pass from one second up', () => {
+    expect(videoFrameSampling(1).spreadRates).toEqual([]);
+    expect(videoFrameSampling(30).spreadRates).toEqual([]);
+  });
+});
+
+describe('videoFrameSampling scan floor', () => {
+  // The floor stays put when the upload cap moves. Pinning the cap keeps the two different, so a
+  // floor read from the cap would change the spacing and fail.
+  const FLOOR_SPREAD_RATE = 99 / 245;
+
+  it('spreads a video with no length over the floor and out to the upload cap', () => {
+    expect(constants.mediaUpload.maxVideoDurationSeconds).toBe(900);
+    expect(videoFrameSampling(undefined).spreadRates).toEqual([FLOOR_SPREAD_RATE, 99 / 900]);
+  });
+
+  it('keeps the floor spread and adds coverage for an unmeasured video reported at the cap', () => {
+    const cap = constants.mediaUpload.maxVideoDurationSeconds;
+    expect(videoFrameSampling(undefined, cap).spreadRates).toEqual([FLOOR_SPREAD_RATE, 99 / cap]);
+  });
+
+  it('covers the upload cap for an unmeasured video reported shorter than it', () => {
+    expect(videoFrameSampling(undefined, 30).spreadRates).toEqual([FLOOR_SPREAD_RATE, 99 / 900]);
+  });
+
+  it('covers a reported length past the cap for an unmeasured video', () => {
+    expect(videoFrameSampling(undefined, 3600).spreadRates).toEqual([FLOOR_SPREAD_RATE, 99 / 3600]);
   });
 });

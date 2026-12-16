@@ -21,17 +21,45 @@ describe('isAllowedImageScanUrl', () => {
     expect(isAllowedImageScanUrl('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')).toBe(true);
   });
 
-  it('allows our storage hosts', () => {
-    expect(
-      isAllowedImageScanUrl(
-        'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/original=true/name.jpeg'
-      )
-    ).toBe(true);
-    expect(
-      isAllowedImageScanUrl('https://images.civitai.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/x.png')
-    ).toBe(true);
-    expect(isAllowedImageScanUrl('https://civitai-prod.s3.amazonaws.com/some/key.png')).toBe(true);
-    expect(isAllowedImageScanUrl('https://wasabisys.com/some/key.png')).toBe(true);
+  it.each([
+    [
+      'https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/original=true/name.jpeg',
+    ],
+    ['https://image.civitai.com:443/a/b.png'],
+    ['https://IMAGE.CIVITAI.COM/a/b.png'],
+  ])('allows the image host (%#)', (url) => {
+    expect(isAllowedImageScanUrl(url)).toBe(true);
+  });
+
+  // One row per form, each the image host or an avatar prefix written another way: the allowed
+  // rows above are the control.
+  it.each([
+    ['http://image.civitai.com/a/b.png'],
+    ['https://image.civitai.com:8443/a/b.png'],
+    ['https://image.civitai.com:80/a/b.png'],
+    ['https://u@image.civitai.com/a/b.png'],
+    ['https://u:p@image.civitai.com/a/b.png'],
+    ['https://:p@image.civitai.com/a/b.png'],
+    ['http://cdn.discordapp.com/avatars/123/abc.png'],
+    ['https://cdn.discordapp.com:8443/avatars/123/abc.png'],
+    ['https://u@cdn.discordapp.com/avatars/123/abc.png'],
+  ])('refuses an allowed host written in another form (%#)', (url) => {
+    expect(isAllowedImageScanUrl(url)).toBe(false);
+  });
+
+  it.each([
+    ['https://images.civitai.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/x.png'],
+    ['https://x.image.civitai.com/a/b.png'],
+    ['https://civitai.com/a/b.png'],
+    ['https://orchestration.civitai.com/v2/consumer/blobs/A.jpeg'],
+    ['https://orchestration-new.civitai.com/v2/consumer/blobs/A.jpeg'],
+    ['https://civitai-prod.s3.amazonaws.com/some/key.png'],
+    ['https://wasabisys.com/some/key.png'],
+    ['https://s3.us-west-1.wasabisys.com/civitai-prod/images/a.png'],
+    ['https://civitai-prod.s3.us-west-1.wasabisys.com/images/a.png'],
+    ['https://other.s3.wasabisys.com/a.png'],
+  ])('refuses a host that is not on the list (%#)', (url) => {
+    expect(isAllowedImageScanUrl(url)).toBe(false);
   });
 
   it('allows the OAuth avatar hosts — as path prefixes, not bare hosts', () => {
@@ -57,11 +85,9 @@ describe('isAllowedImageScanUrl', () => {
     expect(isAllowedImageScanUrl('https://avatars.githubusercontent.com/evil/abc.png')).toBe(false);
   });
 
-  it('rejects a lookalike host, but still allows a real subdomain of ours', () => {
+  it('rejects a lookalike host', () => {
     expect(isAllowedImageScanUrl('https://image.civitai.com.evil.com/a.png')).toBe(false);
-    // Positive control: proves the row above fails on the SUFFIX rule, not because the
-    // matcher rejects everything that merely looks unusual.
-    expect(isAllowedImageScanUrl('https://evil-image.civitai.com/a.png')).toBe(true);
+    expect(isAllowedImageScanUrl('https://evil-image.civitai.com/a.png')).toBe(false);
   });
 
   it('rejects blob: and empty urls — blob is never fetchable server-side', () => {
@@ -112,7 +138,7 @@ describe('isAllowedImageScanUrl', () => {
   it('still allows our own hosts written with the same slash-light scheme forms', () => {
     // These normalize onto our storage edge, so forwarding them is harmless; the guard
     // must reject by HOST, not by rejecting every unusual scheme spelling.
-    expect(isAllowedImageScanUrl('http:/image.civitai.com/a/b.png')).toBe(true);
+    expect(isAllowedImageScanUrl('https:/image.civitai.com/a/b.png')).toBe(true);
   });
 
   /**

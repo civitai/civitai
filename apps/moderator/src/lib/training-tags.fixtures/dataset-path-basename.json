@@ -1,0 +1,37 @@
+{
+  "description": "a dataset key carrying a local path is reduced to its last segment",
+  "input": {
+    "ss_tag_frequency": {
+      "C:\\\\Users\\\\someone\\\\train\\\\4_set": {
+        "blue sky": 1
+      },
+      "/home/someone/data/2_other": {
+        "blue sky": 2
+      }
+    }
+  },
+  "expected": {
+    "status": "ok",
+    "imageCount": null,
+    "datasets": [
+      {
+        "name": "2_other",
+        "imageCount": null,
+        "tagCount": 1
+      },
+      {
+        "name": "4_set",
+        "imageCount": null,
+        "tagCount": 1
+      }
+    ],
+    "tags": [
+      {
+        "tag": "blue sky",
+        "count": 3
+      }
+    ],
+    "distinctTags": 1,
+    "truncated": false
+  }
+}

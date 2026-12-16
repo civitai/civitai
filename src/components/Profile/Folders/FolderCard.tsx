@@ -26,6 +26,7 @@ import {
   useFolderItems,
 } from '~/components/Profile/Folders/folder.utils';
 import type { ProfileFolder } from '~/server/services/profile-folders.service';
+import { FolderPostCard } from '~/components/Profile/Folders/FolderPostCard';
 import { FolderPrivacyBadges } from '~/components/Profile/Folders/FolderPrivacyBadges';
 import { FolderThumb } from '~/components/Profile/Folders/FolderThumb';
 import { FolderThumbStrip } from '~/components/Profile/Folders/FolderThumbStrip';
@@ -251,6 +252,7 @@ function PreviewCard({ item }: { item: FolderItem }) {
       </ImagesProvider>
     );
   if (item.type === 'Model') return <ModelCard data={item.data} />;
+  if (item.type === 'Post') return <FolderPostCard data={item.data} />;
   return <ArticleCard data={item.data} aspectRatio="portrait" />;
 }
 

@@ -105,6 +105,26 @@ const GATE_LEDGER: Record<string, string> = {
     "repo's owner never had is NOT bound, so a squatter's block owner cannot reach it. " +
     'creationGate uses the same assertAppEditAccess before a repo may be created for a ' +
     'slug that has a block. Pinned in app-source-repo.service.test.ts.',
+  'src/server/services/blocks/app-work-target.service.ts':
+    'resolveWorkTarget is THE gate on "Work on this app" (getWorkTarget, and the work seed ' +
+    'and drift read that go through it): owner | ACCEPTED collaborator via resolveListingAccess, ' +
+    'the people who can already submit a version (mayShipAppVersion). NO mod bypass. Anyone ' +
+    'else, an off-site listing and a missing one all answer the same null, so a pending ' +
+    "version's existence never reaches them; a first version in review (no block yet) opens " +
+    'for its submitter only. Pinned in app-work-target.service.pglite.test.ts.',
+  'src/server/services/blocks/app-source-publish.service.ts':
+    "resolveTarget gates publishing an app's source view on the app block's OWNER " +
+    '(`app.userId`, not banned) ONLY: no collaborator, by the operator decision that only ' +
+    'the owner makes code public; unpublish and the takedown lift also admit a moderator ' +
+    '(actsAsModerator), so a takedown never needs the owner. Read on the primary (dbWrite). ' +
+    'Pinned in app-source-publish.service.test.ts.',
+  'src/server/services/blocks/actions-repository-link.service.ts':
+    'assertActionsRepositoryLinkOwner gates reading, confirming and removing the GitHub ' +
+    "repository an app's personal-API-key submits from GitHub Actions must come from on the " +
+    "app block's OWNER (`app.userId`) ONLY: no collaborator and no moderator bypass, because " +
+    'the link decides where a copied personal key can submit the app from. A collaborator can ' +
+    'still SUBMIT from the linked repository (mayShipAppVersion); only the owner sets it. ' +
+    'Pinned in actions-repository-link.service.test.ts.',
   'src/server/services/blocks/app-platform-update.service.ts':
     'appForOwner gates the OWNER half of staff platform updates (listPending, verifyCommit, ' +
     'resolve) on assertAppEditAccess: owner | ACCEPTED collaborator, the same cell as the ' +
@@ -232,6 +252,13 @@ const GATE_LEDGER: Record<string, string> = {
     'deliberately rather than re-decided. The OWNER-BANNED refusal applies to owner and ' +
     'editor only; moderators keep access to a banned publisher app by design, because ' +
     'reviewing what a banned publisher shipped is the job.',
+  'src/server/services/blocks/page-run-visibility.service.ts':
+    'THE LISTING-LEVEL RUN GATE (pageAppRunVisibleTo), shared by the /apps/run SSR and the ' +
+    'page-token mint. It asks resolveAppAccess only after the viewer floor has refused a ' +
+    'restricted level, so the app OWNER and an ACCEPTED collaborator can run their own ' +
+    'private, moderators-only or testers-only app, the same audience blocks.getAppDetail ' +
+    'admits. It grants RUN of an already-APPROVED block only (both callers resolve ' +
+    'approved-only first), so it widens nothing the private-run predicate decides.',
   'src/server/services/blocks/offsite-moderation.service.ts':
     'loadOwnedListingInTx (unpublish/republish own listing) and ' +
     'listMyListingModerationEvents are NOT widened: unpublishing a live listing and ' +
@@ -348,6 +375,11 @@ const GATE_LEDGER: Record<string, string> = {
     '(b) the isSelfPurchase / isSelfSpend business-logic branch for revenue share. No ' +
     'caller is being authorised. 🔴 The stamp is deliberately never rewritten by an ' +
     'ownership transfer — see the money-invariance decision.',
+  'src/server/services/blocks/first-party-autoship.service.ts':
+    'Owner-only on purpose, NOT widened to collaborators. readAutoshipSubject reads ' +
+    '`app.userId` so the unattended approve refuses unless the app is OWNED by the official ' +
+    'account; a collaborator on an official app is never the owner, so its upgrade queues ' +
+    'for a moderator. It only ever narrows what ships without a person; it opens nothing.',
   'src/server/services/blocks/known-app-blocks.service.ts':
     'NOT a gate — listed so the population stays closed. getApprovedAppBlockAnalytics ' +
     'reads `app.userId` so the custom-events ingest can LABEL a row `isOwner` (team) when ' +
@@ -427,6 +459,12 @@ const GATE_LEDGER: Record<string, string> = {
     'and stopping every user’s runs of an app because one editor was banned would be a ' +
     'moderation action against one account taking down another account’s product, the rule ' +
     'publisher-ban-revocation already follows.',
+  'src/server/services/blocks/impersonated-mint.service.ts':
+    'Reads the app OWNER to decide whether the app is first-party. Collaborators are not ' +
+    'owners and do not count, by design: the question is who owns the app, not who may edit it.',
+  'src/server/services/blocks/staff-act-as.service.ts':
+    'Reads the app OWNER to decide whether the app is first-party. Collaborators are not ' +
+    'owners and do not count, by design: the question is who owns the app, not who may edit it.',
 };
 
 /**

@@ -83,6 +83,7 @@ import { ComicChapterStatus, ComicPanelStatus } from '~/shared/utils/prisma/enum
 import { trpc } from '~/utils/trpc';
 import styles from './ProjectWorkspace.module.scss';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
+import { retryUnlessPaused } from '~/utils/trpc-requests-paused';
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
@@ -148,8 +149,6 @@ function ProjectWorkspace() {
     | 'Flux2'
     | 'Seedream'
     | 'SeedreamLite'
-    | 'OpenAI'
-    | 'OpenAI2'
     | 'OpenAI25Flare'
     | 'OpenAI25Sunburst'
     | 'Qwen'
@@ -448,7 +447,7 @@ function ProjectWorkspace() {
       selectedImageIds: selectedImageIds ?? undefined,
       quantity,
     },
-    { staleTime: 30_000, retry: 2 }
+    { staleTime: 30_000, retry: retryUnlessPaused(2) }
   );
   const panelCost = costEstimate?.cost ?? null;
 

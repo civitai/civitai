@@ -286,20 +286,15 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
   ['hook timeoutMs 500', priv(hook({ timeoutMs: 500 })), true],
   ['hook file of 200 chars', priv(hook({ file: `${'a'.repeat(197)}.js` })), true],
   ['hook file with dots and dashes', priv(hook({ file: 'src/a.b/c-d_e.js' })), true],
-  // accept, but phased — read hooks (`readHooks` is off in production)
-  ['readHook on a private collection', priv(readHook()), true, true],
-  ['readHook beside a write hook', priv({ ...hook(), ...readHook() }), true, true],
-  ['readHook on shared own', shared(readHook()), true, true],
-  [
-    'readHook on a viewer-keyed collection',
-    shared({ keyedBy: 'viewer', ...readHook() }),
-    true,
-    true,
-  ],
+  // accept — read hooks. Not phased: `readHooks` is on in production.
+  ['readHook on a private collection', priv(readHook()), true],
+  ['readHook beside a write hook', priv({ ...hook(), ...readHook() }), true],
+  ['readHook on shared own', shared(readHook()), true],
+  ['readHook on a viewer-keyed collection', shared({ keyedBy: 'viewer', ...readHook() }), true],
   // Indexed where/sort is refused at READ time (400 not_supported_here), not at submit.
-  ['readHook with indexes', priv({ indexes: { status: 'string' }, ...readHook() }), true, true],
-  ['readHook .mjs, timeoutMs 1', priv(readHook({ file: 'a.mjs', timeoutMs: 1 })), true, true],
-  ['readHook timeoutMs 500', priv(readHook({ timeoutMs: 500 })), true, true],
+  ['readHook with indexes', priv({ indexes: { status: 'string' }, ...readHook() }), true],
+  ['readHook .mjs, timeoutMs 1', priv(readHook({ file: 'a.mjs', timeoutMs: 1 })), true],
+  ['readHook timeoutMs 500', priv(readHook({ timeoutMs: 500 })), true],
   // reject — containers
   ['storage null', null, false],
   ['storage array', [], false],
@@ -839,6 +834,9 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
     )[0];
     const declared = (collection.properties as Record<string, SchemaObject>).hook;
     expect(declared.$ref).toBe('#/$defs/storageCollectionHook');
+    expect(String(declared.description)).toMatch(
+      /^Optional, in a limited rollout: a new or changed hook is refused at submit, on the git-push path and at approve unless the platform has enabled hooks for the account that submitted the version; a hook kept exactly as approved is accepted\. /
+    );
     const def = schema.$defs.storageCollectionHook;
     expect(def.type).toBe('object');
     expect(def.additionalProperties).toBe(false);
@@ -868,7 +866,12 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
     )[0];
     const declared = (collection.properties as Record<string, SchemaObject>).readHook;
     expect(declared.$ref).toBe('#/$defs/storageCollectionReadHook');
-    expect(String(declared.description)).toMatch(/^RESERVED — /);
+    // In a limited rollout (the `readHooks` switch on, a new or changed one gated per account by
+    // the hooks cohort, storage-hooks.ts), never RESERVED.
+    expect(String(declared.description)).toMatch(
+      /^Optional, in a limited rollout: a new or changed read hook is refused at submit, on the git-push path and at approve unless the platform has enabled read hooks for the account that submitted the version; a read hook kept exactly as approved is accepted\. /
+    );
+    expect(String(declared.description)).not.toMatch(/RESERVED|do not declare it yet/);
     const def = schema.$defs.storageCollectionReadHook;
     expect([def.type, def.additionalProperties, def.required]).toEqual([
       'object',
@@ -913,7 +916,43 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
       'string',
       APP_STORAGE_COLLECTION_NAME_RE.source,
     ]);
-    expect(String(declared.description)).toMatch(/^RESERVED — /);
+    // In a limited rollout (the `extensions` switch on, a new one gated per account by the
+    // extensions cohort, storage-extends.ts), never RESERVED.
+    expect(String(declared.description)).toMatch(
+      /^Optional, in a limited rollout: a new `extends` is refused at submit, on the git-push path and at approve unless the platform has enabled extensions for the account that submitted the version\. /
+    );
+    expect(String(declared.description)).not.toMatch(/RESERVED|do not declare it yet/);
+  });
+
+  it('states, in the storage description, exactly what submit refuses and what is in a limited rollout', () => {
+    // The switches that are OFF are refused for every account ("not available yet"); hook,
+    // readHook and extends are ON and gated per account by a Flipt cohort (storage-hooks.ts,
+    // storage-extends.ts). Flipping any switch must fail here until the sentences below move.
+    const off = Object.entries(APP_STORAGE_ENABLED_FEATURES)
+      .filter(([, on]) => !on)
+      .map(([f]) => f)
+      .sort();
+    expect(off).toEqual([
+      'anyoneWrites',
+      'logCollections',
+      'ownerWrites',
+      'perAuthorWriteBudget',
+      'registryExport',
+      'ttl',
+    ]);
+    expect([
+      APP_STORAGE_ENABLED_FEATURES.hooks,
+      APP_STORAGE_ENABLED_FEATURES.readHooks,
+      APP_STORAGE_ENABLED_FEATURES.extensions,
+    ]).toEqual([true, true, true]);
+
+    const description = String(storageSchema.description).replace(/\s+/g, ' ');
+    const sentences = description.match(
+      /This schema describes the WHOLE declaration[^]*?(?=Kept in lockstep with )/
+    );
+    expect(sentences?.[0].trim()).toBe(
+      'This schema describes the WHOLE declaration, including features the platform does not accept yet: today the server\'s manifest validation refuses `kind` "log", `ttlSeconds`, `dailyWritesPerAuthor`, `registry`, `write` "anyone" and `write` "owner" with a message saying they are not available yet, so those validate offline and are rejected at submit. `hook`, `readHook` and `extends` are in a limited rollout: adding or changing one requires the platform to have enabled that feature for the account that submitted the version (see each one\'s own description).'
+    );
   });
 
   it('the evaluator resolves a local $ref and refuses one it cannot resolve', () => {

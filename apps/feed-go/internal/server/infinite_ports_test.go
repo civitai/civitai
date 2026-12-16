@@ -164,6 +164,18 @@ var goldenInfinitePorts = map[string]goldenInfinitePort{
 		on:       func(fx *goldenFixture) *bool { return &fx.Config.ServeUnknownKey },
 		fixtures: map[string]string{"unknown-keys-ignored": "input-unknown-key"},
 	},
+	"NextCursor": {
+		on:       func(fx *goldenFixture) *bool { return &fx.Config.ServeNextCursor },
+		fixtures: map[string]string{"next-cursor-ignored": "input-unknown-key"},
+	},
+	"WithTags": {
+		on:       func(fx *goldenFixture) *bool { return &fx.Config.ServeWithTags },
+		fixtures: map[string]string{"with-tags-signed-out": "input-withTags"},
+	},
+	"ClientKeys": {
+		on:       func(fx *goldenFixture) *bool { return &fx.Config.ServeClientKeys },
+		fixtures: map[string]string{"client-keys-ignored": "input-unknown-key"},
+	},
 }
 
 // goldenInfinitePortCase is one fixture of one port.

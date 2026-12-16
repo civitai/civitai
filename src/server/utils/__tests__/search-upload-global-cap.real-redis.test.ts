@@ -24,9 +24,13 @@ vi.mock('~/server/redis/fail-open-log', () => ({ logSysRedisFailOpen: vi.fn() })
 
 const { redisMock } = await import('~/__tests__/mocks/redis.mock');
 const { rateLimitBucket } = await import('~/server/utils/rate-limit-bucket');
-const { claimSearchUploadSearchSlot, SEARCH_UPLOAD_GLOBAL_DAILY_SEARCH_CAP } = await import(
+const { claimSearchUploadSearchSlot } = await import(
   '~/server/services/image-search-upload.service'
 );
+const { getUsageLimitDef } = await import('~/shared/constants/usage-limits');
+const SEARCH_UPLOAD_GLOBAL_DAILY_SEARCH_CAP = getUsageLimitDef(
+  'search.image-searches-site-daily'
+).base;
 
 const req = { headers: {}, socket: { remoteAddress: '10.0.0.1' } } as unknown as NextApiRequest;
 const BUCKET = rateLimitBucket('imageSearchUpload:global-search', { id: 0 } as never, req);

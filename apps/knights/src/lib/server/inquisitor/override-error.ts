@@ -3,7 +3,12 @@
  * server error), so the level may have been written; otherwise the main app refused it and nothing was written.
  */
 export class OverrideWriteError extends Error {
-  constructor(message: string, readonly ambiguous: boolean) {
+  constructor(
+    message: string,
+    readonly ambiguous: boolean,
+    /** The main app's HTTP status, when it answered. */
+    readonly status: number | null = null
+  ) {
     super(message);
     this.name = 'OverrideWriteError';
   }

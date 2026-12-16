@@ -7,6 +7,7 @@ import {
   getReportListedHiddenImageIds,
   SIGNED_OUT_REPORT_LISTED,
 } from '~/server/services/report-listed-visibility';
+import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 const reportListedImageIds = (ids: number[], db: never) =>
   getReportListedHiddenImageIds(ids, SIGNED_OUT_REPORT_LISTED, db);
@@ -35,6 +36,7 @@ beforeAll(async () => {
     INSERT INTO "CsamReport" (images) VALUES
       ('[{"id": ${LISTED}}]'), ('[${LISTED_BARE_ID}]'), ('"not a list"'), (NULL);
   `);
+  await applyCsamReportListing((sql) => pg.exec(sql));
 });
 afterAll(() => pg.close());
 

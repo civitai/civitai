@@ -29,7 +29,7 @@ const INSTALLED = 'my-app/node_modules/@civitai/sdk/package.json';
 const USER_LINE = `Updated this app's Civitai SDK to ${CURRENT_MINOR} to match the current Civitai app host.`;
 /** What the assistant is told 0.33 removed, and the replacement of each (@civitai/sdk CHANGELOG 0.33.0). */
 const REMOVED_APIS_TEXT =
-  "If the typecheck fails after this upgrade because the app calls something @civitai/sdk 0.33 removed, tell the user that Civitai has removed it, and offer to move the app to its replacement. The removed calls and their replacements: " +
+  'If the typecheck fails after this upgrade because the app calls something @civitai/sdk 0.33 removed, tell the user that Civitai has removed it, and offer to move the app to its replacement. The removed calls and their replacements: ' +
   "collection update, increment, mark and unmark, the markedBy and mark list options, the counter: and mark: sorts, and the counters, marks and viewer fields of a document: a vote, like or per-viewer entry is the viewer's own document in a viewer-keyed collection (keyedBy: 'viewer' or 'parent+viewer' in the manifest, with getMine, putMine and deleteMine), counted by listing with keyPrefix; " +
   'a report (a report mark): app.moderation.report({ collection, key }); ' +
   'collection publish and unpublish: put each shared copy, and delete it, one by one; ' +
@@ -364,17 +364,17 @@ describe('the runner upgrades an app on an old @civitai/sdk itself', () => {
     expect(state.installed).toBe(CURRENT_VERSION);
   });
 
-  it('the page-elements scaffold pin (^0.30.0, 0.30.1 installed) is lifted to ^0.33.0', async () => {
-    // Literal, not read from the root manifest, so a floor below 0.33.0 fails here; move it with
+  it('the page-elements scaffold pin (^0.30.0, 0.30.1 installed) is lifted to ^0.38.0', async () => {
+    // Literal, not read from the root manifest, so a floor below 0.38.0 fails here; move it with
     // the next floor bump.
     fake.add('my-app');
     const state = app({ pkg: pkg4('^0.30.0'), installed: '0.30.1' });
     const tools = await open(provider());
-    expect(state.writes).toEqual([pkg4('^0.33.0')]);
-    expect(state.installed).toBe('0.33.0');
+    expect(state.writes).toEqual([pkg4('^0.38.0')]);
+    expect(state.installed).toBe('0.38.0');
     expect(installCount()).toBe(1);
     expect(tools.instructions).toContain(
-      "Updated this app's Civitai SDK to 0.33 to match the current Civitai app host."
+      "Updated this app's Civitai SDK to 0.38 to match the current Civitai app host."
     );
     expect(failed()).toEqual([]);
   });

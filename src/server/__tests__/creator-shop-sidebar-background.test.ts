@@ -19,10 +19,16 @@ describe('creator-submitted sidebar backgrounds', () => {
     });
   });
 
-  it('store the image the sidebar renders', () => {
+  it('store the image the sidebar renders, and whether it is animated', () => {
     expect(buildCosmeticData(CosmeticType.SidebarBackground, 'cf-image-id', true)).toEqual({
       url: 'cf-image-id',
       type: MediaType.image,
+      animated: true,
+    });
+    expect(buildCosmeticData(CosmeticType.SidebarBackground, 'cf-image-id', false)).toEqual({
+      url: 'cf-image-id',
+      type: MediaType.image,
+      animated: false,
     });
   });
 

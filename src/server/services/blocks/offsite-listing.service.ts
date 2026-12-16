@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import type { VideoDimensions } from '~/server/services/video-dimensions';
 // Value import (not `import type`) — `Prisma.sql`/`Prisma.join` are runtime helpers
 // used by the raw `DISTINCT ON` in `listMySubmissions`. The namespace still supplies
 // every `Prisma.*` TYPE this module references.
@@ -18,6 +19,7 @@ import {
 } from '~/server/services/blocks/app-listing.service';
 import {
   listingAssetTooLargeReason,
+  LISTING_ANIMATED_IMAGE_REASON,
   MAX_LISTING_ASSET_SIZE_BYTES,
 } from '~/server/schema/blocks/app-listing.schema';
 import {
@@ -131,7 +133,6 @@ import {
   type ListingProblemKind,
 } from '~/server/services/blocks/listing-problems';
 import { measureUploadedImage } from '~/server/services/blocks/measure-uploaded-image';
-import { storedObjectEtagMetadata } from '~/server/services/blocks/stored-object-integrity';
 import { notifyAppListingOwner } from '~/server/services/blocks/app-listing-notify';
 import {
   deriveContentRatingFromAssets,
@@ -1904,6 +1905,29 @@ export async function submitListingRevision(opts: {
   // writers that correctly do not bust).
   await bustAppListingCatalogCache().catch(() => undefined);
 
+  // RELEASE NOTES: a revision's changelog is its public "What's new" once approved, and notes are
+  // generated from the listing fields it changes (flag-gated, in the background, never throws).
+  {
+    const releaseNotes = await import('./app-release-notes.service');
+    const developerNotes = releaseNotes.normaliseReleaseNotes(changelog);
+    if (developerNotes) {
+      await releaseNotes.saveDeveloperNotes(dbWrite, {
+        publishRequestId,
+        requestKind: 'listing',
+        slug: parentSlug,
+        submittedByUserId: userId,
+        developerNotes,
+      });
+    }
+    void releaseNotes.startReleaseNotesGeneration({
+      db: dbWrite,
+      publishRequestId,
+      requestKind: 'listing',
+      slug: parentSlug,
+      loadDiff: () => releaseNotes.loadListingReleaseNotesDiff(dbWrite, publishRequestId),
+    });
+  }
+
   // IMPERSONATION CHECK for an approved app whose edit changes its name, icon or cover. Gated
   // on the review-automation flags and the daily budget. Awaited: it writes a `pending` row
   // before returning (so a lost background run still badges the edit), and starts the model
@@ -1958,7 +1982,12 @@ export type ListingEditScalars = {
   betaMessage: string | null;
 };
 
-export type ListingEditAsset = { imageId: number | null; url: string | null };
+export type ListingEditAsset = {
+  imageId: number | null;
+  url: string | null;
+  /** Cover only: a video cover's playable rendition (`url` is then its still). */
+  videoUrl?: string | null;
+};
 
 /**
  * The edit target's civitai.red icon / cover overrides, for the author's editor. `available:
@@ -2000,18 +2029,26 @@ async function readListingEditRedMedia(listingId: string): Promise<ListingEditRe
   const red = await readListingRedSlots(dbWrite, listingId);
   const ids = [red.redIconId, red.redCoverId].filter((v): v is number => v != null);
   const images = ids.length
-    ? await dbWrite.image.findMany({ where: { id: { in: ids } }, select: { id: true, url: true } })
+    ? await dbWrite.image.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, url: true, type: true },
+      })
     : [];
-  const { listingMediaEdgeUrl } = await import('~/server/services/blocks/listing-media-url');
-  const urlOf = (id: number | null, width: number) => {
-    const url = id == null ? null : images.find((i) => i.id === id)?.url;
-    return url ? listingMediaEdgeUrl(url, width) : null;
-  };
+  const { listingCoverUrl, listingCoverVideoUrl, listingMediaEdgeUrl } = await import(
+    '~/server/services/blocks/listing-media-url'
+  );
+  const imageOf = (id: number | null) => (id == null ? null : images.find((i) => i.id === id));
+  const iconUrl = imageOf(red.redIconId)?.url;
+  const cover = imageOf(red.redCoverId) ?? null;
   return {
     available: red.available,
     // The same preview widths as the regular icon / cover in `loadListingEditView`.
-    icon: { imageId: red.redIconId, url: urlOf(red.redIconId, 256) },
-    cover: { imageId: red.redCoverId, url: urlOf(red.redCoverId, 1200) },
+    icon: { imageId: red.redIconId, url: iconUrl ? listingMediaEdgeUrl(iconUrl, 256) : null },
+    cover: {
+      imageId: red.redCoverId,
+      url: listingCoverUrl(cover, null),
+      videoUrl: listingCoverVideoUrl(cover),
+    },
   };
 }
 
@@ -2131,8 +2168,13 @@ async function loadListingEditView(
   connectRequestedScopes: number | null;
   connectScopeJustifications: Record<string, string> | null;
 }> {
-  const { LISTING_COVER_WIDTH, LISTING_ICON_WIDTH, LISTING_SCREENSHOT_WIDTH, listingMediaEdgeUrl } =
-    await import('~/server/services/blocks/listing-media-url');
+  const {
+    LISTING_ICON_WIDTH,
+    LISTING_SCREENSHOT_WIDTH,
+    listingCoverUrl,
+    listingCoverVideoUrl,
+    listingMediaEdgeUrl,
+  } = await import('~/server/services/blocks/listing-media-url');
   // Guarded, SEPARATE read of the manual-apply `source_repo_url` column — never added
   // to the select below, which would 500 the whole author edit-prefill page until a
   // human runs the migration. Degrades to null; see app-listing-source-repo.service.
@@ -2162,7 +2204,7 @@ async function loadListingEditView(
       iconId: true,
       coverId: true,
       icon: { select: { url: true } },
-      cover: { select: { url: true } },
+      cover: { select: { url: true, type: true } },
       screenshots: {
         select: {
           id: true,
@@ -2186,7 +2228,7 @@ async function loadListingEditView(
     iconId: number | null;
     coverId: number | null;
     icon: { url: string | null } | null;
-    cover: { url: string | null } | null;
+    cover: { url: string | null; type: string } | null;
     screenshots: {
       id: string;
       imageId: number | null;
@@ -2223,7 +2265,9 @@ async function loadListingEditView(
       },
       cover: {
         imageId: row.coverId,
-        url: row.cover?.url ? listingMediaEdgeUrl(row.cover.url, LISTING_COVER_WIDTH) : null,
+        // A video cover: `url` is its still, `videoUrl` the playable rendition the editor shows.
+        url: listingCoverUrl(row.cover, null),
+        videoUrl: listingCoverVideoUrl(row.cover),
       },
       screenshots: row.screenshots.map((s) => ({
         id: s.id,
@@ -4281,6 +4325,12 @@ const measureListingAssetUpload = async (key: string) => {
   });
   const tooLarge = listingAssetTooLargeReason('That image', measured.width, measured.height);
   if (tooLarge) throw new TRPCError({ code: 'BAD_REQUEST', message: `${tooLarge}.` });
+  // Refused here, on the stored bytes, whatever the client checked: the browser
+  // preprocessor's animated-WebP refusal is skipped for moderators and never runs for
+  // the CLI, and an APNG decodes as a plain PNG to every format check.
+  if (measured.animated) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: LISTING_ANIMATED_IMAGE_REASON });
+  }
   return measured;
 };
 
@@ -4301,8 +4351,16 @@ const measureListingAssetUpload = async (key: string) => {
 export async function persistListingAssetImage(opts: {
   input: PersistListingAssetImageInput;
   userId: number;
+  /** Passed to the cover-video path (`persistListingCoverVideo`); callers pass nothing. */
+  probeVideo?: (key: string) => Promise<VideoDimensions | null>;
 }): Promise<{ imageId: number }> {
-  const { input, userId } = opts;
+  const { input, userId, probeVideo } = opts;
+  // A declared video takes the cover-video path, which re-identifies the container from the
+  // stored bytes; anything else is decoded as an image below. The declaration only routes.
+  const { declaresVideo, persistListingCoverVideo } = await import(
+    '~/server/services/blocks/listing-cover-video.service'
+  );
+  if (declaresVideo(input)) return persistListingCoverVideo({ input, userId, probeVideo });
   const measured = await measureListingAssetUpload(input.url);
   const { createImage } = await import('~/server/services/image.service');
   const image = await createImage({
@@ -4317,7 +4375,10 @@ export async function persistListingAssetImage(opts: {
     // entity tag alongside it records WHICH stored object those measurements came
     // from, so the attach gate can re-check that the object still is that one
     // instead of trusting a reading taken before the upload grant expired.
-    metadata: { size: measured.sizeBytes, ...storedObjectEtagMetadata(measured.etag) },
+    metadata: { size: measured.sizeBytes },
+    // The reading taken above (`animated` is false: an animated upload was refused), so the
+    // attach gate need not measure these bytes again. Server-owned: only this argument writes it.
+    storedObjectReading: { etag: measured.etag, animated: measured.animated },
     userId,
   });
   return { imageId: image.id };
@@ -4455,8 +4516,8 @@ const modQueueSubmissionSelect = {
       kind: true,
       // `id` + `nsfwLevel` beside the url: the review holds an above-SFW image behind a
       // click-to-reveal on civitai.com (moderator-only, like the rest of this select).
-      icon: { select: { id: true, url: true, nsfwLevel: true } },
-      cover: { select: { id: true, url: true, nsfwLevel: true } },
+      icon: { select: { id: true, url: true, nsfwLevel: true, type: true } },
+      cover: { select: { id: true, url: true, nsfwLevel: true, type: true } },
       metric: { select: { openCount: true } },
     },
   },
@@ -4476,8 +4537,8 @@ function withModQueueListingFacts<
     appListingId?: string | null;
     appListing: {
       kind?: string | null;
-      icon?: { id: number; url: string | null; nsfwLevel: number } | null;
-      cover?: { id: number; url: string | null; nsfwLevel: number } | null;
+      icon?: { id: number; url: string | null; nsfwLevel: number; type: string } | null;
+      cover?: { id: number; url: string | null; nsfwLevel: number; type: string } | null;
       metric?: { openCount: number } | null;
     } | null;
   }

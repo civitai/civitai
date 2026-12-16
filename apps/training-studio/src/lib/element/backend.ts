@@ -67,7 +67,7 @@ export interface StudioElementHost {
     imageLocation?: string | null;
     /** The host page's Buzz color (green domain vs yellow). When set, the element locks the Buzz
      *  mode to it — no user toggle, and nothing persisted to localStorage. Omit to leave the
-     *  user's own toggle in charge. */
+     *  user's own toggle in charge. `yellow` also reads dataset items unblurred (`datasetBlob`). */
     buzzMode?: 'yellow' | 'green';
     /** Whether this user may generate with UNPUBLISHED training results — the main app gates that
      *  on membership (member or moderator). Pass `false` for a non-member: the per-epoch Generate
@@ -168,6 +168,20 @@ export function elementBackend(host: StudioElementHost): StudioBackend {
     ? studioServerCalls(host.studioServer)
     : studioServerCalls(() => Promise.reject(new Error(TRAINING_UNAVAILABLE)));
 
+  // A blob read through its run: a mature item of a restricted run comes back as the blocked placeholder.
+  const readThroughRun = async (token: string, air: string, workflowId: string) => {
+    const res = await fetch(
+      orch.consumerBlobUrl(host.config.orchestratorEndpoint, air, workflowId),
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    if (res.status === 401) throw new UnauthorizedError(`Dataset image unavailable (401)`);
+    if (!res.ok) throw new Error(`Dataset image unavailable (${res.status})`);
+    // The orchestrator's CORS exposes X-NSFW-Level.
+    return { blob: await res.blob(), nsfwLevel: res.headers.get('x-nsfw-level') ?? undefined };
+  };
+
   return {
     listTrainings: () => call((client) => orch.listTrainingWorkflows(client)),
 
@@ -182,19 +196,28 @@ export function elementBackend(host: StudioElementHost): StudioBackend {
     modelLive: (modelId, modelVersionId) =>
       host.modelLive ? host.modelLive(modelId, modelVersionId) : Promise.resolve(true),
 
+    customModelProblem: (air) => call((client) => train.customModelProblem(client, air)),
     getRunDataset: (workflowId) => call((client) => orch.getRunDataset(client, workflowId)),
 
     datasetBlob: (air, workflowId) =>
-      call(async (_client, token) => {
-        const res = await fetch(
-          orch.consumerBlobUrl(host.config.orchestratorEndpoint, air, workflowId),
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        if (res.status === 401) throw new UnauthorizedError(`Dataset image unavailable (401)`);
-        if (!res.ok) throw new Error(`Dataset image unavailable (${res.status})`);
-        // The orchestrator's CORS exposes X-NSFW-Level.
-        return { blob: await res.blob(), nsfwLevel: res.headers.get('x-nsfw-level') ?? undefined };
+      call(async (client, token) => {
+        // Off the green domain, the user's own dataset is never blurred: read it outside the run,
+        // whose mature restriction would serve a mature item as the blocked placeholder. Any failure
+        // there (e.g. the signed URL's CORS) falls back to the run's read: blurred, never missing.
+        if (host.config.buzzMode === 'yellow') {
+          try {
+            const { url, nsfwLevel } = await orch.signedBlobUrl(client, air);
+            const res = await fetch(url);
+            if (res.ok) return { blob: await res.blob(), nsfwLevel };
+          } catch {
+            // fall through
+          }
+        }
+        return readThroughRun(token, air, workflowId);
       }),
+
+    sampleBlob: (air, workflowId) =>
+      call(async (_client, token) => (await readThroughRun(token, air, workflowId)).blob),
 
     listGenerations: (media) => call((client) => orch.listGenerations(client, media)),
 

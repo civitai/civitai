@@ -167,7 +167,7 @@ describe('stickerTrackRefusal', () => {
         ...ok,
         x: [
           [0, 0.1],
-          [5000, 0.2],
+          [10_000, 0.2],
         ],
       },
       /x: tick out of range/,

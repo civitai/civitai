@@ -140,6 +140,18 @@ describe('updateEntityAvailabilityHandler on a Model or ModelVersion', () => {
     }
   );
 
+  it('returns the versions the model change moved', async () => {
+    const version = { id: 7, modelId: 3, name: 'v1' };
+    dbMock.dbWrite.$queryRaw
+      .mockResolvedValueOnce([{ id: 3 }] as never) // the Model row lock
+      .mockResolvedValueOnce([{ ...version, availability: Availability.Private }] as never)
+      .mockResolvedValueOnce([{ ...version, availability: Availability.Public }] as never);
+
+    await expect(setModel('Model', Availability.Public)).resolves.toEqual({
+      changedVersions: [{ ...version, from: Availability.Private, to: Availability.Public }],
+    });
+  });
+
   it('still completes the availability update when reading the model versions fails', async () => {
     dbMock.dbWrite.modelVersion.findMany.mockRejectedValue(new Error('primary down') as never);
     const reindex = vi.spyOn(modelsSearchIndex, 'queueUpdate');

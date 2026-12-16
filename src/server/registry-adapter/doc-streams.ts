@@ -40,6 +40,7 @@ import type { AppStorageFeature } from '~/shared/constants/block-storage.constan
 import {
   APP_STORAGE_ALL_FEATURES_ON,
   APP_STORAGE_ENABLED_FEATURES,
+  manifestDeclaresReadHook,
   parseManifestStorage,
 } from '~/shared/constants/block-storage.constants';
 
@@ -72,6 +73,9 @@ export function resolveFromCatalog(
     );
     if (!app?.block) return null;
     if (!exportedCollections(app.block.manifest, features).has(ref.collection)) return null;
+    // READ-HOOKED (`read-hooked.ts`): the export reads with no viewer, so a hook could never run.
+    // Submit refuses `readHook` beside `registry`; this is the second guard.
+    if (manifestDeclaresReadHook(app.block.manifest, ref.collection)) return null;
 
     const majors = collectionFamily({ ...app, block: app.block }, ref);
     if (!majors) return null;
@@ -146,6 +150,7 @@ export function resolveSharedLevelFromCatalog(
       ...majors,
       appBlockId: app.block.id,
       levelsOn: await docLevelsOn(app.block.id),
+      readHooked: manifestDeclaresReadHook(app.block.manifest, ref.collection),
     };
   };
 }

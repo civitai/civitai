@@ -319,7 +319,14 @@ describe('posts.daily from the usage-limits KeyValue row', () => {
     expect(await attemptWith(free(), 24, 2 * HOUR)).toHaveBeenCalledTimes(1);
     const error = await refusal(free(), 25);
     expect(error?.message).toMatch(/^You've reached today's limit of 25 posts\./);
-    expect(rateLimitMetaOf(error)).toMatchObject({ id: 'posts.daily', limit: 25, used: 25 });
+    expect(rateLimitMetaOf(error)).toMatchObject({
+      id: 'posts.daily',
+      limit: 25,
+      used: 25,
+      remaining: 0,
+    });
+    // A bucket past the limit (counted while the store was down) still reports none left.
+    expect(rateLimitMetaOf(await refusal(free(), 27))).toMatchObject({ used: 27, remaining: 0 });
     expect(await getDailyPostLimit(free())).toBe(25);
     // The member multiplier still applies on top of an overridden base.
     expect(await getDailyPostLimit(user({ tier: 'gold' }))).toBe(50);

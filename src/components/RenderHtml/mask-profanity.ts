@@ -23,3 +23,15 @@ export function maskProfanityOutsideMarkup(html: string, filter: SimpleProfanity
   }
   return result + filter.clean(html.slice(last));
 }
+
+/**
+ * One rich text's server mask under `filter` (profanity-mask.service.ts `maskHtml`, less its hit
+ * counter): `null` when it is empty or masking leaves it unchanged. feed-go's golden
+ * (apps/feed-go/testdata/golden/gen-profanity-mask.mjs) and its Node test call this function, so the
+ * Go port is held to it and not to a copy.
+ */
+export function maskHtmlWith(html: string, filter: SimpleProfanityFilter): string | null {
+  if (!html) return null;
+  const masked = maskProfanityOutsideMarkup(html, filter);
+  return masked === html ? null : masked;
+}

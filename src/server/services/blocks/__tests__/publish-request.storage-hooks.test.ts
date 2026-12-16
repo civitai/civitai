@@ -495,7 +495,8 @@ describe('submitVersion — App Storage permission hooks', () => {
 
 /**
  * App Storage READ HOOKS (`readHook`, `kind: 'read'`) through the same pin. The `readHooks` switch
- * ships OFF; these cases turn it on (and back off) through the same replaced switch object.
+ * ships ON; the off cases turn it off through the same replaced switch object, and every case
+ * restores it.
  */
 describe('submitVersion — App Storage read hooks', () => {
   const READ_FILE = 'hooks/read.js';
@@ -517,10 +518,10 @@ describe('submitVersion — App Storage read hooks', () => {
     h.features.readHooks = true;
   });
   afterEach(() => {
-    h.features.readHooks = false;
+    h.features.readHooks = true;
   });
 
-  it('🔴 refuses a declared readHook while the readHooks switch is off (as shipped), as not available', async () => {
+  it('🔴 refuses a declared readHook while the readHooks switch is off, as not available', async () => {
     h.features.readHooks = false;
     const err = await rejection(
       submit(readHooked({ file: READ_FILE, sha256: READ_SHA }), { [READ_FILE]: READ_SRC })
@@ -555,6 +556,34 @@ describe('submitVersion — App Storage read hooks', () => {
     expect(err?.problems).toEqual([
       { collection: 'cards', kind: 'read', file: READ_FILE, reason: 'not_available' },
     ]);
+    expectNothingWritten();
+  });
+
+  // The `hook` prefix ends where the key does: a sibling key that merely STARTS with `hook`
+  // (`hookX`) is not the write hook's error, and `readHook` keeps its own.
+  it('🔴 an invalid hook, an invalid readHook and a hookX key: each hook lists only its own key’s errors', async () => {
+    const err = await rejection(
+      submit(
+        {
+          collections: {
+            cards: {
+              visibility: 'private',
+              hook: { file: HOOK_FILE, sha256: 'ABC' },
+              hookX: true,
+              readHook: { file: READ_FILE, sha256: 'DEF' },
+            },
+          },
+        },
+        BOTH_FILES
+      )
+    );
+    expect(err?.problems).toEqual([
+      { collection: 'cards', kind: 'write', file: HOOK_FILE, reason: 'invalid' },
+      { collection: 'cards', kind: 'read', file: READ_FILE, reason: 'invalid' },
+    ]);
+    expect(err?.message).toBe(
+      'storage hooks: storage.collections.cards.hook is not a valid hook declaration; storage.collections.cards.readHook is not a valid hook declaration; storage.collections.cards.hook.sha256 is required and must be the SHA-256 of the file as 64 lowercase hex characters; storage.collections.cards.readHook.sha256 is required and must be the SHA-256 of the file as 64 lowercase hex characters'
+    );
     expectNothingWritten();
   });
 
@@ -1450,7 +1479,12 @@ describe('submitVersion — App Storage extensions', () => {
         expect.anything()
       );
       expect(h.getSessionUserById).not.toHaveBeenCalledWith(AUTHOR);
-      expect(dbMock.dbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
+      // Nothing superseded (the push's write that retires the slug's other pending request). Named
+      // rather than "no updateMany at all": the previous case's submit starts the automatic review
+      // build fire-and-forget, and its bookkeeping write can land during this case.
+      expect(dbMock.dbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: { status: 'withdrawn' } })
+      );
       expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
     });
 

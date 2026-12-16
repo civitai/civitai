@@ -235,7 +235,21 @@ func (c *chain) applyUnicode(text string, extra map[rune]rune) (string, []int) {
 // around a match widened over the units `/[\s\W]/` does not match (ASCII word characters only: every
 // unit past ASCII is `\W`), and the allow set compared with that word's toLowerCase().trim().
 func (f *Filter) profaneUnicode(text string) bool {
-	units := utf16.Encode([]rune(text))
+	return len(f.matchesUnicode(text, utf16.Encode([]rune(text)), true)) > 0
+}
+
+// unitMatch is one blocked-term match SimpleProfanityFilter keeps (getAllMatches, then
+// excludeWhitelisted): the term's id (its index in Filter.terms, which is DataSet.build's
+// assignIncrementingIds order), the inclusive UTF-16 interval in the input, and obscenity's
+// matchLength, the code points of the matched TRANSFORMED text (`[...match[0]].length`).
+type unitMatch struct {
+	term, start, end, length int
+}
+
+// matchesUnicode is getAllMatches(text) less excludeWhitelisted's, in getAllMatches' unsorted order
+// (by term, then position): profaneUnicode's algorithm, collecting every match (or only the first,
+// with first). units is text's UTF-16 encoding.
+func (f *Filter) matchesUnicode(text string, units []uint16, first bool) []unitMatch {
 	// The inclusive end, moved onto the low half when it is the high half of a pair (getAllMatches,
 	// getWhitelistedIntervals).
 	widen := func(end int) int {
@@ -260,7 +274,8 @@ func (f *Filter) profaneUnicode(text string) bool {
 		}
 	}
 	bt, bmap := f.blacklist.applyUnicode(text, f.uni.black)
-	for _, re := range f.terms {
+	var out []unitMatch
+	for id, re := range f.terms {
 		for _, m := range re.FindAllStringIndex(bt, -1) {
 			start, end := bmap[m[0]], widen(bmap[m[1]-1])
 			covered := false
@@ -276,10 +291,28 @@ func (f *Filter) profaneUnicode(text string) bool {
 			if f.allowedWord(units, start, end+1) {
 				continue
 			}
-			return true
+			out = append(out, unitMatch{term: id, start: start, end: end, length: codePoints(bmap, m[0], m[1])})
+			if first {
+				return out
+			}
 		}
 	}
-	return false
+	return out
+}
+
+// codePoints is the number of code points in the transformed text's bytes [lo, hi): applyUnicode
+// writes one byte per code unit, and the two units of one astral character carry the same input
+// index, so a pair wholly inside the range is one code point. A lone half at either end of the range
+// is one, as `[...s]` counts a lone surrogate.
+func codePoints(idx []int, lo, hi int) int {
+	n := hi - lo
+	for i := lo; i+1 < hi; i++ {
+		if idx[i] == idx[i+1] {
+			n--
+			i++
+		}
+	}
+	return n
 }
 
 // allowedWord is isWhitelistedWord(extractFullWord(text, start, end)) on UTF-16 units: the word

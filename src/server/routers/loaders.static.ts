@@ -33,6 +33,7 @@ import { huggingFaceImportRouter } from './huggingface-import.router';
 import { creatorServiceDealRouter } from './creator-service-deal.router';
 import { creatorServiceDealFileRouter } from './creator-service-deal-file.router';
 import { imageRouter } from './image.router';
+import { landingSpotlightRouter } from './landing-spotlight.router';
 import { merchRouter } from './merch.router';
 import { modelRouter } from './model.router';
 import { model3dRouter } from './model3d.router';
@@ -54,6 +55,7 @@ import { reportRouter } from './report.router';
 import { resourceReviewRouter } from './resourceReview.router';
 import { semanticImageSearchRouter } from './semantic-image-search.router';
 import { imageSearchUploadRouter } from './image-search-upload.router';
+import { isThisAiRouter } from './is-this-ai.router';
 import { semanticArticleSearchRouter } from './semantic-article-search.router';
 import { semanticComicSearchRouter } from './semantic-comic-search.router';
 import { semanticChallengeSearchRouter } from './semantic-challenge-search.router';
@@ -177,6 +179,7 @@ export const routers = {
   creatorServiceDeal: () => Promise.resolve(creatorServiceDealRouter),
   creatorServiceDealFile: () => Promise.resolve(creatorServiceDealFileRouter),
   image: () => Promise.resolve(imageRouter),
+  landingSpotlight: () => Promise.resolve(landingSpotlightRouter),
   merch: () => Promise.resolve(merchRouter),
   model: () => Promise.resolve(modelRouter),
   model3d: () => Promise.resolve(model3dRouter),
@@ -198,6 +201,7 @@ export const routers = {
   resourceReview: () => Promise.resolve(resourceReviewRouter),
   semanticImageSearch: () => Promise.resolve(semanticImageSearchRouter),
   imageSearchUpload: () => Promise.resolve(imageSearchUploadRouter),
+  isThisAi: () => Promise.resolve(isThisAiRouter),
   semanticArticleSearch: () => Promise.resolve(semanticArticleSearchRouter),
   semanticComicSearch: () => Promise.resolve(semanticComicSearchRouter),
   semanticChallengeSearch: () => Promise.resolve(semanticChallengeSearchRouter),

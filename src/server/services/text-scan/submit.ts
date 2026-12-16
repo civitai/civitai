@@ -1,6 +1,7 @@
 import type { ChatCompletionStepTemplate } from '@civitai/orchestration-client';
 import { submitWorkflow } from '@civitai/orchestration-client';
 import { env } from '~/env/server';
+import { TEXT_MODERATION_PENDING_TIMEOUT_MINUTES } from '~/server/jobs/text-moderation-retry.constants';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { applyTextScanVerdict } from '~/server/services/text-scan/verdict-applier';
@@ -37,7 +38,7 @@ import {
   recordTextScanSuccess,
 } from '~/server/services/text-scan/record';
 import { buildTextScanResponseFormat } from '~/server/services/text-scan/schema';
-import { submitTextCategoryScan } from '~/server/services/text-scan/category';
+import { submitTextCategoryScan, textCategoryChanged } from '~/server/services/text-scan/category';
 import type {
   PromptIds,
   TextScanEntityType,
@@ -50,8 +51,6 @@ import type {
 
 export const TEXT_SCAN_CALLBACK_PATH = '/api/webhooks/text-scan-result';
 const MAX_OUTPUT_TOKENS = 1024;
-// Same window as the retry cron's stuck-Pending timeout (text-moderation-retry.ts).
-const IN_FLIGHT_MINUTES = 30;
 const BACKGROUND_SCAN_CONCURRENCY = 5;
 const MISSING_PROMPT_LOG_SECONDS = 15 * 60;
 
@@ -510,9 +509,17 @@ export async function scanEntity({
       })
     );
   }
-  // Skipped when the scan was unchanged (not submitted) and on the web-search-only pass; a main-pass
-  // retry resends it because the first submit may have died before the call.
-  if (profile.category && result.status === 'submitted' && !first.variant)
+  // Never on the web-search-only pass. A main-pass retry resends it because the first submit may have
+  // died before the call. A scan skipped as unchanged or in flight re-asks only when the category
+  // text changed: media markers are outside the scan's hash, and the scan is not re-run for them.
+  const scanSkipped =
+    result.status === 'skipped' && (result.reason === 'unchanged' || result.reason === 'in-flight');
+  if (
+    profile.category &&
+    !first.variant &&
+    (result.status === 'submitted' ||
+      (scanSkipped && (await textCategoryChanged(entityType, entityId, subject))))
+  )
     await submitTextCategoryScan({
       entityType,
       entityId,
@@ -521,6 +528,7 @@ export async function scanEntity({
       model: config.model,
       maxInputChars: config.maxInputChars,
       scanCallbackUrl: textScanCallbackUrl(),
+      keepOnNoAnswer: scanSkipped,
     }).catch((e) =>
       logToAxiom({
         name: 'text-category',
@@ -600,8 +608,9 @@ async function submitTextScanPass({
     !force &&
     !fromRetry &&
     existing?.status === 'Pending' &&
+    !!existing.workflowId &&
     existing.contentHash === contentHash &&
-    Date.now() - existing.updatedAt.getTime() < IN_FLIGHT_MINUTES * 60_000
+    Date.now() - existing.updatedAt.getTime() < TEXT_MODERATION_PENDING_TIMEOUT_MINUTES * 60_000
   )
     return { status: 'skipped', reason: 'in-flight' };
 

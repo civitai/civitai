@@ -126,6 +126,12 @@ describe('an Error row re-sent after a scan that never called back', () => {
     expect(mockCreateImageIngestionRequest).toHaveBeenCalledTimes(2);
     expect(await retryCount(1)).toBe(IMAGE_SCAN_TRANSIENT_RETRY_LIMIT);
     expect(await queued(1)).toBe(false);
+    // Its own failure stays the one on record.
+    const { rows } = await pg.query<{ scanJobs: Record<string, unknown> }>(
+      `SELECT "scanJobs" FROM "Image" WHERE id = 1`
+    );
+    expect(rows[0].scanJobs.lastFailure).toEqual(transient);
+    expect(rows[0].scanJobs.error).toBeUndefined();
   });
 
   it('counts a re-send of an Error row with no scanJobs at all', async () => {

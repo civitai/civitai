@@ -15,6 +15,7 @@ import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
 import { KNIGHTS_TAG_GROUPS } from '../knights-tag-groups';
 import { canVote } from './ranks';
 import { levelForExp, voteWeight } from './resolution';
+import { paceLimits, voteLockUntil, type VoteLimits } from './vote-rate';
 
 /** First key of the per-player advisory lock that serialises a player's votes. */
 const VOTE_PACING_LOCK_NAMESPACE = 7_301;
@@ -290,14 +291,30 @@ export const LATE_JUDGMENT_WINDOW_MS = 10 * 60_000;
  * it never decides, grades or pays, but it is the player's one judgment of that image: a resend, or an image the player
  * already judged, is refused, and it counts in the ledger-based Watch of a career-reset day. The day's tally moves, and
  * the judgment that completes the Watch still pays the streak bonus. Under the same locks, in the same order, as
- * `castVote`. True when it counted.
+ * `castVote`, and refused while the player is paced, since its row counts toward the same limits. True when it counted.
  */
 export async function creditLateJudgment(
   db: Kysely<DB>,
-  { userId, itemId, answer, now }: { userId: number; itemId: number; answer: string; now: Date }
+  {
+    userId,
+    itemId,
+    answer,
+    now,
+    isModerator,
+    voteLimits,
+  }: {
+    userId: number;
+    itemId: number;
+    answer: string;
+    now: Date;
+    isModerator?: boolean;
+    voteLimits?: VoteLimits;
+  }
 ): Promise<boolean> {
+  const limits = await paceLimits({ isModerator }, { voteLimits });
   return db.transaction().execute(async (trx) => {
     await lockPlayerVoting(trx, userId);
+    if (limits && (await voteLockUntil(trx, userId, now, limits))) return false;
     const item = await trx
       .selectFrom('KnightsQueueItem as i')
       .innerJoin('KnightsQuestion as q', 'q.key', 'i.questionKey')

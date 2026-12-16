@@ -10,7 +10,7 @@ import type * as HatTurfDetailProviderModule from '~/components/HatTurf/detail/H
 import '~/styles/globals.css';
 
 // Layout test: children are fixed-size stubs so only the media column and bottom sheet are measured.
-const ctx = vi.hoisted(() => ({ active: false }));
+const ctx = vi.hoisted(() => ({ active: false, flags: {} as Record<string, boolean> }));
 const image = {
   id: 1,
   url: 'img-1',
@@ -63,7 +63,7 @@ vi.mock('~/components/HatTurf/detail/HatTurfDetailControls', async (importOrigin
 }));
 vi.mock('~/providers/FeatureFlagsProvider', async (o) => ({
   ...(await o<object>()),
-  useFeatureFlags: () => ({}),
+  useFeatureFlags: () => ctx.flags,
 }));
 vi.mock('~/providers/BrowserSettingsProvider', async (o) => ({
   ...(await o<object>()),
@@ -91,15 +91,11 @@ vi.mock('~/components/Storyline/StorylineChapterRail', async (o) => ({
 vi.mock('~/components/Ads/AdhesiveAd', async (o) => ({
   ...(await o<object>()),
   AdhesiveAd: stub,
+  ImageDetailFooterAd: stub,
 }));
-vi.mock('~/components/Ads/AdUnit', async (o) => ({
+vi.mock('~/components/Ads/AdPlacements', async (o) => ({
   ...(await o<object>()),
-  AdUnitSide_2: stub,
-  AdUnitSide_3: stub,
-}));
-vi.mock('~/components/Ads/AdUnitOutstream', async (o) => ({
-  ...(await o<object>()),
-  AdUnitOutstream: stub,
+  AdSide: stub,
 }));
 vi.mock('~/components/Buzz/InteractiveTipBuzzButton', async (o) => ({
   ...(await o<object>()),
@@ -212,22 +208,27 @@ vi.mock('~/components/Image/Detail/ImageDetailComments', () => ({
 }));
 
 import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
+import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { ImageDetail2 } from '~/components/Image/DetailV2/ImageDetail2';
 import { renderWithProviders } from '../../../../test/component-setup';
 
 const PHONE = { width: 390, height: 844 };
 
-function renderDetail(inset: number) {
+function renderDetail(inset: number, viewer?: { id: number; username: string }) {
   document.documentElement.style.setProperty('--safe-area-inset-bottom', `${inset}px`);
   renderWithProviders(
     // The app theme adds an `accent` palette the tip badge reads.
     <MantineProvider theme={{ colors: { accent: DEFAULT_THEME.colors.orange } }}>
       <div style={PHONE}>
         <ContainerProvider containerName="main">
-          <ImageDetail2 />
+          {/* The new sidebar's cards read hidden preferences. */}
+          <HiddenPreferencesProvider>
+            <ImageDetail2 />
+          </HiddenPreferencesProvider>
         </ContainerProvider>
       </div>
-    </MantineProvider>
+    </MantineProvider>,
+    viewer ? { user: viewer as never } : {}
   );
 }
 
@@ -235,9 +236,11 @@ const q = (id: string) =>
   document.body.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
 const sheet = () => q('image-detail-sheet');
 
-afterEach(() => {
-  cleanup();
+afterEach(async () => {
+  // Awaited: an unfinished unmount leaves the last case's tree for the next (test/component-setup.tsx).
+  await cleanup();
   ctx.active = false;
+  ctx.flags = {};
   document.documentElement.style.removeProperty('--safe-area-inset-bottom');
 });
 
@@ -276,4 +279,25 @@ describe('image detail on a phone', () => {
       expect(save.compareDocumentPosition(hats[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
   );
+
+  test.each([
+    ['the owner', image.user, true],
+    ['another viewer', { id: 77, username: 'other' }, false],
+  ])('Discussion in the sheet, for %s', async (_, viewer, tabs) => {
+    ctx.active = true;
+    ctx.flags = { imageDetailSidebarV2: true };
+    renderDetail(0, viewer);
+    await vi.waitFor(() => expect(sheet()).not.toBeNull());
+    const discussion = await vi.waitFor(() => {
+      const header = sheet()!.querySelector('[aria-label$=" Discussion"]');
+      expect(header).not.toBeNull();
+      return header!.closest('.mantine-Card-root')!;
+    });
+    expect(!!discussion.querySelector('[role="tab"]')).toBe(tabs);
+    if (tabs)
+      expect([...discussion.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual([
+        'Comments',
+        'Liked by',
+      ]);
+  });
 });

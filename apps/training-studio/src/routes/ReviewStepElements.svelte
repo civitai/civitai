@@ -16,6 +16,12 @@
   import { nonBlueSpend } from '$lib/buzz-balance.svelte';
   import { FILES_PROCESSING_MESSAGE, FilesProcessingError } from '$lib/files-processing';
   import { holdsStart, readinessMessage, type ReadinessView } from './uploadReadiness';
+  import {
+    holdsSubmit,
+    ratingNote as ratingNoteFor,
+    ratingProgressMessage,
+    type RatingView,
+  } from './ratingWatch';
   import { MatureRepriceError } from '$lib/mature-charge';
   import type { RatingCount } from '$lib/nsfw-rating';
   import { serviceStatus } from '$lib/service-status.svelte';
@@ -24,6 +30,7 @@
   import StickySummary from '$lib/components/StickySummary.svelte';
   import { etaRangeLabel, trainingEtaRange } from '$lib/eta';
   import { backend, hostConfig, hostLink } from '$lib/host';
+  import { datasetSizeProblem, untrainableTypesProblem } from '$lib/submit-limits';
   import {
     AI_TOOLKIT_OPTION_FIELDS,
     parseAiToolkitOptions,
@@ -102,9 +109,11 @@
     imageCount,
     repeated,
     trainsPairs = false,
+    untrainableFiles = [],
     matureCount: scannedMature,
     matureRatings = [],
     readiness = { kind: 'off' },
+    rating = { kind: 'off' },
     readinessRemoveCount,
     onCheckReadinessAgain,
     onRemoveFiles,
@@ -132,10 +141,14 @@
     repeated?: { images: number; extra: number; max: number };
     /** An edit LoRA: `imageCount` counts before/after pairs, which the copy names as such. */
     trainsPairs?: boolean;
+    /** Dataset blobs of a file type the orchestrator refuses to train on. */
+    untrainableFiles?: string[];
     /** Trainable images whose upload scan rated them mature (R and up). */
     matureCount: number;
     /** `matureCount` by rating, when the upload scan's ratings account for it. */
     matureRatings?: RatingCount[];
+    /** How far rating the dataset got: Start waits while it rates, unless the user starts now. */
+    rating?: RatingView;
     /** Whether every dataset file is ready to train; `off` leaves Start to the other checks. */
     readiness?: ReadinessView;
     /** How many images or pairs Remove takes out when files can't be used or stay stuck processing. */
@@ -147,7 +160,8 @@
       prompts: SamplePrompt[],
       name: string,
       currencies: string[],
-      matureCount: number
+      matureCount: number,
+      startNow: boolean
     ) => Promise<void>;
     onBack: () => void;
     /** Back to the Data step, filtered to the mature images. */
@@ -165,11 +179,22 @@
   let starting = $state(false);
   let startError = $state('');
   let filesProcessing = $state(false);
+  let startNow = $state(false);
+  // A changed dataset (Remove, say) starts a new watch, which reads `off` first: it is waited for again.
+  $effect(() => {
+    if (rating.kind === 'off') startNow = false;
+  });
+  const ratingHeld = $derived(holdsSubmit(rating, startNow));
+  const ratingNote = $derived(ratingNoteFor(rating, startNow));
 
   // Moderators can switch training off on the main app; the flow's banner carries their message.
   const trainingDisabled = $derived(serviceStatus.value?.available === false);
   // A run on a model that went down after it was picked (a stale tab, a restored draft).
   const blockedMessage = $derived(blockedSelectionMessage(selection.runs, serviceStatus.value));
+  const sizeProblem = $derived(
+    datasetSizeProblem(imageCount, { pairs: trainsPairs, repeats: !!repeated })
+  );
+  const typeProblem = $derived(untrainableTypesProblem(untrainableFiles));
 
   // Green (membership) Buzz can't pay for NSFW training, so spending it requires an explicit attestation.
   let attestSfw = $state(false);
@@ -583,10 +608,13 @@
 
   // total == null means a quote is in flight or failed — never submit without a shown price
   // (nonBlueSpend(null) is null, so this would otherwise skip the spend confirmation too).
-  const startBlocked = $derived(
+  // Every reason Start is held except the wait for rating, which Start now skips.
+  const startBlockedOther = $derived(
     starting ||
       trainingDisabled ||
       !!blockedMessage ||
+      !!sizeProblem ||
+      !!typeProblem ||
       total == null ||
       (needsAttestation && !attestSfw) ||
       !!imagesProblem ||
@@ -595,6 +623,7 @@
       licensesToAccept.length > 0 ||
       holdsStart(readiness)
   );
+  const startBlocked = $derived(startBlockedOther || ratingHeld);
   const readinessNote = $derived(
     readinessMessage(readiness, {
       removeCount: readinessRemoveCount,
@@ -602,8 +631,12 @@
     })
   );
 
-  function start() {
-    if (startBlocked) return;
+  // Set by Start now, and kept once the submit is sent (even if it then fails): a cancelled spend dialog
+  // keeps the wait.
+  let startingNow = false;
+  function start(now = false) {
+    if (now ? startBlockedOther : startBlocked) return;
+    startingNow = now;
     if (spend) {
       confirmSpend = spend;
       spendDialogOpen = true;
@@ -615,6 +648,8 @@
   async function reallyStart() {
     if (starting || trainingDisabled || blockedMessage) return;
     spendDialogOpen = false;
+    if (startingNow) startNow = true;
+    startingNow = false;
     starting = true;
     startError = '';
     filesProcessing = false;
@@ -624,7 +659,8 @@
         prompts,
         name,
         buzzMode.currencies,
-        matureCount
+        matureCount,
+        startNow && rating.kind === 'rating'
       );
     } catch (e) {
       if (e instanceof MatureRepriceError) refusedMature = e.matureCount;
@@ -1204,23 +1240,35 @@
       </civitai-alert>
     {/each}
 
-    <civitai-button
-      class="mt-4"
-      size="lg"
-      full-width
-      loading={starting}
-      disabled={startBlocked}
-      onclick={start}
-    >
-      <span slot="left"><IconBoltFilled size={16} stroke={2} /></span>
-      {#if starting}Starting…{:else}{multi ? `Start ${selection.runs.length} runs` : 'Start training'}{/if}
-    </civitai-button>
+    <!-- Held Start can last minutes while rating runs: it must read as unavailable, not as broken. -->
+    <div class={startBlocked && !starting ? 'cursor-not-allowed' : ''}>
+      <civitai-button
+        class="mt-4 {startBlocked && !starting ? 'opacity-60' : ''}"
+        size="lg"
+        full-width
+        loading={starting}
+        disabled={startBlocked}
+        onclick={() => start()}
+      >
+        <span slot="left"><IconBoltFilled size={16} stroke={2} /></span>
+        {#if starting}Starting…{:else}{multi ? `Start ${selection.runs.length} runs` : 'Start training'}{/if}
+      </civitai-button>
+    </div>
     {#if trainingDisabled}
       <p class="mt-2 text-center font-mono text-xs text-dark-2">
         Training is currently disabled — see the notice above.
       </p>
     {:else if blockedMessage}
       <p class="mt-2 text-center font-mono text-xs text-buzz">{blockedMessage}</p>
+    {:else if sizeProblem}
+      <p class="mt-2 text-center font-mono text-xs text-buzz">{sizeProblem}</p>
+    {:else if typeProblem}
+      <div class="mt-2 flex flex-col items-center gap-2">
+        <p class="text-center font-mono text-xs text-buzz">{typeProblem}</p>
+        <civitai-button variant="outline" size="sm" onclick={() => onRemoveFiles(untrainableFiles)}>
+          Remove {untrainableFiles.length === 1 ? 'it' : 'them'}
+        </civitai-button>
+      </div>
     {:else if readinessNote}
       <div class="mt-2 flex flex-col items-center gap-2">
         <p class="text-center font-mono text-xs text-dark-2">{readinessNote}</p>
@@ -1244,7 +1292,7 @@
     {:else if filesProcessing}
       <div class="mt-2 flex flex-col items-center gap-2">
         <p class="text-center font-mono text-xs text-dark-2">{FILES_PROCESSING_MESSAGE}</p>
-        <civitai-button variant="outline" size="sm" disabled={startBlocked} onclick={start}>Try again</civitai-button>
+        <civitai-button variant="outline" size="sm" disabled={startBlocked} onclick={() => start()}>Try again</civitai-button>
       </div>
     {:else if startError}
       <p class="mt-2 text-center font-mono text-xs text-red-400">{startError}</p>
@@ -1254,6 +1302,22 @@
       <p class="mt-2 text-center font-mono text-xs text-dark-2">
         We couldn't price every run right now — start is disabled until each run shows a cost.
       </p>
+    {/if}
+    {#if rating.kind === 'rating' && ratingHeld}
+      <div class="mt-2 flex flex-col items-center gap-2">
+        <p class="text-center font-mono text-xs text-dark-2">{ratingProgressMessage(rating)}</p>
+        <civitai-button
+          variant="outline"
+          size="sm"
+          disabled={startBlockedOther}
+          onclick={() => start(true)}
+        >
+          Start now
+        </civitai-button>
+      </div>
+    {/if}
+    {#if ratingNote && !ratingHeld}
+      <p class="mt-2 text-center font-mono text-xs text-dark-2">{ratingNote}</p>
     {/if}
     <p class="mt-3 text-center font-mono text-xs text-dark-2">
       Refunded automatically if training fails

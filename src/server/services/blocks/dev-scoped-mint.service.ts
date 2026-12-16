@@ -11,7 +11,10 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import { userOwnBrowsingLevel } from '~/server/services/blocks/viewer-browsing-level';
 import { isPageSlot, PAGE_FORBIDDEN_SCOPES, PAGE_SLOT_ID } from '~/shared/constants/slot-registry';
-import { BlockTokenService } from '~/server/services/block-token.service';
+import {
+  BlockTokenService,
+  type SignBlockTokenInput,
+} from '~/server/services/block-token.service';
 import type { PrivateRunAudience } from '~/shared/constants/block-scope.constants';
 
 /**
@@ -906,6 +909,7 @@ export async function signPrivateRunPageToken(opts: {
   granted: string[];
   buzzBudget: number | undefined;
   audience: PrivateRunAudience;
+  impersonation?: SignBlockTokenInput['impersonation'];
 }): Promise<Awaited<ReturnType<typeof BlockTokenService.sign>>> {
   const ctx: Record<string, unknown> = {
     slotId: PAGE_SLOT_ID,
@@ -928,6 +932,7 @@ export async function signPrivateRunPageToken(opts: {
     viewerBrowsingLevel: await forcedSfwViewerLevel(opts.userId),
     // 🔴 NO `dev: true`. See divergence 1 above. This is not an omission.
     privateRun: true,
+    impersonation: opts.impersonation,
     privateRunAudience: opts.audience,
   });
 }

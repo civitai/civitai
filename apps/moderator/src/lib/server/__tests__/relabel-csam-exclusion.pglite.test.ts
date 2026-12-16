@@ -6,17 +6,19 @@ import { servableImageKeys } from '../relabel.service';
 import { csamExcludedImageIds } from '../relabel-csam-exclusion';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 import { INQUISITOR_IMAGE_SCHEMA } from '../knights/__tests__/inquisitor-schema';
+import { csamReportListingSql } from '@civitai/shared/csam-report-listing-harness';
 
 // The shared withhold rule's tables, and the main-database tables the query's own arms read, cut to
 // the columns it touches. Each image gets its own url unless a case gives it one.
-const TABLES = `${INQUISITOR_IMAGE_SCHEMA}
+const TABLES =
+  `${INQUISITOR_IMAGE_SCHEMA}
 CREATE SEQUENCE image_url;
 ALTER TABLE "Image" ALTER COLUMN url SET DEFAULT ('key-' || nextval('image_url'));
 ALTER TABLE "CsamReport" ALTER COLUMN images SET DEFAULT '[]';
 CREATE TABLE "Report" (id int PRIMARY KEY, reason text NOT NULL, status text, details jsonb, "userId" int);
 CREATE TABLE "ImageReport" ("reportId" int NOT NULL, "imageId" int NOT NULL);
 CREATE TABLE "UserReport" ("reportId" int NOT NULL, "userId" int NOT NULL);
-`;
+` + csamReportListingSql();
 
 let pg: PGlite;
 let db: Kysely<Record<string, never>>;
@@ -28,7 +30,9 @@ beforeAll(async () => {
 }, 60_000);
 
 beforeEach(async () => {
-  await pg.exec('TRUNCATE "Image", "Report", "ImageReport", "UserReport", "CsamReport"');
+  await pg.exec(
+    'TRUNCATE "Image", "Report", "ImageReport", "UserReport", "CsamReport", "CsamReportListedImage"'
+  );
   // Image 1: clean, owner 10. Image 2: clean, owner 20. Used as the "must survive" controls.
   await pg.exec(
     `INSERT INTO "Image" (id, "userId", "blockedFor") VALUES (1, 10, NULL), (2, 20, 'moderated')`

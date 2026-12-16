@@ -6,8 +6,10 @@ import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
 /**
  * The 404 page's gallery shows only contest entries the shared single-image rule would show a
- * signed-out visitor, from uploaders who are neither banned nor deleted, and uses a prompt as alt
- * text only when its uploader shows it.
+ * signed-out visitor, from uploaders who are neither banned nor deleted. Its alt text names the
+ * entry, never its prompt: the answer is edge-cached for every caller, and
+ * `generationDataRequiresLogin` withholds generation data from a signed-out viewer.
+ * Access policy: generationDataRequiresLogin (civitai/civitai#11617)
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -87,8 +89,12 @@ beforeAll(async () => {
 });
 
 describe('get404Images', () => {
-  it('serves an accepted, reviewed entry with its prompt as alt text (control)', async () => {
-    expect(await get404Images()).toContainEqual(['entrant', 'img-clean', 'shown prompt']);
+  it('serves an accepted, reviewed entry with alt text naming it, not its prompt (control)', async () => {
+    expect(await get404Images()).toContainEqual([
+      'entrant',
+      'img-clean',
+      '404 Contest entry by entrant',
+    ]);
   });
 
   it.each([
@@ -103,9 +109,15 @@ describe('get404Images', () => {
     expect((await get404Images()).map(([, u]) => u)).not.toContain(url);
   });
 
-  it('serves an entry whose prompt is hidden, without the prompt', async () => {
+  it('serves an entry whose prompt is hidden, with the same alt text', async () => {
     const entry = (await get404Images()).find(([, u]) => u === 'img-hidden-meta');
-    expect(entry).toBeDefined();
-    expect(entry?.[2] ?? '').toBe('');
+    expect(entry).toEqual(['entrant', 'img-hidden-meta', '404 Contest entry by entrant']);
+  });
+
+  it('never serves a prompt', async () => {
+    const served = JSON.stringify(await get404Images());
+    expect(served).toContain('img-clean');
+    expect(served).not.toContain('shown prompt');
+    expect(served).not.toContain('hidden prompt');
   });
 });

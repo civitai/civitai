@@ -26,6 +26,7 @@ import (
 	"github.com/civitai/civitai/apps/app-data-go/internal/config"
 	"github.com/civitai/civitai/apps/app-data-go/internal/exchange"
 	"github.com/civitai/civitai/apps/app-data-go/internal/metrics"
+	"github.com/civitai/civitai/apps/app-data-go/internal/registration"
 	"github.com/civitai/civitai/apps/app-data-go/internal/registry"
 	"github.com/civitai/civitai/apps/app-data-go/internal/rest"
 	"github.com/civitai/civitai/apps/app-data-go/internal/session"
@@ -122,6 +123,13 @@ func run(log *slog.Logger) error {
 	if cfg.BlockJWKSURL != "" {
 		verifier = &exchange.BlockVerifier{JWKSURL: cfg.BlockJWKSURL, HTTP: &http.Client{Timeout: exchangeTimeout}}
 	}
+	// This service's own service token, minted as its service client: the level streams' and the
+	// registration's, one token. Nil without a service client, or with neither using it (the start
+	// warned it is ignored).
+	var svc *token.Source
+	if cfg.SharedReads || cfg.Registration != nil {
+		svc = serviceSource(ctx, cfg, m, log.With("component", "service-token"))
+	}
 	swept := make(chan struct{})
 	if cfg.RegistryURL != "" {
 		ex := &exchange.Exchanger{
@@ -183,7 +191,11 @@ func run(log *slog.Logger) error {
 			// (client credentials), whatever subject a read names; one the registry refuses is
 			// re-minted. With no service client every shared read is refused
 			// service_client_unconfigured: never minted as the relay client, which the hub refuses.
-			serviceToken, serviceRefused := serviceSource(ctx, cfg, m, log.With("component", "service-token"))
+			var serviceToken func(context.Context) (string, time.Time, error)
+			var serviceRefused func()
+			if svc != nil {
+				serviceToken, serviceRefused = svc.TokenExpiring, svc.Invalidate
+			}
 			var reader *shared.Reader
 			reader, levels, viewers = shared.NewReader(shared.Build{
 				Sub: sub, Budget: budget,
@@ -221,6 +233,12 @@ func run(log *slog.Logger) error {
 		close(swept)
 	}
 
+	// The service registration (internal/registration): off unless APP_DATA_REGISTRATION_URL is set.
+	registered, err := startRegistration(ctx, cfg, svc, m, log.With("component", "registration"))
+	if err != nil {
+		return err
+	}
+
 	var draining atomic.Bool
 	srv.Ready = func() bool { return !draining.Load() }
 	if cfg.Writes {
@@ -252,7 +270,7 @@ func run(log *slog.Logger) error {
 		WriteTimeout:      longest + 5*time.Second,
 		IdleTimeout:       100 * time.Second,
 	}
-	log.Info("app-data-go starting", "addr", cfg.Addr, "registry", cfg.RegistryURL != "", "block_exchange", cfg.BlockExchange,
+	log.Info("app-data-go starting", "addr", cfg.Addr, "registry", cfg.RegistryURL != "", "registration", cfg.Registration != nil, "block_exchange", cfg.BlockExchange,
 		"writes", cfg.Writes, "shared_reads", cfg.SharedReads, "service_client", cfg.Service != nil, "forward_region", cfg.ForwardRegion, "cache", cfg.Cache != nil,
 		"max_streams", cfg.MaxStreams, "max_streams_per_token", cfg.MaxStreamsPerToken,
 		"max_subscriptions", cfg.MaxSubscriptions, "cache_budget_bytes", cfg.CacheBudgetBytes)
@@ -273,6 +291,7 @@ func run(log *slog.Logger) error {
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx) //nolint:contextcheck // shutdown outlives the cancelled ctx by design
 	<-swept
+	<-registered
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -320,20 +339,49 @@ func withCache(store *cache.Cache, router *exchange.Router, m *metrics.Metrics) 
 	return h
 }
 
-// serviceSource is the level streams' service token and its invalidation, minted as cfg.Service at
-// the relay's token endpoint for the relay's resource, each fetch counted (metrics
-// ServiceTokenFetches); nil, nil without a service client. One token is minted at once in the
-// background, as a start-up self-check: its outcome is logged (never the token), and the token it
-// got is kept for the first level stream.
-func serviceSource(ctx context.Context, cfg *config.Config, m *metrics.Metrics, log *slog.Logger) (func(context.Context) (string, time.Time, error), func()) {
+// serviceSource is this service's service token, minted as cfg.Service at the relay's token endpoint
+// for the relay's resource (the adapter's), each fetch counted (metrics ServiceTokenFetches): the level
+// streams' and the registration's. One token serves both: the hub sets a service token's `roles` from
+// the client's entry at the resource whatever scope is asked, so it carries ServiceRegistrant once
+// that entry grants it. Nil without a service client. One token is minted at once in
+// the background, as a start-up self-check: its outcome is logged (never the token), and the token it
+// got is kept for the first use.
+func serviceSource(ctx context.Context, cfg *config.Config, m *metrics.Metrics, log *slog.Logger) *token.Source {
 	if cfg.Service == nil {
-		return nil, nil
+		return nil
 	}
 	svc := token.New(token.Config{URL: cfg.Relay.TokenURL, ClientID: cfg.Service.ClientID,
 		ClientSecret: cfg.Service.ClientSecret, Resource: cfg.Relay.Resource, Scope: serviceTokenScope}, &http.Client{Timeout: exchangeTimeout})
 	svc.OnFetch = m.ObserveServiceTokenFetch
 	go selfCheck(ctx, svc, log)
-	return svc.TokenExpiring, svc.Invalidate
+	return svc
+}
+
+// startRegistration keeps this service's entity registered (registration.Registrar) until ctx ends,
+// with svc's token, its calls counted (metrics Registrations); the channel closes when it has stopped.
+// Off (the channel already closed) without cfg.Registration, which config allows only with the
+// service client. It never stops the service, and does not deregister on shutdown: the other
+// replicas hold the same lease (the registration package's comment).
+func startRegistration(ctx context.Context, cfg *config.Config, svc *token.Source, m *metrics.Metrics, log *slog.Logger) (<-chan struct{}, error) {
+	done := make(chan struct{})
+	if cfg.Registration == nil || svc == nil {
+		close(done)
+		return done, nil
+	}
+	body, err := registration.Body(cfg.Registration.PublicURL)
+	if err != nil {
+		return nil, err // config validated the URL; never reached
+	}
+	r := &registration.Registrar{
+		Endpoint: cfg.Registration.URL, URN: registration.URN, Body: body,
+		Token: svc.Token, Invalidate: svc.Invalidate,
+		HTTP: registration.NewHTTPClient(), Observe: m.ObserveRegistration, Log: log,
+	}
+	go func() {
+		defer close(done)
+		r.Run(ctx)
+	}()
+	return done, nil
 }
 
 // selfCheck mints the service token once and logs the outcome: never the token, and the error names

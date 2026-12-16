@@ -6,9 +6,12 @@ import { orchestratorClient } from './orchestrator';
 import { workflowSignalCallbacks } from './signals';
 import { requestTextCheck } from './text-check';
 import { getTrainingServiceStatus } from './service-status';
+import { logSubmitMatureCount } from './dataset-rating';
+import { datasetLogRef } from './dataset-ref';
+import { mainAppCustomModelTrainable } from './model-status';
 import * as core from '$lib/train-core';
 import type { ContinueOpts, SubmittedBatch, TrainingRunInput } from '$lib/train-core';
-import type { DatasetRating } from '$lib/dataset-rating';
+import type { DatasetRating, SubmitRating } from '$lib/dataset-rating';
 
 export type { ContinueOpts, TrainingItem, TrainingRunInput } from '$lib/train-core';
 export { MatureRepriceError } from '$lib/train-core';
@@ -30,34 +33,19 @@ export async function submitTrainingBatch(
   /** From `datasetRatingFor`; undefined counts datasets from the upload rating. */
   datasetRating?: DatasetRating,
   /** From `isKohyaAllowed`; a Kohya run is refused without it. */
-  kohyaAllowed = false
+  kohyaAllowed = false,
+  /** Where Review's rating stood at Start, for the log only. */
+  rating?: SubmitRating
 ): Promise<SubmittedBatch> {
   return core.submitTrainingBatch(orchestratorClient(token), runs, {
     status: await getTrainingServiceStatus(),
     kohyaAllowed,
     checkText: requestTextCheck(cookie, userId),
+    customModelTrainable: cookie ? mainAppCustomModelTrainable(cookie) : undefined,
     datasetRating,
     onMatureCount: datasetRating
-      ? ({
-          images,
-          mature,
-          failed,
-          rated,
-          unratedKeys,
-          v2NotMatureUploadMature,
-          v2MatureUploadNotMature,
-        }) =>
-          void logToAxiom({
-            name: 'training-studio-dataset-rating',
-            type: 'info',
-            message: 'submit mature count',
-            userId,
-            images,
-            failed,
-            unrated: unratedKeys.length,
-            // Not Axiom fields on this dataset, so they ride in payload.
-            payload: { mature, rated, v2NotMatureUploadMature, v2MatureUploadNotMature },
-          })
+      ? (count, airs) =>
+          logSubmitMatureCount(userId, count, { datasetRef: datasetLogRef(airs), rating })
       : undefined,
     callbacks: workflowSignalCallbacks(userId),
     traceMode: TRACE_MODE,

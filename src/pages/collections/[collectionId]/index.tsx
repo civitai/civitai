@@ -1,6 +1,7 @@
 import { MY_COLLECTIONS_LIST_INPUT } from '~/components/Collections/collection-review-counts';
 import { Collection } from '~/components/Collections/Collection';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { CollectionsLayout } from '~/components/Collections/CollectionsLayout';
 
 export const getServerSideProps = createServerSideProps({
@@ -32,7 +33,7 @@ export const getServerSideProps = createServerSideProps({
         ...(session
           ? [
               ssg.collection.getAllUser.prefetch(MY_COLLECTIONS_LIST_INPUT),
-              ssg.hiddenPreferences.getHidden.prefetch(),
+              prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
             ]
           : []),
       ]);

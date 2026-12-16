@@ -12,7 +12,6 @@
     correct: 'Rightly judged',
     wrong: 'Not quite',
     inconclusive: 'Set aside',
-    forfeited: 'Forfeited by the career reset',
   } as const;
 
   const FILTERS = [
@@ -21,7 +20,6 @@
     ['wrong', 'Wrong'],
     ['pending', 'Pending'],
     ['inconclusive', 'Inconclusive'],
-    ['forfeited', 'Forfeited'],
     ['smites', 'Smites'],
   ] as const;
 </script>
@@ -65,6 +63,7 @@
               <span class="dot">·</span> The verdict: {judgment.verdictLabel}{/if}
           </p>
           {#if judgment.smite}<p class="smite">Cost you a smite</p>{/if}
+          {#if judgment.shielded}<p class="shielded">A shield blocked the smite</p>{/if}
           <p class="when">
             {#if judgment.kind === 'practice'}<span class="tag">Practice</span> · {/if}{new Date(
               judgment.at
@@ -175,6 +174,11 @@
   .smite {
     margin-top: 0.2rem;
     color: var(--io-crimson-text);
+    font: 600 0.95rem/1.4 var(--io-font-ui);
+  }
+  .shielded {
+    margin-top: 0.2rem;
+    color: var(--io-parchment-muted);
     font: 600 0.95rem/1.4 var(--io-font-ui);
   }
   .when a {

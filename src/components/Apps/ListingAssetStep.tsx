@@ -59,6 +59,7 @@ import {
 } from '~/shared/utils/listing-rating-display';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
+import { sniffImageFormat } from '~/shared/utils/image-magic-bytes';
 
 /**
  * App Store Listings (W13) — the reusable listing ASSET step (icon / cover / ≥1
@@ -104,6 +105,8 @@ export type AssetState = {
   message: string | null;
   /** An edge-resolved preview URL for an already-attached (prefilled) asset. */
   previewUrl?: string | null;
+  /** `previewUrl` is a video (a video cover): the preview renders a playable `<video>`. */
+  previewIsVideo?: boolean;
   /**
    * Per-asset SCAN badge, independent of `status`. The image is STORED
    * (`status: 'attached'`) immediately now — even mid-scan — so the submit floor
@@ -146,7 +149,14 @@ function assetLevelsByImageId(view: ListingAssetLevels): Map<number, number | nu
 function assetFromInitial(a: EditAsset | undefined): AssetState {
   if (!a || a.imageId == null) return emptyAsset;
   // A prefilled asset was already scan-clean when the listing was saved — no badge.
-  return { status: 'attached', imageId: a.imageId, message: null, previewUrl: a.url, scan: null };
+  return {
+    status: 'attached',
+    imageId: a.imageId,
+    message: null,
+    previewUrl: a.videoUrl ?? a.url,
+    previewIsVideo: !!a.videoUrl,
+    scan: null,
+  };
 }
 
 /**
@@ -159,7 +169,7 @@ function assetFromInitial(a: EditAsset | undefined): AssetState {
  */
 function mergePreview(prev: AssetState, next: AssetState): AssetState {
   if (next.previewUrl !== undefined) return next;
-  return { ...next, previewUrl: prev.previewUrl };
+  return { ...next, previewUrl: prev.previewUrl, previewIsVideo: prev.previewIsVideo };
 }
 
 /**
@@ -191,6 +201,19 @@ async function readImageDimensions(file: File): Promise<{ width: number; height:
   } finally {
     bitmap.close();
   }
+}
+
+/**
+ * `video/mp4` / `video/webm` when the file's first bytes are that container's signature, else
+ * null — via the shared `sniffImageFormat`, the check the server applies to the stored object.
+ */
+async function sniffVideoContainer(file: File): Promise<'video/mp4' | 'video/webm' | null> {
+  const header = new Uint8Array(await file.slice(0, 256).arrayBuffer());
+  const format = sniffImageFormat(header, {
+    formats: ['mp4', 'webm'] as const,
+    pngSignature: 'full',
+  });
+  return format === 'mp4' ? 'video/mp4' : format === 'webm' ? 'video/webm' : null;
 }
 
 /** `RIFF` at offset 0 and `WEBP` at offset 8 — the WebP container's signature. */
@@ -442,6 +465,22 @@ export function ListingAssetStep({
   }
 
   async function uploadAndPersist(file: File, kind: AssetKind): Promise<number> {
+    // A short MP4/WebM is accepted as the COVER only, judged from the file's own first bytes (the
+    // same signature check the server applies to the stored object). The server measures the
+    // container, size, running time and geometry; nothing is prechecked here.
+    const video = await sniffVideoContainer(file);
+    if (video) {
+      if (kind !== 'cover')
+        throw new Error(`Only the cover can be a video — upload a still image.`);
+      const result = await uploadToCF(file);
+      const { imageId } = await persistMutation.mutateAsync({
+        url: result.id,
+        name: file.name,
+        mimeType: video,
+        sizeBytes: file.size,
+      });
+      return imageId;
+    }
     const { width, height } = await readImageDimensions(file);
     // Fail fast, BEFORE a byte leaves the browser. The dimensions are already in
     // hand here, but every rule expressed over them lives further down the wire, so
@@ -622,7 +661,14 @@ export function ListingAssetStep({
       }));
       apply({ status: 'working', imageId: null, message: null });
     } else {
-      apply({ status: 'working', imageId: null, message: null, previewUrl });
+      apply({
+        status: 'working',
+        imageId: null,
+        message: null,
+        previewUrl,
+        // Display only: the upload path decides from the file's bytes, not its type.
+        previewIsVideo: file.type.startsWith('video/'),
+      });
     }
     try {
       const imageId = await uploadAndPersist(file, kind);
@@ -1207,7 +1253,22 @@ function AssetRow({
             )}
           </Group>
         </Group>
-        {showPreview && (
+        {showPreview && state.previewIsVideo ? (
+          // A video cover: playable here, muted, so the author sees the motion they are submitting.
+          <video
+            src={state.previewUrl ?? undefined}
+            width={120}
+            height={68}
+            controls
+            muted
+            loop
+            playsInline
+            preload="metadata"
+            aria-label={`current ${noun}`}
+            data-testid={`apps-offsite-current-${idKey}-preview`}
+            style={{ objectFit: 'contain', borderRadius: 'var(--mantine-radius-sm)' }}
+          />
+        ) : showPreview ? (
           <Image
             src={state.previewUrl ?? undefined}
             w={kind === 'icon' ? 48 : 120}
@@ -1217,7 +1278,7 @@ function AssetRow({
             alt={`current ${noun}`}
             data-testid={`apps-offsite-current-${idKey}-preview`}
           />
-        )}
+        ) : null}
         {showSuggestion && (
           <Card withBorder p="xs" bg="var(--mantine-color-blue-light)">
             <Group gap="sm" wrap="nowrap">
@@ -1261,8 +1322,12 @@ function AssetRow({
               : `Upload ${noun}`
           }
           description={description}
-          placeholder="Select an image"
-          accept="image/png,image/jpeg,image/webp"
+          placeholder={kind === 'cover' ? 'Select an image or a short video' : 'Select an image'}
+          accept={
+            kind === 'cover'
+              ? 'image/png,image/jpeg,image/webp,video/mp4,video/webm'
+              : 'image/png,image/jpeg,image/webp'
+          }
           clearable
           leftSection={<IconUpload size={16} />}
           value={null}

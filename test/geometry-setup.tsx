@@ -256,6 +256,43 @@ export function nextLayout(): Promise<void> {
   return new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(() => res())));
 }
 
+/**
+ * Per device-pixel row of `box`, how many of its pixels match `hit`, from a screenshot of `host`.
+ * `box` is in viewport coordinates and should lie inside `host`.
+ */
+export async function pixelRows(
+  host: Element,
+  box: DOMRect,
+  hit: (r: number, g: number, b: number) => boolean
+): Promise<number[]> {
+  const base64 = await page.elementLocator(host).screenshot({ save: false });
+  const img = new Image();
+  img.src = `data:image/png;base64,${base64}`;
+  await img.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = img.width;
+  canvas.height = img.height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.drawImage(img, 0, 0);
+  const { data } = ctx.getImageData(0, 0, img.width, img.height);
+  const hostBox = host.getBoundingClientRect();
+  const scale = img.width / hostBox.width;
+  const x0 = Math.floor((box.left - hostBox.left) * scale);
+  const x1 = Math.ceil((box.right - hostBox.left) * scale);
+  const y0 = Math.floor((box.top - hostBox.top) * scale);
+  const y1 = Math.ceil((box.bottom - hostBox.top) * scale);
+  const rows: number[] = [];
+  for (let y = y0; y < y1; y++) {
+    let n = 0;
+    for (let x = x0; x < x1; x++) {
+      const i = (y * img.width + x) * 4;
+      if (hit(data[i], data[i + 1], data[i + 2])) n++;
+    }
+    rows.push(n);
+  }
+  return rows;
+}
+
 /** What the WINDOW says its size is — never what the config asked for. */
 export function observedViewport(): { width: number; height: number } {
   return { width: window.innerWidth, height: window.innerHeight };

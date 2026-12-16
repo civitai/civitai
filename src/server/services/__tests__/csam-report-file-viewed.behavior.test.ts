@@ -33,7 +33,7 @@ const {
   getObject,
   csamBucketObject,
   generatedFile,
-  getFileForModelVersion,
+  getReportPackTrainingDataFile,
 } = vi.hoisted(() => ({
   submitReport: vi.fn(),
   uploadFile: vi.fn(),
@@ -43,7 +43,7 @@ const {
   getObject: vi.fn(),
   csamBucketObject: vi.fn(),
   generatedFile: vi.fn(),
-  getFileForModelVersion: vi.fn(),
+  getReportPackTrainingDataFile: vi.fn(),
 }));
 
 vi.mock('@civitai/cybertipline-tools', async (importOriginal) => ({
@@ -87,7 +87,7 @@ vi.mock('~/utils/s3-utils', async (importOriginal) => ({
 
 vi.mock('~/server/services/file.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getFileForModelVersion,
+  getReportPackTrainingDataFile,
 }));
 
 import type { CsamReportProps } from '~/server/services/csam.service-new';
@@ -465,15 +465,19 @@ describe('image report: file view flags', () => {
   it.each([
     'http://image.civitai.com/fixture/501.png',
     'https://civitai-prod.s3.amazonaws.com/fixture/501.png',
-  ])('treats the fixture at %s the same way', async (url) => {
-    dbMock.dbRead.image.findMany.mockResolvedValue([{ ...imageRow(501), url }, imageRow(502)]);
-    await view(501);
+  ])(
+    'sends the rest of the report when the original read refuses a fixture address',
+    async (url) => {
+      dbMock.dbRead.image.findMany.mockResolvedValue([{ ...imageRow(501), url }, imageRow(502)]);
+      await view(501);
+      await view(502);
 
-    await processCsamReport(imageReport([501, 502]));
+      await processCsamReport(imageReport([501, 502]));
 
-    expect(viewedByName()['upload-501.png']).toBe(false);
-    expect(note('upload-501.png')).toEqual([NOTE]);
-  });
+      expect(submitReport).toHaveBeenCalledTimes(1);
+      expect(viewedByName()).toEqual({ 'upload-502.png': true });
+    }
+  );
 
   it('is sent as not viewed, without the sentence, when no record exists', async () => {
     await processCsamReport(imageReport([501, 502]));
@@ -688,7 +692,7 @@ describe('zip and generated files: fileViewedByEsp is false', () => {
 
   it('sends every training data file as not viewed', async () => {
     const zip = await zipOf(['a.png', 'b.png']);
-    getFileForModelVersion.mockResolvedValue({
+    getReportPackTrainingDataFile.mockResolvedValue({
       status: 'success',
       url: 'https://example.invalid/td.zip',
     });

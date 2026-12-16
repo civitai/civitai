@@ -191,6 +191,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   await db.exec(`
     TRUNCATE "CommentTopic", "CommentV3", "ResourceReview", "Model", "PostText", "Post", "Image", "CsamReport",
+      "CsamReportListedImage",
       "BountyEntry", "Bounty", "Article",
       "BountyBenefactor", "ModActivity", "BountyUnpaidAward", "JobQueue",
       "CsamQueueSetAside";
