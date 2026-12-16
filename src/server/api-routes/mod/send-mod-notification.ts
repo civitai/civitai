@@ -19,5 +19,6 @@ export default WebhookEndpoint(
       res.status(500).send(error);
     }
   },
-  { scopes: ['mod-notification'] }
+  // The route sends any notification to any users, so every call, refused ones included, leaves a record.
+  { audit: 'send-mod-notification', scopes: ['mod-notification'] }
 );
