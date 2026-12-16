@@ -160,9 +160,9 @@ const credentialsOn = (cond: string) =>
 
 // A credentialed service on any runner: packages: read, credentials switching as a whole on TRUST,
 // and an image that is the ghcr mirror on TRUST, else Docker Hub at the same digest. An untrusted run
-// (a fork PR, a bot) gets no credentials and Docker Hub's copy, so a fork's token never meets the
-// private package. Hosted runners pull the mirror too: Docker Hub rate-limits their anonymous pulls
-// as well (every hosted run 429'd from 2026-12-16 20:36Z while CIVITAI_DC_OFF was on).
+// (a fork PR, a bot other than github-actions[bot]) gets no credentials and Docker Hub's copy, so a
+// fork's token never meets the private package. Hosted runners pull the mirror too: Docker Hub
+// rate-limits their anonymous pulls as well (every hosted run 429'd while CIVITAI_DC_OFF was on).
 function serviceViolations(job: Job, scrubbed: Job = structuredClone(job)): string[] {
   const cond = MIRROR_TRUST;
   const found: string[] = [];
@@ -614,6 +614,63 @@ describe('self-hosted runner gate', () => {
       }
     }
   );
+
+  // The mirror's extra trust, evaluated rather than read as text: the full-ci label and the main
+  // batches dispatch lint.yml as github-actions[bot], and those runs must pull from ghcr with a
+  // login, while any other bot dispatching the same way still gets Docker Hub and no login. The
+  // cases above never use that actor, so without this the trust is only pinned as a string.
+  describe('credentialed jobs under a github-actions[bot] dispatch', () => {
+    const dispatch = (actor: string) => ({
+      github: {
+        repository: 'civitai/civitai',
+        event_name: 'workflow_dispatch',
+        event: {},
+        actor,
+        token: 'TOKEN',
+      },
+      vars: {},
+      inputs: {},
+    });
+    const services = credentialedJobs.flatMap(({ job }) =>
+      Object.values(job.services ?? {}).filter((s) => s.credentials)
+    );
+    const pull = (svc: (typeof services)[number], ctx: ReturnType<typeof dispatch>) => {
+      const image = String(evaluate(String(svc.image), ctx));
+      const credentials =
+        typeof svc.credentials === 'string'
+          ? (evaluate(svc.credentials, ctx) as unknown as Record<string, unknown>)
+          : Object.fromEntries(
+              Object.entries(svc.credentials as Record<string, string>).map(([k, v]) => [
+                k,
+                evaluate(v, ctx),
+              ])
+            );
+      return { image, credentials };
+    };
+
+    it('covers every credentialed service', () => {
+      expect(services.length).toBeGreaterThanOrEqual(7);
+    });
+
+    it('github-actions[bot] pulls from ghcr with its own token', () => {
+      const ctx = dispatch('github-actions[bot]');
+      for (const svc of services) {
+        const { image, credentials } = pull(svc, ctx);
+        expect(image.startsWith('ghcr.io/civitai/')).toBe(true);
+        expect(credentials).toEqual({ username: 'github-actions[bot]', password: 'TOKEN' });
+      }
+    });
+
+    // Positive control: the same dispatch by any other bot must still fall back to Docker Hub.
+    it.each(['renovate[bot]', 'dependabot[bot]'])('%s pulls from Docker Hub with no login', (bot) => {
+      const ctx = dispatch(bot);
+      for (const svc of services) {
+        const { image, credentials } = pull(svc, ctx);
+        expect(image.startsWith('ghcr.io/')).toBe(false);
+        expect(credentials).toEqual({});
+      }
+    });
+  });
 
   // BURST: `max-parallel` on the dispatched shard matrices, evaluated (not just read): the bot's
   // batch dispatch on `main` runs every shard at once (its wall time is the batch contract), every

@@ -952,9 +952,11 @@ jobs:
     timeout-minutes: 25
     # The images come from the private ghcr mirror (mirror-ci-images.yml), on civitai-dc AND on
     # hosted runners, because Docker Hub rate-limits anonymous pulls from both (hosted runners got
-    # 429s on every run from 2026-12-16 20:36Z while CIVITAI_DC_OFF was on). The job logs in to ghcr
-    # with its own read-only token. Only a run whose token may not read the private package (a bot,
-    # a fork PR, a non-member PR) pulls the same digest from Docker Hub with no login. The whole
+    # 429s on every run while CIVITAI_DC_OFF was on). The job logs in to ghcr with its own read-only
+    # token. github-actions[bot] counts as trusted here: the full-ci label and the main batches
+    # dispatch this workflow as that bot. Only a run whose token may not read the private package
+    # (any other bot, a fork PR, a non-member PR) pulls the same digest from Docker Hub with no
+    # login. The whole
     # credentials mapping switches, not each field: the workflow schema rejects an empty username or
     # password at job setup, while an empty mapping leaves both unset and the runner skips the login.
     permissions:
