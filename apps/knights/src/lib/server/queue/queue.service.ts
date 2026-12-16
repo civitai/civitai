@@ -1126,12 +1126,15 @@ async function settleResolved(
   }
 }
 
-/** Fresh rows go before already-failed ones so stuck rows cannot starve newer ones; stops starting tries once the time budget is spent. */
+/**
+ * Fresh rows go before already-failed ones so stuck rows cannot starve newer ones; stops starting tries once the time budget is spent.
+ * The budget, not `limit`, bounds a run: 100 rows take about 4s in prod, so a lower limit leaves a backlog waiting on later ticks.
+ */
 export async function applyPendingResolutions(
   db: Kysely<DB>,
   deps: QueueDeps,
   {
-    limit = 100,
+    limit = 1000,
     concurrency = 4,
     budgetMs = 45_000,
   }: { limit?: number; concurrency?: number; budgetMs?: number } = {}
