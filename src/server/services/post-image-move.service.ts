@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { uniq } from 'lodash-es';
+import { POST_IMAGE_LIMIT } from '~/server/common/constants';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { notHeldForReviewSql, ownerMediaAllowedSql } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -233,6 +234,8 @@ export type ImageMoveTarget = {
   title: string | null;
   publishedAt: Date;
   imageCount: number;
+  /** At the post image limit, counting every image, as the move itself does. */
+  full: boolean;
   coverUrl: string | null;
 };
 
@@ -249,7 +252,8 @@ export async function getImageMoveTargets({
 }): Promise<ImageMoveTarget[]> {
   if (!asOwner) return [];
   return dbRead.$queryRaw<ImageMoveTarget[]>`
-    SELECT p.id, p.title, p."publishedAt", img."imageCount"::int AS "imageCount", img."coverUrl"
+    SELECT p.id, p.title, p."publishedAt", img."imageCount"::int AS "imageCount", img."full",
+      img."coverUrl"
     FROM "Post" src
     JOIN "Post" p ON p."userId" = src."userId"
       AND p."publishedAt" <= LEAST(src."publishedAt", now())
@@ -257,12 +261,15 @@ export async function getImageMoveTargets({
       AND NOT p."tosViolation"
     LEFT JOIN "Collection" c ON c.id = p."collectionId"
     CROSS JOIN LATERAL (
-      -- A blocked image counts but is never the cover.
-      SELECT count(*) AS "imageCount",
+      -- The count shows what the owner sees; "full" is the move's own capacity check, over every
+      -- image. A blocked image counts but is never the cover.
+      SELECT count(*) FILTER (WHERE ${notHeldForReviewSql(userId)}) AS "imageCount",
+             count(*) >= ${POST_IMAGE_LIMIT} AS "full",
              (array_agg(i.url ORDER BY i.index NULLS LAST, i.id)
-               FILTER (WHERE ${ownerMediaAllowedSql()}))[1] AS "coverUrl"
+               FILTER (WHERE ${notHeldForReviewSql(userId)} AND ${ownerMediaAllowedSql()}))[1]
+               AS "coverUrl"
       FROM "Image" i
-      WHERE i."postId" = p.id AND ${notHeldForReviewSql(userId)}
+      WHERE i."postId" = p.id
     ) img
     WHERE src.id = ${fromPostId}
       AND src."userId" = ${userId}

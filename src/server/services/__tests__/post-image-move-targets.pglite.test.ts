@@ -1,6 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, type vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { POST_IMAGE_LIMIT } from '~/server/common/constants';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
 // The move dialog's own SQL on PGlite: each target post's count and cover follow the owner's hold
@@ -69,6 +70,21 @@ describe('getImageMoveTargets', () => {
         (1, ${TARGET}, 'held', 0, 'minor', 99), (2, ${TARGET}, 'clean', 1, NULL, ${OWNER});
     `);
     expect(await target()).toEqual({ coverUrl: 'clean', imageCount: 1 });
+  });
+
+  // The move refuses a full post counting every image, so the dialog must too, though the
+  // count it shows leaves the withheld one out.
+  it('marks a post full when a withheld image takes the last place', async () => {
+    await db.exec(`
+      INSERT INTO "Image" (id, "postId", url, index, "needsReview")
+        SELECT n, ${TARGET}, 'u' || n, n, CASE WHEN n = 1 THEN 'csam' END
+        FROM generate_series(1, ${POST_IMAGE_LIMIT}) n;
+    `);
+    const [row] = await getImageMoveTargets({ fromPostId: SOURCE, userId: OWNER, asOwner: true });
+    expect({ imageCount: row?.imageCount, full: row?.full }).toEqual({
+      imageCount: POST_IMAGE_LIMIT - 1,
+      full: true,
+    });
   });
 
   it('counts a blocked image but never makes it the cover', async () => {

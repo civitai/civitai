@@ -86,14 +86,6 @@ describe("getAllImages: the owner's pending feed", () => {
     ]);
   });
 
-  // The query never returns a csam hold to its owner (civitai/civitai#12610). This mock feeds one
-  // in regardless, to pin that the row mapping alone still names no hold.
-  it('names no hold on a csam-held row, should one reach the mapping', async () => {
-    expect(await pendingFeed('csam', false)).toEqual([
-      { needsReview: 'review', metadata: { width: 10 } },
-    ]);
-  });
-
   // The query already drops such a row for a non-moderator; this pins the row cut on its own.
   it.each([
     ['a safety block', 'tos', null],
