@@ -116,6 +116,12 @@ export const PERMISSIONS = [
   // The widest read in the app: everything an account generated on-site and in Comfy Cloud, published
   // or not, prompts included. Reaching User Lookup or the restriction queue is not consent to that.
   { id: 'user.generations.view', label: 'View a user’s generated media' },
+  // Writes to a generated output on the orchestrator (release a ceiling block, record a review verdict),
+  // apart from viewing it: seeing what an account generated is not deciding what it may see.
+  { id: 'generation.output.moderate', label: 'Release or review a generated output' },
+  // Money: gives a user back the whole Buzz charge of one generation request, each account's to that
+  // account. Apart from moderating its outputs: deciding what an output may show is not paying out.
+  { id: 'generation.refund', label: 'Refund a generation request’s Buzz' },
   // Both were the `/users` PAGE grant until 2026-10-16, so opening the new-signups list conferred them
   // and every report queue withheld them from a Reports-only moderator — the weld this file's header
   // describes. One id per kind of harm, not per page: the same strike, notification and image writes run
