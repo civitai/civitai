@@ -119,24 +119,10 @@ function runScripts(job: Job): string {
   return (job.steps ?? []).map((s) => (typeof s.run === 'string' ? s.run : '')).join('\n');
 }
 
-/**
- * A job's steps, serialised — everything EXCEPT the job-level `if`, `runs-on`, and each
- * service's `image` and `credentials`. See the seam test.
- *
- * A service's `image` and `credentials` are the ghcr mirror's trust expression (lint.yml,
- * feed-go.yml, ...): like `runs-on`, a null-safe comparison there decides WHERE the container is
- * pulled from, and self-hosted-runner-gate.test.ts evaluates that expression for a push (and every
- * other event) and asserts the registry it picks. A service's `env`, `options` and `ports` are
- * still scanned.
- */
+/** A job's steps, serialised — everything EXCEPT the job-level `if`. See the seam test. */
 function stepsBlob(job: Job): string {
-  const { if: _ignored, 'runs-on': _runsOn, services, ...rest } = job;
-  const scannedServices = Object.fromEntries(
-    Object.entries((services ?? {}) as Record<string, Record<string, unknown>>).map(
-      ([id, { image: _image, credentials: _credentials, ...svc }]) => [id, svc]
-    )
-  );
-  return JSON.stringify({ ...rest, services: scannedServices });
+  const { if: _ignored, 'runs-on': _runsOn, ...rest } = job;
+  return JSON.stringify(rest);
 }
 
 const workflows = loadWorkflows();
