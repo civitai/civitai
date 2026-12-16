@@ -53,17 +53,9 @@ const columnOf: Record<Table, string> = {
   ResourceReview: 'hasReceivedReviews',
   Model: 'modelCount',
 };
-// The user ids a counter query asked for. The counter's statement is replayed from its flattened
-// pieces (runHotRead13), so the ids arrive as the tag's own values, next to the level flag of the
-// sfw and public variants, which no user id here equals; a Prisma.join(...) argument is unpacked too.
-const idsOf = (values: unknown[]) =>
-  values.flatMap((v) =>
-    typeof v === 'number'
-      ? [v]
-      : v && typeof v === 'object' && Array.isArray((v as { values?: unknown[] }).values)
-      ? ((v as { values: unknown[] }).values as number[])
-      : []
-  );
+// The user ids a counter query asked for: the tag's values (runHotRead13 replays the flattened
+// statement), next to the sfw/public level flag, which no user id here equals.
+const idsOf = (values: unknown[]) => values.filter((v): v is number => typeof v === 'number');
 
 type Call = [TemplateStringsArray | unknown, ...unknown[]];
 const calls = (): Call[] => [

@@ -288,314 +288,318 @@ describe.skipIf(!parityUrl)('hot reads 14: Kysely returns exactly what Prisma re
     await kysely.destroy();
   });
 
-  // --- the instrument ---
+  describe('controls, and what the off path sends', () => {
+    it('control: the comparison sees an int8 or numeric parsed differently', async () => {
+      const statement = Prisma.sql`SELECT "pHash", 12.5::numeric(10, 2) AS fee FROM "Cosmetic" WHERE id = ${COS_FRAME}`;
+      await exec(`UPDATE ${t('Cosmetic')} SET "pHash" = 9007199254740993 WHERE id = ${COS_FRAME}`);
+      const { viaPrisma, viaKysely } = await both(statement);
+      await exec(`UPDATE ${t('Cosmetic')} SET "pHash" = NULL WHERE id = ${COS_FRAME}`);
+      expect(typeof viaPrisma[0].pHash).toBe('bigint');
+      expect(viaPrisma[0].fee).toBeInstanceOf(Prisma.Decimal);
+      expect(typeof viaKysely[0].pHash).toBe('number');
+      expect(viaKysely).not.toStrictEqual(viaPrisma);
+    });
 
-  it('control: the comparison sees an int8 or numeric parsed differently', async () => {
-    const statement = Prisma.sql`SELECT "pHash", 12.5::numeric(10, 2) AS fee FROM "Cosmetic" WHERE id = ${COS_FRAME}`;
-    await exec(`UPDATE ${t('Cosmetic')} SET "pHash" = 9007199254740993 WHERE id = ${COS_FRAME}`);
-    const { viaPrisma, viaKysely } = await both(statement);
-    await exec(`UPDATE ${t('Cosmetic')} SET "pHash" = NULL WHERE id = ${COS_FRAME}`);
-    expect(typeof viaPrisma[0].pHash).toBe('bigint');
-    expect(viaPrisma[0].fee).toBeInstanceOf(Prisma.Decimal);
-    expect(typeof viaKysely[0].pHash).toBe('number');
-    expect(viaKysely).not.toStrictEqual(viaPrisma);
-  });
+    it('control: an enum array comes back as a raw literal on the pools unless cast to text[]', async () => {
+      const statement = collectionPermissionsStatement({ ids: [C_PUBLIC], userId: U_B });
+      const { viaPrisma, viaKysely } = await both(statement);
+      expect(viaPrisma[0].contributorPermissions).toStrictEqual(['VIEW', 'ADD_REVIEW']);
+      expect(viaKysely[0].contributorPermissions).toBe('{VIEW,ADD_REVIEW}');
+    });
 
-  it('control: an enum array comes back as a raw literal on the pools unless cast to text[]', async () => {
-    const statement = collectionPermissionsStatement({ ids: [C_PUBLIC], userId: U_B });
-    const { viaPrisma, viaKysely } = await both(statement);
-    expect(viaPrisma[0].contributorPermissions).toStrictEqual(['VIEW', 'ADD_REVIEW']);
-    expect(viaKysely[0].contributorPermissions).toBe('{VIEW,ADD_REVIEW}');
-  });
+    it('control: an untyped id past int4 fails on the pg pools, where the readers leave it out', async () => {
+      await expect(
+        queryPrismaSql(kysely, modelPaidAccessGatesStatement([M_A, PAST_INT4]))
+      ).rejects.toThrow(/out of range/);
+      await expect(queryPrismaSql(kysely, stickerBalancesStatement(PAST_INT4))).rejects.toThrow(
+        /out of range/
+      );
+      // Prisma, binding int8, answers with no row for it.
+      await expect(
+        prisma.$queryRaw<Row[]>(stickerBalancesStatement(PAST_INT4))
+      ).resolves.toStrictEqual([]);
+    });
 
-  it('control: an untyped id past int4 fails on the pg pools, where the readers leave it out', async () => {
-    await expect(
-      queryPrismaSql(kysely, modelPaidAccessGatesStatement([M_A, PAST_INT4]))
-    ).rejects.toThrow(/out of range/);
-    await expect(queryPrismaSql(kysely, stickerBalancesStatement(PAST_INT4))).rejects.toThrow(
-      /out of range/
-    );
-    // Prisma, binding int8, answers with no row for it.
-    await expect(
-      prisma.$queryRaw<Row[]>(stickerBalancesStatement(PAST_INT4))
-    ).resolves.toStrictEqual([]);
-  });
-
-  const modelCountStatement = (ids: number[]) => {
-    const entry = userContentCountStatements.find((s) => s.counterName === 'modelCount');
-    if (!entry) throw new Error('modelCount');
-    return entry.statement(ids);
-  };
-
-  it.each([
-    [
-      'getStickerBalances',
-      () => stickerBalancesStatement(U_A, { newestFirst: true }),
-      PRE_CHANGE.sticker,
-    ],
-    [
-      'getModelPaidAccessGates',
-      () => modelPaidAccessGatesStatement([M_A, M_B]),
-      PRE_CHANGE.paidGates,
-    ],
-    [
-      'entity frame fill',
-      () => entityCosmeticStatement(CosmeticEntity.Image, [I_A, I_BIG]),
-      PRE_CHANGE.frame,
-    ],
-    [
-      'event decoration fill',
-      () => entityEventDecorationStatement(CosmeticEntity.Model, [M_A]),
-      PRE_CHANGE.hat,
-    ],
-    [
-      'getUserCollectionPermissionsByIds',
-      () => collectionPermissionsStatement({ ids: [C_PUBLIC, C_PRIVATE], userId: U_B }),
-      PRE_CHANGE.collection,
-    ],
-    [
-      'a user content counter (modelCount)',
-      () => modelCountStatement([U_A, U_BIG]),
-      PRE_CHANGE.modelCount,
-    ],
-  ] as const)(
-    "the off path's tag call sends exactly what the %s reader sent before",
-    async (_, statement, expected) => {
-      const sent: unknown[][] = [];
-      const client = {
-        $queryRaw: (...args: unknown[]) => {
-          sent.push(args);
-          return Promise.resolve([]);
-        },
-      };
-      await runHotRead13(client as never, statement(), false, 'tag');
-      expect(sent).toHaveLength(1);
-      const [strings, ...values] = sent[0] as [TemplateStringsArray, ...unknown[]];
-      // A tag call, as before.
-      expect(Array.isArray(strings.raw)).toBe(true);
-      // Prisma builds a tag call's statement with `Prisma.sql(strings, ...values)`.
-      const rebuilt = Prisma.sql(strings, ...values);
-      expect({ text: rebuilt.text, values: rebuilt.values }).toStrictEqual(expected);
-    }
-  );
-
-  it("the off path's rows are what the pre-change statement returns", async () => {
-    const viaOffPath = await runHotRead13<Row>(
-      prisma as never,
-      stickerBalancesStatement(U_A, { newestFirst: true }),
-      false,
-      'tag'
-    );
-    const viaPreChange = await prisma.$queryRawUnsafe<Row[]>(
-      PRE_CHANGE.sticker.text,
-      ...PRE_CHANGE.sticker.values
-    );
-    expect(viaOffPath).toHaveLength(2);
-    expect(viaOffPath).toStrictEqual(viaPreChange);
-  });
-
-  // --- the user content count caches ---
-
-  it('ledger: the counters this suite covers are every counter the factory made', () => {
-    expect(userContentCountStatements.map((s) => [s.counterName, s.call, s.replicaOnly])).toEqual([
-      ['modelCount', 'tag', false],
-      ['modelCount:sfw', 'tag', false],
-      ['modelCount:public', 'tag', false],
-      ['postCount', 'tag', false],
-      ['postCount:sfw', 'tag', false],
-      ['postCount:public', 'tag', true],
-      ['model3dCount', 'tag', false],
-      ['model3dCount:sfw', 'tag', false],
-      ['model3dCount:public', 'tag', false],
-      ['imageVideoCount', 'sql', false],
-      ['imageVideoCount:sfw', 'sql', false],
-      ['imageVideoCount:public', 'sql', false],
-      ['articleCount', 'tag', false],
-      ['articleCount:sfw', 'tag', false],
-      ['articleCount:public', 'tag', true],
-      ['bountyCount', 'tag', false],
-      ['bountyCount:sfw', 'tag', false],
-      ['bountyCount:public', 'tag', false],
-      ['bountyEntryCount', 'tag', false],
-      ['collectionCount', 'tag', false],
-      ['collectionCount:sfw', 'tag', false],
-      ['collectionCount:public', 'tag', true],
-      ['comicCount', 'tag', false],
-      ['comicCount:sfw', 'tag', false],
-      ['comicCount:public', 'tag', false],
-      ['hasReceivedReviews', 'tag', false],
-    ]);
-  });
-
-  it.each(userContentCountStatements.map((s) => [s.counterName, s] as const))(
-    'content count %s: both paths agree, on a fixture that gives it rows',
-    async (_, { statement }) => {
-      const { viaPrisma, viaKysely } = await both(statement([U_A, U_BIG, U_NONE]));
-      // Not vacuous: every counter finds U_A.
-      expect(viaPrisma.some((row) => row.id === U_A)).toBe(true);
-      expect(byKey('id')(viaKysely)).toStrictEqual(byKey('id')(viaPrisma));
-    }
-  );
-
-  it('content counts: some rows, written out', async () => {
-    const run = async (name: string) => {
-      const entry = userContentCountStatements.find((s) => s.counterName === name);
-      if (!entry) throw new Error(name);
-      const { viaKysely } = await both(entry.statement([U_A, U_BIG, U_NONE]));
-      return byKey('id')(viaKysely);
+    const modelCountStatement = (ids: number[]) => {
+      const entry = userContentCountStatements.find((s) => s.counterName === 'modelCount');
+      if (!entry) throw new Error('modelCount');
+      return entry.statement(ids);
     };
-    expect(await run('modelCount')).toStrictEqual([
-      { id: U_A, modelCount: 1 },
-      { id: U_BIG, modelCount: 1 },
-    ]);
-    expect(await run('modelCount:sfw')).toStrictEqual([{ id: U_A, modelCount: 1 }]);
-    expect(await run('imageVideoCount')).toStrictEqual([
-      { id: U_A, imageCount: 1, videoCount: 1, audioCount: 0 },
-      { id: U_BIG, imageCount: 0, videoCount: 0, audioCount: 1 },
-    ]);
-    expect(await run('bountyEntryCount')).toStrictEqual([
-      { id: U_A, bountyEntryCount: 2 },
-      { id: U_BIG, bountyEntryCount: 1 },
-    ]);
-    expect(await run('hasReceivedReviews')).toStrictEqual([{ id: U_A, hasReceivedReviews: true }]);
-  });
 
-  // --- the entity frame and event decoration cache fills ---
-
-  it.each([CosmeticEntity.Image, CosmeticEntity.Model])(
-    'entity frames and event decorations, %s: both paths agree',
-    async (entity) => {
-      for (const build of [entityCosmeticStatement, entityEventDecorationStatement]) {
-        const { viaPrisma, viaKysely } = await both(build(entity, [I_A, I_BIG, M_BIG, I_C]));
-        expect(byKey('equippedToId')(viaKysely)).toStrictEqual(byKey('equippedToId')(viaPrisma));
+    it.each([
+      [
+        'getStickerBalances',
+        () => stickerBalancesStatement(U_A, { newestFirst: true }),
+        PRE_CHANGE.sticker,
+      ],
+      [
+        'getModelPaidAccessGates',
+        () => modelPaidAccessGatesStatement([M_A, M_B]),
+        PRE_CHANGE.paidGates,
+      ],
+      [
+        'entity frame fill',
+        () => entityCosmeticStatement(CosmeticEntity.Image, [I_A, I_BIG]),
+        PRE_CHANGE.frame,
+      ],
+      [
+        'event decoration fill',
+        () => entityEventDecorationStatement(CosmeticEntity.Model, [M_A]),
+        PRE_CHANGE.hat,
+      ],
+      [
+        'getUserCollectionPermissionsByIds',
+        () => collectionPermissionsStatement({ ids: [C_PUBLIC, C_PRIVATE], userId: U_B }),
+        PRE_CHANGE.collection,
+      ],
+      [
+        'a user content counter (modelCount)',
+        () => modelCountStatement([U_A, U_BIG]),
+        PRE_CHANGE.modelCount,
+      ],
+    ] as const)(
+      "the off path's tag call sends exactly what the %s reader sent before",
+      async (_, statement, expected) => {
+        const sent: unknown[][] = [];
+        const client = {
+          $queryRaw: (...args: unknown[]) => {
+            sent.push(args);
+            return Promise.resolve([]);
+          },
+        };
+        await runHotRead13(client as never, statement(), false, 'tag');
+        expect(sent).toHaveLength(1);
+        const [strings, ...values] = sent[0] as [TemplateStringsArray, ...unknown[]];
+        // A tag call, as before.
+        expect(Array.isArray(strings.raw)).toBe(true);
+        // Prisma builds a tag call's statement with `Prisma.sql(strings, ...values)`.
+        const rebuilt = Prisma.sql(strings, ...values);
+        expect({ text: rebuilt.text, values: rebuilt.values }).toStrictEqual(expected);
       }
-    }
-  );
-
-  it('entity frames and event decorations: the rows, written out', async () => {
-    const frames = await both(entityCosmeticStatement(CosmeticEntity.Image, [I_A, I_BIG, I_C]));
-    expect(byKey('equippedToId')(frames.viaKysely)).toStrictEqual([
-      {
-        cosmeticId: COS_FRAME,
-        equippedToId: I_A,
-        userData: { lights: { color: 'red' } },
-        createdById: U_B,
-      },
-      { cosmeticId: COS_FRAME, equippedToId: I_BIG, userData: null, createdById: U_B },
-    ]);
-    const hats = await both(entityEventDecorationStatement(CosmeticEntity.Model, [M_BIG, M_A]));
-    expect(hats.viaKysely).toStrictEqual([
-      { cosmeticId: COS_HAT, equippedToId: M_BIG, userId: U_BIG },
-    ]);
-  });
-
-  // --- getStickerBalances ---
-
-  it.each([
-    ['unordered', U_A],
-    ['a user with none', U_NONE],
-  ] as const)('getStickerBalances, %s: both paths agree', async (_, userId) => {
-    const { viaPrisma, viaKysely } = await both(stickerBalancesStatement(userId));
-    expect(byKey('cosmeticId')(viaKysely)).toStrictEqual(byKey('cosmeticId')(viaPrisma));
-  });
-
-  it('getStickerBalances, newest first: both paths agree, in the forced order', async () => {
-    const { viaPrisma, viaKysely } = await both(
-      stickerBalancesStatement(U_A, { newestFirst: true })
     );
-    // Sticker B was last obtained at OBTAINED_3, after sticker A's latest (OBTAINED_2), and its id
-    // sorts after A's, so newest-first is the reverse of id order.
-    expect(viaPrisma.map((row) => row.cosmeticId)).toStrictEqual([COS_STICKER_B, COS_STICKER_A]);
-    expect(viaKysely).toStrictEqual(viaPrisma);
+
+    it("the off path's rows are what the pre-change statement returns", async () => {
+      const viaOffPath = await runHotRead13<Row>(
+        prisma as never,
+        stickerBalancesStatement(U_A, { newestFirst: true }),
+        false,
+        'tag'
+      );
+      const viaPreChange = await prisma.$queryRawUnsafe<Row[]>(
+        PRE_CHANGE.sticker.text,
+        ...PRE_CHANGE.sticker.values
+      );
+      expect(viaOffPath).toHaveLength(2);
+      expect(viaOffPath).toStrictEqual(viaPreChange);
+    });
   });
 
-  it('getStickerBalances: the rows, written out', async () => {
-    const { viaKysely } = await both(stickerBalancesStatement(U_A, { newestFirst: true }));
-    expect(viaKysely).toStrictEqual([
-      { cosmeticId: COS_STICKER_B, remaining: 4, unlimited: true },
-      { cosmeticId: COS_STICKER_A, remaining: 7, unlimited: false },
-    ]);
-  });
+  describe('the user content count caches', () => {
+    it('ledger: the counters this suite covers are every counter the factory made', () => {
+      expect(userContentCountStatements.map((s) => [s.counterName, s.call, s.replicaOnly])).toEqual(
+        [
+          ['modelCount', 'tag', false],
+          ['modelCount:sfw', 'tag', false],
+          ['modelCount:public', 'tag', false],
+          ['postCount', 'tag', false],
+          ['postCount:sfw', 'tag', false],
+          ['postCount:public', 'tag', true],
+          ['model3dCount', 'tag', false],
+          ['model3dCount:sfw', 'tag', false],
+          ['model3dCount:public', 'tag', false],
+          ['imageVideoCount', 'sql', false],
+          ['imageVideoCount:sfw', 'sql', false],
+          ['imageVideoCount:public', 'sql', false],
+          ['articleCount', 'tag', false],
+          ['articleCount:sfw', 'tag', false],
+          ['articleCount:public', 'tag', true],
+          ['bountyCount', 'tag', false],
+          ['bountyCount:sfw', 'tag', false],
+          ['bountyCount:public', 'tag', false],
+          ['bountyEntryCount', 'tag', false],
+          ['collectionCount', 'tag', false],
+          ['collectionCount:sfw', 'tag', false],
+          ['collectionCount:public', 'tag', true],
+          ['comicCount', 'tag', false],
+          ['comicCount:sfw', 'tag', false],
+          ['comicCount:public', 'tag', false],
+          ['hasReceivedReviews', 'tag', false],
+        ]
+      );
+    });
 
-  // --- getModelPaidAccessGates ---
-
-  it('getModelPaidAccessGates: both paths agree', async () => {
-    const { viaPrisma, viaKysely } = await both(
-      modelPaidAccessGatesStatement([M_A, M_B, M_BIG, U_NONE])
+    it.each(userContentCountStatements.map((s) => [s.counterName, s] as const))(
+      'content count %s: both paths agree, on a fixture that gives it rows',
+      async (_, { statement }) => {
+        const { viaPrisma, viaKysely } = await both(statement([U_A, U_BIG, U_NONE]));
+        // Not vacuous: every counter finds U_A.
+        expect(viaPrisma.some((row) => row.id === U_A)).toBe(true);
+        expect(byKey('id')(viaKysely)).toStrictEqual(byKey('id')(viaPrisma));
+      }
     );
-    const sorted = (rows: Row[]) =>
-      byKey('modelId')(rows).map((row) => ({
-        ...row,
-        versionIds: [...(row.versionIds as number[])].sort(),
-      }));
-    expect(sorted(viaKysely)).toStrictEqual(sorted(viaPrisma));
-    // M_B's only gate is on a Draft version and M_BIG's ended: only M_A is gated.
-    expect(sorted(viaKysely)).toStrictEqual([
-      { modelId: M_A, deadline: ENDS_AT, versionIds: [MV_A1, MV_A2] },
-    ]);
+
+    it('content counts: some rows, written out', async () => {
+      const run = async (name: string) => {
+        const entry = userContentCountStatements.find((s) => s.counterName === name);
+        if (!entry) throw new Error(name);
+        const { viaKysely } = await both(entry.statement([U_A, U_BIG, U_NONE]));
+        return byKey('id')(viaKysely);
+      };
+      expect(await run('modelCount')).toStrictEqual([
+        { id: U_A, modelCount: 1 },
+        { id: U_BIG, modelCount: 1 },
+      ]);
+      expect(await run('modelCount:sfw')).toStrictEqual([{ id: U_A, modelCount: 1 }]);
+      expect(await run('imageVideoCount')).toStrictEqual([
+        { id: U_A, imageCount: 1, videoCount: 1, audioCount: 0 },
+        { id: U_BIG, imageCount: 0, videoCount: 0, audioCount: 1 },
+      ]);
+      expect(await run('bountyEntryCount')).toStrictEqual([
+        { id: U_A, bountyEntryCount: 2 },
+        { id: U_BIG, bountyEntryCount: 1 },
+      ]);
+      expect(await run('hasReceivedReviews')).toStrictEqual([
+        { id: U_A, hasReceivedReviews: true },
+      ]);
+    });
   });
 
-  // --- getUserCollectionPermissionsByIds ---
-
-  it.each([
-    ['a viewer who contributes', U_B],
-    ['a viewer who does not', U_A],
-    ['no viewer', undefined],
-  ])('getUserCollectionPermissionsByIds, %s: both paths agree', async (_, userId) => {
-    const ids = [C_PUBLIC, C_PRIVATE, C_BIG, C_NONE];
-    const { viaPrisma, viaKysely } = await both(
-      collectionPermissionsStatement({ ids, userId }),
-      collectionPermissionsStatement({ ids, userId, kysely: true })
+  describe('the entity frame and event decoration cache fills', () => {
+    it.each([CosmeticEntity.Image, CosmeticEntity.Model])(
+      'entity frames and event decorations, %s: both paths agree',
+      async (entity) => {
+        for (const build of [entityCosmeticStatement, entityEventDecorationStatement]) {
+          const { viaPrisma, viaKysely } = await both(build(entity, [I_A, I_BIG, M_BIG, I_C]));
+          expect(byKey('equippedToId')(viaKysely)).toStrictEqual(byKey('equippedToId')(viaPrisma));
+        }
+      }
     );
-    expect(byKey('id')(viaKysely)).toStrictEqual(byKey('id')(viaPrisma));
+
+    it('entity frames and event decorations: the rows, written out', async () => {
+      const frames = await both(entityCosmeticStatement(CosmeticEntity.Image, [I_A, I_BIG, I_C]));
+      expect(byKey('equippedToId')(frames.viaKysely)).toStrictEqual([
+        {
+          cosmeticId: COS_FRAME,
+          equippedToId: I_A,
+          userData: { lights: { color: 'red' } },
+          createdById: U_B,
+        },
+        { cosmeticId: COS_FRAME, equippedToId: I_BIG, userData: null, createdById: U_B },
+      ]);
+      const hats = await both(entityEventDecorationStatement(CosmeticEntity.Model, [M_BIG, M_A]));
+      expect(hats.viaKysely).toStrictEqual([
+        { cosmeticId: COS_HAT, equippedToId: M_BIG, userId: U_BIG },
+      ]);
+    });
   });
 
-  it('getUserCollectionPermissionsByIds: the rows, written out', async () => {
-    const { viaKysely } = await both(
-      collectionPermissionsStatement({
-        ids: [C_PUBLIC, C_PRIVATE, C_BIG],
-        userId: U_B,
-        kysely: true,
-      })
-    );
-    expect(byKey('id')(viaKysely)).toStrictEqual([
-      {
-        id: C_PUBLIC,
-        read: 'Public',
-        write: 'Review',
-        userId: U_A,
-        type: 'Image',
-        mode: 'Contest',
-        collaborationDisabledAt: null,
-        archivedAt: null,
-        contributorPermissions: ['VIEW', 'ADD_REVIEW'],
-        hasAcceptedSeat: true,
-      },
-      {
-        id: C_PRIVATE,
-        read: 'Private',
-        write: 'Private',
-        userId: U_A,
-        type: null,
-        mode: null,
-        collaborationDisabledAt: PAST,
-        archivedAt: ARCHIVED_AT,
-        contributorPermissions: [],
-        hasAcceptedSeat: false,
-      },
-      {
-        id: C_BIG,
-        read: 'Public',
-        write: 'Public',
-        userId: U_BIG,
-        type: 'Model',
-        mode: null,
-        collaborationDisabledAt: null,
-        archivedAt: null,
-        contributorPermissions: null,
-        hasAcceptedSeat: false,
-      },
-    ]);
+  describe('getStickerBalances', () => {
+    it.each([
+      ['unordered', U_A],
+      ['a user with none', U_NONE],
+    ] as const)('getStickerBalances, %s: both paths agree', async (_, userId) => {
+      const { viaPrisma, viaKysely } = await both(stickerBalancesStatement(userId));
+      expect(byKey('cosmeticId')(viaKysely)).toStrictEqual(byKey('cosmeticId')(viaPrisma));
+    });
+
+    it('getStickerBalances, newest first: both paths agree, in the forced order', async () => {
+      const { viaPrisma, viaKysely } = await both(
+        stickerBalancesStatement(U_A, { newestFirst: true })
+      );
+      // Sticker B was last obtained at OBTAINED_3, after sticker A's latest (OBTAINED_2), and its id
+      // sorts after A's, so newest-first is the reverse of id order.
+      expect(viaPrisma.map((row) => row.cosmeticId)).toStrictEqual([COS_STICKER_B, COS_STICKER_A]);
+      expect(viaKysely).toStrictEqual(viaPrisma);
+    });
+
+    it('getStickerBalances: the rows, written out', async () => {
+      const { viaKysely } = await both(stickerBalancesStatement(U_A, { newestFirst: true }));
+      expect(viaKysely).toStrictEqual([
+        { cosmeticId: COS_STICKER_B, remaining: 4, unlimited: true },
+        { cosmeticId: COS_STICKER_A, remaining: 7, unlimited: false },
+      ]);
+    });
+  });
+
+  describe('getModelPaidAccessGates', () => {
+    it('getModelPaidAccessGates: both paths agree', async () => {
+      const { viaPrisma, viaKysely } = await both(
+        modelPaidAccessGatesStatement([M_A, M_B, M_BIG, U_NONE])
+      );
+      const sorted = (rows: Row[]) =>
+        byKey('modelId')(rows).map((row) => ({
+          ...row,
+          versionIds: [...(row.versionIds as number[])].sort(),
+        }));
+      expect(sorted(viaKysely)).toStrictEqual(sorted(viaPrisma));
+      // M_B's only gate is on a Draft version and M_BIG's ended: only M_A is gated.
+      expect(sorted(viaKysely)).toStrictEqual([
+        { modelId: M_A, deadline: ENDS_AT, versionIds: [MV_A1, MV_A2] },
+      ]);
+    });
+  });
+
+  describe('getUserCollectionPermissionsByIds', () => {
+    it.each([
+      ['a viewer who contributes', U_B],
+      ['a viewer who does not', U_A],
+      ['no viewer', undefined],
+    ])('getUserCollectionPermissionsByIds, %s: both paths agree', async (_, userId) => {
+      const ids = [C_PUBLIC, C_PRIVATE, C_BIG, C_NONE];
+      const { viaPrisma, viaKysely } = await both(
+        collectionPermissionsStatement({ ids, userId }),
+        collectionPermissionsStatement({ ids, userId, kysely: true })
+      );
+      expect(byKey('id')(viaKysely)).toStrictEqual(byKey('id')(viaPrisma));
+    });
+
+    it('getUserCollectionPermissionsByIds: the rows, written out', async () => {
+      const { viaKysely } = await both(
+        collectionPermissionsStatement({
+          ids: [C_PUBLIC, C_PRIVATE, C_BIG],
+          userId: U_B,
+          kysely: true,
+        })
+      );
+      expect(byKey('id')(viaKysely)).toStrictEqual([
+        {
+          id: C_PUBLIC,
+          read: 'Public',
+          write: 'Review',
+          userId: U_A,
+          type: 'Image',
+          mode: 'Contest',
+          collaborationDisabledAt: null,
+          archivedAt: null,
+          contributorPermissions: ['VIEW', 'ADD_REVIEW'],
+          hasAcceptedSeat: true,
+        },
+        {
+          id: C_PRIVATE,
+          read: 'Private',
+          write: 'Private',
+          userId: U_A,
+          type: null,
+          mode: null,
+          collaborationDisabledAt: PAST,
+          archivedAt: ARCHIVED_AT,
+          contributorPermissions: [],
+          hasAcceptedSeat: false,
+        },
+        {
+          id: C_BIG,
+          read: 'Public',
+          write: 'Public',
+          userId: U_BIG,
+          type: 'Model',
+          mode: null,
+          collaborationDisabledAt: null,
+          archivedAt: null,
+          contributorPermissions: null,
+          hasAcceptedSeat: false,
+        },
+      ]);
+    });
   });
 });
 
