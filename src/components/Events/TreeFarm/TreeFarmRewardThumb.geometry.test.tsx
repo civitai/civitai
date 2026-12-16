@@ -59,9 +59,10 @@ describe('a background reward thumbnail', () => {
 
   test.each([
     // The callers' slot sizing and backing: TreeFarmGoalCard (row) and the home header's SlimGoal (chip).
-    // On a phone the banner is shorter so the text or goal bar beside it keeps its room.
+    // A row stacks the banner above its text on a phone, so it keeps full height; a chip sits
+    // beside the goal bar, so it is shorter there.
     ['row', 'desktop', ROW, '[&_img]:max-h-14', 64],
-    ['row', 'phone', ROW, '[&_img]:max-h-14', 48],
+    ['row', 'phone', ROW, '[&_img]:max-h-14', 64],
     ['chip', 'desktop', CHIP, '[&_img]:max-h-8', 36],
     ['chip', 'phone', CHIP, '[&_img]:max-h-8', 24],
   ] as const)(
@@ -100,7 +101,7 @@ describe('a background reward thumbnail', () => {
 
   test.each([
     ['row', 'desktop', ROW, 192],
-    ['row', 'phone', ROW, 144],
+    ['row', 'phone', ROW, 192],
     ['chip', 'desktop', CHIP, 108],
     ['chip', 'phone', CHIP, 72],
   ] as const)(

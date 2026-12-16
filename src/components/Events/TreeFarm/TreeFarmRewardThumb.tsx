@@ -9,16 +9,20 @@ type Reward = Parameters<typeof CosmeticSample>[0]['cosmetic'];
 // Fits a badge or a nameplate's text to the slot height.
 const FIT = '[&>div]:!w-auto [&_img]:w-auto [&_img]:object-contain';
 // A background is a wide banner: it fills the slot's full height and takes its own width, so a
-// square slot neither crops it to a square nor pads it with the slot's dark backing. On a phone it
-// is shorter, since at full height its width squeezes the text or the goal bar beside it.
+// square slot neither crops it to a square nor pads it with the slot's dark backing. In a chip on a
+// phone it is shorter, since at full height it squeezes the goal bar beside it; a row stacks it
+// above its text instead (`isBannerReward`).
 const BANNER =
   '!w-fit !bg-transparent !px-0 [&_div]:!h-full [&_div]:!w-auto [&_img]:!h-full [&_img]:!max-h-none [&_img]:!w-auto';
-// Per slot: the phone height, and a 3:1 width held before the image loads so the bar beside it
-// doesn't jump when it does.
+// Per slot: a 3:1 width held before the image loads so what sits beside it doesn't jump when it
+// does, and the chip's phone height.
 const BANNER_SLOT = {
-  row: 'min-w-[192px] max-sm:!h-12 max-sm:min-w-[144px]',
+  row: 'min-w-[192px]',
   chip: 'min-w-[108px] max-sm:!h-6 max-sm:min-w-[72px]',
 } as const;
+
+export const isBannerReward = (reward: Reward | null | undefined) =>
+  reward?.type === CosmeticType.ProfileBackground;
 
 /**
  * A milestone reward in a fixed slot. A content decoration is a frame drawn around a sample card,
@@ -43,7 +47,7 @@ export function TreeFarmRewardThumb({
   fallback: ReactNode;
 }) {
   const frame = reward?.type === CosmeticType.ContentDecoration;
-  const banner = reward?.type === CosmeticType.ProfileBackground;
+  const banner = isBannerReward(reward);
   // The sample card is 50px wide; a hat-style decoration adds room for the hat to hang into.
   const natural = frame && isEventDecorationData(reward.data) ? 120 : 50;
   const target = slot === 'row' ? 56 : 32;
