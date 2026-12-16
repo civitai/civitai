@@ -23,12 +23,13 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { postgresSlugify } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
-  resolver: async ({ ctx, features, ssg }) => {
+  resolver: async ({ ctx, features, ssg, session }) => {
     const username = ctx.query.username as string;
     if (!features?.creatorShop)
       return { redirect: { destination: `/user/${username}`, permanent: false } };
@@ -39,6 +40,8 @@ export const getServerSideProps = createServerSideProps({
     await Promise.all([
       ssg?.userProfile.get.prefetch({ username }),
       ssg?.userProfile.overview.prefetch({ username }),
+      // The layout's header filters its cover through these, so without them no cover is rendered.
+      prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
     ]);
   },
 });

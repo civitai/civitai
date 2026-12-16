@@ -13,13 +13,14 @@ import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { formatDate } from '~/utils/date-helpers';
 import { getDomainLinkHost, sortDomainLinks } from '~/utils/domain-link';
 import { trpc } from '~/utils/trpc';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
-  resolver: async ({ ctx, features, ssg }) => {
+  resolver: async ({ ctx, features, ssg, session }) => {
     if (!features?.profileRedesign) return { notFound: true };
 
     const username = ctx.query.username as string;
@@ -29,6 +30,8 @@ export const getServerSideProps = createServerSideProps({
     const [profile] = await Promise.all([
       ssg?.userProfile.get.fetch({ username }).catch(() => null),
       ssg?.userProfile.overview.prefetch({ username }),
+      // The layout's header filters its cover through these, so without them no cover is rendered.
+      prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
     ]);
     // The About text is keyed by id, which only the profile read knows.
     if (profile?.id) await ssg?.userProfile.about.prefetch({ userId: profile.id });

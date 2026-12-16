@@ -25,6 +25,9 @@ export function SupportUs({
           alt="Support Civitai creators"
           width={image.width}
           height={image.height}
+          // Not lazy: in place of a blocked ad it is often on screen at first paint, and the
+          // page's largest image.
+          priority
           className="h-auto max-w-full"
         />
       </NextLink>

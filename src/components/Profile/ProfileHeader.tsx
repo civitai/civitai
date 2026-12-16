@@ -97,6 +97,8 @@ export function ProfileHeader({ username }: { username: string }) {
                     alt={image.name ?? undefined}
                     type={image.type}
                     width={Math.min(image.width ?? 1920, 1920)}
+                    // The cover heads the profile and is usually its largest paint: load it at once.
+                    priority
                     style={{ maxWidth: '100%' }}
                     className="w-full max-w-full absolute-center"
                   />

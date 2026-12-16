@@ -21,6 +21,8 @@ export function ProfileCoverFill({ image }: { image: CoverImage }) {
         alt={image.name ?? undefined}
         type={image.type}
         width={Math.min(image.width ?? 1920, 1920)}
+        // The cover heads the profile and is usually its largest paint: load it at once.
+        priority
         // EdgeMedia caps the media at its requested width with an inline max-width; lift it so the
         // cover still spans the column on screens wider than that.
         style={{ width: '100%', height: '100%', maxWidth: 'none', objectFit: 'cover' }}

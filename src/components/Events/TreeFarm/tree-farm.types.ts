@@ -7,6 +7,11 @@ import type { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 type UserAvatarProps = ComponentProps<typeof UserAvatar>;
 
 export const TREE_FARM_EVENT = 'treefarm2026';
+/**
+ * `event.getAccess`'s input for the Tree Farm. The home page's server prefetch and
+ * `useTreeFarmAccess` both send this one object, so the prefetched answer is the one the hook reads.
+ */
+export const TREE_FARM_ACCESS_INPUT = { event: TREE_FARM_EVENT };
 import { TREE_CAPACITY } from '~/shared/constants/treefarm2026.constants';
 import type { TreeOrnamentScale } from '~/shared/constants/treefarm2026.constants';
 
