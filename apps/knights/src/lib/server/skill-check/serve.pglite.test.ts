@@ -15,6 +15,7 @@ import {
 } from '../apprenticeship/apprenticeship.service';
 import { ACOLYTE_WRONG_ANSWER_SMITE } from '../smites/config';
 import { DEFAULT_HIDDEN_CHECKS } from '../hidden/config';
+import { metrics } from '../metrics';
 import { answerHiddenCheck, pickHiddenCheck, readHiddenNotices } from '../hidden/hidden.service';
 import { listJudgments } from '../progression/judgments';
 import {
@@ -321,6 +322,117 @@ describe('showing an answered mod-confirmed image again', () => {
       await pg.exec(SKILL_CHECK_GATE_READABLE);
     }
   });
+});
+
+async function agreementCheck(imageId: number, answer = '4', id?: number) {
+  await seedImage(pg, imageId, { nsfwLevel: Number(answer) });
+  const row = await pg.query<{ id: number }>(
+    `INSERT INTO "KnightsReferenceImage" (${
+      id ? '"id",' : ''
+    }"imageId","pool","answer","source","questionKey")
+     VALUES (${id ? '$4,' : ''}$1,'skillCheck',$2,'agreement',$3) RETURNING id`,
+    id ? [imageId, answer, Q, id] : [imageId, answer, Q]
+  );
+  return row.rows[0].id;
+}
+const answeredAsAcolyte = (userId: number, referenceId: number, imageId: number) =>
+  pg.query(
+    `INSERT INTO "KnightsApprenticeAnswer" ("playerId","referenceId","imageId","questionKey","answer","correctAnswer","correct","xp","createdAt") VALUES ($1,$2,$3,$4,'4','4',true,0,$5)`,
+    [userId, referenceId, imageId, Q, NOW]
+  );
+
+describe('agreement skill checks for Knights', () => {
+  it('never serves or accepts one from a player who voted on its image, even with serveJudged on', async () => {
+    await seedPlayer(pg, 1);
+    const id = await agreementCheck(10);
+    await judgedInQueue(1, 10);
+    expect(await pick(1, true)).toBeNull();
+    expect(await answer(1, id, '4', true)).toMatchObject({ status: 'rejected' });
+    expect((await ledger(1)).filter((v) => v.itemId < 0)).toEqual([]);
+  });
+
+  it('never serves or accepts one from a player who answered its image as an Acolyte, even with serveJudged on', async () => {
+    await seedPlayer(pg, 1);
+    const id = await agreementCheck(10);
+    await answeredAsAcolyte(1, id, 10);
+    expect(await pick(1, true)).toBeNull();
+    expect(await answer(1, id, '4', true)).toMatchObject({ status: 'rejected' });
+  });
+
+  it('serves and grades agreement checks with the inquisitor queue off, while mod-confirmed ones stay out', async () => {
+    await seedPlayer(pg, 1);
+    await seedPlayer(pg, 2);
+    const mod = await skillCheck(10);
+    const agreed = await agreementCheck(11);
+    expect((await pick(1, false, false))?.referenceId).toBe(agreed);
+    expect(await answer(1, agreed, '4', false, false)).toMatchObject({
+      status: 'recorded',
+      check: { verdict: 'correct' },
+    });
+    expect(await pick(1, false, false)).toBeNull();
+    expect(await answer(2, mod, '4', false, false)).toEqual({
+      status: 'rejected',
+      reason: 'unavailable',
+    });
+  });
+
+  it('with the queue off, reads agreement checks through the safety gate and falls back once to the hidden-check pool', async () => {
+    await seedPlayer(pg, 1);
+    await agreementCheck(10);
+    const hidden = await hiddenRef(11);
+    const unreadable = vi.spyOn(metrics, 'skillCheckReadUnreadable');
+    await pg.exec(SKILL_CHECK_GATE_UNREADABLE);
+    try {
+      expect((await pick(1, false, false))?.referenceId).toBe(hidden);
+      expect(unreadable).toHaveBeenCalledTimes(1);
+    } finally {
+      unreadable.mockRestore();
+      await pg.exec(SKILL_CHECK_GATE_READABLE);
+    }
+  });
+
+  it(
+    'draws uniformly within a level, whatever the id gaps before each unanswered check',
+    { timeout: 120_000 },
+    async () => {
+      await seedPlayer(pg, 1);
+      // A retired row at id 1 and answered checks in the gap make the old id walk land on id 71 about 70% of the time
+      // (gaps of 70/10/10/10 before the four unanswered checks); uniform is 25% each.
+      await pg.query(
+        `INSERT INTO "KnightsReferenceImage" ("id","imageId","pool","answer","source","questionKey","status") VALUES (1,1,'skillCheck','4','agreement',$1,'retired')`,
+        [Q]
+      );
+      for (const id of [10, 20, 30, 40, 50, 60, 70]) {
+        await agreementCheck(1000 + id, '4', id);
+        await pg.query(
+          `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","verdict")
+           VALUES ($1,1,$2,$3,$4,'Knight','4',1,'correct')`,
+          [-id, NOW, Q, 1000 + id]
+        );
+      }
+      const open = [71, 81, 91, 101];
+      for (const id of open) await agreementCheck(1000 + id, '4', id);
+
+      const counts = new Map(open.map((id) => [id, 0]));
+      for (let slot = 0; slot < 200; slot++) {
+        const offer = await pickHiddenCheck(db, {
+          userId: 1,
+          rank: 'Knight',
+          secret: SECRET,
+          questionKey: Q,
+          rate: 1,
+          slot,
+          skillChecks: true,
+        });
+        const id = offer?.referenceId as number;
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+      for (const id of open) {
+        expect(counts.get(id)).toBeGreaterThanOrEqual(30);
+        expect(counts.get(id)).toBeLessThanOrEqual(70);
+      }
+    }
+  );
 });
 
 describe('failing closed on serve', () => {
