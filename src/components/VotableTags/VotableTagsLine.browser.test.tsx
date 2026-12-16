@@ -258,6 +258,21 @@ describe('the editor behind ⋯ (any signed-in viewer)', () => {
     expect(top?.closest('[role="menuitem"]'), `topmost is ${top?.className}`).toBe(item.element());
   });
 
+  test('a tag up for vote shows its hover card above the dialog', async () => {
+    const voting = { ...tag(1, 'tag number 1'), concrete: false, lastUpvote: new Date() };
+    tags = [voting as unknown as ReturnType<typeof tag>, tag(2, 'tag number 2')];
+    render(line());
+    await editButton().click();
+    await expect.element(modal()).toBeVisible();
+    await userEvent.hover(modal().getByRole('link', { name: 'tag number 1' }));
+    const card = page.getByText('Up for consideration');
+    await expect.element(card).toBeVisible();
+
+    const rect = card.element().getBoundingClientRect();
+    const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    expect(top, `topmost is ${top?.className}`).toBe(card.element());
+  });
+
   test('a moderator adds a moderation tag', async () => {
     tags = manyTags.slice(0, 3);
     render(line(), { viewer: moderator });
