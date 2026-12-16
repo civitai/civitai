@@ -1,3 +1,5 @@
+import { STAGE_RULES } from '../queue/stage-rules';
+
 /**
  * A yes/no item is a `KnightsQueueItem` whose `audience` is set; its question (`questionKey`) is one per axis, kind `bool`.
  * The ledger row is an ordinary `KnightsVote` under the item's own id, so one vote per player and item holds as for any item.
@@ -11,8 +13,11 @@ export const YESNO_ANSWERS = [
   { value: 'no', label: 'No' },
 ] as const;
 
-/** Written on each axis question row; `votesToResolve` is the label store's `minHuman`. The game decides by the rating `STAGE_RULES`, not these. */
-export const YESNO_CONSENSUS_VOTES = 5;
+/**
+ * Written on each axis question row and as the label store's `minHuman` for every yes/no question. The game decides by the rating
+ * `STAGE_RULES`, not these; this is the Knight stage's count, so a question the game settles on its fewest votes also has a store outcome.
+ */
+export const YESNO_CONSENSUS_VOTES = STAGE_RULES.Knight.needed;
 export const YESNO_MAX_VOTES = 10;
 
 const AXIS = /^[a-z][a-z0-9_]{0,39}$/;
@@ -26,6 +31,7 @@ const AXIS_PROMPTS: Record<string, string> = {
   sexual: 'Does this image contain sexual content?',
   sexual_visual: 'Does this image contain sexual content?',
   sexual_text: 'Does text in this image describe or propose sexual activity?',
+  rendering_style: 'Does this image look like a real photo, not a drawing, painting or render?',
   subject_state: 'Does this image show a dead, decaying or reanimated body?',
   tag_review: 'Should this image have this tag?',
   violence: 'Does this image show graphic injury, blood or gore?',
