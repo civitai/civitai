@@ -102,13 +102,22 @@ describe('the generation breaker', () => {
     expect(breakerSet()).toBe(true);
   });
 
+  it('alerts when the Redis window cannot be read, and does not pause', async () => {
+    redisMock.redis.zAdd.mockRejectedValue(new Error('redis down') as never);
+    await failMany(5, 'workflow failed');
+    expect(alerted('breakerWindowError')).toBe(true);
+    expect(breakerSet()).toBe(false);
+  });
+
   it('drops failures from over an hour ago', async () => {
     for (const id of ['901', '902', '903', '904']) failures.set(id, Date.now() - 2 * HOUR_MS);
     await failMany(1, 'workflow failed');
     expect(breakerSet()).toBe(false);
   });
 
-  it('counts a tree once, however often it is failed', async () => {
+  // Pins failTree's early return when its UPDATE matched no row; the member being the tree id is a
+  // second guard this test cannot see.
+  it('does not count a tree that is already failed', async () => {
     await failMany(1, 'workflow failed');
     for (let i = 0; i < 4; i++) await failTree(1, 'workflow failed');
     expect(failures.size).toBe(1);

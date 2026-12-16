@@ -79,7 +79,12 @@ const keys = {
   shipOnRead: `${EVENT}:line:ship-on-read`,
 } as const;
 
-type AlertType = 'bufferLow' | 'breaker' | 'generationFailed' | 'gateFailures';
+type AlertType =
+  | 'bufferLow'
+  | 'breaker'
+  | 'breakerWindowError'
+  | 'generationFailed'
+  | 'gateFailures';
 
 /** One stable Axiom event per alert type, at most once per ALERT_EVERY_S. */
 async function alert(type: AlertType, details: Record<string, unknown>) {
@@ -192,8 +197,8 @@ export function collectFailReason(image: { ingestion: string; nsfwLevel: number 
 
 /**
  * Non-gate failures in the last hour, counted by when each tree failed. A window on "createdAt" missed
- * every stale scan and stuck workflow, which fail only once the tree is over an hour old. Redis
- * unreadable counts 0: the pause flag lives in Redis too, so nothing could pause anyway.
+ * every stale scan and stuck workflow, which fail only once the tree is over an hour old. A Redis
+ * error counts 0 and alerts: the pause flag lives in Redis too, so a Redis outage cannot pause.
  */
 async function breakerFailuresLastHour(id: number) {
   const key = keys.breakerFailures as never;
@@ -203,7 +208,8 @@ async function breakerFailuresLastHour(id: number) {
     await redis.zRemRangeByScore(key, '-inf', now - HOUR_MS);
     await redis.expire(key, HOUR_MS / 1000);
     return Number(await redis.zCard(key));
-  } catch {
+  } catch (error) {
+    await alert('breakerWindowError', { error: String(error) });
     return 0;
   }
 }
