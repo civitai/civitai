@@ -60,7 +60,7 @@ export async function issueSmite(
     reason: string;
     size?: number;
     now: Date;
-    /** The `source` of the check that cost it; 'none' for a smite no check cost. */
+    /** The `source` of the check that cost it. */
     source?: string;
   }
 ): Promise<number> {

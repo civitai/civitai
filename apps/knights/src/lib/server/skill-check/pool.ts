@@ -30,8 +30,8 @@ export type AddSkillCheckResult =
 
 /**
  * Puts an image two moderators confirmed into the skill-check pool at their level, then retires the oldest active
- * mod-confirmed checks past `cap`. An image already in another pool moves here with its counters reset (one known answer per image); a core
- * trial image never moves. Runs in the caller's transaction.
+ * mod-confirmed checks past `cap`. An image already in another pool moves here with its counters reset (one known answer
+ * per image); a core trial image never moves. Runs in the caller's transaction.
  */
 export async function addSkillCheck(
   trx: Transaction<DB>,

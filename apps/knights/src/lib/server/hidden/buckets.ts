@@ -28,7 +28,6 @@ export const bucketRank = (order: AnswerGroup[]) =>
     sql` `
   )} ELSE ${order.indexOf(null)} END`;
 
-/** Reference `r` is in the group. */
 export const inAnswerGroup = (
   eb: ExpressionBuilder<DB & { r: DB['KnightsReferenceImage'] }, 'r'>,
   group: AnswerGroup

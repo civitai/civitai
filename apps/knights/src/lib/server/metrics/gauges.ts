@@ -37,7 +37,6 @@ export type GaugeSnapshot = {
   writebackPending: number;
   buzzGrantsStuck: { failed: number; pending: number };
   shopPurchasesStuck: number;
-  /** Active reference images per pool and source. */
   referencePool: { pool: string; source: string; n: number }[];
   harvestLastRun: Date | null;
   nextPartitionReady: boolean;

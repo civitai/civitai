@@ -8,6 +8,7 @@ import {
   KNIGHTS_STAGE_RANKS,
   KNIGHTS_WRITEBACK_REASONS,
 } from '@civitai/shared/new-order';
+import { REFERENCE_SOURCE } from '@civitai/db/knights';
 import type { PressTiming } from '$lib/press';
 import { logToAxiom } from './axiom';
 import { loadGaugeSnapshot, registerGauges } from './metrics/gauges';
@@ -34,7 +35,7 @@ const ESCALATION_REASONS = [
 ] as const;
 const HIDDEN_VERDICTS = ['correct', 'failed', 'inconclusive'] as const;
 /** A check's `source`; `none` for a smite no check cost (an Acolyte's). */
-const CHECK_SOURCES = ['inquisitor', 'agreement', 'harvested', 'core', 'none'] as const;
+const CHECK_SOURCES = [...Object.values(REFERENCE_SOURCE), 'none'] as const;
 const SKILL_CHECK_RETIRE_REASONS = ['cap', 'failures', 'misses', 'overruled'] as const;
 const REVIEW_OUTCOMES = ['confirmed', 'split', 'excluded', 'expired'] as const;
 const SKILL_CHECK_READ_SITES = [
@@ -191,7 +192,7 @@ const overridesUnclosed = counter(
 );
 const skillChecksRetired = counter(
   'knights_skill_checks_retired_total',
-  'Mod-confirmed skill checks retired, by reason: pushed out by the pool cap, hard-failed or missed by too many Knights, or overruled by two moderators.',
+  'Skill checks retired, by reason: pushed out by the pool cap or overruled by two moderators (mod-confirmed only), hard-failed or missed by too many Knights (mod-confirmed and agreement).',
   { reason: SKILL_CHECK_RETIRE_REASONS }
 );
 const careerResets = counter(

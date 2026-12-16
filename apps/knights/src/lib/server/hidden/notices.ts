@@ -31,7 +31,7 @@ export const closeNotice = (reference: string | null): Notice => ({
   }; you were one step off. No reward, no penalty.`,
 });
 
-/** Two or more levels above the Order's answer on a check the players settled: neither failed nor rewarded. */
+/** `severeDistance` or more levels above the Order's answer on a check the players settled: neither failed nor rewarded. */
 export const highNotice = (reference: string | null, given: string): Notice => ({
   title: '↑ Above the Order',
   message: `The Order judged this image ${

@@ -76,11 +76,11 @@ const passes = (t: Tally) =>
 const fails = (t: Tally) => t.players >= PROMOTION.minPlayers && !passes(t);
 
 /**
- * Settles agreement checks by the answers they collected. One at least `PROMOTION.minPlayers` players answered, at least
- * `PROMOTION.minExact` of them exactly, moves into the skill pool, active, and grades Knights and Acolytes from then on; one
- * under the bar with enough players is retired. Too few players: a probation check waits, and an active one (from before
- * this bar) goes back to probation, grading nobody until it has them. Skill checks are not reviewed here; they retire on
- * the ledger rule in `gradeHiddenVotes`.
+ * Settles agreement checks by the answers they collected. A check answered by at least `PROMOTION.minPlayers` players,
+ * `PROMOTION.minExact` of them exactly, moves into the skill pool, active, and grades Knights and Acolytes from then on.
+ * One under the bar with enough players is retired. With too few players, a probation check waits and an active one
+ * (from before this bar) goes back to probation. Skill checks are not reviewed here; they retire on the ledger rule in
+ * `gradeHiddenVotes`.
  *
  * A probation share of 0 pauses it, as it pauses intake and serving probation. One transaction, so a failure moves nothing.
  */
@@ -92,8 +92,9 @@ export async function reviewProbation(
   const { review, moved } = await db.transaction().execute(async (trx) => {
     const rows = (await tallies(trx as unknown as Kysely<DB>, now).execute()) as Tally[];
     const at = utc(now);
+    // The ids the update moved: a row another path changed since the tally is left alone, and not logged.
     const update = async (ids: number[], set: { pool?: string; status: string }) => {
-      if (ids.length === 0) return 0;
+      if (ids.length === 0) return new Set<number>();
       const result = await trx
         .updateTable('KnightsReferenceImage')
         .set({ ...set, updatedAt: at })
@@ -101,36 +102,40 @@ export async function reviewProbation(
         .where('pool', '=', REFERENCE_POOL.hiddenCheck)
         .where('source', '=', REFERENCE_SOURCE.agreement)
         .where('status', 'in', [REFERENCE_STATUS.probation, REFERENCE_STATUS.active])
-        .executeTakeFirst();
-      return Number(result.numUpdatedRows);
+        .returning('id')
+        .execute();
+      return new Set(result.map((r) => r.id));
     };
     const promote = rows.filter(passes);
     const retire = rows.filter(fails);
     const demote = rows.filter(
       (t) => t.status === REFERENCE_STATUS.active && t.players < PROMOTION.minPlayers
     );
+    const promoted = await update(
+      promote.map((t) => t.id),
+      { pool: REFERENCE_POOL.skillCheck, status: REFERENCE_STATUS.active }
+    );
+    const retired = await update(
+      retire.map((t) => t.id),
+      { status: REFERENCE_STATUS.retired }
+    );
+    const demoted = await update(
+      demote.map((t) => t.id),
+      { status: REFERENCE_STATUS.probation }
+    );
     return {
-      review: {
-        promoted: await update(
-          promote.map((t) => t.id),
-          { pool: REFERENCE_POOL.skillCheck, status: REFERENCE_STATUS.active }
-        ),
-        retired: await update(
-          retire.map((t) => t.id),
-          { status: REFERENCE_STATUS.retired }
-        ),
-        demoted: await update(
-          demote.map((t) => t.id),
-          { status: REFERENCE_STATUS.probation }
-        ),
-      },
+      review: { promoted: promoted.size, retired: retired.size, demoted: demoted.size },
       moved: [
-        ...promote.map((t) => ['knights-agreement-promoted', t] as const),
-        ...retire.map((t) => ['knights-agreement-retired', t] as const),
+        ...promote
+          .filter((t) => promoted.has(t.id))
+          .map((t) => ['knights-agreement-promoted', t] as const),
+        ...retire
+          .filter((t) => retired.has(t.id))
+          .map((t) => ['knights-agreement-retired', t] as const),
       ],
     };
   });
-  // Logged once committed: the ids that moved, so a revert can find them.
+  // Logged once committed: the promoted and retired ids, so a revert can find them (demotions are not logged).
   for (const [name, t] of moved)
     void logToAxiom({
       type: 'info',

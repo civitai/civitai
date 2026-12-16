@@ -41,7 +41,6 @@ export async function levelNeeds(
       .selectFrom('KnightsReferenceImage')
       .select(['answer', sql<number>`count(*)::int`.as('n')])
       .where('pool', '=', REFERENCE_POOL.skillCheck)
-      // Agreement skill checks fill no moderator quota.
       .where('source', '=', REFERENCE_SOURCE.inquisitor)
       .where('status', '=', REFERENCE_STATUS.active)
       .where('answer', 'in', levels)

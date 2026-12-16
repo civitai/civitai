@@ -46,7 +46,7 @@ export type Judgment = {
   verdictLabel: string | null;
   /** A skill check answered one level off its known answer: inconclusive, no reward and no penalty. */
   close: boolean;
-  /** A check the players settled, answered two or more levels above: inconclusive, no reward and no penalty. */
+  /** A check the players settled, answered `severeDistance` or more levels above: inconclusive, no reward and no penalty. */
   high: boolean;
   /** A failed skill check that cost the player a smite. */
   smite: boolean;

@@ -259,6 +259,27 @@ describe('the stream', () => {
     expect(await pastCore()).toBe(before + 2);
   });
 
+  it('past core, counts a skill check the rate roll served too', async () => {
+    await player(1);
+    const check = await rating(10, { pool: 'skillCheck', source: 'agreement', answer: '4' });
+    const pastCore = () => counterValue('knights_acolyte_past_core_skill_answers_total', {});
+    const before = await pastCore();
+    const { item } = question(await getApprentice(db, 1, { skillCheckRate: 1 }));
+    expect(item.referenceId).toBe(check);
+    await answerApprentice(
+      db,
+      {
+        userId: 1,
+        kind: item.kind,
+        referenceId: item.referenceId,
+        version: item.version,
+        answer: '4',
+      },
+      { ...deps(), skillCheckRate: 1 }
+    );
+    expect(await pastCore()).toBe(before + 1);
+  });
+
   it('past core, fills with agreement skill checks only while the inquisitor queue is off', async () => {
     await player(1);
     await rating(10, { pool: 'skillCheck', source: 'inquisitor' });

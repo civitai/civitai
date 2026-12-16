@@ -81,15 +81,10 @@ export { unit };
 /** Digest bytes 0-3 roll the rate; the bucket order reads from here. */
 const BUCKET_DIGEST_OFFSET = 8;
 
-/** Every pool a Knight's checks come from. */
 const KNIGHT_POOLS: Pool[] = [REFERENCE_POOL.hiddenCheck, REFERENCE_POOL.skillCheck];
-/** The fallback when the skill pool's safety reads cannot be read. */
 const HIDDEN_ONLY: Pool[] = [REFERENCE_POOL.hiddenCheck];
 
-/**
- * Which checks a Knight may be served or may answer: the hidden-check pool, and agreement skill checks always; mod-confirmed
- * skill checks only while the inquisitor queue is on (`modConfirmed`).
- */
+/** Agreement skill checks are always open to a Knight; mod-confirmed ones only while the inquisitor queue is on. */
 const knightChecks = (modConfirmed: boolean | undefined) => (eb: ExpressionBuilder<Refs, 'r'>) =>
   modConfirmed
     ? eb.val(true)
@@ -119,8 +114,8 @@ function eligibleReferences(
     .$if(exclude.length > 0, (qb) => qb.where('r.id', 'not in', exclude))
     .where((eb) =>
       eb.or([
-        // A hidden check (probation keeps it from the players whose votes made it) or an agreement skill check (its
-        // answer is players' own verdict, shown to Acolytes): never on an image the player judged in any way.
+        // An agreement check's answer is players' own verdict (Acolytes are shown it), so it follows the hidden-check rule:
+        // never on an image the player judged. Probation keeps hidden checks from the players whose votes made them.
         eb.and([
           eb.or([
             eb('r.pool', '!=', REFERENCE_POOL.skillCheck),
@@ -156,8 +151,7 @@ type Refs = DB & { r: DB['KnightsReferenceImage'] };
  *
  * The player's fixed digest orders the level buckets (a reference's `answer`; any other answer is a group of its own),
  * and the first bucket, in that order, with an eligible reference gives the check: each bucket with one is equally
- * likely, whatever its size. Within the bucket the pick is a seeded shuffle of its eligible references, uniform whatever
- * the gaps between their ids, and the same for the same digest, so a reload cannot reroll it.
+ * likely, whatever its size. Within it the pick is a seeded shuffle, so a reload cannot reroll it.
  *
  * A share of 0 never serves probation, not even as a fallback.
  */

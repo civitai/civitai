@@ -1,8 +1,8 @@
 # Knights v2: hidden checks and smites
 
 Both live in the Knights app (`apps/knights`). Smites use the main app's `NewOrderSmite` table and `resetPlayer`, so the original
-game and the new one agree. Values are in `src/lib/server/hidden/config.ts` (the rate and probation share are set on the moderator Config page; the
-rest are code constants) and `src/lib/server/smites/config.ts`. Migration `20261210120000_knights_v2_tables` (applied by hand; the `KnightsVote` consequence columns and `KnightsPlayer.startAtSeen`), plus `20261211120000_knights_v2_smite_active_target_idx` for the active-smite index on `NewOrderSmite`.
+game and the new one agree. Values are in `src/lib/server/hidden/config.ts` (the rate, probation share and the two skill-check retire rates are set on the moderator
+Config page; the rest are code constants) and `src/lib/server/smites/config.ts`. Migration `20261210120000_knights_v2_tables` (applied by hand; the `KnightsVote` consequence columns and `KnightsPlayer.startAtSeen`), plus `20261211120000_knights_v2_smite_active_target_idx` for the active-smite index on `NewOrderSmite`.
 
 ## Hidden checks (`src/lib/server/hidden`)
 
@@ -14,8 +14,10 @@ penalty has been applied and cost you a heart.", so anything matching these smit
 
 Known-answer images (`KnightsReferenceImage`) served in a Knight's feed beside queue items: probation checks (pool
 `hiddenCheck`) and skill checks (pool `skillCheck`). A check is an ordinary vote in every way a player can see. "Hidden
-checks" now means probation staging only; every check that grades anyone is a skill check, of source `agreement` (the
-players' own unanimous verdict, promoted) or `inquisitor` (two agreeing moderators).
+checks" now means probation staging, plus legacy active rows (older harvested checks, and agreement checks made active
+before this bar until the review moves them) that grade Knights until they retire, at most `freshMaxAgeDays` after
+intake. Every newly promoted check is a skill check, of source `agreement` (the players' own unanimous verdict,
+promoted) or `inquisitor` (two agreeing moderators).
 
 - Where checks come from: probation agreement checks and mod-confirmed checks (both below). The harvest job
   (`POST /api/jobs/harvest`, `trials/harvest.service.ts`) takes in no moderator rulings: each run retires references whose
@@ -41,8 +43,8 @@ players' own unanimous verdict, promoted) or `inquisitor` (two agreeing moderato
   `hiddenCheck` (from before this bar): they move or retire the same way, and one with under 20 players goes back to
   `probation`. It runs in one transaction, one LATERAL tally per check (the source-voter probe rides
   `KnightsVote_playerId_imageId_idx`), and logs each moved row to Axiom as `knights-agreement-promoted` or
-  `knights-agreement-retired` with its id, image, answer, players and exact rate. The bar is stricter than the
-  mod-confirmed pool's own exact rates at PG-13 and R, because a crowd answer is a weaker source of truth.
+  `knights-agreement-retired` with its id, image, answer, players and exact rate. The bar is set high because a
+  crowd answer is a weaker source of truth than two moderators.
 - Mod-confirmed checks (`skill-check/pool.ts`, pool `skillCheck`, source `inquisitor`): an image two moderators gave the same
   level in the [in-game inquisitor queue](knights-inquisitor.md) becomes a check at that level, served to Acolytes and Knights
   alike, but only when that level is the players' consensus: two moderators overruling the players still set the image's level
@@ -63,7 +65,7 @@ players' own unanimous verdict, promoted) or `inquisitor` (two agreeing moderato
   its size, so a mostly-PG pool does not mean mostly-PG checks. Inside the bucket the pick is a seeded shuffle of its
   eligible checks (`md5(id || seed)`), uniform whatever the gaps between their ids. Whether a slot holds a check at all is the same rate roll as before
   (a rate saved on the moderator Config page, else the default, see [game settings](knights-sources.md#game-settings);
-  the other skill-check values, except the probation share, are code constants in `hidden/config.ts`). The bucket order, shuffle seed and roll all come from one per-player seed (no random
+  the other values, except the probation share and the retire rates, are code constants in `hidden/config.ts`). The bucket order, shuffle seed and roll all come from one per-player seed (no random
   numbers), so the same player and slot always get the same offer. A second digest from the same seed picks whether
   probation or active checks are tried first ("Probation share" on the moderator Config page, default
   0: never probation), taking the other when the first has none for the player. Every draw reads the skill pool's
@@ -82,8 +84,10 @@ players' own unanimous verdict, promoted) or `inquisitor` (two agreeing moderato
   answered before inline grading shipped. Grading on the spot shows which images were checks; that is accepted because a player is
   never served a check on an image they already voted on (unless `skillCheckServeJudged` is on, for mod-confirmed checks
   only; the same check is never served twice), and, while the probation share is above 0 or the inquisitor queue is on, those keep renewing the pool.
-  An agreement check is never served to, or accepted from, a player who voted on its image or answered it as an Acolyte,
-  whatever `skillCheckServeJudged` says (`judgedImage` in `lib/server/judged-image.ts`, shared with the Acolyte draw). The draw reads
+  An agreement check is never served to, or accepted from, a Knight who voted on its image or answered it as an Acolyte
+  in any career, whatever `skillCheckServeJudged` says (`judgedImage` in `lib/server/judged-image.ts`). An Acolyte is
+  never dealt one on an image they voted on as a Knight (`votedOnImage`); one they answered as an Acolyte is excluded
+  within the current career, as every apprenticeship item is. The draw reads
   the `hiddenCheck` and `skillCheck` pools together.
 - An exact match is correct. A rating one level from the known answer, on either side (`isCloseAnswer`, `levelDistance` = 1;
   Blocked is not a level, so Blocked against the top level is a miss) is **close**: graded `inconclusive` for the player (no
@@ -99,7 +103,7 @@ players' own unanimous verdict, promoted) or `inquisitor` (two agreeing moderato
   answers is retired in the same transaction: its known answer is more likely wrong or unclear than its players in bad faith.
   Agreement intake never takes a retired image again (`imageId` is unique).
   A skill check (mod-confirmed or agreement) skips that shared-counter rule, since Acolytes' exact-match misses land on
-  the same counters. It retires on Knights' answers in the ledger, counting only answers since the check entered the pool (`unreliableCheck`), when
+  the same counters. It retires on Knights' answers in the ledger, counting only answers since the check was taken in (`harvestedAt`, kept on promotion; probation answers count for nothing) (`unreliableCheck`), when
   either holds: more than 15% (`skillCheckRetireFailureRate`) of at least 20 graded answers failed, so players split on it
   (`reason="failures"`); or more than half (`skillCheckRetireMissRate`) of at least 30 (`skillCheckRetireMissMinAnswers`)
   answers, close and high ones included, missed it, so it is borderline (`reason="misses"`). Both rates are set on the moderator

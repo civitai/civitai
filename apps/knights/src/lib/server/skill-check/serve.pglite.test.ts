@@ -398,8 +398,7 @@ describe('agreement skill checks for Knights', () => {
     { timeout: 120_000 },
     async () => {
       await seedPlayer(pg, 1);
-      // A retired row at id 1 and answered checks in the gap make the old id walk land on id 71 about 70% of the time
-      // (gaps of 70/10/10/10 before the four unanswered checks); uniform is 25% each.
+      // Gaps in the ids (70/10/10/10 before the four unanswered checks) must not skew the pick: each is drawn 25% of the time.
       await pg.query(
         `INSERT INTO "KnightsReferenceImage" ("id","imageId","pool","answer","source","questionKey","status") VALUES (1,1,'skillCheck','4','agreement',$1,'retired')`,
         [Q]

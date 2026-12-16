@@ -22,7 +22,7 @@ export type CheckOutcome = {
   playerId: number;
   verdict: 'correct' | 'failed' | 'inconclusive';
   /**
-   * `close`: one level off the known answer, graded inconclusive (`isCloseAnswer`). `high`: two or more levels above an
+   * `close`: one level off the known answer, graded inconclusive (`isCloseAnswer`). `high`: `severeDistance` or more levels above an
    * agreement check's answer, graded inconclusive the same way (`isSevereOverRating`).
    */
   consequence: 'warning' | 'smite' | 'shielded' | 'close' | 'high' | null;
@@ -112,16 +112,17 @@ export async function gradeHiddenVotes(
     const ref = known.get(-v.itemId);
     const answer = ref?.answer;
     const close = answer !== undefined && isCloseAnswer(v.answer, answer);
-    // A crowd's answer is no firmer than its players: one rated higher than it costs nothing, but is still a miss on it.
+    // A crowd's answer is no firmer than its players: rating above it costs nothing, but still counts as a miss on the check.
     const high =
       ref?.source === REFERENCE_SOURCE.agreement &&
       isSevereOverRating(v.answer, ref.answer, settings.severeDistance);
+    // The no-cost miss this answer is, if any: `consequence` names it.
+    const miss = close ? ('close' as const) : high ? ('high' as const) : null;
     return {
       ...v,
-      close,
-      high,
+      miss,
       source: ref?.source ?? null,
-      verdict: (answer === undefined || close || high
+      verdict: (answer === undefined || miss
         ? 'inconclusive'
         : v.answer === answer
         ? 'correct'
@@ -133,25 +134,19 @@ export async function gradeHiddenVotes(
       .updateTable('KnightsVote')
       // `close` and `high` are marked here, before the retire tally below reads them, so the notice and the judgment
       // history can say so.
-      .set(
-        v.close || v.high
-          ? { verdict: v.verdict, consequence: v.close ? 'close' : 'high' }
-          : { verdict: v.verdict }
-      )
+      .set(v.miss ? { verdict: v.verdict, consequence: v.miss } : { verdict: v.verdict })
       .where('itemId', '=', v.itemId)
       .where('playerId', '=', v.playerId)
       .where('createdAt', '=', utc(v.createdAt))
       .execute();
     // A close or high answer is no failure for the player but still a miss on the reference, so borderline checks keep
     // retiring.
-    if (v.verdict !== 'inconclusive' || v.close || v.high) {
+    if (v.verdict !== 'inconclusive' || v.miss) {
       await trx
         .updateTable('KnightsReferenceImage')
         .set({
           answers: sql<number>`"answers" + 1`,
-          failures: sql<number>`"failures" + ${
-            v.verdict === 'failed' || v.close || v.high ? 1 : 0
-          }`,
+          failures: sql<number>`"failures" + ${v.verdict === 'failed' || v.miss ? 1 : 0}`,
         })
         .where('id', '=', -v.itemId)
         .execute();
@@ -161,9 +156,7 @@ export async function gradeHiddenVotes(
   // A check most players get wrong more likely has a wrong or unclear known answer than bad-faith players: stop serving it.
   const counted = [
     ...new Set(
-      gradedVotes
-        .filter((v) => v.verdict !== 'inconclusive' || v.close || v.high)
-        .map((v) => -v.itemId)
+      gradedVotes.filter((v) => v.verdict !== 'inconclusive' || v.miss).map((v) => -v.itemId)
     ),
   ];
   if (counted.length > 0) {
@@ -181,8 +174,9 @@ export async function gradeHiddenVotes(
       .where(sql<SqlBool>`"failures" > "answers" * ${settings.retireFailureRate}::float8`)
       .execute();
     // Acolytes answer skill checks too, by exact match, so the shared counters would let them retire one. Skill checks
-    // (mod-confirmed and agreement alike) retire on Knights' own answers in the ledger instead, counted from when the row
-    // entered the pool (`harvestedAt`), so votes on its earlier life do not count (`unreliableCheck`).
+    // (mod-confirmed and agreement alike) retire on Knights' own answers in the ledger instead, counted from `harvestedAt`
+    // (set when the row was added, kept on promotion: probation answers are inconclusive, so they count for nothing here),
+    // so votes on an earlier life do not count (`unreliableCheck`).
     const tallies = await trx
       .selectFrom('KnightsReferenceImage as r')
       .innerJoinLateral(
@@ -255,11 +249,11 @@ export async function gradeHiddenVotes(
   const outcomes: CheckOutcome[] = [];
   for (const v of gradedVotes) {
     const since = startAt.get(v.playerId);
-    if (v.close || v.high) {
+    if (v.miss) {
       outcomes.push({
         playerId: v.playerId,
         verdict: v.verdict,
-        consequence: v.close ? 'close' : 'high',
+        consequence: v.miss,
         smites: await activeSmiteCount(trx, v.playerId),
         source: v.source,
       });

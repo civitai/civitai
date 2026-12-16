@@ -275,7 +275,6 @@ async function nextSkill(
         .where(notSeen(playerId))
         .where((eb) => eb.not(votedOnImage(playerId, sql.ref('r.imageId'))))
         .select(ratingColumns)
-        // One read: the first level in the order that has a check, then a check within it.
         .orderBy(bucketRank(bucketOrder(digest, 0)))
         .orderBy(shuffled(playerId, position, 'r.id'))
         .limit(1)
@@ -402,9 +401,8 @@ async function findNext(
     skillRoll(playerId, position) < skillCheckRate
   ) {
     const rolled = await skill();
-    if (rolled) return rolled;
+    if (rolled) return core ? rolled : { ...rolled, pastCoreSkill: true };
   }
-  // Once every core image is answered, skill checks fill the image slots, then harvested references.
   let rating: NextItem | null = null;
   if (!core) {
     const filled = await skill();
