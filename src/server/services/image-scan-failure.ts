@@ -17,6 +17,7 @@
 
 import { Prisma } from '@prisma/client';
 import { ImageScanFailureClass, imageScanRetryLimit } from '@civitai/shared/rating-review';
+import { env } from '~/env/server';
 
 // Retry ceilings by class. The cron ALWAYS increments `scanJobs.retryCount` on every
 // failed attempt (see markImageScanError; a 429 is not one) — these are the absolute
@@ -32,6 +33,20 @@ export {
   IMAGE_SCAN_UNKNOWN_RETRY_LIMIT,
   isStalledScanSpent,
 } from '@civitai/shared/rating-review';
+
+/**
+ * A Rescan whose scan was sent and has not come back (`scanJobs.rescanSent`, set by a successful
+ * send and dropped by every write that ends the attempt). `heldSince` limits it to one sent after
+ * that time. False while `IMAGE_RESCAN_RESEND_HOURS` is 0.
+ */
+export const rescanInFlightSql = (alias: 'i' | 'Image', heldSince?: Date) => {
+  if (env.IMAGE_RESCAN_RESEND_HOURS <= 0) return Prisma.sql`FALSE`;
+  const t = Prisma.raw(`"${alias}"`);
+  return Prisma.sql`(${t}."ingestion" = 'Rescan'::"ImageIngestionStatus"
+    AND COALESCE((${t}."scanJobs"->>'rescanSent')::boolean, FALSE)${
+    heldSince ? Prisma.sql` AND ${t}."scanRequestedAt" > ${heldSince}` : Prisma.empty
+  })`;
+};
 
 /** Shown to the owner of an image the scan queue gave up on without a result. */
 export const SCAN_NO_RESULT_REASON = 'The scan did not return a result.';

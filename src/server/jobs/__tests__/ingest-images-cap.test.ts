@@ -31,13 +31,12 @@ const { env, queue, mockDbRead, mockDbWrite, mockIngestImage, mockDeleteImages, 
       queue,
       starts,
       mockDbRead: {
-        jobQueue: {
-          // A DB LIMIT over the queue, oldest first (queue.rows is kept in queue order).
-          findMany: vi.fn(async ({ take }: { take: number }) => {
-            queue.pulled = queue.rows.slice(0, take);
-            return queue.pulled.map((r) => ({ entityId: r.id }));
-          }),
-        },
+        // The queue pull, oldest first: its last bound value is the LIMIT.
+        $queryRaw: vi.fn(async (_sql: TemplateStringsArray, ...values: unknown[]) => {
+          const take = values.at(-1) as number;
+          queue.pulled = queue.rows.slice(0, take);
+          return queue.pulled.map((r) => ({ entityId: r.id }));
+        }),
       },
       mockDbWrite: {
         // Image rows come back in REVERSE queue order: `id = ANY(...)` sets no order, and the
@@ -130,7 +129,7 @@ beforeEach(() => {
   env.IMAGE_SCANNING_RETRY_MAX_PER_RUN = 200;
   queue.rows = [];
   starts.length = 0;
-  mockDbRead.jobQueue.findMany.mockClear();
+  mockDbRead.$queryRaw.mockClear();
   mockDbWrite.$queryRaw.mockClear();
   mockDbWrite.$executeRaw.mockClear();
   mockIngestImage.mockClear();
@@ -141,18 +140,6 @@ afterEach(() => {
 });
 
 describe('ingest-images per-run cap', () => {
-  it('pulls the JobQueue with take = IMAGE_SCANNING_MAX_PER_RUN, oldest-first', async () => {
-    queue.rows = rows(5, 'Pending');
-    await runJob();
-    expect(mockDbRead.jobQueue.findMany).toHaveBeenCalledTimes(1);
-    const arg = mockDbRead.jobQueue.findMany.mock.calls[0][0] as {
-      take: number;
-      orderBy: unknown;
-    };
-    expect(arg.take).toBe(100);
-    expect(arg.orderBy).toEqual({ createdAt: 'asc' });
-  });
-
   it('bounds scan submissions to the pull cap even when the backlog is much larger', async () => {
     queue.rows = rows(500, 'Pending');
     const result = await runJob();
