@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { chunk } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
 import { treeFarmCreditSql, treeFarmParticipantSql } from '~/server/events/tree-farm/player';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
@@ -95,6 +96,14 @@ export function boardKeys() {
 // be stored as text, and placement already applied it to the ornament that makes a claimant a
 // participant.
 const claimantRawSql = (alias = 'u') => inlineSqlValues(treeFarmParticipantSql(Prisma.raw(alias)));
+// The claimant rule before hq:tree_farm_accounts_3hy8 (good standing and not muted), kept only to
+// recognise the text rungs opened with then. Delete once every open rung carries the current text.
+const legacyClaimantRawSql = (alias = 'u') =>
+  inlineSqlValues(
+    Prisma.sql`${eventInGoodStandingSql(Prisma.raw(alias))} AND ${Prisma.raw(
+      alias
+    )}.muted IS NOT TRUE`
+  );
 
 /**
  * The milestone cosmetics' availableQuery. Must be plain text with no bind parameters:
@@ -104,14 +113,19 @@ export function participationAvailableQuery() {
   return `SELECT (${participationText('${userId}')}) AS available`;
 }
 
+/** The exact text a rung stored when it opened under the legacy claimant rule. */
+export function legacyParticipationAvailableQuery() {
+  return `SELECT (${participationText('${userId}', legacyClaimantRawSql)}) AS available`;
+}
+
 /** Whether the user `user` (a SQL expression) may claim a milestone; plain text, no bind parameters. */
-const participationText = (user: string) => `EXISTS (
+const participationText = (user: string, claimant = claimantRawSql) => `EXISTS (
   SELECT 1 FROM "Placement" p JOIN "EventTree" t ON t."imageId" = p."targetId"
   WHERE p."placerId" = ${user} AND p.status = 'approved' AND p.surface = 'sticker'
     AND p."targetType" = 'image' AND p.data->>'event' = '${EVENT}'
     AND p."createdAt" >= '${toUtcTimestamp(START)}'::timestamp
     AND t.event = '${EVENT}' AND t.status <> 'failed'
-) AND EXISTS (SELECT 1 FROM "User" u WHERE u.id = ${user} AND ${claimantRawSql('u')})`;
+) AND EXISTS (SELECT 1 FROM "User" u WHERE u.id = ${user} AND ${claimant('u')})`;
 
 /**
  * Users who may claim a milestone, by the availableQuery itself, with how many of `cosmeticIds` each
@@ -537,17 +551,6 @@ const claimEnd = (cosmetic: RungCosmetic) =>
     ? TREE_FARM_2026_ENDS_AT
     : TREE_FARM_CLAIM_END;
 
-/** `stored` is a participationAvailableQuery from an earlier claimant rule, not a hand edit. */
-export function isStaleParticipationQuery(stored: string | null, current: string) {
-  const claimant = current.indexOf(' AND EXISTS (SELECT 1 FROM "User" u');
-  return (
-    stored !== null &&
-    stored !== current &&
-    claimant > 0 &&
-    stored.startsWith(current.slice(0, claimant + ' AND EXISTS (SELECT 1 FROM "User" u'.length))
-  );
-}
-
 /**
  * Opens rungs strictly in order: one opens only after the rung before it has. `onPaced` runs when
  * the next rung's target was set from the pace, which changes the goal with no rung opening.
@@ -556,6 +559,7 @@ export async function openReachedRungs(treesShipped: number, now: Date, onPaced?
   const opened: number[] = [];
   const requeried: number[] = [];
   const query = participationAvailableQuery();
+  const legacy = legacyParticipationAvailableQuery();
   const rungs = await readRungCosmetics(dbWrite);
   for (const { rung, at, cosmetic, matches } of rungs) {
     if (!cosmetic) {
@@ -568,15 +572,15 @@ export async function openReachedRungs(treesShipped: number, now: Date, onPaced?
       break;
     }
     // Opened before, or closed by hand (availableEnd moved to the past, which keeps it closed). A
-    // query this job wrote under an older claimant rule is brought up to date, since claim notices
-    // already read the current one; a query edited by hand is left alone.
+    // rung still holding the exact legacy text gets the current rule, which claim notices already
+    // read; any other text, a hand edit included, is left alone.
     if (hasOpened(cosmetic, now)) {
-      if (isStaleParticipationQuery(cosmetic.availableQuery, query)) {
-        await dbWrite.$executeRaw`
+      if (cosmetic.availableQuery === legacy) {
+        const rewritten = await dbWrite.$executeRaw`
           UPDATE "Cosmetic" SET "availableQuery" = ${query}
-          WHERE id = ${cosmetic.id} AND source = 'Claim'
+          WHERE id = ${cosmetic.id} AND source = 'Claim' AND "availableQuery" = ${legacy}
         `;
-        requeried.push(cosmetic.id);
+        if (rewritten) requeried.push(cosmetic.id);
       }
       continue;
     }
@@ -596,7 +600,9 @@ export async function openReachedRungs(treesShipped: number, now: Date, onPaced?
       payload: { rung: rung.id, cosmeticId: cosmetic.id, treesShipped, at },
     });
   }
-  if (opened.length || requeried.length) await cosmeticCache.refresh([...opened, ...requeried]);
+  if (opened.length) await cosmeticCache.refresh(opened);
+  // The milestones page reads each rung's query from the rung cache.
+  if (requeried.length) await refreshRungCache();
   if (await paceNextTarget(rungs, opened, now)) onPaced?.();
   return opened;
 }

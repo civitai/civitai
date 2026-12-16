@@ -9,6 +9,7 @@ import {
   MILESTONE_TARGETS_KEY,
   openReachedRungs,
   openRungsIfReached,
+  legacyParticipationAvailableQuery,
   participationAvailableQuery,
   setTreeFarmMilestoneTarget,
   TREE_FARM_CLAIM_END,
@@ -220,24 +221,28 @@ describe('openReachedRungs', () => {
     expect((await rungRow(idOf(2))).availableStart).toBeNull();
   });
 
-  // An open rung keeps the text it opened with, but claim notices read today's rule; a rule change
-  // (hq:tree_farm_accounts_3hy8) must reach it, and a hand edit must not be overwritten.
-  it('brings an open rung written under an older claimant rule up to date, never a hand edit', async () => {
+  // An open rung keeps the text it opened with, but claim notices read today's rule; the rule change
+  // (hq:tree_farm_accounts_3hy8) must reach a rung opened before it, and no hand edit may be undone.
+  it('brings a rung opened under the legacy claimant rule up to date, once, never a hand edit', async () => {
     expect(await openReachedRungs(50, AFTER_START)).toEqual([idOf(0)]);
-    const current = participationAvailableQuery();
-    const cut = current.indexOf(' AND EXISTS (SELECT 1 FROM "User" u');
-    const older =
-      current.slice(0, cut) + ' AND EXISTS (SELECT 1 FROM "User" u WHERE false)) AS available';
-    await h.pg.query(`UPDATE "Cosmetic" SET "availableQuery" = $2 WHERE id = $1`, [idOf(0), older]);
+    const legacy = legacyParticipationAvailableQuery();
+    expect(legacy).not.toBe(participationAvailableQuery());
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableQuery" = $2 WHERE id = $1`, [
+      idOf(0),
+      legacy,
+    ]);
     expect(await openReachedRungs(50, AFTER_START)).toEqual([]);
-    expect((await rungRow(idOf(0))).availableQuery).toBe(current);
+    expect((await rungRow(idOf(0))).availableQuery).toBe(participationAvailableQuery());
 
-    await h.pg.query(
-      `UPDATE "Cosmetic" SET "availableQuery" = 'SELECT false AS available' WHERE id = $1`,
-      [idOf(0)]
-    );
+    // A moderator's narrowing keeps the generated prefix; it must survive the next tick.
+    const narrowed = legacy.replace(/\) AS available$/, ' AND false) AS available');
+    expect(narrowed).not.toBe(legacy);
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableQuery" = $2 WHERE id = $1`, [
+      idOf(0),
+      narrowed,
+    ]);
     await openReachedRungs(50, AFTER_START);
-    expect((await rungRow(idOf(0))).availableQuery).toBe('SELECT false AS available');
+    expect((await rungRow(idOf(0))).availableQuery).toBe(narrowed);
   });
 
   // The brake: a rung closed by hand (availableEnd moved to the past) must stay closed.
