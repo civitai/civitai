@@ -108,3 +108,47 @@ describe("getAllImages: the owner's pending feed", () => {
     ]);
   });
 });
+
+describe("getAllImages: the owner's own media tab order", () => {
+  async function ownTabSql(input: Record<string, unknown>) {
+    const { queryWithTimeout } = await import('~/server/db/db-helpers');
+    vi.mocked(queryWithTimeout).mockClear();
+    await getAllImages({
+      asModerator: true,
+      asOwner: true,
+      limit: 20,
+      period: 'AllTime',
+      periodMode: 'published',
+      sort: 'Newest',
+      browsingLevel: 31,
+      include: [],
+      ownerSeesHeld: true,
+      user: { id: OWNER, isModerator: false },
+      userId: OWNER,
+      ...input,
+    } as unknown as Parameters<typeof getAllImages>[0]);
+    return (vi.mocked(queryWithTimeout).mock.calls.at(-1)?.[2] as { sql: string }).sql;
+  }
+  const orderOf = async (input: Record<string, unknown>) =>
+    (await ownTabSql(input)).match(/ORDER BY ([^\n]+)/)?.[1].trim();
+
+  it('lists the owner their own images by publish time, newest or oldest first', async () => {
+    expect(await orderOf({})).toBe('p."publishedAt" DESC, p.id DESC, i."id" DESC');
+    expect(await orderOf({ sort: 'Oldest' })).toBe('p."publishedAt" ASC, p.id ASC, i."id" ASC');
+  });
+
+  it("keeps upload order for another user's gallery and the owner's pending view", async () => {
+    expect(await orderOf({ user: { id: 5, isModerator: false } })).toBe('i."id" DESC');
+    expect(await orderOf({ pending: true })).toBe('i."id" DESC');
+  });
+
+  it("pages the owner's tab from the cursor image's place in publish order", async () => {
+    expect(await ownTabSql({ cursor: 4 })).toContain('(p."publishedAt", p.id, i."id") <= (');
+  });
+
+  it("jumps the owner's tab to a month by publish time, not upload", async () => {
+    const sql = await ownTabSql({ jumpTo: '2026-11' });
+    expect(sql).toContain('p."publishedAt" <');
+    expect(sql).not.toContain('j."createdAt"');
+  });
+});

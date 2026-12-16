@@ -374,6 +374,11 @@ import {
 } from '~/server/services/image-cacher-retraction';
 import { purgeRetractedEdge } from '~/server/services/retracted-edge-purge';
 import {
+  ownTabCursorSql,
+  ownTabJumpSql,
+  ownTabOrderBy,
+} from '~/server/services/image-own-tab-order';
+import {
   handleLogError,
   throwAuthorizationError,
   throwBadRequestError,
@@ -3699,8 +3704,28 @@ const getAllImagesUncaptured = async (
     AND.push(Prisma.sql`i."userId" != ALL(${excludedUserIds}::int[])`);
   }
 
+  // The published-only filter above keeps `publishedAt` set, which `ownTabOrderBy` needs.
+  const ownTabByPublished =
+    !!input.ownerSeesHeld &&
+    !!ownerId &&
+    targetUserId === ownerId &&
+    (sort === ImageSort.Newest || sort === ImageSort.Oldest) &&
+    !effectivePending &&
+    !notPublished &&
+    !collectionId &&
+    !postId &&
+    !postIds?.length &&
+    !modelId &&
+    !modelVersionId &&
+    !reviewId &&
+    !prioritizeUser;
+
   const isGallery = modelId || modelVersionId || model3dId || reviewId || userId;
-  if (postId && !modelId) {
+  if (ownTabByPublished) {
+    orderBy = ownTabOrderBy(sort);
+    // Lets the planner walk the owner's posts by `Post_userId_publishedAt` rather than every post.
+    AND.push(Prisma.sql`p."userId" = ${ownerId}`);
+  } else if (postId && !modelId) {
     // a post image query won't include modelId
     orderBy = `i."index"`;
   } else {
@@ -3756,7 +3781,8 @@ const getAllImagesUncaptured = async (
   // The month is resolved to the creator's edge image id through ("userId", "createdAt"): a
   // createdAt bound under ORDER BY id walks every newer row first (54s on an 866k gallery).
   const jump = resolveJumpTo({ jumpTo, sort, userId: targetUserId });
-  if (jump?.direction === 'before')
+  if (ownTabByPublished && jump) AND.push(ownTabJumpSql(jump));
+  else if (jump?.direction === 'before')
     AND.push(Prisma.sql`i."id" <= (
       SELECT j.id FROM "Image" j
       WHERE j."userId" = ${targetUserId} AND j."createdAt" < ${new Date(jump.endMs)}
@@ -3784,6 +3810,9 @@ const getAllImagesUncaptured = async (
   } else if (sort === ImageSort.Random) {
     cursorProp = 'i."id"';
     cursorClause = undefined;
+  } else if (ownTabByPublished) {
+    cursorProp = 'i."id"';
+    cursorClause = cursor ? ownTabCursorSql(cursor, sort) : undefined;
   } else {
     // For non-random sort, use the standard getCursor helper
     const cursorResult = getCursor(orderBy, cursor);
