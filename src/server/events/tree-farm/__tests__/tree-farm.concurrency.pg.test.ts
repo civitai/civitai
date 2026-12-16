@@ -65,8 +65,10 @@ const PREREQUISITES = `
   CREATE TYPE "CosmeticType" AS ENUM ('Sticker');
   CREATE TYPE "CollectionItemStatus" AS ENUM ('ACCEPTED', 'REVIEW', 'REJECTED');
   CREATE TABLE "Post" (
-    id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL DEFAULT ${OFFICIAL}, "publishedAt" TIMESTAMP(3)
+    id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL DEFAULT ${OFFICIAL}, "publishedAt" TIMESTAMP(3),
+    metadata JSONB
   );
+  CREATE TABLE "JobQueue" ("entityType" TEXT NOT NULL, "entityId" INTEGER NOT NULL, type TEXT NOT NULL);
   CREATE TABLE "CollectionItem" (
     id SERIAL PRIMARY KEY, "collectionId" INTEGER NOT NULL, "imageId" INTEGER,
     "addedById" INTEGER, status "CollectionItemStatus" NOT NULL
