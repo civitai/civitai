@@ -5,6 +5,7 @@ import {
   scanFailureKind,
   type ScanFailureReason,
 } from '~/server/common/image-visibility';
+import { findAbsentImages } from '~/server/services/article-absent-images';
 import { rescanOwnImage } from '~/server/services/article.service';
 import {
   effectiveScanFailureClass,
@@ -98,11 +99,23 @@ export function scanFailureReason(scanJobs: unknown): ScanFailureReason {
 }
 
 /** The owner's rescan of their own media whose scan failed. */
-export const rescanOwnScanFailure = ({ id, userId }: { id: number; userId: number }) =>
+export const rescanOwnScanFailure = ({
+  id,
+  userId,
+  absentImages = findAbsentImages,
+}: {
+  id: number;
+  userId: number;
+  absentImages?: typeof findAbsentImages;
+}) =>
   rescanOwnImage({
     imageId: id,
     ownerId: userId,
     onlyIngestion: ImageIngestionStatus.Error,
     refusedMessage: "This upload can't be rescanned. Open its post to delete it.",
     name: 'owner-rescan-failed-scan',
+    refuseAbsent: {
+      message: "This upload didn't finish, so it can't be rescanned. Open its post to delete it.",
+      absentImages,
+    },
   });
