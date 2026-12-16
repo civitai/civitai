@@ -459,22 +459,22 @@ describe("hanging on a tree shown on its planter's profile", () => {
     }
   });
 
-  // A participation ban keeps a user out of the event, so their profile tree takes no strangers.
-  it('refuses on a participation-banned planter’s tree', async () => {
+  // Justin's call (hq:tree_farm_accounts_3hy8): a participation ban only takes the leaderboard, so
+  // the planter's profile tree still takes strangers.
+  it('lets a stranger hang on a participation-banned planter’s tree', async () => {
     const { imageId } = await planted(1000);
     await showOnProfile(true);
     await h.pg.exec(
       `UPDATE "User" SET meta = '{"contestBanDetails": {"bannedAt": "2026-12-01T00:00:00Z"}}' WHERE id = ${SPONSOR}`
     );
     try {
-      await expect(hang(STRANGER, imageId)).rejects.toThrow('Only friends invited');
-      await h.recover();
+      await expect(hang(STRANGER, imageId)).resolves.toBeDefined();
     } finally {
       await h.pg.exec(`UPDATE "User" SET meta = '{}' WHERE id = ${SPONSOR}`);
     }
   });
 
-  it('shows the tree on the profile only while the section is on and the planter in standing', async () => {
+  it('shows the tree on the profile only while the section is on and the planter takes part', async () => {
     const { id } = await planted(1000);
     const shown = async () => (await getProfileTree(SPONSOR))?.tree?.treeId ?? null;
     const asPlanter = async (set: string, reset: string) => {
@@ -495,12 +495,13 @@ describe("hanging on a tree shown on its planter's profile", () => {
 
     expect(await asPlanter(`"bannedAt" = now()`, `"bannedAt" = NULL`)).toBeNull();
     expect(await asPlanter(`"deletedAt" = now()`, `"deletedAt" = NULL`)).toBeNull();
+    expect(await asPlanter(`muted = true`, `muted = false`)).toBeNull();
     expect(
       await asPlanter(
         `meta = '{"contestBanDetails": {"bannedAt": "2026-12-01T00:00:00Z"}}'`,
         `meta = '{}'`
       )
-    ).toBeNull();
+    ).toBe(id);
 
     await h.pg.exec(`UPDATE "EventTree" SET status = 'ready' WHERE id = ${id}`);
     expect(await shown()).toBeNull();
