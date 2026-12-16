@@ -2,80 +2,146 @@ import { sql, type Kysely, type SqlBool } from 'kysely';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { REFERENCE_POOL, REFERENCE_SOURCE, REFERENCE_STATUS } from '@civitai/db/knights';
-import { KEEP_MIN_PLAYERS, majorityAgrees } from './hidden-rebuild.service';
+import { logToAxiom } from '../axiom';
+import { AGREEMENT_INTAKE } from './agreement-intake.service';
+import { HARVEST } from './config';
 
-/** Sources whose references players' answers never promote or retire: core is curated by moderators. */
-export const EXEMPT_SOURCES: string[] = [REFERENCE_SOURCE.core];
+/** The bar an agreement check must clear before it grades anyone. */
+export const PROMOTION = {
+  /** Distinct weighted players, source voters left out. */
+  minPlayers: 20,
+  /** Share of those players who gave exactly the check's answer. */
+  minExact: 0.8,
+} as const;
 
-export type ProbationReview = { promoted: number; retired: number };
+export type ProbationReview = { promoted: number; retired: number; demoted: number };
+
+const DAY_MS = 86_400_000;
+
+type Tally = {
+  id: number;
+  imageId: number;
+  answer: string;
+  status: string;
+  players: number;
+  exact: number;
+};
 
 /**
- * Probation checks answered by at least `KEEP_MIN_PLAYERS` distinct players, and whether most of them gave the
- * reference's answer. A player who also voted on the image outside the check (the queue item a probation reference
- * came from) is not counted: a verdict cannot confirm itself.
+ * Every agreement check in the hidden-check pool (probation, plus active ones from before promotion moved checks into
+ * the skill pool), with its distinct weighted players and how many of them gave exactly its answer. A player who also
+ * voted on the image outside the check (the queue item it came from) is not counted: a verdict cannot confirm itself.
+ *
+ * One LATERAL per check, so the source-voter probe runs per vote on ("playerId","imageId") rather than as one anti-join
+ * over the ledger. `v` reaches back as far as an agreement check lives (`freshMaxAgeDays`); `own` a further
+ * `AGREEMENT_INTAKE.maxAgeDays`, since the verdict it came from can predate it by that much.
  */
-function tallies(db: Kysely<DB>) {
-  return (
-    db
-      .selectFrom('KnightsReferenceImage as k')
-      .innerJoin('KnightsVote as v', (join) => join.on(sql<SqlBool>`"v"."itemId" = -"k"."id"`))
-      .select(['k.id'])
-      .where('k.pool', '=', REFERENCE_POOL.hiddenCheck)
-      // A held player's vote carries no weight in any verdict, so none here either.
-      .where('v.weight', '>', 0)
-      .where('k.status', '=', REFERENCE_STATUS.probation)
-      .where('k.source', 'not in', EXEMPT_SOURCES)
-      .where((eb) =>
-        eb.not(
-          eb.exists(
-            eb
-              .selectFrom('KnightsVote as own')
-              .select(sql<number>`1`.as('one'))
-              .whereRef('own.playerId', '=', 'v.playerId')
-              .whereRef('own.imageId', '=', 'k.imageId')
-              .whereRef('own.questionKey', '=', 'k.questionKey')
-              .where('own.itemId', '>', 0)
-          )
-        )
-      )
-      .groupBy(['k.id', 'k.answer'])
-      .having(sql<SqlBool>`count(DISTINCT "v"."playerId") >= ${KEEP_MIN_PLAYERS}`)
-      .select(majorityAgrees.as('agreed'))
+function tallies(db: Kysely<DB>, now: Date) {
+  const votesSince = new Date(now.getTime() - HARVEST.freshMaxAgeDays * DAY_MS);
+  const ownSince = new Date(
+    now.getTime() - (HARVEST.freshMaxAgeDays + AGREEMENT_INTAKE.maxAgeDays) * DAY_MS
   );
+  return db
+    .selectFrom('KnightsReferenceImage as k')
+    .innerJoinLateral(
+      (eb) =>
+        eb
+          .selectFrom('KnightsVote as v')
+          .select([
+            sql<number>`count(DISTINCT v."playerId")::int`.as('players'),
+            sql<number>`count(DISTINCT v."playerId") FILTER (WHERE v."answer" = k."answer")::int`.as(
+              'exact'
+            ),
+          ])
+          .where(sql<SqlBool>`v."itemId" = -k."id"`)
+          .where('v.createdAt', '>=', utc(votesSince))
+          // A held player's vote carries no weight in any verdict, so none here either.
+          .where('v.weight', '>', 0)
+          .where(
+            sql<SqlBool>`NOT EXISTS (SELECT 1 FROM "KnightsVote" own WHERE own."playerId" = v."playerId" AND own."imageId" = k."imageId" AND own."questionKey" = k."questionKey" AND own."itemId" > 0 AND own."createdAt" >= ${utc(
+              ownSince
+            )})`
+          )
+          .as('t'),
+      (join) => join.onTrue()
+    )
+    .select(['k.id', 'k.imageId', 'k.answer', 'k.status', 't.players', 't.exact'])
+    .where('k.pool', '=', REFERENCE_POOL.hiddenCheck)
+    .where('k.source', '=', REFERENCE_SOURCE.agreement)
+    .where('k.status', 'in', [REFERENCE_STATUS.probation, REFERENCE_STATUS.active]);
 }
 
+const passes = (t: Tally) =>
+  t.players >= PROMOTION.minPlayers && t.exact / t.players >= PROMOTION.minExact;
+const fails = (t: Tally) => t.players >= PROMOTION.minPlayers && !passes(t);
+
 /**
- * Settles probation by the answers it collected: a probation check most of its players answered exactly as its
- * reference does becomes active, any other is retired, and one with too few players is left alone. Active checks are
- * not reviewed here; they keep the failure-rate retirement in `gradeHiddenVotes`. Runs whether or not the harvest is
- * paused.
+ * Settles agreement checks by the answers they collected. One at least `PROMOTION.minPlayers` players answered, at least
+ * `PROMOTION.minExact` of them exactly, moves into the skill pool, active, and grades Knights and Acolytes from then on; one
+ * under the bar with enough players is retired. Too few players: a probation check waits, and an active one (from before
+ * this bar) goes back to probation, grading nobody until it has them. Skill checks are not reviewed here; they retire on
+ * the ledger rule in `gradeHiddenVotes`.
+ *
+ * A probation share of 0 pauses it, as it pauses intake and serving probation. One transaction, so a failure moves nothing.
  */
 export async function reviewProbation(
   db: Kysely<DB>,
-  { now }: { now: Date }
+  { now, probationShare }: { now: Date; probationShare: number }
 ): Promise<ProbationReview> {
-  return db.transaction().execute(async (trx) => {
-    const rows = await tallies(trx as unknown as Kysely<DB>).execute();
-    const set = async (ids: number[], status: string) => {
+  if (probationShare <= 0) return { promoted: 0, retired: 0, demoted: 0 };
+  const { review, moved } = await db.transaction().execute(async (trx) => {
+    const rows = (await tallies(trx as unknown as Kysely<DB>, now).execute()) as Tally[];
+    const at = utc(now);
+    const update = async (ids: number[], set: { pool?: string; status: string }) => {
       if (ids.length === 0) return 0;
       const result = await trx
         .updateTable('KnightsReferenceImage')
-        .set({ status, updatedAt: utc(now) })
+        .set({ ...set, updatedAt: at })
         .where('id', 'in', ids)
-        .where('status', '=', REFERENCE_STATUS.probation)
-        .where('source', 'not in', EXEMPT_SOURCES)
+        .where('pool', '=', REFERENCE_POOL.hiddenCheck)
+        .where('source', '=', REFERENCE_SOURCE.agreement)
+        .where('status', 'in', [REFERENCE_STATUS.probation, REFERENCE_STATUS.active])
         .executeTakeFirst();
       return Number(result.numUpdatedRows);
     };
+    const promote = rows.filter(passes);
+    const retire = rows.filter(fails);
+    const demote = rows.filter(
+      (t) => t.status === REFERENCE_STATUS.active && t.players < PROMOTION.minPlayers
+    );
     return {
-      promoted: await set(
-        rows.filter((r) => r.agreed).map((r) => r.id),
-        REFERENCE_STATUS.active
-      ),
-      retired: await set(
-        rows.filter((r) => !r.agreed).map((r) => r.id),
-        REFERENCE_STATUS.retired
-      ),
+      review: {
+        promoted: await update(
+          promote.map((t) => t.id),
+          { pool: REFERENCE_POOL.skillCheck, status: REFERENCE_STATUS.active }
+        ),
+        retired: await update(
+          retire.map((t) => t.id),
+          { status: REFERENCE_STATUS.retired }
+        ),
+        demoted: await update(
+          demote.map((t) => t.id),
+          { status: REFERENCE_STATUS.probation }
+        ),
+      },
+      moved: [
+        ...promote.map((t) => ['knights-agreement-promoted', t] as const),
+        ...retire.map((t) => ['knights-agreement-retired', t] as const),
+      ],
     };
   });
+  // Logged once committed: the ids that moved, so a revert can find them.
+  for (const [name, t] of moved)
+    void logToAxiom({
+      type: 'info',
+      name,
+      payload: {
+        id: t.id,
+        imageId: t.imageId,
+        answer: t.answer,
+        players: t.players,
+        exact: t.exact / t.players,
+      },
+    });
+  return review;
 }
