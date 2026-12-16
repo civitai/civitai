@@ -199,8 +199,8 @@ export const crucibleSupportsVideoSettings = (contentType: MediaType) =>
 export const CRUCIBLE_CLIP_LENGTH_TOLERANCE_SECONDS = 0.5;
 
 /**
- * Whether a clip may be entered. A crucible with no `maxClipSeconds` takes any length, and a
- * video whose duration was never recorded is accepted rather than blocked on missing metadata.
+ * Whether a clip may be entered. A crucible with no `maxClipSeconds` takes any length. An unknown
+ * duration passes here; `submitEntry` measures such a video before a capped crucible takes it.
  */
 export const clipLengthAllowed = (durationSeconds: number | null, maxClipSeconds: number | null) =>
   maxClipSeconds == null ||
