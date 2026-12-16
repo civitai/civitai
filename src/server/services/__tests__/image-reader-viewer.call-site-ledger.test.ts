@@ -590,7 +590,7 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
   },
   'src/server/services/track-lyrics.service.ts#getSongLyrics': {
     decision: 'gate-only',
-    sites: 3,
+    sites: 2,
     evidence: 'folded into reviewed',
   },
   'src/server/services/user-preferences.service.ts#getHiddenImagesForUser': {

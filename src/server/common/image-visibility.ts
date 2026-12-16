@@ -506,8 +506,8 @@ export type ServableOptions = {
   everyReviewHolds?: boolean;
   /**
    * The request carries the owner's view (`isSessionOrFullUserKey`): the uploader keeps their own
-   * held row, except under `CSAM_REVIEW_FLAG`, as `notHeldForReviewSql(ownerSeesHeld ? userId : undefined)` does. Off, a scoped key
-   * or app token gets no owner exception for a hold.
+   * held row, except under `CSAM_REVIEW_FLAG`, the rule `notHeldForReviewSql` applies when given the
+   * owner's id. Off, a scoped key or app token gets no owner exception for a hold.
    */
   ownerSeesHeld?: boolean;
 };

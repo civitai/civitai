@@ -84,7 +84,6 @@ import {
 } from '~/server/services/model3d-rating-v2.service';
 import { NsfwLevel } from '~/server/common/enums';
 import {
-  CSAM_REVIEW_FLAG,
   imageNotRestrictedWhere,
   isClearOfReviewHold,
   notHeldForReviewWhere,
@@ -2003,9 +2002,7 @@ export const getModel3DRelatedPosts = async ({
               userId: viewerId,
               AND: [
                 ownerMediaAllowedWhere(),
-                asOwner
-                  ? { OR: [{ needsReview: null }, { needsReview: { not: CSAM_REVIEW_FLAG } }] }
-                  : { needsReview: null },
+                asOwner ? notHeldForReviewWhere(viewerId) : { needsReview: null },
               ],
             },
             coverGate,

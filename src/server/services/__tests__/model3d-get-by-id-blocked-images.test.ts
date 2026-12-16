@@ -178,8 +178,9 @@ describe('getModel3DById images held by a rule', () => {
     }
   );
 
-  // Decision (civitai/civitai#11442, narrowed): one hold reaches nobody here, its uploader included;
-  // moderators review it on the dedicated surfaces. Every other hold reaches the uploader and moderators.
+  // Decision (civitai/civitai#11442, narrowed by civitai/civitai#12610): one hold reaches nobody
+  // here, its uploader included; moderators review it on the dedicated surfaces. Every other hold
+  // reaches the uploader and moderators.
   it.each([
     ['csam', [false, false, false, false, false]],
     ['minor', [true, true, false, false, false]],
