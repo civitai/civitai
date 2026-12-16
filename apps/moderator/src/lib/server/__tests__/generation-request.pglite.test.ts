@@ -30,12 +30,14 @@ const { hubAnswer, ORCHESTRATOR, orchestratorJwt, signIn, signInEnv, signOutAll 
 
 signInEnv();
 process.env.ORCHESTRATOR_ACCESS_TOKEN = 'test-token';
+process.env.BUZZ_ENDPOINT = 'https://buzz.example';
 
 const { getGenerationRequest } = await import('../generation-request.service');
 const { asService } = await import('../user-workflows.service');
 const { extractWorkflowId } = await import('../generation-request');
 const { load, actions } = await import('../../../routes/generation/[workflowId]/+page.server');
 const { BLOB_ACTIONS } = await import('$lib/blob-actions');
+const { WORKFLOW_REFUND } = await import('$lib/workflow-refund');
 const { signInPath } = await import('$lib/orchestrator-sign-in');
 const setReady = (ready: boolean) => {
   BLOB_ACTIONS.release.ready = ready;
@@ -958,7 +960,294 @@ describe("an output's history, edge cases", () => {
     withMeta({});
     const res = await getGenerationRequest(ID, asService);
     if (res.kind !== 'found') throw new Error(res.kind);
-    expect(res.history).toEqual({ entries: {}, unavailable: true });
+    expect(res.history).toEqual({ entries: {}, request: [], unavailable: true });
+  });
+});
+
+describe("refunding a request's Buzz", () => {
+  const ACTOR = 990000080;
+  const BLUE = '0193a27b-e800-7000-8000-000000000001';
+  const YELLOW = '0193a27b-e800-7000-8000-000000000002';
+  const legs = (list: unknown[]) => ({ ...request, transactions: { list } });
+  let workflow: unknown;
+  /** Ledger refunds by `refund-<id>`; a refund POST adds one unless `refuse` names its id. */
+  let ledger: Map<string, { date: string; amount: number; details?: unknown }>;
+  let refuse: Map<string, number>;
+  beforeEach(() => {
+    signIn(ACTOR);
+    workflow = legs([
+      { type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE },
+      { type: 'Debit', amount: 50, accountType: 'Yellow', id: YELLOW },
+    ]);
+    ledger = new Map();
+    refuse = new Map();
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const hub = hubAnswer(String(url), ACTOR);
+      if (hub) return hub;
+      const u = new URL(String(url));
+      if (u.origin === 'https://buzz.example') {
+        const posted = /^\/transactions\/([^/]+)\/refund$/.exec(u.pathname)?.[1];
+        if (posted && init?.method === 'POST') {
+          const status = refuse.get(posted);
+          if (status) return new Response('no', { status });
+          // The ledger keeps the refund's details, as the real one does.
+          if (!ledger.has(`refund-${posted}`))
+            ledger.set(`refund-${posted}`, {
+              date: '2026-12-15T12:00:00Z',
+              amount: 1,
+              details: JSON.parse(String(init.body)).details,
+            });
+          return Response.json({ transactionId: `r-${posted}` });
+        }
+        const row = ledger.get(decodeURIComponent(u.pathname.slice('/transactions/'.length)));
+        return row ? Response.json(row) : new Response('', { status: 404 });
+      }
+      if (u.pathname.startsWith('/v1/manager/blobs/'))
+        return { ok: true, status: 200, json: async () => ({ url: null, metadata: {} }) };
+      return { ok: true, status: 200, json: async () => ({ items: [workflow], next: null }) };
+    });
+  });
+  afterEach(() => {
+    WORKFLOW_REFUND.ready = false;
+  });
+
+  const refund = (
+    reason = 'Charged for outputs it never got',
+    grants: Record<string, boolean> = { 'user.generations.view': true, 'generation.refund': true },
+    actor = ACTOR
+  ) => {
+    const body = new FormData();
+    body.set('reason', reason);
+    return actions.refund({
+      params: { workflowId: ID },
+      locals: { user: { id: actor }, grants },
+      url: new URL(`https://mods.example/generation/${ID}?/refund`),
+      request: new Request('https://mods.example/x', { method: 'POST', body }),
+    } as never) as Promise<{
+      status?: number;
+      data?: { error?: string };
+      done?: string;
+      refunded?: Record<string, number>;
+      alreadyRefunded?: boolean;
+    }>;
+  };
+  const refundPosts = () =>
+    fetchMock.mock.calls
+      .filter(
+        ([url, init]) => String(url).startsWith('https://buzz.example') && init?.method === 'POST'
+      )
+      .map(([url, init]) => ({
+        path: new URL(String(url)).pathname,
+        body: JSON.parse(String(init?.body)),
+      }));
+  const logged = async () =>
+    (
+      await db.query<{ userId: number; entityId: number; details: unknown }>(
+        `SELECT "userId", "entityId", details FROM "ModActivity" WHERE activity = 'generationWorkflow:refund'`
+      )
+    ).rows;
+
+  it('refunds each account its own charge, once, as the moderator, and logs it', async () => {
+    WORKFLOW_REFUND.ready = true;
+    expect(await refund()).toMatchObject({ done: 'refund', refunded: { blue: 300, yellow: 50 } });
+    expect(refundPosts()).toEqual([
+      {
+        path: `/transactions/${BLUE}/refund`,
+        body: {
+          description: 'Refund: generation (moderator)',
+          details: {
+            workflowId: ID,
+            moderatorRefund: true,
+            moderatorId: ACTOR,
+            reason: 'Charged for outputs it never got',
+            refundAttemptId: expect.any(String),
+          },
+        },
+      },
+      expect.objectContaining({ path: `/transactions/${YELLOW}/refund` }),
+    ]);
+    expect(await logged()).toEqual([
+      {
+        userId: ACTOR,
+        entityId: 990004821,
+        details: {
+          workflowId: ID,
+          refunded: { blue: 300, yellow: 50 },
+          reason: 'Charged for outputs it never got',
+        },
+      },
+    ]);
+
+    // A second refund changes nothing and logs nothing.
+    expect(await refund()).toMatchObject({ done: 'refund', alreadyRefunded: true, refunded: {} });
+    expect(refundPosts()).toHaveLength(2);
+    expect(await logged()).toHaveLength(1);
+  });
+
+  it('refuses while off, without the permission, or without a reason, and moves no Buzz', async () => {
+    expect(await refund()).toMatchObject({ status: 409 });
+    WORKFLOW_REFUND.ready = true;
+    expect(await refund('x', { 'user.generations.view': true })).toMatchObject({ status: 403 });
+    expect(await refund('   ')).toMatchObject({ status: 400 });
+    expect(refundPosts()).toEqual([]);
+    expect(await logged()).toEqual([]);
+  });
+
+  it('leaves alone a request the orchestrator already gave back in part, or paid from a fund', async () => {
+    WORKFLOW_REFUND.ready = true;
+    workflow = legs([
+      { type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE },
+      { type: 'Credit', amount: 100, accountType: 'Blue', id: 'c1' },
+    ]);
+    expect(await refund()).toMatchObject({ status: 409 });
+    workflow = legs([{ type: 'Debit', amount: 300, accountType: 'Blue', id: 'fund-12' }]);
+    expect(await refund()).toMatchObject({ status: 409 });
+    expect(refundPosts()).toEqual([]);
+  });
+
+  it('counts and logs nothing that another refund made first, between its read and its write', async () => {
+    WORKFLOW_REFUND.ready = true;
+    workflow = legs([{ type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE }]);
+    // The plan's read sees no refund; the next read (just before the refund) sees another's.
+    const answer = fetchMock.getMockImplementation()!;
+    let reads = 0;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url) === `https://buzz.example/transactions/refund-${BLUE}` && !init?.method)
+        if (reads++ === 1)
+          ledger.set(`refund-${BLUE}`, { date: '2026-12-15T12:00:00Z', amount: 300 });
+      return answer(url, init);
+    });
+    expect(await refund()).toMatchObject({ done: 'refund', alreadyRefunded: true, refunded: {} });
+    expect(refundPosts()).toEqual([]);
+    expect(await logged()).toEqual([]);
+  });
+
+  it('takes a conflict for a refund already on the ledger as done, and counts none of it', async () => {
+    WORKFLOW_REFUND.ready = true;
+    workflow = legs([{ type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE }]);
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && String(url).includes(BLUE)) {
+        ledger.set(`refund-${BLUE}`, { date: '2026-12-15T12:00:00Z', amount: 300 });
+        return new Response('conflict', { status: 409 });
+      }
+      return answer(url, init);
+    });
+    expect(await refund()).toMatchObject({ done: 'refund', alreadyRefunded: true, refunded: {} });
+    expect(await logged()).toEqual([]);
+  });
+
+  it("counts nothing when Buzz answers a repeat refund 200 with another call's refund", async () => {
+    WORKFLOW_REFUND.ready = true;
+    workflow = legs([{ type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE }]);
+    // Two moderators at once: both read no refund; the other's POST lands first.
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && String(url).includes(BLUE))
+        ledger.set(`refund-${BLUE}`, {
+          date: '2026-12-15T12:00:00Z',
+          amount: 300,
+          details: { refundAttemptId: 'the-other-call' },
+        });
+      return answer(url, init);
+    });
+    expect(await refund()).toMatchObject({ done: 'refund', alreadyRefunded: true, refunded: {} });
+    expect(await logged()).toEqual([]);
+  });
+
+  it('shows a request it cannot refund as blocked, never as refunded', async () => {
+    workflow = legs([{ type: 'Debit', amount: 300, accountType: 'Blue', id: 'fund-12' }]);
+    let res = await getGenerationRequest(ID, asService);
+    if (res.kind !== 'found') throw new Error(res.kind);
+    expect(res.refund).toMatchObject({
+      kind: 'ready',
+      refunded: false,
+      blocked: expect.any(String),
+    });
+    workflow = legs([
+      { type: 'Debit', amount: 100, accountType: 'Blue', id: BLUE },
+      { type: 'Credit', amount: 30, accountType: 'Blue', id: 'c1' },
+    ]);
+    res = await getGenerationRequest(ID, asService);
+    if (res.kind !== 'found') throw new Error(res.kind);
+    expect(res.refund).toMatchObject({
+      refunded: false,
+      blocked: expect.stringContaining('30 of the 100'),
+      accounts: [{ accountType: 'blue', charged: 100, refunded: 30 }],
+    });
+    // More than it charged is no whole-leg picture either: blocked, as the App Blocks refund does.
+    workflow = legs([
+      { type: 'Debit', amount: 100, accountType: 'Blue', id: BLUE },
+      { type: 'Credit', amount: 150, accountType: 'Blue', id: 'c1' },
+    ]);
+    res = await getGenerationRequest(ID, asService);
+    if (res.kind !== 'found') throw new Error(res.kind);
+    expect(res.refund).toMatchObject({ refunded: false, blocked: expect.any(String) });
+  });
+
+  it('logs only what landed when one account fails, and says which failed', async () => {
+    WORKFLOW_REFUND.ready = true;
+    refuse.set(YELLOW, 500);
+    expect(await refund()).toMatchObject({ status: 502, data: { refunded: { blue: 300 } } });
+    expect(await logged()).toMatchObject([{ details: { refunded: { blue: 300 } } }]);
+  });
+
+  it('sends a moderator with no orchestrator sign-in to sign in', async () => {
+    WORKFLOW_REFUND.ready = true;
+    const thrown = await refund(undefined, undefined, 990000081).catch((e: unknown) => e);
+    expect(thrown).toMatchObject({ status: 303, location: signInPath(`/generation/${ID}`) });
+    expect(refundPosts()).toEqual([]);
+  });
+
+  it('shows what is charged and already refunded, and the refunds in the history', async () => {
+    ledger.set(`refund-${BLUE}`, { date: '2026-12-14T09:00:00Z', amount: 300 });
+    let res = await getGenerationRequest(ID, asService);
+    if (res.kind !== 'found') throw new Error(res.kind);
+    expect(res.refund).toEqual({
+      kind: 'ready',
+      refunded: false,
+      blocked: null,
+      accounts: [
+        { accountType: 'blue', charged: 300, refunded: 300, refundedAt: '2026-12-14T09:00:00Z' },
+        { accountType: 'yellow', charged: 50, refunded: 0, refundedAt: null },
+      ],
+    });
+    // The orchestrator's own refund (a failed step) counts as refunded, with nothing on the ledger.
+    ledger.clear();
+    workflow = legs([
+      { type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE },
+      { type: 'Credit', amount: 300, accountType: 'Blue', id: 'c1' },
+    ]);
+    WORKFLOW_REFUND.ready = true;
+    await db.exec(`INSERT INTO "User" (id, username) VALUES (${ACTOR}, 'mod-r')`);
+    await db.exec(`INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", details)
+      VALUES (${ACTOR}, 'generationWorkflow:refund', 'user', 990004821,
+        '{"workflowId":"${ID}","refunded":{"blue":300},"reason":"never delivered"}')`);
+    res = await getGenerationRequest(ID, asService);
+    if (res.kind !== 'found') throw new Error(res.kind);
+    expect(res.refund).toEqual({
+      kind: 'ready',
+      refunded: true,
+      blocked: null,
+      accounts: [{ accountType: 'blue', charged: 300, refunded: 300, refundedAt: null }],
+    });
+    expect(res.history.request).toMatchObject([
+      { moderator: 'mod-r', refunded: { blue: 300 }, reason: 'never delivered' },
+    ]);
+    // No ledger id reaches the page.
+    expect(JSON.stringify(res)).not.toContain(BLUE);
+  });
+
+  it('says the refund state is unknown when the ledger cannot be asked', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      String(url).startsWith('https://buzz.example')
+        ? new Response('down', { status: 503 })
+        : answer(url, init)
+    );
+    const res = await getGenerationRequest(ID, asService);
+    if (res.kind !== 'found') throw new Error(res.kind);
+    expect(res.refund).toMatchObject({ kind: 'unknown' });
   });
 });
 

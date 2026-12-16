@@ -1,13 +1,14 @@
 import type { GenerationRequestResult, RequestOwner } from './generation-request';
 import { orchestratorSignInFailure } from './moderator-orchestrator';
 import {
-  getUserWorkflowById,
+  getUserWorkflowWithLegs,
   hasBlobId,
   type GeneratedMedia,
   type ManagerFetch,
 } from './user-workflows.service';
 import { civitaiUserIdOf, getBlobViews, originalsToAsk, type BlobView } from './manager-blobs';
 import { getOutputHistory } from './generation-output-history';
+import { getRefundState } from './workflow-refund';
 import { usersByIds } from './users.service';
 import { parseWorkflowId } from './workflow-id';
 import { nameWorkflowResources } from './workflow-resources.service';
@@ -16,7 +17,7 @@ import { nameWorkflowResources } from './workflow-resources.service';
  * One generation request by its workflow id, read once.
  *
  * The owner comes from the id, and the workflow through that owner's own listing
- * (`getUserWorkflowById`) — never the by-id GET, which would answer for any id alone — made through
+ * (`getUserWorkflowWithLegs`) — never the by-id GET, which would answer for any id alone — made through
  * `fetchManager`, which the page binds to the signed-in moderator. The reader keeps every output that
  * does not serve itself as withheld, without its url. A withheld output's original comes separately,
  * from the manager blob route, which never answers one for a moderation-blocked or CSAM-reviewed blob —
@@ -32,7 +33,7 @@ export async function getGenerationRequest(
 
   let found;
   try {
-    found = await getUserWorkflowById(ownerId, workflowId, fetchManager);
+    found = await getUserWorkflowWithLegs(ownerId, workflowId, fetchManager);
   } catch (e) {
     const signIn = orchestratorSignInFailure(e);
     if (signIn?.signInRequired) return { kind: 'signInRequired', ownerId };
@@ -49,18 +50,22 @@ export async function getGenerationRequest(
     };
   }
   if (!found) return { kind: 'notFound', ownerId };
+  const { legs } = found;
 
-  const [[workflow], owner, originals] = await Promise.all([
-    nameWorkflowResources([found]),
+  const [[workflow], owner, originals, refund] = await Promise.all([
+    nameWorkflowResources([found.workflow]),
     getOwner(ownerId),
     // With the app's credential: the manager blob route is the service's, not the moderator's.
     // Served outputs too: their rating can be corrected, and the actions need the blob's record.
-    getBlobViews([...originalsToAsk(found.withheld), ...servedBlobIds(found.media)]).then(
-      nameRaters
-    ),
+    getBlobViews([
+      ...originalsToAsk(found.workflow.withheld),
+      ...servedBlobIds(found.workflow.media),
+    ]).then(nameRaters),
+    // Ledger reads by the debits' ids; the ids themselves never reach the page.
+    getRefundState(legs),
   ]);
   const history = await getOutputHistory(ownerId, workflowId, originals);
-  return { kind: 'found', workflow, owner, ownerId, originals, history };
+  return { kind: 'found', workflow, owner, ownerId, originals, history, refund };
 }
 
 const servedBlobIds = (media: GeneratedMedia[]) => media.filter(hasBlobId).map((m) => m.id);

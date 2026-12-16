@@ -345,22 +345,20 @@ function readSettings(params: Record<string, unknown>): WorkflowSetting[] {
   return out;
 }
 
-/** The manager API serialises enums PascalCase (`Debit`, `Yellow`), the consumer API camelCase. */
+/** Per-account sums of the charge legs, for the page. Null when the read carried no transactions. */
 function readCharges(transactions: unknown): WorkflowCharge[] | null {
-  const list = (transactions as { list?: unknown } | null | undefined)?.list;
-  if (!Array.isArray(list)) return null;
+  const legs = readChargeLegs(transactions);
+  if (!legs) return null;
   const byAccount = new Map<string, WorkflowCharge>();
-  for (const raw of list) {
-    if (!raw || typeof raw !== 'object') continue;
-    const t = raw as { type?: unknown; amount?: unknown; accountType?: unknown };
-    const amount = int(t.amount);
-    const type = str(t.type)?.toLowerCase();
-    if (amount === null || (type !== 'debit' && type !== 'credit')) continue;
-    const accountType = str(t.accountType)?.toLowerCase() ?? 'unknown';
-    const row = byAccount.get(accountType) ?? { accountType, debited: 0, credited: 0 };
-    if (type === 'debit') row.debited += amount;
-    else row.credited += amount;
-    byAccount.set(accountType, row);
+  for (const leg of legs) {
+    const row = byAccount.get(leg.accountType) ?? {
+      accountType: leg.accountType,
+      debited: 0,
+      credited: 0,
+    };
+    if (leg.type === 'debit') row.debited += leg.amount;
+    else row.credited += leg.amount;
+    byAccount.set(leg.accountType, row);
   }
   return [...byAccount.values()];
 }
@@ -607,6 +605,62 @@ export async function getUserWorkflowById(
   id: string,
   fetchManager: ManagerFetch = asService
 ): Promise<GeneratedWorkflow | null> {
+  const raw = await findRawWorkflow(userId, id, fetchManager);
+  return raw ? readWorkflow(raw) : null;
+}
+
+/** One charge leg as the orchestrator lists it: the Buzz transaction a debit made, or a credit back. */
+export type ChargeLeg = {
+  type: 'debit' | 'credit';
+  /** The Buzz ledger transaction id; for a debit paid from a fund, a `fund-<id>` that is no ledger row. */
+  id: string | null;
+  accountType: string;
+  amount: number;
+};
+
+/**
+ * One workflow and its charge legs from one read, as `getUserWorkflowById`. Server-side only: the page
+ * gets the per-account sums (`charges`), never a ledger id. Null when the account has no such workflow.
+ */
+export async function getUserWorkflowWithLegs(
+  userId: number,
+  id: string,
+  fetchManager: ManagerFetch
+): Promise<{ workflow: GeneratedWorkflow; legs: ChargeLeg[] } | null> {
+  const raw = await findRawWorkflow(userId, id, fetchManager);
+  const workflow = raw ? readWorkflow(raw) : null;
+  return workflow
+    ? { workflow, legs: readChargeLegs((raw as { transactions?: unknown }).transactions) ?? [] }
+    : null;
+}
+
+/** The manager API serialises enums PascalCase (`Debit`, `Yellow`), the consumer API camelCase. Null
+ *  when the read carried no transaction list. */
+function readChargeLegs(transactions: unknown): ChargeLeg[] | null {
+  const list = (transactions as { list?: unknown } | null | undefined)?.list;
+  if (!Array.isArray(list)) return null;
+  return list.flatMap((t): ChargeLeg[] => {
+    if (!t || typeof t !== 'object') return [];
+    const leg = t as { type?: unknown; amount?: unknown; accountType?: unknown; id?: unknown };
+    const type = str(leg.type)?.toLowerCase();
+    const amount = int(leg.amount);
+    if ((type !== 'debit' && type !== 'credit') || amount === null) return [];
+    return [
+      {
+        type,
+        id: str(leg.id),
+        accountType: str(leg.accountType)?.toLowerCase() ?? 'unknown',
+        amount,
+      },
+    ];
+  });
+}
+
+async function findRawWorkflow(
+  userId: number,
+  id: string,
+  fetchManager: ManagerFetch
+): Promise<unknown | null> {
   const { items } = await queryManagerWorkflows(
     new URLSearchParams({ UserId: String(userId), Take: '1', Cursor: id }),
     BY_ID_CALL_TIMEOUT_MS,
@@ -614,5 +668,5 @@ export async function getUserWorkflowById(
   );
   // A 2xx without a list is not an answer about the id, so it must not read as "not found".
   if (!items) throw new Error('The orchestrator answered without a workflow list.');
-  return items.map(readWorkflow).find((w) => w?.id === id) ?? null;
+  return items.find((w) => readWorkflow(w)?.id === id) ?? null;
 }

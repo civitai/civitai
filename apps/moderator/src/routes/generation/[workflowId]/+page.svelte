@@ -58,7 +58,13 @@
           history={data.request.history}
         />
       </div>
-      <RequestSidebar {owner} {ownerId} charges={workflow.charges} />
+      <RequestSidebar
+        {owner}
+        {ownerId}
+        charges={workflow.charges}
+        refund={data.request.refund}
+        refunds={data.request.history.request}
+      />
     </div>
   {/key}
 {/if}

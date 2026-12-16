@@ -1,4 +1,5 @@
-import type { OutputHistoryEntry } from './generation-output-history';
+import type { RefundState } from '$lib/workflow-refund';
+import type { OutputHistoryEntry, RequestHistoryEntry } from './generation-output-history';
 import type { BlobView } from './manager-blobs';
 import type { GeneratedWorkflow } from './user-workflows.service';
 import type { UserSummary } from './users.service';
@@ -39,7 +40,14 @@ export type GenerationRequestResult =
       originals: Record<string, BlobView>;
       /** What moderators did to each output, newest first, by blob id; `unavailable` when the log
        *  could not be read. */
-      history: { entries: Record<string, OutputHistoryEntry[]>; unavailable: boolean };
+      history: {
+        entries: Record<string, OutputHistoryEntry[]>;
+        /** Actions on the whole request (refunds), newest first. */
+        request: RequestHistoryEntry[];
+        unavailable: boolean;
+      };
+      /** Whether the request's Buzz can be refunded, and what is already given back. */
+      refund: RefundState;
       owner: RequestOwner | null;
       ownerId: number;
     };

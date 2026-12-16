@@ -2,6 +2,7 @@ import type { Actions, PageServerLoad } from './$types';
 import { requiresGrant } from '$lib/server/access';
 import { releaseAction, rerateAction, reviewAction } from '$lib/server/blob-action-requests';
 import { requirePermission } from '$lib/server/api-guard';
+import { refundAction } from '$lib/server/workflow-refund-request';
 import { getGenerationRequest } from '$lib/server/generation-request.service';
 import { asModerator } from '$lib/server/moderator-orchestrator';
 
@@ -22,4 +23,5 @@ export const actions: Actions = {
   release: requiresGrant('generation.output.moderate', releaseAction),
   review: requiresGrant('generation.output.moderate', reviewAction),
   rerate: requiresGrant('generation.output.moderate', rerateAction),
+  refund: requiresGrant('generation.refund', refundAction),
 };

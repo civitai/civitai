@@ -1,15 +1,73 @@
 <script lang="ts">
+  import { enhance } from '$app/forms';
+  import { page } from '$app/state';
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
+  import { Button } from '@civitai/ui/components/ui/button/index.js';
+  import { Textarea } from '@civitai/ui/components/ui/textarea/index.js';
   import { userLookupUrl } from '$lib/entity-url';
-  import { LINK_CLASS, num } from '$lib/format';
+  import { FormState } from '$lib/form-state.svelte';
+  import { dateTime, LINK_CLASS, num, relativeTime } from '$lib/format';
+  import { denied } from '$lib/permissions';
+  import type { RequestHistoryEntry } from '$lib/server/generation-output-history';
   import type { RequestOwner } from '$lib/server/generation-request';
   import type { WorkflowCharge } from '$lib/server/user-workflows.service';
+  import { REFUND_REASON_MAX, WORKFLOW_REFUND, type RefundState } from '$lib/workflow-refund';
 
   let {
     owner,
     ownerId,
     charges,
-  }: { owner: RequestOwner | null; ownerId: number; charges: WorkflowCharge[] | null } = $props();
+    refund,
+    refunds,
+  }: {
+    owner: RequestOwner | null;
+    ownerId: number;
+    charges: WorkflowCharge[] | null;
+    refund: RefundState;
+    /** Refunds made from here, newest first. */
+    refunds: RequestHistoryEntry[];
+  } = $props();
+
+  const canRefund = $derived(!!page.data.grants?.['generation.refund']);
+  // What a refund would give back now, per account.
+  const owed = $derived(
+    refund.kind === 'ready'
+      ? refund.accounts
+          .filter((a) => a.charged > a.refunded)
+          .map((a) => ({ accountType: a.accountType, amount: a.charged - a.refunded }))
+      : []
+  );
+  const refundedAt = $derived(
+    refund.kind === 'ready'
+      ? refund.accounts.map((a) => a.refundedAt).filter((at): at is string => !!at).sort().at(-1)
+      : undefined
+  );
+  const offered = $derived(
+    refund.kind === 'ready' && !refund.refunded && !refund.blocked && WORKFLOW_REFUND.ready
+  );
+  const why = $derived(
+    !WORKFLOW_REFUND.ready ? WORKFLOW_REFUND.note : denied('generation.refund')
+  );
+  const amounts = (byAccount: { accountType: string; amount: number }[]) =>
+    byAccount.map((a) => `${num(a.amount)} ${a.accountType}`).join(', ');
+
+  let done = $state<string | null>(null);
+  const refunding = new FormState({
+    onSuccess: (data) => {
+      done = data?.alreadyRefunded ? 'It was already refunded.' : 'Refunded.';
+    },
+    reload: true,
+    reset: true,
+    onSubmit: ({ cancel }) => {
+      done = null;
+      if (
+        !confirm(
+          `Refund this request's Buzz to its owner, as you? Each account gets back its own: ${amounts(owed)}.`
+        )
+      )
+        cancel();
+    },
+  });
 
   const ACCOUNT_DOT: Record<string, string> = {
     blue: 'bg-blue-500',
@@ -66,5 +124,63 @@
         {/each}
       </ul>
     {/if}
+
+    <div data-refund class="mt-3 space-y-2 border-t border-dark-4 pt-3 text-xs">
+      {#if refund.kind === 'unknown'}
+        <p class="text-red-300">{refund.error}</p>
+      {:else if refund.kind === 'ready'}
+        {#if refund.blocked}
+          <p class="text-dark-2">{refund.blocked}</p>
+        {:else if refund.refunded}
+          <p data-refunded class="text-emerald-300">
+            Refunded {amounts(
+              refund.accounts.map((a) => ({ accountType: a.accountType, amount: a.refunded }))
+            )}{#if refundedAt},
+              <time datetime={refundedAt} title={dateTime(refundedAt)}>{relativeTime(refundedAt)}</time
+              >{/if}
+          </p>
+        {:else}
+          <form method="POST" action="?/refund" use:enhance={refunding.enhance} class="space-y-2">
+            <Textarea
+              name="reason"
+              required
+              maxlength={REFUND_REASON_MAX}
+              rows={2}
+              placeholder="Why it is refunded (kept in the history)"
+              disabled={!offered || !canRefund || refunding.submitting}
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="outline"
+              disabled={!offered || !canRefund || refunding.submitting}
+              title={offered && canRefund ? undefined : why}
+            >
+              Refund {amounts(owed)}
+            </Button>
+            {#if !(offered && canRefund)}<p class="text-[11px] text-dark-2">{why}</p>{/if}
+            {#if refunding.error}<p class="text-red-300">{refunding.error}</p>{/if}
+          </form>
+        {/if}
+      {/if}
+      {#if done}<p class="text-emerald-300">{done}</p>{/if}
+      {#if refunds.length}
+        <ul data-refund-history class="m-0 list-none space-y-0.5 p-0 text-[11px] text-dark-2">
+          {#each refunds as entry (entry.key)}
+            <li>
+              <span class="text-white">{entry.moderator ?? 'Someone'}</span> refunded
+              {amounts(
+                Object.entries(entry.refunded).map(([accountType, amount]) => ({
+                  accountType,
+                  amount,
+                }))
+              )},
+              <time datetime={entry.at} title={dateTime(entry.at)}>{relativeTime(entry.at)}</time
+              >{#if entry.reason}: “{entry.reason}”{/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
   </section>
 </aside>

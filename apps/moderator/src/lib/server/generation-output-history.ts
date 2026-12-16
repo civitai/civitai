@@ -4,12 +4,22 @@ import { civitaiUserIdOf, type BlobView } from './manager-blobs';
 import { recordModActivity, withModerators } from './mod-activity';
 
 /**
- * What moderators did to a request's outputs, kept in `ModActivity` because the orchestrator keeps only
+ * What moderators did to a request and its outputs, kept in `ModActivity` because the orchestrator keeps only
  * the latest rater. A row is filed against the request's OWNER (`entityType: 'user'`, as the training
  * moderation actions are), so it reads off the (entityType, entityId, createdAt) index and shows in that
  * user's moderation history; the workflow, blob and levels are in `details`.
  */
 export const OUTPUT_RERATE_ACTIVITY = 'generationOutput:rerate';
+export const WORKFLOW_REFUND_ACTIVITY = 'generationWorkflow:refund';
+
+/** An action on the whole request: a refund, with the Buzz it gave back per account. */
+export type RequestHistoryEntry = {
+  key: string;
+  moderator: string | null;
+  refunded: Record<string, number>;
+  reason: string | null;
+  at: string;
+};
 
 export type OutputHistoryEntry = {
   /** The log row's id, or `rated:<blobId>` for the entry from the orchestrator's own record. */
@@ -45,6 +55,22 @@ export const recordOutputRerate = (input: {
     },
   });
 
+/** One refund, with what THIS call gave back per account. Best-effort: the Buzz already moved. */
+export const recordWorkflowRefund = (input: {
+  moderatorId: number;
+  ownerId: number;
+  workflowId: string;
+  refunded: Record<string, number>;
+  reason: string;
+}) =>
+  recordModActivity({
+    userId: input.moderatorId,
+    entityType: 'user',
+    entityId: input.ownerId,
+    activity: WORKFLOW_REFUND_ACTIVITY,
+    details: { workflowId: input.workflowId, refunded: input.refunded, reason: input.reason },
+  });
+
 const HISTORY_LIMIT = 200;
 
 /**
@@ -56,19 +82,35 @@ export async function getOutputHistory(
   ownerId: number,
   workflowId: string,
   views: Record<string, BlobView>
-): Promise<{ entries: Record<string, OutputHistoryEntry[]>; unavailable: boolean }> {
+): Promise<{
+  entries: Record<string, OutputHistoryEntry[]>;
+  request: RequestHistoryEntry[];
+  unavailable: boolean;
+}> {
   const rows = await readLogged(ownerId, workflowId);
 
   const history: Record<string, OutputHistoryEntry[]> = {};
   const newestBy: Record<string, number | null> = {};
+  const request: RequestHistoryEntry[] = [];
   for (const row of rows ?? []) {
     const d = (row.details ?? {}) as Record<string, unknown>;
+    const moderator = row.moderatorUsername ?? (row.moderatorId ? `user ${row.moderatorId}` : null);
+    if (row.activity === WORKFLOW_REFUND_ACTIVITY) {
+      request.push({
+        key: String(row.id),
+        moderator,
+        refunded: amounts(d.refunded),
+        reason: typeof d.reason === 'string' ? d.reason : null,
+        at: new Date(row.createdAt).toISOString(),
+      });
+      continue;
+    }
     const blobId = typeof d.blobId === 'string' ? d.blobId : null;
     if (!blobId) continue;
     if (!(blobId in newestBy)) newestBy[blobId] = row.moderatorId;
     (history[blobId] ??= []).push({
       key: String(row.id),
-      moderator: row.moderatorUsername ?? (row.moderatorId ? `user ${row.moderatorId}` : null),
+      moderator,
       from: typeof d.from === 'string' ? d.from : null,
       to: typeof d.to === 'string' ? d.to : null,
       at: new Date(row.createdAt).toISOString(),
@@ -87,7 +129,7 @@ export async function getOutputHistory(
       at: rated.at,
     });
   }
-  return { entries: history, unavailable: rows === null };
+  return { entries: history, request, unavailable: rows === null };
 }
 
 // Two machines' clocks: the orchestrator stamps the rating, Postgres the row written after it.
@@ -115,10 +157,10 @@ async function readLogged(ownerId: number, workflowId: string) {
       // The primary: the page reloads right after a re-rate, and must see the row it wrote.
       await dbWrite
         .selectFrom('ModActivity')
-        .select(['id', 'userId', 'createdAt', 'details'])
+        .select(['id', 'userId', 'activity', 'createdAt', 'details'])
         .where('entityType', '=', 'user')
         .where('entityId', '=', ownerId)
-        .where('activity', '=', OUTPUT_RERATE_ACTIVITY)
+        .where('activity', 'in', [OUTPUT_RERATE_ACTIVITY, WORKFLOW_REFUND_ACTIVITY])
         .where(sql<string>`details->>'workflowId'`, '=', workflowId)
         .orderBy('createdAt', 'desc')
         .limit(HISTORY_LIMIT)
@@ -129,3 +171,10 @@ async function readLogged(ownerId: number, workflowId: string) {
     return null;
   }
 }
+
+const amounts = (v: unknown): Record<string, number> =>
+  v && typeof v === 'object'
+    ? Object.fromEntries(
+        Object.entries(v).filter((e): e is [string, number] => typeof e[1] === 'number')
+      )
+    : {};

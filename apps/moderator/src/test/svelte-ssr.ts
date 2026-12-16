@@ -58,6 +58,7 @@ export async function compileForSsr(opts: {
   let source = readFileSync(path.resolve(APP, opts.file), 'utf8');
   for (const [from, to] of opts.imports) {
     if (!from.test(source)) throw new Error(`${opts.file} no longer matches ${from}`);
+    from.lastIndex = 0; // a /g pattern's test() moves it
     source = source.replace(from, to);
   }
   const name = path.basename(opts.file, '.svelte');
