@@ -27,11 +27,20 @@ import {
  * request is marked (`SSR_LOOP_REQ_KEY`) so `createServerSideProps` skips the page's data work; Next
  * still calls the page's getServerSideProps, which is why pages that build their own are never
  * counted (`SSR_LOOP_UNSHIELDED_ROUTES`), and renders nothing for a response already sent.
+ *
+ * NOT `claimRateLimitAttempt` (`~/server/utils/rate-limit-bucket`), the shared limiter outside tRPC,
+ * on purpose. Its engine is a sliding window of stored attempt times that refuses once ONE window
+ * holds `limit`, and it never records a refused attempt. This guard needs a sustained shape instead:
+ * three consecutive fixed windows each over the limit, with a refused render still counted, so a
+ * loop that keeps going stays refused rather than readmitted as its oldest attempts age out. The
+ * shared engine also throws a tRPC error rather than answering a page, exempts moderators and
+ * non-production deployments, has no flag gate, and stores every attempt time per caller, against
+ * one counter per window here. Recorded as an exception to the one-limiter rule.
  */
 
 /**
- * How long a render waits on the counter. The cache answers in about a millisecond; past this the
- * render goes ahead uncounted, so a cache hiccup costs a render at most this much.
+ * How long a render waits on the counter. Past this the render goes ahead uncounted, so a cache
+ * hiccup costs a render at most this much.
  */
 export const SSR_LOOP_COUNT_DEADLINE_MS = 50;
 

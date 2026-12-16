@@ -3870,10 +3870,10 @@ const REDIS_KEYS_UNPREFIXED = {
   },
   SSR: {
     /*
-      Use: full-page renders of one URL by one viewer in a 10-second window, for the same-URL
+      Use: full-page renders of one URL by one viewer in one fixed window, for the same-URL
       reload-loop guard (src/server/utils/ssr-loop-guard.ts). Losing an entry only delays a trip.
       Structure: integer, key = `ssr:same-url-loop:{<subject>|<urlHash>}:<windowIndex>`, INCR +
-      EXPIRE 60s per render. The hash tag keeps one viewer's windows in one slot, so the MULTI
+      EXPIRE (SSR_LOOP_KEY_TTL_SECONDS) per render. The hash tag keeps one viewer's windows in one slot, so the MULTI
       that reads the previous windows never spans slots.
      */
     SAME_URL_LOOP: 'ssr:same-url-loop',

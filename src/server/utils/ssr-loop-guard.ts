@@ -10,15 +10,11 @@ import { isNextDataRequest } from '~/server/utils/next-data-request';
  * 429 before the page's data work runs. The wiring (Redis, the flag, the metric, the response) is
  * `~/server/utils/ssr-loop-guard.server`; `_app.getInitialProps` calls it.
  *
- * THRESHOLD: windows are aligned `SSR_LOOP_WINDOW_SECONDS`-second buckets of wall-clock time. A
- * viewer is tripped on a URL when `SSR_LOOP_TRIP_WINDOWS` consecutive windows each counted more than
- * the viewer's per-window maximum of renders of it: for a signed-in viewer
- * `SSR_LOOP_MAX_PER_WINDOW_SIGNED_IN` (more than 3/s, sustained for 30s); for an anonymous one twice
- * that, `SSR_LOOP_MAX_PER_WINDOW_ANON` (more than 6/s), because an address and user agent can be
- * shared by many people. The check looks at the current window and the three before it, so a loop
- * that keeps going stays tripped from the first request of every new window instead of rendering
- * its first renders again, and a viewer who stops is released once a quiet window enters the
- * lookback (10 to 30s later).
+ * THRESHOLD: a viewer is tripped on a URL when `SSR_LOOP_TRIP_WINDOWS` consecutive fixed windows
+ * each counted more renders of it than the viewer's per-window maximum. An anonymous viewer gets
+ * twice the signed-in maximum, because an address and user agent can be shared by many people. The
+ * check also looks back past the current window, so a loop that keeps going stays tripped from the
+ * first request of each new window.
  */
 
 export const SSR_LOOP_WINDOW_SECONDS = 10;
@@ -125,7 +121,7 @@ type GuardRequest = {
  * Pages with NO getServerSideProps are counted: Next calls nothing of theirs after `_app` and renders
  * nothing for a sent response.
  *
- * 🔴 Pinned by `src/server/utils/__tests__/ssr-loop-guard-unshielded-routes.test.ts`, which scans
+ * 🔴 Pinned by `src/server/utils/__tests__/ssr-loop-guard-unshielded-routes.ledger.test.ts`, which scans
  * `src/pages` and fails when this set and the pages disagree in either direction.
  */
 export const SSR_LOOP_UNSHIELDED_ROUTES: ReadonlySet<string> = new Set([

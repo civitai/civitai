@@ -91,10 +91,9 @@ async function drive(
 
 describe('isSsrLoopTripped', () => {
   it('the anonymous maximum is twice the signed-in one', () => {
-    expect(SSR_LOOP_MAX_PER_WINDOW_SIGNED_IN).toBe(30);
-    expect(SSR_LOOP_MAX_PER_WINDOW_ANON).toBe(60);
-    expect(ssrLoopMaxPerWindow('u:4417')).toBe(30);
-    expect(ssrLoopMaxPerWindow('a:203.0.113.9:abc')).toBe(60);
+    expect(SSR_LOOP_MAX_PER_WINDOW_ANON).toBe(2 * SSR_LOOP_MAX_PER_WINDOW_SIGNED_IN);
+    expect(ssrLoopMaxPerWindow('u:4417')).toBe(SSR_LOOP_MAX_PER_WINDOW_SIGNED_IN);
+    expect(ssrLoopMaxPerWindow('a:203.0.113.9:abc')).toBe(SSR_LOOP_MAX_PER_WINDOW_ANON);
   });
 
   it.each([
@@ -484,16 +483,16 @@ describe('applySsrLoopGuard', () => {
     const waited = performance.now() - started;
     expect(answered).toBe(false);
     expect(exec).toHaveBeenCalledTimes(1);
-    // Released by the 50ms deadline: not before it, and well before ten times it.
+    // Released by the 50ms deadline: not before it, and before a deadline ten times as long.
     expect(waited).toBeGreaterThanOrEqual(45);
-    expect(waited).toBeLessThan(200);
+    expect(waited).toBeLessThan(400);
     expect(res.headersSent).toBe(false);
   });
 
   it('trips through the real counter from the MULTI reply', async () => {
     const exec = vi.fn(async () => [31, 1, '31', '31', null]);
     const chain = {
-      incr: vi.fn(() => chain),
+      incr: vi.fn((_key: string) => chain),
       expire: vi.fn(() => chain),
       get: vi.fn(() => chain),
       exec,

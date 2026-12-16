@@ -652,11 +652,8 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     };
   }
 
-  // Same-URL reload-loop guard (`~/server/utils/ssr-loop-guard.server`), part 1 of 2: start the
-  // count as soon as the viewer is known, so its cache round trip overlaps the work below. A request
-  // with no session cookie and no Authorization header resolves no session, so it is counted as
-  // anonymous now, alongside the bootstrap; any other is started once the bootstrap names the user.
-  // A shell render returned above. Once per request: a `notFound` or error page runs this again.
+  // Same-URL reload-loop guard: start counting early so the cache round trip overlaps the work
+  // below; once per request, since a notFound or error page re-enters _app.
   const loopReq = request as typeof request & { [SSR_LOOP_REQ_KEY]?: SsrLoopReqMark };
   const loopFirstRun = loopReq[SSR_LOOP_REQ_KEY] === undefined;
   loopReq[SSR_LOOP_REQ_KEY] ??= 'counted';
