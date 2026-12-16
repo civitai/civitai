@@ -679,7 +679,8 @@ export function SourceImageUploadMultiple({
     if (warnOnMissingAiMetadata && value) {
       for (const { url } of value) {
         if (!missingAiMetadata[url]) {
-          fetchBlobAsFile(url).then(async (file) => {
+          // A CDN variant can have lost the metadata its stored original carries.
+          fetchBlobAsFile(toOriginalEdgeUrl(url)).then(async (file) => {
             if (file) {
               const parser = await ExifParser(file);
               const meta = await parser.getMetadata();
@@ -846,7 +847,7 @@ export function SourceImageUploadMultiple({
     if (!value?.length) return;
     for (const { url } of value) {
       if (sourceMetadataStore.getMetadata(url)?.exifExtracted) continue;
-      extractSourceMetadataFromUrl(url).then((metadata) => {
+      extractSourceMetadataFromUrl(toOriginalEdgeUrl(url)).then((metadata) => {
         sourceMetadataStore.setMetadata(url, { ...(metadata ?? {}), exifExtracted: true });
       });
     }
