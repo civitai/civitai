@@ -71,6 +71,11 @@ describe('the generation breaker', () => {
     expect(breakerSet()).toBe(true);
   });
 
+  it('counts scans that errored, so a failing scanner still pauses generation', async () => {
+    await failMany(5, collectFailReason({ ingestion: 'Error', nsfwLevel: 0 }));
+    expect(breakerSet()).toBe(true);
+  });
+
   it('does not count a scanned image collect fails for its rating', async () => {
     await failMany(5, collectFailReason({ ingestion: 'Scanned', nsfwLevel: 2 }));
     expect(breakerSet()).toBe(false);
