@@ -93,8 +93,12 @@
   const drafts = new SvelteMap<number, RulingDraft<ResolutionVerdict<'appeal'>>>();
   // Multiselect: selected card keys (image id, or report id on the reported queue).
   const selected = new SelectionSet<string | number>();
+  // Ratings set on this page, by image: a rating write does not reload the queue, and the minor queue's
+  // plain Accept is named for the level it will act on.
+  const ratedLevels = new SvelteMap<number, number>();
   $effect(() => {
     data.items;
+    ratedLevels.clear();
     acted.clear();
     messages.clear();
     drafts.clear();
@@ -120,6 +124,31 @@
       ),
     ].join(',')
   );
+  const verdictLevels = $derived(
+    data.view === 'minor'
+      ? [
+          ...new Map(
+            selectedItems
+              .filter((i) => !('ingestion' in i && 'needsReview' in i && isFlagOnlyRemaining(i)))
+              .map((i) => [i.id, ratedLevels.get(i.id) ?? i.nsfwLevel ?? 0])
+          ).values(),
+        ]
+      : []
+  );
+  /** The selection bar rated every verdict image at once; `null` rolls back to what each had before. */
+  let batchRollback: Map<number, number | undefined> | undefined;
+  function rateBatch(level: number | null) {
+    const ids = verdictImageIds ? verdictImageIds.split(',').map(Number) : [];
+    if (level == null) {
+      for (const [id, prior] of batchRollback ?? [])
+        if (prior === undefined) ratedLevels.delete(id);
+        else ratedLevels.set(id, prior);
+      batchRollback = undefined;
+      return;
+    }
+    batchRollback = new Map(ids.map((id) => [id, ratedLevels.get(id)]));
+    for (const id of ids) ratedLevels.set(id, level);
+  }
   const verdictFlags = $derived(
     JSON.stringify(
       Object.fromEntries(
@@ -438,7 +467,16 @@
               <PromptHighlight result={item.promptHighlight} />
             {/if}
           {/if}
-          <ReviewActions {item} minorQueue verdict={verdictOf(item)} {selected} {submit} />
+          <ReviewActions
+            {item}
+            minorQueue
+            level={ratedLevels.get(item.id) ?? item.nsfwLevel}
+            onrated={(level) =>
+              level == null ? ratedLevels.delete(item.id) : ratedLevels.set(item.id, level)}
+            verdict={verdictOf(item)}
+            {selected}
+            {submit}
+          />
         </div>
       {:else}
         <div class="flex flex-col gap-1.5">
@@ -678,6 +716,8 @@
   imageIds={selectedImageIds}
   {verdictImageIds}
   {verdictFlags}
+  {verdictLevels}
+  onrated={rateBatch}
   reportIds={selectedReportIds}
   submit={bulkSubmit}
   appeal={data.kind === 'appeal'}

@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import {
+  MINOR_REVIEW_COOLDOWN_DAYS,
   MINOR_REVIEW_QUEUE,
   minorClearedSql,
   minorKeptSql,
@@ -25,8 +26,6 @@ import type { UsageLimitSubject } from '~/shared/constants/usage-limits';
 
 // An image's owner may flag it as showing a minor, and may ask a moderator to review the flag.
 // The owner can only tighten: nothing here clears `minor`.
-
-export const MINOR_REVIEW_COOLDOWN_DAYS = 7;
 
 export const MINOR_REVIEW_UNAVAILABLE =
   "This image can't be sent for review now. It may not be flagged, may already be waiting for a moderator, or was reviewed recently.";
