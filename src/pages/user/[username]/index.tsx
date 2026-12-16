@@ -52,8 +52,7 @@ export const getServerSideProps = createServerSideProps({
           ? ssg?.userProfile.get.fetch({ username: routeUsername }).catch(() => null)
           : ssg?.userProfile.get.prefetch({ username: routeUsername }).then(() => null),
         ssg?.userProfile.overview.prefetch({ username: routeUsername }),
-        // In both arms: the layout's blocked-user panel reads these, and its header filters the
-        // cover through them, so without them the server renders no cover.
+        // The cover is filtered through these; without them the server renders none.
         prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
       ]);
       // Crawlers read og:image from the server render, so whether `?milestone=` swaps it is decided here.
