@@ -777,7 +777,7 @@ describe('the switches', () => {
     await expect(assertCanTurnOnAutoHang(2, true, isMember)).resolves.toBeUndefined();
   });
 
-  // hq:tree_farm_accounts_3hy8: the points flag takes credit, not play; a memorial still stops her.
+  // Product decision: the points flag takes credit, not play; a memorial still stops her.
   it('lets a points-excluded player turn her on, but not a memorialized one', async () => {
     await player(1, range(11), { on: false });
     await player(2, range(11), { on: false });
@@ -789,6 +789,16 @@ describe('the switches', () => {
     ]);
     await expect(assertCanTurnOnAutoHang(1, true, isMember)).resolves.toBeUndefined();
     await expect(assertCanTurnOnAutoHang(2, true, isMember)).rejects.toThrow("can't hang for you");
+  });
+
+  it.each([
+    ['banned', `"bannedAt" = now()`],
+    ['deleted', `"deletedAt" = now()`],
+    ['muted', `muted = true`],
+  ])('refuses "on" to a %s player', async (_, set) => {
+    await player(1, range(11), { on: false });
+    await h.pg.exec(`UPDATE "User" SET ${set} WHERE id = 1`);
+    await expect(assertCanTurnOnAutoHang(1, true, isMember)).rejects.toThrow("can't hang for you");
   });
 
   it('keeps per-ornament opt-outs through the master switch going off and on', async () => {

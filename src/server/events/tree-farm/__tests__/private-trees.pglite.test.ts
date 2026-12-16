@@ -459,7 +459,7 @@ describe("hanging on a tree shown on its planter's profile", () => {
     }
   });
 
-  // Justin's call (hq:tree_farm_accounts_3hy8): a participation ban only takes the leaderboard, so
+  // Product decision: a participation ban only takes the leaderboard, so
   // the planter's profile tree still takes strangers.
   it('lets a stranger hang on a participation-banned planter’s tree', async () => {
     const { imageId } = await planted(1000);

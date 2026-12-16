@@ -129,9 +129,9 @@ describe('claimTreeFarmStarter', () => {
     expect(await owned(PLAYER)).toEqual([]);
   });
 
-  // Justin's call (hq:tree_farm_accounts_3hy8): only a mute keeps a live account off the trees; the
-  // points flag and a participation ban only take the leaderboard (treeFarmCreditSql). Read that task
-  // before putting either back here.
+  // Product decision: only a mute keeps a live account off the trees; the points flag and a
+  // participation ban only take the leaderboard (treeFarmCreditSql). Putting either back here
+  // reverses that decision, so ask the event owner first.
   it.each([
     ['excluded from event points', EXCLUDED_FROM_EVENTS],
     ['participation-banned', PARTICIPATION_BANNED],
@@ -155,7 +155,8 @@ describe('claimTreeFarmStarter', () => {
   });
 });
 
-// The check every hang, plant and join runs (assertCanPlayTreeFarm), and the shop notice reads.
+// The check every hang, plant and join runs (assertCanPlayTreeFarm), and the shop notice reads. Its
+// rule is the product decision above: banned, deleted, memorialized and muted accounts are blocked.
 describe('canHangTreeFarm', () => {
   it.each([
     ['in good standing', PLAYER, true],

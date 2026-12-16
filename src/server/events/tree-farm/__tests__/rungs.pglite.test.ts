@@ -222,7 +222,7 @@ describe('openReachedRungs', () => {
   });
 
   // An open rung keeps the text it opened with, but claim notices read today's rule; the rule change
-  // (hq:tree_farm_accounts_3hy8) must reach a rung opened before it, and no hand edit may be undone.
+  // (only a mute blocks) must reach a rung opened before it, and no hand edit may be undone.
   it('brings a rung opened under the legacy claimant rule up to date, once, never a hand edit', async () => {
     expect(await openReachedRungs(50, AFTER_START)).toEqual([idOf(0)]);
     const legacy = legacyParticipationAvailableQuery();

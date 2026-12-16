@@ -12,9 +12,9 @@ import { UserFlag } from '~/shared/constants/user-flags.constants';
 /**
  * Who may take part, against the user row aliased `u`: not muted, and not banned, deleted or
  * memorialized (a memorial sets no ban, and Civchan would keep hanging for them). A participation
- * ban or the event-points flag does not stop it: Justin's call (hq:tree_farm_accounts_3hy8), they
- * only keep an account off the leaderboard (treeFarmCreditSql). No bind parameters but the flag, so
- * the milestone availableQuery can inline it.
+ * ban or the event-points flag does not stop it; they only keep an account off the leaderboard
+ * (treeFarmCreditSql). Its only bind parameter is the Memorialized flag value, so the milestone
+ * availableQuery can inline it.
  */
 export const treeFarmParticipantSql = (u: Prisma.Sql = Prisma.raw('u')) =>
   Prisma.sql`COALESCE((${u}."bannedAt" IS NULL AND ${u}."deletedAt" IS NULL

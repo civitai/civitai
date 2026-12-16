@@ -96,7 +96,7 @@ export function boardKeys() {
 // be stored as text, and placement already applied it to the ornament that makes a claimant a
 // participant.
 const claimantRawSql = (alias = 'u') => inlineSqlValues(treeFarmParticipantSql(Prisma.raw(alias)));
-// The claimant rule before hq:tree_farm_accounts_3hy8 (good standing and not muted), kept only to
+// The claimant rule before the mute-only change (good standing and not muted), kept only to
 // recognise the text rungs opened with then. Delete once every open rung carries the current text.
 const legacyClaimantRawSql = (alias = 'u') =>
   inlineSqlValues(
