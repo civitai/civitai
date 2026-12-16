@@ -529,10 +529,21 @@ describe('the default limits (no attachment)', () => {
     ['no attachment', null],
     ['an empty attachment', ''],
     ['an attachment naming no limits', '{}'],
+    ['the text "null", which Flipt sends for a variant with no attachment', 'null'],
   ])("%s: an image call carries today's limits", async (_, attachment) => {
     mode('enforce', true, attachment);
     await call(keyCtx, 'image.get');
     expect(limitsOfCall()).toEqual(DEFAULT_IMAGE_CALL);
+  });
+
+  it('the text "null" is no attachment, not a malformed one: nothing is logged', async () => {
+    mode('enforce', true, 'null');
+    await call(keyCtx, 'image.get');
+    expect(
+      loggingMock.logToAxiom.mock.calls.filter(
+        ([e]) => (e as { payload?: { attachment?: string } }).payload?.attachment === 'null'
+      )
+    ).toEqual([]);
   });
 
   it("no flag answer at all: today's limits, log-only", async () => {
