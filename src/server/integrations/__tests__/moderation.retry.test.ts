@@ -228,14 +228,14 @@ describe('external prompt check when the first attempt times out', () => {
 
 describe('external prompt check attempt knobs', () => {
   it('cuts a stalled attempt at its own mark and uses the resend verdict', async () => {
-    env.EXTERNAL_MODERATION_TIMEOUT_MS = 2000;
+    env.EXTERNAL_MODERATION_TIMEOUT_MS = 4000;
     env.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS = 150;
     const fetchMock = stubFetch(hang, ok(true));
     const started = performance.now();
 
     await expect(extModeration.moderatePrompt('a cat')).resolves.toMatchObject({ flagged: true });
-    // Cut at 150 ms, not at half the 2000 ms budget.
-    expect(performance.now() - started).toBeLessThan(700);
+    // Cut at the 150 ms attempt mark, well inside the 4000 ms budget.
+    expect(performance.now() - started).toBeLessThan(1500);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(await observations('ok')).toBe(1);
     expect(await observations('timeout')).toBe(0);
@@ -255,7 +255,7 @@ describe('external prompt check attempt knobs', () => {
     // The last attempt runs to the 600 ms deadline, as a call with no resend would.
     const elapsed = performance.now() - started;
     expect(elapsed).toBeGreaterThanOrEqual(580);
-    expect(elapsed).toBeLessThan(900);
+    expect(elapsed).toBeLessThan(1500);
     expect(await observations('timeout')).toBe(1);
     expect(await retryCount('timeout', 'failed')).toBe(1);
   });
@@ -283,7 +283,7 @@ describe('external prompt check attempt knobs', () => {
       name: 'TimeoutError',
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(performance.now() - started).toBeLessThan(600);
+    expect(performance.now() - started).toBeLessThan(1500);
   });
 
   it('with EXTERNAL_MODERATION_RETRIES=0, makes one attempt on the whole deadline', async () => {

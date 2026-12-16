@@ -156,7 +156,7 @@ async function moderatePrompt(
         // wave). Abort → throws → `auditPromptServer` refuses that one submit with a
         // retry-able 503 (it fails CLOSED on a classifier error), so a slow gateway costs a
         // bounded wait and a refusal, never an unmoderated submit.
-        // One deadline for both attempts, so a retry never extends the wait.
+        // One deadline for every attempt, so a retry never extends the wait.
         const deadline = AbortSignal.timeout(env.EXTERNAL_MODERATION_TIMEOUT_MS);
         const send = (signal: AbortSignal) =>
           fetch(endpoint, {
@@ -198,8 +198,8 @@ async function moderatePrompt(
             retried = 'timeout';
           }
         }
-        // A provider 5xx is usually transient; 4xx and fetch failures are not retried. At most one
-        // resend per call, whichever reason earned it.
+        // A provider 5xx is usually transient; 4xx and fetch failures are not retried. The 5xx
+        // resend happens only if no timeout resend already did.
         if (res.status >= 500 && !retried) {
           retried = 'server_error';
           await res.body?.cancel().catch(() => undefined);
