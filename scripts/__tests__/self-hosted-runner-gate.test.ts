@@ -277,6 +277,9 @@ describe('self-hosted runner gate', () => {
         'lint.yml → related-tests',
         'apps.yml → apps',
         'trpc-server-parity.yml → parity',
+        'feed-go.yml → test',
+        'content-policy-go.yml → test',
+        'app-index-go.yml → test',
       ])
     );
   });
@@ -593,7 +596,7 @@ describe('self-hosted runner gate', () => {
       const services = credentialedJobs.flatMap(({ job }) =>
         Object.values(job.services ?? {}).filter((s) => s.credentials)
       );
-      expect(services.length).toBeGreaterThanOrEqual(7);
+      expect(services.length).toBeGreaterThanOrEqual(10);
       for (const svc of services) {
         expect(String(evaluate(String(svc.image), ctx)).startsWith('ghcr.io/civitai/')).toBe(
           trusted
