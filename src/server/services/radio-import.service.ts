@@ -285,6 +285,7 @@ async function importRadioSong(
           index: 0,
           metadata: { ...audio.metadata, ...plan.metadata },
           serverMintedUrl: true,
+          songSource: 'radio-import',
         },
       ],
     },
