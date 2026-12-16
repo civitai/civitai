@@ -363,6 +363,33 @@ export function getCursor(sortString: string, cursor: string | number | bigint |
 }
 
 /**
+ * {@link getCursor} for a sort whose fields all run one direction, as a row comparison plus a bound
+ * on the head field alone, which is what an index on that column can seek on. Same `prop` and
+ * cursor parsing as `getCursor`.
+ */
+export function getRowCursor(
+  sortString: string,
+  cursor: string | number | bigint | Date | undefined
+) {
+  const sortFields = parseSortString(sortString);
+  const { order } = sortFields[0];
+  if (sortFields.some((f) => f.order !== order))
+    throw new Error(`getRowCursor needs one sort direction: ${sortString}`);
+  const prop = getCursor(sortString, undefined).prop;
+  if (!cursor) return { where: undefined, prop };
+
+  const cursors = parseCursor(sortFields, cursor);
+  const operator = Prisma.raw(cursorOperator(order, true));
+  const head = sortFields[0].field;
+  const where = Prisma.sql`(${Prisma.raw(
+    sortFields.map((f) => f.field).join(', ')
+  )}) ${operator} (${Prisma.join(sortFields.map((f) => cursors[f.field]))}) AND ${Prisma.raw(
+    head
+  )} ${operator} ${cursors[head]}`;
+  return { where, prop };
+}
+
+/**
  * Split-cursor variant of {@link getCursor} that returns the cursor predicate as
  * two separate clauses suitable for a UNION ALL rewrite.
  *
