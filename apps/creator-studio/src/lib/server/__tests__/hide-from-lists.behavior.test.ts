@@ -410,6 +410,17 @@ describe('Creator Studio "Who collected" in a shared collection', () => {
     expect(p?.total).toBe(1);
   });
 
+  it('a contributor the metrics do not count is absent from the list and the total', async () => {
+    notCounted.ids = [CONTRIBUTOR];
+    try {
+      const p = await page(BY_CONTRIBUTOR);
+      expect(p?.collectors).toEqual([]);
+      expect(p?.total).toBe(0);
+    } finally {
+      notCounted.ids = [];
+    }
+  });
+
   it("the creator's own add to someone else's shared collection lists nobody", async () => {
     const p = await page(BY_CREATOR);
     expect(p?.collectors).toEqual([]);
