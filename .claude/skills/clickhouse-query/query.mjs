@@ -29,6 +29,13 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const skillDir = __dirname;
 const projectRoot = resolve(__dirname, '../../..');
 
+// The password a seat brought in its own process env (e.g. under
+// `hub-secret run CLICKHOUSE_OPS_RO_PASSWORD -- …`), read before any .env fills gaps.
+const processPassword =
+  process.env.CLICKHOUSE_PASSWORD || process.env.CLICKHOUSE_OPS_RO_PASSWORD || '';
+// Where each key was loaded from, so a root .env password is never paired with another user.
+const envSource = {};
+
 // Simple .env parser (avoid external dependencies)
 function loadEnv() {
   const envFiles = [
@@ -49,6 +56,7 @@ function loadEnv() {
         const value = trimmed.slice(eqIndex + 1);
         if (!process.env[key]) {
           process.env[key] = value;
+          envSource[key] = envPath;
         }
       }
       loaded = true;
@@ -129,6 +137,22 @@ if (!process.env.CLICKHOUSE_HOST || !process.env.CLICKHOUSE_USERNAME) {
   process.exit(1);
 }
 
+// A non-default user (e.g. ops_ro) never takes the root .env password: that one
+// belongs to `default` and fails as "Authentication failed (code 516)".
+let password = process.env.CLICKHOUSE_PASSWORD;
+if (process.env.CLICKHOUSE_USERNAME !== 'default') {
+  const skillEnvPassword =
+    envSource.CLICKHOUSE_PASSWORD === resolve(skillDir, '.env') ? process.env.CLICKHOUSE_PASSWORD : '';
+  password = processPassword || skillEnvPassword;
+  if (!password) {
+    console.error(
+      `Error: no password for ClickHouse user "${process.env.CLICKHOUSE_USERNAME}". ` +
+        'Run under hub-secret run CLICKHOUSE_OPS_RO_PASSWORD -- node .claude/skills/clickhouse-query/query.mjs …'
+    );
+    process.exit(1);
+  }
+}
+
 // Safety check for writable operations
 if (!writable) {
   const upperQuery = query.toUpperCase().trim();
@@ -146,7 +170,7 @@ async function main() {
   const client = createClient({
     host: process.env.CLICKHOUSE_HOST,
     username: process.env.CLICKHOUSE_USERNAME,
-    password: process.env.CLICKHOUSE_PASSWORD,
+    password,
     request_timeout: timeoutSeconds * 1000,
     clickhouse_settings: {
       max_execution_time: timeoutSeconds,
