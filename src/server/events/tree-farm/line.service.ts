@@ -55,6 +55,8 @@ export const TREE_BUFFER_TARGET = 15;
 const MAX_SUBMIT_PER_RUN = 5;
 const BREAKER_FAILURES = 5;
 const BREAKER_PAUSE_S = 30 * 60;
+/** Scan-gate failures in an hour that alert. Alert only: a gated image is a rating, not an outage. */
+const GATE_ALERT_FAILURES = 15;
 const ALERT_EVERY_S = 15 * 60;
 const STUCK_AFTER_MS = 60 * 60 * 1000;
 const TERMINAL_WORKFLOW = new Set(['succeeded', 'failed', 'expired', 'canceled']);
@@ -75,7 +77,7 @@ const keys = {
   shipOnRead: `${EVENT}:line:ship-on-read`,
 } as const;
 
-type AlertType = 'bufferLow' | 'breaker' | 'generationFailed';
+type AlertType = 'bufferLow' | 'breaker' | 'generationFailed' | 'gateFailures';
 
 /** One stable Axiom event per alert type, at most once per ALERT_EVERY_S. */
 async function alert(type: AlertType, details: Record<string, unknown>) {
@@ -173,20 +175,41 @@ async function submitTrees(now: Date) {
   return { submitted, paused: false };
 }
 
-async function failTree(id: number, reason: string) {
+/**
+ * Why collect failed a draft whose image did not pass. A scan that never finished, errored or found
+ * no file is an infrastructure failure, not a rating: no `gate` prefix, so it counts toward the
+ * breaker and an outage still pauses.
+ */
+export function collectFailReason(image: { ingestion: string; nsfwLevel: number } | undefined) {
+  if (!image) return 'no image';
+  if (image.ingestion === 'Pending') return 'scan stale';
+  if (image.ingestion === 'Error') return 'scan error';
+  if (image.ingestion === 'NotFound') return 'scan not found';
+  return `gate: ${image.ingestion}/${image.nsfwLevel}`;
+}
+
+/**
+ * Fails a tree. Every failure but a `gate…` one (the scan rated the image above PG) counts toward
+ * the breaker; a rating is not an outage, so gate failures only alert, at GATE_ALERT_FAILURES.
+ */
+export async function failTree(id: number, reason: string) {
   await dbWrite.$executeRaw`
     UPDATE "EventTree" SET status = 'failed', slot = NULL, "failReason" = ${reason}
     WHERE id = ${id}
       AND status IN ('generating', 'ready', 'line', 'full', 'private_open', 'private_full')
   `;
-  const [recent] = await dbWrite.$queryRaw<{ n: number }[]>`
-    SELECT COUNT(*)::int AS n FROM "EventTree"
+  const [recent] = await dbWrite.$queryRaw<{ n: number; gate: number }[]>`
+    SELECT COUNT(*) FILTER (WHERE "failReason" IS NULL OR "failReason" NOT LIKE 'gate%')::int AS n,
+      COUNT(*) FILTER (WHERE "failReason" LIKE 'gate%')::int AS gate
+    FROM "EventTree"
     WHERE event = ${EVENT} AND status = 'failed' AND "createdAt" > now() - interval '1 hour'
   `;
   if ((recent?.n ?? 0) >= BREAKER_FAILURES) {
     await redis.set(keys.breaker as never, '1', { EX: BREAKER_PAUSE_S });
     await alert('breaker', { failedLastHour: recent?.n, lastReason: reason });
   }
+  if ((recent?.gate ?? 0) >= GATE_ALERT_FAILURES)
+    await alert('gateFailures', { gateFailedLastHour: recent?.gate, lastReason: reason });
 }
 
 /** Turns finished workflows into draft posts, and scanned drafts into ready trees. */
@@ -214,11 +237,7 @@ async function collectTrees() {
           `;
           const scanned = image && image.ingestion !== 'Pending';
           const stale = Date.now() - tree.createdAt.getTime() > STUCK_AFTER_MS;
-          if (!image || scanned || stale)
-            await failTree(
-              tree.id,
-              image ? `gate: ${image.ingestion}/${image.nsfwLevel}` : 'no image'
-            );
+          if (!image || scanned || stale) await failTree(tree.id, collectFailReason(image));
         }
         continue;
       }
