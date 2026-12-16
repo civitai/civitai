@@ -32,8 +32,8 @@
 
   const strip = $derived(watchStrip(daily));
   const shieldLine = $derived(
-    daily.shieldKeptStreak
-      ? 'Kept your streak'
+    daily.shieldCovered
+      ? `Kept your streak ${daily.shieldCovered}`
       : daily.shieldCoversToday
       ? 'Covers today'
       : `${daily.shields} of ${daily.maxShields}`
