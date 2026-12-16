@@ -620,7 +620,6 @@ describe('an upload whose scan failed', () => {
       );
     });
 
-    // A video that fails to load is usually a timeout or a refusal, its file still stored.
     // Kills: reading any load error as a missing file.
     test('keeps Rescan on a video whose load fails', async () => {
       cdn.refuses = true;

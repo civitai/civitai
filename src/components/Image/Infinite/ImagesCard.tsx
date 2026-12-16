@@ -130,8 +130,8 @@ function ImagesCardContent({
   } = useRetractedMedia(image, features.modRetractedMedia ? currentUser : null, {
     watchCdn: ownScanFailure && image.type === MediaType.image,
   });
-  // An image the CDN can't serve never reached storage; a video that fails is usually a timeout
-  // or a refusal, with its file still stored.
+  // Only an image's load error counts as a missing file; a video's usually means a timeout or
+  // refusal, and its file is still stored.
   const uploadMissing = ownScanFailure && image.type === MediaType.image && cdnFailed;
 
   const tags = useMemo(() => {
