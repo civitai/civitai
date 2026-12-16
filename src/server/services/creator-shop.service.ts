@@ -2152,9 +2152,8 @@ export const getCreatorShopResaleStats = async ({ userId }: { userId: number }) 
 // Moderator: review queue
 // ---------------------------------------------------------------------------
 
-// Every tab goes by submission, the date each row shows. Ordering a tab by its verdict date put
-// items never reviewed (an archived draft) after every reviewed one, whatever the direction.
-// `id` breaks ties so a page boundary can't drop or repeat an item.
+// Every tab goes by submission, the date each row shows. `id` breaks ties so a page boundary can't
+// drop or repeat an item.
 export const reviewQueueOrder = (
   sort: GetReviewQueueInput['sort']
 ): Prisma.CosmeticShopItemOrderByWithRelationInput[] => {

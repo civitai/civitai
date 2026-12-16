@@ -25,7 +25,6 @@ import {
 import {
   getCreatorShopReviewQueue,
   getCreatorShopReviewQueueCounts,
-  reviewQueueOrder,
   reviewQueueWhere,
 } from '../creator-shop.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -72,7 +71,7 @@ describe('getCreatorShopReviewQueue', () => {
     expect(findManyArg().orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
   });
 
-  // An item approved long after it was submitted (a re-review) belongs with this week's approvals.
+  // A reviewed tab sorts by the submission date its rows show, not by verdict date (#12673).
   it('orders a reviewed tab by submission, like every other tab', async () => {
     await getCreatorShopReviewQueue({ ...baseInput, status: 'Archived', sort: 'newest' });
     expect(findManyArg().orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
@@ -299,12 +298,5 @@ describe('review queue search', () => {
     expect(arms).toHaveLength(3);
     for (const arm of arms) expect(JSON.stringify(arm)).toContain('"contains":"ann"');
     expect(findManyArg().where.AND).toBeUndefined();
-  });
-});
-
-describe('reviewQueueOrder', () => {
-  it('orders every tab by submission, so an item never reviewed is not pushed to the end', () => {
-    expect(reviewQueueOrder('newest')).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
-    expect(reviewQueueOrder('oldest')).toEqual([{ createdAt: 'asc' }, { id: 'asc' }]);
   });
 });
