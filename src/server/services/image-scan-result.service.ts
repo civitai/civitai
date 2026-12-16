@@ -105,7 +105,7 @@ export async function processImageScanWorkflow({
     const failureType =
       status === 'expired' ? 'expired' : status === 'canceled' ? 'canceled' : 'workflow-failed';
     const reason = await readJobFailureReason(workflowId);
-    const { retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
+    const { ignored, retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
       await markImageScanError({
         workflowId,
         imageId,
@@ -114,6 +114,7 @@ export async function processImageScanWorkflow({
         failedSteps,
         reason,
       });
+    if (ignored) return;
     logToAxiom(
       {
         name: 'image-scan-result',

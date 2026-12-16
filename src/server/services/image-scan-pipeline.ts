@@ -298,6 +298,10 @@ export function extractFailedSteps(steps: unknown[]): string[] {
  * userId, failureClass, and the stored ingestion and blockedFor, which the owner signal
  * reports; all but failureClass are `null` when no row matched (e.g. the image was deleted
  * between scan request and callback).
+ *
+ * A failure from a workflow other than the one stored on the row changes nothing and returns
+ * `ignored`: it comes from an earlier send of the same image, whose successor is still running or
+ * already decided. Except a result we failed to store (`recordsAnyWorkflow`), which may hold a block.
  */
 export async function markImageScanError({
   workflowId,
@@ -318,6 +322,7 @@ export async function markImageScanError({
   /** Orchestrator middleware locus, if known. Not exposed on the v2 job event today. */
   middleware?: string | null;
 }): Promise<{
+  ignored: boolean;
   retryCount: number | null;
   mediaType: string | null;
   userId: number | null;
@@ -351,7 +356,7 @@ export async function markImageScanError({
     UPDATE "Image"
     SET
       "ingestion" = ${ingestionAfterScanErrorSql()},
-      "scanJobs" = jsonb_set(
+      "scanJobs" = (jsonb_set(
         jsonb_set(
           jsonb_set(
             COALESCE("scanJobs", '{}'),
@@ -363,11 +368,43 @@ export async function markImageScanError({
         ),
         '{error}',
         ${errorJson}::jsonb
-      ) || ${keepPermanentScanFailureSql()}
+      ) || ${keepPermanentScanFailureSql()}) - 'rescanSent'
     WHERE id = ${imageId}
+      AND (${recordsAnyWorkflow({ failureType, reason })}::boolean
+        OR "scanJobs"->>'workflowId' IS NULL
+        OR "scanJobs"->>'workflowId' = ${workflowId})
     RETURNING ("scanJobs"->>'retryCount')::int as "retryCount", type as "mediaType",
       "userId", "ingestion", "blockedFor"
   `;
+  if (!rows?.length) {
+    const [exists] =
+      (await dbWrite.$queryRaw<{ id: number }[]>`SELECT id FROM "Image" WHERE id = ${imageId}`) ??
+      [];
+    if (exists) {
+      logToAxiom(
+        {
+          name: 'image-scan-result',
+          type: 'info',
+          message: 'failure from a workflow that is not the current one',
+          ignoredCallback: true,
+          imageId,
+          workflowId,
+          failureType,
+          failureClass,
+        },
+        'webhooks'
+      );
+      return {
+        ignored: true,
+        retryCount: null,
+        mediaType: null,
+        userId: null,
+        ingestion: null,
+        blockedFor: null,
+        failureClass,
+      };
+    }
+  }
   await queueCdnAccessSyncWhen(
     imageId,
     Prisma.sql`"ingestion" = ${
@@ -376,6 +413,7 @@ export async function markImageScanError({
     'scan-error-cdn-sync'
   );
   return {
+    ignored: false,
     retryCount: rows[0]?.retryCount ?? null,
     mediaType: rows[0]?.mediaType ?? null,
     userId: rows[0]?.userId ?? null,
@@ -383,6 +421,21 @@ export async function markImageScanError({
     blockedFor: rows[0]?.blockedFor ?? null,
     failureClass,
   };
+}
+
+/**
+ * A failure that is recorded whichever workflow sent it: a result we failed to store, which may
+ * hold a block. Not a video that returned no frames, which holds no rating.
+ */
+function recordsAnyWorkflow({
+  failureType,
+  reason,
+}: {
+  failureType: string;
+  reason?: string | null;
+}) {
+  if (failureType === 'processing-failed') return true;
+  return failureType === 'unusable-result' && !reason?.startsWith('Unscannable video');
 }
 
 // Image loading
@@ -768,7 +821,7 @@ export async function resolveScanOutcome({
         "pHash" = COALESCE(${pHash ?? null}, "pHash"),
         "scanJobs" = jsonb_set(COALESCE("scanJobs", '{}'), '{workflowId}', ${JSON.stringify(
           workflowId
-        )}::jsonb)${axesTerm}
+        )}::jsonb) - 'rescanSent'${axesTerm}
       WHERE id = ${image.id}
     `,
       axesSet,
@@ -971,7 +1024,7 @@ export async function resolveScanOutcome({
       "metadata" = ${withoutGraceMarkersSql(metadataSet)},
       "scanJobs" = jsonb_set(COALESCE("scanJobs", '{}'), '{workflowId}', ${JSON.stringify(
         workflowId
-      )}::jsonb)${axesTerm}
+      )}::jsonb) - 'rescanSent'${axesTerm}
     WHERE id = ${image.id}${blocking ? Prisma.empty : Prisma.sql` AND NOT ${graceBlockedSql}`}${
         lifting
           ? Prisma.sql` AND NOT ${blockKeptByBanSql(

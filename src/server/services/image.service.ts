@@ -427,6 +427,7 @@ import {
 import {
   classifyImageScanFailure,
   ImageScanFailureClass,
+  rescanInFlightSql,
 } from '~/server/services/image-scan-failure';
 import { withRetries } from '~/utils/errorHandling';
 import { purgeObjectVersions } from '@civitai/storage/s3-purge-versions';
@@ -2562,14 +2563,16 @@ function extractSubmitErrorMessage(error: unknown): string | null {
 const PERMANENT_SUBMIT_STATUSES = [400, 415, 422];
 
 /**
- * 1 when a submit is going out for an Error row with no recorded `error`: its last scan went out
- * and never called back, which counts as a failed attempt, or the retry ceiling never applies.
- * Evaluated against the row as it was before the UPDATE that embeds it. A failed non-429 submit
- * adds it on top of its own attempt: two attempts lost, so 2.
+ * 1 when a submit is going out for a row whose last scan went out and never called back: an Error
+ * row with no recorded `error`, or a Rescan still in flight. That counts as a failed attempt, or
+ * the retry ceiling never applies. Evaluated against the row as it was before the UPDATE that
+ * embeds it. A failed non-429 submit adds it on top of its own attempt: two attempts lost, so 2.
  */
 const lostScanAttemptSql = () => Prisma.sql`(CASE
   WHEN "ingestion" = 'Error'::"ImageIngestionStatus" AND NOT COALESCE("scanJobs" ? 'error', FALSE)
-  THEN 1 ELSE 0
+  THEN 1
+  WHEN ${rescanInFlightSql('Image')} THEN 1
+  ELSE 0
 END)`;
 
 async function markImageScanSubmitFailure({
@@ -2615,7 +2618,7 @@ async function markImageScanSubmitFailure({
         ELSE "ingestion"
       END,
       "scanRequestedAt" = ${scanRequestedAt},
-      "scanJobs" = jsonb_set(
+      "scanJobs" = (jsonb_set(
         jsonb_set(
           COALESCE("scanJobs", '{}'),
           '{retryCount}',
@@ -2635,7 +2638,7 @@ async function markImageScanSubmitFailure({
             to_jsonb(${new Date().toISOString()}::text)
           )
         ) ELSE '{}'::jsonb END
-      ) || ${keepPermanentScanFailureSql()}
+      ) || ${keepPermanentScanFailureSql()}) - 'rescanSent'
     WHERE id = ${imageId}
       -- Submit retries can outlive the callback, so a late failure must not clobber a verdict.
       AND "ingestion" = ANY(ARRAY['Pending','Rescan','Error']::"ImageIngestionStatus"[])
@@ -2762,7 +2765,9 @@ export const ingestImage = async ({
               THEN to_jsonb(COALESCE(("scanJobs"->>'retryCount')::int, 0) + 1)
             ELSE "scanJobs"->'retryCount'
           END,
-          'lastFailure', COALESCE("scanJobs"->'error', "scanJobs"->'lastFailure')
+          'lastFailure', COALESCE("scanJobs"->'error', "scanJobs"->'lastFailure'),
+          -- The cron holds a Rescan while this scan runs; any other row drops the mark here.
+          'rescanSent', CASE WHEN "ingestion" = 'Rescan'::"ImageIngestionStatus" THEN TRUE END
         )) || ${keepPermanentScanFailureSql()}
       WHERE id = ${id}
     `;

@@ -26,6 +26,7 @@ import {
   ImageScanFailureClass,
   isStalledScanSpent,
   priorScanFailureClassSql,
+  rescanInFlightSql,
   SCAN_NO_RESULT_REASON,
 } from '~/server/services/image-scan-failure';
 import { BLOCKED_IMAGE_RETENTION_DAYS } from '@civitai/shared/job-queue';
@@ -195,22 +196,46 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   const maxPerRun = env.IMAGE_SCANNING_MAX_PER_RUN;
 
   // Pull from JobQueue instead of scanning Image table with partial indexes. A NULL `data` leaves
-  // out the parked rows, so they never take a slot in the cap.
-  const jobQueue = await dbRead.jobQueue.findMany({
-    where: {
-      type: JobQueueType.ImageScan,
-      entityType: EntityType.Image,
-      data: { equals: Prisma.DbNull },
-    },
-    take: maxPerRun,
-    orderBy: { createdAt: 'asc' },
-  });
+  // out the parked rows, so they never take a slot in the cap. A Rescan whose scan is still running
+  // is left out too, until IMAGE_RESCAN_RESEND_HOURS after it was sent: unpulled, it is neither sent,
+  // pruned, nor counted against the send cap, and a backlog of them cannot fill the pull.
+  const held =
+    env.IMAGE_RESCAN_RESEND_HOURS > 0
+      ? Prisma.sql`EXISTS (SELECT 1 FROM "Image" i WHERE i.id = q."entityId" AND ${rescanInFlightSql(
+          'i',
+          decreaseDate(now, env.IMAGE_RESCAN_RESEND_HOURS, 'hours')
+        )})`
+      : Prisma.sql`FALSE`;
+  const pulled = await dbRead.$queryRaw<{ entityId: number | null; rescanWaiting: number }[]>`
+    WITH queued AS (
+      SELECT q."entityId", q."createdAt",
+        ${held} AS held
+      FROM "JobQueue" q
+      WHERE q.type = ${JobQueueType.ImageScan}::"JobQueueType"
+        AND q."entityType" = ${EntityType.Image}::"EntityType"
+        AND q.data IS NULL
+    )
+    SELECT p."entityId", w."rescanWaiting"
+    FROM (SELECT count(*)::int AS "rescanWaiting" FROM queued WHERE held) w
+    LEFT JOIN LATERAL (
+      SELECT "entityId" FROM queued WHERE NOT held ORDER BY "createdAt" LIMIT ${maxPerRun}
+    ) p ON TRUE
+  `;
+  const rescanWaiting = pulled[0]?.rescanWaiting ?? 0;
+  const jobQueue = pulled.flatMap(({ entityId }) => (entityId === null ? [] : [{ entityId }]));
+  imageIngestCronCounter.inc({ bucket: 'rescanWaiting' }, rescanWaiting);
 
   if (!jobQueue.length) {
     imageIngestCronQueueDepth.set(0);
     console.log('No images in queue');
+    // Logged here too, or it vanishes when only held rows remain.
+    if (rescanWaiting > 0)
+      logToAxiom(
+        { name: 'image-ingestion', type: 'job-summary', sent: 0, rescanWaiting },
+        'webhooks'
+      );
     await recheckParkedScans();
-    return { processed: 0 };
+    return { processed: 0, rescanWaiting };
   }
 
   imageIngestCronQueueDepth.set(jobQueue.length);
@@ -644,6 +669,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
       agedOutPending: agedOutPendingIds.length,
       submitInFlight: submitInFlightCount,
       waitingForRetry: waitingForRetryIds.size,
+      rescanWaiting,
       staleRemoved: staleIds.length,
       failedSends,
       sendable,
@@ -679,6 +705,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
     agedOutPending: agedOutPendingIds.length,
     submitInFlight: submitInFlightCount,
     waitingForRetry: waitingForRetryIds.size,
+    rescanWaiting,
     staleRemoved: staleIds.length,
     failedSends,
     sendable,

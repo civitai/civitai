@@ -663,6 +663,9 @@ export const serverSchema = z
     TEXT_MODERATION_CALLBACK: z.string().optional(),
     TEXT_SCAN_CALLBACK: z.string().optional(),
     IMAGE_SCANNING_RETRY_DELAY: z.coerce.number().default(5),
+    // Hours the `ingest-images` cron waits before it sends a Rescan again while the scan it sent is
+    // still running (no result yet); after that the attempt counts as lost. 0 turns the wait off.
+    IMAGE_RESCAN_RESEND_HOURS: z.coerce.number().min(0).default(12),
     // Age-out threshold (minutes) for never-returning image scans. A scan verdict
     // arrives via the fire-and-forget /image-scan-result webhook; a fraction never
     // call back (dropped callback, or a stuck/unassigned workflow), and neither
