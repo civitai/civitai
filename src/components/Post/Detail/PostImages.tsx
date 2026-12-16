@@ -111,7 +111,7 @@ export function PostImages({
       maxInitialImages;
   const _items = showMore || linkedPastFold ? items : items.slice(0, maxInitialImages);
   // The post's first image heads the page and is usually its largest paint, so it alone loads at
-  // once and at high priority (see EdgeImage's `priority`); a text block above it does not move it.
+  // once and at high priority (see EdgeMedia's `priority`); a text block above it does not move it.
   const firstImageId = items.find((item) => item.type === 'image')?.image.id;
 
   return (

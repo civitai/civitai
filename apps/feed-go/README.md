@@ -124,8 +124,7 @@ fallback; DESIGN.md §14.13), a tRPC batch of several batch-served procedures (`
 served when every call in it is, else handed back whole (`batch-partial`), `FEED_GO_SERVE_TRPC_BATCH`
 (default off: `trpc-batch-off`; DESIGN.md §38), and the tRPC routes'
 answer to a request the app certainly refuses, `FEED_GO_TRPC_ANSWER_MALFORMED` (the app's status and
-code, this service's message; a malformed envelope 400, as the app, but for a primitive `json`, which the
-app answers 500 (measured); DESIGN.md §6.3.1).
+code, this service's message; a malformed envelope 400, as the app; DESIGN.md §6.3.1).
 `FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED` (default off) hands back, on every tRPC route, an input whose
 nested superjson `undefined` annotation lies over a value that is not null (the `input-envelope`
 fallback); off, a nested annotation is not applied and the value is read as it is

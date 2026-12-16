@@ -112,7 +112,7 @@ describe('the post card on any image', () => {
     const links = tiles();
     expect(links).toHaveLength(5);
     expect(links[4].textContent).toBe('+2');
-    expect(document.body.textContent).toContain('7 images');
+    expect(document.body.textContent).toContain('7 items');
     // The viewed image is never one of its own siblings.
     expect(links.slice(0, 4).map((link) => link.getAttribute('href'))).toEqual([
       '/images/101',
@@ -184,11 +184,21 @@ describe('the post card on any image', () => {
     expect(tiles()[0]?.textContent ?? '').not.toMatch(/rated/i);
   });
 
-  test('a full page reads "N+ images"', async () => {
+  test('a full page reads "N+ items"', async () => {
     nextCursor = 'next';
     render();
     await expect.element(card()).toBeVisible();
-    expect(document.body.textContent).toContain('7+ images');
+    expect(document.body.textContent).toContain('7+ items');
+  });
+
+  // A post holds songs and videos too, so the count names neither.
+  test('a post of only this one reads "1 item"', async () => {
+    items = [image(IMAGE_ID)];
+    render();
+    await expect.element(card()).toBeVisible();
+    expect(page.getByRole('link', { name: '1 item →' }).element().getAttribute('href')).toBe(
+      `/posts/${POST_ID}`
+    );
   });
 
   test('a contest post shows its title with no strip and no count', async () => {
@@ -196,6 +206,6 @@ describe('the post card on any image', () => {
     render();
     await expect.element(card()).toBeVisible();
     expect(tiles()).toHaveLength(0);
-    expect(document.body.textContent).not.toContain('images');
+    expect(document.body.textContent).not.toContain('items');
   });
 });
