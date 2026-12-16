@@ -23,8 +23,8 @@ const SCAN_REASON_COPY: Record<
   { title: string; body: string; tip?: string }
 > = {
   'upload-missing': {
-    title: "This upload didn't finish",
-    body: 'The file never reached our servers, so there is nothing to scan. Delete it from its post and upload it again.',
+    title: "We couldn't load this file",
+    body: "It probably didn't finish uploading, so there's nothing to scan. Open its post to delete it, then upload it again.",
   },
   unreadable: {
     title: "We couldn't read this file",
@@ -146,7 +146,8 @@ export function ScanFailedBadge({
                 component={NextLink}
                 href={`/posts/${image.postId}/edit`}
                 size="compact-sm"
-                variant="default"
+                // The only action when there is nothing to rescan.
+                variant={reason === 'upload-missing' ? 'filled' : 'default'}
               >
                 Open post
               </Button>

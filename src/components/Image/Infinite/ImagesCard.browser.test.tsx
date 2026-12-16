@@ -56,7 +56,12 @@ vi.mock('~/components/Storyline/StorylineBatchProvider', () => ({
 }));
 vi.mock('~/components/Dialog/RoutedDialogLink', async (importOriginal) => ({
   ...(await importOriginal<typeof RoutedDialogLinkModule>()),
-  RoutedDialogLink: ({ children }: { children: ReactNode }) => <>{children}</>,
+  // Marks where the card links to the image detail, without opening a dialog.
+  RoutedDialogLink: ({ children, className }: { children: ReactNode; className?: string }) => (
+    <div data-detail-link className={className}>
+      {children}
+    </div>
+  ),
   triggerRoutedDialog: () => undefined,
 }));
 vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => {
@@ -590,12 +595,14 @@ describe('an upload whose scan failed', () => {
       await vi.waitFor(() => expect(uploadFailedChip()).toBeDefined());
 
       expect(card().querySelector('[data-testid="cdn-mock"]')).toBeNull();
-      expect(card().textContent).toContain("Upload didn't finish");
+      expect(card().textContent).toContain("Couldn't load this file");
+      // Its detail view would only show the same broken image.
+      expect(card().querySelector('[data-detail-link]')).toBeNull();
 
       await act(async () => uploadFailedChip()!.click());
 
       await vi.waitFor(() =>
-        expect(document.body.textContent).toContain("This upload didn't finish")
+        expect(document.body.textContent).toContain("We couldn't load this file")
       );
       // It will never scan, so the popover doesn't promise it.
       expect(document.body.textContent).not.toContain('until it scans');
@@ -603,6 +610,11 @@ describe('an upload whose scan failed', () => {
       expect(buttons).not.toContain('Rescan');
       expect(document.body.querySelector('a[href="/posts/55/edit"]')?.textContent).toBe(
         'Open post'
+      );
+      // The only way out, so it is the primary button.
+      expect(document.body.querySelector('a[href="/posts/55/edit"]')).toHaveAttribute(
+        'data-variant',
+        'filled'
       );
     });
 
@@ -612,11 +624,16 @@ describe('an upload whose scan failed', () => {
       await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
 
       expect(card().querySelector('[data-testid="cdn-mock"]')).not.toBeNull();
+      expect(card().querySelector('[data-detail-link]')).not.toBeNull();
       await act(async () => scanFailedChip()!.click());
       await vi.waitFor(() =>
         expect([...document.body.querySelectorAll('button')].map((b) => b.textContent)).toContain(
           'Rescan'
         )
+      );
+      expect(document.body.querySelector('a[href="/posts/55/edit"]')).toHaveAttribute(
+        'data-variant',
+        'default'
       );
     });
 
@@ -626,7 +643,7 @@ describe('an upload whose scan failed', () => {
       renderFailed({ type: MediaType.video, scanReason: 'temporary' });
       await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
 
-      expect(card().textContent).not.toContain("Upload didn't finish");
+      expect(card().textContent).not.toContain("Couldn't load this file");
       await act(async () => scanFailedChip()!.click());
       await vi.waitFor(() =>
         expect([...document.body.querySelectorAll('button')].map((b) => b.textContent)).toContain(
@@ -643,7 +660,7 @@ describe('an upload whose scan failed', () => {
       await act(async () => undefined);
 
       expect(card().querySelector('[data-testid="cdn-mock"]')).not.toBeNull();
-      expect(card().textContent).not.toContain("Upload didn't finish");
+      expect(card().textContent).not.toContain("Couldn't load this file");
     });
   });
 

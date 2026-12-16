@@ -189,53 +189,58 @@ function ImagesCardContent({
           {(safe) => (
             <>
               <div className="relative flex-1">
-                <RoutedDialogLink
-                  name="imageDetail"
-                  state={{ imageId: image.id, ...contextProps }}
-                  getState={() => ({
-                    imageId: image.id,
-                    images: getDialogState(image.id, getImages()),
-                    ...contextProps,
-                  })}
-                  className="absolute inset-0"
-                >
-                  {safe && uploadMissing ? (
-                    <WithheldMedia label="Upload didn't finish" />
-                  ) : safe && retractedSrc ? (
-                    <RetractedMedia
-                      src={retractedSrc}
-                      type={image.type}
-                      alt={image.name ?? undefined}
-                      className={clsx(cardClasses.image, { ['opacity-30']: isBlocked })}
-                    />
-                  ) : safe ? (
-                    <EdgeMedia2
-                      metadata={image.metadata}
-                      src={image.url}
-                      thumbnailUrl={image.thumbnailUrl}
-                      className={clsx(cardClasses.image, { ['opacity-30']: isBlocked })}
-                      name={image.name ?? image.id.toString()}
-                      alt={image.name ?? undefined}
-                      skip={getSkipValue(image)}
-                      type={image.type}
-                      wrapperProps={{ className: 'flex-1 h-full' }}
-                      width={Math.max(450, width ?? 0)}
-                      hiDpi={features.hiDpiPreviews}
-                      sourceWidth={image.width}
-                      placeholder="empty"
-                      contain
-                      loading="lazy"
-                      priority={priority}
-                      imageId={image.id}
-                      onError={onCdnError}
-                      mediaRef={mediaRef}
-                      videoProps={{ onError: onCdnError }}
-                      // fadeIn
-                    />
-                  ) : (
-                    <MediaHash {...image} />
-                  )}
-                </RoutedDialogLink>
+                {safe && uploadMissing ? (
+                  // No detail link: its view would only show the same broken image.
+                  <div className="absolute inset-0">
+                    <WithheldMedia label="Couldn't load this file" />
+                  </div>
+                ) : (
+                  <RoutedDialogLink
+                    name="imageDetail"
+                    state={{ imageId: image.id, ...contextProps }}
+                    getState={() => ({
+                      imageId: image.id,
+                      images: getDialogState(image.id, getImages()),
+                      ...contextProps,
+                    })}
+                    className="absolute inset-0"
+                  >
+                    {safe && retractedSrc ? (
+                      <RetractedMedia
+                        src={retractedSrc}
+                        type={image.type}
+                        alt={image.name ?? undefined}
+                        className={clsx(cardClasses.image, { ['opacity-30']: isBlocked })}
+                      />
+                    ) : safe ? (
+                      <EdgeMedia2
+                        metadata={image.metadata}
+                        src={image.url}
+                        thumbnailUrl={image.thumbnailUrl}
+                        className={clsx(cardClasses.image, { ['opacity-30']: isBlocked })}
+                        name={image.name ?? image.id.toString()}
+                        alt={image.name ?? undefined}
+                        skip={getSkipValue(image)}
+                        type={image.type}
+                        wrapperProps={{ className: 'flex-1 h-full' }}
+                        width={Math.max(450, width ?? 0)}
+                        hiDpi={features.hiDpiPreviews}
+                        sourceWidth={image.width}
+                        placeholder="empty"
+                        contain
+                        loading="lazy"
+                        priority={priority}
+                        imageId={image.id}
+                        onError={onCdnError}
+                        mediaRef={mediaRef}
+                        videoProps={{ onError: onCdnError }}
+                        // fadeIn
+                      />
+                    ) : (
+                      <MediaHash {...image} />
+                    )}
+                  </RoutedDialogLink>
+                )}
                 {safe && features.stickerPlacement && (
                   <CardStickerOverlay
                     imageId={image.id}
