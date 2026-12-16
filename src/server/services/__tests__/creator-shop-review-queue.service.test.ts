@@ -283,6 +283,22 @@ describe('review queue search', () => {
     ]);
   });
 
+  it('finds an item by its description, cosmetic name or a tag', async () => {
+    await getCreatorShopReviewQueue(getReviewQueueSchema.parse({ query: 'Halloween' }));
+    const { where } = findManyArg();
+    expect(where.AND).toEqual([
+      expect.objectContaining({
+        OR: expect.arrayContaining([
+          { description: { contains: 'Halloween', mode: 'insensitive' } },
+          { cosmetic: { name: { contains: 'Halloween', mode: 'insensitive' } } },
+          { eventTags: { has: 'halloween' } },
+        ]),
+      }),
+    ]);
+    // Each row shows its tags, and the tag filter chips read them.
+    expect((findManyArg() as { select?: { eventTags?: boolean } }).select?.eventTags).toBe(true);
+  });
+
   it('narrows every arm to the creator for an @ search', async () => {
     await getCreatorShopReviewQueue(getReviewQueueSchema.parse({ query: '@ann' }));
     const arms = (findManyArg().where.OR ?? []) as Record<string, unknown>[];
