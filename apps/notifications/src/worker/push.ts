@@ -125,7 +125,7 @@ async function renderPayloads(
     const res = await fetch(
       // encodeURIComponent, not raw: a token containing `&`, `#`, `+` or `%` would otherwise be
       // truncated or mangled into a value the endpoint rejects, and the only symptom is push
-      // silently never rendering (renderPayload returns null on !ok).
+      // silently never rendering (renderPayloads returns null for the whole batch on !ok).
       `${mainAppUrl}/api/internal/notifications/render-push?token=${encodeURIComponent(
         mainAppWebhookToken
       )}`,
