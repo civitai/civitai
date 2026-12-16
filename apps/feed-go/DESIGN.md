@@ -1708,14 +1708,15 @@ replayed; `FEED_GO_SERVE_PARITY_V1_IMAGES` still builds an upstream no replay us
   them). A request with an API credential is never replayed (`skipped_credential`): Node would
   resolve the key's own viewer and scopes again. The credential is read as loosely as any route reads
   it (`parityCredential`): any `Authorization` line, an empty one included, or any non-empty `token`
-  query value. The exception (`parityReplaysCredential`) is the list's answered keys (§16.12),
-  replayed with its credential to the Node app a hand-back reaches; its images-route (§13.8.1) and
-  `[id]` (§16.10) classes stay in the code, unreached, as those routes are not replayed. A model route's replay also drops `If-None-Match` and `If-Modified-Since`: Node would answer
+  query value. The exceptions are the model-versions route's signed key replays (`ServeParity.keyReplay`) and,
+  historically, the list's answered keys (§16.12, `parityReplaysCredential`); the list's, images-route
+  (§13.8.1) and `[id]` (§16.10) classes stay in the code, unreached, as none of those routes is
+  replayed now (their Node implementations are deleted, §20.5, §20.6). A model route's replay also drops `If-None-Match` and `If-Modified-Since`: Node would answer
   a 304 without a body, and Go's answer (a 200 or a 304) was computed over the whole body.
 - **Marked.** The replay carries `X-Feed-Go-Parity-Replay: 1` (`ParityReplayHeader`). The Node app
   (`src/server/trpc/feed-go-parity-replay.ts`) then does not shadow-sample it (it would be posted
-  back here as a second comparison of the same request; the REST sampler, `beginRest`, skips it for
-  the model routes and site search as the tRPC one does), writes it as superjson, never devalue,
+  back here as a second comparison of the same request; the Node app has no REST sampler any more:
+  it went with the last REST sample's Node implementation, the model list, §20.6), writes it as superjson, never devalue,
   and leaves it out of its per-procedure metrics (`civitai_app_trpc_procedure_duration_seconds`,
   the call-traffic and caller counters, `src/server/trpc.ts`): after a procedure moves to Go the
   replays would otherwise be a large share of what reads as Node's calls and latency there. Its
@@ -6118,7 +6119,8 @@ served search is replayed to the Node app at `FEED_GO_SEARCH_FALLBACK_URL` (`Ser
 POST, the same path and body (the buffered copy the compute read), and the request's headers (the
 session cookie, `host`, `cf-connecting-ip`, `cf-ipcountry`, `cf-region-code`, `content-type`: what the
 viewer, the host's cap and the rate-limit bucket depend on), with `X-Feed-Go-Parity-Replay` so Node's
-sampler does not post it back (`beginRest`). A served search never carries an API credential (it is
+sampler would not post it back (historical: site search is no longer replayed, §20.3, and the Node
+app's REST sampler is gone, §20.6). A served search never carries an API credential (it is
 handed back, `bearer-token`), so `skipped_credential` does not occur in practice.
 
 - **What is compared: the two answers, not the call.** Node's response has no `upstream`; the replay

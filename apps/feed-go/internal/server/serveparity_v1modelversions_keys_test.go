@@ -166,8 +166,9 @@ func TestServeParityV1ModelVersionsKeyReplay(t *testing.T) {
 	}
 }
 
-// Another endpoint's key answers are not signed by the model-versions switch (the list keeps its own,
-// unsigned, replay; site search none). Invariant guard for the scope of the switch.
+// Another endpoint's key answers are not signed by the model-versions switch (the list, `[id]`, the
+// images route and site search are not replayed at all: their Node implementations are deleted).
+// Invariant guard for the scope of the switch.
 func TestKeyReplayIsModelVersionsOnly(t *testing.T) {
 	p := &ServeParity{V1ModelVersionsKeys: true, KeyReplaySecret: replaySecret}
 	r := v1Request("/api/v1/models?limit=1", map[string]string{"Authorization": "Bearer k"})

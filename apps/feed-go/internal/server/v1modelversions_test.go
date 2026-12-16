@@ -222,8 +222,8 @@ func TestServeParityEndpointRates(t *testing.T) {
 		{"global only", 0.6, nil, EndpointV1ModelVersions, true},
 		{"global below the draw", 0.4, nil, EndpointV1ModelVersions, false},
 		{"own rate above, global off", 0, map[string]float64{EndpointV1ModelVersions: 0.6}, EndpointV1ModelVersions, true},
-		{"own rate below, global above", 0.6, map[string]float64{EndpointV1Models: 0.4}, EndpointV1Models, false},
-		{"own rate 0 turns it off", 1, map[string]float64{EndpointV1Models: 0}, EndpointV1Models, false},
+		{"own rate below, global above", 0.6, map[string]float64{EndpointV1ModelVersions: 0.4}, EndpointV1ModelVersions, false},
+		{"own rate 0 turns it off", 1, map[string]float64{EndpointV1ModelVersions: 0}, EndpointV1ModelVersions, false},
 		{"another endpoint's rate", 0.4, map[string]float64{EndpointV1Models: 1}, EndpointV1ModelVersions, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

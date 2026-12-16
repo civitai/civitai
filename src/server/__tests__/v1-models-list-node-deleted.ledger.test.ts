@@ -16,9 +16,12 @@ import { describe, expect, it } from 'vitest';
  *    this file).
  * 2. Every cache key the deleted handler wrote or refilled (through the shared code it called), and
  *    that the Go service reads on this route, still has a writer: the same shared code reached from a
- *    surviving route, or a scheduled job. Each key's writers are pinned as an exact ledger: the
- *    surviving writer sites, and the set of non-test files reaching the write, which fails when a
- *    writer is added or removed.
+ *    surviving route, or a scheduled job. Each row pins its surviving writer sites, and an exact set
+ *    of the non-test files that reach the write the row names, which fails when one is added or
+ *    removed. For the model-data row that set is the miss-fill call set (`getModelsWithVersions` /
+ *    `runModelSearch` calls) only: those keys have other writers (a cache `refresh`, a bust) that
+ *    the deleted handler never reached and this ledger does not pin. For the rule-set row it is
+ *    every writer: the key, its write function, the job and the old per-request publisher.
  */
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
@@ -164,9 +167,10 @@ type CacheRow = {
   /** Where the entries are written once this change is in, each one a surviving path. */
   writers: Site[];
   /**
-   * What reaching the write looks like in a source line. Every non-test source file with such a line
-   * (outside the Go service) must be one of `writers`' files, and every one of those files must have
-   * one: the ledger is the whole set, so a new writer or a lost one fails it.
+   * What reaching the row's write looks like in a source line. Every non-test source file with such a
+   * line (outside the Go service) must be one of `writers`' files, and every one of those files must
+   * have one, so a new file reaching it or a lost one fails. It is exactly as wide as this pattern:
+   * the model-data row's is the miss-fill call set, not every writer of those keys.
    */
   reach: RegExp;
 };
@@ -174,15 +178,18 @@ type CacheRow = {
 /**
  * The cache keys whose writer this deletion changes: the deleted handler wrote or refilled each one
  * (through shared code it called), and the Go service reads each one on this route. The handler is no
- * longer one of their writers. Pinned: each surviving writer is still defined and still reached, and
- * the writers are exactly these. (`[id]`'s sites went with its own deletion, before this one.)
+ * longer one of their writers. Pinned: each surviving writer site is still defined and still reached,
+ * and the files reaching the row's write (`reach`) are exactly these: the miss-fill call set for the
+ * model-data row, every writer for the rule-set row. (`[id]`'s sites went with its own deletion,
+ * before this one.)
  */
 const CACHE_WRITERS: CacheRow[] = [
   {
     // getModelsWithVersions (over getModelsRaw) fills these per model, version, tag or user on a miss.
     // runModelSearch is its one caller in the app, and the two block catalogs are runModelSearch's
     // callers; the Go service also computes each miss itself and writes back the ones
-    // FEED_GO_CACHE_WRITEBACK lists.
+    // FEED_GO_CACHE_WRITEBACK lists. Pinned here: the miss-fill call set only. Other writers of these
+    // keys (e.g. dataForModelsCache.refresh, the cache busts) are not the handler's and are not pinned.
     key:
       'packed:caches:data-for-model-2:<modelId>, packed:caches:model-tags:<modelId>, ' +
       'packed:caches:basic-tags:<tagId>, packed:caches:files-for-model-version-2:<versionId>, ' +
@@ -281,11 +288,12 @@ describe('the keys whose writer the deletion changes keep a writer', () => {
     expect(read(site.file), site.file).toMatch(site.pattern);
   });
 
-  // The relationship, not one side of it: the files that reach each write are exactly the row's
-  // writer files. A writer added anywhere (a route calling runModelSearch, a handler publishing the
-  // rule set again) or lost (a block catalog dropping its search) changes the left side and fails.
+  // The relationship, not one side of it: the files that reach each row's write (`reach`) are exactly
+  // the row's writer files. A caller added anywhere (a route calling runModelSearch, a handler
+  // publishing the rule set again) or lost (a block catalog dropping its search) fails. For the
+  // model-data row this is the miss-fill call set, not every writer of those keys.
   it.each(CACHE_WRITERS.map((row) => [row.key, row] as const))(
-    '%s: the writer ledger is exactly the files that reach the write',
+    '%s: the files reaching the row write are exactly its writer files',
     (_key, row) => {
       const declared = [...new Set(row.writers.map((site) => site.file))].sort();
       expect(reachingFiles(scanned, row.reach)).toEqual(declared);
