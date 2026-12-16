@@ -2,13 +2,7 @@ import dynamic from 'next/dynamic';
 import { imageStatsToReactionMetrics } from '~/components/Reaction/image-reaction-metrics';
 import { Alert, Anchor, Badge, Loader, Text, ThemeIcon } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
-import {
-  IconAlertTriangle,
-  IconBrush,
-  IconClock2,
-  IconInfoCircle,
-  IconPhotoOff,
-} from '@tabler/icons-react';
+import { IconAlertTriangle, IconBrush, IconClock2, IconInfoCircle } from '@tabler/icons-react';
 import { useCallback, useMemo, memo } from 'react';
 import cardClasses from '~/components/Cards/Cards.module.css';
 import HoverActionButton from '~/components/Cards/components/HoverActionButton';
@@ -16,6 +10,7 @@ import { RoutedDialogLink, triggerRoutedDialog } from '~/components/Dialog/Route
 import { DurationBadge } from '~/components/DurationBadge/DurationBadge';
 import { JudgeScoreBadge } from '~/components/Image/JudgeScoreBadge/JudgeScoreBadge';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
+import { WithheldMedia } from '~/components/EdgeMedia/WithheldMedia';
 import { getSkipValue } from '~/components/EdgeMedia/EdgeMedia.util';
 import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
 import { OnsiteIndicator } from '~/components/Image/Indicators/OnsiteIndicator';
@@ -133,10 +128,11 @@ function ImagesCardContent({
     onCdnError,
     mediaRef,
   } = useRetractedMedia(image, features.modRetractedMedia ? currentUser : null, {
-    watchCdn: ownScanFailure,
+    watchCdn: ownScanFailure && image.type === MediaType.image,
   });
-  // The owner's failed upload whose file the CDN doesn't have: it never reached storage.
-  const uploadMissing = ownScanFailure && cdnFailed;
+  // An image the CDN can't serve never reached storage; a video that fails is usually a timeout
+  // or a refusal, with its file still stored.
+  const uploadMissing = ownScanFailure && image.type === MediaType.image && cdnFailed;
 
   const tags = useMemo(() => {
     if (!image.tags) return undefined;
@@ -204,12 +200,7 @@ function ImagesCardContent({
                   className="absolute inset-0"
                 >
                   {safe && uploadMissing ? (
-                    <div className="text-dimmed flex size-full flex-col items-center justify-center gap-2 bg-gray-1 dark:bg-dark-6">
-                      <IconPhotoOff size={32} stroke={1.5} />
-                      <Text size="sm" c="dimmed">
-                        Upload didn&apos;t finish
-                      </Text>
-                    </div>
+                    <WithheldMedia label="Upload didn't finish" />
                   ) : safe && retractedSrc ? (
                     <RetractedMedia
                       src={retractedSrc}

@@ -4253,7 +4253,7 @@ export async function rescanOwnImage({
   onlyIngestion?: ImageIngestionStatus;
   refusedMessage: string;
   name: string;
-  /** Refuses with `message` an image whose file `absentImages` confirms gone: a scan of it can only fail again. */
+  /** A scan of an image whose file is confirmed gone can only fail again, so refuse it up front. */
   refuseAbsent?: {
     message: string;
     absentImages: (images: { id: number; url: string }[]) => Promise<Set<number>>;

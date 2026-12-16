@@ -32,7 +32,8 @@ export function retractedMediaUrl(
  * `mediaRef` catches an image that failed before hydration attached `onCdnError`, since that
  * error event is never replayed.
  * The failure is kept per id, so a tile reused for another image starts on the CDN again.
- * `watchCdn` listens for a CDN failure with no route to fall back on; `cdnFailed` reports it.
+ * `watchCdn` attaches the CDN error listeners even when there is no retracted-media fallback;
+ * `cdnFailed` reports the failure.
  */
 export function useRetractedMedia(
   image: RetractableImage,

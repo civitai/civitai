@@ -620,6 +620,22 @@ describe('an upload whose scan failed', () => {
       );
     });
 
+    // A video that fails to load is usually a timeout or a refusal, its file still stored.
+    // Kills: reading any load error as a missing file.
+    test('keeps Rescan on a video whose load fails', async () => {
+      cdn.refuses = true;
+      renderFailed({ type: MediaType.video, scanReason: 'temporary' });
+      await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
+
+      expect(card().textContent).not.toContain("Upload didn't finish");
+      await act(async () => scanFailedChip()!.click());
+      await vi.waitFor(() =>
+        expect([...document.body.querySelectorAll('button')].map((b) => b.textContent)).toContain(
+          'Rescan'
+        )
+      );
+    });
+
     // Kills: hiding someone else's broken image behind the owner's placeholder.
     test("leaves another viewer's card as it was", async () => {
       cdn.refuses = true;
