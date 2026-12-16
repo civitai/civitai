@@ -51,10 +51,10 @@ import { describe, expect, it } from 'vitest';
 const REPO_ROOT = path.resolve(__dirname, '../../../..');
 
 /**
- * The modules in THIS change's scope — five of the seven `.label` modules handed to a
- * Mantine `Chip`. NOT an inventory: `ImageGeneration/GenerationForm/ResourceSelectFilters`
- * and `PurchasableRewards/PurchasableRewardsModeratorFiltersDropdown` are deliberately not
- * listed, so a checked chip there still renders as a filled pill.
+ * Four of the `.label` modules handed to a Mantine `Chip`. NOT an inventory:
+ * `ImageGeneration/GenerationForm/ResourceSelectFilters` and
+ * `PurchasableRewards/PurchasableRewardsModeratorFiltersDropdown` are deliberately not listed,
+ * so a checked chip there still renders as a filled pill.
  *
  * They are the AFTER-STATE OF A HALF-FIX, not untouched copies: both already name
  * `--mantine-primary-color-filled` correctly, so their border draws — and is then hidden by
