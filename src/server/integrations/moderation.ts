@@ -169,19 +169,25 @@ async function moderatePrompt(
             signal,
           });
         // The first attempt gets half the deadline, so a stalled request leaves room for one resend
-        // inside the same budget. The median call answers in ~0.2 s, far inside the half.
+        // inside the same budget.
         const firstAttempt =
           withFetchTimeout(firstAttemptTimeoutMs(env.EXTERNAL_MODERATION_TIMEOUT_MS), deadline) ??
           deadline;
+        // A 2xx body is read inside the attempt, because its signal also governs the body read: a
+        // body that stalls past the first attempt's half is a timeout of that attempt like any other.
+        const readOk = async (r: Response) => (r.ok ? await r.json() : undefined);
         let res: Response;
+        let payload: { results: unknown[] } | undefined;
         try {
           res = await send(firstAttempt);
+          payload = await readOk(res);
         } catch (e) {
           // Only the first attempt's own timer earns a resend: not the shared deadline, a fetch
           // failure, or any other error.
           if (deadline.aborted || !firstAttempt.aborted || !isAbortDeadlineError(e)) throw e;
           retried = 'timeout';
           res = await send(deadline);
+          payload = await readOk(res);
         }
         // A provider 5xx is usually transient; 4xx and fetch failures are not retried. At most one
         // resend per call, whichever reason earned it.
@@ -191,8 +197,9 @@ async function moderatePrompt(
           // Cut short by the deadline, after which the resend rejects on the aborted signal.
           await abortableSleep(backoffDelay(0, { baseMs: 100, jitterMs: 200 }), deadline);
           res = await send(deadline);
+          payload = await readOk(res);
         }
-        if (!res.ok) {
+        if (!res.ok || !payload) {
           let message = `External moderation failed: ${res.status} ${res.statusText}`;
           try {
             const body = await res.text();
@@ -201,7 +208,7 @@ async function moderatePrompt(
           throw new Error(message);
         }
 
-        const { results } = await res.json();
+        const { results } = payload;
         const { flagged, categories } = deriveModerationVerdict(
           results[0],
           env.EXTERNAL_MODERATION_THRESHOLD,

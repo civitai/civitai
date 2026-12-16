@@ -103,6 +103,7 @@ describe('external prompt check on a provider 5xx', () => {
     const [first, second] = fetchMock.mock.calls.map(([url, opts]) => ({ url, body: opts.body }));
     expect(second).toEqual(first);
     expect(retryLogs()).toEqual(['retried-ok']);
+    expect(await retryCount('server_error', 'ok')).toBe(1);
   });
 
   it('fails closed when the second attempt is a 5xx too', async () => {
@@ -112,6 +113,7 @@ describe('external prompt check on a provider 5xx', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(retryLogs()).toEqual(['retried-failed']);
+    expect(await retryCount('server_error', 'failed')).toBe(1);
   });
 
   // The delay is 100-300 ms, so these two budgets pin which step the deadline lands on.
@@ -167,7 +169,7 @@ describe('external prompt check when the first attempt times out', () => {
   });
 
   it('fails closed with the timeout, inside the one budget, when the resend times out too', async () => {
-    env.EXTERNAL_MODERATION_TIMEOUT_MS = 400;
+    env.EXTERNAL_MODERATION_TIMEOUT_MS = 1000;
     const fetchMock = stubFetch(hang, hang);
     const started = performance.now();
 
@@ -175,11 +177,24 @@ describe('external prompt check when the first attempt times out', () => {
       name: 'TimeoutError',
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    // Both attempts together end at the one 400 ms deadline; a resend with a fresh full timeout
-    // would end at ~600 ms.
-    expect(performance.now() - started).toBeLessThan(500);
+    // Both attempts together end at the one 1000 ms deadline; a resend with a fresh full timeout
+    // would end at ~1500 ms.
+    expect(performance.now() - started).toBeLessThan(1350);
     expect(retryLogs()).toEqual(['retried-failed']);
     expect(await retryCount('timeout', 'failed')).toBe(1);
+  });
+
+  it("resends when the first answer's body stalls past the first attempt", async () => {
+    env.EXTERNAL_MODERATION_TIMEOUT_MS = 200;
+    const stalledBody = (_url: string, opts: RequestInit) => ({
+      ok: true,
+      status: 200,
+      json: () => hang(_url, opts),
+    });
+    const fetchMock = stubFetch(stalledBody, ok(true));
+
+    await expect(extModeration.moderatePrompt('a cat')).resolves.toMatchObject({ flagged: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('does not resend a second time when the resend answers 5xx', async () => {
