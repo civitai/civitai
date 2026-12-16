@@ -36,6 +36,7 @@ const MUTED = 3;
 const PARTICIPATION_BANNED = 4;
 const EXCLUDED_FROM_EVENTS = 5;
 const DELETED = 6;
+const MEMORIALIZED = 7;
 const STARTERS = [101, 102];
 const NOT_A_STARTER = 201;
 // Starter-flagged but not an ornament, so it could never hang on a tree.
@@ -57,7 +58,7 @@ beforeEach(async () => {
     (h.prisma.$queryRaw as (...a: unknown[]) => unknown)(...args)) as never);
   await h.pg.exec(`TRUNCATE "User", "Cosmetic", "UserCosmetic"`);
   await h.pg.exec(
-    `INSERT INTO "User" (id) VALUES (${PLAYER}), (${BANNED}), (${MUTED}), (${PARTICIPATION_BANNED}), (${EXCLUDED_FROM_EVENTS}), (${DELETED})`
+    `INSERT INTO "User" (id) VALUES (${PLAYER}), (${BANNED}), (${MUTED}), (${PARTICIPATION_BANNED}), (${EXCLUDED_FROM_EVENTS}), (${DELETED}), (${MEMORIALIZED})`
   );
   await h.pg.query(`UPDATE "User" SET meta = $2 WHERE id = $1`, [
     PARTICIPATION_BANNED,
@@ -70,6 +71,10 @@ beforeEach(async () => {
   await h.pg.exec(`UPDATE "User" SET "bannedAt" = now() WHERE id = ${BANNED}`);
   await h.pg.exec(`UPDATE "User" SET muted = true WHERE id = ${MUTED}`);
   await h.pg.exec(`UPDATE "User" SET "deletedAt" = now() WHERE id = ${DELETED}`);
+  await h.pg.query(`UPDATE "User" SET flags = $2 WHERE id = $1`, [
+    MEMORIALIZED,
+    UserFlag.Memorialized | UserFlag.ExcludeFromEventPoints,
+  ]);
   for (const id of STARTERS)
     await h.pg.query(`INSERT INTO "Cosmetic" (id, data) VALUES ($1, $2)`, [
       id,
@@ -137,6 +142,7 @@ describe('claimTreeFarmStarter', () => {
     ['muted', MUTED],
     ['participation-banned', PARTICIPATION_BANNED],
     ['deleted', DELETED],
+    ['memorialized', MEMORIALIZED],
   ])('refuses a user who is %s', async (_, userId) => {
     await expect(claimTreeFarmStarter({ userId, cosmeticId: STARTERS[0] })).rejects.toThrow(
       /can't pick/
@@ -155,6 +161,7 @@ describe('canHangTreeFarm', () => {
     ['banned', BANNED, false],
     ['participation-banned', PARTICIPATION_BANNED, false],
     ['deleted', DELETED, false],
+    ['memorialized', MEMORIALIZED, false],
     ['missing', 999, false],
   ])('says an account %s can hang: %s', async (_, userId, expected) => {
     expect(await canHangTreeFarm(userId)).toBe(expected);

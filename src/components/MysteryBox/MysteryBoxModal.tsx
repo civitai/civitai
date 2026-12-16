@@ -547,6 +547,11 @@ function OpenStage({
   const { collected, total } = collectedCount(view);
   const shelfPrice = reward ? shelfPrices[reward.cosmeticId] : undefined;
   const actions = boxActions(view);
+  // The stage covers BoxActions, so its own buy buttons need the notice too.
+  const hangNotice = noun === 'ornament' &&
+    ((actions.canBuy && view.listing) || (actions.canBuyPack && view.packListing)) && (
+      <TreeFarmHangNotice />
+    );
   const revealed = phase === 'revealed';
   const held = view.heldBoxItemIds.length;
   const [buzzType] = useAvailableBuzz();
@@ -617,6 +622,7 @@ function OpenStage({
                 <GridTile key={r.boxItemId} view={view} result={r} color={color} index={i} />
               ))}
             </div>
+            {hangNotice}
             <Group gap="xs" justify="center">
               {actions.canOpen && (
                 <Button
@@ -693,6 +699,7 @@ function OpenStage({
                   : 'Only in the Mystery Box'}
               </Text>
             )}
+            {hangNotice}
             <Group gap="xs" justify="center">
               {onPlace && (
                 <Button onClick={onPlace} data-testid="box-place">

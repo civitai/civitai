@@ -11,12 +11,14 @@ import { UserFlag } from '~/shared/constants/user-flags.constants';
 
 /**
  * Who may hang ornaments, plant or join trees and claim the starter, against the user row aliased
- * `u`: not banned, deleted, participation-banned or muted; with TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED
+ * `u`: not banned, deleted, participation-banned, muted or memorialized (a memorial sets the points
+ * flag but no ban, and Civchan would keep hanging for them); with TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED
  * off, also older than the event or above the score tier. An account excluded from event points
  * still hangs, and its ornaments fill and ship trees; it gets no credit (treeFarmCreditSql).
  */
 export const treeFarmHangerSql = (u: Prisma.Sql = Prisma.raw('u')) =>
-  Prisma.sql`COALESCE((${eventAccountActiveSql(u)} AND ${u}.muted IS NOT TRUE${
+  Prisma.sql`COALESCE((${eventAccountActiveSql(u)} AND ${u}.muted IS NOT TRUE
+    AND (${u}.flags & ${UserFlag.Memorialized}::int) = 0${
     TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED
       ? Prisma.empty
       : Prisma.sql` AND ${eventAccountOldEnoughSql(TREE_FARM_2026_STARTS_AT, u)}`
