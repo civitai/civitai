@@ -2196,8 +2196,7 @@ export const reviewQueueWhere = ({
   const username = searchUsername || usernameFilter;
   const text = query && !query.startsWith('@') ? query : undefined;
 
-  // No status is the review queue's "All", Archived included: a moderator looking for an item
-  // rarely knows whether its creator archived it.
+  // No status is the review queue's "All", Archived included.
   const statusWhere: Prisma.CosmeticShopItemWhereInput = status ? { status } : {};
 
   const AND: Prisma.CosmeticShopItemWhereInput[] = [];
