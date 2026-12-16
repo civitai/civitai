@@ -35,7 +35,6 @@ export function VotableTags({
   onTagsLoaded,
   mediaType,
   variant = 'full',
-  canEdit = false,
   ...props
 }: GalleryTagProps) {
   const currentUser = useCurrentUser();
@@ -125,7 +124,7 @@ export function VotableTags({
         }}
         mediaType={mediaType}
         onEdit={
-          canEdit
+          currentUser
             ? () =>
                 openContentDialog({
                   title: 'Tags',
@@ -219,8 +218,6 @@ type GalleryTagProps = {
   highlightContested?: boolean;
   onTagsLoaded?: (tags: VotableTagModel[]) => void;
   mediaType?: MediaType;
-  /** `line`: one line of tag links, voting in a modal (the image detail sidebar). */
+  /** `line`: one line of tag links, voting in a modal behind "⋯" for any signed-in viewer (the image detail sidebar). */
   variant?: 'line' | 'full';
-  /** `line` only: shows the "⋯" that opens the tag editor (the image's owner and mods). */
-  canEdit?: boolean;
 } & Omit<GroupProps, 'id'>;

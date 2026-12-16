@@ -13,6 +13,7 @@ import {
   alpha,
 } from '@mantine/core';
 import { HoverCard, Menu } from '~/components/MantineOverlays';
+import { overMobileSheetZIndex } from '~/shared/constants/app-layout.constants';
 import { useCallback, useRef } from 'react';
 import type { MediaType, TagType } from '~/shared/utils/prisma/enums';
 import {
@@ -243,8 +244,9 @@ export function VotableTag({
           title={!isVoting ? `Score: ${score}` : undefined}
           style={{ zIndex: 10 }}
         />
+        {/* Above the content dialog (atLeastOverMobileSheet) the sidebar's tag editor opens in. */}
         {!!currentUser && (
-          <Menu withinPortal withArrow>
+          <Menu withinPortal withArrow zIndex={overMobileSheetZIndex + 1}>
             <Menu.Target>
               <LegacyActionIcon size="sm">
                 <IconDotsVertical strokeWidth={2.5} size=".75rem" />

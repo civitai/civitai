@@ -69,15 +69,8 @@ function render(
   );
 }
 
-const line = ({ canEdit = false } = {}) => (
-  <VotableTags
-    entityType="image"
-    entityId={IMAGE_ID}
-    nsfwLevel={PG}
-    canAdd
-    variant="line"
-    canEdit={canEdit}
-  />
+const line = () => (
+  <VotableTags entityType="image" entityId={IMAGE_ID} nsfwLevel={PG} canAdd variant="line" />
 );
 
 /** The links a reader can see (computed visibility, not markup), and how many rows they take. */
@@ -167,14 +160,23 @@ describe('the tag line', () => {
     expect(document.body.textContent).not.toContain('restricted');
   });
 
-  test('a signed-in viewer who is not the owner gets the links and no tag vote control', async () => {
+  // Decision (hq:new_image_sidebar_cb9p): any signed-in viewer votes on tags, as on the V1 page.
+  // Community votes are how a wrong tag gets corrected; do not narrow this back to owner and mods.
+  test('a signed-in viewer who is not the owner gets the ⋯ editor; the line itself has no vote arrows', async () => {
     tags = manyTags.slice(0, 3);
     render(line());
     await expect.element(page.getByRole('link', { name: /tag number 1/ })).toBeVisible();
     const sidebar = document.querySelector('[data-testid="sidebar"]')!;
-    expect(editButton().query()).toBeNull();
+    expect(editButton().query(), 'the ⋯ tag editor').not.toBeNull();
     expect(sidebar.querySelectorAll('.tabler-icon-arrow-big-up').length).toBe(0);
     expect(sidebar.querySelectorAll('.tabler-icon-plus').length).toBe(0);
+  });
+
+  test('a signed-out viewer gets the links and no ⋯', async () => {
+    tags = manyTags.slice(0, 3);
+    render(line(), { viewer: null });
+    await expect.element(page.getByRole('link', { name: /tag number 1/ })).toBeVisible();
+    expect(editButton().query()).toBeNull();
   });
 
   // A rating vote, not a tag vote: the spec (v8, Task 2) keeps its click.
@@ -187,7 +189,7 @@ describe('the tag line', () => {
   });
 });
 
-describe('the editor behind ⋯ (owner and mods)', () => {
+describe('the editor behind ⋯ (any signed-in viewer)', () => {
   const modal = () => page.getByRole('dialog', { name: 'Tags' });
   const modalChip = (name: string) =>
     [...document.querySelectorAll<HTMLElement>('[role="dialog"] a')]
@@ -199,9 +201,9 @@ describe('the editor behind ⋯ (owner and mods)', () => {
     );
   const settleDebounce = () => new Promise((resolve) => setTimeout(resolve, 600));
 
-  test('the owner upvotes, downvotes and un-votes; each reaches the server', async () => {
+  test('a viewer upvotes, downvotes and un-votes; each reaches the server', async () => {
     tags = manyTags.slice(0, 3);
-    render(line({ canEdit: true }));
+    render(line());
     await editButton().click();
     await expect.element(modal()).toBeVisible();
 
@@ -224,9 +226,9 @@ describe('the editor behind ⋯ (owner and mods)', () => {
     ]);
   });
 
-  test('the owner adds a tag', async () => {
+  test('a viewer adds a tag', async () => {
     tags = manyTags.slice(0, 3);
-    render(line({ canEdit: true }));
+    render(line());
     await editButton().click();
     await expect.element(modal()).toBeVisible();
     expect(modalAdders()).toHaveLength(1);
@@ -240,9 +242,25 @@ describe('the editor behind ⋯ (owner and mods)', () => {
       .toEqual([{ tags: ['castle'], vote: 1, type: 'image', id: IMAGE_ID }]);
   });
 
+  test("a tag's hide menu opens above the dialog and takes the click", async () => {
+    tags = manyTags.slice(0, 3);
+    render(line());
+    await editButton().click();
+    await expect.element(modal()).toBeVisible();
+    const dots = modalChip('tag number 1').querySelector('.tabler-icon-dots-vertical')!;
+    (dots.closest('button') as HTMLElement).click();
+    const item = page.getByRole('menuitem', { name: /Hide content with this tag/ });
+    await expect.element(item).toBeVisible();
+
+    const rect = item.element().getBoundingClientRect();
+    const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    // Behind the dialog, the topmost element here is the dialog's own layer, not the item.
+    expect(top?.closest('[role="menuitem"]'), `topmost is ${top?.className}`).toBe(item.element());
+  });
+
   test('a moderator adds a moderation tag', async () => {
     tags = manyTags.slice(0, 3);
-    render(line({ canEdit: true }), { viewer: moderator });
+    render(line(), { viewer: moderator });
     await editButton().click();
     await expect.element(modal()).toBeVisible();
     // The moderation adder is the second add control, beside today's.
