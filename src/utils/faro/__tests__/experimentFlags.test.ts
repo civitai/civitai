@@ -273,6 +273,17 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_models_landing_seed).toBe('false');
   });
 
+  it('carries the /models shelves cohort the seed depends on, independently of the seed flag', () => {
+    // Seeding needs modelsLanding as well as modelsLandingSeed; the shelves marker lets the A/B
+    // drop seed-flag-on sessions that never get shelves.
+    const seedOnly = buildRumExperimentAttributes({ modelsLandingSeed: true, modelsLanding: false });
+    expect(seedOnly.exp_models_landing_seed).toBe('true');
+    expect(seedOnly.exp_models_landing).toBe('false');
+    const shelvesOnly = buildRumExperimentAttributes({ modelsLanding: true });
+    expect(shelvesOnly.exp_models_landing).toBe('true');
+    expect(shelvesOnly.exp_models_landing_seed).toBe('false');
+  });
+
   it('treats a missing flag as off ("false"), never undefined/absent', () => {
     const attrs = buildRumExperimentAttributes({});
     expect(attrs.exp_gen_tab_defer_view).toBe('false');
