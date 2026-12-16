@@ -43,6 +43,9 @@ const COLLECTION = 77;
 // More than one repair batch (10) of stuck trees, all shipped before the normal one.
 const STUCK = Array.from({ length: 11 }, (_, i) => i + 1);
 const NORMAL = 12;
+// Post ids apart from tree ids, so a query keyed on the wrong one finds nothing.
+const post = (treeId: number) => treeId + 100;
+const STUCK_POSTS = STUCK.map(post);
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 beforeAll(async () => {
@@ -78,12 +81,14 @@ beforeEach(async () => {
 
   await h.pg.exec(`TRUNCATE "EventTree", "Post", "CollectionItem", "JobQueue"`);
   for (const id of [...STUCK, NORMAL]) {
-    await h.pg.query(`INSERT INTO "Post" (id, "userId", metadata) VALUES ($1, 1, '{}')`, [id]);
+    await h.pg.query(`INSERT INTO "Post" (id, "userId", metadata) VALUES ($1, 1, '{}')`, [
+      post(id),
+    ]);
     // Oldest first: every stuck tree shipped before the normal one.
     await h.pg.query(
       `INSERT INTO "EventTree" (id, event, status, "imageId", "postId", "shippedAt")
-       VALUES ($1, $2, 'shipped', $1, $1, now() - make_interval(mins => 60 - $1))`,
-      [id, EVENT]
+       VALUES ($1, $2, 'shipped', $1, $3, now() - make_interval(mins => 60 - $1))`,
+      [id, EVENT, post(id)]
     );
   }
 });
@@ -106,19 +111,21 @@ const tree = async (id: number) =>
   ).rows[0];
 
 const done = { status: 'shipped', stamped: true, published: true, collected: true, kept: false };
+const held = { status: 'shipped', stamped: false, published: false, collected: false, kept: true };
 const expectAll = async (ids: number[], state: Record<string, unknown>) => {
   for (const id of ids) expect({ id, ...(await tree(id)) }).toEqual({ id, ...state });
 };
 
 describe('repairShipped and a tree it cannot publish', () => {
-  it('holds trees whose post a queued delete keeps down, without holding up the tree behind them, and publishes them once it is released', async () => {
+  it('holds trees whose post has a queued delete, without holding up the tree behind them', async () => {
+    // Hidden by a moderator before the delete queued, so the post keeps that reason, not the delete's.
     await h.pg.query(
-      `UPDATE "Post" SET metadata = '{"unpublishedReason":"pending-delete"}' WHERE id = ANY($1)`,
-      [STUCK]
+      `UPDATE "Post" SET metadata = '{"unpublishedReason":"other"}' WHERE id = ANY($1)`,
+      [STUCK_POSTS]
     );
     await h.pg.query(
       `INSERT INTO "JobQueue" SELECT 'Post', id, 'PendingDelete' FROM unnest($1::int[]) id`,
-      [STUCK]
+      [STUCK_POSTS]
     );
 
     // Shipped while its delete was queued: the publish is refused and nothing is stamped.
@@ -126,25 +133,35 @@ describe('repairShipped and a tree it cannot publish', () => {
     await repairShipped();
 
     expect(await tree(NORMAL)).toEqual(done);
-    await expectAll(STUCK, {
-      status: 'shipped',
-      stamped: false,
-      published: false,
-      collected: false,
-      kept: true,
-    });
+    await expectAll(STUCK, held);
+  });
 
-    // An account restore releases the delete: the next runs publish every held tree.
-    await h.pg.query(`DELETE FROM "JobQueue"`);
+  it('holds trees whose post a released delete keeps hidden, without holding up the tree behind them, until the hide is lifted', async () => {
+    // Released with the hide kept (liftKeptHides): the queue row is gone and the delete's stamp stays.
+    await h.pg.query(
+      `UPDATE "Post" SET metadata = '{"unpublishedReason":"pending-delete"}' WHERE id = ANY($1)`,
+      [STUCK_POSTS]
+    );
+
+    await expect(publishTree(STUCK[0])).rejects.toThrow('is held for a delete');
+    await repairShipped();
+
+    expect(await tree(NORMAL)).toEqual(done);
+    await expectAll(STUCK, held);
+
+    // The hide lifted on the first six: only those publish.
+    const [lifted, keptHidden] = [STUCK.slice(0, 6), STUCK.slice(6)];
+    await h.pg.query(`UPDATE "Post" SET metadata = '{}' WHERE id = ANY($1)`, [lifted.map(post)]);
     await repairShipped();
     await repairShipped();
 
-    await expectAll(STUCK, done);
+    await expectAll(lifted, done);
+    await expectAll(keptHidden, held);
   });
 
   it('settles more than a batch of trees whose post is gone, so the next run repairs the tree behind them', async () => {
     // Deleted posts, and (the first three) no post at all.
-    await h.pg.query(`DELETE FROM "Post" WHERE id = ANY($1)`, [STUCK]);
+    await h.pg.query(`DELETE FROM "Post" WHERE id = ANY($1)`, [STUCK_POSTS]);
     await h.pg.query(`UPDATE "EventTree" SET "postId" = NULL WHERE id <= 3`);
     // A post's delete takes its images: the gate fails them. Settled as gone, not failed, so a sponsor
     // who deleted their own post gets no plant refund.
@@ -171,7 +188,7 @@ describe('repairShipped and a tree it cannot publish', () => {
   it('holds taken-down trees, without holding up the tree behind them, and publishes them once the takedown is lifted', async () => {
     await h.pg.query(
       `UPDATE "Post" SET metadata = '{"takedown":{"manual":{"kind":"other"}}}' WHERE id = ANY($1)`,
-      [STUCK]
+      [STUCK_POSTS]
     );
 
     // Shipped while its draft was taken down: the publish is refused and nothing is stamped.
@@ -179,18 +196,12 @@ describe('repairShipped and a tree it cannot publish', () => {
     await repairShipped();
 
     expect(await tree(NORMAL)).toEqual(done);
-    await expectAll(STUCK, {
-      status: 'shipped',
-      stamped: false,
-      published: false,
-      collected: false,
-      kept: true,
-    });
+    await expectAll(STUCK, held);
 
     // Lifting a takedown leaves only the note for the post's owner.
     await h.pg.query(
       `UPDATE "Post" SET metadata = '{"takedownClearedAt":"2026-12-15"}' WHERE id = ANY($1)`,
-      [STUCK]
+      [STUCK_POSTS]
     );
     await repairShipped();
     await repairShipped();

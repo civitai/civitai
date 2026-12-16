@@ -474,9 +474,11 @@ export async function publishTree(treeId: number) {
       async (tx) => {
         await lockTreePublish(tx, treeId);
         const [tree] = await tx.$queryRaw<
-          { postId: number; imageId: number; userId: number | null }[]
+          { postId: number; imageId: number; userId: number | null; deleteHeld: boolean | null }[]
         >`
-        SELECT t."postId", t."imageId", p."userId" FROM "EventTree" t
+        SELECT t."postId", t."imageId", p."userId",
+          p.metadata ->> 'unpublishedReason' = 'pending-delete' AS "deleteHeld"
+        FROM "EventTree" t
         LEFT JOIN "Post" p ON p.id = t."postId"
         WHERE t.id = ${treeId} AND t.status = 'shipped' AND t."shipDoneAt" IS NULL
       `;
@@ -490,6 +492,9 @@ export async function publishTree(treeId: number) {
           await failAtGate(tx, { id: treeId, ...tree, owner: tree.userId }, 'gate at publish');
           return null;
         }
+        // A delete's stamp outlives its queue row when the release keeps the post hidden
+        // (liftKeptHides); the publish guard no longer stops it then, so this does.
+        if (tree.deleteHeld) throw new Error(`Tree post ${tree.postId} is held for a delete`);
         const [written] = await tx.$queryRaw<
           { publishedAt: Date | null; takenDown: boolean; deleteQueued: boolean }[]
         >`
@@ -500,8 +505,8 @@ export async function publishTree(treeId: number) {
         ) AS "deleteQueued"
       `;
         // A guard kept the post down, and with it the Fresh Trees item. A takedown or a queued delete
-        // is left unstamped: shippedToRepair skips it until it is lifted or released, then publishes
-        // it. Any other guard settles, so it cannot fill the repair batch.
+        // is left unstamped: shippedToRepair skips it until it is lifted, then publishes it. Any other
+        // guard settles, so it cannot fill the repair batch.
         if (written && !written.publishedAt) {
           if (written.takenDown) throw new Error(`Tree post ${tree.postId} is taken down`);
           if (written.deleteQueued) throw new Error(`Tree post ${tree.postId} has a queued delete`);
@@ -543,8 +548,8 @@ export async function publishTree(treeId: number) {
 
 /**
  * Shipped trees whose ship side effects have not all finished, oldest first. A tree whose post a
- * moderator took down, or whose post's delete is queued, is left out rather than settled, so the
- * first repair after the takedown is lifted or the delete released publishes it.
+ * moderator took down, or a delete keeps hidden, is left out rather than settled, so the first repair
+ * after that is lifted publishes it.
  */
 export const shippedToRepair = () => dbWrite.$queryRaw<{ id: number }[]>`
   SELECT t.id FROM "EventTree" t
@@ -552,6 +557,7 @@ export const shippedToRepair = () => dbWrite.$queryRaw<{ id: number }[]>`
   WHERE t.event = ${EVENT} AND t.status = 'shipped' AND t."shipDoneAt" IS NULL
     AND t."shippedAt" < now() - interval '2 minutes'
     AND NOT (COALESCE(p.metadata, '{}'::jsonb) ? 'takedown')
+    AND COALESCE(p.metadata ->> 'unpublishedReason', '') <> 'pending-delete'
     AND NOT EXISTS (
       SELECT 1 FROM "JobQueue" j
       WHERE j."entityType" = 'Post' AND j."entityId" = t."postId" AND j.type = 'PendingDelete'
