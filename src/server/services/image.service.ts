@@ -7784,6 +7784,7 @@ async function afterImageNsfwLevelSet({
   status,
   activity,
   skipActivity = false,
+  moderatorRated = false,
 }: {
   id: number;
   postId: number | null;
@@ -7792,6 +7793,8 @@ async function afterImageNsfwLevelSet({
   activity: ImageModActivity['activity'];
   /** The write logged its own activity row in the same statement (`writeKnightsLevel`). */
   skipActivity?: boolean;
+  /** A moderator's own rating, not a Knights vote: a song follows its cover down as well as up. */
+  moderatorRated?: boolean;
 }) {
   // Ahead of the cache work: a caller that sees the level landed does not retry when that throws.
   if (status) {
@@ -7810,7 +7813,7 @@ async function afterImageNsfwLevelSet({
   await queueDocumentsForImageMinorChanges({ levelImageIds: [id] });
   await updateModel3DNsfwLevelForThumbnailImage({ imageId: id, postId });
   // A song's own cover is a postless image, and its level counts toward the song's.
-  if (postId == null) await rerateSongOfRatedCover(id);
+  if (postId == null) await rerateSongOfRatedCover(id, { lower: moderatorRated });
   if (!skipActivity)
     await trackModActivity(userId, { entityType: 'image', entityId: id, activity });
 }
@@ -8152,6 +8155,8 @@ export async function updateImageNsfwLevel({
       status,
       activity: activity ?? 'setNsfwLevel',
       skipActivity: kono,
+      // A Blocked cover drops out of the song's inputs; the song keeps its level for that.
+      moderatorRated: !kono && nsfwLevel !== NsfwLevel.Blocked,
     });
     if (restrictionFlipped) await queueDocumentsForBlockedImages([id]);
     // Knights consensus locks through this branch too, but it is a vote, not a moderator's

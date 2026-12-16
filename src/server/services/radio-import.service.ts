@@ -94,6 +94,21 @@ export const RADIO_STATION_GENRES: Record<string, SongGenre> = {
 /** A station made to try the radio out: its songs are not imported. */
 const SKIPPED_STATIONS = new Set(['test']);
 
+/** The post image for an imported song: a server-staged file that carries no generation workflow. */
+export function radioSongImage<T extends { metadata?: object | null }>(
+  audio: T,
+  metadata: Record<string, unknown>
+) {
+  return {
+    ...audio,
+    type: MediaType.audio,
+    index: 0,
+    metadata: { ...audio.metadata, ...metadata },
+    serverMintedUrl: true,
+    songSource: 'radio-import' as const,
+  };
+}
+
 /** One row of the radio's export, only the fields the import reads. */
 export const radioSongSchema = z.object({
   id: z.string().min(1),
@@ -278,15 +293,7 @@ async function importRadioSong(
       title: plan.title,
       detail: radioCreditHtml(song.channel.displayName, creator),
       publish: false,
-      images: [
-        {
-          ...audio,
-          type: MediaType.audio,
-          index: 0,
-          metadata: { ...audio.metadata, ...plan.metadata },
-          serverMintedUrl: true,
-        },
-      ],
+      images: [radioSongImage(audio, plan.metadata)],
     },
     ctx,
   });
