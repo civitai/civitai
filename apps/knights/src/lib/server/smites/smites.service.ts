@@ -54,7 +54,15 @@ export async function issueSmite(
     reason,
     size = SMITES.size,
     now,
-  }: { playerId: number; reason: string; size?: number; now: Date }
+    source = 'none',
+  }: {
+    playerId: number;
+    reason: string;
+    size?: number;
+    now: Date;
+    /** The `source` of the check that cost it; 'none' for a smite no check cost. */
+    source?: string;
+  }
 ): Promise<number> {
   await trx
     .insertInto('NewOrderSmite')
@@ -67,7 +75,7 @@ export async function issueSmite(
       createdAt: utc(now),
     })
     .execute();
-  metrics.smite();
+  metrics.smite(source);
   return activeSmiteCount(trx, playerId);
 }
 

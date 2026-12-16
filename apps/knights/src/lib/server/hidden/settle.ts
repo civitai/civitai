@@ -9,7 +9,7 @@ import { metrics } from '../metrics';
 import { SMITES } from '../smites/config';
 import { activeSmiteCount, issueSmite, resetNow, type ResetDeps } from '../smites/smites.service';
 import type { HiddenCheckSettings } from './config';
-import { isCloseAnswer, isSevereUnderRating } from './hidden.service';
+import { isCloseAnswer, isSevereOverRating, isSevereUnderRating } from './hidden.service';
 import { spendShield } from '../daily/daily.service';
 import { SMITE_REASON } from './notices';
 import { logToAxiom } from '../axiom';
@@ -21,9 +21,14 @@ type Due = GradedVote & { answer: string };
 export type CheckOutcome = {
   playerId: number;
   verdict: 'correct' | 'failed' | 'inconclusive';
-  /** `close`: one level off the known answer, graded inconclusive (`isCloseAnswer`). */
-  consequence: 'warning' | 'smite' | 'shielded' | 'close' | null;
+  /**
+   * `close`: one level off the known answer, graded inconclusive (`isCloseAnswer`). `high`: two or more levels above an
+   * agreement check's answer, graded inconclusive the same way (`isSevereOverRating`).
+   */
+  consequence: 'warning' | 'smite' | 'shielded' | 'close' | 'high' | null;
   smites: number;
+  /** The check's `source`; null when it no longer grades anyone. */
+  source: string | null;
 };
 
 /**
@@ -94,22 +99,29 @@ export async function gradeHiddenVotes(
           .selectFrom('KnightsReferenceImage as r')
           .innerJoin('Image as img', 'img.id', 'r.imageId')
           .innerJoin('Post as p', 'p.id', 'img.postId')
-          .select(['r.id', 'r.answer'])
+          .select(['r.id', 'r.answer', 'r.source'])
           .where('r.id', 'in', [...new Set(due.map((v) => -v.itemId))])
           // A reference retired after the answer (e.g. a bad ruling pulled) no longer grades anyone.
           .where('r.status', '=', REFERENCE_STATUS.active)
           .where(servableImage)
           .execute()
       )
-    ).map((r) => [r.id, r.answer])
+    ).map((r) => [r.id, { answer: r.answer, source: r.source }])
   );
   const gradedVotes = due.map((v) => {
-    const answer = known.get(-v.itemId);
+    const ref = known.get(-v.itemId);
+    const answer = ref?.answer;
     const close = answer !== undefined && isCloseAnswer(v.answer, answer);
+    // A crowd's answer is no firmer than its players: one rated higher than it costs nothing, but is still a miss on it.
+    const high =
+      ref?.source === REFERENCE_SOURCE.agreement &&
+      isSevereOverRating(v.answer, ref.answer, settings.severeDistance);
     return {
       ...v,
       close,
-      verdict: (answer === undefined || close
+      high,
+      source: ref?.source ?? null,
+      verdict: (answer === undefined || close || high
         ? 'inconclusive'
         : v.answer === answer
         ? 'correct'
@@ -119,19 +131,27 @@ export async function gradeHiddenVotes(
   for (const v of gradedVotes) {
     await trx
       .updateTable('KnightsVote')
-      // `close` is marked here, before the retire tally below reads it, so the notice and the judgment history can say so.
-      .set(v.close ? { verdict: v.verdict, consequence: 'close' } : { verdict: v.verdict })
+      // `close` and `high` are marked here, before the retire tally below reads them, so the notice and the judgment
+      // history can say so.
+      .set(
+        v.close || v.high
+          ? { verdict: v.verdict, consequence: v.close ? 'close' : 'high' }
+          : { verdict: v.verdict }
+      )
       .where('itemId', '=', v.itemId)
       .where('playerId', '=', v.playerId)
       .where('createdAt', '=', utc(v.createdAt))
       .execute();
-    // A close answer is no failure for the player but still a miss on the reference, so borderline checks keep retiring.
-    if (v.verdict !== 'inconclusive' || v.close) {
+    // A close or high answer is no failure for the player but still a miss on the reference, so borderline checks keep
+    // retiring.
+    if (v.verdict !== 'inconclusive' || v.close || v.high) {
       await trx
         .updateTable('KnightsReferenceImage')
         .set({
           answers: sql<number>`"answers" + 1`,
-          failures: sql<number>`"failures" + ${v.verdict === 'failed' || v.close ? 1 : 0}`,
+          failures: sql<number>`"failures" + ${
+            v.verdict === 'failed' || v.close || v.high ? 1 : 0
+          }`,
         })
         .where('id', '=', -v.itemId)
         .execute();
@@ -141,7 +161,9 @@ export async function gradeHiddenVotes(
   // A check most players get wrong more likely has a wrong or unclear known answer than bad-faith players: stop serving it.
   const counted = [
     ...new Set(
-      gradedVotes.filter((v) => v.verdict !== 'inconclusive' || v.close).map((v) => -v.itemId)
+      gradedVotes
+        .filter((v) => v.verdict !== 'inconclusive' || v.close || v.high)
+        .map((v) => -v.itemId)
     ),
   ];
   if (counted.length > 0) {
@@ -168,7 +190,7 @@ export async function gradeHiddenVotes(
                 'graded'
               ),
               sql<number>`count(*) FILTER (WHERE v."verdict" = 'failed')::int`.as('failed'),
-              sql<number>`count(*) FILTER (WHERE v."verdict" = 'inconclusive' AND v."consequence" = 'close')::int`.as(
+              sql<number>`count(*) FILTER (WHERE v."verdict" = 'inconclusive' AND v."consequence" IN ('close', 'high'))::int`.as(
                 'close'
               ),
             ])
@@ -229,12 +251,13 @@ export async function gradeHiddenVotes(
   const outcomes: CheckOutcome[] = [];
   for (const v of gradedVotes) {
     const since = startAt.get(v.playerId);
-    if (v.close) {
+    if (v.close || v.high) {
       outcomes.push({
         playerId: v.playerId,
         verdict: v.verdict,
-        consequence: 'close',
+        consequence: v.close ? 'close' : 'high',
         smites: await activeSmiteCount(trx, v.playerId),
+        source: v.source,
       });
       continue;
     }
@@ -246,6 +269,7 @@ export async function gradeHiddenVotes(
         verdict: v.verdict,
         consequence: null,
         smites: await activeSmiteCount(trx, v.playerId),
+        source: v.source,
       });
       continue;
     }
@@ -261,7 +285,7 @@ export async function gradeHiddenVotes(
       .where('consequence', 'in', ['warning', 'smite', 'shielded'])
       .where('settledAt', '>=', utc(windowStart))
       .executeTakeFirstOrThrow();
-    const known_ = known.get(-v.itemId) as string;
+    const known_ = (known.get(-v.itemId) as { answer: string }).answer;
     const smites = Number(n) >= 1 || isSevereUnderRating(v.answer, known_, settings.severeDistance);
     // Only a failed skill check's smite can be blocked: an Acolyte's wrong-answer smite and every smite the main app
     // writes (a moderator's, the abuse scan's) never pass through here.
@@ -279,7 +303,12 @@ export async function gradeHiddenVotes(
       .execute();
     let active = await activeSmiteCount(trx, v.playerId);
     if (smites && !shielded) {
-      active = await issueSmite(trx, { playerId: v.playerId, reason: SMITE_REASON, now });
+      active = await issueSmite(trx, {
+        playerId: v.playerId,
+        reason: SMITE_REASON,
+        now,
+        source: v.source ?? undefined,
+      });
       if (active >= SMITES.max) resetFor.add(v.playerId);
     }
     outcomes.push({
@@ -287,6 +316,7 @@ export async function gradeHiddenVotes(
       verdict: v.verdict,
       consequence,
       smites: active,
+      source: v.source,
     });
   }
 
@@ -469,7 +499,7 @@ export async function settleHiddenChecks(
     return gradeHiddenVotes(trx, due, { now, settings });
   });
 
-  for (const outcome of outcomes) metrics.hiddenCheckGraded(outcome.verdict);
+  for (const outcome of outcomes) metrics.hiddenCheckGraded(outcome.verdict, outcome.source);
   await mirrorXp(deps.mirrorXp, xp);
   let resets = 0;
   // Pardon first: a smite lifted here may take a player back under the limit, and a reset cannot be undone.

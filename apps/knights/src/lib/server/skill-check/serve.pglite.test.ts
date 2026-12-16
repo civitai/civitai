@@ -16,6 +16,8 @@ import {
 import { ACOLYTE_WRONG_ANSWER_SMITE } from '../smites/config';
 import { DEFAULT_HIDDEN_CHECKS } from '../hidden/config';
 import { metrics } from '../metrics';
+import { noticeTone } from '../../chrome';
+import { counterValue } from '../../../test/metrics';
 import { answerHiddenCheck, pickHiddenCheck, readHiddenNotices } from '../hidden/hidden.service';
 import { listJudgments } from '../progression/judgments';
 import {
@@ -433,6 +435,66 @@ describe('agreement skill checks for Knights', () => {
       }
     }
   );
+});
+
+describe('grading agreement skill checks', () => {
+  it('grades an answer 2+ levels above as high: inconclusive, no cost, a calm notice naming both answers', async () => {
+    await seedPlayer(pg, 1);
+    const id = await agreementCheck(10, '4');
+    const graded = () =>
+      counterValue('knights_hidden_checks_graded_total', {
+        verdict: 'inconclusive',
+        source: 'agreement',
+      });
+    const before = await graded();
+
+    expect(await answer(1, id, '16')).toMatchObject({
+      status: 'recorded',
+      check: { verdict: 'inconclusive', consequence: 'high', smites: 0, reset: false },
+    });
+    expect(await ledger(1)).toEqual([
+      { itemId: -id, verdict: 'inconclusive', consequence: 'high' },
+    ]);
+    expect(await graded()).toBe(before + 1);
+
+    const notices = await readHiddenNotices(db, 1);
+    expect(notices).toHaveLength(1);
+    const [notice] = notices;
+    expect(notice.consequence).toBe('high');
+    expect(noticeTone(notices)).toBe('calm');
+    expect(notice.message).toContain(notice.correctLabel as string);
+    expect(notice.message).toContain(notice.answerLabel);
+    expect(notice.message).not.toMatch(/one step/i);
+
+    const [judgment] = (await listJudgments(db, 1, { page: 1 })).judgments;
+    expect(judgment).toMatchObject({ high: true, close: false, smite: false });
+    expect(judgment.verdictLabel).toBe(notice.correctLabel);
+  });
+
+  it('still smites an answer 2+ levels below, counted under its source', async () => {
+    await seedPlayer(pg, 1);
+    const id = await agreementCheck(10, '16');
+    // No shield: a player with no keeper row starts with one, which would block the smite.
+    await pg.query(
+      `INSERT INTO "KnightsPlayer" ("playerId", shields, "shieldWeek") VALUES (1, 0, '2026-12-14')`
+    );
+    const smites = () => counterValue('knights_smites_total', { source: 'agreement' });
+    const before = await smites();
+
+    expect(await answer(1, id, '4')).toMatchObject({
+      check: { verdict: 'failed', consequence: 'smite' },
+    });
+    expect(await smites()).toBe(before + 1);
+  });
+
+  it('keeps a 2+ above answer on a mod-confirmed check a warning', async () => {
+    await seedPlayer(pg, 1);
+    const id = await skillCheck(10, '4');
+    expect(await answer(1, id, '16')).toMatchObject({
+      check: { verdict: 'failed', consequence: 'warning' },
+    });
+    expect((await readHiddenNotices(db, 1))[0].consequence).toBe('warning');
+  });
 });
 
 describe('failing closed on serve', () => {

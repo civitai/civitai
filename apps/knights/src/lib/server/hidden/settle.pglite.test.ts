@@ -112,6 +112,7 @@ describe('grading hidden checks', () => {
     expect(before.goldPending).toBeGreaterThan(0);
     const gradedBefore = await counterValue('knights_hidden_checks_graded_total', {
       verdict: 'correct',
+      source: 'harvested',
     });
     const goldBefore = await counterValue('knights_gold_earned_total', { source: 'hidden_check' });
 
@@ -120,9 +121,12 @@ describe('grading hidden checks', () => {
     expect(await counterValue('knights_votes_total', { kind: 'hidden_check' })).toBe(
       votesBefore + 1
     );
-    expect(await counterValue('knights_hidden_checks_graded_total', { verdict: 'correct' })).toBe(
-      gradedBefore + 1
-    );
+    expect(
+      await counterValue('knights_hidden_checks_graded_total', {
+        verdict: 'correct',
+        source: 'harvested',
+      })
+    ).toBe(gradedBefore + 1);
     expect(await counterValue('knights_gold_earned_total', { source: 'hidden_check' })).toBe(
       goldBefore + before.goldPending
     );
@@ -216,10 +220,10 @@ describe('grading hidden checks', () => {
     await seedPlayer(pg, 1);
     await holdShields(1, 0);
     await answer(1, await reference(10, '16'), '2');
-    const before = await counterValue('knights_smites_total');
+    const before = await counterValue('knights_smites_total', { source: 'harvested' });
     await settle(minutes(31));
     expect(await smites(1)).toHaveLength(1);
-    expect(await counterValue('knights_smites_total')).toBe(before + 1);
+    expect(await counterValue('knights_smites_total', { source: 'harvested' })).toBe(before + 1);
   });
 
   it('treats failures outside the window, or before a career reset, as no earlier failure', async () => {
@@ -959,12 +963,12 @@ describe('a held shield', () => {
     await seedPlayer(pg, 1, 'Templar');
     await holdShields(1, 2);
     await answer(1, await reference(10, '16'), '2');
-    const before = await counterValue('knights_smites_total');
+    const before = await counterValue('knights_smites_total', { source: 'harvested' });
 
     await settle(minutes(31));
 
     expect(await smites(1)).toEqual([]);
-    expect(await counterValue('knights_smites_total')).toBe(before);
+    expect(await counterValue('knights_smites_total', { source: 'harvested' })).toBe(before);
     expect(await shields(1)).toBe(1);
     expect((await vote(1))[0]).toMatchObject({ verdict: 'failed', consequence: 'shielded' });
     expect(await readHiddenNotices(db, 1)).toMatchObject([SHIELD_NOTICE]);

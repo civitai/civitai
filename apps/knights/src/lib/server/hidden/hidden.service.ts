@@ -31,7 +31,14 @@ import { activeSmiteCount, resetNow, type ResetDeps } from '../smites/smites.ser
 import { bucketOrder, inAnswerGroup, unit, type AnswerGroup } from './buckets';
 import type { HiddenCheckSettings } from './config';
 import { gradeHiddenVotes, pardonSmitesOf, stillAtLimit, type CheckOutcome } from './settle';
-import { closeNotice, SHIELD_NOTICE, SMITE_NOTICE, warningNotice, type Notice } from './notices';
+import {
+  closeNotice,
+  highNotice,
+  SHIELD_NOTICE,
+  SMITE_NOTICE,
+  warningNotice,
+  type Notice,
+} from './notices';
 
 type Executor = Kysely<DB> | Transaction<DB>;
 
@@ -285,6 +292,12 @@ export const isSevereUnderRating = (given: string, known: string, distance: numb
   return g > 0 && k > 0 && g < k && levelDistance(g, k) >= distance;
 };
 
+/** A level at least `distance` levels above the known answer. Blocked is not a level, so it is never one. */
+export const isSevereOverRating = (given: string, known: string, distance: number) => {
+  const [g, k] = [Number(given), Number(known)];
+  return g > k && k > 0 && g < Number(BLOCKED_ANSWER) && levelDistance(g, k) >= distance;
+};
+
 /**
  * Takes a hidden check answer as an ordinary vote: the same ledger row, XP, pending gold, daily tally and pacing as a
  * queue vote. It has no queue item and no write-back. With `grade` it is graded in the same transaction (`gradeHiddenVotes`)
@@ -392,7 +405,13 @@ export async function answerHiddenCheck(
       if (deps.grade) {
         const smites = await activeSmiteCount(trx, input.userId);
         graded = {
-          outcome: { playerId: input.userId, verdict: 'inconclusive', consequence: null, smites },
+          outcome: {
+            playerId: input.userId,
+            verdict: 'inconclusive',
+            consequence: null,
+            smites,
+            source: ref.source,
+          },
           xp: [],
           reset: false,
           retired: [],
@@ -429,7 +448,7 @@ export async function answerHiddenCheck(
     reset: boolean;
     retired: number[];
   };
-  if (!ungraded) metrics.hiddenCheckGraded(outcome.verdict);
+  if (!ungraded) metrics.hiddenCheckGraded(outcome.verdict, outcome.source);
   await mirrorXp(deps.mirrorXp, xp);
   // Pardon first: it may take the player back under the smite limit, and a reset cannot be undone.
   const pardoned = await pardonSmitesOf(db, retired, now);
@@ -469,7 +488,7 @@ async function settleUngraded(
 export type CheckNotice = Notice & {
   /** Unique per check: the vote's item id and time. */
   key: string;
-  consequence: 'warning' | 'smite' | 'shielded' | 'close';
+  consequence: 'warning' | 'smite' | 'shielded' | 'close' | 'high';
   /** Null when the image is no longer one the public feeds would show. */
   imageKey: string | null;
   answerLabel: string;
@@ -517,7 +536,10 @@ export async function readHiddenNotices(db: Executor, playerId: number): Promise
     const options = (row.options ?? []) as QuestionOption[];
     const labelOf = (value: string) => options.find((o) => o.value === value)?.label ?? value;
     const consequence =
-      row.consequence === 'smite' || row.consequence === 'shielded' || row.consequence === 'close'
+      row.consequence === 'smite' ||
+      row.consequence === 'shielded' ||
+      row.consequence === 'close' ||
+      row.consequence === 'high'
         ? row.consequence
         : 'warning';
     const answerLabel = labelOf(row.answer);
@@ -529,6 +551,8 @@ export async function readHiddenNotices(db: Executor, playerId: number): Promise
         ? SHIELD_NOTICE
         : consequence === 'close'
         ? closeNotice(correctLabel)
+        : consequence === 'high'
+        ? highNotice(correctLabel, answerLabel)
         : warningNotice(correctLabel, answerLabel)),
       key: `${row.itemId}:${new Date(row.createdAt).getTime()}`,
       consequence,
