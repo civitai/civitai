@@ -298,6 +298,9 @@ export function ModelsHitList() {
           itemId={(x) => x.id}
           empty={<NoContent />}
           withAds
+          // The results head this page, so their first row is its largest paint. (A search inside
+          // the /models feed is not that page's opening view, and stays without.)
+          firstRowPriority
         />
       </ModelCardContextProvider>
       {hits.length > 0 && !isLastPage && (

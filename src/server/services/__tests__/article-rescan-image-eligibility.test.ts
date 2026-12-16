@@ -350,7 +350,13 @@ describe('rescanArticleImage', () => {
 
 describe('rescanOwnScanFailure, an owner rescanning their own failed upload', () => {
   const FAILED_UPLOAD = image(40, { ingestion: 'Error', nsfwLevel: 0 });
-  const rescan = (img: Img, userId = AUTHOR) => rescanOwnScanFailure({ id: img.id, userId });
+  // The store answers nothing unless a test says the file is gone.
+  const rescan = (
+    img: Img,
+    userId = AUTHOR,
+    absentImages: (images: { id: number; url: string }[]) => Promise<Set<number>> = async () =>
+      new Set()
+  ) => rescanOwnScanFailure({ id: img.id, userId, absentImages });
 
   it('flips it to Rescan and sends it to scan at low priority, using one attempt', async () => {
     storeImages({ byId: [FAILED_UPLOAD] });
@@ -394,6 +400,23 @@ describe('rescanOwnScanFailure, an owner rescanning their own failed upload', ()
 
     await expect(rescan(FAILED_UPLOAD)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
 
+    expect(await requeued()).toEqual([]);
+    expect(redisMock.redis.packed.set).not.toHaveBeenCalled();
+  });
+
+  // Kills: sending a scan of a file that never reached storage, which can only fail again.
+  it('refuses an upload whose file never reached storage, using no attempt', async () => {
+    storeImages({ byId: [FAILED_UPLOAD] });
+    const absentImages = vi.fn(async () => new Set([FAILED_UPLOAD.id]));
+
+    await expect(rescan(FAILED_UPLOAD, AUTHOR, absentImages)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: "This upload didn't finish, so it can't be rescanned. Open its post to delete it.",
+    });
+
+    expect(absentImages).toHaveBeenCalledWith([
+      expect.objectContaining({ id: FAILED_UPLOAD.id, url: FAILED_UPLOAD.url }),
+    ]);
     expect(await requeued()).toEqual([]);
     expect(redisMock.redis.packed.set).not.toHaveBeenCalled();
   });

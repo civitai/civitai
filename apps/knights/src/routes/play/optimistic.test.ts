@@ -449,6 +449,19 @@ describe('skillCheckCue', () => {
     expect(skillCheckCue({ success: true }, 2)).toBeNull();
     expect(skillCheckCue(undefined, 2)).toBeNull();
   });
+
+  it('says a shield was spent when it blocked the smite', () => {
+    const shielded = {
+      success: true,
+      check: { verdict: 'failed', consequence: 'shielded', smites: 0 },
+    };
+    expect(skillCheckCue(shielded, 0)).toBe('Shield used: it blocked a smite');
+    const smitten = {
+      success: true,
+      check: { verdict: 'failed', consequence: 'smite', smites: 1 },
+    };
+    expect(skillCheckCue(smitten, 0)).toBeNull();
+  });
 });
 
 describe('postVote', () => {

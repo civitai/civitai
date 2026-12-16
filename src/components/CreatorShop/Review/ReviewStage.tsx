@@ -11,6 +11,7 @@ import {
 } from '~/components/CreatorShop/Review/AtRealSize';
 import type { ReviewKind } from '~/components/CreatorShop/Review/review.constants';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { GuideOutline } from '~/components/Profile/SidebarArtOutlines';
 import { ViewerProfileSidebarPreview } from '~/components/Profile/ProfileSidebarPreview';
 import { SidebarBackgroundPreview } from '~/components/Profile/SidebarBackgroundPreview';
 import type { CosmeticOffsets } from '~/server/schema/creator-shop.schema';
@@ -30,6 +31,12 @@ const grounds = {
 } satisfies Record<string, CSSProperties>;
 type Ground = keyof typeof grounds;
 type View = 'context' | 'art';
+
+const guideLabels: Partial<Record<ReviewKind, string>> = {
+  badge: 'Hexagon template',
+  frame: 'Avatar outline',
+  sidebarBackground: 'Art and avatar outline',
+};
 
 const stageHeights: Partial<Record<ReviewKind, number>> = {
   frame: 270,
@@ -105,11 +112,7 @@ function HexagonGuide({ size }: { size: number }) {
   );
 }
 
-const AvatarOutline = () => (
-  <div className="pointer-events-none absolute -inset-px rounded-full border-2 border-black">
-    <div className="absolute -inset-0.5 rounded-full border-2 border-dashed border-white" />
-  </div>
-);
+const AvatarOutline = () => <GuideOutline round className="-inset-px" />;
 
 export function ReviewStage({
   kind,
@@ -139,7 +142,12 @@ export function ReviewStage({
 }) {
   const { ground, setGround, guide, setGuide, avatar, setAvatar, view, setView } = prefs;
   const picked = members?.find((m) => m.cosmeticId === pickedMember) ?? null;
-  const hasGuide = kind === 'badge' || kind === 'frame';
+  const sidebarData =
+    kind === 'sidebarBackground'
+      ? (cosmetic?.data as SidebarBackgroundCosmetic['data'] | undefined)
+      : undefined;
+  // A sidebar without cosmetic data shows bare art, which has nothing to outline.
+  const guideLabel = kind === 'sidebarBackground' && !sidebarData ? undefined : guideLabels[kind];
   const views: [View, string][] | null =
     kind === 'sticker'
       ? [
@@ -208,18 +216,18 @@ export function ReviewStage({
           );
         break;
       case 'sidebarBackground': {
-        const data = cosmetic?.data as SidebarBackgroundCosmetic['data'] | undefined;
+        const data = sidebarData;
         content =
           view === 'art' || !data ? (
             <div className="w-80 max-w-full p-2">
               {data ? (
-                <SidebarBackgroundPreview data={data} />
+                <SidebarBackgroundPreview data={data} outlines={guide} />
               ) : (
                 <EdgeMedia src={artUrl} width={640} alt={title} className="w-full" />
               )}
             </div>
           ) : (
-            <ViewerProfileSidebarPreview background={data} width={320} />
+            <ViewerProfileSidebarPreview background={data} width={320} outlines={guide} />
           );
         break;
       }
@@ -340,9 +348,9 @@ export function ReviewStage({
           </Pill>
         ))}
         <span className="flex-1" />
-        {hasGuide && (
+        {guideLabel && (
           <Pill on={guide} onClick={() => setGuide(!guide)}>
-            {kind === 'badge' ? 'Hexagon template' : 'Avatar outline'}
+            {guideLabel}
           </Pill>
         )}
       </div>

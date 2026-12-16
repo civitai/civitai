@@ -4244,6 +4244,7 @@ export async function rescanOwnImage({
   onlyIngestion,
   refusedMessage,
   name,
+  refuseAbsent,
 }: {
   imageId: number;
   ownerId: number;
@@ -4252,6 +4253,11 @@ export async function rescanOwnImage({
   onlyIngestion?: ImageIngestionStatus;
   refusedMessage: string;
   name: string;
+  /** A scan of an image whose file is confirmed gone can only fail again, so refuse it up front. */
+  refuseAbsent?: {
+    message: string;
+    absentImages: (images: { id: number; url: string }[]) => Promise<Set<number>>;
+  };
 }) {
   // --- Rate limit (owners only, mods bypass) ---
   const cacheKey = `${REDIS_KEYS.ARTICLE.RESCAN}:image:${imageId}` as const;
@@ -4286,6 +4292,8 @@ export async function rescanOwnImage({
     if (image.ingestion === ImageIngestionStatus.Pending) return false;
     throw refused();
   }
+  if (refuseAbsent && (await refuseAbsent.absentImages([image])).has(image.id))
+    throw throwBadRequestError(refuseAbsent.message);
 
   // Flip to Rescan so the image is no longer terminal (an article's getArticleScanStatus then
   // resumes its poll, and the profile card shows it analyzing).
