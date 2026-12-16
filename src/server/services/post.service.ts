@@ -2265,8 +2265,8 @@ export const addPostImage = async ({
           timeoutMs: SONG_WORKFLOW_READ_TIMEOUT_MS,
         })
       : undefined;
-  // A song is posted only from a generation workflow of the caller's own, which the read above
-  // proves: it is made with the caller's token.
+  // A song post must name a generation workflow the caller owns; the read above is made with the
+  // caller's token, so it returns null for anyone else's.
   if (allowAudio && !songWorkflow && !(songSource === 'radio-import' && serverMintedUrl)) {
     const reason = !generationWorkflowId
       ? 'missing_id'
