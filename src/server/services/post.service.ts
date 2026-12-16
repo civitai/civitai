@@ -2137,6 +2137,7 @@ export const addPostImage = async ({
   assertPostOwnedBy,
   serverMintedUrl,
   asModerator = false,
+  hideMeta,
   ...props
 }: ImageSchema & {
   user: SessionUser;
@@ -2149,6 +2150,8 @@ export const addPostImage = async ({
   serverMintedUrl?: boolean;
   /** `actsAsModerator(ctx)`, as on `getPostEditImages`. */
   asModerator?: boolean;
+  /** Create the image with Hide Prompt on. Not applied to an image the idempotency guard returns. */
+  hideMeta?: boolean;
 }) => {
   // Songs are mod-only for now. Checked first: nothing below may run for a user who can't post one.
   let allowAudio = false;
@@ -2286,6 +2289,7 @@ export const addPostImage = async ({
     metadata: song?.metadata ?? imageProps.metadata,
     allowAudio,
     meta,
+    hideMeta,
     verifiedSourceImageIds,
     assertPostOwnedBy,
     userId: user.id,

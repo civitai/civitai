@@ -6531,10 +6531,13 @@ export async function createImage({
   assertPostOwnedBy = createPostOwnerCheck(),
   clientUrl,
   allowAudio,
+  hideMeta,
   ...image
 }: ImageSchema & {
   userId: number;
   skipIngestion?: boolean;
+  /** Created with Hide Prompt on, so no unhidden variant or cache entry ever exists to purge. */
+  hideMeta?: boolean;
   /**
    * The caller has checked the owner may store a song (the `music` flag). Without it audio is
    * refused here, because `imageSchema` accepts `type: 'audio'` on every route that creates an image.
@@ -6780,6 +6783,7 @@ export async function createImage({
         ? { ...metadata, [FEEDBACK_CAPTURE_METADATA_KEY]: feedbackCapture }
         : metadata,
       meta: (meta as Prisma.JsonObject) ?? Prisma.JsonNull,
+      hideMeta: hideMeta || undefined,
       generationProcess: meta ? getImageGenerationProcess(meta as ImageMetaProps) : null,
       tools: !!toolIds?.length
         ? { createMany: { data: toolIds.map((toolId) => ({ toolId })) } }
