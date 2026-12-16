@@ -38,6 +38,7 @@ import {
   getUserCollectionPermissionsByIds,
 } from '~/server/services/collection.service';
 import {
+  hotReads14OnForId,
   resetHotReads14GateForTests,
   runHotRead14ForIds,
 } from '~/server/services/hot-reads-14.reads';
@@ -176,6 +177,38 @@ describe('runHotRead14ForIds', () => {
     expect(flag).toHaveBeenCalledTimes(1);
     expect(dbMock.dbRead.$queryRaw).toHaveBeenCalledTimes(1);
     expect(kyselyQuery).not.toHaveBeenCalled();
+  });
+});
+
+describe('hotReads14OnForId', () => {
+  it.each<[string, boolean, number | undefined, boolean]>([
+    ['OFF, an int4 id', false, USER, false],
+    ['ON, an int4 id', true, USER, true],
+    ['ON, no id', true, undefined, true],
+    ['ON, an id past int4', true, PAST_INT4, false],
+  ])('%s', (_, on, id, expected) => {
+    flag.mockReturnValue(on);
+    expect(hotReads14OnForId(id)).toBe(expected);
+    expect(flag.mock.calls).toEqual([[FLAG]]);
+  });
+
+  // Both single-id readers go through the helper: an id past int4 keeps each on Prisma when ON.
+  it.each<[string, (id: number) => Promise<unknown>]>([
+    ['getStickerBalances', (id) => getStickerBalances(id)],
+    [
+      'getUserCollectionPermissionsByIds',
+      (id) => getUserCollectionPermissionsByIds({ ids: [COLLECTION], userId: id }),
+    ],
+  ])('%s: a user id past int4 stays on Prisma ON', async (_, read) => {
+    turnOn();
+    await read(PAST_INT4);
+    expect(kyselyQuery).not.toHaveBeenCalled();
+    expect(dbMock.dbRead.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(sentStatement(dbMock.dbRead.$queryRaw.mock.calls[0]).values).toContain(PAST_INT4);
+
+    await read(USER);
+    expect(kyselyQuery).toHaveBeenCalledTimes(1);
+    expect(kyselyQuery.mock.calls[0][0]).toBe(kyselyRead);
   });
 });
 

@@ -414,8 +414,7 @@ export const profilePictureCache = {
 
 /**
  * The frame lookup behind `cosmeticEntityCaches[entity]`: the non-event cosmetic each of `ids`
- * wears. Run on the primary through `runHotRead14ForIds`, so `kysely-hot-reads-14` decides the
- * executor.
+ * wears. Run on the primary through `runHotRead14ForIds`.
  */
 export function entityCosmeticStatement(entity: CosmeticEntity, ids: number[]) {
   return Prisma.sql`
@@ -949,9 +948,9 @@ export const userContentCountStatements: {
 // USER_CONTENT_COUNT_NOT_FOUND_TTL. Ledger: src/server/redis/__tests__/user-content-count-writers.test.ts.
 //
 // `statement` builds the counter's read for a set of user ids. It runs on the primary for a
-// refresh (`fromWrite`) unless `replicaOnly`, else on the replica, through `runHotRead14ForIds`, so
-// `kysely-hot-reads-14` decides the executor: off, Prisma's `$queryRaw` called as `call` (a tag
-// for the counters written as tagged templates, a `Prisma.Sql` for the others), as before.
+// refresh (`fromWrite`) unless `replicaOnly`, else on the replica, through `runHotRead14ForIds`
+// (off: Prisma's `$queryRaw` called as `call`, a tag for the counters written as tagged templates,
+// a `Prisma.Sql` for the others, as before).
 const createUserContentCountCache = <T extends Record<string, any>>(
   counterName: string,
   statement: (userIds: number[]) => Prisma.Sql,

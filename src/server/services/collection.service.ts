@@ -45,9 +45,8 @@ import {
 } from '~/server/common/enums';
 import { hasBlockMarker } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { isPgInt4 } from '~/server/db/prisma-sql-kysely';
 import { int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
-import { hotReads14On } from '~/server/services/hot-reads-14.reads';
+import { hotReads14OnForId } from '~/server/services/hot-reads-14.reads';
 import { kyselyWrite } from '~/server/db/kyselyDb';
 import { deleteUnpaidContestEntries } from '@civitai/db-queries/challenge-entry-fee';
 import { sql, type Kysely } from 'kysely';
@@ -432,10 +431,10 @@ export async function getUserCollectionPermissionsByIds({
     hasAcceptedSeat: boolean;
   };
 
-  // `kysely-hot-reads-14` decides the executor. On it, collection ids past int4 are left out (Prisma
-  // matched no row for them), and a viewer id past int4 keeps the read on Prisma, which matches no
-  // contributor or invite row for it where the pg pools would raise "out of range".
-  const kyselyOn = hotReads14On() && (!userId || isPgInt4(userId));
+  // On the Kysely path, collection ids past int4 are left out (Prisma matched no row for them), and
+  // a viewer id past int4 keeps the read on Prisma, which matches no contributor or invite row for
+  // it where the pg pools would raise "out of range".
+  const kyselyOn = hotReads14OnForId(userId);
   const askedIds = kyselyOn ? int4Only(ids) : ids;
   const collections = askedIds.length
     ? await runHotRead13<CollectionPermissionRow>(

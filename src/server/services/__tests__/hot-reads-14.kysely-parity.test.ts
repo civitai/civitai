@@ -93,11 +93,9 @@ const ARCHIVED_AT = new Date('2026-04-05T06:07:08.010Z');
 const ts = (date: Date) => `'${date.toISOString().replace('T', ' ').replace('Z', '')}'`;
 
 /**
- * What each moved reader's `$queryRaw` tag call sent BEFORE this change, written out. Generated once
- * by evaluating the readers' tagged templates as they stood on main before the change (copied
- * verbatim from that source, `Prisma.sql` as the tag, which is how `$queryRaw` builds a tag call),
- * with these fixtures' ids. Not derived from the builders under test: a builder whose text or values
- * drift from what the reader sent fails here.
+ * The SQL and values each reader's `$queryRaw` tag call sent before it moved to the shared builders,
+ * copied verbatim from the old tagged templates (`Prisma.sql` as the tag), with these fixtures' ids.
+ * Not derived from the builders under test.
  */
 const PRE_CHANGE = {
   sticker: {

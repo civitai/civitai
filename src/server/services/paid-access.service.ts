@@ -846,7 +846,6 @@ export async function getModelPaidAccessGates(
 ): Promise<Map<number, ModelPaidAccessGate>> {
   if (!modelIds.length) return new Map();
 
-  // `kysely-hot-reads-14` decides the executor (ids past int4 left out on that path).
   const rows = await runHotRead14ForIds<{
     modelId: number;
     deadline: Date | null;

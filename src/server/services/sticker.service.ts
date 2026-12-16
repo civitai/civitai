@@ -1,7 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { isPgInt4 } from '~/server/db/prisma-sql-kysely';
 import { isNonProductionDatabase, warnIfDatabaseEnvironmentUnset } from '~/env/database-target';
 import { isProd } from '~/env/other';
 import { isEventShopItemData } from '~/server/events/event-shop-item';
@@ -20,7 +19,7 @@ import {
 } from '~/server/services/buzz.service';
 import { stickerListingWhere } from '~/server/services/sticker-listing';
 import { runHotRead13 } from '~/server/services/hot-reads-13.reads';
-import { hotReads14On } from '~/server/services/hot-reads-14.reads';
+import { hotReads14OnForId } from '~/server/services/hot-reads-14.reads';
 import { getBlockedPairIds } from '~/server/services/user-preferences.service';
 import {
   throwBadRequestError,
@@ -702,18 +701,13 @@ export async function getStickerBalances(userId: number, { newestFirst = false }
   // SUM, not MAX: spending drains across holdings, so the spendable balance is
   // the total. A NULL holding is unlimited and wins outright — bool_or gives
   // that in the same pass rather than a second query.
-  // `kysely-hot-reads-14` decides the executor; a user id past int4 stays on Prisma, which answers
-  // it with no rows where the pg pools would raise "out of range".
+
+  // A user id past int4 stays on Prisma, which answers with no rows where the pg pools would raise "out of range".
   const rows = await runHotRead13<{
     cosmeticId: number;
     remaining: number | null;
     unlimited: boolean;
-  }>(
-    dbRead,
-    stickerBalancesStatement(userId, { newestFirst }),
-    hotReads14On() && isPgInt4(userId),
-    'tag'
-  );
+  }>(dbRead, stickerBalancesStatement(userId, { newestFirst }), hotReads14OnForId(userId), 'tag');
 
   return rows.map(({ cosmeticId, remaining, unlimited }) => ({
     cosmeticId,
