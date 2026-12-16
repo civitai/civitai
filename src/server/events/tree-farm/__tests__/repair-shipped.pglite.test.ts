@@ -12,6 +12,7 @@ const SCHEMA = `
     "shippedAt" timestamp(3), "shipDoneAt" timestamp(3)
   );
   CREATE TABLE "Post" (id int PRIMARY KEY, metadata jsonb);
+  CREATE TABLE "JobQueue" ("entityType" text NOT NULL, "entityId" int NOT NULL, type text NOT NULL);
 `;
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
