@@ -38,15 +38,18 @@ The work splits into three slices:
   unlocked, or still blocked with the reason. An overturned dispute refunds the Buzz and tells the user
   why. The dispute path stays open for at least 6 months after a block.
 
-## Defaults (until the owners answer)
+## Defaults
 
-Each is one constant or config entry, named here, so an answer changes one line.
+Each is one constant or config entry, named here, so an answer changes one line. The policy owner
+approved the cap, the child-safety exclusion, the whole-request refund, the 30-day revocation, the
+green-paid rule and the 6-month window (capped by orchestrator retention) as written.
 
 | Decision                | Default                                                                                                                                                                                                                                                                                                           | Where it lives                                                                                                                                                                                                |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Daily cap               | 3 filed disputes per user, rolling 24 hours; a refused filing does not count                                                                                                                                                                                                                                      | `generation-disputes.daily` in `src/shared/constants/site-usage-limits.ts`, spread into `usageLimitDefs` (tunable without a deploy), enforced by `rateLimit(usageLimits(...), …, { onlyCountSuccess: true })` |
 | What can be disputed    | An allow-list of rating-driven blocks: `MatureContent`, `NsfwLevel`/`NSFWLevel`, `siteRestricted`, `canUpgrade`, `nsfwCapped`, `privateGen`. Anything else is not (child-safety, `tos`, `membershipRequired`, `pendingRating`, any new code), and a request with ANY child-safety block cannot be disputed at all | `DISPUTABLE_BLOCKED_REASONS` and `isDisputableRequest` in `packages/civitai-shared/src/generation-dispute.ts`                                                                                                 |
-| One dispute per request | Ever                                                                                                                                                                                                                                                                                                              | the unique index on `GenerationDispute.workflowId`                                                                                                                                                            |
+| One dispute per request | Ever (moderation's recommendation)                                                                                                                                                                                                                                                                                | the unique index on `GenerationDispute.workflowId`                                                                                                                                                            |
+| Refund cap              | Off. Moderation recommends 5,000 Buzz per refund; when the policy owner decides, setting the constant turns it on, and an overturn above it by a moderator without the large-refund permission is refused (the dispute stays Pending for one who has it), never closed without its refund                         | `GENERATION_DISPUTE_REFUND_CAP_BUZZ` in `packages/civitai-shared/src/generation-dispute.ts` (null = off)                                                                                                      |
 | Dispute window          | 6 months from the request's creation                                                                                                                                                                                                                                                                              | `GENERATION_DISPUTE_WINDOW_DAYS` in the same file                                                                                                                                                             |
 | Overturn refund         | The whole request, through the refund (a) built: each debit back to its own account, once; paid even when an output stays blocked under the green rule; none when the request cannot be refunded (nothing charged, fund-paid, part credited by the orchestrator), and the user is told                            | `refundWorkflow` (`apps/moderator/src/lib/server/workflow-refund.ts`)                                                                                                                                         |
 | Revoking                | A moderator turns a user's disputes off for 30 days                                                                                                                                                                                                                                                               | `GENERATION_DISPUTE_REVOKE_DAYS`, and the one predicate both apps read, `isGenerationDisputeRevoked(meta, now)`, in the shared file (the `participation-ban.ts` shape)                                        |
@@ -401,7 +404,13 @@ Live, on the test account, once (the orchestrator decides these rows, so only a 
 
 ## Open questions
 
-The defaults above stand in for these; each answer is a one-line change.
+The defaults above stand in for these; each answer is a one-line change. Questions 1–7 are answered
+(the defaults stand). Moderation recommends, pending the policy owner: `tos` and `membershipRequired` not
+disputable, one dispute per request, a 5,000-Buzz cap on a single refund (built off, behind its
+constant), and no top-up of a request the orchestrator partly credited back.
+
+**A proposal from moderation, not built:** also exclude real-person sexual or likeness blocks from
+disputes.
 
 For the product owner:
 
@@ -442,6 +451,9 @@ Overturn and the revocation. Order:
    and drift check from `.claude/rules/database.md`.
 3. The main app releases (filing and notification types exist, the flag still off).
 4. Mods Studio releases (the queue, held by nobody until ticked on `/admin`).
+
+**Who turns it on:** the flag is flipped by the Release Captain's flag-state change, after the policy
+owner approves; the Mods Studio page grants and permissions are given by the moderation lead.
 
 **Brakes:**
 

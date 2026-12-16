@@ -2580,6 +2580,35 @@ model RatingReview {
   @@index([entityType, entityId, createdAt(sort: Desc)])
 }
 
+/// A user's dispute of a generation request's blocked outputs, and the moderators' ruling on it.
+/// One per request, ever. `status` is text checked in the migration (Pending, Resolving, Upheld,
+/// Overturned, Expired), not an enum, so a later value needs no enum-ordering deploy.
+model GenerationDispute {
+  id              Int       @id @default(autoincrement())
+  userId          Int
+  workflowId      String    @unique
+  /// The disputed outputs as they stood at filing: `[{ id, blockedReason, nsfwLevel }]`, for display.
+  outputs         Json
+  userNote        String?
+  status          String    @default("Pending")
+  /// Who claimed it for an overturn in progress, and when.
+  resolvingById   Int?
+  resolvingAt     DateTime?
+  resolvedById    Int?
+  resolvedAt      DateTime?
+  resolvedReason  String?
+  resolvedMessage String?
+  internalNote    String?
+  /// Per account, the request's refund as the ledger showed it after the overturn.
+  refunded        Json?
+  /// Why an overturn refunded nothing, when it refunded nothing.
+  refundNote      String?
+  createdAt       DateTime  @default(now())
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+}
+
 model CollectionMetric {
   collection       Collection      @relation(fields: [collectionId], references: [id], onDelete: Cascade)
   collectionId     Int

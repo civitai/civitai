@@ -7,12 +7,18 @@ import {
   useGetTextToImageRequests,
 } from '~/components/ImageGeneration/utils/generationRequestHooks';
 import { usePostedOutputIds } from '~/components/ImageGeneration/utils/usePostedOutputIds';
+import {
+  useGenerationDisputes,
+  type GenerationDisputes,
+} from '~/components/GenerationDispute/useGenerationDisputes';
 
 type GeneratedRequests = ReturnType<typeof useGetTextToImageRequests>;
 
 const GeneratedRequestsContext = createContext<GeneratedRequests | null>(null);
 // Its own context so output tiles re-render when the posted set changes, not on every queue poll.
 const PostedOutputIdsContext = createContext<Set<string> | null>(null);
+// The viewer's generation disputes; null with the flag off, before the read, or outside the provider.
+const GenerationDisputesContext = createContext<GenerationDisputes | null>(null);
 
 /**
  * Owns the generation workflow query for the Queue/Feed views and passes it down, so
@@ -37,11 +43,14 @@ export function GeneratedRequestsProvider({ children }: { children: ReactNode })
   );
 
   const postedOutputIds = usePostedOutputIds(data);
+  const disputes = useGenerationDisputes(data);
 
   return (
     <GeneratedRequestsContext.Provider value={result}>
       <PostedOutputIdsContext.Provider value={postedOutputIds}>
-        {children}
+        <GenerationDisputesContext.Provider value={disputes}>
+          {children}
+        </GenerationDisputesContext.Provider>
       </PostedOutputIdsContext.Provider>
     </GeneratedRequestsContext.Provider>
   );
@@ -50,6 +59,11 @@ export function GeneratedRequestsProvider({ children }: { children: ReactNode })
 /** False outside the provider, so surfaces that don't mount it show no badge. */
 export function useIsOutputPosted(blobId: string) {
   return useContext(PostedOutputIdsContext)?.has(blobId) ?? false;
+}
+
+/** The viewer's generation disputes; null when there is nothing to show (see the context). */
+export function useGenerationDisputesContext() {
+  return useContext(GenerationDisputesContext);
 }
 
 export function useGeneratedRequestsContext() {

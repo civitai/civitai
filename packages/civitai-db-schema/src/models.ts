@@ -1982,6 +1982,25 @@ export interface RatingReview {
   createdAt: Date;
 }
 
+export interface GenerationDispute {
+  id: number;
+  userId: number;
+  workflowId: string;
+  outputs: JsonValue;
+  userNote: string | null;
+  status: string;
+  resolvingById: number | null;
+  resolvingAt: Date | null;
+  resolvedById: number | null;
+  resolvedAt: Date | null;
+  resolvedReason: string | null;
+  resolvedMessage: string | null;
+  internalNote: string | null;
+  refunded: JsonValue | null;
+  refundNote: string | null;
+  createdAt: Date;
+}
+
 export interface CollectionMetric {
   collection?: Collection;
   collectionId: number;

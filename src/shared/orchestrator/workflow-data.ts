@@ -14,11 +14,7 @@ import type {
 } from '~/server/services/orchestrator/orchestration-new.service';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 import { UNMARKED_SOURCE_IMAGE_MESSAGE } from '~/shared/constants/mature-source.constants';
-import {
-  exceedsNsfwLevel,
-  isPrivateMature,
-  isMature,
-} from '~/shared/constants/orchestrator.constants';
+import { ratingBlock } from '@civitai/shared/orchestrator-rating-block';
 import { canUseWorkflowOutput } from '~/shared/generation/config/output-uses';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
 import type { OutputUse } from '~/shared/generation/config/types';
@@ -498,15 +494,21 @@ export abstract class BlobData {
       const neverRated = isNeverRatedVideoStep(step, step.workflow?.metadata?.params);
       if (holdUnrated && isUnratedOutput(data, neverRated)) {
         this.blockedReason = PENDING_RATING;
-      } else if (isPrivateGeneration && isPrivateMature(data.nsfwLevel)) {
-        // Ahead of the cap: a private submit always carries a PG-13 cap, and this names its cause.
-        this.blockedReason = PRIVATE_GEN;
-      } else if (nsfwCap && exceedsNsfwLevel(data.nsfwLevel, nsfwCap)) {
-        // The orchestrator reports these available but serves a placeholder in their place.
-        this.blockedReason = NSFW_CAPPED;
-      } else if (isMature(data.nsfwLevel)) {
-        if (domain.green) this.blockedReason = 'siteRestricted';
-        else if (allowMatureContent === false) this.blockedReason = 'canUpgrade';
+      } else {
+        // The rating part is the shared rule (also Mods Studio's and the dispute queue's); how a
+        // mature output reads is this domain's. A capped output is reported available by the
+        // orchestrator, which serves a placeholder in its place.
+        const block = ratingBlock({
+          nsfwLevel: data.nsfwLevel,
+          nsfwCap,
+          privateGeneration: !!isPrivateGeneration,
+        });
+        if (block === 'privateGen') this.blockedReason = PRIVATE_GEN;
+        else if (block === 'nsfwCapped') this.blockedReason = NSFW_CAPPED;
+        else if (block === 'mature') {
+          if (domain.green) this.blockedReason = 'siteRestricted';
+          else if (allowMatureContent === false) this.blockedReason = 'canUpgrade';
+        }
       }
       if (withheldMature && !this.blockedReason) this.blockedReason = 'MatureContent';
     }

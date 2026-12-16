@@ -202,6 +202,38 @@ export const RESOLUTION_REASONS = {
     Kept: FLAG_KEPT,
     Lifted: FLAG_DISMISSED,
   },
+  // A user's dispute of a generation block (`GenerationDispute.resolvedReason`). The user is told the
+  // label, so each reads as a reason to them. Child-safety, terms-of-service and membership blocks are
+  // never disputable, so no reason here covers them.
+  generationDispute: {
+    Overturned: [
+      {
+        value: 'generation-misrated',
+        label: 'Rated too high',
+        description: 'The output is less explicit than the scanner rated it.',
+      },
+      {
+        value: 'generation-context-missed',
+        label: 'Harmless in context',
+        description: 'Artistic or everyday content the scanner read as mature.',
+      },
+      OTHER,
+    ],
+    Upheld: [
+      {
+        value: 'generation-correctly-rated',
+        label: 'Correctly rated',
+        description: 'The rating fits the output, so the block stands.',
+      },
+      {
+        value: 'generation-above-buzz-limit',
+        label: 'Above what this Buzz type allows',
+        description:
+          'Rated correctly, and above what the Buzz it was paid with allows on this site.',
+      },
+      OTHER,
+    ],
+  },
 } as const satisfies Record<string, Record<string, readonly ResolutionReason[]>>;
 
 export type ResolutionSubject = keyof typeof RESOLUTION_REASONS;

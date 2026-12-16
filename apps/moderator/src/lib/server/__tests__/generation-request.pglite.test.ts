@@ -49,6 +49,8 @@ const { GET: originalGET } = await import(
 );
 
 const ID = '990004821-20261206183012345-k2xq';
+// When the orchestrator stamped a hand rating (its metadata keeps Unix seconds).
+const RATED_AT = Date.parse('2026-12-15T05:03:41Z');
 
 let db: PGlite;
 const fetchMock = vi.fn();
@@ -794,7 +796,7 @@ describe('who rated an output', () => {
       'served-blocked.png': {
         'nsfw-level': 'PG13',
         'nsfw-level-rated-by': 'civitai-990000071',
-        'nsfw-level-rated-at': '1797371021',
+        'nsfw-level-rated-at': String(RATED_AT / 1000),
       },
       'withheld.png': { 'nsfw-level': 'PG', 'nsfw-level-rated-by': 'svc:scanner' },
     };
@@ -818,7 +820,7 @@ describe('who rated an output', () => {
         ratedBy: {
           id: 'civitai-990000071',
           username: 'mod-rater',
-          at: new Date(1797371021 * 1000).toISOString(),
+          at: new Date(RATED_AT).toISOString(),
         },
       },
       'withheld.png': { ratedBy: { id: 'svc:scanner', username: null, at: null } },

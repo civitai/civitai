@@ -52,6 +52,12 @@ import { useInViewDynamic } from '~/components/IntersectionObserver/Intersection
 import { PopConfirm } from '~/components/PopConfirm/PopConfirm';
 import { TwCard } from '~/components/TwCard/TwCard';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useGenerationDisputesContext } from '~/components/ImageGeneration/GeneratedRequestsProvider';
+import {
+  disputeOffer,
+  GenerationDisputePanel,
+  openDisputeFor,
+} from '~/components/GenerationDispute/GenerationDisputePanel';
 import type { GenerationResourceValue } from '~/shared/types/generation.types';
 import { capsAsPrivateGeneration } from '~/shared/utils/resource.utils';
 import { type WorkflowData, type StepData } from '~/server/services/orchestrator';
@@ -685,6 +691,9 @@ function StepOutputs({
   outputActions?: readonly OutputAction[];
 }) {
   const images = step ? step.output : request.steps.flatMap((s) => s.output);
+  const disputes = useGenerationDisputesContext();
+  // One dispute per request: shown once, under the request's last step.
+  const showDispute = !step || request.steps[request.steps.length - 1] === step;
   const allDisplayImages = step ? step.displayOutput : request.displayOutput;
   // PolyGen workflows render through `Model3DQueueCardOutputs` (the `isPolyGen`
   // branch above), so model3d blobs never reach this grid — narrow them out
@@ -746,6 +755,7 @@ function StepOutputs({
           transactions={request.transactions}
           resources={request.resources}
         />
+        {showDispute && <GenerationDisputePanel request={request} disputes={disputes} />}
         {(processing || (pending && !waitingOnDownloads)) && awaitingOutput && (
           <TwCard
             className="items-center justify-center border"
@@ -870,7 +880,28 @@ function SubmitBlockedImagesForReviewButton({
   hideDetails: boolean;
 }) {
   const currentUser = useCurrentUser();
+  const disputes = useGenerationDisputesContext();
   if (!request.blockedCount || !currentUser?.username) return null;
+
+  // With disputes on, the flag opens the in-app dispute, and shows only while one can be filed.
+  if (disputes) {
+    const offer = disputeOffer(request, disputes);
+    if (offer.kind !== 'dispute') return null;
+    return (
+      <ButtonTooltip {...tooltipProps} label="Dispute blocked outputs">
+        <LegacyActionIcon
+          size="md"
+          p={4}
+          radius={0}
+          color="orange"
+          aria-label="Dispute blocked outputs"
+          onClick={() => openDisputeFor(request, offer)}
+        >
+          <IconFlagQuestion size={20} />
+        </LegacyActionIcon>
+      </ButtonTooltip>
+    );
+  }
 
   const prompt = hideDetails
     ? ''

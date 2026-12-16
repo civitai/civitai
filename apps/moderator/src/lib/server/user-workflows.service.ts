@@ -1,6 +1,6 @@
 import { Air } from '@civitai/orchestration-client';
 import { MODERATOR_WORKFLOW_FILTER_MAX } from '@civitai/shared/moderator-paths';
-import { orchestratorNsfwSeverity } from '@civitai/shared/orchestrator-nsfw-level';
+import { withheldByRating } from '@civitai/shared/orchestrator-rating-block';
 import { generationRequestUrl } from './generation-request';
 import { logToAxiom } from './axiom';
 import { mapBounded } from './bounded';
@@ -199,16 +199,14 @@ function readBlob(
   const url = str(b.url);
   const nsfwLevel = str(b.nsfwLevel);
   const reason = blockedReason(b);
-  const capRank = orchestratorNsfwSeverity(nsfwCap);
-  const overCap = capRank >= 0 && orchestratorNsfwSeverity(nsfwLevel) > capRank;
-  // The manager read leaves out the reason the owner sees, and serves these blurred.
-  const matureNotAllowed =
-    !allowsMature && orchestratorNsfwSeverity(nsfwLevel) > orchestratorNsfwSeverity('pg13');
-  if (!url || b.available === false || reason || overCap || matureNotAllowed) {
+  // The manager read leaves out the reason the owner sees, and serves these blurred. The rating rule
+  // is the generator's own (`ratingBlock`); this reader does not know about private generations.
+  const byRating = withheldByRating({ nsfwLevel, nsfwCap, allowMatureContent: allowsMature });
+  if (!url || b.available === false || reason || byRating) {
     const withheldReason =
       reason ??
-      (overCap ? NSFW_CAPPED_REASON : null) ??
-      (matureNotAllowed ? MATURE_CONTENT_REASON : null);
+      (byRating === 'nsfwCapped' ? NSFW_CAPPED_REASON : null) ??
+      (byRating ? MATURE_CONTENT_REASON : null);
     return {
       id: str(b.id),
       reason: withheldReason,
@@ -512,7 +510,12 @@ export async function getUserGeneratedWorkflows(
   const items = read.filter((w) => !ownedByAnother(w.id, userId));
   const otherOwners = read.length - items.length;
   if (otherOwners)
-    void logToAxiom({ name: 'user-workflows-other-owner', type: 'warning', userId, otherOwners });
+    void logToAxiom({
+      name: 'user-workflows-other-owner',
+      type: 'warning',
+      userId,
+      payload: { otherOwners },
+    });
   return { items, nextCursor: body.next, otherOwners };
 }
 
