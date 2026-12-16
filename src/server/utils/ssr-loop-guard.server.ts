@@ -35,7 +35,7 @@ import {
  * loop that keeps going stays refused rather than readmitted as its oldest attempts age out. The
  * shared engine also throws a tRPC error rather than answering a page, exempts moderators and
  * non-production deployments, has no flag gate, and stores every attempt time per caller, against
- * one counter per window here. Recorded as an exception to the one-limiter rule.
+ * one counter per window here.
  */
 
 /**

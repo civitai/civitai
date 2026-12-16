@@ -923,7 +923,7 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     appContext.ctx.res.end();
   }
 
-  // Same-URL loop guard, part 2 of 2: settle the count before the page-specific seed and the page.
+  // Same-URL loop guard: settle the count before the page-specific seed and the page.
   // A tripped viewer is answered 429 here; `createServerSideProps` then skips the page's data work,
   // and Next renders nothing for the sent response. An auth redirect above answered first and wins.
   if (typeof window === 'undefined') {
