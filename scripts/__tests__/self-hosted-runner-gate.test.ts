@@ -24,6 +24,16 @@ const BOT_FREE =
   "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && " +
   "(github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER')))";
 const TRUST = "github.repository == 'civitai/civitai' && " + BOT_FREE;
+// The ghcr mirror also trusts github-actions[bot]: the full-ci label and the main batches start
+// lint.yml by workflow_dispatch with the workflow's own token, so their actor is that bot. Only a
+// workflow already running in this repo can act as it (no pull_request_target or workflow_run here,
+// and a dispatch needs a ref in this repo), and the token it lends is that run's read-only one.
+// Every other bot (dependabot, renovate) still gets Docker Hub and no login. The civitai-dc gate
+// keeps BOT_FREE unchanged.
+const MIRROR_TRUST = TRUST.replace(
+  "!endsWith(github.actor, '[bot]')",
+  "(github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]'))"
+);
 const gate = (fallback: string, override = false) =>
   "${{ github.repository == 'civitai/civitai' && " +
   (override ? DISPATCH_OVERRIDE : KILL_SWITCH) +
@@ -154,7 +164,7 @@ const credentialsOn = (cond: string) =>
 // private package. Hosted runners pull the mirror too: Docker Hub rate-limits their anonymous pulls
 // as well (every hosted run 429'd from 2026-12-16 20:36Z while CIVITAI_DC_OFF was on).
 function serviceViolations(job: Job, scrubbed: Job = structuredClone(job)): string[] {
-  const cond = TRUST;
+  const cond = MIRROR_TRUST;
   const found: string[] = [];
   for (const [name, svc] of Object.entries(scrubbed.services ?? {})) {
     if (svc.credentials === undefined) continue;
@@ -329,7 +339,7 @@ describe('self-hosted runner gate', () => {
   });
 
   const redis = (j: Job) => j.services!.redis;
-  const dcCond = () => TRUST;
+  const dcCond = () => MIRROR_TRUST;
   // Each mutant is one way a future edit could hand the token to a hosted run or a broader one, or
   // fail every hosted run at setup.
   const mutants: Array<[string, (job: Job) => void]> = [
@@ -369,6 +379,16 @@ describe('self-hosted runner gate', () => {
           username: `\${{ ${dcCond()} && github.actor || '' }}`,
           password: `\${{ ${dcCond()} && github.token || '' }}`,
         }),
+    ],
+    [
+      'credentials that trust every bot, not only github-actions[bot]',
+      (j) =>
+        (redis(j).credentials = credentialsOn(
+          dcCond().replace(
+            "(github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]'))",
+            'true'
+          )
+        )),
     ],
     ['the token in the job env', (j) => (j.env = { ...j.env, GH_TOKEN: '${{ github.token }}' })],
     ['packages: write', (j) => (j.permissions = { contents: 'read', packages: 'write' })],
