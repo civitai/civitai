@@ -2,6 +2,7 @@ import { EXTERNAL_CLASSIFIER_REWRITES } from '@civitai/mod-utils/prompt-audit/li
 import { env } from '~/env/server';
 import { backoffDelay } from '~/utils/backoff';
 import { abortableSleep } from '~/utils/errorHandling';
+import { withFetchTimeout } from '~/server/utils/fetch-timeout';
 import { logToAxiom } from '~/server/logging/client';
 import { probeModerationCacheRepeat } from '~/server/integrations/moderation-cache-probe';
 import { probeShadowModel } from '~/server/integrations/moderation-shadow-probe';
@@ -16,7 +17,9 @@ import {
   clampExternalModerationSource,
   isAbortDeadlineError,
   observeExternalModeration,
+  recordExternalModerationRetry,
   recordExternalModerationSkipped,
+  type ExternalModerationRetryReason,
   type ExternalModerationSource,
 } from '~/server/prom/external-moderation.metrics';
 import { setActiveSpanAttributes, withSpan } from '~/server/utils/otel-helpers';
@@ -140,7 +143,7 @@ async function moderatePrompt(
     'moderation:external-prompt',
     { 'moderation.source': metricSource },
     async () => {
-      let retried = false;
+      let retried: ExternalModerationRetryReason | null = null;
       try {
         // Hard timeout via AbortSignal. Node's undici `fetch` has NO request timeout by
         // default (~300s headers/body), so a slow/hanging moderation gateway would park
@@ -152,7 +155,7 @@ async function moderatePrompt(
         // bounded wait and a refusal, never an unmoderated submit.
         // One deadline for both attempts, so a retry never extends the wait.
         const deadline = AbortSignal.timeout(env.EXTERNAL_MODERATION_TIMEOUT_MS);
-        const send = () =>
+        const send = (signal: AbortSignal) =>
           fetch(endpoint, {
             method: 'POST',
             headers: {
@@ -163,16 +166,31 @@ async function moderatePrompt(
               input: preparedPrompt,
               model: MODERATION_MODEL,
             }),
-            signal: deadline,
+            signal,
           });
-        let res = await send();
-        // A provider 5xx is usually transient; 4xx, timeouts and fetch failures are not retried.
-        if (res.status >= 500) {
-          retried = true;
+        // The first attempt gets half the deadline, so a stalled request leaves room for one resend
+        // inside the same budget. The median call answers in ~0.2 s, far inside the half.
+        const firstAttempt =
+          withFetchTimeout(firstAttemptTimeoutMs(env.EXTERNAL_MODERATION_TIMEOUT_MS), deadline) ??
+          deadline;
+        let res: Response;
+        try {
+          res = await send(firstAttempt);
+        } catch (e) {
+          // Only the first attempt's own timer earns a resend: not the shared deadline, a fetch
+          // failure, or any other error.
+          if (deadline.aborted || !firstAttempt.aborted || !isAbortDeadlineError(e)) throw e;
+          retried = 'timeout';
+          res = await send(deadline);
+        }
+        // A provider 5xx is usually transient; 4xx and fetch failures are not retried. At most one
+        // resend per call, whichever reason earned it.
+        if (res.status >= 500 && !retried) {
+          retried = 'server_error';
           await res.body?.cancel().catch(() => undefined);
           // Cut short by the deadline, after which the resend rejects on the aborted signal.
           await abortableSleep(backoffDelay(0, { baseMs: 100, jitterMs: 200 }), deadline);
-          res = await send();
+          res = await send(deadline);
         }
         if (!res.ok) {
           let message = `External moderation failed: ${res.status} ${res.statusText}`;
@@ -191,7 +209,7 @@ async function moderatePrompt(
         );
 
         recordOutcome(metricSource, 'ok', elapsedSeconds());
-        if (retried) logRetry(metricSource, 'retried-ok');
+        if (retried) logRetry(metricSource, retried, 'ok');
         // Store ONLY here, on the `ok` path. A failure must cost a retry every time — see the
         // module header on why caching one transient error would be TTL-long under-moderation.
         // Fire-and-forget: nothing waits on the write.
@@ -223,15 +241,31 @@ async function moderatePrompt(
           isAbortDeadlineError(e) ? 'timeout' : 'error',
           elapsedSeconds()
         );
-        if (retried) logRetry(metricSource, 'retried-failed');
+        if (retried) logRetry(metricSource, retried, 'failed');
         throw e;
       }
     }
   );
 }
 
-function logRetry(source: ExternalModerationSource, outcome: 'retried-ok' | 'retried-failed') {
-  void logToAxiom({ type: 'info', name: 'external-moderation-retry', source, outcome });
+function logRetry(
+  source: ExternalModerationSource,
+  reason: ExternalModerationRetryReason,
+  result: 'ok' | 'failed'
+) {
+  recordExternalModerationRetry(source, reason, result);
+  void logToAxiom({
+    type: 'info',
+    name: 'external-moderation-retry',
+    source,
+    reason,
+    outcome: result === 'ok' ? 'retried-ok' : 'retried-failed',
+  });
+}
+
+/** The first attempt's share of the deadline; the resend gets whatever the deadline has left. */
+function firstAttemptTimeoutMs(deadlineMs: number) {
+  return Math.floor(deadlineMs / 2);
 }
 
 /**
