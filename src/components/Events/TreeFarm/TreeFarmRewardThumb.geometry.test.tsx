@@ -58,7 +58,7 @@ describe('a background reward thumbnail', () => {
   }
 
   test.each([
-    // The callers' own slot classes: TreeFarmGoalCard (row) and the home header's SlimGoal (chip).
+    // The callers' slot sizing and backing: TreeFarmGoalCard (row) and the home header's SlimGoal (chip).
     // On a phone the banner is shorter so the text or goal bar beside it keeps its room.
     ['row', 'desktop', ROW, '[&_img]:max-h-14', 64],
     ['row', 'phone', ROW, '[&_img]:max-h-14', 48],
@@ -95,6 +95,38 @@ describe('a background reward thumbnail', () => {
         imageFillsFrame: [Math.round(i.width - f.width), Math.round(i.height - f.height)],
         aspect: Math.round((i.width / i.height) * 10) / 10,
       }).toEqual({ frameHeight: px, imageFillsFrame: [0, 0], aspect: 3.1 });
+    }
+  );
+
+  test.each([
+    ['row', 'desktop', ROW, 192],
+    ['row', 'phone', ROW, 144],
+    ['chip', 'desktop', CHIP, 108],
+    ['chip', 'phone', CHIP, 72],
+  ] as const)(
+    'in the %s slot on %s holds its width before the image loads',
+    async (slot, device, className, minWidth) => {
+      const url = await bannerUrl(450, 144);
+      URL.revokeObjectURL(url); // never loads, like a slow or failed fetch
+      await renderAtViewport(
+        <TreeFarmRewardThumb
+          reward={
+            {
+              id: 1,
+              name: 'Snowy',
+              type: 'ProfileBackground',
+              data: { url, type: 'image' },
+            } as never
+          }
+          slot={slot}
+          className={className}
+          imgMax="[&_img]:max-h-8"
+          fallback={null}
+        />,
+        device === 'phone' ? PHONE_VIEWPORT : DESKTOP
+      );
+      const { width } = page.getByTitle('Snowy').element().getBoundingClientRect();
+      expect(Math.round(width)).toBeGreaterThanOrEqual(minWidth);
     }
   );
 });

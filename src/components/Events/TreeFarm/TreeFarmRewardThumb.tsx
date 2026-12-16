@@ -13,7 +13,12 @@ const FIT = '[&>div]:!w-auto [&_img]:w-auto [&_img]:object-contain';
 // is shorter, since at full height its width squeezes the text or the goal bar beside it.
 const BANNER =
   '!w-fit !bg-transparent !px-0 [&_div]:!h-full [&_div]:!w-auto [&_img]:!h-full [&_img]:!max-h-none [&_img]:!w-auto';
-const BANNER_PHONE = { row: 'max-sm:!h-12', chip: 'max-sm:!h-6' } as const;
+// Per slot: the phone height, and a 3:1 width held before the image loads so the bar beside it
+// doesn't jump when it does.
+const BANNER_SLOT = {
+  row: 'min-w-[192px] max-sm:!h-12 max-sm:min-w-[144px]',
+  chip: 'min-w-[108px] max-sm:!h-6 max-sm:min-w-[72px]',
+} as const;
 
 /**
  * A milestone reward in a fixed slot. A content decoration is a frame drawn around a sample card,
@@ -33,7 +38,7 @@ export function TreeFarmRewardThumb({
   slot: 'row' | 'chip';
   sampleText?: string;
   className?: string;
-  /** The slot's image cap for a badge or background, e.g. `[&_img]:max-h-16`. */
+  /** The slot's image cap for a badge or nameplate, e.g. `[&_img]:max-h-16`. */
   imgMax: string;
   fallback: ReactNode;
 }) {
@@ -49,7 +54,7 @@ export function TreeFarmRewardThumb({
         'flex shrink-0 items-center justify-center overflow-hidden',
         !frame && !banner && [FIT, imgMax],
         className,
-        banner && [BANNER, BANNER_PHONE[slot]]
+        banner && [BANNER, BANNER_SLOT[slot]]
       )}
       title={reward?.name}
     >
