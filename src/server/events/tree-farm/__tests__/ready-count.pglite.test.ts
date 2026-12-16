@@ -174,7 +174,7 @@ it('lists ornaments newest obtained first', async () => {
   expect(again.ornaments.map((o) => o.cosmeticId)).toEqual([502, 501, 503]);
 });
 
-it('gives the hung ornament its own readyAt, 24 hours after the hang, read back from the placement', async () => {
+it('gives the hung ornament its own readyAt, 20 hours after the hang, read back from the placement', async () => {
   const before = Date.now();
   await placeOrnament({
     placerId: PLAYER,
@@ -187,9 +187,9 @@ it('gives the hung ornament its own readyAt, 24 hours after the hang, read back 
   const mine = await getMyTreeFarm(PLAYER);
   const hung = mine.ornaments.find((o) => o.cosmeticId === ORNAMENTS[0]);
   const other = mine.ornaments.find((o) => o.cosmeticId === ORNAMENTS[1]);
-  const DAY = 24 * 60 * 60 * 1000;
-  expect(hung?.readyAt?.getTime()).toBeGreaterThanOrEqual(before + DAY);
-  expect(hung?.readyAt?.getTime()).toBeLessThanOrEqual(after + DAY);
+  const RECHARGE = 20 * 60 * 60 * 1000;
+  expect(hung?.readyAt?.getTime()).toBeGreaterThanOrEqual(before + RECHARGE);
+  expect(hung?.readyAt?.getTime()).toBeLessThanOrEqual(after + RECHARGE);
   expect(other?.readyAt).toBeNull();
   expect(mine.nextReadyAt).toEqual(hung?.readyAt);
 });
