@@ -97,7 +97,7 @@ export function postHeldImageSql(image: string): string {
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
     WHERE ph_p.id = ${image}."postId" AND (
-      ph_p.metadata ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}'
+      ${postCsamHoldRemovedText('ph_p.metadata')}
       OR ph_mv.meta ->> 'unpublishedReason' IN (${minorReasons})
       OR ph_mo.meta ->> 'unpublishedReason' IN (${minorReasons})
       OR EXISTS (SELECT 1 FROM "PostText" ph_t
