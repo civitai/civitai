@@ -1831,6 +1831,7 @@ export const toggleModel3DGalleryPostHidden = async ({
   userId: number;
   isModerator?: boolean;
 }) => {
+  // primary: the update below rewrites gallerySettings from this read.
   const row = await dbWrite.model3D.findUnique({
     where: { id },
     select: { id: true, userId: true, gallerySettings: true },
