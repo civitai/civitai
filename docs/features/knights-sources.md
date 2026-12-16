@@ -97,8 +97,10 @@ Switch-on checklist, in order:
 The core game settings are saved under the optional `game` object of the same `system:knights-v2-sources` key (no new key; the
 main app ignores it). The Config page is their only source: Knights reads no game setting from the environment, and uses the
 built-in `default` while none is saved. Fields: `hiddenCheckRate` (0-1, default 5%, 0 stops serving skill checks),
-`hiddenCheckProbationShare` (0-1, default 0: 0 serves no probation checks), and the booleans `inquisitorQueue` (default off: the
-switch for the whole [in-game inquisitor](knights-inquisitor.md) feature), `skillCheckServeJudged` (default off: a player may be
+`hiddenCheckProbationShare` (0-1, default 0: 0 serves no probation checks, takes in no agreement verdicts and pauses their
+promotion; checks already promoted keep serving), and the booleans `inquisitorQueue` (default off: the
+switch for the whole [in-game inquisitor](knights-inquisitor.md) feature and for mod-confirmed skill checks; agreement skill
+checks serve either way), `skillCheckServeJudged` (default off: a player may be
 served a mod-confirmed check on an image they already judged or answered as an Acolyte), `yesNoPlayerDefault` (default off:
 whether a player who never set the questions switch in Knights settings gets yes/no questions), `apprenticeSmites` (default on),
 `restrictDownRating` (default on: a consensus more than one level below the image's level goes to the Inquisitors as `pushed-down`),

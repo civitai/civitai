@@ -46,6 +46,8 @@ export type Judgment = {
   verdictLabel: string | null;
   /** A skill check answered one level off its known answer: inconclusive, no reward and no penalty. */
   close: boolean;
+  /** A check the players settled, answered `severeDistance` or more levels above: inconclusive, no reward and no penalty. */
+  high: boolean;
   /** A failed skill check that cost the player a smite. */
   smite: boolean;
   shielded: boolean;
@@ -124,6 +126,7 @@ async function listJudgmentsIn(
         sql<number>`COALESCE(v.gold, 0)`.as('gold'),
         'v.createdAt',
         sql<boolean>`v."consequence" IS NOT DISTINCT FROM 'close'`.as('close'),
+        sql<boolean>`v."consequence" IS NOT DISTINCT FROM 'high'`.as('high'),
         sql<boolean>`v."consequence" IS NOT DISTINCT FROM 'smite'`.as('smite'),
         sql<boolean>`v."consequence" IS NOT DISTINCT FROM 'shielded'`.as('shielded'),
         'q.prompt',
@@ -162,6 +165,7 @@ async function listJudgmentsIn(
         sql<number>`0`.as('gold'),
         'a.createdAt',
         sql<boolean>`false`.as('close'),
+        sql<boolean>`false`.as('high'),
         sql<boolean>`false`.as('smite'),
         sql<boolean>`false`.as('shielded'),
         'q.prompt',
@@ -206,8 +210,10 @@ async function listJudgmentsIn(
         // A yes/no question carries its own words; the question row only holds the generic ones.
         prompt: r.itemPrompt ?? r.prompt,
         answerLabel: labelOf(r.answer),
-        verdictLabel: (status === 'wrong' || r.close) && r.resolved ? labelOf(r.resolved) : null,
+        verdictLabel:
+          (status === 'wrong' || r.close || r.high) && r.resolved ? labelOf(r.resolved) : null,
         close: r.close,
+        high: r.high,
         smite: r.smite,
         shielded: r.shielded,
         status,

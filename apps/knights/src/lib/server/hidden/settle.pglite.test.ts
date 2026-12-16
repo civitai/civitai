@@ -112,6 +112,7 @@ describe('grading hidden checks', () => {
     expect(before.goldPending).toBeGreaterThan(0);
     const gradedBefore = await counterValue('knights_hidden_checks_graded_total', {
       verdict: 'correct',
+      source: 'harvested',
     });
     const goldBefore = await counterValue('knights_gold_earned_total', { source: 'hidden_check' });
 
@@ -120,9 +121,12 @@ describe('grading hidden checks', () => {
     expect(await counterValue('knights_votes_total', { kind: 'hidden_check' })).toBe(
       votesBefore + 1
     );
-    expect(await counterValue('knights_hidden_checks_graded_total', { verdict: 'correct' })).toBe(
-      gradedBefore + 1
-    );
+    expect(
+      await counterValue('knights_hidden_checks_graded_total', {
+        verdict: 'correct',
+        source: 'harvested',
+      })
+    ).toBe(gradedBefore + 1);
     expect(await counterValue('knights_gold_earned_total', { source: 'hidden_check' })).toBe(
       goldBefore + before.goldPending
     );
@@ -216,10 +220,10 @@ describe('grading hidden checks', () => {
     await seedPlayer(pg, 1);
     await holdShields(1, 0);
     await answer(1, await reference(10, '16'), '2');
-    const before = await counterValue('knights_smites_total');
+    const before = await counterValue('knights_smites_total', { source: 'harvested' });
     await settle(minutes(31));
     expect(await smites(1)).toHaveLength(1);
-    expect(await counterValue('knights_smites_total')).toBe(before + 1);
+    expect(await counterValue('knights_smites_total', { source: 'harvested' })).toBe(before + 1);
   });
 
   it('treats failures outside the window, or before a career reset, as no earlier failure', async () => {
@@ -468,6 +472,79 @@ describe('retiring mod-confirmed checks', () => {
     await answer(1, ref, '8');
     await settle(minutes(31));
     expect(await statusOf(ref)).toBe('active');
+  });
+});
+
+describe('retiring agreement skill checks', () => {
+  const statusOf = async (id: number) =>
+    (
+      await pg.query<{ status: string }>(`SELECT status FROM "KnightsReferenceImage" WHERE id=$1`, [
+        id,
+      ])
+    ).rows[0].status;
+  const agreementRef = async (imageId: number) => {
+    const ref = await reference(imageId, '4');
+    await pg.query(
+      `UPDATE "KnightsReferenceImage" SET pool='skillCheck', source='agreement' WHERE id=$1`,
+      [ref]
+    );
+    return ref;
+  };
+  /** Earlier Knight answers: `close` and `high` are inconclusive with that consequence, as grading stores them. */
+  const priorVotes = (ref: number, verdicts: string[], from = 3000) =>
+    pg.query(
+      `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","verdict","consequence")
+       SELECT $1, $5 + n, $2::timestamp + (n || ' seconds')::interval, $3, 0, 'Knight', '4', 1,
+              CASE WHEN v IN ('close', 'high') THEN 'inconclusive' ELSE v END,
+              CASE WHEN v IN ('close', 'high') THEN v END
+       FROM unnest($4::text[]) WITH ORDINALITY AS t(v, n)`,
+      [-ref, '2026-12-14 00:00:00', Q, verdicts, from]
+    );
+
+  it('keeps one whose shared counters Acolyte misses pushed past the bar, when Knights mostly got it right', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await agreementRef(10);
+    // Acolyte answers move these counters on any skill check; a Knight grading then reads them.
+    await pg.query(`UPDATE "KnightsReferenceImage" SET answers=19, failures=15 WHERE id=$1`, [ref]);
+    await priorVotes(ref, Array(19).fill('correct'));
+    await answer(1, ref, '8');
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('active');
+  });
+
+  it('retires one on the ledger rule once Knights hard-fail more than the bar, and pardons the smites it cost', async () => {
+    await seedPlayer(pg, 1);
+    await seedPlayer(pg, 2);
+    const ref = await agreementRef(10);
+    const costAt = new Date('2026-12-14 06:00:00Z');
+    await pg.query(
+      `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","verdict","consequence","settledAt")
+       VALUES ($1, 2, $2, $3, 0, 'Knight', '1', 1, 'failed', 'smite', $2)`,
+      [-ref, costAt, Q]
+    );
+    await pg.query(
+      `INSERT INTO "NewOrderSmite" ("targetPlayerId","givenById","reason","size","remaining","createdAt")
+       VALUES (2, $1, $2, 25, 25, $3)`,
+      [SMITES.systemGiverId, SMITE_REASON, costAt]
+    );
+    await priorVotes(ref, [...Array(2).fill('failed'), ...Array(16).fill('correct')]);
+    await answer(1, ref, '1');
+    await settle(minutes(31));
+    expect(await statusOf(ref)).toBe('retired');
+    const left = await pg.query<{ cleansedReason: string | null }>(
+      `SELECT "cleansedReason" FROM "NewOrderSmite" WHERE "targetPlayerId"=2`
+    );
+    expect(left.rows).toEqual([{ cleansedReason: PARDON_REASON }]);
+  });
+
+  it('counts an answer well above it as a miss on the ledger rule', async () => {
+    await seedPlayer(pg, 1);
+    const ref = await agreementRef(10);
+    await priorVotes(ref, [...Array(15).fill('high'), ...Array(14).fill('correct')]);
+    await answer(1, ref, '16');
+    await settle(minutes(31));
+    expect(await vote(1)).toMatchObject([{ verdict: 'inconclusive', consequence: 'high' }]);
+    expect(await statusOf(ref)).toBe('retired');
   });
 });
 
@@ -959,12 +1036,12 @@ describe('a held shield', () => {
     await seedPlayer(pg, 1, 'Templar');
     await holdShields(1, 2);
     await answer(1, await reference(10, '16'), '2');
-    const before = await counterValue('knights_smites_total');
+    const before = await counterValue('knights_smites_total', { source: 'harvested' });
 
     await settle(minutes(31));
 
     expect(await smites(1)).toEqual([]);
-    expect(await counterValue('knights_smites_total')).toBe(before);
+    expect(await counterValue('knights_smites_total', { source: 'harvested' })).toBe(before);
     expect(await shields(1)).toBe(1);
     expect((await vote(1))[0]).toMatchObject({ verdict: 'failed', consequence: 'shielded' });
     expect(await readHiddenNotices(db, 1)).toMatchObject([SHIELD_NOTICE]);
