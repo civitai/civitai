@@ -75,6 +75,9 @@ export const hasBlobId = (m: GeneratedMedia) => m.id !== m.url;
 
 export type GeneratedWorkflow = {
   id: string;
+  /** Whether the request allowed mature results (green-paid ones never do), and its rating cap. */
+  allowMatureContent: boolean;
+  nsfwCap: string | null;
   /** This workflow's request view. The reader always sets it; the endpoint clears it for a moderator
    *  who cannot open that page, so the card never links to a 403. */
   requestUrl: string | null;
@@ -417,6 +420,8 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
     resources: dedupeResources(resources).slice(0, MAX_RESOURCES_PER_WORKFLOW),
     settings: readSettings(params),
     charges: readCharges(w.transactions),
+    allowMatureContent: w.allowMatureContent !== false,
+    nsfwCap: str(w.nsfwLevel),
   };
 }
 
@@ -629,11 +634,12 @@ export async function getUserWorkflowWithLegs(
   userId: number,
   id: string,
   fetchManager: ManagerFetch
-): Promise<{ workflow: GeneratedWorkflow; legs: ChargeLeg[] } | null> {
+): Promise<{ workflow: GeneratedWorkflow; legs: ChargeLeg[] | null } | null> {
   const raw = await findRawWorkflow(userId, id, fetchManager);
   const workflow = raw ? readWorkflow(raw) : null;
+  // `legs` is null when the read carried no transaction list: unknown, not "charged nothing".
   return workflow
-    ? { workflow, legs: readChargeLegs((raw as { transactions?: unknown }).transactions) ?? [] }
+    ? { workflow, legs: readChargeLegs((raw as { transactions?: unknown }).transactions) }
     : null;
 }
 

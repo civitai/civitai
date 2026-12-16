@@ -10,19 +10,73 @@ import {
 import { logToAxiom } from './axiom';
 import { releaseBlobCeiling, rerateBlob, reviewBlob, type BlobWriteResult } from './blob-actions';
 import { recordOutputRerate } from './generation-output-history';
-import { getBlobViews } from './manager-blobs';
+import { getBlobViews, type BlobView } from './manager-blobs';
 import { asModerator, orchestratorSignInFailure, signInPath } from './moderator-orchestrator';
-import { resolveRequestOutput } from './withheld-output';
+import type { GeneratedWorkflow } from './user-workflows.service';
+import { resolveRequestOutputs } from './withheld-output';
 
 type Event = RequestEvent<{ workflowId: string }>;
 
+export type OutputWriteCheck =
+  | {
+      ok: true;
+      ownerId: number;
+      workflow: GeneratedWorkflow;
+      /** Per asked blob id: its blob record, or why it may not be written. */
+      outputs: Map<
+        string,
+        { ok: true; view: BlobView } | { ok: false; status: number; error: string }
+      >;
+    }
+  | { ok: false; status: number; error: string; signInRequired?: boolean };
+
 /**
- * The checks every write on a request's output makes before it reaches the orchestrator: the actions
- * are on, the blob is still one of THIS workflow's withheld outputs, or any of its outputs with
- * `includeServed` (never a prohibited block), and the
- * moderator is signed in to the orchestrator (the write is theirs). The blob id is the form's; which
- * workflow it must belong to is the route's.
+ * The checks every write on a request's outputs makes before it reaches the orchestrator, for any
+ * caller (a page action, a dispute's overturn): each blob is still one of THIS workflow's withheld
+ * outputs, or any of its outputs with `includeServed` (never a prohibited block), and its own record
+ * offers its original and carries no CSAM review. The workflow and every blob record are read once.
  */
+export async function checkOutputWrites(
+  workflowId: string,
+  blobIds: readonly string[],
+  moderatorId: number,
+  { includeServed = false }: { includeServed?: boolean } = {}
+): Promise<OutputWriteCheck> {
+  const resolved = await resolveRequestOutputs(workflowId, blobIds, moderatorId, {
+    includeServed,
+  });
+  if (!resolved.ok) return resolved;
+  // The blob's own record decides too: the workflow read can lack its block, and a CSAM review is kept
+  // only on the blob. Only an output whose original moderators may see can be changed here.
+  const asked = [...resolved.outputs].filter(([, r]) => r.ok).map(([id]) => id);
+  const views = asked.length ? await getBlobViews(asked) : {};
+  const outputs: Extract<OutputWriteCheck, { ok: true }>['outputs'] = new Map();
+  for (const [blobId, r] of resolved.outputs) {
+    if (!r.ok) {
+      outputs.set(blobId, r);
+      continue;
+    }
+    const view = views[blobId];
+    if (!view || view.status === 'unreadable')
+      outputs.set(blobId, {
+        ok: false,
+        status: 502,
+        error: "The orchestrator could not be asked for that output's record; try again.",
+      });
+    else if (view.status === 'gone')
+      outputs.set(blobId, { ok: false, status: 404, error: 'That output no longer exists.' });
+    else if (view.status !== 'original' || isCsamReview(view.review))
+      outputs.set(blobId, {
+        ok: false,
+        status: 409,
+        error: 'That output can only be handled through the child-safety review.',
+      });
+    else outputs.set(blobId, { ok: true, view });
+  }
+  return { ok: true, ownerId: resolved.ownerId, workflow: resolved.workflow, outputs };
+}
+
+/** The form action's side of `checkOutputWrites`: the switch, the form's blob id, sign-in. */
 async function target(event: Event, action: BlobAction, { includeServed = false } = {}) {
   const form = await event.request.formData();
   const raw = form.get('blobId');
@@ -30,24 +84,15 @@ async function target(event: Event, action: BlobAction, { includeServed = false 
   // Every refusal carries the blob id, so the tile that asked shows it.
   const refuse = (status: number, error: string) => ({ refused: fail(status, { error, blobId }) });
   if (!BLOB_ACTIONS[action].ready) return refuse(409, BLOB_ACTIONS[action].note);
-  const resolved = await resolveRequestOutput(
-    event.params.workflowId,
-    blobId,
-    event.locals.user.id,
-    { includeServed }
-  );
-  if (!resolved.ok && resolved.signInRequired) toSignIn(event);
-  if (!resolved.ok) return refuse(resolved.status, resolved.error);
+  const checked = await checkOutputWrites(event.params.workflowId, [blobId], event.locals.user.id, {
+    includeServed,
+  });
+  if (!checked.ok && checked.signInRequired) toSignIn(event);
+  if (!checked.ok) return refuse(checked.status, checked.error);
+  const one = checked.outputs.get(blobId);
+  if (!one?.ok) return refuse(one?.status ?? 404, one?.error ?? 'No such output.');
   const fetchManager = asModerator(event.locals.user.id);
-  // The blob's own record decides too: the workflow read can lack its block, and a CSAM review is kept
-  // only on the blob. Only an output whose original moderators may see can be changed here.
-  const [view] = Object.values(await getBlobViews([blobId]));
-  if (!view || view.status === 'unreadable')
-    return refuse(502, "The orchestrator could not be asked for that output's record; try again.");
-  if (view.status === 'gone') return refuse(404, 'That output no longer exists.');
-  if (view.status !== 'original' || isCsamReview(view.review))
-    return refuse(409, 'That output can only be handled through the child-safety review.');
-  return { blobId, form, fetchManager, view, ownerId: resolved.ownerId };
+  return { blobId, form, fetchManager, view: one.view, ownerId: checked.ownerId };
 }
 
 const isCsamReview = (review: string | null) => review?.toLowerCase() === 'csam';

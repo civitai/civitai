@@ -122,6 +122,13 @@ export const PERMISSIONS = [
   // Money: gives a user back the whole Buzz charge of one generation request, each account's to that
   // account. Apart from moderating its outputs: deciding what an output may show is not paying out.
   { id: 'generation.refund', label: 'Refund a generation request’s Buzz' },
+  // Ruling on a user's dispute of a blocked generation: Overturn (re-rate and refund, which also needs
+  // `generation.refund`) or Uphold; apart from turning a user's disputes off, which is its own call.
+  { id: 'generation.dispute.resolve', label: 'Overturn or uphold a generation dispute' },
+  { id: 'generation.dispute.revoke', label: 'Turn a user’s generation disputes off for a while' },
+  // Read only while the per-refund cap (`GENERATION_DISPUTE_REFUND_CAP_BUZZ`) is set: overturning a
+  // request whose refund is over it.
+  { id: 'generation.refund.large', label: 'Overturn a generation dispute above the refund cap' },
   // Both were the `/users` PAGE grant until 2026-10-16, so opening the new-signups list conferred them
   // and every report queue withheld them from a Reports-only moderator — the weld this file's header
   // describes. One id per kind of harm, not per page: the same strike, notification and image writes run

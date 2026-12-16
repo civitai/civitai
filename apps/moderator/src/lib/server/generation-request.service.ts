@@ -62,7 +62,12 @@ export async function getGenerationRequest(
       ...servedBlobIds(found.workflow.media),
     ]).then(nameRaters),
     // Ledger reads by the debits' ids; the ids themselves never reach the page.
-    getRefundState(legs),
+    legs
+      ? getRefundState(legs)
+      : ({
+          kind: 'unknown',
+          error: "The orchestrator's answer carried no charges.",
+        } as const),
   ]);
   const history = await getOutputHistory(ownerId, workflowId, originals);
   return { kind: 'found', workflow, owner, ownerId, originals, history, refund };

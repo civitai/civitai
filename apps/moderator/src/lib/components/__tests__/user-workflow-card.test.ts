@@ -78,6 +78,8 @@ beforeAll(async () => {
 const WORKFLOW_ID = '5-20260818171734275';
 
 const workflow = (over: Partial<GeneratedWorkflow>): GeneratedWorkflow => ({
+  allowMatureContent: true,
+  nsfwCap: null,
   id: WORKFLOW_ID,
   requestUrl: null,
   createdAt: null,

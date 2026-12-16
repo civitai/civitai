@@ -1,0 +1,591 @@
+import type { PGlite } from '@electric-sql/pglite';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Kysely } from 'kysely';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { freshPglite } from '../../../test/pglite';
+import { pgliteDialect } from './abuse-detection-pglite.harness';
+
+/**
+ * Ruling on a user's dispute of a blocked generation (docs/generation-review-plan.md, slice (c)),
+ * through the dispute page's actions: an overturn claimed first and resumable, an uphold, an expired
+ * close, and turning a user's disputes off. Only the orchestrator, the Buzz ledger and the
+ * notifications service (fetch) and the database (PGlite, with the real migration) are stood in for.
+ */
+
+const { dbHandle } = vi.hoisted(() => ({ dbHandle: { current: null as unknown } }));
+vi.mock('$lib/server/db', () => ({
+  get dbRead() {
+    if (!dbHandle.current) throw new Error('the pglite client was not installed for this test');
+    return dbHandle.current;
+  },
+  get dbWrite() {
+    if (!dbHandle.current) throw new Error('the pglite client was not installed for this test');
+    return dbHandle.current;
+  },
+}));
+const { logToAxiom } = vi.hoisted(() => ({ logToAxiom: vi.fn(async () => undefined) }));
+vi.mock('../axiom', () => ({ logToAxiom }));
+vi.mock('../redis', async () => (await import('../../../test/orchestrator-sign-in')).redisModule);
+const { hubAnswer, signIn, signInEnv, signOutAll } = await import(
+  '../../../test/orchestrator-sign-in'
+);
+
+signInEnv();
+process.env.ORCHESTRATOR_ACCESS_TOKEN = 'test-token';
+process.env.BUZZ_ENDPOINT = 'https://buzz.example';
+
+const { actions } = await import('../../../routes/generation/disputes/[id]/+page.server');
+const { BLOB_ACTIONS } = await import('$lib/blob-actions');
+const { WORKFLOW_REFUND } = await import('$lib/workflow-refund');
+const { isGenerationDisputeRevoked } = await import('@civitai/shared/generation-dispute');
+
+const MIGRATION = join(
+  process.cwd(),
+  '../../packages/civitai-db-schema/prisma/migrations/20280123120000_generation_dispute/migration.sql'
+);
+const OWNER = 990004821;
+const MOD = 990000090;
+const ID = `${OWNER}-20261206183012345-k2xq`;
+const BLUE = '0193a27b-e800-7000-8000-000000000011';
+
+let db: PGlite;
+const fetchMock = vi.fn();
+
+/** What the orchestrator, ledger and notifications service were asked, in order. */
+let blobMeta: Record<string, Record<string, string>>;
+let workflowGone: boolean;
+let legs: unknown[];
+let ledger: Map<string, { date: string; amount: number; details?: unknown }>;
+let notifyStatus: number;
+let notifications: {
+  type: string;
+  key: string;
+  userId: number;
+  details: Record<string, unknown>;
+}[];
+
+const workflow = () => ({
+  id: ID,
+  createdAt: '2026-12-06T18:30:12.345Z',
+  status: 'Succeeded',
+  allowMatureContent: false,
+  metadata: { params: { prompt: 'a dig site' } },
+  transactions: { list: legs },
+  steps: [
+    {
+      $type: 'imageGen',
+      output: {
+        images: [
+          {
+            id: 'a.png',
+            url: 'https://blobs/a.png',
+            available: true,
+            nsfwLevel: 'x',
+            blockedReason: 'MatureContent',
+          },
+          {
+            id: 'b.png',
+            url: 'https://blobs/b.png',
+            available: true,
+            nsfwLevel: 'x',
+            blockedReason: 'MatureContent',
+          },
+        ],
+      },
+    },
+  ],
+});
+
+beforeEach(async () => {
+  db = await freshPglite();
+  await db.exec(`
+    CREATE TABLE "User" (id INTEGER PRIMARY KEY, username TEXT, "bannedAt" TIMESTAMP,
+      "deletedAt" TIMESTAMP, muted BOOLEAN NOT NULL DEFAULT false, "isModerator" BOOLEAN, meta JSONB);
+    CREATE TABLE "Model" (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE "ModelVersion" (id INTEGER PRIMARY KEY, "modelId" INTEGER NOT NULL, name TEXT NOT NULL, "baseModel" TEXT);
+    CREATE TABLE "ModActivity" (id SERIAL PRIMARY KEY, "userId" INTEGER, activity TEXT NOT NULL,
+      "entityType" TEXT, "entityId" INTEGER, details JSONB,
+      "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now());
+    INSERT INTO "User" (id, username, meta) VALUES (${OWNER}, 'owner', '{"other":1}'), (${MOD}, 'mod', null);
+  `);
+  await db.exec(readFileSync(MIGRATION, 'utf8'));
+  await db.query(
+    `INSERT INTO "GenerationDispute" (id, "userId", "workflowId", outputs, "userNote")
+     VALUES (1, $1, $2, $3, 'a dig site, nothing explicit')`,
+    [
+      OWNER,
+      ID,
+      JSON.stringify([
+        { id: 'a.png', blockedReason: 'MatureContent', nsfwLevel: 'x' },
+        { id: 'b.png', blockedReason: 'MatureContent', nsfwLevel: 'x' },
+      ]),
+    ]
+  );
+  dbHandle.current = new Kysely({ dialect: pgliteDialect(db) });
+
+  // The client allows only a loopback endpoint in a test run; fetch is faked either way.
+  process.env.NOTIFICATIONS_ENDPOINT = 'http://localhost:8787';
+  process.env.NOTIFICATIONS_TOKEN = 'notify-token';
+  blobMeta = { 'a.png': { 'nsfw-level': 'X' }, 'b.png': { 'nsfw-level': 'X' } };
+  workflowGone = false;
+  legs = [{ type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE }];
+  ledger = new Map();
+  notifyStatus = 200;
+  notifications = [];
+  BLOB_ACTIONS.rerate.ready = true;
+  WORKFLOW_REFUND.ready = true;
+
+  fetchMock.mockReset();
+  signOutAll();
+  signIn(MOD);
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    const hub = hubAnswer(String(url), MOD);
+    if (hub) return hub;
+    const u = new URL(String(url));
+    if (u.origin === 'http://localhost:8787') {
+      if (notifyStatus !== 200) return new Response('down', { status: notifyStatus });
+      notifications.push(JSON.parse(String(init?.body)));
+      return Response.json({});
+    }
+    if (u.origin === 'https://buzz.example') {
+      const posted = /^\/transactions\/([^/]+)\/refund$/.exec(u.pathname)?.[1];
+      if (posted && init?.method === 'POST') {
+        if (!ledger.has(`refund-${posted}`))
+          ledger.set(`refund-${posted}`, {
+            date: '2026-12-16T12:00:00Z',
+            amount: 300,
+            details: JSON.parse(String(init.body)).details,
+          });
+        return Response.json({ transactionId: `r-${posted}` });
+      }
+      const row = ledger.get(decodeURIComponent(u.pathname.slice('/transactions/'.length)));
+      return row ? Response.json(row) : new Response('', { status: 404 });
+    }
+    if (u.pathname.endsWith('/nsfw-level') && init?.method === 'PUT') {
+      const blobId = decodeURIComponent(u.pathname.split('/')[4]);
+      blobMeta[blobId] = {
+        ...blobMeta[blobId],
+        'nsfw-level': JSON.parse(String(init.body)).nsfwLevel.toUpperCase(),
+      };
+      return { ok: true, status: 204, body: null };
+    }
+    if (u.pathname.startsWith('/v1/manager/blobs/')) {
+      const blobId = decodeURIComponent(u.pathname.slice('/v1/manager/blobs/'.length));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          url: 'https://originals.example/o',
+          metadata: blobMeta[blobId] ?? {},
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ items: workflowGone ? [] : [workflow()], next: null }),
+    };
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  BLOB_ACTIONS.rerate.ready = false;
+  WORKFLOW_REFUND.ready = false;
+  dbHandle.current = null;
+  await db.close();
+});
+
+const ALL = {
+  'user.generations.view': true,
+  'generation.dispute.resolve': true,
+  'generation.dispute.revoke': true,
+  'generation.refund': true,
+};
+const act = (
+  name: keyof typeof actions,
+  fields: Record<string, string>,
+  grants: Record<string, boolean> = ALL
+) => {
+  const body = new FormData();
+  for (const [k, v] of Object.entries(fields)) body.set(k, v);
+  return actions[name]({
+    params: { id: '1' },
+    locals: { user: { id: MOD }, grants },
+    url: new URL(`https://mods.example/generation/disputes/1?/${name}`),
+    request: new Request('https://mods.example/x', { method: 'POST', body }),
+  } as never) as Promise<{ status?: number; data?: { error?: string }; done?: string }>;
+};
+const overturn = (grants?: Record<string, boolean>) =>
+  act(
+    'overturn',
+    {
+      'level:a.png': 'pg13',
+      'level:b.png': 'r',
+      resolvedReason: 'generation-misrated',
+      message: 'It is a dig site.',
+    },
+    grants
+  );
+const row = async () =>
+  (
+    await db.query<{
+      status: string;
+      refunded: unknown;
+      refundNote: string | null;
+      resolvedReason: string | null;
+      resolvingById: number | null;
+    }>(
+      `SELECT status, refunded, "refundNote", "resolvedReason", "resolvingById" FROM "GenerationDispute" WHERE id = 1`
+    )
+  ).rows[0];
+const calls = (pred: (url: URL, init?: RequestInit) => boolean) =>
+  fetchMock.mock.calls.filter(([url, init]) => pred(new URL(String(url)), init));
+const rerates = () => calls((u, i) => u.pathname.endsWith('/nsfw-level') && i?.method === 'PUT');
+const refunds = () => calls((u, i) => u.origin === 'https://buzz.example' && i?.method === 'POST');
+
+describe('overturning a generation dispute', () => {
+  it('re-rates each output, refunds the request once, tells the user, then closes it', async () => {
+    expect(await overturn()).toMatchObject({ done: 'Overturned' });
+
+    expect(rerates().map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      { nsfwLevel: 'pg13' },
+      { nsfwLevel: 'r' },
+    ]);
+    expect(refunds()).toHaveLength(1);
+    // A green-paid request (mature off): the output re-rated R stays hidden, and the user is told so.
+    expect(notifications).toEqual([
+      expect.objectContaining({
+        type: 'generation-dispute-overturned',
+        key: 'generation-dispute-overturned:1',
+        userId: OWNER,
+        details: expect.objectContaining({
+          reasonLabel: 'Rated too high',
+          message: 'It is a dig site.',
+          released: 1,
+          staysHidden: ['R'],
+          refunded: { blue: 300 },
+        }),
+      }),
+    ]);
+    expect(await row()).toMatchObject({
+      status: 'Overturned',
+      refunded: { blue: 300 },
+      resolvedReason: 'generation-misrated',
+    });
+    const activities = (
+      await db.query<{ activity: string }>(`SELECT activity FROM "ModActivity" ORDER BY id`)
+    ).rows.map((r) => r.activity);
+    expect(activities).toEqual([
+      'generationOutput:rerate',
+      'generationOutput:rerate',
+      'generationWorkflow:refund',
+      'generationDispute:overturn',
+    ]);
+  });
+
+  it('stays claimed when the user cannot be told, and a resume finishes without paying twice', async () => {
+    notifyStatus = 503;
+    expect(await overturn()).toMatchObject({ status: 502 });
+    expect(await row()).toMatchObject({ status: 'Resolving', resolvingById: MOD });
+
+    // Another moderator cannot uphold a claimed overturn.
+    expect(await act('uphold', { resolvedReason: 'generation-correctly-rated' })).toMatchObject({
+      status: 409,
+    });
+
+    notifyStatus = 200;
+    expect(await overturn()).toMatchObject({ done: 'Overturned' });
+    expect(refunds()).toHaveLength(1);
+    expect(notifications).toHaveLength(1);
+    expect((await row()).refunded).toEqual({ blue: 300 });
+  });
+
+  it('loses the claim to an uphold that landed between its read and its claim', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      // Another moderator upholds while this overturn reads the blob records.
+      if (String(url).includes('/v1/manager/blobs/b.png') && !init?.method)
+        await db.query(`UPDATE "GenerationDispute" SET status = 'Upheld' WHERE id = 1`);
+      return answer(url, init);
+    });
+    expect(await overturn()).toMatchObject({ status: 409 });
+    expect(await row()).toMatchObject({ status: 'Upheld' });
+    expect(rerates()).toEqual([]);
+    expect(refunds()).toEqual([]);
+  });
+
+  it('writes no re-rate for an output already at the picked level', async () => {
+    blobMeta['a.png'] = { 'nsfw-level': 'PG13' };
+    expect(await overturn()).toMatchObject({ done: 'Overturned' });
+    expect(rerates().map(([url]) => new URL(String(url)).pathname)).toEqual([
+      '/v1/manager/blobs/b.png/nsfw-level',
+    ]);
+  });
+
+  it('records what the request got back by the ledger, a refund from before included', async () => {
+    // Refunded from the request view before the overturn: this call refunds nothing more.
+    ledger.set(`refund-${BLUE}`, { date: '2026-12-15T12:00:00Z', amount: 300 });
+    expect(await overturn()).toMatchObject({ done: 'Overturned' });
+    expect(refunds()).toEqual([]);
+    expect((await row()).refunded).toEqual({ blue: 300 });
+  });
+
+  it('stays claimed when the Buzz service fails, and resumes', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    let down = true;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      down && String(url).startsWith('https://buzz.example') && init?.method === 'POST'
+        ? new Response('down', { status: 500 })
+        : answer(url, init)
+    );
+    expect(await overturn()).toMatchObject({ status: 502 });
+    expect(await row()).toMatchObject({ status: 'Resolving' });
+    expect(notifications).toEqual([]);
+    down = false;
+    expect(await overturn()).toMatchObject({ done: 'Overturned' });
+    expect((await row()).refunded).toEqual({ blue: 300 });
+  });
+
+  it('never touches a claim another moderator holds, until it is stale', async () => {
+    await db.query(
+      `UPDATE "GenerationDispute" SET status = 'Resolving', "resolvingById" = 990000091, "resolvingAt" = now()`
+    );
+    expect(await overturn()).toMatchObject({ status: 409 });
+    expect(await act('releaseClaim', {})).toMatchObject({ status: 409 });
+    await db.query(`UPDATE "GenerationDispute" SET "resolvingAt" = now() - interval '6 minutes'`);
+    expect(await overturn()).toMatchObject({ done: 'Overturned' });
+  });
+
+  it('stops before the refund once its claim is released from under it', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      // Another moderator takes the row back while the re-rates run.
+      if (String(url).endsWith('/b.png/nsfw-level'))
+        await db.query(`UPDATE "GenerationDispute" SET status = 'Pending'`);
+      return answer(url, init);
+    });
+    expect(await overturn()).toMatchObject({ status: 409 });
+    expect(refunds()).toEqual([]);
+    expect(notifications).toEqual([]);
+  });
+
+  it('never says "no refund" when the ledger cannot be read back, and keeps the internal note', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    let ledgerDown = false;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (ledgerDown && String(url).startsWith('https://buzz.example') && !init?.method)
+        return new Response('down', { status: 503 });
+      if (String(url).startsWith('https://buzz.example') && init?.method === 'POST')
+        ledgerDown = true;
+      return answer(url, init);
+    });
+    expect(await overturn()).toMatchObject({ status: 502 });
+    expect(notifications).toEqual([]);
+    expect(await row()).toMatchObject({ status: 'Resolving' });
+    ledgerDown = false;
+    fetchMock.mockImplementation(answer);
+    expect(
+      await act('overturn', {
+        'level:a.png': 'pg13',
+        'level:b.png': 'r',
+        resolvedReason: 'other',
+        internalNotes: 'Scanner misread the dig site.',
+      })
+    ).toMatchObject({ done: 'Overturned' });
+    const closed = (
+      await db.query<{ internalNote: string; refunded: unknown }>(
+        `SELECT "internalNote", refunded FROM "GenerationDispute" WHERE id = 1`
+      )
+    ).rows[0];
+    expect(closed).toEqual({
+      internalNote: 'Scanner misread the dig site.',
+      refunded: { blue: 300 },
+    });
+  });
+
+  it('refuses when a sibling output is under child-safety review, or the read carried no charges', async () => {
+    let sibling = 'tos';
+    const withSibling = () => ({
+      ...workflow(),
+      steps: [
+        {
+          ...workflow().steps[0],
+          output: {
+            images: [
+              ...workflow().steps[0].output.images,
+              {
+                id: 'c.png',
+                url: 'https://blobs/c.png',
+                available: false,
+                nsfwLevel: 'pg',
+                blockedReason: sibling,
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(String(url)).pathname === '/v1/manager/workflows'
+        ? { ok: true, status: 200, json: async () => ({ items: [withSibling()], next: null }) }
+        : answer(url, init)
+    );
+    blobMeta['c.png'] = { review: 'csam' };
+    expect(await overturn()).toMatchObject({ status: 409 });
+    expect(await row()).toMatchObject({ status: 'Pending', resolvingById: null });
+
+    // A sibling the orchestrator itself blocks for child safety: refused without asking its record.
+    blobMeta['c.png'] = {};
+    sibling = 'ChildReference';
+    expect(await overturn()).toMatchObject({ status: 409 });
+    expect(calls((u) => u.pathname === '/v1/manager/blobs/c.png')).toHaveLength(1);
+    sibling = 'tos';
+
+    fetchMock.mockImplementation(answer);
+    legs = undefined as never;
+    const noCharges = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(String(url)).pathname === '/v1/manager/workflows'
+        ? {
+            ok: true,
+            status: 200,
+            json: async () => ({ items: [{ ...workflow(), transactions: undefined }], next: null }),
+          }
+        : noCharges(url, init)
+    );
+    expect(await overturn()).toMatchObject({ status: 502 });
+    expect(await row()).toMatchObject({ status: 'Pending' });
+  });
+
+  it("refuses when a served output's own record is a child-safety block the workflow lacks", async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(String(url)).pathname === '/v1/manager/workflows'
+        ? {
+            ok: true,
+            status: 200,
+            json: async () => {
+              const w = workflow();
+              w.steps[0].output.images.push({
+                id: 'd.png',
+                url: 'https://blobs/d.png',
+                available: true,
+                nsfwLevel: 'pg',
+              } as never);
+              return { items: [w], next: null };
+            },
+          }
+        : answer(url, init)
+    );
+    blobMeta['d.png'] = { 'blocked-reason': 'Bestiality' };
+    expect(await overturn()).toMatchObject({ status: 409 });
+    expect(await row()).toMatchObject({ status: 'Pending' });
+    expect(refunds()).toEqual([]);
+  });
+
+  it('sends a moderator whose sign-in lapsed mid-overturn to sign in, and keeps the claim', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/nsfw-level') && init?.method === 'PUT') {
+        signOutAll();
+        return { ok: false, status: 401, body: null };
+      }
+      return answer(url, init);
+    });
+    const thrown = await overturn().catch((e: unknown) => e);
+    expect(thrown).toMatchObject({ status: 303 });
+    expect(await row()).toMatchObject({ status: 'Resolving' });
+    expect(refunds()).toEqual([]);
+  });
+
+  it('overturns a request it cannot refund without a refund, and says why', async () => {
+    legs = [{ type: 'Debit', amount: 300, accountType: 'Blue', id: 'fund-12' }];
+    expect(await overturn()).toMatchObject({ done: 'Overturned' });
+    expect(refunds()).toEqual([]);
+    expect(await row()).toMatchObject({ status: 'Overturned', refundNote: expect.any(String) });
+    expect(notifications[0].details).toMatchObject({ refundNote: expect.any(String) });
+  });
+
+  it('never claims a request with a child-safety record on an output', async () => {
+    blobMeta['b.png'] = { 'nsfw-level': 'X', review: 'csam' };
+    expect(await overturn()).toMatchObject({ status: 409 });
+    expect(await row()).toMatchObject({ status: 'Pending', resolvingById: null });
+    expect(rerates()).toEqual([]);
+    expect(refunds()).toEqual([]);
+  });
+
+  it('refuses while the re-rate or refund switch is off, without the money permission, or a level short', async () => {
+    WORKFLOW_REFUND.ready = false;
+    expect(await overturn()).toMatchObject({ status: 409 });
+    WORKFLOW_REFUND.ready = true;
+    expect(
+      await overturn({ 'user.generations.view': true, 'generation.dispute.resolve': true })
+    ).toMatchObject({ status: 403 });
+    expect(
+      await act('overturn', { 'level:a.png': 'pg', resolvedReason: 'generation-misrated' })
+    ).toMatchObject({ status: 400 });
+    expect(await row()).toMatchObject({ status: 'Pending' });
+    expect(rerates()).toEqual([]);
+  });
+});
+
+describe('upholding, expiring and revoking', () => {
+  it('upholds with a reason the user is told, writing nothing to the orchestrator', async () => {
+    expect(await act('uphold', {})).toMatchObject({ status: 400 });
+    expect(
+      await act('uphold', { resolvedReason: 'generation-above-buzz-limit', message: 'It is X.' })
+    ).toMatchObject({ done: 'Upheld' });
+    expect(rerates()).toEqual([]);
+    expect(refunds()).toEqual([]);
+    expect(notifications).toEqual([
+      expect.objectContaining({
+        type: 'generation-dispute-upheld',
+        details: { reasonLabel: 'Above what this Buzz type allows', message: 'It is X.' },
+      }),
+    ]);
+    expect(await act('uphold', { resolvedReason: 'generation-correctly-rated' })).toMatchObject({
+      status: 409,
+    });
+  });
+
+  it('closes a dispute as expired only once the orchestrator no longer has its request', async () => {
+    expect(await act('expire', {})).toMatchObject({ status: 409 });
+    workflowGone = true;
+    expect(await act('expire', {})).toMatchObject({ done: 'Expired' });
+    expect(notifications.map((n) => n.type)).toEqual(['generation-dispute-expired']);
+  });
+
+  it("turns a user's disputes off for 30 days, keeping the rest of their meta, and back on", async () => {
+    expect(await act('revoke', { reason: '' })).toMatchObject({ status: 400 });
+    expect(await act('revoke', { reason: 'bad-faith disputes' })).toMatchObject({
+      done: 'revoked',
+    });
+    let meta = (
+      await db.query<{ meta: Record<string, unknown> }>(
+        `SELECT meta FROM "User" WHERE id = ${OWNER}`
+      )
+    ).rows[0].meta;
+    expect(meta.other).toBe(1);
+    expect(isGenerationDisputeRevoked(meta)).toBe(true);
+    expect(isGenerationDisputeRevoked(meta, new Date(Date.now() + 31 * 86_400_000))).toBe(false);
+
+    expect(await act('restore', {})).toMatchObject({ done: 'restored' });
+    meta = (
+      await db.query<{ meta: Record<string, unknown> }>(
+        `SELECT meta FROM "User" WHERE id = ${OWNER}`
+      )
+    ).rows[0].meta;
+    expect(meta).toEqual({ other: 1 });
+  });
+
+  it('refuses revoking without its own permission', async () => {
+    expect(
+      await act('revoke', { reason: 'x' }, { 'generation.dispute.resolve': true })
+    ).toMatchObject({ status: 403 });
+  });
+});

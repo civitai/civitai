@@ -1,0 +1,176 @@
+import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
+import { z } from 'zod';
+import { RESOLUTION_NOTE_MAX_LENGTH } from '@civitai/shared/resolution-reasons';
+import type { Actions, PageServerLoad } from './$types';
+import { requiresGrant } from '$lib/server/access';
+import { requirePermission } from '$lib/server/api-guard';
+import { releaseAction, rerateAction, reviewAction } from '$lib/server/blob-action-requests';
+import {
+  expireGenerationDispute,
+  getGenerationDispute,
+  getUserDisputeRecord,
+  overturnGenerationDispute,
+  releaseGenerationDispute,
+  restoreGenerationDisputes,
+  revokeGenerationDisputes,
+  upholdGenerationDispute,
+  type RulingResult,
+} from '$lib/server/generation-disputes.service';
+import { getGenerationRequest } from '$lib/server/generation-request.service';
+import { asModerator, signInPath } from '$lib/server/moderator-orchestrator';
+import { int4Id, parseForm } from '$lib/server/query';
+import { resolutionReasonFields, checkedResolutionReason } from '$lib/server/resolution-reason';
+import { refundAction } from '$lib/server/workflow-refund-request';
+
+// The page grant is the dispute queue's, by longest prefix. The outputs are a user's generated media,
+// which is its own permission, as on the request view.
+export const load: PageServerLoad = async ({ params, locals, url, setHeaders }) => {
+  requirePermission(locals, 'user.generations.view');
+  const id = int4Id.safeParse(params.id);
+  if (!id.success) error(404, 'No such dispute.');
+  const dispute = await getGenerationDispute(id.data);
+  if (!dispute) error(404, 'No such dispute.');
+  const [request, record] = await Promise.all([
+    getGenerationRequest(dispute.workflowId, asModerator(locals.user.id)),
+    getUserDisputeRecord(dispute.userId),
+  ]);
+  // The originals' links are short-lived and must not outlive this page in any cache.
+  setHeaders({ 'cache-control': 'no-store' });
+  return { dispute, request, record, returnTo: url.pathname, wide: true };
+};
+
+type DisputeEvent = RequestEvent<{ id: string }>;
+
+/** A request-view action, run on this dispute's request (those actions take the workflow id). */
+const onRequest =
+  <R>(handler: (event: RequestEvent<{ workflowId: string }>) => R) =>
+  async (event: DisputeEvent) => {
+    const id = int4Id.safeParse(event.params.id);
+    const dispute = id.success ? await getGenerationDispute(id.data) : null;
+    if (!dispute) return fail(404, { error: 'No such dispute.' });
+    const scoped = Object.create(event) as RequestEvent<{ workflowId: string }>;
+    Object.defineProperty(scoped, 'params', { value: { workflowId: dispute.workflowId } });
+    return handler(scoped);
+  };
+
+/** A ruling's result as the page shows it; a lost orchestrator sign-in goes to sign in. */
+function answer(event: DisputeEvent, result: RulingResult) {
+  if (result.ok) return { done: result.status };
+  if (result.signInRequired) redirect(303, signInPath(event.url.pathname));
+  return fail(result.status, { error: result.error, scope: 'ruling' });
+}
+
+const disputeId = (event: DisputeEvent) => {
+  const id = int4Id.safeParse(event.params.id);
+  return id.success ? id.data : null;
+};
+
+const messageField = z
+  .string()
+  .trim()
+  .max(1000)
+  .optional()
+  .transform((v) => v || null);
+
+const upholdSchema = z.object({ ...resolutionReasonFields, message: messageField });
+
+export const actions: Actions = {
+  // The request view's writes on an output, on this dispute's request.
+  release: requiresGrant('generation.output.moderate', onRequest(releaseAction)),
+  review: requiresGrant('generation.output.moderate', onRequest(reviewAction)),
+  rerate: requiresGrant('generation.output.moderate', onRequest(rerateAction)),
+  refund: requiresGrant('generation.refund', onRequest(refundAction)),
+
+  // Overturn moves Buzz, so it needs the refund permission as well as the ruling one.
+  overturn: requiresGrant(
+    'generation.dispute.resolve',
+    requiresGrant('generation.refund', async (event: DisputeEvent) => {
+      const id = disputeId(event);
+      if (!id) return fail(404, { error: 'No such dispute.', scope: 'ruling' });
+      const form = await event.request.formData();
+      const input = parseForm(upholdSchema, form);
+      if (typeof input === 'string') return fail(400, { error: input, scope: 'ruling' });
+      const reason = checkedResolutionReason('generationDispute', 'Overturned', input);
+      if (typeof reason === 'string') return fail(400, { error: reason, scope: 'ruling' });
+      const levels: Record<string, string> = {};
+      for (const [key, value] of form)
+        if (key.startsWith('level:') && typeof value === 'string') levels[key.slice(6)] = value;
+      return answer(
+        event,
+        await overturnGenerationDispute({
+          disputeId: id,
+          moderatorId: event.locals.user.id,
+          levels,
+          reason: reason.resolvedReason,
+          message: input.message,
+          internalNote: reason.internalNotes ?? null,
+          mayRefundLarge: !!event.locals.grants['generation.refund.large'],
+        })
+      );
+    })
+  ),
+
+  uphold: requiresGrant('generation.dispute.resolve', async (event: DisputeEvent) => {
+    const id = disputeId(event);
+    if (!id) return fail(404, { error: 'No such dispute.', scope: 'ruling' });
+    const input = parseForm(upholdSchema, await event.request.formData());
+    if (typeof input === 'string') return fail(400, { error: input, scope: 'ruling' });
+    const reason = checkedResolutionReason('generationDispute', 'Upheld', input);
+    if (typeof reason === 'string') return fail(400, { error: reason, scope: 'ruling' });
+    return answer(
+      event,
+      await upholdGenerationDispute({
+        disputeId: id,
+        moderatorId: event.locals.user.id,
+        reason: reason.resolvedReason,
+        message: input.message,
+        internalNote: reason.internalNotes ?? null,
+      })
+    );
+  }),
+
+  releaseClaim: requiresGrant('generation.dispute.resolve', async (event: DisputeEvent) => {
+    const id = disputeId(event);
+    if (!id) return fail(404, { error: 'No such dispute.', scope: 'ruling' });
+    return answer(event, await releaseGenerationDispute(id, event.locals.user.id));
+  }),
+
+  expire: requiresGrant('generation.dispute.resolve', async (event: DisputeEvent) => {
+    const id = disputeId(event);
+    if (!id) return fail(404, { error: 'No such dispute.', scope: 'ruling' });
+    return answer(
+      event,
+      await expireGenerationDispute({ disputeId: id, moderatorId: event.locals.user.id })
+    );
+  }),
+
+  revoke: requiresGrant('generation.dispute.revoke', async (event: DisputeEvent) => {
+    const id = disputeId(event);
+    const dispute = id ? await getGenerationDispute(id) : null;
+    if (!dispute) return fail(404, { error: 'No such dispute.', scope: 'revoke' });
+    const reason = String((await event.request.formData()).get('reason') ?? '').trim();
+    if (!reason || reason.length > RESOLUTION_NOTE_MAX_LENGTH)
+      return fail(400, { error: 'Give a reason (internal).', scope: 'revoke' });
+    const result = await revokeGenerationDisputes({
+      userId: dispute.userId,
+      moderatorId: event.locals.user.id,
+      reason,
+    });
+    return result.ok
+      ? { done: 'revoked' }
+      : fail(result.status, { error: result.error, scope: 'revoke' });
+  }),
+
+  restore: requiresGrant('generation.dispute.revoke', async (event: DisputeEvent) => {
+    const id = disputeId(event);
+    const dispute = id ? await getGenerationDispute(id) : null;
+    if (!dispute) return fail(404, { error: 'No such dispute.', scope: 'revoke' });
+    const result = await restoreGenerationDisputes({
+      userId: dispute.userId,
+      moderatorId: event.locals.user.id,
+    });
+    return result.ok
+      ? { done: 'restored' }
+      : fail(result.status, { error: result.error, scope: 'revoke' });
+  }),
+};

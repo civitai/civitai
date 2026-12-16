@@ -6,6 +6,7 @@ import {
 } from '@civitai/buzz';
 import type { RefundAccount, RefundState } from '$lib/workflow-refund';
 import { getBuzz } from './buzz';
+import { logToAxiom } from './axiom';
 import { recordWorkflowRefund } from './generation-output-history';
 import type { ChargeLeg } from './user-workflows.service';
 
@@ -112,6 +113,31 @@ export type RefundResult =
  * A leg that fails leaves the others refunded; the result says which part landed.
  */
 export async function refundWorkflow(
+  input: {
+    moderatorId: number;
+    ownerId: number;
+    workflowId: string;
+    reason: string;
+    legs: ChargeLeg[];
+    /** What asked for it, for the log: the request view's form, or a dispute's overturn. */
+    via?: 'request' | 'dispute';
+  },
+  deps: RefundOnceDeps = buzzDeps()
+): Promise<RefundResult> {
+  const result = await runRefund(input, deps);
+  // Every refund, from every caller: the refund-volume alert reads this event.
+  void logToAxiom({
+    name: 'generation-workflow-refund',
+    type: result.ok ? 'info' : 'warning',
+    moderatorId: input.moderatorId,
+    workflowId: input.workflowId,
+    status: result.ok ? 200 : result.status,
+    payload: { refunded: result.refunded, via: input.via ?? 'request' },
+  });
+  return result;
+}
+
+async function runRefund(
   input: {
     moderatorId: number;
     ownerId: number;

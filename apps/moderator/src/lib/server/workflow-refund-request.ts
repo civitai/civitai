@@ -1,6 +1,5 @@
 import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { REFUND_REASON_MAX, WORKFLOW_REFUND } from '$lib/workflow-refund';
-import { logToAxiom } from './axiom';
 import { asModerator, orchestratorSignInFailure, signInPath } from './moderator-orchestrator';
 import { getUserWorkflowWithLegs } from './user-workflows.service';
 import { refundWorkflow } from './workflow-refund';
@@ -39,6 +38,11 @@ export async function refundAction(event: Event) {
     return fail(502, { error: 'Could not reach the orchestrator.', scope: 'refund' });
   }
   if (!found) return fail(404, { error: 'No such request.', scope: 'refund' });
+  if (!found.legs)
+    return fail(502, {
+      error: "The orchestrator's answer carried no charges; try again.",
+      scope: 'refund',
+    });
 
   const result = await refundWorkflow({
     moderatorId,
@@ -46,14 +50,6 @@ export async function refundAction(event: Event) {
     workflowId,
     reason,
     legs: found.legs,
-  });
-  void logToAxiom({
-    name: 'generation-workflow-refund',
-    type: result.ok ? 'info' : 'warning',
-    moderatorId,
-    workflowId,
-    status: result.ok ? 200 : result.status,
-    refunded: result.refunded,
   });
   return result.ok
     ? { done: 'refund', refunded: result.refunded, alreadyRefunded: result.alreadyRefunded }
