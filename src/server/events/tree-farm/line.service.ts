@@ -176,9 +176,18 @@ async function submitTrees(now: Date) {
 }
 
 /**
- * Fails a tree. Only orchestrator-side failures count toward the breaker: a run of images the scan
- * rates above PG (`gate…` reasons) paused generation and drained the buffer while the orchestrator
- * was healthy, so those only alert, at GATE_ALERT_FAILURES.
+ * Why collect failed a draft whose image did not pass. Never scanned is the scanner's failure, not a
+ * rating: no `gate` prefix, so it counts toward the breaker and a scanner outage still pauses.
+ */
+export function collectFailReason(image: { ingestion: string; nsfwLevel: number } | undefined) {
+  if (!image) return 'no image';
+  if (image.ingestion === 'Pending') return 'scan stale';
+  return `gate: ${image.ingestion}/${image.nsfwLevel}`;
+}
+
+/**
+ * Fails a tree. Every failure but a `gate…` one (the scan rated the image above PG) counts toward
+ * the breaker; a rating is not an outage, so gate failures only alert, at GATE_ALERT_FAILURES.
  */
 export async function failTree(id: number, reason: string) {
   await dbWrite.$executeRaw`
@@ -225,11 +234,7 @@ async function collectTrees() {
           `;
           const scanned = image && image.ingestion !== 'Pending';
           const stale = Date.now() - tree.createdAt.getTime() > STUCK_AFTER_MS;
-          if (!image || scanned || stale)
-            await failTree(
-              tree.id,
-              image ? `gate: ${image.ingestion}/${image.nsfwLevel}` : 'no image'
-            );
+          if (!image || scanned || stale) await failTree(tree.id, collectFailReason(image));
         }
         continue;
       }
