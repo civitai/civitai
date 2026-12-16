@@ -87,9 +87,44 @@ const ENDS_AT = new Date('2099-03-04T05:06:07.008Z');
 const PAST = new Date('2026-01-02T03:04:05.006Z');
 const OBTAINED_1 = new Date('2026-02-03T04:05:06.007Z');
 const OBTAINED_2 = new Date('2026-03-04T05:06:07.009Z');
+const OBTAINED_3 = new Date('2026-03-19T11:12:13.014Z');
 const ARCHIVED_AT = new Date('2026-04-05T06:07:08.010Z');
 
 const ts = (date: Date) => `'${date.toISOString().replace('T', ' ').replace('Z', '')}'`;
+
+/**
+ * What each moved reader's `$queryRaw` tag call sent BEFORE this change, written out. Generated once
+ * by evaluating the readers' tagged templates as they stood on main before the change (copied
+ * verbatim from that source, `Prisma.sql` as the tag, which is how `$queryRaw` builds a tag call),
+ * with these fixtures' ids. Not derived from the builders under test: a builder whose text or values
+ * drift from what the reader sent fails here.
+ */
+const PRE_CHANGE = {
+  sticker: {
+    text: '\n    SELECT\n      uc."cosmeticId",\n      SUM(uc."remaining")::int AS "remaining",\n      bool_or(uc."remaining" IS NULL) AS "unlimited"\n    FROM "UserCosmetic" uc\n    JOIN "Cosmetic" c ON c.id = uc."cosmeticId"\n    WHERE uc."userId" = $1 AND c.type = \'Sticker\'::"CosmeticType"\n    GROUP BY uc."cosmeticId"\n    ORDER BY MAX(uc."obtainedAt") DESC\n  ',
+    values: [U_A],
+  },
+  paidGates: {
+    text: '\n    SELECT mv."modelId", MAX(pa."endsAt") AS deadline, array_agg(pa."entityId") AS "versionIds"\n    FROM "PaidAccess" pa\n    JOIN "ModelVersion" mv ON mv.id = pa."entityId"\n    WHERE pa."entityType" = \'ModelVersion\'\n      AND (pa."endsAt" IS NULL OR pa."endsAt" > NOW())\n      AND mv.status = \'Published\'::"ModelStatus"\n      AND mv."modelId" IN ($1,$2)\n    GROUP BY mv."modelId"\n  ',
+    values: [M_A, M_B],
+  },
+  frame: {
+    text: '\n          SELECT uc."cosmeticId", uc."equippedToId", uc."data" as "userData", c."createdById"\n          FROM "UserCosmetic" uc\n          JOIN "Cosmetic" c ON c.id = uc."cosmeticId"\n          WHERE uc."equippedToId" IN ($1,$2)\n            AND uc."equippedToType" = \'Image\'::"CosmeticEntity"\n            AND jsonb_typeof(c.data->\'event\') IS DISTINCT FROM \'string\';\n        ',
+    values: [I_A, I_BIG],
+  },
+  hat: {
+    text: '\n          SELECT uc."cosmeticId", uc."equippedToId", uc."userId"\n          FROM "UserCosmetic" uc\n          JOIN "Cosmetic" c ON c.id = uc."cosmeticId"\n          WHERE uc."equippedToId" IN ($1)\n            AND uc."equippedToType" = \'Model\'::"CosmeticEntity"\n            AND jsonb_typeof(c.data->\'event\') = \'string\';\n        ',
+    values: [M_A],
+  },
+  collection: {
+    text: '\n    SELECT\n      c.id,\n      c.read::"CollectionReadConfiguration" as "read",\n      c.write::"CollectionWriteConfiguration" as "write",\n      c."userId",\n      c.type::"CollectionType" as "type",\n      c.mode::"CollectionMode" as "mode",\n      c."collaborationDisabledAt",\n      c."archivedAt",\n      cc.permissions as "contributorPermissions", ci.id IS NOT NULL as "hasAcceptedSeat"\n    FROM "Collection" c\n    \n          LEFT JOIN "CollectionContributor" cc ON cc."collectionId" = c.id AND cc."userId" = $1\n          LEFT JOIN "CollectionInvite" ci ON ci."collectionId" = c.id AND ci."userId" = $2\n            AND ci.status = $3::"CollectionInviteStatus"\n        \n    WHERE c.id IN ($4,$5)\n  ',
+    values: [U_B, U_B, 'Accepted', C_PUBLIC, C_PRIVATE],
+  },
+  modelCount: {
+    text: '\n    SELECT\n      "userId" as id,\n      COUNT(*)::INT as "modelCount"\n    FROM "Model"\n    WHERE "userId" IN ($1,$2)\n      AND "status" = \'Published\'\n      AND availability != \'Private\'\n      AND ("mode" IS NULL OR "mode" != \'Archived\')\n    GROUP BY "userId"\n  ',
+    values: [U_A, U_BIG],
+  },
+};
 
 type Row = Record<string, unknown>;
 const byKey =
@@ -243,7 +278,7 @@ describe.skipIf(!parityUrl)('hot reads 14: Kysely returns exactly what Prisma re
         (${U_BIG}, ${COS_HAT}, ${ts(OBTAINED_2)}, '{"fit": 2}', 'k4', ${M_BIG}, 'Model', NULL),
         (${U_A}, ${COS_STICKER_A}, ${ts(OBTAINED_1)}, NULL, 's1', NULL, NULL, 2),
         (${U_A}, ${COS_STICKER_A}, ${ts(OBTAINED_2)}, NULL, 's2', NULL, NULL, 5),
-        (${U_A}, ${COS_STICKER_B}, ${ts(OBTAINED_2)}, NULL, 's3', NULL, NULL, NULL),
+        (${U_A}, ${COS_STICKER_B}, ${ts(OBTAINED_3)}, NULL, 's3', NULL, NULL, NULL),
         (${U_A}, ${COS_STICKER_B}, ${ts(OBTAINED_1)}, NULL, 's4', NULL, NULL, 4)
     `);
   });
@@ -286,12 +321,77 @@ describe.skipIf(!parityUrl)('hot reads 14: Kysely returns exactly what Prisma re
     ).resolves.toStrictEqual([]);
   });
 
-  it("the off path's tag call sends what the reader sent before", async () => {
-    const statement = stickerBalancesStatement(U_A, { newestFirst: true });
-    const viaTag = await runHotRead13<Row>(prisma as never, statement, false, 'tag');
-    const viaSql = await prisma.$queryRaw<Row[]>(statement);
-    expect(viaTag).toHaveLength(2);
-    expect(viaTag).toStrictEqual(viaSql);
+  const modelCountStatement = (ids: number[]) => {
+    const entry = userContentCountStatements.find((s) => s.counterName === 'modelCount');
+    if (!entry) throw new Error('modelCount');
+    return entry.statement(ids);
+  };
+
+  it.each([
+    [
+      'getStickerBalances',
+      () => stickerBalancesStatement(U_A, { newestFirst: true }),
+      PRE_CHANGE.sticker,
+    ],
+    [
+      'getModelPaidAccessGates',
+      () => modelPaidAccessGatesStatement([M_A, M_B]),
+      PRE_CHANGE.paidGates,
+    ],
+    [
+      'entity frame fill',
+      () => entityCosmeticStatement(CosmeticEntity.Image, [I_A, I_BIG]),
+      PRE_CHANGE.frame,
+    ],
+    [
+      'event decoration fill',
+      () => entityEventDecorationStatement(CosmeticEntity.Model, [M_A]),
+      PRE_CHANGE.hat,
+    ],
+    [
+      'getUserCollectionPermissionsByIds',
+      () => collectionPermissionsStatement({ ids: [C_PUBLIC, C_PRIVATE], userId: U_B }),
+      PRE_CHANGE.collection,
+    ],
+    [
+      'a user content counter (modelCount)',
+      () => modelCountStatement([U_A, U_BIG]),
+      PRE_CHANGE.modelCount,
+    ],
+  ] as const)(
+    "the off path's tag call sends exactly what the %s reader sent before",
+    async (_, statement, expected) => {
+      const sent: unknown[][] = [];
+      const client = {
+        $queryRaw: (...args: unknown[]) => {
+          sent.push(args);
+          return Promise.resolve([]);
+        },
+      };
+      await runHotRead13(client as never, statement(), false, 'tag');
+      expect(sent).toHaveLength(1);
+      const [strings, ...values] = sent[0] as [TemplateStringsArray, ...unknown[]];
+      // A tag call, as before.
+      expect(Array.isArray(strings.raw)).toBe(true);
+      // Prisma builds a tag call's statement with `Prisma.sql(strings, ...values)`.
+      const rebuilt = Prisma.sql(strings, ...values);
+      expect({ text: rebuilt.text, values: rebuilt.values }).toStrictEqual(expected);
+    }
+  );
+
+  it("the off path's rows are what the pre-change statement returns", async () => {
+    const viaOffPath = await runHotRead13<Row>(
+      prisma as never,
+      stickerBalancesStatement(U_A, { newestFirst: true }),
+      false,
+      'tag'
+    );
+    const viaPreChange = await prisma.$queryRawUnsafe<Row[]>(
+      PRE_CHANGE.sticker.text,
+      ...PRE_CHANGE.sticker.values
+    );
+    expect(viaOffPath).toHaveLength(2);
+    expect(viaOffPath).toStrictEqual(viaPreChange);
   });
 
   // --- the user content count caches ---
@@ -392,22 +492,28 @@ describe.skipIf(!parityUrl)('hot reads 14: Kysely returns exactly what Prisma re
   // --- getStickerBalances ---
 
   it.each([
-    ['newest first', U_A, true],
-    ['unordered', U_A, false],
-    ['a user with none', U_NONE, false],
-  ] as const)('getStickerBalances, %s: both paths agree', async (_, userId, newestFirst) => {
-    const statement = stickerBalancesStatement(userId, { newestFirst });
-    const { viaPrisma, viaKysely } = await both(statement);
-    const ordered = newestFirst ? (rows: Row[]) => rows : byKey('cosmeticId');
-    expect(ordered(viaKysely)).toStrictEqual(ordered(viaPrisma));
+    ['unordered', U_A],
+    ['a user with none', U_NONE],
+  ] as const)('getStickerBalances, %s: both paths agree', async (_, userId) => {
+    const { viaPrisma, viaKysely } = await both(stickerBalancesStatement(userId));
+    expect(byKey('cosmeticId')(viaKysely)).toStrictEqual(byKey('cosmeticId')(viaPrisma));
+  });
+
+  it('getStickerBalances, newest first: both paths agree, in the forced order', async () => {
+    const { viaPrisma, viaKysely } = await both(
+      stickerBalancesStatement(U_A, { newestFirst: true })
+    );
+    // Sticker B was last obtained at OBTAINED_3, after sticker A's latest (OBTAINED_2), and its id
+    // sorts after A's, so newest-first is the reverse of id order.
+    expect(viaPrisma.map((row) => row.cosmeticId)).toStrictEqual([COS_STICKER_B, COS_STICKER_A]);
+    expect(viaKysely).toStrictEqual(viaPrisma);
   });
 
   it('getStickerBalances: the rows, written out', async () => {
     const { viaKysely } = await both(stickerBalancesStatement(U_A, { newestFirst: true }));
-    // Both stickers were last obtained at OBTAINED_2, so the order between them is not pinned.
-    expect(byKey('cosmeticId')(viaKysely)).toStrictEqual([
-      { cosmeticId: COS_STICKER_A, remaining: 7, unlimited: false },
+    expect(viaKysely).toStrictEqual([
       { cosmeticId: COS_STICKER_B, remaining: 4, unlimited: true },
+      { cosmeticId: COS_STICKER_A, remaining: 7, unlimited: false },
     ]);
   });
 
