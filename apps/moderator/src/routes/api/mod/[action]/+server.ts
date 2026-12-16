@@ -14,8 +14,13 @@ export const POST: RequestHandler = WebhookEndpoint(async ({ params, request, ur
   const action = modActions[params.action];
 
   const raw = new Uint8Array(await request.arrayBuffer());
-  if (!checkActorSignature({ action: params.action, request, path: url.pathname, body: raw }).ok)
-    error(401, 'This action must carry a valid caller signature.');
+  const signature = checkActorSignature({
+    action: params.action,
+    request,
+    path: url.pathname,
+    body: raw,
+  });
+  if (!signature.ok) error(signature.status, signature.message);
   let body: unknown = null;
   try {
     body = JSON.parse(new TextDecoder().decode(raw));

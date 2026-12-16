@@ -716,6 +716,58 @@ specs.push(
   });
 }
 
+// A viewer whose blocked-by list the hash does not hold (`blockedByFill`: the primary's rows):
+// amIBlockedByUser's BlockedByUsers.getCached reads it with its createUserCache callback (dbWrite.$queryRaw,
+// as Prisma.sql flattens it) and writes it back (packed hSet). feed-go answers these only with
+// FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS (remix-visibility-prefs-miss without;
+// remixvisibility_golden_test.go holds both). `extraFields` are other fields of the hash, never read.
+const BLOCKED_BY_FILL_SQL = `
+        SELECT
+          ue."userId" "id",
+          u."username"
+        FROM "UserEngagement" ue
+        JOIN "User" u ON u."id" = ue."userId"
+        WHERE ue."targetUserId" = $1 AND ue.type = $2::"UserEngagementType"
+      `;
+{
+  const served = specs.find((s) => s.name === 'signed-in-blue-configured');
+  const refusedBase = specs.find((s) => s.name === 'signed-in-owner-blocked-viewer');
+  specs.push(
+    {
+      // An incomplete hash (the hidden and blocked users cached, the blocked-by list not): filled with
+      // another user's block, so the host check passes and the gallery is answered.
+      ...served,
+      name: 'signed-in-blocked-by-miss',
+      viewer: { id: 1211 },
+      blockedBy: null,
+      blockedByFill: [{ id: 12, username: 'user12' }],
+      extraFields: {
+        'hidden-users-5': [{ id: 31, username: 'user31' }],
+        'blocked-users-2': [{ id: 32, username: 'user32' }],
+      },
+    },
+    {
+      // No hash at all: the list filled empty (written back as an empty list).
+      ...served,
+      name: 'signed-in-blocked-by-miss-empty',
+      viewer: { id: 1212 },
+      blockedBy: null,
+      blockedByFill: [],
+    },
+    {
+      // The list filled holding the host's owner: the owner blocked the viewer, NOT_FOUND.
+      ...refusedBase,
+      name: 'signed-in-blocked-by-miss-owner-blocked-viewer',
+      viewer: { id: 1811 },
+      blockedBy: null,
+      blockedByFill: [
+        { id: 12, username: null },
+        { id: 680, username: 'owner680' },
+      ],
+    }
+  );
+}
+
 function hostsLookup(id) {
   const b = new B();
   const sql = `
@@ -828,6 +880,21 @@ for (const spec of specs) {
     hiddenPrefs.fields['blocked-by-users-2'] = packMarked(
       spec.blockedBy.map((u) => ({ id: u, username: `user${u}` }))
     );
+  for (const [f, value] of Object.entries(spec.extraFields ?? {}))
+    hiddenPrefs.fields[f] = packMarked(value);
+  hiddenPrefs.fills = spec.blockedByFill
+    ? [
+        {
+          list: 'blockedBy',
+          field: 'blocked-by-users-2',
+          db: 'write',
+          sql: BLOCKED_BY_FILL_SQL,
+          args: [viewerId, 'Block'],
+          rows: spec.blockedByFill,
+          written: { value: spec.blockedByFill, packed: packMarked(spec.blockedByFill) },
+        },
+      ]
+    : [];
   const request = {
     host: spec.host,
     input: JSON.stringify({ json: spec.input }),

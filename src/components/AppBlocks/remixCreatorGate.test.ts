@@ -118,8 +118,11 @@ describe('remixCreatorRefusal', () => {
     );
   });
 
-  it('refuses every app while no creator is registered', () => {
-    expect(remixCreatorRefusal(base)).toBe('not the remix app creator');
+  it('lets only the approved creator app through, never an ephemeral dev copy of its slug', () => {
+    expect(remixCreatorRefusal({ ...base, appId: 'appblk-remix-app-creator' })).toBeNull();
+    expect(remixCreatorRefusal({ ...base, appId: 'ephemeral-remix-app-creator' })).toBe(
+      'not the remix app creator'
+    );
     expect(remixCreatorRefusal({ ...base, appId: '' })).toBe('not the remix app creator');
   });
 });

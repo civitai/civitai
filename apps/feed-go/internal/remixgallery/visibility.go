@@ -11,6 +11,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/placement"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
@@ -44,12 +45,15 @@ var (
 	// post-collection the viewer manages, with the gallery).
 	errHostNotVisible = fallback.New("remix-visibility-host-not-visible")
 	// errPrefsMiss is a signed-in viewer whose blocked-by list is not cached (or no reader is wired): Node
-	// reads the database for amIBlockedByUser and fills it.
-	errPrefsMiss = fallback.New("remix-visibility-prefs-miss")
+	// reads the database for amIBlockedByUser and fills it, as this port does with Deps.BlockedByFill.
+	errPrefsMiss = fallback.New(reasonPrefsMiss)
 )
 
 // ReasonPrefsUnread is the hand-back for a blocked-by list that could not be read (Node's read throws).
 const ReasonPrefsUnread = "remix-visibility-prefs-unread"
+
+// reasonPrefsMiss is errPrefsMiss's reason.
+const reasonPrefsMiss = "remix-visibility-prefs-miss"
 
 // BlockedBy reads the viewer's BlockedByUsers cache (modelfeed.PackedHiddenPrefs.BlockedByUserIDs): ok
 // false when it is not cached.
@@ -244,8 +248,9 @@ func ServeVisibility(ctx context.Context, d *Deps, req VisibilityRequest) (super
 //     the owner passes as canViewImageMedia passes them (their own image, whatever the domain's cap; their
 //     blocked-by list is not read, as amIBlockedByUser does not), except over a block marker:
 //     errOwnerBlockedHost;
-//   - the owner blocked the viewer (amIBlockedByUser): errHostNotVisible; the list not cached or not
-//     read: errPrefsMiss, ReasonPrefsUnread;
+//   - the owner blocked the viewer (amIBlockedByUser): errHostNotVisible; the list not cached: filled
+//     with Deps.BlockedByFill (its hidden-prefs-fill-failed and hidden-prefs-shape stand), else
+//     errPrefsMiss; not read: ReasonPrefsUnread;
 //   - a block marker (a blockedFor, a Blocked scan: ownerMediaAllowed refuses it to anyone but a
 //     moderator and, on an exempt block, its owner): errHostNotVisible;
 //   - a rating outside the request's domain cap (canViewImageMedia's isRatingWithinCap; unrated and
@@ -288,11 +293,22 @@ func hostVisible(ctx context.Context, d *Deps, req VisibilityRequest) error {
 			return nil
 		}
 		switch {
-		case d.BlockedBy == nil || (prefsErr == nil && !prefsOK):
+		case d.BlockedBy == nil:
 			return errPrefsMiss
 		case prefsErr != nil:
 			return fallback.Wrap(ReasonPrefsUnread, prefsErr)
-		case slices.Contains(blockedBy, row.userID):
+		case !prefsOK:
+			// Not cached: BlockedByUsers.getCached fills it (Deps.BlockedByFill), else handed back.
+			if d.BlockedByFill == nil {
+				return errPrefsMiss
+			}
+			lists, err := hiddenprefs.UserIDs(ctx, d.BlockedByFill, req.ViewerID, hiddenprefs.FieldBlockedByUsers)
+			if err != nil {
+				return fillErr(err, reasonPrefsMiss, ReasonPrefsUnread)
+			}
+			blockedBy = lists[0]
+		}
+		if slices.Contains(blockedBy, row.userID) {
 			return errHostNotVisible
 		}
 	}

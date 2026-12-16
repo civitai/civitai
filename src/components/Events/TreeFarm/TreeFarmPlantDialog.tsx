@@ -23,6 +23,7 @@ import {
   loadPlantAttemptId,
   plantErrorSettled,
   savePlantAttemptId,
+  showFarmFull,
 } from './tree-farm.plant-attempt';
 import { privateTreePath } from './tree-farm.utils';
 
@@ -32,7 +33,7 @@ const POINTS = [
   { icon: IconReceiptRefund, text: 'Buzz back if it does not ship', paidOnly: true },
 ];
 
-/** Pays for a private tree and hands back its invite link; the tree shows in Your private trees. */
+/** Pays for a private tree and hands back its invite link; the tree shows in Your personal trees. */
 export default function TreeFarmPlantDialog() {
   const dialog = useDialogContext();
   const currentUser = useCurrentUserRequired();
@@ -42,6 +43,9 @@ export default function TreeFarmPlantDialog() {
   const utils = trpc.useUtils();
   const { data: price } = trpc.treeFarm.getPrivatePlantPrice.useQuery(undefined, {
     refetchOnMount: 'always',
+    // A minute, not a timer to the reset: a clock ahead of the server would re-read too early,
+    // then wait a day.
+    refetchInterval: (query) => (query.state.data?.farmFull ? 60_000 : false),
   });
   const plant = trpc.treeFarm.plantPrivate.useMutation({
     onSettled: () => utils.treeFarm.getPrivatePlantPrice.invalidate(),
@@ -77,6 +81,7 @@ export default function TreeFarmPlantDialog() {
     setAttempt((current) => ({ ...current, accountType, expectedPrice }));
     plant.mutate({ attemptId: attempt.attemptId, accountType, expectedPrice });
   };
+  const farmFull = showFarmFull(price?.farmFull, attempt.resumed);
   const planted = plant.data;
   const path = planted ? privateTreePath(planted.inviteCode) : null;
 
@@ -90,7 +95,7 @@ export default function TreeFarmPlantDialog() {
           <Stack gap={2} align="center">
             <Title order={3}>Your tree is planted</Title>
             <Text size="sm" c="dimmed">
-              It is in Your private trees. Share the link to invite friends.
+              It is in Your personal trees. Share the link to invite friends.
             </Text>
           </Stack>
           <CollectionInviteLink
@@ -108,7 +113,7 @@ export default function TreeFarmPlantDialog() {
             <ThemeIcon size={56} radius="xl" variant="light" color="green">
               <IconChristmasTree size={32} />
             </ThemeIcon>
-            <Title order={3}>Plant a private tree</Title>
+            <Title order={3}>Plant a personal tree</Title>
           </Stack>
           <Stack gap="sm">
             {POINTS.filter((p) => !(p.paidOnly && price?.price === 0)).map(
@@ -122,7 +127,17 @@ export default function TreeFarmPlantDialog() {
               )
             )}
           </Stack>
-          {attempt.resumed ? (
+          {farmFull ? (
+            <Stack gap="xs" align="center" data-testid="tree-farm-plant-full">
+              <Text size="sm" ta="center">
+                The farm has planted all it can today. Planting opens again at{' '}
+                {nextUtcDayStart().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.
+              </Text>
+              <Button radius="xl" color="green" fullWidth disabled>
+                Farm is full
+              </Button>
+            </Stack>
+          ) : attempt.resumed ? (
             // An earlier plant may have charged and not finished. Its charge may have spent the
             // balance, so the button's balance check would block the retry that continues from it.
             <Button
@@ -174,6 +189,12 @@ export default function TreeFarmPlantDialog() {
 }
 
 type PayWith = 'auto' | BuzzSpendType;
+
+function nextUtcDayStart() {
+  const date = new Date();
+  date.setUTCHours(24, 0, 0, 0);
+  return date;
+}
 
 /** Which Buzz pays: Auto spends PRIVATE_TREE_ACCOUNT_TYPES in order, or one colour pays it all. */
 function BuzzPicker({

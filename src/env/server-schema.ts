@@ -144,7 +144,12 @@ export const serverSchema = z
     // store before the call is admitted uncounted. The store answers in well under a millisecond;
     // this covers stalls on the calling side. Capped at the log-only deadline (1000 ms): log-only
     // counts run off the request path, and a larger value would only hold signed-in calls longer.
-    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce.number().int().positive().max(1000).default(500),
+    TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .max(1000)
+      .default(500),
     // Process-wide breakers for the hot request-path reads (redis/sys-read-breaker.ts): one shared by the
     // reads that opt in with withSysReadBreaker, and one for the session revocation read alone
     // (withRevocationReadBreaker); these three settings apply to both. After THRESHOLD consecutive failed
@@ -159,6 +164,10 @@ export const serverSchema = z
     // src/server/auth/privileged-route-rejections.ts). Unset or empty turns that signal off: it records
     // nothing and makes no Redis call.
     API_KEY_CLIENT_ACCOUNTS_THRESHOLD: optionalSignalThreshold(),
+    // The key of feed-go's signed parity-replay proof (src/server/auth/feed-go-parity-replay-auth.ts), a
+    // secret only this app and feed-go hold. Unset: AUTH_INTERNAL_TOKEN is the key. Set it on these pools
+    // and feed-go together: on one side only, every replay reads bad_mac.
+    FEED_GO_PARITY_REPLAY_SECRET: z.string().optional(),
     API_KEY_REJECTED_CLIENT_THRESHOLD: optionalSignalThreshold(),
     // The multi-account signal's window, in seconds: a whole number of minutes from one minute to one
     // hour. Unset or empty keeps the shared one-hour window (client-address-window.ts).
@@ -564,8 +573,8 @@ export const serverSchema = z
     // fallback to WEBHOOK_TOKEN has to stay. (Named for the value, not for the direction of any one
     // caller: it is one secret, and the sibling jobs that call in already use this name.)
     MOD_INBOUND_TOKEN: z.string().optional(),
-    // Signs this app's moderator-app calls; the moderator app requires the signature on actions that
-    // name an acting moderator once it holds the same key.
+    // Signs this app's moderator-app calls; the moderator app refuses actions that name an acting
+    // moderator unless they carry it. Unset here, those calls fail.
     MOD_ACTOR_SIGNING_KEY: z.string().optional(),
     // The moderator app's scoped credential for the public takedown request actions only. Unset, the
     // /requests pages say the forms are unavailable.
@@ -654,6 +663,9 @@ export const serverSchema = z
     TEXT_MODERATION_CALLBACK: z.string().optional(),
     TEXT_SCAN_CALLBACK: z.string().optional(),
     IMAGE_SCANNING_RETRY_DELAY: z.coerce.number().default(5),
+    // Hours the `ingest-images` cron waits before it sends a Rescan again while the scan it sent is
+    // still running (no result yet); after that the attempt counts as lost. 0 turns the wait off.
+    IMAGE_RESCAN_RESEND_HOURS: z.coerce.number().min(0).default(12),
     // Age-out threshold (minutes) for never-returning image scans. A scan verdict
     // arrives via the fire-and-forget /image-scan-result webhook; a fraction never
     // call back (dropped callback, or a stuck/unassigned workflow), and neither
@@ -674,10 +686,8 @@ export const serverSchema = z
     // throughput so a large backlog drains gradually across runs instead of in one
     // dump. New user uploads scan directly via ingestImage on creation and are NOT
     // gated by this. Conservative default; tune via env without a redeploy.
-    // Positive integer guard: an empty/0 value would make findMany take:0 (all
-    // retries silently wedged) and a negative value would flip Prisma's take to
-    // newest-first (starving the oldest backlog) — a bad hand-tune must fail
-    // loudly at boot instead.
+    // Positive integer: LIMIT 0 would wedge every retry and a negative LIMIT fails the pull, so a
+    // bad hand-tune must fail at boot.
     IMAGE_SCANNING_MAX_PER_RUN: z.coerce.number().int().positive().default(1000),
     // Most scan submits one `ingest-images` run makes, across all its lanes; the rest stay queued
     // for later runs. Above a small burst they are spaced evenly over the run, so the cron's
@@ -757,8 +767,6 @@ export const serverSchema = z
     // The search service in front of Qdrant, behind semantic image search. Unset = the search page errors.
     SEARCH_SERVICE_URL: z.url().optional(),
     SEARCH_SERVICE_TOKEN: z.string().optional(),
-    // Set privately; see search-upload-gate.ts.
-    SEARCH_UPLOAD_FACE_ANIME_MIN: z.string().optional(),
     // Entities whose search updates are forwarded to "Outbox" for the semantic search sync, e.g.
     // "Article,Comic". Unset = none. Comic needs its OutboxEntity value applied first.
     SEARCH_OUTBOX_FORWARD: commaDelimitedStringArray().default([]),

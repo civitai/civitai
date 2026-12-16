@@ -14,7 +14,7 @@ import { fluxKontext } from './flux-kontext.graph';
 import { flux2 } from './flux2.graph';
 import { flux3 } from './flux3.graph';
 import { flux2Klein } from './flux2-klein.graph';
-import { flux3Klein } from './flux3-klein.graph';
+import { FLUX3_KLEIN_MAX_QUANTITY, flux3Klein } from './flux3-klein.graph';
 import { mossImage } from './moss-image.graph';
 import { boogu } from './boogu.graph';
 import { krea2 } from './krea2.graph';
@@ -40,6 +40,11 @@ import { wanImage } from './wan-image.graph';
 import { grokImage } from './grok.graph';
 import { sd } from './sd.graph';
 import { zimage } from './zimage.graph';
+
+const maxQuantityByEcosystem: Partial<Record<string, number>> = {
+  Flux3Klein: FLUX3_KLEIN_MAX_QUANTITY,
+  Flux3Klein_base: FLUX3_KLEIN_MAX_QUANTITY,
+};
 
 /**
  * The IMAGE hub: ecosystem selection scoped to image output, the image-only
@@ -139,7 +144,9 @@ export const imageHub = defineGraph<RootCtx>()
     // floor and silently dropped the CEILING: `max` is the user's own
     // `limits.maxQuantity`, so a quantity written by a trusted ingestion from a wider
     // entitlement stayed above it and dead-submitted.
-    const base = quantityDef({ max: _ext.limits.maxQuantity, step });
+    const providerCap = maxQuantityByEcosystem[effectiveEcosystem ?? ecosystem];
+    const max = Math.min(_ext.limits.maxQuantity, providerCap ?? Infinity);
+    const base = quantityDef({ max, step });
     return {
       ...base,
       scope: rootScope('image'),

@@ -45,12 +45,14 @@ export function storeUpdateFromIngestionSignal({
   };
 }
 
-/** The image with its live store values on top; an explicit `blockedFor: null` clears the loaded reason. */
+/** The image with its live store values on top; an explicit `null` for `blockedFor` or `needsReview`
+ *  clears the loaded value. */
 export function mergeStoredImage<T extends object>(image: T, storeImage: ImageProps) {
   return {
     ...image,
     ...removeEmpty(storeImage),
     ...(storeImage.blockedFor === null && { blockedFor: null }),
+    ...(storeImage.needsReview === null && { needsReview: null }),
   };
 }
 

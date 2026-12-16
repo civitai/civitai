@@ -310,9 +310,18 @@ export function applyHungToLine<T extends { trees: LineTree[] }>(
 const lineHasTree = (line: unknown, treeId: number) =>
   !!(line as { trees?: LineTree[] } | undefined)?.trees?.some((t) => t.treeId === treeId);
 
+type ProfileTreeRead = { tree: LineTree } | null | undefined;
+
+/** The profile read with the hang on its tree; the same object if it is not that tree's. */
+function applyHungToProfile<T extends ProfileTreeRead>(read: T, push: TreeFarmHungPush): T {
+  if (!read) return read;
+  const tree = applyHungToLine({ trees: [read.tree] }, push)?.trees[0];
+  return tree && tree !== read.tree ? { ...read, tree } : read;
+}
+
 /**
- * Applies a hung push to the cached line and tree placements, and returns it, or null when it is
- * not this event's or not on a tree any cached line shows. Any hang by the viewer calls
+ * Applies a hung push to the cached line, profile tree and tree placements, and returns it, or null
+ * when it is not this event's or not on a tree any cached line or profile tree shows. Any hang by the viewer calls
  * `refreshMine`, since a second tab never ran the mutation that marks the ornament as used today.
  */
 export function applyHungPush(
@@ -324,14 +333,21 @@ export function applyHungPush(
   if (!push) return null;
   if (viewerId != null && push.placement.placerId === viewerId) refreshMine();
   const lineKey = getQueryKey(trpc.treeFarm.getLine);
+  const profileKey = getQueryKey(trpc.treeFarm.getProfileTree);
   const onLine = queryClient
     .getQueriesData({ queryKey: lineKey, exact: false })
     .some(([, line]) => lineHasTree(line, push.treeId));
-  if (!onLine) return null;
+  const onProfile = queryClient
+    .getQueriesData<ProfileTreeRead>({ queryKey: profileKey, exact: false })
+    .some(([, read]) => read?.tree.treeId === push.treeId);
+  if (!onLine && !onProfile) return null;
 
   queryClient.setQueriesData(
     { queryKey: lineKey, exact: false },
     (line: { trees: LineTree[] } | undefined) => applyHungToLine(line, push)
+  );
+  queryClient.setQueriesData({ queryKey: profileKey, exact: false }, (read: ProfileTreeRead) =>
+    applyHungToProfile(read, push)
   );
   for (const query of queryClient
     .getQueryCache()
@@ -379,12 +395,20 @@ export function applyHungPushes(
  */
 export function refreshAfterLinePush(
   queryClient: QueryClient,
-  { rungOpened }: { rungOpened: boolean }
+  { rungOpened, shipped }: { rungOpened: boolean; shipped: number[] | null }
 ) {
   const queries = rungOpened
     ? [trpc.treeFarm.getLine, trpc.treeFarm.getGoal, trpc.treeFarm.getMyMilestones]
     : [trpc.treeFarm.getLine];
   for (const query of queries) void queryClient.invalidateQueries({ queryKey: getQueryKey(query) });
+  // Private trees ship in the line's job, but a profile card reads its tree on its own.
+  void queryClient.invalidateQueries({
+    queryKey: getQueryKey(trpc.treeFarm.getProfileTree),
+    predicate: ({ state }) => {
+      const treeId = (state.data as ProfileTreeRead)?.tree.treeId;
+      return treeId != null && (shipped === null || shipped.includes(treeId));
+    },
+  });
 }
 
 /**

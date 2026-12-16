@@ -5,7 +5,11 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import type * as FliptClient from '~/server/flipt/client';
-import { userCollectionCountCache } from '~/server/redis/caches';
+import {
+  userCollectionCountCache,
+  userCollectionCountPublicCache,
+  userCollectionCountSfwCache,
+} from '~/server/redis/caches';
 import { COLLECTION_SEARCH_ELIGIBLE } from '~/server/search-index/collection-search-eligibility';
 import { getAllCollections } from '~/server/services/collection.service';
 import type { SessionUser } from '~/types/session';
@@ -69,13 +73,17 @@ describe('the collections search index and profile counts', () => {
       CREATE TYPE "CollectionType" AS ENUM ('Model', 'Article', 'Post', 'Image', 'Music');
       CREATE TYPE "CollectionReadConfiguration" AS ENUM ('Private', 'Public', 'Unlisted');
       CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
+      CREATE TYPE "CollectionMode" AS ENUM ('Contest', 'Bookmark', 'Folder');
       CREATE TABLE "Collection" (
         id int PRIMARY KEY, "userId" int, type "CollectionType", read "CollectionReadConfiguration",
-        availability "Availability" DEFAULT 'Public', "nsfwLevel" int DEFAULT 1
+        availability "Availability" DEFAULT 'Public', "nsfwLevel" int DEFAULT 1,
+        mode "CollectionMode"
       );
       CREATE TABLE "CollectionItem" (id serial PRIMARY KEY, "collectionId" int);
       INSERT INTO "Collection" (id, "userId", type, read) VALUES
         (1, ${OWNER}, 'Image', 'Public'), (2, ${OWNER}, 'Music', 'Public'), (3, ${OWNER}, NULL, 'Public');
+      INSERT INTO "Collection" (id, "userId", read, availability, mode)
+        VALUES (4, ${OWNER}, 'Public', 'Unsearchable', 'Folder');
       INSERT INTO "CollectionItem" ("collectionId") VALUES (1), (2), (3);
     `);
     const { queryRaw } = pgliteRaw(db);
@@ -95,9 +103,31 @@ describe('the collections search index and profile counts', () => {
     expect(rows.map((r) => r.id)).toEqual([1, 3]);
   });
 
-  it("count no playlist in a profile's public collections", async () => {
+  it("count no playlist or folder in a profile's public collections", async () => {
     installFakeCacheRedis();
-    const counts = await userCollectionCountCache.fetch([OWNER]);
-    expect(counts[OWNER].collectionCount).toBe(2);
+    const [all, sfw, pub] = await Promise.all([
+      userCollectionCountCache.fetch([OWNER]),
+      userCollectionCountSfwCache.fetch([OWNER]),
+      userCollectionCountPublicCache.fetch([OWNER]),
+    ]);
+    expect(all[OWNER].collectionCount).toBe(2);
+    expect(sfw[OWNER].collectionCount).toBe(2);
+    expect(pub[OWNER].collectionCount).toBe(2);
+  });
+
+  it('refresh every count variant when a collection goes away', async () => {
+    installFakeCacheRedis();
+    await db.exec(`INSERT INTO "Collection" (id, "userId", read) VALUES (5, ${OWNER}, 'Public')`);
+    await userCollectionCountCache.refresh(OWNER);
+    for (const cache of [userCollectionCountSfwCache, userCollectionCountPublicCache])
+      expect((await cache.fetch([OWNER]))[OWNER].collectionCount).toBe(3);
+    await db.exec(`DELETE FROM "Collection" WHERE id = 5`);
+    await userCollectionCountCache.refresh(OWNER);
+    for (const cache of [
+      userCollectionCountCache,
+      userCollectionCountSfwCache,
+      userCollectionCountPublicCache,
+    ])
+      expect((await cache.fetch([OWNER]))[OWNER].collectionCount).toBe(2);
   });
 });

@@ -33,7 +33,10 @@ vi.mock('~/server/redis/caches', async (importOriginal) => {
   const actual = await importOriginal<typeof RedisCaches>();
   return {
     ...actual,
-    userArticleCountCache: { ...actual.userArticleCountCache, refresh: vi.fn(async () => undefined) },
+    userArticleCountCache: {
+      ...actual.userArticleCountCache,
+      refresh: vi.fn(async () => undefined),
+    },
   };
 });
 
@@ -247,5 +250,40 @@ describe('upsertArticle — write guard against a status changed during the save
     await expect(upsert({ status: 'Draft' })).rejects.toThrow(/published while you were editing/);
 
     expect(updateWhere()).toEqual({ id: ARTICLE_ID, status: 'Draft', publishedAt: null });
+  });
+});
+
+// The save answer reaches the author's browser: only what the banner renders, never who took the
+// article down or the moderator's note (civitai/civitai#12593).
+describe('upsertArticle — the answer for an article a moderator took down', () => {
+  const record = {
+    unpublishedReason: 'made-up-reason',
+    customMessage: 'note',
+    unpublishedBy: MODERATOR_ID,
+  };
+  beforeEach(() => {
+    mockStored({ status: 'UnpublishedViolation' });
+    mockDbWrite.article.update.mockResolvedValue({
+      id: ARTICLE_ID,
+      userId: OWNER_ID,
+      content: 'Some content',
+      status: 'UnpublishedViolation',
+      metadata: record,
+      tags: [],
+    });
+  });
+
+  it('gives its author only what the banner renders', async () => {
+    const saved = (await upsert({ status: undefined })) as { metadata: unknown };
+    expect(saved.metadata).toEqual({ unpublishedReason: 'terms-of-service' });
+  });
+
+  it('gives a moderator the whole record', async () => {
+    const saved = (await upsert({
+      userId: MODERATOR_ID,
+      isModerator: true,
+      status: undefined,
+    })) as { metadata: unknown };
+    expect(saved.metadata).toEqual(record);
   });
 });

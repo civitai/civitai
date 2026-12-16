@@ -1,6 +1,7 @@
 import { createInflateRaw, constants as zlibConstants } from 'node:zlib';
 import { CAPTION_LIMITS, type TrainingCaption } from '$lib/training-captions';
 import { cleanText } from '$lib/training-tags';
+import { mapLimit } from '../bounded';
 
 /**
  * Reads the caption `.txt` entries of a remote zip with HTTP range requests: the end-of-central-directory
@@ -416,26 +417,6 @@ export function assertNoOverlap(entries: Entry[], directoryOffset: number) {
     free = e.offset + 30 + e.nameLen + e.extraLen + e.compressedSize;
   }
   if (free > directoryOffset) throw new ZipRangeUnavailable('entry overlaps the directory');
-}
-
-// The first failure stops new items from starting.
-async function mapLimit<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  let failed = false;
-  const worker = async () => {
-    while (next < items.length && !failed) {
-      const i = next++;
-      try {
-        out[i] = await fn(items[i]);
-      } catch (e) {
-        failed = true;
-        throw e;
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
-  return out;
 }
 
 export async function readZipCaptions(

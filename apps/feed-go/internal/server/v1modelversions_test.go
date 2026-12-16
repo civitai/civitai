@@ -36,7 +36,7 @@ func versionServer(t *testing.T, reg *prometheus.Registry, on bool, ans *v1model
 	}
 	if ans != nil {
 		s.computeV1ModelVersionsFn = func(_ context.Context, r *http.Request) (*computed, error) {
-			return v1ModelVersionsAnswer(r, ans)
+			return v1ModelVersionsAnswer(r, ans, false, "")
 		}
 	}
 	return s, up

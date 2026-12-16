@@ -1,24 +1,78 @@
-import type { z } from 'zod';
 import { defineGraph } from 'form-graph';
-import { SEED_AUDIO_MAX_PROMPT_LENGTH } from '~/shared/constants/seed-audio.constants';
-import { textDef } from '../defs';
+import {
+  SEED_AUDIO_DESCRIPTION_MAX_LENGTH,
+  SEED_AUDIO_FIELD_BUDGET,
+  SEED_AUDIO_TEXT_MAX_LENGTH,
+  seedAudioDurations,
+} from '~/shared/constants/seed-audio.constants';
+import { sliderDef } from '../defs';
 import { familyScope, type FamilyExt } from '../shared';
+import {
+  audioLyricsDef,
+  audioPromptDef,
+  audioSpeechTextDef,
+  musicModeDef,
+  type MusicMode,
+} from './audio-fields';
 
-/**
- * Seed Audio (BytePlus): API-only, so no model field; no duration field either, the prompt asks for a length.
- * No reference image either: the API takes one, but it doesn't fit making music.
- */
-export const seedAudio = defineGraph<FamilyExt>({ scope: familyScope }).field('prompt', {
-  ...textDef('prompt', SEED_AUDIO_MAX_PROMPT_LENGTH),
-  refine: (output: z.ZodString) =>
-    output.refine((v) => v.trim().length > 0, { message: 'Prompt is required' }),
+/** The workflow config offers Seed Audio on these three workflows only. */
+type SeedAudioWorkflow = keyof typeof seedAudioDurations;
+const workflowOf = (ext: FamilyExt) => ext.workflow as SeedAudioWorkflow;
+
+const songPrompt = audioPromptDef({
+  maxLength: SEED_AUDIO_FIELD_BUDGET,
   meta: {
-    required: true,
-    targetKey: 'prompt',
-    snippets: undefined,
-    triggerWords: [] as string[],
-    info: 'Put each spoken line in quotes, then describe the voice, language, emotion and pace, plus any music or ambience. Ask for a length in your prompt, up to 6 minutes.',
-    placeholder:
-      'A calm narrator says "Welcome back to the show." Soft piano and ocean waves underneath.',
+    info: 'Describe the song. Lyrics are written for you.',
+    placeholder: 'An upbeat jazz song about rainy days in the city',
   },
 });
+const musicPrompt = audioPromptDef({
+  maxLength: SEED_AUDIO_DESCRIPTION_MAX_LENGTH,
+  meta: {
+    info: 'Describe the music: genre, mood, instruments and voice. Lyrics go below.',
+    placeholder: 'Warm neo-soul with smooth Rhodes chords and a soft female voice',
+  },
+});
+const voicePrompt = audioPromptDef({
+  maxLength: SEED_AUDIO_DESCRIPTION_MAX_LENGTH,
+  message: 'Voice description is required',
+  meta: {
+    label: 'Voice',
+    info: 'Who is speaking and how: voice, accent, emotion, pace, and any background sound.',
+    placeholder: 'A warm elderly British man, speaking slowly and gently',
+  },
+});
+const soundPrompt = audioPromptDef({
+  maxLength: SEED_AUDIO_FIELD_BUDGET,
+  meta: {
+    info: 'Describe the sound. The model is asked to leave out speech and music.',
+    placeholder: 'A heavy wooden door creaks open slowly, then slams shut',
+  },
+});
+const promptOf = (workflow: SeedAudioWorkflow, musicMode: MusicMode | undefined) =>
+  ({
+    txt2music: musicMode === 'custom' ? musicPrompt : songPrompt,
+    txt2speech: voicePrompt,
+    txt2sfx: soundPrompt,
+  }[workflow]);
+
+const lyrics = audioLyricsDef({ maxLength: SEED_AUDIO_TEXT_MAX_LENGTH });
+const speechText = audioSpeechTextDef(SEED_AUDIO_TEXT_MAX_LENGTH);
+
+/**
+ * One family for music, voice and sound effects: each workflow shows its own fields, as the image
+ * families do for theirs. API-only, so no model field. No reference image: the API takes one, but
+ * it doesn't fit these uses.
+ */
+export const seedAudio = defineGraph<FamilyExt>({ scope: familyScope })
+  // each workflow keeps its own length, since their ranges differ
+  .field('duration', ({ _ext }) => ({
+    ...sliderDef(seedAudioDurations[workflowOf(_ext)]),
+    scope: _ext.workflow,
+  }))
+  .field('musicMode', (bag) => (bag._ext.workflow === 'txt2music' ? musicModeDef(bag) : null))
+  .field('prompt', (bag) => promptOf(workflowOf(bag._ext), bag.musicMode)(bag))
+  .field('lyrics', (bag) =>
+    bag._ext.workflow === 'txt2music' && bag.musicMode === 'custom' ? lyrics(bag) : null
+  )
+  .field('speechText', (bag) => (bag._ext.workflow === 'txt2speech' ? speechText(bag) : null));

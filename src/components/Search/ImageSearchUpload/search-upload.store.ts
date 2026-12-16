@@ -6,7 +6,7 @@ export const SEARCH_UPLOAD_ACCEPT = ['image/jpeg', 'image/png', 'image/webp'];
 const STATUS_POLL_MS = 1_500;
 
 /** What went wrong, as the feed tells it: each has its own message under the chip. */
-export type SearchUploadErrorKind = 'busy' | 'expired' | 'unavailable' | 'refused';
+export type SearchUploadErrorKind = 'busy' | 'expired' | 'unavailable' | 'refused' | 'check-failed';
 
 /** `userId`: who dropped it. Anyone else signed in on this tab never sees it (`useSearchUpload`). */
 type Base = { id: number; userId: number; fileName: string; previewUrl: string };
@@ -110,7 +110,7 @@ export function createSearchUpload(deps: SearchUploadDeps) {
         }
         if (status.status === 'ready')
           return update(id, (u) => (u.step === 'checking' ? { ...u, step: 'ready' } : u));
-        fail(id, 'refused', status.message);
+        fail(id, status.status === 'failed' ? 'check-failed' : 'refused', status.message);
       })
       .catch((error) => fail(id, searchUploadErrorKind(error)));
   }

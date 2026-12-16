@@ -9,6 +9,8 @@ import {
 } from '~/components/Music/FeedSongList';
 import { songTextBright, songTextDimmed } from '~/components/Music/song-styles';
 import { SongCardArt } from '~/components/Cards/SongCardArt';
+import { isOwnScanFailure, ScanFailedBadge } from '~/components/Image/Infinite/OwnScanFailures';
+import { useOptionalCivitaiSessionContext } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
@@ -46,6 +48,9 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
   const genre = useFeedSongGenre(data);
   const plays = useFeedSongPlays(data.id);
   const playing = useMusicPlayerStore((s) => s.current?.id === data.id && s.playing);
+  // Optional: the card also renders where no session is mounted.
+  const session = useOptionalCivitaiSessionContext();
+  const scanFailed = isOwnScanFailure(data, session?.type === 'authed' ? session.id : undefined);
   return (
     // Pencil `AECSM`: the text sits on the card surface other cards use, under the cover.
     <div
@@ -97,6 +102,11 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
             className="rounded-full bg-black/60 hover:bg-black/70 [&_svg]:size-4"
           />
         </div>
+        {scanFailed && (
+          <div className="absolute left-3 top-3 z-[4]">
+            <ScanFailedBadge image={data} />
+          </div>
+        )}
       </div>
       <div className="flex shrink-0 flex-col gap-1.5 p-3">
         <RoutedDialogLink

@@ -5,18 +5,16 @@ import clsx from 'clsx';
 import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
 import { TIERED } from '~/components/Events/ScoredEvent/EventHatTile';
 import { EVENT_CARD_SURFACE } from '~/components/Events/ScoredEvent/scored-event.utils';
+import { formatDate } from '~/utils/date-helpers';
 import { TREE_FARM_TIER_COLOR, type TreeFarmMyOrnament } from './tree-farm.types';
 import { ornamentFrameStyle, ornamentTierRank } from './tree-farm.utils';
 
 /** An owned ornament, dressed as its shop tile without the price. */
 export function TreeFarmOrnamentCard({
   ornament,
-  resetLabel,
   civchan,
 }: {
   ornament: TreeFarmMyOrnament;
-  /** When a hung ornament is ready again. */
-  resetLabel: string;
   /** Present only while Civchan's master switch is on. */
   civchan?: { hangs: boolean; onToggle: () => void; disabled?: boolean };
 }) {
@@ -45,10 +43,18 @@ export function TreeFarmOrnamentCard({
           <IconGift size={32} className="text-dimmed" />
         </div>
       )}
-      <Tooltip label={hungToday ? `Hung today, ready again ${resetLabel}` : 'Ready to hang today'}>
+      <Tooltip
+        label={
+          !hungToday
+            ? 'Ready to hang'
+            : ornament.readyAt
+            ? `Recharging, ready again ${formatDate(ornament.readyAt, 'MMM D, h:mm A')}`
+            : 'Recharging'
+        }
+      >
         <span
           data-testid="my-ornament-status"
-          aria-label={hungToday ? 'Hung today' : 'Ready'}
+          aria-label={hungToday ? 'Recharging' : 'Ready'}
           className={clsx(
             'absolute right-2 top-2 z-[1] grid size-5 place-items-center rounded-full text-white',
             hungToday ? 'bg-gray-6' : 'bg-green-7'

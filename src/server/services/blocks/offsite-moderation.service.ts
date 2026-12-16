@@ -362,11 +362,11 @@ async function classifyOffsiteListing(
  *   - an ON-SITE **orphan pre-approval draft**: `status:'draft'` + `appBlockId: null`
  *     (never approved, so no backing `AppBlock`) + `revisionOfId: null`.
  *
- * 🔴 `revisionOfId: null` IS LOAD-BEARING — it is the whole difference between this and
- * `deleteOnsiteDraftListingForSlug`'s clause, which looks identical and is NOT safe to
- * reuse here. A SHADOW media revision (`beginListingRevision`) is created with the
+ * 🔴 `revisionOfId: null` IS LOAD-BEARING — it is the whole difference between this and the
+ * clause of the removed `deleteOnsiteDraftListingForSlug`, which looked identical and was NOT
+ * safe to reuse here. A SHADOW media revision (`beginListingRevision`) is created with the
  * PARENT's `kind`, `status:'draft'` and `appBlockId: null` — so it matches every other
- * term. That clause gets away with it only because it resolves BY SLUG and a shadow's
+ * term. That clause got away with it only because it resolved BY SLUG and a shadow's
  * slug is a synthetic `rev-<ulid>`; a purge resolves BY ID, so without this term a mod
  * could hard-delete an in-flight media revision of a LIVE, approved on-site app.
  *
@@ -1249,7 +1249,8 @@ export type PurgeListingResult = { appListingId: string; purged: true };
  * every reject, so rejecting a first-time developer over a fixable problem destroyed the
  * store listing they had built and released their slug — invisibly, with no reason
  * recorded and no way for a reviewer to decline it. That call is gone (clawgate #302).
- * The same delete now happens only when a mod ASKS for it, through this path: explicit
+ * The same delete now happens only when a mod ASKS for it, through this path (or when the
+ * draft expired and another user claims its slug, `draft-listing-reservation.ts`): explicit
  * target, required reason, and an `action:'purge'` audit event. Same bytes removed, but
  * chosen and attributable. Removing this arm without restoring some other on-site
  * removal path would leave an orphan draft holding its slug with NO recourse —

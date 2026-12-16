@@ -131,6 +131,8 @@ type UserModActivity = {
     // An admin minted, retired, unretired or re-ceilinged a per-provider download token
     // (`providerDownloadToken:<action>:<provider>`). `userId` is the asserted actor.
     | `providerDownloadToken:${string}`
+    // A withheld generator file the orchestrator copied for an evidence report that then failed to file.
+    | `generatorEvidence:copyWithheld:${string}`
     | 'setSystemAccountProfile'
     // A moderator gave a Stripe member free days (membership-extend.service). Counts toward its cooldown.
     | 'extendMembership'
@@ -279,6 +281,11 @@ type CommentV3ModActivity = {
   activity: 'fpHide' | 'fpUnhide';
 };
 
+type PostModActivity = {
+  entityType: 'post';
+  activity: 'takedown' | 'clearTakedown' | 'republish';
+};
+
 type PostTextModActivity = {
   entityType: 'postText';
   activity: 'refuse' | 'restore' | 'csamHold';
@@ -291,7 +298,10 @@ type ServiceDealReviewModActivity = {
 
 type CsamReportModActivity = {
   entityType: 'csamReport';
-  activity: `generatorEvidence:view:${string}` | 'csamReport:clearUnconfirmedOpen';
+  activity:
+    | `generatorEvidence:view:${string}`
+    | `generatorEvidence:copyWithheld:${string}`
+    | 'csamReport:clearUnconfirmedOpen';
 };
 
 type TrainingDataModActivity = {
@@ -326,6 +336,7 @@ type ModActivity = {
   | HeldMediaGridModActivity
   | StorylineModActivity
   | SearchQueryRuleModActivity
+  | PostModActivity
   | PostTextModActivity
   | CommentV3ModActivity
 );

@@ -3,10 +3,8 @@ import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import type { StaffOwnerVerb } from '~/server/services/blocks/staff-act-as.service';
 import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
 import {
-  clampRequestBrowsingLevels,
-  requestDomainBrowsingLevelCap,
+  applyDomainBrowsingLevels,
   type RequestBrowsingLevels,
-  stripBlockedForNonModerator,
 } from '~/server/utils/browsing-level';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
@@ -52,7 +50,6 @@ import { responseWriteSerialize, responseWritesDevalue } from '~/server/trpc/res
 import { captureFeedGoShadowResponse } from '~/server/trpc/feed-go-shadow';
 import { logToAxiom } from '~/server/logging/client';
 import { createFallbackDedup, fallbackDedupKeys } from '~/server/logging/devalue-fallback-log';
-import { logViewerNarrowed } from '~/server/logging/trpc-viewer-narrowed-log';
 import { clientNeedsUpdate, getClientConfigCached } from '~/server/utils/client-config';
 import { logSysRedisFailOpen } from '~/server/redis/fail-open-log';
 import type { FeatureAccess, FeatureAccessContext } from '~/server/services/feature-flags.service';
@@ -61,6 +58,7 @@ import { Flags } from '~/shared/utils/flags';
 import {
   assertMayAuthorAppBlocks,
   assertSessionOrFullUserKey,
+  credentialViews,
   runEnforceTokenScope,
 } from '~/server/services/oauth/enforce-token-scope';
 import { errorFormatter } from '~/server/trpc/error-formatter';
@@ -261,10 +259,7 @@ const applyDomainFeature = t.middleware(async (options) => {
   // v11: `rawInput` became the async `getRawInput()`.
   const input = ((await options.getRawInput()) ?? {}) as RequestBrowsingLevels;
 
-  stripBlockedForNonModerator(input, ctx.user?.isModerator);
-  const maxAllowed = requestDomainBrowsingLevelCap(ctx);
-
-  if (maxAllowed !== undefined) clampRequestBrowsingLevels(input, maxAllowed);
+  applyDomainBrowsingLevels(input, ctx);
 
   return next();
 });
@@ -286,12 +281,6 @@ const applyDomainFeature = t.middleware(async (options) => {
 const enforceTokenScope = t.middleware(({ ctx, meta, path, next }) =>
   runEnforceTokenScope({ ctx, meta, path, next })
 );
-
-// Temporary, runs after the scope check: see logViewerNarrowed.
-const logViewerNarrowedMiddleware = t.middleware(({ ctx, path, next }) => {
-  logViewerNarrowed(ctx, path);
-  return next();
-});
 
 // Time every procedure by path (full chain + resolver) so heavy-pool isolation
 // candidates can be ranked by P99 x rate — the criterion behind the image-feed
@@ -447,7 +436,6 @@ export const publicProcedure = t.procedure
   .use(enforceClientVersion)
   .use(applyDomainFeature)
   .use(enforceTokenScope)
-  .use(logViewerNarrowedMiddleware)
   .use(callerRateLimit);
 
 // Per-pod concurrency cap for CPU-heavy procedures (see request-bulkhead.ts).
@@ -564,6 +552,12 @@ export const isFlagProtected = (...flags: (keyof FeatureAccess)[]) =>
 
     return next();
   });
+
+/** Refuses unless this credential carries moderator rights (`credentialViews(ctx).asModerator`). */
+export const isModeratorView = middleware(({ ctx, next }) => {
+  if (!credentialViews(ctx).asModerator) throw new TRPCError({ code: 'FORBIDDEN' });
+  return next();
+});
 
 const isOnboarded = t.middleware(({ ctx, next }) => {
   const { user } = ctx;

@@ -28,10 +28,11 @@ import {
  */
 
 /**
- * The creator app's App Blocks app id. Until that app is registered this is a value no app id
- * takes, so every app is refused.
+ * The creator app's App Blocks app id, which approving its first version mints as
+ * `appblk-<blockId>`. A dev tunnel on an unapproved copy presents `ephemeral-<blockId>`, which any
+ * user can get for an unclaimed slug, so only the approved id matches.
  */
-export const REMIX_APP_CREATOR_APP_ID = 'unregistered:remix-app-creator';
+export const REMIX_APP_CREATOR_APP_ID = 'appblk-remix-app-creator';
 
 export const REMIX_CREATOR_HOST_ERRORS = [
   'not the remix app creator',

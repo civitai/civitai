@@ -67,6 +67,15 @@ describe('shareQuant', () => {
     });
   });
 
+  it('passes through a service refusal that carries only a message', async () => {
+    fetchMock.mockResolvedValueOnce(json({ message: 'Sharing quants is not available' }, 403));
+    await expect(shareQuant('t', 'wf1')).resolves.toEqual({
+      ok: false,
+      status: 403,
+      error: 'Sharing quants is not available',
+    });
+  });
+
   it('reads a missing share route as not available yet', async () => {
     fetchMock.mockResolvedValueOnce(new Response('Not found', { status: 404 }));
     await expect(shareQuant('t', 'wf1')).resolves.toMatchObject({

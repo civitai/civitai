@@ -21,7 +21,7 @@ import (
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutTheModelID(t *testing.T) {
-	want := []string{"infinite", "v1-model-versions", "v1-images", "remix-gallery-visibility"}
+	want := []string{"infinite", "v1-model-versions", "remix-gallery-visibility"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
@@ -77,11 +77,11 @@ func TestServeParityNeverReplaysTheModelID(t *testing.T) {
 func TestServeParitySeriesWithoutTheModelID(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// 4 replayed routes x 11 outcomes, less node_not_found on the 3 that are not
-	// remix-gallery-visibility and skipped_training_data_omitted on the 3 that are not the model-versions
+	// 3 replayed routes x 11 outcomes, less node_not_found on the 2 that are not
+	// remix-gallery-visibility and skipped_training_data_omitted on the 2 that are not the model-versions
 	// route.
-	if n := testutil.CollectAndCount(m.ServeParity); n != 4*11-3-3 {
-		t.Fatalf("feed_go_serve_parity_total has %d series, want 38", n)
+	if n := testutil.CollectAndCount(m.ServeParity); n != 3*11-2-2 {
+		t.Fatalf("feed_go_serve_parity_total has %d series, want 29", n)
 	}
 	for _, o := range ServeParityOutcomes {
 		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1ModelsID, "outcome": o}); found {
@@ -110,7 +110,7 @@ func TestServeParitySeriesWithoutTheModelID(t *testing.T) {
 	}
 }
 
-// `[id]`'s shadow endpoint is not routed (the mux's 404, on POST as on GET); the images route's is (a
+// `[id]`'s shadow endpoint is not routed (the mux's 404, on POST as on GET); image.getInfinite's is (a
 // POST of a body that is not JSON reaches its handler: not a 404).
 func TestModelIDShadowEndpointIsNotMounted(t *testing.T) {
 	internal := InternalMux(muxServer(), okHandler(), false)
@@ -122,7 +122,7 @@ func TestModelIDShadowEndpointIsNotMounted(t *testing.T) {
 	if code := post("/internal/shadow" + V1ModelsPath + "/id"); code != http.StatusNotFound {
 		t.Fatalf("POST /internal/shadow%s/id: %d, want 404", V1ModelsPath, code)
 	}
-	if code := post("/internal/shadow" + V1ImagesPath); code == http.StatusNotFound {
-		t.Fatalf("control: POST /internal/shadow%s: 404, want it routed", V1ImagesPath)
+	if code := post("/internal/shadow/" + ProcedureInfinite); code == http.StatusNotFound {
+		t.Fatalf("control: POST /internal/shadow/%s: 404, want it routed", ProcedureInfinite)
 	}
 }

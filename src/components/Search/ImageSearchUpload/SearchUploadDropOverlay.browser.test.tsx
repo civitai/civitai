@@ -78,6 +78,12 @@ describe('SearchUploadDropOverlay', () => {
     expect(push).toHaveBeenCalledWith('/images');
   });
 
+  test('says how long the image is kept before it is dropped', async () => {
+    const el = await renderPage();
+    drag('dragover', el.page);
+    await expect.element(page.getByText(/kept for about 30 days/)).toBeVisible();
+  });
+
   test('leaves a drop to an element on the page that takes it', async () => {
     const el = await renderPage();
     drag('dragover', el.page);

@@ -78,7 +78,6 @@ import {
   mayTryPublishStanding,
   publishedImageIds,
   readFrameActivation,
-  rememberSubmittedWorkflow,
 } from '~/components/AppBlocks/publishStandingConsent';
 import {
   PublishConfirmBody,
@@ -2698,12 +2697,10 @@ export function PageBlockHost({
   // level clamp (the server never returns an unclamped url). MUTATIONS for the
   // same bearer-token-in-URL reason as the other block-token bridges.
   const publishGenerationOutputsMutation = trpc.blocks.publishGenerationOutputs.useMutation();
-  // Publishing without asking (`publishStandingConsent.ts`): the workflows THIS mount submitted,
-  // fed only from the host's own submit replies, and a one-at-a-time latch.
+  // Publishing without asking (`publishStandingConsent.ts`): a one-at-a-time latch.
   const publishStandingFlagOn = useOptionalFeatureFlags()?.appPublishStandingConsent === true;
   // The opt-in is stored on the viewer's spend grant, so it can only save where spending is granted.
   const publishStandingSpendGranted = grantedScopes.includes(BLOCK_SPEND_SCOPE);
-  const submittedThisMountRef = useRef<Set<string>>(new Set());
   const standingPublishInFlightRef = useRef(false);
   const publishStandingUtils = trpc.useUtils();
   const getImagesByIdsMutation = trpc.blocks.getImagesByIds.useMutation();
@@ -2783,7 +2780,6 @@ export function PageBlockHost({
           ...(idempotencyKey ? { idempotencyKey } : {}),
         });
         if (!reviewMode) reportAppSubmitResult(appBlockId, 'submit', { snapshot });
-        rememberSubmittedWorkflow(submittedThisMountRef.current, snapshot);
         send('WORKFLOW_SUBMITTED', { requestId, snapshot });
         dailyLimitRaise.onRelayedSnapshot(snapshot);
       } catch (err) {
@@ -3203,7 +3199,6 @@ export function PageBlockHost({
             reviewMode,
             activation,
             workflowIds: items.map((item) => item.workflowId),
-            submitted: submittedThisMountRef.current,
             inFlight: standingPublishInFlightRef.current,
           })
         ) {
@@ -6410,7 +6405,6 @@ export function PageBlockHost({
                   return;
                 }
                 if (!reviewMode) reportAppSubmitResult(appBlockId, 'training_submit', result);
-                rememberSubmittedWorkflow(submittedThisMountRef.current, result.snapshot);
                 settlement.reply(trainingSubmitReplyFromResult(result));
                 refreshBuzzCapNotice();
               } catch (err) {
@@ -6549,7 +6543,6 @@ export function PageBlockHost({
           if (!reviewMode) {
             reportAppSubmitResult(appBlockId, 'confirmed_step_submit', result);
           }
-          rememberSubmittedWorkflow(submittedThisMountRef.current, result.snapshot);
           const reply = confirmedStepReplyFromResult(result);
           settlement.reply(reply);
           refreshBuzzCapNotice();

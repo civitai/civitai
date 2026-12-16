@@ -1,4 +1,4 @@
-import { Stack, Center, Loader, Title, Text, ThemeIcon, Checkbox } from '@mantine/core';
+import { Stack, Center, Loader, Title, Text, ThemeIcon } from '@mantine/core';
 import { searchUsernames } from '~/components/Search/searchUsernames';
 import { useInstantSearch } from 'react-instantsearch';
 
@@ -18,6 +18,7 @@ import { SearchHeader } from '~/components/Search/SearchHeader';
 import { TimeoutLoader } from '~/components/Search/TimeoutLoader';
 import { IconCloudOff } from '@tabler/icons-react';
 import { SearchLayout } from '~/components/Search/SearchLayout';
+import { PreferredBaseModelsSearchDefault } from '~/components/PreferredBaseModels/PreferredBaseModelsSearchDefault';
 import { MODELS_SEARCH_INDEX } from '~/server/common/constants';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { modelFeedUrlFromLegacySearch } from '~/components/Model/Infinite/model-feed-search';
@@ -37,6 +38,7 @@ import {
   freeModelsSearchFilterClause,
   paidModelsSearchFilterClause,
 } from '~/components/Search/paid-model-search-filter';
+import { ModelAccessSearchFilter } from '~/components/Search/ModelAccessSearchFilter';
 import { ModelLicenseSearchFilter } from '~/components/Search/ModelLicenseSearchFilter';
 import type { ModelLicenseTermKey } from '~/shared/constants/model-license-terms.constants';
 import { modelLicenseFilterClause } from '~/shared/search/model-license-filter';
@@ -58,6 +60,7 @@ export default function ModelsSearch() {
     <SearchLayout.Root>
       <SearchLayout.Content>
         <SearchHeader />
+        <PreferredBaseModelsSearchDefault indexName={MODELS_SEARCH_INDEX} />
         <ModelsHitList />
       </SearchLayout.Content>
     </SearchLayout.Root>
@@ -164,25 +167,14 @@ const RenderFilters = () => {
         operator="and"
         searchable
       />
-      {features.paidModelSearchFilter && (
-        <Stack gap="xs">
-          <Checkbox
-            label="Hide Early Access & paid models"
-            checked={hidePaid}
-            onChange={(event) => changePaidFilter(event.currentTarget.checked ? 'hidePaid' : null)}
-          />
-          <Checkbox
-            label="Hide free models"
-            checked={hideFree}
-            onChange={(event) => changePaidFilter(event.currentTarget.checked ? 'hideFree' : null)}
-          />
-        </Stack>
-      )}
       {features.modelSearchLicenseFilter && (
         <ModelLicenseSearchFilter value={licenseTerms} onChange={setLicenseTerms} />
       )}
       {features.modelSearchPriceFilter && (
         <ModelPriceSearchFilter value={priceRange} onChange={changePriceRange} />
+      )}
+      {features.paidModelSearchFilter && (
+        <ModelAccessSearchFilter value={paidFilter} onChange={changePaidFilter} />
       )}
       <ClearRefinements />
     </>

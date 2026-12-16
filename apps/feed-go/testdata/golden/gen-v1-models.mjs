@@ -1143,6 +1143,26 @@ for (const [name, query, reason] of [
   tagModel(w);
   fx(name, list(query), w, { expect: { fallback: reason } });
 }
+// 17c. The last request-decided hand-backs, each behind its own switch:
+//   - a lone empty `baseModels` (FEED_GO_V1_MODELS_SERVE_BASE_MODELS_EMPTY): modelsEndpointSchema's
+//     transform reads it falsy, so no base model filter, on the statement and on the text search;
+//   - `followed` with no user (FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT): no follow clause
+//     (`followed && sessionUser?.id`) but hidePrivateModels off, so the EarlyAccess version stays; the
+//     false control keeps hidePrivateModels on;
+//   - `fromPlatform` (FEED_GO_V1_MODELS_SERVE_FROM_PLATFORM): getModelsRaw's trainingStatus EXISTS.
+for (const [name, query, world, hits] of [
+  ['list-base-models-empty', 'baseModels=&limit=5', tagModel],
+  ['list-base-models-empty-query', 'query=golden&baseModels=&limit=2', tagModel, [5801]],
+  ['list-followed-signed-out', 'followed=true&limit=5', userModel],
+  ['list-followed-false-signed-out', 'followed=false&limit=5', userModel],
+  ['list-filter-from-platform', 'fromPlatform=true&limit=5', tagModel],
+  ['list-filter-from-platform-false', 'fromPlatform=false&limit=5', tagModel],
+]) {
+  const w = baseWorld();
+  world(w);
+  if (hits) w.search = { hits };
+  fx(name, list(query), w);
+}
 
 // 18. Description images, the reader filter on (`model-description-media-raw` off). The
 // `ImageConnection` statement is answered from `world.descriptionImages` (its rows, by `entityId`).

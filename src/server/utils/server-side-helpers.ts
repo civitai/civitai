@@ -23,7 +23,7 @@ import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import { getRequestDomainColor } from '~/server/utils/server-domain';
 import { getRequestCredential } from '~/server/auth/request-credential';
 import { trpcViewer } from '~/server/auth/api-auth-session';
-import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import { withTrpcModeratorView } from '~/server/auth/full-user-credential';
 import { requestCarriesQueryToken } from '~/server/utils/request-query-token';
 import { isFullScopeSession } from '~/server/utils/require-full-scope-session';
 import type { ShellRouteName } from '~/server/shell/shell-mode';
@@ -112,7 +112,7 @@ export const getServerProxySSGHelpers = async (
   const ssg = createServerSideHelpers({
     router: appRouter,
     ctx: {
-      ...trpcViewer(withModeratorRightsFor(session?.user, getRequestCredential(ctx.req))),
+      ...trpcViewer(withTrpcModeratorView(session?.user, getRequestCredential(ctx.req))),
       acceptableOrigin: true,
       features,
       track: new Tracker(),
@@ -286,7 +286,7 @@ export function createServerSideProps<P>({
     const botCacheCandidate = !!(context.req as { [BOT_CACHE_REQ_KEY]?: string })[
       BOT_CACHE_REQ_KEY
     ];
-    const viewer = withModeratorRightsFor(session?.user, getRequestCredential(context.req));
+    const viewer = withTrpcModeratorView(session?.user, getRequestCredential(context.req));
     const features = await withSsrServiceSpan('getFeatureFlagsAsync', () =>
       getFeatureFlagsAsync(
         botCacheCandidate

@@ -17,13 +17,14 @@ import (
 // The Node app's implementation of the GET /api/v1/models list (EndpointV1Models) is deleted: it
 // answers the route by forwarding to this service (no hand-back), so nothing here may still treat the
 // Node app as an independent answer for it. The serve-side parity sampler does not replay it, and its
-// shadow endpoint is not mounted. `[id]` (EndpointV1ModelsID) was deleted before it
-// (v1modelsid_node_deleted_test.go), so neither public model route is replayed or shadowed; the
-// controls below are the model-versions route (replayed) and the images route (shadowed).
+// shadow endpoint is not mounted. `[id]` (EndpointV1ModelsID) and the images route (EndpointV1Images)
+// were deleted before it (v1modelsid_node_deleted_test.go, v1images_node_deleted_test.go), so no
+// public REST route but model-versions is replayed, and none is shadowed; the controls below are the
+// model-versions route (replayed) and image.getInfinite (shadowed).
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutTheModelList(t *testing.T) {
-	want := []string{"infinite", "v1-model-versions", "v1-images", "remix-gallery-visibility"}
+	want := []string{"infinite", "v1-model-versions", "remix-gallery-visibility"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
@@ -45,7 +46,7 @@ func replaysModelVersionsOnce(t *testing.T, s *Server, reg *prometheus.Registry,
 	before := node.callCount()
 	s.ServeV1ModelVersions = true
 	s.computeV1ModelVersionsFn = func(_ context.Context, r *http.Request) (*computed, error) {
-		return v1ModelVersionsAnswer(r, &v1models.VersionAnswer{Body: versionBody})
+		return v1ModelVersionsAnswer(r, &v1models.VersionAnswer{Body: versionBody}, false, "")
 	}
 	s.ServeV1ModelVersionsHTTP(httptest.NewRecorder(), v1Request("/api/v1/model-versions/42", nil))
 	s.shadows.Wait()
@@ -94,11 +95,11 @@ func TestServeParityNeverReplaysTheModelList(t *testing.T) {
 func TestServeParitySeriesWithoutTheModelList(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// 4 replayed routes x 11 outcomes, less node_not_found on the 3 that are not
-	// remix-gallery-visibility and skipped_training_data_omitted on the 3 that are not the model-versions
+	// 3 replayed routes x 11 outcomes, less node_not_found on the 2 that are not
+	// remix-gallery-visibility and skipped_training_data_omitted on the 2 that are not the model-versions
 	// route.
-	if n := testutil.CollectAndCount(m.ServeParity); n != 4*11-3-3 {
-		t.Fatalf("feed_go_serve_parity_total has %d series, want 38", n)
+	if n := testutil.CollectAndCount(m.ServeParity); n != 3*11-2-2 {
+		t.Fatalf("feed_go_serve_parity_total has %d series, want 29", n)
 	}
 	for _, o := range ServeParityOutcomes {
 		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1Models, "outcome": o}); found {
@@ -127,8 +128,8 @@ func TestServeParitySeriesWithoutTheModelList(t *testing.T) {
 	}
 }
 
-// The model list's shadow endpoint is not routed (the mux's 404, on POST as on GET), nor `[id]`'s; the
-// images route's is (a POST of a body that is not JSON reaches its handler: not a 404).
+// The model list's shadow endpoint is not routed (the mux's 404, on POST as on GET), nor `[id]`'s;
+// image.getInfinite's is (a POST of a body that is not JSON reaches its handler: not a 404).
 func TestModelListShadowEndpointIsNotMounted(t *testing.T) {
 	internal := InternalMux(muxServer(), okHandler(), false)
 	post := func(path string) int {
@@ -141,7 +142,7 @@ func TestModelListShadowEndpointIsNotMounted(t *testing.T) {
 			t.Fatalf("POST %s: %d, want 404", path, code)
 		}
 	}
-	if code := post("/internal/shadow" + V1ImagesPath); code == http.StatusNotFound {
-		t.Fatalf("control: POST /internal/shadow%s: 404, want it routed", V1ImagesPath)
+	if code := post("/internal/shadow/" + ProcedureInfinite); code == http.StatusNotFound {
+		t.Fatalf("control: POST /internal/shadow/%s: 404, want it routed", ProcedureInfinite)
 	}
 }

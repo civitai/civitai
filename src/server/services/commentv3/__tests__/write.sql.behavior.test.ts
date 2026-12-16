@@ -492,15 +492,13 @@ describe('20270102120000_comment_v3_teardown', () => {
 });
 
 describe('before the featurePage label exists', () => {
-  it('deletes a comment of another type without touching the Feature Pages mirror table', async () => {
+  it('deletes a comment on a database with no Feature Pages label or mirror table', async () => {
     // This database has neither the label nor the mirror table, as production before the migration.
     await expect(
       db.query(`SELECT 1 FROM "CommentV3" WHERE "entityType" = 'featurePage'`)
     ).rejects.toThrow();
     const row = await post(3, 1);
-    expect(await deleteComments(db, [row.id], 'author')).toEqual([
-      expect.objectContaining({ id: row.id }),
-    ]);
+    expect(await deleteComments(db, [row.id])).toEqual([expect.objectContaining({ id: row.id })]);
   });
 
   it('runs a cross-type read that leaves Feature Pages out by comparing as text', async () => {

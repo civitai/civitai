@@ -20,7 +20,7 @@ import (
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutSiteSearch(t *testing.T) {
-	want := []string{"infinite", "v1-model-versions", "v1-images", "remix-gallery-visibility"}
+	want := []string{"infinite", "v1-model-versions", "remix-gallery-visibility"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
@@ -99,7 +99,7 @@ func TestServeParitySeriesWithoutSiteSearch(t *testing.T) {
 	}
 }
 
-// Site search's shadow endpoint is not routed (the mux's 404); /api/v1/images's is (a POST of a body
+// Site search's shadow endpoint is not routed (the mux's 404); image.getInfinite's is (a POST of a body
 // that is not JSON reaches its handler: not a 404).
 func TestSiteSearchShadowEndpointIsNotMounted(t *testing.T) {
 	internal := InternalMux(muxServer(), okHandler(), false)
@@ -111,7 +111,7 @@ func TestSiteSearchShadowEndpointIsNotMounted(t *testing.T) {
 	if code := post("/internal/shadow" + SearchPath); code != http.StatusNotFound {
 		t.Fatalf("POST /internal/shadow%s: %d, want 404", SearchPath, code)
 	}
-	if code := post("/internal/shadow" + V1ImagesPath); code == http.StatusNotFound {
-		t.Fatalf("control: POST /internal/shadow%s: 404, want it routed", V1ImagesPath)
+	if code := post("/internal/shadow/" + ProcedureInfinite); code == http.StatusNotFound {
+		t.Fatalf("control: POST /internal/shadow/%s: 404, want it routed", ProcedureInfinite)
 	}
 }

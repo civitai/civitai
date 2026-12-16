@@ -31,13 +31,12 @@ const { env, queue, mockDbRead, mockDbWrite, mockIngestImage, mockDeleteImages, 
       queue,
       starts,
       mockDbRead: {
-        jobQueue: {
-          // A DB LIMIT over the queue, oldest first (queue.rows is kept in queue order).
-          findMany: vi.fn(async ({ take }: { take: number }) => {
-            queue.pulled = queue.rows.slice(0, take);
-            return queue.pulled.map((r) => ({ entityId: r.id }));
-          }),
-        },
+        // The queue pull, oldest first: its last bound value is the LIMIT.
+        $queryRaw: vi.fn(async (_sql: TemplateStringsArray, ...values: unknown[]) => {
+          const take = values.at(-1) as number;
+          queue.pulled = queue.rows.slice(0, take);
+          return queue.pulled.map((r) => ({ entityId: r.id }));
+        }),
       },
       mockDbWrite: {
         // Image rows come back in REVERSE queue order: `id = ANY(...)` sets no order, and the
@@ -130,7 +129,7 @@ beforeEach(() => {
   env.IMAGE_SCANNING_RETRY_MAX_PER_RUN = 200;
   queue.rows = [];
   starts.length = 0;
-  mockDbRead.jobQueue.findMany.mockClear();
+  mockDbRead.$queryRaw.mockClear();
   mockDbWrite.$queryRaw.mockClear();
   mockDbWrite.$executeRaw.mockClear();
   mockIngestImage.mockClear();
@@ -141,18 +140,6 @@ afterEach(() => {
 });
 
 describe('ingest-images per-run cap', () => {
-  it('pulls the JobQueue with take = IMAGE_SCANNING_MAX_PER_RUN, oldest-first', async () => {
-    queue.rows = rows(5, 'Pending');
-    await runJob();
-    expect(mockDbRead.jobQueue.findMany).toHaveBeenCalledTimes(1);
-    const arg = mockDbRead.jobQueue.findMany.mock.calls[0][0] as {
-      take: number;
-      orderBy: unknown;
-    };
-    expect(arg.take).toBe(100);
-    expect(arg.orderBy).toEqual({ createdAt: 'asc' });
-  });
-
   it('bounds scan submissions to the pull cap even when the backlog is much larger', async () => {
     queue.rows = rows(500, 'Pending');
     const result = await runJob();
@@ -315,5 +302,55 @@ describe('ingest-images retry cap for a song waiting on its lyrics', () => {
     await runJob();
 
     expect(mockIngestImage).not.toHaveBeenCalled();
+  });
+});
+
+describe('ingest-images retry of a stalled video frame scan', () => {
+  const stalledClass = classifyImageScanFailure({
+    reason: 'Retry attempt exceeded',
+    failureType: 'workflow-failed',
+    failedSteps: ['videoFrames'],
+  });
+  // An Error row after a failed attempt; priorFailureClass is the attempt before it (lastFailure).
+  const videoInError = (
+    retryCount: number,
+    failureClass: string,
+    priorFailureClass: string | null
+  ) => ({
+    id: 1,
+    url: 'video-1',
+    type: 'video',
+    width: 100,
+    height: 100,
+    prompt: null,
+    scanRequestedAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
+    createdAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
+    ingestion: 'Error',
+    retryCount,
+    failureClass,
+    failureReason: 'Retry attempt exceeded',
+    priorFailureClass,
+    rateLimitedSince: null,
+    resubmitted: false,
+    isBackfill: false,
+  });
+  const sendsRow = async (row: ReturnType<typeof videoInError>) => {
+    queue.rows = rows(1, 'Error');
+    mockDbWrite.$queryRaw.mockImplementationOnce(async () => [row] as never);
+    await runJob();
+    return mockIngestImage.mock.calls.length === 1;
+  };
+
+  it('re-sends after the first stalled failure, even with earlier failures counted', async () => {
+    expect(stalledClass).toBe('stalled');
+    expect(await sendsRow(videoInError(5, stalledClass, 'unknown'))).toBe(true);
+  });
+
+  it('gives up after the second stalled failure', async () => {
+    expect(await sendsRow(videoInError(2, stalledClass, stalledClass))).toBe(false);
+  });
+
+  it('keeps re-sending an unknown failure after an unknown one, under its cap', async () => {
+    expect(await sendsRow(videoInError(2, 'unknown', 'unknown'))).toBe(true);
   });
 });

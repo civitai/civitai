@@ -348,6 +348,8 @@ export const updateImageSchema = z.object({
 });
 
 export type IngestImageInput = z.infer<typeof ingestImageSchema>;
+/** What `enqueueImageIngestion` takes: without `type`, a row is scanned as an image, which fails a video. */
+export type QueuedImageInput = IngestImageInput & { type: MediaType };
 export const ingestImageSchema = z.object({
   id: z.number(),
   url: z.string(),
@@ -459,6 +461,32 @@ export function requiresImageDbPath(input: {
     (!!input.modelId && !input.modelVersionId) ||
     (!!input.prioritizedUserIds?.length && (!!input.modelId || !!input.modelVersionId)) ||
     (!!input.publishedOnly && !!input.userId)
+  );
+}
+
+/**
+ * The owner's own media tab in Newest or Oldest order, which is read from Postgres so their held and
+ * still-scanning images show: the feed has neither. `viewerId` is the session user with the owner's
+ * view (`credentialViews`), never an id from input. Other sorts stay on the feed, where the owner
+ * does not see held images: getAllImages has no reaction order. Drafts, the submit pickers and every
+ * other Postgres-path shape keep their own reads. feed-go falls back on exactly this shape
+ * (`ownMediaTab`, apps/feed-go/internal/feed/infinite.go).
+ */
+export function isOwnMediaTabRead(
+  input: Parameters<typeof requiresImageDbPath>[0] & {
+    hubId?: number | null;
+    sort?: string | null;
+    notPublished?: boolean | null;
+  },
+  viewerId: number | undefined
+) {
+  return (
+    !!viewerId &&
+    input.userId === viewerId &&
+    (input.sort === ImageSort.Newest || input.sort === ImageSort.Oldest) &&
+    !input.hubId &&
+    !input.notPublished &&
+    !requiresImageDbPath(input)
   );
 }
 
@@ -766,7 +794,10 @@ export const ownerFlagMinorRateLimits = usageLimits('images.owner-minor-flags');
 export const requestMinorReviewRateLimits = usageLimits('images.minor-review-requests');
 
 /** The client's key is minted once per paid request and resent on its retries: one charge per request. */
-export const requestPaidMinorReviewSchema = z.object({ id: z.number(), idempotencyKey: z.string().uuid() });
+export const requestPaidMinorReviewSchema = z.object({
+  id: z.number(),
+  idempotencyKey: z.string().uuid(),
+});
 
 export type SetTosViolationSchema = z.infer<typeof setTosViolationSchema>;
 export const setTosViolationSchema = z.object({
@@ -779,6 +810,14 @@ export type ToggleImageFlagInput = z.infer<typeof toggleImageFlagSchema>;
 export const toggleImageFlagSchema = z.object({
   id: z.number(),
   flag: z.enum(['minor', 'poi']),
+});
+
+export type GetOwnScanFailuresInput = z.infer<typeof getOwnScanFailuresSchema>;
+export const getOwnScanFailuresSchema = z.object({
+  type: z.enum(MediaType),
+  notPublished: z.boolean().optional(),
+  cursor: z.number().int().optional(),
+  limit: z.number().int().min(1).max(50).default(50),
 });
 
 export type GetMyImagesInput = z.infer<typeof getMyImagesInput>;

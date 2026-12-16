@@ -314,9 +314,38 @@ describe('Inventory frames', () => {
     expect(cards.map((c) => c.querySelector('a')?.getAttribute('href') ?? c.textContent)).toEqual([
       '/posts/12',
       '/models/3',
-      'SpareNot in use',
+      'SpareNot in usePlace on my content',
       'Sent backIn review, not equipable',
     ]);
+  });
+
+  it('opens the picker for that copy, with the other frames and no hats beside it', async () => {
+    state.cosmetics = cosmetics({
+      contentDecorations: [
+        item({
+          id: 2,
+          name: 'On a model',
+          claimKey: 'k',
+          equippedToType: 'Model',
+          equippedToId: 3,
+        }),
+        item({ id: 3, name: 'Spare' }),
+        hat(4, 'birthday2026'),
+      ],
+    });
+    await render('frames');
+    state.trigger.mockClear();
+
+    await act(async () => buttons('Move')[0].click());
+    expect(state.trigger).toHaveBeenCalledTimes(1);
+    const { props } = state.trigger.mock.calls[0][0];
+    expect(props.event).toBeUndefined();
+    expect(props.hat).toMatchObject({
+      cosmeticId: 2,
+      claimKey: 'k',
+      placedOn: { entityType: 'Model', entityId: 3 },
+    });
+    expect(props.myHats.map((h: { cosmeticId: number }) => h.cosmeticId)).toEqual([2, 3]);
   });
 });
 

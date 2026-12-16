@@ -16,6 +16,7 @@ import {
 import { ARTICLES_SEARCH_INDEX } from '~/server/common/constants';
 import { articlesFilterableAttributes } from '~/server/search-index/filterable-attributes';
 import { articlesSortableAttributes } from '~/server/search-index/sortable-attributes';
+import { articlesRankingRules } from '~/server/search-index/ranking-rules';
 import { removeTags } from '~/utils/string-helpers';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
 import { isDefined } from '~/utils/type-guards';
@@ -24,11 +25,13 @@ import { parseBitwiseBrowsingLevel } from '~/shared/constants/browsingLevel.cons
 import { getCosmeticsForEntity } from '~/server/services/cosmetic.service';
 import { getPublicWithheldImageIds } from '~/server/services/article-image-holds';
 import { imageForViewer } from '~/shared/utils/image-blocked';
+import type { ArticleMetadata } from '~/server/schema/article.schema';
+import { articleMetadataForViewer } from '~/server/utils/article-metadata-for-viewer';
 
 const MEILISEARCH_DOCUMENT_BATCH_SIZE = 1000;
 const INDEX_ID = ARTICLES_SEARCH_INDEX;
 
-const onIndexSetup = async ({ indexName }: { indexName: string }) => {
+export const onIndexSetup = async ({ indexName }: { indexName: string }) => {
   if (!client) {
     return;
   }
@@ -60,6 +63,11 @@ const onIndexSetup = async ({ indexName }: { indexName: string }) => {
   ]);
 
   console.log('onIndexSetup :: sortableFieldsAttributesTask created', sortableFieldsAttributesTask);
+
+  if (JSON.stringify(articlesRankingRules) !== JSON.stringify(settings.rankingRules)) {
+    const updateRankingRulesTask = await index.updateRankingRules(articlesRankingRules);
+    console.log('onIndexSetup :: updateRankingRulesTask created', updateRankingRulesTask);
+  }
 
   if (
     // Meilisearch stores sorted.
@@ -108,6 +116,9 @@ export const transformData = async ({
       if (!coverImage && !cover) return null;
       return {
         ...articleRecord,
+        metadata: articleMetadataForViewer(articleRecord.metadata as ArticleMetadata | null, {
+          isOwner: false,
+        }),
         user: withoutUserImage(user),
         // The legacy `cover` is the same image's key. Null, not absent: an update merges into the
         // stored document.

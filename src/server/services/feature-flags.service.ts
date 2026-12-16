@@ -11,6 +11,10 @@ import { getDisplayName } from '~/utils/string-helpers';
 import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.constants';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { KNIGHTS_APP_FLIPT_FLAG } from '~/shared/constants/knights.constants';
+import {
+  QUANT_STUDIO_FLIPT_FLAG,
+  QUANT_STUDIO_SHARE_FLIPT_FLAG,
+} from '~/shared/constants/quant-studio.constants';
 import { APP_LISTINGS_AGENTIC_REVIEW_FLAG } from '~/shared/constants/connect-agent-review.constants';
 import { OnboardingSteps } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
@@ -66,6 +70,8 @@ const featureFlags = createFeatureFlags({
   oauthApps: { availability: ['mod'], fliptKey: 'oauth-apps' },
   // Landscape images cover two feed columns on /images (3+ columns). Mods only while it is reviewed.
   masonryLandscapeSpan: { availability: ['mod'], fliptKey: 'masonry-landscape-span' },
+  // Image detail sidebar rework (docs/image-sidebar-rework-plan.md), every card at once. Off: today's sidebar.
+  imageDetailSidebarV2: { availability: ['mod'], fliptKey: 'image-detail-sidebar-v2' },
   // App mode of /intent/post (manifest links from approved apps). Off: every intent is open mode.
   appPostIntent: { availability: ['mod'], fliptKey: 'app-post-intent' },
   // Faro RUM frontend observability. Default OFF (mods only); widen the cohort via
@@ -223,6 +229,17 @@ const featureFlags = createFeatureFlags({
   feedGoTransportPlacementSpace: {
     availability: [],
     fliptKey: 'feed-go-transport-placement-space',
+  },
+  // Batches a signed-in browser's Go-transport calls (the procedures whose own `feedGoTransport*`
+  // flag is on) with each other, never with a `/api/trpc` call: one `/api/trpc-go/<p1>,<p2>?batch=1`
+  // request instead of one per call. The batch rules are the `/api/trpc` batch's (`trpcBatching` on;
+  // never the feeds or the edge-cacheable procedures). Off, each call is its own request, as before.
+  // Enable only once the edge routes the batch path to the Go feed service (or not at all: then this
+  // app answers it) and the Go service serves it or hands it back whole (FEED_GO_SERVE_TRPC_BATCH).
+  // `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportBatch: {
+    availability: [],
+    fliptKey: 'feed-go-transport-batch',
   },
   // Client shadow compare (`~/utils/faro/shadowCompare`): a signed-in browser sends an allowlisted
   // feed query to both the `/api/trpc` route and the Go transport path and beacons whether the two
@@ -676,6 +693,10 @@ const featureFlags = createFeatureFlags({
   // Search v3 for models: the header bar filters the models feed (?query=) through the search
   // service. Dark: Flipt is its only switch, and off is today's in-feed Meilisearch search.
   modelFeedSearch: { availability: [], fliptKey: 'search-v3-models' },
+  // A saved "Preferred base models" setting used as the default Base model filter on /models and
+  // /images, and pre-ticked in model search. Keep Flipt's rule to mods until a multi-base-model
+  // feed is fast enough for everyone.
+  preferredBaseModels: { availability: ['mod'], fliptKey: 'preferred-base-models' },
   // The /models landing shelves above the feed. Dark: Flipt decides who gets them, and off is
   // today's page. A user Flipt grants can switch them off in account settings.
   modelsLanding: {
@@ -686,6 +707,8 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'models-landing',
   },
+  // The /models landing seed; dark: Flipt is its only switch (docs/features/models-landing.md).
+  modelsLandingSeed: { availability: [], fliptKey: 'models-landing-seed' },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
   // The semantic storyline search endpoint. Dark: Flipt is its only switch.
@@ -857,6 +880,9 @@ const featureFlags = createFeatureFlags({
   // Tree Farm private trees: planting (a Buzz charge) and joining by invite. Hanging on, and
   // shipping, a paid private tree are never gated.
   treeFarm2026Private: { availability: [], fliptKey: 'tree-farm-2026-private' },
+  // A player's personal tree on their profile, and visitors hanging on it. Read per user, so a Flipt
+  // segment (mods + testers) can try it first; with no Flipt key, mods only.
+  treeFarm2026Profile: { availability: ['mod'], fliptKey: 'tree-farm-2026-profile' },
   // Civchan auto-hang: the slice, the card toggle and turning it on. Turning it off is never gated.
   treeFarm2026AutoHang: { availability: ['mod'], fliptKey: 'tree-farm-2026-auto-hang' },
   // Civchan's job. Read with no user; `[]` = DARK. The brake: disabled with zero rollouts.
@@ -988,6 +1014,10 @@ const featureFlags = createFeatureFlags({
   // Dark and owned by Flipt: the Knights app's own access flag, so the links to it follow who the app
   // admits (testers before launch, everyone after).
   knightsApp: { availability: [], fliptKey: KNIGHTS_APP_FLIPT_FLAG },
+  // Quant Studio access. Moderators when Flipt has no answer.
+  quantStudio: { availability: ['mod'], fliptKey: QUANT_STUDIO_FLIPT_FLAG },
+  // Whether the Studio offers Share.
+  quantStudioShare: { availability: ['mod'], fliptKey: QUANT_STUDIO_SHARE_FLIPT_FLAG },
   newOrderReset: ['granted'],
   changelogEdit: ['granted'],
   bugsPage: ['public'],
@@ -1047,9 +1077,6 @@ const featureFlags = createFeatureFlags({
   // launch. Off ⇒ Ultra is not offered and a submitted 'ultra' falls back to the
   // default (see `image/krea3.graph.ts`).
   krea3Ultra: { availability: ['mod'], fliptKey: 'krea3-ultra' },
-  // Gates the Seed Audio ecosystem in the generator: off ⇒ it is hidden from the audio picker and a
-  // submitted `SeedAudio` is refused (see `getEcosystemStates`).
-  seedAudioGenerator: { availability: ['mod'], fliptKey: 'seed-audio-generator' },
   // Retool privileged endpoints — `granted` means the moderator must carry the
   // matching permission key in user.permissions. Endpoints lookup the key
   // directly from `RetoolAction.privileged`, so the permission name MUST stay

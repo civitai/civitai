@@ -19,6 +19,10 @@ export const ornamentCosmeticSql = (c: Prisma.Sql = Prisma.raw('c')) =>
 export const stickerOrnamentSql = () =>
   Prisma.sql`c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}`;
 
+/** How long an ornament recharges after it is hung. */
+export const ORNAMENT_RECHARGE_MS = 20 * 60 * 60 * 1000;
+const rechargeInterval = Prisma.raw(`interval '${ORNAMENT_RECHARGE_MS / 1000} seconds'`);
+
 /** `Placement.data[AUTO_HUNG_KEY] = true` marks a hang Civchan made for its placer. */
 export const AUTO_HUNG_KEY = 'autoHung';
 
@@ -32,6 +36,8 @@ export const ornamentPlacementData = (o: {
   comment?: string;
   treeId: number;
   autoHung?: boolean;
+  /** When the ornament can hang again, as an ISO instant. */
+  readyAt: string;
 }) => ({
   cosmeticId: o.cosmeticId,
   ...normalizeStickerPlacement(o.pose),
@@ -39,6 +45,7 @@ export const ornamentPlacementData = (o: {
   waiver: EVENT_WAIVER,
   event: TREE_FARM_2026_EVENT,
   treeId: o.treeId,
+  readyAt: o.readyAt,
   ...(o.autoHung ? { [AUTO_HUNG_KEY]: true } : {}),
 });
 
@@ -48,10 +55,23 @@ export const ornamentOnImageSql = (imageId: Prisma.Sql) =>
     AND p.status = 'approved'`;
 
 /**
- * A Placement `p` that used this ornament's day, in any status: a taken-down one still did. Except an
- * owner removal of a pre-START hang, so a tester can hang it again on launch day. Only the preview
- * reset makes one for a hang this day: the owner path's week-long lock refuses a recent hang, and a
- * moderator's takedown is `removedBy = 'moderator'`, which still uses the day.
+ * When the hang `p` lets its ornament hang again, as a UTC timestamp like `createdAt`. The recharge
+ * caps a stored `data.readyAt`, so hangs written under the old 24-hour recharge get the shorter one. A
+ * hang written before `data.readyAt` existed recharges at the next 00:00 UTC, the old daily reset.
+ */
+export const hangReadyAtSql = Prisma.sql`CASE WHEN p.data ->> 'readyAt' IS NULL
+    THEN date_trunc('day', p."createdAt") + interval '1 day'
+    ELSE least(
+      (p.data ->> 'readyAt')::timestamptz AT TIME ZONE 'UTC',
+      p."createdAt" + ${rechargeInterval}
+    )
+  END`;
+
+/**
+ * A Placement `p` that keeps this ornament recharging, in any status: a taken-down one still does.
+ * Except an owner removal of a pre-START hang, so a tester can hang it again on launch day. Only the
+ * preview reset makes one for a recent hang: the owner path's week-long lock refuses one, and a
+ * moderator's takedown is `removedBy = 'moderator'`, which still counts.
  */
 export const hungTodaySql = (
   placerId: Prisma.Sql,
@@ -60,7 +80,8 @@ export const hungTodaySql = (
 ) =>
   Prisma.sql`p."placerId" = ${placerId}
     AND p.free = true
-    AND p."createdAt" >= ${utcDayStartSql}
+    AND p."createdAt" > (now() AT TIME ZONE 'UTC') - interval '24 hours'
+    AND ${hangReadyAtSql} > now() AT TIME ZONE 'UTC'
     AND NOT (p.status = 'removed' AND p."removedBy" = 'owner' AND p."createdAt" < ${startsAt})
     AND p.data ->> 'waiver' = ${EVENT_WAIVER}
     AND p.data ->> 'event' = ${TREE_FARM_2026_EVENT}
@@ -75,6 +96,6 @@ export function ornamentRefusal({
   hungToday: boolean;
 }) {
   if (ornaments >= TREE_CAPACITY) return 'This tree is full';
-  if (hungToday) return "You've already hung that ornament today";
+  if (hungToday) return 'That ornament is still recharging';
   return null;
 }

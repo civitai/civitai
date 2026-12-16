@@ -4382,25 +4382,33 @@ export type KnightsYesNoReference = {
   createdAt: Generated<Timestamp>;
   updatedAt: Timestamp;
 };
-export type LandingSpotlight = {
+export type LandingSpotlightCard = {
   id: Generated<number>;
-  surface: Generated<LandingSpotlightSurface>;
+  surface: LandingSpotlightSurface;
   position: number;
   title: string;
   hook: string | null;
   coverImageId: number | null;
   /**
-   * What the row features: a Model now; Image (songs, videos), Article and the rest as their
-   * landing pages ship. No foreign key, so the read path skips a row whose entity is gone.
+   * Music cards only: the song (an audio image) the hero's play button plays; null for none.
    */
-  entityType: EntityType;
-  entityId: number;
+  songImageId: number | null;
   /**
-   * Only for entityType Model.
+   * A site path or an https URL; null when only the buttons link.
    */
-  modelVersionId: number | null;
-  articleId: number | null;
-  isLaunch: Generated<boolean>;
+  href: string | null;
+  /**
+   * [{ label, href }], at most 2: the first renders primary.
+   */
+  buttons: Generated<unknown>;
+  /**
+   * [{ label, color }], at most 3; color is a Mantine theme colour name.
+   */
+  badges: Generated<unknown>;
+  /**
+   * The Stage panel's colour, a Mantine theme colour name (SPOTLIGHT_COLORS), checked in code.
+   */
+  color: Generated<string>;
   enabled: Generated<boolean>;
   createdById: number | null;
   createdAt: Generated<Timestamp>;
@@ -5668,6 +5676,34 @@ export type PushSubscription = {
   lastSeenAt: Generated<Timestamp>;
   lastSuccessAt: Timestamp | null;
   failureCount: Generated<number>;
+};
+export type QuantShare = {
+  id: Generated<number>;
+  modelVersionId: number;
+  sourceFileId: number;
+  format: string;
+  /**
+   * Who shared it.
+   */
+  userId: number;
+  workflowId: string;
+  /**
+   * The orchestrator blob key (`model-quantization-v{N}-{sha256}-{format}`).
+   */
+  blobKey: string;
+  sizeKB: number;
+  /**
+   * available | expired | removed
+   */
+  status: Generated<string>;
+  /**
+   * When the file is next due a re-check: the quant's completion, or the last check that found it, plus BLOB_TTL_DAYS.
+   */
+  expiresAt: Timestamp | null;
+  checkedAt: Timestamp | null;
+  createdAt: Generated<Timestamp>;
+  removedAt: Timestamp | null;
+  removedBy: number | null;
 };
 export type Question = {
   id: Generated<number>;
@@ -7744,7 +7780,7 @@ export type DB = {
   KnightsUnsure: KnightsUnsure;
   KnightsVote: KnightsVote;
   KnightsYesNoReference: KnightsYesNoReference;
-  LandingSpotlight: LandingSpotlight;
+  LandingSpotlightCard: LandingSpotlightCard;
   Leaderboard: Leaderboard;
   LeaderboardResult: LeaderboardResult;
   License: License;
@@ -7828,6 +7864,7 @@ export type DB = {
   PurchasableReward: PurchasableReward;
   Purchase: Purchase;
   PushSubscription: PushSubscription;
+  QuantShare: QuantShare;
   Question: Question;
   QuestionMetric: QuestionMetric;
   QuestionRank: QuestionRank;

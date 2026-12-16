@@ -117,7 +117,6 @@ import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
 import { getModeratedTags } from '~/server/services/system-cache';
 import { applyTagRules, insertTagsOnImageNew } from '~/server/services/tagsOnImageNew.service';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
-import type { IngestImageInput } from '~/server/schema/image.schema';
 import { getAllImages, enqueueImageIngestion } from '~/server/services/image.service';
 import type { GetModelsWithImagesAndModelVersions } from '~/server/services/model.service';
 import { createNotification } from '~/server/services/notification.service';
@@ -2297,7 +2296,8 @@ export const upsertCollection = async ({
             p."metadata"->>'unpublishedByCollection' = ${String(updated.id)}
             OR NOT p."metadata" ? 'unpublishedByCollection'
           )
-          AND NOT p."metadata" ?| array['unpublishedAt', 'unpublishedBy', 'unpublishedReason', 'repairStampAt']
+          AND NOT p."metadata" ?| array['unpublishedAt', 'unpublishedBy', 'unpublishedReason', 'repairStampAt',
+            'takedown', 'takedownClearedAt']
           AND NOT EXISTS (
             SELECT 1 FROM "User" u WHERE u.id = p."userId" AND u."bannedAt" IS NOT NULL
           )
@@ -2389,7 +2389,7 @@ export const upsertCollection = async ({
     // Start image ingestion only if it's ingestion status is pending
     if (updated.image && updated.image.ingestion === ImageIngestionStatus.Pending) {
       enqueueImageIngestion({
-        images: [updated.image as IngestImageInput],
+        images: [updated.image],
         name: 'collection-image-ingest',
         userId,
       });
@@ -2598,7 +2598,7 @@ export const upsertCollection = async ({
 
   if (collection.image && collection.image.ingestion === ImageIngestionStatus.Pending) {
     enqueueImageIngestion({
-      images: [collection.image as IngestImageInput],
+      images: [collection.image],
       name: 'collection-image-ingest',
       userId,
     });
@@ -3449,7 +3449,7 @@ export const deleteCollectionById = async ({
   const collectionDeleteFindArgs = {
     // Confirm the collection belongs to the user:
     where: { id, userId: isModerator ? undefined : userId },
-    select: { id: true, mode: true },
+    select: { id: true, mode: true, userId: true },
   } as const;
   const collection = await dbRead.collection
     .findFirstOrThrow(collectionDeleteFindArgs)
@@ -3465,6 +3465,7 @@ export const deleteCollectionById = async ({
   await detachPostsFromCollection(id);
 
   const res = await dbWrite.collection.delete({ where: { id } });
+  await userCollectionCountCache.refresh(collection.userId);
 
   // UserHubSource.targetId is polymorphic, so there is no foreign key to cascade
   // through — a hub would keep pointing at a collection that no longer exists and

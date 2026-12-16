@@ -1,6 +1,9 @@
 import { TRPCError } from '@trpc/server';
 import plimit from 'p-limit';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
+import { trackModActivity } from '~/server/services/moderator.service';
 import { createCsamReport, settleMissingInputs } from '~/server/services/csam.service';
 import { csamEvidenceStore } from '~/server/services/generator-evidence/evidence-store';
 import { getViewedEvidence } from '~/server/services/generator-evidence/evidence-views';
@@ -10,15 +13,15 @@ import {
   refForSource,
   workflowOwnerId,
 } from '~/server/services/generator-evidence/evidence-refs';
-import type { OrchestratorConfig } from '~/server/services/generator-evidence/orchestrator-evidence';
 import {
   getManagerWorkflow,
   listManagerWorkflows,
   orchestratorEvidenceConfig,
 } from '~/server/services/generator-evidence/orchestrator-evidence';
 import type {
-  EvidenceStore,
+  PreserveBlobDeps,
   StoredEvidenceBlob,
+  WithheldCopy,
 } from '~/server/services/generator-evidence/preserve-blob';
 import { preserveBlob } from '~/server/services/generator-evidence/preserve-blob';
 import { CsamReportType } from '~/shared/utils/prisma/enums';
@@ -140,7 +143,44 @@ export type PreserveInput = {
   manifestKey?: string;
 };
 
-export type PreserveDeps = { config: OrchestratorConfig; store: EvidenceStore; now?: () => Date };
+export type PreserveDeps = PreserveBlobDeps;
+
+export const defaultPreserveDeps = (): PreserveDeps => ({
+  config: orchestratorEvidenceConfig(),
+  store: csamEvidenceStore(),
+  copyWithheld: () => isFlipt(FLIPT_FEATURE_FLAGS.GENERATOR_EVIDENCE_COPY_WITHHELD),
+});
+
+export const evidenceCopyWithheldActivity = (blobId: string) =>
+  `generatorEvidence:copyWithheld:${blobId}` as const;
+
+/**
+ * Records who had the orchestrator copy each withheld file, how it ended, and the key it was signed to
+ * write: a copy that landed but was not verified is otherwise recorded nowhere. On the report, or on the
+ * user when no report was filed.
+ */
+async function trackWithheldCopies(
+  moderatorId: number,
+  on: { entityType: 'csamReport' | 'user'; entityId: number },
+  copies: WithheldCopy[]
+) {
+  for (const { blobId, status, evidenceKey } of copies)
+    await trackModActivity(moderatorId, {
+      ...on,
+      activity: evidenceCopyWithheldActivity(blobId),
+      details: { status, evidenceKey },
+    }).catch((e) =>
+      logToAxiom({
+        type: 'error',
+        name: 'generator-evidence-copy-activity',
+        message: 'the activity row for a withheld copy was not written',
+        entityType: on.entityType,
+        entityId: on.entityId,
+        blobId,
+        error: safeError(e),
+      })
+    );
+}
 
 async function loadJobs(deps: PreserveDeps, input: PreserveInput) {
   const jobs: EvidenceJob[] = [];
@@ -242,7 +282,7 @@ const jobKeyFor = (job: Pick<EvidenceJob, 'jobId' | 'source'>) =>
  */
 export async function preserveGeneratorEvidence(
   input: PreserveInput,
-  deps: PreserveDeps = { config: orchestratorEvidenceConfig(), store: csamEvidenceStore() }
+  deps: PreserveDeps = defaultPreserveDeps()
 ) {
   let copies = new Map<string, AdoptableCopy>();
   let declared: DeclaredInput[] = [];
@@ -302,6 +342,11 @@ export async function preserveGeneratorEvidence(
 
   const limit = plimit(3);
   const stored: StoredEvidenceJob[] = [];
+  const copiedHere: WithheldCopy[] = [];
+  const blobDeps: PreserveDeps = {
+    ...deps,
+    onWithheldCopy: (copy) => copiedHere.push(copy),
+  };
   const declaredIds: string[][] = [];
   for (const job of jobs) {
     const outputIds = job.refs.flatMap((r) =>
@@ -372,7 +417,7 @@ export async function preserveGeneratorEvidence(
         blob =
           keptAs(ref) ??
           (await adoptFromManifest(ref)) ??
-          (await preserveBlob(deps, {
+          (await preserveBlob(blobDeps, {
             userId: input.userId,
             jobKey: jobKeyFor(job),
             blobId: ref.blobId,
@@ -437,7 +482,16 @@ export async function preserveGeneratorEvidence(
     reportedById: input.moderatorId,
     type: CsamReportType.GeneratedImage,
     details,
+  }).catch(async (e) => {
+    await trackWithheldCopies(
+      input.moderatorId,
+      { entityType: 'user', entityId: input.userId },
+      copiedHere
+    );
+    throw e;
   });
+  const onReport = { entityType: 'csamReport', entityId: report.id } as const;
+  await trackWithheldCopies(input.moderatorId, onReport, copiedHere);
   return { reportId: report.id, refused, counts };
 }
 
@@ -604,7 +658,7 @@ export async function excludeGeneratorEvidenceFile(input: EvidenceFileAction & {
  */
 export async function recopyGeneratorEvidenceFile(
   input: EvidenceFileAction,
-  deps: PreserveDeps = { config: orchestratorEvidenceConfig(), store: csamEvidenceStore() }
+  deps: PreserveDeps = defaultPreserveDeps()
 ) {
   const report = await dbWrite.csamReport.findFirst({
     where: { id: input.reportId, ...generatorEvidenceReportWhere(input.userId) },
@@ -634,17 +688,25 @@ export async function recopyGeneratorEvidenceFile(
     });
 
   const now = deps.now?.() ?? new Date();
-  const fresh = await preserveBlob(deps, {
-    userId: input.userId,
-    jobKey: `${jobKeyFor(job)}/recopy-${now.getTime()}`,
-    blobId: input.blobId,
-    role: blob.role,
-    blockedReason: blob.blockedReason,
-    moderatorId: input.moderatorId,
-  });
-  if (fresh.status !== 'preserved') return { status: fresh.status, reason: fresh.reason };
+  const copied: WithheldCopy[] = [];
+  const onReport = { entityType: 'csamReport', entityId: input.reportId } as const;
+  const fresh = await preserveBlob(
+    { ...deps, onWithheldCopy: (copy) => copied.push(copy) },
+    {
+      userId: input.userId,
+      jobKey: `${jobKeyFor(job)}/recopy-${now.getTime()}`,
+      blobId: input.blobId,
+      role: blob.role,
+      blockedReason: blob.blockedReason,
+      moderatorId: input.moderatorId,
+    }
+  );
+  if (fresh.status !== 'preserved') {
+    await trackWithheldCopies(input.moderatorId, onReport, copied);
+    return { status: fresh.status, reason: fresh.reason };
+  }
 
-  const { version } = await changeEvidenceFile(input, (current) => {
+  const changed = changeEvidenceFile(input, (current) => {
     if (current.status === 'excluded')
       throw new TRPCError({
         code: 'CONFLICT',
@@ -660,7 +722,7 @@ export async function recopyGeneratorEvidenceFile(
       preservedAt: fresh.preservedAt,
       preservedById: fresh.preservedById,
       reason: undefined,
-      blockedReason: undefined,
+      blockedReason: fresh.blockedReason,
       refreshedAt: undefined,
       replaced: [
         ...(current.replaced ?? []),
@@ -674,5 +736,9 @@ export async function recopyGeneratorEvidenceFile(
       ],
     };
   });
+  // The copy exists whether or not the report change commits, so its row is written either way.
+  const { version } = await changed.finally(() =>
+    trackWithheldCopies(input.moderatorId, onReport, copied)
+  );
   return { status: fresh.status, version };
 }

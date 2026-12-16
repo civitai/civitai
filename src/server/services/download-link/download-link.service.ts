@@ -29,6 +29,7 @@ import {
 } from '~/server/services/download-link/download-link.store';
 import { serveProviderFetch } from '~/server/services/provider-download/provider-download.service';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
+import { downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 import { rateLimitMetaFor } from '~/server/utils/rate-limit-error';
 import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 import { logUrlExpiry } from '~/server/utils/url-expiry-log';
@@ -446,6 +447,7 @@ export async function fetchDownloadLink({
       fileId: link.fileId,
       principal: { kind: 'provider', provider: link.provider, credential },
       cacheReads: true,
+      showSfwFace: downloadNameShowsSfwFace(req),
     });
     if (check.ok && check.fileId !== link.fileId) return refuseUse(link.linkId, 'not-found', fetch);
     const served = await serveProviderFetch({
@@ -475,6 +477,7 @@ export async function fetchDownloadLink({
     fileId: link.fileId,
     principal,
     cacheReads: true,
+    showSfwFace: downloadNameShowsSfwFace(req),
   });
   if (!check.ok || check.fileId !== link.fileId)
     return refuseUse(link.linkId, check.ok ? 'not-found' : check.error, fetch);

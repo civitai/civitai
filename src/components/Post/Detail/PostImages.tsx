@@ -317,11 +317,14 @@ export function PostImages({
                           </div>
                           <div
                             className={clsx(
-                              'flex items-center justify-between gap-2 p-2 empty:hidden',
+                              'flex items-start justify-between gap-2 p-2 empty:hidden',
                               isSong && 'border-t border-gray-3 dark:border-dark-4'
                             )}
                           >
+                            {/* Wraps: a tall image fitted to the screen makes a narrow card, and the
+                                card clips, so the Buzz tip at the end of the row would be cut off. */}
                             <Reactions
+                              className="flex-wrap !justify-start"
                               entityId={image.id}
                               entityType="image"
                               reactions={image.reactions}

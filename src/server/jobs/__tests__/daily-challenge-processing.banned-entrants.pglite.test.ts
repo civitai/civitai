@@ -116,7 +116,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, "userId" int, url text, "nsfwLevel" int,
       "modelRestricted" boolean NOT NULL DEFAULT false,
       ingestion "ImageIngestionStatus" DEFAULT 'Scanned', "blockedFor" text, "needsReview" text,
-      "tosViolation" boolean NOT NULL DEFAULT false
+      "tosViolation" boolean NOT NULL DEFAULT false, width int, height int
     );
     CREATE TABLE "CollectionItem" (
       "collectionId" int, "imageId" int, "tagId" int, note text, status text,

@@ -50,7 +50,13 @@ import {
 } from '~/components/Storyline/storyline-mode.utils';
 import { useRouter } from 'next/router';
 import clsx from 'clsx';
-import { STICKER_REVEAL_PARAM, stickerRevealRequested } from '~/components/Placement/queue-routes';
+import {
+  STICKER_HIGHLIGHT_PARAM,
+  STICKER_REVEAL_PARAM,
+  stickerHighlightRequested,
+  stickerRevealRequested,
+} from '~/components/Placement/queue-routes';
+import { useStickerHighlight } from '~/store/sticker-highlight.store';
 import { useStickerRevealParam } from '~/store/sticker-reveal.store';
 import { env } from '~/env/client';
 import { AdhesiveAd, ImageDetailFooterAd, useBottomAdHidden } from '~/components/Ads/AdhesiveAd';
@@ -73,7 +79,6 @@ import { PostingToModel3DCard } from '~/components/Model3D/Posting/PostingToMode
 import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
 import { ReportChapterMenuItem } from '~/components/Storyline/ReportChapterMenuItem';
 import { StorylineChapterRemoveItem } from '~/components/Storyline/StorylineChapterRemoveItem';
-import { ImageDetailComments } from '~/components/Image/Detail/ImageDetailComments';
 import { CommentSection } from '~/components/CommentsV3/CommentSection';
 import { useImageDetailContext } from '~/components/Image/Detail/ImageDetailProvider';
 import { anchorImageIndex } from '~/components/Image/Detail/detail-items';
@@ -91,6 +96,11 @@ import {
 import { isImageDetailPoiHidden } from '~/components/Image/DetailV2/image-detail-main-media';
 import { ImageExternalMeta } from '~/components/Image/DetailV2/ImageExternalMeta';
 import { ImageGenerationData } from '~/components/Image/DetailV2/ImageGenerationData';
+import { ImageDiscussionCard } from '~/components/Image/DetailV2/ImageDiscussionCard';
+import { ImageExploreCard } from '~/components/Image/DetailV2/ImageExploreCard';
+import { ImageHowMadeCard } from '~/components/Image/DetailV2/ImageHowMadeCard';
+import { ImageDetailPostSummary } from '~/components/Image/DetailV2/ImageDetailPostSummary';
+import { ImageSidebarEventsProvider } from '~/components/Image/DetailV2/ImageSidebarEvents';
 import { ImagePublishedWithApp } from '~/components/Image/DetailV2/ImagePublishedWithApp';
 import { RemixGalleryCard } from '~/components/RemixGallery/RemixGalleryCard';
 import { ImageProcess } from '~/components/Image/DetailV2/ImageProcess';
@@ -317,7 +327,9 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   // does not diff). If a routed-dialog writer ever appears, that is the cost to
   // solve, and the answer is a second non-persisted store rather than a guard
   // inside the effect.
-  useStickerRevealParam(stickerRevealRequested(useRouter().query[STICKER_REVEAL_PARAM]));
+  const { query: routerQuery } = useRouter();
+  useStickerRevealParam(stickerRevealRequested(routerQuery[STICKER_REVEAL_PARAM]));
+  useStickerHighlight(stickerHighlightRequested(routerQuery[STICKER_HIGHLIGHT_PARAM]));
 
   const videoRef = useRef<EdgeVideoRef | null>(null);
   const adContainerRef = useRef<HTMLDivElement | null>(null);
@@ -575,8 +587,9 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
       {!text && !withStoryline && narrowStage && takesHats(image) && (
         <HatTurfDetailControls imageId={image.id} large />
       )}
-      {/* Off the reaction row on a phone: beside the reactions it squeezed their counts. */}
-      {!text && !withStoryline && narrowStage && (
+      {/* Off the reaction row on a phone: beside the reactions it squeezed their counts. Not on a
+          song: a sticker can't be placed on one yet. */}
+      {!text && !withStoryline && narrowStage && !isSong && (
         <ReactionSettingsProvider settings={{ buttonStyling: pillStyling(36) }}>
           <StickerPlacementBar imageId={image.id} imageNsfwLevel={image.nsfwLevel} />
         </ReactionSettingsProvider>
@@ -897,7 +910,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           >
                             <ImageDetailReactions image={image} />
                             {/* On a phone it is in the bottom bar. */}
-                            {!narrowStage && (
+                            {!narrowStage && !isSong && (
                               <StickerPlacementBar
                                 imageId={image.id}
                                 imageNsfwLevel={image.nsfwLevel}
@@ -1132,34 +1145,56 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           </CollapsibleCard>
                         </>
                       ) : (
-                        <>
-                          <VotableTags
-                            entityType="image"
-                            entityId={image.id}
-                            canAdd
-                            collapsible
-                            nsfwLevel={image.nsfwLevel}
-                            mediaType={image.type}
-                          />
-                          <ImageDetailPostCard post={post} />
-                          <ImageProcess imageId={image.id} />
-                          <ImageRemixOfDetails imageId={image.id} />
+                        <ImageSidebarEventsProvider
+                          imageId={image.id}
+                          howMade={!!features.imageDetailSidebarV2}
+                        >
+                          {features.imageDetailSidebarV2 && image.postId && (
+                            <ImageDetailPostSummary imageId={image.id} postId={image.postId} />
+                          )}
+                          {!features.imageDetailSidebarV2 && (
+                            <VotableTags
+                              entityType="image"
+                              entityId={image.id}
+                              canAdd
+                              collapsible
+                              nsfwLevel={image.nsfwLevel}
+                              mediaType={image.type}
+                            />
+                          )}
+                          {!features.imageDetailSidebarV2 && <ImageDetailPostCard post={post} />}
+                          {features.imageDetailSidebarV2 ? (
+                            <ImageHowMadeCard imageId={image.id} />
+                          ) : (
+                            <>
+                              <ImageProcess imageId={image.id} />
+                              <ImageRemixOfDetails imageId={image.id} />
+                            </>
+                          )}
                           {/* Its copy and its entries are for images and videos. */}
-                          {!isSong && <RemixGalleryCard imageId={image.id} />}
-                          <ImageGenerationData imageId={image.id} collapsible />
+                          {!features.imageDetailSidebarV2 && !isSong && (
+                            <RemixGalleryCard imageId={image.id} />
+                          )}
+                          {!features.imageDetailSidebarV2 && (
+                            <ImageGenerationData imageId={image.id} collapsible />
+                          )}
+                          {features.imageDetailSidebarV2 && (
+                            <ImageExploreCard
+                              key={image.id}
+                              imageId={image.id}
+                              isSong={isSong}
+                              anchor={image}
+                            />
+                          )}
                           <div ref={comments ? setDiscussion : undefined}>
-                            <CollapsibleCard
-                              title="Discussion"
-                              icon={<IconBrandWechat />}
-                              storageKey="discussion"
-                              expandFor={linkedTo}
-                            >
-                              <ImageDetailComments
-                                imageId={image.id}
-                                userId={image.user.id}
-                                song={isSong ? image : undefined}
-                              />
-                            </CollapsibleCard>
+                            <ImageDiscussionCard
+                              key={image.id}
+                              imageId={image.id}
+                              userId={image.user.id}
+                              song={isSong ? image : undefined}
+                              linkedTo={linkedTo}
+                              likedBy={!!features.imageDetailSidebarV2 && isOwner}
+                            />
                           </div>
                           {isSong && <SongMoreFromCard song={image} />}
                           <ImageContestCollectionDetails
@@ -1170,7 +1205,18 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             userId={currentUser?.id}
                           />
                           <ImageExternalMeta imageId={image.id} />
-                        </>
+                          {features.imageDetailSidebarV2 && (
+                            <VotableTags
+                              entityType="image"
+                              entityId={image.id}
+                              canAdd
+                              variant="line"
+                              canEdit={isOwner || !!currentUser?.isModerator}
+                              nsfwLevel={image.nsfwLevel}
+                              mediaType={image.type}
+                            />
+                          )}
+                        </ImageSidebarEventsProvider>
                       )}
                     </ClientOnlySection>
                   </div>

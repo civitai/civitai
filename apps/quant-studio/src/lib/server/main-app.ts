@@ -2,13 +2,24 @@ import { env } from '$env/dynamic/private';
 
 const DEFAULT_ORIGIN = 'https://civitai.com';
 
-/** The main app's origin, from `CIVITAI_URL`: the one knob for deep links and server calls alike. */
+/** The main app's public origin, from `CIVITAI_URL`: deep links, and server calls unless `CIVITAI_INTERNAL_URL` is set. */
 export function mainAppOrigin(value = env.CIVITAI_URL): string {
   try {
     return new URL(value || DEFAULT_ORIGIN).origin;
   } catch {
     return DEFAULT_ORIGIN;
   }
+}
+
+/**
+ * Where server-to-server calls go: the in-cluster address (`CIVITAI_INTERNAL_URL`) when set, else the
+ * public origin. On the public origin Cloudflare can challenge the pods' requests, which then fail as a 403.
+ */
+export function mainAppServerOrigin(
+  internal = env.CIVITAI_INTERNAL_URL,
+  publicUrl = env.CIVITAI_URL
+): string {
+  return internal ? mainAppOrigin(internal) : mainAppOrigin(publicUrl);
 }
 
 /**

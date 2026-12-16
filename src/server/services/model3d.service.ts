@@ -41,6 +41,7 @@ import {
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
 import { enforceBlockedBrowsingTags } from '~/server/services/blocked-browsing-tags.service';
+import { getBlockedBrowsingTags } from '~/server/services/system-cache';
 import {
   model3dListedToOthersWhere,
   model3dReachableByIdWhere,
@@ -142,7 +143,7 @@ type WrittenImage = Parameters<typeof imageForViewer>[0] & {
 
 /**
  * The `ServableOptions` of a 3D model read: an image under any review is shown only to its uploader
- * (with `asOwner`) and to moderators, and one under `CSAM_REVIEW_FLAG` to its uploader only.
+ * (with `asOwner`) and to moderators, and one under `CSAM_REVIEW_FLAG` to neither.
  */
 const model3dView = (view: { asOwner: boolean; asModerator: boolean }) => ({
   ...servableView(view),
@@ -291,6 +292,58 @@ export const canServeModel3DById = async (
     select: { userId: true, poi: true },
   });
   return !!row && canViewPoiModel(row.poi, row.userId, { id: userId });
+};
+
+/** For writes keyed by a 3D model's id: a deleted or unservable model answers as a missing one. */
+export const getWritableModel3DById = async (
+  id: number,
+  { userId, isModerator }: { userId?: number; isModerator?: boolean | null }
+) => {
+  const model3d = await dbRead.model3D.findUnique({
+    where: { id },
+    select: { id: true, userId: true, deletedAt: true },
+  });
+  if (
+    !model3d ||
+    model3d.deletedAt ||
+    !(await canServeModel3DById(id, { userId, isModerator: !!isModerator }))
+  )
+    throw throwNotFoundError(`No 3D model with id ${id}`);
+  return model3d;
+};
+
+/** `getWritableModel3DById` for a review: a review of a model it refuses answers as a missing one. */
+export const getWritableModel3DReviewById = async (
+  id: number,
+  { userId, isModerator }: { userId?: number; isModerator?: boolean | null }
+) => {
+  const review = await dbRead.model3DReview.findUnique({
+    where: { id },
+    select: { id: true, model3dId: true, model3d: { select: { deletedAt: true } } },
+  });
+  if (
+    !review ||
+    review.model3d.deletedAt ||
+    !(await canServeModel3DById(review.model3dId, { userId, isModerator: !!isModerator }))
+  )
+    throw throwNotFoundError(`No review with id ${id}`);
+  return review;
+};
+
+/** Counts a download only of a 3D model the viewer may reach. */
+export const trackModel3DDownload = async ({
+  id,
+  userId,
+  isModerator,
+  track,
+}: {
+  id: number;
+  userId?: number;
+  isModerator?: boolean;
+  track: Pick<Context['track'], 'file'>;
+}) => {
+  await getWritableModel3DById(id, { userId, isModerator });
+  return track.file({ type: 'Download', entityType: 'Model3D', entityId: id });
 };
 
 export type Model3DGetById = NonNullable<Awaited<ReturnType<typeof getModel3DById>>>;
@@ -811,14 +864,23 @@ export const getModel3DsInfinite = async ({
 };
 
 /**
- * Tags actually used by Model3Ds, ranked by usage count. Drives the chip row
+ * Tags on published Model3Ds listed to others, minus blocked browsing tags, ranked by usage count. Drives the chip row
  * above the /3d-models feed. Mirrors `tag.getAll` shape (id + name) but scoped
  * to the Model3D corpus so empty/irrelevant tags don't pollute the row.
  */
 export const getModel3DTags = async ({ query, limit }: GetModel3DTagsInput) => {
   try {
+    const blockedTagIds = (await getBlockedBrowsingTags()).map((t) => t.id);
     const rows = await dbRead.tagsOnModel3D.groupBy({
       by: ['tagId'],
+      where: {
+        tagId: { notIn: blockedTagIds },
+        model3d: {
+          status: Model3DStatus.Published,
+          deletedAt: null,
+          ...model3dListedToOthersWhere,
+        },
+      },
       _count: { tagId: true },
       orderBy: { _count: { tagId: 'desc' } },
       take: Math.min(limit, 200),
@@ -1938,8 +2000,10 @@ export const getModel3DRelatedPosts = async ({
           OR: [
             {
               userId: viewerId,
-              AND: [ownerMediaAllowedWhere()],
-              ...(asOwner ? {} : { needsReview: null }),
+              AND: [
+                ownerMediaAllowedWhere(),
+                asOwner ? notHeldForReviewWhere(viewerId) : { needsReview: null },
+              ],
             },
             coverGate,
           ],

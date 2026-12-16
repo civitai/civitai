@@ -89,6 +89,8 @@ type RawInput struct {
 	PriceMax *int
 	// Downloadable is `downloadable` (ListPorts.Downloadable): the Download Available clause.
 	Downloadable bool
+	// FromPlatform is `fromPlatform` (ListPorts.FromPlatform): a version with a trainingStatus.
+	FromPlatform bool
 	// hidePrivate is hidePrivateModels, which HidePaid's free-version arm, the price range and
 	// Downloadable read (publicOnly: the REST list never sets publicVersionsOnly); set by
 	// Deps.getModelsRaw.
@@ -506,6 +508,13 @@ func RawQuery(in *RawInput) (string, []any, error) {
             SELECT 1 FROM "TagsOnModels" tom
             WHERE tom."modelId" = m."id" AND tom."tagId" = `).arg(*in.TagID).raw(`
           )`))
+	}
+	if in.FromPlatform {
+		// After the tag clause, before the listed user's (getModelsRaw's order).
+		and = append(and, sqlRaw(`EXISTS (
+      SELECT 1 FROM "ModelVersion" mv
+      WHERE mv."trainingStatus" IS NOT NULL AND mv."modelId" = m."id"
+    )`))
 	}
 	if in.TargetUserID != 0 {
 		and = append(and, sqlRaw(`mm."userId" = `).arg(in.TargetUserID))

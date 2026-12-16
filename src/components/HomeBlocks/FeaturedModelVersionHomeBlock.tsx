@@ -14,6 +14,7 @@ import { Popover } from '~/components/MantineOverlays';
 import { IconArrowRight, IconCategory, IconInfoCircle } from '@tabler/icons-react';
 import { useMemo } from 'react';
 import { ModelCard } from '~/components/Cards/ModelCard';
+import { isHomeBlockPriorityItem } from '~/components/HomeBlocks/homeBlockPriority';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { ITEMS_PER_ROW } from '~/components/HomeBlocks/homeBlockItems';
 import {
@@ -40,6 +41,8 @@ type Props = {
   homeBlockId: number;
   metadata: Pick<HomeBlockMetaSchema, 'title' | 'description'>;
   blockIndex: number;
+  /** The page's first block of cards; see `homeBlockPriority`. */
+  priority?: boolean;
 };
 
 export const FeaturedModelVersionHomeBlock = ({ ...props }: Props) => {
@@ -52,7 +55,12 @@ export const FeaturedModelVersionHomeBlock = ({ ...props }: Props) => {
 
 const ROWS = 2;
 
-const FeaturedModelVersionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props) => {
+const FeaturedModelVersionHomeBlockContent = ({
+  homeBlockId,
+  metadata,
+  blockIndex,
+  priority,
+}: Props) => {
   const features = useFeatureFlags();
   const currentUser = useCurrentUser();
 
@@ -240,9 +248,9 @@ const FeaturedModelVersionHomeBlockContent = ({ homeBlockId, metadata, blockInde
               }}
             >
               {useGrid && <div className={classes.gridMeta}>{MetaDataGrid}</div>}
-              {items.map((item) => (
+              {items.map((item, index) => (
                 <div key={item.id} className="p-2">
-                  <ModelCard data={item} />
+                  <ModelCard data={item} priority={isHomeBlockPriorityItem(priority, index)} />
                 </div>
               ))}
             </ReactionSettingsProvider>

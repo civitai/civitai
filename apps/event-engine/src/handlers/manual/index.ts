@@ -4,13 +4,15 @@ import { logger } from '@/utils/logger'
 
 // Import all manual event handlers
 import { updateCompensation } from './update-compensation'
+import { syncSongPlays } from './sync-song-plays'
 
 // Pre-compute manual handler mappings at module load time
 const manualHandlerMapper = createManualHandlerMapper<ManualHandler>()
 
 // Register all manual handlers
 const handlers = {
-  fetchCompensationHandler: updateCompensation
+  fetchCompensationHandler: updateCompensation,
+  syncSongPlaysHandler: syncSongPlays
 }
 
 Object.entries(handlers).forEach(([name, handler]) => {

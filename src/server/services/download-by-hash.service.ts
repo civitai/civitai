@@ -9,6 +9,7 @@ import type {
   GenerationFetchResult,
 } from '~/server/services/download-link/generation-fetch.service';
 import { PROVIDER_FETCHABLE_STATUSES } from '~/server/services/download-link/provider-fetchable';
+import { downloadNameShowsSfwFace } from '~/server/utils/browsing-level';
 
 /** The URL segment for each hash the scanner computes from a file's stored bytes. */
 export const DOWNLOAD_HASH_TYPES = { sha256: 'SHA256', blake3: 'BLAKE3' } as const;
@@ -198,8 +199,10 @@ const PROVIDER_REFUSAL_PRECEDENCE: GenerationFetchRefusal[] = [
   'not-found',
 ];
 
+// Axiom can drop top-level field names a capped dataset has not seen; `payload` is one object
+// column, so fields nested in it survive ingest.
 function log(message: string, data: Record<string, unknown>) {
-  logToAxiom({ name: 'download-by-hash', type: 'info', message, ...data });
+  logToAxiom({ name: 'download-by-hash', type: 'info', message, payload: data });
 }
 
 /**
@@ -334,6 +337,7 @@ export function hashDownloadRequest(kind: DownloadHashKind) {
           import('~/server/services/download-link/generation-fetch.service'),
           import('~/server/services/provider-download/provider-download.service'),
         ]);
+        const showSfwFace = downloadNameShowsSfwFace(req);
         const check = await pickProviderFileByHash({
           hash,
           kind,
@@ -343,6 +347,7 @@ export function hashDownloadRequest(kind: DownloadHashKind) {
               modelVersionId,
               fileId,
               principal: { kind: 'provider', provider },
+              showSfwFace,
             }),
         });
         return serveProviderFetch({ req, res, provider, check });

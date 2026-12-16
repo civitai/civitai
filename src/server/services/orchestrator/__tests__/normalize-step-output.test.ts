@@ -202,6 +202,78 @@ describe('a hidden first pass', () => {
   });
 });
 
+describe('a hidden step whose later step failed', () => {
+  it('unlocks off the hidden output, which the queue shows in its place', async () => {
+    const { assertUnlockReleasesOutput } = await import('../orchestration-new.service');
+    orchestrator.getWorkflow.mockResolvedValue({
+      data: {
+        id: 'wf',
+        allowMatureContent: false,
+        nsfwLevel: 'x',
+        metadata: { params: { workflow: 'img2img:hires-fix' } },
+        steps: [
+          {
+            $type: 'imageUpscaler',
+            name: '$0',
+            status: 'succeeded',
+            metadata: { suppressOutput: true },
+            output: { blob: image('upscaled', 'x') },
+          },
+          {
+            $type: 'imageGen',
+            name: '$1',
+            status: 'failed',
+            input: { operation: 'createVariant', quantity: 1 },
+            output: { images: [] },
+          },
+        ],
+      },
+    });
+
+    await expect(
+      assertUnlockReleasesOutput({ token: 't', workflowId: 'wf' })
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe('a 3D generation', () => {
+  it('unlocks off its hidden preview render, since the mesh is never rated', async () => {
+    const { assertUnlockReleasesOutput } = await import('../orchestration-new.service');
+    orchestrator.getWorkflow.mockResolvedValue({
+      data: {
+        id: 'wf',
+        allowMatureContent: false,
+        nsfwLevel: 'x',
+        steps: [
+          {
+            $type: 'polyGen',
+            name: '$0',
+            output: {
+              model: {
+                id: 'glb',
+                url: 'https://x/m.glb',
+                format: 'glb',
+                available: true,
+                nsfwLevel: null,
+              },
+            },
+          },
+          {
+            $type: 'model3DPreview',
+            name: '$1',
+            metadata: { suppressOutput: true },
+            output: { images: [image('preview', 'x')] },
+          },
+        ],
+      },
+    });
+
+    await expect(
+      assertUnlockReleasesOutput({ token: 't', workflowId: 'wf' })
+    ).resolves.toBeUndefined();
+  });
+});
+
 describe('a workflow submitted with its base pass hidden', () => {
   const hidden = { suppressOutput: true };
   const basePass = {

@@ -7,7 +7,11 @@ import {
   resetSteps as realSteps,
   resetTreeFarmPreview,
 } from '~/server/events/tree-farm/preview-reset.service';
-import { hungTodaySql, ornamentPlacementData } from '~/server/events/tree-farm/ornament-row';
+import {
+  hungTodaySql,
+  ORNAMENT_RECHARGE_MS,
+  ornamentPlacementData,
+} from '~/server/events/tree-farm/ornament-row';
 import { TREE_FARM_MILESTONES } from '~/server/events/tree-farm/boards.service';
 import { Prisma } from '@prisma/client';
 import {
@@ -25,7 +29,7 @@ vi.stubGlobal('fetch', signalsSent);
 /**
  * The reset before launch, on a real Postgres: what it selects, what it keeps, and the read-back
  * guard. The ornament takedown is the real write. Unpublish and uncollect are the app's services
- * (unpublishPostAsModerator, removeCollectionItems), tested in their own files; here they are
+ * (takeDownPost, removeCollectionItems), tested in their own files; here they are
  * stand-ins doing the same row change. A takedown that does nothing is the positive control for the
  * guard. Ids invented.
  */
@@ -146,6 +150,7 @@ beforeEach(async () => {
               cosmeticId: 31,
               pose: { x: 0.5, y: 0.5, scale: 0.2, rotation: 0 },
               treeId: t.id,
+              readyAt: new Date(Date.now() + ORNAMENT_RECHARGE_MS).toISOString(),
             })
           ),
         ]
@@ -165,7 +170,7 @@ const steps = (o: { skipTakeDown?: boolean; lineOn?: boolean } = {}) => ({
   lineOn: async () => !!o.lineOn,
   unpublish: async (postId: number) => {
     await h.pg.query(`UPDATE "Post" SET "publishedAt" = NULL WHERE id = $1`, [postId]);
-    return { unpublished: true };
+    return { takenDown: true };
   },
   uncollect: async (collectionId: number, imageIds: number[]) => {
     await h.pg.query(

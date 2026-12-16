@@ -8,10 +8,7 @@ import { logToAxiom } from '../axiom';
 import { casesDb, type CasesDb } from './cases.db';
 import { claimedWorkUrls } from './claimed-work';
 import { targetEntityType } from './cases-tables';
-
-/** Imported DMCA cases carry `dmca`; filed ones the form's key. */
-const TAKEDOWN_PROCESSES = ['dmca', 'dmca-notice'] as const;
-const isTakedownProcess = (key: string) => (TAKEDOWN_PROCESSES as readonly string[]).includes(key);
+import { isCopyClaimProcess } from './process-keys';
 
 export const VERDICTS = ['near_copy', 'style_only', 'unsure'] as const;
 export type Verdict = (typeof VERDICTS)[number];
@@ -90,7 +87,7 @@ export async function recordVerdict(
       .forUpdate()
       .executeTakeFirst();
     if (!c) throw new CaseVerdictRefusedError('No such case.', 404);
-    if (!isTakedownProcess(c.process_key))
+    if (!isCopyClaimProcess(c.process_key))
       throw new CaseVerdictRefusedError('Only takedown cases take a copy verdict.', 409);
     if (c.decision)
       throw new CaseVerdictRefusedError(
@@ -430,7 +427,7 @@ export async function loadTargetVerdicts(
     .select(['id', 'process_key', 'decision', sql<unknown>`details->'work'`.as('work')])
     .where('public_ref', '=', publicRef)
     .executeTakeFirst();
-  if (!c || !isTakedownProcess(c.process_key)) return { takedown: false as const };
+  if (!c || !isCopyClaimProcess(c.process_key)) return { takedown: false as const };
   const rows = await db
     .selectFrom('case_event as e')
     .select([

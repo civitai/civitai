@@ -150,11 +150,13 @@ func carriesAppCredential(r *http.Request) bool {
 
 // nodeOwnedReasons are, per public route, the fallback reasons nodeOwnedReason hands back:
 // `/api/v1/models/[id]`'s credential reasons (auth.Resolver.DetailCredential and the principal read it
-// makes), and on image.getInfinite the admitted OAuth client's call whose audit row the app writes
-// (`infinite-oauth-audit`, with FEED_GO_INFINITE_OAUTH_AUDIT_WRITE off): the app answers that call
-// and its row, so it is never the hand-back-off 503 while the app still serves the procedure.
+// makes), and on image.getInfinite and image.getGenerationData the admitted OAuth client's call whose
+// audit row the app writes (`infinite-oauth-audit`, with FEED_GO_INFINITE_OAUTH_AUDIT_WRITE off;
+// `generation-data-oauth-audit`, with no audit pool): the app answers that call and its row, so it is
+// never the hand-back-off 503 while the app still serves the procedure.
 var nodeOwnedReasons = map[string][]string{
-	EndpointInfinite: {ReasonInfiniteOAuthAudit},
+	EndpointInfinite:       {ReasonInfiniteOAuthAudit},
+	EndpointGenerationData: {ReasonGenerationDataOAuthAudit},
 	EndpointV1ModelsID: {
 		"v1-models-block-token",
 		"bearer-token",

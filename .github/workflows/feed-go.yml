@@ -66,7 +66,10 @@ on:
       - 'src/shared/utils/block-provenance-metadata.ts'
       - 'packages/civitai-shared/src/feedback-capture.ts'
       - 'packages/civitai-shared/src/account-deletion-grace.ts'
+      - 'packages/civitai-shared/src/owner-media.ts'
       - 'packages/civitai-flipt/src/context.ts'
+      # The metric types internal/hydrate/imagemetrics.go mirrors (TestImageMetricTypesMatchNode).
+      - 'event-engine-common'
       - '.github/workflows/feed-go.yml'
   push:
     branches: [main]
@@ -92,7 +95,10 @@ on:
       - 'src/shared/utils/block-provenance-metadata.ts'
       - 'packages/civitai-shared/src/feedback-capture.ts'
       - 'packages/civitai-shared/src/account-deletion-grace.ts'
+      - 'packages/civitai-shared/src/owner-media.ts'
       - 'packages/civitai-flipt/src/context.ts'
+      # The metric types internal/hydrate/imagemetrics.go mirrors (TestImageMetricTypesMatchNode).
+      - 'event-engine-common'
       - '.github/workflows/feed-go.yml'
   workflow_dispatch:
     inputs:
@@ -141,6 +147,8 @@ jobs:
         working-directory: apps/feed-go
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true # TestImageMetricTypesMatchNode reads event-engine-common
 
       - uses: actions/setup-go@v6
         with:
@@ -298,8 +306,9 @@ jobs:
           comments=$(jq -r "$top | select(.Package|endswith(\"/internal/commentv3\")) | .Test" integration.json | wc -l)
           pools=$(jq -r "$top | select(.Package|endswith(\"/internal/dbpool\")) | .Test" integration.json | wc -l)
           hiddenprefs=$(jq -r "$top | select(.Package|endswith(\"/internal/hiddenprefs\")) | .Test" integration.json | wc -l)
+          usercreator=$(jq -r "$top | select(.Package|endswith(\"/internal/usercreator\")) | .Test" integration.json | wc -l)
           passed=$(jq -r "$top | .Test" integration.json | wc -l)
-          echo "passed integration tests: $passed (hydrate $hydrate, feed $feed, modelfeed $models, commentv3 $comments, dbpool $pools, hiddenprefs $hiddenprefs), failed: $failed"
+          echo "passed integration tests: $passed (hydrate $hydrate, feed $feed, modelfeed $models, commentv3 $comments, dbpool $pools, hiddenprefs $hiddenprefs, usercreator $usercreator), failed: $failed"
           # Positive control: below these floors (the TestIntegration* functions per package) the tests
           # stopped being discovered — a wrong tag or -run filter runs zero tests and exits 0.
           [ "$failed" -eq 0 ]
@@ -311,6 +320,9 @@ jobs:
           # The hidden-preferences write-back's Lua scripts on the real cluster (lease, write, release, and
           # the Go side's calls of them).
           [ "$hiddenprefs" -ge 4 ]
+          # user.getCreator's write-back Lua on the real cluster, its fill against it, and the fill's
+          # statements on the real schema.
+          [ "$usercreator" -ge 3 ]
 
       # Both binaries the image ships (apps/feed-go/Dockerfile), built as it builds them. The help
       # path's exit code is cmd/feed-eval's own unit test; this does not see the image's layout.
@@ -602,6 +614,7 @@ jobs:
         internal/superjson:FuzzSerialize:260000
         internal/trpc:FuzzDecodeEnvelope:210000
         internal/v1models:FuzzParseList:160000
+        internal/v1models:FuzzReplicationAndConditional:100000
         internal/v1models:FuzzResolveFileName:70000
     steps:
       - uses: actions/checkout@v7

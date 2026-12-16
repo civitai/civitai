@@ -17,6 +17,7 @@ import {
   MATURE_UNDERAGE_REASON as MATURE_UNDERAGE,
   ownerHeldText,
   ownerReportedText,
+  postCsamHoldRemovedText,
 } from '@civitai/shared/held-url';
 import { CloudflarePurgeBusyError, purgeUrlsOrThrow } from '~/server/cloudflare/client';
 import { getImageEdgePurgeUrls } from '~/server/services/image-edge-purge';
@@ -552,7 +553,7 @@ async function loadFacts(urls: string[]) {
         p.metadata->>'unpublishedBy' AS "postUnpublishedBy",
         p.metadata ? 'unpublishedReason' AS "postModeratorReason",
         p.metadata->>'unpublishedReason' = ${POST_PENDING_DELETE_REASON} AS "postPendingDelete",
-        p.metadata->>'unpublishedReason' = ${CSAM_HOLD_POST_UNPUBLISH_REASON} AS "postCsamHoldRemoved",
+        ${Prisma.raw(postCsamHoldRemovedText('p.metadata'))} AS "postCsamHoldRemoved",
         (mv.meta->>'unpublishedReason' = ${MATURE_UNDERAGE_REASON}
           OR mo.meta->>'unpublishedReason' = ${MATURE_UNDERAGE_REASON}) AS "matureUnderageUnpublish",
         mv.status::text AS "versionStatus",

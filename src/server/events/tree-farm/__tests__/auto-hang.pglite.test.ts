@@ -41,6 +41,7 @@ const {
   autoHangOnSql,
   autoHangsPerHourKey,
   getMyAutoHangOptOuts,
+  getMyCivchanHangsToday,
   getMyTreeFarmWithAutoHang,
   runAutoHangTick,
   setAutoHang,
@@ -75,7 +76,8 @@ const PREREQUISITES = `
   SET search_path = public, pg_catalog;
   CREATE TYPE "CosmeticType" AS ENUM ('Sticker');
   CREATE TYPE "CollectionItemStatus" AS ENUM ('ACCEPTED', 'REVIEW', 'REJECTED');
-  CREATE TABLE "Post" (id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL, "publishedAt" TIMESTAMP(3));
+  CREATE TABLE "Post" (id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL, "publishedAt" TIMESTAMP(3),
+    availability TEXT NOT NULL DEFAULT 'Public');
   CREATE TABLE "CollectionItem" (
     id SERIAL PRIMARY KEY, "collectionId" INTEGER NOT NULL, "imageId" INTEGER,
     "addedById" INTEGER, status "CollectionItemStatus" NOT NULL
@@ -92,7 +94,7 @@ const PREREQUISITES = `
   );
   CREATE TABLE "UserCosmetic" (
     "userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, "claimKey" TEXT NOT NULL DEFAULT 'claimed',
-    data JSONB, PRIMARY KEY ("userId", "cosmeticId", "claimKey")
+    data JSONB, "obtainedAt" TIMESTAMP(3) NOT NULL DEFAULT now(), PRIMARY KEY ("userId", "cosmeticId", "claimKey")
   );
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
   CREATE TABLE "Image" (
@@ -185,6 +187,7 @@ beforeEach(async () => {
   w.$transaction.mockImplementation(((fn: never, opts: never) =>
     h.prisma.$transaction(fn, opts)) as never);
   w.image.findFirst.mockImplementation(((a: never) => h.prisma.image.findFirst(a)) as never);
+  w.image.findMany.mockImplementation(((a: never) => h.prisma.image.findMany(a)) as never);
   w.placementSuspension.findUnique.mockImplementation(((a: never) =>
     h.prisma.placementSuspension.findUnique(a)) as never);
   w.keyValue.findUnique.mockImplementation(((a: never) =>
@@ -330,7 +333,7 @@ const tick = (deps?: Parameters<typeof runAutoHangTick>[0]) =>
   runAutoHangTick({ onHung: vi.fn(), isMember, ...deps });
 
 describe('Civchan over many ticks', () => {
-  it('keeps the hourly cap, spreads hangs evenly, and fills a tree on her own', async () => {
+  it('keeps the hourly cap, spreads hangs evenly over players and trees', async () => {
     // 5 players x 8 due ornaments: 11 owned (eligible without membership), 3 opted out.
     for (const id of range(5, 1)) {
       await player(id, range(11));
@@ -360,9 +363,12 @@ describe('Civchan over many ticks', () => {
     // Round robin: no player ever more than one hang ahead of another.
     const perUser = range(5, 1).map((id) => hangs.filter((p) => p.placerId === id).length);
     expect(Math.max(...perUser) - Math.min(...perUser)).toBeLessThanOrEqual(1);
-    // The fullest-first tree reached 20 from bot hangs alone.
-    expect(await onTree(trees[0])).toBe(20);
-    expect(hangs.filter((p) => p.targetId === trees[0])).toHaveLength(20);
+    // Every player is spread over all three trees before any tree takes a second of theirs.
+    for (const id of range(5, 1)) {
+      const on = hangs.filter((p) => p.placerId === id).map((p) => p.targetId);
+      expect(new Set(on.slice(0, 3)).size).toBe(Math.min(on.length, 3));
+    }
+    expect(new Set(hangs.map((p) => p.targetId))).toEqual(new Set(trees));
   });
 
   it('grows the budget with the players opted in', async () => {
@@ -489,6 +495,27 @@ describe('what Civchan leaves alone, beside what she hangs in the same tick', ()
     expect(await slice(2)).toBeNull();
   });
 
+  // Due 20 hours after her last hang of it, not at 00:00 UTC: the read leaves it out until then, so
+  // placeOrnament never has to refuse it.
+  it('leaves an ornament out until 20 hours after its last hang', async () => {
+    await player(1, range(1));
+    fx.members.add(1);
+    await lineTree(1);
+    // No skip window, so the 23:59 tick that finds nothing due does not hold her off the next one.
+    await knobs({ perHourMax: 1000, skipUnhangableMs: 0 });
+    await at(T0.getTime());
+    expect(await tick()).toMatchObject({ hung: 1 });
+
+    // Left out by the read: a refusal here would mean the read offered it and placeOrnament said no.
+    await at(T0.getTime() + 20 * 60 * MINUTE - MINUTE);
+    const early = await tick();
+    expect(early.hung).toBe(0);
+    expect(early.refusedByCode).toEqual({});
+
+    await at(T0.getTime() + 20 * 60 * MINUTE);
+    expect(await tick()).toMatchObject({ hung: 1 });
+  });
+
   it('hangs nothing with the run flag off, then hangs with it on', async () => {
     await player(1, range(11));
     await lineTree(1);
@@ -566,6 +593,70 @@ describe('tree choice', () => {
     await tick();
     expect(await placed()).toEqual([mid, high]);
     expect(await onTree(low)).toBe(2);
+  });
+
+  // Spreading over stacking is a product decision (civitai/civitai#12505): a player with few ornaments
+  // helps more trees ship. Stacking fills trees faster; ask the event owner before restoring it.
+  it("spreads one player's ornaments over trees without theirs, then stacks once every tree has one", async () => {
+    await player(1, range(11));
+    const [low, mid, high] = [await lineTree(1, 5), await lineTree(2, 10), await lineTree(3, 5)];
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1 });
+
+    for (let i = 0; i < 4; i++) {
+      await at(T0.getTime() + i * MINUTE);
+      await tick();
+    }
+
+    // Civchan's tree (fullest, mid) first, then the nearest without the player's (higher on a tie),
+    // then the last. With one of theirs on every tree, the hang goes on Civchan's tree.
+    expect(await placed()).toEqual([mid, high, low, mid]);
+  });
+
+  it('spreads two hangs of one player within one tick, before any re-read', async () => {
+    await player(1, range(11));
+    await player(2, []);
+    const [a, b] = [await lineTree(1, 10), await lineTree(2, 5)];
+    await lineTree(3, 5);
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1, refetchMs: 50_000 });
+
+    const r = await tick();
+
+    expect(r).toMatchObject({ budget: 2, hung: 2 });
+    expect(await placed()).toEqual([a, b]);
+  });
+
+  it('keeps her tree when a spread-to tree fills', async () => {
+    await player(1, range(11));
+    await player(2, range(11));
+    const [a, b] = [await lineTree(1, 2), await lineTree(2, 19)];
+    await lineTree(3, 5);
+    await h.pg.exec(
+      `INSERT INTO "Placement" (surface, "targetType", "targetId", "ownerId", "placerId", status, amount, free, data)
+       VALUES ('sticker', 'image', ${a}, 0, 1, 'approved', 0, true,
+         '{"event": "${EVENT}", "cosmeticId": ${ORNAMENT_BASE + 10}}')`
+    );
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1, treeOrder: 'most-room' });
+
+    await tick();
+
+    // Player 1 spreads from a (emptiest) to b and fills it; player 2 still hangs on a, not on the
+    // tree nearest b.
+    expect(await placed()).toEqual([b, a]);
+  });
+
+  it('spreads past a tree the player hung on themself, not only her hangs', async () => {
+    await player(1, range(11));
+    const [a, b] = [await lineTree(1, 10), await lineTree(2, 5)];
+    await h.pg.exec(
+      `INSERT INTO "Placement" (surface, "targetType", "targetId", "ownerId", "placerId", status, amount, free, data)
+       VALUES ('sticker', 'image', ${a}, 0, 1, 'approved', 0, true,
+         '{"event": "${EVENT}", "cosmeticId": ${ORNAMENT_BASE + 10}}')`
+    );
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1 });
+
+    await tick();
+
+    expect(await placed()).toEqual([b]);
   });
 
   it('re-reads after a full refusal and hangs on the next tree in the same tick, losing no hang', async () => {
@@ -696,5 +787,76 @@ describe('the switches', () => {
       `SELECT ${autoHangOnSql().sql} AS on FROM "User" u WHERE u.id = 1`
     );
     expect(on).toBe(true);
+  });
+});
+
+describe('the hung-today list', () => {
+  it('lists exactly the hangs "I hung N" counts, a removed one marked, nobody else\'s', async () => {
+    await knobs({ perHourMax: 1000, playersPerHangPerTick: 1, maxPerTick: 1000 });
+    await player(1, range(11));
+    await player(2, range(11));
+    const tree = await lineTree(1);
+    await h.pg.exec(`UPDATE "EventTree" SET "stagedAt" = now() WHERE "imageId" = ${tree};
+      UPDATE "Image" SET url = 'tree-art' WHERE id = ${tree}`);
+    for (let i = 0; i < 3; i++) {
+      await at(T0.getTime() + i * MINUTE);
+      await tick();
+    }
+    const [gone] = await rows<{ cosmeticId: number }>(
+      `UPDATE "Placement" SET status = 'removed', "removedBy" = 'owner'
+       WHERE id = (SELECT min(id) FROM "Placement" WHERE "placerId" = 1 AND data ->> 'autoHung' = 'true')
+       RETURNING (data ->> 'cosmeticId')::int AS "cosmeticId"`
+    );
+    // A hang she did not make is not hers to list.
+    await h.pg
+      .exec(`INSERT INTO "Placement" (surface, "targetType", "targetId", "ownerId", "placerId", status, amount, free, data)
+      VALUES ('sticker', 'image', ${tree}, 0, 1, 'approved', 0, true,
+        jsonb_build_object('event', '${EVENT}', 'cosmeticId', ${ORNAMENT_BASE}, 'x', 0.5, 'y', 0.5))`);
+
+    const list = await getMyCivchanHangsToday(1);
+    const { hungByCivchanToday } = (await getMyTreeFarmWithAutoHang(1, true, isMember)).autoHang!;
+    expect(hungByCivchanToday).toBeGreaterThan(1);
+    expect(list).toHaveLength(hungByCivchanToday);
+    expect(list.filter((hang) => hang.removed).map((hang) => hang.cosmeticId)).toEqual([
+      gone.cosmeticId,
+    ]);
+    expect(new Set(list.map((hang) => hang.imageId))).toEqual(new Set([tree]));
+    expect(list.every((hang) => (hang.treeNumber ?? 0) > 0 && hang.treeStatus === 'line')).toBe(
+      true
+    );
+    // The tree passes the line's image rule (she hung on it), so its picture is listed.
+    expect(list.every((hang) => hang.imageUrl !== null)).toBe(true);
+    const order = list.map((hang) => hang.placementId);
+    expect(order).toEqual([...order].sort((a, b) => b - a));
+
+    // Shipped, but its post not yet published: its image page would 404, so no picture or link yet.
+    await h.pg.exec(
+      `UPDATE "EventTree" SET status = 'shipped', slot = NULL, "shippedAt" = now() WHERE "imageId" = ${tree}`
+    );
+    const shipping = await getMyCivchanHangsToday(1);
+    expect(shipping.map((hang) => [hang.treeStatus, hang.imageUrl])).toEqual(
+      list.map(() => ['shipping', null])
+    );
+    await h.pg.exec(
+      `UPDATE "Post" SET "publishedAt" = now() - interval '1 minute' WHERE id = ${tree}`
+    );
+    const shipped = await getMyCivchanHangsToday(1);
+    expect(shipped.map((hang) => [hang.treeStatus, hang.imageUrl])).toEqual(
+      list.map(() => ['shipped', 'tree-art'])
+    );
+    // A Private post's image page is closed to players, so it lists like an unpublished one.
+    await h.pg.exec(`UPDATE "Post" SET availability = 'Private' WHERE id = ${tree}`);
+    const hidden = await getMyCivchanHangsToday(1);
+    expect(hidden.map((hang) => [hang.treeStatus, hang.imageUrl])).toEqual(
+      list.map(() => ['shipping', null])
+    );
+    await h.pg.exec(`UPDATE "Post" SET availability = 'Public' WHERE id = ${tree}`);
+
+    // Pulled for moderation since: every row stays, so the count still agrees, but not its picture.
+    await h.pg.exec(`UPDATE "Image" SET "tosViolation" = true WHERE id = ${tree}`);
+    const pulled = await getMyCivchanHangsToday(1);
+    expect(pulled.map((hang) => [hang.placementId, hang.imageUrl])).toEqual(
+      list.map((hang) => [hang.placementId, null])
+    );
   });
 });

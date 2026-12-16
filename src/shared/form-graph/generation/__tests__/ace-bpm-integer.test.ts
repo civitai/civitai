@@ -13,7 +13,7 @@ function aceForm() {
   const store = generationHub.createStore({ ext: EXT });
   store.set({ workflow: 'txt2music', ecosystem: 'Ace' });
   // BPM is a Custom-mode field.
-  store.set({ aceAudioMode: 'custom' });
+  store.set({ musicMode: 'custom' });
   return store;
 }
 

@@ -259,9 +259,9 @@ async function fetchLivePage(config: ConnConfig, input: ListInput) {
 type LivePage = Awaited<ReturnType<typeof fetchLivePage>>;
 
 /**
- * The page's comments civitai's own state shows anyone, in answer order: visible and by an author in
- * standing (the mirror withholds the rest), with each one's author and the thread's topic for a
- * viewer's exclusions. A comment whose mirror row is missing is dropped. Read from the primary, once
+ * The page's comments civitai's own state shows anyone, in answer order: visible by the site's rules
+ * and by an author in standing, with each one's author and the thread's topic for a viewer's
+ * exclusions. A comment civitai has no row for is dropped. Read from the primary, once
  * per page per TTL: a refresh during replica lag would cache a comment hidden since for another TTL.
  */
 async function moderate(page: LivePage) {

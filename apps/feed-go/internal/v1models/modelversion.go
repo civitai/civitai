@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
@@ -18,7 +19,8 @@ import (
 
 // `GET /api/v1/model-versions/[id]` (src/pages/api/v1/model-versions/[id].ts, a MixedAuthEndpoint;
 // DESIGN.md §37): one model version by id, with its model, files, showcase images, paid access,
-// AIR and stats. This port answers a signed-out caller outside a restricted region: the handler's
+// AIR and stats. This port answers a signed-out caller (a decided one with DecideViewer), outside a
+// restricted region or, with ServeRegion, inside one: the handler's
 // own statement on the replica, then prepareModelVersionResponse's reads (the linked VAE's files,
 // the showcase images getImagesForModelVersion reads live, the curated-showcase guard, the
 // held-gallery level, paid access, the Training Data listing, the creator's metric privacy and
@@ -30,8 +32,13 @@ type VersionRequest struct {
 	ID string
 	// RegionRestricted: the caller's region holds the level to PG/PG-13 (apiBrowsingLevel).
 	RegionRestricted bool
+	// ServeRegion (FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG): a RegionRestricted request is answered
+	// as the handler answers it (the SFW level, the .com face, the region's `private, no-store`)
+	// instead of handed back `v1-model-versions-region`.
+	ServeRegion bool
 	// RedHost: the request's board color is red (getRequestBoardDomainColor): its files are named
-	// under the stored face; on any other host (downloadNameShowsSfwFace) under the .com one.
+	// under the stored face; on any other host (downloadNameShowsSfwFace) under the .com one. A
+	// restricted region names them under the .com one whatever the host.
 	RedHost bool
 	// Host is the request's Host header: the download URLs' origin and isRedCapableHost.
 	Host string
@@ -42,6 +49,33 @@ type VersionRequest struct {
 	Rules *TrainingDataRules
 	// HandBackOff: the route answers this request's fallback with the hand-back-off 503.
 	HandBackOff bool
+	// DecideViewer (FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL): the caller was decided (Viewer), so a
+	// `poi` or Private version is answered for it as getHiddenModelVersionIds does, instead of handed
+	// back `v1-model-versions-restricted`, and a moderator Viewer reads unpublished versions.
+	DecideViewer bool
+	// Viewer is the handler's viewer, read only with DecideViewer: nil for a caller the handler reads
+	// as no one (signed out, or a credential restOwnerOrModeratorViewer drops: a scoped key, an OAuth
+	// client's token, a key standing for no session).
+	Viewer *VersionViewer
+}
+
+// VersionViewer is restOwnerOrModeratorViewer's viewer (src/server/auth/rest-viewer.ts): a session's
+// user or a full-scope personal key's, its moderator flag as withModeratorRightsFor leaves it (both
+// credentials keep it). restModeratorViewer's moderator, the one that drops the statement's
+// Published filter, is the same user on these credentials.
+type VersionViewer struct {
+	ID        int
+	Moderator bool
+}
+
+// sees is getHiddenModelVersionIds over one restricted version (a `poi` model's, or a Private one):
+// visible to a moderator (getHiddenModelIds and canViewOwnerOnly both pass one) or to the model's
+// owner (canViewOwnerOnly: a positive integer id equal to the owner's), hidden from anyone else.
+func (v *VersionViewer) sees(owner int, ownerKnown bool) bool {
+	if v == nil {
+		return false
+	}
+	return v.Moderator || (ownerKnown && v.ID > 0 && v.ID == owner)
 }
 
 // VersionAnswer is one computed `[id]` answer.
@@ -206,6 +240,18 @@ const sqlModelVersion = `SELECT
         AND (mv."nsfwLevel" & $2) != 0
       LIMIT 1`
 
+// sqlPublishedFilter is the statement's `status` term: Prisma.empty for a moderator.
+const sqlPublishedFilter = `
+        AND mv.status = 'Published'::"ModelStatus"
+              AND (mv."publishedAt" IS NULL OR mv."publishedAt" <= now())
+              AND EXISTS (
+                SELECT 1 FROM "Model" m WHERE m.id = mv."modelId" AND m.status = 'Published'::"ModelStatus"
+              )`
+
+// sqlModelVersionModerator is the handler's statement for a moderator (restModeratorViewer: `status`
+// undefined, so Prisma.empty): every status, every publish time, the model's status unread.
+var sqlModelVersionModerator = strings.Replace(sqlModelVersion, sqlPublishedFilter, "", 1)
+
 // versionColumns are the statement's columns the body spreads (`...storedVersion`), in its SELECT
 // order: what remains of the row once `files`, `model`, `metrics`, `vaeId`, `availability` and
 // `flags` are destructured out.
@@ -313,15 +359,22 @@ var showcaseImageColumns = []string{"id", "userId", "name", "url", "nsfwLevel", 
 
 var showcaseImageJSONColumns = map[string]bool{"metadata": true, "meta": true, "remixOfId": true}
 
-// ServeModelVersion answers `GET /api/v1/model-versions/[id]` for a signed-out caller.
+// ServeModelVersion answers `GET /api/v1/model-versions/[id]` for a signed-out caller, or with
+// req.DecideViewer for req.Viewer.
 func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*VersionAnswer, error) {
 	id, err := parseVersionID(req.ID)
 	if err != nil {
 		return nil, err
 	}
+	// apiBrowsingLevel: a restricted region reads PG/PG-13 only (the statement, the showcase and its
+	// filter), is shown the .com face (showsSfwFace), and every "Model not found" and 200 it gets is
+	// `private, no-store`. Without ServeRegion it is handed back.
+	level := browsing.AllLevels
 	if req.RegionRestricted {
-		// The .com face, the SFW showcase and the region's own 404 headers are not ported.
-		return nil, errVersionRegion
+		if !req.ServeRegion {
+			return nil, errVersionRegion
+		}
+		level = browsing.SFWLevels
 	}
 	if d.Config.ImageLocation == "" {
 		return nil, errVersionURLs
@@ -333,15 +386,25 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 	if err != nil {
 		return nil, err
 	}
-	level := browsing.AllLevels
 	m := d.misses(req.Serving)
+	// resModelVersionDetails' first 404, for a missing version and a hidden one alike: a region held to
+	// SFW also gets `private, no-store` on it.
+	modelNotFound := func() *VersionAnswer {
+		ans := notFoundVersion("Model not found")
+		ans.NoStore = req.RegionRestricted
+		return ans
+	}
 
-	rows, err := queryRows(ctx, d.DB, sqlModelVersion, id, level)
+	stmt := sqlModelVersion
+	if req.DecideViewer && req.Viewer != nil && req.Viewer.Moderator {
+		stmt = sqlModelVersionModerator
+	}
+	rows, err := queryRows(ctx, d.DB, stmt, id, level)
 	if err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
-		return notFoundVersion("Model not found"), nil
+		return modelNotFound(), nil
 	}
 	row := rows[0]
 	model, err := jsonObjectColumn(row["model"])
@@ -353,11 +416,20 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 	modelID, _ := intOf(row["modelId"])
 	versionAvailability, _ := row["availability"].(string)
 	modelAvailability, _ := getVal(model, "availability").(string)
-	// getHiddenModelVersionIds: a poi model's version, or a Private one, asks for the viewer; the
-	// owner and a moderator see it. Handed back rather than decided here.
-	if getVal(model, "poi") == true || versionAvailability == "" || modelAvailability == "" ||
-		versionAvailability == "Private" || modelAvailability == "Private" {
-		return nil, errVersionRestricted
+	// getHiddenModelVersionIds: a poi model's version, or a Private one (isPrivateModelVersion: a
+	// missing availability reads as Private), asks for the viewer; the owner and a moderator see it,
+	// anyone else gets the 404 a missing version gets. Decided for the caller with DecideViewer, else
+	// handed back.
+	private := versionAvailability == "" || modelAvailability == "" ||
+		versionAvailability == "Private" || modelAvailability == "Private"
+	if getVal(model, "poi") == true || private {
+		if !req.DecideViewer {
+			return nil, errVersionRestricted
+		}
+		owner, ownerKnown := intOf(getVal(model, "userId"))
+		if !req.Viewer.sees(owner, ownerKnown) {
+			return modelNotFound(), nil
+		}
 	}
 	modelType, _ := getVal(model, "type").(string)
 	modelName, _ := getVal(model, "name").(string)
@@ -387,10 +459,12 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 		return nil, errVersionUnreadable
 	}
 
-	// The file face (downloadNameShowsSfwFace): the stored names on a red board, else servedModelFace
-	// for the .com site.
+	// The file face (downloadNameShowsSfwFace): the stored names on a red board outside a restricted
+	// region, else servedModelFace for the .com site. The response's own face
+	// (getServedModelNamesForResponse's `served`) is the stored one, but in a restricted region
+	// (showsSfwFace), where apiModelFaceSite is .com too: the same face the files get there.
 	fileFaceOf := modelface.Own
-	if !req.RedHost {
+	if !req.RedHost || req.RegionRestricted {
 		faceRow, err := jsonObjectColumn(row["faceRow"])
 		if err != nil || faceRow == nil {
 			return nil, errVersionUnreadable
@@ -400,6 +474,10 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 			Nsfw: nsfw, NsfwLevel: nl, SfwName: sfwName, SfwCoverImageID: intPtr(getVal(faceRow, "sfwCoverImageId")),
 			ComFaceRemoved: modelface.Truthy(getVal(faceRow, "comFaceRemoved")),
 		}, false, true)
+	}
+	faceOf := modelface.Own
+	if req.RegionRestricted {
+		faceOf = fileFaceOf
 	}
 
 	// The reads, together.
@@ -597,8 +675,15 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 		}
 	}
 
+	// The response's face: the .com pair's name (servedModelText) over the stored one, and, as a .com
+	// face has no per-version description, the version's description null in its place.
+	outName := modelName
+	if faceOf == modelface.Com {
+		outName = *sfwName
+		version.Set("description", nil)
+	}
 	modelOut := superjson.Object{
-		{Key: "name", Val: modelName}, {Key: "type", Val: getVal(model, "type")},
+		{Key: "name", Val: outName}, {Key: "type", Val: getVal(model, "type")},
 		{Key: "nsfw", Val: getVal(model, "nsfw")}, {Key: "poi", Val: getVal(model, "poi")},
 		{Key: "mode", Val: nullableUndefined(getVal(model, "mode"))},
 	}
@@ -621,7 +706,9 @@ func ServeModelVersion(ctx context.Context, d *Deps, req VersionRequest) (*Versi
 		body.Set("downloadUrl", origin+downloadURL(vid, nil, nil, true, 0))
 	}
 
-	noStore := sfwName != nil || nsfw
+	// resModelVersionDetails' `private, no-store`: a Private version (only its owner or a moderator gets
+	// here with one), a restricted region, an sfwName, an nsfw model, or a showcase that varies by region.
+	noStore := private || req.RegionRestricted || sfwName != nil || nsfw
 	if !noStore {
 		noStore = d.showcaseVariesByRegion(ctx, getVal(version, "nsfwLevel"), images)
 	}

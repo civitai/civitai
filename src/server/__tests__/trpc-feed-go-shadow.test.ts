@@ -250,7 +250,8 @@ async function outcomeCounts(endpoint = 'infinite'): Promise<Record<string, numb
   );
   if (!metric) return {};
   const { values } = await metric.get();
-  // This route's series only: the REST route's (feed_endpoint v1-images) are seeded at 0 too.
+  // This route's series only: the other mirrored routes' (feed_endpoint model-associated) are seeded at
+  // 0 too.
   return Object.fromEntries(
     values
       .filter((v) => v.labels.feed_endpoint === endpoint)
@@ -400,11 +401,11 @@ describe('feed-go shadow, end to end', () => {
       expect(metric, name).toBeDefined();
       const { values } = await metric!.get();
       expect(values.map((v) => v.labels.feed_endpoint).sort(), name).toEqual(
-        expect.arrayContaining(['v1-images', 'infinite', 'model-associated'])
+        expect.arrayContaining(['infinite', 'model-associated'])
       );
-      // The Node implementations of both model routes, the list and [id], are deleted: no
-      // `v1-models` or `v1-models-id` series is seeded any more.
-      for (const deleted of ['v1-models', 'v1-models-id'])
+      // The Node implementations of both model routes, the list and [id], and of the images route
+      // are deleted: no `v1-models`, `v1-models-id` or `v1-images` series is seeded any more.
+      for (const deleted of ['v1-models', 'v1-models-id', 'v1-images'])
         expect(
           values.map((v) => v.labels.feed_endpoint),
           name

@@ -1,5 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { ApiKeyType } from '~/shared/utils/prisma/enums';
 import type * as AuthSession from '~/server/auth/get-server-auth-session';
 import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
 
@@ -195,6 +200,105 @@ describe('GET /api/v1/model-versions/[id]', () => {
     expect(sql).toContain('mv."availability"');
     expect(sql).toContain("'availability', m.availability");
     expect(sql).toContain(`'userId', m."userId"`);
+  });
+});
+
+/**
+ * The feed-go visibility golden (apps/feed-go/testdata/golden/v1-model-versions/visibility.json,
+ * written by gen-v1-model-versions.mjs): every caller x version state the Go feed service decides with
+ * FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL. This runs the REAL handler over each case and requires
+ * its answer to equal the file's `expect`: the status, whether the version statement carried the
+ * Published filter (restModeratorViewer), the handler's own Cache-Control, the 404 body. feed-go is
+ * held to the same file (apps/feed-go/internal/v1models/modelversion_golden_test.go), so the two agree
+ * through it. A caller's credential is what getServerAuthSession records on the request
+ * (getRequestCredential): none for a session, the key's fields for a key.
+ */
+describe('GET /api/v1/model-versions/[id]: the feed-go visibility golden', () => {
+  const golden = JSON.parse(
+    fs.readFileSync(
+      path.resolve(
+        __dirname,
+        '../../../../../apps/feed-go/testdata/golden/v1-model-versions/visibility.json'
+      ),
+      'utf8'
+    )
+  ) as {
+    owner: number;
+    users: Record<string, { id: number; isModerator: boolean }>;
+    callers: Record<string, { kind: string; user: string | null }>;
+    versions: Record<
+      string,
+      {
+        published: boolean;
+        poi: boolean;
+        availability: Availability;
+        modelAvailability: Availability;
+      }
+    >;
+    cases: {
+      name: string;
+      caller: string;
+      version: string;
+      expect: { status: number; filtered: boolean; noStore: boolean; body?: unknown };
+    }[];
+  };
+  const FULL = {
+    tokenScope: TokenScope.Full,
+    apiKeyId: 1,
+    apiKeyType: ApiKeyType.User,
+    subject: { type: 'apiKey', id: 1 },
+  };
+  const CONTEXT: Record<string, object | undefined> = {
+    anonymous: undefined,
+    session: undefined,
+    'full-key': FULL,
+    'token-full-key': FULL,
+    'scoped-key': { ...FULL, tokenScope: TokenScope.ModelsRead },
+    'oauth-token': { ...FULL, subject: { type: 'oauth', id: 'app' } },
+  };
+
+  it('holds every outcome (positive control: one answer for everyone cannot pass)', () => {
+    const outcomes = new Set(
+      golden.cases.map((c) => `${c.expect.status}|${c.expect.filtered}|${c.expect.noStore}`)
+    );
+    expect(golden.cases).toHaveLength(72);
+    expect(outcomes.size).toBe(5);
+  });
+
+  it.each(golden.cases.map((c) => [c.name, c] as const))('%s', async (_, c) => {
+    const caller = golden.callers[c.caller];
+    const v = golden.versions[c.version];
+    expect(caller.kind in CONTEXT, `unknown caller kind ${caller.kind}`).toBe(true);
+    session.user = (caller.user ? golden.users[caller.user] : undefined) as never;
+    const row = version(400, 40, { model: v.modelAvailability, own: v.availability });
+    row.status = v.published ? 'Published' : 'Draft';
+    row.model.poi = v.poi;
+    row.model.userId = golden.owner;
+    const filters: boolean[] = [];
+    dbMock.dbRead.$queryRaw.mockImplementation((async (strings: string[], ...values: unknown[]) => {
+      if (!strings.join('?').includes('"RecommendedResource" rr')) return [];
+      // The version statement: the Published filter is its `status` value (Prisma.empty without it).
+      const filtered = Prisma.sql(strings, ...values).values.includes('Published');
+      filters.push(filtered);
+      return filtered && !v.published ? [] : [structuredClone(row)];
+    }) as never);
+    dbMock.dbRead.model.findMany.mockImplementation((async (args: any) =>
+      v.poi && args.where.poi === true && args.where.id.in.includes(40)
+        ? [{ id: 40, userId: golden.owner }]
+        : []) as never);
+    const got = await invoke(versionHandler, {
+      method: 'GET',
+      query: { id: '400' },
+      context: CONTEXT[caller.kind],
+    });
+    const actual = {
+      status: got.status,
+      filtered: filters[0],
+      noStore: got.cacheControl === NO_STORE,
+      ...(got.status === 404 ? { body: got.body } : {}),
+    };
+    expect(filters, 'one version statement').toHaveLength(1);
+    expect(actual).toEqual(c.expect);
   });
 });
 

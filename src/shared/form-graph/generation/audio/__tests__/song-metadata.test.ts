@@ -3,6 +3,7 @@ import {
   buildSongDetails,
   parseLyricLines,
   readSongConcept,
+  readWorkflowLyrics,
   songAllowsRemix,
 } from '~/shared/form-graph/generation/audio/song-metadata';
 
@@ -96,5 +97,21 @@ describe('songAllowsRemix', () => {
     expect(songAllowsRemix({ duration: 1, allowRemix: true })).toBe(true);
     expect(songAllowsRemix({ duration: 1 })).toBe(true);
     expect(songAllowsRemix(null)).toBe(true);
+  });
+});
+
+// Posting stores these as the song's lyrics, and a stored song is rated by its lyrics.
+describe('readWorkflowLyrics', () => {
+  // Seed Audio sings from its whole prompt, so text cut out of it may not be what was sung: the
+  // song must keep the transcript of its audio, even when a drafting step wrote lyrics.
+  it('gives a Seed Audio song none, so its transcript is what gets stored', () => {
+    const prompt = 'A song of at most 30 seconds. Folk.\n\nLyrics:\n[Verse]\nSunlight';
+    const draft = { $type: 'chatCompletion', output: { parsed: { lyrics: '[Verse]\nSunlight' } } };
+    const audio = { $type: 'seedAudioGen', input: { prompt } };
+    expect(readWorkflowLyrics([draft, audio])).toBeUndefined();
+  });
+
+  it('reads the lyrics input of the song steps', () => {
+    expect(readWorkflowLyrics([{ $type: 'yuE2', input: { lyrics: 'la la' } }])).toBe('la la');
   });
 });

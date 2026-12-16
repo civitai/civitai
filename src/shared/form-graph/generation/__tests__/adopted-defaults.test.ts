@@ -33,6 +33,6 @@ describe('adopted defaults at generation scale', () => {
       storage: { load: () => undefined, save: (r) => void (saved = r) },
     });
     store.set({ prompt: 'a cat' });
-    expect(Object.keys(saved).sort()).toEqual(['prompt']);
+    expect(Object.keys(saved).sort()).toEqual(['prompt@text']);
   });
 });

@@ -78,7 +78,7 @@ function Invite({ code }: { code: string }) {
           <TreeFarmTreeImage
             tree={data.tree}
             width={480}
-            alt="Private tree"
+            alt="Personal tree"
             className="block h-auto w-full"
           />
         ) : (
@@ -108,6 +108,18 @@ function Invite({ code }: { code: string }) {
             {note}
           </Text>
         )}
+        {data.shippedImageId && (
+          <Button
+            component={NextLink}
+            href={`/images/${data.shippedImageId}?stickers=1`}
+            variant="light"
+            radius="xl"
+            fullWidth
+            data-testid="tree-farm-invite-shipped"
+          >
+            See the shipped tree
+          </Button>
+        )}
         {canAccept ? (
           <>
             <Button
@@ -131,7 +143,7 @@ function Invite({ code }: { code: string }) {
             radius="xl"
             fullWidth
           >
-            {data.isMember && !ended ? 'Go to your private trees' : 'Back to the Tree Farm'}
+            {data.isMember && !ended ? 'Go to your personal trees' : 'Back to the Tree Farm'}
           </Button>
         )}
       </Stack>
@@ -151,10 +163,10 @@ function InviteBanner({ sponsorId, isSponsor }: { sponsorId: number; isSponsor: 
         <UserAvatar userId={sponsorId} size="md" linkToProfile />
         <Text fw={500} size="sm" c="white" lh={1.3}>
           {isSponsor ? (
-            <b>Your private tree</b>
+            <b>Your personal tree</b>
           ) : (
             <>
-              <b>{sponsor?.username ?? 'A friend'}</b> invited you to decorate their private tree
+              <b>{sponsor?.username ?? 'A friend'}</b> invited you to decorate their personal tree
             </>
           )}
         </Text>

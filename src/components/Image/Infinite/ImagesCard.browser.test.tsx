@@ -64,9 +64,13 @@ vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => {
   function EdgeMedia2({
     onError,
     mediaRef,
+    loading,
+    priority,
   }: {
     onError?: (e: { target: EventTarget | null }) => void;
     mediaRef?: [HTMLImageElement | null, (img: HTMLImageElement | null) => void];
+    loading?: string;
+    priority?: boolean;
   }) {
     useEffect(() => {
       if (cdn.refuses) onError?.({ target: null });
@@ -76,6 +80,8 @@ vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => {
     return (
       <div
         data-testid="cdn-mock"
+        data-loading={loading}
+        data-priority={String(!!priority)}
         style={{
           width: '100%',
           height: '100%',
@@ -265,6 +271,34 @@ describe('ImagesCard action row', () => {
       .closest('[class*="actionsFooter"]')!;
     (footer as HTMLElement).click();
     expect(onClick).not.toHaveBeenCalled();
+  });
+});
+
+// The /images feed's first row is on screen at first paint; its image is usually the page's LCP.
+// The grid marks that row `priority`, and the card must hand it to its media, which then loads
+// at once instead of lazily (see EdgeImage). The rest of the feed stays lazy.
+describe('a first-row card', () => {
+  function renderFeedCard(priority?: boolean) {
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <div data-testid="shot" style={{ width: 245 }}>
+          <ImagesCard data={imageData(zero)} height={294} priority={priority} />
+        </div>
+      </IntersectionObserverProvider>
+    );
+  }
+  const media = () => document.querySelector<HTMLElement>('[data-testid="cdn-mock"]');
+
+  test('hands priority to its media', async () => {
+    renderFeedCard(true);
+    await vi.waitFor(() => expect(media()).not.toBeNull());
+    expect(media()!.dataset).toMatchObject({ priority: 'true', loading: 'lazy' });
+  });
+
+  test('any other card keeps its media lazy, without priority', async () => {
+    renderFeedCard();
+    await vi.waitFor(() => expect(media()).not.toBeNull());
+    expect(media()!.dataset).toMatchObject({ priority: 'false', loading: 'lazy' });
   });
 });
 
@@ -486,5 +520,76 @@ describe('a shipped tree', () => {
       expect(card().querySelectorAll('[aria-label$="reaction"]').length).toBeGreaterThan(0)
     );
     expect(card().querySelector('a[href="/events/treefarm2026"]')).toBeNull();
+  });
+});
+
+describe('an upload whose scan failed', () => {
+  const renderFailed = (extra: Record<string, unknown>) =>
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <div data-testid="shot" style={{ width: 245 }}>
+          <ImagesCard
+            data={{
+              ...imageData(zero),
+              ingestion: 'Error',
+              nsfwLevel: 0,
+              postId: 55,
+              user: { id: 1, username: 'me' },
+              ...extra,
+            }}
+            height={300}
+            width={245}
+          />
+        </div>
+      </IntersectionObserverProvider>
+    );
+  const scanFailedChip = () =>
+    [...card().querySelectorAll('button')].find((b) => b.textContent === 'Scan failed');
+
+  test("marks its owner's card with a chip that says why", async () => {
+    renderFailed({ scanReason: 'unreadable' });
+    await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
+
+    await act(async () => scanFailedChip()!.click());
+
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain("We couldn't read this file")
+    );
+    expect(document.body.textContent).toContain('Only you can see it until it scans.');
+  });
+
+  // No `scanReason` (Error reached outside the endpoint) reads as an unknown cause.
+  test('gives a failure of no known cause a generic reason', async () => {
+    renderFailed({});
+    await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
+
+    await act(async () => scanFailedChip()!.click());
+
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('Something went wrong while scanning')
+    );
+  });
+
+  // The owner's rescan leaves the row at Rescan; a reload must not drop the in-between state.
+  test('shows an upload sent for rescan as analyzing', async () => {
+    renderFailed({ ingestion: 'Rescan' });
+    await vi.waitFor(() => expect(card().textContent).toContain('Analyzing'));
+    expect(scanFailedChip()).toBeUndefined();
+  });
+
+  test('says nothing to anyone else', async () => {
+    renderFailed({ scanFailure: 'permanent', user: { id: 2, username: 'someone' } });
+    await vi.waitFor(() => expect(card()).not.toBeNull());
+    await act(async () => undefined);
+    expect(card().textContent).not.toContain('Scan failed');
+    expect(scanFailedChip()).toBeUndefined();
+  });
+
+  test("says nothing on the owner's own scanned card", async () => {
+    renderFailed({ ingestion: 'Scanned', nsfwLevel: 1 });
+    await vi.waitFor(() => expect(card()).not.toBeNull());
+    await act(async () => undefined);
+    expect(card().textContent).not.toContain('Scan failed');
+    expect(scanFailedChip()).toBeUndefined();
   });
 });

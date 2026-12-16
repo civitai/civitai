@@ -137,6 +137,7 @@ const cases = [
       metricRow(8001, 'Collection', 7),
       metricRow(8001, 'tippedAmount', 100),
       metricRow(8001, 'tippedCount', 2),
+      metricRow(8001, 'Play', 9),
       metricRow(8002, 'Like', 1),
     ],
   },

@@ -8,6 +8,14 @@ import {
 } from '@civitai/db-queries/content-deletion';
 import { postsWithDeleteQueued } from '@civitai/db-queries/pending-deletes';
 import {
+  clearPostTakedown as clearPostTakedownRow,
+  hasStandingHoldTakedown,
+  takeDownPost as takeDownPostRow,
+  TAKEDOWN_CLEARED_KEY,
+  type PostTakedownKind,
+} from '@civitai/db-queries/post-takedown';
+import { trackModActivity } from '~/server/services/moderator.service';
+import {
   postUnpublishContextOf,
   PUBLISHED_POST_CONTEXT,
   type PostUnpublishContext,
@@ -18,6 +26,8 @@ import {
   isClearOfReviewHold,
   isServableLevelOrOwnUnrated,
   notHeldForReviewWhere,
+  scanFailureKind,
+  type ScanFailureKind,
   servableLevelOrOwnUnratedWhere,
   servableView,
 } from '~/server/common/image-visibility';
@@ -50,6 +60,7 @@ import {
 } from '~/server/services/hot-reads-6.reads';
 import { canViewPoiModel, postModelVisibleSql } from '~/server/utils/poi-model-visibility';
 import { postDetailReader } from '~/server/services/post-detail-visibility';
+import { canViewRestrictedPost } from '~/server/services/post-detail-access';
 import {
   getDbWithoutLag,
   getKyselyWithoutLag,
@@ -147,6 +158,7 @@ import {
   getVisibleSongIds,
 } from '~/server/services/image-visibility.service';
 import { getModelIdsVisibleToViewer } from '~/server/services/model-visibility.service';
+import { getWritableModel3DById } from '~/server/services/model3d.service';
 import { invalidateHiddenImageMetadata } from '~/server/services/hidden-meta-invalidation.service';
 import { findOrCreateTagsByName, getVotableImageTags } from '~/server/services/tag.service';
 import { getTechniqueForWorkflow } from '~/server/services/technique.service';
@@ -175,9 +187,9 @@ import {
   CollectionMode,
   CollectionType,
   EntityType,
+  ImageIngestionStatus,
   JobQueueType,
   MediaType,
-  Model3DStatus,
   ModelModifier,
   TagTarget,
   TagType,
@@ -448,8 +460,10 @@ export const getPostsInfinite = async ({
   const isOwnerRequest = !!ownerId && targetUser === ownerId;
 
   if (!isOwnerRequest && !isModerator) {
-    // Makes it so private posts are not shown to the public
+    // Private and ToS-removed posts show only to their owner and moderators. The rule's owner is
+    // post-detail-access.ts (`canViewRestrictedPost`); this is its raw-SQL copy.
     AND.push(Prisma.sql`p."availability" != 'Private'`);
+    AND.push(Prisma.sql`p."tosViolation" = false`);
   }
 
   // Filter only followed users
@@ -895,6 +909,10 @@ export const getPostDetail = async ({ id, user }: GetByIdInput & { user?: Sessio
   if (post === undefined) post = await readPostDetailViaPrisma(db, { id, viewer: user });
 
   if (!post) throw throwNotFoundError();
+  // Private or ToS-removed: owner and moderators only, for every caller.
+  if (!canViewRestrictedPost({ ...post, userId: post.user.id }, user)) throw throwNotFoundError();
+  // `tosViolation` is read for the rule above only; post.get's payload is unchanged.
+  const { tosViolation, ...shown } = post;
 
   // Only fetch the unpublish-context JOIN when the post is currently
   // unpublished (publishedAt = NULL). Public reads are the hot path and
@@ -907,12 +925,12 @@ export const getPostDetail = async ({ id, user }: GetByIdInput & { user?: Sessio
   // `getDbWithoutLag`'s primary-routing right after an unpublish/republish.
   const unpublishContext: PostUnpublishContext = post.publishedAt
     ? PUBLISHED_POST_CONTEXT
-    : await getPostUnpublishContext({ id, db });
+    : await getPostUnpublishContext({ id, db, viewerIsModerator: !!user?.isModerator });
 
   return {
-    ...post,
-    detail: post.detail,
-    tags: post.tags.flatMap((x) => x.tag),
+    ...shown,
+    detail: shown.detail,
+    tags: shown.tags.flatMap((x) => x.tag),
     ...unpublishContext,
   };
 };
@@ -1033,9 +1051,11 @@ async function getPostModel({
 async function getPostUnpublishContext({
   id,
   db = dbRead,
+  viewerIsModerator,
 }: {
   id: number;
   db?: typeof dbRead | typeof dbWrite;
+  viewerIsModerator: boolean;
 }): Promise<PostUnpublishContext> {
   const rows = await db.$queryRaw<
     {
@@ -1056,7 +1076,8 @@ async function getPostUnpublishContext({
   return postUnpublishContextOf(
     (row?.metadata ?? {}) as Record<string, unknown>,
     row?.modelId ?? null,
-    queued.has(id)
+    queued.has(id),
+    viewerIsModerator
   );
 }
 
@@ -1229,6 +1250,10 @@ async function combinePostEditImageData(
     images.filter((x) => x.type === MediaType.audio).map((x) => x.id),
     db
   );
+  const scanFailures = await getScanFailureKinds(
+    images.filter((x) => x.ingestion === ImageIngestionStatus.Error).map((x) => x.id),
+    db
+  );
 
   return _images
     .map((image) => {
@@ -1254,11 +1279,22 @@ async function combinePostEditImageData(
           songTags.get(image.id) ?? [],
           toSongGenre(tracks.get(image.id)?.genre)
         ),
+        ...(scanFailures.has(image.id) && { scanFailure: scanFailures.get(image.id) }),
       };
       if (asModerator || ownerMediaAllowed(image)) return row;
       return { ...ownerBlockedNotice(row), thumbnailUrl: null };
     })
     .sort((a, b) => (a.index ?? 0) - (b.index ?? 0) || a.id - b.id);
+}
+
+/** What the editor tells the owner about each failed scan, without sending `scanJobs`. */
+async function getScanFailureKinds(imageIds: number[], db: typeof dbRead | typeof dbWrite) {
+  if (!imageIds.length) return new Map<number, ScanFailureKind>();
+  const rows = await db.image.findMany({
+    where: { id: { in: imageIds } },
+    select: { id: true, scanJobs: true },
+  });
+  return new Map(rows.map((row) => [row.id, scanFailureKind(row.scanJobs)]));
 }
 
 export type PostImageEditable = AsyncReturnType<typeof getPostEditImages>[number];
@@ -1379,22 +1415,8 @@ export const createPost = async ({
   }
   const tagData = tagsToAdd.map((t) => ({ tagId: t }));
 
-  // Anyone can post to any published 3D model (mirrors Models). Non-owners are
-  // still blocked from attaching to a draft/unpublished/deleted 3D model so a
-  // queue-card draft can't be hijacked before its owner ships it.
-  if (data.model3dId) {
-    const model3d = await dbWrite.model3D.findUnique({
-      where: { id: data.model3dId },
-      select: { id: true, userId: true, status: true, deletedAt: true },
-    });
-    if (!model3d || model3d.deletedAt) {
-      throw throwNotFoundError(`No 3D model with id ${data.model3dId}`);
-    }
-    const isOwner = model3d.userId === userId;
-    if (!isOwner && model3d.status !== Model3DStatus.Published) {
-      throw throwAuthorizationError('This 3D model is not available for posting.');
-    }
-  }
+  // Anyone can post to a 3D model they can reach (mirrors Models); its owner also to their draft.
+  if (data.model3dId) await getWritableModel3DById(data.model3dId, { userId, isModerator });
 
   const { storylineId, parentChapterId, ...postData } = data;
   const insertPost = (db: Prisma.TransactionClient | typeof dbWrite) =>
@@ -1584,6 +1606,14 @@ export const updatePost = async ({
       restData.title !== undefined || restData.detail !== undefined
         ? await tx.post.findUnique({ where: { id }, select: { title: true, detail: true } })
         : null;
+    // Only a moderator's publish gets past a takedown (trg_post_a_takedown_keep_unpublished), and
+    // not a standing hold's. The row lock keeps a takedown from adding one after the check.
+    if (publishedAt !== undefined && user.isModerator) {
+      await tx.$queryRaw`SELECT id FROM "Post" WHERE id = ${id} FOR UPDATE`;
+      if (await hasStandingHoldTakedown(kyselyOver(tx), id))
+        throw throwBadRequestError(POST_PUBLISH_REFUSED_ERROR);
+      await tx.$queryRaw`SELECT set_config('civitai.post_takedown_republish', 'on', true)`;
+    }
     const updated = await tx.post.update({
       where: { id, userId: !user.isModerator ? user.id : undefined },
       data: {
@@ -1652,6 +1682,12 @@ export const updatePost = async ({
     return updated;
   });
 
+  if (clearedUnpublishStamps.takedown)
+    await trackModActivity(user.id, {
+      entityType: 'post',
+      activity: 'republish',
+      entityId: post.id,
+    });
   await preventReplicationLag('post', post.id);
   if (publishedAtWritten) await preventReplicationLag('userPostedOutputs', post.userId);
   if (publishedAtWritten) await afterPostPublish({ postId: post.id, userId: post.userId });
@@ -1684,6 +1720,8 @@ const POST_UNPUBLISH_STAMPS = [
   'unpublishedBy',
   'prevPublishedAt',
   'unpublishedReason',
+  'takedown',
+  TAKEDOWN_CLEARED_KEY,
 ] as const;
 export type PostUnpublishStamps = Partial<
   Record<(typeof POST_UNPUBLISH_STAMPS)[number], Prisma.JsonValue>
@@ -1726,38 +1764,43 @@ export async function revertRefusedPublish({
 }
 
 /**
- * A moderator takes a post off the site without destroying anything: `publishedAt` is cleared and the
- * metadata carries the same `unpublishedAt` / `unpublishedBy` / `prevPublishedAt` stamps the version
- * unpublish writes, so the existing republish path restores it. The post and its images stay.
+ * A moderator's takedown, for one source (`manual`, or a hold's `hold:<id>`): marks the post so only a
+ * moderator can publish it again, unpublishing it if it is public. Drafts and posts already down are
+ * marked too, so nothing their owner does later puts them up.
  */
-export async function unpublishPostAsModerator({
-  id,
-  userId,
-  reason,
-}: {
-  id: number;
-  userId: number;
+export async function takeDownPost(args: {
+  postId: number;
+  key: string;
+  kind: PostTakedownKind;
+  moderatorId: number;
   reason: string;
 }) {
-  const unpublishedAt = new Date().toISOString();
-  const rows = await dbWrite.$queryRaw<{ id: number; userId: number }[]>`
-    UPDATE "Post"
-    SET
-      "metadata" = COALESCE("metadata", '{}'::jsonb) || jsonb_build_object(
-        'unpublishedAt', ${unpublishedAt}::text,
-        'unpublishedBy', ${userId}::int,
-        'unpublishedReason', ${reason}::text,
-        'prevPublishedAt', "publishedAt"
-      ),
-      "publishedAt" = NULL
-    WHERE id = ${id} AND "publishedAt" IS NOT NULL
-    RETURNING id, "userId"
-  `;
-  const post = rows[0];
-  if (!post) return { unpublished: false };
+  const row = await takeDownPostRow(kyselyOver(dbWrite), {
+    postId: args.postId,
+    key: args.key,
+    kind: args.kind,
+    by: args.moderatorId,
+    reason: args.reason,
+  });
+  if (!row) return { takenDown: false };
+  if (row.wasPublic) await afterPostsUnpublish([{ postId: row.id, userId: row.userId }]);
+  return { takenDown: true };
+}
 
-  await afterPostsUnpublish([{ postId: post.id, userId: post.userId }]);
-  return { unpublished: true };
+/** Removes a takedown's entries without publishing; refused for a hold that stands. */
+export async function clearPostTakedown(args: {
+  postId: number;
+  keys: string[];
+  moderatorId: number;
+}) {
+  const result = await clearPostTakedownRow(kyselyOver(dbWrite), args);
+  if (result.cleared)
+    await trackModActivity(args.moderatorId, {
+      entityType: 'post',
+      activity: 'clearTakedown',
+      entityId: args.postId,
+    });
+  return result;
 }
 
 /**

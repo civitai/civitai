@@ -10,6 +10,7 @@ import type {
   PreprocessImageStepTemplateWritable,
   PreprocessVideoStepTemplateWritable,
   PromptEnhancementStepTemplateWritable,
+  SeedAudioGenStepTemplateWritable,
   SoniloAudioGenStepTemplateWritable,
   VideoGenStepTemplateWritable,
   VideoInterpolationStepTemplateWritable,
@@ -26,6 +27,7 @@ export type StepInput =
   | MiniMaxMusic3StepTemplateWritable
   | YuE2StepTemplateWritable
   | SoniloAudioGenStepTemplateWritable
+  | SeedAudioGenStepTemplateWritable
   | ChatCompletionStepTemplateWritable
   | PromptEnhancementStepTemplateWritable
   | PreprocessImageStepTemplateWritable

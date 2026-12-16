@@ -299,6 +299,8 @@ export interface SignBlockTokenInput {
   delegate?: { clientId: string };
   /** The app version the page's frame loaded; see `BlockTokenClaims.runningVersionSha`. */
   runningVersionSha?: string | null;
+  /** The run-page load this token is for; see `BlockTokenClaims.mountId`. */
+  mountId?: string;
 }
 
 export interface SignBlockTokenResult {
@@ -430,6 +432,9 @@ export class BlockTokenService {
     }
     if (input.runningVersionSha !== undefined) {
       claims.runningVersionSha = input.runningVersionSha;
+    }
+    if (input.mountId !== undefined) {
+      claims.mountId = input.mountId;
     }
     // DEV marker — stamped ONLY for dev:live tokens. The verifier reads this
     // (after signature + iss/aud/exp validation) to pick the per-token-type
