@@ -196,9 +196,8 @@ export function collectFailReason(image: { ingestion: string; nsfwLevel: number 
 }
 
 /**
- * Non-gate failures in the last hour, counted by when each tree failed. A window on "createdAt" missed
- * every stale scan and stuck workflow, which fail only once the tree is over an hour old. A Redis
- * error counts 0 and alerts: the pause flag lives in Redis too, so a Redis outage cannot pause.
+ * Non-gate failures in the last hour, counted by when each tree failed: a stale scan or stuck
+ * workflow fails only once the tree is over an hour old. A Redis error counts 0 and alerts.
  */
 async function breakerFailuresLastHour(id: number) {
   const key = keys.breakerFailures as never;

@@ -16,7 +16,6 @@ const SCHEMA = `
 `;
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
-/** The breaker's Redis sorted set: member -> score (ms). */
 const failures = new Map<string, number>();
 const HOUR_MS = 60 * 60 * 1000;
 beforeAll(async () => {
@@ -85,7 +84,6 @@ describe('the generation breaker', () => {
     expect(alerted('gateFailures')).toBe(false);
   });
 
-  // A window on "createdAt" never saw these: the tree is over an hour old when it fails.
   it('counts trees the scanner never reached, so a scanner outage still pauses generation', async () => {
     await failMany(5, collectFailReason({ ingestion: 'Pending', nsfwLevel: 0 }), TWO_HOURS_AGO);
     expect(breakerSet()).toBe(true);
@@ -115,9 +113,8 @@ describe('the generation breaker', () => {
     expect(breakerSet()).toBe(false);
   });
 
-  // Pins failTree's early return when its UPDATE matched no row; the member being the tree id is a
-  // second guard this test cannot see.
-  it('does not count a tree that is already failed', async () => {
+  // Red only when both guards go: the early return on an already-failed tree, and the tree id as member.
+  it('counts a tree once, however often it is failed', async () => {
     await failMany(1, 'workflow failed');
     for (let i = 0; i < 4; i++) await failTree(1, 'workflow failed');
     expect(failures.size).toBe(1);
