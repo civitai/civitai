@@ -117,14 +117,17 @@ export function ScanFailedBadge({
             Only you can see it until it scans.
           </Text>
           <Group gap="xs" grow>
-            <Button
-              size="compact-sm"
-              loading={rescan.isPending}
-              disabled={refused}
-              onClick={() => rescan.mutate({ id: image.id })}
-            >
-              Rescan
-            </Button>
+            {/* Its copy says a rescan won't help: the scan already had its extra attempt. */}
+            {image.scanReason !== 'stalled' && (
+              <Button
+                size="compact-sm"
+                loading={rescan.isPending}
+                disabled={refused}
+                onClick={() => rescan.mutate({ id: image.id })}
+              >
+                Rescan
+              </Button>
+            )}
             {image.postId && (
               <Button
                 component={NextLink}

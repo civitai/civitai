@@ -25,6 +25,7 @@ import {
   IMAGE_RESCAN_RETRY_LIMIT as IMAGE_SCANNING_RETRY_LIMIT,
   ImageScanFailureClass,
   isStalledScanSpent,
+  priorScanFailureClassSql,
   SCAN_NO_RESULT_REASON,
 } from '~/server/services/image-scan-failure';
 import { BLOCKED_IMAGE_RETENTION_DAYS } from '@civitai/shared/job-queue';
@@ -229,9 +230,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
            (i."scanJobs"->>'retryCount')::int as "retryCount",
            COALESCE(i."scanJobs"->'error', i."scanJobs"->'lastFailure')->>'failureClass' as "failureClass",
            COALESCE(i."scanJobs"->'error', i."scanJobs"->'lastFailure')->>'reason' as "failureReason",
-           CASE WHEN i."scanJobs" ? 'error'
-             THEN i."scanJobs"->'lastFailure'->>'failureClass'
-           END as "priorFailureClass",
+           ${priorScanFailureClassSql('i')} as "priorFailureClass",
            CASE WHEN i."scanJobs"->'error'->>'responseStatus' = '429'
              THEN (i."scanJobs"->'error'->>'firstRateLimitedAt')::timestamptz
            END as "rateLimitedSince",
@@ -246,7 +245,9 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
            EXISTS (
              SELECT 1 FROM "ImageConnection" ic
              WHERE ic."imageId" = i.id
-               AND ic."entityType" IN (${ImageConnectionType.Model}, ${ImageConnectionType.ModelSfw})
+               AND ic."entityType" IN (${ImageConnectionType.Model}, ${
+      ImageConnectionType.ModelSfw
+    })
            ) AS "isModelDescription"
     FROM "Image" i
     WHERE i.id = ANY(${imageIds})
