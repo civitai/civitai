@@ -21,6 +21,7 @@ import clsx from 'clsx';
 import type { ProfileSectionSchema, ProfileSectionType } from '~/server/schema/user-profile.schema';
 import { userPageQuerySchema } from '~/server/schema/user.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
 import { parseMilestoneShareToken } from '~/shared/constants/creator-journey.constants';
 import { removeEmpty } from '~/utils/object-helpers';
@@ -34,7 +35,8 @@ export const getServerSideProps = createServerSideProps({
     if (username) {
       // `ssrSignedInSkipPrefetchUser`: `skip` keeps the profile, its overview and the milestone
       // check, which decide the layout's NotFound, its blocked-by-them panel and every tag of its
-      // `<head>` (title, description, og:image, canonical, noindex), and leaves the creator card's
+      // `<head>` (title, description, og:image, canonical, noindex), plus the hidden preferences
+      // (the panel for a creator the viewer blocked), and leaves the creator card's
       // `user.getCreator` to the client; the sidebar, header and sections render as a loading
       // shell until the client has mounted (`ProfileLayout2`).
       deferredSsr =
@@ -50,6 +52,8 @@ export const getServerSideProps = createServerSideProps({
           ? ssg?.userProfile.get.fetch({ username: routeUsername }).catch(() => null)
           : ssg?.userProfile.get.prefetch({ username: routeUsername }).then(() => null),
         ssg?.userProfile.overview.prefetch({ username: routeUsername }),
+        // The cover is filtered through these; without them the server renders none.
+        prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
       ]);
       // Crawlers read og:image from the server render, so whether `?milestone=` swaps it is decided here.
       if (ssg && milestone && profile)

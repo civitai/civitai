@@ -10,6 +10,7 @@ import { RoutedDialogLink, triggerRoutedDialog } from '~/components/Dialog/Route
 import { DurationBadge } from '~/components/DurationBadge/DurationBadge';
 import { JudgeScoreBadge } from '~/components/Image/JudgeScoreBadge/JudgeScoreBadge';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
+import { WithheldMedia } from '~/components/EdgeMedia/WithheldMedia';
 import { getSkipValue } from '~/components/EdgeMedia/EdgeMedia.util';
 import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
 import { OnsiteIndicator } from '~/components/Image/Indicators/OnsiteIndicator';
@@ -120,11 +121,18 @@ function ImagesCardContent({
     image.ingestion === ImageIngestionStatus.Rescan;
   const isScanned = image.ingestion === ImageIngestionStatus.Scanned;
   const isModerator = currentUser?.isModerator;
+  const ownScanFailure = isOwnScanFailure(image, currentUser?.id);
   const {
     src: retractedSrc,
+    cdnFailed,
     onCdnError,
     mediaRef,
-  } = useRetractedMedia(image, features.modRetractedMedia ? currentUser : null);
+  } = useRetractedMedia(image, features.modRetractedMedia ? currentUser : null, {
+    watchCdn: ownScanFailure && image.type === MediaType.image,
+  });
+  // Only an image's load error counts as a missing file; a video's usually means a timeout or
+  // refusal, and its file is still stored.
+  const uploadMissing = ownScanFailure && image.type === MediaType.image && cdnFailed;
 
   const tags = useMemo(() => {
     if (!image.tags) return undefined;
@@ -181,51 +189,58 @@ function ImagesCardContent({
           {(safe) => (
             <>
               <div className="relative flex-1">
-                <RoutedDialogLink
-                  name="imageDetail"
-                  state={{ imageId: image.id, ...contextProps }}
-                  getState={() => ({
-                    imageId: image.id,
-                    images: getDialogState(image.id, getImages()),
-                    ...contextProps,
-                  })}
-                  className="absolute inset-0"
-                >
-                  {safe && retractedSrc ? (
-                    <RetractedMedia
-                      src={retractedSrc}
-                      type={image.type}
-                      alt={image.name ?? undefined}
-                      className={clsx(cardClasses.image, { ['opacity-30']: isBlocked })}
-                    />
-                  ) : safe ? (
-                    <EdgeMedia2
-                      metadata={image.metadata}
-                      src={image.url}
-                      thumbnailUrl={image.thumbnailUrl}
-                      className={clsx(cardClasses.image, { ['opacity-30']: isBlocked })}
-                      name={image.name ?? image.id.toString()}
-                      alt={image.name ?? undefined}
-                      skip={getSkipValue(image)}
-                      type={image.type}
-                      wrapperProps={{ className: 'flex-1 h-full' }}
-                      width={Math.max(450, width ?? 0)}
-                      hiDpi={features.hiDpiPreviews}
-                      sourceWidth={image.width}
-                      placeholder="empty"
-                      contain
-                      loading="lazy"
-                      priority={priority}
-                      imageId={image.id}
-                      onError={onCdnError}
-                      mediaRef={mediaRef}
-                      videoProps={{ onError: onCdnError }}
-                      // fadeIn
-                    />
-                  ) : (
-                    <MediaHash {...image} />
-                  )}
-                </RoutedDialogLink>
+                {safe && uploadMissing ? (
+                  // No detail link: its view would only show the same broken image.
+                  <div className="absolute inset-0">
+                    <WithheldMedia label="Couldn't load this file" />
+                  </div>
+                ) : (
+                  <RoutedDialogLink
+                    name="imageDetail"
+                    state={{ imageId: image.id, ...contextProps }}
+                    getState={() => ({
+                      imageId: image.id,
+                      images: getDialogState(image.id, getImages()),
+                      ...contextProps,
+                    })}
+                    className="absolute inset-0"
+                  >
+                    {safe && retractedSrc ? (
+                      <RetractedMedia
+                        src={retractedSrc}
+                        type={image.type}
+                        alt={image.name ?? undefined}
+                        className={clsx(cardClasses.image, { ['opacity-30']: isBlocked })}
+                      />
+                    ) : safe ? (
+                      <EdgeMedia2
+                        metadata={image.metadata}
+                        src={image.url}
+                        thumbnailUrl={image.thumbnailUrl}
+                        className={clsx(cardClasses.image, { ['opacity-30']: isBlocked })}
+                        name={image.name ?? image.id.toString()}
+                        alt={image.name ?? undefined}
+                        skip={getSkipValue(image)}
+                        type={image.type}
+                        wrapperProps={{ className: 'flex-1 h-full' }}
+                        width={Math.max(450, width ?? 0)}
+                        hiDpi={features.hiDpiPreviews}
+                        sourceWidth={image.width}
+                        placeholder="empty"
+                        contain
+                        loading="lazy"
+                        priority={priority}
+                        imageId={image.id}
+                        onError={onCdnError}
+                        mediaRef={mediaRef}
+                        videoProps={{ onError: onCdnError }}
+                        // fadeIn
+                      />
+                    ) : (
+                      <MediaHash {...image} />
+                    )}
+                  </RoutedDialogLink>
+                )}
                 {safe && features.stickerPlacement && (
                   <CardStickerOverlay
                     imageId={image.id}
@@ -244,7 +259,7 @@ function ImagesCardContent({
                   )}
                   {/* This row's chips take the Hat Turf badge's 24px so they read as one line. */}
                   <ImageGuard2.BlurToggle radius="xl" h={24} style={{ pointerEvents: 'auto' }} />
-                  {isOwnScanFailure(image, currentUser?.id) && <ScanFailedBadge image={data} />}
+                  {ownScanFailure && <ScanFailedBadge image={data} uploadMissing={uploadMissing} />}
                   {safe && storyline && (
                     <StorylinePill
                       title={storyline.title}

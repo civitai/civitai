@@ -8,6 +8,7 @@ import {
   grantWeeklyShield,
   liveStreak,
   newPlayerState,
+  shieldCoveredDay,
   shieldCoversToday,
   streakAfterReset,
   watchStands,
@@ -241,22 +242,42 @@ export type DailyStatus = {
   maxShields: number;
   /** Missing today would still leave the streak alive, because a shield will cover it. */
   shieldCoversToday: boolean;
-  /** Today's Watch kept the streak through a missed yesterday, so a shield was spent on it. */
-  shieldKeptStreak: boolean;
+  /** The missed day a shield carried the running streak over in the last week ("yesterday", "on Dec 5"), if any. */
+  shieldCovered: string | null;
   /** Paid when today's Watch completes; what was paid once it has. */
   bonusGold: number;
   /** Names today's Watch in this career: a new day or a career reset starts a new one. */
   watch: string;
 };
 
-async function watchedOn(db: Executor, playerId: number, day: Day, startAt: Date) {
-  const row = await db
+const SHIELD_COVER_SHOWN_DAYS = 7;
+
+/** Derived, not stored: a one-day gap inside the running streak is a day a shield covered. */
+async function shieldCoveredLabel(
+  db: Executor,
+  {
+    playerId,
+    today,
+    startAt,
+    streak,
+  }: { playerId: number; today: Day; startAt: Date; streak: number }
+): Promise<string | null> {
+  if (streak < 2) return null;
+  const since = addDays(today, -SHIELD_COVER_SHOWN_DAYS);
+  const rows = await db
     .selectFrom('KnightsPlayerDay')
-    .select('watchCompletedAt')
+    .select(sql<string>`day::text`.as('day'))
     .where('playerId', '=', playerId)
-    .where('day', '=', dateOf(day))
-    .executeTakeFirst();
-  return watchStands(row?.watchCompletedAt ?? null, startAt);
+    .where('day', '>=', dateOf(addDays(since, -1)))
+    // `watchStands` in SQL: a Watch completed before the career reset does not count.
+    .where('watchCompletedAt', '>=', utc(startAt))
+    .orderBy('day', 'desc')
+    .execute();
+  const covered = shieldCoveredDay(
+    rows.map((row) => row.day),
+    streak
+  );
+  return covered && covered >= since ? dayLabel(covered, today) : null;
 }
 
 export async function getDailyStatus(
@@ -281,9 +302,7 @@ export async function getDailyStatus(
   const goldCap = dailyGoldCapFor(rank, level);
   const goldRecorded = row?.goldRecorded ?? 0;
   const streak = liveStreak(state, today, cap);
-  // Derived, not stored: a streak of 2+ with no Watch yesterday means a shield covered the gap.
-  const shieldKeptStreak =
-    watchDone && streak >= 2 && !(await watchedOn(db, playerId, addDays(today, -1), startAt));
+  const shieldCovered = await shieldCoveredLabel(db, { playerId, today, startAt, streak });
 
   return {
     votes: sinceReset ?? row?.votes ?? 0,
@@ -296,7 +315,7 @@ export async function getDailyStatus(
     shields: grantWeeklyShield(state, today, cap).shields,
     maxShields: cap,
     shieldCoversToday: shieldCoversToday(state, today, cap),
-    shieldKeptStreak,
+    shieldCovered,
     bonusGold:
       watchDone && row ? row.bonusGold : streakBonusGold(advanceStreak(state, today, cap).streak),
     watch: `${today}:${startAt.toISOString()}`,

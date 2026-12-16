@@ -15,6 +15,9 @@ import {
 } from '../apprenticeship/apprenticeship.service';
 import { ACOLYTE_WRONG_ANSWER_SMITE } from '../smites/config';
 import { DEFAULT_HIDDEN_CHECKS } from '../hidden/config';
+import { metrics } from '../metrics';
+import { noticeTone } from '../../chrome';
+import { counterValue } from '../../../test/metrics';
 import { answerHiddenCheck, pickHiddenCheck, readHiddenNotices } from '../hidden/hidden.service';
 import { listJudgments } from '../progression/judgments';
 import {
@@ -323,6 +326,176 @@ describe('showing an answered mod-confirmed image again', () => {
   });
 });
 
+async function agreementCheck(imageId: number, answer = '4', id?: number) {
+  await seedImage(pg, imageId, { nsfwLevel: Number(answer) });
+  const row = await pg.query<{ id: number }>(
+    `INSERT INTO "KnightsReferenceImage" (${
+      id ? '"id",' : ''
+    }"imageId","pool","answer","source","questionKey")
+     VALUES (${id ? '$4,' : ''}$1,'skillCheck',$2,'agreement',$3) RETURNING id`,
+    id ? [imageId, answer, Q, id] : [imageId, answer, Q]
+  );
+  return row.rows[0].id;
+}
+const answeredAsAcolyte = (userId: number, referenceId: number, imageId: number) =>
+  pg.query(
+    `INSERT INTO "KnightsApprenticeAnswer" ("playerId","referenceId","imageId","questionKey","answer","correctAnswer","correct","xp","createdAt") VALUES ($1,$2,$3,$4,'4','4',true,0,$5)`,
+    [userId, referenceId, imageId, Q, NOW]
+  );
+
+describe('agreement skill checks for Knights', () => {
+  it('never serves or accepts one from a player who voted on its image, even with serveJudged on', async () => {
+    await seedPlayer(pg, 1);
+    const id = await agreementCheck(10);
+    await judgedInQueue(1, 10);
+    expect(await pick(1, true)).toBeNull();
+    expect(await answer(1, id, '4', true)).toMatchObject({ status: 'rejected' });
+    expect((await ledger(1)).filter((v) => v.itemId < 0)).toEqual([]);
+  });
+
+  it('never serves or accepts one from a player who answered its image as an Acolyte, even with serveJudged on', async () => {
+    await seedPlayer(pg, 1);
+    const id = await agreementCheck(10);
+    await answeredAsAcolyte(1, id, 10);
+    expect(await pick(1, true)).toBeNull();
+    expect(await answer(1, id, '4', true)).toMatchObject({ status: 'rejected' });
+  });
+
+  it('serves and grades agreement checks with the inquisitor queue off, while mod-confirmed ones stay out', async () => {
+    await seedPlayer(pg, 1);
+    await seedPlayer(pg, 2);
+    const mod = await skillCheck(10);
+    const agreed = await agreementCheck(11);
+    expect((await pick(1, false, false))?.referenceId).toBe(agreed);
+    expect(await answer(1, agreed, '4', false, false)).toMatchObject({
+      status: 'recorded',
+      check: { verdict: 'correct' },
+    });
+    expect(await pick(1, false, false)).toBeNull();
+    expect(await answer(2, mod, '4', false, false)).toEqual({
+      status: 'rejected',
+      reason: 'unavailable',
+    });
+  });
+
+  it('with the queue off, reads agreement checks through the safety gate and falls back once to the hidden-check pool', async () => {
+    await seedPlayer(pg, 1);
+    await agreementCheck(10);
+    const hidden = await hiddenRef(11);
+    const unreadable = vi.spyOn(metrics, 'skillCheckReadUnreadable');
+    await pg.exec(SKILL_CHECK_GATE_UNREADABLE);
+    try {
+      expect((await pick(1, false, false))?.referenceId).toBe(hidden);
+      expect(unreadable).toHaveBeenCalledTimes(1);
+    } finally {
+      unreadable.mockRestore();
+      await pg.exec(SKILL_CHECK_GATE_READABLE);
+    }
+  });
+
+  it(
+    'draws uniformly within a level, whatever the id gaps before each unanswered check',
+    { timeout: 120_000 },
+    async () => {
+      await seedPlayer(pg, 1);
+      // Gaps in the ids (70/10/10/10 before the four unanswered checks) must not skew the pick: each is drawn 25% of the time.
+      await pg.query(
+        `INSERT INTO "KnightsReferenceImage" ("id","imageId","pool","answer","source","questionKey","status") VALUES (1,1,'skillCheck','4','agreement',$1,'retired')`,
+        [Q]
+      );
+      for (const id of [10, 20, 30, 40, 50, 60, 70]) {
+        await agreementCheck(1000 + id, '4', id);
+        await pg.query(
+          `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","verdict")
+           VALUES ($1,1,$2,$3,$4,'Knight','4',1,'correct')`,
+          [-id, NOW, Q, 1000 + id]
+        );
+      }
+      const open = [71, 81, 91, 101];
+      for (const id of open) await agreementCheck(1000 + id, '4', id);
+
+      const counts = new Map(open.map((id) => [id, 0]));
+      for (let slot = 0; slot < 200; slot++) {
+        const offer = await pickHiddenCheck(db, {
+          userId: 1,
+          rank: 'Knight',
+          secret: SECRET,
+          questionKey: Q,
+          rate: 1,
+          slot,
+          skillChecks: true,
+        });
+        const id = offer?.referenceId as number;
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+      for (const id of open) {
+        expect(counts.get(id)).toBeGreaterThanOrEqual(30);
+        expect(counts.get(id)).toBeLessThanOrEqual(70);
+      }
+    }
+  );
+});
+
+describe('grading agreement skill checks', () => {
+  it('grades an answer 2+ levels above as high: inconclusive, no cost, a calm notice naming both answers', async () => {
+    await seedPlayer(pg, 1);
+    const id = await agreementCheck(10, '4');
+    const graded = () =>
+      counterValue('knights_hidden_checks_graded_total', {
+        verdict: 'inconclusive',
+        source: 'agreement',
+      });
+    const before = await graded();
+
+    expect(await answer(1, id, '16')).toMatchObject({
+      status: 'recorded',
+      check: { verdict: 'inconclusive', consequence: 'high', smites: 0, reset: false },
+    });
+    expect(await ledger(1)).toEqual([
+      { itemId: -id, verdict: 'inconclusive', consequence: 'high' },
+    ]);
+    expect(await graded()).toBe(before + 1);
+
+    const notices = await readHiddenNotices(db, 1);
+    expect(notices).toHaveLength(1);
+    const [notice] = notices;
+    expect(notice.consequence).toBe('high');
+    expect(noticeTone(notices)).toBe('calm');
+    expect(notice.message).toContain(notice.correctLabel as string);
+    expect(notice.message).toContain(notice.answerLabel);
+    expect(notice.message).not.toMatch(/one step/i);
+
+    const [judgment] = (await listJudgments(db, 1, { page: 1 })).judgments;
+    expect(judgment).toMatchObject({ high: true, close: false, smite: false });
+    expect(judgment.verdictLabel).toBe(notice.correctLabel);
+  });
+
+  it('still smites an answer 2+ levels below, counted under its source', async () => {
+    await seedPlayer(pg, 1);
+    const id = await agreementCheck(10, '16');
+    // No shield: a player with no keeper row starts with one, which would block the smite.
+    await pg.query(
+      `INSERT INTO "KnightsPlayer" ("playerId", shields, "shieldWeek") VALUES (1, 0, '2026-12-14')`
+    );
+    const smites = () => counterValue('knights_smites_total', { source: 'agreement' });
+    const before = await smites();
+
+    expect(await answer(1, id, '4')).toMatchObject({
+      check: { verdict: 'failed', consequence: 'smite' },
+    });
+    expect(await smites()).toBe(before + 1);
+  });
+
+  it('keeps a 2+ above answer on a mod-confirmed check a warning', async () => {
+    await seedPlayer(pg, 1);
+    const id = await skillCheck(10, '4');
+    expect(await answer(1, id, '16')).toMatchObject({
+      check: { verdict: 'failed', consequence: 'warning' },
+    });
+    expect((await readHiddenNotices(db, 1))[0].consequence).toBe('warning');
+  });
+});
+
 describe('failing closed on serve', () => {
   it('serves no skill check, but still the hidden-check pool, when a safety check cannot be read', async () => {
     await seedPlayer(pg, 1);
@@ -367,6 +540,68 @@ describe('one judgment per image for the other votes', () => {
       reason: 'already-voted',
     });
   });
+});
+
+describe('serving skill checks to Acolytes', () => {
+  const core = async (imageId: number) => {
+    await seedImage(pg, imageId);
+    await pg.query(
+      `INSERT INTO "KnightsReferenceImage" ("imageId","pool","answer","source","explanation") VALUES ($1,'trials','4','core','why')`,
+      [imageId]
+    );
+  };
+  const served = async (userId: number, modConfirmed = true) => {
+    const view = await getApprentice(db, userId, { skillCheckRate: 1, modConfirmed });
+    return view.kind === 'question' ? view.item : null;
+  };
+
+  it('with the inquisitor queue off, keeps the rate but serves agreement checks only', async () => {
+    await seedPlayer(pg, 1, 'Acolyte');
+    await core(1);
+    const mod = await skillCheck(10);
+    expect((await served(1, false))?.referenceId).not.toBe(mod);
+    const agreed = await agreementCheck(11);
+    expect((await served(1, false))?.referenceId).toBe(agreed);
+  });
+
+  it('never serves a skill check on an image the player voted on as a Knight', async () => {
+    await seedPlayer(pg, 1, 'Acolyte');
+    await core(1);
+    const agreed = await agreementCheck(10);
+    const mod = await skillCheck(11);
+    for (const imageId of [10, 11])
+      await pg.query(
+        `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight")
+         VALUES ($1,1,$2,$3,$1,'Knight','4',1)`,
+        [imageId, NOW, Q]
+      );
+    expect([agreed, mod]).not.toContain((await served(1))?.referenceId);
+  });
+
+  it(
+    'draws the level first, so a level with few checks keeps its share',
+    { timeout: 120_000 },
+    async () => {
+      // 10 checks at each of PG, PG-13 and R, one at each of X and XXX: drawn over the pool, X and XXX would come up
+      // 2 times in 32; drawn level first, 2 in 5.
+      let imageId = 100;
+      for (const level of ['1', '2', '4'])
+        for (let i = 0; i < 10; i++) await agreementCheck(imageId++, level);
+      for (const level of ['8', '16']) await skillCheck(imageId++, level);
+      let high = 0;
+      const players = 60;
+      for (let userId = 1; userId <= players; userId++) {
+        await seedPlayer(pg, userId, 'Acolyte');
+        const item = await served(userId);
+        const { rows } = await pg.query<{ answer: string }>(
+          `SELECT answer FROM "KnightsReferenceImage" WHERE id=$1`,
+          [item?.referenceId]
+        );
+        if (['8', '16'].includes(rows[0].answer)) high++;
+      }
+      expect(high / players).toBeGreaterThan(0.2);
+    }
+  );
 });
 
 describe('serving mod-confirmed checks to Acolytes', () => {
