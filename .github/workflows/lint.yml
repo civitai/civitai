@@ -956,9 +956,9 @@ jobs:
     # token. github-actions[bot] counts as trusted here: the full-ci label and the main batches
     # dispatch this workflow as that bot. Only a run whose token may not read the private package
     # (any other bot, a fork PR, a non-member PR) pulls the same digest from Docker Hub with no
-    # login. The whole
-    # credentials mapping switches, not each field: the workflow schema rejects an empty username or
-    # password at job setup, while an empty mapping leaves both unset and the runner skips the login.
+    # login. The whole credentials mapping switches, not each field: the workflow schema rejects an
+    # empty username or password at job setup, while an empty mapping leaves both unset and the
+    # runner skips the login.
     permissions:
       contents: read
       packages: read
