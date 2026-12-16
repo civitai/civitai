@@ -113,6 +113,24 @@ export function knowledgeTools(site: string): Record<string, ChatTool> {
   };
 }
 
+/** The titles of help documents about `about`, as questions to offer; none when the search fails. */
+export async function relatedQuestions(
+  about: string,
+  site: string,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const matches = (await read(
+    {
+      schema: schema('match'),
+      view: `urn:${NAMESPACE}:view/search`,
+      view_args: JSON.stringify({ q: about, site, limit: 3 }),
+    },
+    signal
+  ).catch(() => [])) as { title: string; score: number }[];
+  // The view merges two rankings by place; only a document in both passes the top place of one.
+  return matches.filter(({ score }) => score > 1 / 60).map(({ title }) => title);
+}
+
 export async function loadVoice(persona: string, site: string): Promise<Voice> {
   const [found] = (await read({
     schema: schema('persona'),

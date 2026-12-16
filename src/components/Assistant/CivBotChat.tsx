@@ -1,5 +1,6 @@
 import type { FC, ReactNode, Ref } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/router';
 import { Alert, Button, Center, Loader, Stack, Text } from '@mantine/core';
 import type { ChatToolCallsMode, CivitaiChat } from '@civitai/components-chat/civitai-chat';
 import {
@@ -10,6 +11,7 @@ import {
   knowledgeInstructions,
   knowledgeTools,
   loadVoice,
+  relatedQuestions,
   speakingAs,
 } from '~/components/Assistant/knowledge';
 import { usePageSuggestions } from '~/components/Assistant/suggestions';
@@ -47,6 +49,14 @@ function siteHost(): string {
   return /^civitai\.[a-z]+$/.test(host) ? host : 'civitai.com';
 }
 
+/** What the page says it is about, for a search of the help documents. */
+function pageSubject(): string {
+  const title = document.title.replace(/\s*\|?\s*Civitai\s*\|?\s*/gi, ' ').trim();
+  const description =
+    document.querySelector<HTMLMetaElement>('meta[name="description"]')?.content ?? '';
+  return `${title}\n${description}`.trim().slice(0, 300);
+}
+
 /**
  * CivBot: `<civitai-chat>` on the viewer's own token, answering from the knowledge registry as the
  * persona they chose, with whatever tools the page offers (`webmcp.ts`).
@@ -60,6 +70,9 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
   const siteTools = useSiteTools();
   const pageSuggestions = usePageSuggestions();
   const [questions, setQuestions] = useState<string[]>([]);
+  const page = useRouter().asPath.split(/[?#]/)[0];
+  const pageHasSuggestions = pageSuggestions.length > 0;
+  const [related, setRelated] = useState<{ page: string; questions: string[] }>();
 
   useEffect(() => {
     tokens.getToken().then(
@@ -110,12 +123,32 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
   }, [state, tokens, personality, site]);
 
   useEffect(() => {
-    if (!ready || !ref.current) return;
+    if (state !== 'on') return;
+    if (pageHasSuggestions) return setRelated({ page, questions: [] });
+    const leaving = new AbortController();
+    // After the route's own effects, which is when its title and description are in the document.
+    const reading = setTimeout(() => {
+      const subject = pageSubject();
+      (subject ? relatedQuestions(subject, site, leaving.signal) : Promise.resolve([])).then(
+        (found) => {
+          if (!leaving.signal.aborted) setRelated({ page, questions: found });
+        }
+      );
+    });
+    return () => {
+      clearTimeout(reading);
+      leaving.abort();
+    };
+  }, [state, page, pageHasSuggestions, site]);
+
+  useEffect(() => {
+    if (!ready || !ref.current || related?.page !== page) return;
+    const asked = [...new Set([...related.questions, ...questions])];
     (ref.current as CivitaiChat).examples = [
       ...pageSuggestions,
-      ...questions.map((question) => ({ title: question, prompt: question })),
+      ...asked.map((question) => ({ title: question, prompt: question })),
     ];
-  }, [ready, pageSuggestions, questions]);
+  }, [ready, pageSuggestions, questions, related, page]);
 
   useEffect(() => {
     if (!ready || !ref.current) return;
