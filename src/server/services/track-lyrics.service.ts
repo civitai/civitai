@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { credentialViews } from '~/server/auth/full-user-credential';
 import { NsfwLevel } from '~/server/common/enums';
-import { imageReviewedSql } from '~/server/common/image-visibility';
+import { imageReviewedSql, ownerSeesOwnHoldSql } from '~/server/common/image-visibility';
 import { dbRead } from '~/server/db/client';
 import type { LyricLine } from '~/server/schema/media.schema';
 import { lyricLineSchema } from '~/server/schema/media.schema';
@@ -50,9 +50,9 @@ export async function getSongLyrics({
     SELECT i.type, i."nsfwLevel", i."userId",
       (${imageReviewedSql()} AND i."blockedFor" IS NULL AND i."nsfwLevel" != ${
     NsfwLevel.Blocked
-  } AND (i."needsReview" IS NULL OR (i."userId" = ${
-    ctx.user?.id ?? null
-  }::int AND i."needsReview" <> 'csam'))
+  } AND (i."needsReview" IS NULL${
+    ctx.user ? Prisma.sql` OR ${ownerSeesOwnHoldSql(ctx.user.id)}` : Prisma.empty
+  })
         AND ${songLyricsCleanSql('i')}) AS reviewed,
       tl.lines
     FROM "Image" i

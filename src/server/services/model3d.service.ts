@@ -2003,9 +2003,7 @@ export const getModel3DRelatedPosts = async ({
               userId: viewerId,
               AND: [
                 ownerMediaAllowedWhere(),
-                asOwner
-                  ? { OR: [{ needsReview: null }, { needsReview: { not: CSAM_REVIEW_FLAG } }] }
-                  : { needsReview: null },
+                asOwner ? notHeldForReviewWhere(viewerId) : { needsReview: null },
               ],
             },
             coverGate,
