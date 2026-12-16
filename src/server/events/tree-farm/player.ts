@@ -1,17 +1,32 @@
 import { Prisma } from '@prisma/client';
-import { eventInGoodStandingSql, eventPlayerEligibleSql } from '~/server/events/player-eligibility';
+import {
+  eventAccountActiveSql,
+  eventAccountOldEnoughSql,
+} from '~/server/events/player-eligibility';
 import {
   TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED,
   TREE_FARM_2026_STARTS_AT,
 } from '~/shared/constants/treefarm2026.constants';
+import { UserFlag } from '~/shared/constants/user-flags.constants';
 
 /**
- * Who may play the Tree Farm, against the user row aliased `u`: in good standing and not muted;
- * with TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED off, also older than the event or above the score tier.
+ * Who may hang ornaments, plant or join trees and claim the starter, against the user row aliased
+ * `u`: not banned, deleted, participation-banned or muted; with TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED
+ * off, also older than the event or above the score tier. An account excluded from event points
+ * still hangs, and its ornaments fill and ship trees; it gets no credit (treeFarmCreditSql).
  */
-export const treeFarmPlayerSql = (u: Prisma.Sql = Prisma.raw('u')) =>
-  Prisma.sql`((${
+export const treeFarmHangerSql = (u: Prisma.Sql = Prisma.raw('u')) =>
+  Prisma.sql`COALESCE((${eventAccountActiveSql(u)} AND ${u}.muted IS NOT TRUE${
     TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED
-      ? eventInGoodStandingSql(u)
-      : eventPlayerEligibleSql(TREE_FARM_2026_STARTS_AT, u)
-  }) AND ${u}.muted IS NOT TRUE)`;
+      ? Prisma.empty
+      : Prisma.sql` AND ${eventAccountOldEnoughSql(TREE_FARM_2026_STARTS_AT, u)}`
+  }), false)`;
+
+/**
+ * Who earns Tree Farm credit (leaderboard rows, roster counts): a hanger not excluded from event
+ * points.
+ */
+export const treeFarmCreditSql = (u: Prisma.Sql = Prisma.raw('u')) =>
+  Prisma.sql`(${treeFarmHangerSql(u)} AND (${u}.flags & ${
+    UserFlag.ExcludeFromEventPoints
+  }::int) = 0)`;

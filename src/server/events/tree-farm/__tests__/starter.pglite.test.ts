@@ -5,6 +5,7 @@ import {
   claimTreeFarmStarter,
   TREE_FARM_STARTER_CLAIM_KEY,
 } from '~/server/events/tree-farm/starter.service';
+import { canHangTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
 import { TREE_FARM_2026_EVENT as EVENT } from '~/shared/constants/treefarm2026.constants';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 
@@ -34,6 +35,7 @@ const BANNED = 2;
 const MUTED = 3;
 const PARTICIPATION_BANNED = 4;
 const EXCLUDED_FROM_EVENTS = 5;
+const DELETED = 6;
 const STARTERS = [101, 102];
 const NOT_A_STARTER = 201;
 // Starter-flagged but not an ornament, so it could never hang on a tree.
@@ -51,9 +53,11 @@ beforeEach(async () => {
   // The service talks to dbWrite; here it is a real Prisma client on PGlite, with real transactions.
   dbMock.dbWrite.$transaction.mockImplementation(((fn: (tx: unknown) => unknown) =>
     h.prisma.$transaction((tx) => fn(tx) as never)) as never);
+  dbMock.dbWrite.$queryRaw.mockImplementation(((...args: unknown[]) =>
+    (h.prisma.$queryRaw as (...a: unknown[]) => unknown)(...args)) as never);
   await h.pg.exec(`TRUNCATE "User", "Cosmetic", "UserCosmetic"`);
   await h.pg.exec(
-    `INSERT INTO "User" (id) VALUES (${PLAYER}), (${BANNED}), (${MUTED}), (${PARTICIPATION_BANNED}), (${EXCLUDED_FROM_EVENTS})`
+    `INSERT INTO "User" (id) VALUES (${PLAYER}), (${BANNED}), (${MUTED}), (${PARTICIPATION_BANNED}), (${EXCLUDED_FROM_EVENTS}), (${DELETED})`
   );
   await h.pg.query(`UPDATE "User" SET meta = $2 WHERE id = $1`, [
     PARTICIPATION_BANNED,
@@ -65,6 +69,7 @@ beforeEach(async () => {
   ]);
   await h.pg.exec(`UPDATE "User" SET "bannedAt" = now() WHERE id = ${BANNED}`);
   await h.pg.exec(`UPDATE "User" SET muted = true WHERE id = ${MUTED}`);
+  await h.pg.exec(`UPDATE "User" SET "deletedAt" = now() WHERE id = ${DELETED}`);
   for (const id of STARTERS)
     await h.pg.query(`INSERT INTO "Cosmetic" (id, data) VALUES ($1, $2)`, [
       id,
@@ -119,16 +124,39 @@ describe('claimTreeFarmStarter', () => {
     expect(await owned(PLAYER)).toEqual([]);
   });
 
+  // Justin's call (hq:tree_farm_accounts_3hy8): the points flag takes credit away, not play. Before
+  // putting it back in the hang rule, read that task; leaderboard credit is treeFarmCreditSql.
+  it('lets an account excluded from event points pick one', async () => {
+    expect(
+      await claimTreeFarmStarter({ userId: EXCLUDED_FROM_EVENTS, cosmeticId: STARTERS[0] })
+    ).toEqual({ cosmeticId: STARTERS[0] });
+  });
+
   it.each([
     ['banned', BANNED],
     ['muted', MUTED],
     ['participation-banned', PARTICIPATION_BANNED],
-    ['excluded from events', EXCLUDED_FROM_EVENTS],
+    ['deleted', DELETED],
   ])('refuses a user who is %s', async (_, userId) => {
     await expect(claimTreeFarmStarter({ userId, cosmeticId: STARTERS[0] })).rejects.toThrow(
       /can't pick/
     );
     await h.recover();
     expect(await owned(userId)).toEqual([]);
+  });
+});
+
+// The check every hang, plant and join runs (assertCanPlayTreeFarm), and the shop notice reads.
+describe('canHangTreeFarm', () => {
+  it.each([
+    ['in good standing', PLAYER, true],
+    ['excluded from event points only', EXCLUDED_FROM_EVENTS, true],
+    ['muted', MUTED, false],
+    ['banned', BANNED, false],
+    ['participation-banned', PARTICIPATION_BANNED, false],
+    ['deleted', DELETED, false],
+    ['missing', 999, false],
+  ])('says an account %s can hang: %s', async (_, userId, expected) => {
+    expect(await canHangTreeFarm(userId)).toBe(expected);
   });
 });

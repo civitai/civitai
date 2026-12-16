@@ -9,14 +9,18 @@ import {
   UserFlag,
 } from '~/shared/constants/user-flags.constants';
 
+/** The user aliased `u` is not banned, deleted or participation-banned: may take part in an event. */
+export const eventAccountActiveSql = (u: Prisma.Sql = Prisma.raw('u')) =>
+  Prisma.sql`${u}."bannedAt" IS NULL AND ${u}."deletedAt" IS NULL
+        AND NOT ${participationBannedSql(u)}`;
+
 /**
- * The user aliased `u` is not banned, deleted, participation-banned or excluded from event points:
- * whether they earn right now. What they earned before stands; see eventPointsExcludedFromSql.
+ * eventAccountActiveSql and not excluded from event points: whether the user aliased `u` earns
+ * right now. What they earned before stands; see eventPointsExcludedFromSql.
  */
 export const eventInGoodStandingSql = (u: Prisma.Sql = Prisma.raw('u')) =>
-  Prisma.sql`${u}."bannedAt" IS NULL AND ${u}."deletedAt" IS NULL
-        AND (${u}.flags & ${UserFlag.ExcludeFromEventPoints}::int) = 0
-        AND NOT ${participationBannedSql(u)}`;
+  Prisma.sql`${eventAccountActiveSql(u)}
+        AND (${u}.flags & ${UserFlag.ExcludeFromEventPoints}::int) = 0`;
 
 // A per-user start for the ExcludeFromEventPoints flag: from this UTC day on, the user neither gives
 // nor earns event points; what they earned before it stands. Set as an ISO date ('2026-11-25') or a
@@ -59,12 +63,16 @@ export const eventPointsExcludedFromSql = (u: Prisma.Sql = Prisma.raw('u')) => {
  * as 0), and not banned, deleted or excluded from event points.
  */
 export const eventPlayerEligibleSql = (startDate: Date, u: Prisma.Sql = Prisma.raw('u')) =>
-  Prisma.sql`COALESCE(((${u}."createdAt" < ${startDate}
+  Prisma.sql`COALESCE((${eventAccountOldEnoughSql(startDate, u)}
+        AND ${eventInGoodStandingSql(u)}), false)`;
+
+/** eventPlayerEligibleSql's age-or-tier half alone: older than `startDate` or at the Spark tier. */
+export const eventAccountOldEnoughSql = (startDate: Date, u: Prisma.Sql = Prisma.raw('u')) =>
+  Prisma.sql`(${u}."createdAt" < ${startDate}
           OR CASE WHEN jsonb_typeof(${u}.meta -> 'scores' -> 'total') = 'number'
             THEN (${u}.meta -> 'scores' ->> 'total')::numeric ELSE 0 END >= (
               SELECT threshold FROM "CreatorMilestone" WHERE key = ${TURF_SCORE_TIER_KEY}
-            ))
-        AND ${eventInGoodStandingSql(u)}), false)`;
+            ))`;
 
 /**
  * Whether the user aliased `u` misses eventPlayerEligibleSql only on account age and tier. A banned

@@ -23,6 +23,7 @@ import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { HatArt } from '~/components/Events/ScoredEvent/HatArt';
 import PlaceHatModal from '~/components/Events/ScoredEvent/PlaceHatModal';
+import { TreeFarmHangNotice } from '~/components/Events/TreeFarm/TreeFarmHangNotice';
 import { MysteryBoxArt } from '~/components/MysteryBox/MysteryBoxArt';
 import { MysteryBoxOddsBar } from '~/components/MysteryBox/MysteryBoxOddsBar';
 import type {
@@ -398,6 +399,10 @@ function BoxActions({
               {held > 1 ? 'Open one' : 'Open your box'}
             </Button>
           )}
+          {noun === 'ornament' &&
+            ((actions.canBuy && view.listing) || (actions.canBuyPack && view.packListing)) && (
+              <TreeFarmHangNotice />
+            )}
           {actions.canBuy && view.listing && (
             <BuzzTransactionButton
               radius="xl"

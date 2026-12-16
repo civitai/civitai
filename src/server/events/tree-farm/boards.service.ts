@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { chunk } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
-import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
+import { treeFarmCreditSql } from '~/server/events/tree-farm/player';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
@@ -92,7 +92,7 @@ export function boardKeys() {
   };
 }
 
-// Who may claim a milestone: in good standing and not muted. Not treeFarmPlayerSql: its account-age
+// Who may claim a milestone: in good standing and not muted. Not treeFarmCreditSql: its account-age
 // branch binds a Date and a string, which cannot be stored as text, and placement already applied it
 // to the ornament that makes a claimant a participant.
 const claimantRawSql = (alias = 'u') =>
@@ -227,7 +227,7 @@ export const boardRowsSql = (keptOff: number[], preview: boolean) => Prisma.sql`
     AND p.id <> ALL(${keptOff}::int[])
   JOIN "User" u ON u.id = p."placerId"
   WHERE t.event = ${EVENT} AND t."imageId" IS NOT NULL AND t.status <> 'failed'
-    AND ${treeFarmPlayerSql()}
+    AND ${treeFarmCreditSql()}
   GROUP BY p."placerId"
 `;
 
@@ -271,7 +271,7 @@ export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   FROM "UserCosmetic" uc
   JOIN "User" u ON u.id = uc."userId"
   WHERE uc."cosmeticId" = ANY(${shown}::int[]) AND ${rosterOptedIn()}
-    AND ${treeFarmPlayerSql()}
+    AND ${treeFarmCreditSql()}
   GROUP BY uc."userId"
 `;
 
