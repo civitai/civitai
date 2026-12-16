@@ -29,6 +29,7 @@ export {
   IMAGE_SCAN_PERMANENT_RETRY_LIMIT,
   IMAGE_SCAN_TRANSIENT_RETRY_LIMIT,
   IMAGE_SCAN_UNKNOWN_RETRY_LIMIT,
+  isStalledScanSpent,
 } from '@civitai/shared/rating-review';
 
 /** Shown to the owner of an image the scan queue gave up on without a result. */

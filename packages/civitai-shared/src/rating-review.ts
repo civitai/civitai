@@ -116,6 +116,9 @@ export const ImageScanFailureClass = {
   Transient: 'transient',
   /** The media itself can't be downloaded/decoded — it will never scan. Stop almost immediately. */
   Permanent: 'permanent',
+  /** A video's frame job ran out of orchestrator retries (lease expiry under load, or a file the
+   *  frame extractor can't finish). It gets one more attempt; see `isStalledScanSpent`. */
+  Stalled: 'stalled',
   /** Unclassifiable reason. Retry conservatively under the historical cap. */
   Unknown: 'unknown',
 } as const;
@@ -162,6 +165,9 @@ const PERMANENT_REASON_PATTERNS = [
   'unscannable',
 ];
 
+// The video workflow's frame-extraction steps (`createImageIngestionRequest`): one job type.
+const FRAME_STEPS = new Set(['videoFrames', 'videoFramesSpread', 'videoFramesCoverage']);
+
 /**
  * Classify a scan failure. Transient checks run first so a 5xx *while downloading*
  * (which is recoverable) isn't mislabeled permanent by the `download` marker.
@@ -190,6 +196,12 @@ export function classifyImageScanFailure(input: {
     return ImageScanFailureClass.Transient;
   if (TRANSIENT_REASON_PATTERNS.some((p) => haystack.includes(p)))
     return ImageScanFailureClass.Transient;
+  if (
+    haystack.includes('retry attempt exceeded') &&
+    !!failedSteps?.length &&
+    failedSteps.every((step) => FRAME_STEPS.has(step))
+  )
+    return ImageScanFailureClass.Stalled;
   if (PERMANENT_REASON_PATTERNS.some((p) => haystack.includes(p)))
     return ImageScanFailureClass.Permanent;
 
@@ -217,6 +229,27 @@ export const IMAGE_SCAN_UNKNOWN_RETRY_LIMIT = 9; // historical flood-protection 
 export const IMAGE_SCAN_PERMANENT_RETRY_LIMIT = 1;
 /** A `Rescan` image is re-sent only while its retryCount is below this. */
 export const IMAGE_RESCAN_RETRY_LIMIT = 9;
+
+/**
+ * Whether a stalled scan has had its one extra attempt: its previous attempt stalled too (a re-send
+ * moves `error` to `lastFailure`, and the next failure lands beside it), or the class ceiling is
+ * reached. Until then the cron re-sends it once after the normal retry delay.
+ */
+export function isStalledScanSpent({
+  failureClass,
+  priorFailureClass,
+  retryCount,
+}: {
+  failureClass: string | null | undefined;
+  priorFailureClass: string | null | undefined;
+  retryCount: number | null | undefined;
+}): boolean {
+  if (failureClass !== ImageScanFailureClass.Stalled) return false;
+  return (
+    priorFailureClass === ImageScanFailureClass.Stalled ||
+    Number(retryCount ?? 0) >= imageScanRetryLimit(failureClass)
+  );
+}
 
 /** Absolute retry ceiling for a stored failure class (defaults to the conservative cap). */
 export function imageScanRetryLimit(failureClass?: string | null): number {

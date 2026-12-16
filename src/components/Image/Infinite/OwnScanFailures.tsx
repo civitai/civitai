@@ -32,6 +32,10 @@ const SCAN_REASON_COPY: Record<ScanFailureReason, { title: string; body: string;
     title: 'The scan never finished',
     body: "Our scanner didn't send back a result. A rescan usually fixes it.",
   },
+  stalled: {
+    title: "Our scanner couldn't finish this video",
+    body: "Rescanning won't help for now. You can delete it and upload it again.",
+  },
   unknown: {
     title: 'Something went wrong while scanning',
     body: 'A rescan may fix it.',

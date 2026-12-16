@@ -317,3 +317,53 @@ describe('ingest-images retry cap for a song waiting on its lyrics', () => {
     expect(mockIngestImage).not.toHaveBeenCalled();
   });
 });
+
+describe('ingest-images retry of a stalled video frame scan', () => {
+  const stalledClass = classifyImageScanFailure({
+    reason: 'Retry attempt exceeded',
+    failureType: 'workflow-failed',
+    failedSteps: ['videoFrames'],
+  });
+  // An Error row after a failed attempt; priorFailureClass is the attempt before it (lastFailure).
+  const videoInError = (
+    retryCount: number,
+    failureClass: string,
+    priorFailureClass: string | null
+  ) => ({
+    id: 1,
+    url: 'video-1',
+    type: 'video',
+    width: 100,
+    height: 100,
+    prompt: null,
+    scanRequestedAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
+    createdAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
+    ingestion: 'Error',
+    retryCount,
+    failureClass,
+    failureReason: 'Retry attempt exceeded',
+    priorFailureClass,
+    rateLimitedSince: null,
+    resubmitted: false,
+    isBackfill: false,
+  });
+  const sendsRow = async (row: ReturnType<typeof videoInError>) => {
+    queue.rows = rows(1, 'Error');
+    mockDbWrite.$queryRaw.mockImplementationOnce(async () => [row] as never);
+    await runJob();
+    return mockIngestImage.mock.calls.length === 1;
+  };
+
+  it('re-sends after the first stalled failure, even with earlier failures counted', async () => {
+    expect(stalledClass).toBe('stalled');
+    expect(await sendsRow(videoInError(5, stalledClass, 'unknown'))).toBe(true);
+  });
+
+  it('gives up after the second stalled failure', async () => {
+    expect(await sendsRow(videoInError(2, stalledClass, stalledClass))).toBe(false);
+  });
+
+  it('keeps re-sending an unknown failure after an unknown one, under its cap', async () => {
+    expect(await sendsRow(videoInError(2, 'unknown', 'unknown'))).toBe(true);
+  });
+});
