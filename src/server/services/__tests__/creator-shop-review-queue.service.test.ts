@@ -134,7 +134,6 @@ describe('getCreatorShopReviewQueue', () => {
     expect(armsOf()).toEqual([
       {
         itemDefinition: { sellerId: 42 },
-        status: { not: 'Archived' },
       },
     ]);
   });
@@ -149,7 +148,6 @@ describe('getCreatorShopReviewQueue', () => {
     await getCreatorShopReviewQueue(baseInput);
     expect(mysteryArm()).toEqual({
       itemDefinition: { sellerId: { not: null } },
-      status: { not: 'Archived' },
     });
     expect(armsOf()).toHaveLength(3);
   });
