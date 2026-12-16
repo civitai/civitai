@@ -1,5 +1,6 @@
 import { createServerSideHelpers } from '@trpc/react-query/server';
 import { dehydrate, hydrate, QueryClient } from '@tanstack/react-query';
+import superjson from 'superjson';
 import { describe, expect, it, vi } from 'vitest';
 import * as z from 'zod';
 import { NsfwLevel } from '~/server/common/enums';
@@ -36,6 +37,9 @@ const probe = router({
 function helpers() {
   return createServerSideHelpers({
     router: probe,
+    // The router is built with a transformer, so the helpers need one; this test reads the cache
+    // through react-query's own dehydrate, so which one does not matter.
+    transformer: superjson,
     ctx: {
       user: { id: 5 },
       acceptableOrigin: true,
