@@ -195,10 +195,8 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // cap — this cron is only the retry/backfill path.
   const maxPerRun = env.IMAGE_SCANNING_MAX_PER_RUN;
 
-  // Pull from JobQueue. A NULL `data` leaves
-  // out the parked rows, so they never take a slot in the cap. A Rescan whose scan is still running
-  // is left out too, until IMAGE_RESCAN_RESEND_HOURS after it was sent: unpulled, it is neither sent,
-  // pruned, nor counted against the send cap, and a backlog of them cannot fill the pull.
+  // Parked rows (non-NULL `data`) and Rescans sent under IMAGE_RESCAN_RESEND_HOURS ago stay out of
+  // the pull: neither sent nor pruned, they cannot fill the cap.
   const held =
     env.IMAGE_RESCAN_RESEND_HOURS > 0
       ? Prisma.sql`EXISTS (SELECT 1 FROM "Image" i WHERE i.id = q."entityId" AND ${rescanInFlightSql(

@@ -341,6 +341,31 @@ describe('the queue pull', () => {
     expect(sentIds()).toEqual([]);
     expect(await queued(26)).toBe(true);
   });
+
+  it('takes the oldest rows first, and no more than it is allowed', async () => {
+    // The oldest row is inserted last, so a pull in table order would leave it out.
+    await pg.query(
+      `INSERT INTO "Image" (id, url, width, height, "createdAt", "scanRequestedAt", ingestion, "scanJobs")
+       SELECT g, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/' || g || '.png', 100, 100, $1, $2, 'Error', $3
+       FROM generate_series(2000, 2000 + $4) g`,
+      [ago(48 * HOUR), ago(2 * HOUR), { retryCount: 1, error: transient }, PULL]
+    );
+    await pg.query(
+      `INSERT INTO "JobQueue" (type, "entityType", "entityId", "createdAt")
+       SELECT 'ImageScan', 'Image', g, now() - interval '1 hour' + (g - 2000) * interval '1 second'
+       FROM generate_series(2001, 2000 + $1) g`,
+      [PULL]
+    );
+    await pg.query(
+      `INSERT INTO "JobQueue" (type, "entityType", "entityId", "createdAt")
+       VALUES ('ImageScan', 'Image', 2000, now() - interval '24 hours')`
+    );
+
+    const result = await runCron();
+
+    expect(result).toMatchObject({ sendable: PULL });
+    expect(sentIds()[0]).toBe(2000);
+  });
 });
 
 describe('control: a rescan with no scan in flight follows the retry delay', () => {
