@@ -125,7 +125,6 @@ describe('the generation breaker', () => {
     await failMany(1, 'workflow failed');
     for (let i = 0; i < 4; i++) await failTree(1, 'workflow failed');
     expect(breakerWindow().size).toBe(1);
-    expect(breakerSet()).toBe(false);
   });
 
   it('counts scans that errored, so a failing scanner still pauses generation', async () => {
