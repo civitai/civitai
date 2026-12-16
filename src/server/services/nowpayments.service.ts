@@ -97,12 +97,15 @@ const DEPOSIT_NO_RATE_HELD_MESSAGE =
   'Deposit held: NowPayments has no USD rate for the currency paid';
 
 /**
- * Currencies NowPayments takes but /estimate cannot price, keyed by the pay_currency code it sends.
- * Consulted only when /estimate gives no rate (or refuses short of a 5xx), never over a rate it gives.
+ * Currencies NowPayments takes but /estimate cannot always price, keyed by the pay_currency code it
+ * sends. Consulted only when /estimate gives no rate (or refuses short of a 5xx), never over a rate
+ * it gives.
  */
 const UNPRICED_CURRENCY_RATES: Record<string, { usd: number } | { priceAs: string }> = {
   arcusdc: { usd: 1 }, // USDC on Arc
   btcb: { priceAs: 'btc' }, // Bitcoin on BNB Chain
+  pyusd: { usd: 1 }, // PayPal USD on Ethereum
+  pyusdsol: { usd: 1 }, // PayPal USD on Solana
 };
 
 /**
