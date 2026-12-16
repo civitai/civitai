@@ -103,6 +103,8 @@ const DEPOSIT_NO_RATE_HELD_MESSAGE =
 const UNPRICED_CURRENCY_RATES: Record<string, { usd: number } | { priceAs: string }> = {
   arcusdc: { usd: 1 }, // USDC on Arc
   btcb: { priceAs: 'btc' }, // Bitcoin on BNB Chain
+  pyusd: { usd: 1 }, // PayPal USD on Ethereum: /estimate has 400ed it transiently
+  pyusdsol: { usd: 1 }, // PayPal USD on Solana
 };
 
 /**
