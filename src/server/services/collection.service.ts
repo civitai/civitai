@@ -45,6 +45,9 @@ import {
 } from '~/server/common/enums';
 import { hasBlockMarker } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { isPgInt4 } from '~/server/db/prisma-sql-kysely';
+import { int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
+import { hotReads14On } from '~/server/services/hot-reads-14.reads';
 import { kyselyWrite } from '~/server/db/kyselyDb';
 import { deleteUnpaidContestEntries } from '@civitai/db-queries/challenge-entry-fee';
 import { sql, type Kysely } from 'kysely';
@@ -318,13 +321,13 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
     keyset = !anchor
       ? { id: { in: [] } }
       : anchor.createdAt === null
-        ? { OR: [{ createdAt: null, id: { lte: cursor } }, { createdAt: { not: null } }] }
-        : {
-            OR: [
-              { createdAt: anchor.createdAt, id: { lte: cursor } },
-              { createdAt: { lt: anchor.createdAt } },
-            ],
-          };
+      ? { OR: [{ createdAt: null, id: { lte: cursor } }, { createdAt: { not: null } }] }
+      : {
+          OR: [
+            { createdAt: anchor.createdAt, id: { lte: cursor } },
+            { createdAt: { lt: anchor.createdAt } },
+          ],
+        };
   }
 
   // Optional case-insensitive name search (additive — `query` is omitted by every
@@ -360,6 +363,51 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
   return collections;
 };
 
+/**
+ * `getUserCollectionPermissionsByIds`' read. `kysely`: the statement runs on the pg pools, which
+ * parse a user-defined enum array only once `registerEnumArrayTypeParsers` has run, so it reads
+ * `contributorPermissions` as `text[]` (the same strings Prisma returns) rather than depend on that.
+ */
+export function collectionPermissionsStatement({
+  ids,
+  userId,
+  kysely = false,
+}: {
+  ids: number[];
+  userId?: number;
+  kysely?: boolean;
+}) {
+  return Prisma.sql`
+    SELECT
+      c.id,
+      c.read::"CollectionReadConfiguration" as "read",
+      c.write::"CollectionWriteConfiguration" as "write",
+      c."userId",
+      c.type::"CollectionType" as "type",
+      c.mode::"CollectionMode" as "mode",
+      c."collaborationDisabledAt",
+      c."archivedAt",
+      ${
+        userId
+          ? Prisma.sql`cc.permissions${
+              kysely ? Prisma.raw('::text[]') : Prisma.empty
+            } as "contributorPermissions", ci.id IS NOT NULL as "hasAcceptedSeat"`
+          : Prisma.sql`NULL as "contributorPermissions", false as "hasAcceptedSeat"`
+      }
+    FROM "Collection" c
+    ${
+      userId
+        ? Prisma.sql`
+          LEFT JOIN "CollectionContributor" cc ON cc."collectionId" = c.id AND cc."userId" = ${userId}
+          LEFT JOIN "CollectionInvite" ci ON ci."collectionId" = c.id AND ci."userId" = ${userId}
+            AND ci.status = ${CollectionInviteStatus.Accepted}::"CollectionInviteStatus"
+        `
+        : Prisma.empty
+    }
+    WHERE c.id IN (${Prisma.join(ids)})
+  `;
+}
+
 export async function getUserCollectionPermissionsByIds({
   ids,
   userId,
@@ -384,33 +432,19 @@ export async function getUserCollectionPermissionsByIds({
     hasAcceptedSeat: boolean;
   };
 
-  const collections = await dbRead.$queryRaw<CollectionPermissionRow[]>`
-    SELECT
-      c.id,
-      c.read::"CollectionReadConfiguration" as "read",
-      c.write::"CollectionWriteConfiguration" as "write",
-      c."userId",
-      c.type::"CollectionType" as "type",
-      c.mode::"CollectionMode" as "mode",
-      c."collaborationDisabledAt",
-      c."archivedAt",
-      ${
-        userId
-          ? Prisma.sql`cc.permissions as "contributorPermissions", ci.id IS NOT NULL as "hasAcceptedSeat"`
-          : Prisma.sql`NULL as "contributorPermissions", false as "hasAcceptedSeat"`
-      }
-    FROM "Collection" c
-    ${
-      userId
-        ? Prisma.sql`
-          LEFT JOIN "CollectionContributor" cc ON cc."collectionId" = c.id AND cc."userId" = ${userId}
-          LEFT JOIN "CollectionInvite" ci ON ci."collectionId" = c.id AND ci."userId" = ${userId}
-            AND ci.status = ${CollectionInviteStatus.Accepted}::"CollectionInviteStatus"
-        `
-        : Prisma.empty
-    }
-    WHERE c.id IN (${Prisma.join(ids)})
-  `;
+  // `kysely-hot-reads-14` decides the executor. On it, collection ids past int4 are left out (Prisma
+  // matched no row for them), and a viewer id past int4 keeps the read on Prisma, which matches no
+  // contributor or invite row for it where the pg pools would raise "out of range".
+  const kyselyOn = hotReads14On() && (!userId || isPgInt4(userId));
+  const askedIds = kyselyOn ? int4Only(ids) : ids;
+  const collections = askedIds.length
+    ? await runHotRead13<CollectionPermissionRow>(
+        dbRead,
+        collectionPermissionsStatement({ ids: askedIds, userId, kysely: kyselyOn }),
+        kyselyOn,
+        'tag'
+      )
+    : [];
 
   const collectionMap = new Map(collections.map((c) => [c.id, c]));
 
