@@ -537,12 +537,25 @@ const claimEnd = (cosmetic: RungCosmetic) =>
     ? TREE_FARM_2026_ENDS_AT
     : TREE_FARM_CLAIM_END;
 
+/** `stored` is a participationAvailableQuery from an earlier claimant rule, not a hand edit. */
+export function isStaleParticipationQuery(stored: string | null, current: string) {
+  const claimant = current.indexOf(' AND EXISTS (SELECT 1 FROM "User" u');
+  return (
+    stored !== null &&
+    stored !== current &&
+    claimant > 0 &&
+    stored.startsWith(current.slice(0, claimant + ' AND EXISTS (SELECT 1 FROM "User" u'.length))
+  );
+}
+
 /**
  * Opens rungs strictly in order: one opens only after the rung before it has. `onPaced` runs when
  * the next rung's target was set from the pace, which changes the goal with no rung opening.
  */
 export async function openReachedRungs(treesShipped: number, now: Date, onPaced?: () => void) {
   const opened: number[] = [];
+  const requeried: number[] = [];
+  const query = participationAvailableQuery();
   const rungs = await readRungCosmetics(dbWrite);
   for (const { rung, at, cosmetic, matches } of rungs) {
     if (!cosmetic) {
@@ -554,14 +567,25 @@ export async function openReachedRungs(treesShipped: number, now: Date, onPaced?
         });
       break;
     }
-    // Opened before, or closed by hand (availableEnd moved to the past, which keeps it closed).
-    if (hasOpened(cosmetic, now)) continue;
+    // Opened before, or closed by hand (availableEnd moved to the past, which keeps it closed). A
+    // query this job wrote under an older claimant rule is brought up to date, since claim notices
+    // already read the current one; a query edited by hand is left alone.
+    if (hasOpened(cosmetic, now)) {
+      if (isStaleParticipationQuery(cosmetic.availableQuery, query)) {
+        await dbWrite.$executeRaw`
+          UPDATE "Cosmetic" SET "availableQuery" = ${query}
+          WHERE id = ${cosmetic.id} AND source = 'Claim'
+        `;
+        requeried.push(cosmetic.id);
+      }
+      continue;
+    }
     if (cosmetic.availableStart) break; // Scheduled by hand for later: it opens itself then.
     if (at === null || treesShipped < at) break;
     const updated = await dbWrite.$executeRaw`
       UPDATE "Cosmetic"
       SET "availableStart" = now(), "availableEnd" = ${claimEnd(cosmetic)},
-          "availableQuery" = ${participationAvailableQuery()}
+          "availableQuery" = ${query}
       WHERE id = ${cosmetic.id} AND source = 'Claim' AND "availableStart" IS NULL
     `;
     if (!updated) break;
@@ -572,7 +596,7 @@ export async function openReachedRungs(treesShipped: number, now: Date, onPaced?
       payload: { rung: rung.id, cosmeticId: cosmetic.id, treesShipped, at },
     });
   }
-  if (opened.length) await cosmeticCache.refresh(opened);
+  if (opened.length || requeried.length) await cosmeticCache.refresh([...opened, ...requeried]);
   if (await paceNextTarget(rungs, opened, now)) onPaced?.();
   return opened;
 }
