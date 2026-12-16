@@ -215,6 +215,8 @@ include" list on `/pricing/buzz` and `/user/membership` is `BuzzMembershipCallou
 - **One month at a time.** No quantity selector, no stockpiling. Buying another month is
   a fresh, explicit purchase after the current one lapses.
 - **No auto-renew.** The row is written with `cancelAtPeriodEnd: true`.
+- **Confirmed before the charge.** The plan card's Buzz button opens a confirm naming the
+  tier, the period, the Buzz amount and the Buzz type; only Confirm calls `purchaseWithBuzz`.
 - **Mutually exclusive with any other membership.** Refused if the user holds any
   non-bad-state subscription that hasn't lapsed — paid, referral, or another Buzz one.
   Checked twice: once up front for a clean error, and again inside the write transaction,
