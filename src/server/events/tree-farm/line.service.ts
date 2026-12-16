@@ -58,7 +58,8 @@ const BREAKER_PAUSE_S = 30 * 60;
 /** Scan-gate failures in an hour that alert. Alert only: a gated image is a rating, not an outage. */
 const GATE_ALERT_FAILURES = 15;
 const ALERT_EVERY_S = 15 * 60;
-const STUCK_AFTER_MS = 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const STUCK_AFTER_MS = HOUR_MS;
 const TERMINAL_WORKFLOW = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 /** Advisory-lock class for one tree's publish, so the job's repair and a ship cannot both add it. */
 const TREE_PUBLISH_LOCK = 0x74ee0011;
@@ -71,6 +72,7 @@ export const lockTreePublish = (
 
 const keys = {
   breaker: `${EVENT}:line:breaker`,
+  breakerFailures: `${EVENT}:line:breaker-failures`,
   heartbeat: `${EVENT}:line:heartbeat`,
   alert: (type: string) => `${EVENT}:line:alert:${type}`,
   freshTrees: `${EVENT}:line:fresh-trees`,
@@ -189,25 +191,47 @@ export function collectFailReason(image: { ingestion: string; nsfwLevel: number 
 }
 
 /**
+ * Non-gate failures in the last hour, counted by when each tree failed. A window on "createdAt" missed
+ * every stale scan and stuck workflow, which fail only once the tree is over an hour old. Redis
+ * unreadable counts 0: the pause flag lives in Redis too, so nothing could pause anyway.
+ */
+async function breakerFailuresLastHour(id: number) {
+  const key = keys.breakerFailures as never;
+  const now = Date.now();
+  try {
+    await redis.zAdd(key, { score: now, value: String(id) });
+    await redis.zRemRangeByScore(key, '-inf', now - HOUR_MS);
+    await redis.expire(key, HOUR_MS / 1000);
+    return Number(await redis.zCard(key));
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * Fails a tree. Every failure but a `gate…` one (the scan rated the image above PG) counts toward
  * the breaker; a rating is not an outage, so gate failures only alert, at GATE_ALERT_FAILURES.
  */
 export async function failTree(id: number, reason: string) {
-  await dbWrite.$executeRaw`
+  const failed = await dbWrite.$executeRaw`
     UPDATE "EventTree" SET status = 'failed', slot = NULL, "failReason" = ${reason}
     WHERE id = ${id}
       AND status IN ('generating', 'ready', 'line', 'full', 'private_open', 'private_full')
   `;
-  const [recent] = await dbWrite.$queryRaw<{ n: number; gate: number }[]>`
-    SELECT COUNT(*) FILTER (WHERE "failReason" IS NULL OR "failReason" NOT LIKE 'gate%')::int AS n,
-      COUNT(*) FILTER (WHERE "failReason" LIKE 'gate%')::int AS gate
-    FROM "EventTree"
-    WHERE event = ${EVENT} AND status = 'failed' AND "createdAt" > now() - interval '1 hour'
-  `;
-  if ((recent?.n ?? 0) >= BREAKER_FAILURES) {
-    await redis.set(keys.breaker as never, '1', { EX: BREAKER_PAUSE_S });
-    await alert('breaker', { failedLastHour: recent?.n, lastReason: reason });
+  if (!failed) return;
+  if (!reason.startsWith('gate')) {
+    const n = await breakerFailuresLastHour(id);
+    if (n >= BREAKER_FAILURES) {
+      await redis.set(keys.breaker as never, '1', { EX: BREAKER_PAUSE_S });
+      await alert('breaker', { failedLastHour: n, lastReason: reason });
+    }
+    return;
   }
+  const [recent] = await dbWrite.$queryRaw<{ gate: number }[]>`
+    SELECT COUNT(*)::int AS gate FROM "EventTree"
+    WHERE event = ${EVENT} AND status = 'failed' AND "failReason" LIKE 'gate%'
+      AND "createdAt" > now() - interval '1 hour'
+  `;
   if ((recent?.gate ?? 0) >= GATE_ALERT_FAILURES)
     await alert('gateFailures', { gateFailedLastHour: recent?.gate, lastReason: reason });
 }

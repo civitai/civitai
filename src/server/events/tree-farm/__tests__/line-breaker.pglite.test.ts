@@ -16,6 +16,9 @@ const SCHEMA = `
 `;
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
+/** The breaker's Redis sorted set: member -> score (ms). */
+const failures = new Map<string, number>();
+const HOUR_MS = 60 * 60 * 1000;
 beforeAll(async () => {
   h = await startPglitePrisma(SCHEMA);
 });
@@ -29,13 +32,29 @@ beforeEach(async () => {
       (h.prisma[m] as (...a: never[]) => unknown)(...args)) as never);
   redisMock.redis.set.mockReset();
   loggingMock.logToAxiom.mockReset();
+  failures.clear();
+  redisMock.redis.zAdd.mockImplementation(
+    (async (_k: string, e: { score: number; value: string }) =>
+      void failures.set(e.value, e.score)) as never
+  );
+  redisMock.redis.zRemRangeByScore.mockImplementation((async (
+    _k: string,
+    _min: string,
+    max: number
+  ) => {
+    for (const [v, score] of failures) if (score <= max) failures.delete(v);
+  }) as never);
+  redisMock.redis.zCard.mockImplementation((async () => failures.size) as never);
   await h.pg.exec(`TRUNCATE "EventTree" RESTART IDENTITY`);
 });
 
-const failMany = async (count: number, reason: string) => {
+// Collect fails a stale scan or stuck workflow only once the tree is over an hour old.
+const TWO_HOURS_AGO = `now() - interval '2 hours'`;
+
+const failMany = async (count: number, reason: string, createdAt = 'now()') => {
   for (let i = 0; i < count; i++) {
     const { rows } = await h.pg.query<{ id: number }>(
-      `INSERT INTO "EventTree" (event, status) VALUES ($1, 'generating') RETURNING id`,
+      `INSERT INTO "EventTree" (event, status, "createdAt") VALUES ($1, 'generating', ${createdAt}) RETURNING id`,
       [EVENT]
     );
     await failTree(rows[0].id, reason);
@@ -66,9 +85,34 @@ describe('the generation breaker', () => {
     expect(alerted('gateFailures')).toBe(false);
   });
 
+  // A window on "createdAt" never saw these: the tree is over an hour old when it fails.
   it('counts trees the scanner never reached, so a scanner outage still pauses generation', async () => {
-    await failMany(5, collectFailReason({ ingestion: 'Pending', nsfwLevel: 0 }));
+    await failMany(5, collectFailReason({ ingestion: 'Pending', nsfwLevel: 0 }), TWO_HOURS_AGO);
     expect(breakerSet()).toBe(true);
+  });
+
+  it('counts workflows dropped as stuck after an hour', async () => {
+    await failMany(5, 'workflow stuck: processing', TWO_HOURS_AGO);
+    expect(breakerSet()).toBe(true);
+  });
+
+  it('counts the failures in the Redis window, not the failed rows', async () => {
+    for (const id of ['901', '902', '903', '904']) failures.set(id, Date.now() - 60_000);
+    await failMany(1, 'workflow failed');
+    expect(breakerSet()).toBe(true);
+  });
+
+  it('drops failures from over an hour ago', async () => {
+    for (const id of ['901', '902', '903', '904']) failures.set(id, Date.now() - 2 * HOUR_MS);
+    await failMany(1, 'workflow failed');
+    expect(breakerSet()).toBe(false);
+  });
+
+  it('counts a tree once, however often it is failed', async () => {
+    await failMany(1, 'workflow failed');
+    for (let i = 0; i < 4; i++) await failTree(1, 'workflow failed');
+    expect(failures.size).toBe(1);
+    expect(breakerSet()).toBe(false);
   });
 
   it('counts scans that errored, so a failing scanner still pauses generation', async () => {
