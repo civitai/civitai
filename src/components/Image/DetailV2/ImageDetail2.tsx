@@ -887,6 +887,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           connect={connect}
                           onSettle={handleSettle}
                           loop={!storyline.active}
+                          seamlessLoopVideos
                           {...navigation}
                         />
                         <StorylineStageOverlay
