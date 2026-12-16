@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { describe, expect, test, vi } from 'vitest';
 import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
 import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumnsVirtual';
+import { MasonryGrid } from '~/components/MasonryColumns/MasonryGrid';
 import { MasonryGridVirtual } from '~/components/MasonryColumns/MasonryGridVirtual';
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import type { MasonryRenderItemProps } from '~/components/MasonryColumns/masonry.types';
@@ -34,7 +35,7 @@ function Cell({ data, priority }: MasonryRenderItemProps<Item>) {
   );
 }
 
-function Gallery({ children }: { children: React.ReactNode }) {
+function Gallery({ children, columns = COLUMNS }: { children: React.ReactNode; columns?: number }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   return (
     <AdsContext.Provider value={NO_ADS}>
@@ -43,7 +44,7 @@ function Gallery({ children }: { children: React.ReactNode }) {
           <div ref={scrollRef} style={{ height: 600, width: 700, overflowY: 'auto' }}>
             <MasonryProvider
               columnWidth={COLUMN_WIDTH}
-              maxColumnCount={COLUMNS}
+              maxColumnCount={columns}
               gap={16}
               style={{ width: 700 }}
             >
@@ -133,6 +134,41 @@ describe('MasonryColumnsVirtual (the posts feed, profile image tabs)', () => {
     renderColumns();
     await vi.waitFor(() => expect(cellsByPriority().rest.length).toBeGreaterThan(0));
     expect(columns()).toHaveLength(COLUMNS);
+    expect(cellsByPriority().priority).toEqual([]);
+  });
+});
+
+describe('MasonryGrid (search results)', () => {
+  function renderGrid(columns: number, firstRowPriority?: boolean) {
+    renderWithProviders(
+      <Gallery columns={columns}>
+        <MasonryGrid
+          data={items}
+          render={Cell}
+          itemId={(item) => item.id}
+          firstRowPriority={firstRowPriority}
+        />
+      </Gallery>
+    );
+  }
+
+  // Two column counts, so a first row of a fixed size cannot pass for both.
+  test.each([
+    [2, [0, 1]],
+    [3, [0, 1, 2]],
+  ])('opted in at %i columns: marks exactly the first row', async (columns, firstRow) => {
+    renderGrid(columns, true);
+    await vi.waitFor(() => expect(cellsByPriority().rest.length).toBeGreaterThan(0));
+    const { priority, rest } = cellsByPriority();
+    expect(priority).toEqual(firstRow);
+    expect(Math.min(...rest)).toBe(columns);
+  });
+
+  test('not opted in: marks nothing', async () => {
+    renderGrid(COLUMNS);
+    await vi.waitFor(() => expect(cellsByPriority().rest.length).toBeGreaterThan(0));
+    // Every cell rendered (the grid is not virtualized), none of them priority.
+    expect(cellsByPriority().rest).toEqual(items.map((item) => item.id));
     expect(cellsByPriority().priority).toEqual([]);
   });
 });

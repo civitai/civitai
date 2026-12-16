@@ -22,6 +22,11 @@ type Props<TData> = {
   itemId?: (data: TData) => string | number;
   empty?: React.ReactNode;
   withAds?: boolean;
+  /**
+   * Mark the first row `priority` (see `MasonryRenderItemProps`), as `MasonryGridVirtual` does.
+   * Opt-in: only a page whose first row is on screen at first paint should ask.
+   */
+  firstRowPriority?: boolean;
 };
 
 export function MasonryGrid<TData>({
@@ -30,6 +35,7 @@ export function MasonryGrid<TData>({
   itemId,
   empty = null,
   withAds,
+  firstRowPriority,
 }: Props<TData>) {
   const colorScheme = useComputedColorScheme('dark');
   const { columnCount, columnWidth, columnGap, rowGap, maxSingleColumnWidth } = useMasonryContext();
@@ -81,6 +87,8 @@ export function MasonryGrid<TData>({
             data={item.data}
             width={columnWidth}
             height={columnWidth}
+            // The first row is the grid's first `columnCount` cells, ads included.
+            priority={!!firstRowPriority && index < columnCount}
           />
         ) : (
           <AdUnitRenderable key={key}>

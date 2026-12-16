@@ -111,7 +111,7 @@ export function ReviewTopBar({
           <TextInput
             type="search"
             aria-label="Search the review queue"
-            placeholder="Search title, @creator, tag or item ID"
+            placeholder="Search name, description, tag, @creator or item ID"
             leftSection={<IconSearch size={16} />}
             value={search}
             onChange={(event) => onSearchChange(event.currentTarget.value)}

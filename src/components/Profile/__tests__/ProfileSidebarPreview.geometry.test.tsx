@@ -67,7 +67,7 @@ const user = {
   ],
 };
 
-async function renderBoth(sidebarColor: string | null = null) {
+async function renderBoth(sidebarColor: string | null = null, outlines?: boolean) {
   await renderAtViewport(
     <SignedOutSessionProvider>
       <ScriptedTrpcNetwork answer={(path) => (path === 'userProfile.get' ? user : undefined)}>
@@ -85,6 +85,7 @@ async function renderBoth(sidebarColor: string | null = null) {
                     background={art}
                     sidebarColor={sidebarColor}
                     width={PREVIEW_WIDTH}
+                    outlines={outlines}
                   />
                 </div>
               </ContainerProvider>
@@ -140,6 +141,21 @@ describe('ProfileSidebarPreview', () => {
     expect(artBox.top).toBeCloseTo(realArt.top * scale, 0);
     expect(artBox.width).toBeCloseTo(PREVIEW_WIDTH, 0);
     expect(artBox.height).toBeCloseTo(constants.profile.sidebarArtHeight * scale, 0);
+    // Customizers pass no `outlines`: they must not get the review stage's guide.
+    expect(preview.querySelector('[data-testid="sidebar-outline-art"]')).toBeNull();
+  });
+
+  test('outlines sit on the art box and the avatar, after a frame moves both down', async () => {
+    const { preview } = await renderBoth(null, true);
+    const artBox = within(preview, '[aria-hidden].pointer-events-none.overflow-hidden.absolute');
+    const avatar = within(preview, '.mantine-Avatar-root');
+    const artOutline = within(preview, '[data-testid="sidebar-outline-art"]');
+    const avatarOutline = within(preview, '[data-testid="sidebar-outline-avatar"]');
+    expect(artBox.top).toBeGreaterThan(0);
+    for (const side of ['top', 'left', 'width', 'height'] as const) {
+      expect(artOutline[side]).toBeCloseTo(artBox[side], 0);
+      expect(avatarOutline[side]).toBeCloseTo(avatar[side], 0);
+    }
   });
 
   test('takes the sidebar colour it is given, with ink that reads on it', async () => {

@@ -7,11 +7,12 @@ import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
 import { StorylinesFeed } from '~/components/Storyline/StorylinesFeed';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchProfileLayoutForSsr } from '~/server/utils/profile-layout-ssr';
 import { trpc } from '~/utils/trpc';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
-  resolver: async ({ ctx, features, ssg }) => {
+  resolver: async ({ ctx, features, ssg, session }) => {
     if (!features?.storylines) return { notFound: true };
 
     const username = ctx.query.username as string;
@@ -21,10 +22,7 @@ export const getServerSideProps = createServerSideProps({
         redirect: { destination: `/user/${username}`, permanent: true },
       };
 
-    await Promise.all([
-      ssg?.userProfile.get.prefetch({ username }),
-      ssg?.userProfile.overview.prefetch({ username }),
-    ]);
+    await prefetchProfileLayoutForSsr({ ssg, username, req: ctx.req, session, features });
   },
 });
 
