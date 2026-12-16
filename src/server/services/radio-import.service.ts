@@ -94,7 +94,6 @@ export const RADIO_STATION_GENRES: Record<string, SongGenre> = {
 /** A station made to try the radio out: its songs are not imported. */
 const SKIPPED_STATIONS = new Set(['test']);
 
-/** One row of the radio's export, only the fields the import reads. */
 /** The post image for an imported song: a server-staged file that carries no generation workflow. */
 export function radioSongImage<T extends { metadata?: object | null }>(
   audio: T,
@@ -110,6 +109,7 @@ export function radioSongImage<T extends { metadata?: object | null }>(
   };
 }
 
+/** One row of the radio's export, only the fields the import reads. */
 export const radioSongSchema = z.object({
   id: z.string().min(1),
   title: z.string().trim().min(1),
