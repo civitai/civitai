@@ -577,6 +577,61 @@ describe('an upload whose scan failed', () => {
     expect(scanFailedChip()).toBeUndefined();
   });
 
+  describe('whose file never reached storage', () => {
+    afterEach(() => {
+      cdn.refuses = false;
+    });
+    const uploadFailedChip = () =>
+      [...card().querySelectorAll('button')].find((b) => b.textContent === 'Upload failed');
+
+    test('shows a placeholder, not a broken image, and offers only the post', async () => {
+      cdn.refuses = true;
+      renderFailed({ scanReason: 'temporary' });
+      await vi.waitFor(() => expect(uploadFailedChip()).toBeDefined());
+
+      expect(card().querySelector('[data-testid="cdn-mock"]')).toBeNull();
+      expect(card().textContent).toContain("Upload didn't finish");
+
+      await act(async () => uploadFailedChip()!.click());
+
+      await vi.waitFor(() =>
+        expect(document.body.textContent).toContain("This upload didn't finish")
+      );
+      // It will never scan, so the popover doesn't promise it.
+      expect(document.body.textContent).not.toContain('until it scans');
+      const buttons = [...document.body.querySelectorAll('button')].map((b) => b.textContent);
+      expect(buttons).not.toContain('Rescan');
+      expect(document.body.querySelector('a[href="/posts/55/edit"]')?.textContent).toBe(
+        'Open post'
+      );
+    });
+
+    // Control. Kills: treating every failed upload as unfinished.
+    test('keeps the image and Rescan while the file loads', async () => {
+      renderFailed({ scanReason: 'temporary' });
+      await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
+
+      expect(card().querySelector('[data-testid="cdn-mock"]')).not.toBeNull();
+      await act(async () => scanFailedChip()!.click());
+      await vi.waitFor(() =>
+        expect([...document.body.querySelectorAll('button')].map((b) => b.textContent)).toContain(
+          'Rescan'
+        )
+      );
+    });
+
+    // Kills: hiding someone else's broken image behind the owner's placeholder.
+    test("leaves another viewer's card as it was", async () => {
+      cdn.refuses = true;
+      renderFailed({ user: { id: 2, username: 'someone' } });
+      await vi.waitFor(() => expect(card()).not.toBeNull());
+      await act(async () => undefined);
+
+      expect(card().querySelector('[data-testid="cdn-mock"]')).not.toBeNull();
+      expect(card().textContent).not.toContain("Upload didn't finish");
+    });
+  });
+
   test('says nothing to anyone else', async () => {
     renderFailed({ scanFailure: 'permanent', user: { id: 2, username: 'someone' } });
     await vi.waitFor(() => expect(card()).not.toBeNull());

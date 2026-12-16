@@ -2,7 +2,13 @@ import dynamic from 'next/dynamic';
 import { imageStatsToReactionMetrics } from '~/components/Reaction/image-reaction-metrics';
 import { Alert, Anchor, Badge, Loader, Text, ThemeIcon } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
-import { IconAlertTriangle, IconBrush, IconClock2, IconInfoCircle } from '@tabler/icons-react';
+import {
+  IconAlertTriangle,
+  IconBrush,
+  IconClock2,
+  IconInfoCircle,
+  IconPhotoOff,
+} from '@tabler/icons-react';
 import { useCallback, useMemo, memo } from 'react';
 import cardClasses from '~/components/Cards/Cards.module.css';
 import HoverActionButton from '~/components/Cards/components/HoverActionButton';
@@ -120,11 +126,17 @@ function ImagesCardContent({
     image.ingestion === ImageIngestionStatus.Rescan;
   const isScanned = image.ingestion === ImageIngestionStatus.Scanned;
   const isModerator = currentUser?.isModerator;
+  const ownScanFailure = isOwnScanFailure(image, currentUser?.id);
   const {
     src: retractedSrc,
+    cdnFailed,
     onCdnError,
     mediaRef,
-  } = useRetractedMedia(image, features.modRetractedMedia ? currentUser : null);
+  } = useRetractedMedia(image, features.modRetractedMedia ? currentUser : null, {
+    watchCdn: ownScanFailure,
+  });
+  // The owner's failed upload whose file the CDN doesn't have: it never reached storage.
+  const uploadMissing = ownScanFailure && cdnFailed;
 
   const tags = useMemo(() => {
     if (!image.tags) return undefined;
@@ -191,7 +203,14 @@ function ImagesCardContent({
                   })}
                   className="absolute inset-0"
                 >
-                  {safe && retractedSrc ? (
+                  {safe && uploadMissing ? (
+                    <div className="text-dimmed flex size-full flex-col items-center justify-center gap-2 bg-gray-1 dark:bg-dark-6">
+                      <IconPhotoOff size={32} stroke={1.5} />
+                      <Text size="sm" c="dimmed">
+                        Upload didn&apos;t finish
+                      </Text>
+                    </div>
+                  ) : safe && retractedSrc ? (
                     <RetractedMedia
                       src={retractedSrc}
                       type={image.type}
@@ -244,7 +263,7 @@ function ImagesCardContent({
                   )}
                   {/* This row's chips take the Hat Turf badge's 24px so they read as one line. */}
                   <ImageGuard2.BlurToggle radius="xl" h={24} style={{ pointerEvents: 'auto' }} />
-                  {isOwnScanFailure(image, currentUser?.id) && <ScanFailedBadge image={data} />}
+                  {ownScanFailure && <ScanFailedBadge image={data} uploadMissing={uploadMissing} />}
                   {safe && storyline && (
                     <StorylinePill
                       title={storyline.title}

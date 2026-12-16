@@ -18,7 +18,14 @@ export const SCAN_FAILED_COPY: Record<ScanFailureKind, string> = {
 };
 
 /** What the owner is told about why the scan failed, and whether the same file will fail again. */
-const SCAN_REASON_COPY: Record<ScanFailureReason, { title: string; body: string; tip?: string }> = {
+const SCAN_REASON_COPY: Record<
+  ScanFailureReason | 'upload-missing',
+  { title: string; body: string; tip?: string }
+> = {
+  'upload-missing': {
+    title: "This upload didn't finish",
+    body: 'The file never reached our servers, so there is nothing to scan. Delete it from its post and upload it again.',
+  },
   unreadable: {
     title: "We couldn't read this file",
     body: "It may be damaged, or saved in a format our scanner doesn't support.",
@@ -61,9 +68,12 @@ export const isOwnScanFailure = (image: ScanFailedImage, viewerId: number | unde
 /** The card's failed-scan chip: one pill, sized like the card's other status chips, whose popover says why and offers the fixes. */
 export function ScanFailedBadge({
   image,
+  uploadMissing = false,
   className,
 }: {
   image: ScanFailedImage;
+  /** The card found no file behind the upload, so there is nothing to rescan. */
+  uploadMissing?: boolean;
   className?: string;
 }) {
   const queryClient = useQueryClient();
@@ -76,7 +86,8 @@ export function ScanFailedBadge({
       queryClient.setQueriesData({ queryKey: getQueryKey(trpc.image.getInfinite) }, mark);
     },
   });
-  const copy = SCAN_REASON_COPY[image.scanReason ?? 'unknown'];
+  const reason = uploadMissing ? 'upload-missing' : image.scanReason ?? 'unknown';
+  const copy = SCAN_REASON_COPY[reason];
   // A refusal (not rescannable, or out of rescans for today) will not change on a retry.
   const refused = (rescan.error?.data?.httpStatus ?? 500) < 500;
 
@@ -99,7 +110,7 @@ export function ScanFailedBadge({
             e.stopPropagation();
           }}
         >
-          Scan failed
+          {uploadMissing ? 'Upload failed' : 'Scan failed'}
         </Badge>
       </Popover.Target>
       <Popover.Dropdown onClick={(e) => e.stopPropagation()}>
@@ -113,12 +124,14 @@ export function ScanFailedBadge({
               {copy.tip}
             </Text>
           )}
-          <Text size="xs" c="dimmed">
-            Only you can see it until it scans.
-          </Text>
+          {reason !== 'upload-missing' && (
+            <Text size="xs" c="dimmed">
+              Only you can see it until it scans.
+            </Text>
+          )}
           <Group gap="xs" grow>
-            {/* Its copy says a rescan won't help: the scan already had its extra attempt. */}
-            {image.scanReason !== 'stalled' && (
+            {/* A stalled scan already had its extra attempt; a missing file has nothing to scan. */}
+            {reason !== 'stalled' && reason !== 'upload-missing' && (
               <Button
                 size="compact-sm"
                 loading={rescan.isPending}
