@@ -8,10 +8,7 @@ type Reward = Parameters<typeof CosmeticSample>[0]['cosmetic'];
 
 // Fits a badge or a nameplate's text to the slot height.
 const FIT = '[&>div]:!w-auto [&_img]:w-auto [&_img]:object-contain';
-// A background is a wide banner: it fills the slot's full height and takes its own width, so a
-// square slot neither crops it to a square nor pads it with the slot's dark backing. In a chip on a
-// phone it is shorter, since at full height it squeezes the goal bar beside it; a row stacks it
-// above its text instead (`isBannerReward`).
+// A background is a wide banner: full slot height at its own width, with no padding or backing.
 const BANNER =
   '!w-fit !bg-transparent !px-0 [&_div]:!h-full [&_div]:!w-auto [&_img]:!h-full [&_img]:!max-h-none [&_img]:!w-auto';
 // Per slot: a 3:1 width held before the image loads so what sits beside it doesn't jump when it

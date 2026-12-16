@@ -171,7 +171,6 @@ function MilestoneRow({
       className={clsx(
         styles.tile,
         'flex items-center gap-4 rounded-xl px-4 py-2.5',
-        // A banner beside the text truncates the title on a phone, so it goes above.
         isBannerReward(m.cosmetic as never) &&
           'max-sm:flex-col max-sm:items-start max-sm:gap-2 max-sm:[&>*]:max-w-full'
       )}

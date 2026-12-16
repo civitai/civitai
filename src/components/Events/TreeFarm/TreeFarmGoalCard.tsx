@@ -27,7 +27,6 @@ export function TreeFarmGoalCard({ goal, className }: { goal: TreeFarmGoal; clas
         className
       )}
     >
-      {/* On a phone a banner beside the text squeezes it to a word a line, so it goes above. */}
       <div
         className={clsx(
           'flex items-center gap-4',

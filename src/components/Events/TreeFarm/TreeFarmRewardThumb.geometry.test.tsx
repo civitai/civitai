@@ -41,10 +41,7 @@ describe('a content-decoration reward thumbnail', () => {
   });
 });
 
-/**
- * The Snowy Farm background is a 3:1 banner. Fitted like a badge it sat small in a gray-padded
- * box on the event page and was cropped to a square in the home header's 36px slot.
- */
+/** A 3:1 background banner fills its slot at its own aspect ratio, uncropped and unpadded. */
 describe('a background reward thumbnail', () => {
   const ROW = 'h-16 min-w-16 max-w-[200px] rounded-lg bg-black/55 px-2';
   const CHIP = 'size-9 rounded-lg bg-black/55';
@@ -58,9 +55,6 @@ describe('a background reward thumbnail', () => {
   }
 
   test.each([
-    // The callers' slot sizing and backing: TreeFarmGoalCard (row) and the home header's SlimGoal (chip).
-    // A row stacks the banner above its text on a phone, so it keeps full height; a chip sits
-    // beside the goal bar, so it is shorter there.
     ['row', 'desktop', ROW, '[&_img]:max-h-14', 64],
     ['row', 'phone', ROW, '[&_img]:max-h-14', 64],
     ['chip', 'desktop', CHIP, '[&_img]:max-h-8', 36],
