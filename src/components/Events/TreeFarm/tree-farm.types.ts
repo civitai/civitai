@@ -10,8 +10,9 @@ export const TREE_FARM_EVENT = 'treefarm2026';
 /**
  * `event.getAccess`'s input for the Tree Farm. The home page's server prefetch and
  * `useTreeFarmAccess` both send this one object, so the prefetched answer is the one the hook reads.
+ * Frozen: it is shared across server requests.
  */
-export const TREE_FARM_ACCESS_INPUT = { event: TREE_FARM_EVENT };
+export const TREE_FARM_ACCESS_INPUT = Object.freeze({ event: TREE_FARM_EVENT });
 import { TREE_CAPACITY } from '~/shared/constants/treefarm2026.constants';
 import type { TreeOrnamentScale } from '~/shared/constants/treefarm2026.constants';
 

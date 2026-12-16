@@ -25,9 +25,11 @@ export function SupportUs({
           alt="Support Civitai creators"
           width={image.width}
           height={image.height}
-          // Not lazy: in place of a blocked ad it is often on screen at first paint, and the
-          // page's largest image.
-          priority
+          // Eager, not lazy: in place of a blocked ad it is often on screen at first paint, and the
+          // page's largest image. Not `priority`: it mounts only after client-side ad-block
+          // detection, in every ad slot, so a high fetch priority would compete with the page's real
+          // LCP image.
+          loading="eager"
           className="h-auto max-w-full"
         />
       </NextLink>
