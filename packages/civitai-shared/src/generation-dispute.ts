@@ -1,12 +1,22 @@
 import { isProhibitedBlockedReason } from './orchestrator-blocked-reason';
+import { ORCHESTRATOR_RETENTION_DAYS } from './orchestrator-retention';
 
 /**
  * Disputing a generation block from the generator, and the moderators' queue for it. Every policy
  * number and list lives here, so an answer from the product owner is a one-line change.
  */
 
-/** How long after a request was made it can still be disputed. Real retention is the orchestrator's. */
-export const GENERATION_DISPUTE_WINDOW_DAYS = 183;
+/** The policy's window: six months from the request (policy owner, December 2026). */
+const GENERATION_DISPUTE_POLICY_DAYS = 183;
+
+/**
+ * How long after a request was made it can still be disputed: the policy's six months, capped by how
+ * long the orchestrator keeps the request, since a dispute needs the request to rule on.
+ */
+export const GENERATION_DISPUTE_WINDOW_DAYS = Math.min(
+  GENERATION_DISPUTE_POLICY_DAYS,
+  ORCHESTRATOR_RETENTION_DAYS
+);
 
 /** How long a moderator's revocation of a user's disputes lasts. */
 export const GENERATION_DISPUTE_REVOKE_DAYS = 30;

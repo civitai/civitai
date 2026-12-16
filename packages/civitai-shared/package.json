@@ -33,6 +33,7 @@
     "./orchestrator-blocked-reason": "./src/orchestrator-blocked-reason.ts",
     "./orchestrator-nsfw-level": "./src/orchestrator-nsfw-level.ts",
     "./orchestrator-rating-block": "./src/orchestrator-rating-block.ts",
+    "./orchestrator-retention": "./src/orchestrator-retention.ts",
     "./generation-dispute": "./src/generation-dispute.ts",
     "./training-custom-model": "./src/training-custom-model.ts",
     "./training-options": "./src/training-options.ts",

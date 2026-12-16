@@ -53,9 +53,12 @@ describe('what a dispute may cover', () => {
 
 describe('the dispute window', () => {
   const now = new Date('2026-12-16T00:00:00Z');
-  it('is open for six months from the request, and closed after', () => {
-    expect(withinDisputeWindow('2026-07-01T00:00:00Z', now)).toBe(true);
-    expect(withinDisputeWindow('2026-06-01T00:00:00Z', now)).toBe(false);
+  // Six months by policy, capped by the orchestrator's 30-day retention (December 2026).
+  it('is open while the orchestrator still keeps the request, and closed after', () => {
+    expect(withinDisputeWindow('2026-11-17T00:00:00Z', now)).toBe(true); // 29 days
+    expect(withinDisputeWindow('2026-11-16T00:00:00Z', now)).toBe(true); // exactly 30
+    expect(withinDisputeWindow('2026-11-15T23:59:00Z', now)).toBe(false);
+    expect(withinDisputeWindow('2026-07-01T00:00:00Z', now)).toBe(false);
     expect(withinDisputeWindow('not a date', now)).toBe(false);
   });
 });

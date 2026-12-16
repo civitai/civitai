@@ -24,8 +24,8 @@ reason.
   unlocked, or still blocked with the reason (green-paid outputs above the green limit stay blocked);
 - an overturned dispute credits back the Buzz, and the user receives the outcome with a reason, upheld
   or overturned;
-- the dispute path stays open at least 6 months after a block (this needs the orchestrator to keep
-  requests that long; see Retention).
+- the dispute path stays open for as long as the request exists: the policy's 6 months, capped by the
+  orchestrator's 30-day retention, so 30 days today.
 
 The project lead checks (b); the moderation lead checks (c).
 
@@ -36,7 +36,8 @@ The work splits into three slices:
   per day, and a moderator can revoke it.
 - **(c) Dispute queue and re-rating.** A moderator clears a dispute, and the user sees the output
   unlocked, or still blocked with the reason. An overturned dispute refunds the Buzz and tells the user
-  why. The dispute path stays open for at least 6 months after a block.
+  why. The dispute path stays open for the policy's 6 months, capped by the orchestrator's 30-day
+  retention.
 
 ## Defaults
 
@@ -50,7 +51,7 @@ green-paid rule and the 6-month window (capped by orchestrator retention) as wri
 | What can be disputed    | An allow-list of rating-driven blocks: `MatureContent`, `NsfwLevel`/`NSFWLevel`, `siteRestricted`, `canUpgrade`, `nsfwCapped`, `privateGen`. Anything else is not (child-safety, `tos`, `membershipRequired`, `pendingRating`, any new code), and a request with ANY child-safety block cannot be disputed at all | `DISPUTABLE_BLOCKED_REASONS` and `isDisputableRequest` in `packages/civitai-shared/src/generation-dispute.ts`                                                                                                 |
 | One dispute per request | Ever (moderation's recommendation)                                                                                                                                                                                                                                                                                | the unique index on `GenerationDispute.workflowId`                                                                                                                                                            |
 | Refund cap              | Off. Moderation recommends 5,000 Buzz per refund; when the policy owner decides, setting the constant turns it on, and an overturn above it by a moderator without the large-refund permission is refused (the dispute stays Pending for one who has it), never closed without its refund                         | `GENERATION_DISPUTE_REFUND_CAP_BUZZ` in `packages/civitai-shared/src/generation-dispute.ts` (null = off)                                                                                                      |
-| Dispute window          | 6 months from the request's creation                                                                                                                                                                                                                                                                              | `GENERATION_DISPUTE_WINDOW_DAYS` in the same file                                                                                                                                                             |
+| Dispute window          | 6 months by policy, capped by the orchestrator's retention of 30 days (confirmed by the project lead), so 30 days from the request's creation                                                                                                                                                                     | `GENERATION_DISPUTE_WINDOW_DAYS` in the same file, from `ORCHESTRATOR_RETENTION_DAYS` in `packages/civitai-shared/src/orchestrator-retention.ts`                                                              |
 | Overturn refund         | The whole request, through the refund (a) built: each debit back to its own account, once; paid even when an output stays blocked under the green rule; none when the request cannot be refunded (nothing charged, fund-paid, part credited by the orchestrator), and the user is told                            | `refundWorkflow` (`apps/moderator/src/lib/server/workflow-refund.ts`)                                                                                                                                         |
 | Revoking                | A moderator turns a user's disputes off for 30 days                                                                                                                                                                                                                                                               | `GENERATION_DISPUTE_REVOKE_DAYS`, and the one predicate both apps read, `isGenerationDisputeRevoked(meta, now)`, in the shared file (the `participation-ban.ts` shape)                                        |
 | Green-paid outputs      | Re-rated R or above, they stay blocked, and the reason is shown                                                                                                                                                                                                                                                   | the orchestrator's own `MatureContent` rule; what the owner sees, by the one shared `ratingBlock` rule (see "Who decides")                                                                                    |
@@ -93,7 +94,7 @@ I also ran `git branch -a` and `gh pr list --search dispute`, and found no prior
 | Per-user atomic section                          | `withDistributedLock` (`src/server/utils/distributed-lock.ts:121`)                                                                                                                                                                                                                                                                                                                                                                                                  | Not needed in v5: the cap slot and the unique index guard filing                                                                 |
 | Outcome notification                             | `generation-restriction-upheld`/`-overturned` (`src/server/notifications/generation-mute.notifications.ts`)                                                                                                                                                                                                                                                                                                                                                         | Copy                                                                                                                             |
 | Copy an output before it expires                 | `preserveBlob` (`preserve-blob.ts:87`), used for generator evidence. It cannot copy a blocked output until item 1 exists                                                                                                                                                                                                                                                                                                                                            | Candidate for retention option (b)                                                                                               |
-| Retention                                        | The generator tells users creations are kept 30 days (`src/components/ImageGeneration/Queue.tsx:90`, UI copy, not the orchestrator's measured expiry)                                                                                                                                                                                                                                                                                                               | Conflicts with the 6-month window (open question 1)                                                                              |
+| Retention                                        | The orchestrator keeps a request and its outputs 30 days (confirmed by the project lead); the generator's "kept 30 days" copy (`src/components/ImageGeneration/Queue.tsx`) and the posted-output TTL now read the same constant                                                                                                                                                                                                                                     | `ORCHESTRATOR_RETENTION_DAYS` in `packages/civitai-shared/src/orchestrator-retention.ts`                                         |
 
 **Added in v5, for (b) and (c) on what (a) shipped.** Searches run (each across `src/`,
 `apps/moderator/src/` and `packages/`): `SubmitBlockedImagesForReviewButton`, `BlockedBlocks`,
@@ -189,14 +190,11 @@ The orchestrator owner adds items 1–3. Item 4 is a product decision they cost.
    picker calls it, behind its own switch.
 3. **`transactions` on the manager read.** Confirmed: the manager read returns each debit with its
    ledger transaction id, which (a)'s refund uses.
-4. **Retention.** The generator tells users requests are kept 30 days (not measured against the orchestrator's real expiry), but the dispute window is 6 months.
-   Keeping only already-disputed outputs would **narrow** (c)'s condition: a block nobody disputed in its
-   first 30 days could never be disputed. So the real choice is between (a) keeping every blocked output
-   (and its workflow record) for 6 months, and (b) copying an output when it is disputed, with
-   `preserveBlob` once item 1 lets it read blocked bytes, and the product owner narrowing the window to
-   match. See open question
-   1. Volume of blocked outputs per day by reason is **unmeasured**: ClickHouse and the replica were not
-      reachable while writing this. That number sets the cost of item 4, the cap, and queue depth.
+4. **Retention.** Answered: the orchestrator keeps requests and their outputs 30 days (the project
+   lead, December 2026). The dispute window is the policy's 6 months capped by it, so 30 days, and the
+   queue lists the soonest-expiring disputes first, each with when its request expires.
+5. **Volume.** Blocked outputs per day by reason are **unmeasured**: ClickHouse and the replica were
+   not reachable while writing this. That number sets the cap and the queue's depth.
 
 ## Slice (a): request view (read-only)
 
@@ -369,10 +367,10 @@ Mods Studio, each linking to the generator.
 **Permissions** (Mods Studio, held by nobody until ticked on `/admin`): the queue page grant,
 `generation.dispute.resolve`, `generation.dispute.revoke`, and (a)'s `generation.refund`.
 
-**Retention:** the window check is built (6 months from the request's creation). The generator tells users
-requests are kept 30 days, so the real window is the orchestrator's retention until its owner answers
-item 4;
-the Expired close covers a request that expires while its dispute waits.
+**Retention:** the window is 30 days from the request's creation (the policy's 6 months, capped by the
+orchestrator's 30-day retention). The generator offers no dispute past it; the Pending tab lists the
+soonest-expiring disputes first, each with "expires in …", and the Expired close covers a request that
+expires while its dispute waits.
 
 ## Acceptance checks (each can fail)
 
@@ -414,7 +412,7 @@ disputes.
 
 For the product owner:
 
-1. **Retention versus the 6-month window** (with the orchestrator owner, item 4).
+1. **Retention versus the 6-month window:** answered, 30 days (see item 4).
 2. **Refund amount.** Whole request (default) or the disputed outputs' share; paid when the output stays
    blocked under the green rule (default yes). Cost of the default: up to 3 whole-request refunds per
    user per day, each a moderator's decision, with no per-refund cap (the App Blocks refund caps one call
@@ -432,7 +430,7 @@ For the product owner:
 For the mod team: 8. the fixed lists of overturn and uphold reasons; 9. revocation length (default 30
 days) and whether the user is told (default: shown on the generator, no notification).
 
-For the orchestrator owner: 10. retention (item 4); 11. disputable blocked requests per day and their
+For the orchestrator owner: 10. retention: answered (30 days); 11. disputable blocked requests per day and their
 peak hour, if ClickHouse cannot say; 12. whether blue Buzz from a non-member sets
 `allowMatureContent: false` at charge time.
 
@@ -473,7 +471,7 @@ recorded refund; the re-read blob has the new rating; one notification exists. A
 `generation-workflow-refund` events fires when overturn refunds pass a daily Buzz total, set before the
 flag goes on.
 
-**Retention** is pending the orchestrator owner; the project's HQ tasks say so.
+**Retention** is answered: 30 days, so the dispute window is 30 days.
 
 **Removal:** the task to delete the flag and the generator's external form link is filed now, closing
 when the moderation lead has checked the goal on prod and the flag has been on for everyone for two

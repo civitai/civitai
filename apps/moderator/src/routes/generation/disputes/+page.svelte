@@ -8,7 +8,7 @@
   } from '$lib/components/triage/TriageFilterChips.svelte';
   import TriagePageHeader from '$lib/components/triage/TriagePageHeader.svelte';
   import TriageParamTabs from '$lib/components/triage/TriageParamTabs.svelte';
-  import { shortAge } from '$lib/format';
+  import { plural, shortAge } from '$lib/format';
   import { GENERATION_DISPUTE_PAGE_SIZE, generationDisputeUrl } from '$lib/generation-dispute';
   import { urlWith } from '$lib/url';
   import type { PageData } from './$types';
@@ -32,7 +32,13 @@
     toggle: true,
     compact: true,
   } satisfies ChipGroup);
-  const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  /** "3 days" / "5 hours" until the request leaves the orchestrator; null once it has. */
+  const expiresIn = (at: Date) => {
+    const ms = new Date(at).getTime() - Date.now();
+    if (ms <= 0) return null;
+    const hours = Math.floor(ms / 3_600_000);
+    return hours >= 48 ? plural(Math.floor(hours / 24), 'day') : plural(Math.max(1, hours), 'hour');
+  };
 </script>
 
 <div class="flex flex-col gap-4">
@@ -85,9 +91,14 @@
                 Overturn in progress{d.resolvingBy ? ` · ${d.resolvingBy}` : ''}
               </span>
             {/if}
-            {#if d.mayHaveExpired && (d.status === 'Pending' || d.status === 'Resolving')}
-              <span class="rounded bg-red-500/20 px-1.5 py-px text-[11px] text-red-200">
-                May have expired
+            {#if d.status === 'Pending' || d.status === 'Resolving'}
+              {@const left = expiresIn(d.expiresAt)}
+              <span
+                class="rounded px-1.5 py-px text-[11px] {left === null
+                  ? 'bg-red-500/20 text-red-200'
+                  : 'bg-amber-500/15 text-amber-200'}"
+              >
+                {left === null ? 'Request expired' : `expires in ${left}`}
               </span>
             {/if}
             {#if d.userNote}

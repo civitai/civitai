@@ -12,6 +12,7 @@ import {
 } from '@civitai/shared/generation-dispute';
 import { orchestratorNsfwSeverity } from '@civitai/shared/orchestrator-nsfw-level';
 import { withheldByRating } from '@civitai/shared/orchestrator-rating-block';
+import { orchestratorExpiresAt } from '@civitai/shared/orchestrator-retention';
 import { resolutionReasonLabel } from '@civitai/shared/resolution-reasons';
 import { BLOB_ACTIONS, isRerateLevel } from '$lib/blob-actions';
 import { WORKFLOW_REFUND } from '$lib/workflow-refund';
@@ -45,8 +46,11 @@ export type GenerationDisputeTab = (typeof GENERATION_DISPUTE_TABS)[number];
 const tabStatuses = (tab: GenerationDisputeTab): GenerationDisputeStatus[] =>
   tab === 'Pending' ? ['Pending', 'Resolving'] : [tab];
 
-/** A request older than this may have left the orchestrator: the list says so, never asks it. */
-const MAY_HAVE_EXPIRED_DAYS = 25;
+/**
+ * A request's submit time is in its id (`<owner>-<yyyyMMddHHmmss…>`), so its second part sorts in
+ * time order: the queue lists the soonest to leave the orchestrator first, without asking it.
+ */
+const requestSubmittedSql = sql<string>`split_part(d."workflowId", '-', 2)`;
 
 export type GenerationDisputeRow = {
   id: number;
@@ -67,8 +71,8 @@ export type GenerationDisputeRow = {
   internalNote: string | null;
   refunded: GenerationDisputeRefund | null;
   refundNote: string | null;
-  /** The request is old enough that the orchestrator may no longer have it. */
-  mayHaveExpired: boolean;
+  /** When the orchestrator lets the request go (its retention from submit): after it, no ruling. */
+  expiresAt: Date;
 };
 
 const rowSelect = [
@@ -119,7 +123,6 @@ async function hydrate(rows: RawRow[]): Promise<GenerationDisputeRow[]> {
     rows.flatMap((r) => [r.userId, r.resolvingById ?? 0, r.resolvedById ?? 0]).filter(Boolean)
   );
   const name = (id: number | null) => (id ? names.get(id)?.username ?? `#${id}` : null);
-  const cutoff = Date.now() - MAY_HAVE_EXPIRED_DAYS * 86_400_000;
   return rows.map((r) => ({
     id: r.id,
     userId: r.userId,
@@ -138,7 +141,7 @@ async function hydrate(rows: RawRow[]): Promise<GenerationDisputeRow[]> {
     internalNote: r.internalNote,
     refunded: (r.refunded as GenerationDisputeRefund | null) ?? null,
     refundNote: r.refundNote,
-    mayHaveExpired: requestMadeAt(r).getTime() < cutoff,
+    expiresAt: orchestratorExpiresAt(requestMadeAt(r)),
   }));
 }
 
@@ -176,7 +179,8 @@ export async function listGenerationDisputes(filters: GenerationDisputeFilters) 
   const [rows, total, counts] = await Promise.all([
     base()
       .select(rowSelect)
-      .orderBy(pending ? 'd.createdAt' : 'd.resolvedAt', pending ? 'asc' : 'desc')
+      // Pending: soonest-expiring first, so a ruling lands before the outputs are gone.
+      .orderBy(pending ? requestSubmittedSql : sql`d."resolvedAt"`, pending ? 'asc' : 'desc')
       .orderBy('d.id', pending ? 'asc' : 'desc')
       .limit(GENERATION_DISPUTE_PAGE_SIZE + 1)
       .offset((page - 1) * GENERATION_DISPUTE_PAGE_SIZE)

@@ -1,5 +1,5 @@
 import { Badge, Button, Text } from '@mantine/core';
-import { disputableOutputs } from '@civitai/shared/generation-dispute';
+import { disputableOutputs, withinDisputeWindow } from '@civitai/shared/generation-dispute';
 import { openGenerationDisputeModal } from '~/components/Dialog/triggers/generation-dispute';
 import type { GenerationDisputes } from '~/components/GenerationDispute/useGenerationDisputes';
 import { formatDate } from '~/utils/date-helpers';
@@ -14,10 +14,12 @@ export type DisputeOffer =
   | { kind: 'none' };
 
 export function disputeOffer(
-  request: { id: string; blockedReasons: string[] },
+  request: { id: string; createdAt: Date | string; blockedReasons: string[] },
   disputes: GenerationDisputes
 ): DisputeOffer {
   if (disputes.byWorkflow.has(request.id)) return { kind: 'none' };
+  // Past the window the request is about to leave the orchestrator: nothing left to rule on.
+  if (!withinDisputeWindow(request.createdAt)) return { kind: 'none' };
   // The server's rule, on the reasons the generator shows: a child-safety block offers nothing at all.
   const covered = disputableOutputs(
     request.blockedReasons.map((blockedReason, i) => ({ id: String(i), blockedReason }))
@@ -66,6 +68,7 @@ export function GenerationDisputePanel({
 }: {
   request: {
     id: string;
+    createdAt: Date | string;
     blockedCount: number;
     blockedReasons: string[];
     transactions: { accountType?: string | null; type?: string }[];

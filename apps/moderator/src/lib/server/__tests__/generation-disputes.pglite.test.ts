@@ -39,6 +39,7 @@ const { actions } = await import('../../../routes/generation/disputes/[id]/+page
 const { BLOB_ACTIONS } = await import('$lib/blob-actions');
 const { WORKFLOW_REFUND } = await import('$lib/workflow-refund');
 const { isGenerationDisputeRevoked } = await import('@civitai/shared/generation-dispute');
+const { listGenerationDisputes } = await import('../generation-disputes.service');
 
 const MIGRATION = join(
   process.cwd(),
@@ -587,5 +588,26 @@ describe('upholding, expiring and revoking', () => {
     expect(
       await act('revoke', { reason: 'x' }, { 'generation.dispute.resolve': true })
     ).toMatchObject({ status: 403 });
+  });
+});
+
+describe('the pending queue', () => {
+  it('lists the soonest-expiring request first, each with when its request expires', async () => {
+    // Filed later, but on an older request: it leaves the orchestrator first.
+    await db.query(
+      `INSERT INTO "GenerationDispute" (id, "userId", "workflowId", outputs, "createdAt")
+       VALUES (2, $1, $2, '[]', now())`,
+      [OWNER, `${OWNER}-20261130090000000-zzzz`]
+    );
+    const { items } = await listGenerationDisputes({
+      tab: 'Pending',
+      q: '',
+      waiting: false,
+      page: 1,
+    });
+    expect(items.map((d) => d.id)).toEqual([2, 1]);
+    // Retention runs from the request's submit time in its id, not from the filing.
+    expect(items[0].expiresAt.toISOString()).toBe('2026-12-30T09:00:00.000Z');
+    expect(items[1].expiresAt.toISOString()).toBe('2027-01-05T18:30:12.000Z');
   });
 });

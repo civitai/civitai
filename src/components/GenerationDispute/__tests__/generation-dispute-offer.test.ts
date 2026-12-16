@@ -11,7 +11,11 @@ const disputes = (over: Partial<GenerationDisputes> = {}): GenerationDisputes =>
   limit: { limit: 3, remaining: 2, nextAt: null },
   ...over,
 });
-const req = (blockedReasons: string[], id = 'w1') => ({ id, blockedReasons });
+const req = (blockedReasons: string[], id = 'w1', createdAt: Date | string = new Date()) => ({
+  id,
+  blockedReasons,
+  createdAt,
+});
 
 describe('the dispute state read', () => {
   it('asks only about requests with a blocked output, and nothing with the flag off', () => {
@@ -59,6 +63,19 @@ describe('what a blocked request offers', () => {
     expect(capped).toMatchObject({
       kind: 'disabled',
       why: expect.stringMatching(/all 3 disputes/),
+    });
+  });
+});
+
+describe('the dispute window in the generator', () => {
+  const DAY = 86_400_000;
+  it('offers a dispute up to the retention window, and nothing past it', () => {
+    const at = (days: number) => new Date(Date.now() - days * DAY);
+    expect(disputeOffer(req(['MatureContent'], 'w1', at(29.9)), disputes())).toMatchObject({
+      kind: 'dispute',
+    });
+    expect(disputeOffer(req(['MatureContent'], 'w1', at(30.1)), disputes())).toEqual({
+      kind: 'none',
     });
   });
 });
