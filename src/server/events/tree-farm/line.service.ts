@@ -176,14 +176,15 @@ async function submitTrees(now: Date) {
 }
 
 /**
- * Why collect failed a draft whose image did not pass. A scan that never finished or errored is the
- * scanner's failure, not a rating: no `gate` prefix, so it counts toward the breaker and a scanner
- * outage still pauses.
+ * Why collect failed a draft whose image did not pass. A scan that never finished, errored or found
+ * no file is an infrastructure failure, not a rating: no `gate` prefix, so it counts toward the
+ * breaker and an outage still pauses.
  */
 export function collectFailReason(image: { ingestion: string; nsfwLevel: number } | undefined) {
   if (!image) return 'no image';
   if (image.ingestion === 'Pending') return 'scan stale';
   if (image.ingestion === 'Error') return 'scan error';
+  if (image.ingestion === 'NotFound') return 'scan not found';
   return `gate: ${image.ingestion}/${image.nsfwLevel}`;
 }
 

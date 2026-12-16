@@ -76,6 +76,16 @@ describe('the generation breaker', () => {
     expect(breakerSet()).toBe(true);
   });
 
+  it('counts images missing from storage, an infrastructure fault', async () => {
+    await failMany(5, collectFailReason({ ingestion: 'NotFound', nsfwLevel: 0 }));
+    expect(breakerSet()).toBe(true);
+  });
+
+  it('does not count a blocked image', async () => {
+    await failMany(5, collectFailReason({ ingestion: 'Blocked', nsfwLevel: 0 }));
+    expect(breakerSet()).toBe(false);
+  });
+
   it('does not count a scanned image collect fails for its rating', async () => {
     await failMany(5, collectFailReason({ ingestion: 'Scanned', nsfwLevel: 2 }));
     expect(breakerSet()).toBe(false);
