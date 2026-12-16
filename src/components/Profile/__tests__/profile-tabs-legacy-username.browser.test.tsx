@@ -42,6 +42,10 @@ vi.mock('~/server/utils/server-side-helpers', () => ({
 vi.mock('~/server/services/user-banned-at.service', () => ({
   getUserBannedAtByUsername: async () => null,
 }));
+// Server-only: its import chain reaches ~/env/server, which throws in the browser.
+vi.mock('~/server/utils/profile-layout-ssr', () => ({
+  prefetchProfileLayoutForSsr: async () => undefined,
+}));
 vi.mock('~/components/Profile/ProfileLayout2', () => ({ UserProfileLayout: undefined }));
 vi.mock('~/components/Post/Infinite/PostsInfinite', () => ({
   default: (props: { filters: Record<string, unknown> }) => {
