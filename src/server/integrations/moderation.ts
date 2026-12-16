@@ -6,7 +6,10 @@ import { withFetchTimeout } from '~/server/utils/fetch-timeout';
 import { logToAxiom } from '~/server/logging/client';
 import { probeModerationCacheRepeat } from '~/server/integrations/moderation-cache-probe';
 import { probeShadowModel } from '~/server/integrations/moderation-shadow-probe';
-import { deriveModerationVerdict } from '~/server/integrations/moderation-verdict-policy';
+import {
+  deriveModerationVerdict,
+  type RawClassifierResult,
+} from '~/server/integrations/moderation-verdict-policy';
 import {
   type ModerationVerdict,
   policyDigest,
@@ -177,7 +180,7 @@ async function moderatePrompt(
         // body that stalls past the first attempt's half is a timeout of that attempt like any other.
         const readOk = async (r: Response) => (r.ok ? await r.json() : undefined);
         let res: Response;
-        let payload: { results: unknown[] } | undefined;
+        let payload: { results: RawClassifierResult[] } | undefined;
         try {
           res = await send(firstAttempt);
           payload = await readOk(res);
