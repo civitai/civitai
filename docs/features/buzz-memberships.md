@@ -296,7 +296,7 @@ cache, the Civitai-user cache, and the creator-membership-validity cache.
   segmented control put a second currency on a page that's about the cash plans.
 - `/pricing/buzz` — the Buzz catalog: the shared `BuzzMembershipCallout` plus the same three
   `PlanCard`s `/pricing` uses. The card **is** the checkout — its "Get X with Buzz" button
-  runs `purchaseWithBuzz` directly, since there's nothing to configure past the tier.
+  opens a confirm, and Confirm runs `purchaseWithBuzz`; there's nothing to configure past the tier.
 - `YellowMembershipUnavailable` (civitai.red `/pricing`) — third callout box alongside "Buy
   Buzz" and "Green Membership", linking to `/pricing/buzz`.
 - `BuzzMembershipCallout` — the one description of what these are and aren't, shared by

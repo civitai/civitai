@@ -28,9 +28,14 @@ const product = {
 
 /** Every purchaseWithBuzz input the card sent, in order. */
 let sent: unknown[];
+/** Whether the network has answered the balance query, which the button's click guard reads. */
+let balanceAnswered: boolean;
 
 function answer(path: string, input: unknown) {
-  if (path === 'buzz.getBuzzAccount') return { yellow: 100_000, green: 100_000, blue: 0, red: 0 };
+  if (path === 'buzz.getBuzzAccount') {
+    balanceAnswered = true;
+    return { yellow: 100_000, green: 100_000, blue: 0, red: 0 };
+  }
   if (path === 'user.getUsageLimitTiers') return [];
   if (path === 'subscriptions.purchaseWithBuzz') {
     sent.push(input);
@@ -69,15 +74,17 @@ function renderCard() {
 
 async function clickBuy() {
   const button = page.getByRole('button', { name: /Get Gold with Buzz/ });
-  // The balance loads after mount; the button ignores clicks until it has.
+  // The button ignores clicks until the balance has loaded, and is disabled until then.
+  await vi.waitFor(() => expect(balanceAnswered).toBe(true));
   await expect.element(button).toBeEnabled();
-  await new Promise((r) => setTimeout(r, 50));
   await userEvent.click(button);
 }
 
+// docs/features/buzz-memberships.md → Rules: a Buzz membership is confirmed before the charge.
 describe('PlanCard: Buzz membership purchase', () => {
   beforeEach(() => {
     sent = [];
+    balanceAnswered = false;
   });
   afterEach(() => {
     dialogStore.closeAll();
