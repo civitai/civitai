@@ -3,9 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 /**
- * The external prompt check sends the same request once more when the provider answers 5xx or the
- * first attempt runs out its half of the timeout budget, never past that budget, and fails closed
- * (throws) when the resend fails too. Nothing else is retried, and nothing is retried twice.
+ * The external prompt check sends the same request once more when the provider answers 5xx, and
+ * resends up to EXTERNAL_MODERATION_RETRIES times when an attempt runs past its own mark, never past
+ * the one timeout budget, and fails closed (throws) when the last attempt fails too.
  */
 
 const env = vi.hoisted(() => ({
@@ -13,6 +13,8 @@ const env = vi.hoisted(() => ({
   EXTERNAL_MODERATION_TOKEN: 'tok' as string,
   EXTERNAL_MODERATION_THRESHOLD: 0.5,
   EXTERNAL_MODERATION_TIMEOUT_MS: 5000,
+  EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS: 2000,
+  EXTERNAL_MODERATION_RETRIES: 1,
   EXTERNAL_MODERATION_CATEGORIES: undefined as Record<string, string> | undefined,
 }));
 vi.mock('~/env/server', () => ({ env }));
@@ -91,6 +93,8 @@ afterEach(() => {
   loggingMock.logToAxiom.mockClear();
   promClient.register.resetMetrics();
   env.EXTERNAL_MODERATION_TIMEOUT_MS = 5000;
+  env.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS = 2000;
+  env.EXTERNAL_MODERATION_RETRIES = 1;
 });
 
 describe('external prompt check on a provider 5xx', () => {
@@ -157,6 +161,7 @@ describe('external prompt check on a provider 5xx', () => {
 describe('external prompt check when the first attempt times out', () => {
   it('sends the same request once more and returns its verdict', async () => {
     env.EXTERNAL_MODERATION_TIMEOUT_MS = 200;
+    env.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS = 100;
     const fetchMock = stubFetch(hang, ok(true));
 
     await expect(extModeration.moderatePrompt('a cat')).resolves.toMatchObject({ flagged: true });
@@ -170,6 +175,7 @@ describe('external prompt check when the first attempt times out', () => {
 
   it('fails closed with the timeout, inside the one budget, when the resend times out too', async () => {
     env.EXTERNAL_MODERATION_TIMEOUT_MS = 1000;
+    env.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS = 500;
     const fetchMock = stubFetch(hang, hang);
     const started = performance.now();
 
@@ -186,6 +192,7 @@ describe('external prompt check when the first attempt times out', () => {
 
   it("resends when the first answer's body stalls past the first attempt", async () => {
     env.EXTERNAL_MODERATION_TIMEOUT_MS = 200;
+    env.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS = 100;
     const stalledBody = (_url: string, opts: RequestInit) => ({
       ok: true,
       status: 200,
@@ -199,6 +206,7 @@ describe('external prompt check when the first attempt times out', () => {
 
   it('does not resend a second time when the resend answers 5xx', async () => {
     env.EXTERNAL_MODERATION_TIMEOUT_MS = 200;
+    env.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS = 100;
     const fetchMock = stubFetch(hang, failed(503), ok(false));
 
     await expect(extModeration.moderatePrompt('a cat')).rejects.toThrow(/503/);
@@ -207,6 +215,7 @@ describe('external prompt check when the first attempt times out', () => {
 
   it('records one ok duration observation for a call that was ok after the resend', async () => {
     env.EXTERNAL_MODERATION_TIMEOUT_MS = 200;
+    env.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS = 100;
     stubFetch(hang, ok(false));
     const before = await observations('ok');
 
@@ -214,6 +223,91 @@ describe('external prompt check when the first attempt times out', () => {
 
     expect((await observations('ok')) - before).toBe(1);
     expect(await observations('timeout')).toBe(0);
+  });
+});
+
+describe('external prompt check attempt knobs', () => {
+  it('cuts a stalled attempt at its own mark and uses the resend verdict', async () => {
+    env.EXTERNAL_MODERATION_TIMEOUT_MS = 2000;
+    env.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS = 150;
+    const fetchMock = stubFetch(hang, ok(true));
+    const started = performance.now();
+
+    await expect(extModeration.moderatePrompt('a cat')).resolves.toMatchObject({ flagged: true });
+    // Cut at 150 ms, not at half the 2000 ms budget.
+    expect(performance.now() - started).toBeLessThan(700);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await observations('ok')).toBe(1);
+    expect(await observations('timeout')).toBe(0);
+    expect(await retryCount('timeout', 'ok')).toBe(1);
+  });
+
+  it('fails closed with the timeout at the shared deadline when every attempt stalls', async () => {
+    env.EXTERNAL_MODERATION_TIMEOUT_MS = 600;
+    env.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS = 150;
+    const fetchMock = stubFetch(hang, hang, ok(false));
+    const started = performance.now();
+
+    await expect(extModeration.moderatePrompt('a cat')).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // The last attempt runs to the 600 ms deadline, as a call with no resend would.
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(580);
+    expect(elapsed).toBeLessThan(900);
+    expect(await observations('timeout')).toBe(1);
+    expect(await retryCount('timeout', 'failed')).toBe(1);
+  });
+
+  it('resends up to EXTERNAL_MODERATION_RETRIES times, inside the one budget', async () => {
+    env.EXTERNAL_MODERATION_TIMEOUT_MS = 1000;
+    env.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS = 150;
+    env.EXTERNAL_MODERATION_RETRIES = 2;
+    const fetchMock = stubFetch(hang, hang, ok(true));
+
+    await expect(extModeration.moderatePrompt('a cat')).resolves.toMatchObject({ flagged: true });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(await observations()).toBe(1);
+    expect(await retryCount('timeout', 'ok')).toBe(1);
+  });
+
+  it('stops at the shared deadline even with resends left', async () => {
+    env.EXTERNAL_MODERATION_TIMEOUT_MS = 400;
+    env.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS = 300;
+    env.EXTERNAL_MODERATION_RETRIES = 2;
+    const fetchMock = stubFetch(hang, hang, hang);
+    const started = performance.now();
+
+    await expect(extModeration.moderatePrompt('a cat')).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(performance.now() - started).toBeLessThan(600);
+  });
+
+  it('with EXTERNAL_MODERATION_RETRIES=0, makes one attempt on the whole deadline', async () => {
+    env.EXTERNAL_MODERATION_TIMEOUT_MS = 400;
+    env.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS = 100;
+    env.EXTERNAL_MODERATION_RETRIES = 0;
+    const fetchMock = stubFetch(hang, ok(true));
+    const started = performance.now();
+
+    await expect(extModeration.moderatePrompt('a cat')).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Ran to the 400 ms deadline, not the 100 ms attempt mark.
+    expect(performance.now() - started).toBeGreaterThanOrEqual(380);
+    expect(retryLogs()).toEqual([]);
+  });
+
+  it('with EXTERNAL_MODERATION_RETRIES=0, still resends once on a 5xx', async () => {
+    env.EXTERNAL_MODERATION_RETRIES = 0;
+    const fetchMock = stubFetch(failed(503), ok(false));
+
+    await expect(extModeration.moderatePrompt('a cat')).resolves.toMatchObject({ flagged: false });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -171,26 +171,32 @@ async function moderatePrompt(
             }),
             signal,
           });
-        // The first attempt gets half the deadline, so a stalled request leaves room for one resend
-        // inside the same budget.
-        const firstAttempt =
-          withFetchTimeout(firstAttemptTimeoutMs(env.EXTERNAL_MODERATION_TIMEOUT_MS), deadline) ??
-          deadline;
+        // An attempt that may still be resent is cut at EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS, so a
+        // stalled request leaves room for a resend inside the same budget. The last attempt runs on
+        // whatever the shared deadline has left, so a call that times out every time ends exactly
+        // where it would with no resends.
+        const maxTimeoutResends = env.EXTERNAL_MODERATION_RETRIES;
+        const attemptSignal = (timeoutResends: number) =>
+          timeoutResends < maxTimeoutResends
+            ? withFetchTimeout(env.EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS, deadline) ?? deadline
+            : deadline;
         // A 2xx body is read inside the attempt, because its signal also governs the body read: a
-        // body that stalls past the first attempt's half is a timeout of that attempt like any other.
+        // body that stalls past its attempt's mark is a timeout of that attempt like any other.
         const readOk = async (r: Response) => (r.ok ? await r.json() : undefined);
         let res: Response;
         let payload: { results: RawClassifierResult[] } | undefined;
-        try {
-          res = await send(firstAttempt);
-          payload = await readOk(res);
-        } catch (e) {
-          // Only the first attempt's own timer earns a resend: not the shared deadline, a fetch
-          // failure, or any other error.
-          if (deadline.aborted || !firstAttempt.aborted || !isAbortDeadlineError(e)) throw e;
-          retried = 'timeout';
-          res = await send(deadline);
-          payload = await readOk(res);
+        for (let timeoutResends = 0; ; timeoutResends++) {
+          const attempt = attemptSignal(timeoutResends);
+          try {
+            res = await send(attempt);
+            payload = await readOk(res);
+            break;
+          } catch (e) {
+            // Only an attempt's own timer earns a resend: not the shared deadline (which the last
+            // attempt runs on), a fetch failure, or any other error.
+            if (deadline.aborted || !attempt.aborted || !isAbortDeadlineError(e)) throw e;
+            retried = 'timeout';
+          }
         }
         // A provider 5xx is usually transient; 4xx and fetch failures are not retried. At most one
         // resend per call, whichever reason earned it.
@@ -271,11 +277,6 @@ function logRetry(
     reason,
     outcome: result === 'ok' ? 'retried-ok' : 'retried-failed',
   });
-}
-
-/** The first attempt's share of the deadline; the resend gets whatever the deadline has left. */
-function firstAttemptTimeoutMs(deadlineMs: number) {
-  return Math.floor(deadlineMs / 2);
 }
 
 /**
