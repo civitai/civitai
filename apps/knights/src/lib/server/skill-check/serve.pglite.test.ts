@@ -543,6 +543,68 @@ describe('one judgment per image for the other votes', () => {
   });
 });
 
+describe('serving skill checks to Acolytes', () => {
+  const core = async (imageId: number) => {
+    await seedImage(pg, imageId);
+    await pg.query(
+      `INSERT INTO "KnightsReferenceImage" ("imageId","pool","answer","source","explanation") VALUES ($1,'trials','4','core','why')`,
+      [imageId]
+    );
+  };
+  const served = async (userId: number, modConfirmed = true) => {
+    const view = await getApprentice(db, userId, { skillCheckRate: 1, modConfirmed });
+    return view.kind === 'question' ? view.item : null;
+  };
+
+  it('with the inquisitor queue off, keeps the rate but serves agreement checks only', async () => {
+    await seedPlayer(pg, 1, 'Acolyte');
+    await core(1);
+    const mod = await skillCheck(10);
+    expect((await served(1, false))?.referenceId).not.toBe(mod);
+    const agreed = await agreementCheck(11);
+    expect((await served(1, false))?.referenceId).toBe(agreed);
+  });
+
+  it('never serves a skill check on an image the player voted on as a Knight', async () => {
+    await seedPlayer(pg, 1, 'Acolyte');
+    await core(1);
+    const agreed = await agreementCheck(10);
+    const mod = await skillCheck(11);
+    for (const imageId of [10, 11])
+      await pg.query(
+        `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight")
+         VALUES ($1,1,$2,$3,$1,'Knight','4',1)`,
+        [imageId, NOW, Q]
+      );
+    expect([agreed, mod]).not.toContain((await served(1))?.referenceId);
+  });
+
+  it(
+    'draws the level first, so a level with few checks keeps its share',
+    { timeout: 120_000 },
+    async () => {
+      // 10 checks at each of PG, PG-13 and R, one at each of X and XXX: drawn over the pool, X and XXX would come up
+      // 2 times in 32; drawn level first, 2 in 5.
+      let imageId = 100;
+      for (const level of ['1', '2', '4'])
+        for (let i = 0; i < 10; i++) await agreementCheck(imageId++, level);
+      for (const level of ['8', '16']) await skillCheck(imageId++, level);
+      let high = 0;
+      const players = 60;
+      for (let userId = 1; userId <= players; userId++) {
+        await seedPlayer(pg, userId, 'Acolyte');
+        const item = await served(userId);
+        const { rows } = await pg.query<{ answer: string }>(
+          `SELECT answer FROM "KnightsReferenceImage" WHERE id=$1`,
+          [item?.referenceId]
+        );
+        if (['8', '16'].includes(rows[0].answer)) high++;
+      }
+      expect(high / players).toBeGreaterThan(0.2);
+    }
+  );
+});
+
 describe('serving mod-confirmed checks to Acolytes', () => {
   const core = async (imageId: number) => {
     await seedImage(pg, imageId);

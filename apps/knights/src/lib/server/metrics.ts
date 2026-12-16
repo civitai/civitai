@@ -167,6 +167,10 @@ const smites = counter(
   'Smites issued by the game, by the source of the check that cost them (none: an Acolyte wrong-answer smite).',
   { source: CHECK_SOURCES }
 );
+const acolytePastCoreSkillAnswers = counter(
+  'knights_acolyte_past_core_skill_answers_total',
+  'Acolyte answers on skill checks that filled an image slot after core ran out.'
+);
 const smitesPardoned = counter(
   'knights_smites_pardoned_total',
   'Active hidden-check smites lifted because the skill check that cost them was retired as unreliable.'
@@ -259,6 +263,7 @@ export const metrics = {
       })
     ),
   smite: (source: string) => safely(() => smites.inc({ source: bounded(source, CHECK_SOURCES) })),
+  acolytePastCoreSkillAnswer: () => safely(() => acolytePastCoreSkillAnswers.inc()),
   smitesPardoned: (count: number) =>
     safely(() => {
       if (count > 0) smitesPardoned.inc(count);

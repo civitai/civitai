@@ -13,6 +13,8 @@ import { mirrorXp, type XpMirror } from '../progression/legacy-exp';
 import type { QuestionOption } from '../queue/queue.service';
 import { servableReferences } from '../reference';
 import { answeredImageServable, failClosed } from '../skill-check/eligible';
+import { bucketOrder, bucketRank } from '../hidden/buckets';
+import { votedOnImage } from '../judged-image';
 import { ACOLYTE_WRONG_ANSWER_SMITE, BASE_SMITE_SIZE, SMITES } from '../smites/config';
 import {
   activeSmiteCount,
@@ -43,8 +45,10 @@ export type ApprenticeDeps = {
   resetPlayer?: ResetDeps['resetPlayer'];
   /** Without it, smites are on. */
   settings?: () => ApprenticeSettings | Promise<ApprenticeSettings>;
-  /** Share of image slots that serve a mod-confirmed skill check; must match the `getApprentice` that served the item. */
+  /** Share of image slots that serve a skill check; must match the `getApprentice` that served the item. */
   skillCheckRate?: number;
+  /** The inquisitor queue is on: mod-confirmed skill checks are served too, not only agreement ones. Default on. */
+  modConfirmed?: boolean;
 };
 
 export type ItemKind = 'rating' | 'yesno';
@@ -64,7 +68,12 @@ export type ApprenticeItem = {
   height: number | null;
 };
 
-type NextItem = ApprenticeItem & { correctAnswer: string; imageId: number };
+type NextItem = ApprenticeItem & {
+  correctAnswer: string;
+  imageId: number;
+  /** A skill check filling an image slot once core ran out. */
+  pastCoreSkill?: boolean;
+};
 
 export type ApprenticeProgress = {
   /** Answers since the player's last career reset. */
@@ -195,11 +204,33 @@ async function ratingOptions(db: Executor): Promise<{ prompt: string; options: Q
   return { prompt: question.prompt, options: question.options as QuestionOption[] };
 }
 
-/**
- * `core` is the curated trials set; `harvested` is every other trials reference plus the promoted agreement hidden checks
- * Knights answer reliably (`APPRENTICE.agreementMin*`); `skill` is the mod-confirmed skill-check pool.
- */
-type RatingSource = 'core' | 'harvested' | 'skill';
+/** `core` is the curated trials set; `harvested` is every other trials reference. */
+type RatingSource = 'core' | 'harvested';
+
+type RatingRow = {
+  id: number;
+  imageId: number;
+  answer: string;
+  imageKey: string;
+  width: number | null;
+  height: number | null;
+};
+
+const ratingColumns = [
+  'r.id',
+  'r.imageId',
+  'r.answer',
+  'img.url as imageKey',
+  'img.width',
+  'img.height',
+] as const;
+
+const notSeen = (playerId: number) =>
+  seenBy(playerId, 'referenceId', {
+    id: 'r.id',
+    imageId: 'r.imageId',
+    questionKey: 'r.questionKey',
+  });
 
 async function nextRating(
   db: Executor,
@@ -209,47 +240,56 @@ async function nextRating(
 ): Promise<NextItem | null> {
   const [row, question] = await Promise.all([
     readWithoutJit(db, (trx) =>
-      servableReferences(
-        trx,
-        from === 'skill'
-          ? [REFERENCE_POOL.skillCheck]
-          : from === 'core'
-          ? [REFERENCE_POOL.trials]
-          : [REFERENCE_POOL.trials, REFERENCE_POOL.hiddenCheck]
-      )
+      servableReferences(trx, [REFERENCE_POOL.trials])
         .where('r.questionKey', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
-        .$if(from === 'core', (qb) => qb.where('r.source', '=', REFERENCE_SOURCE.core))
-        .$if(from === 'harvested', (qb) =>
-          qb.where((eb) =>
-            eb.or([
-              eb.and([
-                eb('r.pool', '=', REFERENCE_POOL.trials),
-                eb('r.source', '<>', REFERENCE_SOURCE.core),
-              ]),
-              eb.and([
-                eb('r.pool', '=', REFERENCE_POOL.hiddenCheck),
-                eb('r.source', '=', REFERENCE_SOURCE.agreement),
-                eb('r.answers', '>=', APPRENTICE.agreementMinAnswers),
-                sql<SqlBool>`"r"."answers" - "r"."failures" >= ${APPRENTICE.agreementMinAccuracy}::numeric * "r"."answers"`,
-              ]),
-            ])
-          )
-        )
-        .where(
-          seenBy(playerId, 'referenceId', {
-            id: 'r.id',
-            imageId: 'r.imageId',
-            questionKey: 'r.questionKey',
-          })
-        )
-        .select(['r.id', 'r.imageId', 'r.answer', 'img.url as imageKey', 'img.width', 'img.height'])
+        .where('r.source', from === 'core' ? '=' : '<>', REFERENCE_SOURCE.core)
+        .where(notSeen(playerId))
+        .select(ratingColumns)
         .orderBy(shuffled(playerId, position, 'r.id'))
         .limit(1)
         .executeTakeFirst()
     ),
     ratingOptions(db),
   ]);
-  if (!row) return null;
+  return row ? ratingItem(row, question) : null;
+}
+
+/**
+ * A skill check for this slot: a level first, in a per-(player, position) order over the level buckets (`bucketOrder`),
+ * then a check within the first level that has one, so a level with few checks keeps its share however many the others
+ * hold. Mod-confirmed checks only with `modConfirmed`; never one on an image the player voted on as a Knight (a career
+ * reset makes an Acolyte of a Knight). Reads the skill pool's safety gate: run it under `failClosed`.
+ */
+async function nextSkill(
+  db: Executor,
+  playerId: number,
+  position: number,
+  modConfirmed: boolean
+): Promise<NextItem | null> {
+  const digest = createHash('sha256').update(`${playerId}:${position}:skill-level`).digest();
+  const [row, question] = await Promise.all([
+    readWithoutJit(db, (trx) =>
+      servableReferences(trx, [REFERENCE_POOL.skillCheck])
+        .where('r.questionKey', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
+        .$if(!modConfirmed, (qb) => qb.where('r.source', '=', REFERENCE_SOURCE.agreement))
+        .where(notSeen(playerId))
+        .where((eb) => eb.not(votedOnImage(playerId, sql.ref('r.imageId'))))
+        .select(ratingColumns)
+        // One read: the first level in the order that has a check, then a check within it.
+        .orderBy(bucketRank(bucketOrder(digest, 0)))
+        .orderBy(shuffled(playerId, position, 'r.id'))
+        .limit(1)
+        .executeTakeFirst()
+    ),
+    ratingOptions(db),
+  ]);
+  return row ? ratingItem(row, question) : null;
+}
+
+function ratingItem(
+  row: RatingRow,
+  question: { prompt: string; options: QuestionOption[] }
+): NextItem {
   return {
     kind: 'rating',
     referenceId: row.id,
@@ -324,12 +364,13 @@ const skillRoll = (playerId: number, position: number) =>
 
 /**
  * The item this player is on: the same one until it is answered. Null when nothing is left to show. An image slot is a
- * mod-confirmed skill check at `skillCheckRate` (the Knights' skill-check rate), when one is left for the player.
+ * skill check at `skillCheckRate` (the Knights' skill-check rate), when one is left for the player; once core runs out,
+ * every image slot is, while any is left, and harvested images after that.
  */
 async function findNext(
   db: Executor,
   playerId: number,
-  skillCheckRate = 0
+  { skillCheckRate = 0, modConfirmed = true }: { skillCheckRate?: number; modConfirmed?: boolean }
 ): Promise<NextItem | null> {
   // Every answer the player ever gave, not just this career's, so a reset does not replay the last career's order.
   const position = Number(
@@ -346,22 +387,31 @@ async function findNext(
     nextYesNo(db, playerId, position),
   ]);
   const yesNoSlot = position % APPRENTICE.yesNoEvery === APPRENTICE.yesNoEvery - 1;
+  // The skill pool's safety reads fail closed: unreadable, the slot serves another image. Read once per call.
+  let skillRead: Promise<NextItem | null> | undefined;
+  const skill = () =>
+    (skillRead ??= failClosed(
+      db,
+      'acolyte-serve',
+      () => nextSkill(db, playerId, position, modConfirmed),
+      null
+    ));
   if (
     skillCheckRate > 0 &&
     !(yesNoSlot && yesNo) &&
     skillRoll(playerId, position) < skillCheckRate
   ) {
-    // The mod-confirmed pool's safety reads fail closed: unreadable, the slot serves another image.
-    const skill = await failClosed(
-      db,
-      'acolyte-serve',
-      () => nextRating(db, playerId, position, 'skill'),
-      null
-    );
-    if (skill) return skill;
+    const rolled = await skill();
+    if (rolled) return rolled;
   }
-  // Harvested references only once the player has answered every core one.
-  const rating = core ? null : await nextRating(db, playerId, position, 'harvested');
+  // Once every core image is answered, skill checks fill the image slots, then harvested references.
+  let rating: NextItem | null = null;
+  if (!core) {
+    const filled = await skill();
+    rating = filled
+      ? { ...filled, pastCoreSkill: true }
+      : await nextRating(db, playerId, position, 'harvested');
+  }
   const source: Source | null = chooseSource({
     position,
     core: !!core,
@@ -438,7 +488,7 @@ async function buildCheckpoint(
 export async function getApprentice(
   db: Kysely<DB>,
   playerId: number,
-  { skillCheckRate = 0 }: { skillCheckRate?: number } = {}
+  options: { skillCheckRate?: number; modConfirmed?: boolean } = {}
 ): Promise<ApprenticeView> {
   const [player, { progress, checkpointPending }] = await Promise.all([
     db
@@ -457,9 +507,9 @@ export async function getApprentice(
       progress,
     };
   }
-  const next = await findNext(db, playerId, skillCheckRate);
+  const next = await findNext(db, playerId, options);
   if (!next) return { kind: 'exhausted', progress };
-  const { correctAnswer: _hidden, imageId: _image, ...item } = next;
+  const { correctAnswer: _hidden, imageId: _image, pastCoreSkill: _fill, ...item } = next;
   return { kind: 'question', item, progress };
 }
 
@@ -496,7 +546,7 @@ export async function answerApprentice(
     if ((await standingOf(trx, userId)).checkpointPending) {
       return { status: 'rejected', reason: 'checkpoint-pending' };
     }
-    const current = await findNext(trx, userId, deps.skillCheckRate ?? 0);
+    const current = await findNext(trx, userId, deps);
     if (!current || current.kind !== kind || current.referenceId !== referenceId) {
       return { status: 'rejected', reason: 'not-current' };
     }
@@ -586,11 +636,20 @@ export async function answerApprentice(
       await promoteToKnight(trx, userId);
       await cleanseSmites(trx, { playerId: userId, reason: PROMOTION_CLEANSE, now });
     }
-    return { status: 'recorded', correct, xp, gold, promoted, resetDue };
+    return {
+      status: 'recorded',
+      correct,
+      xp,
+      gold,
+      promoted,
+      resetDue,
+      pastCoreSkill: !!current.pastCoreSkill,
+    };
   });
 
   if (result.status !== 'recorded') return result;
-  const { resetDue, ...recorded } = result;
+  const { resetDue, pastCoreSkill, ...recorded } = result;
+  if (pastCoreSkill) metrics.acolytePastCoreSkillAnswer();
   await mirrorXp(deps.mirrorXp, recorded.xp > 0 ? [{ playerId: userId, xp: recorded.xp }] : []);
   if (resetDue && deps.resetPlayer) await resetNow(userId, { resetPlayer: deps.resetPlayer });
   return recorded;
@@ -618,7 +677,7 @@ async function wrongSinceLastSmite(trx: Executor, playerId: number): Promise<num
 
 type TxResult =
   | Extract<AnswerResult, { status: 'rejected' }>
-  | (Extract<AnswerResult, { status: 'recorded' }> & { resetDue: boolean });
+  | (Extract<AnswerResult, { status: 'recorded' }> & { resetDue: boolean; pastCoreSkill: boolean });
 
 /** Moves a player past the recap they are looking at. Safe to repeat; does nothing when no checkpoint is waiting. */
 export async function acknowledgeCheckpoint(
