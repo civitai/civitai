@@ -139,9 +139,7 @@ describe('the 429 failure stamp, in SQL', () => {
 
 describe('the Pending age-out over real rows', () => {
   async function runCron(ids: number[]) {
-    dbMock.dbRead.jobQueue.findMany.mockResolvedValueOnce(
-      ids.map((entityId) => ({ entityId })) as never
-    );
+    dbMock.dbRead.$queryRaw.mockResolvedValueOnce(ids.map((entityId) => ({ entityId })) as never);
     // The exempt upload is re-sent; keep it rate limited.
     failWith(429, 60);
     await ingestImages.run({} as never).result;
@@ -207,13 +205,11 @@ describe('an Error row re-submitted successfully, over real rows', () => {
   const queued = async (id: number) =>
     (await pg.query(`SELECT 1 FROM "JobQueue" WHERE "entityId" = $1`, [id])).rows.length > 0;
   const runCron = async (ids: number[]) => {
-    dbMock.dbRead.jobQueue.findMany.mockResolvedValueOnce(
-      ids.map((entityId) => ({ entityId })) as never
-    );
+    dbMock.dbRead.$queryRaw.mockResolvedValueOnce(ids.map((entityId) => ({ entityId })) as never);
     await ingestImages.run({} as never).result;
   };
 
-  beforeEach(() => dbMock.dbRead.jobQueue.findMany.mockReset());
+  beforeEach(() => dbMock.dbRead.$queryRaw.mockReset());
 
   it('stays queued past the unknown cap while its re-submitted scan is in flight', async () => {
     await insertError(20, { retryCount: 12, error: transientFailure });

@@ -12,6 +12,7 @@ import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { constants } from '~/server/common/constants';
 import type { CollectionSort } from '~/server/common/enums';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchProfileLayoutForSsr } from '~/server/utils/profile-layout-ssr';
 import { trpc } from '~/utils/trpc';
 import React from 'react';
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
@@ -20,7 +21,7 @@ import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.serv
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
-  resolver: async ({ ctx, features, ssg }) => {
+  resolver: async ({ ctx, features, ssg, session }) => {
     const username = ctx.query.username as string;
     if (!features?.profileCollections)
       return {
@@ -33,10 +34,7 @@ export const getServerSideProps = createServerSideProps({
         redirect: { destination: `/user/${username}`, permanent: true },
       };
 
-    await Promise.all([
-      ssg?.userProfile.get.prefetch({ username }),
-      ssg?.userProfile.overview.prefetch({ username }),
-    ]);
+    await prefetchProfileLayoutForSsr({ ssg, username, req: ctx.req, session, features });
   },
 });
 

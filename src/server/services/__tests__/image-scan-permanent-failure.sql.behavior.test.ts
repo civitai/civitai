@@ -101,7 +101,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await pg.exec(`TRUNCATE "Image", "JobQueue"`);
   mockCreateImageIngestionRequest.mockReset();
-  dbMock.dbRead.jobQueue.findMany.mockReset();
+  dbMock.dbRead.$queryRaw.mockReset();
 });
 
 const url = (id: number) => `aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee${id}/a.png`;
@@ -141,9 +141,7 @@ const stored = async (id: number) => {
 };
 
 const runCron = async (ids: number[]) => {
-  dbMock.dbRead.jobQueue.findMany.mockResolvedValueOnce(
-    ids.map((entityId) => ({ entityId })) as never
-  );
+  dbMock.dbRead.$queryRaw.mockResolvedValueOnce(ids.map((entityId) => ({ entityId })) as never);
   await ingestImages.run({} as never).result;
 };
 
