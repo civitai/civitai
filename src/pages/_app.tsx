@@ -24,6 +24,7 @@ import { SHELL_COLOR_SCHEME_COOKIE, shellColorScheme } from '~/server/shell/shel
 import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
 import type { SsrLoopReqMark } from '~/shared/constants/ssr-loop-guard.constants';
 import { SSR_LOOP_REQ_KEY } from '~/shared/constants/ssr-loop-guard.constants';
+import type * as SsrLoopGuardServer from '~/server/utils/ssr-loop-guard.server';
 import type { BotCacheRouteName } from '~/server/bot-cache/bot-cache';
 import type { AppContext, AppProps } from 'next/app';
 import App from 'next/app';
@@ -506,6 +507,15 @@ function MyApp(props: CustomAppProps) {
 //   };
 // };
 MyApp.getInitialProps = async (appContext: AppContext) => {
+  // A re-entry (`/_error`, `/404`) on a request the same-URL loop guard already answered 429: the
+  // response is sent, so there is nothing left to compute for it.
+  if (
+    (appContext.ctx.req as { [SSR_LOOP_REQ_KEY]?: SsrLoopReqMark } | undefined)?.[
+      SSR_LOOP_REQ_KEY
+    ] === 'tripped'
+  ) {
+    return { pageProps: {} };
+  }
   // 🔴 First, before anything can render or redirect: a page render that Next already gave a
   // static-asset rule's public `Cache-Control` (a missing `/images/<file>.<ext>`, a case variant of
   // a real one, their data requests) must not leave with it. See `~/server/utils/static-asset-cache`.
@@ -642,6 +652,28 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     };
   }
 
+  // Same-URL reload-loop guard (`~/server/utils/ssr-loop-guard.server`), part 1 of 2: start the
+  // count as soon as the viewer is known, so its cache round trip overlaps the work below. A request
+  // with no session cookie and no Authorization header resolves no session, so it is counted as
+  // anonymous now, alongside the bootstrap; any other is started once the bootstrap names the user.
+  // A shell render returned above. Once per request: a `notFound` or error page runs this again.
+  const loopReq = request as typeof request & { [SSR_LOOP_REQ_KEY]?: SsrLoopReqMark };
+  const loopFirstRun = loopReq[SSR_LOOP_REQ_KEY] === undefined;
+  loopReq[SSR_LOOP_REQ_KEY] ??= 'counted';
+  let loopGuard: typeof SsrLoopGuardServer | undefined;
+  let loopCount: Promise<SsrLoopGuardServer.SsrLoopCount> | undefined;
+  if (typeof window === 'undefined') {
+    if (loopFirstRun) loopGuard = await import('~/server/utils/ssr-loop-guard.server');
+    if (loopGuard && !hasAuthCookie && !request.headers.authorization) {
+      loopCount = loopGuard.startSsrLoopCount({
+        req: request,
+        pathname: appContext.ctx.pathname,
+        userId: null,
+        verifiedBot: !!verifiedBot,
+      });
+    }
+  }
+
   // The per-user settings bootstrap, read in-process (the same function
   // `/api/user/settings` serves). This sits on EVERY SSR page render's critical
   // path, so any failure here (a failed session lookup, the render deadline, or
@@ -749,26 +781,15 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     eventSeeds,
   } = settingsBootstrap;
 
-  // Same-URL reload-loop guard (`~/server/utils/ssr-loop-guard.server`): a viewer re-rendering ONE
-  // page faster than a person can is answered 429 here, before the page's getServerSideProps (which
-  // `createServerSideProps` then skips) and before React renders. The earliest point that knows the
-  // signed-in user. A shell render returned above; `/_next/data`, API routes and bot-cache hits never
-  // count. Once per request: a `notFound` or error page runs this function again.
+  // Same-URL loop guard: a request that carried credentials is counted now that the user is known.
   if (typeof window === 'undefined') {
-    const loopReq = request as typeof request & { [SSR_LOOP_REQ_KEY]?: SsrLoopReqMark };
-    if (loopReq[SSR_LOOP_REQ_KEY] === undefined) {
-      loopReq[SSR_LOOP_REQ_KEY] = 'counted';
-      const { applySsrLoopGuard } = await import('~/server/utils/ssr-loop-guard.server');
-      const tripped = await applySsrLoopGuard({
+    if (loopGuard && !loopCount) {
+      loopCount = loopGuard.startSsrLoopCount({
         req: request,
-        res: appContext.ctx.res,
+        pathname: appContext.ctx.pathname,
         userId: session?.user?.id,
         verifiedBot: !!verifiedBot,
       });
-      if (tripped) {
-        loopReq[SSR_LOOP_REQ_KEY] = 'tripped';
-        return { pageProps, ...appProps };
-      }
     }
   }
 
@@ -903,6 +924,18 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     for (const cookie of guardCookies) appendSetCookie(appContext.ctx.res, cookie);
     appContext.ctx.res.writeHead(302, { Location: guardTo });
     appContext.ctx.res.end();
+  }
+
+  // Same-URL loop guard, part 2 of 2: settle the count before the page-specific seed and the page.
+  // A tripped viewer is answered 429 here; `createServerSideProps` then skips the page's data work,
+  // and Next renders nothing for the sent response. An auth redirect above answered first and wins.
+  if (typeof window === 'undefined') {
+    if (loopGuard && loopCount) {
+      if (await loopGuard.finishSsrLoopGuard(appContext.ctx.res, loopCount)) {
+        loopReq[SSR_LOOP_REQ_KEY] = 'tripped';
+        return { pageProps, ...appProps };
+      }
+    }
   }
 
   // The /models landing seed (`modelsLandingSeed`). Not for a redirect or bot-cache render (its HTML

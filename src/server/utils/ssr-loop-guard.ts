@@ -12,14 +12,18 @@ import { isNextDataRequest } from '~/server/utils/next-data-request';
  *
  * THRESHOLD: windows are aligned `SSR_LOOP_WINDOW_SECONDS`-second buckets of wall-clock time. A
  * viewer is tripped on a URL when `SSR_LOOP_TRIP_WINDOWS` consecutive windows each counted more than
- * `SSR_LOOP_MAX_PER_WINDOW` renders of it: more than 3/s, sustained for 30s. The check looks at the
- * current window and the three before it, so a loop that keeps going stays tripped from the first
- * request of every new window instead of rendering its first 30 again, and a viewer who stops is
- * released once a quiet window enters the lookback (10 to 30s later).
+ * the viewer's per-window maximum of renders of it: for a signed-in viewer
+ * `SSR_LOOP_MAX_PER_WINDOW_SIGNED_IN` (more than 3/s, sustained for 30s); for an anonymous one twice
+ * that, `SSR_LOOP_MAX_PER_WINDOW_ANON` (more than 6/s), because an address and user agent can be
+ * shared by many people. The check looks at the current window and the three before it, so a loop
+ * that keeps going stays tripped from the first request of every new window instead of rendering
+ * its first renders again, and a viewer who stops is released once a quiet window enters the
+ * lookback (10 to 30s later).
  */
 
 export const SSR_LOOP_WINDOW_SECONDS = 10;
-export const SSR_LOOP_MAX_PER_WINDOW = 30;
+export const SSR_LOOP_MAX_PER_WINDOW_SIGNED_IN = 30;
+export const SSR_LOOP_MAX_PER_WINDOW_ANON = 2 * SSR_LOOP_MAX_PER_WINDOW_SIGNED_IN;
 export const SSR_LOOP_TRIP_WINDOWS = 3;
 /** Covers the current window plus the three it is read with, with room to spare. */
 export const SSR_LOOP_KEY_TTL_SECONDS = 60;
@@ -33,10 +37,10 @@ export function ssrLoopWindowIndex(nowMs: number): number {
 /**
  * Whether the viewer is tripped, from this render's window count (`counts[0]`, including this
  * render) and the three windows before it (`counts[1..3]`, newest first). Tripped when any
- * `SSR_LOOP_TRIP_WINDOWS` consecutive windows among them each exceed `SSR_LOOP_MAX_PER_WINDOW`.
+ * `SSR_LOOP_TRIP_WINDOWS` consecutive windows among them each exceed `maxPerWindow`.
  */
-export function isSsrLoopTripped(counts: readonly number[]): boolean {
-  const over = counts.map((count) => count > SSR_LOOP_MAX_PER_WINDOW);
+export function isSsrLoopTripped(counts: readonly number[], maxPerWindow: number): boolean {
+  const over = counts.map((count) => count > maxPerWindow);
   for (let start = 0; start + SSR_LOOP_TRIP_WINDOWS <= over.length; start++) {
     if (over.slice(start, start + SSR_LOOP_TRIP_WINDOWS).every(Boolean)) return true;
   }
@@ -85,6 +89,18 @@ export function ssrLoopSubject({
   return `a:${ip}:${shortHash(userAgent ?? '')}`;
 }
 
+/** Whether a subject from `ssrLoopSubject` is a signed-in viewer. */
+export function isSignedInSsrLoopSubject(subject: string): boolean {
+  return subject.startsWith('u:');
+}
+
+/** The per-window maximum for a subject: anonymous subjects get twice the signed-in one. */
+export function ssrLoopMaxPerWindow(subject: string): number {
+  return isSignedInSsrLoopSubject(subject)
+    ? SSR_LOOP_MAX_PER_WINDOW_SIGNED_IN
+    : SSR_LOOP_MAX_PER_WINDOW_ANON;
+}
+
 /**
  * The window key for one subject and URL. The `{…}` hash tag puts every window of one subject and
  * URL on one cluster slot, so one MULTI can count the current window and read the others.
@@ -100,17 +116,50 @@ type GuardRequest = {
 };
 
 /**
- * Whether a request is a full-page HTML render the guard counts. `_app` is reached only by page
- * renders, so the `/api/` and `/_next/` checks are belts: a client-side navigation's `/_next/data`
- * request, an API route, tRPC and static files never count. A verified crawler is not counted
- * either (the bot cache answers most of them before a render).
+ * Page routes (`ctx.pathname`) that define their OWN `getServerSideProps` rather than building it
+ * with `createServerSideProps`. Next still calls a page's getServerSideProps after `_app` has sent
+ * the 429, and only `createServerSideProps` knows to skip its work then: one of these would run its
+ * whole data fetch for nothing, or throw on a header write to the sent response (a redirect, a
+ * Cache-Control) and re-render through `/_error`. So the guard never counts them.
+ *
+ * Pages with NO getServerSideProps are counted: Next calls nothing of theirs after `_app` and renders
+ * nothing for a sent response.
+ *
+ * 🔴 Pinned by `src/server/utils/__tests__/ssr-loop-guard-unshielded-routes.test.ts`, which scans
+ * `src/pages` and fails when this set and the pages disagree in either direction.
  */
-export function isSsrLoopCandidate(req: GuardRequest, { verifiedBot }: { verifiedBot: boolean }) {
+export const SSR_LOOP_UNSHIELDED_ROUTES: ReadonlySet<string> = new Set([
+  '/comics/project/[id]/chapter/[chapterPosition]',
+  '/comments/v2/[id]',
+  '/dev/sticker-treatments',
+  '/gift-cards',
+  '/leaving',
+  '/moderator/[...slug]',
+  '/robots.txt',
+  '/search/by-image',
+  '/sitemap-articles.xml',
+  '/sitemap-models.xml',
+  '/sitemap-pages.xml',
+  '/sitemap.xml',
+  '/user-link/[userId]',
+  '/user/remix-submissions',
+  '/user/sticker-placements',
+  '/verify-email',
+]);
+
+/**
+ * Whether a request is a full-page HTML render the guard counts. Only page renders reach `_app`
+ * (API routes, tRPC and static files never do), so what is left to refuse is a client-side
+ * navigation's `/_next/data` request, a non-GET, a verified crawler (the bot cache answers most of
+ * them before a render), and a page in `SSR_LOOP_UNSHIELDED_ROUTES`.
+ */
+export function isSsrLoopCandidate(
+  req: GuardRequest,
+  { verifiedBot, pathname }: { verifiedBot: boolean; pathname: string }
+) {
   if (verifiedBot) return false;
   if (req.method !== 'GET') return false;
-  const url = req.url ?? '';
-  if (!url.startsWith('/')) return false;
-  if (url.startsWith('/api/') || url === '/api' || url.startsWith('/_next/')) return false;
+  if (SSR_LOOP_UNSHIELDED_ROUTES.has(pathname)) return false;
   if (isNextDataRequest(req)) return false;
   return true;
 }
@@ -157,7 +206,7 @@ export async function checkSsrLoop({
   ) {
     return 'failed-open';
   }
-  return isSsrLoopTripped(counts) ? 'tripped' : 'pass';
+  return isSsrLoopTripped(counts, ssrLoopMaxPerWindow(subject)) ? 'tripped' : 'pass';
 }
 
 /**

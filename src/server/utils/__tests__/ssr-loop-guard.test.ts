@@ -24,10 +24,27 @@ const {
   isSsrLoopTripped,
   normalizeSsrLoopUrl,
   parseSsrLoopReply,
+  SSR_LOOP_MAX_PER_WINDOW_ANON,
+  SSR_LOOP_MAX_PER_WINDOW_SIGNED_IN,
   ssrLoopKey,
+  ssrLoopMaxPerWindow,
   ssrLoopSubject,
 } = await import('~/server/utils/ssr-loop-guard');
-const { applySsrLoopGuard } = await import('~/server/utils/ssr-loop-guard.server');
+const { finishSsrLoopGuard, startSsrLoopCount } = await import(
+  '~/server/utils/ssr-loop-guard.server'
+);
+
+/** `_app`'s two calls back to back, on a page built with `createServerSideProps` by default. */
+function applySsrLoopGuard({
+  res,
+  pathname = '/articles/[id]/[[...slug]]',
+  ...args
+}: Omit<Parameters<typeof startSsrLoopCount>[0], 'pathname'> & {
+  res: ServerResponse;
+  pathname?: string;
+}) {
+  return finishSsrLoopGuard(res, startSsrLoopCount({ ...args, pathname }));
+}
 
 // An aligned window start, so the window a request lands in is plain arithmetic.
 const T0 = 1_765_000_000_000;
@@ -53,24 +70,41 @@ async function drive(
     seconds,
     start = T0,
     url = '/articles/1/a',
+    subject = 'u:7',
   }: {
     perSecond: number;
     seconds: number;
     start?: number;
     url?: string;
+    subject?: string;
   }
 ) {
   const verdicts: { at: number; verdict: string }[] = [];
   const total = Math.round(perSecond * seconds);
   for (let i = 0; i < total; i++) {
     const at = start + Math.floor((i * 1000) / perSecond);
-    const verdict = await checkSsrLoop({ prefix: 'p', subject: 'u:7', url, nowMs: at, count });
+    const verdict = await checkSsrLoop({ prefix: 'p', subject, url, nowMs: at, count });
     verdicts.push({ at, verdict });
   }
   return verdicts;
 }
 
 describe('isSsrLoopTripped', () => {
+  it('the anonymous maximum is twice the signed-in one', () => {
+    expect(SSR_LOOP_MAX_PER_WINDOW_SIGNED_IN).toBe(30);
+    expect(SSR_LOOP_MAX_PER_WINDOW_ANON).toBe(60);
+    expect(ssrLoopMaxPerWindow('u:4417')).toBe(30);
+    expect(ssrLoopMaxPerWindow('a:203.0.113.9:abc')).toBe(60);
+  });
+
+  it.each([
+    [[61, 61, 61, 0], true],
+    [[60, 60, 60, 60], false], // exactly 6/s is not over
+    [[45, 45, 45, 45], false], // over the signed-in maximum, under the anonymous one
+  ])('anonymous maximum: %j -> %s', (counts, expected) => {
+    expect(isSsrLoopTripped(counts, 60)).toBe(expected);
+  });
+
   it.each([
     // [this window, 1 back, 2 back, 3 back]
     [[31, 31, 31, 0], true], // the third window crosses 30
@@ -82,7 +116,7 @@ describe('isSsrLoopTripped', () => {
     [[100, 100, 0, 0], false], // 20s of looping is not 30s
     [[1, 0, 0, 0], false],
   ])('%j -> %s', (counts, expected) => {
-    expect(isSsrLoopTripped(counts)).toBe(expected);
+    expect(isSsrLoopTripped(counts, 30)).toBe(expected);
   });
 });
 
@@ -122,6 +156,27 @@ describe('counting over a clock', () => {
     const fast = memoryCounter();
     const atThreeOne = await drive(fast.count, { perSecond: 3.1, seconds: 40 });
     expect(atThreeOne.some((v) => v.verdict === 'tripped')).toBe(true);
+  });
+
+  it('anonymous: 6/s for two minutes never trips; 6.1/s does; a 10/s loop trips on render 261', async () => {
+    const anon = 'a:203.0.113.9:abc';
+    const atSix = await drive(memoryCounter().count, { perSecond: 6, seconds: 120, subject: anon });
+    expect(atSix.filter((v) => v.verdict === 'tripped')).toHaveLength(0);
+
+    const atSixOne = await drive(memoryCounter().count, {
+      perSecond: 6.1,
+      seconds: 40,
+      subject: anon,
+    });
+    expect(atSixOne.some((v) => v.verdict === 'tripped')).toBe(true);
+
+    const atTen = await drive(memoryCounter().count, { perSecond: 10, seconds: 60, subject: anon });
+    expect(atTen.findIndex((v) => v.verdict === 'tripped')).toBe(260);
+  });
+
+  it('the same 6/s trips a signed-in viewer', async () => {
+    const atSix = await drive(memoryCounter().count, { perSecond: 6, seconds: 40 });
+    expect(atSix.some((v) => v.verdict === 'tripped')).toBe(true);
   });
 
   it('a person reloading in bursts never trips', async () => {
@@ -215,27 +270,42 @@ describe('keys', () => {
 
 describe('which requests are counted', () => {
   const page = { method: 'GET', url: '/articles/1/a', headers: {} };
+  const ARTICLE = '/articles/[id]/[[...slug]]';
   it.each([
-    ['a full page render', page, false, true],
-    ['a verified crawler', page, true, false],
-    ['a HEAD', { ...page, method: 'HEAD' }, false, false],
+    ['a full page render', page, ARTICLE, false, true],
+    ['a page with no getServerSideProps', { ...page, url: '/images' }, '/images', false, true],
+    ['a verified crawler', page, ARTICLE, true, false],
+    ['a HEAD', { ...page, method: 'HEAD' }, ARTICLE, false, false],
     [
       'a /_next/data navigation (url)',
       { ...page, url: '/_next/data/build-1/articles/1/a.json' },
+      ARTICLE,
       false,
       false,
     ],
     [
       'a /_next/data navigation (header)',
       { ...page, headers: { 'x-nextjs-data': '1' } },
+      ARTICLE,
       false,
       false,
     ],
-    ['an API route', { ...page, url: '/api/v1/models?limit=1' }, false, false],
-    ['tRPC', { ...page, url: '/api/trpc/model.getById?input=%7B%7D' }, false, false],
-    ['a static chunk', { ...page, url: '/_next/static/chunks/main.js' }, false, false],
-  ])('%s', (_name, req, verifiedBot, expected) => {
-    expect(isSsrLoopCandidate(req, { verifiedBot })).toBe(expected);
+    [
+      'a page with its own getServerSideProps',
+      { ...page, url: '/sitemap-models.xml' },
+      '/sitemap-models.xml',
+      false,
+      false,
+    ],
+    [
+      'a redirecting page with its own getServerSideProps',
+      { ...page, url: '/user-link/5' },
+      '/user-link/[userId]',
+      false,
+      false,
+    ],
+  ])('%s', (_name, req, pathname, verifiedBot, expected) => {
+    expect(isSsrLoopCandidate(req, { verifiedBot, pathname })).toBe(expected);
   });
 });
 
@@ -274,6 +344,20 @@ describe('applySsrLoopGuard', () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('an auth redirect that already answered wins over a trip', async () => {
+    const { req, res } = pair('/articles/1/a');
+    const pending = startSsrLoopCount({
+      req,
+      pathname: '/articles/[id]/[[...slug]]',
+      userId: 4417,
+      verifiedBot: false,
+      count: tripping(),
+    });
+    res.end();
+    expect(await finishSsrLoopGuard(res as unknown as ServerResponse, pending)).toBe(false);
+    expect(res.statusCode).toBe(200);
   });
 
   it('answers 429 with Retry-After and a short body when tripped', async () => {
@@ -317,16 +401,16 @@ describe('applySsrLoopGuard', () => {
   });
 
   it.each([
-    ['/_next/data/build-1/articles/1/a.json', {}],
-    ['/articles/1/a', { 'x-nextjs-data': '1' }],
-    ['/api/trpc/model.getById', {}],
-    ['/api/v1/models', {}],
-  ])('never counts %s %j', async (url, headers) => {
+    ['/_next/data/build-1/articles/1/a.json', {}, '/articles/[id]/[[...slug]]'],
+    ['/articles/1/a', { 'x-nextjs-data': '1' }, '/articles/[id]/[[...slug]]'],
+    ['/sitemap-models.xml', {}, '/sitemap-models.xml'],
+  ])('never counts %s %j (%s)', async (url, headers, pathname) => {
     const count = tripping();
     const { req, res } = pair(url, headers);
     const answered = await applySsrLoopGuard({
       req,
       res: res as unknown as ServerResponse,
+      pathname,
       userId: 4417,
       verifiedBot: false,
       count,
@@ -400,7 +484,9 @@ describe('applySsrLoopGuard', () => {
     const waited = performance.now() - started;
     expect(answered).toBe(false);
     expect(exec).toHaveBeenCalledTimes(1);
-    expect(waited).toBeLessThan(1_000);
+    // Released by the 50ms deadline: not before it, and well before ten times it.
+    expect(waited).toBeGreaterThanOrEqual(45);
+    expect(waited).toBeLessThan(200);
     expect(res.headersSent).toBe(false);
   });
 

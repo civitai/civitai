@@ -8,6 +8,7 @@ import { createCachedFlagGate } from '~/server/utils/cached-flag-gate';
 import { resolveClientIp } from '~/server/utils/client-ip';
 import {
   checkSsrLoop,
+  isSignedInSsrLoopSubject,
   isSsrLoopCandidate,
   parseSsrLoopReply,
   SSR_LOOP_KEY_TTL_SECONDS,
@@ -20,10 +21,12 @@ import {
  * The same-URL reload-loop guard's wiring: the counter on the cache cluster, the kill switch, the
  * metric and the 429. The counting and the decision are `~/server/utils/ssr-loop-guard`.
  *
- * Called from `_app.getInitialProps` once the session is known and before the page's
- * `getServerSideProps`; a tripped request is marked (`SSR_LOOP_TRIPPED_REQ_KEY`) so
- * `createServerSideProps` skips the page's data work, and Next renders nothing for a response that
- * was already sent.
+ * `_app.getInitialProps` starts the count (`startSsrLoopCount`) as soon as it knows the viewer —
+ * before the settings bootstrap for a request with no credentials, after it otherwise — and settles
+ * it (`finishSsrLoopGuard`) just before the page-specific seed and the page itself. A tripped
+ * request is marked (`SSR_LOOP_REQ_KEY`) so `createServerSideProps` skips the page's data work; Next
+ * still calls the page's getServerSideProps, which is why pages that build their own are never
+ * counted (`SSR_LOOP_UNSHIELDED_ROUTES`), and renders nothing for a response already sent.
  */
 
 /**
@@ -67,35 +70,40 @@ function sendLoopRefusal(res: ServerResponse) {
   res.end('Too many requests for this page. Please wait a moment and try again.');
 }
 
+/** What a started count settled to: tripped, with the subject's kind for the metric, or not. */
+export type SsrLoopCount = { tripped: false } | { tripped: true; signedIn: boolean };
+
+const NOT_TRIPPED: SsrLoopCount = { tripped: false };
+
 /**
- * Counts this full-page render and, when the viewer is in a same-URL loop, answers 429 on `res`.
- * Returns whether it answered. Never throws: any failure renders the page as usual.
+ * Counts this full-page render. Call it as soon as the viewer is known and await it only where the
+ * render would go on to the page, so the cache round trip overlaps `_app`'s own work. The deadline
+ * runs from the call. NEVER REJECTS: any failure settles to not tripped.
  */
-export async function applySsrLoopGuard({
+export function startSsrLoopCount({
   req,
-  res,
+  pathname,
   userId,
   verifiedBot,
   count = countOnCache,
   now = Date.now,
 }: {
   req: IncomingMessage;
-  res: ServerResponse | undefined;
+  pathname: string;
   userId: number | null | undefined;
   verifiedBot: boolean;
   count?: SsrLoopCounter;
   now?: () => number;
-}): Promise<boolean> {
-  try {
-    if (!res || res.headersSent) return false;
-    if (!isSsrLoopCandidate(req, { verifiedBot })) return false;
-    if (!guardEnabled()) return false;
+}): Promise<SsrLoopCount> {
+  return (async (): Promise<SsrLoopCount> => {
+    if (!isSsrLoopCandidate(req, { verifiedBot, pathname })) return NOT_TRIPPED;
+    if (!guardEnabled()) return NOT_TRIPPED;
     const subject = ssrLoopSubject({
       userId,
       ip: typeof userId === 'number' ? null : resolveClientIp(req as NextApiRequest),
       userAgent: req.headers['user-agent'],
     });
-    if (!subject) return false;
+    if (!subject) return NOT_TRIPPED;
     const verdict = await checkSsrLoop({
       prefix: REDIS_KEYS.SSR.SAME_URL_LOOP,
       subject,
@@ -103,9 +111,25 @@ export async function applySsrLoopGuard({
       nowMs: now(),
       count,
     });
-    if (verdict !== 'tripped' || res.headersSent) return false;
+    return verdict === 'tripped'
+      ? { tripped: true, signedIn: isSignedInSsrLoopSubject(subject) }
+      : NOT_TRIPPED;
+  })().catch(() => NOT_TRIPPED);
+}
+
+/**
+ * Answers 429 on `res` for a tripped count. Returns whether it answered: not when the count did not
+ * trip, or when something else already answered (an auth redirect). Never throws.
+ */
+export async function finishSsrLoopGuard(
+  res: ServerResponse | undefined,
+  pending: Promise<SsrLoopCount>
+): Promise<boolean> {
+  try {
+    const result = await pending;
+    if (!result.tripped || !res || res.headersSent) return false;
     sendLoopRefusal(res);
-    ssrSameUrlLoopTripCounter.inc({ viewer: subject.startsWith('u:') ? 'signed_in' : 'anon' });
+    ssrSameUrlLoopTripCounter.inc({ viewer: result.signedIn ? 'signed_in' : 'anon' });
     return true;
   } catch {
     return false;
