@@ -84,7 +84,8 @@ type QueuedFrame = { t: number; sample: Mediabunny.VideoSample; pass: number };
  * A looping player that schedules every audio sample and video frame on one clock, so the end of
  * the clip runs straight into its start. Audio leaves through an AudioWorklet at exact context
  * frames (`src/workers/seamless-audio.worklet.ts`); video is drawn into `canvas` as the clock
- * reaches each frame. Muted, the clock is `performance.now()` and no audio is decoded.
+ * reaches each frame. Muted, or without an audio track, the clock is `performance.now()` and no
+ * audio is decoded.
  *
  * Positions are seconds since pass 0 began; pass n starts at n·D, D being the shorter track's end.
  */
@@ -228,6 +229,8 @@ export class SeamlessLoopEngine {
     }
     this.videoTrack = videoTracks[0];
     this.audioTrack = audioTracks[0] ?? null;
+    // Without sound there is no audio clock to wait for, whatever the viewer's mute setting.
+    if (!this.audioTrack) this.mode = 'muted';
     if (!(await this.videoTrack.canDecode()))
       throw new SeamlessFallback('eligibility', 'Video codec');
     if (this.audioTrack && !(await this.audioTrack.canDecode())) {

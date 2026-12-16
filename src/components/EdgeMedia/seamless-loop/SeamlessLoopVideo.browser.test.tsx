@@ -351,6 +351,28 @@ describe('the seamless loop player in EdgeVideo', () => {
     );
   });
 
+  test('a clip without sound plays for a viewer who unmuted an earlier one', async () => {
+    const url = 'https://media.test/silent.webm';
+    const silent = await makePicture({ fps: FPS, seconds: SECONDS });
+    serve(silent, url);
+    const draws = recordDraws();
+    renderWithProviders(
+      <EdgeVideo
+        src={url}
+        controls
+        autoPlay
+        muted={false}
+        seamlessLoop={{ size: silent.byteLength }}
+        imageId={1}
+      />
+    );
+    await vi.waitFor(() => expect(draws.length).toBeGreaterThan(SECONDS * FPS), {
+      timeout: 10_000,
+      interval: 100,
+    });
+    expect(document.querySelector('button[aria-label="Pause"]')).not.toBeNull();
+  });
+
   test('falls back to today’s <video loop> when the file can’t be decoded', async () => {
     // Its own URL: the page keeps a downloaded file per URL, and the clip's is still there.
     const url = 'https://media.test/garbage.webm';
