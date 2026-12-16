@@ -28,7 +28,7 @@ export function ImageDetailPostCard({
   post: { title: string | null; detail: string | null } | null | undefined;
   postId?: number;
   siblings?: Sibling[];
-  /** "5 images" or "20+ images", for the whole post. */
+  /** "5 items" or "20+ items", for the whole post. */
   totalLabel?: string;
 }) {
   const storyline = useStorylineMode();
