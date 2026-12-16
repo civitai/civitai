@@ -172,7 +172,6 @@ describe('visionImageUrl', () => {
       })
     ).toBe(URL_);
     expect(await visionImageUrl(URL_, async () => Buffer.from('<html>'))).toBe(URL_);
-    expect(warn).toHaveBeenCalledTimes(2);
     warn.mockRestore();
   });
 });

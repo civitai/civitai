@@ -143,7 +143,7 @@ type WrittenImage = Parameters<typeof imageForViewer>[0] & {
 
 /**
  * The `ServableOptions` of a 3D model read: an image under any review is shown only to its uploader
- * (with `asOwner`) and to moderators, and one under `CSAM_REVIEW_FLAG` to its uploader only.
+ * (with `asOwner`) and to moderators, and one under `CSAM_REVIEW_FLAG` to neither.
  */
 const model3dView = (view: { asOwner: boolean; asModerator: boolean }) => ({
   ...servableView(view),
@@ -2000,8 +2000,10 @@ export const getModel3DRelatedPosts = async ({
           OR: [
             {
               userId: viewerId,
-              AND: [ownerMediaAllowedWhere()],
-              ...(asOwner ? {} : { needsReview: null }),
+              AND: [
+                ownerMediaAllowedWhere(),
+                asOwner ? notHeldForReviewWhere(viewerId) : { needsReview: null },
+              ],
             },
             coverGate,
           ],

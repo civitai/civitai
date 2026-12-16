@@ -474,15 +474,12 @@ export const EXPERIMENTAL_MODE_SUPPORTED_MODELS: string[] = [
 ];
 
 // Ecosystems that qualify for the 2-for-1 quantity bonus + footer alert. Historical name: membership
-// is a pricing decision, not "runs on sdcpp" (Flux2Klein submits 'flux2').
+// is a pricing decision, not "runs on sdcpp" (Flux2Klein submits 'flux2'). Klein 9B and
+// Flux.3 Klein are absent on purpose: they run on fal, where every bonus image is billed.
 export const SDCPP_SUPPORTED_ECOSYSTEMS: string[] = [
   ...EXPERIMENTAL_MODE_SUPPORTED_MODELS,
-  'Flux2Klein_9B',
-  'Flux2Klein_9B_base',
   'Flux2Klein_4B',
   'Flux2Klein_4B_base',
-  'Flux3Klein',
-  'Flux3Klein_base',
 ];
 
 // Flux Pro 1.1 / Ultra: excluded from the sdcpp 2-for-1 bonus and its footer alert.

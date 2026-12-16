@@ -139,3 +139,42 @@ describe('NOWPayments getPaymentStatus', () => {
     expect(await nowPayments.getPaymentStatus(12345)).toBeNull();
   });
 });
+
+describe('NOWPayments getPriceEstimate', () => {
+  const input = { amount: 20, currency_from: 'arcusdc', currency_to: 'usd' };
+  const answer = (status: number, body: unknown = {}) =>
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(body), { status }));
+  afterEach(() => vi.restoreAllMocks());
+
+  // NowPayments answered: it cannot price this pair or amount.
+  it.each([400, 404, 422])('reads HTTP %s as no rate', async (status) => {
+    answer(status);
+    await expect(nowPayments.getPriceEstimate(input)).resolves.toBeNull();
+  });
+
+  // NowPayments is down, limiting us, or refusing our key: a retry may succeed.
+  it.each([429, 500, 502, 503, 408, 401, 403])('throws on HTTP %s', async (status) => {
+    answer(status);
+    // checkDepositOutcome reads `status` to tell a refusal from an outage.
+    await expect(nowPayments.getPriceEstimate(input)).rejects.toMatchObject({
+      status,
+      message: expect.stringContaining(`HTTP ${status}`),
+    });
+  });
+
+  it('throws when NowPayments cannot be reached', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed'));
+    await expect(nowPayments.getPriceEstimate(input)).rejects.toThrow('fetch failed');
+  });
+
+  it('returns the estimate NowPayments gives', async () => {
+    const estimate = {
+      currency_from: 'btc',
+      currency_to: 'usd',
+      amount_from: 1,
+      estimated_amount: 47000,
+    };
+    answer(200, estimate);
+    await expect(nowPayments.getPriceEstimate(input)).resolves.toEqual(estimate);
+  });
+});

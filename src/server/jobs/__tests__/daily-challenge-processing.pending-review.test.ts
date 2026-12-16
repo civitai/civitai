@@ -312,7 +312,12 @@ describe('reviewEntries — the image each model is sent, and who scored', () =>
       [REVIEW_FALLBACK_MODEL, expect.stringContaining('/width=1200/')],
     ]);
     expect(scoredBy()).toEqual([
-      expect.objectContaining({ challengeId: 1, imageId: 7, model: REVIEW_FALLBACK_MODEL }),
+      expect.objectContaining({
+        challengeId: 1,
+        imageId: 7,
+        model: REVIEW_FALLBACK_MODEL,
+        payload: { width: 1200 },
+      }),
     ]);
   });
 
@@ -324,7 +329,18 @@ describe('reviewEntries — the image each model is sent, and who scored', () =>
 
     expect(sent()).toEqual([[undefined, expect.stringContaining('/width=800/')]]);
     expect(scoredBy()).toEqual([
-      expect.objectContaining({ imageId: 7, model: DEFAULT_REVIEW_MODEL }),
+      expect.objectContaining({ imageId: 7, model: DEFAULT_REVIEW_MODEL, payload: { width: 800 } }),
+    ]);
+  });
+
+  it('logs the smaller width a tall image was sent', async () => {
+    tick({ sampled: [{ ...entry(7), width: 832, height: 1216 }] });
+    mockGenerateReview.mockResolvedValue({ ...review, model: DEFAULT_REVIEW_MODEL });
+
+    await reviewEntries();
+
+    expect(scoredBy()).toEqual([
+      expect.objectContaining({ imageId: 7, model: DEFAULT_REVIEW_MODEL, payload: { width: 512 } }),
     ]);
   });
 });

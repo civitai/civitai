@@ -2425,7 +2425,6 @@
   "src/server/services/__tests__/placement-block-predicate.behavior.test.ts": 1,
   "src/server/services/__tests__/placement-config-reads.test.ts": 5,
   "src/server/services/__tests__/placement-escrow.service.test.ts": 7,
-  "src/server/services/__tests__/placement-metrics.service.test.ts": 1,
   "src/server/services/__tests__/placement-moderation.service.test.ts": 4,
   "src/server/services/__tests__/placement-space.display-cache.test.ts": 5,
   "src/server/services/__tests__/placement-space.service.test.ts": 1,

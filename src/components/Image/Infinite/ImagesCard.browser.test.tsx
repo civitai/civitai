@@ -56,7 +56,12 @@ vi.mock('~/components/Storyline/StorylineBatchProvider', () => ({
 }));
 vi.mock('~/components/Dialog/RoutedDialogLink', async (importOriginal) => ({
   ...(await importOriginal<typeof RoutedDialogLinkModule>()),
-  RoutedDialogLink: ({ children }: { children: ReactNode }) => <>{children}</>,
+  // Marks where the card links to the image detail, without opening a dialog.
+  RoutedDialogLink: ({ children, className }: { children: ReactNode; className?: string }) => (
+    <div data-detail-link className={className}>
+      {children}
+    </div>
+  ),
   triggerRoutedDialog: () => undefined,
 }));
 vi.mock('~/components/EdgeMedia/EdgeMedia', async (importOriginal) => {
@@ -520,5 +525,158 @@ describe('a shipped tree', () => {
       expect(card().querySelectorAll('[aria-label$="reaction"]').length).toBeGreaterThan(0)
     );
     expect(card().querySelector('a[href="/events/treefarm2026"]')).toBeNull();
+  });
+});
+
+describe('an upload whose scan failed', () => {
+  const renderFailed = (extra: Record<string, unknown>) =>
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <div data-testid="shot" style={{ width: 245 }}>
+          <ImagesCard
+            data={{
+              ...imageData(zero),
+              ingestion: 'Error',
+              nsfwLevel: 0,
+              postId: 55,
+              user: { id: 1, username: 'me' },
+              ...extra,
+            }}
+            height={300}
+            width={245}
+          />
+        </div>
+      </IntersectionObserverProvider>
+    );
+  const scanFailedChip = () =>
+    [...card().querySelectorAll('button')].find((b) => b.textContent === 'Scan failed');
+
+  test("marks its owner's card with a chip that says why", async () => {
+    renderFailed({ scanReason: 'unreadable' });
+    await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
+
+    await act(async () => scanFailedChip()!.click());
+
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain("We couldn't read this file")
+    );
+    expect(document.body.textContent).toContain('Only you can see it until it scans.');
+  });
+
+  // No `scanReason` (Error reached outside the endpoint) reads as an unknown cause.
+  test('gives a failure of no known cause a generic reason', async () => {
+    renderFailed({});
+    await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
+
+    await act(async () => scanFailedChip()!.click());
+
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('Something went wrong while scanning')
+    );
+  });
+
+  // The owner's rescan leaves the row at Rescan; a reload must not drop the in-between state.
+  test('shows an upload sent for rescan as analyzing', async () => {
+    renderFailed({ ingestion: 'Rescan' });
+    await vi.waitFor(() => expect(card().textContent).toContain('Analyzing'));
+    expect(scanFailedChip()).toBeUndefined();
+  });
+
+  describe('whose file never reached storage', () => {
+    afterEach(() => {
+      cdn.refuses = false;
+    });
+    const uploadFailedChip = () =>
+      [...card().querySelectorAll('button')].find((b) => b.textContent === 'Upload failed');
+
+    test('shows a placeholder, not a broken image, and offers only the post', async () => {
+      cdn.refuses = true;
+      renderFailed({ scanReason: 'temporary' });
+      await vi.waitFor(() => expect(uploadFailedChip()).toBeDefined());
+
+      expect(card().querySelector('[data-testid="cdn-mock"]')).toBeNull();
+      expect(card().textContent).toContain("Couldn't load this file");
+      // Its detail view would only show the same broken image.
+      expect(card().querySelector('[data-detail-link]')).toBeNull();
+
+      await act(async () => uploadFailedChip()!.click());
+
+      await vi.waitFor(() =>
+        expect(document.body.textContent).toContain("We couldn't load this file")
+      );
+      // It will never scan, so the popover doesn't promise it.
+      expect(document.body.textContent).not.toContain('until it scans');
+      const buttons = [...document.body.querySelectorAll('button')].map((b) => b.textContent);
+      expect(buttons).not.toContain('Rescan');
+      expect(document.body.querySelector('a[href="/posts/55/edit"]')?.textContent).toBe(
+        'Open post'
+      );
+      // The only way out, so it is the primary button.
+      expect(document.body.querySelector('a[href="/posts/55/edit"]')).toHaveAttribute(
+        'data-variant',
+        'filled'
+      );
+    });
+
+    // Control. Kills: treating every failed upload as unfinished.
+    test('keeps the image and Rescan while the file loads', async () => {
+      renderFailed({ scanReason: 'temporary' });
+      await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
+
+      expect(card().querySelector('[data-testid="cdn-mock"]')).not.toBeNull();
+      expect(card().querySelector('[data-detail-link]')).not.toBeNull();
+      await act(async () => scanFailedChip()!.click());
+      await vi.waitFor(() =>
+        expect([...document.body.querySelectorAll('button')].map((b) => b.textContent)).toContain(
+          'Rescan'
+        )
+      );
+      expect(document.body.querySelector('a[href="/posts/55/edit"]')).toHaveAttribute(
+        'data-variant',
+        'default'
+      );
+    });
+
+    // Kills: reading any load error as a missing file.
+    test('keeps Rescan on a video whose load fails', async () => {
+      cdn.refuses = true;
+      renderFailed({ type: MediaType.video, scanReason: 'temporary' });
+      await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
+
+      expect(card().textContent).not.toContain("Couldn't load this file");
+      await act(async () => scanFailedChip()!.click());
+      await vi.waitFor(() =>
+        expect([...document.body.querySelectorAll('button')].map((b) => b.textContent)).toContain(
+          'Rescan'
+        )
+      );
+    });
+
+    // Kills: hiding someone else's broken image behind the owner's placeholder.
+    test("leaves another viewer's card as it was", async () => {
+      cdn.refuses = true;
+      renderFailed({ user: { id: 2, username: 'someone' } });
+      await vi.waitFor(() => expect(card()).not.toBeNull());
+      await act(async () => undefined);
+
+      expect(card().querySelector('[data-testid="cdn-mock"]')).not.toBeNull();
+      expect(card().textContent).not.toContain("Couldn't load this file");
+    });
+  });
+
+  test('says nothing to anyone else', async () => {
+    renderFailed({ scanFailure: 'permanent', user: { id: 2, username: 'someone' } });
+    await vi.waitFor(() => expect(card()).not.toBeNull());
+    await act(async () => undefined);
+    expect(card().textContent).not.toContain('Scan failed');
+    expect(scanFailedChip()).toBeUndefined();
+  });
+
+  test("says nothing on the owner's own scanned card", async () => {
+    renderFailed({ ingestion: 'Scanned', nsfwLevel: 1 });
+    await vi.waitFor(() => expect(card()).not.toBeNull());
+    await act(async () => undefined);
+    expect(card().textContent).not.toContain('Scan failed');
+    expect(scanFailedChip()).toBeUndefined();
   });
 });

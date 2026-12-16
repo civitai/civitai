@@ -101,6 +101,7 @@ func testEvalModeStubsEveryPublicRoute(t *testing.T, upstreams bool) {
 		"/api/trpc/" + ProcedureCheckNotifications: "check-notifications-off",
 		"/api/trpc/" + ProcedureGenerationData:     "generation-data-off",
 		"/api/trpc/" + ProcedureAssociated:         "model-associated-off",
+		trpcBatchPattern:                           ReasonTRPCBatchOff,
 	}
 	got := make([]string, 0, len(want))
 	for _, rt := range publicRoutes(s) {
@@ -118,12 +119,8 @@ func testEvalModeStubsEveryPublicRoute(t *testing.T, upstreams bool) {
 	mux := PublicMux(s)
 	for pattern, reason := range want {
 		t.Run(pattern, func(t *testing.T) {
-			path := pattern
-			if strings.HasSuffix(path, "/") {
-				path += "123"
-			}
 			w := httptest.NewRecorder()
-			mux.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil))
+			mux.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodGet, publicRoutePath(pattern), nil))
 			assertStub(t, w, fb, reason)
 		})
 	}

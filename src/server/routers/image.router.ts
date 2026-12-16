@@ -1,4 +1,8 @@
 import { usageLimits } from '~/shared/constants/usage-limits';
+import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
+import { getSimilarImagesSchema } from '~/server/schema/semantic-image-search.schema';
+import { searchSimilarImages } from '~/server/services/semantic-image-search.service';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   assertGenerationDataAccess,
   toPublicProcessData,
@@ -56,7 +60,10 @@ import type { MediaCredentialViewer } from '~/server/utils/image-media-visibilit
 import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
 import { getSongLyrics } from '~/server/services/track-lyrics.service';
 import { rescanImageById } from '~/server/services/image-rescan.service';
+import { rescanOwnScanFailure } from '~/server/services/image-scan-failures.service';
 import {
+  isFlagProtected,
+  isModeratorView,
   middleware,
   guardedProcedure,
   heavyProcedure,
@@ -93,6 +100,7 @@ import {
   getImageResourcesHandler,
   getImageStatsHandler,
   getInfiniteImagesHandler,
+  getOwnScanFailuresHandler,
 } from './../controllers/image.controller';
 import type { ImagesAsPostsInfiniteOutput } from '~/server/controllers/image.controller';
 import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
@@ -118,6 +126,7 @@ import {
   getImageSchema,
   getInfiniteImagesSchema,
   getMyImagesInput,
+  getOwnScanFailuresSchema,
   isViewerScopedImageFeed,
   isViewerScopedInfiniteFeed,
   imageModerationSchema,
@@ -172,6 +181,24 @@ const songSearchViewer = (ctx: MediaCredentialViewer) => ({
 
 // TODO.cleanup - remove unused router methods
 export const imageRouter = router({
+  // The image page's Similar tab. Its own gate, rate-limit count and timer, so it widens on one flag
+  // and its numbers are its own; the search and its per-image candidate cache are the search page's.
+  // No `track.search` row: a tab open is not a search someone typed.
+  getSimilar: publicProcedure
+    .use(timeSemanticSearch('image-similar'))
+    .use(isFlagProtected('imageDetailSidebarV2'))
+    // Moderators only until the search owner signs off on its load; remove this check then.
+    .use(isModeratorView)
+    .use(rateLimit(usageLimits('search.semantic-signed-out', 'search.semantic')))
+    .input(getSimilarImagesSchema)
+    .query(({ input, ctx }) =>
+      searchSimilarImages({
+        ...input,
+        user: ctx.user,
+        ...credentialViews(ctx),
+        domain: getRequestBoardDomainColor(ctx.req),
+      })
+    ),
   moderate: moderatorProcedure.input(imageModerationSchema).mutation(moderateImageHandler),
   delete: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaDelete })
@@ -221,6 +248,16 @@ export const imageRouter = router({
     // One `user` object per creator on the wire (`image-feed-shared-users`, dark). Here rather
     // than in the handler, which `civitai-embed` also calls directly.
     .query(async (opts) => withSharedFeedUsers(await getInfiniteImagesHandler(opts))),
+  /** The caller's own media whose scan failed. */
+  getOwnScanFailures: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getOwnScanFailuresSchema)
+    .query(getOwnScanFailuresHandler),
+  /** The caller's rescan of their own media whose scan failed. */
+  rescanOwnScanFailure: guardedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(getByIdSchema)
+    .mutation(({ input, ctx }) => rescanOwnScanFailure({ id: input.id, userId: ctx.user.id })),
   getImagesForModelVersion: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)

@@ -1,4 +1,5 @@
 import { getLockedVersionIds } from '~/server/services/weights-lock.service';
+import { splitRepublishedPosts } from '@civitai/db-queries/post-takedown';
 import { moveOwnerStatements } from '~/server/services/content-owner';
 import { imagesMovingWith, imagesMovingWithSql } from '~/server/services/model-transfer-images';
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
@@ -5769,6 +5770,7 @@ export const publishModelById = async ({
   else publishedAt = new Date();
 
   let movedPostIds: number[] = [];
+  let keptDownPostIds: number[] = [];
   let leftPrivateIds: number[] = [];
   const model = await dbWrite.$transaction(
     async (tx) => {
@@ -5905,7 +5907,7 @@ export const publishModelById = async ({
         // overwrite every attached post's publishedAt and let an owner repeatedly
         // bump old posts to the top of feeds. Mirrors the unpublish path's
         // `WHERE "publishedAt" IS NOT NULL`.
-        const movedPosts = await tx.$queryRaw<{ id: number }[]>`
+        const movedPosts = await tx.$queryRaw<{ id: number; publishedAt: Date | null }[]>`
           UPDATE "Post" p
           SET "publishedAt" = CASE
                                 WHEN p."metadata" ->> 'prevPublishedAt' IS NOT NULL
@@ -5919,9 +5921,9 @@ export const publishModelById = async ({
             AND p."userId" = ${model.userId}
             AND p."modelVersionId" IN (${Prisma.join(versionIds, ',')})
             AND (p."publishedAt" IS NULL OR p."publishedAt" > NOW())
-          RETURNING p.id
+          RETURNING p.id, p."publishedAt"
         `;
-        movedPostIds = movedPosts.map((post) => post.id);
+        ({ movedPostIds, keptDownPostIds } = splitRepublishedPosts(movedPosts));
       }
 
       // Never later than the earliest still-future scheduled version: a live version may have been
@@ -5967,7 +5969,11 @@ export const publishModelById = async ({
   // the same publish flow), which would silently drop them from the
   // search-index update batch.
   const posts = await dbWrite.post.findMany({
-    where: { modelVersionId: { in: allVersionIds }, userId: model.userId },
+    where: {
+      modelVersionId: { in: allVersionIds },
+      userId: model.userId,
+      id: { notIn: keptDownPostIds },
+    },
     select: { id: true, modelVersionId: true },
   });
   const images = await dbWrite.image.findMany({
@@ -9270,6 +9276,7 @@ export const publishPrivateModel = async (
   const heldVerdict = await import('~/server/services/text-scan/actions/model-nsfw');
   let heldVerdictApplied = false;
   let movedPostIds: number[] = [];
+  let keptDownPostIds: number[] = [];
   await dbWrite.$transaction(async (tx) => {
     // Everything above ran before this transaction, and a takedown can land in between. Re-read
     // under a lock that the writes below then hold: the model first, then its versions, the order
@@ -9318,7 +9325,7 @@ export const publishPrivateModel = async (
       // then the model went through a Private cycle). Strips the stash on
       // success. Mirrors the CASE pattern used by publishModelVersionById
       // and publishModelById.
-      const movedPosts = await tx.$queryRaw<{ id: number }[]>`
+      const movedPosts = await tx.$queryRaw<{ id: number; publishedAt: Date | null }[]>`
         UPDATE "Post"
         SET
           "publishedAt" = CASE
@@ -9330,9 +9337,9 @@ export const publishPrivateModel = async (
         WHERE "modelVersionId" IN (${Prisma.join(versionIds, ',')})
         AND "userId" = ${model.userId}
         AND ("publishedAt" IS NULL OR "publishedAt" > NOW())
-        RETURNING id
+        RETURNING id, "publishedAt"
       `;
-      movedPostIds = movedPosts.map((post) => post.id);
+      ({ movedPostIds, keptDownPostIds } = splitRepublishedPosts(movedPosts));
     }
 
     await tx.modelVersion.updateMany({
@@ -9394,6 +9401,7 @@ export const publishPrivateModel = async (
     where: {
       post: {
         modelVersionId: { in: versionIds },
+        id: { notIn: keptDownPostIds },
       },
     },
   });
@@ -9414,7 +9422,11 @@ export const publishPrivateModel = async (
     // Every post on the versions, not only the owner's: all of them left Private above.
     void queueLeftPrivateForKnights({ modelVersionIds: versionIds });
     const posts = await dbWrite.post.findMany({
-      where: { modelVersionId: { in: versionIds }, userId: model.userId },
+      where: {
+        modelVersionId: { in: versionIds },
+        userId: model.userId,
+        id: { notIn: keptDownPostIds },
+      },
       select: { id: true },
     });
     scanEntitiesInBackground(

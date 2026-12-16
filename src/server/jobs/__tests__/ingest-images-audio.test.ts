@@ -74,9 +74,7 @@ vi.mock('~/env/server', () => ({
 import { ingestImages } from '~/server/jobs/image-ingestion';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
-dbMock.dbRead.jobQueue.findMany.mockImplementation(async () =>
-  ROWS.map(({ id }) => ({ entityId: id }))
-);
+dbMock.dbRead.$queryRaw.mockImplementation(async () => ROWS.map(({ id }) => ({ entityId: id })));
 dbMock.dbWrite.$queryRaw.mockImplementation(async () => ROWS);
 dbMock.dbWrite.$executeRaw.mockImplementation(
   async (strings: TemplateStringsArray, ...values: unknown[]) => {

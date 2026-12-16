@@ -55,8 +55,11 @@ export const TREE_BUFFER_TARGET = 15;
 const MAX_SUBMIT_PER_RUN = 5;
 const BREAKER_FAILURES = 5;
 const BREAKER_PAUSE_S = 30 * 60;
+/** Scan-gate failures in an hour that alert. Alert only: a gated image is a rating, not an outage. */
+const GATE_ALERT_FAILURES = 15;
 const ALERT_EVERY_S = 15 * 60;
-const STUCK_AFTER_MS = 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const STUCK_AFTER_MS = HOUR_MS;
 const TERMINAL_WORKFLOW = new Set(['succeeded', 'failed', 'expired', 'canceled']);
 /** Advisory-lock class for one tree's publish, so the job's repair and a ship cannot both add it. */
 const TREE_PUBLISH_LOCK = 0x74ee0011;
@@ -69,13 +72,20 @@ export const lockTreePublish = (
 
 const keys = {
   breaker: `${EVENT}:line:breaker`,
+  breakerFailures: `${EVENT}:line:breaker-failures`,
+  gateFailures: `${EVENT}:line:gate-failures`,
   heartbeat: `${EVENT}:line:heartbeat`,
   alert: (type: string) => `${EVENT}:line:alert:${type}`,
   freshTrees: `${EVENT}:line:fresh-trees`,
   shipOnRead: `${EVENT}:line:ship-on-read`,
 } as const;
 
-type AlertType = 'bufferLow' | 'breaker' | 'generationFailed';
+type AlertType =
+  | 'bufferLow'
+  | 'breaker'
+  | 'breakerWindowError'
+  | 'generationFailed'
+  | 'gateFailures';
 
 /** One stable Axiom event per alert type, at most once per ALERT_EVERY_S. */
 async function alert(type: AlertType, details: Record<string, unknown>) {
@@ -173,20 +183,64 @@ async function submitTrees(now: Date) {
   return { submitted, paused: false };
 }
 
-async function failTree(id: number, reason: string) {
-  await dbWrite.$executeRaw`
+/**
+ * Why collect failed a draft whose image did not pass. A scan that never finished, errored or found
+ * no file is an infrastructure failure, not a rating: no `gate` prefix, so it counts toward the
+ * breaker and an outage still pauses.
+ */
+export function collectFailReason(image: { ingestion: string; nsfwLevel: number } | undefined) {
+  if (!image) return 'no image';
+  if (image.ingestion === 'Pending') return 'scan stale';
+  if (image.ingestion === 'Error') return 'scan error';
+  if (image.ingestion === 'NotFound') return 'scan not found';
+  return `gate: ${image.ingestion}/${image.nsfwLevel}`;
+}
+
+/**
+ * Failures in the last hour, counted by when each tree failed: a stale scan, stuck workflow or gate
+ * on the line fails a tree that is usually over an hour old. A Redis error counts 0 and alerts.
+ */
+async function failuresLastHour(window: 'breakerFailures' | 'gateFailures', id: number) {
+  const key = keys[window] as never;
+  const now = Date.now();
+  try {
+    await redis.zAdd(key, { score: now, value: String(id) });
+    await redis.zRemRangeByScore(key, '-inf', now - HOUR_MS);
+    await redis.expire(key, HOUR_MS / 1000);
+    return Number(await redis.zCard(key));
+  } catch (error) {
+    await alert('breakerWindowError', { error: String(error) });
+    return 0;
+  }
+}
+
+/**
+ * Fails a tree. Every failure but a `gate…` one (the scan rated the image above PG) counts toward
+ * the breaker; a rating is not an outage, so gate failures only alert, at GATE_ALERT_FAILURES.
+ */
+export async function failTree(id: number, reason: string) {
+  const failed = await dbWrite.$executeRaw`
     UPDATE "EventTree" SET status = 'failed', slot = NULL, "failReason" = ${reason}
     WHERE id = ${id}
       AND status IN ('generating', 'ready', 'line', 'full', 'private_open', 'private_full')
   `;
-  const [recent] = await dbWrite.$queryRaw<{ n: number }[]>`
-    SELECT COUNT(*)::int AS n FROM "EventTree"
-    WHERE event = ${EVENT} AND status = 'failed' AND "createdAt" > now() - interval '1 hour'
-  `;
-  if ((recent?.n ?? 0) >= BREAKER_FAILURES) {
-    await redis.set(keys.breaker as never, '1', { EX: BREAKER_PAUSE_S });
-    await alert('breaker', { failedLastHour: recent?.n, lastReason: reason });
+  if (!failed) return;
+  if (!reason.startsWith('gate')) {
+    const n = await failuresLastHour('breakerFailures', id);
+    if (n >= BREAKER_FAILURES) {
+      await redis.set(keys.breaker as never, '1', { EX: BREAKER_PAUSE_S });
+      await alert('breaker', { failedLastHour: n, lastReason: reason });
+    }
+    return;
   }
+  await countGateFailure(id, reason);
+}
+
+/** Every gate failure feeds the gateFailures alert: failTree's, and failAtGate's once its transaction commits. */
+async function countGateFailure(id: number, reason: string) {
+  const gate = await failuresLastHour('gateFailures', id);
+  if (gate >= GATE_ALERT_FAILURES)
+    await alert('gateFailures', { gateFailedLastHour: gate, lastReason: reason });
 }
 
 /** Turns finished workflows into draft posts, and scanned drafts into ready trees. */
@@ -214,11 +268,7 @@ async function collectTrees() {
           `;
           const scanned = image && image.ingestion !== 'Pending';
           const stale = Date.now() - tree.createdAt.getTime() > STUCK_AFTER_MS;
-          if (!image || scanned || stale)
-            await failTree(
-              tree.id,
-              image ? `gate: ${image.ingestion}/${image.nsfwLevel}` : 'no image'
-            );
+          if (!image || scanned || stale) await failTree(tree.id, collectFailReason(image));
         }
         continue;
       }
@@ -406,6 +456,7 @@ async function shipTree(
     await dbWrite.$transaction((tx) =>
       failAtGate(tx, { id, imageId, postId, owner }, 'gate at ship')
     );
+    await countGateFailure(id, 'gate at ship');
     return false;
   }
   await countShippedTree();
@@ -445,13 +496,27 @@ async function failAtGate(
 }
 
 /**
+ * A shipped tree stamped done without its post published or collected, never retried: left
+ * unstamped, ten such trees would fill every repair batch.
+ */
+async function settleUnpublished(
+  tx: Prisma.TransactionClient,
+  treeId: number,
+  postId: number,
+  reason: string
+) {
+  await tx.$executeRaw`UPDATE "EventTree" SET "shipDoneAt" = now() WHERE id = ${treeId}`;
+  return { settled: reason, postId };
+}
+
+/**
  * The side effects of a ship, each idempotent, under a per-tree lock so the job's repair and a ship
- * on read never run them at once. Order: into Fresh Trees, then published, then `afterPostPublish`,
+ * on read never run them at once. Order: published, then into Fresh Trees, then `afterPostPublish`,
  * then `shipDoneAt`. Repair keys off that stamp alone, never off the collection's contents, so a
  * moderator taking a tree out of Fresh Trees is not undone; and a failed `afterPostPublish` (search
  * index, counts) is retried until it succeeds.
  */
-async function publishTree(treeId: number) {
+export async function publishTree(treeId: number) {
   // Resolved before the transaction: it may read Redis and create the collection on another
   // connection, which must not happen while this one holds the lock.
   const collectionId = await freshTreesCollectionId();
@@ -459,17 +524,44 @@ async function publishTree(treeId: number) {
     .$transaction(
       async (tx) => {
         await lockTreePublish(tx, treeId);
-        const [tree] = await tx.$queryRaw<{ postId: number; imageId: number; userId: number }[]>`
-        SELECT t."postId", t."imageId", p."userId" FROM "EventTree" t
-        JOIN "Post" p ON p.id = t."postId"
+        const [tree] = await tx.$queryRaw<
+          { postId: number; imageId: number; userId: number | null; deleteHeld: boolean | null }[]
+        >`
+        SELECT t."postId", t."imageId", p."userId",
+          p.metadata ->> 'unpublishedReason' = 'pending-delete' AS "deleteHeld"
+        FROM "EventTree" t
+        LEFT JOIN "Post" p ON p.id = t."postId"
         WHERE t.id = ${treeId} AND t.status = 'shipped' AND t."shipDoneAt" IS NULL
       `;
         if (!tree) return null;
+        // Its post was deleted after the ship: nothing left to publish. Before the image gate: a
+        // sponsor deleting their post deletes its image, and failing the gate would refund their plant.
+        if (tree.userId === null) return settleUnpublished(tx, treeId, tree.postId, 'post gone');
         // Re-checked here, not only at ship: a repair minutes later must not publish an image a
         // moderator blocked in between.
         if (!(await treeImagePasses(tree.imageId))) {
           await failAtGate(tx, { id: treeId, ...tree, owner: tree.userId }, 'gate at publish');
-          return null;
+          return { gated: true as const };
+        }
+        // A delete's stamp outlives its queue row when the release keeps the post hidden
+        // (liftKeptHides); the publish guard no longer stops it then, so this does.
+        if (tree.deleteHeld) throw new Error(`Tree post ${tree.postId} is held for a delete`);
+        const [written] = await tx.$queryRaw<
+          { publishedAt: Date | null; takenDown: boolean; deleteQueued: boolean }[]
+        >`
+        UPDATE "Post" p SET "publishedAt" = now() WHERE id = ${tree.postId} AND "publishedAt" IS NULL
+        RETURNING "publishedAt", metadata ? 'takedown' AS "takenDown", EXISTS (
+          SELECT 1 FROM "JobQueue" j
+          WHERE j."entityType" = 'Post' AND j."entityId" = p.id AND j.type = 'PendingDelete'
+        ) AS "deleteQueued"
+      `;
+        // A guard kept the post down, and with it the Fresh Trees item. A takedown or a queued delete
+        // is left unstamped for shippedToRepair to skip while it lasts. Any other guard settles, so it
+        // cannot fill the repair batch.
+        if (written && !written.publishedAt) {
+          if (written.takenDown) throw new Error(`Tree post ${tree.postId} is taken down`);
+          if (written.deleteQueued) throw new Error(`Tree post ${tree.postId} has a queued delete`);
+          return settleUnpublished(tx, treeId, tree.postId, 'kept down');
         }
         await tx.$executeRaw`
         INSERT INTO "CollectionItem" ("collectionId", "imageId", "addedById", status)
@@ -478,9 +570,6 @@ async function publishTree(treeId: number) {
           SELECT 1 FROM "CollectionItem"
           WHERE "collectionId" = ${collectionId} AND "imageId" = ${tree.imageId}
         )
-      `;
-        await tx.$executeRaw`
-        UPDATE "Post" SET "publishedAt" = now() WHERE id = ${tree.postId} AND "publishedAt" IS NULL
       `;
         return { postId: tree.postId, userId: tree.userId };
       },
@@ -492,6 +581,19 @@ async function publishTree(treeId: number) {
       throw error;
     });
   if (!published) return false;
+  if ('gated' in published) {
+    await countGateFailure(treeId, 'gate at publish');
+    return false;
+  }
+  if ('settled' in published) {
+    logToAxiom({
+      name: 'treefarm.settled-unpublished',
+      type: 'warning',
+      message: `Tree settled without publishing: ${published.settled}`,
+      payload: { treeId, postId: published.postId },
+    });
+    return false;
+  }
   // Safe to repeat: the search queue and the count refreshes it runs are idempotent. As the post's
   // owner: OFFICIAL, or the sponsor of a private tree.
   await afterPostPublish(published);
@@ -499,14 +601,27 @@ async function publishTree(treeId: number) {
   return true;
 }
 
-/** Shipped trees whose ship side effects have not all finished, oldest first. */
-async function repairShipped() {
-  const broken = await dbWrite.$queryRaw<{ id: number }[]>`
-    SELECT id FROM "EventTree"
-    WHERE event = ${EVENT} AND status = 'shipped' AND "shipDoneAt" IS NULL
-      AND "shippedAt" < now() - interval '2 minutes'
-    ORDER BY "shippedAt" LIMIT 10
-  `;
+/**
+ * Shipped trees whose ship side effects have not all finished, oldest first. A tree whose post a
+ * moderator took down, or a delete keeps hidden, is left out rather than settled: lifting the hide
+ * lets the next repair publish it, and a carried-out delete settles it as its post gone.
+ */
+export const shippedToRepair = () => dbWrite.$queryRaw<{ id: number }[]>`
+  SELECT t.id FROM "EventTree" t
+  LEFT JOIN "Post" p ON p.id = t."postId"
+  WHERE t.event = ${EVENT} AND t.status = 'shipped' AND t."shipDoneAt" IS NULL
+    AND t."shippedAt" < now() - interval '2 minutes'
+    AND NOT (COALESCE(p.metadata, '{}'::jsonb) ? 'takedown')
+    AND COALESCE(p.metadata ->> 'unpublishedReason', '') <> 'pending-delete'
+    AND NOT EXISTS (
+      SELECT 1 FROM "JobQueue" j
+      WHERE j."entityType" = 'Post' AND j."entityId" = t."postId" AND j.type = 'PendingDelete'
+    )
+  ORDER BY t."shippedAt" LIMIT 10
+`;
+
+export async function repairShipped() {
+  const broken = await shippedToRepair();
   for (const { id } of broken)
     await publishTree(id).catch((error) =>
       logToAxiom({

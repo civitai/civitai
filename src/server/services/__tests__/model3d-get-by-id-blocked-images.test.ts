@@ -76,18 +76,18 @@ describe('getModel3DById images held by a rule', () => {
     modelRestricted: false,
     ingestion: 'Scanned',
     blockedFor: null,
-    needsReview: 'csam',
+    needsReview: 'minor',
     metadata: { width: 1, ruleId: 'rule-csam-1', ruleReason: 'csam hold', blockPublishedAppId: 7 },
   };
 
-  const detail = () =>
+  const detail = (needsReview: string = heldImage.needsReview) =>
     dbMock.dbRead.model3D.findUnique.mockResolvedValue({
       id: 9,
       userId: UPLOADER,
       status: Model3DStatus.Published,
       deletedAt: null,
-      thumbnailImage: heldImage,
-      sourceImage: heldImage,
+      thumbnailImage: { ...heldImage, needsReview },
+      sourceImage: { ...heldImage, needsReview },
       tags: [],
     } as never);
 
@@ -103,12 +103,13 @@ describe('getModel3DById images held by a rule', () => {
   });
 
   it.each([
-    ['their uploader on a scoped key or app token', { id: UPLOADER }],
-    ['a moderator, for a csam hold', { id: 6, isModerator: true }],
-  ])('are withheld from %s', async (_who, user) => {
-    detail();
+    ['their uploader on a scoped key or app token', { id: UPLOADER }, 'minor', false],
+    ['their uploader on a session, for a csam hold', { id: UPLOADER }, 'csam', true],
+    ['a moderator, for a csam hold', { id: 6, isModerator: true }, 'csam', false],
+  ])('are withheld from %s', async (_who, user, hold, asOwner) => {
+    detail(hold);
     dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
-    const model = await getModel3DById({ id: 9, user: user as never });
+    const model = await getModel3DById({ id: 9, user: user as never, asOwner });
     expect([model.thumbnailImage, model.sourceImage]).toEqual([null, null]);
   });
 
@@ -177,10 +178,11 @@ describe('getModel3DById images held by a rule', () => {
     }
   );
 
-  // Decision (civitai/civitai#11442): one hold is its uploader's only; moderators review it on
-  // the dedicated surfaces, not here. Every other hold reaches the uploader and moderators.
+  // Decision (civitai/civitai#11442, narrowed by civitai/civitai#12610): one hold reaches nobody
+  // here, its uploader included; moderators review it on the dedicated surfaces. Every other hold
+  // reaches the uploader and moderators.
   it.each([
-    ['csam', [true, false, false, false, false]],
+    ['csam', [false, false, false, false, false]],
     ['minor', [true, true, false, false, false]],
     ['poi', [true, true, false, false, false]],
     ['appeal', [true, true, false, false, false]],
@@ -394,10 +396,11 @@ describe.each(['getById', 'getInfinite'] as const)(
       return model.thumbnailImage?.id ?? null;
     };
 
-    it('serves the uploader their held image on a session, not on an app token', async () => {
+    it('serves the uploader their held image on a session, not on an app token, and never a csam-held one', async () => {
       const uploader = { id: UPLOADER, isModerator: false };
-      expect(await thumbnailId(uploader, 'csam', false)).toBe(2);
-      expect(await thumbnailId(uploader, 'csam', true)).toBeNull();
+      expect(await thumbnailId(uploader, 'minor', false)).toBe(2);
+      expect(await thumbnailId(uploader, 'minor', true)).toBeNull();
+      expect(await thumbnailId(uploader, 'csam', false)).toBeNull();
     });
 
     it('keeps a minor hold for a moderator on a session, not on an app token', async () => {

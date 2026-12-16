@@ -19,6 +19,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
+	"golang.org/x/net/publicsuffix"
 )
 
 // Config is the parsed environment.
@@ -133,6 +134,13 @@ type Config struct {
 	// is the `remix-gallery-visibility-off` fallback, proxied to the Node app unchanged; on, the primary
 	// pool (DATABASE_URL) is opened for the reads Node sends to the primary.
 	RemixGalleryServeVisibility bool
+	// V1ModelVersionsServeRegionEtag is FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG (default off): the
+	// public `GET /api/v1/model-versions/{id}` route answers a restricted region, an `etag` query and
+	// every conditional request as the Node handler does instead of handing them back (DESIGN.md
+	// §37.2). On, the primary pool (DATABASE_URL) is opened for the `etag` query's replication-status
+	// read (MixedAuthEndpoint's checkNotUpToDate reads the primary). Needs FEED_GO_SERVE_V1_MODEL_VERSIONS
+	// (run() refuses it without).
+	V1ModelVersionsServeRegionEtag bool
 	// RemixGalleryVisibilityReadTier is FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER (default off): read the
 	// space owner's cap tier under TierMetadataKey, as Node's getCapTierViaKysely does, instead of handing
 	// back an answer the tier would change (`remix-visibility-tier`; DESIGN.md §25).
@@ -876,6 +884,12 @@ type Config struct {
 	// anything else about it is handed back as it came. Off, every batch is the `input-envelope`
 	// fallback, as before.
 	InfiniteServeBatch bool
+	// ServeTRPCBatch is FEED_GO_SERVE_TRPC_BATCH (default off): a tRPC batch of the procedures served by
+	// their own routes (`/api/trpc/<p1>,<p2>?batch=1`, or `?batch=1` on one of those routes) is served
+	// when every call in it is, as the app writes a batch, and otherwise handed back whole
+	// (server.Server.ServeTRPCBatch). Off, the multi-procedure route hands every batch back
+	// (`trpc-batch-off`) and each route keeps its `input-envelope` hand-back of a batch, as before.
+	ServeTRPCBatch bool
 	// WriteDevalue is TRPC_WRITE_DEVALUE, the main app's own switch, read as the app reads it (exactly
 	// "true" is on; default off): write a public tRPC answer as devalue where the app would
 	// (server.Server.WriteDevalue). Off, every answer is superjson.
@@ -1076,7 +1090,7 @@ type Config struct {
 	// holds a cache whose lookup reads it (hydrate.PrimaryCaches: the frame, event-decoration,
 	// version-images and model-data lookups then read it as Node's do; DESIGN.md §3.1), or when
 	// RemixGalleryServeVisibility or ServePlacementSpace is on (the target, space and subscription reads
-	// Node sends there).
+	// Node sends there), or V1ModelVersionsServeRegionEtag (the `etag` query's replication status).
 	PrimaryDatabaseURL string
 	// PrimaryMaxConns is FEED_GO_PRIMARY_MAX_CONNS: the primary pool's connection ceiling, per pod.
 	// Unset, zero, negative or junk is DefaultPrimaryMaxConns. A pool_max_conns in DATABASE_URL wins
@@ -1147,6 +1161,13 @@ type Config struct {
 	// AllowedOriginHosts is the app's allowedOriginHosts (src/server/utils/origin-helpers.ts): every
 	// SERVER_DOMAIN_* host and alias, each TRPC_ORIGINS entry's host, and NEXTAUTH_URL's host.
 	AllowedOriginHosts map[string]bool
+	// PreviewOriginSuffixes is FEED_GO_PREVIEW_ORIGIN_SUFFIXES (ParsePreviewOriginSuffixes): host
+	// suffixes, each starting with a dot, whose proper subdomains the origin allow-list also holds
+	// (OriginHostAllowed). It exists for PR preview deployments that forward their tRPC calls to a
+	// shared feed-go: each preview's per-PR host is its own NEXTAUTH_URL, so the preview's app accepts
+	// it, but it is in no exact-host list here. Set it only on the deployment that serves those
+	// forwards. Empty (the default) = the exact hosts alone.
+	PreviewOriginSuffixes []string
 
 	// Tracing is the OpenTelemetry tracing environment (tracing.FromEnv: FEED_GO_OTEL_ENABLED,
 	// OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_SERVICE_NAME, OTEL_TRACES_SAMPLE_RATIO). Off by default.
@@ -1206,6 +1227,7 @@ func Load() (*Config, error) {
 		HomeBlockServeCosmeticShop:       boolEnv("FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP", false),
 		RemixGalleryServeCards:           boolEnv("FEED_GO_REMIX_GALLERY_SERVE_CARDS", false),
 		RemixGalleryServeVisibility:      boolEnv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", false),
+		V1ModelVersionsServeRegionEtag:   boolEnv("FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG", false),
 		RemixGalleryVisibilityReadTier:   boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER", false),
 		RemixGalleryVisibilityServeOwner: boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER", false),
 		RemixCardsServePrefsMiss:         boolEnv("FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS", false),
@@ -1336,6 +1358,7 @@ func Load() (*Config, error) {
 		TRPCHandBackNestedUndefined:   boolEnv("FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED", false),
 		InfiniteServeInputEnvelope:    boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
 		InfiniteServeBatch:            boolEnv("FEED_GO_INFINITE_SERVE_BATCH", false),
+		ServeTRPCBatch:                boolEnv("FEED_GO_SERVE_TRPC_BATCH", false),
 		WriteDevalue:                  trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
 		ImageLocation:                 os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
 
@@ -1497,7 +1520,7 @@ func Load() (*Config, error) {
 	c.ServeParityRates = parityRates
 	c.CacheWriteLogPerMinute = max(intEnv("FEED_GO_CACHE_WRITE_LOG_PER_MIN", 0), 0)
 	c.FrameCacheNegative = boolEnv("FEED_GO_FRAME_CACHE_NEGATIVE", false)
-	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility || c.ServePlacementSpace {
+	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility || c.ServePlacementSpace || c.V1ModelVersionsServeRegionEtag {
 		c.PrimaryDatabaseURL = os.Getenv("DATABASE_URL")
 	}
 	c.PrimaryMaxConns = DefaultPrimaryMaxConns
@@ -1527,6 +1550,9 @@ func Load() (*Config, error) {
 	c.FliptDeploymentID = os.Getenv("FLIPT_DEPLOYMENT_ID")
 	c.MetricsClickHouseRequestTimeout = time.Duration(positiveIntEnv("CLICKHOUSE_METRICS_REQUEST_TIMEOUT_MS", 10_000)) * time.Millisecond
 	c.AllowedOriginHosts = AllowedOriginHosts(c.Hosts, list(os.Getenv("TRPC_ORIGINS")), os.Getenv("NEXTAUTH_URL"))
+	if c.PreviewOriginSuffixes, err = ParsePreviewOriginSuffixes(os.Getenv("FEED_GO_PREVIEW_ORIGIN_SUFFIXES")); err != nil {
+		return nil, err
+	}
 	c.Tracing = tracing.FromEnv(os.Getenv)
 	c.FallbackLogPerMinute = max(intEnv("FEED_GO_FALLBACK_LOG_PER_MIN", 0), 0)
 	c.ErrorLogPerMinute = positiveIntEnv("FEED_GO_ERROR_LOG_PER_MIN", 60)
@@ -1568,6 +1594,9 @@ func Load() (*Config, error) {
 	}
 	if c.RemixGalleryServeVisibility && c.PrimaryDatabaseURL == "" {
 		return nil, errors.New("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY needs DATABASE_URL (the primary its target, space and subscription reads use)")
+	}
+	if c.V1ModelVersionsServeRegionEtag && c.PrimaryDatabaseURL == "" {
+		return nil, errors.New("FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG needs DATABASE_URL (the primary the `etag` query's replication-status read uses)")
 	}
 	if c.ServePlacementSpace && c.PrimaryDatabaseURL == "" {
 		return nil, errors.New("FEED_GO_SERVE_PLACEMENT_SPACE needs DATABASE_URL (the primary its target, space and subscription reads use)")
@@ -1752,6 +1781,52 @@ func AllowedOriginHosts(hosts browsing.HostColors, trpcOrigins []string, nextAut
 		}
 	}
 	return out
+}
+
+// OriginHostAllowed is the one origin allow-list check every tRPC origin decision makes: host (a
+// HostFromURL reading of an Origin or Referer, lowercased, with a non-default port kept) is one of
+// hosts, or a proper subdomain of one of previewSuffixes (ParsePreviewOriginSuffixes). A suffix
+// never matches its own apex (`civitaic.com` for `.civitaic.com`), a host that merely ends in the
+// same letters (`evilcivitaic.com`), or a host carrying a port (a suffix holds no `:`, so such a host
+// never ends in one; an exact host with a port must be listed with it, as before).
+func OriginHostAllowed(host string, hosts map[string]bool, previewSuffixes []string) bool {
+	if host == "" {
+		return false
+	}
+	if hosts[host] {
+		return true
+	}
+	for _, sfx := range previewSuffixes {
+		if len(host) > len(sfx) && strings.HasSuffix(host, sfx) {
+			return true
+		}
+	}
+	return false
+}
+
+// previewOriginSuffix is one FEED_GO_PREVIEW_ORIGIN_SUFFIXES entry, lowercased: a dot, then two or
+// more DNS labels (letters, digits, hyphens). It leaves out a scheme, a port, a path, a wildcard, an
+// empty label and a trailing dot.
+var previewOriginSuffix = regexp.MustCompile(`^\.[a-z0-9-]+(\.[a-z0-9-]+)+$`)
+
+// ParsePreviewOriginSuffixes parses FEED_GO_PREVIEW_ORIGIN_SUFFIXES: comma-separated host suffixes,
+// each starting with a dot (`.civitaic.com`), lowercased as the allow-list's hosts are. An entry
+// that is not a dot and two or more labels, or that is itself a public suffix (`.co.uk`, or `.com`,
+// which also has one label), fails startup: such a value would admit every site under it. Empty or
+// unset = none.
+func ParsePreviewOriginSuffixes(s string) ([]string, error) {
+	var out []string
+	for _, v := range list(s) {
+		v = strings.ToLower(v)
+		if !previewOriginSuffix.MatchString(v) {
+			return nil, fmt.Errorf("FEED_GO_PREVIEW_ORIGIN_SUFFIXES: %q is not a host suffix of the form .example.com", v)
+		}
+		if ps, _ := publicsuffix.PublicSuffix(v[1:]); ps == v[1:] {
+			return nil, fmt.Errorf("FEED_GO_PREVIEW_ORIGIN_SUFFIXES: %q is a public suffix", v)
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 // HostFromURL is hostFromUrl (origin-helpers.ts): the lowercased host[:port] of an absolute URL, or ""

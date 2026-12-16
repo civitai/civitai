@@ -28,7 +28,7 @@ import type {
   TreeFarmMyMilestone,
   TreeFarmMyRanks,
 } from './tree-farm.types';
-import { TREE_FARM_EVENT } from './tree-farm.types';
+import { TREE_FARM_ACCESS_INPUT } from './tree-farm.types';
 import { isLineTreeOwner } from './tree-farm.utils';
 import {
   goalPollMs,
@@ -45,10 +45,10 @@ import {
 
 /** Read/play access for the viewer; both false until the query resolves. */
 export function useTreeFarmAccess({ enabled = true } = {}) {
-  const { data: access, isLoading } = trpc.event.getAccess.useQuery(
-    { event: TREE_FARM_EVENT },
-    { enabled, staleTime: 5 * 60 * 1000 }
-  );
+  const { data: access, isLoading } = trpc.event.getAccess.useQuery(TREE_FARM_ACCESS_INPUT, {
+    enabled,
+    staleTime: 5 * 60 * 1000,
+  });
   return {
     isLoading: enabled && isLoading,
     canRead: !!access && canReadEvent(access),

@@ -665,6 +665,9 @@ export const serverSchema = z
     TEXT_MODERATION_CALLBACK: z.string().optional(),
     TEXT_SCAN_CALLBACK: z.string().optional(),
     IMAGE_SCANNING_RETRY_DELAY: z.coerce.number().default(5),
+    // Hours the `ingest-images` cron waits before it sends a Rescan again while the scan it sent is
+    // still running (no result yet); after that the attempt counts as lost. 0 turns the wait off.
+    IMAGE_RESCAN_RESEND_HOURS: z.coerce.number().min(0).default(12),
     // Age-out threshold (minutes) for never-returning image scans. A scan verdict
     // arrives via the fire-and-forget /image-scan-result webhook; a fraction never
     // call back (dropped callback, or a stuck/unassigned workflow), and neither
@@ -685,10 +688,8 @@ export const serverSchema = z
     // throughput so a large backlog drains gradually across runs instead of in one
     // dump. New user uploads scan directly via ingestImage on creation and are NOT
     // gated by this. Conservative default; tune via env without a redeploy.
-    // Positive integer guard: an empty/0 value would make findMany take:0 (all
-    // retries silently wedged) and a negative value would flip Prisma's take to
-    // newest-first (starving the oldest backlog) — a bad hand-tune must fail
-    // loudly at boot instead.
+    // Positive integer: LIMIT 0 would wedge every retry and a negative LIMIT fails the pull, so a
+    // bad hand-tune must fail at boot.
     IMAGE_SCANNING_MAX_PER_RUN: z.coerce.number().int().positive().default(1000),
     // Most scan submits one `ingest-images` run makes, across all its lanes; the rest stay queued
     // for later runs. Above a small burst they are spaced evenly over the run, so the cron's

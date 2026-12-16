@@ -131,6 +131,8 @@ import {
   scanKeepsRowSql,
   blockedMediaListConditions,
   ownerCsamMarkedColumnSql,
+  type ScanFailureKind,
+  type ScanFailureReason,
 } from '~/server/common/image-visibility';
 import {
   BLOCKED_IMAGE_DELETE_QUEUE,
@@ -274,6 +276,7 @@ import type {
   ImageReferenceInput,
   ImageSchema,
   IngestImageInput,
+  QueuedImageInput,
   RemoveImageResourceSchema,
   ReportCsamImagesInput,
   SetVideoThumbnailInput,
@@ -424,6 +427,7 @@ import {
 import {
   classifyImageScanFailure,
   ImageScanFailureClass,
+  rescanInFlightSql,
 } from '~/server/services/image-scan-failure';
 import { withRetries } from '~/utils/errorHandling';
 import { purgeObjectVersions } from '@civitai/storage/s3-purge-versions';
@@ -460,7 +464,6 @@ import {
   keptHidePrior,
   keptHideStands,
   notModeratorAsk,
-  releaseModeratorPendingDeletes,
 } from '@civitai/db-queries/pending-deletes';
 import { childSafetyImageFinding } from '@civitai/db-queries/child-safety-case';
 import { openReportStatusesSql } from '~/server/services/held-review.service';
@@ -470,6 +473,10 @@ import { readWithoutJit, servableImageContent } from '@civitai/db/knights';
 import { KNIGHTS_NSFW_LEVEL_QUESTION, NO_CONSENSUS_RERATE_REASON } from '@civitai/shared/new-order';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { kyselyOver } from '~/server/db/prisma-kysely';
+import {
+  dropBlockedImageDeleteQueue as dropBlockedImageDeleteQueueOn,
+  restartBlockedImageDeleteClock as restartBlockedImageDeleteClockOn,
+} from '@civitai/db-queries/blocked-image-queue';
 import { fromPrismaSql, isPgInt4 } from '~/server/db/prisma-sql-kysely';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import { revertRestrictedReviewLifts } from '~/server/services/knights/restricted-review';
@@ -2374,41 +2381,11 @@ export async function rescanUnratedImages(ids: number[], ownReviewIds: number[] 
   `;
 }
 
-/**
- * Clears a pending blocked-image purge. `create_job_queue_record` is ON CONFLICT DO NOTHING and
- * `remove-blocked-images` counts its retention window from the queue row's `createdAt`, so a row
- * left behind by an unblock makes a later re-block inherit the *original* block's clock — the
- * image can then be deleted with no retention at all. Call this from anything that takes an image
- * out of `Blocked` or clears its `blockedFor`. A lift also releases the moderator's pending delete
- * its child-safety case kept.
- */
-export async function dropBlockedImageDeleteQueue(ids: number[]) {
-  if (!ids.length) return;
-  // ANY over an array rather than IN over a join: callers pass unbounded id lists, and one
-  // bind parameter can't hit Postgres' 65535 parameter ceiling.
-  await dbWrite.$executeRaw`
-    DELETE FROM "JobQueue"
-    WHERE type = ${JobQueueType.BlockedImageDelete}::"JobQueueType"
-      AND "entityType" = ${EntityType.Image}::"EntityType"
-      AND "entityId" = ANY(${ids})
-  `;
-  await releaseModeratorPendingDeletes(kyselyOver(dbWrite), ids);
-}
+export const dropBlockedImageDeleteQueue = (ids: number[]) =>
+  dropBlockedImageDeleteQueueOn(kyselyOver(dbWrite), ids);
 
-/**
- * Re-queues images that stay blocked with the clock starting now, as a fresh block would: a lift kept
- * blocked while the owner is deleted must not inherit the original block's time. One statement, so a
- * failure cannot leave the image with no queue row. Twin: apps/moderator/src/lib/server/blocked-image-queue.ts.
- */
-export async function restartBlockedImageDeleteClock(ids: number[]) {
-  if (!ids.length) return;
-  await dbWrite.$executeRaw`
-    INSERT INTO "JobQueue" ("entityId", "entityType", type)
-    SELECT id, ${BLOCKED_IMAGE_DELETE_QUEUE.entityType}::"EntityType", ${BLOCKED_IMAGE_DELETE_QUEUE.type}::"JobQueueType"
-    FROM unnest(${ids}::int[]) AS id
-    ON CONFLICT ("entityType", "entityId", type) DO UPDATE SET "createdAt" = now()
-  `;
-}
+export const restartBlockedImageDeleteClock = (ids: number[]) =>
+  restartBlockedImageDeleteClockOn(kyselyOver(dbWrite), ids);
 
 export const updateImageReportStatusByReason = ({
   id,
@@ -2586,14 +2563,16 @@ function extractSubmitErrorMessage(error: unknown): string | null {
 const PERMANENT_SUBMIT_STATUSES = [400, 415, 422];
 
 /**
- * 1 when a submit is going out for an Error row with no recorded `error`: its last scan went out
- * and never called back, which counts as a failed attempt, or the retry ceiling never applies.
- * Evaluated against the row as it was before the UPDATE that embeds it. A failed non-429 submit
- * adds it on top of its own attempt: two attempts lost, so 2.
+ * 1 when a submit is going out for a row whose last scan went out and never called back: an Error
+ * row with no recorded `error`, or a Rescan still in flight. That counts as a failed attempt, or
+ * the retry ceiling never applies. Evaluated against the row as it was before the UPDATE that
+ * embeds it. A failed non-429 submit adds it on top of its own attempt: two attempts lost, so 2.
  */
 const lostScanAttemptSql = () => Prisma.sql`(CASE
   WHEN "ingestion" = 'Error'::"ImageIngestionStatus" AND NOT COALESCE("scanJobs" ? 'error', FALSE)
-  THEN 1 ELSE 0
+  THEN 1
+  WHEN ${rescanInFlightSql('Image')} THEN 1
+  ELSE 0
 END)`;
 
 async function markImageScanSubmitFailure({
@@ -2639,7 +2618,7 @@ async function markImageScanSubmitFailure({
         ELSE "ingestion"
       END,
       "scanRequestedAt" = ${scanRequestedAt},
-      "scanJobs" = jsonb_set(
+      "scanJobs" = (jsonb_set(
         jsonb_set(
           COALESCE("scanJobs", '{}'),
           '{retryCount}',
@@ -2659,7 +2638,7 @@ async function markImageScanSubmitFailure({
             to_jsonb(${new Date().toISOString()}::text)
           )
         ) ELSE '{}'::jsonb END
-      ) || ${keepPermanentScanFailureSql()}
+      ) || ${keepPermanentScanFailureSql()}) - 'rescanSent'
     WHERE id = ${imageId}
       -- Submit retries can outlive the callback, so a late failure must not clobber a verdict.
       AND "ingestion" = ANY(ARRAY['Pending','Rescan','Error']::"ImageIngestionStatus"[])
@@ -2786,7 +2765,9 @@ export const ingestImage = async ({
               THEN to_jsonb(COALESCE(("scanJobs"->>'retryCount')::int, 0) + 1)
             ELSE "scanJobs"->'retryCount'
           END,
-          'lastFailure', COALESCE("scanJobs"->'error', "scanJobs"->'lastFailure')
+          'lastFailure', COALESCE("scanJobs"->'error', "scanJobs"->'lastFailure'),
+          -- The cron holds a Rescan while this scan runs; any other row drops the mark here.
+          'rescanSent', CASE WHEN "ingestion" = 'Rescan'::"ImageIngestionStatus" THEN TRUE END
         )) || ${keepPermanentScanFailureSql()}
       WHERE id = ${id}
     `;
@@ -2800,7 +2781,7 @@ export function enqueueImageIngestion({
   userId,
   lowPriority,
 }: {
-  images: IngestImageInput[];
+  images: QueuedImageInput[];
   name: string;
   userId?: number;
   lowPriority?: boolean;
@@ -2963,6 +2944,9 @@ type GetAllImagesInput = GetInfiniteImagesOutput & {
 export type ImagesInfiniteModel = AsyncReturnType<typeof getAllImages>['items'][0] & {
   /** Only in the Hat Turf feed of the viewer's own hats: when their hat on it was placed. */
   turfPlacedAt?: Date;
+  /** Only on `image.getOwnScanFailures` items. */
+  scanFailure?: ScanFailureKind;
+  scanReason?: ScanFailureReason;
 };
 
 // Per-call ceiling for the image-feed raw query. The `civitai` postgres role
@@ -6439,9 +6423,8 @@ export const getImagesByEntity = async ({
     seesReportListed,
     ownerSeesReportListed: ownerSeesHeld,
   });
-  AND.push(
-    notHeldForReviewSql(ownerSeesHeld ? userId : undefined, { moderatorHoldsVisible: asModerator })
-  );
+  // `entityImageVisibilityConditions` already applies the moderator's hold rule.
+  if (!asModerator) AND.push(notHeldForReviewSql(ownerSeesHeld ? userId : undefined));
 
   const images = await dbRead.$queryRaw<GetImageConnectionRaw[]>`
     WITH targets AS (
@@ -8653,7 +8636,7 @@ async function authorizeImagesAction({
  */
 export async function requeueUnverifiedImages(ids: number[]) {
   if (!ids.length) return [];
-  return dbWrite.$queryRaw<IngestImageInput[]>`
+  return dbWrite.$queryRaw<QueuedImageInput[]>`
     UPDATE "Image" i SET ingestion = 'Pending'::"ImageIngestionStatus", "blockedFor" = NULL
     WHERE i.id IN (${Prisma.join(ids)})
       AND i."blockedFor" = ${BlockedReason.AiNotVerified}

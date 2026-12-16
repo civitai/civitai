@@ -3,6 +3,7 @@ import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useEffect } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { Stat } from '~/components/Events/ScoredEvent/roster/RosterStat';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
 import type { RouterOutput } from '~/types/router';
 import { numberWithCommas } from '~/utils/number-helpers';
@@ -10,7 +11,7 @@ import { trpc } from '~/utils/trpc';
 import { OrnamentShelf } from './TreeFarmCheerBoard';
 import { TreeCard } from './TreeFarmLineSection';
 import { useTreeFarmAccess } from './tree-farm.data';
-import { useTreeFarmLive, useTreeFarmLiveSurface } from './tree-farm-live';
+import { linePollMs, useTreeFarmLive, useTreeFarmLiveSurface } from './tree-farm-live';
 import { useRefreshAfterHang } from './tree-farm.hang';
 import { useTreeFarmImagesStore } from './tree-farm.store';
 import { TREE_FARM_EVENT } from './tree-farm.types';
@@ -30,9 +31,18 @@ export function ProfileHolidayTree({
 }) {
   const { canRead } = useTreeFarmAccess();
   const browsingLevel = useBrowsingLevelDebounced();
+  const signedIn = !!useCurrentUser();
   const { data } = trpc.treeFarm.getProfileTree.useQuery(
     { userId, browsingLevel },
-    { enabled: canRead }
+    {
+      enabled: canRead,
+      // Only a full tree changes without a hang: it ships. The push's re-read can hit a lagging
+      // replica, so poll at the unpushed rate while full (normally just the load-in).
+      refetchInterval: (query) =>
+        query.state.data?.tree.status === 'full'
+          ? linePollMs({ onScreen: true, live: false, signedIn })
+          : false,
+    }
   );
   if (!data) return null;
   return <ProfileTreeCard read={data} username={username} isOwner={isOwner} />;
@@ -83,6 +93,8 @@ function ProfileTreeCard({
               </div>
             )
           }
+          // Under the owner's shelf, the visitor's own tray otherwise reads as more of the owner's ornaments.
+          trayLabel={isOwner ? 'Tap one to hang it' : 'Your ornaments: tap one to hang it here'}
           footer={
             (read.ornamentsHung > 0 || read.treesHelpedShip > 0) && (
               <div className="grid grid-cols-2 rounded-md bg-white/10 [&_p]:!text-white/70">

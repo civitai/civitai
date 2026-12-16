@@ -1,4 +1,4 @@
-import { Stack, Center, Loader, Title, Text, ThemeIcon, Checkbox } from '@mantine/core';
+import { Stack, Center, Loader, Title, Text, ThemeIcon } from '@mantine/core';
 import { searchUsernames } from '~/components/Search/searchUsernames';
 import { useInstantSearch } from 'react-instantsearch';
 
@@ -38,6 +38,7 @@ import {
   freeModelsSearchFilterClause,
   paidModelsSearchFilterClause,
 } from '~/components/Search/paid-model-search-filter';
+import { ModelAccessSearchFilter } from '~/components/Search/ModelAccessSearchFilter';
 import { ModelLicenseSearchFilter } from '~/components/Search/ModelLicenseSearchFilter';
 import type { ModelLicenseTermKey } from '~/shared/constants/model-license-terms.constants';
 import { modelLicenseFilterClause } from '~/shared/search/model-license-filter';
@@ -166,25 +167,14 @@ const RenderFilters = () => {
         operator="and"
         searchable
       />
-      {features.paidModelSearchFilter && (
-        <Stack gap="xs">
-          <Checkbox
-            label="Hide Early Access & paid models"
-            checked={hidePaid}
-            onChange={(event) => changePaidFilter(event.currentTarget.checked ? 'hidePaid' : null)}
-          />
-          <Checkbox
-            label="Hide free models"
-            checked={hideFree}
-            onChange={(event) => changePaidFilter(event.currentTarget.checked ? 'hideFree' : null)}
-          />
-        </Stack>
-      )}
       {features.modelSearchLicenseFilter && (
         <ModelLicenseSearchFilter value={licenseTerms} onChange={setLicenseTerms} />
       )}
       {features.modelSearchPriceFilter && (
         <ModelPriceSearchFilter value={priceRange} onChange={changePriceRange} />
+      )}
+      {features.paidModelSearchFilter && (
+        <ModelAccessSearchFilter value={paidFilter} onChange={changePaidFilter} />
       )}
       <ClearRefinements />
     </>
@@ -308,6 +298,9 @@ export function ModelsHitList() {
           itemId={(x) => x.id}
           empty={<NoContent />}
           withAds
+          // The results head this page, so their first row is its largest paint. (A search inside
+          // the /models feed is not that page's opening view, and stays without.)
+          firstRowPriority
         />
       </ModelCardContextProvider>
       {hits.length > 0 && !isLastPage && (

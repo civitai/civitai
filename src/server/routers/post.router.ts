@@ -4,7 +4,12 @@ import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { dbWrite } from '~/server/db/client';
 import { middleware, moderatorProcedure, protectedProcedure, router } from '~/server/trpc';
 import { requestServableLevels } from '~/server/utils/browsing-level';
-import { throwAuthorizationError } from '~/server/utils/errorHandling';
+import {
+  throwAuthorizationError,
+  throwBadRequestError,
+  throwNotFoundError,
+} from '~/server/utils/errorHandling';
+import * as z from 'zod';
 import {
   addPostTagHandler,
   addResourceToPostImageHandler,
@@ -82,6 +87,9 @@ import { scheduleBatch, validateBatchSchedule } from './../services/post-batch.s
 import { clientKeysToReupload } from '~/server/services/image-url-ownership';
 import { guardedProcedure, isFlagProtected, publicProcedure, verifiedProcedure } from './../trpc';
 import { enqueueJobs } from '~/server/services/job-queue.service';
+import { clearPostTakedown, takeDownPost } from '~/server/services/post.service';
+import { MANUAL_TAKEDOWN_KEY } from '@civitai/db-queries/post-takedown';
+import { trackModActivity } from '~/server/services/moderator.service';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import type { PostUpdateInput } from '~/server/schema/post.schema';
@@ -366,6 +374,50 @@ export const postRouter = router({
     .use(isFlagProtected('batchPostScheduling'))
     .use(rateLimit(usageLimits('posts.batch-schedules')))
     .mutation(({ ctx, input }) => scheduleBatch({ input, ctx })),
+  takeDown: moderatorProcedure
+    .input(
+      z.object({
+        id: z.number().int().positive(),
+        brokeRule: z.boolean(),
+        reason: z.string().trim().min(1).max(500),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { takenDown } = await takeDownPost({
+        postId: input.id,
+        key: MANUAL_TAKEDOWN_KEY,
+        kind: input.brokeRule ? 'rules' : 'other',
+        moderatorId: ctx.user.id,
+        reason: input.reason,
+      });
+      if (!takenDown) throw throwNotFoundError();
+      await trackModActivity(ctx.user.id, {
+        entityType: 'post',
+        activity: 'takedown',
+        entityId: input.id,
+        details: { reason: input.reason, brokeRule: String(input.brokeRule) },
+      });
+    }),
+  clearTakedown: moderatorProcedure
+    .input(
+      z.object({
+        id: z.number().int().positive(),
+        keys: z.array(z.string().max(32)).min(1).max(20).default([MANUAL_TAKEDOWN_KEY]),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const result = await clearPostTakedown({
+        postId: input.id,
+        keys: input.keys,
+        moderatorId: ctx.user.id,
+      });
+      if (result.cleared) return { stillDown: result.stillDown };
+      throw throwBadRequestError(
+        result.refused === 'standing-hold'
+          ? "A hold's takedown can't be cleared here while the hold stands."
+          : 'This post has no such takedown.'
+      );
+    }),
   enqueueNsfwLevelUpdate: moderatorProcedure.input(getByIdSchema).mutation(({ input }) =>
     enqueueJobs([
       {
