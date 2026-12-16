@@ -83,6 +83,8 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'feedGoTransportBatch', attr: 'exp_feed_go_transport_batch' },
   // Client shadow compare cohort, for `shadow_compare` (~/utils/faro/shadowCompare) and its cost.
   { flag: 'clientShadowCompare', attr: 'exp_client_shadow_compare' },
+  // /models landing seed cohort (server-rendered Featured + Hot shelves), for /models LCP.
+  { flag: 'modelsLandingSeed', attr: 'exp_models_landing_seed' },
 ] as const satisfies ReadonlyArray<{ flag: FeatureFlagKey; attr: string }>;
 
 /**
