@@ -22,6 +22,8 @@ import {
 import type { ShellRender } from '~/server/shell/shell-render';
 import { SHELL_COLOR_SCHEME_COOKIE, shellColorScheme } from '~/server/shell/shell-canonical';
 import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
+import type { SsrLoopReqMark } from '~/shared/constants/ssr-loop-guard.constants';
+import { SSR_LOOP_REQ_KEY } from '~/shared/constants/ssr-loop-guard.constants';
 import type { BotCacheRouteName } from '~/server/bot-cache/bot-cache';
 import type { AppContext, AppProps } from 'next/app';
 import App from 'next/app';
@@ -746,6 +748,29 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     siteAlerts,
     eventSeeds,
   } = settingsBootstrap;
+
+  // Same-URL reload-loop guard (`~/server/utils/ssr-loop-guard.server`): a viewer re-rendering ONE
+  // page faster than a person can is answered 429 here, before the page's getServerSideProps (which
+  // `createServerSideProps` then skips) and before React renders. The earliest point that knows the
+  // signed-in user. A shell render returned above; `/_next/data`, API routes and bot-cache hits never
+  // count. Once per request: a `notFound` or error page runs this function again.
+  if (typeof window === 'undefined') {
+    const loopReq = request as typeof request & { [SSR_LOOP_REQ_KEY]?: SsrLoopReqMark };
+    if (loopReq[SSR_LOOP_REQ_KEY] === undefined) {
+      loopReq[SSR_LOOP_REQ_KEY] = 'counted';
+      const { applySsrLoopGuard } = await import('~/server/utils/ssr-loop-guard.server');
+      const tripped = await applySsrLoopGuard({
+        req: request,
+        res: appContext.ctx.res,
+        userId: session?.user?.id,
+        verifiedBot: !!verifiedBot,
+      });
+      if (tripped) {
+        loopReq[SSR_LOOP_REQ_KEY] = 'tripped';
+        return { pageProps, ...appProps };
+      }
+    }
+  }
 
   // Bot HTML cache (`~/server/bot-cache/bot-cache`): a verified crawler's render that the cache
   // may store and serve to other crawlers, so nothing below may vary it per request.
