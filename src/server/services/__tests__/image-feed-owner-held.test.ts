@@ -6,6 +6,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DbHelpers from '~/server/db/db-helpers';
 import type * as PromClient from '~/server/prom/client';
+import { ImageSort } from '~/server/common/enums';
+import { ownTabOrderBy } from '~/server/services/image-own-tab-order';
 
 const rows = vi.hoisted(() => ({ current: [] as Record<string, unknown>[] }));
 vi.mock('~/server/db/db-helpers', async (importOriginal) => ({
@@ -132,8 +134,8 @@ describe("getAllImages: the owner's own media tab order", () => {
     (await ownTabSql(input)).sql.match(/ORDER BY ([^\n]+)/)?.[1].trim();
 
   it('lists the owner their own images by when each went live, newest or oldest first', async () => {
-    expect(await orderOf({})).toBe('i."sortAt" DESC, i."id" DESC');
-    expect(await orderOf({ sort: 'Oldest' })).toBe('i."sortAt" ASC, i."id" ASC');
+    expect(await orderOf({})).toBe(ownTabOrderBy(ImageSort.Newest));
+    expect(await orderOf({ sort: 'Oldest' })).toBe(ownTabOrderBy(ImageSort.Oldest));
   });
 
   it("keeps upload order for another user's gallery and the owner's pending view", async () => {

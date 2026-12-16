@@ -172,6 +172,7 @@ import {
   NsfwLevel,
   SearchIndexUpdateQueueAction,
 } from '~/server/common/enums';
+import { ownTabOrderBy } from '~/server/services/image-own-tab-order';
 import { getImageGenerationProcess } from '~/server/common/model-helpers';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
@@ -3704,8 +3705,7 @@ const getAllImagesUncaptured = async (
     AND.push(Prisma.sql`i."userId" != ALL(${excludedUserIds}::int[])`);
   }
 
-  // The owner's media tab, read here in place of the feed: it shows their held images and keeps the
-  // feed's order, by `sortAt` (when the post went live), not upload.
+  // The owner's media tab, read here in place of the feed so it shows their held images.
   const ownerTab = !!input.ownerSeesHeld && !!ownerId && !collectionId && !requiringMeta;
   const ownTabBySortAt =
     ownerTab &&
@@ -3722,8 +3722,7 @@ const getAllImagesUncaptured = async (
 
   const isGallery = modelId || modelVersionId || model3dId || reviewId || userId;
   if (ownTabBySortAt) {
-    const direction = sort === ImageSort.Oldest ? 'ASC' : 'DESC';
-    orderBy = `i."sortAt" ${direction}, i."id" ${direction}`;
+    orderBy = ownTabOrderBy(sort);
   } else if (postId && !modelId) {
     // a post image query won't include modelId
     orderBy = `i."index"`;
