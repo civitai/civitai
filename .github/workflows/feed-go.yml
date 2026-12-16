@@ -127,17 +127,10 @@ jobs:
     runs-on: ubuntu-latest
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch
     timeout-minutes: 20
-    # packages: read lets the job token pull the private ghcr mirror (mirror-ci-images.yml).
-    permissions:
-      contents: read
-      packages: read
     services:
       postgres:
-        # postgres:16 (16.16), pinned by its multi-arch index digest. Trusted runs pull it from the
-        # private ghcr mirror (Docker Hub rate-limits anonymous pulls); any other run pulls the same
-        # digest from Docker Hub with no login. Same trust expression as lint.yml's unit job.
-        image: ${{ github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))) && 'ghcr.io/civitai/ci-postgres:16@sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9' || 'postgres:16@sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9' }}
-        credentials: ${{ github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))) && fromJSON(format('{{"username":"{0}","password":"{1}"}}', github.actor, github.token)) || fromJSON('{}') }}
+        # postgres:16 (16.16), pinned by its multi-arch index digest.
+        image: postgres:16@sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9
         env:
           POSTGRES_USER: feedgo
           POSTGRES_PASSWORD: feedgo-integ
