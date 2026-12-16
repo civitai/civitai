@@ -1349,29 +1349,6 @@ export const countPostEditImagesAboveCap = async (input: PostEditInput) => {
   });
 };
 
-export const getPostImageIds = async ({
-  id,
-  user,
-  asOwner,
-}: GetByIdInput & {
-  user: SessionUser;
-  /** `credentialViews(ctx).asOwner`: a narrow-scope key gets no unpublished post of its own. */
-  asOwner: boolean;
-}) => {
-  const images = await dbRead.image.findMany({
-    where: {
-      postId: id,
-      post: user.isModerator
-        ? undefined
-        : {
-            OR: [{ publishedAt: { lte: new Date() } }, ...(asOwner ? [{ userId: user.id }] : [])],
-          },
-    },
-    select: { id: true },
-  });
-  return images.map((image) => image.id);
-};
-
 export const createPost = async ({
   userId,
   isModerator,

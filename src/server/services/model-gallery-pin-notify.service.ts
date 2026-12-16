@@ -48,6 +48,7 @@ export async function notifyNewlyPinnedPosts({
     pinnedPosts: PinnedPosts;
     hiddenUserIds: number[];
     hiddenImages: Record<string, number[]> | undefined;
+    hiddenPosts: Record<string, number[]> | undefined;
   };
 }) {
   const added = newlyPinnedPosts(prev, next.pinnedPosts).slice(
@@ -61,6 +62,7 @@ export async function notifyNewlyPinnedPosts({
 
   let sent = 0;
   for (const { modelVersionId, postId } of added) {
+    if (next.hiddenPosts?.[modelVersionId]?.includes(postId)) continue;
     const hiddenImageIds = next.hiddenImages?.[modelVersionId] ?? [];
     // Primary: ImageResourceNew can lag on the replica, and this runs once per owner save.
     const [post] = await dbWrite.$queryRaw<{ userId: number }[]>`

@@ -71,6 +71,7 @@ import type {
   SetModel3DNsfwLevelInput,
   ToggleModel3DFlagInput,
   UnpublishModel3DInput,
+  ToggleModel3DGalleryPostHiddenInput,
   UpdateModel3DGallerySettingsInput,
   UpsertModel3DInput,
 } from '~/server/schema/model3d.schema';
@@ -1759,7 +1760,7 @@ export const getModel3DGallerySettings = async ({
   if (!row) return null;
   if (!(await canServeModel3DById(id, { userId: user?.id, isModerator: asModerator }))) return null;
   const settings = (row.gallerySettings ?? {}) as Model3DGallerySettingsSchema;
-  const { tags, users, images } = settings;
+  const { tags, users, images, posts } = settings;
   const [hiddenTags, hiddenUsers, creatorHiddenUserIds] = await Promise.all([
     tags && tags.length
       ? dbRead.tag.findMany({
@@ -1779,6 +1780,7 @@ export const getModel3DGallerySettings = async ({
     hiddenTags,
     hiddenUsers,
     hiddenImages: images ?? [],
+    hiddenPosts: posts ?? [],
     creatorHiddenUserIds,
   };
 };
@@ -1794,7 +1796,7 @@ export const updateModel3DGallerySettings = async ({
 }) => {
   const row = await dbWrite.model3D.findUnique({
     where: { id: input.id },
-    select: { id: true, userId: true },
+    select: { id: true, userId: true, gallerySettings: true },
   });
   if (!row) throw throwNotFoundError(`No 3D model with id ${input.id}`);
   if (row.userId !== userId && !isModerator) throw throwAuthorizationError();
@@ -1804,6 +1806,8 @@ export const updateModel3DGallerySettings = async ({
         users: input.gallerySettings.hiddenUsers.map((u) => u.id),
         tags: input.gallerySettings.hiddenTags.map((t) => t.id),
         images: input.gallerySettings.hiddenImages,
+        // Written only by toggleModel3DGalleryPostHidden.
+        posts: (row.gallerySettings as Model3DGallerySettingsSchema | null)?.posts,
       }
     : null;
 
@@ -1815,6 +1819,43 @@ export const updateModel3DGallerySettings = async ({
   });
 
   return { id: input.id, gallerySettings: input.gallerySettings };
+};
+
+/** As model.toggleGalleryPostHidden: a hidden post is kept as its id, never as its image ids. */
+export const toggleModel3DGalleryPostHidden = async ({
+  input: { id, postId, hidden },
+  userId,
+  isModerator = false,
+}: {
+  input: ToggleModel3DGalleryPostHiddenInput;
+  userId: number;
+  isModerator?: boolean;
+}) => {
+  const row = await dbWrite.model3D.findUnique({
+    where: { id },
+    select: { id: true, userId: true, gallerySettings: true },
+  });
+  if (!row) throw throwNotFoundError(`No 3D model with id ${id}`);
+  if (row.userId !== userId && !isModerator) throw throwAuthorizationError();
+
+  const stored = (row.gallerySettings ?? {}) as Model3DGallerySettingsSchema;
+  const posts = (stored.posts ?? []).filter((x) => x !== postId);
+  let images = stored.images;
+  if (!hidden && images?.length) {
+    const postImageIds = (
+      await dbRead.image.findMany({ where: { postId }, select: { id: true } })
+    ).map((image) => image.id);
+    images = images.filter((x) => !postImageIds.includes(x));
+  }
+  const next: Model3DGallerySettingsSchema = {
+    ...stored,
+    images,
+    posts: hidden ? [...posts, postId] : posts,
+  };
+  await dbWrite.model3D.update({
+    where: { id },
+    data: { gallerySettings: next as Prisma.InputJsonValue },
+  });
 };
 
 // ---------------------------------------------------------------------------

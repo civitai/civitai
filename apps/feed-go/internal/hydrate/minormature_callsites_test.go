@@ -49,6 +49,8 @@ var minorRuleSites = map[string]minorRuleSite{
 		"orderedCaches names the key to decode its entries ordered; it reads nothing (the read is models.go's)"},
 	"internal/hydrate/misses.go": {0, 1, 0,
 		"the showcase cache's miss spec: the lookup it runs is versionimages.go's"},
+	"internal/feed/gallery.go": {1, 0, 0,
+		"PostImageIDs: a hidden post's image ids for the owner's hidden view, ids only; the page read that takes them (query.go) applies the rule"},
 	"internal/feed/pager.go": {1, 0, 0,
 		"getPostImageCounts: an upper bound before any visibility filter, as Node counts"},
 	"internal/modelfeed/assoc_images.go": {2, 0, 1,

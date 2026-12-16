@@ -136,6 +136,7 @@ export type GalleryHostSettings = {
   hiddenUserIds: number[];
   hiddenTagIds: number[];
   hiddenImageIds: number[];
+  hiddenPostIds: number[];
 };
 
 export type GalleryPromotionRefusal = 'noImages' | 'unrated' | 'aboveMaxLevel' | 'hiddenByHost';
@@ -150,11 +151,13 @@ export type GalleryPromotionRefusal = 'noImages' | 'unrated' | 'aboveMaxLevel' |
  */
 export function galleryPromotionRefusal({
   placerId,
+  postId,
   images,
   host,
   maxLevel,
 }: {
   placerId: number;
+  postId: number;
   images: PromotedImage[];
   host: GalleryHostSettings;
   maxLevel: number;
@@ -167,6 +170,7 @@ export function galleryPromotionRefusal({
   const hiddenImages = new Set(host.hiddenImageIds);
   const hidden =
     host.hiddenUserIds.includes(placerId) ||
+    host.hiddenPostIds.includes(postId) ||
     images.some(
       (image) => hiddenImages.has(image.id) || image.tagIds.some((tagId) => hiddenTags.has(tagId))
     );

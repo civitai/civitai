@@ -138,10 +138,20 @@ export const useGallerySettings = ({ modelId }: { modelId?: number }) => {
     await copyGallerySettingsMutations.mutateAsync({ id: modelId });
   };
 
+  const togglePostHiddenMutation = trpc.model.toggleGalleryPostHidden.useMutation({
+    onSuccess: (_, { id }) => queryUtils.model.getGallerySettings.invalidate({ id }),
+    onError: (error) =>
+      showErrorNotification({
+        title: 'Unable to update gallery settings',
+        error: new Error(error.message),
+      }),
+  });
+
   return {
     gallerySettings: data,
     loading: isLoading,
     toggle: handleToggleSettings,
+    togglePostHidden: togglePostHiddenMutation.mutateAsync,
     updating: updateGallerySettingsMutation.isPending,
     copySettings: handleCopyGallerySettings,
     copySettingsLoading: copyGallerySettingsMutations.isPending,
@@ -227,10 +237,20 @@ export const useModel3DGallerySettings = ({ model3dId }: { model3dId?: number })
     return updateMutation.mutateAsync({ id: model3dId, gallerySettings: next });
   };
 
+  const togglePostHiddenMutation = trpc.model3d.toggleGalleryPostHidden.useMutation({
+    onSuccess: (_, { id }) => queryUtils.model3d.getGallerySettings.invalidate({ id }),
+    onError: (error) =>
+      showErrorNotification({
+        title: 'Unable to update gallery settings',
+        error: new Error(error.message),
+      }),
+  });
+
   return {
     gallerySettings: data,
     loading: isLoading,
     toggle: handleToggle,
+    togglePostHidden: togglePostHiddenMutation.mutateAsync,
     updating: updateMutation.isPending,
   };
 };

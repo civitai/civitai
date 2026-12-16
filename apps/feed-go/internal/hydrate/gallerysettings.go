@@ -97,7 +97,8 @@ func (s *Sources) galleryHoldsWritten(ctx context.Context, ids []int, flagged bo
 //   - otherwise `{ ...preferences, creatorHiddenUserIds, sfwHeld }`, preferences being
 //     getGalleryHiddenPreferences over the stored settings (with `level: heldGalleryLevel(stored.level,
 //     model)` for a held model): hiddenTags and hiddenUsers looked up from the stored `tags` / `users`
-//     ids on the replica (dbRead), `hiddenImages` and `pinnedPosts` as stored (`{}` when absent),
+//     ids on the replica (dbRead), `hiddenImages`, `pinnedPosts` and `hiddenPosts` as stored (`{}`
+//     when absent),
 //     `level ?? allBrowsingLevelsFlag`; creatorHiddenUserIds from the primary (`fresh: true`).
 //
 // The model is read from the replica, or from the primary when flagged (getDbWithoutLag). A stored
@@ -199,6 +200,10 @@ func (s *Sources) gallerySettingsEntries(ctx context.Context, ids []int, flagged
 		if !ok {
 			pinnedPosts = jspack.Obj{}
 		}
+		hiddenPosts, ok := b.stored.Get("hiddenPosts")
+		if !ok {
+			hiddenPosts = jspack.Obj{}
+		}
 		creatorHidden := hidden[b.model.userID]
 		if creatorHidden == nil {
 			creatorHidden = []int{}
@@ -209,6 +214,7 @@ func (s *Sources) gallerySettingsEntries(ctx context.Context, ids []int, flagged
 			{Key: "hiddenImages", Val: plainValue(hiddenImages)},
 			{Key: "level", Val: plainValue(b.level)},
 			{Key: "pinnedPosts", Val: plainValue(pinnedPosts)},
+			{Key: "hiddenPosts", Val: plainValue(hiddenPosts)},
 			{Key: "creatorHiddenUserIds", Val: creatorHidden},
 			{Key: "sfwHeld", Val: b.hold.Held},
 		}
