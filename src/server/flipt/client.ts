@@ -186,6 +186,16 @@ export enum FLIPT_FEATURE_FLAGS {
   // environment must set a non-zero value before flipping. Failures surface as pg errors, not
   // Prisma P2024/P1008.
   KYSELY_HOT_READS_13 = 'kysely-hot-reads-13',
+  // The hot raw reads listed in `~/server/services/hot-reads-14.reads` run through `queryPrismaSql`,
+  // as KYSELY_HOT_READS_13's do. Boolean, evaluated with no entity id; a missing key reads as off.
+  //
+  // 🔴 ADD THE KEY TO FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC, so the Flipt
+  // client does not log an unknown-key error on every evaluation.
+  //
+  // 🔴 ON MOVES THESE READS OFF PRISMA'S POOLS ONTO `pgDbRead` (kyselyRead), or `pgDbWrite`
+  // (kyselyWrite) where the Prisma read used dbWrite (the two entity cache fills always do, and the
+  // content counts do on a refresh). The same acquire-wait note as KYSELY_HOT_READS_13 applies.
+  KYSELY_HOT_READS_14 = 'kysely-hot-reads-14',
   // ON skips `getImagesForModelVersionCache`'s per-entry tag lookup, which is keyed by model
   // version ids as if they were image ids (so a hit attaches an unrelated image's tags) and whose
   // result no consumer reads. Evaluated without a user id on every call.

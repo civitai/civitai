@@ -28,7 +28,7 @@ export const NUMBER_ROWS: Record<NumberKey, { description: string }> = {
   },
   hiddenCheckProbationShare: {
     description:
-      'Share of skill checks drawn from probation: candidates built from unanimous player verdicts. They grade no one until enough other players confirm them. 0% turns probation off.',
+      'Share of skill checks drawn from probation: candidates built from unanimous player verdicts. They grade no one until at least 20 other players answer them, 80% exactly, which makes them skill checks. 0% turns probation off: no new candidates, none served, none promoted. Checks already promoted keep serving.',
   },
   skillCheckRetireFailureRate: {
     description:
