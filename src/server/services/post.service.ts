@@ -2266,7 +2266,7 @@ export const addPostImage = async ({
         })
       : undefined;
   // A song is posted only from a generation workflow of the caller's own, which the read above
-  // proves: it is made with the caller's token. Refused before anything is written.
+  // proves: it is made with the caller's token.
   if (allowAudio && !songWorkflow && !(songSource === 'radio-import' && serverMintedUrl)) {
     const reason = !generationWorkflowId
       ? 'missing_id'
