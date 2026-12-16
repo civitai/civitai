@@ -2093,13 +2093,13 @@ export function assertCanStoreSongs(user: SessionUser) {
     throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
 }
 
-// A song's lyrics are a nicety on a post request, so a slow orchestrator must not hold it.
+// Bounds the workflow read a song post depends on: a slow orchestrator fails the post, not hangs it.
 const SONG_WORKFLOW_READ_TIMEOUT_MS = 5_000;
 
 /**
  * The song's metadata as stored, only its audio fields, and its lyrics. The lyrics come only from
- * the caller's own workflow, never the client; a workflow that could not be read leaves the song
- * without lyrics. A simple-mode song's bpm and key exist only in its drafting chat step; what the
+ * the caller's own workflow, never the client; a server-imported song has no workflow and so no
+ * lyrics. A simple-mode song's bpm and key exist only in its drafting chat step; what the
  * client sent wins for those, and for the title.
  */
 function resolveAudioMetadata(metadata: unknown, workflow: UserWorkflow | null) {
@@ -2275,8 +2275,8 @@ export const addPostImage = async ({
       : 'read_null';
     logToAxiom({ name: 'song-post-refused', type: 'info', reason, userId: user.id });
     if (reason === 'missing_id') throw throwBadRequestError(SONG_NOT_GENERATED_MESSAGE);
-    // A null read is a workflow that is not the caller's or an orchestrator that failed to answer;
-    // both get the retryable message.
+    // A null read cannot tell another user's workflow from an orchestrator failure, so it gets the
+    // retry message too.
     if (reason === 'read_timeout') throw throwServiceUnavailableError(SONG_UNVERIFIED_MESSAGE);
     throw throwBadRequestError(SONG_UNVERIFIED_MESSAGE);
   }
@@ -2734,7 +2734,7 @@ export async function setSongCover({
   return imageForViewer(saved, asModerator);
 }
 
-// A generated cover is a nicety on a post request too: past this, the song posts without it.
+// A generated cover is a nicety on a post request: past this, the song posts without it.
 const GENERATED_COVER_COPY_TIMEOUT_MS = 10_000;
 
 /**
