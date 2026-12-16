@@ -263,6 +263,16 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_client_shadow_compare).toBe('false');
   });
 
+  it('carries the /models landing-seed cohort under its exact Loki field name', () => {
+    // A wire string: /models LCP is split flag-on vs flag-off on
+    // `session_attr_exp_models_landing_seed`.
+    const on = buildRumExperimentAttributes({ modelsLandingSeed: true, feedGoTransport: false });
+    expect(on.exp_models_landing_seed).toBe('true');
+    expect(on.exp_feed_go_transport).toBe('false');
+    const off = buildRumExperimentAttributes({ feedGoTransport: true });
+    expect(off.exp_models_landing_seed).toBe('false');
+  });
+
   it('treats a missing flag as off ("false"), never undefined/absent', () => {
     const attrs = buildRumExperimentAttributes({});
     expect(attrs.exp_gen_tab_defer_view).toBe('false');
