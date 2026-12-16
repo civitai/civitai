@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import * as z from 'zod';
 import { Form } from '~/libs/form/components/Form';
 import { InputRTE } from '~/libs/form/inputs/InputRTE';
@@ -8,6 +8,7 @@ import { trpc } from '~/utils/trpc';
 import { showErrorNotification } from '~/utils/notifications';
 import { useDebouncer } from '~/utils/debouncer';
 import { EditPostTags } from '~/components/Post/EditV2/EditPostTags';
+import { PostEditAssistant } from '~/components/Post/EditV2/PostEditAssistant';
 import { PostEditBackLink } from '~/components/Post/EditV2/PostEditBackLink';
 import { presetTitleFor } from '~/components/Post/EditV2/post-edit-apply-preset.utils';
 import {
@@ -102,6 +103,12 @@ export function PostEditForm() {
 
   usePendingSave('post-detail', debounce);
 
+  const setField = useCallback(
+    (name: 'title' | 'detail', value: string) =>
+      form.setValue(name, value, { shouldDirty: true, shouldTouch: true }),
+    [form]
+  );
+
   const controls = [
     'heading',
     'formatting',
@@ -113,6 +120,7 @@ export function PostEditForm() {
 
   return (
     <Form form={form} className="flex flex-col gap-3">
+      <PostEditAssistant setField={setField} />
       <ReadOnlyAlert
         message={
           "Civitai is currently in read-only mode and you won't be able to publish or see changes made to this post."

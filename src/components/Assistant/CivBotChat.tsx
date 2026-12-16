@@ -12,6 +12,7 @@ import {
   loadVoice,
   speakingAs,
 } from '~/components/Assistant/knowledge';
+import { usePageSuggestions } from '~/components/Assistant/suggestions';
 import { useSiteTools } from '~/components/Assistant/webmcp';
 import {
   CIVBOT_DAILY_BUZZ_CAP,
@@ -20,6 +21,7 @@ import {
 } from '~/shared/constants/civbot.constants';
 import type { UserAssistantPersonality } from '~/server/schema/user.schema';
 import classes from '~/components/Apps/AppAssistant/AppAssistant.module.scss';
+import { isDev } from '~/env/other';
 
 const ChatTag = 'civitai-chat' as unknown as FC<{
   ref: Ref<HTMLElement>;
@@ -56,6 +58,8 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
   const [ready, setReady] = useState(false);
   const site = useMemo(siteHost, []);
   const siteTools = useSiteTools();
+  const pageSuggestions = usePageSuggestions();
+  const [questions, setQuestions] = useState<string[]>([]);
 
   useEffect(() => {
     tokens.getToken().then(
@@ -92,7 +96,9 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
       const el = ref.current as CivitaiChat;
       el.systemPrompt = (rules: string) => speakingAs(voice, rules);
       el.instructions = knowledgeInstructions(site);
-      el.examples = voice.questions.map((question) => ({ title: question, prompt: question }));
+      setQuestions(voice.questions);
+      // Posting goes through the page's own editor (`start_post`), not the site MCP's post card.
+      el.mcp = { site: false };
       el.app = app;
       setReady(true);
     })().catch(() => {
@@ -102,6 +108,14 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
       cancelled = true;
     };
   }, [state, tokens, personality, site]);
+
+  useEffect(() => {
+    if (!ready || !ref.current) return;
+    (ref.current as CivitaiChat).examples = [
+      ...pageSuggestions,
+      ...questions.map((question) => ({ title: question, prompt: question })),
+    ];
+  }, [ready, pageSuggestions, questions]);
 
   useEffect(() => {
     if (!ready || !ref.current) return;
@@ -150,7 +164,7 @@ export function CivBotChat({ personality }: { personality: UserAssistantPersonal
         ref={ref}
         scope="civbot"
         layout="compact"
-        tool-calls="details"
+        tool-calls={isDev ? 'details' : undefined}
         placeholder="Ask anything about Civitai, or for a picture, a video, a song…"
         className={classes.chat}
       />
