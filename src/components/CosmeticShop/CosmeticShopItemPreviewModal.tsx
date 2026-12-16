@@ -346,7 +346,7 @@ export const CosmeticShopItemPreviewModal = ({ shopItem, viaShopUserId }: Props)
                   ) : cosmetic.type === CosmeticType.Sticker ? (
                     <Text size="sm" align="center" c="dimmed">
                       {isOrnamentData(cosmetic.data)
-                        ? 'You own this ornament: hang it on a tree, then again 24 hours later.'
+                        ? 'You own this ornament: hang it on a tree, then again 20 hours later.'
                         : 'You already own this sticker — it’s in your sticker picker.'}
                     </Text>
                   ) : (
