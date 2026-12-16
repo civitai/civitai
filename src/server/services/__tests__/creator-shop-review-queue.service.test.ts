@@ -73,13 +73,9 @@ describe('getCreatorShopReviewQueue', () => {
   });
 
   // An item approved long after it was submitted (a re-review) belongs with this week's approvals.
-  it('orders reviewed items by when they were reviewed', async () => {
-    await getCreatorShopReviewQueue({ ...baseInput, status: 'Published', sort: 'newest' });
-    expect(findManyArg().orderBy).toEqual([
-      { reviewedAt: { sort: 'desc', nulls: 'last' } },
-      { createdAt: 'desc' },
-      { id: 'desc' },
-    ]);
+  it('orders a reviewed tab by submission, like every other tab', async () => {
+    await getCreatorShopReviewQueue({ ...baseInput, status: 'Archived', sort: 'newest' });
+    expect(findManyArg().orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
   });
 
   it('pages by skip/take and reports the page count from the total', async () => {
@@ -307,15 +303,8 @@ describe('review queue search', () => {
 });
 
 describe('reviewQueueOrder', () => {
-  it('orders All by submission, so unreviewed items are not pushed behind reviewed ones', () => {
-    // The All tab sends no status.
-    expect(reviewQueueOrder('oldest', undefined)[0]).toEqual({ createdAt: 'asc' });
-    expect(reviewQueueOrder('oldest', 'PendingReview')[0]).toEqual({ createdAt: 'asc' });
-  });
-
-  it('orders a reviewed tab by when each item was reviewed', () => {
-    expect(reviewQueueOrder('oldest', 'Published')[0]).toEqual({
-      reviewedAt: { sort: 'asc', nulls: 'last' },
-    });
+  it('orders every tab by submission, so an item never reviewed is not pushed to the end', () => {
+    expect(reviewQueueOrder('newest')).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
+    expect(reviewQueueOrder('oldest')).toEqual([{ createdAt: 'asc' }, { id: 'asc' }]);
   });
 });
