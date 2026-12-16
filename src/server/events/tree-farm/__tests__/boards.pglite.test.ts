@@ -232,11 +232,18 @@ describe('milestone claim check (the stored availableQuery)', () => {
     expect(await canClaim(USERS.moderator)).toBe(true);
   });
 
+  // Justin's call (hq:tree_farm_accounts_3hy8): the points flag and a participation ban take the
+  // leaderboard, not the milestones; only a mute does.
+  it.each([
+    ['excluded from events', USERS.excludedFromEvents],
+    ['participation-banned', USERS.participationBanned],
+  ])('lets a user %s claim', async (_, userId) => {
+    expect(await canClaim(userId)).toBe(true);
+  });
+
   it.each([
     ['banned', USERS.banned],
     ['muted', USERS.muted],
-    ['excluded from events', USERS.excludedFromEvents],
-    ['participation-banned', USERS.participationBanned],
     ['hung only before the start', USERS.testerOnly],
     ['whose only ornament was removed', USERS.removedOnly],
     ['who hung only on a failed tree', USERS.failedTreeOnly],

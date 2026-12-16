@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import {
-  eventAccountActiveSql,
   eventAccountOldEnoughSql,
+  eventInGoodStandingSql,
 } from '~/server/events/player-eligibility';
 import {
   TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED,
@@ -10,25 +10,32 @@ import {
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 
 /**
- * Who may hang ornaments, plant or join trees and claim the starter, against the user row aliased
- * `u`: not banned, deleted, participation-banned, muted or memorialized (a memorial sets the points
- * flag but no ban, and Civchan would keep hanging for them); with TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED
- * off, also older than the event or above the score tier. An account excluded from event points
- * still hangs, and its ornaments fill and ship trees; it gets no credit (treeFarmCreditSql).
+ * Who may take part, against the user row aliased `u`: not muted, and not banned, deleted or
+ * memorialized (a memorial sets no ban, and Civchan would keep hanging for them). A participation
+ * ban or the event-points flag does not stop it: Justin's call (hq:tree_farm_accounts_3hy8), they
+ * only keep an account off the leaderboard (treeFarmCreditSql). No bind parameters but the flag, so
+ * the milestone availableQuery can inline it.
  */
-export const treeFarmHangerSql = (u: Prisma.Sql = Prisma.raw('u')) =>
-  Prisma.sql`COALESCE((${eventAccountActiveSql(u)} AND ${u}.muted IS NOT TRUE
-    AND (${u}.flags & ${UserFlag.Memorialized}::int) = 0${
-    TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED
-      ? Prisma.empty
-      : Prisma.sql` AND ${eventAccountOldEnoughSql(TREE_FARM_2026_STARTS_AT, u)}`
-  }), false)`;
+export const treeFarmParticipantSql = (u: Prisma.Sql = Prisma.raw('u')) =>
+  Prisma.sql`COALESCE((${u}."bannedAt" IS NULL AND ${u}."deletedAt" IS NULL
+    AND ${u}.muted IS NOT TRUE AND (${u}.flags & ${UserFlag.Memorialized}::int) = 0), false)`;
 
 /**
- * Who earns Tree Farm credit (leaderboard rows, roster counts): a hanger not excluded from event
- * points.
+ * Who may hang ornaments, plant or join trees and claim the starter: a participant; with
+ * TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED off, also older than the event or above the score tier.
+ */
+export const treeFarmHangerSql = (u: Prisma.Sql = Prisma.raw('u')) =>
+  TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED
+    ? treeFarmParticipantSql(u)
+    : Prisma.sql`(${treeFarmParticipantSql(u)} AND COALESCE(${eventAccountOldEnoughSql(
+        TREE_FARM_2026_STARTS_AT,
+        u
+      )}, false))`;
+
+/**
+ * Who has a leaderboard row and counts on the roster: a hanger in good standing for event points,
+ * so neither participation-banned nor excluded from event points. Their ornaments still fill and
+ * ship trees.
  */
 export const treeFarmCreditSql = (u: Prisma.Sql = Prisma.raw('u')) =>
-  Prisma.sql`(${treeFarmHangerSql(u)} AND (${u}.flags & ${
-    UserFlag.ExcludeFromEventPoints
-  }::int) = 0)`;
+  Prisma.sql`(${treeFarmHangerSql(u)} AND ${eventInGoodStandingSql(u)})`;

@@ -129,18 +129,21 @@ describe('claimTreeFarmStarter', () => {
     expect(await owned(PLAYER)).toEqual([]);
   });
 
-  // Justin's call (hq:tree_farm_accounts_3hy8): the points flag takes credit away, not play. Before
-  // putting it back in the hang rule, read that task; leaderboard credit is treeFarmCreditSql.
-  it('lets an account excluded from event points pick one', async () => {
-    expect(
-      await claimTreeFarmStarter({ userId: EXCLUDED_FROM_EVENTS, cosmeticId: STARTERS[0] })
-    ).toEqual({ cosmeticId: STARTERS[0] });
+  // Justin's call (hq:tree_farm_accounts_3hy8): only a mute keeps a live account off the trees; the
+  // points flag and a participation ban only take the leaderboard (treeFarmCreditSql). Read that task
+  // before putting either back here.
+  it.each([
+    ['excluded from event points', EXCLUDED_FROM_EVENTS],
+    ['participation-banned', PARTICIPATION_BANNED],
+  ])('lets an account %s pick one', async (_, userId) => {
+    expect(await claimTreeFarmStarter({ userId, cosmeticId: STARTERS[0] })).toEqual({
+      cosmeticId: STARTERS[0],
+    });
   });
 
   it.each([
     ['banned', BANNED],
     ['muted', MUTED],
-    ['participation-banned', PARTICIPATION_BANNED],
     ['deleted', DELETED],
     ['memorialized', MEMORIALIZED],
   ])('refuses a user who is %s', async (_, userId) => {
@@ -159,7 +162,7 @@ describe('canHangTreeFarm', () => {
     ['excluded from event points only', EXCLUDED_FROM_EVENTS, true],
     ['muted', MUTED, false],
     ['banned', BANNED, false],
-    ['participation-banned', PARTICIPATION_BANNED, false],
+    ['participation-banned', PARTICIPATION_BANNED, true],
     ['deleted', DELETED, false],
     ['memorialized', MEMORIALIZED, false],
     ['missing', 999, false],

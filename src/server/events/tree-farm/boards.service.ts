@@ -1,8 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { chunk } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
-import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
-import { treeFarmCreditSql } from '~/server/events/tree-farm/player';
+import { treeFarmCreditSql, treeFarmParticipantSql } from '~/server/events/tree-farm/player';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
@@ -92,15 +91,10 @@ export function boardKeys() {
   };
 }
 
-// Who may claim a milestone: in good standing and not muted. Not treeFarmCreditSql: its account-age
-// branch binds a Date and a string, which cannot be stored as text, and placement already applied it
-// to the ornament that makes a claimant a participant.
-const claimantRawSql = (alias = 'u') =>
-  inlineSqlValues(
-    Prisma.sql`${eventInGoodStandingSql(Prisma.raw(alias))} AND ${Prisma.raw(
-      alias
-    )}.muted IS NOT TRUE`
-  );
+// Who may claim a milestone. Not treeFarmHangerSql: its account-age branch binds a Date, which cannot
+// be stored as text, and placement already applied it to the ornament that makes a claimant a
+// participant.
+const claimantRawSql = (alias = 'u') => inlineSqlValues(treeFarmParticipantSql(Prisma.raw(alias)));
 
 /**
  * The milestone cosmetics' availableQuery. Must be plain text with no bind parameters:

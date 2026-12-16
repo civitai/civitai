@@ -9,18 +9,14 @@ import {
   UserFlag,
 } from '~/shared/constants/user-flags.constants';
 
-/** The user aliased `u` is not banned, deleted or participation-banned: may take part in an event. */
-export const eventAccountActiveSql = (u: Prisma.Sql = Prisma.raw('u')) =>
-  Prisma.sql`${u}."bannedAt" IS NULL AND ${u}."deletedAt" IS NULL
-        AND NOT ${participationBannedSql(u)}`;
-
 /**
- * eventAccountActiveSql and not excluded from event points: whether the user aliased `u` earns
- * right now. What they earned before stands; see eventPointsExcludedFromSql.
+ * The user aliased `u` is not banned, deleted, participation-banned or excluded from event points:
+ * whether they earn right now. What they earned before stands; see eventPointsExcludedFromSql.
  */
 export const eventInGoodStandingSql = (u: Prisma.Sql = Prisma.raw('u')) =>
-  Prisma.sql`${eventAccountActiveSql(u)}
-        AND (${u}.flags & ${UserFlag.ExcludeFromEventPoints}::int) = 0`;
+  Prisma.sql`${u}."bannedAt" IS NULL AND ${u}."deletedAt" IS NULL
+        AND (${u}.flags & ${UserFlag.ExcludeFromEventPoints}::int) = 0
+        AND NOT ${participationBannedSql(u)}`;
 
 // A per-user start for the ExcludeFromEventPoints flag: from this UTC day on, the user neither gives
 // nor earns event points; what they earned before it stands. Set as an ISO date ('2026-11-25') or a
