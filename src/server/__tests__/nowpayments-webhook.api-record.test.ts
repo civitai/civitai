@@ -1028,7 +1028,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
     expect(deposits.get(ROW)).toMatchObject({ status: 'held', buzzCredited: null });
   });
 
-  // /estimate prices PayPal USD, but has answered it 400 for a moment, which the caller reads as no rate.
+  // The caller reads an /estimate 400 as no rate (null).
   const unpriced = (currency: string) => {
     const answer = caller.getPriceEstimate.getMockImplementation()!;
     caller.getPriceEstimate.mockImplementation(async (input) =>
