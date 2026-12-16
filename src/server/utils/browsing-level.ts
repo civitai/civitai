@@ -249,11 +249,8 @@ export function applyDomainBrowsingLevels(
  * The raw input a procedure parses after `applyDomainFeature`: a shallow copy of `raw` with
  * `applyDomainBrowsingLevels` applied, or `raw` itself when it is not a plain object (no input).
  *
- * Never the caller's object. A server-side helper's query key holds the object passed to `prefetch`,
- * so a level written into it changed the dehydrated key: `{ surface }` became
- * `{ surface, browsingLevel }` on a capped domain, the client's `{ surface }` query missed the seeded
- * entry and fetched again. A copy leaves the key exactly as the client asks; the procedure still
- * reads the capped levels, as an HTTP call of the same key does.
+ * Never the caller's object: a server-side helper's query key holds the object passed to
+ * `prefetch`, so a level written into it changes the key the client's query must match.
  */
 export function withDomainBrowsingLevels(
   raw: unknown,

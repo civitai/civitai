@@ -12,11 +12,7 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
  * A server render's prefetch is dehydrated under the input the CLIENT asks with, while the procedure
  * still reads the domain-capped levels.
  *
- * `applyDomainFeature` (the public chain's domain cap) used to write the capped level into the raw
- * input in place. Through the server-side helpers that raw input is the very object the query key
- * holds, so `/models`' Featured prefetch `{ surface: 'Models' }` was dehydrated as
- * `{ surface: 'Models', browsingLevel: 3 }`: the client's `{ surface: 'Models' }` query missed it,
- * fetched again after hydration, and the hero was never in the server HTML.
+ * The middleware must cap a copy: the helpers' query key holds the caller's object.
  *
  * Runs the real public procedure chain behind the real server-side helpers; the procedure is a
  * stand-in that echoes the input it parsed. Nothing is mocked.

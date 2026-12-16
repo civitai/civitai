@@ -101,8 +101,7 @@ export async function seedModelsLandingForRender(
       verifiedBot,
       canViewNsfw: !!features.canViewNsfw,
     });
-    // The level the procedure would serve (on a copy, as the middleware applies it). A difference
-    // only means the request named another level; declining then is a conservative choice.
+    // The level the procedure would serve, computed on a copy.
     const served = { browsingLevel };
     applyDomainBrowsingLevels(served, { user, features, req: req as never });
     if (served.browsingLevel !== browsingLevel) return null;

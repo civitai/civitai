@@ -6,6 +6,9 @@ import path from 'path';
  * SOURCE GATE: every `/user/[username]` page in the profile layout prefetches what the layout
  * reads on the server, the viewer's hidden preferences included. Why: see
  * `prefetchProfileLayoutForSsr`'s doc.
+ *
+ * A page is a prefetchProfileLayoutForSsr tab, an inline-prefetch page (index, about), or builds no
+ * helpers (shop/manage).
  */
 
 const PAGES_DIR = path.resolve(__dirname, '../../../pages/user/[username]');

@@ -1293,9 +1293,8 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
   only in front of a production build of the app.
 
 None of these is a served answer, so neither the shadow nor the serve-side parity sampler compares
-them (`sampleParity` runs only for `served` / `served_empty`): the envelope's message, and its status
-for a primitive `json` (400 for the app's 500), are known divergences (§13.7 does not apply; §14.7,
-§15.7) that no compare flags.
+them (`sampleParity` runs only for `served` / `served_empty`): the envelope's message is a known
+divergence (§13.7 does not apply; §14.7, §15.7) that no compare flags.
 
 #### A nested `undefined` annotation (`FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED`, default off)
 
@@ -3252,8 +3251,7 @@ that drops the rows.
 ### 14.7 Known divergences
 
 - with `FEED_GO_TRPC_ANSWER_MALFORMED` on, its answers carry this service's message where the app's
-  differs, and a malformed envelope whose `json` is a primitive is answered 400 where the app answers
-  500 (§6.3.1); none is a served answer, so no compare sees them;
+  differs (§6.3.1); none is a served answer, so no compare sees them;
 - those of §9 that apply to a page of images (timing between the two feed calls, `stats.*` noise, the
   per-viewer event-decoration gap, response headers);
 - the username lookup runs on this service's replica only (Node's hydrate reads the primary next);
@@ -4429,8 +4427,7 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="model-getal
 ### 15.7 Known divergences
 
 - with `FEED_GO_TRPC_ANSWER_MALFORMED` on, its answers carry this service's message where the app's
-  differs, and a malformed envelope whose `json` is a primitive is answered 400 where the app answers
-  500 (§6.3.1); none is a served answer, so no compare sees them;
+  differs (§6.3.1); none is a served answer, so no compare sees them;
 - those of §9 that apply (timing: a model's counts or a version published between the two reads;
   the per-viewer event-decoration gap; response headers);
 - cache staleness: a stale-while-revalidate entry (basic users, cosmetics, tags) is served here where

@@ -65,10 +65,8 @@ func refusedOriginKey(ctx context.Context) bool {
 //     key without the procedure's requiredScope gets enforceTokenScope's 403 (keyScopeViewer's
 //     InfiniteKeyScope / GetAllKeyScope), handed back `infinite-key-scope-envelope` /
 //     `getall-key-scope-envelope` so the app answers it; a key it admits gets the schema's 400, fb;
-//   - a primitive `json` keeps fb (400), on every Origin. Since civitai #12664 the app passes it
-//     on like null or an array (applyDomainFeature no longer writes to it, which answered 500
-//     before), so a key without the requiredScope gets the app's 403 there while this answers
-//     400 (DESIGN.md §6.3.1).
+//   - a primitive `json` keeps fb (400), on every Origin; the app passes it on like null or an
+//     array, so a key without the requiredScope gets the app's 403 there (DESIGN.md §6.3.1).
 //
 // A viewer keyScopeViewer does not decide keeps its own hand-back. Not run on an allowed Origin, where
 // the envelope's 400 stands (the same decision's reading there: malformed_answer.go envelopeFallback).
