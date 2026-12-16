@@ -178,7 +178,7 @@ import type {
 } from '~/server/schema/creator-shop.schema';
 import { type ModelVersionTerms } from '@civitai/buzz';
 import { getPaidAccess, getViewerMonetization } from '~/server/services/paid-access.service';
-import { normalizeEventTag } from '~/shared/constants/event-tag.constants';
+import { shopItemTextSearchArms } from '~/server/utils/shop-item-search';
 import {
   assertClientImageUrlsUsable,
   assertShopArtworkKeysIssued,
@@ -2209,11 +2209,7 @@ export const reviewQueueWhere = ({
     AND.push({
       OR: [
         ...(id ? [{ id: Number(id) }] : []),
-        { title: insensitive(text) },
-        { description: insensitive(text) },
-        { cosmetic: { name: insensitive(text) } },
-        { eventTags: { has: normalizeEventTag(text) } },
-        { cosmetic: { creator: { username: insensitive(text) } } },
+        ...shopItemTextSearchArms(text),
         { addedBy: { username: insensitive(text) } },
       ],
     });

@@ -123,7 +123,7 @@ import {
 } from '~/shared/utils/prisma/enums';
 import { syncEventRosterMember } from '~/server/events/points/roster-sync';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
-import { normalizeEventTag } from '~/shared/constants/event-tag.constants';
+import { shopItemTextSearchArms } from '~/server/utils/shop-item-search';
 
 /**
  * 🔴 REFUSALS IN THIS FUNCTION ARE 400s, AND THAT IS LOAD-BEARING FOR MONEY.
@@ -171,13 +171,9 @@ export const getPaginatedCosmeticShopItems = async (input: GetPaginatedCosmeticS
     const term = input.name.trim();
     // INT4-bounded — an oversized pasted id would fail the whole query.
     const termId = /^\d+$/.test(term) && Number(term) <= 2147483647 ? Number(term) : undefined;
-    // Match item title, description, cosmetic name, a tag, or the creator (username / raw id).
+    // A bare number here is the creator's id.
     where.OR = [
-      { title: { contains: term, mode: 'insensitive' } },
-      { description: { contains: term, mode: 'insensitive' } },
-      { cosmetic: { name: { contains: term, mode: 'insensitive' } } },
-      { eventTags: { has: normalizeEventTag(term) } },
-      { cosmetic: { creator: { username: { contains: term, mode: 'insensitive' } } } },
+      ...shopItemTextSearchArms(term),
       ...(termId ? [{ cosmetic: { createdById: termId } }] : []),
     ];
   }
