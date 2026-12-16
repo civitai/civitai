@@ -9,6 +9,7 @@ import { rescanOwnImage } from '~/server/services/article.service';
 import {
   effectiveScanFailureClass,
   ImageScanFailureClass,
+  isStalledScanSpent,
   SCAN_NO_RESULT_REASON,
 } from '~/server/services/image-scan-failure';
 import { ImageIngestionStatus, type MediaType } from '~/shared/utils/prisma/enums';
@@ -67,14 +68,25 @@ export async function getOwnScanFailurePage(
 /** The owner-facing cause of a failed scan, from its stored failure; never the orchestrator's text. */
 export function scanFailureReason(scanJobs: unknown): ScanFailureReason {
   if (hasPermanentScanFailure(scanJobs)) return 'unreadable';
-  const { error, lastFailure } = (scanJobs ?? {}) as { error?: unknown; lastFailure?: unknown };
-  const failure = (error ?? lastFailure) as
-    | { failureClass?: string; failureType?: string; reason?: string }
-    | null
-    | undefined;
+  type Failure = { failureClass?: string; failureType?: string; reason?: string } | null;
+  const { error, lastFailure, retryCount } = (scanJobs ?? {}) as {
+    error?: Failure;
+    lastFailure?: Failure;
+    retryCount?: number;
+  };
+  const failure = error ?? lastFailure;
   if (!failure || typeof failure !== 'object') return 'unknown';
   if (failure.failureType === 'no-result' || failure.reason === SCAN_NO_RESULT_REASON)
     return 'no-result';
+  // Until its one extra attempt is spent, a stalled scan keeps the generic copy.
+  if (
+    isStalledScanSpent({
+      failureClass: failure.failureClass,
+      priorFailureClass: error ? lastFailure?.failureClass : undefined,
+      retryCount,
+    })
+  )
+    return 'stalled';
   switch (effectiveScanFailureClass(failure.failureClass, failure.reason)) {
     case ImageScanFailureClass.Permanent:
       return 'unreadable';

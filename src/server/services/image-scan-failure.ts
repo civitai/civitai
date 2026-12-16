@@ -15,6 +15,7 @@
  * hard backstop that stops any image re-flooding the scanner forever.
  */
 
+import { Prisma } from '@prisma/client';
 import { ImageScanFailureClass, imageScanRetryLimit } from '@civitai/shared/rating-review';
 
 // Retry ceilings by class. The cron ALWAYS increments `scanJobs.retryCount` on every
@@ -29,6 +30,7 @@ export {
   IMAGE_SCAN_PERMANENT_RETRY_LIMIT,
   IMAGE_SCAN_TRANSIENT_RETRY_LIMIT,
   IMAGE_SCAN_UNKNOWN_RETRY_LIMIT,
+  isStalledScanSpent,
 } from '@civitai/shared/rating-review';
 
 /** Shown to the owner of an image the scan queue gave up on without a result. */
@@ -48,3 +50,13 @@ export function getImageScanRetryDelayMinutes(failureClass?: string | null): num
 
 /** Absolute retry ceiling for a stored failure class (defaults to the conservative cap). */
 export const getImageScanRetryLimit = imageScanRetryLimit;
+
+/** The previous attempt's failure class (`lastFailure`) while `error` holds the latest one, else
+ *  NULL: `isStalledScanSpent`'s `priorFailureClass`. A re-send moves `error` to `lastFailure`, so
+ *  `lastFailure` alone is the attempt in flight, not an earlier one. */
+export const priorScanFailureClassSql = (alias = 'i') => {
+  const t = Prisma.raw(`"${alias}"`);
+  return Prisma.sql`CASE WHEN ${t}."scanJobs" ? 'error'
+    THEN ${t}."scanJobs"->'lastFailure'->>'failureClass'
+  END`;
+};

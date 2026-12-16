@@ -24,6 +24,8 @@ import {
   getImageScanRetryLimit,
   IMAGE_RESCAN_RETRY_LIMIT as IMAGE_SCANNING_RETRY_LIMIT,
   ImageScanFailureClass,
+  isStalledScanSpent,
+  priorScanFailureClassSql,
   SCAN_NO_RESULT_REASON,
 } from '~/server/services/image-scan-failure';
 import { BLOCKED_IMAGE_RETENTION_DAYS } from '@civitai/shared/job-queue';
@@ -124,6 +126,8 @@ type IngestImageRow = IngestImageInput & {
   failureClass: string | null;
   /** `scanJobs.error.reason`, to reclassify a row stamped before a reason pattern was added. */
   failureReason: string | null;
+  /** The previous attempt's class (`lastFailure`) while `error` holds the latest one. */
+  priorFailureClass: string | null;
   /**
    * When its current run of 429 submits began; null unless the last submit was a 429.
    * A successful submit clears `scanJobs.error`, and with it this.
@@ -226,6 +230,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
            (i."scanJobs"->>'retryCount')::int as "retryCount",
            COALESCE(i."scanJobs"->'error', i."scanJobs"->'lastFailure')->>'failureClass' as "failureClass",
            COALESCE(i."scanJobs"->'error', i."scanJobs"->'lastFailure')->>'reason' as "failureReason",
+           ${priorScanFailureClassSql('i')} as "priorFailureClass",
            CASE WHEN i."scanJobs"->'error'->>'responseStatus' = '429'
              THEN (i."scanJobs"->'error'->>'firstRateLimitedAt')::timestamptz
            END as "rateLimitedSince",
@@ -240,7 +245,9 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
            EXISTS (
              SELECT 1 FROM "ImageConnection" ic
              WHERE ic."imageId" = i.id
-               AND ic."entityType" IN (${ImageConnectionType.Model}, ${ImageConnectionType.ModelSfw})
+               AND ic."entityType" IN (${ImageConnectionType.Model}, ${
+      ImageConnectionType.ModelSfw
+    })
            ) AS "isModelDescription"
     FROM "Image" i
     WHERE i.id = ANY(${imageIds})
@@ -391,11 +398,12 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // unknown keeps the historical 9-cap. retryCount increments on every failed attempt (not on
   // a 429), and on each re-send of an Error row whose last scan never called back, so the cap
   // is a hard backstop against re-flooding the scanner.
+  // A stalled video frame scan gets one more attempt, then stops (`isStalledScanSpent`).
+  const underErrorRetryCeiling = (img: IngestImageRow) =>
+    Number(img.retryCount ?? 0) < getImageScanRetryLimit(img.failureClass) &&
+    !isStalledScanSpent(img);
   const errorImages = images.filter(
-    (img) =>
-      img.ingestion === 'Error' &&
-      errorRetryDue(img) &&
-      Number(img.retryCount ?? 0) < getImageScanRetryLimit(img.failureClass)
+    (img) => img.ingestion === 'Error' && errorRetryDue(img) && underErrorRetryCeiling(img)
   );
 
   // Categorize images for proper queue cleanup:
@@ -434,9 +442,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
         // reason-aware ceiling used by errorImages above.
         if (img.ingestion === 'Error') {
           const waitingForDelay = !!img.scanRequestedAt && !errorRetryDue(img);
-          const underRetryLimit =
-            Number(img.retryCount ?? 0) < getImageScanRetryLimit(img.failureClass);
-          return waitingForDelay && underRetryLimit;
+          return waitingForDelay && underErrorRetryCeiling(img);
         }
         return false;
       })

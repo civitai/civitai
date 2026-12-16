@@ -32,6 +32,10 @@ const SCAN_REASON_COPY: Record<ScanFailureReason, { title: string; body: string;
     title: 'The scan never finished',
     body: "Our scanner didn't send back a result. A rescan usually fixes it.",
   },
+  stalled: {
+    title: "Our scanner couldn't finish this video",
+    body: "Rescanning won't help for now. You can delete it and upload it again.",
+  },
   unknown: {
     title: 'Something went wrong while scanning',
     body: 'A rescan may fix it.',
@@ -113,14 +117,17 @@ export function ScanFailedBadge({
             Only you can see it until it scans.
           </Text>
           <Group gap="xs" grow>
-            <Button
-              size="compact-sm"
-              loading={rescan.isPending}
-              disabled={refused}
-              onClick={() => rescan.mutate({ id: image.id })}
-            >
-              Rescan
-            </Button>
+            {/* Its copy says a rescan won't help: the scan already had its extra attempt. */}
+            {image.scanReason !== 'stalled' && (
+              <Button
+                size="compact-sm"
+                loading={rescan.isPending}
+                disabled={refused}
+                onClick={() => rescan.mutate({ id: image.id })}
+              >
+                Rescan
+              </Button>
+            )}
             {image.postId && (
               <Button
                 component={NextLink}
