@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { REDIS_KEYS } from '~/server/redis/client';
-import { rowChangesBeforeLock } from '~/server/services/__tests__/model-row-lock.fake';
+import { rowChangesBeforeLock, sqlOf } from '~/server/services/__tests__/model-row-lock.fake';
 import { galleryRulesOf, passesGalleryRules } from '~/server/services/version-showcase.service';
 import {
   toggleModel3DGalleryPostHidden,
@@ -195,5 +195,47 @@ describe('3D model gallery: hidden posts', () => {
       userId: OWNER,
     } as never);
     expect(written3d()).toEqual({ users: [], tags: [], images: [], posts: [POST] });
+  });
+
+  // Two owner saves at once: each must rewrite from the row read under the lock, or the second
+  // drops what the first wrote.
+  describe('rewrites from the row read under the lock', () => {
+    const OTHER_POST = 8;
+    const concurrentSave = (beforeLock: object, underLock: object) => {
+      let locked = false;
+      const { $queryRaw, model3D } = dbMock.dbWrite;
+      const previous = [$queryRaw, model3D.findUnique].map((mock) => mock.getMockImplementation());
+      onTestFinished(() => {
+        $queryRaw.mockImplementation(previous[0] as never);
+        model3D.findUnique.mockImplementation(previous[1] as never);
+      });
+      $queryRaw.mockImplementation((async (strings: unknown) => {
+        if (/FOR NO KEY UPDATE/.test(sqlOf(strings))) locked = true;
+        return [];
+      }) as never);
+      model3D.findUnique.mockImplementation((async () => ({
+        id: MODEL,
+        userId: OWNER,
+        gallerySettings: locked ? underLock : beforeLock,
+      })) as never);
+    };
+
+    it('a post hide keeps a post hidden by a save that landed first', async () => {
+      concurrentSave({}, { posts: [OTHER_POST] });
+      await toggle3d(true);
+      expect(written3d()).toEqual({ posts: [OTHER_POST, POST] });
+    });
+
+    it('a gallery form save keeps a post hidden by a save that landed first', async () => {
+      concurrentSave({}, { posts: [OTHER_POST] });
+      await updateModel3DGallerySettings({
+        input: {
+          id: MODEL,
+          gallerySettings: { hiddenUsers: [], hiddenTags: [], hiddenImages: [] },
+        },
+        userId: OWNER,
+      } as never);
+      expect(written3d()).toEqual({ users: [], tags: [], images: [], posts: [OTHER_POST] });
+    });
   });
 });

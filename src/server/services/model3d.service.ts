@@ -1794,32 +1794,44 @@ export const updateModel3DGallerySettings = async ({
   userId: number;
   isModerator?: boolean;
 }) => {
-  const row = await dbWrite.model3D.findUnique({
-    where: { id: input.id },
-    select: { id: true, userId: true, gallerySettings: true },
-  });
-  if (!row) throw throwNotFoundError(`No 3D model with id ${input.id}`);
-  if (row.userId !== userId && !isModerator) throw throwAuthorizationError();
+  await dbWrite.$transaction(async (tx) => {
+    const row = await lockModel3DGalleryRow(tx, input.id);
+    if (row.userId !== userId && !isModerator) throw throwAuthorizationError();
 
-  const next: Model3DGallerySettingsSchema | null = input.gallerySettings
-    ? {
-        users: input.gallerySettings.hiddenUsers.map((u) => u.id),
-        tags: input.gallerySettings.hiddenTags.map((t) => t.id),
-        images: input.gallerySettings.hiddenImages,
-        // Written only by toggleModel3DGalleryPostHidden.
-        posts: (row.gallerySettings as Model3DGallerySettingsSchema | null)?.posts,
-      }
-    : null;
+    const next: Model3DGallerySettingsSchema | null = input.gallerySettings
+      ? {
+          users: input.gallerySettings.hiddenUsers.map((u) => u.id),
+          tags: input.gallerySettings.hiddenTags.map((t) => t.id),
+          images: input.gallerySettings.hiddenImages,
+          // Written only by toggleModel3DGalleryPostHidden.
+          posts: (row.gallerySettings as Model3DGallerySettingsSchema | null)?.posts,
+        }
+      : null;
 
-  await dbWrite.model3D.update({
-    where: { id: input.id },
-    data: {
-      gallerySettings: (next as Prisma.InputJsonValue | null) ?? Prisma.JsonNull,
-    },
+    await tx.model3D.update({
+      where: { id: input.id },
+      data: {
+        gallerySettings: (next as Prisma.InputJsonValue | null) ?? Prisma.JsonNull,
+      },
+    });
   });
 
   return { id: input.id, gallerySettings: input.gallerySettings };
 };
+
+/**
+ * The 3D model's gallery settings, read under a row lock held for the rewrite that follows, so two
+ * owner saves can't each rewrite from the same read and drop the other's change (as lockModelRow).
+ */
+async function lockModel3DGalleryRow(tx: Prisma.TransactionClient, id: number) {
+  await tx.$queryRaw`SELECT id FROM "Model3D" WHERE id = ${id} FOR NO KEY UPDATE`;
+  const row = await tx.model3D.findUnique({
+    where: { id },
+    select: { userId: true, gallerySettings: true },
+  });
+  if (!row) throw throwNotFoundError(`No 3D model with id ${id}`);
+  return row;
+}
 
 /** As model.toggleGalleryPostHidden: a hidden post is kept as its id, never as its image ids. */
 export const toggleModel3DGalleryPostHidden = async ({
@@ -1831,31 +1843,28 @@ export const toggleModel3DGalleryPostHidden = async ({
   userId: number;
   isModerator?: boolean;
 }) => {
-  // primary: the update below rewrites gallerySettings from this read.
-  const row = await dbWrite.model3D.findUnique({
-    where: { id },
-    select: { id: true, userId: true, gallerySettings: true },
-  });
-  if (!row) throw throwNotFoundError(`No 3D model with id ${id}`);
-  if (row.userId !== userId && !isModerator) throw throwAuthorizationError();
+  // Showing a post also shows its images hidden one at a time. Read before the lock is taken.
+  const postImageIds = hidden
+    ? []
+    : (await dbRead.image.findMany({ where: { postId }, select: { id: true } })).map(
+        (image) => image.id
+      );
 
-  const stored = (row.gallerySettings ?? {}) as Model3DGallerySettingsSchema;
-  const posts = (stored.posts ?? []).filter((x) => x !== postId);
-  let images = stored.images;
-  if (!hidden && images?.length) {
-    const postImageIds = (
-      await dbRead.image.findMany({ where: { postId }, select: { id: true } })
-    ).map((image) => image.id);
-    images = images.filter((x) => !postImageIds.includes(x));
-  }
-  const next: Model3DGallerySettingsSchema = {
-    ...stored,
-    images,
-    posts: hidden ? [...posts, postId] : posts,
-  };
-  await dbWrite.model3D.update({
-    where: { id },
-    data: { gallerySettings: next as Prisma.InputJsonValue },
+  await dbWrite.$transaction(async (tx) => {
+    const row = await lockModel3DGalleryRow(tx, id);
+    if (row.userId !== userId && !isModerator) throw throwAuthorizationError();
+
+    const stored = (row.gallerySettings ?? {}) as Model3DGallerySettingsSchema;
+    const posts = (stored.posts ?? []).filter((x) => x !== postId);
+    const next: Model3DGallerySettingsSchema = {
+      ...stored,
+      images: hidden ? stored.images : stored.images?.filter((x) => !postImageIds.includes(x)),
+      posts: hidden ? [...posts, postId] : posts,
+    };
+    await tx.model3D.update({
+      where: { id },
+      data: { gallerySettings: next as Prisma.InputJsonValue },
+    });
   });
 };
 
