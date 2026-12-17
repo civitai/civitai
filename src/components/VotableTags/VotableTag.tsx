@@ -13,6 +13,7 @@ import {
   alpha,
 } from '@mantine/core';
 import { HoverCard, Menu } from '~/components/MantineOverlays';
+import { overMobileSheetZIndex } from '~/shared/constants/app-layout.constants';
 import { useCallback, useRef } from 'react';
 import type { MediaType, TagType } from '~/shared/utils/prisma/enums';
 import {
@@ -244,7 +245,7 @@ export function VotableTag({
           style={{ zIndex: 10 }}
         />
         {!!currentUser && (
-          <Menu withinPortal withArrow>
+          <Menu withinPortal withArrow zIndex={overlayZIndex}>
             <Menu.Target>
               <LegacyActionIcon size="sm">
                 <IconDotsVertical strokeWidth={2.5} size=".75rem" />
@@ -261,7 +262,14 @@ export function VotableTag({
 
   if (isVoting) {
     badge = (
-      <HoverCard withArrow width={300} shadow="md" openDelay={500}>
+      <HoverCard
+        withArrow
+        width={300}
+        shadow="md"
+        openDelay={500}
+        withinPortal
+        zIndex={overlayZIndex}
+      >
         <HoverCard.Target>{badge}</HoverCard.Target>
         <HoverCard.Dropdown>
           <Text c="yellow" fw={500}>
@@ -294,6 +302,9 @@ export function VotableTag({
 
   return badge;
 }
+
+// Above the content dialog (atLeastOverMobileSheet) the sidebar's tag editor opens in.
+const overlayZIndex = overMobileSheetZIndex + 1;
 
 let timer: NodeJS.Timeout | undefined;
 const debounce = (func: () => void, timeout = 1000) => {

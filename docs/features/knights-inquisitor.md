@@ -2,6 +2,8 @@
 
 Moderators review settled player ratings inside the Knights game. Two moderators who give an image the players' level make it a
 mod-confirmed skill check ([hidden checks and smites](knights-hidden-checks-and-smites.md)), served to Acolytes and Knights.
+The skill pool also holds agreement checks the players promoted themselves; those are outside the moderators' 500 cap and
+level quota, and keep serving while this queue is switched off.
 Code: `apps/knights/src/lib/server/inquisitor/`. Tables: `KnightsInquisitorReview`, `KnightsInquisitorVote` (migration
 `20271120160000_knights_inquisitor_review`, applied by hand).
 
@@ -30,7 +32,7 @@ backlog to clear.
 
 A moderator is served the open reviews they have not voted on and that are not of their own image and not held by another
 moderator mid-override, balanced across the five level buckets. Each bucket's share of the pool is an even split of the
-pool cap (500 → 100 each), because players draw a check from each bucket with equal odds. Reviews another moderator
+pool cap (500 → 100 each, counting mod-confirmed checks only), because players draw a check from each bucket with equal odds. Reviews another moderator
 already voted on come first (oldest first), on a level still short of its share; then the newest unvoted ones on the
 level furthest below its share (counting pairs already one vote in), ties in level order. A level at its share is not
 served, so the queue ends once every level is full; "Waiting for you" counts on each level only what its share still

@@ -15,10 +15,8 @@ export type ProfileLayoutSsrHelpers = SsrHiddenPreferencesHelpers & {
  * What a `/user/[username]` tab's server render prefetches for the profile layout
  * (`UserProfileLayout`): the profile, its overview and the viewer's hidden preferences.
  *
- * The layout's header renders the cover only after `useApplyHiddenPreferences` has filtered it,
- * and that hook answers no items while the preferences load. Without them the server render has
- * no cover, and the browser finds the cover image (often the page's largest paint) only after
- * hydration. No `ssg` (a client-side navigation): nothing.
+ * The header filters the cover through the hidden preferences, so without them the server renders
+ * no cover and the browser finds that image (often the largest paint) only after hydration.
  */
 export function prefetchProfileLayoutForSsr(
   {
