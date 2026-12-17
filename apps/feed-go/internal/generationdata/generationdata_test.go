@@ -244,6 +244,29 @@ func TestReadMetaOnSiteSong(t *testing.T) {
 	}
 }
 
+// Upscaled and interpolated videos with no civitaiResources posted as "External Generator".
+func TestReadMetaOnSiteSourceWorkflow(t *testing.T) {
+	for _, workflow := range []string{
+		"vid2vid:upscale", "vid2vid:interpolate", "vid2vid:preprocess",
+		"img2img:preprocess", "img2img:remove-background",
+	} {
+		meta := `{"seed": 1, "workflow": "` + workflow + `"}`
+		_, err := readMeta(&fields{meta: []byte(meta)}, false, false)
+		if got := fallback.Reason(err); got != ReasonOnSite {
+			t.Errorf("%s: %q (%v), want %q", meta, got, err, ReasonOnSite)
+		}
+	}
+	for _, meta := range []string{
+		`{"seed": 1, "workflow": "vid2vid:upscale", "Version": "v1"}`,
+		`{"seed": 1, "workflow": "vid2vid:upscale", "Model": "sdxl_base"}`,
+		`{"seed": 1, "workflow": "txt2vid"}`,
+	} {
+		if _, err := readMeta(&fields{meta: []byte(meta)}, false, false); err != nil {
+			t.Errorf("%s: %v, want served", meta, err)
+		}
+	}
+}
+
 // ---- ComfyUI meta (FEED_GO_GENERATION_DATA_COMFY) ----------------------------------------------------
 
 // With the comfy port on, `comfy` is read as imageMetaOutput's preprocess and comfyMetaSchema read it:
