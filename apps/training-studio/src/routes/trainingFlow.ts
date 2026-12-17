@@ -548,6 +548,22 @@ export function repeatExt(img: Pick<Img, 'name' | 'blobId' | 'mediaType'>): stri
   return DEFAULT_EXT[img.mediaType];
 }
 
+/** The Edit-tags window's prev/next order plus the shown images that finished uploading after it
+ *  opened, appended. Images already uploaded at open (`settledAtOpen`) are never added, so tagging one
+ *  that moves it into the filtered view doesn't grow the pass. Returns `sequence` itself when nothing
+ *  is new. */
+export function withLateUploads(
+  sequence: number[],
+  shown: Pick<Img, 'id' | 'status'>[],
+  settledAtOpen: ReadonlySet<number>
+): number[] {
+  const known = new Set(sequence);
+  const late = shown
+    .filter((i) => i.status === 'uploaded' && !settledAtOpen.has(i.id) && !known.has(i.id))
+    .map((i) => i.id);
+  return late.length ? [...sequence, ...late] : sequence;
+}
+
 /** An image counts toward the trainable dataset once its bytes are uploaded and it passed the scan. */
 export function isTrainable(img: Img): boolean {
   return img.status === 'uploaded';
