@@ -941,6 +941,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
   it.each([
     ['arcusdc', 20, 19.7, ['arcusdc', 'arcusdc']],
     ['btcb', 0.0004, 18.5, ['btcb', 'btcb', 'btc']],
+    ['ethop', 0.035, 18.5, ['ethop', 'ethop', 'eth']],
   ])(
     'credits a %s deposit of %s settled at %s, valued from the list',
     async (currency, paid, outcome, asked) => {
@@ -961,6 +962,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
   it.each([
     ['arcusdc', 20, 2000],
     ['btcb', 0.0004, 1800],
+    ['ethop', 0.035, 1800],
   ])('still holds a %s deposit of %s that NowPayments settled at %s', async (...row) => {
     pays(...row);
 
@@ -988,6 +990,7 @@ describe('nowpayments webhook: a currency /estimate cannot price', () => {
     ['arcusdc', 429, 20, 19.7, ['arcusdc']],
     ['arcusdc', 403, 20, 19.7, ['arcusdc']],
     ['btcb', 429, 0.0004, 18.5, ['btcb', 'btc']],
+    ['ethop', 429, 0.035, 18.5, ['ethop', 'eth']],
   ])(
     'credits a %s deposit from the list when /estimate refuses it with HTTP %s',
     async (currency, status, paid, outcome, asked) => {
