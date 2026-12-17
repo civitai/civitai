@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { REDIS_KEYS } from '~/server/redis/client';
-import { rowChangesBeforeLock } from '~/server/services/__tests__/model-row-lock.fake';
+import { rowChangesBeforeLock, sqlOf } from '~/server/services/__tests__/model-row-lock.fake';
 import { galleryRulesOf, passesGalleryRules } from '~/server/services/version-showcase.service';
 import {
   toggleModel3DGalleryPostHidden,
@@ -195,5 +195,41 @@ describe('3D model gallery: hidden posts', () => {
       userId: OWNER,
     } as never);
     expect(written3d()).toEqual({ users: [], tags: [], images: [], posts: [POST] });
+  });
+
+  // Two owner saves at once: each must rewrite from the row read under the lock, or the second
+  // drops what the first wrote.
+  describe('rewrites from the row read under the lock', () => {
+    const OTHER_POST = 8;
+    const concurrentSave = (beforeLock: object, underLock: object) => {
+      let locked = false;
+      dbMock.dbWrite.$queryRaw.mockImplementationOnce((async (strings: unknown) => {
+        if (/FOR NO KEY UPDATE/.test(sqlOf(strings))) locked = true;
+        return [];
+      }) as never);
+      dbMock.dbWrite.model3D.findUnique.mockImplementationOnce((async () => ({
+        id: MODEL,
+        userId: OWNER,
+        gallerySettings: locked ? underLock : beforeLock,
+      })) as never);
+    };
+
+    it('a post hide keeps a post hidden by a save that landed first', async () => {
+      concurrentSave({}, { posts: [OTHER_POST] });
+      await toggle3d(true);
+      expect(written3d()).toEqual({ posts: [OTHER_POST, POST] });
+    });
+
+    it('a gallery form save keeps a post hidden by a save that landed first', async () => {
+      concurrentSave({}, { posts: [OTHER_POST] });
+      await updateModel3DGallerySettings({
+        input: {
+          id: MODEL,
+          gallerySettings: { hiddenUsers: [], hiddenTags: [], hiddenImages: [] },
+        },
+        userId: OWNER,
+      } as never);
+      expect(written3d()).toEqual({ users: [], tags: [], images: [], posts: [OTHER_POST] });
+    });
   });
 });

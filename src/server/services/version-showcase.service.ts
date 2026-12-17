@@ -206,8 +206,14 @@ export function galleryRulesOf({
   };
 }
 
-/** The model's own gallery rules: hidden users and images, and the held level of a minor or
- *  SFW-only model. */
+/**
+ * The model's own gallery rules: hidden users and images, and the held level of a minor or
+ * SFW-only model.
+ *
+ * Judged per image. The same hidden lists are also read by galleryPromotionRefusal (any hidden image
+ * refuses the post), notifyNewlyPinnedPosts (notifies if any image is visible) and feed-go's gallery
+ * page (gallery.go). A change to what counts as hidden likely belongs in each.
+ */
 export function passesGalleryRules(
   gallery: GallerySettings | undefined,
   image: {
