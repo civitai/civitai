@@ -9,7 +9,7 @@ import {
 import { judgeRatingFloor } from '~/server/common/judge-rating';
 import { hasBlockMarker } from '~/server/common/image-block-marker';
 import { dbWrite } from '~/server/db/client';
-import { kyselyWrite } from '~/server/db/kyselyDb';
+import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { logToAxiom } from '~/server/logging/client';
 import { ImageIngestionStatus, MediaType } from '~/shared/utils/prisma/enums';
 
@@ -206,6 +206,7 @@ async function ownerRating(songId: number, ownerId: number) {
  * from a moderator without the CSAM grant keeps its level. No actor holds a grant here.
  */
 async function lowerSongLevel(songId: number, from: number, to: number) {
+  const { kyselyWrite } = await loadKyselyDb();
   const written = await kyselyWrite
     .updateTable('Image as i')
     .set({ nsfwLevel: to, nsfwLevelLocked: false, updatedAt: new Date() })
