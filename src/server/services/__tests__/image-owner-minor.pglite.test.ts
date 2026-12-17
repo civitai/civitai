@@ -403,6 +403,7 @@ describe("an owner's daily minor-queue budget", () => {
     await ownerLogged(spent);
     expect(await getOwnerMinorReviewState({ imageId: IMAGE, userId: OWNER })).toEqual({
       canRequest: false,
+      freeLimitReached: LIMIT,
     });
     expect(await code(requestImageMinorReview({ imageId: IMAGE, userId: OWNER }))).toBe(
       'BAD_REQUEST'
