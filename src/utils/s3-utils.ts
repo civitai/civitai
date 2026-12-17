@@ -570,6 +570,16 @@ export function getQuarantineS3Client(): S3Client | undefined {
 }
 
 /**
+ * The training-data purge's quarantine: its own bucket, copied into with the quarantine client.
+ * `undefined` when either is not configured, and then the purge must not delete.
+ */
+export function getTrainingQuarantine(): { client: S3Client; bucket: string } | undefined {
+  const bucket = env.S3_UPLOAD_B2_TRAINING_QUARANTINE_BUCKET;
+  const client = getQuarantineS3Client();
+  return bucket && client ? { client, bucket } : undefined;
+}
+
+/**
  * Where an object lands in quarantine: its source bucket, then its original key.
  *
  * 🔴 THE SOURCE BUCKET PREFIX IS LOAD-BEARING, NOT DECORATION. Keys are only unique WITHIN a
@@ -600,7 +610,7 @@ export function quarantineKeyFor(sourceBucket: string, key: string): string {
  * is a SKIP that recurs every pass, so a persistent `copy-failed` on the same id means the
  * object needs a multipart copy this function does not implement.
  */
-async function copyToQuarantine(args: {
+export async function copyToQuarantine(args: {
   s3: S3Client;
   sourceBucket: string;
   key: string;

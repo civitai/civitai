@@ -7,6 +7,7 @@ import { logToAxiom } from '~/server/logging/client';
 import { trainingDataOnOpenReportSql } from '~/server/services/training-data-restricted.service';
 import {
   checkModelFileDeleteTarget,
+  copyToQuarantine,
   getB2S3Client,
   getS3Client,
   getUploadBucket,
@@ -22,6 +23,10 @@ import {
 } from '~/utils/storage-resolver';
 
 const GRACE_DAYS = 30;
+/** Days after a run ends that its dataset is purged: 30 less the 5-day quarantine and a 2-day margin. */
+export const TRAINING_PURGE_DAYS = 23;
+/** The largest object one CopyObject can copy on B2. */
+export const COPY_OBJECT_MAX_BYTES = 5 * 1024 ** 3;
 
 export type StoredObject = { backend: 'b2' | 'default'; bucket: string; key: string };
 
@@ -38,15 +43,30 @@ export type PurgeMark =
   | 'r2-failed'
   | 'moved-during-purge'
   | 'location-ambiguous'
-  | 'version-remains';
+  | 'version-remains'
+  | 'quarantine-not-configured'
+  | 'quarantine-copy-failed'
+  | 'quarantine-verify-failed';
+
+/** The rows that may share the object, for the group mark. */
+export type Involved = { otherFileIds: number[]; urls: string[] };
 
 export type PurgeResult =
-  | { outcome: 'purged' | 'already-gone'; locate: 'found' | 'none' }
+  | {
+      outcome: 'purged' | 'already-gone';
+      locate: 'found' | 'none';
+      involved: Involved;
+      /** Places deleted without a quarantine copy because one CopyObject cannot copy them. */
+      oversize: StoredObject[];
+    }
   | { outcome: 'held' }
-  /** The row was restored, moved or is no longer past its 30 days since the run read it. */
+  /** The row was restored, moved or is no longer due since the run read it. */
   | { outcome: 'row-changed' }
   | { outcome: 'report-only'; wouldDelete: StoredObject[] }
-  | { outcome: 'marked'; reason: PurgeMark };
+  | { outcome: 'marked'; reason: PurgeMark; liveSharer?: number };
+
+/** Where quarantine copies go, and the one client that heads and copies into it. */
+export type Quarantine = { client: S3Client; bucket: string };
 
 /** The log line written before each delete; the caller sends it to the job log. */
 export type DeleteLog = (entry: StoredObject & { fileId: number; versionIds: string[] }) => void;
@@ -58,8 +78,91 @@ export const RETRYABLE_MARKS: ReadonlySet<string> = new Set([
   'r2-failed',
   'moved-during-purge',
   'deregister-failed',
+  'quarantine-copy-failed',
 ]);
 export const isRetryableMark = (reason: string) => RETRYABLE_MARKS.has(reason);
+export const MAX_PURGE_ATTEMPTS = 5;
+
+/** Merges `patch` into the row's metadata. Every write drops `heldAsOf`, so a hold lasts only until
+ * the next result; a hold's own patch sets it again. */
+export const mergeMetadata = (id: number, patch: Record<string, unknown>) =>
+  dbWrite.$executeRaw`
+    UPDATE "ModelFile"
+    SET metadata = (COALESCE(metadata, '{}'::jsonb) - 'heldAsOf') || ${JSON.stringify(patch)}::jsonb
+    WHERE id = ${id}`;
+
+/** Marks the row with `reason`, or `retries-exhausted` past the last retry; returns the mark written. */
+export async function writeMark(row: { id: number; purgeAttempts: number | null }, reason: string) {
+  const attempts = (row.purgeAttempts ?? 0) + 1;
+  const final =
+    isRetryableMark(reason) && attempts > MAX_PURGE_ATTEMPTS ? 'retries-exhausted' : reason;
+  await mergeMetadata(row.id, {
+    purgeSkippedAt: new Date().toISOString(),
+    purgeSkipReason: final,
+    purgeAttempts: attempts,
+  });
+  return final;
+}
+
+/**
+ * When a row may be purged (`self`) and when another row sharing its object no longer needs it
+ * (`sharerDone`). Both are predicates over a "ModelFile" alias `f`.
+ */
+export type DueRule = { self: Prisma.Sql; sharerDone: Prisma.Sql };
+
+const deletedDue = Prisma.sql`f."deletedAt" < now() - make_interval(days => ${Prisma.raw(
+  String(GRACE_DAYS)
+)})`;
+// Only a dataset row is trusted to no longer need its object once purged; a weights row is not.
+const purgedDataset = Prisma.sql`(f.type = 'Training Data' AND f."dataPurged" IS TRUE)`;
+
+export const DELETED_DUE: DueRule = {
+  self: deletedDue,
+  sharerDone: Prisma.sql`(${deletedDue} OR ${purgedDataset})`,
+};
+
+// Cast only text shaped like an ISO date, so one bad value cannot fail the whole query.
+const ISO_TIMESTAMP = String.raw`^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])([T ]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]\d{2}(:?\d{2})?)?)?$`;
+const safeTimestamp = (text: Prisma.Sql) =>
+  Prisma.sql`(CASE WHEN ${text} ~ ${ISO_TIMESTAMP} THEN (${text})::timestamptz END)`;
+
+const trainingResults = Prisma.sql`f.metadata -> 'trainingResults'`;
+
+/** When the run behind dataset `f` of version `mv` ended: its result, its job, its last event, else the version's creation. */
+export const trainingClockSql = Prisma.sql`COALESCE(
+  ${safeTimestamp(Prisma.sql`${trainingResults} ->> 'completedAt'`)},
+  ${safeTimestamp(Prisma.sql`${trainingResults} ->> 'end_time'`)},
+  (SELECT max(${safeTimestamp(Prisma.sql`h ->> 'time'`)}) FROM jsonb_array_elements(
+    CASE WHEN jsonb_typeof(${trainingResults} -> 'history') = 'array'
+      THEN ${trainingResults} -> 'history' ELSE '[]'::jsonb END) h),
+  mv."createdAt")`;
+
+/**
+ * Whether dataset row `f` is due for the training purge: not public, not already purged, not marked
+ * (a retryable mark comes back after a day), of a trained version on no open report, and its run
+ * ended over TRAINING_PURGE_DAYS ago.
+ */
+export const trainingDueSql = Prisma.sql`(f.type = 'Training Data'
+  AND f."dataPurged" IS NOT TRUE
+  AND f.visibility != 'Public'
+  AND NOT (COALESCE(f.metadata, '{}'::jsonb) ? 'purgeSkip')
+  AND (NOT (COALESCE(f.metadata, '{}'::jsonb) ? 'purgeSkippedAt') OR (
+    f.metadata ->> 'purgeSkipReason' = ANY(${[...RETRYABLE_MARKS]}::text[])
+    AND ${safeTimestamp(Prisma.sql`f.metadata ->> 'purgeSkippedAt'`)} < now() - interval '1 day'))
+  AND EXISTS (
+    SELECT 1 FROM "ModelVersion" mv
+    WHERE mv.id = f."modelVersionId"
+      AND mv."uploadType" = 'Trained'
+      AND mv."trainingStatus" IN ('InReview', 'Approved', 'Failed', 'Paused', 'Denied')
+      AND NOT ${trainingDataOnOpenReportSql(Prisma.raw('mv.id'))}
+      AND ${trainingClockSql} < now() - make_interval(days => ${Prisma.raw(
+  String(TRAINING_PURGE_DAYS)
+)})))`;
+
+export const TRAINING_DUE: DueRule = {
+  self: trainingDueSql,
+  sharerDone: Prisma.sql`(${DELETED_DUE.sharerDone} OR ${trainingDueSql})`,
+};
 
 const clientFor = (backend: StoredObject['backend']): S3Client =>
   backend === 'b2' ? getB2S3Client() : getS3Client();
@@ -169,57 +272,65 @@ async function findObjects(
   return { found };
 }
 
-/**
- * Whether anything forbids deleting the object now: a sharer that is live, within its 30 days or has
- * no row, or an open report on any version involved. Sharers are the resolver's other file ids and
- * every row whose url is one of `urls`. `row-changed` when the file's own row is gone, has another
- * url or is no longer past its 30 days. A read error is `held`.
- */
-export async function readBlocking({
-  fileId,
-  url,
-  otherFileIds,
-  otherAttachments = 0,
-  urls,
-}: {
+type BlockingArgs = {
   fileId: number;
   url: string;
   otherFileIds: number[];
   /** Attachments the resolver holds at the same key; any makes the object shared. */
   otherAttachments?: number;
   urls: string[];
-}): Promise<'clear' | 'held' | 'shared' | 'row-changed'> {
+  due?: DueRule;
+};
+export type Blocking = 'clear' | 'held' | 'shared' | 'row-changed';
+
+/**
+ * Whether anything forbids deleting the object now: a sharer that `due` does not call done or that
+ * has no row, or an open report on any version involved. Sharers are the resolver's other file ids
+ * and every row whose url is one of `urls`. `row-changed` when the file's own row is gone, has
+ * another url or is no longer due. A read error is `held`. When shared, `liveSharer` names a live
+ * row of another type than Training Data, if any: that one never stops blocking.
+ */
+export async function readBlockingDetail({
+  fileId,
+  url,
+  otherFileIds,
+  otherAttachments = 0,
+  urls,
+  due = DELETED_DUE,
+}: BlockingArgs): Promise<{ status: Blocking; liveSharer?: number }> {
   const onOpenReport = trainingDataOnOpenReportSql(Prisma.raw('v."modelVersionId"'));
   try {
     const [row] = await dbWrite.$queryRaw<
-      { due: boolean; held: boolean; blocking: number; known: number }[]
+      { due: boolean; held: boolean; blocking: number; known: number; liveSharer: number | null }[]
     >(Prisma.sql`
       WITH involved AS (
-        SELECT mf.id, mf."modelVersionId", mf."deletedAt" FROM "ModelFile" mf
+        SELECT mf.id, mf."modelVersionId" FROM "ModelFile" mf
         WHERE mf.id = ${fileId} OR mf.url = ANY(${urls}::text[])
           OR mf.id = ANY(${otherFileIds}::int[])
+      ),
+      blockers AS (
+        SELECT f.id, f.type, f."deletedAt" FROM involved v JOIN "ModelFile" f ON f.id = v.id
+        WHERE f.id <> ${fileId} AND NOT COALESCE(${due.sharerDone}, false)
       )
       SELECT
         EXISTS (
-          SELECT 1 FROM "ModelFile" f WHERE f.id = ${fileId} AND f.url = ${url}
-            AND f."deletedAt" < now() - ${Prisma.raw(String(GRACE_DAYS))} * interval '1 day'
+          SELECT 1 FROM "ModelFile" f WHERE f.id = ${fileId} AND f.url = ${url} AND ${due.self}
         ) AS due,
         EXISTS (SELECT 1 FROM involved v WHERE ${onOpenReport}) AS held,
-        (SELECT count(*)::int FROM involved v WHERE v.id <> ${fileId} AND (
-          v."deletedAt" IS NULL
-          OR v."deletedAt" >= now() - make_interval(days => ${Prisma.raw(String(GRACE_DAYS))})
-        )) AS blocking,
+        (SELECT count(*)::int FROM blockers) AS blocking,
+        (SELECT min(b.id) FROM blockers b
+          WHERE b."deletedAt" IS NULL AND b.type <> 'Training Data') AS "liveSharer",
         (SELECT count(*)::int FROM involved v WHERE v.id = ANY(${otherFileIds}::int[])) AS known
     `);
-    if (!row || row.held) return 'held';
-    if (!row.due) return 'row-changed';
+    if (!row || row.held) return { status: 'held' };
+    if (!row.due) return { status: 'row-changed' };
     if (row.blocking > 0 || otherFileIds.length > row.known || otherAttachments > 0)
-      return 'shared';
+      return { status: 'shared', liveSharer: row.liveSharer ?? undefined };
     // Attachments the resolver has no record of still use the object. "File".url has no index, so
     // this scan runs last, only for an object nothing else blocks.
     const [attached] = await dbWrite.$queryRaw<{ any: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM "File" f WHERE f.url = ANY(${urls}::text[])) AS any`;
-    return attached?.any === false ? 'clear' : 'shared';
+    return { status: attached?.any === false ? 'clear' : 'shared' };
   } catch (e) {
     logToAxiom({
       name: 'stored-object-purge',
@@ -227,8 +338,61 @@ export async function readBlocking({
       message: 'hold read failed',
       payload: { fileId, error: (e as Error)?.message },
     });
-    return 'held';
+    return { status: 'held' };
   }
+}
+
+export const readBlocking = async (args: BlockingArgs): Promise<Blocking> =>
+  (await readBlockingDetail(args)).status;
+
+/**
+ * After a purge: sets `dataPurged` on the row and on every sharer that `due` calls done that is a
+ * dataset, and records the purge on a done sharer of any other type, so its own pass drops it
+ * without trusting the flag on a weights row.
+ */
+export const markGroupPurged = (fileId: number, involved: Involved, due: DueRule) =>
+  dbWrite.$executeRaw`
+    UPDATE "ModelFile" f SET
+      "dataPurged" = f."dataPurged" OR f.type = 'Training Data',
+      metadata = CASE WHEN f.type = 'Training Data' THEN f.metadata
+        ELSE COALESCE(f.metadata, '{}'::jsonb) || jsonb_build_object('purgedWithFile', ${fileId}::int)
+        END
+    WHERE f.id = ${fileId} OR (
+      (f.id = ANY(${involved.otherFileIds}::int[]) OR f.url = ANY(${involved.urls}::text[]))
+      AND COALESCE(${due.sharerDone}, false))`;
+
+/**
+ * Copies each place's current version into quarantine before the delete. B2 only; an object a
+ * single CopyObject cannot copy is returned in `oversize` and deleted without a copy.
+ */
+async function copyFound(
+  found: Found[],
+  quarantine: Quarantine
+): Promise<{ oversize: StoredObject[] } | { failed: PurgeMark }> {
+  if (found.some(({ place }) => place.backend !== 'b2'))
+    return { failed: 'quarantine-not-configured' };
+  const oversize: StoredObject[] = [];
+  for (const { place } of found) {
+    const head = await headObject(place.bucket, place.key, quarantine.client);
+    if (head.status !== 'present' || typeof head.size !== 'number')
+      return { failed: 'quarantine-copy-failed' };
+    if (head.size > COPY_OBJECT_MAX_BYTES) {
+      oversize.push(place);
+      continue;
+    }
+    const copy = await copyToQuarantine({
+      s3: quarantine.client,
+      sourceBucket: place.bucket,
+      key: place.key,
+      quarantineBucket: quarantine.bucket,
+    });
+    if (!copy.ok)
+      return {
+        failed:
+          copy.reason === 'copy-failed' ? 'quarantine-copy-failed' : 'quarantine-verify-failed',
+      };
+  }
+  return { oversize };
 }
 
 /** Deletes every version at each place, then reads each place back. */
@@ -260,16 +424,19 @@ const locatedObject = (located: LocateResult) =>
   located.status === 'found' ? located.object : null;
 
 /**
- * Deletes every stored copy of a deleted model file: where the resolver says it is, where its url
+ * Deletes every stored copy of a due model file: where the resolver says it is, where its url
  * says it is, and, for a file the resolver places in R2, the same key in B2. Nothing is deleted
- * without a resolver record, and nothing while a sharer, a hold or the delete switch says no. The
- * caller owns the row.
+ * without a resolver record, and nothing while a sharer, a hold or the delete switch says no. With
+ * `quarantine`, each copy is first copied there. The caller owns the row.
  */
 export async function purgeStoredObject({
   fileId,
   url,
   dataPurged,
   deletedHere = false,
+  due = DELETED_DUE,
+  deleteEnabled,
+  quarantine,
   log,
 }: {
   fileId: number;
@@ -277,8 +444,15 @@ export async function purgeStoredObject({
   dataPurged: boolean;
   /** This job deleted the object and read it back clean; only its deregister went unconfirmed. */
   deletedHere?: boolean;
+  due?: DueRule;
+  /** Whether to delete; without it, the deleted-file purge switch decides. */
+  deleteEnabled?: boolean;
+  quarantine?: Quarantine;
   log: DeleteLog;
 }): Promise<PurgeResult> {
+  const deletesOn = async () =>
+    deleteEnabled ?? (await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE));
+  const none: Involved = { otherFileIds: [], urls: [url] };
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.STORAGE_RESOLVER_LOCATE)))
     return { outcome: 'marked', reason: 'needs-locate' };
   const located = await locateStoredObject(fileId);
@@ -286,11 +460,10 @@ export async function purgeStoredObject({
   // No record means no sharer list, and the recorded url may be stale for a moved file.
   if (located.status === 'none') {
     if (!deletedHere) return { outcome: 'marked', reason: 'no-record' };
-    const blocking = await readBlocking({ fileId, url, otherFileIds: [], urls: [url] });
+    const blocking = await readBlocking({ ...none, fileId, url, due });
     if (blocking === 'held' || blocking === 'row-changed') return { outcome: blocking };
-    if (!(await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE)))
-      return { outcome: 'report-only', wouldDelete: [] };
-    return { outcome: 'already-gone', locate: 'none' };
+    if (!(await deletesOn())) return { outcome: 'report-only', wouldDelete: [] };
+    return { outcome: 'already-gone', locate: 'none', involved: none, oversize: [] };
   }
   const object = locatedObject(located);
   // A recorded address the delete allowlist cannot place may hold a copy nobody would be told of.
@@ -306,11 +479,16 @@ export async function purgeStoredObject({
     otherFileIds: object?.otherFileIds ?? [],
     otherAttachments: object?.otherAttachmentCount ?? 0,
     urls: urlsOf(url, places),
+    due,
   };
-  const first = await readBlocking(sharers);
-  if (first === 'held') return { outcome: 'held' };
-  if (first === 'row-changed') return { outcome: 'row-changed' };
-  if (first === 'shared') return { outcome: 'marked', reason: 'shared' };
+  const blocked = (read: { status: Blocking; liveSharer?: number }): PurgeResult | null => {
+    if (read.status === 'held' || read.status === 'row-changed') return { outcome: read.status };
+    if (read.status === 'shared')
+      return { outcome: 'marked', reason: 'shared', liveSharer: read.liveSharer };
+    return null;
+  };
+  const first = blocked(await readBlockingDetail(sharers));
+  if (first) return first;
 
   const lookup = await findObjects(places);
   if ('failed' in lookup) return { outcome: 'marked', reason: lookup.failed };
@@ -318,27 +496,39 @@ export async function purgeStoredObject({
   if (!lookup.found.length && !dataPurged) return { outcome: 'marked', reason: 'object-not-found' };
 
   // Off, nothing changes: no object deleted and no row dropped.
-  if (!(await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE)))
+  if (!(await deletesOn()))
     return { outcome: 'report-only', wouldDelete: lookup.found.map((f) => f.place) };
-  if (!lookup.found.length) return { outcome: 'already-gone', locate };
+  const involved: Involved = { otherFileIds: sharers.otherFileIds, urls: sharers.urls };
+  if (!lookup.found.length) return { outcome: 'already-gone', locate, involved, oversize: [] };
 
   // Right before deleting: the location and the holds again, since either may have changed mid-run.
   const again = await locateStoredObject(fileId);
   if (again.status === 'failed') return { outcome: 'marked', reason: locateFailure(again) };
   const moved = locatedObject(again);
   if (!sameLocation(object, moved)) return { outcome: 'marked', reason: 'moved-during-purge' };
-  const last = await readBlocking({
-    ...sharers,
-    otherFileIds: moved?.otherFileIds ?? [],
-    otherAttachments: moved?.otherAttachmentCount ?? 0,
-  });
-  if (last === 'held') return { outcome: 'held' };
-  if (last === 'row-changed') return { outcome: 'row-changed' };
-  if (last === 'shared') return { outcome: 'marked', reason: 'shared' };
+  const last = blocked(
+    await readBlockingDetail({
+      ...sharers,
+      otherFileIds: moved?.otherFileIds ?? [],
+      otherAttachments: moved?.otherAttachmentCount ?? 0,
+    })
+  );
+  if (last) return last;
 
+  let oversize: StoredObject[] = [];
+  if (quarantine) {
+    const copied = await copyFound(lookup.found, quarantine);
+    if ('failed' in copied) return { outcome: 'marked', reason: copied.failed };
+    oversize = copied.oversize;
+  }
   const failed = await deleteFound(fileId, lookup.found, log);
   if (failed) return { outcome: 'marked', reason: failed };
-  return { outcome: 'purged', locate };
+  return {
+    outcome: 'purged',
+    locate,
+    involved: { ...involved, otherFileIds: moved?.otherFileIds ?? [] },
+    oversize,
+  };
 }
 
 /** A url's key as written and percent-decoded: a store may hold the object under either. */

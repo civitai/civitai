@@ -6,11 +6,13 @@ import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import {
   confirmPlacesEmpty,
   isRetryableMark,
+  mergeMetadata,
   purgeStoredObject,
   readBlocking,
   recordedUrls,
   RETRYABLE_MARKS,
   type StoredObject,
+  writeMark,
 } from '~/server/services/stored-object-purge.service';
 import { deleteModelFileObject } from '~/utils/s3-utils';
 import { deregisterFileLocationsByFile, locateStoredObject } from '~/utils/storage-resolver';
@@ -91,7 +93,6 @@ const RUN_BUDGET_MS = 45 * 60_000;
 /** Kept back from the main pass for the retry and confirm passes. */
 const RETRY_RESERVE_MS = 10 * 60_000;
 const RETRY_LIMIT = 200;
-const MAX_ATTEMPTS = 5;
 const MAX_CONSECUTIVE_DEPENDENCY_ERRORS = 5;
 /** A row still waiting for the resolver this long after it came due is called out in the alert. */
 const NEEDS_LOCATE_OVERDUE_DAYS = 3;
@@ -119,23 +120,9 @@ const count = (state: RunState, key: string) => {
   state.counts[key] = (state.counts[key] ?? 0) + 1;
 };
 
-/** Merges `patch` into the row's metadata. Every write drops `heldAsOf`, so a hold lasts only until
- * the next result; a hold's own patch sets it again. */
-const mergeMetadata = (id: number, patch: Record<string, unknown>) =>
-  dbWrite.$executeRaw`
-    UPDATE "ModelFile"
-    SET metadata = (COALESCE(metadata, '{}'::jsonb) - 'heldAsOf') || ${JSON.stringify(patch)}::jsonb
-    WHERE id = ${id}`;
-
 /** Leaves the row and its object, and takes the row out of the main queue until it is retried. */
 async function markRow(state: RunState, row: DeletedRow, reason: string) {
-  const attempts = (row.purgeAttempts ?? 0) + 1;
-  const final = isRetryableMark(reason) && attempts > MAX_ATTEMPTS ? 'retries-exhausted' : reason;
-  await mergeMetadata(row.id, {
-    purgeSkippedAt: new Date().toISOString(),
-    purgeSkipReason: final,
-    purgeAttempts: attempts,
-  });
+  const final = await writeMark(row, reason);
   count(state, `marked:${final}`);
   if (!isRetryableMark(final) && final !== 'needs-locate') state.needsPerson.push(row.id);
 }
@@ -227,8 +214,10 @@ async function runRows(state: RunState, rows: DeletedRow[], stopAt: number) {
   }
 }
 
+// A row whose object the training purge deleted with its group counts as purged.
 const deletedRowColumns = Prisma.sql`
-  mf.id, mf.url, mf."dataPurged", mf."deletedAt",
+  mf.id, mf.url, mf."deletedAt",
+  (mf."dataPurged" OR COALESCE(mf.metadata ? 'purgedWithFile', false)) AS "dataPurged",
   (mf.metadata ->> 'purgeAttempts')::int AS "purgeAttempts",
   mf.metadata ->> 'purgeSkipReason' AS "purgeSkipReason"`;
 
