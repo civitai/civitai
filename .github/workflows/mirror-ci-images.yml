@@ -27,7 +27,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Pinned to the digest lint.yml and apps.yml pull, so the tag cannot drift off it and leave
+          # that version untagged (and prunable) in the package.
           - source: docker.io/library/postgres:18
+            digest: sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
             target: ghcr.io/civitai/ci-postgres:18
           - source: docker.io/library/redis:7
             target: ghcr.io/civitai/ci-redis:7

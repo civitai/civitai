@@ -10,7 +10,7 @@ import {
 } from '~/server/utils/cache-helpers';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { getEventAccess } from '~/server/events/event-access';
-import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
+import { treeFarmHangerSql } from '~/server/events/tree-farm/player';
 import { TREE_FARM_STARTER_CLAIM_KEY } from '~/server/events/tree-farm/starter.service';
 import {
   hangReadyAtSql,
@@ -130,10 +130,16 @@ export async function assertCanPlayTreeFarm(userId: number, isModerator?: boolea
       cause: new HangRefusal('eventClosed'),
     });
 
+  if (!(await canHangTreeFarm(userId)))
+    refuse('notPlayer', "Your account can't hang ornaments in this event");
+}
+
+/** Whether the account passes treeFarmHangerSql. Not whether the event is open: see assertCanPlayTreeFarm. */
+export async function canHangTreeFarm(userId: number) {
   const [row] = await dbWrite.$queryRaw<{ eligible: boolean }[]>`
-    SELECT ${treeFarmPlayerSql()} AS eligible FROM "User" u WHERE u.id = ${userId}
+    SELECT ${treeFarmHangerSql()} AS eligible FROM "User" u WHERE u.id = ${userId}
   `;
-  if (!row?.eligible) refuse('notPlayer', "Your account can't hang ornaments in this event");
+  return !!row?.eligible;
 }
 
 export type PlaceOrnamentInput = {

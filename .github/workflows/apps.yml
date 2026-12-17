@@ -511,7 +511,9 @@ jobs:
     # The re-run and the bisect run app suites, so the `apps` job's Postgres and env.
     services:
       postgres:
-        image: postgres:18
+        # Docker Hub with no login on purpose: this job holds statuses: write, so it gets no ghcr
+        # token. Pinned to the digest the other jobs pull.
+        image: postgres:18@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
         env:
           POSTGRES_PASSWORD: postgres
         ports:
