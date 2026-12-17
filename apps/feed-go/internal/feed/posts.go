@@ -690,9 +690,9 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	if id := fp.sponsoredPostID(); id != 0 {
 		skip[id] = true
 	}
-	// Outside the hidden view the version's hidden posts and images are dropped here, not left to the
-	// client's filter (ImagesAsPostsInfinite), so their media never leave the server and a page still
-	// fills to the limit.
+	// Outside the hidden view the version's hidden posts and images are dropped here as well as by the
+	// client's filter (ImagesAsPostsInfinite), so they are not sent on the page and a page still fills
+	// to the limit.
 	var hiddenPosts, hiddenImages map[int]bool
 	if !fetchHidden {
 		hiddenPosts = intSet(settings.HiddenPostsFor(in.ModelVersionID))

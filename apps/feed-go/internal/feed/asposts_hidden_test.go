@@ -225,14 +225,19 @@ func TestServeGalleryHiddenViewListsHiddenPosts(t *testing.T) {
 }
 
 // Outside the hidden view the server drops the version's hidden posts and hidden images: their media
-// never reach the client (which filters them too), and a post left with none is not on the page. With
-// lazy post images a completion brings a post's hidden image back, and it is dropped again.
+// are not on the page (the client filters them too), nor on a pinned post, and a post left with none is
+// off the page. With lazy post images a completion brings a post's hidden image back, and it is dropped
+// again.
 func TestServeGalleryDropsHiddenPostsAndImages(t *testing.T) {
-	const settings = `{"sfwHeld":false,"pinnedPosts":{},"hiddenImages":{"2114601":[2114002,2114005]},"hiddenPosts":{"2114601":[2114502]}}`
+	const settings = `{"sfwHeld":false,"pinnedPosts":{"2114601":[2114506,2114507]},"hiddenImages":{"2114601":[2114002,2114005,2114008]},"hiddenPosts":{"2114601":[2114502,2114506]}}`
 	for _, lazy := range []bool{false, true} {
 		f := newHiddenFixture()
 		f.db.Routes = append([]testkit.Route{
-			{Match: `"cursorId"`, SQLRows: func(sql string, _ []any) (*testkit.Rows, error) {
+			{Match: `"cursorId"`, SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
+				if strings.Contains(fmt.Sprint(args), "2114506") {
+					// The pinned posts: 2114506 is hidden whole, 2114507 holds a hidden image.
+					return infRows([]RawImage{infRow(2114006, 2114506), infRow(2114007, 2114507), infRow(2114008, 2114507)}, false), nil
+				}
 				if strings.Contains(sql, `i."postId" = ANY(`) {
 					// The completion: post 2114501's hidden 2114002 comes back.
 					return infRows([]RawImage{infRow(2114001, 2114501), infRow(2114002, 2114501), infRow(2114004, 2114504)}, false), nil
@@ -245,12 +250,13 @@ func TestServeGalleryDropsHiddenPostsAndImages(t *testing.T) {
 				return infRows(rows, false), nil
 			}},
 			{Match: `FROM "ResourceReview" rr`, Rows: func([]any) (*testkit.Rows, error) { return testkit.NewRows(nil), nil }},
+			{Match: `FROM "ImageResourceNew"`, Rows: func([]any) (*testkit.Rows, error) { return testkit.NewRows(nil), nil }},
 		}, f.db.Routes...)
 		res, err := f.servePostgres(t, `{"modelId":2114701,"modelVersionId":2114601,"limit":10}`, settings, lazy, &Viewer{ID: 2114902})
 		if err != nil {
 			t.Fatalf("lazy %v: serve: %v", lazy, err)
 		}
-		if got, want := postImages(t, res.Items), "2114501:[2114001] 2114504:[2114004]"; got != want {
+		if got, want := postImages(t, res.Items), "2114501:[2114001] 2114504:[2114004] 2114507:[2114007]"; got != want {
 			t.Errorf("lazy %v: page = %s, want %s", lazy, got, want)
 		}
 	}
