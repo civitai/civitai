@@ -125,7 +125,8 @@ jobs:
   test:
     name: feed-go vet + test + build
     runs-on: ubuntu-latest
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch
+    # Trusted runs only (the ghcr-mirror trust clause of lint.yml's unit job); test-public runs the rest.
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch && (github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))))
     timeout-minutes: 20
     # packages: read lets the job token pull the private ghcr mirror (mirror-ci-images.yml).
     permissions:
@@ -133,11 +134,13 @@ jobs:
       packages: read
     services:
       postgres:
-        # postgres:16 (16.16), pinned by its multi-arch index digest. Trusted runs pull it from the
-        # private ghcr mirror (Docker Hub rate-limits anonymous pulls); any other run pulls the same
-        # digest from Docker Hub with no login. Same trust expression as lint.yml's unit job.
-        image: ${{ github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))) && 'ghcr.io/civitai/ci-postgres:16@sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9' || 'postgres:16@sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9' }}
-        credentials: ${{ github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))) && fromJSON(format('{{"username":"{0}","password":"{1}"}}', github.actor, github.token)) || fromJSON('{}') }}
+        # postgres:16 (16.16), pinned by its multi-arch index digest, from the private ghcr mirror
+        # (Docker Hub rate-limits anonymous pulls). The job-level `if` admits only trusted runs, so
+        # the token below never reaches a fork, a bot or an outside collaborator.
+        image: ghcr.io/civitai/ci-postgres:16@sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
         env:
           POSTGRES_USER: feedgo
           POSTGRES_PASSWORD: feedgo-integ
@@ -149,10 +152,10 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 30
-    defaults:
+    defaults: &feed-go-test-defaults
       run:
         working-directory: apps/feed-go
-    steps:
+    steps: &feed-go-test-steps
       - uses: actions/checkout@v7
         with:
           submodules: true # TestImageMetricTypesMatchNode reads event-engine-common
@@ -360,6 +363,34 @@ jobs:
 
       # Last, so the build cache holds what the steps above built. Saves only on `main`.
       - uses: ./.github/actions/go-cache-save
+
+  # The same job for every run the trust clause above leaves out (a fork PR, a bot, an outside
+  # collaborator): postgres from Docker Hub at the same digest, no login, no packages: read. Exactly
+  # one of test and test-public runs whenever the event gate passes.
+  test-public:
+    name: feed-go vet + test + build (Docker Hub postgres)
+    runs-on: ubuntu-latest
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch && !(github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))))
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        # postgres:16 (16.16), the digest test pulls from the ghcr mirror.
+        image: postgres:16@sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9
+        env:
+          POSTGRES_USER: feedgo
+          POSTGRES_PASSWORD: feedgo-integ
+          POSTGRES_DB: feedgo_integ
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U feedgo -d feedgo_integ"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    defaults: *feed-go-test-defaults
+    steps: *feed-go-test-steps
 
   # Node <-> Go Flipt parity (packages/civitai-flipt/parity/README.md). Offline: every client reads
   # parity/snapshot.json through an in-process fetcher or transport; the network is used only to
