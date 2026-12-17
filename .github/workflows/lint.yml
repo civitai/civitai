@@ -452,6 +452,14 @@ jobs:
         with:
           node-version-file: .nvmrc
 
+      # The ports report below walks Go package deps (`go list -deps`); no Go cache: setup-go's
+      # saves on every ref, and this job's install key is too small to be worth a step that can
+      # fail the job.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: apps/feed-go/go.mod
+          cache: false
+
       - uses: ./.github/actions/pnpm-store-restore
 
       - name: Install
@@ -466,6 +474,18 @@ jobs:
           set -euo pipefail
           git fetch -q origin "$BASE_REF"
           node scripts/ci/lint-targets.mjs FETCH_HEAD
+
+      # Report-only, moved here from ports.yml's `touched` job (2026-12-17): this job already has
+      # the full-history checkout, pnpm install and base fetch, so folding the ports report in
+      # removes a separate workflow run and job slot from every PR that touches src/ or packages/
+      # (the ports `touched` job measured 117s including its own checkout + install).
+      - name: Ports this PR touches
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch -q origin "$BASE_REF"
+          node scripts/ports/touched.mjs --base FETCH_HEAD
 
       # BLOCKING. Migrations live next to the schema in packages/civitai-db-schema.
       # The root prisma/migrations directory predates the monorepo and has no
