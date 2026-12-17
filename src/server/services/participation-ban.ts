@@ -82,7 +82,7 @@ export const getParticipationBannedUserIds = (
   db: Pick<typeof dbWrite, 'user'> = dbWrite
 ) => bannedUserIds(userIds, db, { siteBanToo: false });
 
-/** Which of `userIds` are site-banned (`bannedAt`) or participation-banned. Reads the primary by default. */
+/** Which of `userIds` are site-banned (`bannedAt`) or participation-banned. Read from the primary: a ban must hold on the next call. */
 export const getSiteOrParticipationBannedUserIds = (
   userIds: number[],
   db: Pick<typeof dbWrite, 'user'> = dbWrite
