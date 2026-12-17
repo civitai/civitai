@@ -24,7 +24,6 @@ export const getServerSideProps = createServerSideProps<HomePageProps>({
     }
 
     await prefetchHomePageForSsr(ssg, { req: ctx.req, session, features });
-    // The prefetched block renders on the server, so its shuffle must match the browser's.
     return { props: { homeShuffleSeed: newHomeBlockShuffleSeed() } };
   },
 });

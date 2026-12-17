@@ -711,7 +711,7 @@ const featureFlags = createFeatureFlags({
   modelsLandingSeed: { availability: [], fliptKey: 'models-landing-seed' },
   // The home page's server render also prefetches its first block of cards and the hidden
   // preferences that block filters by, so its first cards are in the HTML (`prefetchHomePageForSsr`).
-  // Dark: Flipt is its only switch, and off is today's render.
+  // Dark: Flipt is its only switch.
   homeFirstBlockSsr: { availability: [], fliptKey: 'home-first-block-ssr' },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },

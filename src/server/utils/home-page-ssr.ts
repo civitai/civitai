@@ -63,7 +63,7 @@ export type HomeFirstBlockSsrRequest = Omit<PrefetchHiddenPreferencesArgs, 'ssg'
 export function prefetchHomePageForSsr(
   ssg: HomePageSsrHelpers & SsrHiddenPreferencesHelpers,
   firstBlock?: HomeFirstBlockSsrRequest | null,
-  // Passed in by tests, which read what the page's viewer handed it.
+  // Injectable so tests can assert the viewer args.
   prefetchHiddenPreferences: (
     args: PrefetchHiddenPreferencesArgs
   ) => Promise<void> = prefetchHiddenPreferencesForSsr
