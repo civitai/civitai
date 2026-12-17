@@ -19,7 +19,7 @@ import { WORKFLOW_REFUND } from '$lib/workflow-refund';
 import { GENERATION_DISPUTE_PAGE_SIZE } from '$lib/generation-dispute';
 import { logToAxiom } from './axiom';
 import { checkOutputWrites } from './blob-action-requests';
-import { getBlobViews } from './manager-blobs';
+import { confirmsClear, getBlobViews, isCsamReview, originalsToAsk } from './manager-blobs';
 import { rerateBlob } from './blob-actions';
 import { mapBounded } from './bounded';
 import { dbRead, dbWrite } from './db';
@@ -272,8 +272,6 @@ const claimHeldBy = (eb: ExpressionBuilder<DB, 'GenerationDispute'>, moderatorId
     eb('resolvingAt', '<', new Date(Date.now() - CLAIM_STALE_MS)),
   ]);
 
-const isCsamReview = (review: string | null) => review?.toLowerCase() === 'csam';
-
 export type RulingResult =
   /** `warning`: the ruling stands, with something the moderator should know (a notice not sent). */
   | { ok: true; status: GenerationDisputeStatus; warning?: string }
@@ -376,23 +374,37 @@ export async function overturnGenerationDispute(input: {
     );
   // Every other output with a blob of its own, served ones too: the workflow read can lack a block
   // that the blob's own record has.
-  const siblings = [
-    ...checked.workflow.withheld.map((o) => o.id),
-    ...checked.workflow.media.filter(hasBlobId).map((m) => m.id),
-  ].filter((id): id is string => !!id && !blobIds.includes(id));
+  // Only outputs that produced a blob: one still generating, failed or canceled has no record to read.
+  const levels = new Map<string, string | null>([
+    ...checked.workflow.withheld
+      .filter((o) => originalsToAsk([o]).length)
+      .map((o) => [o.id!, o.nsfwLevel] as const),
+    ...checked.workflow.media.filter(hasBlobId).map((m) => [m.id, m.nsfwLevel] as const),
+  ]);
+  const siblings = [...levels.keys()].filter((id) => !blobIds.includes(id));
   if (siblings.length) {
-    const views = await getBlobViews(siblings);
+    const views = await getBlobViews(siblings, asModerator(input.moderatorId));
     if (
       Object.values(views).some(
-        (v) =>
-          isCsamReview(v.review) ||
-          isProhibitedBlockedReason(v.blockedReason) ||
-          v.status === 'unreadable'
+        (v) => isCsamReview(v.review) || isProhibitedBlockedReason(v.blockedReason)
       )
     )
+      return refuse(409, 'An output of this request is under child-safety review.');
+    // Fails closed: a sibling clears only on its own record, read in full.
+    if (siblings.some((id) => views[id]?.status === 'gone'))
       return refuse(
         409,
-        'An output of this request is under child-safety review, or its record could not be read.'
+        'An output of this request no longer exists, so the request cannot be confirmed clear of a child-safety review and cannot be overturned.'
+      );
+    if (siblings.some((id) => !views[id] || views[id].status === 'unreadable'))
+      return refuse(
+        502,
+        "Could not confirm that no output of this request is a child-safety matter: an output's record could not be read. Try again."
+      );
+    if (siblings.some((id) => !confirmsClear(views[id], levels.get(id) ?? null)))
+      return refuse(
+        409,
+        "An output's record on the orchestrator is incomplete, so this request cannot be confirmed clear of a child-safety review and cannot be overturned here."
       );
   }
 

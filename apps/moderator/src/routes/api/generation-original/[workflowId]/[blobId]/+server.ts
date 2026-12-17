@@ -4,8 +4,13 @@ import { requireAccess } from '$lib/server/access';
 import { requirePermission } from '$lib/server/api-guard';
 import { logToAxiom } from '$lib/server/axiom';
 import { GENERATION_REQUEST_PATH } from '$lib/server/generation-request';
-import { resolveBlobOriginal } from '$lib/server/manager-blobs';
+import { BlobReadRefused, resolveBlobOriginal } from '$lib/server/manager-blobs';
 import { mediaResponse } from '$lib/server/media-response';
+import {
+  asModerator,
+  OrchestratorSignInRequired,
+  orchestratorSignInFailure,
+} from '$lib/server/moderator-orchestrator';
 import { resolveWithheldOutput } from '$lib/server/withheld-output';
 
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -28,10 +33,19 @@ export const GET: RequestHandler = async ({ params, locals, request }) => {
   if (!resolved.ok) error(resolved.status, resolved.error);
   const owner = resolved.ownerId;
 
-  const original = await resolveBlobOriginal(params.blobId).catch((e) => {
-    console.error('[generation-original] blob read failed', e);
-    error(502, 'Could not reach the orchestrator.');
-  });
+  const original = await resolveBlobOriginal(params.blobId, asModerator(locals.user.id)).catch(
+    (e) => {
+      // A sign-in that lapsed since the workflow read, or a token the orchestrator now refuses: the
+      // same prompt as the page's.
+      const signIn = orchestratorSignInFailure(
+        e instanceof BlobReadRefused && e.status === 401 ? new OrchestratorSignInRequired() : e
+      );
+      if (signIn) error(signIn.status, signIn.error);
+      if (e instanceof BlobReadRefused) error(502, e.message);
+      console.error('[generation-original] blob read failed', e);
+      error(502, "Could not read the original's record from the orchestrator.");
+    }
+  );
   if (!original) error(404, 'No original to show.');
 
   // Timed until the headers arrive only: the body of a video streams for as long as it plays.

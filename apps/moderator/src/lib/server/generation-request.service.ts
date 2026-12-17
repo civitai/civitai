@@ -55,12 +55,11 @@ export async function getGenerationRequest(
   const [[workflow], owner, originals, refund] = await Promise.all([
     nameWorkflowResources([found.workflow]),
     getOwner(ownerId),
-    // With the app's credential: the manager blob route is the service's, not the moderator's.
     // Served outputs too: their rating can be corrected, and the actions need the blob's record.
-    getBlobViews([
-      ...originalsToAsk(found.workflow.withheld),
-      ...servedBlobIds(found.workflow.media),
-    ]).then(nameRaters),
+    getBlobViews(
+      [...originalsToAsk(found.workflow.withheld), ...servedBlobIds(found.workflow.media)],
+      fetchManager
+    ).then(nameRaters),
     // Ledger reads by the debits' ids; the ids themselves never reach the page.
     legs
       ? getRefundState(legs)

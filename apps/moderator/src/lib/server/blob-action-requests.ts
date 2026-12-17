@@ -10,7 +10,7 @@ import {
 import { logToAxiom } from './axiom';
 import { releaseBlobCeiling, rerateBlob, reviewBlob, type BlobWriteResult } from './blob-actions';
 import { recordOutputRerate } from './generation-output-history';
-import { getBlobViews, type BlobView } from './manager-blobs';
+import { confirmsClear, getBlobViews, isCsamReview, type BlobView } from './manager-blobs';
 import { asModerator, orchestratorSignInFailure, signInPath } from './moderator-orchestrator';
 import type { GeneratedWorkflow } from './user-workflows.service';
 import { resolveRequestOutputs } from './withheld-output';
@@ -49,7 +49,7 @@ export async function checkOutputWrites(
   // The blob's own record decides too: the workflow read can lack its block, and a CSAM review is kept
   // only on the blob. Only an output whose original moderators may see can be changed here.
   const asked = [...resolved.outputs].filter(([, r]) => r.ok).map(([id]) => id);
-  const views = asked.length ? await getBlobViews(asked) : {};
+  const views = asked.length ? await getBlobViews(asked, asModerator(moderatorId)) : {};
   const outputs: Extract<OutputWriteCheck, { ok: true }>['outputs'] = new Map();
   for (const [blobId, r] of resolved.outputs) {
     if (!r.ok) {
@@ -70,6 +70,20 @@ export async function checkOutputWrites(
         ok: false,
         status: 409,
         error: 'That output can only be handled through the child-safety review.',
+      });
+    else if (
+      !confirmsClear(
+        view,
+        r.output?.nsfwLevel ??
+          resolved.workflow.media.find((m) => m.id === blobId)?.nsfwLevel ??
+          null
+      )
+    )
+      outputs.set(blobId, {
+        ok: false,
+        status: 409,
+        error:
+          "That output's record on the orchestrator is incomplete, so it cannot be confirmed clear of a child-safety review.",
       });
     else outputs.set(blobId, { ok: true, view });
   }
@@ -94,8 +108,6 @@ async function target(event: Event, action: BlobAction, { includeServed = false 
   const fetchManager = asModerator(event.locals.user.id);
   return { blobId, form, fetchManager, view: one.view, ownerId: checked.ownerId };
 }
-
-const isCsamReview = (review: string | null) => review?.toLowerCase() === 'csam';
 
 // Back to the page itself: the action's `?/name` query means nothing to a GET.
 const toSignIn = (event: Event): never => redirect(303, signInPath(event.url.pathname));

@@ -222,7 +222,10 @@ As built:
 **Not in (a):** the user's disputes and the queue. Re-rating, release and review verdicts are on the request view, each off behind its own switch.
 
 **Closes when** a moderator sees the image of every output on prod, blocked ones included. Item 1 is
-live (the manager blob read), so this is now a check on prod after the merge.
+live (the manager blob read), so this is now a check on prod after the merge. Blob records and originals
+are read as the signed-in moderator (the app's own credential only for a caller with no moderator); that
+a moderator's token reads ANOTHER user's blocked blob is confirmed only on the moderator's own requests
+so far, and is part of this check.
 
 ## Slice (b): dispute a block from the generator
 
@@ -315,8 +318,11 @@ refund. Steps:
    moderator gets the row; an Uphold can no longer win it. A row already `Resolving` may be resumed (by
    any moderator with the grants) after a failure.
 2. `checkOutputWrite`: read the workflow once, as the moderator, and every output's blob record in one
-   batch (`getBlobViews`). If any output now has a child-safety block or a CSAM review, stop: the row goes
-   back to `Pending` and the queue says it belongs to the child-safety review.
+   batch (`getBlobViews`), both as the moderator. If any output now has a child-safety block or a CSAM
+   review, stop: the row goes back to `Pending` and the queue says it belongs to the child-safety review.
+   The check fails closed: a record that could not be read, or came back without its scan metadata
+   (`nsfw-level`), refuses the overturn as unconfirmed rather than counting as clear; a gone output
+   refuses it for good.
 3. Re-rate each disputed output through (a)'s write (`rerateBlob`), a few at a time, with its history row.
    A level already set is a no-op.
 4. Refund with `refundWorkflow`. A request it will not refund (nothing charged, fund-paid, part credited

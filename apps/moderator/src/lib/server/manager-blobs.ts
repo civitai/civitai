@@ -27,6 +27,8 @@ export type BlobView = {
   /** Who last set the rating by hand (`nsfw-level-rated-by`, e.g. `civitai-<userId>`) and when
    *  (`nsfw-level-rated-at`, Unix seconds, as ISO); the request read names them. */
   ratedBy: { id: string; username: string | null; at: string | null } | null;
+  /** The read carried the blob's metadata. See `confirmsClear`. */
+  recorded: boolean;
 };
 
 type BlobRead = { url: string | null; meta: Omit<BlobView, 'status'> };
@@ -46,6 +48,21 @@ const unixSeconds = (v: unknown): string | null => {
     : null;
 };
 
+/**
+ * Whether a blob's record, read now, can clear the output of a child-safety review: a record was read,
+ * with metadata, and it carries the rating the workflow shows (an unrated output has none on either).
+ * A record missing what the workflow knows may be missing its review or block too, so a child-safety
+ * check refuses rather than read the silence as clear.
+ */
+export const confirmsClear = (view: BlobView | undefined, workflowNsfwLevel: string | null) =>
+  !!view &&
+  (view.status === 'original' || view.status === 'withheld') &&
+  view.recorded &&
+  (workflowNsfwLevel === null || view.nsfwLevel !== null);
+
+/** A blob's recorded review verdict says it is under child-safety (CSAM) review. */
+export const isCsamReview = (review: string | null) => review?.toLowerCase() === 'csam';
+
 /** The Civitai user id in an orchestrator caller id (`civitai-<id>`, or a bare id); null for another. */
 export const civitaiUserIdOf = (callerId: string): number | null => {
   const match = /^(?:civitai-)?(\d+)$/.exec(callerId);
@@ -59,6 +76,7 @@ function readBlob(raw: unknown): BlobRead | null {
     string,
     unknown
   >;
+  const recorded = Object.keys(m).length > 0;
   const blockedReason = str(m['blocked-reason']);
   const rater = str(m['nsfw-level-rated-by']);
   return {
@@ -73,6 +91,7 @@ function readBlob(raw: unknown): BlobRead | null {
       ratedBy: rater
         ? { id: rater, username: null, at: unixSeconds(m['nsfw-level-rated-at']) }
         : null,
+      recorded,
     },
   };
 }
@@ -96,7 +115,8 @@ async function fetchBlob(blobId: string, fetchManager: ManagerFetch): Promise<Fe
     return { kind: 'refused', status: res.status };
   }
   const blob = readBlob(await res.json());
-  return blob ? { kind: 'read', blob } : { kind: 'refused', status: res.status };
+  if (!blob) throw new Error('The orchestrator answered the blob read with no record.');
+  return { kind: 'read', blob };
 }
 
 const NO_META = {
@@ -106,6 +126,7 @@ const NO_META = {
   blockedReason: null,
   review: null,
   ratedBy: null,
+  recorded: false,
 };
 
 /** The withheld outputs whose original may be asked for: never a prohibited block, never one still
@@ -118,8 +139,8 @@ export const originalsToAsk = (withheld: WithheldOutput[]): string[] => [
   ),
 ];
 
-/** What each of these blobs offers a moderator, keyed by blob id, read with the app's own credential
- *  (the manager blob route takes it). Never carries a link. */
+/** What each of these blobs offers a moderator, keyed by blob id, read as that moderator
+ *  (`asModerator`); the app's own credential only for a caller with no moderator. Never carries a link. */
 export async function getBlobViews(
   blobIds: string[],
   fetchManager: ManagerFetch = asService
@@ -148,6 +169,13 @@ export async function getBlobViews(
   return out;
 }
 
+/** The manager blob route answered, refusing: `status` is its HTTP status. */
+export class BlobReadRefused extends Error {
+  constructor(readonly status: number) {
+    super(`The orchestrator refused the blob read (${status}).`);
+  }
+}
+
 /**
  * The original of one blob for a single view, for the proxy that streams it: its fresh link and type,
  * or null when there is none to show. Throws when the orchestrator could not be asked.
@@ -157,8 +185,7 @@ export async function resolveBlobOriginal(
   fetchManager: ManagerFetch = asService
 ): Promise<{ url: string; contentType: string | null } | null> {
   const fetched = await fetchBlob(blobId, fetchManager);
-  if (fetched.kind === 'refused')
-    throw new Error(`The orchestrator refused the blob read (${fetched.status}).`);
+  if (fetched.kind === 'refused') throw new BlobReadRefused(fetched.status);
   if (fetched.kind === 'gone' || !fetched.blob.url) return null;
   return { url: fetched.blob.url, contentType: fetched.blob.meta.contentType };
 }

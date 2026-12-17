@@ -27,7 +27,7 @@ vi.mock('$lib/server/db', () => ({
 const { logToAxiom } = vi.hoisted(() => ({ logToAxiom: vi.fn(async () => undefined) }));
 vi.mock('../axiom', () => ({ logToAxiom }));
 vi.mock('../redis', async () => (await import('../../../test/orchestrator-sign-in')).redisModule);
-const { hubAnswer, signIn, signInEnv, signOutAll } = await import(
+const { hubAnswer, orchestratorJwt, signIn, signInEnv, signOutAll } = await import(
   '../../../test/orchestrator-sign-in'
 );
 
@@ -506,6 +506,86 @@ describe('overturning a generation dispute', () => {
     );
     expect(await overturn()).toMatchObject({ status: 502 });
     expect(await row()).toMatchObject({ status: 'Pending' });
+  });
+
+  it('fails closed when a sibling output cannot be confirmed clear, and reads every record as the moderator', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    let siblingRead: { status: number; metadata?: Record<string, string> } = { status: 200 };
+    let siblingLevel: string | undefined = 'pg';
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/manager/workflows')
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            const w = workflow();
+            w.steps[0].output.images.push({
+              id: 'e.png',
+              url: 'https://blobs/e.png',
+              available: true,
+              nsfwLevel: siblingLevel,
+            } as never);
+            return { items: [w], next: null };
+          },
+        };
+      if (path === '/v1/manager/blobs/e.png')
+        return {
+          ok: siblingRead.status < 300,
+          status: siblingRead.status,
+          json: async () => ({
+            url: 'https://originals.example/o',
+            metadata: siblingRead.metadata,
+          }),
+          body: null,
+        };
+      return answer(url, init);
+    });
+
+    // No metadata, an empty record, a record without its scan's metadata, a refused read: none of them
+    // is a clear record. A gone blob is refused for good, with its own reason.
+    const incomplete: (typeof siblingRead)[] = [
+      { status: 200 },
+      { status: 200, metadata: {} },
+      { status: 200, metadata: { 'Content-Type': 'image/png' } },
+    ];
+    for (const read of incomplete) {
+      siblingRead = read;
+      expect(await overturn()).toMatchObject({
+        status: 409,
+        data: { error: expect.stringMatching(/incomplete/i) },
+      });
+      expect(await row()).toMatchObject({ status: 'Pending', resolvingById: null });
+    }
+    // An unreadable record is worth another try.
+    siblingRead = { status: 503 };
+    expect(await overturn()).toMatchObject({
+      status: 502,
+      data: { error: expect.stringMatching(/could not confirm.*try again/i) },
+    });
+    expect(await row()).toMatchObject({ status: 'Pending', resolvingById: null });
+    siblingRead = { status: 404 };
+    expect(await overturn()).toMatchObject({
+      status: 409,
+      data: { error: expect.stringMatching(/no longer exists/i) },
+    });
+    expect(await row()).toMatchObject({ status: 'Pending', resolvingById: null });
+    expect(rerates()).toEqual([]);
+    expect(refunds()).toEqual([]);
+
+    // An unrated output has no rating on either side: its record is complete without one, but not
+    // without any metadata at all.
+    siblingLevel = undefined;
+    siblingRead = { status: 200, metadata: {} };
+    expect(await overturn()).toMatchObject({ status: 409 });
+    siblingRead = { status: 200, metadata: { 'Content-Type': 'image/png' } };
+    expect(await overturn()).toMatchObject({ done: 'Overturned' });
+    const blobReads = calls((u, i) => u.pathname.startsWith('/v1/manager/blobs/') && !i?.method);
+    expect(blobReads.length).toBeGreaterThan(0);
+    for (const [, init] of blobReads)
+      expect(new Headers(init?.headers).get('Authorization')).toBe(
+        `Bearer ${orchestratorJwt(MOD)}`
+      );
   });
 
   it("refuses when a served output's own record is a child-safety block the workflow lacks", async () => {

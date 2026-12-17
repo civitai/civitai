@@ -276,6 +276,7 @@ describe("withheld outputs' originals", () => {
       blockedReason: 'tos',
       review: 'upheld',
       ratedBy: null,
+      recorded: true,
     });
     expect(result.originals['withheld.png'].status).toBe('withheld');
     expect(result.originals['csam.png']).toBeUndefined();
@@ -354,6 +355,32 @@ describe("withheld outputs' originals", () => {
       );
     });
 
+    it("reads the blob's record as the viewing moderator", async () => {
+      signedIn({ 'served-blocked.png': { status: 200, body: { url: ORIGINAL, metadata: {} } } });
+      await view('served-blocked.png');
+      const blobCall = fetchMock.mock.calls.find(([url]) =>
+        String(url).includes('/v1/manager/blobs/')
+      );
+      expect(new Headers(blobCall?.[1]?.headers).get('Authorization')).toBe(
+        `Bearer ${orchestratorJwt(VIEWER)}`
+      );
+    });
+
+    it('says the orchestrator refused the read, not that it could not be reached', async () => {
+      signedIn({ 'served-blocked.png': { status: 403 } });
+      await expect(view('served-blocked.png')).rejects.toMatchObject({
+        status: 502,
+        body: { message: expect.stringMatching(/refused the blob read \(403\)/) },
+      });
+      expect(originalCalls()).toEqual([]);
+    });
+
+    it('asks the moderator to sign in again when the orchestrator refuses their token', async () => {
+      signedIn({ 'served-blocked.png': { status: 401 } });
+      await expect(view('served-blocked.png')).rejects.toMatchObject({ status: 401 });
+      expect(originalCalls()).toEqual([]);
+    });
+
     it('passes a range through, so a video can seek', async () => {
       signedIn({ 'served-blocked.png': { status: 200, body: { url: ORIGINAL, metadata: {} } } });
       await view('served-blocked.png', { range: 'bytes=100-' });
@@ -390,7 +417,7 @@ describe("withheld outputs' originals", () => {
     });
   });
 
-  it('reads the originals with the app credential, and keeps the page out of every cache', async () => {
+  it('reads the originals as the moderator, and keeps the page out of every cache', async () => {
     // Its own moderator: an exchanged token stays cached in-process for the rest of the file.
     const moderator = 990000050;
     signIn(moderator);
@@ -413,7 +440,9 @@ describe("withheld outputs' originals", () => {
     const blobCall = fetchMock.mock.calls.find(([url]) =>
       String(url).includes('/v1/manager/blobs/')
     );
-    expect(new Headers(blobCall?.[1]?.headers).get('Authorization')).toBe('Bearer test-token');
+    expect(new Headers(blobCall?.[1]?.headers).get('Authorization')).toBe(
+      `Bearer ${orchestratorJwt(moderator)}`
+    );
   });
 });
 
@@ -463,6 +492,7 @@ describe('writes on an output', () => {
   const blobMeta: Record<string, Record<string, string>> = {
     'served-blocked.png': { 'nsfw-level': 'X', 'nsfw-ceiling': 'PG13' },
     'withheld.png': { 'nsfw-level': 'PG' },
+    'shown.png': { 'nsfw-level': 'PG' },
   };
   beforeEach(() => {
     signIn(ACTOR);
@@ -645,6 +675,20 @@ describe('writes on an output', () => {
     expect(JSON.parse(String(init?.body))).toEqual({ nsfwLevel: 'x' });
   });
 
+  it('refuses a write on an output whose record came back without its metadata', async () => {
+    setReady(true);
+    blobMeta['shown.png'] = { 'Content-Type': 'image/png' };
+    try {
+      expect(await act('rerate', { blobId: 'shown.png', nsfwLevel: 'pg' })).toMatchObject({
+        status: 409,
+        data: { error: expect.stringMatching(/incomplete/i) },
+      });
+    } finally {
+      blobMeta['shown.png'] = { 'nsfw-level': 'PG' };
+    }
+    expect(writes()).toEqual([]);
+  });
+
   it('still refuses a served output whose own record says prohibited or CSAM-reviewed', async () => {
     setReady(true);
     for (const meta of [
@@ -657,7 +701,7 @@ describe('writes on an output', () => {
           status: 409,
         });
       } finally {
-        delete blobMeta['shown.png'];
+        blobMeta['shown.png'] = { 'nsfw-level': 'PG' };
       }
     }
     expect(writes()).toEqual([]);
