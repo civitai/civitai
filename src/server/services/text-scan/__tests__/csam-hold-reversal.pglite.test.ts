@@ -290,6 +290,35 @@ describe('reversing a confirmed hold', () => {
     expect((await reverse(POST_HOLD)).warnings).toEqual([expect.stringContaining('banned')]);
   });
 
+  it('says the images stay held when the confirm left no takedown entry to clear', async () => {
+    // A confirm from before takedown entries unpublished the post without a `hold:<id>` entry.
+    await pg.pg.exec(`UPDATE "Post" SET metadata = '{}' WHERE id = ${POST}`);
+
+    const { restore } = await reverse(POST_HOLD);
+
+    expect(restore).toEqual([
+      expect.objectContaining({
+        entityType: 'Post',
+        entityId: POST,
+        note: expect.stringContaining('Its images stay held until it is republished.'),
+      }),
+    ]);
+  });
+
+  it("lists the confirm's strike for a remove_strike decision", async () => {
+    await pg.pg.exec(
+      `UPDATE "TextScanHold" SET meta = '{"decision": "remove_strike"}' WHERE id = ${POST_HOLD}`
+    );
+
+    const { restore } = await reverse(POST_HOLD);
+
+    expect(restore).toEqual([
+      expect.objectContaining({ entityType: 'Post', entityId: POST }),
+      expect.objectContaining({ entityType: 'User', entityId: OWNER }),
+    ]);
+    expect(restore[0].note).not.toContain('stay held');
+  });
+
   it('refuses the confirmer, and a hold that is not Confirmed', async () => {
     await expect(reverse(POST_HOLD, CONFIRMER)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await reverse(POST_HOLD);

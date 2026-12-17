@@ -215,7 +215,7 @@ export type CsamHoldReversalResult =
     }
   | { ok: false; error: string };
 
-/** The main app reverses a confirmed hold: it restores nothing by hand-removal, and says what is left. */
+/** The main app reverses a confirmed hold; `restore` lists what a moderator restores by hand. */
 export async function reverseCsamHold({
   holdId,
   reason,
