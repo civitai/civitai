@@ -23,6 +23,10 @@ import { recordLikenessRequest } from './mod-activity';
 import { appealResolutionEmail } from './emails/appeal-resolution.email';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import { ruleBlockNotice } from '@civitai/shared/rule-hold-review';
+import {
+  MINOR_FLAG_KEPT_NOTICE,
+  MINOR_FLAG_REMOVED_NOTICE,
+} from '@civitai/shared/minor-review-activity';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 
 /**
@@ -787,6 +791,34 @@ async function comServableImageIds(imageIds: number[]): Promise<Set<number>> {
     return new Set(rows.filter((r) => getIsSafeBrowsingLevel(r.nsfwLevel)).map((r) => r.id));
   } catch {
     return new Set();
+  }
+}
+
+/** Tells an image's owner a minor-queue ruling answered their review request: the flag was kept, with
+ *  the date they may ask again, or removed. Best-effort. */
+export async function notifyMinorReviewAnswered(input: {
+  imageId: number;
+  ownerId: number;
+  kept: boolean;
+  ruledAt: Date;
+}): Promise<void> {
+  if (isFeedbackCaptureOwner(input.ownerId)) return;
+  const type = input.kept ? MINOR_FLAG_KEPT_NOTICE : MINOR_FLAG_REMOVED_NOTICE;
+  try {
+    const comServable = (await comServableImageIds([input.imageId])).has(input.imageId);
+    await getNotifications().createNotification({
+      userId: input.ownerId,
+      type,
+      category: NotificationCategory.Moderation,
+      key: `${type}:${input.imageId}:${input.ruledAt.toISOString()}`,
+      details: {
+        imageId: input.imageId,
+        ruledAt: input.ruledAt.toISOString(),
+        ...(!comServable && { url: `${civitaiLinkUrl()}/images/${input.imageId}` }),
+      },
+    });
+  } catch {
+    // onFailure already logged; best-effort.
   }
 }
 

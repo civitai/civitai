@@ -9,11 +9,14 @@
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { cardRemovals } from '$lib/music/song-tos';
   import { removedCovers } from '$lib/music/removed-covers';
+  import { minorPlainAcceptLabel } from '$lib/minor-verdict';
 
   let {
     item,
     reportId,
     minorQueue = false,
+    level,
+    onrated,
     reported = false,
     dismissFlag = false,
     dismissFromQueue = false,
@@ -43,6 +46,9 @@
     /** The minor queue's extra button. Plain Accept keeps the flag for SFW and auto-clears it for R+,
      *  which is decided server-side, except on an owner's own flag (`ownerSelfFlagged`). */
     minorQueue?: boolean;
+    /** The image's rating as this page last set it, when that may differ from `item.nsfwLevel`. */
+    level?: number;
+    onrated?: (level: number | null) => void;
     /** Which queue this is. Not inferred from `reportId`: they agree only by accident today, and a
      *  second report-carrying call site would then label the same gesture two different ways. */
     reported?: boolean;
@@ -59,6 +65,9 @@
   const button = 'rounded border px-2 py-0.5 text-xs font-semibold transition';
 
   const acceptLabel = $derived(reported ? 'Unaction' : 'Accept');
+  const plainAcceptLabel = $derived(
+    minorQueue ? minorPlainAcceptLabel(level ?? item.nsfwLevel) : acceptLabel
+  );
 
   const removals = $derived(cardRemovals(item, reportId));
 
@@ -88,6 +97,7 @@
     poi={item.poi}
     rating={!dismissFlag}
     flags={offersImageFlags(item)}
+    {onrated}
   />
   <!-- Dismiss is per card only, so it stays on the card even while the card is selected. -->
   {#if dismissFlag}
@@ -115,7 +125,7 @@
             type="submit"
             class="{button} border-teal-600/40 text-teal-400 hover:bg-teal-500/10"
           >
-            {acceptLabel}
+            {plainAcceptLabel}
           </button>
         </form>
       {/if}

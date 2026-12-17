@@ -1,4 +1,5 @@
 import { minorRelatedTagIds } from './browsing-addon-tags';
+import { cooldownEndDate } from './lock-review';
 
 /**
  * ModActivity kinds the minor review flow writes and reads, shared by the main app (an owner's flag
@@ -162,4 +163,44 @@ export const liveMinorTagOnClearedImageSql = (tag: string, image: string) => `(
   AND ${tag}.disabled = false
   AND ${image}.minor = false
   AND ${image}."acceptableMinor" = false
+)`;
+
+/** Days after a moderator's ruling on an image's minor flag before its owner may ask for another
+ *  review of it. */
+export const MINOR_REVIEW_COOLDOWN_DAYS = 7;
+
+/** The owner's notices when a minor-queue ruling answers their review request. */
+export const MINOR_FLAG_KEPT_NOTICE = 'image-minor-flag-kept';
+export const MINOR_FLAG_REMOVED_NOTICE = 'image-minor-flag-removed';
+
+/** What an image's owner is told when a moderator ruled on the minor flag they asked to have reviewed:
+ *  the outcome and, when it was kept, the date the cooldown lets them ask again. Never the reason, the
+ *  moderator, or what flagged it. */
+export function minorReviewAnsweredMessage(kept: boolean, ruledAt?: Date | string | null) {
+  if (!kept) return 'A moderator reviewed the minor flag on your image and removed it.';
+  const line = 'A moderator reviewed the minor flag on your image and kept it.';
+  const at = ruledAt ? new Date(ruledAt) : null;
+  return at && !Number.isNaN(at.getTime())
+    ? `${line} You can ask for another review after ${cooldownEndDate(
+        at,
+        MINOR_REVIEW_COOLDOWN_DAYS
+      )}.`
+    : line;
+}
+
+/**
+ * SQL: the image whose id is `imageIdExpr` has an owner's review request that no moderator ruling
+ * (`minorRuledSql`) came at or after: the request the next minor-queue ruling answers. An owner's own
+ * flag is not one; the queue shows it beside requests, but its owner did not ask for a review.
+ */
+export const unansweredMinorReviewRequestSql = (imageIdExpr: string) => `EXISTS (
+  SELECT 1 FROM "ModActivity" req
+  WHERE req."entityType" = 'image' AND req."entityId" = ${imageIdExpr}
+    AND req.activity = '${OWNER_MINOR_REVIEW_ACTIVITY}'
+    AND NOT EXISTS (
+      SELECT 1 FROM "ModActivity" ruled
+      WHERE ruled."entityType" = 'image' AND ruled."entityId" = req."entityId"
+        AND ${minorRuledSql('ruled')}
+        AND ruled."createdAt" >= req."createdAt"
+    )
 )`;
