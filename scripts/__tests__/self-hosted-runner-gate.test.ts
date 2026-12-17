@@ -447,6 +447,15 @@ describe('self-hosted runner gate', () => {
       'a step that reads PR context',
       (j) => (j.steps = [...j.steps!, { run: 'echo ${{ github.event.pull_request.number }}' }]),
     ],
+    // The same step on both: the twins still match, so only the PR-context scan can catch it.
+    [
+      'a step that reads PR context, on both job and twin',
+      (j, t) => {
+        const step = { run: 'echo ${{ github.event.pull_request.number }}' };
+        j.steps = [...j.steps!, step];
+        t.steps = [...t.steps!, { ...step }];
+      },
+    ],
   ];
 
   it.each(gatedMutants)('rejects a job-gated pair with %s', (_label, mutate) => {
