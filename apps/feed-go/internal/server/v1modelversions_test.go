@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -17,8 +16,9 @@ import (
 )
 
 // The public `GET /api/v1/model-versions/{id}` route (DESIGN.md §37): its switch, the request
-// shapes it hands back before computing, the headers and statuses it writes, and its serve-side
-// parity replays (from day one, at the endpoint's own rate).
+// shapes it hands back before computing, and the headers and statuses it writes. It is no longer
+// replayed by the serve-side parity sampler: its Node implementation is deleted (DESIGN.md §20.8;
+// modelversions_node_deleted_test.go).
 
 // versionServer is a Server with the route on per the argument, a V1Fallback that counts, and a
 // compute that answers ans (nil: the real compute).
@@ -171,44 +171,8 @@ func TestPublicMuxMountsV1ModelVersions(t *testing.T) {
 	}
 }
 
-// A served answer is replayed to the /api/v1 Node app; Node's identical body and headers are a
-// match, its 404 to a not-found answer too (compared, never upstream_status).
-func TestServeParityV1ModelVersions(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		ans    v1models.VersionAnswer
-		status int
-		result string
-	}{
-		{"found", v1models.VersionAnswer{Body: versionBody}, http.StatusOK, "match"},
-		{"not found", v1models.VersionAnswer{Body: versionBody, NotFound: true}, http.StatusNotFound, "match_empty"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			reg := prometheus.NewRegistry()
-			ans := c.ans
-			s, _ := versionServer(t, reg, true, &ans)
-			node := restAnswer(c.status, v1DetailBody, v1PublicCC, v1DetailETag)
-			s.Parity = &ServeParity{V1Upstream: node, Queue: make(chan struct{}, 4), Timeout: 2 * time.Second,
-				Rates: map[string]float64{EndpointV1ModelVersions: 1}, Random: func() float64 { return 0 }}
-			w := httptest.NewRecorder()
-			s.ServeV1ModelVersionsHTTP(w, v1Request("/api/v1/model-versions/42", nil))
-			s.shadows.Wait()
-			if node.callCount() != 1 || node.urls[0] != "/api/v1/model-versions/42" {
-				t.Fatalf("replays %d (%v), want 1", node.callCount(), node.urls)
-			}
-			if v := v1ParityOutcome(t, reg, EndpointV1ModelVersions, ParityCompared); v != 1 {
-				t.Errorf("compared = %v, want 1", v)
-			}
-			v, _ := metricValue(t, reg, "feed_go_shadow_compare_total",
-				map[string]string{"feed_endpoint": EndpointV1ModelVersions, "result": c.result, SourceLabel: SourceServeParity})
-			if v != 1 {
-				t.Errorf("result %s = %v, want 1", c.result, v)
-			}
-		})
-	}
-}
-
-// FEED_GO_SERVE_PARITY_ENDPOINT_RATES: an endpoint's own rate wins over the global one, both ways.
+// FEED_GO_SERVE_PARITY_ENDPOINT_RATES: an endpoint's own rate wins over the global one, both ways (on
+// replayed routes: the list, and infinite for another endpoint's rate).
 func TestServeParityEndpointRates(t *testing.T) {
 	up := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	half := func() float64 { return 0.5 }
@@ -219,15 +183,15 @@ func TestServeParityEndpointRates(t *testing.T) {
 		endpoint string
 		want     bool
 	}{
-		{"global only", 0.6, nil, EndpointV1ModelVersions, true},
-		{"global below the draw", 0.4, nil, EndpointV1ModelVersions, false},
-		{"own rate above, global off", 0, map[string]float64{EndpointV1ModelVersions: 0.6}, EndpointV1ModelVersions, true},
+		{"global only", 0.6, nil, EndpointV1Models, true},
+		{"global below the draw", 0.4, nil, EndpointV1Models, false},
+		{"own rate above, global off", 0, map[string]float64{EndpointV1Models: 0.6}, EndpointV1Models, true},
 		{"own rate below, global above", 0.6, map[string]float64{EndpointV1Models: 0.4}, EndpointV1Models, false},
 		{"own rate 0 turns it off", 1, map[string]float64{EndpointV1Models: 0}, EndpointV1Models, false},
-		{"another endpoint's rate", 0.4, map[string]float64{EndpointV1Models: 1}, EndpointV1ModelVersions, false},
+		{"another endpoint's rate", 0.4, map[string]float64{EndpointV1Models: 1}, EndpointInfinite, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			p := &ServeParity{Rate: c.rate, Rates: c.rates, V1Upstream: up, Random: half}
+			p := &ServeParity{Rate: c.rate, Rates: c.rates, Upstream: up, V1Upstream: up, Random: half}
 			if got := p.on(c.endpoint) && p.draw(c.endpoint); got != c.want {
 				t.Errorf("sampled %v, want %v", got, c.want)
 			}

@@ -76,13 +76,18 @@ const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 // replays are the only evidence that a served answer is Node's; the one that matters most is a host
 // Node refuses (the router's host check, NOT_FOUND) that Go served, counted apart as ParityNodeNotFound.
 // If its Node implementation is ever deleted, take it out of this list as as-posts, model.getAll, `[id]`,
-// site search and the images route were: tRPC answers a procedure it does not have with a 404 NOT_FOUND
-// too, which would read as node_not_found.
+// site search, the images route and model-versions were: tRPC answers a procedure it does not have with
+// a 404 NOT_FOUND too, which would read as node_not_found.
 //
-// `GET /api/v1/model-versions/[id]` (EndpointV1ModelVersions) is replayed from the day its port ships
-// (DESIGN.md §37): its Node implementation stays, and the replay is how its serving ladder is judged
-// on parity. Its 404 is an answer, compared like a 200 (as `[id]`'s was).
-var ParityEndpoints = []string{EndpointInfinite, EndpointV1Models, EndpointV1ModelVersions, EndpointRemixVisibility}
+// Not `GET /api/v1/model-versions/[id]` (EndpointV1ModelVersions) either: its Node implementation is
+// deleted (DESIGN.md §20.8), so a replay would only reach the app's forwarder back to this service and
+// compare this service with itself, and a signed key replay (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS,
+// §37.6) would also have this service bookkeep the key a second time. Its replay code (the
+// v1-model-versions class of parityReplaysCredential, keyReplay, signReplay and the signed series) is
+// never reached now; it stays, with the unit tests that drive it. A deployment that still names it in
+// FEED_GO_SERVE_PARITY_ENDPOINT_RATES is refused at startup (cmd/feed-go/main.go), so that rate pair is
+// removed before a release built from this list rolls.
+var ParityEndpoints = []string{EndpointInfinite, EndpointV1Models, EndpointRemixVisibility}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.
 const (
@@ -202,7 +207,7 @@ type ServeParity struct {
 	// `GET /api/v1/model-versions/[id]` answer to an API-key request (an Authorization line or a
 	// `?token=`) is replayed with that credential instead of skipped_credential, signed so the Node app
 	// does not bookkeep the copy as a request of its own (KeyReplaySecret, signReplay; DESIGN.md §37.6).
-	// Needs KeyReplaySecret.
+	// Needs KeyReplaySecret. Never reached while the route is not in ParityEndpoints (on).
 	V1ModelVersionsKeys bool
 	// KeyReplaySecret is the key of the replay's proof (signReplay; config.ParityReplaySecret:
 	// FEED_GO_PARITY_REPLAY_SECRET, else AUTH_INTERNAL_TOKEN, both held by the Node app too). Only its MAC

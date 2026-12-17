@@ -27,8 +27,9 @@ import (
 // FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG (DESIGN.md §37.2): the route answers a restricted region,
 // an `etag` query and every conditional request instead of handing them back. The `etag` and
 // `conditional` cases are held to testdata/golden/v1-model-versions/region-etag.json, whose expects are
-// the REAL Node app's (src/tests/api/v1/model-versions/region-etag-golden.test.ts: MixedAuthEndpoint
-// over Next's parsed query and checkNotUpToDate; Node's http parser and Next's fresh). Red on the base
+// the REAL Node app's (measured by src/tests/api/v1/model-versions/region-etag-golden.test.ts until the
+// handler's deletion, DESIGN.md §20.8: MixedAuthEndpoint over Next's parsed query and checkNotUpToDate;
+// Node's http parser and Next's fresh; a frozen record since). Red on the base
 // for every served case: each was handed back (`v1-model-versions-etag`, `-conditional`, `-region`),
 // which the switch-off arms here still pin.
 

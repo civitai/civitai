@@ -199,7 +199,8 @@ func TestReplicationStatusTimeoutAndWaiterGone(t *testing.T) {
 }
 
 // sqlReplicationStatus is checkNotUpToDate's statement byte for byte, as the golden records it; the
-// app's region-etag-golden.test.ts requires Node to issue the same string.
+// app's region-etag-golden.test.ts required Node to issue the same string until the handler's
+// deletion (DESIGN.md §20.8; a frozen record since).
 func TestReplicationStatementIsGolden(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "golden", "v1-model-versions", "region-etag.json"))
 	if err != nil {
