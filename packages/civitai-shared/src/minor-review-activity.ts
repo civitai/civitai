@@ -1,5 +1,5 @@
 import { minorRelatedTagIds } from './browsing-addon-tags';
-import { NsfwLevel } from './browsing-levels';
+import { getIsSafeBrowsingLevel, NsfwLevel } from './browsing-levels';
 import { cooldownEndDate } from './lock-review';
 
 /**
@@ -179,6 +179,30 @@ export const MINOR_REVIEW_COOLDOWN_DAYS = 7;
 /** The owner's notices when a minor-queue ruling answers their review request. */
 export const MINOR_FLAG_KEPT_NOTICE = 'image-minor-flag-kept';
 export const MINOR_FLAG_REMOVED_NOTICE = 'image-minor-flag-removed';
+
+/** The notification an image's owner gets when a minor-queue ruling answered their review request,
+ *  from whichever app made the ruling. civitai.com will not show a mature, mixed or unrated image
+ *  (`nsfwLevel` after the ruling; null when unread), so those link to `redBaseUrl`. */
+export function minorReviewAnsweredNotification(input: {
+  imageId: number;
+  kept: boolean;
+  ruledAt: Date;
+  nsfwLevel: number | null;
+  redBaseUrl: string;
+}) {
+  const type = input.kept ? MINOR_FLAG_KEPT_NOTICE : MINOR_FLAG_REMOVED_NOTICE;
+  const ruledAt = input.ruledAt.toISOString();
+  const comServable = input.nsfwLevel !== null && getIsSafeBrowsingLevel(input.nsfwLevel);
+  return {
+    type,
+    key: `${type}:${input.imageId}:${ruledAt}`,
+    details: {
+      imageId: input.imageId,
+      ruledAt,
+      ...(!comServable && { url: `${input.redBaseUrl}/images/${input.imageId}` }),
+    },
+  };
+}
 
 /** What an image's owner is told when a moderator ruled on the minor flag they asked to have reviewed:
  *  the outcome and, when it was kept, the date the cooldown lets them ask again. Never the reason, the

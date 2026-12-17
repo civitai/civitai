@@ -1669,6 +1669,7 @@ export async function handleUnblockImages({
               minor: boolean;
               wasMinor: boolean;
               answersRequest: boolean;
+              nsfwLevel: number;
             }[]
           >`
           WITH written AS (
@@ -1697,7 +1698,7 @@ export async function handleUnblockImages({
             }
           RETURNING id, ${liftKeptBlockedSql} AS "keptBlocked",
             ${liftAppliedRuleBlockSql} AS "ruleBlocked", "metadata"->>'ruleReason' AS "ruleReason",
-            minor,
+            minor, "nsfwLevel",
             -- A subquery in RETURNING reads the statement's snapshot: the value before this update,
             -- unless a write that committed while it waited on the row lock changed it.
             (SELECT pre.minor FROM "Image" pre WHERE pre.id = "Image".id) AS "wasMinor",
@@ -1764,6 +1765,24 @@ export async function handleUnblockImages({
       try {
         const postIds = uniq(lifted.map(({ postId }) => postId).filter(isDefined));
         await Promise.all([
+          // Never rejects, and sits in this batch so a sibling follow-up's failure cannot skip it: a
+          // retry no longer sees the request as open.
+          notifyMinorReviewsAnswered(
+            rows.flatMap((row) => {
+              const image = lifted.find(({ id }) => id === row.id);
+              const cleared = row.wasMinor && !row.minor;
+              return image && row.answersRequest && (cleared || row.minor)
+                ? [
+                    {
+                      imageId: row.id,
+                      ownerId: image.userId,
+                      kept: !cleared,
+                      nsfwLevel: row.nsfwLevel,
+                    },
+                  ]
+                : [];
+            })
+          ),
           // Drops its blocks' deferred effects unfired.
           liftedIds.length &&
             dbWrite.$executeRaw`DELETE FROM "ImageDeferredBlockEffect" WHERE "imageId" = ANY(${liftedIds}::int[])`,
@@ -1813,16 +1832,6 @@ export async function handleUnblockImages({
             );
           }),
         ]);
-        if (minorRulingModeratorId)
-          await notifyMinorReviewsAnswered(
-            rows.flatMap((row) => {
-              const image = lifted.find(({ id }) => id === row.id);
-              const cleared = row.wasMinor && !row.minor;
-              return image && row.answersRequest && (cleared || row.minor)
-                ? [{ imageId: row.id, ownerId: image.userId, kept: !cleared }]
-                : [];
-            })
-          );
         // A plain accept that left the image unflagged is a ruling too.
         const fromMinorQueue = new Set(grouped[MINOR_REVIEW_QUEUE] ?? []);
         if (minorRulingModeratorId)
