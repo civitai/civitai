@@ -30,7 +30,6 @@ import { familyScope, makeTextBlock, type FamilyExt, narrowKey } from '../shared
  * resolution→base model effect is a rule on v2.1 itself, auto-scoped by the tag.
  */
 
-/** Wan version definitions - single source of truth for versions and their base models */
 export const wanVersionDefs = [
   {
     version: 'v2.1',

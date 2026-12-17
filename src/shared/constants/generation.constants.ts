@@ -473,10 +473,9 @@ export const EXPERIMENTAL_MODE_SUPPORTED_SURFACES: string[] = [
   'NoobAI',
 ];
 
-// Surfaces whose every base model qualifies for the 2-for-1 quantity bonus + footer alert, and the
-// base models that qualify on a surface that does not. Historical name: membership is a pricing
-// decision, not "runs on sdcpp" (Flux2Klein submits 'flux2'). Klein 9B and Flux.3 Klein are absent
-// on purpose: they run on fal, where every bonus image is billed.
+// The 2-for-1 bonus: whole surfaces, plus base models on a surface that does not qualify. Historical
+// name: membership is a pricing decision, not "runs on sdcpp" (Flux2Klein submits 'flux2'). Klein 9B
+// and Flux.3 Klein are absent on purpose: they run on fal, where every bonus image is billed.
 export const SDCPP_SUPPORTED_SURFACES: string[] = [...EXPERIMENTAL_MODE_SUPPORTED_SURFACES];
 export const SDCPP_SUPPORTED_BASE_MODELS: string[] = ['Flux.2 Klein 4B', 'Flux.2 Klein 4B-base'];
 

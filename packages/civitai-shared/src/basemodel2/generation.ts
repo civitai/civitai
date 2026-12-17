@@ -11,8 +11,8 @@ export type AddonLevel = 'full' | 'partial';
 
 /**
  * The generation settings: the checkpoint the form starts on, whether it is locked to it,
- * API-only, experimental, and the output types it is the default base model for (`defaultFor`). Null where it does not generate. Replaces `getEcosystemDefaults`'
- * model and lock, `isEcosystemExperimental` and the self-hosted list.
+ * API-only, experimental, and the output types it is the default base model for (`defaultFor`).
+ * Null where it does not generate.
  */
 export function getGenerationSettings(key: string): ResolvedGenerationSettings | null {
   const b = getBaseModel(key);
@@ -47,7 +47,7 @@ export function getDefaultBaseModel(outputType: OutputType): string | undefined 
   return row && catalogue.baseModel(row.baseModelId).key;
 }
 
-/** Only the default checkpoint may generate. Replaces `isModelLockedBaseModel`. */
+/** Only the default checkpoint may generate. */
 export function isModelLocked(key: string): boolean {
   return !!getGenerationSettings(key)?.modelLocked;
 }
@@ -67,7 +67,7 @@ export function getAddonLevel(
   return c && a ? catalogue.addonLevel(a.id, c.id, modelType) : null;
 }
 
-/** Add-on base models for a checkpoint, by level. Replaces `getCompatibleBaseModels`. */
+/** Add-on base models for a checkpoint, by level. */
 export function getCompatibleAddonBaseModels(
   checkpointKey: string,
   modelType: ModelType
@@ -87,12 +87,10 @@ function isResourceCompatible(checkpointKey: string, r: ResourceLike): boolean {
   return getAddonLevel(checkpointKey, r.baseModel!, r.model.type as ModelType) !== null;
 }
 
-/** Replaces `areResourcesCompatible`. */
 export function areResourcesCompatible(checkpointKey: string, resources: ResourceLike[]): boolean {
   return resources.every((r) => isResourceCompatible(checkpointKey, r));
 }
 
-/** Replaces `filterCompatibleResources`. */
 export function filterCompatibleResources<T extends ResourceLike & { id: number }>(
   checkpointKey: string,
   resources: T[],
@@ -125,7 +123,7 @@ export function getAddonOptions(
     .filter((o) => o.full.length || o.partial.length);
 }
 
-/** Every default checkpoint version, for prefetching. Replaces `allEcosystemDefaultVersionIds`. */
+/** Every default checkpoint version, for prefetching. */
 export const allDefaultVersionIds: readonly number[] = [
   ...new Set(
     data.baseModelSupport.flatMap((r) =>
@@ -134,10 +132,7 @@ export const allDefaultVersionIds: readonly number[] = [
   ),
 ];
 
-/**
- * Base models that generate this output type. Replaces `getGenerationEcosystemsForMediaType`,
- * which answers ecosystems.
- */
+/** Base models that generate this output type. */
 export function getGeneratingBaseModels(outputType: OutputType): string[] {
   return data.baseModel
     .filter((b) => catalogue.isSupported(b.id, 'generation') && b.mediaTypes.includes(outputType))

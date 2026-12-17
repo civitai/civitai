@@ -90,6 +90,7 @@ Several PRs, not one release:
    `basemodel.constants.ts` keep their names and signatures but answer from the catalogue, so
    callers outside the generator change no imports. Parity is checked against a saved copy of
    today's answers, since the constants no longer answer independently.
+
    - **Groups become surfaces.** `getBaseModelGroup` and the other group exports return the surface
      key. That equals the ecosystem key for every base model except the split families (the Flux.2
      and Flux.3 Klein variants, LTXV 2/2.3/2.5, the Wan Video variants, Wan Image 2.7, ZImageTurbo and
@@ -101,6 +102,43 @@ Several PRs, not one release:
      covers all of ZImage.
    - **The AIR key replaces the root ecosystem** (`getRootEcosystem`, `air.ts`). The one exception
      is Upscaler (root `upscaler`, AIR `other`).
+   - **What each export answers from.** The old exports are in `basemodel.constants.ts`, except
+     `getAirEcosystem` (`src/shared/utils/air.ts`) and the workflow ones
+     (`src/shared/generation/config/workflows.ts`). The new functions are in
+     `packages/civitai-shared/src/basemodel2/<file>.ts`, except `workflow-availability`
+     (`src/shared/generation/config/workflow-availability.ts`):
+
+     | Old export                                                                                     | Catalogue function               | File                  |
+     | ---------------------------------------------------------------------------------------------- | -------------------------------- | --------------------- |
+     | `baseModelByName.get`                                                                          | `getBaseModel`                   | catalogue             |
+     | `baseModelRecords`, `baseModels`                                                               | `allBaseModels`                  | base-models           |
+     | `getActiveBaseModels`, `activeBaseModels`                                                      | `getSelectableBaseModels`        | base-models           |
+     | `DEPRECATED_BASE_MODELS`                                                                       | `disabledBaseModelKeys`          | base-models           |
+     | `baseModelSelectData`                                                                          | `getBaseModelSelectData`         | base-models           |
+     | `defaultBaseModel`                                                                             | `defaultUploadBaseModel`         | base-models           |
+     | `getBaseModelMediaType`                                                                        | `getBaseModelMediaType`          | base-models           |
+     | `getBaseModelSeoName`                                                                          | `getBaseModelSeoName`            | base-models           |
+     | `getBaseModelLicense`                                                                          | `getBaseModelLicence`            | base-models           |
+     | `getAirEcosystem`'s base model lookup                                                          | `getBaseModelAir`                | base-models           |
+     | `baseModelHasFileSize`                                                                         | `hasPrunedFiles`                 | base-models           |
+     | `baseModelSupportsClipSkip`                                                                    | `supportsClipSkip`               | base-models           |
+     | `isModelSupported`, `isBaseModelGenerationSupported`, `hasGenerationSupport` (base model keys) | `isSupported`                    | base-models           |
+     | `getCanAuctionForGeneration`                                                                   | `canAuction`                     | auctions              |
+     | `getEcosystemDefaults`' model and lock, `isEcosystemExperimental`, the self-hosted list        | `getGenerationSettings`          | generation            |
+     | `isModelLockedBaseModel`                                                                       | `isModelLocked`                  | generation            |
+     | `getCompatibleBaseModels`                                                                      | `getCompatibleAddonBaseModels`   | generation            |
+     | `areResourcesCompatible`                                                                       | `areResourcesCompatible`         | generation            |
+     | `filterCompatibleResources`                                                                    | `filterCompatibleResources`      | generation            |
+     | `allEcosystemDefaultVersionIds`                                                                | `allDefaultVersionIds`           | generation            |
+     | `getGenerationEcosystemsForMediaType` (answers ecosystems)                                     | `getGeneratingBaseModels`        | generation            |
+     | `ecosystemFamilies`, as the picker reads it                                                    | `getSurfaceFamilies`             | surfaces              |
+     | `getEcosystemDisplayItems`                                                                     | `getSurfaces`                    | surfaces              |
+     | `getEcosystemGroupByKey`                                                                       | `getSurface`                     | surfaces              |
+     | `isWorkflowAvailable`                                                                          | `isWorkflowAvailableFor`         | workflow-availability |
+     | `getWorkflowsForEcosystem`                                                                     | `getWorkflowsFor`                | workflow-availability |
+     | `getDefaultEcosystemForWorkflow`                                                               | `getDefaultBaseModelForWorkflow` | workflow-availability |
+     | `getWorkflowModes`                                                                             | `getWorkflowModesFor`            | workflow-availability |
+
 3. **Then step 4's relabel,** which needs the few-step labels in the lookups. After that, the
    constants file is deleted (step 6), and then the catalogue moves to Postgres (step 8).
 

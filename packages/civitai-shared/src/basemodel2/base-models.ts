@@ -8,7 +8,7 @@ import type {
 import { catalogue, data, getBaseModel } from './catalogue';
 import { getSurfaces } from './surfaces';
 
-/** Every base model, hidden and disabled included. Replaces `baseModelRecords`, `baseModels`. */
+/** Every base model, hidden and disabled included. */
 export const allBaseModels: readonly BaseModelRow[] = data.baseModel;
 
 /** What people see: the name where one is set, else the key. */
@@ -19,7 +19,6 @@ export function getBaseModelName(key: string): string {
 
 /**
  * Base models an uploader may pick: moderators see every one, others only those not hidden.
- * Replaces `getActiveBaseModels` and `activeBaseModels`.
  */
 export function getSelectableBaseModels(isModerator?: boolean): BaseModelRow[] {
   return data.baseModel.filter((b) => isModerator || !b.hidden);
@@ -30,7 +29,7 @@ export function isBaseModelDisabled(key: string | null | undefined): boolean {
   return !!getBaseModel(key)?.disabled;
 }
 
-/** The disabled base models' keys, for error messages that list them. Replaces `DEPRECATED_BASE_MODELS`. */
+/** The disabled base models' keys, for error messages that list them. */
 export const disabledBaseModelKeys: readonly string[] = data.baseModel
   .filter((b) => b.disabled)
   .map((b) => b.key);
@@ -40,7 +39,7 @@ export type BaseModelSelectGroup = { group: string; items: { value: string; labe
 /**
  * Select options for base model inputs, grouped under the surface family each base model sits
  * in (else its surface). With a media type, only base models of that type; a group left empty
- * is dropped. Replaces `baseModelSelectData`.
+ * is dropped.
  */
 export function getBaseModelSelectData(mediaType?: OutputType): BaseModelSelectGroup[] {
   const groupOf = new Map(
@@ -56,12 +55,12 @@ export function getBaseModelSelectData(mediaType?: OutputType): BaseModelSelectG
   return [...groups].map(([group, items]) => ({ group, items }));
 }
 
-/** The base model a brand-new upload starts on, with no earlier choice to go by. Replaces `defaultBaseModel`. */
+/** The base model a brand-new upload starts on, with no earlier choice to go by. */
 export const defaultUploadBaseModel = 'Anima';
 
 /**
  * The media type for a base model; with several (Grok), the item's own where listed, else the
- * first. The 3D models answer 'model3d'. Replaces `getBaseModelMediaType`.
+ * first. The 3D models answer 'model3d'.
  */
 export function getBaseModelMediaType(key: string, itemType?: OutputType): OutputType | undefined {
   const b = getBaseModel(key);
@@ -69,8 +68,7 @@ export function getBaseModelMediaType(key: string, itemType?: OutputType): Outpu
 }
 
 /**
- * The name search pages use. Replaces `getBaseModelSeoName`, keeping its answers for no base
- * model ('Stable Diffusion') and an unknown one ('Other').
+ * The name search pages use; 'Stable Diffusion' for no base model and 'Other' for an unknown one.
  */
 export function getBaseModelSeoName(key?: string | null): string {
   if (!key) return 'Stable Diffusion';
@@ -78,25 +76,24 @@ export function getBaseModelSeoName(key?: string | null): string {
   return b ? catalogue.seoName(b.id) : 'Other';
 }
 
-/** Replaces `getBaseModelLicense`. */
 export function getBaseModelLicence(key: string): LicenceRow | undefined {
   const b = getBaseModel(key);
   return b && catalogue.licence(b.id);
 }
 
-/** The AIR ecosystem segment. Replaces `getAirEcosystem`'s base model lookup. */
+/** The AIR ecosystem segment. */
 export function getBaseModelAir(key: string): string | undefined {
   const b = getBaseModel(key);
   return b && catalogue.air(b.id);
 }
 
-/** The uploader asks whether a checkpoint file is full or pruned. Replaces `baseModelHasFileSize`. */
+/** The uploader asks whether a checkpoint file is full or pruned. */
 export function hasPrunedFiles(key: string | null | undefined): boolean {
   const b = getBaseModel(key);
   return !!b && catalogue.prunedFiles(b.id);
 }
 
-/** The version editor offers a recommended clip skip. Replaces `baseModelSupportsClipSkip`. */
+/** The version editor offers a recommended clip skip. */
 export function supportsClipSkip(key: string | null | undefined): boolean {
   const b = getBaseModel(key);
   return !!b && catalogue.clipSkip(b.id);
@@ -104,8 +101,7 @@ export function supportsClipSkip(key: string | null | undefined): boolean {
 
 /**
  * Whether a base model generates (trains, auctions) at all, or for one add-on type. A disabled
- * or unknown base model supports nothing. Replaces `isModelSupported`,
- * `isBaseModelGenerationSupported` and `hasGenerationSupport` for base model keys.
+ * or unknown base model supports nothing.
  */
 export function isSupported(key: string, support: SupportType, modelType?: ModelType): boolean {
   const b = getBaseModel(key);

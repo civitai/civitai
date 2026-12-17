@@ -35,7 +35,6 @@ const LTXV25_DISTILLED_ID = 3220250;
 const SULPHUR2_DEV_ID = 2921800;
 const SULPHUR2_DISTILLED_ID = 2923808;
 
-/** Set of all distilled version IDs (across every LTX version) */
 export const DISTILLED_IDS = new Set<number>([
   LTXV2_DISTILLED_ID,
   LTXV23_DISTILLED_ID,

@@ -66,7 +66,7 @@ export function baseModelsOfEcosystem(key: string): string[] {
   return getSurfaceBaseModels(key).filter((b) => !getBaseModel(b)?.legacyEcosystemKey);
 }
 
-/** The surface families, by name. Replaces `ecosystemFamilies` as the picker reads it. */
+/** The surface families, by name. */
 export function getSurfaceFamilies(): SurfaceFamily[] {
   return catalogue
     .familiesInOrder()
@@ -76,7 +76,7 @@ export function getSurfaceFamilies(): SurfaceFamily[] {
 /**
  * The surfaces the picker lists, in order: those `isCompatible` accepts first, then the rest,
  * each in picker order. With an output type, only surfaces listing a base model that generates
- * it. Replaces `getEcosystemDisplayItems`.
+ * it.
  */
 export function getSurfaces(
   options: { outputType?: OutputType; isCompatible?: (surface: Surface) => boolean } = {}
@@ -99,7 +99,6 @@ export function getSurfaces(
   return [...surfaces.filter((s) => s.compatible), ...surfaces.filter((s) => !s.compatible)];
 }
 
-/** One surface by key. Replaces `getEcosystemGroupByKey`. */
 export function getSurface(key: string): Surface | undefined {
   return getSurfaces().find((s) => s.key === key);
 }

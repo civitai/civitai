@@ -40,7 +40,7 @@ export function getBaseModelsForWorkflow(workflowId: string): string[] {
   return (listFor(workflowId) ?? []).map((id) => catalogue.baseModel(id).key);
 }
 
-/** Replaces `isWorkflowAvailable`. A standalone workflow is available to every base model. */
+/** A standalone workflow is available to every base model. */
 export function isWorkflowAvailableFor(workflowId: string, baseModelKey: string): boolean {
   if (!workflowConfigByKey.get(workflowId)) return false;
   const list = listFor(workflowId);
@@ -68,7 +68,7 @@ export function pickSurfaceBaseModel(
   );
 }
 
-/** The workflow options a base model offers. Replaces `getWorkflowsForEcosystem`. */
+/** The workflow options a base model offers. */
 export function getWorkflowsFor(baseModelKey: string, modelVersionId?: number): WorkflowOption[] {
   const b = getBaseModel(baseModelKey);
   return workflowOptions.filter((w) => {
@@ -80,7 +80,7 @@ export function getWorkflowsFor(baseModelKey: string, modelVersionId?: number): 
   });
 }
 
-/** The base model a workflow opens on: its list's first. Replaces `getDefaultEcosystemForWorkflow`. */
+/** The base model a workflow opens on: its list's first. */
 export function getDefaultBaseModelForWorkflow(workflowId: string): string | undefined {
   const id = listFor(workflowId)?.[0];
   return id === undefined ? undefined : catalogue.baseModel(id).key;
@@ -88,7 +88,6 @@ export function getDefaultBaseModelForWorkflow(workflowId: string): string | und
 
 /**
  * The segmented control's modes for a workflow on a base model, where it has two or more.
- * Replaces `getWorkflowModes`.
  */
 export function getWorkflowModesFor(
   workflowId: string,
