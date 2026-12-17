@@ -27,6 +27,7 @@ import { ModelCard } from '~/components/Cards/ModelCard';
 import { isHomeBlockPriorityItem } from '~/components/HomeBlocks/homeBlockPriority';
 import { HomeBlockWrapper } from '~/components/HomeBlocks/HomeBlockWrapper';
 import { ITEMS_PER_ROW } from '~/components/HomeBlocks/homeBlockItems';
+import { HOME_BLOCK_DEFAULT_ROWS } from '~/shared/constants/home-block.constants';
 import { FlagRacePanel } from '~/components/HatTurf/FlagRace/FlagRacePanel';
 import flagClasses from '~/components/HatTurf/FlagRace/FlagRacePanel.module.scss';
 import { TreeFarmHomeHeader } from '~/components/Events/TreeFarm/TreeFarmHomeHeader';
@@ -96,7 +97,7 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex, priorit
   const features = useFeatureFlags();
   const flagEvent = features.flagRace ? metadata.collection?.flagRace : undefined;
   // A Flag Race row is one row that scrolls, holding every one of today's flags.
-  const rows = flagEvent ? 1 : metadata.collection?.rows ?? 2;
+  const rows = flagEvent ? 1 : metadata.collection?.rows ?? HOME_BLOCK_DEFAULT_ROWS;
   const flagRow = useFlagRow(flagEvent);
   const shuffled = useHomeBlockShuffle(collection?.items ?? NO_ITEMS, dedupeOrder(blockIndex));
 
@@ -130,11 +131,10 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex, priorit
 
   const maxPerUser = metadata.collection?.maxPerUser;
   // Served from the same shared, viewer-agnostic entry the feed block is, so image items arrive
-  // with `reactions: []` for every viewer. Passed straight into the cap rather than held in a
-  // binding of its own, which removes the INVITED mistake of rendering the un-hydrated list —
-  // not every one: `filtered` is still in scope, and so is what `ImagesProvider` is handed below.
-  // Hydrated BEFORE the dedupe and cap, so the lookups are keyed on the filtered pool, which the
-  // claims of the blocks above never change.
+  // with `reactions: []` for every viewer. Hydrated before the cap and passed straight into it, so
+  // the lookups are keyed on the filtered pool (which the claims of blocks above never change) and
+  // the un-hydrated list is never held in a binding of its own — though `filtered` is still in
+  // scope, and so is what `ImagesProvider` is handed below.
   const items = useDedupedCappedItems(
     useHydratedImageReactions(useViewerEventDecorations(filtered, { entity: type }), {
       entity: type,

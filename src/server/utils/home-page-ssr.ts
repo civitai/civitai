@@ -13,7 +13,10 @@ import type {
 } from '~/server/trpc/feed-go-ssr-prefetch';
 import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
-import { HOME_BLOCK_ITEMS_PER_ROW } from '~/shared/constants/home-block.constants';
+import {
+  HOME_BLOCK_DEFAULT_ROWS,
+  HOME_BLOCK_ITEMS_PER_ROW,
+} from '~/shared/constants/home-block.constants';
 import { capPerUser } from '~/shared/utils/cap-per-user';
 import { HomeBlockType } from '~/shared/utils/prisma/enums';
 
@@ -80,7 +83,7 @@ export function firstRowsLimit(
   shuffledItems: readonly { data?: { user?: { id: number } | null } | null }[],
   { rows, maxPerUser }: CollectionBlockLayout
 ) {
-  const shown = (rows ?? 2) * HOME_BLOCK_ITEMS_PER_ROW;
+  const shown = (rows ?? HOME_BLOCK_DEFAULT_ROWS) * HOME_BLOCK_ITEMS_PER_ROW;
   let front = Math.min(shown, shuffledItems.length);
   if (maxPerUser) {
     const cards = shuffledItems.map((item) => item.data ?? {});
@@ -95,17 +98,13 @@ export function firstRowsLimit(
 
 /**
  * The first items of a collection block (`firstRowsLimit`) in the order the browser shows them for
- * this page's seed (`useHomeBlockShuffle(items, dedupeOrder(blockIndex))`), kept in the order they
- * were fetched; the same object when that is all of them. `seededShuffle` orders a subset as it
- * orders the whole list, and the block's hidden-preference filter and per-creator cap keep the order
- * they are given, so the cards it renders from these items are the front of the cards it renders
- * from the whole block: once the browser has the whole block, more cards fill in after them and no
- * shown card moves. Its dedupe against the blocks above it can move an item back; it moves nothing
- * here only because the first block of cards has no block of cards above it.
+ * this page's seed, kept in the order they were fetched; the same object when that is all of them.
+ * `seededShuffle` orders a subset as it orders the whole list, so shown cards keep their places when
+ * the whole block arrives. The block's dedupe can move an item back; it moves nothing here only
+ * because the first block of cards has no block of cards above it.
  *
- * Accepted: the server reads the block's shared cache entry and the browser's refetch goes through a
- * 60-second edge cache, so right after the collection changes the two can be different answers and
- * the shown cards can change once when the whole block lands.
+ * Accepted: the server reads the block's shared cache entry and the browser's refetch goes through
+ * the edge cache, so right after the collection changes the shown cards can change once.
  */
 export function firstRowsOfCollectionBlock<T extends CollectionBlockContent>(
   content: T,

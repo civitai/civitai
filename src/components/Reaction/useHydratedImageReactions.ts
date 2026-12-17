@@ -159,13 +159,9 @@ export function useHydratedImageReactions<T extends HydratableImage>(
   // A chunk still waiting for its first answer (not one that failed: that never settles, see above).
   const pending = queries.some((query) => query.data === undefined && !query.isError);
 
-  // The last complete answer, for this viewer. When the list's ids change (a block's pool grows from
-  // the server render's first rows to the whole block), the new key has no answer yet; until every
-  // chunk of it has one, the images the last answer covered keep its reactions rather than reading
-  // as not given — the state a click turns into a deletion. Bounded: only while a chunk is pending,
-  // only for the same viewer, and a toggle made meanwhile is the reactions store's, which the
-  // buttons read ahead of these props. What it can show stale is a reaction removed elsewhere
-  // (another tab) inside that window, which the 60 s `staleTime` already allows.
+  // The last complete answer for this viewer, kept while a chunk of a new key is pending (the ids
+  // changed, e.g. the server render's first rows became the whole block). Without it the shown
+  // cards read as not reacted until the answer lands, and a click then deletes the reaction.
   const settled = useRef<{ userId: number; byImageId: Record<number, ReviewReactions[]> }>();
   useEffect(() => {
     if (userId && !pending) settled.current = { userId, byImageId: answered };
