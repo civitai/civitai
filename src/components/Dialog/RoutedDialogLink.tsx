@@ -55,7 +55,6 @@ export function RoutedDialogLink<T extends DialogKey, TPassHref extends boolean 
   style?: React.CSSProperties;
   onClick?: (e: React.MouseEvent<HTMLAnchorElement, MouseEvent>) => void;
   variant?: AnchorProps['variant'];
-  /** Mantine's: an anchor underlines on hover unless this says otherwise. */
   underline?: AnchorProps['underline'];
   rel?: string;
   draggable?: boolean;

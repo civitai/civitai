@@ -18,8 +18,9 @@ export async function loadContentSettings() {
       Context && typeof createContentSettingsStore === 'function'
         ? { Context, createContentSettingsStore }
         : undefined;
-  } catch {
-    // A mock without these exports throws on access.
+  } catch (error) {
+    // Vitest throws on access to an export a mock leaves out; anything else is a real failure.
+    if (!/No ".+" export is defined on the .+ mock/.test(String(error))) throw error;
     settings = undefined;
   }
 }
