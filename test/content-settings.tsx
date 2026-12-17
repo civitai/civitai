@@ -19,8 +19,11 @@ export async function loadContentSettings() {
         ? { Context, createContentSettingsStore }
         : undefined;
   } catch (error) {
-    // Vitest throws on access to an export a mock leaves out; anything else is a real failure.
-    if (!/No ".+" export is defined on the .+ mock/.test(String(error))) throw error;
+    // A file's mock leaves an export out, of this module or one it imports: Vitest throws on access,
+    // and the browser refuses the import. Anything else is a real failure.
+    const missingExport =
+      /No ".+" export is defined on the .+ mock|does not provide an export named/;
+    if (!missingExport.test(String(error))) throw error;
     settings = undefined;
   }
 }
@@ -28,7 +31,7 @@ export async function loadContentSettings() {
 export function ContentSettings({ children }: { children: React.ReactNode }) {
   // One store per render, so a setting changed in one test never reaches the next.
   const [store] = useState(() =>
-    settings?.createContentSettingsStore({ autoplayGifs: false } as Parameters<
+    settings?.createContentSettingsStore({ autoplayGifs: true } as Parameters<
       typeof SettingsModule.createContentSettingsStore
     >[0])
   );

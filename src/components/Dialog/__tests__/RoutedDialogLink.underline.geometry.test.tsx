@@ -1,9 +1,8 @@
-import '@mantine/core/styles.layer.css';
 import { expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import { BrowserRouterProvider } from '~/components/BrowserRouter/BrowserRouterProvider';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
-import { renderWithProviders } from '../../../../test/component-setup';
+import { renderAtViewport } from '../../../../test/geometry-setup';
 
 const decorationOnHover = async (name: string) => {
   const link = page.getByRole('link', { name });
@@ -12,7 +11,7 @@ const decorationOnHover = async (name: string) => {
 };
 
 test('a link underlines on hover by default, and never when it says so', async () => {
-  renderWithProviders(
+  await renderAtViewport(
     <BrowserRouterProvider>
       <RoutedDialogLink name="imageDetail" state={{ imageId: 1 }}>
         Default
@@ -20,7 +19,8 @@ test('a link underlines on hover by default, and never when it says so', async (
       <RoutedDialogLink name="imageDetail" state={{ imageId: 2 }} underline="never">
         Plain
       </RoutedDialogLink>
-    </BrowserRouterProvider>
+    </BrowserRouterProvider>,
+    { width: 1440, height: 900 }
   );
   expect(await decorationOnHover('Default')).toBe('underline');
   expect(await decorationOnHover('Plain')).toBe('none');
