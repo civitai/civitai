@@ -194,6 +194,8 @@ describe('getPagedResourceReviews', () => {
     ['a version id past int4', { modelVersionId: PAST_INT4 }, undefined],
     ['a model id that is not an integer', { modelId: 1.5 }, undefined],
     ['a limit that is not an integer', { limit: 2.5 }, undefined],
+    // A whole limit with a fractional page: only the OFFSET (3 * 0.5) is not an integer.
+    ['an offset that is not an integer', { limit: 3, page: 1.5 }, undefined],
     ['a viewer id past int4', {}, PAST_INT4],
   ])('ON, %s: both reads stay on Prisma', async (_, input, userId) => {
     turnOn();
