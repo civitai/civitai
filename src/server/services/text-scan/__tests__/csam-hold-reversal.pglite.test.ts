@@ -54,7 +54,10 @@ beforeAll(async () => {
       ADD COLUMN IF NOT EXISTS "publishedAt" timestamp;
     ALTER TABLE "PostText" ADD COLUMN IF NOT EXISTS "updatedAt" timestamp;
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS "postId" int,
-      ADD COLUMN IF NOT EXISTS "needsReview" text;
+      ADD COLUMN IF NOT EXISTS "needsReview" text, ADD COLUMN IF NOT EXISTS type text;
+    CREATE TABLE IF NOT EXISTS "Report" (id int, reason text, status text);
+    CREATE TABLE IF NOT EXISTS "ImageReport" ("imageId" int, "reportId" int);
+    CREATE TABLE IF NOT EXISTS "CsamQueueSetAside" ("imageId" int, outcome text);
     ALTER TABLE "CsamReport" ADD COLUMN IF NOT EXISTS details jsonb,
       ADD COLUMN IF NOT EXISTS "reportSentAt" timestamp;
     ALTER TABLE "Model" ADD COLUMN IF NOT EXISTS meta jsonb,
@@ -231,6 +234,42 @@ describe('reversing a confirmed hold', () => {
     await reverse(TEXT_HOLD);
 
     expect(await held()).toBe(false);
+  });
+
+  it("releases a song held for its lyrics and clears its post's takedown", async () => {
+    const [song, songPost, lyricsHold] = [200, POST + 2, 43];
+    await pg.pg.exec(`
+      INSERT INTO "Post" (id, "userId", "publishedAt", metadata) VALUES (${songPost}, ${OWNER}, '2026-11-01', '{}');
+      INSERT INTO "Image" (id, url, "postId", "userId", type, "needsReview", metadata)
+        VALUES (${song}, 'u-${song}', ${songPost}, ${OWNER}, 'audio', 'csam',
+          '{"csamHold": {"lyrics": ${lyricsHold}}}');
+      INSERT INTO "TextScanHold" (id, "entityType", "entityId", label, "textHash", status, "userId", text,
+          reason, "updatedAt", "decidedAt", "decidedById", meta)
+        VALUES (${lyricsHold}, 'TrackLyrics', ${song}, 'csam', 'hl', 'Confirmed', ${OWNER}, 'lyrics', 'r',
+          now(), '2026-12-01', ${CONFIRMER}, '{"decision": "remove"}');
+    `);
+    await takeDownPost(kdb, {
+      postId: songPost,
+      key: holdTakedownKey(lyricsHold),
+      kind: 'rules',
+      by: CONFIRMER,
+      reason: 'csam-text-hold',
+    });
+
+    const result = await reverse(lyricsHold);
+
+    const { rows: songs } = await pg.pg.query<{
+      needsReview: string | null;
+      metadata: Record<string, unknown>;
+    }>(`SELECT "needsReview", metadata FROM "Image" WHERE id = ${song}`);
+    expect(songs).toEqual([{ needsReview: null, metadata: {} }]);
+    const { rows: posts } = await pg.pg.query<{ metadata: Record<string, unknown> }>(
+      `SELECT metadata FROM "Post" WHERE id = ${songPost}`
+    );
+    expect(posts[0].metadata).not.toHaveProperty('takedown');
+    expect(result.restore).toEqual([
+      expect.objectContaining({ entityType: 'Post', entityId: songPost }),
+    ]);
   });
 
   it('keeps the images of an author named on a CSAM report held, and leaves the report alone', async () => {
