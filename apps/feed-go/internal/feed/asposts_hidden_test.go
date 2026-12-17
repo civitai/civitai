@@ -2,6 +2,8 @@ package feed
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
 
@@ -115,6 +118,21 @@ func (f *hiddenFixture) serve(t *testing.T, input, settings string, viewer *View
 	return Serve(context.Background(), d, Request{Input: in, Viewer: viewer})
 }
 
+// servePostgres is serve on the Postgres path; lazy: LazyPostImages (each post completed).
+func (f *hiddenFixture) servePostgres(t *testing.T, input, settings string, lazy bool, viewer *Viewer) (*Result, error) {
+	t.Helper()
+	cache := testkit.NewRedis()
+	cache.SetString(hydrate.GallerySettingsKey("", 2114701), []byte(settings))
+	page := &hydrate.Page{Basic: map[int]hydrate.BasicUser{5: {ID: 5, Username: "alice"}}}
+	d := &Deps{DB: f.db, Gallery: &GalleryStore{Cache: cache, DB: f.db}, Hydrator: &resourceHydrator{recordingHydrator: &recordingHydrator{page: page}}, Model3Ds: model3dServed5,
+		Config: Config{LazyPostImages: lazy, CreatorPromotions: PromotionsOff}, Now: func() time.Time { return time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC) }}
+	in, err := ParseGallery(parseObj(t, input), hiddenOn)
+	if err != nil {
+		t.Fatalf("%s: parse: %v", input, err)
+	}
+	return Serve(context.Background(), d, Request{Input: in, Viewer: viewer})
+}
+
 func (f *hiddenFixture) ownerReads() int {
 	n := 0
 	for _, sql := range f.db.Calls {
@@ -204,4 +222,55 @@ func TestServeGalleryHiddenViewListsHiddenPosts(t *testing.T) {
 			t.Errorf("%s: err %v, feed queries %v, post reads %d; want one call carrying %q and %d post reads", c.name, err, f.feed.queries, postReads, c.wantIDs, c.postReads)
 		}
 	}
+}
+
+// Outside the hidden view the server drops the version's hidden posts and hidden images: their media
+// never reach the client (which filters them too), and a post left with none is not on the page. With
+// lazy post images a completion brings a post's hidden image back, and it is dropped again.
+func TestServeGalleryDropsHiddenPostsAndImages(t *testing.T) {
+	const settings = `{"sfwHeld":false,"pinnedPosts":{},"hiddenImages":{"2114601":[2114002,2114005]},"hiddenPosts":{"2114601":[2114502]}}`
+	for _, lazy := range []bool{false, true} {
+		f := newHiddenFixture()
+		f.db.Routes = append([]testkit.Route{
+			{Match: `"cursorId"`, SQLRows: func(sql string, _ []any) (*testkit.Rows, error) {
+				if strings.Contains(sql, `i."postId" = ANY(`) {
+					// The completion: post 2114501's hidden 2114002 comes back.
+					return infRows([]RawImage{infRow(2114001, 2114501), infRow(2114002, 2114501), infRow(2114004, 2114504)}, false), nil
+				}
+				// Post 2114502 is hidden whole; post 2114503 holds only a hidden image.
+				rows := []RawImage{infRow(2114001, 2114501), infRow(2114003, 2114502), infRow(2114005, 2114503), infRow(2114004, 2114504)}
+				if !lazy {
+					rows = append(rows, infRow(2114002, 2114501))
+				}
+				return infRows(rows, false), nil
+			}},
+			{Match: `FROM "ResourceReview" rr`, Rows: func([]any) (*testkit.Rows, error) { return testkit.NewRows(nil), nil }},
+		}, f.db.Routes...)
+		res, err := f.servePostgres(t, `{"modelId":2114701,"modelVersionId":2114601,"limit":10}`, settings, lazy, &Viewer{ID: 2114902})
+		if err != nil {
+			t.Fatalf("lazy %v: serve: %v", lazy, err)
+		}
+		if got, want := postImages(t, res.Items), "2114501:[2114001] 2114504:[2114004]"; got != want {
+			t.Errorf("lazy %v: page = %s, want %s", lazy, got, want)
+		}
+	}
+}
+
+// postImages renders a page's posts as "postId:[imageId ...]", sorted by post id.
+func postImages(t *testing.T, items []any) string {
+	t.Helper()
+	var out []string
+	for _, item := range items {
+		post := item.(superjson.Object)
+		postID, _ := post.Get("postId")
+		images, _ := post.Get("images")
+		var ids []string
+		for _, img := range images.([]any) {
+			id, _ := img.(superjson.Object).Get("id")
+			ids = append(ids, fmt.Sprint(id))
+		}
+		out = append(out, fmt.Sprintf("%v:%v", postID, ids))
+	}
+	sort.Strings(out)
+	return strings.Join(out, " ")
 }
