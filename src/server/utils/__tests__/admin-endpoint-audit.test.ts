@@ -18,6 +18,8 @@ const { AdminTokenEndpoint, WebhookEndpoint } = await import('~/server/utils/end
 const refreshSessions = (await import('~/server/api-routes/admin/refresh-sessions')).default;
 const refreshUserSessions = (await import('~/server/api-routes/admin/refresh-user-sessions'))
   .default;
+const sendModNotification = (await import('~/server/api-routes/mod/send-mod-notification'))
+  .default;
 
 // The real routes are exercised only on paths that never reach their session writes.
 const audited = WebhookEndpoint(
@@ -55,6 +57,7 @@ async function call(
       return res;
     },
     json: () => res,
+    send: () => res,
   };
   const query = opts.query ?? {};
   const qs = new URLSearchParams(query).toString();
@@ -127,6 +130,33 @@ describe('admin endpoint audit record', () => {
     });
     expect(JSON.parse(record.params as string)).toEqual({ query: { note: 'x' } });
     expect(JSON.stringify(record)).not.toContain(CURRENT);
+  });
+
+  it('records send-mod-notification calls made with the notice token, and refused ones', async () => {
+    const NOTICE = 'n'.repeat(40);
+    setEnv({ WEBHOOK_TOKEN_SCOPE_MOD_NOTIFICATION: NOTICE });
+    const path = '/api/mod/send-mod-notification';
+    // GET: the route answers 405 after auth, without the db.
+    expect(await call(sendModNotification, { path, webhookHeader: NOTICE })).toBe(405);
+    expect(onlyAuditRecord()).toMatchObject({
+      action: 'send-mod-notification',
+      slot: 'scoped:mod-notification',
+      presented: ['header'],
+      outcome: 'accepted',
+      status: 405,
+    });
+
+    logToAxiom.mockClear();
+    expect(await call(sendModNotification, { path, webhookHeader: WRONG })).toBe(401);
+    const refused = onlyAuditRecord();
+    expect(refused).toMatchObject({
+      action: 'send-mod-notification',
+      slot: 'none',
+      outcome: 'rejected',
+      status: 401,
+    });
+    expect(JSON.stringify(refused)).not.toContain(NOTICE);
+    expect(JSON.stringify(refused)).not.toContain(WRONG);
   });
 
   it('records a rejected token without the presented value or any configured one', async () => {
