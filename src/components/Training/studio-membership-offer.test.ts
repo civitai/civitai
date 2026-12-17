@@ -54,6 +54,24 @@ describe('studioMembershipOffer', () => {
     expect(trackAction).toHaveBeenCalledWith(exposure('control'));
   });
 
+  it('logs one exposure per user and day, however often Review mounts', async () => {
+    const trackAction = vi.fn(() => Promise.resolve());
+    const deps = {
+      userId: userId++,
+      isPaidMember: false,
+      features,
+      fetchAssignments: async () =>
+        ({
+          trainingCheckoutMembershipOffer: { variant: 'offer', assignment: 'rule' },
+        } as unknown as ExperimentAssignments),
+      fetchPlans: async () => plans,
+      trackAction,
+    };
+    expect(await studioMembershipOffer(deps)).not.toBeNull();
+    expect(await studioMembershipOffer(deps)).not.toBeNull();
+    expect(trackAction).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves members and signed-out users out of the experiment', async () => {
     for (const over of [
       { isPaidMember: true },
