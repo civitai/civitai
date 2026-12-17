@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExcludedJudgesReader } from '~/server/services/crucible-bradley-terry';
 import { redisMock } from '~/__tests__/mocks';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import {
   getAnchorVotesKey,
   getJudgesKey,
@@ -139,6 +140,36 @@ describe('fitCrucibleScoresForPrizes — the prize-ranking guard', () => {
       )
     );
     const scores = await fit(undefined, async (ids) => new Set(ids.filter((id) => id === 7)));
+    expect(scores, 'fitted, not a count mismatch').not.toBeNull();
+    expect(Object.fromEntries(scores!)).toEqual(Object.fromEntries(withoutJudge7));
+  });
+
+  it.each([
+    ['site-banned', { meta: null, bannedAt: new Date('2026-11-30T00:00:00Z') }],
+    ['participation-banned', { meta: { contestBanDetails: { reason: 'x' } }, bannedAt: null }],
+  ])('leaves a %s judge out by default', async (_label, judge7) => {
+    withRedisPairs(2, 1);
+    // The primary as Prisma answers it: only the ids asked for, only the columns selected.
+    const users = [
+      { id: 7, ...judge7 },
+      { id: 8, meta: null, bannedAt: null },
+    ];
+    dbMock.dbWrite.user.findMany.mockImplementation(
+      async ({ where, select }: { where: { id: { in: number[] } }; select: object }) =>
+        users
+          .filter((u) => where.id.in.includes(u.id))
+          .map((u) => Object.fromEntries(Object.keys(select).map((k) => [k, u[k as 'id']])))
+    );
+    const withoutJudge7 = fitBradleyTerry(
+      tallyJudgeVotes(
+        judgeVotes.filter((v) => v.userId !== 7),
+        new Map()
+      )
+    );
+    const scores = await fitCrucibleScoresForPrizes(1, {
+      endedAt: endedAgo(BRADLEY_TERRY_INGEST_WAIT_MS + 1),
+      now,
+    });
     expect(scores, 'fitted, not a count mismatch').not.toBeNull();
     expect(Object.fromEntries(scores!)).toEqual(Object.fromEntries(withoutJudge7));
   });
