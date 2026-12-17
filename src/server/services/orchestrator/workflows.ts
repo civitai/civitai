@@ -363,6 +363,7 @@ export async function submitWorkflow({
   token,
   body,
   query,
+  headers,
   source,
   maxAttempts,
 }: Options<SubmitWorkflowData> & {
@@ -435,6 +436,7 @@ export async function submitWorkflow({
         client,
         body: { ...body, tags: ['civitai', ...(body.tags ?? [])] },
         query,
+        headers,
       },
       {
         // The default 3 retries on BOTH paths unless the caller caps them (transient orchestrator

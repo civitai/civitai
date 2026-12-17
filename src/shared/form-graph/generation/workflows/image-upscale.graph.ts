@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import {
+  BRIA_UPSCALER,
+  BRIA_UPSCALER_LIMITS,
+  BRIA_UPSCALER_MODEL,
   DEFAULT_UPSCALER_AIR,
   RELAYVSR_MAX_SOURCE_PIXELS,
   RELAYVSR_UPSCALER,
@@ -7,6 +10,8 @@ import {
 } from '~/shared/constants/basemodel.constants';
 import { defineGraph } from 'form-graph';
 import type { GenerationCtx } from '~/shared/generation/context';
+import { unselectableVersionIds } from '~/shared/generation/gates';
+import { filterVersionGroup, type VersionGroup } from '../checkpoint';
 import { imagesDef, resourceSchema, resourceInputSchema, type ResourceData } from '../defs';
 
 /**
@@ -90,15 +95,38 @@ export function exceedsRelayVsrSource(image: { width?: number; height?: number }
   return !!image.width && !!image.height && image.width * image.height > RELAYVSR_MAX_SOURCE_PIXELS;
 }
 
+/** Why the orchestrator would refuse this image for Bria Upscale Exact, or undefined. */
+function briaUpscalerRefusal(
+  { width, height }: { width?: number; height?: number },
+  selection: UpscaleSelection
+): string | undefined {
+  if (!width || !height) return undefined;
+  const { minSourceSide, maxSourcePixels, maxAspectRatio, maxScale } = BRIA_UPSCALER_LIMITS;
+  const shortSide = Math.min(width, height);
+  if (shortSide < minSourceSide)
+    return `Bria Upscale Exact needs at least ${minSourceSide}px on each side`;
+  if (width * height > maxSourcePixels)
+    return 'Over 2048x2048 pixels, too large for Bria Upscale Exact';
+  if (Math.max(width, height) > maxAspectRatio * shortSide)
+    return `Bria Upscale Exact takes aspect ratios up to ${maxAspectRatio}:1`;
+  if (
+    selection.type === 'resolution' &&
+    scaleToLongSide(width, height, selection.resolution) > maxScale
+  )
+    return `Bria Upscale Exact upscales by at most x${maxScale}`;
+  return undefined;
+}
+
 /**
- * The imageUpscaler `model` for this upscaler and source. The orchestrator runs RelayVSR by name,
- * not AIR, and refuses sources past its limit, which fall back to Remacri.
+ * The imageUpscaler `model` for this upscaler and source. The orchestrator runs RelayVSR and Bria
+ * Upscale Exact by name, not AIR. A source past RelayVSR's limit falls back to Remacri.
  */
 export function upscalerStepModel(
   upscalerId: number,
   air: string,
   source: { width?: number; height?: number }
 ): string {
+  if (upscalerId === BRIA_UPSCALER.versionId) return BRIA_UPSCALER_MODEL;
   if (upscalerId !== RELAYVSR_UPSCALER.versionId) return air;
   return exceedsRelayVsrSource(source) ? DEFAULT_UPSCALER_AIR : RELAYVSR_UPSCALER_MODEL;
 }
@@ -132,25 +160,53 @@ const upscaleSelectionSchema = z.discriminatedUnion('type', [
 ]);
 const upscaleSelectionInput = upscaleSelectionSchema.optional();
 
+const DEFAULT_PICK = {
+  id: RELAYVSR_UPSCALER.versionId,
+  model: { type: 'Upscaler' },
+} as ResourceData;
+
+const upscalerMeta = (excludeIds: number[], versions?: VersionGroup) => ({
+  // The workflow can't run without one, so the form offers no remove.
+  required: true,
+  options: { canGenerate: true, resources: [{ type: 'Upscaler' }], excludeIds },
+  versions,
+});
+
+const UPSCALER_VERSIONS: VersionGroup = {
+  options: [
+    { label: 'RelayVSR', value: RELAYVSR_UPSCALER.versionId },
+    { label: 'Bria Upscale Exact', value: BRIA_UPSCALER.versionId },
+  ],
+};
+
 /** An Upscaler-type resource with a pinned default. */
-export const UPSCALER = {
+const UPSCALER = {
   input: resourceInputSchema.optional(),
   output: resourceSchema,
-  default: { id: RELAYVSR_UPSCALER.versionId, model: { type: 'Upscaler' } } as ResourceData,
-  meta: (value: ResourceData | undefined) => ({
-    // The workflow can't run without one, so the form offers no remove.
-    required: true,
-    options: {
-      canGenerate: true,
-      resources: [{ type: 'Upscaler' }],
-      excludeIds: value ? [value.id] : [],
-    },
-  }),
+  default: DEFAULT_PICK,
+};
+
+/** Bria Upscale Exact only takes an image the user supplies, never an earlier step's output. */
+export const HIRES_UPSCALER = {
+  ...UPSCALER,
+  correct: (value: ResourceData) =>
+    value.id === BRIA_UPSCALER.versionId
+      ? { value: DEFAULT_PICK, reason: 'upscaler_unsupported' }
+      : undefined,
+  meta: (value: ResourceData | undefined) =>
+    upscalerMeta([BRIA_UPSCALER.versionId, ...(value ? [value.id] : [])]),
 };
 
 export const imageUpscale = defineGraph<GenerationCtx>()
   .field('images', imagesDef({ min: 1, max: MAX_UPSCALE_IMAGES }))
-  .field('upscaler', UPSCALER)
+  .field('upscaler', ({ _ext }) => ({
+    ...UPSCALER,
+    meta: (value: ResourceData | undefined) =>
+      upscalerMeta(
+        value ? [value.id] : [],
+        filterVersionGroup(UPSCALER_VERSIONS, unselectableVersionIds(_ext.gateRules ?? []))
+      ),
+  }))
   .field('upscaleSelection', ({ images }) => {
     const batch = images ?? [];
     const firstImage = batch[0];
@@ -240,14 +296,16 @@ export const imageUpscale = defineGraph<GenerationCtx>()
       } satisfies UpscaleSelectionMeta,
     };
   })
-  .computed('targetDimensions', ({ images, upscaleSelection }) => {
+  .computed('targetDimensions', ({ images, upscaleSelection, upscaler }) => {
     const batch = images ?? [];
     const selection = upscaleSelection;
     if (!selection || batch.length === 0) return [];
+    const isBria = upscaler?.id === BRIA_UPSCALER.versionId;
 
     return batch.map(
       (image): { width: number; height: number; effectiveMultiplier: number } | null => {
         if (!image.width || !image.height) return null;
+        if (isBria && briaUpscalerRefusal(image, selection)) return null;
 
         if (selection.type === 'resolution') {
           const maxDim = Math.max(image.width, image.height);
@@ -275,6 +333,7 @@ export const imageUpscale = defineGraph<GenerationCtx>()
     const selection = upscaleSelection;
     if (!selection || batch.length === 0) return [];
     const isRelayVsr = upscaler?.id === RELAYVSR_UPSCALER.versionId;
+    const isBria = upscaler?.id === BRIA_UPSCALER.versionId;
 
     const annotate = (image: { width?: number; height?: number }): ImageAnnotation => {
       if (!image.width || !image.height) {
@@ -321,6 +380,9 @@ export const imageUpscale = defineGraph<GenerationCtx>()
 
     return batch.map((image) => {
       const annotation = annotate(image);
+      const refusal = isBria ? briaUpscalerRefusal(image, selection) : undefined;
+      if (refusal && annotation.color !== 'red')
+        return { label: 'Excluded', color: 'red' as const, tooltip: refusal };
       if (!isRelayVsr || !exceedsRelayVsrSource(image) || annotation.color === 'red') {
         return annotation;
       }

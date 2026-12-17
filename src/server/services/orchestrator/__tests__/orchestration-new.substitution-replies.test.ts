@@ -218,6 +218,36 @@ describe('gate rules — a disabled version is refused, not costed', () => {
   });
 });
 
+describe('the Referer header marks the on-site generator', () => {
+  const headersFor = async (
+    run: typeof whatIfFromGraph | typeof generateFromGraph,
+    surface: 'onsite' | 'api'
+  ) => {
+    submitWorkflow.mockClear();
+    await run({
+      input: input(QWEN_DEFAULT),
+      externalCtx: ctx({
+        modelSubstitutions: createModelSubstitutionCollector(
+          classifyModelSubstitutionReason,
+          surface
+        ),
+      }),
+      ...common,
+    } as never);
+    return submitWorkflow.mock.calls.map(([call]) => (call as { headers?: unknown }).headers);
+  };
+
+  it.each([
+    ['the estimate', whatIfFromGraph],
+    ['the submit', generateFromGraph],
+  ])('on %s, and never for an API caller', async (_, run) => {
+    const onsite = await headersFor(run, 'onsite');
+    expect(onsite.length).toBeGreaterThan(0);
+    for (const headers of onsite) expect(headers).toEqual({ Referer: 'https://civitai.com/' });
+    for (const headers of await headersFor(run, 'api')) expect(headers).toBeUndefined();
+  });
+});
+
 // The ecosystem/workflow nodes refuse a gated value BEFORE `refuseGatedSelection`
 // runs, so their refusal is the only text an API caller (an App Blocks app)
 // gets. A shown rule's message has to ride on it; a hidden rule's must not. The

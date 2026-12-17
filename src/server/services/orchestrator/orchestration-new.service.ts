@@ -88,6 +88,7 @@ import {
   generationInputUrlsIn,
 } from '~/server/services/generation-input-urls';
 import type { GenerationInputCaller } from '~/server/services/generation-input-urls';
+import { onsiteSubmitHeaders } from '~/server/services/orchestrator/generation-surface';
 import { buildWorkflowTips } from '~/server/services/orchestrator/workflow-tips';
 import { withoutTrainingWeightHandlesFor } from '~/server/services/orchestrator/training/studio-withheld-outputs';
 import {
@@ -2127,9 +2128,11 @@ export async function generateFromGraph({
     ? { ...(metadataWithSubstitutions as Record<string, unknown> | undefined), remixRun }
     : metadataWithSubstitutions;
 
+  const headers = onsiteSubmitHeaders(externalCtx.modelSubstitutions?.surface);
   const priceDownloads = () =>
     submitWorkflow({
       token,
+      headers,
       body: {
         steps,
         experimental,
@@ -2170,6 +2173,7 @@ export async function generateFromGraph({
   // Submit workflow to orchestrator
   const workflow = (await submitWorkflow({
     token,
+    headers,
     // THE population this instrument exists to size: the submit leg of `generateFromGraph`, which
     // carries 82–98% of that procedure's latency.
     //
@@ -2297,6 +2301,7 @@ export async function whatIfFromGraph({
   // Submit what-if request to orchestrator
   const workflow = await submitWorkflow({
     token,
+    headers: onsiteSubmitHeaders(externalCtx.modelSubstitutions?.surface),
     body: {
       steps,
       experimental,

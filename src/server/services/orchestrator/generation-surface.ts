@@ -67,6 +67,13 @@ export function generationSurfaceForRequest(
   return req.subject != null || req.apiKeyId != null ? 'api' : 'onsite';
 }
 
+/** Headers that tell the orchestrator a submit comes from the on-site generator. */
+export function onsiteSubmitHeaders(
+  surface: GenerationSurface | undefined
+): { Referer: string } | undefined {
+  return surface === 'onsite' ? { Referer: 'https://civitai.com/' } : undefined;
+}
+
 /**
  * The surfaces {@link generationSurfaceForRequest} can actually return.
  *
