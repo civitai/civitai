@@ -16,7 +16,7 @@ import {
   utcDayStartSql,
 } from '~/server/events/tree-farm/ornament-row';
 import { getOrnamentScale } from '~/server/events/tree-farm/ornament-scale';
-import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
+import { treeFarmHangerSql } from '~/server/events/tree-farm/player';
 import {
   getMyTreeFarm,
   hangRefusalCode,
@@ -65,7 +65,7 @@ export const autoHangOnSql = (u: Prisma.Sql = Prisma.raw('u')) =>
 /** The machinery switch, read with no user. Off stops the job and refuses "on"; never "off". */
 export const isAutoHangRunOn = () => !!getFeatureFlagsLazy({}).treeFarm2026AutoHangRun;
 
-// Mirrors guardedProcedure's onboarding and email checks (mute is in treeFarmPlayerSql), so the job
+// Mirrors guardedProcedure's onboarding and email checks (mute is in treeFarmHangerSql), so the job
 // applies them to the stored row on every tick.
 const onboardedSql = Prisma.sql`(u.onboarding & ${OnboardingSteps.Buzz}) <> 0`;
 const emailVerifiedSql = Prisma.sql`(u."emailVerified" IS NOT NULL
@@ -87,7 +87,7 @@ export async function getAutoHangEligibility(userIds: number[], isMember: IsMemb
   if (!userIds.length) return out;
   const rows = await dbWrite.$queryRaw<{ id: number; player: boolean; ornaments: number }[]>`
     SELECT u.id,
-      (${treeFarmPlayerSql()} AND ${onboardedSql} AND ${emailVerifiedSql}) AS player,
+      (${treeFarmHangerSql()} AND ${onboardedSql} AND ${emailVerifiedSql}) AS player,
       (SELECT count(DISTINCT uc."cosmeticId")::int FROM "UserCosmetic" uc
        JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
        WHERE uc."userId" = u.id AND ${stickerOrnamentSql()}) AS ornaments
