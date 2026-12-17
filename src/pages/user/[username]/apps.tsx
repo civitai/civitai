@@ -9,11 +9,12 @@ import { canOpenProfileApps } from '~/components/Profile/profile-apps-tab';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchProfileLayoutForSsr } from '~/server/utils/profile-layout-ssr';
 import { trpc } from '~/utils/trpc';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
-  resolver: async ({ ctx, features, ssg }) => {
+  resolver: async ({ ctx, features, ssg, session }) => {
     // The store-access half of the profile tab's predicate: no store access, no page. The page
     // does not require an app count, so a direct link renders (empty) for a profile with none.
     if (!canOpenProfileApps(features, null)) return { notFound: true };
@@ -25,10 +26,7 @@ export const getServerSideProps = createServerSideProps({
         redirect: { destination: `/user/${username}`, permanent: true },
       };
 
-    await Promise.all([
-      ssg?.userProfile.get.prefetch({ username }),
-      ssg?.userProfile.overview.prefetch({ username }),
-    ]);
+    await prefetchProfileLayoutForSsr({ ssg, username, req: ctx.req, session, features });
   },
 });
 

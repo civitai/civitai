@@ -17,7 +17,10 @@ const DAY_MS = 86_400_000;
 export const AGREEMENT_INTAKE = {
   /** Distinct players who must all have given the settled answer at the Knight stage. */
   minPlayers: 3,
-  /** Live (probation or active) agreement references, of images players can be shown, kept per level bucket. */
+  /**
+   * Live (probation or active, in either pool) agreement references, of images players can be shown, kept per level
+   * bucket.
+   */
   probationPerLevel: 150,
   /** Only items settled this recently are read. */
   maxAgeDays: 14,
@@ -46,7 +49,8 @@ export async function takeAgreementIntake(
           .innerJoin('Image as img', 'img.id', 'r.imageId')
           .innerJoin('Post as p', 'p.id', 'img.postId')
           .select(['r.answer', (eb) => eb.fn.countAll<string>().as('n')])
-          .where('r.pool', '=', REFERENCE_POOL.hiddenCheck)
+          // Probation and promoted alike: a promoted check keeps its level's slot in the skill pool.
+          .where('r.pool', 'in', [REFERENCE_POOL.hiddenCheck, REFERENCE_POOL.skillCheck])
           .where('r.source', '=', REFERENCE_SOURCE.agreement)
           .where('r.status', 'in', LIVE)
           .where(servableImage)

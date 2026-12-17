@@ -25,7 +25,7 @@ import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
 import type { PickedFeaturedCollection } from '~/server/services/home-block.service';
 import { CollectionMode } from '~/shared/utils/prisma/enums';
 import { collectionHidesHatTurf } from '~/components/HatTurf/hat-turf.utils';
-import { shuffle } from '~/utils/array-helpers';
+import { useHomeBlockShuffle } from '~/components/HomeBlocks/homeBlockShuffle';
 import { trpc } from '~/utils/trpc';
 
 type Props = {
@@ -83,12 +83,14 @@ type SectionProps = { order: number; priority?: boolean } & (
     }
 );
 
+const NO_ITEMS: never[] = [];
+
 function FeaturedCollectionSection({ pick, isLoading, order, priority }: SectionProps) {
   const { collection, items: rawItems } = pick;
   const rows = pick.rows;
   const maxPerUser = pick.maxPerUser;
 
-  const shuffled = useMemo(() => shuffle([...(rawItems ?? [])]), [rawItems]);
+  const shuffled = useHomeBlockShuffle(rawItems ?? NO_ITEMS, order);
   const shuffledData = useMemo(() => shuffled.map((x: { data: unknown }) => x.data), [shuffled]);
   const firstType = (shuffled[0] as { type?: string } | undefined)?.type ?? 'image';
   const type = firstType as 'image' | 'model' | 'post' | 'article';

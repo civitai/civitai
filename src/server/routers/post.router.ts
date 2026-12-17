@@ -69,7 +69,6 @@ import {
   addPostImage,
   addSongTag,
   getPostEditDetail,
-  getPostImageIds,
   getSongGenreOptions,
   removeSongTag,
   setSongGenre,
@@ -162,12 +161,6 @@ export const postRouter = router({
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         asModerator: actsAsModerator(ctx),
       })
-    ),
-  getImageIds: protectedProcedure
-    .meta({ requiredScope: TokenScope.MediaRead })
-    .input(getByIdSchema)
-    .query(({ ctx, input }) =>
-      getPostImageIds({ ...input, user: ctx.user, asOwner: credentialViews(ctx).asOwner })
     ),
   create: guardedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })

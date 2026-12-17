@@ -8,7 +8,9 @@ import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-b
 export { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
 
 /**
- * The participation ban: no contests, challenges, crucibles, events or leaderboards. Stored as
+ * The participation ban: no contests, challenges, crucibles, events or leaderboards. Tree Farm is
+ * the exception: a banned account still plays there and is kept only off its leaderboard and roster
+ * (treeFarmCreditSql in events/tree-farm/player.ts). Stored as
  * `User.meta.contestBanDetails`, the key it had when it covered contests alone. Server-side decisions
  * go through this module, and it is set and lifted only through `setParticipationBan`. The client
  * hook and the moderator app read the same key and must change with it.

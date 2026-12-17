@@ -20,6 +20,7 @@ import {
   SignalMessages,
 } from '~/server/common/enums';
 import { getBlocklistData, stripBenignPhrases } from '~/server/services/blocklist.service';
+import type { SongRateOptions } from '~/server/services/audio-scan/song-rating';
 import { rateSong, songOfCover } from '~/server/services/audio-scan/song-rating';
 import {
   auditPostImageMeta,
@@ -1647,24 +1648,28 @@ const SONG_RATING_LOG: ScanLog = { name: 'song-rating', source: 'image-scan-pipe
  * Re-rates a decided song after one of its inputs changed (its cover, a lyrics verdict), with the
  * effects a scan verdict's level has.
  */
-export async function rerateSong(songId: number) {
-  await rateSong(songId, async (nsfwLevel) => {
-    const image = await loadImageForScan(songId);
-    const outcome: ScanOutcome = {
-      ingestion: ImageIngestionStatus.Scanned,
-      nsfwLevel,
-      blockedFor: null,
-      reviewKey: image.needsReview,
-    };
-    await sendIngestionSignal({
-      imageId: songId,
-      userId: image.userId,
-      ingestion: outcome.ingestion,
-      nsfwLevel,
-      log: SONG_RATING_LOG,
-    });
-    await applyIngestionSideEffects({ image, outcome });
-  });
+export async function rerateSong(songId: number, options?: SongRateOptions) {
+  await rateSong(
+    songId,
+    async (nsfwLevel) => {
+      const image = await loadImageForScan(songId);
+      const outcome: ScanOutcome = {
+        ingestion: ImageIngestionStatus.Scanned,
+        nsfwLevel,
+        blockedFor: null,
+        reviewKey: image.needsReview,
+      };
+      await sendIngestionSignal({
+        imageId: songId,
+        userId: image.userId,
+        ingestion: outcome.ingestion,
+        nsfwLevel,
+        log: SONG_RATING_LOG,
+      });
+      await applyIngestionSideEffects({ image, outcome });
+    },
+    options
+  );
 }
 
 /** Never throws: the cover's own verdict has landed. */

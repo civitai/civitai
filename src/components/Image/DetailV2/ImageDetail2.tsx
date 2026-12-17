@@ -1211,7 +1211,6 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                               entityId={image.id}
                               canAdd
                               variant="line"
-                              canEdit={isOwner || !!currentUser?.isModerator}
                               nsfwLevel={image.nsfwLevel}
                               mediaType={image.type}
                             />

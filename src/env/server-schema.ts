@@ -544,11 +544,13 @@ export const serverSchema = z
     // Also accepted by /api/live, /api/ready, /api/health, /api/metrics and the event-loop watchdog
     // port only, so probes and scrapes need not carry WEBHOOK_TOKEN. Unset or blank matches nothing.
     PROBE_TOKEN: z.string().optional(),
-    // Least-privilege tokens for external integrations, each accepted only by the routes of its
-    // scope (WEBHOOK_TOKEN_SCOPES in ~/server/utils/webhook-token). Unset or blank matches nothing,
-    // and so does a value equal to WEBHOOK_TOKEN(_PREVIOUS), PROBE_TOKEN, JOB_TOKEN or another scope's.
+    // Least-privilege tokens for integrations and narrow internal callers, each accepted only by the
+    // routes of its scope (WEBHOOK_TOKEN_SCOPES in ~/server/utils/webhook-token). Unset or blank
+    // matches nothing, and so does a value equal to WEBHOOK_TOKEN(_PREVIOUS), PROBE_TOKEN, JOB_TOKEN
+    // or another scope's.
     WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: z.string().optional(),
     WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: z.string().optional(),
+    WEBHOOK_TOKEN_SCOPE_MOD_NOTIFICATION: z.string().optional(),
     SYSTEM_ACCOUNT_KEY_TOKEN: z.string().optional(),
     // Header token for /api/admin/provider-download-token. Unset: the endpoint refuses everything.
     PROVIDER_DOWNLOAD_TOKEN_ADMIN_TOKEN: z.string().optional(),
@@ -1031,6 +1033,12 @@ export const serverSchema = z
     // ~116-day timeout) re-introduces the unbounded-park failure the deadline exists
     // to prevent. Any out-of-range value falls back to 5000.
     EXTERNAL_MODERATION_TIMEOUT_MS: z.coerce.number().int().min(100).max(60000).catch(5000),
+    // One attempt's share of EXTERNAL_MODERATION_TIMEOUT_MS: an attempt still running at this mark
+    // is resent while the shared deadline has time left. Same clamp as the deadline above.
+    EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS: z.coerce.number().int().min(100).max(60000).catch(2000),
+    // Resends after an attempt times out. 0 = one attempt on the whole deadline (the 5xx resend
+    // is separate and unaffected).
+    EXTERNAL_MODERATION_RETRIES: z.coerce.number().int().min(0).max(2).catch(1),
     // Fail-closed OFF-switches: ON unless `off`/`0`/`false` (see @civitai/shared/env-switch).
     PROMPT_CHECK_FAIL_CLOSED: z.string().optional().transform(isEnvSwitchOn),
     BLOCKS_ENFORCE_GENERATION_STATUS: z.string().optional().transform(isEnvSwitchOn),

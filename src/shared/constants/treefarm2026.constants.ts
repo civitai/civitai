@@ -57,8 +57,8 @@ export const TREE_LOAD_IN_SECONDS_KEY = 'tree-farm:load-in-seconds';
 export const TREE_LOAD_IN_SECONDS_MAX = 3600;
 
 /**
- * Whether accounts newer than the event start (below the score tier) may play. false gates on
- * eventPlayerEligibleSql, true on eventInGoodStandingSql alone. Read through treeFarmPlayerSql (tree-farm/player.ts).
+ * Whether accounts newer than the event start (below the score tier) may play. false adds
+ * eventAccountOldEnoughSql to the hanger rule. Read through treeFarmHangerSql (tree-farm/player.ts).
  */
 export const TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED = true;
 

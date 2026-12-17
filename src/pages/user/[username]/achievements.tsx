@@ -6,12 +6,13 @@ import { useProfileAchievements } from '~/components/CreatorJourney/useProfileAc
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchProfileLayoutForSsr } from '~/server/utils/profile-layout-ssr';
 import { parseMilestoneShareToken } from '~/shared/constants/creator-journey.constants';
 import { trpc } from '~/utils/trpc';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
-  resolver: async ({ ctx, features, ssg }) => {
+  resolver: async ({ ctx, features, ssg, session }) => {
     const username = ctx.query.username as string;
 
     // The nav hides the tab; this closes the URL.
@@ -21,10 +22,7 @@ export const getServerSideProps = createServerSideProps({
     if (user?.bannedAt) return { redirect: { destination: `/user/${username}`, permanent: false } };
 
     // Not prefetched: an owner sees their secret achievements by name, and an SSG prefetch has no viewer.
-    await Promise.all([
-      ssg?.userProfile.get.prefetch({ username }),
-      ssg?.userProfile.overview.prefetch({ username }),
-    ]);
+    await prefetchProfileLayoutForSsr({ ssg, username, req: ctx.req, session, features });
   },
 });
 

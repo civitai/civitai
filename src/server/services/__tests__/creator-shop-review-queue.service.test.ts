@@ -134,7 +134,6 @@ describe('getCreatorShopReviewQueue', () => {
     expect(armsOf()).toEqual([
       {
         itemDefinition: { sellerId: 42 },
-        status: { not: 'Archived' },
       },
     ]);
   });
@@ -149,7 +148,6 @@ describe('getCreatorShopReviewQueue', () => {
     await getCreatorShopReviewQueue(baseInput);
     expect(mysteryArm()).toEqual({
       itemDefinition: { sellerId: { not: null } },
-      status: { not: 'Archived' },
     });
     expect(armsOf()).toHaveLength(3);
   });
@@ -281,6 +279,22 @@ describe('review queue search', () => {
     expect(where.AND).toEqual([
       expect.objectContaining({ OR: expect.arrayContaining([{ id: 3120 }]) }),
     ]);
+  });
+
+  it('finds an item by its description, cosmetic name or a tag', async () => {
+    await getCreatorShopReviewQueue(getReviewQueueSchema.parse({ query: 'Halloween' }));
+    const { where } = findManyArg();
+    expect(where.AND).toEqual([
+      expect.objectContaining({
+        OR: expect.arrayContaining([
+          { description: { contains: 'Halloween', mode: 'insensitive' } },
+          { cosmetic: { name: { contains: 'Halloween', mode: 'insensitive' } } },
+          { eventTags: { has: 'halloween' } },
+        ]),
+      }),
+    ]);
+    // Each row shows its tags, and the tag filter chips read them.
+    expect((findManyArg() as { select?: { eventTags?: boolean } }).select?.eventTags).toBe(true);
   });
 
   it('narrows every arm to the creator for an @ search', async () => {

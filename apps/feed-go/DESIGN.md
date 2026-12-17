@@ -1253,11 +1253,13 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
   `__proto__` / `prototype` / `constructor`. The app's own
   answer, **measured** 2026-12-01 on the production app (`user.getCreator`, a procedure this service
   does not serve, unbatched GET, accepted origin): **400 `BAD_REQUEST`** for not JSON, `null`, a number,
-  a boolean, an object with no `json` key, `{"json":null}` and a `__proto__` path; **500** only for a
-  `json` that is a primitive (measured for a number and a string: `applyDomainFeature` writes to it). Answered 400
-  here (operator decision 2026-12-01: "400, Go's message"), so on the measured shapes only the message
-  differs from the app, except for a primitive `json` (and where the app's 403 or 429 comes first, below),
-  where the status does too. (This section once said the app answers
+  a boolean, an object with no `json` key, `{"json":null}` and a `__proto__` path; **500** then for a
+  `json` that is a primitive (measured for a number and a string: `applyDomainFeature` wrote to it).
+  Since civitai #12664 `applyDomainFeature` caps a copy of a plain-object input and leaves anything
+  else alone, so a primitive `json` reaches the schema too and the app answers it 400 (read from the
+  code, not re-measured). Answered 400 here (operator decision 2026-12-01: "400, Go's message"), so on
+  these shapes only the message differs from the app, except where the app's 403 or 429 comes first,
+  below. (This section once said the app answers
   all of these 500, from a reading of tRPC's `getInputs`; the measurement refutes it, and what turns the
   transformer's throw into BAD_REQUEST on the app's path is not identified here.) A top-level string or array (either may be a devalue payload the app serves), every meta
   or annotation shape not modelled (the app may apply it), a batch, and an input Go's query parser
@@ -1291,9 +1293,8 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
   only in front of a production build of the app.
 
 None of these is a served answer, so neither the shadow nor the serve-side parity sampler compares
-them (`sampleParity` runs only for `served` / `served_empty`): the envelope's message, and its status
-for a primitive `json` (400 for the app's 500), are known divergences (§13.7 does not apply; §14.7,
-§15.7) that no compare flags.
+them (`sampleParity` runs only for `served` / `served_empty`): the envelope's message is a known
+divergence (§13.7 does not apply; §14.7, §15.7) that no compare flags.
 
 #### A nested `undefined` annotation (`FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED`, default off)
 
@@ -3251,8 +3252,7 @@ that drops the rows.
 ### 14.7 Known divergences
 
 - with `FEED_GO_TRPC_ANSWER_MALFORMED` on, its answers carry this service's message where the app's
-  differs, and a malformed envelope whose `json` is a primitive is answered 400 where the app answers
-  500 (§6.3.1); none is a served answer, so no compare sees them;
+  differs (§6.3.1); none is a served answer, so no compare sees them;
 - those of §9 that apply to a page of images (timing between the two feed calls, `stats.*` noise, the
   per-viewer event-decoration gap, response headers);
 - the username lookup runs on this service's replica only (Node's hydrate reads the primary next);
@@ -4428,8 +4428,7 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="model-getal
 ### 15.7 Known divergences
 
 - with `FEED_GO_TRPC_ANSWER_MALFORMED` on, its answers carry this service's message where the app's
-  differs, and a malformed envelope whose `json` is a primitive is answered 400 where the app answers
-  500 (§6.3.1); none is a served answer, so no compare sees them;
+  differs (§6.3.1); none is a served answer, so no compare sees them;
 - those of §9 that apply (timing: a model's counts or a version published between the two reads;
   the per-viewer event-decoration gap; response headers);
 - cache staleness: a stale-while-revalidate entry (basic users, cosmetics, tags) is served here where

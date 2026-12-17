@@ -43,7 +43,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { PostCard } from '~/components/Cards/PostCard';
 import { ArticleCard } from '~/components/Cards/ArticleCard';
 import { trpc } from '~/utils/trpc';
-import { shuffle } from '~/utils/array-helpers';
+import { useHomeBlockShuffle } from '~/components/HomeBlocks/homeBlockShuffle';
 import { FlagRowProviders, useFlagRow } from '~/components/HatTurf/FlagRace/FlagRowProviders';
 import classes from '~/components/HomeBlocks/HomeBlock.module.scss';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
@@ -81,6 +81,8 @@ function TreeFarmHomeBlock() {
   return canRead ? <TreeFarmHomeHeader /> : null;
 }
 
+const NO_ITEMS: never[] = [];
+
 const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex, priority }: Props) => {
   const { data: homeBlock, isLoading } = trpc.homeBlock.getHomeBlock.useQuery(
     { id: homeBlockId },
@@ -96,10 +98,7 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex, priorit
   // A Flag Race row is one row that scrolls, holding every one of today's flags.
   const rows = flagEvent ? 1 : metadata.collection?.rows ?? 2;
   const flagRow = useFlagRow(flagEvent);
-  const shuffled = useMemo(() => {
-    if (!collection?.items) return [];
-    return shuffle([...collection.items]);
-  }, [collection?.items]);
+  const shuffled = useHomeBlockShuffle(collection?.items ?? NO_ITEMS, dedupeOrder(blockIndex));
 
   const shuffledData = useMemo(() => shuffled.map((x) => x.data), [shuffled]);
 

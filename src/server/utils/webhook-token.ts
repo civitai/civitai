@@ -10,9 +10,10 @@ import { timingSafeEqualStrings } from '~/server/utils/timing-safe-equal';
 export type WebhookTokenSlot = 'current' | 'previous';
 
 /**
- * Least-privilege tokens for external integrations. Each scope's token is accepted only by the
- * routes that opt into that scope with `WebhookEndpoint(handler, { scopes: [...] })`, so one of them
- * leaking opens its own routes and nothing else. `WEBHOOK_TOKEN` keeps working on those routes too.
+ * Least-privilege tokens for integrations and narrow internal callers. Each scope's token is
+ * accepted only by the routes that opt into that scope with
+ * `WebhookEndpoint(handler, { scopes: [...] })`, so one of them leaking opens its own routes and
+ * nothing else. `WEBHOOK_TOKEN` keeps working on those routes too.
  *
  * The scope is bound to the handler, not read from the request URL, so no spelling of a URL a caller
  * sends can move a token onto another route. `routes` is the declared set, as Next.js page paths:
@@ -34,6 +35,11 @@ export const WEBHOOK_TOKEN_SCOPES = {
   'support-desk': {
     env: 'WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK',
     routes: ['/api/webhooks/freshdesk'],
+  },
+  // Internal callers that only send moderation notices, so they need not hold WEBHOOK_TOKEN.
+  'mod-notification': {
+    env: 'WEBHOOK_TOKEN_SCOPE_MOD_NOTIFICATION',
+    routes: ['/api/mod/send-mod-notification'],
   },
 } as const satisfies Record<string, { env: keyof typeof env; routes: readonly string[] }>;
 

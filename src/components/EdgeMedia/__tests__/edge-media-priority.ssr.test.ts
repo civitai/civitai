@@ -5,8 +5,7 @@
  * An image gets `loading="eager"` + `fetchpriority="high"` on its `<img>` (`EdgeImage`). A video's
  * LCP candidate is its poster, and `poster` takes no `fetchpriority`, so a priority video renders
  * a `<link rel="preload" as="image" fetchpriority="high">` for the poster URL next to the
- * `<video>`. Before this, `EdgeMedia` dropped `priority` on its video branch, so a video hero cover
- * (the Featured stage on /models) never loaded ahead of the rest.
+ * `<video>`.
  */
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';

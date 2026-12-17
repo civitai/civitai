@@ -1,5 +1,5 @@
 import { Menu } from '~/components/MantineOverlays';
-import { IconBabyCarriage, IconShieldCheck, IconTagOff } from '@tabler/icons-react';
+import { IconBabyCarriage, IconShieldCheck, IconTagOff, IconUserScan } from '@tabler/icons-react';
 import { ActionIconDotsVertical } from '~/components/Cards/components/ActionIconDotsVertical';
 import { AddArtFrameMenuItem } from '~/components/Decorations/AddArtFrameMenuItem';
 import { AddEventDecorationMenuItem } from '~/components/Decorations/AddEventDecorationMenuItem';
@@ -14,6 +14,7 @@ import { ReportMenuItem } from '~/components/MenuItems/ReportMenuItem';
 import { ToggleSearchableMenuItem } from '~/components/MenuItems/ToggleSearchableMenuItem';
 import { useModelCardContextMenu } from '~/components/Model/Actions/ModelCardContextMenu';
 import { ToggleMinorModel } from '~/components/Model/Actions/ToggleMinorModel';
+import { ToggleModelPoi } from '~/components/Model/Actions/ToggleModelPoi';
 import { ToggleSfwOnlyModel } from '~/components/Model/Actions/ToggleSfwOnlyModel';
 import type { UseQueryModelReturn } from '~/components/Model/model.utils';
 import { AddToShowcaseMenuItem } from '~/components/Profile/AddToShowcaseMenuItem';
@@ -205,9 +206,28 @@ export function ModelCardContextMenu({ data }: { data: UseQueryModelReturn[numbe
         </ToggleMinorModel>
       ),
     });
-    // Minor already forces (and locks) sfwOnly, so the toggle would only ever offer an
-    // "Unset" the server refuses.
-    if (!data.minor)
+    contextMenuItems.push({
+      key: 'set-poi',
+      component: (
+        <ToggleModelPoi key="set-poi" modelId={data.id} poi={data.poi}>
+          {({ onClick }) => (
+            <Menu.Item
+              leftSection={<IconUserScan size={14} stroke={1.5} />}
+              onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onClick();
+              }}
+            >
+              {data.poi ? 'Unset as POI' : 'Set as POI'}
+            </Menu.Item>
+          )}
+        </ToggleModelPoi>
+      ),
+    });
+    // Minor and POI force (and lock) sfwOnly. The server refuses the unset only for minor; for POI
+    // it would succeed and drop the POI's nsfw/sfwOnly locks.
+    if (!data.minor && !data.poi)
       contextMenuItems.push({
         key: 'set-sfw-only',
         component: (
