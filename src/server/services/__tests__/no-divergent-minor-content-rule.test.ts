@@ -24,16 +24,16 @@ const RULE_MODULES = [
   'src/server/utils/minor-content-gate.sql.ts',
 ];
 
-/**
- * Permissive sites, by file, the exact compare they keep, and how many times it appears there. Keyed
- * by text rather than line, so an unrelated edit above one does not fail the guard.
- */
 /** Both accepts split on the shared MINOR_PLAIN_ACCEPT_CLEARS_AT, which the detector does not read as a
  *  hand-written compare; the ledger still holds each site to one copy. */
 const ACCEPT_CASE =
   'CASE WHEN "nsfwLevel" >= ${MINOR_PLAIN_ACCEPT_CLEARS_AT} THEN FALSE ELSE TRUE END';
 /** A hand-written compare the detector flags, for the guard's own tests below. */
 const HAND_CASE = 'CASE WHEN "nsfwLevel" >= 4 THEN FALSE ELSE TRUE END';
+/**
+ * Permissive sites, by file, the exact compare they keep, and how many times it appears there. Keyed
+ * by text rather than line, so an unrelated edit above one does not fail the guard.
+ */
 const PERMIT_SITES = [
   { file: 'src/server/services/image.service.ts', snippet: ACCEPT_CASE, count: 1 },
   {

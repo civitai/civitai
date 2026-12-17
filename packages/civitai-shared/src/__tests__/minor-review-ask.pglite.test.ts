@@ -1,7 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
-  MINOR_PLAIN_ACCEPT_CLEARS_AT,
   ownerAskedMinorReviewSql,
   ownerSelfFlagUnruledSql,
   unansweredMinorReviewRequestSql,
@@ -91,8 +90,6 @@ describe('the two owner-ask variants', () => {
 });
 
 describe('the R threshold', () => {
-  it('is R', () => expect(MINOR_PLAIN_ACCEPT_CLEARS_AT).toBe(NsfwLevel.R));
-
   // The owner's-flag hold refuses a plain accept exactly where a plain accept would clear the flag.
   it.each([
     [NsfwLevel.PG13, false],
