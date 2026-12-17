@@ -126,6 +126,11 @@ Several PRs, not one release:
      | `getCanAuctionForGeneration`                                                                   | `canAuction`                     | auctions              |
      | `getEcosystemDefaults`' model and lock, `isEcosystemExperimental`, the self-hosted list        | `getGenerationSettings`          | generation            |
      | `isModelLockedBaseModel`                                                                       | `isModelLocked`                  | generation            |
+     | The child ecosystems' `displayName`                                                            | `getGeneratorLabel`              | generation            |
+     | The hubs' default base model literals                                                          | `getDefaultBaseModel`            | generation            |
+     | `getResourceGenerationSupport`, `getResourceEcosystemCompatibility`, `getGenerationSupport`    | `getAddonLevel`                  | generation            |
+     | `getGenerationBaseModelResourceOptions`, `getGenerationBaseModels`                             | `getAddonOptions`                | generation            |
+     | The ecosystem lookups in `inferBaseModel`                                                      | `resolveBaseModel`               | surfaces              |
      | `getCompatibleBaseModels`                                                                      | `getCompatibleAddonBaseModels`   | generation            |
      | `areResourcesCompatible`                                                                       | `areResourcesCompatible`         | generation            |
      | `filterCompatibleResources`                                                                    | `filterCompatibleResources`      | generation            |

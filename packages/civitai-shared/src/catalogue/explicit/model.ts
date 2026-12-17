@@ -231,6 +231,7 @@ export class CatalogueReader {
   private readonly baseModelIdByKey = new Map<string, number>();
   private readonly versionById = new Map<number, VersionRow>();
   private readonly generationById = new Map<number, ResolvedGenerationSettings>();
+  private readonly compatibleAddonsCache = new Map<string, { full: string[]; partial: string[] }>();
 
   constructor(private readonly t: Tables) {
     for (const b of t.baseModel) this.baseModelById.set(b.id, b);
@@ -374,15 +375,20 @@ export class CatalogueReader {
     return level === 'none' ? null : level;
   }
 
+  /** Scans every base model, and the generation form asks on every pass, so it is cached. */
   compatibleAddons(checkpointId: number, type: ModelType): { full: string[]; partial: string[] } {
-    const full: string[] = [];
-    const partial: string[] = [];
-    for (const b of this.t.baseModel) {
-      const level = this.addonLevel(b.id, checkpointId, type);
-      if (level === 'full') full.push(b.key);
-      else if (level === 'partial') partial.push(b.key);
+    const cacheKey = `${checkpointId}|${type}`;
+    let cached = this.compatibleAddonsCache.get(cacheKey);
+    if (!cached) {
+      cached = { full: [], partial: [] };
+      for (const b of this.t.baseModel) {
+        const level = this.addonLevel(b.id, checkpointId, type);
+        if (level === 'full') cached.full.push(b.key);
+        else if (level === 'partial') cached.partial.push(b.key);
+      }
+      this.compatibleAddonsCache.set(cacheKey, cached);
     }
-    return { full, partial };
+    return { full: [...cached.full], partial: [...cached.partial] };
   }
 
   /**

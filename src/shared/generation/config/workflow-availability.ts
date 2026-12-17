@@ -1,8 +1,4 @@
-/**
- * Which workflows a base model offers, over workflow-base-models.ts. Keyed by base model key,
- * these replace the ecosystem-keyed availability functions in workflows.ts as the generator
- * moves onto base models (docs/catalogue-integration-plan.md, step 7).
- */
+/** Which workflows a base model offers, over workflow-base-models.ts, keyed by base model key. */
 import {
   catalogue,
   getBaseModel,

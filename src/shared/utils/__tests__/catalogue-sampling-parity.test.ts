@@ -11,15 +11,18 @@ import { FEW_STEP_BUILDS } from '~/shared/form-graph/generation/few-step-builds'
 describe('sampling follows the generator', () => {
   it('every generating base model carries the sliders its form shows', () => {
     const mismatches: string[] = [];
+    let compared = 0;
     for (const b of baseModelRecords) {
       const today = samplingFromGraph(b.name);
       if (today === undefined) continue;
+      compared++;
       const derived = catalogue.sampling(b.id);
       if (JSON.stringify(today) !== JSON.stringify(derived))
         mismatches.push(
           `${b.name}: today ${JSON.stringify(today)}, catalogue ${JSON.stringify(derived)}`
         );
     }
+    expect(compared).toBeGreaterThan(0);
     expect(mismatches).toEqual([]);
   });
 

@@ -109,8 +109,7 @@ export function getSurface(key: string): Surface | undefined {
  * `legacyEcosystemKey`, a surface key (its default base model) or the AIR of one base model.
  * Undefined otherwise. Old and new values can coincide (`Anima`) and resolve alike. A surface key
  * names its default even where an older base model shares the key (`LTXV`, whose default is a
- * later build): the picker hands its surface key here. Replaces the ecosystem lookups in
- * `inferBaseModel`.
+ * later build): the picker hands its surface key here.
  */
 export function resolveBaseModel(value: string | null | undefined): string | undefined {
   if (!value) return undefined;

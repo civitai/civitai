@@ -31,7 +31,7 @@ export const selfHostedBaseModels: readonly string[] = data.baseModelSupport.fla
 
 /**
  * What the generator calls a base model: its own label where a grouped picker entry lists it
- * ("LTX Video 2" for LTXV2), else its name. Replaces the child ecosystems' `displayName`.
+ * ("LTX Video 2" for LTXV2), else its name.
  */
 export function getGeneratorLabel(key: string): string {
   const b = getBaseModel(key);
@@ -39,7 +39,7 @@ export function getGeneratorLabel(key: string): string {
   return catalogue.generationSettings(b.id)?.label ?? catalogue.name(b.id);
 }
 
-/** The base model the generator opens on for an output type. Replaces the hubs' literals. */
+/** The base model the generator opens on for an output type. */
 export function getDefaultBaseModel(outputType: OutputType): string | undefined {
   const row = data.baseModelSupport.find(
     (r) => r.support === 'generation' && r.settings.defaultFor?.includes(outputType)
@@ -54,8 +54,7 @@ export function isModelLocked(key: string): boolean {
 
 /**
  * How add-ons of `modelType` made for `addonKey` work on a checkpoint of `checkpointKey`: full,
- * partial, or not at all (null). Replaces
- * `getResourceGenerationSupport`, `getResourceEcosystemCompatibility` and `getGenerationSupport`.
+ * partial, or not at all (null).
  */
 export function getAddonLevel(
   checkpointKey: string,
@@ -100,9 +99,8 @@ export function filterCompatibleResources<T extends ResourceLike & { id: number 
 }
 
 /**
- * Add-on base models a checkpoint offers, per add-on type it generates with. Replaces
- * `getGenerationBaseModelResourceOptions` (and `getGenerationBaseModels`), keyed by the
- * checkpoint's base model rather than its ecosystem.
+ * Add-on base models a checkpoint offers, per add-on type it generates with, keyed by the
+ * checkpoint's base model.
  */
 export function getAddonOptions(
   checkpointKey: string

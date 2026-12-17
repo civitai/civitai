@@ -48,6 +48,11 @@ const availableToday = (workflowId: string, ecosystemId: number) =>
   isWorkflowAvailable(workflowId, ecosystemId) || overridden(workflowId, ecosystemId);
 
 describe('workflow availability follows the base model', () => {
+  // The comparisons below run over `today`; an empty one would compare nothing.
+  it('has base models to compare', () => {
+    expect(today.length).toBeGreaterThan(0);
+  });
+
   it('a base model offers the workflows its ecosystem offers today', () => {
     const mismatches = today.flatMap(({ key, ecosystem }) =>
       workflowIds
