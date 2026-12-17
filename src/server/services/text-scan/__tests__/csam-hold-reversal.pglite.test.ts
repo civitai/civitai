@@ -160,7 +160,7 @@ describe('before the Reversed migration is applied', () => {
 });
 
 describe('reversing a confirmed hold', () => {
-  beforeAll(() => pg.pg.exec(migration('20280128120000_text_scan_hold_reversed')));
+  beforeAll(() => pg.pg.exec(migration('20280129120000_text_scan_hold_reversed')));
   beforeEach(seed);
 
   it("ends a Post hold's hold on the post's images and keeps the confirm", async () => {
@@ -329,7 +329,7 @@ describe('reversing a confirmed hold', () => {
 
 describe('a reversed hold lets its csam verdict go, as a dismissed one does', () => {
   // Idempotent: this block also runs alone.
-  beforeAll(() => pg.pg.exec(migration('20280128120000_text_scan_hold_reversed')));
+  beforeAll(() => pg.pg.exec(migration('20280129120000_text_scan_hold_reversed')));
 
   it('in the csam queue SQL', async () => {
     await seed();
