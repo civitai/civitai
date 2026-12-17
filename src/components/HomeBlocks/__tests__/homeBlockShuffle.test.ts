@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import * as React from 'react';
-import { hydrateRoot } from 'react-dom/client';
+import { createRoot, hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -46,6 +46,22 @@ async function serverThenHydrate(seed: number | undefined) {
   return { errors, html: container.innerHTML };
 }
 
+/** Renders in the browser only (no server HTML). */
+async function clientRender(element: React.ReactElement) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(element));
+  return { root, container };
+}
+
+const listed = (list: Element) =>
+  [...list.querySelectorAll('li')].map((li) => Number(li.textContent));
+
+// Page seed 42: the order of a block salted 0 and of one salted 1000 (pinned, not recomputed).
+const BLOCK_AT_SALT_0 = [102, 100, 105, 110, 109, 111, 103, 101, 106, 108, 104, 107];
+const BLOCK_AT_SALT_1000 = [100, 108, 102, 106, 111, 110, 109, 107, 101, 105, 104, 103];
+
 afterEach(() => {
   document.body.innerHTML = '';
 });
@@ -75,6 +91,51 @@ describe('home block shuffle', () => {
 
     // Two blocks of one page (salted by their dedupe order) are not shuffled alike.
     expect(seededShuffle(ITEMS, 42 + 0).join()).not.toBe(seededShuffle(ITEMS, 42 + 1000).join());
+  });
+
+  it('shuffles each block of one page by its own salt', async () => {
+    const { container } = await clientRender(
+      React.createElement(
+        HomeBlockShuffleSeedProvider,
+        { seed: 42 },
+        React.createElement(Block, { items: ITEMS, salt: 0 }),
+        React.createElement(Block, { items: ITEMS, salt: 1000 })
+      )
+    );
+
+    const [first, second] = [...container.querySelectorAll('ol')].map(listed);
+    expect(first).toEqual(BLOCK_AT_SALT_0);
+    expect(second).toEqual(BLOCK_AT_SALT_1000);
+  });
+
+  it('keeps a seedless block in its order when only its salt changes (it moved)', async () => {
+    const seen: number[][] = [];
+    const Probe = ({ salt }: { salt: number }) => {
+      seen.push(useHomeBlockShuffle(ITEMS, salt));
+      return null;
+    };
+    const { root } = await clientRender(React.createElement(Probe, { salt: 0 }));
+    await act(async () => root.render(React.createElement(Probe, { salt: 1 })));
+
+    expect(seen).toHaveLength(2);
+    // The same array: not shuffled again.
+    expect(seen[1]).toBe(seen[0]);
+  });
+
+  it("keeps the page's first seed when a same-page navigation brings none", async () => {
+    const tree = (seed: number | undefined) =>
+      React.createElement(
+        HomeBlockShuffleSeedProvider,
+        { seed },
+        React.createElement(Block, { items: ITEMS, salt: 0 })
+      );
+    const { root, container } = await clientRender(tree(42));
+    const before = listed(container.querySelector('ol')!);
+
+    await act(async () => root.render(tree(undefined)));
+
+    expect(before).toEqual(BLOCK_AT_SALT_0);
+    expect(listed(container.querySelector('ol')!)).toEqual(BLOCK_AT_SALT_0);
   });
 
   it("leaves the caller's array (the query cache's) as it was", () => {

@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo } from 'react';
+import { createContext, useContext, useMemo, useState } from 'react';
 import { shuffle } from '~/utils/array-helpers';
 
 /**
@@ -10,12 +10,18 @@ import { shuffle } from '~/utils/array-helpers';
  */
 const HomeBlockShuffleSeedContext = createContext<number | undefined>(undefined);
 
+/**
+ * Holds the first `seed` it is given for as long as the page is mounted. A client navigation to the
+ * same page (the logo, clicked on `/`) re-runs its server props without a server render, so without
+ * a seed; switching to none would reshuffle every block on screen.
+ */
 export function HomeBlockShuffleSeedProvider({
   seed,
   children,
 }: React.PropsWithChildren<{ seed: number | undefined }>) {
+  const [pageSeed] = useState(seed);
   return (
-    <HomeBlockShuffleSeedContext.Provider value={seed}>
+    <HomeBlockShuffleSeedContext.Provider value={pageSeed}>
       {children}
     </HomeBlockShuffleSeedContext.Provider>
   );
@@ -52,12 +58,14 @@ export function newHomeBlockShuffleSeed() {
 /**
  * `items` in this visit's order for one block, as a new array (the input often belongs to the
  * query cache). `salt` tells the blocks apart, so they are not all shuffled the same way; pass the
- * block's `dedupeOrder`. Without a page seed, a random order, as before.
+ * block's `dedupeOrder`. Without a page seed, a random order, as before: shuffled again only when
+ * `items` changes, not when the block's `salt` does (a block that moves keeps its order).
  */
 export function useHomeBlockShuffle<T>(items: readonly T[], salt: number) {
   const seed = useContext(HomeBlockShuffleSeedContext);
+  const seedSalt = seed === undefined ? 0 : salt;
   return useMemo(
-    () => (seed === undefined ? shuffle([...items]) : seededShuffle(items, (seed + salt) | 0)),
-    [items, seed, salt]
+    () => (seed === undefined ? shuffle([...items]) : seededShuffle(items, (seed + seedSalt) | 0)),
+    [items, seed, seedSalt]
   );
 }

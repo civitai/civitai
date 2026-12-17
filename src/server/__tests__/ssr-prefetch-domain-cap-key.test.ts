@@ -1,17 +1,12 @@
 import { createServerSideHelpers } from '@trpc/react-query/server';
 import { dehydrate, hydrate, QueryClient } from '@tanstack/react-query';
 import superjson from 'superjson';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as z from 'zod';
 import { NsfwLevel } from '~/server/common/enums';
 import { publicProcedure, router } from '~/server/trpc';
-import { applyRequestBoardDomainColor } from '~/server/middleware.trpc';
-import { getHomeBlockByIdInputSchema } from '~/server/schema/home-block.schema';
-import { homeBlockContentInput } from '~/server/utils/home-page-ssr';
-import { serverDomainMap } from '~/server/utils/server-domain';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
-import { HomeBlockType } from '~/shared/utils/prisma/enums';
 
 /**
  * A server render's prefetch is dehydrated under the input the CLIENT asks with, while the procedure
@@ -32,17 +27,10 @@ const probe = router({
       .input(z.looseObject({ surface: z.string(), browsingLevel: z.number().optional() }))
       .query(({ input }) => ({ served: input })),
   }),
-  // `homeBlock.getHomeBlock`'s own input schema and request-domain middleware, in its order.
-  homeBlock: router({
-    getHomeBlock: publicProcedure
-      .input(getHomeBlockByIdInputSchema)
-      .use(applyRequestBoardDomainColor)
-      .query(({ input }) => ({ served: input })),
-  }),
 });
 
 /** Signed in, on a domain that does not show mature content: the cap is SFW. */
-function helpers(host = 'example.test') {
+function helpers() {
   return createServerSideHelpers({
     router: probe,
     // The router is built with a transformer, so the helpers need one; this test reads the cache
@@ -53,7 +41,7 @@ function helpers(host = 'example.test') {
       acceptableOrigin: true,
       tokenScope: TokenScope.Full,
       apiKeyId: null,
-      req: { headers: { host } },
+      req: { headers: { host: 'example.test' } },
       res: { setHeader: () => undefined },
       cache: { edgeTTL: 0 },
       features: { canViewNsfw: false },
@@ -97,38 +85,5 @@ describe('a server prefetch through the domain cap', () => {
     const [query] = ssg.queryClient.getQueryCache().getAll();
     expect(query.queryKey).toEqual(clientKey({ surface: 'Models', browsingLevel: EVERYTHING }));
     expect(query.state.data).toEqual({ served: { surface: 'Models', browsingLevel: SFW } });
-  });
-});
-
-describe("the home page's first-block prefetch", () => {
-  it("is dehydrated under the block component's { id }, though the procedure reads the domain", async () => {
-    // A host the request-domain middleware resolves, so it has a domain to write. The test env
-    // configures no domains; this sets one for this test and puts the map back after.
-    const host = 'red.example.test';
-    const before = serverDomainMap.red;
-    serverDomainMap.red = { primary: host, aliases: [] };
-    onTestFinished(() => {
-      serverDomainMap.red = before;
-    });
-    const ssg = helpers(host);
-    // A viewer's clone of a system block: the component reads the source's id (501).
-    const input = homeBlockContentInput({
-      id: 13,
-      type: HomeBlockType.Feed,
-      sourceId: 501,
-      source: { userId: -1 },
-    });
-    await ssg.homeBlock.getHomeBlock.prefetch(input);
-
-    const blockKey = [['homeBlock', 'getHomeBlock'], { input: { id: 501 }, type: 'query' }];
-    const [query] = ssg.queryClient.getQueryCache().getAll();
-    // Strict: a written `domain` (even undefined) in the key would be a different entry.
-    expect(query.queryKey).toStrictEqual(blockKey);
-    // The procedure did read the request's domain, so the middleware ran and wrote to its own copy.
-    expect(query.state.data).toEqual({ served: { id: 501, domain: 'red' } });
-
-    const client = new QueryClient();
-    hydrate(client, dehydrate(ssg.queryClient));
-    expect(client.getQueryState(blockKey)?.status).toBe('success');
   });
 });

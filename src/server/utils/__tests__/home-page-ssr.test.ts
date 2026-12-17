@@ -1,3 +1,4 @@
+import { QueryClient } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PrefetchHiddenPreferencesArgs } from '~/server/trpc/feed-go-ssr-prefetch';
 import {
@@ -16,9 +17,12 @@ import { HomeBlockType } from '~/shared/utils/prisma/enums';
  * on the server, and its first card's image is requested only after hydration.
  */
 
-/** Page helpers that record each prefetch's procedure and input; `blocks` is the listed blocks. */
+/**
+ * Page helpers that record each prefetch's procedure and input; `blocks` is the listed blocks, or
+ * how the list is answered.
+ */
 function recordingHelpers(
-  blocks: unknown[] = [],
+  blocks: unknown[] | (() => Promise<unknown[]>) = [],
   getHomeBlock: (input: unknown) => Promise<unknown> = async () => undefined
 ) {
   const prefetched: [string, unknown][] = [];
@@ -36,7 +40,7 @@ function recordingHelpers(
           ...query('homeBlock.getHomeBlocks'),
           fetch: async (input: unknown) => {
             prefetched.push(['homeBlock.getHomeBlocks', input]);
-            return blocks as never;
+            return (typeof blocks === 'function' ? await blocks() : blocks) as never;
           },
         },
         getHomeBlock: {
@@ -166,10 +170,95 @@ describe('prefetchHomePageForSsr', () => {
       settled = true;
     });
 
-    await vi.advanceTimersByTimeAsync(HOME_FIRST_BLOCK_SSR_TIMEOUT_MS - 1);
+    // Literal: the bound is 300 ms, not whatever the constant says.
+    expect(HOME_FIRST_BLOCK_SSR_TIMEOUT_MS).toBe(300);
+    await vi.advanceTimersByTimeAsync(299);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     await done;
     expect(settled).toBe(true);
+  });
+
+  it('renders without the first block when the block list fails, and does not throw', async () => {
+    const { ssg, prefetched } = recordingHelpers(() => Promise.reject(new Error('list failed')));
+
+    await expect(
+      prefetchHomePageForSsr(
+        ssg,
+        { req: REQ, session: SESSION, features: FEATURES },
+        skipHiddenPreferences
+      )
+    ).resolves.toBeDefined();
+
+    expect(prefetched).toEqual([
+      ['homeBlock.getHomeBlocks', {}],
+      ['event.getAccess', { event: 'treefarm2026' }],
+    ]);
+  });
+
+  describe('the hidden preferences, held to 300 ms like the block', () => {
+    const BLOCK_KEY = ['homeBlock.getHomeBlock', { id: 14 }];
+    const HIDDEN_KEY = ['hiddenPreferences.getHidden'];
+
+    /** Helpers over a real query client: the block answers at once, the preferences as given. */
+    function queryClientHelpers(hiddenAnswer: () => Promise<unknown>) {
+      const queryClient = new QueryClient();
+      const { ssg } = recordingHelpers([COLLECTION], (input) =>
+        queryClient.prefetchQuery({
+          queryKey: ['homeBlock.getHomeBlock', input],
+          queryFn: async () => ({ id: 14, items: [] }),
+        })
+      );
+      const prefetchHidden = () =>
+        queryClient.prefetchQuery({ queryKey: HIDDEN_KEY, queryFn: hiddenAnswer });
+      return { ssg: { ...ssg, queryClient: queryClient as never }, queryClient, prefetchHidden };
+    }
+
+    const states = (queryClient: QueryClient) =>
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .map((query) => [query.queryKey, query.state.status]);
+
+    it('does not hold the render past 300 ms, and a late answer is left unfinished', async () => {
+      vi.useFakeTimers();
+      const { ssg, queryClient, prefetchHidden } = queryClientHelpers(
+        () => new Promise(() => undefined)
+      );
+      let settled = false;
+
+      const done = prefetchHomePageForSsr(
+        ssg,
+        { req: REQ, session: SESSION, features: FEATURES },
+        prefetchHidden
+      ).then(() => {
+        settled = true;
+      });
+
+      await vi.advanceTimersByTimeAsync(299);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await done;
+      expect(settled).toBe(true);
+
+      // Only a finished query is dehydrated (`dehydrateSsgState`), so the page's state holds the
+      // block but not the preferences: the block renders a skeleton until the browser has them.
+      expect(states(queryClient)).toEqual([
+        [HIDDEN_KEY, 'pending'],
+        [BLOCK_KEY, 'success'],
+      ]);
+    });
+
+    it('renders without the preferences when their prefetch throws', async () => {
+      const { ssg, queryClient } = queryClientHelpers(async () => ({}));
+
+      await expect(
+        prefetchHomePageForSsr(ssg, { req: REQ, session: SESSION, features: FEATURES }, () =>
+          Promise.reject(new Error('preferences failed'))
+        )
+      ).resolves.toBeDefined();
+
+      expect(states(queryClient)).toEqual([[BLOCK_KEY, 'success']]);
+    });
   });
 });

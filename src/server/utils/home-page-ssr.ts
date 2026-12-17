@@ -25,8 +25,9 @@ export type HomePageSsrHelpers = {
 };
 
 /**
- * How long the first block's content may hold the server render once the block list is in. Past
- * it the page renders that block's skeleton, as it does without the prefetch.
+ * How long the first block's content may hold the server render once the block list is in, and
+ * how long the viewer's hidden preferences may hold it. Past it the page renders that block's
+ * skeleton, as it does without the prefetch.
  */
 export const HOME_FIRST_BLOCK_SSR_TIMEOUT_MS = 300;
 
@@ -35,7 +36,7 @@ export const HOME_FIRST_BLOCK_SSR_TIMEOUT_MS = 300;
  * (`homeBlock.getHomeBlock.useQuery({ id: homeBlockContentId(block) })`), so a prefetch under it
  * is the entry the component reads.
  */
-export function homeBlockContentInput(block: ListedHomeBlock) {
+function homeBlockContentInput(block: ListedHomeBlock) {
   return { id: homeBlockContentId(block) };
 }
 
@@ -88,9 +89,18 @@ export function prefetchHomePageForSsr(
     () => undefined
   );
 
+  // Capped like the block. A late or failed answer is not in the page's state (only a finished
+  // query is dehydrated), so the block renders a skeleton until the browser has the preferences,
+  // as it does without this prefetch: never its cards unfiltered.
+  const hiddenPreferences = withTimeoutFallback(
+    prefetchHiddenPreferences({ ssg, ...firstBlock }).catch(() => undefined),
+    HOME_FIRST_BLOCK_SSR_TIMEOUT_MS,
+    undefined
+  );
+
   return Promise.all([
     blocksAndFirstBlock,
     ssg.event.getAccess.prefetch(TREE_FARM_ACCESS_INPUT),
-    prefetchHiddenPreferences({ ssg, ...firstBlock }),
+    hiddenPreferences,
   ]);
 }
