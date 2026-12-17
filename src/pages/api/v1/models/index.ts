@@ -9,26 +9,11 @@ export const config = {
 };
 
 /**
- * The public model list. The Go feed service computes it (apps/feed-go DESIGN.md §16): the query
- * schema and its 400s, the viewer (a session cookie, an API key in the Authorization header or in
- * `?token=`), the own lists (`favorites`, `hidden`, `followed`) and their 401, the paging guard, the
- * region clamp, the text search, the catalog statement, the shaping, `nextPage`, and the response
- * headers. Node's implementation is deleted (§20.6).
- *
- * What reaches this app (a caller that reaches it directly, or a request the Go service hands back
- * before `v1-models` is in its `FEED_GO_HANDBACK_OFF`) is forwarded to the Go service's public route
- * with the no-hand-back header (feed-go-forwarder.ts): the same method, path, query and headers, the
- * credential included (an Authorization header as sent; a `?token=` stays in the query, where the Go
- * route reads it and keeps it in `nextPage`, so this route is not in
- * FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES). The Go service's status, headers and body are written back
- * as they are. A Go service that cannot be reached, a timeout, an answer that is not the route's, or
- * `FEED_GO_PUBLIC_URL` unset is a 503, never a 404.
- *
- * Node still answers, before forwarding, what runs ahead of the handler: the app's middleware for
- * `/api/v1/*` (the region policy's 451, the cache headers), and `MixedAuthEndpoint` (the route's
- * request metrics, the CORS preflight, the 405 to a method other than GET, the session read with its
- * refusal of a banned user or a credential short of the route's scope, and the `etag` query's
- * X-Expires). The session it resolves is not used here: the Go service reads the same credential.
+ * The public model list, forwarded unchanged to the Go feed service (apps/feed-go DESIGN.md §16;
+ * Node's implementation is deleted, §20.6), the credential included. A `?token=` stays in the query:
+ * the Go route reads it and keeps it in `metadata.nextPage`, so this route is not in
+ * FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES. A Go service that fails or `FEED_GO_PUBLIC_URL` unset is a
+ * 503, never a 404. `MixedAuthEndpoint` and the `/api/v1/*` middleware still run here first.
  */
 async function forwardModels(
   ...[req, res]: Parameters<Parameters<typeof MixedAuthEndpoint>[0]>

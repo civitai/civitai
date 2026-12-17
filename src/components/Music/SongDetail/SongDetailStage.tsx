@@ -180,7 +180,7 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
                 <>
                   <NextLink
                     href={songCreatorHref(track.creator.username)}
-                    className="hover:text-white hover:underline"
+                    className="hover:text-white"
                   >
                     {track.creator.username}
                   </NextLink>

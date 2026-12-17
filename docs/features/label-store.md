@@ -91,8 +91,8 @@ by the tick once graded, never for a held player. One `knight` label per vote: s
 the chosen option as the value, ref `KnightsVote:<itemId>:<labeller hash>`. Each choice question gets a `rule` row
 (`minHuman` = its `votesToResolve`, not unanimous). Yes/no answers are written by the same pass, as given rather than when
 graded, one `knight` label per answer: subject `image`, question `knights.yesno.<producer question id>`, value `yes` or `no`, ref
-`KnightsYesNoVote:<producer question id>:<labeller hash>`. Each answered question gets its own `rule` row (`minHuman` = the axis
-question's `votesToResolve`, not unanimous), so the store's `consensus` computes its majority.
+`KnightsYesNoVote:<producer question id>:<labeller hash>`. Each answered question gets its own `rule` row (`minHuman` =
+`YESNO_CONSENSUS_VOTES`, 4, the game's fewest answers to settle one; not unanimous), so the store's `consensus` computes its majority.
 
 Knights verdicts (`apps/knights/src/lib/server/conversion/verdict-labels.ts`), behind `KNIGHTS_VERDICT_LABELS`: one `knight`
 label per settled rating verdict once it is written back, question `image.rating` v1, value the settled level, labeller ref

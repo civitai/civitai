@@ -350,7 +350,7 @@ function PanelHeader({ summary, sheet }: { summary: string | null; sheet: boolea
       <button
         type="button"
         onClick={() => store().clearUpNext()}
-        className="ml-1 rounded px-1 text-[13px] font-semibold hover:underline"
+        className="ml-1 rounded px-1 text-[13px] font-semibold"
         style={{ color: PRIMARY_TEXT }}
       >
         Clear

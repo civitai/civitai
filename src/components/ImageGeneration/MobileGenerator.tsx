@@ -16,6 +16,7 @@ import {
 import { GenerationResults } from '~/components/ImageGeneration/GenerationResults';
 import { QueueSlots } from '~/components/ImageGeneration/QueueSnackbar';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
+import { useMusicPlayerBarHeight } from '~/components/MusicPlayer/useMusicPlayerBarHeight';
 import { useHideOnScroll } from '~/hooks/useHideOnScroll';
 import { useHistoryLayer } from '~/hooks/useHistoryLayer';
 import {
@@ -80,6 +81,9 @@ export function MobileGenerator({ form, onClose, closeLabel }: Props) {
   // The iOS keyboard shrinks only the visual viewport; lifting the bottom edge by it keeps the open
   // form's footer above the keyboard.
   const keyboardInset = useVisualViewportBottomInset();
+  // The music player's bar lies over the viewport's bottom, so the generator ends above it. The bar
+  // pays the safe-area inset, so nothing in the generator pays it again.
+  const playerBarHeight = useMusicPlayerBarHeight();
   // The results start below the header lying over them, however tall it renders.
   const { ref: headerRef, height: headerHeight } = useElementSize();
   const challenges = !!useFeatureFlags().challengePlatform;
@@ -94,7 +98,8 @@ export function MobileGenerator({ form, onClose, closeLabel }: Props) {
           className={classes.root}
           style={
             {
-              '--generator-keyboard': `${keyboardInset}px`,
+              '--generator-bottom': `${Math.max(keyboardInset, playerBarHeight)}px`,
+              ...(playerBarHeight > 0 && { '--safe-area-inset-bottom': '0px' }),
               ...(headerHeight > 0 && { '--generator-header': `${headerHeight}px` }),
             } as CSSProperties
           }
