@@ -265,7 +265,7 @@ func TestServeGalleryDropsHiddenPostsAndImages(t *testing.T) {
 // postImages renders a page's posts as "postId:[imageId ...]", sorted by post id.
 func postImages(t *testing.T, items []any) string {
 	t.Helper()
-	var out []string
+	out := make([]string, 0, len(items))
 	for _, item := range items {
 		post := item.(superjson.Object)
 		postID, _ := post.Get("postId")
