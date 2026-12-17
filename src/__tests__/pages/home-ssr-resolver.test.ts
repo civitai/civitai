@@ -1,3 +1,4 @@
+import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
 import { resolveHomePageProps } from '~/server/utils/home-page-ssr';
 
@@ -18,13 +19,16 @@ function recordingHelpers() {
   return {
     calls,
     ssg: {
-      queryClient: {},
+      queryClient: new QueryClient(),
       homeBlock: {
         getHomeBlocks: {
           prefetch: record('homeBlock.getHomeBlocks.prefetch'),
           fetch: record('homeBlock.getHomeBlocks.fetch', [COLLECTION]),
         },
-        getHomeBlock: { prefetch: record('homeBlock.getHomeBlock.prefetch') },
+        getHomeBlock: {
+          fetch: record('homeBlock.getHomeBlock.fetch', null),
+          queryOptions: (input: unknown) => ({ queryKey: ['homeBlock.getHomeBlock', input] }),
+        },
       },
       event: { getAccess: { prefetch: record('event.getAccess.prefetch') } },
       hiddenPreferences: { getHidden: { prefetch: record('hiddenPreferences.getHidden') } },
@@ -66,7 +70,7 @@ describe("the home page's server props", () => {
     expect(calls).toEqual([
       ['homeBlock.getHomeBlocks.fetch', {}],
       ['event.getAccess.prefetch', { event: 'treefarm2026' }],
-      ['homeBlock.getHomeBlock.prefetch', { id: 14 }],
+      ['homeBlock.getHomeBlock.fetch', { id: 14 }],
     ]);
     expect(hiddenPreferences).toEqual([{ req: REQ, session: SESSION }]);
     expect(result).toEqual({ props: { homeShuffleSeed: SEED } });
