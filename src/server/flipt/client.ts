@@ -23,6 +23,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // turn it on for one crucible with an ENTITY_ID segment. Read with `readFliptBoolean` where an
   // unreadable flag must not report a whole queue.
   CRUCIBLE_CHECK_REVIEW_QUEUE = 'crucible-check-review-queue',
+  // Variant `shadow` runs the crucible abuse check, and its attachment is the thresholds
+  // (crucible-abuse-check/config.ts). Any other answer, a missing or unreachable flag included, is off.
+  CRUCIBLE_ABUSE_CHECK = 'crucible-abuse-check',
   // Mirrors the `knightsApp` fliptKey (KNIGHTS_APP_FLIPT_FLAG) and the Knights app's own access flag.
   // Read here with no user for the server-side cutover from the old in-app game.
   KNIGHTS_APP = 'knights-of-new-order-app',

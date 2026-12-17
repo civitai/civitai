@@ -136,6 +136,10 @@ An agent or script works the queue with the owner's API key (tRPC over HTTP, `Au
 
 Moderators can list every crucible with `scope: 'all'`. Code: `src/server/services/crucible-check-review.ts`.
 
+## Abuse check
+
+Once a crucible's entries close, a job checks its entrants once and files what it finds to the moderator app's abuse board (detector `crucible-abuse-check`) for a person to judge. Each finding names the crucible, the account's entries, rank, votes, shared ties and prior bans or reports, and links the bulk-ban page pre-filled with the flagged accounts' ids only. The check bans, removes and holds nothing. It never runs inside finalize or the entry request. When a source cannot be read, the finding says so and the run logs an error. It is off unless the Flipt flag `crucible-abuse-check` answers `shadow`; that variant's attachment holds the thresholds. Code: `src/server/services/crucible-abuse-check/`.
+
 ## Team points for entrants
 
 During an event, a crucible carrying the event's rally tag gives the entrant's team points for each accepted entrant, once per person per crucible. The entrant must hold the event's joined team cosmetic and be able to earn event points. The team total moves as soon as the person's first entry in the crucible is accepted. An accept writes an add to the event points ledger, and a revoke writes a remove. Each hourly settle recounts the points from the ledger. An award counts while its entry's latest row is an add, the entry is still in the crucible and judgeable, and its entrant is not banned, deleted or excluded (an exclusion with a start day, `User.meta.eventPointsExcludedFrom`, takes back only the awards earned from that day on; accepts made while the flag is set write no award, so the flag goes on at or after the start). A person counts once per crucible, so a second entry keeps the award when the first leaves. The points come off at the next settle when:
