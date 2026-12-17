@@ -38,6 +38,16 @@ describe('getPaginatedCosmeticShopItems archived filter', () => {
     expect(where.status).toEqual({ not: 'Archived' });
   });
 
+  it('searches the description and a whole tag as well as the title and name', async () => {
+    await getPaginatedCosmeticShopItems({ name: ' Halloween ', page: 1, limit: 60 });
+    expect(capturedWhere().OR).toEqual(
+      expect.arrayContaining([
+        { description: { contains: 'Halloween', mode: 'insensitive' } },
+        { eventTags: { has: 'halloween' } },
+      ])
+    );
+  });
+
   it('leaves out mystery box listings, which would read as packs here', async () => {
     await getPaginatedCosmeticShopItems({ page: 1, limit: 60 });
     expect(capturedWhere().itemDefinitionId).toBeNull();

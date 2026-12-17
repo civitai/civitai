@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { box, LOADABLE_IMAGE_DATA_URI, renderAtViewport } from '../../../../test/geometry-setup';
 import { SidebarBackgroundPreview } from '~/components/Profile/SidebarBackgroundPreview';
@@ -28,6 +28,29 @@ describe('SidebarBackgroundPreview', () => {
   test('the guide can be switched off to see the art alone', async () => {
     await renderAtViewport(<SidebarBackgroundPreview data={data} />, DESKTOP);
     await userEvent.click(page.getByText('Show profile picture size'));
+    await expect.element(page.getByTestId('sidebar-avatar-guide')).not.toBeInTheDocument();
+  });
+
+  test("with `outlines`, the caller's toggle draws the art box and picture outlines instead", async () => {
+    await renderAtViewport(<SidebarBackgroundPreview data={data} outlines />, DESKTOP);
+    const art = page.getByTestId('sidebar-outline-art');
+    await expect.element(art).toBeVisible();
+    await expect.element(page.getByText('Show profile picture size')).not.toBeInTheDocument();
+    await expect.element(page.getByTestId('sidebar-avatar-guide')).not.toBeInTheDocument();
+
+    const artBox = box(art.element());
+    const avatarBox = box(page.getByTestId('sidebar-outline-avatar').element());
+    expect(artBox.width).toBe(sidebarWidth);
+    expect(artBox.height).toBe(sidebarArtHeight);
+    expect(avatarBox.width).toBeCloseTo(sidebarAvatarSize, 0);
+    expect(avatarBox.height).toBeCloseTo(sidebarAvatarSize, 0);
+    expect(avatarBox.top - artBox.top).toBeCloseTo(sidebarAvatarTop, 0);
+  });
+
+  test('`outlines` off draws neither', async () => {
+    await renderAtViewport(<SidebarBackgroundPreview data={data} outlines={false} />, DESKTOP);
+    await vi.waitFor(() => expect(document.querySelector('img')).toBeTruthy());
+    await expect.element(page.getByTestId('sidebar-outline-art')).not.toBeInTheDocument();
     await expect.element(page.getByTestId('sidebar-avatar-guide')).not.toBeInTheDocument();
   });
 });

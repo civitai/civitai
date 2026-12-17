@@ -28,6 +28,7 @@ import {
   paidAccessLiveSql,
 } from '~/server/services/paid-access-sql';
 import { REDIS_KEYS } from '~/server/redis/client';
+import { runHotRead14ForIds } from '~/server/services/hot-reads-14.reads';
 import {
   bustFetchThroughCache,
   createCachedObject,
@@ -818,6 +819,18 @@ export type ModelPaidAccessGate = {
   versionIds: number[];
 };
 
+/** `getModelPaidAccessGates`' read: per model of `modelIds`, its live gates' latest end and versions. */
+export function modelPaidAccessGatesStatement(modelIds: number[]) {
+  return Prisma.sql`
+    SELECT mv."modelId", MAX(pa."endsAt") AS deadline, array_agg(pa."entityId") AS "versionIds"
+    FROM "PaidAccess" pa
+    JOIN "ModelVersion" mv ON mv.id = pa."entityId"
+    WHERE ${paidAccessLiveSql}
+      AND mv."modelId" IN (${Prisma.join(modelIds)})
+    GROUP BY mv."modelId"
+  `;
+}
+
 /**
  * Model-level gate state for the card badge. The feed and the search-index build both call this, so
  * the two surfaces cannot answer the question differently — they each held their own copy of this
@@ -833,16 +846,11 @@ export async function getModelPaidAccessGates(
 ): Promise<Map<number, ModelPaidAccessGate>> {
   if (!modelIds.length) return new Map();
 
-  const rows = await dbRead.$queryRaw<
-    { modelId: number; deadline: Date | null; versionIds: number[] }[]
-  >`
-    SELECT mv."modelId", MAX(pa."endsAt") AS deadline, array_agg(pa."entityId") AS "versionIds"
-    FROM "PaidAccess" pa
-    JOIN "ModelVersion" mv ON mv.id = pa."entityId"
-    WHERE ${paidAccessLiveSql}
-      AND mv."modelId" IN (${Prisma.join(modelIds)})
-    GROUP BY mv."modelId"
-  `;
+  const rows = await runHotRead14ForIds<{
+    modelId: number;
+    deadline: Date | null;
+    versionIds: number[];
+  }>(dbRead, modelIds, modelPaidAccessGatesStatement, 'tag');
 
   // A row reaching here is live by the predicate, so its presence IS the gate. `deadline` stays
   // separate because only a timed window has a clock to show.

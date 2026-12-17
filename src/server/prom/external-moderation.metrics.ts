@@ -301,6 +301,32 @@ export function recordExternalModerationSkipped(source: ExternalModerationSource
   }
 }
 
+export type ExternalModerationRetryReason = 'timeout' | 'server_error';
+
+const retryCounter = registerCounterWithLabels({
+  name: 'external_moderation_retry_total',
+  help:
+    'Count of extModeration.moderatePrompt calls that sent the classifier request a second time, by ' +
+    'source, reason (timeout = the first attempt hit its share of the deadline; server_error = a ' +
+    'provider 5xx) and result (ok | failed). The duration histogram still records the call once, ' +
+    'under its final outcome, so outcome=ok includes calls that were ok only after a retry; this ' +
+    'counter is how to tell them apart.',
+  labelNames: ['source', 'reason', 'result'] as const,
+});
+
+/** Record ONE retried `moderatePrompt` call. Cheap + TOTAL (never throws), same reasoning as above. */
+export function recordExternalModerationRetry(
+  source: ExternalModerationSource,
+  reason: ExternalModerationRetryReason,
+  result: 'ok' | 'failed'
+): void {
+  try {
+    retryCounter.inc({ source: clampExternalModerationSource(source), reason, result });
+  } catch {
+    // Observability must never break the moderation path. Swallow any prom-client error.
+  }
+}
+
 /**
  * How a shadow comparison against a CANDIDATE classifier model settled.
  *
