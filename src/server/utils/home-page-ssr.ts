@@ -14,16 +14,23 @@ import type {
 import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import { HOME_BLOCK_ITEMS_PER_ROW } from '~/shared/constants/home-block.constants';
+import { capPerUser } from '~/shared/utils/cap-per-user';
 import { HomeBlockType } from '~/shared/utils/prisma/enums';
 
 /** A listed home block: what the page reads to place it and to read its content. */
 type ListedHomeBlock = Parameters<typeof firstCardBlockIndex>[0][number] &
   Parameters<typeof homeBlockContentId>[0] & {
-    metadata?: { collection?: { flagRace?: unknown } | null } | null;
+    metadata?: {
+      collection?: { flagRace?: unknown; rows?: number | null; maxPerUser?: number | null } | null;
+    } | null;
   };
 
 /** A collection block's content (`homeBlock.getHomeBlock`): what the first-rows trim reads. */
-type CollectionBlockContent = { collection?: { items: { id: number }[] } | null } | null;
+type CollectionBlockContent = {
+  collection?: {
+    items: { id: number; data?: { user?: { id: number } | null } | null }[];
+  } | null;
+} | null;
 
 /** The page helpers the home page's prefetch uses. */
 export type HomePageSsrHelpers = {
@@ -57,38 +64,65 @@ export type HomePageSsrHelpers = {
 export const HOME_FIRST_BLOCK_SSR_TIMEOUT_MS = 300;
 
 /**
- * How many of the first block's items its server render carries: two rows of cards. A collection
- * block renders `rows` rows of `HOME_BLOCK_ITEMS_PER_ROW` cards and no more (2 rows by default, so
- * 14), picked from a fetched pool of up to 100 that the page would otherwise carry whole (~2.7 KB
- * an item). The block's hidden-preference filter and per-creator cap keep the order they are given,
- * so what it renders from these items is the front of what it renders from the whole block: cards
- * they take out, and the rows of a taller block, fill in after the shown cards once the browser has
- * the whole block, and no shown card moves.
+ * The rows of a collection block its server render must fill: the block renders `rows` rows of
+ * `HOME_BLOCK_ITEMS_PER_ROW` cards and no more (2 rows by default), capped at `maxPerUser` cards
+ * per creator. Read from the listed block, the `metadata` its component is given.
  */
-export const HOME_FIRST_BLOCK_SSR_ITEMS = 2 * HOME_BLOCK_ITEMS_PER_ROW;
+type CollectionBlockLayout = { rows?: number | null; maxPerUser?: number | null };
 
 /**
- * The first `limit` items of a collection block in the order the browser shows them for this page's
- * seed (`useHomeBlockShuffle(items, dedupeOrder(blockIndex))`), kept in the order they were fetched.
- * `seededShuffle` orders a subset as it orders the whole list, so these items render first, in the
- * same places, whether the browser has only them or the whole block.
+ * How many items, from the front of the block's shuffled order, fill its rows: `rows * 7`, or with
+ * `maxPerUser`, the shortest front from which the same per-creator cap (`capPerUser`) yields
+ * `rows * 7` cards. Plus one row, for the cards the viewer's hidden preferences take out, which the
+ * server does not apply here. Of a fetched pool of up to 100 that the page would otherwise carry
+ * whole (~2.7 KB an item), a default 2-row block carries 21.
+ */
+export function firstRowsLimit(
+  shuffledItems: readonly { data?: { user?: { id: number } | null } | null }[],
+  { rows, maxPerUser }: CollectionBlockLayout
+) {
+  const shown = (rows ?? 2) * HOME_BLOCK_ITEMS_PER_ROW;
+  let front = Math.min(shown, shuffledItems.length);
+  if (maxPerUser) {
+    const cards = shuffledItems.map((item) => item.data ?? {});
+    while (
+      front < shuffledItems.length &&
+      capPerUser(cards.slice(0, front), shown, maxPerUser).length < shown
+    )
+      front++;
+  }
+  return front + HOME_BLOCK_ITEMS_PER_ROW;
+}
+
+/**
+ * The first items of a collection block (`firstRowsLimit`) in the order the browser shows them for
+ * this page's seed (`useHomeBlockShuffle(items, dedupeOrder(blockIndex))`), kept in the order they
+ * were fetched; the same object when that is all of them. `seededShuffle` orders a subset as it
+ * orders the whole list, and the block's hidden-preference filter and per-creator cap keep the order
+ * they are given, so the cards it renders from these items are the front of the cards it renders
+ * from the whole block: once the browser has the whole block, more cards fill in after them and no
+ * shown card moves. Its dedupe against the blocks above it can move an item back; it moves nothing
+ * here only because the first block of cards has no block of cards above it.
+ *
+ * Accepted: the server reads the block's shared cache entry and the browser's refetch goes through a
+ * 60-second edge cache, so right after the collection changes the two can be different answers and
+ * the shown cards can change once when the whole block lands.
  */
 export function firstRowsOfCollectionBlock<T extends CollectionBlockContent>(
   content: T,
   {
     pageSeed,
     blockIndex,
-    limit = HOME_FIRST_BLOCK_SSR_ITEMS,
-  }: {
-    pageSeed: number;
-    blockIndex: number;
-    limit?: number;
-  }
+    layout = {},
+  }: { pageSeed: number; blockIndex: number; layout?: CollectionBlockLayout }
 ): T {
   const items = content?.collection?.items;
-  if (!content?.collection || !items || items.length <= limit) return content;
+  if (!content?.collection || !items) return content;
   const seed = homeBlockShuffleSeed(pageSeed, dedupeOrder(blockIndex));
-  const first = new Set(seededShuffle(items, seed).slice(0, limit));
+  const shuffled = seededShuffle(items, seed);
+  const limit = firstRowsLimit(shuffled, layout);
+  if (items.length <= limit) return content;
+  const first = new Set(shuffled.slice(0, limit));
   return {
     ...content,
     collection: { ...content.collection, items: items.filter((item) => first.has(item)) },
@@ -147,10 +181,11 @@ export async function resolveHomePageProps(
 
 /**
  * Puts the first rows of a collection block (`firstRowsOfCollectionBlock`) in the page's state, under
- * the key the block's component reads, marked invalidated: the browser hydrates them, renders them,
- * and fetches the whole block on mount (every query is `staleTime: Infinity`, so without the mark it
- * would take the trimmed answer for the whole one and never ask). The whole answer never enters the
- * page's state. A late answer leaves nothing behind: the block is then the client's, as before.
+ * the key the block's component reads, marked invalidated unless they are the whole block: the
+ * browser hydrates them, renders them, and fetches the whole block on mount (every query is
+ * `staleTime: Infinity`, so without the mark it would take the trimmed answer for the whole one and
+ * never ask). The whole answer never enters the page's state unless it is no bigger than its first
+ * rows. A late answer leaves nothing behind: the block is then the client's, as before.
  */
 async function prefetchFirstRowsOfCollectionBlock(
   ssg: HomePageSsrHelpers,
@@ -159,12 +194,13 @@ async function prefetchFirstRowsOfCollectionBlock(
 ) {
   const input = homeBlockContentInput(block);
   const { queryKey } = ssg.homeBlock.getHomeBlock.queryOptions(input);
+  const layout = block.metadata?.collection ?? {};
   const trimmed = ssg.homeBlock.getHomeBlock.fetch(input).then((content) => {
+    const firstRows = firstRowsOfCollectionBlock(content, { pageSeed, blockIndex, layout });
+    // Nothing trimmed: the whole answer is already cached, and is the whole block.
+    if (firstRows === content) return true;
     // In one synchronous step, so the page's state never holds the trimmed answer unmarked.
-    ssg.queryClient.setQueryData(
-      queryKey,
-      firstRowsOfCollectionBlock(content, { pageSeed, blockIndex })
-    );
+    ssg.queryClient.setQueryData(queryKey, firstRows);
     void ssg.queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
     return true;
   });

@@ -13,6 +13,7 @@ import {
   HOME_FIRST_BLOCK_SSR_TIMEOUT_MS,
   prefetchHomePageForSsr,
 } from '~/server/utils/home-page-ssr';
+import { capPerUser } from '~/shared/utils/cap-per-user';
 import { HomeBlockType } from '~/shared/utils/prisma/enums';
 
 /**
@@ -283,11 +284,14 @@ describe("the first block's first rows (homeFirstBlockSsr)", () => {
   }));
   const CONTENT = { id: 14, collection: { id: 9, name: 'Featured Images', items: ITEMS } };
   const BLOCK_KEY = ['homeBlock.getHomeBlock', { id: 14 }];
-  // Literal: two rows of seven cards.
-  const FIRST_ROWS = 14;
+  // Literal: two rows of seven cards, and a row of margin for the viewer's hidden preferences.
+  const FIRST_ROWS = 21;
 
-  async function serverRender(content: () => Promise<unknown> = async () => CONTENT) {
-    const { ssg, queryClient } = recordingHelpers([TREE_FARM, COLLECTION], content);
+  async function serverRender(
+    content: () => Promise<unknown> = async () => CONTENT,
+    block: unknown = COLLECTION
+  ) {
+    const { ssg, queryClient } = recordingHelpers([TREE_FARM, block], content);
     await prefetchHomePageForSsr(ssg, FIRST_BLOCK, skipHiddenPreferences);
     // What the page hands the browser (`dehydrateSsgState` keeps the finished queries).
     return dehydrate(queryClient, {
@@ -314,7 +318,7 @@ describe("the first block's first rows (homeFirstBlockSsr)", () => {
     return order;
   }
 
-  it('puts only the first two rows of a 100-item block in the page', async () => {
+  it('puts only the first two rows (and a row of margin) of a 100-item block in the page', async () => {
     const state = await serverRender();
 
     const items = itemsIn(state);
@@ -331,6 +335,49 @@ describe("the first block's first rows (homeFirstBlockSsr)", () => {
     const first = browserOrder(itemsIn(state));
     expect(first).toHaveLength(FIRST_ROWS);
     expect(first).toEqual(browserOrder(ITEMS).slice(0, FIRST_ROWS));
+  });
+
+  it("carries a taller block's every row, and the row of margin", async () => {
+    const state = await serverRender(async () => CONTENT, {
+      ...COLLECTION,
+      metadata: { collection: { id: 9, rows: 3 } },
+    });
+
+    // Literal: three rows of seven, and one more.
+    expect(itemsIn(state)).toHaveLength(28);
+  });
+
+  it("carries enough of a maxPerUser block for the per-creator cap to fill the block's rows", async () => {
+    // 60 items from three creators first, then 40 creators with one each: under a cap of one
+    // card per creator, the front of the shuffled order runs out of creators long before 14.
+    const items = ITEMS.map((item, i) => ({
+      ...item,
+      data: { ...item.data, user: { id: i < 60 ? 501 + (i % 3) : 601 + i } },
+    }));
+    const content = { ...CONTENT, collection: { ...CONTENT.collection, items } };
+    const state = await serverRender(async () => content, {
+      ...COLLECTION,
+      metadata: { collection: { id: 9, rows: 2, maxPerUser: 1 } },
+    });
+
+    // What the block renders: its browser order, capped at one card per creator, two rows.
+    const rendered = (list: typeof items) => {
+      const byId = new Map(list.map((item) => [item.id, item]));
+      const ordered = browserOrder(list).map((id) => byId.get(id)!.data);
+      return capPerUser(ordered, 14, 1).map((data) => data.id);
+    };
+    const carried = itemsIn(state) as typeof items;
+    expect(carried.length).toBeLessThan(items.length);
+    expect(rendered(carried)).toHaveLength(14);
+    expect(rendered(carried)).toEqual(rendered(items));
+  });
+
+  it('puts a block that fits whole in the page as fetched, not marked for a refetch', async () => {
+    const small = { ...CONTENT, collection: { ...CONTENT.collection, items: ITEMS.slice(0, 10) } };
+    const state = await serverRender(async () => small);
+
+    expect(itemsIn(state)).toHaveLength(10);
+    expect(blockIn(state)?.state.isInvalidated).toBe(false);
   });
 
   it('has the browser fetch the whole block on mount, though every query is fresh forever', async () => {

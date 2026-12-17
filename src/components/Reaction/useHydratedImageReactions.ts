@@ -106,7 +106,8 @@ export function mergeUserImageReactions<T extends HydratableImage>(
  * home page is 9 — a FeaturedCollections block renders one section per pick and its `renderCount`
  * is 5, and one of the three Feed blocks carries models and asks nothing. Each is an Index Only
  * Scan on `ImageReaction_imageId_userId_reaction_key`, 0.4–1.2 ms over a block's whole pre-cap
- * pool; ~4.6 ms of replica time for the page. These queries deliberately do NOT set `skipBatch`,
+ * pool (the collection block now asks about its shown cards only, see CollectionHomeBlock); ~4.6 ms
+ * of replica time for the page, measured before that. These queries deliberately do NOT set `skipBatch`,
  * so they collapse into one request when tRPC batching ramps.
  *
  * `useEngagedModelMembership` solves the same problem class — per-viewer state keyed by entity
