@@ -46,10 +46,12 @@ const WORKFLOW_DIR = path.resolve(HERE, '../../.github/workflows');
 
 type Job = {
   if?: string;
+  name?: string;
   'runs-on'?: unknown;
   permissions?: unknown;
   services?: Record<string, Service>;
   env?: Record<string, string>;
+  steps?: unknown[];
 };
 type Workflow = {
   on?:
@@ -163,6 +165,84 @@ const credentialsOn = (cond: string) =>
 // (a fork PR, a bot) gets no credentials and Docker Hub's copy, so a fork's token never meets the
 // private package. Hosted runners pull the mirror too: Docker Hub rate-limits their anonymous pulls
 // as well (every hosted run 429'd from 2026-12-16 20:36Z while CIVITAI_DC_OFF was on).
+//
+// Or, the job-gated shape: the job's own `if` is `<event gate> && (MIRROR_TRUST)`, the credentials
+// are the job's actor and token outright, and the image is the ghcr mirror outright. Nothing but the
+// `if` reads PR context, so main-branch-ci-coverage's seam guard (which exempts `if`) has nothing to
+// object to. Such a job has a `<id>-public` twin for every other run (see twinViolations).
+const TOKEN_LOGIN = { username: '${{ github.actor }}', password: '${{ github.token }}' };
+const TRUSTED_IF = ` && (${MIRROR_TRUST})`;
+const UNTRUSTED_IF = ` && !(${MIRROR_TRUST})`;
+const GHCR_PINNED = /^ghcr\.io\/civitai\/[\w.-]+:[\w.-]+@sha256:[0-9a-f]{64}$/;
+// An `||` outside parentheses and quotes: `x || y && (TRUST)` would admit x without TRUST.
+const hasTopLevelOr = (s: string) => {
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "'") i = s.indexOf("'", i + 1);
+    else if (c === '(') depth++;
+    else if (c === ')') depth--;
+    else if (depth === 0 && s.startsWith('||', i)) return true;
+  }
+  return false;
+};
+const trustGated = (job: Job) => {
+  const cond = String(job.if ?? '');
+  return (
+    cond.endsWith(TRUSTED_IF) &&
+    !cond.includes('${{') &&
+    !hasTopLevelOr(cond.slice(0, -TRUSTED_IF.length))
+  );
+};
+const PR_CONTEXT = /github\.event\.pull_request|github\.base_ref|github\.head_ref/;
+
+// The twin of a job-gated job: the same job for every run its trust clause leaves out. Its `if` is
+// the same event gate && !(MIRROR_TRUST), so exactly one of the two runs whenever the gate passes; it
+// pulls Docker Hub's copy of the same digest with no login and no packages: read; everything else is
+// identical. Neither job reads PR context outside its `if`: their `if` names
+// `github.event_name == 'pull_request'`, so main-branch-ci-coverage's seam guard counts them as
+// unreachable on push and never scans them. This check is what scans them.
+function twinViolations(job: Job, twin: Job | undefined): string[] {
+  if (!twin) return ['no -public twin'];
+  const found: string[] = [];
+  const cond = String(job.if ?? '');
+  if (twin.if !== cond.slice(0, -TRUSTED_IF.length) + UNTRUSTED_IF)
+    found.push("twin's if is not the same gate && !(trust)");
+  if (/packages|write/.test(JSON.stringify(twin.permissions ?? {})))
+    found.push('twin has packages or write permission');
+  const { if: _ti, ...twinBody } = twin;
+  if (/ghcr\.io|github\.token|secrets\./.test(JSON.stringify(twinBody)))
+    found.push('twin names ghcr.io, a token or a secret');
+  const { if: _ji, ...jobBody } = job;
+  if (PR_CONTEXT.test(JSON.stringify(jobBody))) found.push('job reads PR context outside its if');
+  if (PR_CONTEXT.test(JSON.stringify(twinBody))) found.push('twin reads PR context outside its if');
+  for (const [name, svc] of Object.entries(job.services ?? {})) {
+    const other = twin.services?.[name];
+    if (!other) {
+      found.push(`${name}: missing from the twin`);
+      continue;
+    }
+    if (other.credentials !== undefined) found.push(`${name}: twin logs in`);
+    const digest = /@(sha256:[0-9a-f]{64})$/.exec(String(svc.image))?.[1];
+    const hub = /^(?!ghcr\.io\/)[\w./-]+:[\w.-]+@(sha256:[0-9a-f]{64})$/.exec(String(other.image));
+    if (!hub || hub[1] !== digest)
+      found.push(`${name}: twin image not Docker Hub at the same digest`);
+    const rest = (s: Service) => {
+      const { image: _i, credentials: _c, ...r } = s;
+      return JSON.stringify(r);
+    };
+    if (rest(svc) !== rest(other))
+      found.push(`${name}: twin service differs beyond image and login`);
+  }
+  const body = (j: Job) => {
+    const { if: _i, name: _n, permissions: _p, services, ...r } = j;
+    return JSON.stringify({ ...r, services: Object.keys(services ?? {}) });
+  };
+  if (body(job) !== body(twin))
+    found.push('twin differs from the job beyond if, name, permissions and services');
+  return found;
+}
+
 function serviceViolations(job: Job, scrubbed: Job = structuredClone(job)): string[] {
   const cond = MIRROR_TRUST;
   const found: string[] = [];
@@ -170,6 +250,20 @@ function serviceViolations(job: Job, scrubbed: Job = structuredClone(job)): stri
     if (svc.credentials === undefined) continue;
     if ((job.permissions as Record<string, string> | undefined)?.packages !== 'read')
       found.push(`${name}: credentials without packages: read`);
+    // The job-gated shape: a mapping of the job's own token, behind a job `if` that admits only
+    // trusted runs, and the ghcr mirror outright.
+    if (typeof svc.credentials === 'object' && svc.credentials !== null) {
+      if (JSON.stringify(svc.credentials) !== JSON.stringify(TOKEN_LOGIN)) {
+        found.push(`${name}: credentials are not exactly the job's own actor and token`);
+        continue;
+      }
+      if (!trustGated(job))
+        found.push(`${name}: logs in outright, but the job's if does not admit only trusted runs`);
+      if (!GHCR_PINNED.test(String(svc.image)))
+        found.push(`${name}: image not the ghcr mirror pinned by digest`);
+      delete svc.credentials;
+      continue;
+    }
     if (svc.credentials !== credentialsOn(cond)) {
       found.push(`${name}: credentials do not switch as a whole on the trust condition`);
       continue;
@@ -277,12 +371,100 @@ describe('self-hosted runner gate', () => {
         'lint.yml → related-tests',
         'apps.yml → apps',
         'trpc-server-parity.yml → parity',
+        'feed-go.yml → test',
+        'content-policy-go.yml → test',
+        'app-index-go.yml → test',
       ])
     );
   });
 
   it.each(credentialedJobs)('$file → $name logs in only in the trusted shape', ({ job }) => {
     expect(serviceViolations(job)).toEqual([]);
+  });
+
+  const gatedJobs = workflows.flatMap(({ file, doc }) =>
+    Object.entries(doc.jobs ?? {})
+      .filter(([, job]) =>
+        Object.values(job.services ?? {}).some(
+          (s) => typeof s.credentials === 'object' && s.credentials !== null
+        )
+      )
+      .map(([name, job]) => ({ file, name, job, twin: doc.jobs?.[`${name}-public`] }))
+  );
+
+  it('splits the Go test jobs into a trusted job and a public twin', () => {
+    expect(gatedJobs.map((j) => `${j.file} → ${j.name}`).sort()).toEqual([
+      'app-index-go.yml → test',
+      'content-policy-go.yml → test',
+      'feed-go.yml → test',
+    ]);
+  });
+
+  it.each(gatedJobs)('$file → $name has a public twin that differs only where it must', (g) => {
+    expect(twinViolations(g.job, g.twin)).toEqual([]);
+  });
+
+  // Each mutant is one way a future edit could hand the token or the private image to an untrusted
+  // run, run both jobs or neither, or let the twin drift from the job it stands in for.
+  const feed = gatedJobs.find((g) => g.file === 'feed-go.yml')!;
+  const pg = (j: Job) => j.services!.postgres;
+  const gatedMutants: Array<[string, (job: Job, twin: Job) => void]> = [
+    ['a job if without the trust clause', (j) => (j.if = j.if!.slice(0, -TRUSTED_IF.length))],
+    [
+      'a trust clause that drops the fork check',
+      (j) =>
+        (j.if = j.if!.replace(
+          'github.event.pull_request.head.repo.full_name == github.repository && ',
+          ''
+        )),
+    ],
+    ['an event gate that ORs past the trust clause', (j) => (j.if = `true || ${j.if}`)],
+    ['the job if as an expression', (j) => (j.if = `\${{ ${j.if} }}`)],
+    [
+      'secrets.GITHUB_TOKEN in place of github.token',
+      (j) => (pg(j).credentials = { ...TOKEN_LOGIN, password: '${{ secrets.GITHUB_TOKEN }}' }),
+    ],
+    [
+      'a ghcr image pinned by tag only',
+      (j) => (pg(j).image = String(pg(j).image).replace(/@sha256:[0-9a-f]{64}$/, '')),
+    ],
+    ['no packages: read', (j) => (j.permissions = { contents: 'read' })],
+    ['no twin', (_j, t) => Object.keys(t).forEach((k) => delete (t as Record<string, unknown>)[k])],
+    ['a twin that runs on trusted runs too', (j, t) => (t.if = j.if)],
+    ['a twin gated on the event alone', (j, t) => (t.if = j.if!.slice(0, -TRUSTED_IF.length))],
+    [
+      'a twin with packages: read',
+      (_j, t) => (t.permissions = { contents: 'read', packages: 'read' }),
+    ],
+    ['a twin that logs in', (_j, t) => (pg(t).credentials = { ...TOKEN_LOGIN })],
+    ['a twin that pulls the ghcr image', (j, t) => (pg(t).image = pg(j).image)],
+    [
+      'a twin on another digest',
+      (_j, t) => (pg(t).image = String(pg(t).image).replace(/[0-9a-f]{64}$/, '0'.repeat(64))),
+    ],
+    ['a twin missing a step', (_j, t) => (t.steps = t.steps!.slice(1))],
+    [
+      'a step that reads PR context',
+      (j) => (j.steps = [...j.steps!, { run: 'echo ${{ github.event.pull_request.number }}' }]),
+    ],
+    // The same step on both: the twins still match, so only the PR-context scan can catch it.
+    [
+      'a step that reads PR context, on both job and twin',
+      (j, t) => {
+        const step = { run: 'echo ${{ github.event.pull_request.number }}' };
+        j.steps = [...j.steps!, step];
+        t.steps = [...t.steps!, { ...step }];
+      },
+    ],
+  ];
+
+  it.each(gatedMutants)('rejects a job-gated pair with %s', (_label, mutate) => {
+    const job = structuredClone(feed.job);
+    const twin = structuredClone(feed.twin!);
+    mutate(job, twin);
+    expect(JSON.stringify([job, twin])).not.toBe(JSON.stringify([feed.job, feed.twin]));
+    const realTwin = Object.keys(twin).length ? twin : undefined;
+    expect([...serviceViolations(job), ...twinViolations(job, realTwin)]).not.toEqual([]);
   });
 
   const unit = selfHostedJobs.find((j) => j.file === 'lint.yml' && j.name === 'unit');
@@ -306,6 +488,8 @@ describe('self-hosted runner gate', () => {
     expect(bare).toEqual([]);
   });
 
+  // A job-gated job has no untrusted branch: its job `if` admits only trusted runs, and its twin
+  // (checked by twinViolations) is what untrusted runs get.
   it('names no ghcr.io image on the untrusted branch of any service', () => {
     const hostedBranch = (image: unknown) =>
       /\|\| '([^']+)' \}\}$/.exec(String(image))?.[1] ?? String(image);
@@ -313,6 +497,7 @@ describe('self-hosted runner gate', () => {
       .flatMap(({ file, doc }) =>
         Object.entries(doc.jobs ?? {}).map(([name, job]) => ({ file, name, job }))
       )
+      .filter(({ job }) => !gatedJobs.some((g) => g.job === job))
       .flatMap(({ file, name, job }) =>
         Object.entries((job as Job).services ?? {})
           .filter(([, s]) => hostedBranch(s.image).startsWith('ghcr.io/'))
@@ -590,10 +775,24 @@ describe('self-hosted runner gate', () => {
       expect(onDc).toBe(expected === SELF_HOSTED);
       const trusted = evaluate(unitRunsOn, { ...ctx, vars: {}, inputs: {} }) === SELF_HOSTED;
       if (onDc) expect(trusted).toBe(true);
+      // Two shapes: services whose image and credentials switch on trust (evaluated here), and
+      // job-gated pairs, where the job `if` decides which of the two jobs runs (evaluated below).
+      // Together they cover every credentialed service; the floors below are a positive control.
       const services = credentialedJobs.flatMap(({ job }) =>
-        Object.values(job.services ?? {}).filter((s) => s.credentials)
+        Object.values(job.services ?? {}).filter((s) => typeof s.credentials === 'string')
       );
       expect(services.length).toBeGreaterThanOrEqual(7);
+      expect(gatedJobs.length).toBeGreaterThanOrEqual(3);
+      expect(
+        services.length +
+          gatedJobs.flatMap(({ job }) =>
+            Object.values(job.services ?? {}).filter((s) => s.credentials)
+          ).length
+      ).toBeGreaterThanOrEqual(10);
+      for (const { job, twin } of gatedJobs) {
+        expect(Boolean(evaluate(job.if!, ctx))).toBe(trusted);
+        expect(Boolean(evaluate(twin!.if!, ctx))).toBe(!trusted);
+      }
       for (const svc of services) {
         expect(String(evaluate(String(svc.image), ctx)).startsWith('ghcr.io/civitai/')).toBe(
           trusted
@@ -614,6 +813,37 @@ describe('self-hosted runner gate', () => {
       }
     }
   );
+
+  // The event gate still decides first: a draft without full-ci, or a batch dispatch, runs neither
+  // job of a pair; a draft labelled full-ci runs exactly the one its trust allows.
+  const draft = (labels: string[]) => {
+    const github = pr(repo);
+    return {
+      ...github,
+      event: {
+        pull_request: {
+          ...github.event.pull_request,
+          draft: true,
+          labels: labels.map((name) => ({ name })),
+        },
+      },
+    };
+  };
+  it.each([
+    ['a draft pull_request', draft([]), {}, 0],
+    ['a draft pull_request labelled full-ci', draft(['full-ci']), {}, 1],
+    [
+      'a batch dispatch',
+      { repository: repo, event_name: 'workflow_dispatch', actor: 'someone', event: {} },
+      { batch: 'true' },
+      0,
+    ],
+  ] as const)('job-gated pairs: %s runs %i of the two jobs', (_label, github, inputs, n) => {
+    for (const { job, twin } of gatedJobs) {
+      const ctx = { github, vars: {}, inputs: { ...inputs } };
+      expect([job.if!, twin!.if!].filter((c) => Boolean(evaluate(c, ctx)))).toHaveLength(n);
+    }
+  });
 
   // BURST: `max-parallel` on the dispatched shard matrices, evaluated (not just read): the bot's
   // batch dispatch on `main` runs every shard at once (its wall time is the batch contract), every
