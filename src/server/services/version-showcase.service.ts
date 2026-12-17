@@ -211,8 +211,8 @@ export function galleryRulesOf({
  * SFW-only model.
  *
  * Judged per image. The same hidden lists are also read by galleryPromotionRefusal (any hidden image
- * refuses the post), notifyNewlyPinnedPosts (notifies if any image is visible) and feed-go's gallery
- * page (gallery.go). A change to what counts as hidden likely belongs in each.
+ * refuses the post), notifyNewlyPinnedPosts (notifies if any image is visible) and feed-go's
+ * GallerySettings (gallery.go). A change to what counts as hidden likely belongs in each.
  */
 export function passesGalleryRules(
   gallery: GallerySettings | undefined,

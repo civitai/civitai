@@ -37,7 +37,7 @@ export function newlyPinnedPosts(prev: PinnedPosts, next: PinnedPosts) {
  *
  * A post is notified if any of its images is visible. The same hidden lists are also read by
  * passesGalleryRules (per image), galleryPromotionRefusal (any hidden image refuses the post) and
- * feed-go's gallery page (gallery.go).
+ * feed-go's GallerySettings (gallery.go).
  */
 export async function notifyNewlyPinnedPosts({
   model,

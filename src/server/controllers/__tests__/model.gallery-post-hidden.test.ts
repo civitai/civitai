@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { REDIS_KEYS } from '~/server/redis/client';
@@ -203,11 +203,17 @@ describe('3D model gallery: hidden posts', () => {
     const OTHER_POST = 8;
     const concurrentSave = (beforeLock: object, underLock: object) => {
       let locked = false;
-      dbMock.dbWrite.$queryRaw.mockImplementationOnce((async (strings: unknown) => {
+      const { $queryRaw, model3D } = dbMock.dbWrite;
+      const previous = [$queryRaw, model3D.findUnique].map((mock) => mock.getMockImplementation());
+      onTestFinished(() => {
+        $queryRaw.mockImplementation(previous[0] as never);
+        model3D.findUnique.mockImplementation(previous[1] as never);
+      });
+      $queryRaw.mockImplementation((async (strings: unknown) => {
         if (/FOR NO KEY UPDATE/.test(sqlOf(strings))) locked = true;
         return [];
       }) as never);
-      dbMock.dbWrite.model3D.findUnique.mockImplementationOnce((async () => ({
+      model3D.findUnique.mockImplementation((async () => ({
         id: MODEL,
         userId: OWNER,
         gallerySettings: locked ? underLock : beforeLock,

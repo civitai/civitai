@@ -151,7 +151,7 @@ export type GalleryPromotionRefusal = 'noImages' | 'unrated' | 'aboveMaxLevel' |
  *
  * Any hidden image refuses the whole post. The same hidden lists are also read by
  * passesGalleryRules (per image), notifyNewlyPinnedPosts (notifies if any image is visible) and
- * feed-go's gallery page (gallery.go). A change to what counts as hidden likely belongs in each.
+ * feed-go's GallerySettings (gallery.go). A change to what counts as hidden likely belongs in each.
  */
 export function galleryPromotionRefusal({
   placerId,

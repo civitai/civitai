@@ -189,7 +189,7 @@ func (s *GallerySettings) PinnedFor(versionID int) []int {
 // HiddenFor returns the image ids a version hides from its gallery (`hiddenImages[modelVersionId] ??
 // []`): none without settings or a version.
 //
-// The gallery page drops hidden images one at a time. The same hidden lists are also read in Node by
+// Here the hidden lists feed the owner's hidden view (posts.go). The same lists are read in Node by
 // passesGalleryRules (version-showcase.service.ts, per image), galleryPromotionRefusal
 // (shared/utils/promotion.ts, any hidden image refuses the post) and notifyNewlyPinnedPosts
 // (model-gallery-pin-notify.service.ts, notifies if any image is visible). A change to what counts as
