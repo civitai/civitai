@@ -216,6 +216,9 @@ function defaultTurboLora(baseModel: string, model: unknown): ResourceData | und
   return own ? loraValue(own.id, own.strength) : catalogueTurboLora(baseModel, model);
 }
 
+const turboLoraInput = resourceInputSchema.optional();
+const turboLoraOutput = resourceSchema.optional();
+
 /**
  * The last turbo LoRA used with this checkpoint, so switching Turbo on adds it again. Kept under the
  * previous release's `turboLora` key and scope, so a pick survives the deploy and a rollback. Never
@@ -224,8 +227,8 @@ function defaultTurboLora(baseModel: string, model: unknown): ResourceData | und
 const turboLoraDef = ({ _ext }: { _ext: ResourceBlockNeeds }) =>
   samplingModesFor(_ext.baseModel, _ext.model).some((m) => m.mode === 'turbo')
     ? {
-        input: resourceInputSchema.optional(),
-        output: resourceSchema.optional(),
+        input: turboLoraInput,
+        output: turboLoraOutput,
         default: defaultTurboLora(_ext.baseModel, _ext.model),
         toOutput: () => undefined,
         scope: perModelScope({ model: _ext.model }),
