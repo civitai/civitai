@@ -270,7 +270,9 @@ describe('updateImageNsfwLevel → version showcase cache', () => {
 
 // A song's level includes its own cover's (docs/features/music.md "A song's rating").
 describe('updateImageNsfwLevel → the song a cover belongs to', () => {
-  const rerate = vi.fn<(songId: number) => Promise<void>>(async () => undefined);
+  const rerate = vi.fn<(songId: number, options?: { lower?: boolean }) => Promise<void>>(
+    async () => undefined
+  );
   const SONG = 7302;
 
   beforeEach(async () => {
@@ -279,10 +281,11 @@ describe('updateImageNsfwLevel → the song a cover belongs to', () => {
     dbMock.dbWrite.track.findUnique.mockResolvedValue({ imageId: SONG } as never);
   });
 
+  // A moderator's rating can bring the song down with its cover; a Knights vote only raises it.
   it.each([
-    ['a moderator', undefined],
-    ['a Knights consensus', 'setNsfwLevelKono'],
-  ])('re-rates the song when %s rates its own cover', async (_, activity) => {
+    ['a moderator', undefined, [SONG, { lower: true }]],
+    ['a Knights consensus', 'setNsfwLevelKono', [SONG]],
+  ])('re-rates the song when %s rates its own cover', async (_, activity, args) => {
     await updateImageNsfwLevel({
       csamReview: true,
       id: IMAGE_ID,
@@ -296,7 +299,19 @@ describe('updateImageNsfwLevel → the song a cover belongs to', () => {
       expect.objectContaining({ where: { coverImageId: IMAGE_ID } })
     );
     expect(rerate).toHaveBeenCalledTimes(1);
-    expect(rerate).toHaveBeenCalledWith(SONG);
+    expect(rerate).toHaveBeenCalledWith(...args);
+  });
+
+  it('re-rates the song only upward when a moderator blocks its cover', async () => {
+    await updateImageNsfwLevel({
+      csamReview: true,
+      id: IMAGE_ID,
+      nsfwLevel: NsfwLevel.Blocked,
+      userId: MOD,
+      isModerator: true,
+    } as never);
+
+    expect(rerate).toHaveBeenCalledExactlyOnceWith(SONG);
   });
 
   it('leaves songs alone for an image in a post, which is no song cover', async () => {

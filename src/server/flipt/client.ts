@@ -186,6 +186,16 @@ export enum FLIPT_FEATURE_FLAGS {
   // environment must set a non-zero value before flipping. Failures surface as pg errors, not
   // Prisma P2024/P1008.
   KYSELY_HOT_READS_13 = 'kysely-hot-reads-13',
+  // The hot raw reads listed in `~/server/services/hot-reads-14.reads` run through `queryPrismaSql`,
+  // as KYSELY_HOT_READS_13's do. Boolean, evaluated with no entity id; a missing key reads as off.
+  //
+  // 🔴 ADD THE KEY TO FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC, so the Flipt
+  // client does not log an unknown-key error on every evaluation.
+  //
+  // 🔴 ON MOVES THESE READS OFF PRISMA'S POOLS ONTO `pgDbRead` (kyselyRead), or `pgDbWrite`
+  // (kyselyWrite) where the Prisma read used dbWrite (the two entity cache fills always do, and the
+  // content counts do on a refresh). The same acquire-wait note as KYSELY_HOT_READS_13 applies.
+  KYSELY_HOT_READS_14 = 'kysely-hot-reads-14',
   // ON skips `getImagesForModelVersionCache`'s per-entry tag lookup, which is keyed by model
   // version ids as if they were image ids (so a hit attaches an unrelated image's tags) and whose
   // result no consumer reads. Evaluated without a user id on every call.
@@ -512,6 +522,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // parse. Evaluated per request (user id, or one of a fixed set of anonymous buckets) so a
   // percentage rollout splits traffic.
   SSR_SKIP_TRPCSTATE_REPARSE = 'ssr-skip-trpcstate-reparse',
+  // Kill switch for the same-URL reload-loop guard (`~/server/utils/ssr-loop-guard.server`), which
+  // answers 429 to a viewer re-rendering one page faster than a person can. 🔴 NOT default-off: an
+  // unreadable flag (no client yet, an evaluation error, a missing key) counts as ON, so the guard
+  // runs before the key exists. Global boolean, evaluated with no entity or context, read at most
+  // once per 5s per process. Set it to `enabled: false` to turn the guard off without a deploy.
+  SSR_SAME_URL_LOOP_GUARD = 'ssr-same-url-loop-guard',
   // Lets `withSpan` (@civitai/telemetry/otel-helpers) run its work without opening a span when the
   // active parent is a local, unsampled span — that span could never be recorded or exported.
   // DEFAULT-OFF: `isFliptSync` returns null for an unknown flag or an uninitialized client, which

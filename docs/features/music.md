@@ -503,7 +503,12 @@ through `rerateSongOfRatedCover`), the owner replaces the cover, or a lyrics or 
 lands. A re-rate
 only raises the level, never lowers it: a level above the inputs may be the owner's own raise, which
 is not locked. So a removed cover or a cleared title leaves the song at its higher level, and the
-owner can dispute it. A collection judge's rating stays a floor, a blocked or undecided song is left
+owner can dispute it. The one exception is a moderator's own rating of the cover (not a Knights
+consensus): the song then follows the cover down as well as up, to the highest of its inputs, a
+collection judge's rating and the owner's own rating (their `ImageRatingRequest`, unless declined).
+That lowering write skips a song withheld from a moderator without the CSAM grant. Moderators set a
+cover's level from the badge at the cover's top left on the song page (`SongCoverLevelBadge`).
+A collection judge's rating stays a floor, a blocked or undecided song is left
 to its scan, and a locked level (a moderator's ruling) is never changed. A re-rate whose write finds
 the level moved since its read reads again, up to three times.
 

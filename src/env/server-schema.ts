@@ -1033,6 +1033,12 @@ export const serverSchema = z
     // ~116-day timeout) re-introduces the unbounded-park failure the deadline exists
     // to prevent. Any out-of-range value falls back to 5000.
     EXTERNAL_MODERATION_TIMEOUT_MS: z.coerce.number().int().min(100).max(60000).catch(5000),
+    // One attempt's share of EXTERNAL_MODERATION_TIMEOUT_MS: an attempt still running at this mark
+    // is resent while the shared deadline has time left. Same clamp as the deadline above.
+    EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS: z.coerce.number().int().min(100).max(60000).catch(2000),
+    // Resends after an attempt times out. 0 = one attempt on the whole deadline (the 5xx resend
+    // is separate and unaffected).
+    EXTERNAL_MODERATION_RETRIES: z.coerce.number().int().min(0).max(2).catch(1),
     // Fail-closed OFF-switches: ON unless `off`/`0`/`false` (see @civitai/shared/env-switch).
     PROMPT_CHECK_FAIL_CLOSED: z.string().optional().transform(isEnvSwitchOn),
     BLOCKS_ENFORCE_GENERATION_STATUS: z.string().optional().transform(isEnvSwitchOn),

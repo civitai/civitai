@@ -59,8 +59,8 @@ const items = async () =>
   ).rows;
 
 describe('toYesNoRows', () => {
-  it('keeps active candidates, sends policy questions to moderators, and counts what it skips', () => {
-    const { rows, skipped } = toYesNoRows(
+  it('keeps active candidates, drops policy questions, and counts what it skips', () => {
+    const { rows, skipped, retire } = toYesNoRows(
       records(
         line({ id: 'a' }),
         line({ id: 'b', kind: 'policy_preference' }),
@@ -72,11 +72,10 @@ describe('toYesNoRows', () => {
         line({ id: 'g', question: '  ' })
       )
     );
-    expect(rows.map((r) => [r.externalId, r.audience])).toEqual([
-      ['a', 'players'],
-      ['b', 'moderators'],
-    ]);
+    expect(rows.map((r) => [r.externalId, r.audience])).toEqual([['a', 'players']]);
+    expect(retire).toEqual(['b', 'c']);
     expect(skipped).toEqual({
+      policy: 1,
       inactive: 1,
       duplicate: 1,
       'bad-image': 1,
@@ -209,7 +208,7 @@ describe('importYesNo', () => {
     });
   });
 
-  it('leaves a tuned axis question alone, writes in batches, and marks policy questions for moderators', async () => {
+  it('leaves a tuned axis question alone, writes in batches, and never imports a policy question', async () => {
     await importYesNo(db, load(line({ id: 'a' })));
     await pg.exec(
       `UPDATE "KnightsQuestion" SET "votesToResolve" = 7 WHERE key = 'knights.yesno.violence'`
@@ -219,12 +218,27 @@ describe('importYesNo', () => {
       load(line({ id: 'a' }), line({ id: 'b' }), line({ id: 'c', kind: 'policy_preference' })),
       { batchSize: 2 }
     );
-    expect(result).toMatchObject({ inserted: 2, unchanged: 1 });
+    expect(result).toMatchObject({ inserted: 1, unchanged: 1 });
     const q = await pg.query<{ votesToResolve: number }>(
       `SELECT "votesToResolve" FROM "KnightsQuestion" WHERE key = 'knights.yesno.violence'`
     );
     expect(q.rows[0].votesToResolve).toBe(7);
-    expect((await items()).map((i) => i.audience)).toEqual(['players', 'players', 'moderators']);
+    expect((await items()).map((i) => i.audience)).toEqual(['players', 'players']);
+  });
+
+  it('retires an open question the file now lists as a policy question', async () => {
+    await importYesNo(db, load(line({ id: 'a' })));
+    await pg.exec(`UPDATE "KnightsQueueItem" SET audience = 'moderators' WHERE "externalId" = 'a'`);
+    const summary = await importYesNoChunk(
+      db,
+      [HEADER, line({ id: 'a', kind: 'policy_preference' })].join('\n'),
+      {
+        dryRun: false,
+      }
+    );
+    expect(summary.skipped).toEqual({ policy: 1 });
+    expect(summary.result).toMatchObject({ inserted: 0, retired: 1 });
+    expect((await items()).map((i) => [i.status, i.reason])).toEqual([['Closed', 'retired']]);
   });
 
   it('lets several questions about one image share an axis, while rating items still get one open item per image', async () => {

@@ -31,19 +31,30 @@ jobs:
             target: ghcr.io/civitai/ci-postgres:18
           - source: docker.io/library/redis:7
             target: ghcr.io/civitai/ci-redis:7
+          # The Go workflows (feed-go, content-policy-go, app-index-go) pin postgres:16 by digest, so
+          # this copies that digest rather than whatever the tag points at today.
+          - source: docker.io/library/postgres:16
+            digest: sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9
+            target: ghcr.io/civitai/ci-postgres:16
     steps:
       - name: Copy by digest
         env:
           SOURCE: ${{ matrix.source }}
           TARGET: ${{ matrix.target }}
+          PINNED: ${{ matrix.digest || '' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
           command -v skopeo >/dev/null || { sudo apt-get update -q && sudo apt-get install -yq skopeo; }
           # Resolve the tag to the digest of its multi-arch index once, then copy that digest,
-          # so the run copies exactly what it logs even if the tag moves mid-run.
-          digest="sha256:$(skopeo inspect --raw "docker://$SOURCE" | sha256sum | cut -d' ' -f1)"
+          # so the run copies exactly what it logs even if the tag moves mid-run. A matrix entry
+          # with `digest` copies that pinned digest instead of resolving the tag.
+          if [ -n "$PINNED" ]; then
+            digest="$PINNED"
+          else
+            digest="sha256:$(skopeo inspect --raw "docker://$SOURCE" | sha256sum | cut -d' ' -f1)"
+          fi
           echo "source: $SOURCE@$digest"
           echo "$GH_TOKEN" | skopeo login ghcr.io -u "$ACTOR" --password-stdin
           skopeo copy --all --preserve-digests --retry-times 3 \

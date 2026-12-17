@@ -357,8 +357,7 @@ type Server struct {
 	// TRPCAnswerMalformed is FEED_GO_TRPC_ANSWER_MALFORMED: on the public tRPC routes, an answer at the
 	// app's status and tRPC code, with this service's own message, to a request the app certainly
 	// refuses (nodeanswer.TRPCMalformed: malformedAnswer's callers). A malformed envelope is answered
-	// 400, as the app answers it, except a primitive `json` (the app's 500, measured). Off, each is its fallback,
-	// handed back as before.
+	// 400, as the app answers it. Off, each is its fallback, handed back as before.
 	TRPCAnswerMalformed bool
 	// TRPCHandBackNestedUndefined is FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED (default off): on every
 	// tRPC route reading an input (parseTRPCInput), a nested superjson `undefined` annotation over a
