@@ -1283,6 +1283,20 @@ describe('runTrainingPurge', () => {
       expect((await row(1)).metadata).toMatchObject({ purgeSkipSharer: 3 });
     });
 
+    it('marks no row of the group when the delete fails', async () => {
+      await dueDataset(1, 20, [2, 3]);
+      await seedRow(2, 20, { type: 'Model', deletedDaysAgo: 40 });
+      await seedRow(3, 20);
+      resolverHas(3, { backend: 'backblaze', bucket: B2(), key: 'ds.zip', otherFileIds: [1, 2] });
+      b2.pinVersions('ds.zip');
+
+      expect((await run()).counts).toMatchObject({ 'marked:version-remains': 1 });
+      expect(await row(2)).toMatchObject({ dataPurged: false });
+      expect((await row(2)).metadata).not.toHaveProperty('purgedWithFile');
+      expect((await row(1)).dataPurged).toBe(false);
+      expect((await row(3)).dataPurged).toBe(false);
+    });
+
     it('purges with a Model file deleted over 30 days ago, which its own pass then drops', async () => {
       await dueDataset(1, 20, [2]);
       await seedRow(2, 20, { type: 'Model', deletedDaysAgo: 40 });
