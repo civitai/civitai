@@ -589,7 +589,7 @@ describe('the batch workflows and lint.yml', () => {
   });
   const LEDGER: Record<string, Record<string, string>> = {
     'moderator-boot.yml': { boot: NOT_PR },
-    'ports.yml': { manifest: DISPATCH, touched: "github.event_name == 'pull_request'" },
+    'ports.yml': { manifest: DISPATCH },
     'registry-adapter-image.yml': { image: NOT_PR },
     'storage-hook-runner-image.yml': { image: NOT_PR },
     'windows-dev-env.yml': { smoke: DISPATCH },

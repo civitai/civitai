@@ -144,20 +144,30 @@ export const SSR_LOOP_UNSHIELDED_ROUTES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Whether `_app` may answer a request 429 and have the page skip its work: a full-page GET render,
+ * not a client-side navigation's `/_next/data` request, of a page not in
+ * `SSR_LOOP_UNSHIELDED_ROUTES`. Shared by every guard that answers a page from `_app` (this one and
+ * the crawler budget, `~/server/utils/crawler-budget.server`).
+ */
+export function isShieldablePageRender(req: GuardRequest, pathname: string) {
+  if (req.method !== 'GET') return false;
+  if (SSR_LOOP_UNSHIELDED_ROUTES.has(pathname)) return false;
+  if (isNextDataRequest(req)) return false;
+  return true;
+}
+
+/**
  * Whether a request is a full-page HTML render the guard counts. Only page renders reach `_app`
- * (API routes, tRPC and static files never do), so what is left to refuse is a client-side
- * navigation's `/_next/data` request, a non-GET, a verified crawler (the bot cache answers most of
- * them before a render), and a page in `SSR_LOOP_UNSHIELDED_ROUTES`.
+ * (API routes, tRPC and static files never do), so what is left to refuse is a verified crawler
+ * (the bot cache answers most of them before a render) and anything `isShieldablePageRender`
+ * refuses.
  */
 export function isSsrLoopCandidate(
   req: GuardRequest,
   { verifiedBot, pathname }: { verifiedBot: boolean; pathname: string }
 ) {
   if (verifiedBot) return false;
-  if (req.method !== 'GET') return false;
-  if (SSR_LOOP_UNSHIELDED_ROUTES.has(pathname)) return false;
-  if (isNextDataRequest(req)) return false;
-  return true;
+  return isShieldablePageRender(req, pathname);
 }
 
 /**
