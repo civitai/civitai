@@ -393,6 +393,7 @@ const preferredBaseModelsSchema = z.array(z.string().max(64)).max(50);
 export const userSettingsSchema = z.object({
   /** Off hides every event cosmetic (worn hats) and all of Hat Turf, for this viewer only. */
   showEventCosmetics: z.boolean().optional(),
+  showGalleryCreators: z.boolean().optional(),
   /** Which event-point pops this viewer sees: from their own actions only, or all their points. */
   eventPointPops: z.enum(EVENT_POINT_POPS).optional(),
   /** Lineage keys from `base-model-lineages.ts`. */
@@ -699,6 +700,7 @@ export const updateContentSettingsSchema = z.object({
   allowAds: z.boolean().optional(),
   autoplayGifs: z.boolean().optional(),
   showEventCosmetics: z.boolean().optional(),
+  showGalleryCreators: z.boolean().optional(),
   eventPointPops: z.enum(EVENT_POINT_POPS).optional(),
   // Unknown keys are dropped, not refused: a client resending a list with a since-retired lineage
   // would otherwise fail every other setting batched into the same save.

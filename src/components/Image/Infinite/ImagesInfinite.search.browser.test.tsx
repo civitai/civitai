@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { useRouter } from 'next/router';
-import { useSyncExternalStore } from 'react';
+import { act, useSyncExternalStore } from 'react';
+import {
+  Context as BrowsingSettingsContext,
+  createContentSettingsStore,
+} from '~/providers/BrowserSettingsProvider';
 import type * as BrowsingLevel from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import type * as FeedSearch from '~/components/Image/Infinite/useImageFeedSearch';
 import type * as ImageUtils from '~/components/Image/image.utils';
@@ -25,6 +29,7 @@ const state = vi.hoisted(() => ({
   searchCalls: [] as SearchCall[],
   hiddenImageIds: [] as number[],
   feedEnabled: [] as (boolean | undefined)[],
+  feedIncludes: [] as (string[] | undefined)[],
   features: {} as Record<string, boolean>,
   periodWrites: [] as unknown[],
   feedIds: [1, 2, 3],
@@ -118,8 +123,9 @@ vi.mock('~/components/Image/image.utils', async (importOriginal) => ({
       (item) => !state.hiddenImageIds.includes(item.id)
     ),
   }),
-  useQueryImages: (_filters: unknown, options: { enabled?: boolean }) => {
+  useQueryImages: (filters: { include?: string[] }, options: { enabled?: boolean }) => {
     state.feedEnabled.push(options.enabled);
+    if (options.enabled) state.feedIncludes.push(filters.include);
     return { ...result(state.feedIds), debugRetryActive: false, debugDelayMs: 0 };
   },
 }));
@@ -180,6 +186,7 @@ describe('ImagesInfinite with a search', () => {
     state.searchCalls = [];
     state.hiddenImageIds = [];
     state.feedEnabled = [];
+    state.feedIncludes = [];
     state.features = {};
     state.periodWrites = [];
     savedFilters.reset();
@@ -195,6 +202,46 @@ describe('ImagesInfinite with a search', () => {
     expect(page.getByText('image 1', { exact: true }).query()).toBeNull();
     expect(state.feedEnabled.at(-1)).toBe(false);
   });
+
+  test.each(['feed', 'search'] as const)(
+    'only requests creator avatars when opted in on the %s',
+    async (mode) => {
+      useRouter().query = mode === 'search' ? { query: 'red dragon' } : {};
+      const store = createContentSettingsStore({
+        browsingLevel: 1,
+        domain: 'blue',
+        showNsfw: false,
+        blurNsfw: true,
+        disableHidden: true,
+        allowAds: true,
+        autoplayGifs: true,
+        showEventCosmetics: true,
+        eventPointPops: 'active',
+        preferredBaseModels: [],
+      });
+      const avatarRequested = () =>
+        mode === 'search'
+          ? (lastSearchInput() as { includeProfilePictures?: boolean } | undefined)
+              ?.includeProfilePictures === true
+          : state.feedIncludes.at(-1)?.includes('profilePictures') === true;
+
+      renderWithProviders(
+        <BrowsingSettingsContext.Provider value={store}>
+          <ImagesInfiniteContent searchable creatorAttribution />
+        </BrowsingSettingsContext.Provider>
+      );
+      await expect
+        .element(page.getByText(mode === 'search' ? 'image 101' : 'image 1', { exact: true }))
+        .toBeVisible();
+      expect(avatarRequested()).toBe(false);
+
+      await act(() => store.getState().setState({ showGalleryCreators: true }));
+      expect(avatarRequested()).toBe(true);
+
+      await act(() => store.getState().setState({ showGalleryCreators: false }));
+      expect(avatarRequested()).toBe(false);
+    }
+  );
 
   test("the viewer's hidden images stay out of the matches", async () => {
     state.hiddenImageIds = [102];

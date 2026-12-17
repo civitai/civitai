@@ -22,12 +22,14 @@ export function CivitaiSessionProvider({
   children,
   disableHidden,
   showEventCosmetics,
+  showGalleryCreators,
   eventPointPops,
 }: {
   children: React.ReactNode;
   disableHidden?: boolean;
   /** This device's choice, from its cookie: what a signed-out viewer gets, and a fallback. */
   showEventCosmetics?: boolean;
+  showGalleryCreators?: boolean;
   /** This device's choice, from its cookie, until the account's settings are read. */
   eventPointPops?: EventPointPops;
 }) {
@@ -83,6 +85,7 @@ export function CivitaiSessionProvider({
         settings: {
           ...settings,
           showEventCosmetics: showEventCosmetics ?? true,
+          showGalleryCreators: showGalleryCreators ?? false,
           eventPointPops: eventPointPops ?? DEFAULT_EVENT_POINT_POPS,
         },
       } as UnauthedUser;
@@ -117,6 +120,8 @@ export function CivitaiSessionProvider({
         showEventCosmetics: settings
           ? settingsShowEventCosmetics ?? true
           : showEventCosmetics ?? true,
+        showGalleryCreators:
+          (settings ? settings.showGalleryCreators : showGalleryCreators) ?? false,
         eventPointPops:
           (settings ? settingsEventPointPops : eventPointPops) ?? DEFAULT_EVENT_POINT_POPS,
         preferredBaseModels: settingsPreferredBaseModels ?? noPreferredBaseModels,
@@ -133,6 +138,7 @@ export function CivitaiSessionProvider({
     allowMatureContent,
     disableHidden,
     showEventCosmetics,
+    showGalleryCreators,
     eventPointPops,
     isRestricted,
     settingsAllowAds,
@@ -192,6 +198,7 @@ type BrowsingSettings = {
   allowAds: boolean;
   autoplayGifs: boolean;
   showEventCosmetics: boolean;
+  showGalleryCreators?: boolean;
   eventPointPops: EventPointPops;
   preferredBaseModels: string[];
 };
@@ -217,6 +224,7 @@ const publicContentSettings: BrowsingSettings = {
   allowAds: true,
   autoplayGifs: true,
   showEventCosmetics: true,
+  showGalleryCreators: false,
   eventPointPops: DEFAULT_EVENT_POINT_POPS,
   preferredBaseModels: noPreferredBaseModels,
 };

@@ -43,6 +43,7 @@ type ImagesContextProps = {
   revealStickers?: boolean;
   /** No Hat Turf on these cards, and none of its fetches. */
   hideHatTurf?: boolean;
+  showCreator?: boolean;
   collectionId?: number;
   judgeInfo?: JudgeInfo;
   judgingCategories?: JudgingCategory[] | null;
@@ -50,6 +51,7 @@ type ImagesContextProps = {
 
 export type ImagesContextState = {
   getImages: () => ImageGetInfinite | undefined;
+  showCreator?: boolean;
   hideReactionCount?: boolean;
   hideReactions?: boolean;
   hideStickerBadge?: boolean;
@@ -74,6 +76,7 @@ export function ImagesProvider({
   hideStickerBadge,
   revealStickers,
   hideHatTurf,
+  showCreator,
   collectionId,
   judgeInfo,
   judgingCategories,
@@ -91,6 +94,7 @@ export function ImagesProvider({
       collectionId,
       judgeInfo,
       judgingCategories,
+      showCreator,
       getImages: () => imagesRef.current,
     }),
     [
@@ -101,6 +105,7 @@ export function ImagesProvider({
       collectionId,
       judgeInfo,
       judgingCategories,
+      showCreator,
     ]
   );
 

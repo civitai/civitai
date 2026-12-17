@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   availability: { isModerator: false, canViewNsfw: false, showNsfw: false },
   feedFilters: undefined as Record<string, unknown> | undefined,
   profileLookups: [] as unknown[],
+  creatorAttribution: undefined as boolean | undefined,
   viewer: null as { id: number; username: string } | null,
 }));
 
@@ -33,8 +34,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
 }));
 // Capture what the feed would query with; the feed's own fetching is not under test.
 vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({
-  default: (props: { filters: Record<string, unknown> }) => {
+  default: (props: { filters: Record<string, unknown>; creatorAttribution?: boolean }) => {
     state.feedFilters = props.filters;
+    state.creatorAttribution = props.creatorAttribution;
     return null;
   },
 }));
@@ -70,6 +72,7 @@ describe('UserMediaInfinite profile scope', () => {
   beforeEach(() => {
     state.feedFilters = undefined;
     state.profileLookups = [];
+    state.creatorAttribution = undefined;
     state.viewer = null;
     state.availability = { isModerator: false, canViewNsfw: false, showNsfw: false };
   });
@@ -94,6 +97,21 @@ describe('UserMediaInfinite profile scope', () => {
 
     await expect.element(page.getByText('My Reactions')).toBeVisible();
   });
+
+  test.each([
+    [MediaType.image, undefined, false],
+    [MediaType.image, 'reactions', true],
+    [MediaType.video, 'reactions', false],
+    [MediaType.audio, 'reactions', false],
+  ] as const)(
+    'opts into creator attribution for %s / %s only when appropriate',
+    async (type, section, expected) => {
+      useRouter().query = { username: 'alice', section };
+      state.viewer = { id: 7, username: 'alice' };
+      renderWithProviders(<UserMediaInfinite type={type} />);
+      await expect.poll(() => state.creatorAttribution).toBe(expected);
+    }
+  );
 
   test('a viewer whose name has the same slug does not', async () => {
     useRouter().query = { username: 'foo-bar' };

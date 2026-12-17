@@ -408,6 +408,7 @@ function MyApp(props: CustomAppProps) {
                       <CivitaiSessionProvider
                         disableHidden={cookies.disableHidden}
                         showEventCosmetics={cookies.showEventCosmetics}
+                        showGalleryCreators={cookies.showGalleryCreators}
                         eventPointPops={cookies.eventPointPops}
                       >
                         <ErrorBoundary>

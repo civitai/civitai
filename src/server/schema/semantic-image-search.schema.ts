@@ -55,6 +55,7 @@ export const semanticImageSearchSchema = baseQuerySchema
     steerText: z.string().trim().min(1).max(SEMANTIC_STEER_MAX_LENGTH).optional(),
     steerNotText: z.string().trim().min(1).max(SEMANTIC_STEER_MAX_LENGTH).optional(),
     ...feedFilterFields,
+    includeProfilePictures: z.boolean().optional(),
     limit: z.number().int().min(1).max(100).default(SEMANTIC_SEARCH_PAGE_SIZE),
     // Offset into the ranked candidate list.
     cursor: z.number().int().min(0).optional(),
