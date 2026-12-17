@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { countFittingItems } from '~/components/VotableTags/tagLineFit';
 
-// A 450px sidebar, 4px gaps, a 40px "+N" and, for owner and mods, a 30px "⋯".
+// A 450px sidebar, 4px gaps, a 40px "+N" and, for signed-in viewers, a 30px "⋯".
 const fit = (
   itemWidths: number[],
   { leadingWidths = [] as number[], tailWidths = [40, 30] } = {}

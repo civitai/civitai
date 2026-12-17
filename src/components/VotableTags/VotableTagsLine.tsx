@@ -33,7 +33,7 @@ export function VotableTagsLine({
   expanded: boolean;
   onToggleExpanded: () => void;
   mediaType?: MediaType;
-  /** Opens the tag editor; only passed to the image's owner and mods. */
+  /** Opens the tag editor; passed to any signed-in viewer. */
   onEdit?: () => void;
 }) {
   const [fitCount, setFitCount] = useState(tags.length);
