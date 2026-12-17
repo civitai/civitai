@@ -3,10 +3,11 @@ name: Node→Go ports
 # Checks ports/manifest.json and its markers, and reports which ports a PR touches; what each
 # job does is in ports/README.md (CI).
 #
-# Its own workflow because it needs Node and Go together: lint.yml has no Go, and the Go workflows
-# are filtered to their own app. The path filter is that wide because it is everything a port can
-# depend on: the Node deps reach src/ and packages/ (and the event-engine-common pin), the Go deps
-# the Go apps that hold ports, and a change to any of them can change which ports a PR touches.
+# Its own workflow because the manifest check needs Node and Go together with the port fixtures,
+# while the Go workflows are filtered to their own app. The path filter is that wide because it is
+# everything a port can depend on: the Node deps reach src/ and packages/ (and the
+# event-engine-common pin), the Go deps the Go apps that hold ports, and a change to any of them
+# can change which ports a PR touches.
 #
 # ── `manifest` RUNS IN THE 2-HOUR MAIN BATCH, NOT ON PULL REQUESTS OR PUSHES ─────────────────
 #
@@ -15,7 +16,10 @@ name: Node→Go ports
 # a path below changed since the last green batch; a red run turns the `Batch suites (main batch)`
 # commit status red, which opens a CI-watch item naming the commit range, and nothing bisects it
 # automatically), or a hand dispatch (`gh workflow run ports.yml -R civitai/civitai --ref <branch>`).
-# `touched` is a report on the PR, so it stays there; the push trigger went with `manifest`.
+# The PR `touched` report moved into lint.yml's `eslint` job (2026-12-17) so it shares that job's
+# checkout/install and saves a job slot on every PR; the `pull_request` trigger stays here (with
+# only the dispatch-gated `manifest` job) because the batch reads `on.pull_request.paths` from
+# this file — a skipped PR run starts no runner. The push trigger went with `manifest`.
 on:
   pull_request:
     branches: [main, release]
@@ -101,40 +105,3 @@ jobs:
 
       - name: Manifest is valid and markers are committed
         run: node scripts/ports/generate.mjs --check
-
-  touched:
-    name: Ports this PR touches
-    runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-
-      - uses: ./.github/actions/pnpm-store-restore
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: apps/feed-go/go.mod
-          # No Go cache: setup-go's saves on every ref, and this key's entry is too small to be worth a step that can fail the job.
-          cache: false
-
-      # For `typescript`, which the Node dependency walk parses with.
-      - name: Install
-        run: pnpm install --frozen-lockfile
-
-      - name: Map changed files to ports
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          set -euo pipefail
-          git fetch -q origin "$BASE_REF"
-          node scripts/ports/touched.mjs --base FETCH_HEAD

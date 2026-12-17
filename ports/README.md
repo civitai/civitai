@@ -94,7 +94,8 @@ timezones). Items 2–5 are measured outside the repo and checked by the person 
 - `manifest` runs the generator's tests and `node scripts/ports/generate.mjs --check`, which fails
   when the manifest breaks the schema or the lifecycle checks, or when a marker is missing, stale,
   on the wrong symbol, on something that is not a port, or damaged.
-- `touched` computes every port's dependencies at the PR head and at the merge base, maps the PR's
-  changed files to ports, and writes them, with the files, to the job's step summary. It is
-  report-only: it never fails on a touched port, nor on a dependency list it could not compute
-  (those are listed in the summary).
+- The PR "touch" report lives in `lint.yml`'s `eslint` job (step `Ports this PR touches`, moved
+  there 2026-12-17 to share its checkout/install and save a job per PR): it computes every port's
+  dependencies at the PR head and at the merge base, maps the PR's changed files to ports, and
+  writes them, with the files, to the job's step summary. It is report-only: it never fails on a
+  touched port, nor on a dependency list it could not compute (those are listed in the summary).
