@@ -399,7 +399,35 @@ describe('samplingModeLoraToAdd', () => {
         fallback,
         fallbackHydrated: hydrated(2),
       })
-    ).toMatchObject({ status: 'fallback', lora: { id: 2 } });
+    ).toMatchObject({ status: 'fallback', lora: { id: 2, strength: 1 } });
+  });
+
+  it('waits while either is loading', () => {
+    expect(
+      samplingModeLoraToAdd({
+        pick,
+        hydrated: undefined,
+        loading: true,
+        fallback,
+        fallbackHydrated: undefined,
+      }).status
+    ).toBe('loading');
+  });
+
+  it.each([
+    ['there is no default', undefined, undefined],
+    ['the default is the pick', pick, hydrated(1, false)],
+    ['the default is not found', fallback, undefined],
+  ])('has nothing to add when %s', (_, fb, fbHydrated) => {
+    expect(
+      samplingModeLoraToAdd({
+        pick,
+        hydrated: hydrated(1, false),
+        loading: false,
+        fallback: fb,
+        fallbackHydrated: fbHydrated,
+      }).status
+    ).toBe('unavailable');
   });
 
   it('has nothing to add when neither can be generated with', () => {
@@ -428,6 +456,39 @@ describe('a checkpoint switch with Turbo on', () => {
     store.set({ resources: [otherLora, { id: 9000011, model: { type: 'LORA' } }] });
     store.set({ model: mossCheckpoint(9100002, 9000013) });
     expect(resourceIds(store)).toEqual([otherLora.id, 9000013]);
+    expect(samplingModeMeta(store).active?.id).toBe(9000013);
+  });
+
+  it('turns Turbo on with the new default, which replaces the pick that checkpoint remembered', () => {
+    const store = storeFor(mossCheckpoint(9100002, 9000013));
+    store.set({ resources: [mossTurboLora] });
+    store.set({ resources: [] });
+    store.set({ model: mossCheckpoint(9100001, 9000011) });
+    store.set({ resources: [{ id: 9000011, model: { type: 'LORA' } }] });
+    store.set({ model: mossCheckpoint(9100002, 9000013) });
+    expect(resourceIds(store)).toEqual([9000013]);
+    expect(samplingModeMeta(store).active?.id).toBe(9000013);
+    expect(samplingModeMeta(store).turboPick?.id).toBe(9000013);
+  });
+
+  it('takes the new default as the Turbo LoRA where it is already a resource', () => {
+    const store = storeFor(mossCheckpoint(9100001, 9000011));
+    store.set({
+      resources: [
+        { id: 9000013, model: { type: 'LORA' }, strength: 0.6 },
+        { id: 9000011, model: { type: 'LORA' } },
+      ],
+    });
+    store.set({ model: mossCheckpoint(9100002, 9000013) });
+    expect(resourceIds(store)).toEqual([9000013]);
+    expect(samplingModeMeta(store).active).toMatchObject({ id: 9000013, strength: 0.6 });
+  });
+
+  it('leaves the resources alone with Turbo off', () => {
+    const store = storeFor(mossCheckpoint(9100001, 9000011));
+    store.set({ resources: [otherLora] });
+    store.set({ model: mossCheckpoint(9100002, 9000013) });
+    expect(resourceIds(store)).toEqual([otherLora.id]);
   });
 
   it('keeps a turbo LoRA the user chose', () => {

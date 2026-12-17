@@ -271,13 +271,16 @@ export const samplingModeBlock = defineGraph<ResourceBlockNeeds>()
       if (!active || active.id !== old.id) return;
       const fresh = defaultTurboLora(next.baseModel ?? '', model);
       if (!fresh || fresh.id === active.id) return;
-      const rest = resources.filter((r) => r !== active);
-      const present = rest.some((r) => (r as ResourceData).id === fresh.id);
-      return { resources: present ? rest : [...rest, fresh] };
+      const existing = resources.find((r) => r !== active && (r as ResourceData).id === fresh.id);
+      const rest = resources.filter((r) => r !== active && r !== existing);
+      // Tagged, `turbo` too for the previous release: an untagged entry is recognised by the
+      // remembered pick, which is still the old checkpoint's here.
+      const lora = { ...((existing as ResourceData) ?? fresh), samplingMode: 'turbo', turbo: true };
+      return { resources: [...rest, lora], turboLora: fresh };
     },
   });
 
-export type SamplingModeLoraToAdd =
+type SamplingModeLoraToAdd =
   | { status: 'loading' }
   | { status: 'ready' | 'fallback'; lora: ResourceData }
   | { status: 'unavailable' };

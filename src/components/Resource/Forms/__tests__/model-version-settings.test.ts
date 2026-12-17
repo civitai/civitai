@@ -15,7 +15,6 @@ describe('scopeRecommendedSettings', () => {
     );
     expect(scoped).toEqual({
       strength: 1,
-      generation: undefined,
       samplingMode: undefined,
       sampling: undefined,
       turbo: undefined,

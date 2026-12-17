@@ -2713,7 +2713,7 @@ export const data: Tables = {
       baseModelId: BM.Anima,
       support: 'generation',
       enabled: true,
-      modelTypes: ['Checkpoint', 'LORA', 'LoCon', 'DoRA', 'VAE'],
+      modelTypes: ['Checkpoint', 'LORA', 'LoCon', 'DoRA'],
       settings: { defaultVersionId: 2945208, modelLocked: false },
     },
     {
@@ -2734,7 +2734,7 @@ export const data: Tables = {
       baseModelId: BM.AnimaTurbo,
       support: 'generation',
       enabled: true,
-      modelTypes: ['Checkpoint', 'LORA', 'LoCon', 'DoRA', 'VAE'],
+      modelTypes: ['Checkpoint', 'LORA', 'LoCon', 'DoRA'],
       settings: { defaultVersionId: 3108589, modelLocked: false },
     },
     {
@@ -3213,7 +3213,7 @@ export const data: Tables = {
       baseModelId: BM.Krea2,
       support: 'generation',
       enabled: true,
-      modelTypes: ['Checkpoint', 'LORA', 'LoCon', 'DoRA', 'VAE'],
+      modelTypes: ['Checkpoint', 'LORA', 'LoCon', 'DoRA'],
       settings: { defaultVersionId: 3072329, modelLocked: false },
     },
     {
@@ -3227,7 +3227,7 @@ export const data: Tables = {
       baseModelId: BM.Krea2Turbo,
       support: 'generation',
       enabled: true,
-      modelTypes: ['Checkpoint', 'LORA', 'LoCon', 'DoRA', 'VAE'],
+      modelTypes: ['Checkpoint', 'LORA', 'LoCon', 'DoRA'],
       settings: { defaultVersionId: 3072332, modelLocked: false },
     },
     {
@@ -7274,13 +7274,6 @@ export const data: Tables = {
       level: 'partial',
       note: 'few-step build: base add-ons work with some loss; train on the base',
     },
-    {
-      fromBaseModelId: BM.Anima,
-      toBaseModelId: BM.AnimaTurbo,
-      modelType: 'VAE',
-      level: 'partial',
-      note: 'few-step build: base add-ons work with some loss; train on the base',
-    },
     // ---- add-ons made for LTXV 2.3 ----
     {
       fromBaseModelId: BM.LTXV23,
@@ -7334,13 +7327,6 @@ export const data: Tables = {
       level: 'full',
       note: null,
     },
-    {
-      fromBaseModelId: BM.Krea2,
-      toBaseModelId: BM.Krea2Turbo,
-      modelType: 'VAE',
-      level: 'full',
-      note: null,
-    },
     // ---- add-ons made for Boogu ----
     {
       fromBaseModelId: BM.Boogu,
@@ -7383,13 +7369,6 @@ export const data: Tables = {
       fromBaseModelId: BM.Krea2Turbo,
       toBaseModelId: BM.Krea2,
       modelType: 'DoRA',
-      level: 'full',
-      note: null,
-    },
-    {
-      fromBaseModelId: BM.Krea2Turbo,
-      toBaseModelId: BM.Krea2,
-      modelType: 'VAE',
       level: 'full',
       note: null,
     },

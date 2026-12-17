@@ -37,11 +37,17 @@ export function SamplingModeRow({
   const { data: hydrated, isLoading } = useResourceData(pick?.id);
   const fallback = samplingMode.turboDefault;
   const needsFallback = !!pick && !isLoading && (!hydrated || hydrated.canGenerate === false);
-  const { data: fallbackHydrated } = useResourceData(
+  const { data: fallbackHydrated, isLoading: fallbackLoading } = useResourceData(
     needsFallback && fallback && fallback.id !== pick?.id ? fallback.id : undefined
   );
   const toAdd = pick
-    ? samplingModeLoraToAdd({ pick, hydrated, loading: isLoading, fallback, fallbackHydrated })
+    ? samplingModeLoraToAdd({
+        pick,
+        hydrated,
+        loading: isLoading || fallbackLoading,
+        fallback,
+        fallbackHydrated,
+      })
     : undefined;
   const lora = toAdd && 'lora' in toAdd ? toAdd.lora : undefined;
 
