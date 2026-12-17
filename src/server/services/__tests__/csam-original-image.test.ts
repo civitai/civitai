@@ -198,6 +198,8 @@ describe('readOriginalImage', () => {
     expect(fetchImpl.mock.calls[0][1]).toMatchObject({ redirect: 'error' });
   });
 
+  // A report must be able to read every stored original, including older rows on an orchestrator
+  // blob host that the scan never fetches (`ORIGINAL_READ_EXTRA_HOSTS` in image-scan-url.ts).
   it('reads an older stored original for a report even though the scan check refuses it', async () => {
     const { s3, backend } = backendReturning(async () => storedObject(Buffer.from('x')));
     const fetchImpl = edgeResponding(200, Buffer.from('remote'));
