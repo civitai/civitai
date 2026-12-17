@@ -31,8 +31,8 @@ export function LandingHeading({ icon, title, subtitle, action }: LandingHeading
 // feed column, so a shelf card is the size of the feed's cards below it.
 const cardWidth = 'w-[220px] shrink-0 md:w-[320px]';
 
-/** A row of model cards that scrolls sideways, with next/previous buttons on desktop. */
-function ShelfRow({ children }: { children: React.ReactNode }) {
+/** A row of cards that scrolls sideways, with next/previous buttons on desktop. */
+export function ShelfRow({ children }: { children: React.ReactNode }) {
   const [node, setNode] = useState<HTMLDivElement | null>(null);
   const [canScroll, setCanScroll] = useState({ back: false, forward: false });
 
