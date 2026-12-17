@@ -9,7 +9,6 @@ import {
 import { judgeRatingFloor } from '~/server/common/judge-rating';
 import { hasBlockMarker } from '~/server/common/image-block-marker';
 import { dbWrite } from '~/server/db/client';
-import { kyselyWrite } from '~/server/db/kyselyDb';
 import { logToAxiom } from '~/server/logging/client';
 import { ImageIngestionStatus, MediaType } from '~/shared/utils/prisma/enums';
 
@@ -206,6 +205,9 @@ async function ownerRating(songId: number, ownerId: number) {
  * from a moderator without the CSAM grant keeps its level. No actor holds a grant here.
  */
 async function lowerSongLevel(songId: number, from: number, to: number) {
+  // kyselyDb is loaded on first use: post.service imports this module, and its tests do not mock
+  // the pool kyselyDb creates at import.
+  const { kyselyWrite } = await import('~/server/db/kyselyDb');
   const written = await kyselyWrite
     .updateTable('Image as i')
     .set({ nsfwLevel: to, nsfwLevelLocked: false, updatedAt: new Date() })
