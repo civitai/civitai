@@ -229,8 +229,9 @@ export function createServerSideProps<P>({
   return async function (
     context: GetServerSidePropsContext
   ): Promise<GetServerSidePropsResult<NonNullable<P>>> {
-    // `_app` already answered 429 for a same-URL reload loop (`~/server/utils/ssr-loop-guard.server`):
-    // no session, no flags, no prefetch. Next renders nothing for a response already sent.
+    // `_app` already answered 429 for a same-URL reload loop (`~/server/utils/ssr-loop-guard.server`)
+    // or a crawler over its budget (`~/server/utils/crawler-budget.server`): no session, no flags,
+    // no prefetch. Next renders nothing for a response already sent.
     if ((context.req as { [SSR_LOOP_REQ_KEY]?: SsrLoopReqMark })[SSR_LOOP_REQ_KEY] === 'tripped') {
       return { props: {} as NonNullable<P> };
     }
