@@ -2,22 +2,24 @@ import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { Home as PersonalizedHomepage } from '~/pages/home';
-import { prefetchHomePageForSsr } from '~/server/utils/home-page-ssr';
+import { resolveHomePageProps } from '~/server/utils/home-page-ssr';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 
-export const getServerSideProps = createServerSideProps({
+type HomePageProps = {
+  /** Set when the server render prefetched the first block of cards (`homeFirstBlockSsr`). */
+  homeShuffleSeed?: number;
+};
+
+export const getServerSideProps = createServerSideProps<HomePageProps>({
   useSession: true,
   useSSG: true,
-  resolver: async ({ ssg }) => {
-    if (ssg) await prefetchHomePageForSsr(ssg);
-
-    return { props: {} };
-  },
+  resolver: ({ ssg, ctx, session, features }) =>
+    resolveHomePageProps(ssg, { req: ctx.req, session, features }),
 });
 
-function Home() {
-  return <PersonalizedHomepage />;
+function Home({ homeShuffleSeed }: HomePageProps) {
+  return <PersonalizedHomepage shuffleSeed={homeShuffleSeed} />;
 }
 
 export default Page(Home, {

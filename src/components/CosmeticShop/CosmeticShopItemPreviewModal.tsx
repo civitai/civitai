@@ -47,6 +47,7 @@ import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import { stickerPurchaseTerms } from '~/components/Sticker/sticker.util';
 import { canPurchaseShopCosmetic } from '~/components/CosmeticShop/shop-item-purchasable';
 import { isOrnamentData } from '~/shared/utils/ornament';
+import { TreeFarmHangNotice } from '~/components/Events/TreeFarm/TreeFarmHangNotice';
 import { stickerSurfaceLabels } from '~/shared/utils/sticker-token';
 
 const { charged, free } = stickerSurfaceLabels();
@@ -305,6 +306,7 @@ export const CosmeticShopItemPreviewModal = ({ shopItem, viaShopUserId }: Props)
                   )}
                   {canPurchase ? (
                     <Stack gap={6}>
+                      {isOrnamentData(cosmetic.data) && <TreeFarmHangNotice />}
                       {ownedHatCopies > 0 && (
                         <Text size="sm" align="center" c="dimmed">
                           You own {ownedHatCopies} of these. Buying another lets you wear it on one
