@@ -68,16 +68,16 @@ export const HOME_FIRST_BLOCK_SSR_TIMEOUT_MS = 300;
 
 /**
  * The rows of a collection block its server render must fill: the block renders `rows` rows of
- * `HOME_BLOCK_ITEMS_PER_ROW` cards and no more (2 rows by default), capped at `maxPerUser` cards
- * per creator. Read from the listed block, the `metadata` its component is given.
+ * `HOME_BLOCK_ITEMS_PER_ROW` cards and no more, capped at `maxPerUser` cards per creator. Read from
+ * the listed block, the `metadata` its component is given.
  */
 type CollectionBlockLayout = { rows?: number | null; maxPerUser?: number | null };
 
 /**
- * How many items, from the front of the block's shuffled order, fill its rows: `rows * 7`, or with
- * `maxPerUser`, the shortest front from which the same per-creator cap (`capPerUser`) yields
- * `rows * 7` cards. Plus one row, for the cards the viewer's hidden preferences take out, which the
- * server does not apply here.
+ * How many items, from the front of the block's shuffled order, fill its rows:
+ * `rows * HOME_BLOCK_ITEMS_PER_ROW`, or with `maxPerUser`, the shortest front from which the same
+ * per-creator cap (`capPerUser`) yields that many cards. Plus one row, for the cards the viewer's
+ * hidden preferences take out, which the server does not apply here.
  */
 export function firstRowsLimit(
   shuffledItems: readonly { data?: { user?: { id: number } | null } | null }[],

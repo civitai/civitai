@@ -130,11 +130,9 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex, priorit
   }, [preferred, shuffledData, flagReveal.revealed]);
 
   const maxPerUser = metadata.collection?.maxPerUser;
-  // Served from the same shared, viewer-agnostic entry the feed block is, so image items arrive
-  // with `reactions: []` for every viewer. Hydrated before the cap and passed straight into it, so
-  // the lookups are keyed on the filtered pool (which the claims of blocks above never change) and
-  // the un-hydrated list is never held in a binding of its own — though `filtered` is still in
-  // scope, and so is what `ImagesProvider` is handed below.
+  // Hydrated before the cap, so the reaction lookups are keyed on the filtered pool, which claims
+  // from blocks above never change; passed straight into the cap (`useHydratedImageReactions` says
+  // why).
   const items = useDedupedCappedItems(
     useHydratedImageReactions(useViewerEventDecorations(filtered, { entity: type }), {
       entity: type,
@@ -206,7 +204,7 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex, priorit
   }
 
   const link = metadata.link || `/collections/${collection?.id ?? metadata.collection?.id}`;
-  // The type the cards are drawn as: the first shown item's, not the first fetched.
+  // `type`, which every card in the block is drawn as, not the first fetched item's type.
   const Icon = icons[type];
 
   const hasInfo = !!(metadata.description || metadata.selectionNote);

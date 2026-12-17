@@ -39,8 +39,12 @@ const queryResults = vi.hoisted(() => ({
   current: [] as { data?: Record<number, string[]>; dataUpdatedAt: number }[],
 }));
 const asked = vi.hoisted(() => ({ current: [] as { imageIds: number[] }[] }));
+// The signed-in viewer; `VIEWER` unless a case switches sessions.
+const viewerId = vi.hoisted(() => ({ current: undefined as number | undefined }));
 
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ id: VIEWER }) }));
+vi.mock('~/hooks/useCurrentUser', () => ({
+  useCurrentUser: () => ({ id: viewerId.current ?? VIEWER }),
+}));
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcModule>()),
   trpc: {
@@ -212,6 +216,49 @@ describe('useHydratedImageReactions when the pool arrives after the first render
 
     expect(asked.current.map((d) => d.input.imageIds)).toEqual([[888]]);
     expect(result.current[0].reactions).toEqual([{ userId: VIEWER, reaction: 'Cry' }]);
+    unmount();
+  });
+});
+
+describe('useHydratedImageReactions while a new key is pending', () => {
+  beforeEach(() => {
+    queryResults.current = [];
+    asked.current = [];
+    viewerId.current = undefined;
+  });
+
+  /** Settles an answer for image 1, then moves to a pool of images 1 and 2 whose answer pends. */
+  function settleThenGrow(nextViewer: number | undefined) {
+    const pool = { current: [{ id: 1, reactions: [] as never[] }] };
+    queryResults.current = [{ data: { 1: ['Like'] }, dataUpdatedAt: 1 }];
+    const hook = renderHook(() => useHydratedImageReactions(pool.current, { entity: 'image' }));
+    expect(hook.result.current[0].reactions).toEqual([{ userId: VIEWER, reaction: 'Like' }]);
+
+    viewerId.current = nextViewer;
+    pool.current = [
+      { id: 1, reactions: [] },
+      { id: 2, reactions: [] },
+    ];
+    queryResults.current = [{ data: undefined, dataUpdatedAt: 0 }];
+    hook.rerender();
+    return hook;
+  }
+
+  it("keeps the same viewer's last answer for the images it covered", () => {
+    // Positive control for the case below: the carry-over is reachable.
+    const { result, unmount } = settleThenGrow(undefined);
+
+    expect(result.current[0].reactions).toEqual([{ userId: VIEWER, reaction: 'Like' }]);
+    expect(result.current[1].reactions).toEqual([]);
+    unmount();
+  });
+
+  it("never shows the previous viewer's reactions after a session switch", () => {
+    const OTHER_VIEWER = 7340033;
+    const { result, unmount } = settleThenGrow(OTHER_VIEWER);
+
+    expect(result.current[0].reactions).toEqual([]);
+    expect(result.current[1].reactions).toEqual([]);
     unmount();
   });
 });
