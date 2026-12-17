@@ -1,5 +1,6 @@
 import { TREE_FARM_ACCESS_INPUT } from '~/components/Events/TreeFarm/tree-farm.types';
 import { homeBlockContentId } from '~/components/HomeBlocks/homeBlockContentId';
+import { newHomeBlockShuffleSeed } from '~/components/HomeBlocks/homeBlockShuffle';
 import { firstCardBlockIndex } from '~/components/HomeBlocks/homeBlockPriority';
 import type {
   PrefetchHiddenPreferencesArgs,
@@ -42,6 +43,36 @@ function homeBlockContentInput(block: ListedHomeBlock) {
 
 /** The request a first-block prefetch is for (`homeFirstBlockSsr` on). */
 export type HomeFirstBlockSsrRequest = Omit<PrefetchHiddenPreferencesArgs, 'ssg'>;
+
+/**
+ * The home page's server props. With `homeFirstBlockSsr`, the first block of cards is prefetched
+ * and the page gets a shuffle seed, so that block's server render and the browser's first render
+ * show its cards in the same order. No helpers (a client navigation): nothing, and no seed.
+ */
+export async function resolveHomePageProps(
+  ssg: (HomePageSsrHelpers & SsrHiddenPreferencesHelpers) | null | undefined,
+  request: Omit<HomeFirstBlockSsrRequest, 'features'> & {
+    features:
+      | (HomeFirstBlockSsrRequest['features'] & { homeFirstBlockSsr?: boolean })
+      | null
+      | undefined;
+  },
+  {
+    prefetchHiddenPreferences = prefetchHiddenPreferencesForSsr,
+    newSeed = newHomeBlockShuffleSeed,
+  }: {
+    prefetchHiddenPreferences?: (args: PrefetchHiddenPreferencesArgs) => Promise<void>;
+    newSeed?: () => number;
+  } = {}
+): Promise<{ props: { homeShuffleSeed?: number } }> {
+  if (!ssg) return { props: {} };
+  if (!request.features?.homeFirstBlockSsr) {
+    await prefetchHomePageForSsr(ssg);
+    return { props: {} };
+  }
+  await prefetchHomePageForSsr(ssg, request, prefetchHiddenPreferences);
+  return { props: { homeShuffleSeed: newSeed() } };
+}
 
 /**
  * What the home page's server render prefetches: the home blocks, and the viewer's Tree Farm

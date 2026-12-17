@@ -1,9 +1,8 @@
 import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
-import { newHomeBlockShuffleSeed } from '~/components/HomeBlocks/homeBlockShuffle';
 import { Home as PersonalizedHomepage } from '~/pages/home';
-import { prefetchHomePageForSsr } from '~/server/utils/home-page-ssr';
+import { resolveHomePageProps } from '~/server/utils/home-page-ssr';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { publicBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 
@@ -15,17 +14,8 @@ type HomePageProps = {
 export const getServerSideProps = createServerSideProps<HomePageProps>({
   useSession: true,
   useSSG: true,
-  resolver: async ({ ssg, ctx, session, features }) => {
-    if (!ssg) return { props: {} };
-
-    if (!features?.homeFirstBlockSsr) {
-      await prefetchHomePageForSsr(ssg);
-      return { props: {} };
-    }
-
-    await prefetchHomePageForSsr(ssg, { req: ctx.req, session, features });
-    return { props: { homeShuffleSeed: newHomeBlockShuffleSeed() } };
-  },
+  resolver: ({ ssg, ctx, session, features }) =>
+    resolveHomePageProps(ssg, { req: ctx.req, session, features }),
 });
 
 function Home({ homeShuffleSeed }: HomePageProps) {
