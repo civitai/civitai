@@ -4020,8 +4020,8 @@ const getAllImagesUncaptured = async (
           username,
           tagCount: tags?.length,
           baseModelCount: baseModels?.length,
-          ownerSeesHeld: input.ownerSeesHeld,
         },
+        payload: { ownerSeesHeld: input.ownerSeesHeld },
       });
       noteEmptyIdsPage(input, 'statement-timeout', { dbTarget });
       if (input.throwOnStatementTimeout || personalizedPage) throw e;
