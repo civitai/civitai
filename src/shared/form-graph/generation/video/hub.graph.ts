@@ -14,6 +14,7 @@ import { flux3Video } from './flux3-video.graph';
 import { minimax } from './minimax.graph';
 import { happyHorse } from './happy-horse.graph';
 import { happyWan } from './happy-wan.graph';
+import { museVideo } from './muse-video.graph';
 import { veo3 } from './veo3.graph';
 import { geminiOmni } from './gemini-omni.graph';
 import { vidu } from './vidu.graph';
@@ -117,6 +118,7 @@ export const videoHub = defineGraph<RootCtx>()
       [['MiniMaxH3'], minimax],
       [['HappyHorse'], happyHorse],
       [['HappyWan'], happyWan],
+      [['MuseVideo'], museVideo],
       [['Veo3'], veo3],
       [['GeminiOmni'], geminiOmni],
       [['Vidu'], vidu],
