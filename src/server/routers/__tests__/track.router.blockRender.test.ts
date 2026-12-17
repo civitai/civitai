@@ -62,9 +62,6 @@ function fakeCtx(user: unknown) {
   };
 }
 
-// A FRESH object per call — the publicProcedure's applyDomainFeature middleware
-// mutates the raw input object IN PLACE (injects a browsingLevel cap) before the
-// zod parse strips it, so a shared constant would get polluted across tests.
 const validInput = () => ({
   appBlockId: 'ab_abc123',
   blockInstanceId: 'page_ab_abc123',
@@ -76,13 +73,8 @@ describe('track.blockRender', () => {
     vi.clearAllMocks();
   });
 
-  // NOTE on toMatchObject: the publicProcedure chain's applyDomainFeature
-  // middleware mutates the RAW input in place (injecting a browsingLevel cap)
-  // before the input zod parse runs. The blockRenderSchema strips browsingLevel
-  // from the PARSED input the resolver sees (verified: the schema is non-strict,
-  // unknown keys are dropped), so no stray field reaches ClickHouse in prod.
-  // Under createCaller the raw-mutated object can surface alongside, so we assert
-  // the load-bearing fields with toMatchObject rather than an exact deep-equal.
+  // toMatchObject: blockRenderSchema strips the browsingLevel cap applyDomainFeature adds; assert
+  // only the load-bearing fields.
 
   it('stamps isAnon=true when there is no session user (anon viewer)', async () => {
     const caller = trackRouter.createCaller(fakeCtx(undefined) as never);

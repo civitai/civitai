@@ -178,6 +178,7 @@ import {
   handleLogError,
   throwAuthorizationError,
   throwBadRequestError,
+  throwServiceUnavailableError,
   throwDbError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
@@ -1485,6 +1486,11 @@ const onDownedVersionSql = (modelVersionId: Prisma.Sql) => Prisma.sql`EXISTS (
 export const TAKEN_DOWN_PUBLISH_ERROR =
   "This post can't be published: its model or model version has been taken down.";
 
+export const SONG_NOT_GENERATED_MESSAGE =
+  'Only songs made with the Civitai generator can be posted.';
+export const SONG_UNVERIFIED_MESSAGE =
+  "We couldn't verify this song's generation. Please try again.";
+
 export const SONG_ON_SCHEDULED_POST_MESSAGE =
   'This post is scheduled. Unschedule it to add a song, then pick its genre and schedule it again.';
 
@@ -2064,13 +2070,13 @@ export function assertCanStoreSongs(user: SessionUser) {
     throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
 }
 
-// A song's lyrics are a nicety on a post request, so a slow orchestrator must not hold it.
+// Bounds the workflow read a song post depends on: a slow orchestrator fails the post, not hangs it.
 const SONG_WORKFLOW_READ_TIMEOUT_MS = 5_000;
 
 /**
  * The song's metadata as stored, only its audio fields, and its lyrics. The lyrics come only from
- * the caller's own workflow, never the client; a workflow that could not be read leaves the song
- * without lyrics. A simple-mode song's bpm and key exist only in its drafting chat step; what the
+ * the caller's own workflow, never the client; a server-imported song has no workflow and so no
+ * lyrics. A simple-mode song's bpm and key exist only in its drafting chat step; what the
  * client sent wins for those, and for the title.
  */
 function resolveAudioMetadata(metadata: unknown, workflow: UserWorkflow | null) {
@@ -2114,6 +2120,7 @@ export const addPostImage = async ({
   assertPostOwnedBy,
   serverMintedUrl,
   asModerator = false,
+  songSource,
   ...props
 }: ImageSchema & {
   user: SessionUser;
@@ -2126,8 +2133,13 @@ export const addPostImage = async ({
   serverMintedUrl?: boolean;
   /** `actsAsModerator(ctx)`, as on `getPostEditImages`. */
   asModerator?: boolean;
+  /**
+   * Server-only, in no input schema: a song the server imported itself, which has no generation
+   * workflow. Honoured only with `serverMintedUrl`.
+   */
+  songSource?: 'radio-import';
 }) => {
-  // Songs are mod-only for now. Checked first: nothing below may run for a user who can't post one.
+  // Checked first: nothing below may run for a user who can't post a song.
   let allowAudio = false;
   if (props.type === MediaType.audio) {
     assertCanStoreSongs(user);
@@ -2221,6 +2233,7 @@ export const addPostImage = async ({
 
   const { generationWorkflowId, generatedOutput, ...imageProps } = props;
   // One read serves the song details and the provenance check.
+  const readStartedAt = Date.now();
   const songWorkflow =
     allowAudio && generationWorkflowId
       ? await readUserWorkflow({
@@ -2229,6 +2242,21 @@ export const addPostImage = async ({
           timeoutMs: SONG_WORKFLOW_READ_TIMEOUT_MS,
         })
       : undefined;
+  // A song post must name a generation workflow the caller owns; the read above is made with the
+  // caller's token, so it returns null for anyone else's.
+  if (allowAudio && !songWorkflow && !(songSource === 'radio-import' && serverMintedUrl)) {
+    const reason = !generationWorkflowId
+      ? 'missing_id'
+      : Date.now() - readStartedAt >= SONG_WORKFLOW_READ_TIMEOUT_MS
+      ? 'read_timeout'
+      : 'read_null';
+    logToAxiom({ name: 'song-post-refused', type: 'info', reason, userId: user.id });
+    if (reason === 'missing_id') throw throwBadRequestError(SONG_NOT_GENERATED_MESSAGE);
+    // A null read cannot tell another user's workflow from an orchestrator failure, so it gets the
+    // retry message too.
+    if (reason === 'read_timeout') throw throwServiceUnavailableError(SONG_UNVERIFIED_MESSAGE);
+    throw throwBadRequestError(SONG_UNVERIFIED_MESSAGE);
+  }
   const song = allowAudio ? resolveAudioMetadata(props.metadata, songWorkflow ?? null) : undefined;
   if (song?.metadata.title)
     await throwOnBlockedUserContent(song.metadata.title, {
@@ -2683,7 +2711,7 @@ export async function setSongCover({
   return imageForViewer(saved, asModerator);
 }
 
-// A generated cover is a nicety on a post request too: past this, the song posts without it.
+// A generated cover is a nicety on a post request: past this, the song posts without it.
 const GENERATED_COVER_COPY_TIMEOUT_MS = 10_000;
 
 /**

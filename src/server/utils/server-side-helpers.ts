@@ -43,6 +43,8 @@ import {
   BOT_CACHE_PREFETCH_FAILED_REQ_KEY,
   BOT_CACHE_REQ_KEY,
 } from '~/shared/constants/bot-cache.constants';
+import type { SsrLoopReqMark } from '~/shared/constants/ssr-loop-guard.constants';
+import { SSR_LOOP_REQ_KEY } from '~/shared/constants/ssr-loop-guard.constants';
 import { FLIPT_FEATURE_FLAGS, isFliptSync } from '~/server/flipt/client';
 import { ssrRolloutEntityId } from '~/server/utils/ssr-rollout-entity';
 import { freezeRenderState, shouldFreezeRenderState } from '~/server/utils/freeze-render-state';
@@ -227,6 +229,11 @@ export function createServerSideProps<P>({
   return async function (
     context: GetServerSidePropsContext
   ): Promise<GetServerSidePropsResult<NonNullable<P>>> {
+    // `_app` already answered 429 for a same-URL reload loop (`~/server/utils/ssr-loop-guard.server`):
+    // no session, no flags, no prefetch. Next renders nothing for a response already sent.
+    if ((context.req as { [SSR_LOOP_REQ_KEY]?: SsrLoopReqMark })[SSR_LOOP_REQ_KEY] === 'tripped') {
+      return { props: {} as NonNullable<P> };
+    }
     // A static shell render (`_app` decided it and marked the request): nothing per viewer is read
     // or returned — no session, no flags, no prefetch. Ads stay gated until the page data's verdict.
     const shellReq = context.req as {

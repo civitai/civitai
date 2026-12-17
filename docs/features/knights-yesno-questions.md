@@ -15,7 +15,7 @@ shared with ratings. What marks one is `audience` (`players` or `moderators`); a
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `externalId`            | The producer's id for the question, unique. Imports upsert on it; labels keep it.                                                          |
 | `prompt`                | The question as asked about this image.                                                                                                    |
-| `audience`              | `players` (served in the feed) or `moderators` (a later moderator-app queue; never served to players).                                     |
+| `audience`              | `players` (served in the feed). `moderators` marked the policy questions earlier imports took in; none are open, and no import adds more.  |
 | `yesEffect`, `noEffect` | What the producing model would rate the image for each answer. Never selected for a page.                                                  |
 | `meta`                  | Provenance of the row, plus `moderation` (who changed it and why) and `rewordOf` (the producer id a reworded copy replaces). Never served. |
 | `voteCount`             | Answers so far; serving finishes questions that are under way first.                                                                       |
@@ -40,17 +40,17 @@ graded, so they offer no "Not sure".
 
 The CSV comes from the question producer (an offline pipeline that proposes the questions); it is not in this repository, and no real file is ever committed. Save it anywhere and pass its path. The header row names the columns; order does not matter and extra columns are ignored.
 
-| Column                                                                              | Used as                                                                                                                                      |
-| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Column                                                                              | Used as                                                                                                                                                                                                                                               |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `question_id`                                                                       | `externalId`, the idempotency key (max 200 chars; longer rows are rejected as `bad-id`); a repeated id in one file is skipped as `duplicate`, unless the first copy's image does not exist: then the next copy whose image exists is imported instead |
-| `active_candidate`                                                                  | `true` to import; anything else retires the open item with that id                                                                           |
-| `image_id`                                                                          | Positive integer id of an existing image                                                                                                     |
-| `axis`                                                                              | Key matching `[a-z][a-z0-9_]{0,39}`, lower-cased before it is checked; one question per axis is created                                      |
-| `kind`                                                                              | `observable` (players) or `policy_preference` (moderators)                                                                                   |
-| `question`                                                                          | The prompt shown to the voter                                                                                                                |
-| `yes_effect`, `no_effect`                                                           | Optional short labels for what each answer does                                                                                              |
-| `case_id`, `source_purpose`, `source_batch_id`, `promotion_status`, `policy_sha256` | Optional; stored in the item's `meta`                                                                                                        |
-| `reword_of`                                                                         | Optional; the producer id a cleaned-up row rewords. Stored as `meta.rewordOf`, as a moderator reword is; left out when empty                 |
+| `active_candidate`                                                                  | `true` to import; anything else retires the open item with that id                                                                                                                                                                                    |
+| `image_id`                                                                          | Positive integer id of an existing image                                                                                                                                                                                                              |
+| `axis`                                                                              | Key matching `[a-z][a-z0-9_]{0,39}`, lower-cased before it is checked; one question per axis is created                                                                                                                                               |
+| `kind`                                                                              | `observable` (players); a `policy_preference` row is skipped as `policy` and retires the open item with its id                                                                                                                                        |
+| `question`                                                                          | The prompt shown to the voter                                                                                                                                                                                                                         |
+| `yes_effect`, `no_effect`                                                           | Optional short labels for what each answer does                                                                                                                                                                                                       |
+| `case_id`, `source_purpose`, `source_batch_id`, `promotion_status`, `policy_sha256` | Optional; stored in the item's `meta`                                                                                                                                                                                                                 |
+| `reword_of`                                                                         | Optional; the producer id a cleaned-up row rewords. Stored as `meta.rewordOf`, as a moderator reword is; left out when empty                                                                                                                          |
 
 A cleaned-up file replaces each reworded producer row with its `<question_id>:r1` row, and the original id must not appear in it at all. Listed as inactive, the import retires the reworded row in the same run (an open item whose `rewordOf` names a withdrawn id is closed); listed as active, both wordings are open at once. For the same reason, never import the producer's raw file after a cleaned one.
 
@@ -59,15 +59,15 @@ A sample, with placeholder ids (use ids of images that exist in your local datab
 ```csv
 question_id,active_candidate,image_id,axis,kind,question,yes_effect,no_effect
 sample-0001,true,1001,sample_axis,observable,Is there a person in this image?,,
-sample-0002,true,1002,sample_axis,policy_preference,Should this image be restricted?,restrict,allow
+sample-0002,true,1002,sample_axis,observable,Is the person wearing a hat?,,
 sample-0003,false,1003,sample_axis,observable,Withdrawn question.,,
 ```
 
 `--dry-run` parses the file and prints the counts without touching the database, so it does not check that the images exist.
 
 `cd apps/knights && pnpm run import:yesno <file.csv> [--dry-run]` reads `DATABASE_URL` from `.env` and refuses any host other than
-localhost, 127.0.0.1 or ::1 (for a dev database, forward the port first). It keeps rows marked active, maps `observable` to `players`
-and `policy_preference` to `moderators`, skips a row whose image does not exist (`bad-image`) or that the public feeds would not show (`unservable-image`, the `servableImage` test), creates the axis questions once, and upserts items by `externalId` in batches. It never
+localhost, 127.0.0.1 or ::1 (for a dev database, forward the port first). It keeps rows marked active, maps `observable` to `players`,
+skips and retires `policy_preference` rows (`policy`), skips a row whose image does not exist (`bad-image`) or that the public feeds would not show (`unservable-image`, the `servableImage` test), creates the axis questions once, and upserts items by `externalId` in batches. It never
 rewrites an item that has answers (a changed one is reported as `refused`; the moderation record a moderator's action adds to `meta` is not a change), and closes an open item the file marks inactive
 (`retired`, no outcome), along with any open reworded copies of it; a question it withdrew earlier and lists again, with no
 answers, is reopened. It skips an unanswered item a moderator changed (counted as `moderated`), except that a moderated item the file
@@ -184,11 +184,11 @@ A stage decides a question by the rating stage rule (`STAGE_RULES` in `queue/sta
 the answers the stage needs, then one answer holding 75% up to the stage's cap. One vote per player, as the label store counts; only the
 current stage's (`minRank`) answers count, and earlier stages' answers stay pending and are graded by the final outcome.
 
-| Stage | Settles at | Then (yes-no) | Cap |
-|---|---|---|---|
-| Knight | 4-0 | 4-1, 5-1, 6-1, 6-2, 7-2, 8-2 | 10 |
-| Templar | 3-0 | 3-1, 4-1, 5-1 | 6 |
-| Paladin | 2-0 | 3-0, 3-1 | 4 |
+| Stage   | Settles at | Then (yes-no)                | Cap |
+| ------- | ---------- | ---------------------------- | --- |
+| Knight  | 4-0        | 4-1, 5-1, 6-1, 6-2, 7-2, 8-2 | 10  |
+| Templar | 3-0        | 3-1, 4-1, 5-1                | 6   |
+| Paladin | 2-0        | 3-0, 3-1                     | 4   |
 
 A stage that reaches its cap without that agreement (a plain majority such as 7-3 included) does not close the question while a higher rank is staffed: it moves to the next
 staffed rank (`nextStaffedRank` over `staffedRanks`, as a rating item escalates: Knight, then Templar, then Paladin), with

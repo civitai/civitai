@@ -3,10 +3,7 @@ import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
 import { SupportUs } from './SupportUs';
 
-// In place of a blocked ad the banner is often on screen at first paint and the page's largest
-// image, so it is not lazy-loaded (`next/image` writes `loading="lazy"` by default). It is eager
-// without a high fetch priority: it renders in every ad slot after client-side ad-block detection,
-// where a high priority would compete with the page's real LCP image.
+// Eager (not lazy) but without high fetch priority; see SupportUs.tsx.
 
 describe('SupportUs', () => {
   test('loads its banner eagerly, without a high fetch priority', async () => {
