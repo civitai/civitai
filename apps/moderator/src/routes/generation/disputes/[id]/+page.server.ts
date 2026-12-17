@@ -55,7 +55,7 @@ const onRequest =
 
 /** A ruling's result as the page shows it; a lost orchestrator sign-in goes to sign in. */
 function answer(event: DisputeEvent, result: RulingResult) {
-  if (result.ok) return { done: result.status };
+  if (result.ok) return { done: result.status, warning: result.warning };
   if (result.signInRequired) redirect(303, signInPath(event.url.pathname));
   return fail(result.status, { error: result.error, scope: 'ruling' });
 }

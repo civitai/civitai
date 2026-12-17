@@ -71,9 +71,14 @@
   let upholdReason = $state('');
   let upholdNote = $state('');
 
-  let done = $state<string | null>(null);
+  let done = $state<{ text: string; warning: string | null } | null>(null);
   const overturn = new FormState({
-    onSuccess: () => (done = 'Overturned. The user was told.'),
+    // Shown below the ruling, which replaces this form once the page reloads.
+    onSuccess: () =>
+      (done = {
+        text: overturn.warning ? 'Overturned.' : 'Overturned. The user was told.',
+        warning: overturn.warning,
+      }),
     reload: true,
     reset: false,
     onSubmit: ({ cancel }) => {
@@ -90,7 +95,11 @@
     },
   });
   const uphold = new FormState({
-    onSuccess: () => (done = 'Upheld. The user was told the reason.'),
+    onSuccess: () =>
+      (done = {
+        text: uphold.warning ? 'Upheld.' : 'Upheld. The user was told the reason.',
+        warning: uphold.warning,
+      }),
     reload: true,
     reset: false,
     onSubmit: ({ cancel }) => {
@@ -245,5 +254,8 @@
     {/if}
   {/if}
 
-  {#if done}<p class="m-0 text-xs text-emerald-300">{done}</p>{/if}
+  {#if done}
+    <p class="m-0 text-xs text-emerald-300">{done.text}</p>
+    {#if done.warning}<p class="m-0 text-xs text-amber-300">{done.warning}</p>{/if}
+  {/if}
 </section>

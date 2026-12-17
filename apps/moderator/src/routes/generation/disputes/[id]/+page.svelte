@@ -75,6 +75,7 @@
               {#if expiring.error}<p class="m-0 mt-1 text-xs">{expiring.error}</p>{/if}
             </form>
           {/if}
+          {#if expiring.warning}<p class="m-0 mt-1 text-xs text-amber-300">{expiring.warning}</p>{/if}
         </section>
       {:else}
         <section class="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300">

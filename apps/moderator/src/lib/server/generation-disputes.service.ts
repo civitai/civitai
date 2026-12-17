@@ -17,6 +17,7 @@ import { resolutionReasonLabel } from '@civitai/shared/resolution-reasons';
 import { BLOB_ACTIONS, isRerateLevel } from '$lib/blob-actions';
 import { WORKFLOW_REFUND } from '$lib/workflow-refund';
 import { GENERATION_DISPUTE_PAGE_SIZE } from '$lib/generation-dispute';
+import { logToAxiom } from './axiom';
 import { checkOutputWrites } from './blob-action-requests';
 import { getBlobViews } from './manager-blobs';
 import { rerateBlob } from './blob-actions';
@@ -274,7 +275,8 @@ const claimHeldBy = (eb: ExpressionBuilder<DB, 'GenerationDispute'>, moderatorId
 const isCsamReview = (review: string | null) => review?.toLowerCase() === 'csam';
 
 export type RulingResult =
-  | { ok: true; status: GenerationDisputeStatus }
+  /** `warning`: the ruling stands, with something the moderator should know (a notice not sent). */
+  | { ok: true; status: GenerationDisputeStatus; warning?: string }
   | { ok: false; status: number; error: string; signInRequired?: boolean };
 
 const refuse = (status: number, error: string): RulingResult => ({ ok: false, status, error });
@@ -298,11 +300,34 @@ async function notify(
 }
 
 /**
+ * A ruling's notice, best-effort: the ruling is already recorded, and the generator shows it with its
+ * reason. A failed notice is logged, and the moderator is told what the warning says.
+ */
+async function notifyBestEffort(
+  dispute: Pick<GenerationDisputeRow, 'id' | 'userId'>,
+  type: Parameters<typeof notify>[1],
+  details: Record<string, unknown>,
+  outcome: GenerationDisputeStatus
+): Promise<string | undefined> {
+  try {
+    await notify(dispute, type, details);
+    return undefined;
+  } catch {
+    void logToAxiom({
+      name: 'generation-dispute-notify-failed',
+      type: 'warning',
+      payload: { disputeId: dispute.id, outcome },
+    });
+    return "The user could not be told; they'll see the ruling in the generator.";
+  }
+}
+
+/**
  * Overturn: re-rate each disputed output to the level the moderator picked, refund the whole request,
- * and tell the user. The row is claimed first (Pending → Resolving, the moderator recorded), so a
- * concurrent Uphold cannot win it; every step after is retry-safe, so a failed overturn is resumed by
- * running it again (any moderator may resume a claimed row). The user is told before the row closes,
- * so a failed notification leaves it Resolving and a resume sends it.
+ * close it, and tell the user. The row is claimed first (Pending → Resolving, the moderator recorded),
+ * so a concurrent Uphold cannot win it; every step up to the close is retry-safe, so a failure there is
+ * resumed by running it again. The notice comes after the close and is best-effort: a failed one is
+ * logged and reported to the moderator, and the user sees the ruling in the generator.
  */
 export async function overturnGenerationDispute(input: {
   disputeId: number;
@@ -430,7 +455,10 @@ export async function overturnGenerationDispute(input: {
       .where('resolvingAt', '=', claimedAt)
       .executeTakeFirst());
   const lostClaim = () =>
-    refuse(409, 'Another moderator released or took over this overturn; reload.');
+    refuse(
+      409,
+      'This overturn was taken over or released (perhaps by you in another tab); reload.'
+    );
 
   // Re-rate, a few at a time. A level already set is a no-op.
   const fetchManager = asModerator(input.moderatorId);
@@ -524,20 +552,8 @@ export async function overturnGenerationDispute(input: {
         allowMatureContent: checked.workflow.allowMatureContent,
       })
     );
-  if (!(await stillClaimed())) return lostClaim();
-  try {
-    await notify(dispute, 'generation-dispute-overturned', {
-      reasonLabel: reason,
-      message: input.message ?? undefined,
-      released: blobIds.length - staysHidden.length,
-      staysHidden: staysHidden.map((l) => l.toUpperCase()),
-      refunded,
-      refundNote: refundNote ?? undefined,
-    });
-  } catch {
-    return refuse(502, 'The user could not be told; run Overturn again to resume.');
-  }
-
+  // Close, while the claim is still this overturn's (status, moderator and the claim's own time): the
+  // money has moved, so the ruling is recorded before anything else can fail.
   const closed = await dbWrite
     .updateTable('GenerationDispute')
     .set({
@@ -552,9 +568,11 @@ export async function overturnGenerationDispute(input: {
     })
     .where('id', '=', dispute.id)
     .where('status', '=', 'Resolving')
+    .where('resolvingById', '=', input.moderatorId)
+    .where('resolvingAt', '=', claimedAt)
     .returning('id')
     .executeTakeFirst();
-  if (!closed) return refuse(409, 'This dispute changed while it was being overturned; reload.');
+  if (!closed) return lostClaim();
   await recordModActivity({
     userId: input.moderatorId,
     entityType: 'user',
@@ -567,7 +585,21 @@ export async function overturnGenerationDispute(input: {
       note: input.internalNote ?? undefined,
     },
   });
-  return { ok: true, status: 'Overturned' };
+
+  const warning = await notifyBestEffort(
+    dispute,
+    'generation-dispute-overturned',
+    {
+      reasonLabel: reason,
+      message: input.message ?? undefined,
+      released: blobIds.length - staysHidden.length,
+      staysHidden: staysHidden.map((l) => l.toUpperCase()),
+      refunded,
+      refundNote: refundNote ?? undefined,
+    },
+    'Overturned'
+  );
+  return { ok: true, status: 'Overturned', warning };
 }
 
 /**
@@ -608,14 +640,15 @@ export async function upholdGenerationDispute(input: {
   const earlier = dispute.resolvingAt
     ? 'A moderator had started to overturn it first; any rating change or refund already made stands.'
     : undefined;
-  try {
-    await notify(dispute, 'generation-dispute-upheld', {
+  const warning = await notifyBestEffort(
+    dispute,
+    'generation-dispute-upheld',
+    {
       reasonLabel: resolutionReasonLabel(input.reason) ?? input.reason,
       message: [input.message, earlier].filter(Boolean).join(' ') || undefined,
-    });
-  } catch {
-    // Already logged by the client; the ruling stands, as for every other queue's notice.
-  }
+    },
+    'Upheld'
+  );
   await recordModActivity({
     userId: input.moderatorId,
     entityType: 'user',
@@ -623,7 +656,7 @@ export async function upholdGenerationDispute(input: {
     activity: 'generationDispute:uphold',
     details: { disputeId: dispute.id, workflowId: dispute.workflowId, reason: input.reason },
   });
-  return { ok: true, status: 'Upheld' };
+  return { ok: true, status: 'Upheld', warning };
 }
 
 /**
@@ -676,12 +709,8 @@ export async function expireGenerationDispute(input: {
     .returning('id')
     .executeTakeFirst();
   if (!closed) return refuse(409, `This dispute was already ${dispute.status.toLowerCase()}.`);
-  try {
-    await notify(dispute, 'generation-dispute-expired', {});
-  } catch {
-    // Logged by the client; the dispute is closed either way.
-  }
-  return { ok: true, status: 'Expired' };
+  const warning = await notifyBestEffort(dispute, 'generation-dispute-expired', {}, 'Expired');
+  return { ok: true, status: 'Expired', warning };
 }
 
 /** Turn a user's disputes off for `GENERATION_DISPUTE_REVOKE_DAYS`; merged into `meta` in SQL. */

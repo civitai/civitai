@@ -288,21 +288,66 @@ describe('overturning a generation dispute', () => {
     ]);
   });
 
-  it('stays claimed when the user cannot be told, and a resume finishes without paying twice', async () => {
+  it('closes the ruling even when the user cannot be told, and says so to the moderator', async () => {
     notifyStatus = 503;
+    expect(await overturn()).toMatchObject({
+      done: 'Overturned',
+      warning: expect.stringMatching(/could not be told/),
+    });
+    expect(await row()).toMatchObject({ status: 'Overturned', refunded: { blue: 300 } });
+    expect(notifications).toEqual([]);
+    expect(logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'generation-dispute-notify-failed' })
+    );
+    // Nothing is stuck to resume: a second overturn is refused, and pays nothing more.
+    expect(await overturn()).toMatchObject({ status: 409 });
+    expect(refunds()).toHaveLength(1);
+  });
+
+  it('stays claimed after a failure before the close, and a resume finishes without paying twice', async () => {
+    // The ledger takes the refund, then the read-back fails: nothing is closed or told.
+    const answer = fetchMock.getMockImplementation()!;
+    let readBackDown = false;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (readBackDown && String(url).startsWith('https://buzz.example') && !init?.method)
+        return new Response('down', { status: 503 });
+      if (String(url).startsWith('https://buzz.example') && init?.method === 'POST')
+        readBackDown = true;
+      return answer(url, init);
+    });
     expect(await overturn()).toMatchObject({ status: 502 });
     expect(await row()).toMatchObject({ status: 'Resolving', resolvingById: MOD });
+    expect(notifications).toEqual([]);
 
     // Another moderator cannot uphold a claimed overturn.
     expect(await act('uphold', { resolvedReason: 'generation-correctly-rated' })).toMatchObject({
       status: 409,
     });
 
-    notifyStatus = 200;
+    fetchMock.mockImplementation(answer);
     expect(await overturn()).toMatchObject({ done: 'Overturned' });
     expect(refunds()).toHaveLength(1);
     expect(notifications).toHaveLength(1);
     expect((await row()).refunded).toEqual({ blue: 300 });
+  });
+
+  it('does not close a dispute another moderator has taken over since the refund', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    let refunded = false;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const res = await answer(url, init);
+      if (String(url).startsWith('https://buzz.example') && init?.method === 'POST')
+        refunded = true;
+      // The ledger read-back after the refund: meanwhile a stale-claim takeover happened.
+      else if (refunded && String(url).startsWith('https://buzz.example'))
+        await db.query(
+          `UPDATE "GenerationDispute" SET "resolvingById" = 990000091, "resolvingAt" = now()`
+        );
+      return res;
+    });
+    expect(await overturn()).toMatchObject({ status: 409 });
+    expect(await row()).toMatchObject({ status: 'Resolving', resolvingById: 990000091 });
+    expect(notifications).toEqual([]);
   });
 
   it('loses the claim to an uphold that landed between its read and its claim', async () => {
@@ -552,6 +597,15 @@ describe('upholding, expiring and revoking', () => {
     expect(await act('uphold', { resolvedReason: 'generation-correctly-rated' })).toMatchObject({
       status: 409,
     });
+  });
+
+  it('upholds even when the user cannot be told, and says so to the moderator', async () => {
+    notifyStatus = 503;
+    expect(await act('uphold', { resolvedReason: 'generation-correctly-rated' })).toMatchObject({
+      done: 'Upheld',
+      warning: expect.stringMatching(/could not be told/),
+    });
+    expect(await row()).toMatchObject({ status: 'Upheld' });
   });
 
   it('closes a dispute as expired only once the orchestrator no longer has its request', async () => {

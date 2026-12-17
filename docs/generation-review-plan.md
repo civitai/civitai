@@ -325,9 +325,11 @@ refund. Steps:
    Axiom event (moved there from the request view's action, so both callers log once).
 5. Read the refund back with `getRefundState` (the ledger), and record that, never `refundWorkflow`'s
    return value, which counts only one call's part.
-6. Notify the user (`generation-dispute-overturned`, keyed by the dispute id, so a resume never notifies
-   twice), then a status-guarded update `Resolving → Overturned` with the reason, message and refund. A
-   notification that fails leaves the row `Resolving`, so resuming sends it.
+6. Close: an update `Resolving → Overturned`, guarded by this overturn's own claim (moderator and claim
+   time), with the reason, message and refund. The money has moved, so the ruling is recorded first.
+7. Notify the user (`generation-dispute-overturned`, keyed by the dispute id), best-effort as for an
+   Uphold (the project lead's choice): a notice that fails is logged and reported to the moderator, and
+   the user still sees the ruling, its reason and the refund in the generator.
 
 A failure at 3 to 6 leaves the row `Resolving`; resuming repeats the steps without paying twice. A
 `Resolving` row can also be released back to `Pending` (then upheld) or closed as `Expired`, each with
@@ -390,7 +392,8 @@ Tests (each run against the code with the guard removed, which must make it fail
 - An Uphold on a row another moderator has claimed is refused; a `Resolving` row can be released to
   `Pending` or closed as `Expired`.
 - Resuming an overturn after a forced refund failure refunds each debit exactly once, records the
-  ledger's refund, and notifies once; an unrefundable request overturns with no refund and its reason.
+  ledger's refund, and notifies once; a notice that fails still closes the ruling (Overturned, the
+  moderator told), never leaving it Resolving; an unrefundable request overturns with no refund and its reason.
 - An overturn never sends a review verdict; an uphold writes nothing to the orchestrator.
 - Every ruling and revocation leaves exactly one ModActivity row.
 
