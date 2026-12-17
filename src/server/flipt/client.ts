@@ -522,6 +522,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // parse. Evaluated per request (user id, or one of a fixed set of anonymous buckets) so a
   // percentage rollout splits traffic.
   SSR_SKIP_TRPCSTATE_REPARSE = 'ssr-skip-trpcstate-reparse',
+  // Kill switch for the same-URL reload-loop guard (`~/server/utils/ssr-loop-guard.server`), which
+  // answers 429 to a viewer re-rendering one page faster than a person can. 🔴 NOT default-off: an
+  // unreadable flag (no client yet, an evaluation error, a missing key) counts as ON, so the guard
+  // runs before the key exists. Global boolean, evaluated with no entity or context, read at most
+  // once per 5s per process. Set it to `enabled: false` to turn the guard off without a deploy.
+  SSR_SAME_URL_LOOP_GUARD = 'ssr-same-url-loop-guard',
   // Lets `withSpan` (@civitai/telemetry/otel-helpers) run its work without opening a span when the
   // active parent is a local, unsampled span — that span could never be recorded or exported.
   // DEFAULT-OFF: `isFliptSync` returns null for an unknown flag or an uninitialized client, which
