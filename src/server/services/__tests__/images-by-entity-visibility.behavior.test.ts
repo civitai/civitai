@@ -141,14 +141,18 @@ describe('getImagesByEntity', () => {
   });
 
   it.each([
-    ['held for csam review', 6],
-    ['held for minor review', 7],
-  ])('serves the owner their own image %s on a session; nobody else', async (_l, entry) => {
-    expect(await imageOf(entry, viewers.owner)).toHaveLength(1);
-    expect(await imageOf(entry, viewers.ownerOnScopedKey)).toEqual([]);
-    expect(await imageOf(entry, viewers.stranger)).toEqual([]);
-    expect(await imageOf(entry, viewers.anonymous)).toEqual([]);
-  });
+    // A csam hold is withheld from its own owner too.
+    ['held for csam review', 6, 0],
+    ['held for minor review', 7, 1],
+  ])(
+    'serves the owner their own image %s on a session as %i rows; nobody else',
+    async (_l, entry, own) => {
+      expect(await imageOf(entry, viewers.owner)).toHaveLength(own);
+      expect(await imageOf(entry, viewers.ownerOnScopedKey)).toEqual([]);
+      expect(await imageOf(entry, viewers.stranger)).toEqual([]);
+      expect(await imageOf(entry, viewers.anonymous)).toEqual([]);
+    }
+  );
 
   it('serves a moderator an image held for minor review, never one held for csam review', async () => {
     expect(await imageOf(7, viewers.moderator)).toEqual([HELD_MINOR]);

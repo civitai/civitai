@@ -50,7 +50,7 @@ func versionsParitySrv(t *testing.T, reg *prometheus.Registry, node *nodeStub, a
 	})
 	s.ServeV1ModelVersions = true
 	s.computeV1ModelVersionsFn = func(_ context.Context, r *http.Request) (*computed, error) {
-		return v1ModelVersionsAnswer(r, ans, false)
+		return v1ModelVersionsAnswer(r, ans, false, "")
 	}
 	s.Parity.Rates = map[string]float64{EndpointV1ModelVersions: 1}
 	s.Parity.V1ModelVersionsKeys, s.Parity.KeyReplaySecret = true, replaySecret

@@ -22,6 +22,12 @@ import {
 import type { ShellRender } from '~/server/shell/shell-render';
 import { SHELL_COLOR_SCHEME_COOKIE, shellColorScheme } from '~/server/shell/shell-canonical';
 import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
+import type { SsrLoopReqMark } from '~/shared/constants/ssr-loop-guard.constants';
+import { SSR_LOOP_REQ_KEY } from '~/shared/constants/ssr-loop-guard.constants';
+import type * as SsrLoopGuardServer from '~/server/utils/ssr-loop-guard.server';
+import type { CrawlerFamily } from '~/shared/constants/crawler-budget.constants';
+import { matchCrawlerFamily } from '~/shared/constants/crawler-budget.constants';
+import type * as CrawlerBudgetServer from '~/server/utils/crawler-budget.server';
 import type { BotCacheRouteName } from '~/server/bot-cache/bot-cache';
 import type { AppContext, AppProps } from 'next/app';
 import App from 'next/app';
@@ -504,6 +510,15 @@ function MyApp(props: CustomAppProps) {
 //   };
 // };
 MyApp.getInitialProps = async (appContext: AppContext) => {
+  // A re-entry (`/_error`, `/404`) on a request the same-URL loop guard already answered 429: the
+  // response is sent, so there is nothing left to compute for it.
+  if (
+    (appContext.ctx.req as { [SSR_LOOP_REQ_KEY]?: SsrLoopReqMark } | undefined)?.[
+      SSR_LOOP_REQ_KEY
+    ] === 'tripped'
+  ) {
+    return { pageProps: {} };
+  }
   // 🔴 First, before anything can render or redirect: a page render that Next already gave a
   // static-asset rule's public `Cache-Control` (a missing `/images/<file>.<ext>`, a case variant of
   // a real one, their data requests) must not leave with it. See `~/server/utils/static-asset-cache`.
@@ -640,6 +655,40 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     };
   }
 
+  // Same-URL reload-loop guard: start counting early so the cache round trip overlaps the work
+  // below; once per request, since a notFound or error page re-enters _app.
+  const loopReq = request as typeof request & { [SSR_LOOP_REQ_KEY]?: SsrLoopReqMark };
+  const loopFirstRun = loopReq[SSR_LOOP_REQ_KEY] === undefined;
+  loopReq[SSR_LOOP_REQ_KEY] ??= 'counted';
+  let loopGuard: typeof SsrLoopGuardServer | undefined;
+  let loopCount: Promise<SsrLoopGuardServer.SsrLoopCount> | undefined;
+  if (typeof window === 'undefined') {
+    if (loopFirstRun) loopGuard = await import('~/server/utils/ssr-loop-guard.server');
+    if (loopGuard && !hasAuthCookie && !request.headers.authorization) {
+      loopCount = loopGuard.startSsrLoopCount({
+        req: request,
+        pathname: appContext.ctx.pathname,
+        userId: null,
+        verifiedBot: !!verifiedBot,
+      });
+    }
+  }
+  // Crawler budget: a known crawler family's renders are counted site-wide, once per request. Any
+  // other request pays only the User-Agent match and never loads the server module.
+  let crawlerBudget: typeof CrawlerBudgetServer | undefined;
+  let crawlerCount: Promise<CrawlerFamily | null> | undefined;
+  if (typeof window === 'undefined') {
+    const crawlerFamily = loopFirstRun ? matchCrawlerFamily(request.headers['user-agent']) : null;
+    if (crawlerFamily) {
+      crawlerBudget = await import('~/server/utils/crawler-budget.server');
+      crawlerCount = crawlerBudget.startCrawlerPageBudget({
+        req: request,
+        pathname: appContext.ctx.pathname,
+        family: crawlerFamily,
+      });
+    }
+  }
+
   // The per-user settings bootstrap, read in-process (the same function
   // `/api/user/settings` serves). This sits on EVERY SSR page render's critical
   // path, so any failure here (a failed session lookup, the render deadline, or
@@ -746,6 +795,18 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     siteAlerts,
     eventSeeds,
   } = settingsBootstrap;
+
+  // Same-URL loop guard: a request that carried credentials is counted now that the user is known.
+  if (typeof window === 'undefined') {
+    if (loopGuard && !loopCount) {
+      loopCount = loopGuard.startSsrLoopCount({
+        req: request,
+        pathname: appContext.ctx.pathname,
+        userId: session?.user?.id,
+        verifiedBot: !!verifiedBot,
+      });
+    }
+  }
 
   // Bot HTML cache (`~/server/bot-cache/bot-cache`): a verified crawler's render that the cache
   // may store and serve to other crawlers, so nothing below may vary it per request.
@@ -878,6 +939,25 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     for (const cookie of guardCookies) appendSetCookie(appContext.ctx.res, cookie);
     appContext.ctx.res.writeHead(302, { Location: guardTo });
     appContext.ctx.res.end();
+  }
+
+  // Same-URL loop guard: settle the count before the page-specific seed and the page.
+  // A tripped viewer is answered 429 here; `createServerSideProps` then skips the page's data work,
+  // and Next renders nothing for the sent response. An auth redirect above answered first and wins.
+  // The crawler budget settles at the same point, and is marked the same way.
+  if (typeof window === 'undefined') {
+    if (loopGuard && loopCount) {
+      if (await loopGuard.finishSsrLoopGuard(appContext.ctx.res, loopCount)) {
+        loopReq[SSR_LOOP_REQ_KEY] = 'tripped';
+        return { pageProps, ...appProps };
+      }
+    }
+    if (crawlerBudget && crawlerCount) {
+      if (await crawlerBudget.finishCrawlerPageBudget(appContext.ctx.res, crawlerCount)) {
+        loopReq[SSR_LOOP_REQ_KEY] = 'tripped';
+        return { pageProps, ...appProps };
+      }
+    }
   }
 
   // The /models landing seed (`modelsLandingSeed`). Not for a redirect or bot-cache render (its HTML

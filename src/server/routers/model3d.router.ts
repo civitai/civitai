@@ -29,6 +29,7 @@ import {
   setModel3DNsfwLevelSchema,
   toggleModel3DFlagSchema,
   restoreModel3DSchema,
+  toggleModel3DGalleryPostHiddenSchema,
   updateModel3DGallerySettingsSchema,
 } from '~/server/schema/model3d.schema';
 import {
@@ -50,6 +51,7 @@ import {
   setModel3DNsfwLevel,
   toggleModel3DFlag,
   restoreModel3D,
+  toggleModel3DGalleryPostHidden,
   updateModel3DGallerySettings,
   trackModel3DDownload,
 } from '~/server/services/model3d.service';
@@ -271,6 +273,16 @@ export const model3dRouter = router({
     .input(updateModel3DGallerySettingsSchema)
     .mutation(({ input, ctx }) =>
       updateModel3DGallerySettings({
+        input,
+        userId: ctx.user.id,
+        isModerator: !!ctx.user.isModerator,
+      })
+    ),
+  toggleGalleryPostHidden: guardedProcedure
+    .use(isFlagProtected('model3dFeed'))
+    .input(toggleModel3DGalleryPostHiddenSchema)
+    .mutation(({ input, ctx }) =>
+      toggleModel3DGalleryPostHidden({
         input,
         userId: ctx.user.id,
         isModerator: !!ctx.user.isModerator,

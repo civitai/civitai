@@ -134,6 +134,13 @@ type Config struct {
 	// is the `remix-gallery-visibility-off` fallback, proxied to the Node app unchanged; on, the primary
 	// pool (DATABASE_URL) is opened for the reads Node sends to the primary.
 	RemixGalleryServeVisibility bool
+	// V1ModelVersionsServeRegionEtag is FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG (default off): the
+	// public `GET /api/v1/model-versions/{id}` route answers a restricted region, an `etag` query and
+	// every conditional request as the Node handler does instead of handing them back (DESIGN.md
+	// §37.2). On, the primary pool (DATABASE_URL) is opened for the `etag` query's replication-status
+	// read (MixedAuthEndpoint's checkNotUpToDate reads the primary). Needs FEED_GO_SERVE_V1_MODEL_VERSIONS
+	// (run() refuses it without).
+	V1ModelVersionsServeRegionEtag bool
 	// RemixGalleryVisibilityReadTier is FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER (default off): read the
 	// space owner's cap tier under TierMetadataKey, as Node's getCapTierViaKysely does, instead of handing
 	// back an answer the tier would change (`remix-visibility-tier`; DESIGN.md §25).
@@ -857,8 +864,7 @@ type Config struct {
 	// request the app certainly refuses (a malformed input envelope, an absent input, a model.getAll
 	// input its schema refuses, a credentialed caller from an origin the app does not accept) with the
 	// app's status and tRPC code and this service's own message, instead of handing it back. A
-	// malformed envelope is answered 400, as the app answers it, except a primitive `json` (the app's
-	// 500, measured: DESIGN.md §6.3.1). Like
+	// malformed envelope is answered 400, as the app answers it (DESIGN.md §6.3.1). Like
 	// FEED_GO_TRPC_ANSWER_ORIGIN, only in front of a production build of the app (its origin 401s; any
 	// other build accepts every origin).
 	TRPCAnswerMalformed bool
@@ -877,6 +883,12 @@ type Config struct {
 	// anything else about it is handed back as it came. Off, every batch is the `input-envelope`
 	// fallback, as before.
 	InfiniteServeBatch bool
+	// ServeTRPCBatch is FEED_GO_SERVE_TRPC_BATCH (default off): a tRPC batch of the procedures served by
+	// their own routes (`/api/trpc/<p1>,<p2>?batch=1`, or `?batch=1` on one of those routes) is served
+	// when every call in it is, as the app writes a batch, and otherwise handed back whole
+	// (server.Server.ServeTRPCBatch). Off, the multi-procedure route hands every batch back
+	// (`trpc-batch-off`) and each route keeps its `input-envelope` hand-back of a batch, as before.
+	ServeTRPCBatch bool
 	// WriteDevalue is TRPC_WRITE_DEVALUE, the main app's own switch, read as the app reads it (exactly
 	// "true" is on; default off): write a public tRPC answer as devalue where the app would
 	// (server.Server.WriteDevalue). Off, every answer is superjson.
@@ -1077,7 +1089,7 @@ type Config struct {
 	// holds a cache whose lookup reads it (hydrate.PrimaryCaches: the frame, event-decoration,
 	// version-images and model-data lookups then read it as Node's do; DESIGN.md §3.1), or when
 	// RemixGalleryServeVisibility or ServePlacementSpace is on (the target, space and subscription reads
-	// Node sends there).
+	// Node sends there), or V1ModelVersionsServeRegionEtag (the `etag` query's replication status).
 	PrimaryDatabaseURL string
 	// PrimaryMaxConns is FEED_GO_PRIMARY_MAX_CONNS: the primary pool's connection ceiling, per pod.
 	// Unset, zero, negative or junk is DefaultPrimaryMaxConns. A pool_max_conns in DATABASE_URL wins
@@ -1214,6 +1226,7 @@ func Load() (*Config, error) {
 		HomeBlockServeCosmeticShop:       boolEnv("FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP", false),
 		RemixGalleryServeCards:           boolEnv("FEED_GO_REMIX_GALLERY_SERVE_CARDS", false),
 		RemixGalleryServeVisibility:      boolEnv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", false),
+		V1ModelVersionsServeRegionEtag:   boolEnv("FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG", false),
 		RemixGalleryVisibilityReadTier:   boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER", false),
 		RemixGalleryVisibilityServeOwner: boolEnv("FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER", false),
 		RemixCardsServePrefsMiss:         boolEnv("FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS", false),
@@ -1344,6 +1357,7 @@ func Load() (*Config, error) {
 		TRPCHandBackNestedUndefined:   boolEnv("FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED", false),
 		InfiniteServeInputEnvelope:    boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
 		InfiniteServeBatch:            boolEnv("FEED_GO_INFINITE_SERVE_BATCH", false),
+		ServeTRPCBatch:                boolEnv("FEED_GO_SERVE_TRPC_BATCH", false),
 		WriteDevalue:                  trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
 		ImageLocation:                 os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
 
@@ -1505,7 +1519,7 @@ func Load() (*Config, error) {
 	c.ServeParityRates = parityRates
 	c.CacheWriteLogPerMinute = max(intEnv("FEED_GO_CACHE_WRITE_LOG_PER_MIN", 0), 0)
 	c.FrameCacheNegative = boolEnv("FEED_GO_FRAME_CACHE_NEGATIVE", false)
-	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility || c.ServePlacementSpace {
+	if c.CacheWriteBack.NeedsPrimary() || c.RemixGalleryServeVisibility || c.ServePlacementSpace || c.V1ModelVersionsServeRegionEtag {
 		c.PrimaryDatabaseURL = os.Getenv("DATABASE_URL")
 	}
 	c.PrimaryMaxConns = DefaultPrimaryMaxConns
@@ -1579,6 +1593,9 @@ func Load() (*Config, error) {
 	}
 	if c.RemixGalleryServeVisibility && c.PrimaryDatabaseURL == "" {
 		return nil, errors.New("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY needs DATABASE_URL (the primary its target, space and subscription reads use)")
+	}
+	if c.V1ModelVersionsServeRegionEtag && c.PrimaryDatabaseURL == "" {
+		return nil, errors.New("FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG needs DATABASE_URL (the primary the `etag` query's replication-status read uses)")
 	}
 	if c.ServePlacementSpace && c.PrimaryDatabaseURL == "" {
 		return nil, errors.New("FEED_GO_SERVE_PLACEMENT_SPACE needs DATABASE_URL (the primary its target, space and subscription reads use)")

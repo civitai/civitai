@@ -767,13 +767,17 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// feed_go_oauth_audit_writes_total (seeded on infinite); 52: feed_go_hidden_prefs_fill_total and 53:
 	// feed_go_hidden_prefs_fill_seconds (both seeded on hidden-prefs); 54: feed_go_user_creator_fill_total
 	// and 55: feed_go_user_creator_fill_seconds (both seeded on user-creator); 56:
-	// feed_go_multi_base_merge_seconds (seeded on model-getall). Seeded on nothing since model-versions
-	// left the replayed routes (DESIGN.md §20.8): feed_go_serve_parity_signed_total. Gone with site search's
+	// feed_go_multi_base_merge_seconds (seeded on model-getall); 57-61: the tRPC batch's feed_go_trpc_batch_total,
+	// feed_go_trpc_batch_calls_total, feed_go_trpc_batch_duration_seconds (on trpc-batch),
+	// feed_go_trpc_batch_partial_calls_total and feed_go_trpc_batch_slot_wait_total (on each
+	// batch-served route); 62: feed_go_v1_model_versions_etag_checks_total (seeded on
+	// v1-model-versions). Seeded on nothing since model-versions left the replayed routes (DESIGN.md
+	// §20.8): feed_go_serve_parity_signed_total. Gone with site search's
 	// Node implementation (DESIGN.md §20.3): feed_go_shadow_servable_total (its shadow's servable probe),
 	// feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total (its serve-parity
 	// churn check).
-	if checked != 56 {
-		t.Fatalf("checked %d per-endpoint families, want 56 (a family was renamed or lost)", checked)
+	if checked != 62 {
+		t.Fatalf("checked %d per-endpoint families, want 62 (a family was renamed or lost)", checked)
 	}
 }
 

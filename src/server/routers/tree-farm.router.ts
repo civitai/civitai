@@ -7,7 +7,7 @@ import {
   getLineHealth,
 } from '~/server/events/tree-farm/line.service';
 import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
-import { getMyReadyCount } from '~/server/events/tree-farm/tree-farm.service';
+import { canHangTreeFarm, getMyReadyCount } from '~/server/events/tree-farm/tree-farm.service';
 import {
   assertCanTurnOnAutoHang,
   getMyCivchanHangsToday,
@@ -282,6 +282,13 @@ export const treeFarmRouter = router({
     .query(async ({ ctx }) => {
       await assertTreeFarmReadable(ctx);
       return getMyCivchanHangsToday(ctx.user.id);
+    }),
+  // The shop's notice to a buyer who could not hang what they buy.
+  getCanHang: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .query(async ({ ctx }) => {
+      await assertTreeFarmReadable(ctx);
+      return { canHang: await canHangTreeFarm(ctx.user.id) };
     }),
   // getMine's readyToday alone, cached: the site-wide event strip reads it on every page.
   getReadyCount: protectedProcedure

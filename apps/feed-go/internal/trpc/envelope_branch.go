@@ -15,8 +15,8 @@ import (
 // of null, or devalue.parse of anything but a non-empty array throws, which the app answers 400
 // BAD_REQUEST (measured on the production app, DESIGN.md §6.3.1; an earlier reading of getInputs said
 // 500, which the measurement refutes). A `json` member that is not an object reaches the schema as it
-// is, which refuses it (400), or applyDomainFeature's write to a primitive throws first (500) — unless a
-// meta could retype the root (rootUnannotated). Either way the app never serves it.
+// is, which refuses it (400) — unless a meta could retype the root (rootUnannotated). Either way
+// the app never serves it.
 type EnvelopeError struct {
 	// Branch is a fixed string naming the refusal, safe to log: `not-json`, `null`, `scalar`,
 	// `string`, `array`, `no-json-key`, `json-not-object`, `meta`, `annotation`, `annotation-path`,

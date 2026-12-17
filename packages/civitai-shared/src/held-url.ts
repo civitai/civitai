@@ -22,6 +22,17 @@ export const csamHoldLockKey = (entityType: string) => `csam-hold:${entityType}`
 /** `Post.metadata.unpublishedReason` written by a csam-hold removal of a post. */
 export const CSAM_HOLD_POST_UNPUBLISH_REASON = 'csam-text-hold';
 /**
+ * Whether a post (`metadata`: its `Post.metadata` column) was taken down by a csam hold, read from
+ * the reason or from a `hold:<id>` takedown entry, which stays until the hold is dismissed. The entry
+ * covers a post whose shown reason is another takedown's or an earlier unpublish's.
+ */
+export function postCsamHoldRemovedText(metadata: string): string {
+  return `(COALESCE(${metadata} ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}', false)
+    OR EXISTS (SELECT 1 FROM jsonb_object_keys(CASE WHEN jsonb_typeof(${metadata} -> 'takedown') = 'object'
+      THEN ${metadata} -> 'takedown' ELSE '{}'::jsonb END) hk
+      WHERE hk LIKE 'hold:%'))`;
+}
+/**
  * Written by a csam-hold removal of a model and by ordinary moderation alike; both are held until a
  * verified report covers the image.
  */
@@ -86,7 +97,7 @@ export function postHeldImageSql(image: string): string {
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
     WHERE ph_p.id = ${image}."postId" AND (
-      ph_p.metadata ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}'
+      ${postCsamHoldRemovedText('ph_p.metadata')}
       OR ph_mv.meta ->> 'unpublishedReason' IN (${minorReasons})
       OR ph_mo.meta ->> 'unpublishedReason' IN (${minorReasons})
       OR EXISTS (SELECT 1 FROM "PostText" ph_t
@@ -211,7 +222,7 @@ export function heldUrlSql(
         OR ${ownerHeldText('hx."userId"')}
         OR (NOT ${imageCoveredText('hx."id"', 'hx."userId"')} AND (
           ${ownerReportedText('hx."userId"')}
-          OR COALESCE(hp.metadata ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}', false)${minorRemoval}
+          OR ${postCsamHoldRemovedText('hp.metadata')}${minorRemoval}
         ))
       )
     )

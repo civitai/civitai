@@ -115,10 +115,12 @@ import type {
   ReorderModelVersionsSchema,
   SetModelCollectionShowcaseInput,
   SetModelMinorInput,
+  SetModelPoiInput,
   SetModelSfwOnlyInput,
   ToggleCheckpointCoverageInput,
   ToggleModelLockInput,
   UnpublishModelSchema,
+  ToggleGalleryPostHiddenInput,
   UpdateGallerySettingsInput,
   GetModelByIdSchema,
 } from '~/server/schema/model.schema';
@@ -177,6 +179,7 @@ import {
   publishPrivateModel,
   restoreModelById,
   setModelMinor,
+  setModelPoi,
   setModelSfwOnly,
   setModelShowcaseCollection,
   toggleCheckpointCoverage,
@@ -1959,6 +1962,26 @@ export const setModelMinorHandler = async ({
   }
 };
 
+export const setModelPoiHandler = async ({
+  input,
+  ctx,
+}: {
+  input: SetModelPoiInput;
+  ctx: ProtectedContext;
+}) => {
+  try {
+    return await setModelPoi({
+      ...input,
+      userId: ctx.user.id,
+      tracker: ctx.track,
+      isModerator: ctx.user.isModerator,
+    });
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    else throw throwDbError(error);
+  }
+};
+
 export const setModelSfwOnlyHandler = async ({
   input,
   ctx,
@@ -2685,6 +2708,7 @@ export const updateGallerySettingsHandler = async ({
     const { id, gallerySettings } = input;
     const { user: sessionUser } = ctx;
     let prevPinnedPosts: ModelGallerySettingsSchema['pinnedPosts'];
+    let hiddenPosts: ModelGallerySettingsSchema['hiddenPosts'];
     let heldLevelChanged = false;
 
     const updatedModel = await updateModelById({
@@ -2694,6 +2718,7 @@ export const updateGallerySettingsHandler = async ({
         if (!model || (model.userId !== sessionUser.id && !sessionUser.isModerator))
           throw throwNotFoundError(`No model with id ${id}`);
         prevPinnedPosts = (model.gallerySettings as ModelGallerySettingsSchema | null)?.pinnedPosts;
+        hiddenPosts = (model.gallerySettings as ModelGallerySettingsSchema | null)?.hiddenPosts;
 
         // A minor/sfwOnly flag is a moderator decision; an owner must not be able to raise the
         // gallery back above SFW from here. Moderators keep full control.
@@ -2706,6 +2731,8 @@ export const updateGallerySettingsHandler = async ({
               tags: gallerySettings.hiddenTags.map(({ id }) => id),
               level: sfwLocked ? modelBrowsingLevelLimit(model) : gallerySettings.level,
               pinnedPosts: gallerySettings.pinnedPosts,
+              // Written only by toggleGalleryPostHiddenHandler.
+              hiddenPosts,
             }
           : sfwLocked
           ? { level: modelBrowsingLevelLimit(model) }
@@ -2737,6 +2764,7 @@ export const updateGallerySettingsHandler = async ({
           pinnedPosts: gallerySettings.pinnedPosts,
           hiddenUserIds: gallerySettings.hiddenUsers.map(({ id }) => id),
           hiddenImages: gallerySettings.hiddenImages,
+          hiddenPosts,
         },
       }).catch((e) =>
         logToAxiom({
@@ -2749,6 +2777,58 @@ export const updateGallerySettingsHandler = async ({
     }
 
     return { ...updatedModel, gallerySettings };
+  } catch (error) {
+    throw throwDbError(error);
+  }
+};
+
+/**
+ * Hides or shows a whole post in one version's gallery. It is kept as a post id rather than the
+ * post's image ids: the settings are public, and an id list would expose images the viewer can't see.
+ */
+export const toggleGalleryPostHiddenHandler = async ({
+  input,
+  ctx,
+}: {
+  input: ToggleGalleryPostHiddenInput;
+  ctx: ProtectedContext;
+}) => {
+  try {
+    const { id, modelVersionId, postId, hidden } = input;
+    const { user: sessionUser } = ctx;
+    const version = await dbRead.modelVersion.findFirst({
+      where: { id: modelVersionId, modelId: id },
+      select: { id: true },
+    });
+    if (!version) throw throwNotFoundError(`No version ${modelVersionId} on model ${id}`);
+    // Showing a post also shows its images hidden one at a time, as the old image-id hide did.
+    const postImageIds = hidden
+      ? []
+      : (await dbRead.image.findMany({ where: { postId }, select: { id: true } })).map(
+          (image) => image.id
+        );
+
+    await updateModelById({
+      id,
+      data: (model) => {
+        if (!model || (model.userId !== sessionUser.id && !sessionUser.isModerator))
+          throw throwNotFoundError(`No model with id ${id}`);
+        const stored = (model.gallerySettings ?? {}) as ModelGallerySettingsSchema;
+        const key = String(modelVersionId);
+        const posts = (stored.hiddenPosts?.[key] ?? []).filter((x) => x !== postId);
+        const images = stored.hiddenImages?.[key] ?? [];
+        return {
+          gallerySettings: {
+            ...stored,
+            hiddenPosts: { ...stored.hiddenPosts, [key]: hidden ? [...posts, postId] : posts },
+            hiddenImages: hidden
+              ? stored.hiddenImages
+              : { ...stored.hiddenImages, [key]: images.filter((x) => !postImageIds.includes(x)) },
+          },
+        };
+      },
+    });
+    await bustModelGallerySettings([id]);
   } catch (error) {
     throw throwDbError(error);
   }

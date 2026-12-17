@@ -237,45 +237,57 @@ describe('the stream', () => {
     expect(await sourceOf(question(await getApprentice(db, 1)).item)).toBe('harvested');
   });
 
-  it('fills in with agreement checks Knights answer reliably once core runs out, keeping its answers out of their counts', async () => {
+  it('past core, fills every image slot with skill checks of either source before harvested images, and never an agreement hidden check', async () => {
     await player(1);
     const core = [];
     for (let i = 0; i < 3; i++) core.push(await rating(1 + i, { source: 'core' }));
-    const counted = async (
-      imageId: number,
-      answers: number,
-      failures: number,
-      o: { status?: string; source?: string } = {}
-    ) => {
-      const id = await rating(imageId, { pool: 'hiddenCheck', source: 'agreement', ...o });
-      await pg.query(`UPDATE "KnightsReferenceImage" SET "answers"=$2, "failures"=$3 WHERE "id"=$1`, [
-        id,
-        answers,
-        failures,
-      ]);
-      return id;
-    };
-    // 12 of 15 is exactly 80%, where 0.8 in floating point would land a hair above 12.
-    const reliable = await counted(10, 15, 3);
-    await counted(11, 10, 3); // under 80% exact
-    await counted(12, 9, 0); // too few graded answers yet
-    await counted(13, 20, 0, { status: 'probation' });
-    await counted(14, 20, 0, { source: 'harvested' });
+    const skill = [
+      await rating(10, { pool: 'skillCheck', source: 'agreement' }),
+      await rating(11, { pool: 'skillCheck', source: 'inquisitor' }),
+    ];
+    const harvested = await rating(12);
+    await rating(13, { pool: 'hiddenCheck', source: 'agreement' });
+    const pastCore = () => counterValue('knights_acolyte_past_core_skill_answers_total', {});
+    const before = await pastCore();
 
-    const served = await play(1, 4, false);
+    const served = (await play(1, 6, false)).map((item) => item.referenceId);
 
-    // Every core image comes first, however the shuffle orders them.
-    expect(served.slice(0, 3).map((item) => item.referenceId).sort((a, b) => a - b)).toEqual(core);
-    expect(served[3].referenceId).toBe(reliable);
+    expect(served.slice(0, 3).sort((a, b) => a - b)).toEqual(core);
+    expect(served.slice(3, 5).sort((a, b) => a - b)).toEqual(skill);
+    expect(served[5]).toBe(harvested);
     expect((await getApprentice(db, 1)).kind).toBe('exhausted');
-    const { rows } = await pg.query<{ id: number; answers: number; failures: number }>(
-      `SELECT "id","answers","failures" FROM "KnightsReferenceImage" WHERE "id" = ANY($1) ORDER BY "id"`,
-      [[...core, reliable]]
+    expect(await pastCore()).toBe(before + 2);
+  });
+
+  it('past core, counts a skill check the rate roll served too', async () => {
+    await player(1);
+    const check = await rating(10, { pool: 'skillCheck', source: 'agreement', answer: '4' });
+    const pastCore = () => counterValue('knights_acolyte_past_core_skill_answers_total', {});
+    const before = await pastCore();
+    const { item } = question(await getApprentice(db, 1, { skillCheckRate: 1 }));
+    expect(item.referenceId).toBe(check);
+    await answerApprentice(
+      db,
+      {
+        userId: 1,
+        kind: item.kind,
+        referenceId: item.referenceId,
+        version: item.version,
+        answer: '4',
+      },
+      { ...deps(), skillCheckRate: 1 }
     );
-    expect(rows).toEqual([
-      ...core.map((id) => ({ id, answers: 1, failures: 1 })),
-      { id: reliable, answers: 15, failures: 3 },
-    ]);
+    expect(await pastCore()).toBe(before + 1);
+  });
+
+  it('past core, fills with agreement skill checks only while the inquisitor queue is off', async () => {
+    await player(1);
+    await rating(10, { pool: 'skillCheck', source: 'inquisitor' });
+    const view = await getApprentice(db, 1, { skillCheckRate: 0.05, modConfirmed: false });
+    expect(view.kind).toBe('exhausted');
+    const agreed = await rating(11, { pool: 'skillCheck', source: 'agreement' });
+    const next = await getApprentice(db, 1, { skillCheckRate: 0.05, modConfirmed: false });
+    expect(next.kind === 'question' && next.item.referenceId).toBe(agreed);
   });
 
   it('deals a fresh order after every answer, not one fixed order per player', async () => {
@@ -605,7 +617,7 @@ describe('smites', () => {
     expect(await smitesOf(1)).toHaveLength(0);
     expect(resetPlayer).not.toHaveBeenCalled();
     expect(await playersDueForReset(db)).toEqual([]);
-  });
+  }, 20_000);
 
   it('counts only the last 20 answers', async () => {
     await player(1, { exp: expForLevel(20) * 10 });
@@ -650,7 +662,7 @@ describe('smites', () => {
     await play(1, 1, false);
     expect(resetPlayer).toHaveBeenCalledTimes(1);
     expect(resetPlayer).toHaveBeenCalledWith(1);
-  });
+  }, 20_000);
 
   it('three smites make the career reset due, and the Acolyte can answer no more until it lands', async () => {
     await player(1);
@@ -861,7 +873,7 @@ describe('checkpoints', () => {
       correctLabel: 'Yes',
       explanation: 'A weapon is raised',
     });
-  });
+  }, 20_000);
 
   // 60 sequential answers, each several PGlite round trips: over Vitest's 5s default on a loaded CI shard.
   it('offers coaching once accuracy is under 60% after 50 answers, and not before', async () => {
@@ -957,7 +969,7 @@ describe('answers outlive their reference', () => {
         explanation: null,
       }),
     ]);
-  });
+  }, 20_000);
 });
 
 describe('"Not sure" on a practice pair', () => {

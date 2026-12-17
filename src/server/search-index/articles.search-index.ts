@@ -25,6 +25,8 @@ import { parseBitwiseBrowsingLevel } from '~/shared/constants/browsingLevel.cons
 import { getCosmeticsForEntity } from '~/server/services/cosmetic.service';
 import { getPublicWithheldImageIds } from '~/server/services/article-image-holds';
 import { imageForViewer } from '~/shared/utils/image-blocked';
+import type { ArticleMetadata } from '~/server/schema/article.schema';
+import { articleMetadataForViewer } from '~/server/utils/article-metadata-for-viewer';
 
 const MEILISEARCH_DOCUMENT_BATCH_SIZE = 1000;
 const INDEX_ID = ARTICLES_SEARCH_INDEX;
@@ -114,6 +116,9 @@ export const transformData = async ({
       if (!coverImage && !cover) return null;
       return {
         ...articleRecord,
+        metadata: articleMetadataForViewer(articleRecord.metadata as ArticleMetadata | null, {
+          isOwner: false,
+        }),
         user: withoutUserImage(user),
         // The legacy `cover` is the same image's key. Null, not absent: an update merges into the
         // stored document.

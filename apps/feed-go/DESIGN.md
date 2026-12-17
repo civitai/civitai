@@ -1253,11 +1253,13 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
   `__proto__` / `prototype` / `constructor`. The app's own
   answer, **measured** 2026-12-01 on the production app (`user.getCreator`, a procedure this service
   does not serve, unbatched GET, accepted origin): **400 `BAD_REQUEST`** for not JSON, `null`, a number,
-  a boolean, an object with no `json` key, `{"json":null}` and a `__proto__` path; **500** only for a
-  `json` that is a primitive (measured for a number and a string: `applyDomainFeature` writes to it). Answered 400
-  here (operator decision 2026-12-01: "400, Go's message"), so on the measured shapes only the message
-  differs from the app, except for a primitive `json` (and where the app's 403 or 429 comes first, below),
-  where the status does too. (This section once said the app answers
+  a boolean, an object with no `json` key, `{"json":null}` and a `__proto__` path; **500** then for a
+  `json` that is a primitive (measured for a number and a string: `applyDomainFeature` wrote to it).
+  Since civitai #12664 `applyDomainFeature` caps a copy of a plain-object input and leaves anything
+  else alone, so a primitive `json` reaches the schema too and the app answers it 400 (read from the
+  code, not re-measured). Answered 400 here (operator decision 2026-12-01: "400, Go's message"), so on
+  these shapes only the message differs from the app, except where the app's 403 or 429 comes first,
+  below. (This section once said the app answers
   all of these 500, from a reading of tRPC's `getInputs`; the measurement refutes it, and what turns the
   transformer's throw into BAD_REQUEST on the app's path is not identified here.) A top-level string or array (either may be a devalue payload the app serves), every meta
   or annotation shape not modelled (the app may apply it), a batch, and an input Go's query parser
@@ -1291,9 +1293,8 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
   only in front of a production build of the app.
 
 None of these is a served answer, so neither the shadow nor the serve-side parity sampler compares
-them (`sampleParity` runs only for `served` / `served_empty`): the envelope's message, and its status
-for a primitive `json` (400 for the app's 500), are known divergences (§13.7 does not apply; §14.7,
-§15.7) that no compare flags.
+them (`sampleParity` runs only for `served` / `served_empty`): the envelope's message is a known
+divergence (§13.7 does not apply; §14.7, §15.7) that no compare flags.
 
 #### A nested `undefined` annotation (`FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED`, default off)
 
@@ -3250,8 +3251,7 @@ that drops the rows.
 ### 14.7 Known divergences
 
 - with `FEED_GO_TRPC_ANSWER_MALFORMED` on, its answers carry this service's message where the app's
-  differs, and a malformed envelope whose `json` is a primitive is answered 400 where the app answers
-  500 (§6.3.1); none is a served answer, so no compare sees them;
+  differs (§6.3.1); none is a served answer, so no compare sees them;
 - those of §9 that apply to a page of images (timing between the two feed calls, `stats.*` noise, the
   per-viewer event-decoration gap, response headers);
 - the username lookup runs on this service's replica only (Node's hydrate reads the primary next);
@@ -3617,7 +3617,8 @@ neither the batch nor what production answered it. A served batch the serve-side
 is replayed and recorded as its unbatched call against the app's answer to that same call, which is
 self-consistent. Like every answer this service writes, it carries none of the web client's
 response headers (`x-update-required`, the site-alerts version); the web client never batches this
-procedure. Tests: `infinite_batch_test.go`. Rollback: the switch off.
+procedure. Tests: `infinite_batch_test.go`. Rollback: the switch off. A batch of several calls, of the
+procedures whose routes compute nothing but their own call, is §38.
 
 ## 15. `model.getAll` (tRPC, shadow; served only behind `FEED_GO_SERVE_MODEL_GETALL`, default off)
 
@@ -4426,8 +4427,7 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="model-getal
 ### 15.7 Known divergences
 
 - with `FEED_GO_TRPC_ANSWER_MALFORMED` on, its answers carry this service's message where the app's
-  differs, and a malformed envelope whose `json` is a primitive is answered 400 where the app answers
-  500 (§6.3.1); none is a served answer, so no compare sees them;
+  differs (§6.3.1); none is a served answer, so no compare sees them;
 - those of §9 that apply (timing: a model's counts or a version published between the two reads;
   the per-viewer event-decoration gap; response headers);
 - cache staleness: a stale-while-revalidate entry (basic users, cosmetics, tags) is served here where
@@ -9467,7 +9467,7 @@ Cookie` when the request carries one), the CORS headers, a 405 for anything but 
 
 Served: a GET with no API credential (no `Authorization` line of any value, no non-empty `token`), no
 session cookie, no `etag` query, no conditional request Next's `fresh` would decide otherwise, from a
-region that is not restricted, for an id that is a positive decimal int4 with no sign, leading zero or
+region that is not restricted (the last three also with `FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG`, §37.7), for an id that is a positive decimal int4 with no sign, leading zero or
 exponent. For it the port runs the handler's statement word for word (text casts only: each json and
 jsonb column read as its text, parsed as `JSON.parse` parses it; one extra column, `faceRow`, the three
 model columns `servedModelFace` reads for the files' face), then the reads above, in parallel, and
@@ -9484,9 +9484,9 @@ Handed back, each under its own reason (the request-determined ones seeded at 0,
 | `v1-model-versions-off`                                                                               | the switch is off                                                                                                                                                                                     |
 | `method`, `region-blocked`, `crawler-user-agent`                                                      | the API request policy, a method but GET                                                                                                                                                              |
 | `bearer-token`, `v1-model-versions-session-cookie`                                                    | a credential or a session: a moderator reads unpublished versions, an owner their Private one, and the credentialed headers differ                                                                    |
-| `v1-model-versions-etag`, `v1-model-versions-conditional`                                             | `X-Expires` from the database (an `etag` query, or a query the strict decoder refuses, which Node's lenient parser may still read an `etag` from); a conditional request `fresh` would read otherwise |
+| `v1-model-versions-etag`, `v1-model-versions-conditional`                                             | with `FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG` off (§37.7): an `etag` query (`X-Expires` from the database) or a query the strict decoder refuses; a conditional request `fresh` would read otherwise. On: only a query holding a raw byte outside ASCII (`-etag`) |
 | `v1-model-versions-path`, `v1-model-versions-id`                                                      | the app's other pages under the prefix (`by-hash`, `mini`, `gifts`, …); an id `Number` may read otherwise                                                                                             |
-| `v1-model-versions-region`                                                                            | a restricted region: the .com face, the SFW showcase and the region's own 404 headers are not ported                                                                                                  |
+| `v1-model-versions-region`                                                                            | a restricted region, with `FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG` off (§37.7)                                                                                                                  |
 | `v1-model-versions-restricted`                                                                        | a poi model or a Private version or model (the viewer decides)                                                                                                                                        |
 | `v1-model-versions-unreadable`                                                                        | no model row, a file with null metadata (each the handler's 500), a json value the writer would not write as `JSON.stringify` does                                                                    |
 | `v1-model-versions-privacy-row`                                                                       | a version whose model or user row is gone (the handler's Prisma read throws)                                                                                                                          |
@@ -9516,7 +9516,8 @@ judged until then.
 No Node shadow, so the evidence was the serve-side replay (§7.2): `v1-model-versions` was in
 `ParityEndpoints`, replayed to `FEED_GO_V1_FALLBACK_URL`'s app with the request's own headers, compared
 by `CompareJSON` / `ClassifyV1ModelID` (one object: a differing body is `fields`, a 404 against a 200
-`membership`), the REST header list included, under `source="serve-parity"`. Node's 404 to a not-found
+`membership`), the REST header list included (`X-Expires` by presence: each side's value is the
+moment of its own check plus a minute), under `source="serve-parity"`. Node's 404 to a not-found
 answer is compared like a 200 (`match_empty`). Its rate is its own:
 `FEED_GO_SERVE_PARITY_ENDPOINT_RATES=v1-model-versions=<rate>` (an endpoint named there is replayed at
 its own rate, every other one at `FEED_GO_SERVE_PARITY_SAMPLE_RATE`). A replay costs Node one compute of
@@ -9636,3 +9637,198 @@ on both together): with it on one side only, the two sign and check under differ
 replay reads `bad_mac`, so it is bookkept as an ordinary request. If a proxy between
 the services rewrote the host, path or query (or `FEED_GO_V1_FALLBACK_URL` carried a base path) the
 proof would not verify, and the replay would be bookkept as any request (the fail-safe direction).
+
+### 37.7 A restricted region, the `etag` query and every conditional request (`FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG`, default off)
+
+Three request shapes the route handed back (`v1-model-versions-region`, `-etag`, `-conditional`) are
+answered with this switch, so that once the Node handler is deleted (#12418) and its forwarder sends
+every hand-back here with the no-hand-back header, none of them is the route's 503. Off, each is handed
+back exactly as before. On, the process opens the primary pool (`DATABASE_URL`, refused at startup
+without it, and without `FEED_GO_SERVE_V1_MODEL_VERSIONS`).
+
+Deletion clock (`feed_go_fallback_total{feed_endpoint="v1-model-versions"}` by reason): with the switch
+on, `v1-model-versions-region` and `v1-model-versions-conditional` are no longer produced at all, and
+`v1-model-versions-etag` only for a query holding a raw byte outside ASCII. Each still names a 503 once
+the route is in `FEED_GO_HANDBACK_OFF`, so the switch must be on before #12418 merges.
+
+- **A restricted region** (`apiBrowsingLevel`: PG/PG-13). The statement, the showcase read and its
+  filter run at that level, so a version above it is the handler's `Model not found`. The response is
+  named under its .com face (`getServedModelNamesForResponse` with `showsSfwFace`: `servedModelFace` for
+  the .com site, the same `faceRow` the files' face reads), the version's `description` null under it,
+  and the files are named under the .com face whatever the host (`downloadNameShowsSfwFace`). Every 200
+  and every `Model not found` (a missing version and a hidden one alike) carries the handler's `private,
+  no-store`; `Missing model file` keeps the wrapper's public cache, as the handler leaves it.
+- **An `etag` query** (MixedAuthEndpoint: `!!req.query.etag && req.query.etag !== ''`, the first value of
+  several). The query is read as Next reads it (`parseReqUrl`, URLSearchParams: a malformed escape kept
+  as written, escaped bytes that are not UTF-8 read as U+FFFD), so a malformed escape elsewhere in the
+  query is no longer a hand-back. The value is checked as `checkNotUpToDate` checks it: the replicas'
+  replay positions read on the primary with its statement, word for word, and compared with `lsnGTE`
+  (JS `parseInt(part, 16)`: whitespace, sign and `0x` prefix, trailing junk, NaN); a replica behind it, a
+  NULL position, a failed read, or no answer within the check's own 200 ms deadline
+  (`V1ModelVersionsEtagTimeout`, apart from the request budget, so a slow primary costs a request a
+  bounded moment) sets `X-Expires` (a minute from the check,
+  `toISOString`) after the Cache-Control. The positions are the same for every caller, so one read
+  answers every check for a second (`ReplicationStatusWindow`), and checks arriving while it is in
+  flight wait for it (single-flight): at most one primary read a second per pod, whatever the callers
+  send, on a primary pool other routes share. A failed or timed-out read answers its second the same
+  way and is never held past it. Against Node's per-request read, a position may be up to a second old,
+  which can only add an `X-Expires`, never drop one. Each check is counted in
+  `feed_go_v1_model_versions_etag_checks_total{outcome="ok|error|timeout|cached"}` (`cached`: no read of
+  its own); a steady `error` is a permission or primary problem. The login behind `DATABASE_URL` needs EXECUTE on
+  `get_replication_status()`, which `20261122120000_function_execute_grants` revoked from PUBLIC:
+  `20280126120000_feed_go_replication_status_grant` grants it (applied by hand, dev then prod), and
+  until it is applied every check is an `error` and every checked answer carries `X-Expires`.
+  `feed_go_primary_ro` is the login feed-go's `DATABASE_URL` uses in prod: verified 2026-12-15 on the
+  prod primary, where the role exists and `has_function_privilege` was false before the migration. Only a query holding a raw byte outside ASCII is still handed back (`-etag`): what the
+  app reads for it depends on how the request line was decoded before the URL parser saw it.
+- **Every conditional request.** `fresh` reads the headers as Node's http parser hands them to Next:
+  If-None-Match and Cache-Control lines joined with `", "`, the first If-Modified-Since kept, every byte
+  one latin1 character (so a 0xA0 byte is whitespace to the no-cache test, and any other non-ASCII byte
+  matches no ETag).
+
+Held to the real Node app by `testdata/golden/v1-model-versions/region-etag.json`: the app's
+`region-etag-golden.test.ts` measures every case on the handler under its real MixedAuthEndpoint (the
+query through Next's parser, the replication read on a mocked primary, a fixed clock), and the raw
+conditional lines through Node's own http parser and Next's bundled `fresh`, and required each
+`expect` until the handler's deletion (§20.8: the file is a frozen record since); `internal/v1models/modelversion_region_golden_test.go` and
+`internal/server/v1modelversions_region_etag_test.go` require the same of this port (the conditional
+lines through Go's own request parser).
+
+Known divergences: the check runs after the port computes the body, where Node's runs before the
+handler, so `X-Expires` is later by about the compute time; the replication read shares the primary
+pool (`FEED_GO_PRIMARY_MAX_CONNS`) with its other readers. A curated showcase is still handed back here
+as everywhere (`v1-models-curated-showcase`, §16.9), and a `poi` or Private version without
+`FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL` (`-restricted`), in a restricted region as outside one.
+
+## 38. A tRPC batch of several procedures (`FEED_GO_SERVE_TRPC_BATCH`, default off)
+
+The web client sends each Go-transport call (`src/utils/trpc-go-transport.ts`) as its own request, so
+a page with several of them (the image viewer's stickers, remix cards, comments, storylines, tags) is
+several requests at the edge, each counted by the site request limit. Behind its own client flag
+(`feedGoTransportBatch`, default off), the browser batches those calls with EACH OTHER, never with a
+`/api/trpc` call: `GET /api/trpc-go/<p1>,<p2>,…?batch=1&input={"0":…,"1":…}`, under the same batch
+rules as the `/api/trpc` batch (`trpcBatching` on, a signed-in browser, never the feeds of
+`NEVER_BATCH_PROCEDURES` or the edge-cacheable `CACHEABLE_PROCEDURES`, `skipBatch`, the batch link's
+URL and item caps), over tRPC's NON-streamed batch link (`httpBatchLink`): its answer is the plain JSON
+batch array, the only batch format this service writes. One request at the edge, whoever answers it.
+
+The edge sends the batch path to this service as `/api/trpc/<p1>,<p2>,…` when every name in it is a
+Go-transport procedure, as it sends each single path (§6); `next.config.mjs` rewrites the same list to
+`/api/trpc/<p1>,<p2>,…` (only such a list) when no route is in front of the app, which tRPC's handler
+answers natively.
+
+### 38.1 What is served, and what is handed back
+
+The route is `/api/trpc/{procedures}` (`trpc_batch.go`): one path segment, which every exact route
+outranks; a segment that is not a comma list of this service's own tRPC procedures is the mux's 404, as
+before the route existed (and the failed-key throttle leaves it alone, as any unrouted path). With the
+switch on, a batched request (any `batch` key) on one of the batch-served procedures' own routes is the
+same batch of that one procedure (`countTRPCEntry`); `image.getInfinite` keeps its own batch of one
+(§14.13).
+
+A batch is served only when EVERY call in it is served here:
+
+- each procedure is a batch-served one (`batchRoutes`: the fourteen public tRPC routes whose handler is
+  exactly `serve(endpoint, procedure, off, fn)`, now `serveProcedure`, so a call runs the same switch,
+  gates and compute as its own route; not `image.getInfinite`, `image.getImagesAsPostsInfinite`,
+  `model.getAll`, `image.getGenerationData` or `model.getAssociatedResourcesCardData`, whose routes
+  wrap their compute in more), and its serve switch is on;
+- the request is the shape tRPC's JSON handler reads exactly as those calls (`batchInputs`, §14.13's
+  `batchOfOneInput` for n calls): a bodyless GET, a JSON-handler Content-Type, a query of exactly one
+  `batch=1` and one `input` that Go reads as URLSearchParams does, not streamed, `input` an object whose
+  keys are exactly `"0"` … `"n-1"`, and at most 30 calls (the app's default `TRPC_MAX_BATCH_SIZE`);
+- each call, decided as its own route decides it unbatched (`decideServe`, the decision `serve`
+  makes, now shared: the request policy, the origin, the caller limit, the compute in a serve slot,
+  on a request carrying that call's input as its only query pair on its procedure's own path), is
+  served: no fallback, refusal, fixed answer or error.
+
+Anything else hands the WHOLE batch back to the app as it came, which answers it natively, still one
+request at the edge:
+
+| reason (`feed_go_trpc_batch_total`) | when |
+|---|---|
+| `trpc-batch-off` | the switch off, on the multi-procedure route |
+| `batch-shape` | outside the shape above |
+| `batch-partial` | any call not served here; that call's own reason is counted on `feed_go_trpc_batch_partial_calls_total{feed_endpoint,reason}` (`batch-procedure` for a procedure a batch does not serve; `panic` for one that panicked outside its compute) |
+| `batch-deadline` | the batch's own deadline passed before every call was decided (§38.3); counted under each call still running |
+| `canceled` | the client went away: nothing is proxied |
+
+A batch is never answered with a per-call fixed answer, refusal or 503 (each is an unbatched envelope
+here, and a batch's slot answers are the app's to write): the rule of §14.13. The first call that will
+not be served cancels the others. Off, nothing changes on the single routes (a batch there is still
+their own compute's `input-envelope` hand-back), and the multi-procedure route hands every batch back.
+Where a batch cannot be handed back (`X-Feed-Go-No-Handback`, a route of it in `FEED_GO_HANDBACK_OFF`,
+no fallback upstream) it is answered with §20's 503, as a batch: one `SERVICE_UNAVAILABLE` element per
+call. Eval mode stubs its hand-back as every route's (§19.7).
+
+### 38.2 The answer
+
+Measured with tRPC's own request handler over the app's transformer, for a two-call batch
+(`src/server/trpc/__tests__/trpc-batch-wire-format.test.ts`, pinned in
+`internal/server/testdata/trpc_batch_two_calls.json`, which the Go tests read): the app's batch body is
+each call's unbatched body, `{"result":{"data":<envelope>}}`, in call order, joined by `,` inside `[`
+`]`, no whitespace; in superjson and in devalue alike. So a served batch is written as
+`[{"result":{"data":<p0>}},{"result":{"data":<p1>}},…]` (`writeBatch`, which the batch of one now
+uses), 200, with createContext's private `cache-control: max-age=0, private, no-cache` whatever each
+call's own policy (the app never caches a batch: `!req.query?.batch`), tRPC's Vary and the
+next.config.mjs headers. Each call's envelope is its own: the app never pins a batch to superjson
+(responseMeta pins only an edge-cached response), so with `TRPC_WRITE_DEVALUE` on, a capable web
+client's batch call is devalue even where the same call unbatched would be edge-cacheable and pinned
+(`trpc.WithBatchWrite`). A value devalue refuses is superjson for that call alone, as the app's writer
+falls back per call. Like every answer this service writes, it carries none of the app's web-client
+response headers (`x-update-required`, the site-alerts version), as on the single routes.
+
+### 38.3 Cost and limits
+
+Every call is computed in this process; a batch makes no call to the app unless it is handed back
+whole.
+
+- **Parallelism.** At most eight calls of one batch compute at once (`MaxTRPCBatchParallel`). The web
+  client's batches are one page's Go-transport reads (the image viewer's are six to eight), so a real
+  batch runs in one wave and costs the time of its slowest call, while one batch holds at most a third
+  of a pod at the production serve cap (24 slots).
+- **One deadline for the batch**, the request budget (an unbatched call's own). Each call still has its
+  own budget; past the batch's, the calls still running are cancelled and NOT waited for (one that
+  ignores its context is abandoned: it drops its answer and takes back its caller-limit count when it
+  ends), and the whole batch is handed back (`batch-deadline`). So a batch never takes longer than one
+  call could, whatever its width or a stuck call, and never computes answers only to throw them away
+  after the edge gave up. The first call that will not be served ends the wait the same way.
+- **A short wait for a serve slot.** Each call takes its own serve slot, as it would unbatched; but one
+  call finding none would hand the whole batch back, making the app recompute every call of it exactly
+  when the pod is busiest. So a batch call waits up to 25 ms (`TRPCBatchSlotWait`) for a slot to free
+  (slots free as fast as computes finish, tens of ms) before it is `bulkhead`; an unbatched call still
+  never waits, as the Node bulkhead never queues. Counted on
+  `feed_go_trpc_batch_slot_wait_total{feed_endpoint,outcome}` (acquired | bulkhead), only when it waited.
+- **A panic** in a call outside its compute (the compute recovers its own) is that call's `panic`
+  fallback, counted on `feed_go_panics_total{where="trpc-batch"}`: a hand-back, never a crash.
+
+A mixed batch (one call not served here) costs the app the whole batch: the share is
+`feed_go_trpc_batch_total{reason="batch-partial"}` over all batches, and
+`feed_go_trpc_batch_partial_calls_total` names the call that caused it.
+
+### 38.4 Caller limit, parity, capture
+
+Each call is counted under the caller limit (§4.2.4) as it would be unbatched: its own `callerRequest`,
+in its procedure's counters, one count per call. A batch handed back takes back what its calls counted
+(the app counts them again), and a call the limit refuses hands the whole batch back, for the app to
+refuse from the same counters: never this service's own 429 inside a batch. A served call counts as its
+route's served call (`feed_go_requests_total{feed_endpoint=<route>,mode="serve"}`, and its own decision
+time on `feed_go_request_duration_seconds`), and each call of the multi-procedure route is an entry of
+its route (`feed_go_trpc_entry_total`; a batch on one route's own path was counted by that route), so a
+route's counts stay continuous across the switch; a handed-back batch's calls count on the batch's
+families only. In the browser, a batched call is timed in its own `feed_transport` arm, `go_batch`
+(per call, send to its own result), so the `go` arm stays one unbatched GET.
+No batch call is taken by the serve-side parity sample (§7.2) or the serve capture (§19.6): a corpus
+request and a parity replay each hold one unbatched input, and a batch's calls are each their route's
+unbatched computation, which those already cover.
+
+### 38.5 Metrics
+
+`feed_go_trpc_batch_total{feed_endpoint="trpc-batch",outcome,reason}` (served, or handed_back with a
+reason above), `feed_go_trpc_batch_calls_total{feed_endpoint="trpc-batch",outcome}` (the calls in those
+batches), `feed_go_trpc_batch_duration_seconds{feed_endpoint="trpc-batch",outcome}` (excludes a proxied
+hand-back), `feed_go_trpc_batch_partial_calls_total{feed_endpoint,reason}`,
+`feed_go_trpc_batch_slot_wait_total{feed_endpoint,outcome}`. All seeded at 0.
+
+Tests: `trpc_batch_test.go`, `config/trpcbatch_test.go`. Rollback: the switch off (every batch handed
+back whole), or the client flag off (no batch is sent).

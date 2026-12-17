@@ -25,6 +25,7 @@ import {
   offSiteImageSources,
   siteLinkUuidsIn,
 } from '~/server/utils/article-body-media';
+import type { MediaType } from '~/shared/utils/prisma/enums';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import type { ExtractedMedia } from '~/utils/article-helpers';
 
@@ -234,7 +235,7 @@ export async function linkContentImagesInTx(
   const rowsByUrl = imageUrls.length
     ? await tx.image.findMany({
         where: { url: { in: imageUrls } },
-        select: { id: true, url: true, ingestion: true, userId: true },
+        select: { id: true, url: true, type: true, ingestion: true, userId: true },
       })
     : [];
   const existingImages = rowsByUrl
@@ -270,7 +271,7 @@ export async function linkContentImagesInTx(
       !urlsWithRows.has(medium.url) && isSiteUploadMediaUrl(medium.url) && creatable(medium.url)
     );
   });
-  const created: { id: number; url: string }[] = [];
+  const created: { id: number; url: string; type: MediaType }[] = [];
   if (missingMedia.length) {
     const newImages = await tx.image.createManyAndReturn({
       data: missingMedia.map((medium) => ({
@@ -282,7 +283,7 @@ export async function linkContentImagesInTx(
         ingestion: ImageIngestionStatus.Pending,
         scanRequestedAt: new Date(),
       })),
-      select: { id: true, url: true },
+      select: { id: true, url: true, type: true },
     });
     for (const img of newImages) {
       existingUrlMap.set(img.url, { ...img, ingestion: ImageIngestionStatus.Pending });

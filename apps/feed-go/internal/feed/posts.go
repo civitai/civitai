@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
+	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
@@ -573,6 +575,13 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	var hiddenIDs []int
 	if fetchHidden {
 		hiddenIDs = settings.HiddenFor(in.ModelVersionID)
+		postImageIDs, err := d.Gallery.PostImageIDs(ctx, settings.HiddenPostsFor(in.ModelVersionID))
+		if err != nil {
+			return nil, err
+		}
+		if len(postImageIDs) > 0 {
+			hiddenIDs = hydrate.Unique(append(slices.Clone(hiddenIDs), postImageIDs...))
+		}
 	}
 	pageQ := q
 	pageQ.IDs = hiddenIDs

@@ -16,6 +16,7 @@ import {
   IconArchive,
   IconArrowsLeftRight,
   IconBabyCarriage,
+  IconUserScan,
   IconBan,
   IconBolt,
   IconBookmark,
@@ -89,6 +90,7 @@ import { ReorderVersionsModal } from '~/components/Modals/ReorderVersionsModal';
 import { ToggleLockModel } from '~/components/Model/Actions/ToggleLockModel';
 import { ToggleLockModelComments } from '~/components/Model/Actions/ToggleLockModelComments';
 import { ToggleMinorModel } from '~/components/Model/Actions/ToggleMinorModel';
+import { ToggleModelPoi } from '~/components/Model/Actions/ToggleModelPoi';
 import { ToggleSfwOnlyModel } from '~/components/Model/Actions/ToggleSfwOnlyModel';
 import { HowToButton } from '~/components/Model/HowToUseModel/HowToUseModel';
 import { ModelUnpublishedAlert } from '~/components/Model/ModelUnpublishedAlert';
@@ -1228,9 +1230,20 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
                                       </Menu.Item>
                                     )}
                                   </ToggleMinorModel>
-                                  {/* Minor already forces (and locks) sfwOnly, so the toggle would
-                                    only ever offer an "Unset" the server refuses. */}
-                                  {!model.minor && (
+                                  <ToggleModelPoi modelId={model.id} poi={model.poi}>
+                                    {({ onClick }) => (
+                                      <Menu.Item
+                                        leftSection={<IconUserScan size={14} stroke={1.5} />}
+                                        onClick={onClick}
+                                      >
+                                        {model.poi ? 'Unset as POI' : 'Set as POI'}
+                                      </Menu.Item>
+                                    )}
+                                  </ToggleModelPoi>
+                                  {/* Minor and POI force (and lock) sfwOnly. The server refuses the unset
+                                    only for minor; for POI it would succeed and drop the POI's
+                                    nsfw/sfwOnly locks. */}
+                                  {!model.minor && !model.poi && (
                                     <ToggleSfwOnlyModel modelId={model.id} sfwOnly={model.sfwOnly}>
                                       {({ onClick }) => (
                                         <Menu.Item

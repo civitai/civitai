@@ -148,7 +148,9 @@ describe('getImage postless authorization', () => {
   });
 
   it("keeps a review hold on the owner's own image unless the caller asks for the owner's view", async () => {
-    const hold = /i\."needsReview" NOT IN \('csam', ?'minor'\)( OR i\."userId" = (\w+))?\)/;
+    // The owner arm never lifts a csam hold.
+    const hold =
+      /i\."needsReview" NOT IN \('csam', ?'minor'\)( OR \(i\."userId" = (\w+) AND i\."needsReview" IS DISTINCT FROM 'csam'\))?\)/;
     expect((await captureQuery({ id: IMAGE_ID, userId: VIEWER })).match(hold)?.[1]).toBeUndefined();
     const owner = await captureQuery({ id: IMAGE_ID, userId: VIEWER, ownerSeesHeld: true });
     expect(owner.match(hold)?.[2]).toBe(String(VIEWER));

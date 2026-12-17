@@ -159,7 +159,8 @@ export const load: PageServerLoad = async ({ locals, depends, url }) => {
   // An Acolyte whose career reset is due falls through to the queue page, which serves nothing until it lands.
   if (status.rank === 'Acolyte' && !muted && !(status.smites >= status.maxSmites)) {
     const view = await getApprentice(db, locals.user.id, {
-      skillCheckRate: (await skillChecks()).enabled ? (await hiddenSettings()).rate : 0,
+      skillCheckRate: (await hiddenSettings()).rate,
+      modConfirmed: (await skillChecks()).enabled,
     });
     if (view.kind !== 'not-acolyte') {
       return {
@@ -556,7 +557,8 @@ export const actions: Actions = {
     const onCard = await standingOnCard(form, locals.user.id);
     const deps = {
       ...apprenticeDeps,
-      skillCheckRate: (await skillChecks()).enabled ? (await hiddenSettings()).rate : 0,
+      skillCheckRate: (await hiddenSettings()).rate,
+      modConfirmed: (await skillChecks()).enabled,
     };
     try {
       const result = await answerApprentice(

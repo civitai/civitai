@@ -72,8 +72,12 @@ const todays = async () => {
 };
 
 describe("the owner's own media tab", () => {
-  it('shows the owner each held review type, acceptableMinor, and their Pending, Rescan and Error images', async () => {
-    expect(await visibleTo(OWNER)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 26, 30, 35]);
+  it('shows the owner each held review type but csam, acceptableMinor, and their Pending, Rescan and Error images', async () => {
+    expect(await visibleTo(OWNER)).toEqual([1, 2, 4, 5, 6, 7, 8, 9, 10, 26, 30, 35]);
+  });
+
+  it('keeps an image held for csam review from its own owner', async () => {
+    expect(await visibleTo(OWNER)).not.toContain(3);
   });
 
   it('keeps NotFound, Blocked, a level outside the browsing level, and PendingManualAssignment out', async () => {

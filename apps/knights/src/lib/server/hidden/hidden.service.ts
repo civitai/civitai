@@ -1,13 +1,17 @@
 import { createHash } from 'node:crypto';
 import { sql, type ExpressionBuilder, type Kysely, type SqlBool, type Transaction } from 'kysely';
-import { readWithoutJit, REFERENCE_POOL, REFERENCE_STATUS } from '@civitai/db/knights';
+import {
+  readWithoutJit,
+  REFERENCE_POOL,
+  REFERENCE_SOURCE,
+  REFERENCE_STATUS,
+} from '@civitai/db/knights';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { mirrorXp, type XpDelta, type XpMirror } from '../progression/legacy-exp';
 import { metrics } from '../metrics';
 import { PROGRESSION } from '../progression/config';
 import { payOutVotes } from '../progression/progression';
-import { BUCKET_LEVELS } from '../queue/feed';
 import { canVote } from '../queue/ranks';
 import {
   servedTo,
@@ -19,13 +23,22 @@ import {
 } from '../queue/queue.service';
 import { BLOCKED_ANSWER } from '../../block-reasons';
 import { creditVote, insertVote } from '../queue/vote-record';
+import { judgedImage } from '../judged-image';
 import { isRank } from '../ranks';
 import { servableReferences, type Pool, type ServedStatus } from '../reference';
 import { answeredImageServable, failClosed } from '../skill-check/eligible';
 import { activeSmiteCount, resetNow, type ResetDeps } from '../smites/smites.service';
+import { bucketOrder, inAnswerGroup, unit, type AnswerGroup } from './buckets';
 import type { HiddenCheckSettings } from './config';
 import { gradeHiddenVotes, pardonSmitesOf, stillAtLimit, type CheckOutcome } from './settle';
-import { closeNotice, SHIELD_NOTICE, SMITE_NOTICE, warningNotice, type Notice } from './notices';
+import {
+  closeNotice,
+  highNotice,
+  SHIELD_NOTICE,
+  SMITE_NOTICE,
+  warningNotice,
+  type Notice,
+} from './notices';
 
 type Executor = Kysely<DB> | Transaction<DB>;
 
@@ -63,26 +76,22 @@ export async function slotOf(db: Executor, userId: number): Promise<number> {
   return slot ? new Date(slot).getTime() : 0;
 }
 
-export const unit = (digest: Buffer, at: number) => digest.readUInt32BE(at) / 2 ** 32;
+export { unit };
 
-/** A reference's level bucket is its `answer`; `null` is every other answer, kept as a group of its own. */
-type AnswerGroup = string | null;
-const BUCKET_ANSWERS = BUCKET_LEVELS.map(String);
-const ANSWER_GROUPS: AnswerGroup[] = [...BUCKET_ANSWERS, null];
-/** Digest bytes 0-7 roll the rate and the start point; the bucket order reads the next four bytes per group. */
+/** Digest bytes 0-3 roll the rate; the bucket order reads from here. */
 const BUCKET_DIGEST_OFFSET = 8;
 
-/** The groups in a per-digest order, uniform over all orders, so the first group with a reference is a fair draw. */
-const bucketOrder = (digest: Buffer) =>
-  ANSWER_GROUPS.map((group, i) => ({ group, key: unit(digest, BUCKET_DIGEST_OFFSET + 4 * i) }))
-    .sort((a, b) => a.key - b.key)
-    .map(({ group }) => group);
+const KNIGHT_POOLS: Pool[] = [REFERENCE_POOL.hiddenCheck, REFERENCE_POOL.skillCheck];
+const HIDDEN_ONLY: Pool[] = [REFERENCE_POOL.hiddenCheck];
 
-/** The pools a Knight's skill checks are drawn from; the mod-confirmed one only while the inquisitor queue is on. */
-const checkPools = (skillChecks: boolean | undefined): Pool[] =>
-  skillChecks
-    ? [REFERENCE_POOL.hiddenCheck, REFERENCE_POOL.skillCheck]
-    : [REFERENCE_POOL.hiddenCheck];
+/** Agreement skill checks are always open to a Knight; mod-confirmed ones only while the inquisitor queue is on. */
+const knightChecks = (modConfirmed: boolean | undefined) => (eb: ExpressionBuilder<Refs, 'r'>) =>
+  modConfirmed
+    ? eb.val(true)
+    : eb.or([
+        eb('r.pool', '!=', REFERENCE_POOL.skillCheck),
+        eb('r.source', '=', REFERENCE_SOURCE.agreement),
+      ]);
 
 function eligibleReferences(
   db: Executor,
@@ -91,43 +100,32 @@ function eligibleReferences(
   statuses: ServedStatus[],
   exclude: number[] = [],
   serveJudged = false,
-  pools: Pool[] = checkPools(false)
+  pools: Pool[] = HIDDEN_ONLY,
+  modConfirmed = false
 ) {
-  // A check is a vote on its reference's image, so (player, image) rides the ("playerId","imageId") index. It also keeps a
-  // probation check from the players whose votes made it.
-  const votedOnImage = (eb: ExpressionBuilder<Refs, 'r'>) =>
-    eb.exists(
-      eb
-        .selectFrom('KnightsVote as v')
-        .select(sql<number>`1`.as('one'))
-        .where('v.playerId', '=', userId)
-        .whereRef('v.imageId', '=', 'r.imageId')
-    );
-  const answeredAsAcolyte = (eb: ExpressionBuilder<Refs, 'r'>) =>
-    eb.exists(
-      eb
-        .selectFrom('KnightsApprenticeAnswer as aa')
-        .select(sql<number>`1`.as('one'))
-        .where('aa.playerId', '=', userId)
-        .whereRef('aa.imageId', '=', 'r.imageId')
-    );
+  const judged = judgedImage(userId, sql.ref('r.imageId'));
   return servableReferences(db, pools, statuses)
     .innerJoin('KnightsQuestion as q', 'q.key', 'r.questionKey')
     .where('r.questionKey', '=', questionKey)
     .where('q.active', '=', true)
     .where('img.userId', 'is distinct from', userId)
     .where(servedTo(userId))
+    .where(knightChecks(modConfirmed))
     .$if(exclude.length > 0, (qb) => qb.where('r.id', 'not in', exclude))
     .where((eb) =>
       eb.or([
+        // An agreement check's answer is players' own verdict (Acolytes are shown it), so it follows the hidden-check rule:
+        // never on an image the player judged. Probation keeps hidden checks from the players whose votes made them.
         eb.and([
-          eb('r.pool', '!=', REFERENCE_POOL.skillCheck),
-          eb.not(votedOnImage(eb)),
-          // An agreement check is also served to Acolytes, who are shown its answer: never to a Knight who saw it then.
-          eb.not(answeredAsAcolyte(eb)),
+          eb.or([
+            eb('r.pool', '!=', REFERENCE_POOL.skillCheck),
+            eb('r.source', '=', REFERENCE_SOURCE.agreement),
+          ]),
+          eb.not(judged),
         ]),
         eb.and([
           eb('r.pool', '=', REFERENCE_POOL.skillCheck),
+          eb('r.source', '!=', REFERENCE_SOURCE.agreement),
           // Never the same check twice; and, with `skillCheckServeJudged` off, not on an image the player already saw,
           // judged in the queue or answered as an Acolyte.
           eb.not(
@@ -139,12 +137,7 @@ function eligibleReferences(
                 .where('same.itemId', '=', sql<number>`-"r"."id"`)
             )
           ),
-          serveJudged
-            ? eb.val(true)
-            : eb.and([
-                eb.not(votedOnImage(eb)),
-                eb.not(answeredAsAcolyte(eb)),
-              ]),
+          serveJudged ? eb.val(true) : eb.not(judged),
         ]),
       ])
     );
@@ -156,15 +149,13 @@ type Refs = DB & { r: DB['KnightsReferenceImage'] };
  * The hidden check for this feed slot, or null for a queue item. The pool is read on every call a Knight makes, so a page
  * costs the same whichever it turns out to be.
  *
- * The player's fixed digest orders the level buckets (a reference's `answer`; any other answer is a group of its own)
- * and picks a start point in the pool's id range (its lowest to highest id). The pick is the first eligible reference
- * at or after it (wrapping to the first one) in the first bucket, in that order, that has one: each bucket with an
- * eligible reference is equally likely, whatever its size, and the cost is a short index walk per bucket tried, not a
- * count of every eligible row.
+ * The player's fixed digest orders the level buckets (a reference's `answer`; any other answer is a group of its own),
+ * and the first bucket, in that order, with an eligible reference gives the check: each bucket with one is equally
+ * likely, whatever its size. Within it the pick is a seeded shuffle, so a reload cannot reroll it.
  *
  * A share of 0 never serves probation, not even as a fallback.
  */
-/** `pickHiddenCheckIn`, with JIT off: its walks read `servableImageContent`. */
+/** `pickHiddenCheckIn`, with JIT off: its reads go through `servableImageContent`. */
 export async function pickHiddenCheck(
   db: Executor,
   input: Parameters<typeof pickHiddenCheckIn>[1]
@@ -204,8 +195,9 @@ async function drawHiddenCheck(
     input.slot ?? (await slotOf(db, input.userId))
   }`;
   const digest = createHash('sha256').update(seed).digest();
-  // Its own digest: the pool roll must not reuse bytes `digest` already spends.
+  // Their own digests: the pool roll and the shuffle must not reuse bytes `digest` already spends.
   const poolRoll = unit(createHash('sha256').update(`${seed}:probation`).digest(), 0);
+  const shuffleSeed = createHash('sha256').update(`${seed}:shuffle`).digest('hex').slice(0, 16);
   const share = input.probationShare ?? 0;
   const statuses: ServedStatus[] =
     share <= 0
@@ -213,18 +205,6 @@ async function drawHiddenCheck(
       : poolRoll < share
       ? [REFERENCE_STATUS.probation, REFERENCE_STATUS.active]
       : [REFERENCE_STATUS.active, REFERENCE_STATUS.probation];
-
-  const { low, top } = await db
-    .selectFrom('KnightsReferenceImage')
-    .select((eb) => [
-      eb.fn.min<number | null>('id').as('low'),
-      eb.fn.max<number | null>('id').as('top'),
-    ])
-    .where('pool', 'in', checkPools(input.skillChecks))
-    .where('questionKey', '=', input.questionKey)
-    .executeTakeFirstOrThrow();
-  const first = low ?? 0;
-  const start = first + Math.floor(unit(digest, 4) * ((top ?? 0) - first + 1));
 
   const columns = [
     'r.id',
@@ -236,12 +216,7 @@ async function drawHiddenCheck(
     'img.width',
     'img.height',
   ] as const;
-  const walk = (
-    pools: Pool[],
-    status: ServedStatus,
-    answers: AnswerGroup,
-    from: 'at-or-after' | 'before'
-  ) =>
+  const pickIn = (pools: Pool[], status: ServedStatus, group: AnswerGroup) =>
     eligibleReferences(
       db,
       input.userId,
@@ -249,40 +224,34 @@ async function drawHiddenCheck(
       [status],
       input.exclude,
       input.serveJudged,
-      pools
+      pools,
+      input.skillChecks
     )
-      .where((eb) =>
-        answers === null ? eb('r.answer', 'not in', BUCKET_ANSWERS) : eb('r.answer', '=', answers)
-      )
+      .where((eb) => inAnswerGroup(eb, group))
       .select(columns)
-      .where('r.id', from === 'at-or-after' ? '>=' : '<', start)
-      .orderBy('r.id', 'asc')
+      .orderBy(sql`md5("r"."id"::text || ${shuffleSeed})`)
       .limit(1)
       .executeTakeFirst();
 
   const find = async (pools: Pool[]) => {
     for (const status of statuses) {
-      for (const group of bucketOrder(digest)) {
-        const row =
-          (await walk(pools, status, group, 'at-or-after')) ??
-          (await walk(pools, status, group, 'before'));
+      for (const group of bucketOrder(digest, BUCKET_DIGEST_OFFSET)) {
+        const row = await pickIn(pools, status, group);
         if (row) return row;
       }
     }
     return undefined;
   };
-  // Only the reads that apply the mod-confirmed pool's safety exclusions fail closed: unreadable, the draw falls back to
-  // the other pool alone (`failClosed` logs the error).
+  // The skill pool's safety reads fail closed: unreadable, the draw is tried once more over the hidden-check pool alone
+  // (`failClosed` logs the error).
   const UNREADABLE = 'unreadable' as const;
-  const found = input.skillChecks
-    ? await failClosed<Awaited<ReturnType<typeof find>> | typeof UNREADABLE>(
-        db,
-        'knight-serve',
-        () => find(checkPools(true)),
-        UNREADABLE
-      )
-    : await find(checkPools(false));
-  const row = found === UNREADABLE ? await find(checkPools(false)) : found;
+  const found = await failClosed<Awaited<ReturnType<typeof find>> | typeof UNREADABLE>(
+    db,
+    'knight-serve',
+    () => find(KNIGHT_POOLS),
+    UNREADABLE
+  );
+  const row = found === UNREADABLE ? await find(HIDDEN_ONLY) : found;
 
   if (!row || unit(digest, 0) >= input.rate) return null;
   return {
@@ -315,6 +284,12 @@ export const isCloseAnswer = (given: string, known: string) => {
 export const isSevereUnderRating = (given: string, known: string, distance: number) => {
   const [g, k] = [Number(given), Number(known)];
   return g > 0 && k > 0 && g < k && levelDistance(g, k) >= distance;
+};
+
+/** A level at least `distance` levels above the known answer. Blocked is not a level, so it is never one. */
+export const isSevereOverRating = (given: string, known: string, distance: number) => {
+  const [g, k] = [Number(given), Number(known)];
+  return g > k && k > 0 && g < Number(BLOCKED_ANSWER) && levelDistance(g, k) >= distance;
 };
 
 /**
@@ -357,18 +332,30 @@ export async function answerHiddenCheck(
       const findRef = (pools: Pool[]) =>
         servableReferences(trx, pools, [REFERENCE_STATUS.active, REFERENCE_STATUS.probation])
           .innerJoin('KnightsQuestion as q', 'q.key', 'r.questionKey')
-          .select(['r.id', 'r.imageId', 'r.questionKey', 'r.status', 'r.pool', 'q.options'])
+          .select([
+            'r.id',
+            'r.imageId',
+            'r.questionKey',
+            'r.status',
+            'r.pool',
+            'r.source',
+            'q.options',
+            judgedImage(input.userId, sql.ref('r.imageId')).as('judged'),
+          ])
           .where('r.id', '=', input.referenceId)
           .where(servedTo(input.userId))
+          .where(knightChecks(input.skillChecks))
           .executeTakeFirst();
-      // The mod-confirmed pool's safety reads fail closed: unreadable, only the other pool is open to an answer.
-      return input.skillChecks
-        ? await failClosed(trx, 'knight-answer', () => findRef(checkPools(true)), null).then(
-            async (found) => found ?? (await findRef(checkPools(false)))
-          )
-        : await findRef(checkPools(false));
+      // The skill pool's safety reads fail closed: unreadable, only the hidden-check pool is open to an answer.
+      return await failClosed(trx, 'knight-answer', () => findRef(KNIGHT_POOLS), null).then(
+        async (found) => found ?? (await findRef(HIDDEN_ONLY))
+      );
     });
     if (!ref) return { status: 'rejected', reason: 'unavailable' };
+    // Never served to a player who judged its image, so never accepted from one either.
+    if (ref.source === REFERENCE_SOURCE.agreement && ref.judged) {
+      return { status: 'rejected', reason: 'unavailable' };
+    }
     const probation = ref.status === REFERENCE_STATUS.probation;
     // Fail closed on any other status.
     if (!probation && ref.status !== REFERENCE_STATUS.active) {
@@ -392,7 +379,10 @@ export async function answerHiddenCheck(
         stage: 'Knight',
         options: ref.options as QuestionOption[],
         labelled: true,
-        judgedImageAllowed: !!input.serveJudged && ref.pool === REFERENCE_POOL.skillCheck,
+        judgedImageAllowed:
+          !!input.serveJudged &&
+          ref.pool === REFERENCE_POOL.skillCheck &&
+          ref.source === REFERENCE_SOURCE.inquisitor,
       }
     );
     if (vote.status === 'rejected') return { status: 'rejected', reason: vote.reason };
@@ -409,7 +399,13 @@ export async function answerHiddenCheck(
       if (deps.grade) {
         const smites = await activeSmiteCount(trx, input.userId);
         graded = {
-          outcome: { playerId: input.userId, verdict: 'inconclusive', consequence: null, smites },
+          outcome: {
+            playerId: input.userId,
+            verdict: 'inconclusive',
+            consequence: null,
+            smites,
+            source: ref.source,
+          },
           xp: [],
           reset: false,
           retired: [],
@@ -446,7 +442,7 @@ export async function answerHiddenCheck(
     reset: boolean;
     retired: number[];
   };
-  if (!ungraded) metrics.hiddenCheckGraded(outcome.verdict);
+  if (!ungraded) metrics.hiddenCheckGraded(outcome.verdict, outcome.source);
   await mirrorXp(deps.mirrorXp, xp);
   // Pardon first: it may take the player back under the smite limit, and a reset cannot be undone.
   const pardoned = await pardonSmitesOf(db, retired, now);
@@ -486,7 +482,7 @@ async function settleUngraded(
 export type CheckNotice = Notice & {
   /** Unique per check: the vote's item id and time. */
   key: string;
-  consequence: 'warning' | 'smite' | 'shielded' | 'close';
+  consequence: 'warning' | 'smite' | 'shielded' | 'close' | 'high';
   /** Null when the image is no longer one the public feeds would show. */
   imageKey: string | null;
   answerLabel: string;
@@ -534,7 +530,10 @@ export async function readHiddenNotices(db: Executor, playerId: number): Promise
     const options = (row.options ?? []) as QuestionOption[];
     const labelOf = (value: string) => options.find((o) => o.value === value)?.label ?? value;
     const consequence =
-      row.consequence === 'smite' || row.consequence === 'shielded' || row.consequence === 'close'
+      row.consequence === 'smite' ||
+      row.consequence === 'shielded' ||
+      row.consequence === 'close' ||
+      row.consequence === 'high'
         ? row.consequence
         : 'warning';
     const answerLabel = labelOf(row.answer);
@@ -546,6 +545,8 @@ export async function readHiddenNotices(db: Executor, playerId: number): Promise
         ? SHIELD_NOTICE
         : consequence === 'close'
         ? closeNotice(correctLabel)
+        : consequence === 'high'
+        ? highNotice(correctLabel, answerLabel)
         : warningNotice(correctLabel, answerLabel)),
       key: `${row.itemId}:${new Date(row.createdAt).getTime()}`,
       consequence,

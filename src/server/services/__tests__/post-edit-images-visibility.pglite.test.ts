@@ -144,16 +144,14 @@ const editorIds = async (
   );
 
 describe('getPostEditImages: images held for review', () => {
-  it('shows the owner their own held images, and leaves out a held image of another user', async () => {
+  it('shows the owner their own held images but csam-held ones, and leaves out a held image of another user', async () => {
     expect(await editorIds(owner)).toEqual([
       CLEAN,
-      HELD_CSAM,
       HELD_MINOR,
       OTHER_REVIEW,
       MATURE,
       UNRATED,
       OTHER_UNRATED,
-      HELD_UNRATED,
     ]);
   });
 
@@ -206,11 +204,9 @@ describe('getPostEditImages: the request level cap', () => {
   it('a capped request gets no image above the cap, and no unrated one but the owner’s own', async () => {
     expect(await editorIds(owner, sfwBrowsingLevelsFlag)).toEqual([
       CLEAN,
-      HELD_CSAM,
       HELD_MINOR,
       OTHER_REVIEW,
       UNRATED,
-      HELD_UNRATED,
     ]);
   });
 
@@ -235,7 +231,7 @@ describe('countPostEditImagesAboveCap', () => {
     });
 
   it("counts the owner's above-cap images, held ones only with the owner's view", async () => {
-    expect(await aboveCap(owner, sfwBrowsingLevelsFlag)).toBe(3);
+    expect(await aboveCap(owner, sfwBrowsingLevelsFlag)).toBe(2);
     expect(await aboveCap(owner, sfwBrowsingLevelsFlag, false)).toBe(1);
   });
 
@@ -280,17 +276,12 @@ describe('getPostEditDetail: images above the level cap', () => {
   it('on a capped request, counts what it leaves out of the editor', async () => {
     const post = await editDetail(owner, sfwBrowsingLevelsFlag);
     expect(post.images.map((i) => i.id)).toEqual([CAP_UNRATED]);
-    expect(post.aboveCapImageCount).toBe(3);
+    expect(post.aboveCapImageCount).toBe(2);
   });
 
   it('on an uncapped request, shows every image and counts none', async () => {
     const post = await editDetail(owner, allBrowsingLevelsFlag);
-    expect(post.images.map((i) => i.id)).toEqual([
-      CAP_MATURE,
-      CAP_HELD_CSAM,
-      CAP_HELD_MINOR,
-      CAP_UNRATED,
-    ]);
+    expect(post.images.map((i) => i.id)).toEqual([CAP_MATURE, CAP_HELD_MINOR, CAP_UNRATED]);
     expect(post.aboveCapImageCount).toBe(0);
   });
 });

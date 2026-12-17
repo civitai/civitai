@@ -18,6 +18,8 @@ const env = vi.hoisted(() => ({
   EXTERNAL_MODERATION_TOKEN: 'tok' as string,
   EXTERNAL_MODERATION_THRESHOLD: 0.5,
   EXTERNAL_MODERATION_TIMEOUT_MS: 5000,
+  EXTERNAL_MODERATION_ATTEMPT_TIMEOUT_MS: 2000,
+  EXTERNAL_MODERATION_RETRIES: 1,
   EXTERNAL_MODERATION_CATEGORIES: undefined as Record<string, string> | undefined,
 }));
 vi.mock('~/env/server', () => ({ env }));
@@ -78,7 +80,12 @@ describe('extModeration.moderatePrompt', () => {
   it('throws on a non-ok response (503) so the caller fails soft', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => ({ ok: false, status: 503, statusText: 'Service Unavailable', text: async () => 'upstream connect error' }))
+      vi.fn(async () => ({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        text: async () => 'upstream connect error',
+      }))
     );
     await expect(extModeration.moderatePrompt('x')).rejects.toThrow(/503/);
   });
@@ -93,7 +100,10 @@ describe('extModeration.moderatePrompt', () => {
   });
 
   it('returns flagged:false for clean content', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => okResponse(false)));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => okResponse(false))
+    );
     const r = await extModeration.moderatePrompt('a serene landscape');
     expect(r.flagged).toBe(false);
   });

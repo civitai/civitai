@@ -35,6 +35,9 @@ const { default: resetSubscriptionCaches } = await import(
   '~/server/api-routes/mod/reset-user-subscription-caches'
 );
 const { default: userFromToken } = await import('~/pages/api/auth/user-from-token');
+const { default: sendModNotification } = await import(
+  '~/server/api-routes/mod/send-mod-notification'
+);
 
 const CURRENT = 'c'.repeat(40);
 const PREVIOUS = 'p'.repeat(40);
@@ -42,6 +45,7 @@ const PROBE = 'r'.repeat(40);
 const JOB = 'j'.repeat(40);
 const LOOKUP = 'l'.repeat(40);
 const DESK = 'd'.repeat(40);
+const NOTICE = 'n'.repeat(40);
 
 type Handler = (req: NextApiRequest, res: NextApiResponse) => Promise<void>;
 type Auth = { query?: string; bearer?: string; header?: string };
@@ -104,6 +108,7 @@ beforeEach(() => {
     JOB_TOKEN: JOB,
     WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: LOOKUP,
     WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: DESK,
+    WEBHOOK_TOKEN_SCOPE_MOD_NOTIFICATION: NOTICE,
   });
   ok.mockClear();
 });
@@ -284,15 +289,66 @@ describe('the real routes', () => {
     }
   });
 
-  it('refuse both scoped tokens on the moderator routes, whatever URL is claimed', async () => {
+  it('refuse every scoped token on the moderator routes, whatever URL is claimed', async () => {
     for (const route of MODERATOR_MODULES) {
       for (const url of [
         ...spoofs('/api/webhooks/freshdesk'),
         ...spoofs('/api/auth/user-from-token'),
+        ...spoofs('/api/mod/send-mod-notification'),
       ]) {
         expect(await call(route, url, { header: DESK })).toEqual(UNAUTHORIZED);
         expect(await call(route, url, { header: LOOKUP })).toEqual(UNAUTHORIZED);
+        expect(await call(route, url, { header: NOTICE })).toEqual(UNAUTHORIZED);
+        expect(await call(route, url, { bearer: NOTICE })).toEqual(UNAUTHORIZED);
       }
+    }
+    // Positive control: WEBHOOK_TOKEN gets past auth on the same route (its handler then rejects the
+    // empty query before any cache call), so the 401s above are the scoped tokens being refused.
+    await expect(
+      call(resetSubscriptionCaches, '/x', { header: CURRENT }, 'GET')
+    ).rejects.toMatchObject({ name: 'ZodError' });
+  });
+
+  it('refuse the mod-notification token on the other scoped routes', async () => {
+    expect(await call(userFromToken, '/api/auth/user-from-token', { header: NOTICE })).toEqual(
+      UNAUTHORIZED
+    );
+    expect(await call(helpdeskWebhook, '/api/webhooks/freshdesk', { header: NOTICE })).toEqual(
+      UNAUTHORIZED
+    );
+  });
+
+  it('let the mod-notification token, and WEBHOOK_TOKEN, past auth on send-mod-notification', async () => {
+    // GET: the route answers 405 to anything but POST, after auth and without the db.
+    const notAllowed = { status: 405, body: 'Method Not Allowed' };
+    const url = '/api/mod/send-mod-notification';
+    expect(await call(sendModNotification, url, { header: NOTICE }, 'GET')).toEqual(notAllowed);
+    expect(await call(sendModNotification, url, { bearer: NOTICE }, 'GET')).toEqual(notAllowed);
+    expect(await call(sendModNotification, url, { header: CURRENT }, 'GET')).toEqual(notAllowed);
+    expect(await call(sendModNotification, url, { query: CURRENT }, 'GET')).toEqual(notAllowed);
+    // Never from ?token=, and never another scope's token.
+    expect(await call(sendModNotification, url, { query: NOTICE }, 'GET')).toEqual(UNAUTHORIZED);
+    expect(await call(sendModNotification, url, { header: DESK }, 'GET')).toEqual(UNAUTHORIZED);
+    expect(await call(sendModNotification, url, { header: LOOKUP }, 'GET')).toEqual(UNAUTHORIZED);
+  });
+
+  it('refuse everything but WEBHOOK_TOKEN on send-mod-notification while the mod-notification token is unset or blank', async () => {
+    const url = '/api/mod/send-mod-notification';
+    for (const blank of ['', '   ', undefined]) {
+      setEnv({ WEBHOOK_TOKEN_SCOPE_MOD_NOTIFICATION: blank });
+      for (const auth of [
+        { header: NOTICE },
+        { bearer: NOTICE },
+        { header: '' },
+        { header: '   ' },
+        { bearer: '' },
+        { bearer: '   ' },
+      ]) {
+        expect(await call(sendModNotification, url, auth, 'GET'), JSON.stringify(auth)).toEqual(
+          UNAUTHORIZED
+        );
+      }
+      expect((await call(sendModNotification, url, { header: CURRENT }, 'GET')).status).toBe(405);
     }
   });
 
@@ -321,7 +377,7 @@ describe('admin tokens', () => {
     expect(distinctAdminToken('SESSION_RESET_TOKEN')).toBeUndefined();
     setEnv({ SESSION_RESET_TOKEN: 's'.repeat(40) });
     expect(distinctAdminToken('SESSION_RESET_TOKEN')).toBe('s'.repeat(40));
-    expect(configuredTokenValues()).toEqual(expect.arrayContaining([LOOKUP, DESK]));
+    expect(configuredTokenValues()).toEqual(expect.arrayContaining([LOOKUP, DESK, NOTICE]));
   });
 });
 
@@ -425,12 +481,14 @@ describe('scope ledger', () => {
     expect(declared).toEqual({
       'user-lookup': ['/api/auth/user-from-token'],
       'support-desk': ['/api/webhooks/freshdesk'],
+      'mod-notification': ['/api/mod/send-mod-notification'],
     });
     expect(
       Object.fromEntries(Object.entries(WEBHOOK_TOKEN_SCOPES).map(([s, v]) => [s, v.env]))
     ).toEqual({
       'user-lookup': 'WEBHOOK_TOKEN_SCOPE_USER_LOOKUP',
       'support-desk': 'WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK',
+      'mod-notification': 'WEBHOOK_TOKEN_SCOPE_MOD_NOTIFICATION',
     });
   });
 

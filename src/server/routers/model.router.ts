@@ -38,8 +38,10 @@ import {
   restoreModelHandler,
   setModelCollectionShowcaseHandler,
   setModelMinorHandler,
+  setModelPoiHandler,
   setModelSfwOnlyHandler,
   toggleCheckpointCoverageHandler,
+  toggleGalleryPostHiddenHandler,
   toggleModelLockHandler,
   unpublishModelHandler,
   updateGallerySettingsHandler,
@@ -90,10 +92,12 @@ import {
   setAssociatedResourcesSchema,
   setModelCollectionShowcaseSchema,
   setModelMinorSchema,
+  setModelPoiSchema,
   setModelSfwOnlySchema,
   setModelOfficialSchema,
   setModelsCategorySchema,
   toggleCheckpointCoverageSchema,
+  toggleGalleryPostHiddenSchema,
   toggleModelLockSchema,
   unpublishModelSchema,
   updateGallerySettingsSchema,
@@ -605,6 +609,11 @@ export const modelRouter = router({
     .input(updateGallerySettingsSchema)
     .use(isOwnerOrModerator)
     .mutation(updateGallerySettingsHandler),
+  toggleGalleryPostHidden: guardedProcedure
+    .meta({ requiredScope: TokenScope.ModelsWrite })
+    .input(toggleGalleryPostHiddenSchema)
+    .use(isOwnerOrModerator)
+    .mutation(toggleGalleryPostHiddenHandler),
   // Always the caller's own list: a moderator editing someone else's model never reaches it.
   getCreatorGalleryHiddenUsers: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
@@ -681,5 +690,6 @@ export const modelRouter = router({
       setModelOfficial({ ...input, isModerator: ctx.user.isModerator ?? false })
     ),
   setMinor: moderatorProcedure.input(setModelMinorSchema).mutation(setModelMinorHandler),
+  setPoi: moderatorProcedure.input(setModelPoiSchema).mutation(setModelPoiHandler),
   setSfwOnly: moderatorProcedure.input(setModelSfwOnlySchema).mutation(setModelSfwOnlyHandler),
 });

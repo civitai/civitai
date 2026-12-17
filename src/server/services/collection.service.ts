@@ -45,6 +45,8 @@ import {
 } from '~/server/common/enums';
 import { hasBlockMarker } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
+import { hotReads14OnForId } from '~/server/services/hot-reads-14.reads';
 import { kyselyWrite } from '~/server/db/kyselyDb';
 import { deleteUnpaidContestEntries } from '@civitai/db-queries/challenge-entry-fee';
 import { sql, type Kysely } from 'kysely';
@@ -117,7 +119,6 @@ import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
 import { getModeratedTags } from '~/server/services/system-cache';
 import { applyTagRules, insertTagsOnImageNew } from '~/server/services/tagsOnImageNew.service';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
-import type { IngestImageInput } from '~/server/schema/image.schema';
 import { getAllImages, enqueueImageIngestion } from '~/server/services/image.service';
 import type { GetModelsWithImagesAndModelVersions } from '~/server/services/model.service';
 import { createNotification } from '~/server/services/notification.service';
@@ -361,6 +362,51 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
   return collections;
 };
 
+/**
+ * `getUserCollectionPermissionsByIds`' read. `kysely`: the statement runs on the pg pools, which
+ * parse a user-defined enum array only once `registerEnumArrayTypeParsers` has run, so it reads
+ * `contributorPermissions` as `text[]` (the same strings Prisma returns) rather than depend on that.
+ */
+export function collectionPermissionsStatement({
+  ids,
+  userId,
+  kysely = false,
+}: {
+  ids: number[];
+  userId?: number;
+  kysely?: boolean;
+}) {
+  return Prisma.sql`
+    SELECT
+      c.id,
+      c.read::"CollectionReadConfiguration" as "read",
+      c.write::"CollectionWriteConfiguration" as "write",
+      c."userId",
+      c.type::"CollectionType" as "type",
+      c.mode::"CollectionMode" as "mode",
+      c."collaborationDisabledAt",
+      c."archivedAt",
+      ${
+        userId
+          ? Prisma.sql`cc.permissions${
+              kysely ? Prisma.raw('::text[]') : Prisma.empty
+            } as "contributorPermissions", ci.id IS NOT NULL as "hasAcceptedSeat"`
+          : Prisma.sql`NULL as "contributorPermissions", false as "hasAcceptedSeat"`
+      }
+    FROM "Collection" c
+    ${
+      userId
+        ? Prisma.sql`
+          LEFT JOIN "CollectionContributor" cc ON cc."collectionId" = c.id AND cc."userId" = ${userId}
+          LEFT JOIN "CollectionInvite" ci ON ci."collectionId" = c.id AND ci."userId" = ${userId}
+            AND ci.status = ${CollectionInviteStatus.Accepted}::"CollectionInviteStatus"
+        `
+        : Prisma.empty
+    }
+    WHERE c.id IN (${Prisma.join(ids)})
+  `;
+}
+
 export async function getUserCollectionPermissionsByIds({
   ids,
   userId,
@@ -385,33 +431,19 @@ export async function getUserCollectionPermissionsByIds({
     hasAcceptedSeat: boolean;
   };
 
-  const collections = await dbRead.$queryRaw<CollectionPermissionRow[]>`
-    SELECT
-      c.id,
-      c.read::"CollectionReadConfiguration" as "read",
-      c.write::"CollectionWriteConfiguration" as "write",
-      c."userId",
-      c.type::"CollectionType" as "type",
-      c.mode::"CollectionMode" as "mode",
-      c."collaborationDisabledAt",
-      c."archivedAt",
-      ${
-        userId
-          ? Prisma.sql`cc.permissions as "contributorPermissions", ci.id IS NOT NULL as "hasAcceptedSeat"`
-          : Prisma.sql`NULL as "contributorPermissions", false as "hasAcceptedSeat"`
-      }
-    FROM "Collection" c
-    ${
-      userId
-        ? Prisma.sql`
-          LEFT JOIN "CollectionContributor" cc ON cc."collectionId" = c.id AND cc."userId" = ${userId}
-          LEFT JOIN "CollectionInvite" ci ON ci."collectionId" = c.id AND ci."userId" = ${userId}
-            AND ci.status = ${CollectionInviteStatus.Accepted}::"CollectionInviteStatus"
-        `
-        : Prisma.empty
-    }
-    WHERE c.id IN (${Prisma.join(ids)})
-  `;
+  // On the Kysely path, collection ids past int4 are left out (Prisma matched no row for them), and
+  // a viewer id past int4 keeps the read on Prisma, which matches no contributor or invite row for
+  // it where the pg pools would raise "out of range".
+  const kyselyOn = hotReads14OnForId(userId);
+  const askedIds = kyselyOn ? int4Only(ids) : ids;
+  const collections = askedIds.length
+    ? await runHotRead13<CollectionPermissionRow>(
+        dbRead,
+        collectionPermissionsStatement({ ids: askedIds, userId, kysely: kyselyOn }),
+        kyselyOn,
+        'tag'
+      )
+    : [];
 
   const collectionMap = new Map(collections.map((c) => [c.id, c]));
 
@@ -2297,7 +2329,8 @@ export const upsertCollection = async ({
             p."metadata"->>'unpublishedByCollection' = ${String(updated.id)}
             OR NOT p."metadata" ? 'unpublishedByCollection'
           )
-          AND NOT p."metadata" ?| array['unpublishedAt', 'unpublishedBy', 'unpublishedReason', 'repairStampAt']
+          AND NOT p."metadata" ?| array['unpublishedAt', 'unpublishedBy', 'unpublishedReason', 'repairStampAt',
+            'takedown', 'takedownClearedAt']
           AND NOT EXISTS (
             SELECT 1 FROM "User" u WHERE u.id = p."userId" AND u."bannedAt" IS NOT NULL
           )
@@ -2389,7 +2422,7 @@ export const upsertCollection = async ({
     // Start image ingestion only if it's ingestion status is pending
     if (updated.image && updated.image.ingestion === ImageIngestionStatus.Pending) {
       enqueueImageIngestion({
-        images: [updated.image as IngestImageInput],
+        images: [updated.image],
         name: 'collection-image-ingest',
         userId,
       });
@@ -2598,7 +2631,7 @@ export const upsertCollection = async ({
 
   if (collection.image && collection.image.ingestion === ImageIngestionStatus.Pending) {
     enqueueImageIngestion({
-      images: [collection.image as IngestImageInput],
+      images: [collection.image],
       name: 'collection-image-ingest',
       userId,
     });

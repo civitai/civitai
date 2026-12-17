@@ -181,3 +181,27 @@ func TestServeGalleryHiddenWithoutHiddenImages(t *testing.T) {
 		}
 	}
 }
+
+// A post hidden whole is stored as its id, never as its image ids (the settings are public), so the
+// hidden view reads the post's images itself and lists them beside the images hidden one by one.
+func TestServeGalleryHiddenViewListsHiddenPosts(t *testing.T) {
+	const input = `{"modelId":2114701,"modelVersionId":2114601,"limit":10,"hidden":true}`
+	for _, c := range []struct {
+		name, settings, wantIDs string
+		postReads               int
+	}{
+		{"a hidden post on the version", `{"sfwHeld":false,"pinnedPosts":{},"hiddenImages":{"2114601":[2114001]},"hiddenPosts":{"2114601":[2114502]}}`, "&ids=2114001%2C2114003%2C2114004&", 1},
+		{"a hidden post on another version", `{"sfwHeld":false,"pinnedPosts":{},"hiddenImages":{"2114601":[2114001]},"hiddenPosts":{"2114602":[2114502]}}`, "&ids=2114001&", 0},
+	} {
+		f := newHiddenFixture()
+		postReads := 0
+		f.db.Routes = append([]testkit.Route{{Match: `SELECT id FROM "Image" WHERE "postId" = ANY($1)`, Rows: func(args []any) (*testkit.Rows, error) {
+			postReads++
+			return testkit.NewRows([]string{"id"}, []any{2114003}, []any{2114001}, []any{2114004}), nil
+		}}}, f.db.Routes...)
+		_, err := f.serve(t, input, c.settings, &Viewer{ID: 2114901})
+		if fallback.Reason(err) != "feed-status" || len(f.feed.queries) != 1 || !strings.Contains(f.feed.queries[0], c.wantIDs) || postReads != c.postReads {
+			t.Errorf("%s: err %v, feed queries %v, post reads %d; want one call carrying %q and %d post reads", c.name, err, f.feed.queries, postReads, c.wantIDs, c.postReads)
+		}
+	}
+}

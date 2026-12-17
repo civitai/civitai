@@ -361,6 +361,73 @@ describe('Creator Studio "Who reacted" and "Who collected" avatars', () => {
   });
 });
 
+// Decision (hq:creator_studio_who_24n2): the collector is whoever added the item, so a contributor's add to a
+// shared public collection is credited to the contributor. Do not go back to owner-added items only: that hid
+// every contributor add from the creator.
+describe('Creator Studio "Who collected" in a shared collection', () => {
+  const SHARED = 9500;
+  const SHARED_OWNER = 120;
+  const CONTRIBUTOR = 130;
+  const HIDDEN_CONTRIBUTOR = 140;
+  const BY_CONTRIBUTOR = 970;
+  const BY_OWNER = 971;
+  const BY_HIDDEN = 972;
+  const BY_CREATOR = 973;
+  const page = (image: number) => getCollectors(holder.db as never, OWNER, 'image', image, null);
+
+  beforeAll(async () => {
+    await holder.db.exec(`
+      INSERT INTO "User" (id, username, settings) VALUES
+        (${SHARED_OWNER}, 'shared-owner', '{}'),
+        (${CONTRIBUTOR}, 'contributor', '{}'),
+        (${HIDDEN_CONTRIBUTOR}, 'hidden-contributor', '{"hideFromReactionLists": true}');
+      INSERT INTO "Image" (id, "userId") VALUES
+        (${BY_CONTRIBUTOR}, ${OWNER}), (${BY_OWNER}, ${OWNER}), (${BY_HIDDEN}, ${OWNER}), (${BY_CREATOR}, ${OWNER});
+      INSERT INTO "Collection" VALUES (${SHARED}, ${SHARED_OWNER}, 'Public', 'Public', NULL);
+      INSERT INTO "CollectionItem" ("collectionId", "imageId", status, "addedById") VALUES
+        (${SHARED}, ${BY_CONTRIBUTOR}, 'ACCEPTED', ${CONTRIBUTOR}),
+        (${SHARED}, ${BY_OWNER}, 'ACCEPTED', ${SHARED_OWNER}),
+        (${SHARED}, ${BY_HIDDEN}, 'ACCEPTED', ${HIDDEN_CONTRIBUTOR}),
+        (${SHARED}, ${BY_CREATOR}, 'ACCEPTED', ${OWNER});
+    `);
+  });
+
+  it("a contributor's add is listed and counted under the contributor", async () => {
+    const p = await page(BY_CONTRIBUTOR);
+    expect(p?.collectors.map((c) => [c.userId, c.collections])).toEqual([[CONTRIBUTOR, 1]]);
+    expect(p?.total).toBe(1);
+  });
+
+  it("the collection owner's own add is still listed under the owner", async () => {
+    const p = await page(BY_OWNER);
+    expect(p?.collectors.map((c) => [c.userId, c.collections])).toEqual([[SHARED_OWNER, 1]]);
+    expect(p?.total).toBe(1);
+  });
+
+  it('a contributor hidden from reaction lists is absent from the list, still in the total', async () => {
+    const p = await page(BY_HIDDEN);
+    expect(p?.collectors).toEqual([]);
+    expect(p?.total).toBe(1);
+  });
+
+  it('a contributor the metrics do not count is absent from the list and the total', async () => {
+    notCounted.ids = [CONTRIBUTOR];
+    try {
+      const p = await page(BY_CONTRIBUTOR);
+      expect(p?.collectors).toEqual([]);
+      expect(p?.total).toBe(0);
+    } finally {
+      notCounted.ids = [];
+    }
+  });
+
+  it("the creator's own add to someone else's shared collection lists nobody", async () => {
+    const p = await page(BY_CREATOR);
+    expect(p?.collectors).toEqual([]);
+    expect(p?.total).toBe(0);
+  });
+});
+
 describe('Creator Studio "Who collected" leaves out collectors the metrics do not count', () => {
   const NC_IMAGE = 960;
   const COUNTED = 110;

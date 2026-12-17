@@ -91,15 +91,15 @@ func (q pendingImageQuery) heldDiffers() bool {
 
 // notHeldForReviewSQL is notHeldForReviewSql(ownerID, { moderatorHoldsVisible })
 // (src/server/common/image-visibility.ts): not under an owner-hidden hold, or (moderatorHoldsVisible)
-// under any hold but csam, or uploaded by ownerID (isUploaderId: a positive id only), bound in that
-// order.
+// under any hold but csam, or uploaded by ownerID (isUploaderId: a positive id only) and not held for
+// csam review (ownerSeesOwnHoldSql, the flag inlined), bound in that order.
 func notHeldForReviewSQL(ownerID int, moderatorHoldsVisible bool, bind func(any) string) string {
 	s := `(i."needsReview" IS NULL OR i."needsReview" NOT IN (` + bind(ownerHiddenReviews[0]) + `,` + bind(ownerHiddenReviews[1]) + `)`
 	if moderatorHoldsVisible {
 		s += ` OR i."needsReview" <> ` + bind(csamReviewFlag)
 	}
 	if ownerID > 0 {
-		s += ` OR i."userId" = ` + bind(ownerID)
+		s += ` OR (i."userId" = ` + bind(ownerID) + ` AND i."needsReview" IS DISTINCT FROM '` + csamReviewFlag + `')`
 	}
 	return s + `)`
 }

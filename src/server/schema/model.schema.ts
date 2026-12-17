@@ -245,6 +245,7 @@ export type ModelGallerySettingsSchema = {
   level?: number | undefined;
   hiddenImages?: Record<string, number[]> | undefined;
   pinnedPosts?: Record<string, number[]> | undefined;
+  hiddenPosts?: Record<string, number[]> | undefined;
 };
 
 export type ModelGallerySettingsInput = z.infer<typeof modelGallerySettingsInput>;
@@ -256,6 +257,14 @@ export const modelGallerySettingsInput = z.object({
   pinnedPosts: z
     .record(z.string(), z.number().array().max(constants.modelGallery.maxPinnedPosts))
     .optional(),
+});
+
+export type ToggleGalleryPostHiddenInput = z.infer<typeof toggleGalleryPostHiddenSchema>;
+export const toggleGalleryPostHiddenSchema = z.object({
+  id: z.number().int().positive(),
+  modelVersionId: z.number().int().positive(),
+  postId: z.number().int().positive(),
+  hidden: z.boolean(),
 });
 
 export type ModelUpsertInput = z.infer<typeof modelUpsertSchema>;

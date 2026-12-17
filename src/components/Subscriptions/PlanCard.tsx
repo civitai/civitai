@@ -25,6 +25,7 @@ import { getBuzzMembershipPrice, isMembershipActive } from '~/shared/utils/buzz-
 import { numberWithCommas } from '~/utils/number-helpers';
 import Router from 'next/router';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -163,8 +164,6 @@ export function PlanCard({ product, subscription }: PlanCardProps) {
   }) as SubscriptionProductMetadata;
 
   const utils = trpc.useUtils();
-  // The card IS the checkout for Buzz plans — there's nothing to configure beyond the tier,
-  // so a separate confirmation step would only be a speed bump.
   const purchaseWithBuzz = trpc.subscriptions.purchaseWithBuzz.useMutation({
     onSuccess: async () => {
       await utils.subscriptions.invalidate();
@@ -280,7 +279,21 @@ export function PlanCard({ product, subscription }: PlanCardProps) {
                           loading={purchaseWithBuzz.isPending}
                           label={`Get ${capitalize(meta?.tier)} with Buzz`}
                           onPerformTransaction={() =>
-                            purchaseWithBuzz.mutate({ priceId: price.id })
+                            openConfirm({
+                              title: 'Confirm your membership',
+                              message: (
+                                <Stack gap="xs">
+                                  <Text>
+                                    {capitalize(meta?.tier)} membership, 1 {price.interval}
+                                  </Text>
+                                  <Text fw={600}>
+                                    {numberWithCommas(buzzPrice)} {capitalize(siteBuzzType)} Buzz
+                                  </Text>
+                                </Stack>
+                              ),
+                              labels: { confirm: 'Pay with Buzz' },
+                              onConfirm: () => purchaseWithBuzz.mutate({ priceId: price.id }),
+                            })
                           }
                           radius="xl"
                         />

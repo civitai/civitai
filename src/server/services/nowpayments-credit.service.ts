@@ -141,7 +141,9 @@ export async function assessDepositCredit(
   }
   if (!outcomeCheck.ok)
     return refuse(
-      outcomeCheck.paidUsd == null
+      outcomeCheck.reason === 'paid_rate_unknown'
+        ? `NowPayments has no USD rate for ${event.pay_currency}`
+        : outcomeCheck.paidUsd == null
         ? 'Could not value what was paid in USD'
         : `NowPayments' outcome is far above the ${outcomeCheck.paidUsd.toFixed(2)} USD paid`
     );

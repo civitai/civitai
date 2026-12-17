@@ -30,7 +30,7 @@ func TestPendingHeldImageQuery(t *testing.T) {
 			pendingImageQuery{VersionIDs: []int{50}, ViewerID: 7, Level: 1, Held: true, OwnerSeesHeld: true},
 			[]string{
 				`AND (i."needsReview" IS NULL OR i."userId" = $4) AND (i."acceptableMinor" = FALSE OR i."userId" = $5) AND (i."userId" = $6 OR i."nsfwLevel" = 0 OR ("i"."ingestion" = 'Scanned'::"ImageIngestionStatus"`,
-				`AND (i."needsReview" IS NULL OR i."needsReview" NOT IN ($7,$8) OR i."userId" = $9) AND ((i."nsfwLevel" & $10) != 0 OR (i."nsfwLevel" = 0 AND i."userId" = $11)) AND (NOT`,
+				`AND (i."needsReview" IS NULL OR i."needsReview" NOT IN ($7,$8) OR (i."userId" = $9 AND i."needsReview" IS DISTINCT FROM 'csam')) AND ((i."nsfwLevel" & $10) != 0 OR (i."nsfwLevel" = 0 AND i."userId" = $11)) AND (NOT`,
 				`OR i."userId" = $12) AND ((i."nsfwLevel" & 60) = 0 OR NOT i."modelRestricted" OR i."userId" = $13) ORDER BY i."postId", i.index, i.id LIMIT $14`,
 			},
 			[]any{[]int{50}, 7, 7, 7, 7, 7, "csam", "minor", 7, 1, 7, 7, 7, 20}},
@@ -43,7 +43,7 @@ func TestPendingHeldImageQuery(t *testing.T) {
 		{"moderator on a session: every hold but csam, and their own",
 			pendingImageQuery{VersionIDs: []int{50, 60}, ViewerID: 3, IsModerator: true, Level: 31, Held: true, OwnerSeesHeld: true},
 			[]string{
-				`AND p."publishedAt" IS NOT NULL AND i."tosViolation" = FALSE AND ((i."nsfwLevel" & $2) != 0 OR i."nsfwLevel" = 0) AND (i."needsReview" IS NULL OR i."needsReview" NOT IN ($3,$4) OR i."needsReview" <> $5 OR i."userId" = $6) AND TRUE AND ((i."nsfwLevel" & 60) = 0 OR NOT i."modelRestricted" OR i."userId" = $7) ORDER BY i."postId", i.index, i.id LIMIT $8`,
+				`AND p."publishedAt" IS NOT NULL AND i."tosViolation" = FALSE AND ((i."nsfwLevel" & $2) != 0 OR i."nsfwLevel" = 0) AND (i."needsReview" IS NULL OR i."needsReview" NOT IN ($3,$4) OR i."needsReview" <> $5 OR (i."userId" = $6 AND i."needsReview" IS DISTINCT FROM 'csam')) AND TRUE AND ((i."nsfwLevel" & 60) = 0 OR NOT i."modelRestricted" OR i."userId" = $7) ORDER BY i."postId", i.index, i.id LIMIT $8`,
 			},
 			[]any{[]int{50, 60}, 31, "csam", "minor", "csam", 3, 3, 20}},
 		{"moderator without the owner's view: the owner-hidden holds stay",
@@ -116,7 +116,7 @@ func pendingHeldInput(t *testing.T) *Input {
 // (ReasonPendingHeld) and every other page is answered as before; with both off, the read is the one
 // without the rule (the answer this port corrects).
 func TestServePendingHeldSwitches(t *testing.T) {
-	carveOut := `NOT IN ($7,$8) OR i."userId" = $9)`
+	carveOut := `NOT IN ($7,$8) OR (i."userId" = $9 AND i."needsReview" IS DISTINCT FROM 'csam'))`
 	for _, c := range []struct {
 		name                string
 		serveOn, handBack   bool

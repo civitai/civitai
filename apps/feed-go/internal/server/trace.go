@@ -154,6 +154,9 @@ func PublicEndpoint(path string) string {
 	case ProcedureAssociated:
 		return EndpointAssociated
 	}
+	if isBatchPath(path) {
+		return EndpointTRPCBatch
+	}
 	return ""
 }
 

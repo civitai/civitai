@@ -63,7 +63,7 @@ export function useCommentMutations() {
       void refresh();
     },
     async toggleHide(comment: CommentV3Comment) {
-      await hide.mutateAsync({ id: comment.id });
+      await hide.mutateAsync({ id: comment.id, hidden: !comment.hidden });
       await refresh();
     },
     async togglePin(comment: CommentV3Comment) {

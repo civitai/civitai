@@ -47,7 +47,7 @@ async function failSong({
   failureType: string;
   reason: string;
 }) {
-  const { retryCount, userId, failureClass } = await markImageScanError({
+  const { ignored, retryCount, userId, failureClass } = await markImageScanError({
     workflowId,
     imageId,
     status: 'failed',
@@ -55,6 +55,7 @@ async function failSong({
     failedSteps: extractFailedSteps(steps),
     reason,
   });
+  if (ignored) return;
   logToAxiom(
     {
       name: SONG_SCAN_LOG.name,

@@ -2,10 +2,7 @@ import { initTRPC, TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import type { StaffOwnerVerb } from '~/server/services/blocks/staff-act-as.service';
 import { recordPrivilegedRouteRejection } from '~/server/auth/privileged-route-rejections';
-import {
-  applyDomainBrowsingLevels,
-  type RequestBrowsingLevels,
-} from '~/server/utils/browsing-level';
+import { withDomainBrowsingLevels } from '~/server/utils/browsing-level';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
   assertNotImpersonating,
@@ -58,6 +55,7 @@ import { Flags } from '~/shared/utils/flags';
 import {
   assertMayAuthorAppBlocks,
   assertSessionOrFullUserKey,
+  credentialViews,
   runEnforceTokenScope,
 } from '~/server/services/oauth/enforce-token-scope';
 import { errorFormatter } from '~/server/trpc/error-formatter';
@@ -255,12 +253,12 @@ const enforceClientVersion = t.middleware(async ({ next, ctx }) => {
 
 const applyDomainFeature = t.middleware(async (options) => {
   const { next, ctx } = options;
-  // v11: `rawInput` became the async `getRawInput()`.
-  const input = ((await options.getRawInput()) ?? {}) as RequestBrowsingLevels;
-
-  applyDomainBrowsingLevels(input, ctx);
-
-  return next();
+  // v11: `rawInput` became the async `getRawInput()`. The capped levels go to the rest of the chain
+  // on a copy: the caller's object can be a server-side helper's query key (see
+  // `withDomainBrowsingLevels`).
+  const raw = await options.getRawInput();
+  const input = withDomainBrowsingLevels(raw, ctx);
+  return input === raw ? next() : next({ getRawInput: async () => input });
 });
 
 /**
@@ -551,6 +549,12 @@ export const isFlagProtected = (...flags: (keyof FeatureAccess)[]) =>
 
     return next();
   });
+
+/** Refuses unless this credential carries moderator rights (`credentialViews(ctx).asModerator`). */
+export const isModeratorView = middleware(({ ctx, next }) => {
+  if (!credentialViews(ctx).asModerator) throw new TRPCError({ code: 'FORBIDDEN' });
+  return next();
+});
 
 const isOnboarded = t.middleware(({ ctx, next }) => {
   const { user } = ctx;

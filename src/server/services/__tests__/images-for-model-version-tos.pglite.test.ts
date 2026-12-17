@@ -178,12 +178,8 @@ describe('getImagesForModelVersion pending: images held for review', () => {
     expect(await pendingIds({ id: 99, isModerator: true }, {})).toEqual([CLEAN]);
   });
 
-  it('shows the owner on a session both of their own held images', async () => {
-    expect(await pendingIds({ id: OWNER }, { ownerSeesHeld: true })).toEqual([
-      HELD_CSAM,
-      HELD_MINOR,
-      CLEAN,
-    ]);
+  it('shows the owner on a session their own minor-held image, never their csam-held one', async () => {
+    expect(await pendingIds({ id: OWNER }, { ownerSeesHeld: true })).toEqual([HELD_MINOR, CLEAN]);
   });
 
   it('shows the owner on a scoped key or app token neither of their own held images', async () => {

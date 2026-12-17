@@ -24,6 +24,9 @@ import {
   getImageScanRetryLimit,
   IMAGE_RESCAN_RETRY_LIMIT as IMAGE_SCANNING_RETRY_LIMIT,
   ImageScanFailureClass,
+  isStalledScanSpent,
+  priorScanFailureClassSql,
+  rescanInFlightSql,
   SCAN_NO_RESULT_REASON,
 } from '~/server/services/image-scan-failure';
 import { BLOCKED_IMAGE_RETENTION_DAYS } from '@civitai/shared/job-queue';
@@ -124,6 +127,8 @@ type IngestImageRow = IngestImageInput & {
   failureClass: string | null;
   /** `scanJobs.error.reason`, to reclassify a row stamped before a reason pattern was added. */
   failureReason: string | null;
+  /** The previous attempt's class (`lastFailure`) while `error` holds the latest one. */
+  priorFailureClass: string | null;
   /**
    * When its current run of 429 submits began; null unless the last submit was a 429.
    * A successful submit clears `scanJobs.error`, and with it this.
@@ -190,23 +195,45 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // cap — this cron is only the retry/backfill path.
   const maxPerRun = env.IMAGE_SCANNING_MAX_PER_RUN;
 
-  // Pull from JobQueue instead of scanning Image table with partial indexes. A NULL `data` leaves
-  // out the parked rows, so they never take a slot in the cap.
-  const jobQueue = await dbRead.jobQueue.findMany({
-    where: {
-      type: JobQueueType.ImageScan,
-      entityType: EntityType.Image,
-      data: { equals: Prisma.DbNull },
-    },
-    take: maxPerRun,
-    orderBy: { createdAt: 'asc' },
-  });
+  // Parked rows (non-NULL `data`) and Rescans sent under IMAGE_RESCAN_RESEND_HOURS ago stay out of
+  // the pull: neither sent nor pruned, they cannot fill the cap.
+  const held =
+    env.IMAGE_RESCAN_RESEND_HOURS > 0
+      ? Prisma.sql`EXISTS (SELECT 1 FROM "Image" i WHERE i.id = q."entityId" AND ${rescanInFlightSql(
+          'i',
+          decreaseDate(now, env.IMAGE_RESCAN_RESEND_HOURS, 'hours')
+        )})`
+      : Prisma.sql`FALSE`;
+  const pulled = await dbRead.$queryRaw<{ entityId: number | null; rescanWaiting: number }[]>`
+    WITH queued AS (
+      SELECT q."entityId", q."createdAt",
+        ${held} AS held
+      FROM "JobQueue" q
+      WHERE q.type = ${JobQueueType.ImageScan}::"JobQueueType"
+        AND q."entityType" = ${EntityType.Image}::"EntityType"
+        AND q.data IS NULL
+    )
+    SELECT p."entityId", w."rescanWaiting"
+    FROM (SELECT count(*)::int AS "rescanWaiting" FROM queued WHERE held) w
+    LEFT JOIN LATERAL (
+      SELECT "entityId" FROM queued WHERE NOT held ORDER BY "createdAt" LIMIT ${maxPerRun}
+    ) p ON TRUE
+  `;
+  const rescanWaiting = pulled[0]?.rescanWaiting ?? 0;
+  const jobQueue = pulled.flatMap(({ entityId }) => (entityId === null ? [] : [{ entityId }]));
+  imageIngestCronCounter.inc({ bucket: 'rescanWaiting' }, rescanWaiting);
 
   if (!jobQueue.length) {
     imageIngestCronQueueDepth.set(0);
     console.log('No images in queue');
+    // Logged here too, or it vanishes when only held rows remain.
+    if (rescanWaiting > 0)
+      logToAxiom(
+        { name: 'image-ingestion', type: 'job-summary', sent: 0, rescanWaiting },
+        'webhooks'
+      );
     await recheckParkedScans();
-    return { processed: 0 };
+    return { processed: 0, rescanWaiting };
   }
 
   imageIngestCronQueueDepth.set(jobQueue.length);
@@ -226,6 +253,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
            (i."scanJobs"->>'retryCount')::int as "retryCount",
            COALESCE(i."scanJobs"->'error', i."scanJobs"->'lastFailure')->>'failureClass' as "failureClass",
            COALESCE(i."scanJobs"->'error', i."scanJobs"->'lastFailure')->>'reason' as "failureReason",
+           ${priorScanFailureClassSql('i')} as "priorFailureClass",
            CASE WHEN i."scanJobs"->'error'->>'responseStatus' = '429'
              THEN (i."scanJobs"->'error'->>'firstRateLimitedAt')::timestamptz
            END as "rateLimitedSince",
@@ -240,7 +268,9 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
            EXISTS (
              SELECT 1 FROM "ImageConnection" ic
              WHERE ic."imageId" = i.id
-               AND ic."entityType" IN (${ImageConnectionType.Model}, ${ImageConnectionType.ModelSfw})
+               AND ic."entityType" IN (${ImageConnectionType.Model}, ${
+      ImageConnectionType.ModelSfw
+    })
            ) AS "isModelDescription"
     FROM "Image" i
     WHERE i.id = ANY(${imageIds})
@@ -391,11 +421,12 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   // unknown keeps the historical 9-cap. retryCount increments on every failed attempt (not on
   // a 429), and on each re-send of an Error row whose last scan never called back, so the cap
   // is a hard backstop against re-flooding the scanner.
+  // A stalled video frame scan gets one more attempt, then stops (`isStalledScanSpent`).
+  const underErrorRetryCeiling = (img: IngestImageRow) =>
+    Number(img.retryCount ?? 0) < getImageScanRetryLimit(img.failureClass) &&
+    !isStalledScanSpent(img);
   const errorImages = images.filter(
-    (img) =>
-      img.ingestion === 'Error' &&
-      errorRetryDue(img) &&
-      Number(img.retryCount ?? 0) < getImageScanRetryLimit(img.failureClass)
+    (img) => img.ingestion === 'Error' && errorRetryDue(img) && underErrorRetryCeiling(img)
   );
 
   // Categorize images for proper queue cleanup:
@@ -434,9 +465,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
         // reason-aware ceiling used by errorImages above.
         if (img.ingestion === 'Error') {
           const waitingForDelay = !!img.scanRequestedAt && !errorRetryDue(img);
-          const underRetryLimit =
-            Number(img.retryCount ?? 0) < getImageScanRetryLimit(img.failureClass);
-          return waitingForDelay && underRetryLimit;
+          return waitingForDelay && underErrorRetryCeiling(img);
         }
         return false;
       })
@@ -638,6 +667,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
       agedOutPending: agedOutPendingIds.length,
       submitInFlight: submitInFlightCount,
       waitingForRetry: waitingForRetryIds.size,
+      rescanWaiting,
       staleRemoved: staleIds.length,
       failedSends,
       sendable,
@@ -673,6 +703,7 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
     agedOutPending: agedOutPendingIds.length,
     submitInFlight: submitInFlightCount,
     waitingForRetry: waitingForRetryIds.size,
+    rescanWaiting,
     staleRemoved: staleIds.length,
     failedSends,
     sendable,
