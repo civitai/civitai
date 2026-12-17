@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react';
 import { describe, expect, test, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import {
   LOADABLE_IMAGE_DATA_URI,
+  nextLayout,
   PHONE_VIEWPORT,
   renderAtViewport,
 } from '../../../test/geometry-setup';
@@ -117,6 +119,12 @@ function expectNoEmptyCells(gap: number) {
 }
 
 const DESKTOP = { width: 1440, height: 900 };
+// The 1440 page's content width, as Pencil `CnGl0`.
+const DesktopContent = () => (
+  <div style={{ width: 1360 }}>
+    <RisingSection />
+  </div>
+);
 // The 390 page's content width, as Pencil `hiEzh` (16px padding each side).
 const PhoneContent = () => (
   <div style={{ width: 358 }}>
@@ -129,14 +137,14 @@ describe.each([1, 2, 3, 4, 5, 7])('Rising this week with %i songs', (count) => {
     server.rising = Array.from({ length: count }, (_, i) => i + 1);
     await renderAtViewport(
       <SignedOutSessionProvider>
-        <RisingSection />
+        <DesktopContent />
       </SignedOutSessionProvider>,
       DESKTOP
     );
     await vi.waitFor(() => expect(tiles()).toHaveLength(count));
     expectNoEmptyCells(20);
     // The large tile spans both 210px rows.
-    expect(tiles()[0].getBoundingClientRect().height).toBe(440);
+    expect(box(tiles()[0]).h).toBe(440);
   });
 
   test('fills the grid at 390 with no empty cell', async () => {
@@ -247,4 +255,40 @@ test('a cover fills a wide small tile, past the width its image was requested at
   expect(img.width).toBeCloseTo(tile.width, 0);
   songCovers.reset();
   URL.revokeObjectURL(coverUrl);
+});
+
+test('on a wide display the 7-song mosaic scales up with its tiles keeping their 1440 shapes', async () => {
+  server.rising = [1, 2, 3, 4, 5, 6, 7];
+  await renderAtViewport(
+    <SignedOutSessionProvider>
+      <RisingSection />
+    </SignedOutSessionProvider>,
+    DESKTOP
+  );
+  await vi.waitFor(() => expect(tiles()).toHaveLength(7));
+  const shapes = () =>
+    tiles().map((tile) => {
+      const r = tile.getBoundingClientRect();
+      return { ratio: r.width / r.height, height: r.height };
+    });
+  const design = shapes();
+  await page.viewport(2560, 1440);
+  await nextLayout();
+  const wide = shapes();
+  // The rows grow with the width, so a cover is not stretched across a short row.
+  expect(wide[1].height).toBeGreaterThan(design[1].height * 1.5);
+  // Within 10%: the 20px gaps do not scale; a fixed row height would double the wide ratios.
+  wide.forEach(({ ratio }, i) => expect(Math.abs(ratio / design[i].ratio - 1)).toBeLessThan(0.1));
+});
+
+test('below the design width the 7-song mosaic keeps its 210px rows', async () => {
+  server.rising = [1, 2, 3, 4, 5, 6, 7];
+  await renderAtViewport(
+    <SignedOutSessionProvider>
+      <RisingSection />
+    </SignedOutSessionProvider>,
+    { width: 1024, height: 900 }
+  );
+  await vi.waitFor(() => expect(tiles()).toHaveLength(7));
+  expect(tiles().map((tile) => box(tile).h)).toEqual([440, 210, 210, 210, 210, 210, 210]);
 });
