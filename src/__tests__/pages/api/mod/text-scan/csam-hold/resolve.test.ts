@@ -78,6 +78,7 @@ import handler from '~/server/api-routes/mod/text-scan/csam-hold/resolve';
 import markReportedHandler from '~/server/api-routes/mod/text-scan/csam-hold/mark-reported';
 import referHandler from '~/server/api-routes/mod/text-scan/csam-hold/refer';
 import setReportChoiceHandler from '~/server/api-routes/mod/text-scan/csam-hold/set-report-choice';
+import reverseHandler from '~/server/api-routes/mod/text-scan/csam-hold/reverse';
 import { decideCsamHold } from '~/server/services/text-scan/csam-hold-decision';
 import { archiveUserProfile } from '~/server/services/csam.service-new';
 
@@ -921,5 +922,39 @@ describe.each([
     const values = dbMock.dbWrite.$queryRaw.mock.calls[0].slice(1);
     expect(values).toContain(12);
     if (!('included' in body)) expect(values).toContain(7);
+  });
+});
+
+describe('textScan.reverseCsamHold', () => {
+  const reverse = (body: Record<string, unknown>) => call(body, reverseHandler);
+  const body = { holdId: 12, reason: 'Confirmed by mistake on review.' };
+
+  it('refuses without csam.hold.reverse before reading the hold', async () => {
+    mocks.hasModeratorGrant.mockImplementation(
+      async (_actor, grant) => grant !== 'csam.hold.reverse'
+    );
+
+    expect((await reverse(body)).status).toBe(403);
+    expect(findFirst).not.toHaveBeenCalled();
+  });
+
+  it('refuses a reason under 10 characters', async () => {
+    expect((await reverse({ holdId: 12, reason: 'mistake' })).status).toBe(400);
+    expect(findFirst).not.toHaveBeenCalled();
+  });
+
+  it('refuses the moderator who confirmed the hold', async () => {
+    findFirst.mockResolvedValue(pendingHold({ status: 'Confirmed', decidedById: 7 }));
+
+    expect((await reverse(body)).status).toBe(403);
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses a hold that is not Confirmed', async () => {
+    for (const status of ['Pending', 'Dismissed', 'Reversed']) {
+      findFirst.mockResolvedValue(pendingHold({ status, decidedById: 3 }));
+      expect((await reverse(body)).status).toBe(409);
+    }
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
   });
 });

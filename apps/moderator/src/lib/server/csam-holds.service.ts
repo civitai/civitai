@@ -207,6 +207,40 @@ export async function markCsamHoldReported({
   return { ok: true };
 }
 
+export type CsamHoldReversalResult =
+  | {
+      ok: true;
+      restore: { entityType: string; entityId: number; note: string }[];
+      warnings: string[];
+    }
+  | { ok: false; error: string };
+
+/** The main app reverses a confirmed hold: it restores nothing by hand-removal, and says what is left. */
+export async function reverseCsamHold({
+  holdId,
+  reason,
+}: {
+  holdId: number;
+  reason: string;
+}): Promise<CsamHoldReversalResult> {
+  const result = await callModEndpoint(
+    'text-scan/csam-hold/reverse',
+    { holdId, reason },
+    'Reverse confirmed hold'
+  );
+  if (!result.ok) {
+    if (!result.requestNeverSent && result.status === undefined)
+      return { ok: false, error: MAY_HAVE_COMPLETED };
+    return { ok: false, error: result.error };
+  }
+  const { restore, warnings } = result.body;
+  return {
+    ok: true,
+    restore: Array.isArray(restore) ? restore : [],
+    warnings: Array.isArray(warnings) ? warnings.filter((w) => typeof w === 'string') : [],
+  };
+}
+
 /** The main app records the report choice on a confirmed hold decided without one. */
 export async function setCsamHoldReportChoice({
   holdId,

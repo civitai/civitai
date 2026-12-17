@@ -464,6 +464,7 @@ export const TextScanHoldStatus = {
   Pending: 'Pending',
   Dismissed: 'Dismissed',
   Confirmed: 'Confirmed',
+  Reversed: 'Reversed',
 } as const;
 
 export type TextScanHoldStatus = (typeof TextScanHoldStatus)[keyof typeof TextScanHoldStatus];
