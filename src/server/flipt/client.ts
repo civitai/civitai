@@ -528,6 +528,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // runs before the key exists. Global boolean, evaluated with no entity or context, read at most
   // once per 5s per process. Set it to `enabled: false` to turn the guard off without a deploy.
   SSR_SAME_URL_LOOP_GUARD = 'ssr-same-url-loop-guard',
+  // Kill switch for the crawler budget (`~/server/utils/crawler-budget.server`), which answers 429
+  // to a known crawler family past its site-wide page-render or tRPC budget. 🔴 NOT default-off,
+  // same as `ssr-same-url-loop-guard`: an unreadable flag (no client yet, an evaluation error, a
+  // missing key) counts as ON. Global boolean, evaluated with no entity or context, read at most
+  // once per 5s per process. Set it to `enabled: false` to turn the budget off without a deploy.
+  CRAWLER_BUDGET = 'crawler-budget',
   // Lets `withSpan` (@civitai/telemetry/otel-helpers) run its work without opening a span when the
   // active parent is a local, unsampled span — that span could never be recorded or exported.
   // DEFAULT-OFF: `isFliptSync` returns null for an unknown flag or an uninitialized client, which

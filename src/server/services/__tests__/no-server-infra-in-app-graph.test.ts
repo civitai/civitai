@@ -189,6 +189,12 @@ const SERVER_ONLY_EDGES: { file: string; spec: string; reason: string }[] = [
   },
   {
     file: 'src/pages/_app.tsx',
+    spec: '~/server/utils/crawler-budget.server',
+    reason:
+      'the crawler budget, counted per server render of a known crawler family; server-only because it reads the cache cluster and Flipt and writes the 429.',
+  },
+  {
+    file: 'src/pages/_app.tsx',
     spec: '~/server/utils/static-asset-cache',
     reason:
       'makes a page render on a static-asset Cache-Control rule path private; server-only because it writes a response header.',
