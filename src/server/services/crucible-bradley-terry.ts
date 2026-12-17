@@ -1,5 +1,5 @@
 import { clickhouse } from '~/server/clickhouse/client';
-import { dbRead, dbWrite } from '~/server/db/client';
+import { dbRead } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { sysRedis } from '~/server/redis/client';
 import { CRUCIBLE_DEFAULT_ELO } from '~/server/redis/crucible-elo.redis';
@@ -9,7 +9,7 @@ import {
   getJudgesKey,
   getVotedPairsKey,
 } from '~/server/services/crucible-redis-keys';
-import { isParticipationBannedMeta } from '~/server/services/participation-ban';
+import { getSiteOrParticipationBannedUserIds } from '~/server/services/participation-ban';
 
 /**
  * Votes from one winner over one loser. `frozen` names a side these votes do not move, as in the
@@ -164,23 +164,8 @@ async function fetchJudgeVotes(
     .filter((vote) => !excludedJudges.has(vote.userId));
 }
 
-/** Judges whose votes no fit counts. Injectable for tests. */
+/** Judges whose votes no fit counts: the site-banned and the participation-banned. Injectable for tests. */
 export type ExcludedJudgesReader = (judgeIds: number[]) => Promise<Set<number>>;
-
-/** The site-banned and the participation-banned: either ban takes a judge's votes out of every fit. */
-export async function getExcludedJudgeIds(
-  judgeIds: number[],
-  db: Pick<typeof dbWrite, 'user'> = dbWrite
-): Promise<Set<number>> {
-  if (!judgeIds.length) return new Set();
-  const users = await db.user.findMany({
-    where: { id: { in: [...new Set(judgeIds)] } },
-    select: { id: true, meta: true, bannedAt: true },
-  });
-  return new Set(
-    users.filter((u) => u.bannedAt || isParticipationBannedMeta(u.meta)).map((u) => u.id)
-  );
-}
 
 /**
  * For display: the fit over whatever ClickHouse holds now, lag and all. Banned judges come from
@@ -188,7 +173,7 @@ export async function getExcludedJudgeIds(
  */
 export async function fitCrucibleScores(
   crucibleId: number,
-  excludedJudgesOf: ExcludedJudgesReader = (ids) => getExcludedJudgeIds(ids, dbRead)
+  excludedJudgesOf: ExcludedJudgesReader = (ids) => getSiteOrParticipationBannedUserIds(ids, dbRead)
 ) {
   const { anchors, excludedJudges } = await readRedisJudging(crucibleId, excludedJudgesOf);
   const votes = await fetchJudgeVotes(crucibleId, excludedJudges);
@@ -241,7 +226,7 @@ export async function fitCrucibleScoresForPrizes(
   {
     endedAt,
     now = new Date(),
-    excludedJudgesOf = getExcludedJudgeIds,
+    excludedJudgesOf = getSiteOrParticipationBannedUserIds,
   }: { endedAt: Date | null; now?: Date; excludedJudgesOf?: ExcludedJudgesReader }
 ): Promise<Map<number, number> | null> {
   let clickhouseVotes = 0;

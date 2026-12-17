@@ -17,6 +17,7 @@ const {
   CrucibleRankingDeferredError,
   fitBradleyTerry,
   fitBradleyTerryStrengths,
+  fitCrucibleScores,
   fitCrucibleScoresForPrizes,
   tallyJudgeVotes,
   usesBradleyTerryRanking,
@@ -144,17 +145,31 @@ describe('fitCrucibleScoresForPrizes — the prize-ranking guard', () => {
     expect(Object.fromEntries(scores!)).toEqual(Object.fromEntries(withoutJudge7));
   });
 
-  it.each([
-    ['site-banned', { meta: null, bannedAt: new Date('2026-11-30T00:00:00Z') }],
-    ['participation-banned', { meta: { contestBanDetails: { reason: 'x' } }, bannedAt: null }],
-  ])('leaves a %s judge out by default', async (_label, judge7) => {
+  // The display fit reads bans from the replica, the prize fit from the primary.
+  const fits = {
+    display: { client: 'dbRead', run: () => fitCrucibleScores(1) },
+    prize: {
+      client: 'dbWrite',
+      run: () =>
+        fitCrucibleScoresForPrizes(1, { endedAt: endedAgo(BRADLEY_TERRY_INGEST_WAIT_MS + 1), now }),
+    },
+  } as const;
+  const bans = {
+    'site-banned': { meta: null, bannedAt: new Date('2026-11-30T00:00:00Z') },
+    'participation-banned': { meta: { contestBanDetails: { reason: 'x' } }, bannedAt: null },
+  };
+  it.each(
+    (['display', 'prize'] as const).flatMap((fitName) =>
+      (Object.keys(bans) as (keyof typeof bans)[]).map((ban) => [fitName, ban] as const)
+    )
+  )('the %s fit leaves a %s judge out by default', async (fitName, ban) => {
     withRedisPairs(2, 1);
-    // The primary as Prisma answers it: only the ids asked for, only the columns selected.
+    // The database as Prisma answers it: only the ids asked for, only the columns selected.
     const users = [
-      { id: 7, ...judge7 },
+      { id: 7, ...bans[ban] },
       { id: 8, meta: null, bannedAt: null },
     ];
-    dbMock.dbWrite.user.findMany.mockImplementation(
+    dbMock[fits[fitName].client].user.findMany.mockImplementation(
       async ({ where, select }: { where: { id: { in: number[] } }; select: object }) =>
         users
           .filter((u) => where.id.in.includes(u.id))
@@ -166,10 +181,7 @@ describe('fitCrucibleScoresForPrizes — the prize-ranking guard', () => {
         new Map()
       )
     );
-    const scores = await fitCrucibleScoresForPrizes(1, {
-      endedAt: endedAgo(BRADLEY_TERRY_INGEST_WAIT_MS + 1),
-      now,
-    });
+    const scores = await fits[fitName].run();
     expect(scores, 'fitted, not a count mismatch').not.toBeNull();
     expect(Object.fromEntries(scores!)).toEqual(Object.fromEntries(withoutJudge7));
   });
