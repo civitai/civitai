@@ -32,7 +32,7 @@ import {
  * `appblk-<blockId>`. A dev tunnel on an unapproved copy presents `ephemeral-<blockId>`, which any
  * user can get for an unclaimed slug, so only the approved id matches.
  */
-export const REMIX_APP_CREATOR_APP_ID = 'appblk-remix-app-creator';
+export const REMIX_APP_CREATOR_APP_ID = 'appblk-creator-remix-apps';
 
 export const REMIX_CREATOR_HOST_ERRORS = [
   'not the remix app creator',
