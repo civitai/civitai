@@ -1829,6 +1829,7 @@ function rebuildGallerySettings(key, modelId) {
       hiddenImages: {},
       level: level ?? allBrowsingLevelsFlag,
       pinnedPosts: {},
+      hiddenPosts: {},
     };
     settings = { ...preferences, creatorHiddenUserIds: [], sfwHeld };
   }

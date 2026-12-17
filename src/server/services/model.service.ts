@@ -7772,7 +7772,7 @@ export const getGalleryHiddenPreferences = async ({
 }: {
   settings: ModelGallerySettingsSchema;
 }) => {
-  const { tags, users, level, pinnedPosts = {}, hiddenImages = {} } = settings;
+  const { tags, users, level, pinnedPosts = {}, hiddenImages = {}, hiddenPosts = {} } = settings;
   const hiddenTags =
     tags && tags.length
       ? await dbRead.tag.findMany({
@@ -7795,6 +7795,7 @@ export const getGalleryHiddenPreferences = async ({
     hiddenImages,
     level: level ?? allBrowsingLevelsFlag,
     pinnedPosts,
+    hiddenPosts,
   };
 };
 

@@ -40,6 +40,7 @@ import {
   setModelMinorHandler,
   setModelSfwOnlyHandler,
   toggleCheckpointCoverageHandler,
+  toggleGalleryPostHiddenHandler,
   toggleModelLockHandler,
   unpublishModelHandler,
   updateGallerySettingsHandler,
@@ -94,6 +95,7 @@ import {
   setModelOfficialSchema,
   setModelsCategorySchema,
   toggleCheckpointCoverageSchema,
+  toggleGalleryPostHiddenSchema,
   toggleModelLockSchema,
   unpublishModelSchema,
   updateGallerySettingsSchema,
@@ -605,6 +607,11 @@ export const modelRouter = router({
     .input(updateGallerySettingsSchema)
     .use(isOwnerOrModerator)
     .mutation(updateGallerySettingsHandler),
+  toggleGalleryPostHidden: guardedProcedure
+    .meta({ requiredScope: TokenScope.ModelsWrite })
+    .input(toggleGalleryPostHiddenSchema)
+    .use(isOwnerOrModerator)
+    .mutation(toggleGalleryPostHiddenHandler),
   // Always the caller's own list: a moderator editing someone else's model never reaches it.
   getCreatorGalleryHiddenUsers: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
