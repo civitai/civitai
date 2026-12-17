@@ -672,6 +672,14 @@ describe('an unblock out of the minor queue, end to end', () => {
       await unblock([IMAGE]);
       expect(ownerNotices()).toEqual([]);
     });
+
+    it('says nothing when the flag was already off and stays off, even with a request open', async () => {
+      await unblockMinorQueue({ nsfwLevel: 1, minor: false });
+      await requested(60);
+      await unblock([IMAGE], true);
+      expect(await image()).toEqual({ minor: false, needsReview: null });
+      expect(ownerNotices()).toEqual([]);
+    });
   });
 
   it('logs a kept ruling, not a clear, when the flag was off and the restore leaves it off', async () => {
