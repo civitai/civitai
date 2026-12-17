@@ -1,12 +1,26 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { SessionUser } from '~/types/session';
 
+import { getRequestCredential } from '~/server/auth/request-credential';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { getAccountStanding } from '~/server/services/account-standing.service';
 import { readApiKeyBuzzLimit } from '~/server/services/api-key.service';
 import { AuthedEndpoint } from '~/server/utils/endpoint-helpers';
 import { hasScope, TokenScope } from '~/shared/constants/token-scope.constants';
 import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
+import { ApiKeyType } from '~/shared/utils/prisma/enums';
+
+/**
+ * Internal: the orchestrator reads it, so keep it out of the public API docs. `generator` relies on
+ * System keys being created only for our own servers: getOrchestratorToken here, and the same
+ * `generation-token` key in apps/training-studio and apps/quant-studio.
+ */
+type TokenSource = 'generator' | 'apiKey' | 'oauth';
+
+function tokenSourceOf(req: NextApiRequest, subject: { type: 'apiKey' | 'oauth' }): TokenSource {
+  if (subject.type === 'oauth') return 'oauth';
+  return getRequestCredential(req).apiKeyType === ApiKeyType.System ? 'generator' : 'apiKey';
+}
 
 // Note: App Blocks do NOT call /api/v1/me directly. Layering withBlockScope
 // over AuthedEndpoint would dead-code the block-token path (the inner
@@ -78,7 +92,12 @@ export default AuthedEndpoint(
       // For OAuth-issued tokens the id is the clientId (stable across refresh
       // rotations); for User-type keys it's the ApiKey row id.
       ...(subject !== null
-        ? { tokenScope: tokenScope == null ? tokenScope : Number(tokenScope), buzzLimit, subject }
+        ? {
+            tokenScope: tokenScope == null ? tokenScope : Number(tokenScope),
+            buzzLimit,
+            subject,
+            tokenSource: tokenSourceOf(req, subject),
+          }
         : {}),
     });
   },
