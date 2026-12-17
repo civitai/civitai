@@ -77,7 +77,6 @@ beforeEach(() => {
 
 describe("getAllImages: the owner's pending feed", () => {
   it.each([
-    ['a csam hold', 'csam', 'review'],
     ['a minor hold', 'minor', 'review'],
     ['another review', 'poi', 'review'],
     ['their appeal', 'appeal', 'appeal'],

@@ -12,7 +12,6 @@ import {
   prefetchHiddenPreferencesForSsr,
 } from '~/server/trpc/feed-go-ssr-prefetch';
 import type { Session } from '~/types/session';
-import { applyDomainBrowsingLevels } from '~/server/utils/browsing-level';
 import { generationDataSignInRequired } from '~/shared/utils/generation-data-access';
 import { isNumber } from '~/utils/type-guards';
 
@@ -44,56 +43,22 @@ export function imageDetailId(params: ParsedUrlQuery | undefined) {
 
 /**
  * `ssg.image.getGenerationData.prefetch({ id })`, asking feed-go first behind
- * `feed-go-ssr-prefetch-generation-data` (default off: exactly `prefetch`). A served answer gets the
- * middleware's input effect (applyImageDetailInputEffect), so the dehydrated query key is Node's.
+ * `feed-go-ssr-prefetch-generation-data` (default off: exactly `prefetch`). Either way the dehydrated
+ * query key is the page's own `{ id }`, the key the client asks with: the procedure's middleware caps
+ * a copy of its input (`withDomainBrowsingLevels`), never the object the key holds.
  */
 function prefetchGenerationData({
   ssg,
   req,
   session,
-  features,
   id,
 }: {
   ssg: Ssg;
   req: SsrPrefetchRequest;
   session?: Session | null;
-  features: ImageDetailResolverArgs['features'];
   id: number;
 }) {
-  const input: { id: number } = { id };
-  return prefetchGenerationDataForSsr({
-    ssg,
-    req,
-    session,
-    input,
-    onServed: () => applyImageDetailInputEffect(input, { req, session, features }),
-  });
-}
-
-/**
- * applyDomainBrowsingLevels for the page's viewer, as the procedure's middleware applies it on Node's
- * path.
- */
-export function applyImageDetailInputEffect(
-  input: object,
-  {
-    req,
-    session,
-    features,
-  }: {
-    req: SsrPrefetchRequest;
-    session?: Pick<Session, 'user'> | null;
-    features: ImageDetailResolverArgs['features'];
-  }
-) {
-  applyDomainBrowsingLevels(
-    input as Parameters<typeof applyDomainBrowsingLevels>[0],
-    {
-      user: session?.user,
-      features: features ?? {},
-      req,
-    } as unknown as Parameters<typeof applyDomainBrowsingLevels>[1]
-  );
+  return prefetchGenerationDataForSsr({ ssg, req, session, input: { id } });
 }
 
 /*
@@ -164,7 +129,7 @@ export function startImageDetailPageData({
     : generationDataSignInRequired({ signedIn: !!session?.user, features })
     ? ssg?.image.getPublicProcessData.prefetch({ id })
     : ssg
-    ? prefetchGenerationData({ ssg, req: ctx.req, session, features, id })
+    ? prefetchGenerationData({ ssg, req: ctx.req, session, id })
     : undefined;
   const forcedBrowsingLevel = readImageDetailForcedBrowsingLevel({ id, ssg, session });
   const hidden = prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });

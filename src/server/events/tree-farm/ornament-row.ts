@@ -20,7 +20,8 @@ export const stickerOrnamentSql = () =>
   Prisma.sql`c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}`;
 
 /** How long an ornament recharges after it is hung. */
-export const ORNAMENT_RECHARGE_MS = 24 * 60 * 60 * 1000;
+export const ORNAMENT_RECHARGE_MS = 20 * 60 * 60 * 1000;
+const rechargeInterval = Prisma.raw(`interval '${ORNAMENT_RECHARGE_MS / 1000} seconds'`);
 
 /** `Placement.data[AUTO_HUNG_KEY] = true` marks a hang Civchan made for its placer. */
 export const AUTO_HUNG_KEY = 'autoHung';
@@ -54,13 +55,17 @@ export const ornamentOnImageSql = (imageId: Prisma.Sql) =>
     AND p.status = 'approved'`;
 
 /**
- * When the hang `p` lets its ornament hang again, as a UTC timestamp like `createdAt`. A hang written
- * before `data.readyAt` existed recharges at the next 00:00 UTC, the old daily reset.
+ * When the hang `p` lets its ornament hang again, as a UTC timestamp like `createdAt`. The recharge
+ * caps a stored `data.readyAt`, so hangs written under the old 24-hour recharge get the shorter one. A
+ * hang written before `data.readyAt` existed recharges at the next 00:00 UTC, the old daily reset.
  */
-export const hangReadyAtSql = Prisma.sql`coalesce(
-    (p.data ->> 'readyAt')::timestamptz AT TIME ZONE 'UTC',
-    date_trunc('day', p."createdAt") + interval '1 day'
-  )`;
+export const hangReadyAtSql = Prisma.sql`CASE WHEN p.data ->> 'readyAt' IS NULL
+    THEN date_trunc('day', p."createdAt") + interval '1 day'
+    ELSE least(
+      (p.data ->> 'readyAt')::timestamptz AT TIME ZONE 'UTC',
+      p."createdAt" + ${rechargeInterval}
+    )
+  END`;
 
 /**
  * A Placement `p` that keeps this ornament recharging, in any status: a taken-down one still does.

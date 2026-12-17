@@ -23,6 +23,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // turn it on for one crucible with an ENTITY_ID segment. Read with `readFliptBoolean` where an
   // unreadable flag must not report a whole queue.
   CRUCIBLE_CHECK_REVIEW_QUEUE = 'crucible-check-review-queue',
+  // Variant `shadow` runs the crucible abuse check, and its attachment is the thresholds
+  // (crucible-abuse-check/config.ts). Any other answer, a missing or unreachable flag included, is off.
+  CRUCIBLE_ABUSE_CHECK = 'crucible-abuse-check',
   // Mirrors the `knightsApp` fliptKey (KNIGHTS_APP_FLIPT_FLAG) and the Knights app's own access flag.
   // Read here with no user for the server-side cutover from the old in-app game.
   KNIGHTS_APP = 'knights-of-new-order-app',
@@ -186,6 +189,26 @@ export enum FLIPT_FEATURE_FLAGS {
   // environment must set a non-zero value before flipping. Failures surface as pg errors, not
   // Prisma P2024/P1008.
   KYSELY_HOT_READS_13 = 'kysely-hot-reads-13',
+  // The hot raw reads listed in `~/server/services/hot-reads-14.reads` run through `queryPrismaSql`,
+  // as KYSELY_HOT_READS_13's do. Boolean, evaluated with no entity id; a missing key reads as off.
+  //
+  // 🔴 ADD THE KEY TO FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC, so the Flipt
+  // client does not log an unknown-key error on every evaluation.
+  //
+  // 🔴 ON MOVES THESE READS OFF PRISMA'S POOLS ONTO `pgDbRead` (kyselyRead), or `pgDbWrite`
+  // (kyselyWrite) where the Prisma read used dbWrite (the two entity cache fills always do, and the
+  // content counts do on a refresh). The same acquire-wait note as KYSELY_HOT_READS_13 applies.
+  KYSELY_HOT_READS_14 = 'kysely-hot-reads-14',
+  // The review list reads listed in `~/server/services/hot-reads-15.reads` run through
+  // `queryPrismaSql`, as KYSELY_HOT_READS_13's do. Boolean, evaluated with no entity id; a missing
+  // key reads as off.
+  //
+  // 🔴 ADD THE KEY TO FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC, so the Flipt
+  // client does not log an unknown-key error on every evaluation.
+  //
+  // 🔴 ON MOVES THESE READS OFF PRISMA'S POOLS ONTO `pgDbRead` (kyselyRead): all four read the
+  // replica. The same acquire-wait note as KYSELY_HOT_READS_13 applies.
+  KYSELY_HOT_READS_15 = 'kysely-hot-reads-15',
   // ON skips `getImagesForModelVersionCache`'s per-entry tag lookup, which is keyed by model
   // version ids as if they were image ids (so a hit attaches an unrelated image's tags) and whose
   // result no consumer reads. Evaluated without a user id on every call.
@@ -512,6 +535,18 @@ export enum FLIPT_FEATURE_FLAGS {
   // parse. Evaluated per request (user id, or one of a fixed set of anonymous buckets) so a
   // percentage rollout splits traffic.
   SSR_SKIP_TRPCSTATE_REPARSE = 'ssr-skip-trpcstate-reparse',
+  // Kill switch for the same-URL reload-loop guard (`~/server/utils/ssr-loop-guard.server`), which
+  // answers 429 to a viewer re-rendering one page faster than a person can. 🔴 NOT default-off: an
+  // unreadable flag (no client yet, an evaluation error, a missing key) counts as ON, so the guard
+  // runs before the key exists. Global boolean, evaluated with no entity or context, read at most
+  // once per 5s per process. Set it to `enabled: false` to turn the guard off without a deploy.
+  SSR_SAME_URL_LOOP_GUARD = 'ssr-same-url-loop-guard',
+  // Kill switch for the crawler budget (`~/server/utils/crawler-budget.server`), which answers 429
+  // to a known crawler family past its site-wide page-render or tRPC budget. 🔴 NOT default-off,
+  // same as `ssr-same-url-loop-guard`: an unreadable flag (no client yet, an evaluation error, a
+  // missing key) counts as ON. Global boolean, evaluated with no entity or context, read at most
+  // once per 5s per process. Set it to `enabled: false` to turn the budget off without a deploy.
+  CRAWLER_BUDGET = 'crawler-budget',
   // Lets `withSpan` (@civitai/telemetry/otel-helpers) run its work without opening a span when the
   // active parent is a local, unsampled span — that span could never be recorded or exported.
   // DEFAULT-OFF: `isFliptSync` returns null for an unknown flag or an uninitialized client, which
@@ -728,11 +763,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // the rollouts AND disable. Unreadable keeps filtering. Create the key disabled with no rollouts,
   // and apply migration `20271231184217_curation_exclusion`, before the release.
   CURATION_EXCLUSION_AUTO_FEATURE = 'curation-exclusion-auto-feature',
-  // Arms the placement Buzz reconcile sweep. Default-off, and it must STAY off
-  // until the migration's backfill has been re-run against the deployed code —
-  // everything approved between the ALTER and that re-run carries no
-  // `metricCountedAt` while already having been counted, so a sweep running
-  // first re-emits all of it and roughly doubles those counters permanently.
+  // Arms the placement Buzz sweep (placement-metrics.service.ts). Default-off. Turn it on only
+  // after the event-engine release that handles `placement.counted`, and never re-run the
+  // migration's stamping backfill first: no placement has been counted yet, so a stamp now loses it.
   PLACEMENT_METRIC_SWEEP = 'placement-metric-sweep',
   /** Turns on the deal-file retention sweep; off, or missing, it marks nothing for deletion. */
   SERVICE_DEAL_FILE_RETENTION = 'service-deal-file-retention',

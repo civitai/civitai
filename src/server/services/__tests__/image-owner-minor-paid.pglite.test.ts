@@ -178,15 +178,15 @@ describe('the price on the review button', () => {
 
   it('hides the button past the free budget while the flag is off', async () => {
     await spendFree();
-    expect(await state(false)).toEqual({ canRequest: false });
+    expect(await state(false)).toEqual({ canRequest: false, freeLimitReached: FREE });
   });
 
-  // Every other blocker gives the same answer with the free budget spent as with it left: the
-  // price never tells the owner about queue, cooldown or ruling state.
+  // Every other blocker gives no price, with the free budget spent as with it left: the price
+  // never tells the owner about queue, cooldown or ruling state. Once spent, the answer names
+  // only the owner's own budget, the same on every image of theirs.
   it.each([
     ['not flagged', { minor: false }, ''],
     ['already in a queue', { needsReview: 'minor' }, ''],
-    ['blocked', { blockedFor: 'Moderated' }, ''],
     [
       'ruled on within the cooldown',
       {},
@@ -196,6 +196,15 @@ describe('the price on the review button', () => {
   ] as const)('hides it with no price when the image is %s', async (_, cols, sql) => {
     await seed(cols);
     if (sql) await holder.db.exec(sql);
+    expect(await state()).toEqual({ canRequest: false });
+    await spendFree();
+    expect(await state()).toEqual({ canRequest: false, freeLimitReached: FREE });
+    expect(await code(paid())).toBe('BAD_REQUEST');
+    expect(ledger.charged).toEqual([]);
+  });
+
+  it('a blocked image is no owner image: the generic refusal, spent or not', async () => {
+    await seed({ blockedFor: 'Moderated' });
     expect(await state()).toEqual({ canRequest: false });
     await spendFree();
     expect(await state()).toEqual({ canRequest: false });
@@ -208,7 +217,7 @@ describe('the paid daily cap', () => {
   it('at the cap: no price, refused before any charge, same answer as any other blocker', async () => {
     await spendFree();
     await ownerRows(PAID, { paid: true, base: 2000 });
-    expect(await state()).toEqual({ canRequest: false });
+    expect(await state()).toEqual({ canRequest: false, freeLimitReached: FREE });
     expect(await code(paid())).toBe('BAD_REQUEST');
     expect(ledger.charged).toEqual([]);
   });
@@ -255,7 +264,7 @@ describe('the paid daily cap', () => {
     await ownerRows(2, { paid: true, base: 2000 });
     const def = getUsageLimitDef('images.minor-review-paid-requests');
     setUsageLimitConfigForTests(new Map([[def.id, { ...def, base: 2 }]]));
-    expect(await state()).toEqual({ canRequest: false });
+    expect(await state()).toEqual({ canRequest: false, freeLimitReached: FREE });
     setUsageLimitConfigForTests(new Map([[def.id, { ...def, base: 3 }]]));
     expect(await state()).toEqual({ canRequest: true, price: 100 });
     resetUsageLimitConfigCache();

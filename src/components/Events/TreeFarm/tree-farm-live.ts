@@ -395,12 +395,20 @@ export function applyHungPushes(
  */
 export function refreshAfterLinePush(
   queryClient: QueryClient,
-  { rungOpened }: { rungOpened: boolean }
+  { rungOpened, shipped }: { rungOpened: boolean; shipped: number[] | null }
 ) {
   const queries = rungOpened
     ? [trpc.treeFarm.getLine, trpc.treeFarm.getGoal, trpc.treeFarm.getMyMilestones]
     : [trpc.treeFarm.getLine];
   for (const query of queries) void queryClient.invalidateQueries({ queryKey: getQueryKey(query) });
+  // Private trees ship in the line's job, but a profile card reads its tree on its own.
+  void queryClient.invalidateQueries({
+    queryKey: getQueryKey(trpc.treeFarm.getProfileTree),
+    predicate: ({ state }) => {
+      const treeId = (state.data as ProfileTreeRead)?.tree.treeId;
+      return treeId != null && (shipped === null || shipped.includes(treeId));
+    },
+  });
 }
 
 /**

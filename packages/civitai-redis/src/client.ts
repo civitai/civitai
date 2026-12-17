@@ -3868,6 +3868,28 @@ const REDIS_KEYS_UNPREFIXED = {
     SCAN_UPDATE: 'article:scan-update',
     RESCAN: 'article:rescan',
   },
+  SSR: {
+    /*
+      Use: full-page renders of one URL by one viewer in one fixed window, for the same-URL
+      reload-loop guard (src/server/utils/ssr-loop-guard.ts). Losing an entry only delays a trip.
+      Structure: integer, key = `ssr:same-url-loop:{<subject>|<urlHash>}:<windowIndex>`, INCR +
+      EXPIRE (SSR_LOOP_KEY_TTL_SECONDS) per render. The hash tag keeps one viewer's windows in one slot, so the MULTI
+      that reads the previous windows never spans slots.
+     */
+    SAME_URL_LOOP: 'ssr:same-url-loop',
+  },
+  CRAWLER_BUDGET: {
+    /*
+      Use: requests from one known crawler family on one surface (page renders, tRPC requests) in
+      one fixed window, counted across every server, for the crawler budget
+      (src/server/utils/crawler-budget.server.ts). Losing an entry only lets that family through
+      for the rest of the window.
+      Structure: integer, key = `crawler-budget:<surface>:<family>`, INCRBY + EXPIRE
+      (CRAWLER_BUDGET_WINDOW_SECONDS) through the shared fixed-window helper. One key per family and
+      surface, so at most eight keys exist at a time.
+     */
+    BASE: 'crawler-budget',
+  },
   REACTION: {
     /*
       Use: marks a reaction toggle arriving, so a reverse toggle on the same user, entity and

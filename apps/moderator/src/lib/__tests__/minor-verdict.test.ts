@@ -1,0 +1,22 @@
+import { describe, expect, it } from 'vitest';
+import { minorBulkAcceptLabel, minorPlainAcceptLabel } from '../minor-verdict';
+
+// nsfwLevel: PG 1, PG-13 2, R 4, X 8.
+describe('minorBulkAcceptLabel', () => {
+  it('names an all-uphold batch as upholding the flag', () => {
+    expect(minorBulkAcceptLabel([1, 2])).toBe('Uphold minor flag (2)');
+  });
+
+  it('names an all-clear batch as clearing the flag', () => {
+    expect(minorBulkAcceptLabel([4, 8, 4])).toBe('Accept 3, not a minor (clears flag)');
+  });
+
+  it('says how a mixed batch splits, R counted with the clears', () => {
+    expect(minorBulkAcceptLabel([1, 4, 2, 8, 2])).toBe('Accept 5: uphold 3, clear 2 (R+)');
+  });
+
+  it('agrees with the single-image label at the R boundary', () => {
+    expect(minorPlainAcceptLabel(2)).toBe('Uphold minor flag');
+    expect(minorPlainAcceptLabel(4)).toBe('Accept, not a minor (clears flag)');
+  });
+});

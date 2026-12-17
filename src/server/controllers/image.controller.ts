@@ -106,7 +106,7 @@ import {
   HELD_SONG_COVER_MESSAGE,
   NO_SONG_COVER_MESSAGE,
 } from '~/server/services/song-cover-removal.service';
-import { MediaType } from '~/shared/utils/prisma/enums';
+import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   actsAsModerator,
@@ -142,13 +142,19 @@ import type {
   GetEntitiesCoverImage,
   GetImageInput,
   GetInfiniteImagesOutput,
+  GetOwnScanFailuresInput,
   ImageModerationSchema,
   SetTosViolationSchema,
   SetVideoThumbnailInput,
   UpdateImageAcceptableMinorInput,
   UpdateImageNsfwLevelOutput,
 } from './../schema/image.schema';
-import { isOwnMediaTabRead, requiresImageDbPath } from './../schema/image.schema';
+import {
+  getInfiniteImagesSchema,
+  isOwnMediaTabRead,
+  requiresImageDbPath,
+} from './../schema/image.schema';
+import { getOwnScanFailurePage } from '~/server/services/image-scan-failures.service';
 import {
   getAllImages,
   getEntityCoverImage,
@@ -1220,4 +1226,45 @@ export async function handleUpdateImageNsfwLevel({
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
   }
+}
+
+/** Items match image.getInfinite's shape. */
+export async function getOwnScanFailuresHandler({
+  input,
+  ctx,
+}: {
+  input: GetOwnScanFailuresInput;
+  ctx: ProtectedContext;
+}) {
+  const views = credentialViews(ctx);
+  // Unrated media is only ever served with the owner's view, so a narrower key reads none.
+  if (!views.asOwner) return { items: [], nextCursor: undefined, count: 0 };
+
+  const page = await getOwnScanFailurePage(kyselyRead, { userId: ctx.user.id, ...input });
+  if (!page.items.length) return { ...page, items: [] };
+
+  const ids = page.items.map((item) => item.id);
+  const { items } = await getAllImages({
+    ...getInfiniteImagesSchema.parse({
+      ids,
+      limit: ids.length,
+      sort: ImageSort.Newest,
+      period: MetricTimeframe.AllTime,
+      types: [input.type],
+      pending: true,
+      include: ['cosmetics'],
+    }),
+    user: ctx.user,
+    ...views,
+    domain: getRequestBoardDomainColor(ctx.req),
+    headers: { src: 'getOwnScanFailuresHandler' },
+  });
+  const byId = new Map(items.map((item) => [item.id, item]));
+  return {
+    ...page,
+    items: page.items.flatMap(({ id, scanFailure, scanReason }) => {
+      const item = byId.get(id);
+      return item ? [{ ...item, scanFailure, scanReason }] : [];
+    }),
+  };
 }

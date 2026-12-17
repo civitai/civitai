@@ -918,7 +918,17 @@ const ReasonOwnMediaTab = "infinite-own-media-tab"
 // (req.Viewer), never a key user's: a key has no owner view.
 func (in *InfiniteInput) ownMediaTab(viewerID int) bool {
 	return viewerID != 0 && in.UserID == viewerID && (in.Sort == SortNewest || in.Sort == SortOldest) &&
-		in.HubID == 0 && !in.NotPublished && !in.dbPath()
+		in.HubID == 0 && !in.NotPublished && !in.dbPath() && !in.ownMediaTabNarrowed()
+}
+
+// Twin of ownMediaTabNarrowed (src/server/schema/image.schema.ts); the two lists change together.
+// `reviewId` is absent: Parse falls back on it. `include` holding 'meta' arrives as WithMeta.
+// generation, followed and newCreators stay on the owner read: Node's feed mapper refuses them beside
+// a userId, which would answer an empty page.
+func (in *InfiniteInput) ownMediaTabNarrowed() bool {
+	return len(in.BaseModels) > 0 || len(in.Tools) > 0 || len(in.Techniques) > 0 || len(in.Tags) > 0 ||
+		in.FromPlatform || in.WithMeta || (in.Period != "" && in.Period != "AllTime") ||
+		in.ModelVersionID != 0 || in.Model3DID != 0
 }
 
 // withPublishedOnlyScoped is getInfiniteImagesHandler's `scopedInput`: `publishedOnly` beside a

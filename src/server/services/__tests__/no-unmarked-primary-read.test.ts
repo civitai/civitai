@@ -222,7 +222,7 @@ const BASELINE: Counts = {
   'src/server/services/model-version.service.ts': 31,
   'src/server/services/model.service.ts': 34,
   'src/server/services/model3d-review.service.ts': 2,
-  'src/server/services/model3d.service.ts': 11,
+  'src/server/services/model3d.service.ts': 10,
   'src/server/services/mystery-box.service.ts': 1,
   'src/server/services/new-tag-names.ts': 1,
   'src/server/services/non-commercial-publish.service.ts': 2,

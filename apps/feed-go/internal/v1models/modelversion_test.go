@@ -34,6 +34,10 @@ type versionWorld struct {
 	// version, an unpublished model); versionSQL records each version statement run.
 	unpublished bool
 	versionSQL  []string
+	// levels are the version statement's bound levels ($2, apiBrowsingLevel); with byLevel the
+	// statement finds the row only when its nsfwLevel shares a bit with that level, as the SQL does.
+	levels  []int
+	byLevel bool
 }
 
 func newVersionWorld() *versionWorld {
@@ -96,7 +100,12 @@ func (w *versionWorld) deps(t *testing.T) *Deps {
 	db := &testkit.DB{Routes: []testkit.Route{
 		{Match: `as "faceRow"`, SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
 			w.versionSQL = append(w.versionSQL, sql)
+			level, _ := args[1].(int)
+			w.levels = append(w.levels, level)
 			if w.row == nil || (w.unpublished && strings.Contains(sql, `mv.status = 'Published'`)) {
+				return rows([]string{"id"}), nil
+			}
+			if nl, _ := w.row["nsfwLevel"].(int32); w.byLevel && int(nl)&level == 0 {
 				return rows([]string{"id"}), nil
 			}
 			cols := make([]string, 0, len(w.row))

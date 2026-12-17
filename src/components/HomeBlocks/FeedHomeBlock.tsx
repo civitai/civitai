@@ -11,7 +11,6 @@ import {
 } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
 import { IconArrowRight, IconInfoCircle } from '@tabler/icons-react';
-import { useMemo } from 'react';
 import { CrucibleCard } from '~/components/Cards/CrucibleCard';
 import { ImageCard } from '~/components/Cards/ImageCard';
 import { RemixFlyoutLayoutProvider } from '~/components/RemixGallery/remix-flyout-layout';
@@ -21,6 +20,7 @@ import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApp
 import { HostCrucibleTile } from '~/components/HomeBlocks/HostCrucibleTile';
 import { layoutCrucibleRow, useGridSlots } from '~/components/HomeBlocks/useGridSlots';
 import { ITEMS_PER_ROW } from '~/components/HomeBlocks/homeBlockItems';
+import { HOME_BLOCK_DEFAULT_ROWS } from '~/shared/constants/home-block.constants';
 import { SelectionNote } from '~/components/HomeBlocks/SelectionNote';
 import {
   dedupeOrder,
@@ -35,7 +35,7 @@ import { CustomMarkdown } from '~/components/Markdown/CustomMarkdown';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
 import type { FeedBlockItems } from '~/server/services/home-block.service';
-import { shuffle } from '~/utils/array-helpers';
+import { useHomeBlockShuffle } from '~/components/HomeBlocks/homeBlockShuffle';
 import { trpc } from '~/utils/trpc';
 import classes from '~/components/HomeBlocks/HomeBlock.module.scss';
 import { isHomeBlockPriorityItem } from '~/components/HomeBlocks/homeBlockPriority';
@@ -79,7 +79,7 @@ const FeedHomeBlockContent = ({
   isLoading,
   priority,
 }: Props & { feedItems?: FeedBlockItems; isLoading: boolean }) => {
-  const rows = metadata.feed?.rows ?? 2;
+  const rows = metadata.feed?.rows ?? HOME_BLOCK_DEFAULT_ROWS;
   const currentUser = useCurrentUser();
   const title = metadata.title ?? 'Feed';
 
@@ -208,17 +208,6 @@ const FeedSkeleton = ({ rows }: { rows: number }) => (
   </div>
 );
 
-/**
- * Rotate the fetched pool so the shelf isn't identical on every visit, matching how
- * Collection and Featured Models blocks behave.
- *
- * Copies before shuffling: `shuffle` sorts in place, and the array here belongs to the
- * React Query cache.
- */
-function useShuffled<T>(items: T[]) {
-  return useMemo(() => shuffle([...items]), [items]);
-}
-
 type GridProps<T> = {
   items: T;
   rows: number;
@@ -234,7 +223,7 @@ function ImageFeedGrid({
   order,
   priority,
 }: GridProps<Extract<FeedBlockItems, { entity: 'images' }>['items']>) {
-  const rotated = useShuffled(items);
+  const rotated = useHomeBlockShuffle(items, order);
   const { loadingPreferences, items: filtered } = useApplyHiddenPreferences({
     type: 'images',
     data: rotated,
@@ -284,7 +273,7 @@ function ModelFeedGrid({
   order,
   priority,
 }: GridProps<Extract<FeedBlockItems, { entity: 'models' }>['items']>) {
-  const rotated = useShuffled(items);
+  const rotated = useHomeBlockShuffle(items, order);
   const { loadingPreferences, items: filtered } = useApplyHiddenPreferences({
     type: 'models',
     data: rotated,

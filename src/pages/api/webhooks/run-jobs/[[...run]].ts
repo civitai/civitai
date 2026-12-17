@@ -20,6 +20,7 @@ import { auditRemixSourcesJob } from '~/server/jobs/audit-remix-sources';
 import { blurbFanoutJob } from '~/server/jobs/blurb-fanout';
 import { botAccountDetection } from '~/server/jobs/bot-account-detection';
 import { linkedAccountReview } from '~/server/jobs/linked-account-review';
+import { crucibleAbuseCheckJob } from '~/server/jobs/crucible-abuse-check';
 import { relabelBuildBatchJob } from '~/server/jobs/relabel-build-batch';
 import { caseTickJob } from '~/server/jobs/case-tick';
 import { v3LabHashPurgeJob } from '~/server/jobs/v3-lab-hash-purge';
@@ -362,6 +363,7 @@ export const jobs: Job[] = [
   confirmMutes,
   botAccountDetection,
   linkedAccountReview,
+  crucibleAbuseCheckJob,
   relabelBuildBatchJob,
   caseTickJob,
   v3LabHashPurgeJob,

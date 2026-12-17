@@ -321,15 +321,15 @@ describe('the axis question row', () => {
   });
 
   it('still gives the fewest answers to resolve across the axes, and the default with none', async () => {
-    expect(await judgesNeeded(db)).toBe(5);
+    expect(await judgesNeeded(db)).toBe(4);
     await seed([row('a'), row('b', { axis: 'language' })]);
     await pg.query(
       `UPDATE "KnightsQuestion" SET "votesToResolve" = 7 WHERE key = 'knights.yesno.violence'`
     );
     await pg.query(
-      `UPDATE "KnightsQuestion" SET "votesToResolve" = 4 WHERE key = 'knights.yesno.language'`
+      `UPDATE "KnightsQuestion" SET "votesToResolve" = 3 WHERE key = 'knights.yesno.language'`
     );
-    expect(await judgesNeeded(db)).toBe(4);
+    expect(await judgesNeeded(db)).toBe(3);
   });
 });
 

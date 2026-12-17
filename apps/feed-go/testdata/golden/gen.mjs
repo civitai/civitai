@@ -1829,6 +1829,7 @@ function rebuildGallerySettings(key, modelId) {
       hiddenImages: {},
       level: level ?? allBrowsingLevelsFlag,
       pinnedPosts: {},
+      hiddenPosts: {},
     };
     settings = { ...preferences, creatorHiddenUserIds: [], sfwHeld };
   }
@@ -3725,6 +3726,17 @@ const INFINITE = [
     viewer: 1001,
     host: HOST.blue,
     input: { userId: 1001, sort: 'Newest', browsingLevel: 31, limit: 5 },
+  },
+  {
+    name: 'user-id-own-feed-newest-base-models',
+    showNsfw: true,
+    description: 'The owner’s own media tab in Newest with a `baseModels` filter: a narrowing filter (ownMediaTabNarrowed), so Node serves it from the feed rather than read the owner’s gallery from Postgres, and feed-go serves it too.',
+    viewer: 1001,
+    host: HOST.blue,
+    input: { userId: 1001, sort: 'Newest', baseModels: ['SDXL 1.0'], browsingLevel: 31, limit: 5 },
+    replies: {
+      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&baseModels=SDXL+1.0&sort=newest&limit=5': { body: { items: [8007, 8004, 8001] } },
+    },
   },
   {
     name: 'user-id-newest-signed-out-blue',

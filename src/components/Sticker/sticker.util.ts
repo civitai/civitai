@@ -22,8 +22,8 @@ import type { DraftPurchase } from '~/store/sticker-placement-draft.store';
  * there is no honest number to show.
  */
 export function stickerPurchaseTerms(data: unknown) {
-  // An ornament has no `uses` either, but it is not "unlimited": it recharges for 24 hours after each hang.
-  if (isOrnamentData(data)) return { usesLabel: '1 hang per 24 hours', extraUseLabel: null };
+  // An ornament has no `uses` either, but it is not "unlimited": it recharges for 20 hours after each hang.
+  if (isOrnamentData(data)) return { usesLabel: '1 hang per 20 hours', extraUseLabel: null };
   const uses = stickerUsesFromCosmeticData(data);
   const pricePerUse = stickerPricePerUseFromCosmeticData(data);
 

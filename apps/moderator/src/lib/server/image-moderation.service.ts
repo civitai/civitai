@@ -24,7 +24,9 @@ import {
 import {
   MINOR_CLEARED_ACTIVITY,
   MINOR_KEPT_ACTIVITY,
+  MINOR_PLAIN_ACCEPT_CLEARS_AT,
   ownerSelfFlagUnruledSql,
+  unansweredMinorReviewRequestSql,
 } from '@civitai/shared/minor-review-activity';
 import { syncSearchIndex } from './search-index';
 import { logToAxiom } from './axiom';
@@ -39,6 +41,7 @@ import {
   notifyAppealResolved,
   emailAppealResolution,
   notifyImageRuleBlocked,
+  notifyMinorReviewAnswered,
   trackImageRestore,
 } from './image-moderation-effects';
 import { invalidateThumbnails, thumbnailParentId } from './thumbnail-cache';
@@ -433,7 +436,7 @@ async function acceptImageUnder(
           ? {
               minor: removeMinorFlag
                 ? false
-                : sql<boolean>`CASE WHEN "nsfwLevel" >= 4 THEN FALSE ELSE TRUE END`,
+                : sql<boolean>`CASE WHEN "nsfwLevel" >= ${MINOR_PLAIN_ACCEPT_CLEARS_AT} THEN FALSE ELSE TRUE END`,
             }
           : {}),
       })
@@ -480,6 +483,10 @@ async function acceptImageUnder(
             ? sql`(SELECT pre."minor" FROM "Image" pre WHERE pre."id" = ${imageId})`
             : sql`NULL`
         }`.as('wasMinor'),
+        // Read before this accept logs its ruling, which then answers the request.
+        sql<boolean>`${
+          nr === 'minor' ? sql.raw(unansweredMinorReviewRequestSql('"Image"."id"')) : sql`false`
+        }`.as('answersRequest'),
       ])
       .executeTakeFirst();
     // Every accept out of the minor queue logs exactly one of these beside `review`, so the log shows
@@ -560,6 +567,16 @@ async function acceptImageUnder(
       reason: updated.ruleReason,
       type: img.type,
     });
+  if (nr === 'minor' && updated.answersRequest) {
+    const cleared = !!updated.wasMinor && !updated.minor;
+    if (cleared || updated.minor)
+      await notifyMinorReviewAnswered({
+        imageId,
+        ownerId: img.userId,
+        kept: !cleared,
+        ruledAt: new Date(),
+      });
+  }
   if (restored) {
     await dropBlockedImageDeleteQueue(imageId);
   } else await restartBlockedImageDeleteClock(imageId);

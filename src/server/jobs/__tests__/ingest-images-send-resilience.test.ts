@@ -12,12 +12,12 @@ const { mockDbRead, mockDbWrite, mockIngestImage, mockDeleteImages, mockLimitCon
     const pulled: { ids: number[] } = { ids: [] };
     return {
       mockDbRead: {
-        jobQueue: {
-          findMany: vi.fn(async ({ take }: { take: number }) => {
-            pulled.ids = Array.from({ length: take }, (_, i) => i + 1);
-            return pulled.ids.map((entityId) => ({ entityId }));
-          }),
-        },
+        // The queue pull, oldest first: its last bound value is the LIMIT.
+        $queryRaw: vi.fn(async (_sql: TemplateStringsArray, ...values: unknown[]) => {
+          const take = values.at(-1) as number;
+          pulled.ids = Array.from({ length: take }, (_, i) => i + 1);
+          return pulled.ids.map((entityId) => ({ entityId }));
+        }),
       },
       mockDbWrite: {
         $queryRaw: vi.fn(async () =>
@@ -79,7 +79,7 @@ async function runJob(): Promise<unknown> {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  mockDbRead.jobQueue.findMany.mockClear();
+  mockDbRead.$queryRaw.mockClear();
   mockDbWrite.$queryRaw.mockClear();
   mockDbWrite.$executeRaw.mockClear();
   mockIngestImage.mockClear();

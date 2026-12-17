@@ -341,7 +341,7 @@ src/server/__tests__/civitai-link-oauth-client-migration.test.ts
 src/server/__tests__/creator-journey-flag-surfaces.test.ts
 src/server/__tests__/creator-service-deal-flag-gates.test.ts
 src/server/__tests__/edge-cache-identity.guard.test.ts
-src/server/__tests__/feed-go-v1-models.golden.test.ts
+src/server/__tests__/feed-go-v1-models-constants.test.ts
 src/server/__tests__/hot-score-version-credit.sql.behavior.test.ts
 src/server/__tests__/image-scan-submit-routes.test.ts
 src/server/__tests__/models-displayed-attributes.test.ts

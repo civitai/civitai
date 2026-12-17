@@ -662,6 +662,14 @@ describe('"KnightsImageGate" on an image whose post, model or owner is held', ()
           [id]
         ),
     ],
+    [
+      "its post carrying a hold's takedown entry under another takedown's reason",
+      (id) =>
+        pg.query(
+          `UPDATE "Post" SET metadata='{"unpublishedReason":"other","takedown":{"manual":{},"hold:9":{}}}' WHERE id=$1`,
+          [id]
+        ),
+    ],
     ['its model unpublished as mature-underage', (id) => onModel(id, 'Model', 'mature-underage')],
     [
       'its version unpublished as photo-real-underage',
@@ -698,6 +706,14 @@ describe('"KnightsImageGate" on an image whose post, model or owner is held', ()
       'its post unpublished for another reason',
       (id) =>
         pg.query(`UPDATE "Post" SET metadata='{"unpublishedReason":"other"}' WHERE id=$1`, [id]),
+    ],
+    [
+      "its post carrying only another takedown's entry",
+      (id) =>
+        pg.query(
+          `UPDATE "Post" SET metadata='{"unpublishedReason":"other","takedown":{"manual":{}}}' WHERE id=$1`,
+          [id]
+        ),
     ],
     ['its model unpublished for another reason', (id) => onModel(id, 'Model', 'other')],
     ['a dismissed CSAM hold on its post', (id) => hold('Post', id, 'Dismissed')],

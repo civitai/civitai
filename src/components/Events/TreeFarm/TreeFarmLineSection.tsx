@@ -72,11 +72,13 @@ export const TreeCard = memo(function TreeCard({
   tree,
   title = `Tree ${tree.number}`,
   byline,
+  trayLabel,
   footer,
 }: {
   tree: TreeFarmTree;
   title?: string;
   byline?: React.ReactNode;
+  trayLabel?: string;
   footer?: React.ReactNode;
 }) {
   const full = tree.status === 'full';
@@ -117,7 +119,7 @@ export const TreeCard = memo(function TreeCard({
         <TreeFarmMeter fraction={treeFill(tree)} label={`${title} fill`} />
       </div>
       {byline}
-      <TreeFarmOrnamentTray tree={tree} />
+      <TreeFarmOrnamentTray tree={tree} label={trayLabel} />
       {footer}
       <SpotlightGlow
         color="rgb(255 255 255 / 0.1)"

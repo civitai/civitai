@@ -155,7 +155,11 @@ describe('NOWPayments getPriceEstimate', () => {
   // NowPayments is down, limiting us, or refusing our key: a retry may succeed.
   it.each([429, 500, 502, 503, 408, 401, 403])('throws on HTTP %s', async (status) => {
     answer(status);
-    await expect(nowPayments.getPriceEstimate(input)).rejects.toThrow(`HTTP ${status}`);
+    // checkDepositOutcome reads `status` to tell a refusal from an outage.
+    await expect(nowPayments.getPriceEstimate(input)).rejects.toMatchObject({
+      status,
+      message: expect.stringContaining(`HTTP ${status}`),
+    });
   });
 
   it('throws when NowPayments cannot be reached', async () => {

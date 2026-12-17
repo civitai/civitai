@@ -60,6 +60,7 @@ import type { MediaCredentialViewer } from '~/server/utils/image-media-visibilit
 import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
 import { getSongLyrics } from '~/server/services/track-lyrics.service';
 import { rescanImageById } from '~/server/services/image-rescan.service';
+import { rescanOwnScanFailure } from '~/server/services/image-scan-failures.service';
 import {
   isFlagProtected,
   isModeratorView,
@@ -85,11 +86,11 @@ import { getApprovedImageAppeal } from '~/server/services/image-removal-hold.ser
 import { canAppealOwnImage } from '~/server/services/report.service';
 import {
   getOwnerMinorReviewState,
-  MINOR_REVIEW_UNAVAILABLE,
   ownerFlagImageMinor,
   requestImageMinorReview,
   requestPaidImageMinorReview,
 } from '~/server/services/image-owner-minor.service';
+import { MINOR_REVIEW_UNAVAILABLE } from '~/shared/constants/minor-review.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import {
   getEntitiesCoverImageHandler,
@@ -99,6 +100,7 @@ import {
   getImageResourcesHandler,
   getImageStatsHandler,
   getInfiniteImagesHandler,
+  getOwnScanFailuresHandler,
 } from './../controllers/image.controller';
 import type { ImagesAsPostsInfiniteOutput } from '~/server/controllers/image.controller';
 import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
@@ -124,6 +126,7 @@ import {
   getImageSchema,
   getInfiniteImagesSchema,
   getMyImagesInput,
+  getOwnScanFailuresSchema,
   isViewerScopedImageFeed,
   isViewerScopedInfiniteFeed,
   imageModerationSchema,
@@ -245,6 +248,16 @@ export const imageRouter = router({
     // One `user` object per creator on the wire (`image-feed-shared-users`, dark). Here rather
     // than in the handler, which `civitai-embed` also calls directly.
     .query(async (opts) => withSharedFeedUsers(await getInfiniteImagesHandler(opts))),
+  /** The caller's own media whose scan failed. */
+  getOwnScanFailures: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getOwnScanFailuresSchema)
+    .query(getOwnScanFailuresHandler),
+  /** The caller's rescan of their own media whose scan failed. */
+  rescanOwnScanFailure: guardedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(getByIdSchema)
+    .mutation(({ input, ctx }) => rescanOwnScanFailure({ id: input.id, userId: ctx.user.id })),
   getImagesForModelVersion: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)

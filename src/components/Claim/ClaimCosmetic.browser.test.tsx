@@ -1,3 +1,4 @@
+import { useRouter } from 'next/router';
 import { afterEach, describe, expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { ClaimCosmetic } from '~/components/Claim/ClaimCosmetic';
@@ -126,5 +127,15 @@ describe('a claimed content decoration', () => {
     renderDecoration({ ...claimed, equipped: true }, [copy(55)]);
     await expect.element(page.getByRole('button', { name: 'Move it' })).toBeEnabled();
     expect(page.getByText('It is on your content. Move it any time.').query()).not.toBeNull();
+  });
+});
+
+// A tester asked for a way back from the claim screen; with no in-app history it falls back home.
+describe('the way back', () => {
+  test('Back leaves the claim page', async () => {
+    const router = useRouter();
+    renderClaim('Badge', () => ({}));
+    await page.getByRole('button', { name: 'Back' }).click();
+    expect(router.push).toHaveBeenCalledWith('/', undefined, {});
   });
 });

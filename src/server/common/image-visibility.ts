@@ -84,6 +84,14 @@ export const hasPermanentScanFailure = (scanJobs: unknown) => {
   );
 };
 
+/** What an owner is told about a failed scan: the raw `scanJobs` stays on the server. */
+export type ScanFailureKind = 'permanent' | 'retrying';
+/** Why an owner's scan failed, in the few causes they are told about. */
+export type ScanFailureReason = 'unreadable' | 'temporary' | 'no-result' | 'stalled' | 'unknown';
+
+export const scanFailureKind = (scanJobs: unknown): ScanFailureKind =>
+  hasPermanentScanFailure(scanJobs) ? 'permanent' : 'retrying';
+
 /** SQL twin of `hasBlockMarker`: the two encodings of one rule move together. */
 export const hasBlockMarkerSql = (alias = 'i') => {
   const t = Prisma.raw(`"${alias}"`);
@@ -498,8 +506,8 @@ export type ServableOptions = {
   everyReviewHolds?: boolean;
   /**
    * The request carries the owner's view (`isSessionOrFullUserKey`): the uploader keeps their own
-   * held row, except under `CSAM_REVIEW_FLAG`, as `notHeldForReviewSql(ownerSeesHeld ? userId : undefined)` does. Off, a scoped key
-   * or app token gets no owner exception for a hold.
+   * held row, except under `CSAM_REVIEW_FLAG`, the rule `notHeldForReviewSql` applies when given the
+   * owner's id. Off, a scoped key or app token gets no owner exception for a hold.
    */
   ownerSeesHeld?: boolean;
 };

@@ -82,6 +82,10 @@ function stubImports(source: string): string {
       /import CdnOrRetractedMedia from '[^']+';/,
       "import CdnOrRetractedMedia from './Media.js';"
     )
+    .replace(
+      /import ReviewActions from '[^']+';/,
+      "import ReviewActions from './ReviewActions.js';"
+    )
     .replace(/import (\w+) from '[^']+\.svelte';/g, "import $1 from './Empty.js';");
 }
 
@@ -98,6 +102,7 @@ beforeAll(async () => {
   const read = (rel: string) => readFileSync(path.join(LIB, rel), 'utf8');
   emit('Grid', stubImports(read('components/ImageQueueGrid.svelte')));
   emit('PromptHighlight', stubImports(read('components/PromptHighlight.svelte')));
+  emit('ReviewActions', stubImports(read('components/image-queue/ReviewActions.svelte')));
   emit('Page', stubImports(read('components/image-queue/ImageQueuePage.svelte')));
   Page = (await import(/* @vite-ignore */ pathToFileURL(path.join(work, 'Page.js')).href)).default;
   emit('IngestionPage', stubImports(read('../routes/images/ingestion-errors/+page.svelte')));
@@ -274,5 +279,32 @@ describe('the ingestion errors page', () => {
     show('newUser', 'review', [card(NORMAL)]);
     const tiles = [...document.querySelectorAll('img')].map((i) => i.dataset.unprocessed);
     expect(tiles).toEqual(['no']);
+  });
+});
+
+describe("the minor queue's plain Accept", () => {
+  // Named for what it does to the flag at the image's rating: the server keeps it below R and clears
+  // it at R and above.
+  const buttons = () =>
+    [...document.querySelectorAll('form[action="?/accept"] button')].map((b) =>
+      b.textContent?.trim()
+    );
+
+  it('reads "Uphold minor flag" on a PG image whose owner asked for review', () => {
+    show('minor', 'review-highlight', [
+      { ...card(NORMAL), nsfwLevel: 1, minor: true, ownerAskedReview: true },
+    ]);
+    expect(buttons()).toEqual(['Uphold minor flag', 'Accept + clear minor']);
+  });
+
+  it('reads as a clear on an R image', () => {
+    show('minor', 'review-highlight', [{ ...card(NORMAL), nsfwLevel: 4, minor: true }]);
+    expect(buttons()).toEqual(['Accept, not a minor (clears flag)', 'Accept + clear minor']);
+  });
+
+  it('stays "Accept" outside the minor queue', () => {
+    show('remixSource', 'review-highlight', [{ ...card(NORMAL), nsfwLevel: 1 }]);
+    expect(buttons()).toContain('Accept');
+    expect(buttons()).not.toContain('Uphold minor flag');
   });
 });

@@ -12,6 +12,7 @@
     poi,
     rating = true,
     flags = true,
+    onrated,
   }: {
     /** Comma-separated — the same value the bulk forms post, so one component serves card and bar. */
     imageIds: string;
@@ -25,6 +26,9 @@
     rating?: boolean;
     /** Off on a song (`offersImageFlags`): Minor and POI do not apply to it. */
     flags?: boolean;
+    /** Told each level this card's rating chips set, and the one a refusal rolls back to (`null`: none
+     *  set here), since the page's item keeps the level it loaded with. */
+    onrated?: (level: number | null) => void;
   } = $props();
 
   // Neither write reloads the page (a queue of a hundred cards would refetch on every rating), so what
@@ -58,7 +62,11 @@
   const optimisticRate = optimisticEnhancer(({ formData }) => {
     const previous = levelSet;
     levelSet = Number(formData.get('nsfwLevel'));
-    return () => (levelSet = previous);
+    onrated?.(levelSet);
+    return () => {
+      levelSet = previous;
+      onrated?.(previous);
+    };
   });
   const rate = untilSettled(async (input) => {
     refusal = null;

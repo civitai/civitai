@@ -135,6 +135,8 @@ type ImagesInfiniteProps = {
   hideHatTurf?: boolean;
   /** Answer a `?query=` from the semantic search (Search v3, behind `feedSearch`). */
   searchable?: boolean;
+  /** Shown ahead of the feed's own items, deduped by id, while no search is active. */
+  pinned?: { images: ImageGetInfinite; header?: ReactNode };
 } & Pick<ImagesContextState, 'collectionId' | 'judgeInfo' | 'judgingCategories'>;
 
 export default function ImagesInfinite(props: ImagesInfiniteProps) {
@@ -211,6 +213,7 @@ function ImagesFeed({
   landscapeSpan,
   firstRowPriority,
   searchable: _searchable,
+  pinned,
   feedSearch,
   ...imageProviderProps
 }: ImagesInfiniteProps & { feedSearch?: FeedSearch }) {
@@ -356,6 +359,12 @@ function ImagesFeed({
   const source = searchingUpload ? uploadSearch : searching ? search : feed;
   const { images, fetchNextPage, refetch, hasNextPage, isRefetching, isError } = source;
   const isFetching = source.isFetching || (searchingUpload && uploadPending);
+  const pinnedImages = !searching && pinned?.images.length ? pinned.images : undefined;
+  const shownImages = useMemo(() => {
+    if (!pinnedImages) return images;
+    const pinnedIds = new Set(pinnedImages.map((image) => image.id));
+    return [...pinnedImages, ...images.filter((image) => !pinnedIds.has(image.id))];
+  }, [pinnedImages, images]);
 
   //#region [abort orphaned in-flight feed requests on filter change]
   // When filters change, the previous useInfiniteQuery observer
@@ -476,7 +485,7 @@ function ImagesFeed({
 
   const masonry = (feedWidth: number) => (
     <MasonryColumnsVirtual
-      data={images}
+      data={shownImages}
       imageDimensions={(data) => {
         if (isSongCard(data)) return SONG_CARD_COVER;
         const width = data?.width ? data.width : 450;
@@ -501,13 +510,14 @@ function ImagesFeed({
       firstRowPriority={firstRowPriority && !searchQuery && !similarTo && !upload}
       // A single column's songs are sized at its drawn width, which the masonry does not track.
       singleColumnRelayoutKey={
-        feedWidth > 0 && images.some(isSongCard) ? Math.round(feedWidth) : undefined
+        feedWidth > 0 && shownImages.some(isSongCard) ? Math.round(feedWidth) : undefined
       }
     />
   );
 
   return (
     <>
+      {!searching && pinned?.header}
       {upload && (
         <ImageFeedSearchSummary
           query=""
@@ -550,22 +560,22 @@ function ImagesFeed({
           onRetry={() => search.refetch()}
         />
       )}
-      {!images.length && isFetching && !isRetrying ? (
+      {!shownImages.length && isFetching && !isRetrying ? (
         <Center p="xl">
           <Loader />
         </Center>
-      ) : !images.length && isRetrying ? (
+      ) : !shownImages.length && isRetrying ? (
         retryBanner
-      ) : !!images.length || hasNextPage ? (
+      ) : !!shownImages.length || hasNextPage ? (
         <div style={{ position: 'relative' }}>
           <LoadingOverlay visible={isRefetching ?? false} zIndex={9} />
 
           <SongListNameProvider name={songListName}>
-            <FeedSongsProvider images={features.music ? images : NO_IMAGES}>
-              <ImagesProvider images={images} {...imageProviderProps}>
+            <FeedSongsProvider images={features.music ? shownImages : NO_IMAGES}>
+              <ImagesProvider images={shownImages} {...imageProviderProps}>
                 {listItem ? (
                   <VirtualList
-                    data={images}
+                    data={shownImages}
                     itemHeight={listItem.height}
                     itemId={(image) => image.id}
                     render={listItem.render}

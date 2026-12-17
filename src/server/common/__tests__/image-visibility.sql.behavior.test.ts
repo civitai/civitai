@@ -104,6 +104,19 @@ describe('a moderator lock on an errored scan', () => {
     ).toBe(false);
   });
 
+  it('is reviewed when its frame scan stalled twice', async () => {
+    expect(
+      await reviewed({
+        ingestion: 'Error',
+        ...locked,
+        scanJobs: {
+          error: { failureClass: 'stalled' },
+          lastFailure: { failureClass: 'stalled' },
+        },
+      })
+    ).toBe(true);
+  });
+
   it('is reviewed when no failure was permanent', async () => {
     expect(
       await reviewed({

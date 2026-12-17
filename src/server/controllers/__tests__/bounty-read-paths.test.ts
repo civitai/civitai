@@ -1396,7 +1396,8 @@ describe("bounty entry images and the owner's view, against the real image query
       expect(image?.needsReview).toBe('review');
       expect(JSON.stringify(await images(session))).not.toMatch(/csam/i);
     });
-    // Decision: a csam hold is never shown to its own uploader, unlike every other hold.
+    // Decision (civitai/civitai#12610): a csam hold is never shown to its own uploader, unlike
+    // every other hold.
     it('never lists a csam-held image to its uploader', async () => {
       expect(await held(session)).toBeUndefined();
     });

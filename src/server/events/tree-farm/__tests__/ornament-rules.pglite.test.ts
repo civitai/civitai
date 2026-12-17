@@ -151,7 +151,7 @@ describe('once a day per ornament', () => {
 
 // The session runs off UTC so a comparison that leans on the session time zone shows up as an hour
 // shift; `createdAt` is a UTC timestamp without a zone, as Prisma writes it.
-describe('recharges 24 hours after the hang', () => {
+describe('recharges 20 hours after the hang', () => {
   beforeAll(async () => {
     await h.prisma.$executeRawUnsafe(`SET TIME ZONE 'America/Denver'`);
   });
@@ -164,12 +164,24 @@ describe('recharges 24 hours after the hang', () => {
     return d;
   };
 
-  // T+24h-1s is always on the UTC day before now, where the old daily reset said ready.
-  it('is recharging at T+24h-1s and ready at T+24h', async () => {
-    await hang({ placer: PLACER + 10, cosmeticId: ORNAMENT, imageId: 10, ageMs: 24 * HOUR - 1000 });
+  it('is recharging at T+20h-1s and ready at T+20h', async () => {
+    await hang({ placer: PLACER + 10, cosmeticId: ORNAMENT, imageId: 10, ageMs: 20 * HOUR - 1000 });
     expect(await hungToday(PLACER + 10, ORNAMENT)).toBe(true);
-    await hang({ placer: PLACER + 11, cosmeticId: ORNAMENT, imageId: 11, ageMs: 24 * HOUR });
+    await hang({ placer: PLACER + 11, cosmeticId: ORNAMENT, imageId: 11, ageMs: 20 * HOUR });
     expect(await hungToday(PLACER + 11, ORNAMENT)).toBe(false);
+  });
+
+  // Hangs written before the recharge went to 20 hours carry a readyAt 24 hours out.
+  it('a hang stored with a 24-hour readyAt is ready at T+20h', async () => {
+    const at = new Date(Date.now() - 20 * HOUR);
+    await hang({
+      placer: PLACER + 12,
+      cosmeticId: ORNAMENT,
+      imageId: 12,
+      at,
+      readyAt: new Date(at.getTime() + 24 * HOUR),
+    });
+    expect(await hungToday(PLACER + 12, ORNAMENT)).toBe(false);
   });
 
   it('a hang written before readyAt keeps the old 00:00 UTC reset', async () => {

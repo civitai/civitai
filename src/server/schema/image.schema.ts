@@ -465,19 +465,54 @@ export function requiresImageDbPath(input: {
 }
 
 /**
+ * A filter that keeps only some of the owner's rows. Postgres walks the owner's whole gallery by id
+ * for these (statement-timeout risk), so such a read goes to the feed. `period` is included as a
+ * conservative call on its createdAt bound, not a measured timeout. `generation`, `reviewId`,
+ * `followed` and `newCreators` are left out: the feed mapper refuses them beside a `userId`, so the
+ * owner would get an empty page. Twin of feed-go's
+ * `ownMediaTabNarrowed` (apps/feed-go/internal/feed/infinite.go); the two lists change together.
+ */
+export function ownMediaTabNarrowed(input: {
+  baseModels?: string[] | null;
+  tools?: number[] | null;
+  techniques?: number[] | null;
+  tags?: number[] | null;
+  fromPlatform?: boolean | null;
+  withMeta?: boolean | null;
+  include?: readonly string[] | null;
+  period?: string | null;
+  modelVersionId?: number | null;
+  model3dId?: number | null;
+}) {
+  return (
+    !!input.baseModels?.length ||
+    !!input.tools?.length ||
+    !!input.techniques?.length ||
+    !!input.tags?.length ||
+    !!input.fromPlatform ||
+    !!input.withMeta ||
+    !!input.include?.includes('meta') ||
+    (!!input.period && input.period !== MetricTimeframe.AllTime) ||
+    !!input.modelVersionId ||
+    !!input.model3dId
+  );
+}
+
+/**
  * The owner's own media tab in Newest or Oldest order, which is read from Postgres so their held and
  * still-scanning images show: the feed has neither. `viewerId` is the session user with the owner's
  * view (`credentialViews`), never an id from input. Other sorts stay on the feed, where the owner
- * does not see held images: getAllImages has no reaction order. Drafts, the submit pickers and every
- * other Postgres-path shape keep their own reads. feed-go falls back on exactly this shape
- * (`ownMediaTab`, apps/feed-go/internal/feed/infinite.go).
+ * does not see held images: getAllImages has no reaction order. Drafts, the submit pickers, other
+ * Postgres-path shapes and narrowing filters (`ownMediaTabNarrowed`) keep their own reads.
+ * feed-go falls back on exactly this shape (`ownMediaTab`, apps/feed-go/internal/feed/infinite.go).
  */
 export function isOwnMediaTabRead(
-  input: Parameters<typeof requiresImageDbPath>[0] & {
-    hubId?: number | null;
-    sort?: string | null;
-    notPublished?: boolean | null;
-  },
+  input: Parameters<typeof requiresImageDbPath>[0] &
+    Parameters<typeof ownMediaTabNarrowed>[0] & {
+      hubId?: number | null;
+      sort?: string | null;
+      notPublished?: boolean | null;
+    },
   viewerId: number | undefined
 ) {
   return (
@@ -486,7 +521,8 @@ export function isOwnMediaTabRead(
     (input.sort === ImageSort.Newest || input.sort === ImageSort.Oldest) &&
     !input.hubId &&
     !input.notPublished &&
-    !requiresImageDbPath(input)
+    !requiresImageDbPath(input) &&
+    !ownMediaTabNarrowed(input)
   );
 }
 
@@ -794,7 +830,10 @@ export const ownerFlagMinorRateLimits = usageLimits('images.owner-minor-flags');
 export const requestMinorReviewRateLimits = usageLimits('images.minor-review-requests');
 
 /** The client's key is minted once per paid request and resent on its retries: one charge per request. */
-export const requestPaidMinorReviewSchema = z.object({ id: z.number(), idempotencyKey: z.string().uuid() });
+export const requestPaidMinorReviewSchema = z.object({
+  id: z.number(),
+  idempotencyKey: z.string().uuid(),
+});
 
 export type SetTosViolationSchema = z.infer<typeof setTosViolationSchema>;
 export const setTosViolationSchema = z.object({
@@ -807,6 +846,14 @@ export type ToggleImageFlagInput = z.infer<typeof toggleImageFlagSchema>;
 export const toggleImageFlagSchema = z.object({
   id: z.number(),
   flag: z.enum(['minor', 'poi']),
+});
+
+export type GetOwnScanFailuresInput = z.infer<typeof getOwnScanFailuresSchema>;
+export const getOwnScanFailuresSchema = z.object({
+  type: z.enum(MediaType),
+  notPublished: z.boolean().optional(),
+  cursor: z.number().int().optional(),
+  limit: z.number().int().min(1).max(50).default(50),
 });
 
 export type GetMyImagesInput = z.infer<typeof getMyImagesInput>;

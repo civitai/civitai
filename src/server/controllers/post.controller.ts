@@ -212,12 +212,13 @@ export const createPostHandler = async ({
 };
 
 /**
- * The router's image input, plus what only a server caller may set: the schema has neither field,
+ * The router's image input, plus what only a server caller may set: the schema has none of these,
  * so a client value never reaches here. See `addPostImage`.
  */
 type PostWithImagesImage = CreatePostWithImagesInput['images'][number] & {
   generationWorkflowId?: string;
   serverMintedUrl?: boolean;
+  songSource?: 'radio-import';
 };
 
 /**

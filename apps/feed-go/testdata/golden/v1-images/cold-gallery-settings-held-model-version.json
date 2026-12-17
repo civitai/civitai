@@ -620,7 +620,7 @@
     },
     "writes": {
       "model:gallery-settings:5002": {
-        "raw": "{\"hiddenTags\":[],\"hiddenUsers\":[],\"hiddenImages\":{},\"level\":3,\"pinnedPosts\":{},\"creatorHiddenUserIds\":[],\"sfwHeld\":true}",
+        "raw": "{\"hiddenTags\":[],\"hiddenUsers\":[],\"hiddenImages\":{},\"level\":3,\"pinnedPosts\":{},\"hiddenPosts\":{},\"creatorHiddenUserIds\":[],\"sfwHeld\":true}",
         "ex": 604800
       }
     }

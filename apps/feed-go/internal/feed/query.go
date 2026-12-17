@@ -757,10 +757,10 @@ const nsfwLevelBlocked = 32
 // pendingViewerSQL is pendingViewerImageSql({ userId, browsingLevel }) (collection-review.sql.ts,
 // with pendingOthersImageConditions from common/image-visibility.ts), without a reviewCollectionId
 // (server-set, never on image.getInfinite): another creator's image must not await review, not be
-// acceptableMinor, and be reviewed if rated; the viewer's own are exempt (held ones included, but for a
-// csam hold, which no owner is shown: a feed-go viewer is always a cookie session, the owner's view),
-// and shown unrated; a rated,
-// reviewed image of a post in a collection the viewer MANAGEs shows above browsingLevel.
+// acceptableMinor, and be reviewed if rated. The viewer's own are exempt and shown unrated, held ones
+// too except a csam hold, which no owner is shown (a feed-go viewer is always a cookie session, the
+// owner's view). A rated, reviewed image of a post in a collection the viewer MANAGEs shows above
+// browsingLevel.
 func pendingViewerSQL(a *sqlArgs, viewerID, browsingLevel int) string {
 	own := func() string { return `i."userId" = ` + a.add(viewerID) }
 	// ownHeld is ownerSeesOwnHoldSql: the flag inlined, as Node inlines it.

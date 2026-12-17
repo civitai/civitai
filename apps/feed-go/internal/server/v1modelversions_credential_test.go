@@ -153,7 +153,7 @@ func TestV1ModelVersionsAnswerCredentialedHeaders(t *testing.T) {
 		{"credentialed, the handler's no-store", true, true, "Authorization, Cookie", v1DetailCC},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := v1ModelVersionsAnswer(mvRequest("/api/v1/model-versions/42", nil), &v1models.VersionAnswer{Body: versionBody, NoStore: c.noStore}, c.credentialed)
+			got, err := v1ModelVersionsAnswer(mvRequest("/api/v1/model-versions/42", nil), &v1models.VersionAnswer{Body: versionBody, NoStore: c.noStore}, c.credentialed, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -229,6 +229,11 @@ func TestComputeV1ModelVersionsHandsTheCallerToThePort(t *testing.T) {
 		{"a full-scope key", map[string]string{"Authorization": "Bearer k-full"}, "/api/v1/model-versions/42", &v1models.VersionViewer{ID: 61}, "Authorization, Cookie", "max-age=0, private, no-cache"},
 		{"?token= a full-scope key", nil, "/api/v1/model-versions/42?token=k-full", &v1models.VersionViewer{ID: 61}, "Authorization, Cookie", "max-age=0, private, no-cache"},
 		{"a scoped key: no viewer, still the credentialed arm", map[string]string{"Authorization": "Bearer k-read"}, "/api/v1/model-versions/42", nil, "Authorization, Cookie", "max-age=0, private, no-cache"},
+		// A moderator on a scoped key reaches the port as no one: no Moderator, so the port runs the
+		// Published statement (golden `scoped-key-moderator / unpublished`: filtered, the 404). The app's
+		// flagged-visibility test pinned this on the deleted handler ("a moderator on a scoped key reads
+		// published versions only").
+		{"a moderator's scoped key: no viewer, so published versions only", map[string]string{"Authorization": "Bearer k-mod"}, "/api/v1/model-versions/42", nil, "Authorization, Cookie", "max-age=0, private, no-cache"},
 		{"no credential", nil, "/api/v1/model-versions/42", nil, "Authorization", v1PublicCC},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -37,6 +37,7 @@ export type YesNoRow = {
 export type Skipped = Partial<
   Record<
     | 'inactive'
+    | 'policy'
     | 'bad-id'
     | 'bad-image'
     | 'bad-axis'
@@ -63,8 +64,10 @@ const META_COLUMNS = {
 
 const AUDIENCE_OF_KIND: Record<string, string> = {
   observable: YESNO_AUDIENCE.players,
-  policy_preference: YESNO_AUDIENCE.moderators,
 };
+
+/** Policy questions are not asked of anyone: a row of this kind is skipped, and an open question with its id is retired. */
+const POLICY_KIND = 'policy_preference';
 
 /** Written by the database so a script run on a laptop and one run on a server agree. tsx cannot import the `utc` helper from the workspace package. */
 const utcNow = sql<Date>`(now() AT TIME ZONE 'utc')`;
@@ -73,7 +76,9 @@ const utcNow = sql<Date>`(now() AT TIME ZONE 'utc')`;
 const retired = sql<SqlBool>`("KnightsQueueItem"."status" = 'Closed' AND "KnightsQueueItem"."reason" = 'retired')`;
 
 /** Withdrawn while players' reports waited for a moderator: listed again, it goes back to waiting, not to players. */
-const reopenStatus = sql<string>`CASE WHEN "KnightsQueueItem"."meta" ->> ${sql.lit(RETIRED_WHILE_REPORTED_META_KEY)} = 'true' THEN ${YESNO_REPORTED} ELSE 'Open' END`;
+const reopenStatus = sql<string>`CASE WHEN "KnightsQueueItem"."meta" ->> ${sql.lit(
+  RETIRED_WHILE_REPORTED_META_KEY
+)} = 'true' THEN ${YESNO_REPORTED} ELSE 'Open' END`;
 
 /** Players reported it past the threshold: it waits for a moderator, so the file does not rewrite it. */
 const reported = sql<SqlBool>`("KnightsQueueItem"."status" = ${YESNO_REPORTED})`;
@@ -93,7 +98,7 @@ const clip = (value: string | undefined, max: number) => (value ?? '').trim().sl
 export function toYesNoRows(records: Record<string, string>[]): {
   rows: YesNoRow[];
   skipped: Skipped;
-  /** Ids of rows the producer no longer marks active; an open question with one of these is retired by the import. */
+  /** Ids of rows the producer no longer marks active, and of policy rows; an open question with one of these is retired by the import. */
   retire: string[];
   /** Well-formed later copies of an id, counted as `duplicate`; `dropUnservableImages` uses one when the first copy's image is missing or cannot be served. */
   spares: YesNoRow[];
@@ -117,6 +122,11 @@ export function toYesNoRows(records: Record<string, string>[]): {
     const externalId = idOf(r.question_id);
     if (!externalId) {
       skip('bad-id');
+      continue;
+    }
+    if (clip(r.kind, 40) === POLICY_KIND) {
+      retire.push(externalId);
+      skip('policy');
       continue;
     }
     const row = toYesNoRow(r, externalId);
@@ -315,7 +325,9 @@ export async function importYesNo(
             yesEffect: eb.ref('excluded.yesEffect'),
             noEffect: eb.ref('excluded.noEffect'),
             // Merged, so reopening a moderated item keeps its moderation record.
-            meta: sql`(COALESCE("KnightsQueueItem"."meta", '{}'::jsonb) || excluded."meta") - ${sql.lit(RETIRED_WHILE_REPORTED_META_KEY)}`,
+            meta: sql`(COALESCE("KnightsQueueItem"."meta", '{}'::jsonb) || excluded."meta") - ${sql.lit(
+              RETIRED_WHILE_REPORTED_META_KEY
+            )}`,
             updatedAt: eb.ref('excluded.updatedAt'),
             // A question the file withdrew and now lists again, with no answers, is open again (or reported, if it was).
             status: sql<string>`CASE WHEN ${retired} THEN ${reopenStatus} ELSE "KnightsQueueItem"."status" END`,
