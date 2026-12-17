@@ -61,12 +61,12 @@ func refusedOriginKey(ctx context.Context) bool {
 // endpoint's refused-Origin path with a scoped key (refusedOriginKey): image.getInfinite's, and
 // model.getAll's. The app's publicProcedure runs applyDomainFeature, then enforceTokenScope, then the
 // input schema:
-//   - a `json` of null or an array passes applyDomainFeature (`?? {}`, an array takes the writes), so a
+//   - a `json` of null or an array passes applyDomainFeature (it caps only a plain object), so a
 //     key without the procedure's requiredScope gets enforceTokenScope's 403 (keyScopeViewer's
 //     InfiniteKeyScope / GetAllKeyScope), handed back `infinite-key-scope-envelope` /
 //     `getall-key-scope-envelope` so the app answers it; a key it admits gets the schema's 400, fb;
-//   - a primitive `json` keeps fb: the operator's 2026-12-01 decision answers it 400 where the app's
-//     applyDomainFeature answers 500 (DESIGN.md §6.3.1), on every Origin.
+//   - a primitive `json` keeps fb (400), on every Origin; the app passes it on like null or an
+//     array, so a key without the requiredScope gets the app's 403 there (DESIGN.md §6.3.1).
 //
 // A viewer keyScopeViewer does not decide keeps its own hand-back. Not run on an allowed Origin, where
 // the envelope's 400 stands (the same decision's reading there: malformed_answer.go envelopeFallback).

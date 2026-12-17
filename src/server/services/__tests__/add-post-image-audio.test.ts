@@ -151,10 +151,14 @@ vi.mock('~/server/services/blocklist.service', () => ({
   throwOnBlockedUserContent: mocks.throwOnBlockedUserContent,
 }));
 
-const { addPostImage, SONG_ON_SCHEDULED_POST_MESSAGE } = await import(
-  '~/server/services/post.service'
-);
+const {
+  addPostImage,
+  SONG_ON_SCHEDULED_POST_MESSAGE,
+  SONG_NOT_GENERATED_MESSAGE,
+  SONG_UNVERIFIED_MESSAGE,
+} = await import('~/server/services/post.service');
 const { thumbnailCache } = await import('~/server/redis/caches');
+const { postAddImageInput } = await import('~/server/schema/post.schema');
 const { getVotableImageTags } = await import('~/server/services/tag.service');
 const { getOrchestratorToken } = await import('~/server/orchestrator/get-orchestrator-token');
 
@@ -172,8 +176,17 @@ beforeEach(() => {
   mocks.createImage.mockRejectedValue(new Error('stop after create'));
 });
 
+// A song from the caller's own generation workflow, unless a test says otherwise.
 const addSong = (extra: Record<string, unknown> = {}) =>
-  addPostImage({ url: KEY, type: 'audio', postId: 1, user, metadata: song, ...extra } as never);
+  addPostImage({
+    url: KEY,
+    type: 'audio',
+    postId: 1,
+    user,
+    metadata: song,
+    generationWorkflowId: 'wf-1',
+    ...extra,
+  } as never);
 
 describe('addPostImage — audio', () => {
   it('refuses a song from a user without the music flag, before touching the post or storage', async () => {
@@ -205,6 +218,76 @@ describe('addPostImage — audio', () => {
     expect(mocks.createImage).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'audio', allowAudio: true, metadata: song })
     );
+  });
+
+  describe('provenance', () => {
+    beforeEach(() => {
+      mocks.music = true;
+    });
+
+    it('refuses a song with no generation workflow, creating nothing', async () => {
+      await expect(addSong({ generationWorkflowId: undefined })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: SONG_NOT_GENERATED_MESSAGE,
+      });
+      expect(mocks.getWorkflow).not.toHaveBeenCalled();
+      expect(mocks.createImage).not.toHaveBeenCalled();
+    });
+
+    // The read uses a token minted for the caller, so another user's workflow does not resolve.
+    it("refuses a song whose workflow the caller's token cannot read, creating nothing", async () => {
+      mocks.getWorkflow.mockRejectedValue(new Error('404 Not Found'));
+      await expect(addSong({ generationWorkflowId: 'wf-other' })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: SONG_UNVERIFIED_MESSAGE,
+      });
+      expect(mocks.createImage).not.toHaveBeenCalled();
+    });
+
+    it("posts a song from the caller's own workflow", async () => {
+      await expect(addSong()).rejects.toThrow('stop after create');
+      expect(mocks.createImage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'audio', allowAudio: true })
+      );
+    });
+
+    it('takes a server-imported song with no workflow', async () => {
+      await expect(
+        addSong({
+          generationWorkflowId: undefined,
+          serverMintedUrl: true,
+          songSource: 'radio-import',
+        })
+      ).rejects.toThrow('stop after create');
+      expect(mocks.createImage).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses the import marker on a url the server did not mint', async () => {
+      await expect(
+        addSong({ generationWorkflowId: undefined, songSource: 'radio-import' })
+      ).rejects.toMatchObject({ message: SONG_NOT_GENERATED_MESSAGE });
+      expect(mocks.createImage).not.toHaveBeenCalled();
+    });
+
+    it('refuses a server-minted song with no workflow and no import marker', async () => {
+      await expect(
+        addSong({ generationWorkflowId: undefined, serverMintedUrl: true })
+      ).rejects.toMatchObject({ message: SONG_NOT_GENERATED_MESSAGE });
+      expect(mocks.createImage).not.toHaveBeenCalled();
+    });
+
+    // The marker is in no input schema, so a client value is stripped before it reaches the service.
+    it('drops a client-sent import marker at the post.addImage input', () => {
+      const parsed = postAddImageInput.parse({
+        url: KEY,
+        type: 'audio',
+        postId: 1,
+        songSource: 'radio-import',
+        serverMintedUrl: true,
+      });
+      expect(parsed).not.toHaveProperty('songSource');
+      expect(parsed).not.toHaveProperty('serverMintedUrl');
+    });
   });
 
   // A scheduled post goes live by time alone, so a song added to it would skip the genre check.
@@ -457,15 +540,11 @@ describe('addPostImage — audio', () => {
     expect(savedLines()).toEqual([[{ t: null, text: 'sung' }]]);
   });
 
-  it.each([
-    ['no workflow id', {}],
-    ['a workflow that cannot be read', { generationWorkflowId: 'wf-1' }],
-  ])("saves no lyrics for %s, rather than the client's", async (_, extra) => {
+  it("saves no lyrics for a workflow without any, rather than the client's", async () => {
     mocks.music = true;
     createThenStop();
-    mocks.getWorkflow.mockRejectedValue(new Error('orchestrator down'));
     await expect(
-      addSong({ ...extra, metadata: { ...song, lyrics: [{ t: null, text: 'mine' }] } })
+      addSong({ metadata: { ...song, lyrics: [{ t: null, text: 'mine' }] } })
     ).rejects.toThrow('An unexpected error');
     expect(mocks.createImage.mock.calls[0][0].metadata).toEqual(song);
     expect(dbMock.dbWrite.trackLyrics.upsert).not.toHaveBeenCalled();
@@ -509,20 +588,18 @@ describe('addPostImage — audio', () => {
     expect(mocks.getWorkflow).toHaveBeenCalledTimes(1);
   });
 
-  it("does not let a slow orchestrator hold the post: it stores no lyrics rather than the client's", async () => {
+  it('does not let a slow orchestrator hold the post: it refuses it as retryable, creating nothing', async () => {
     vi.useFakeTimers();
     try {
       mocks.music = true;
       mocks.getWorkflow.mockReturnValue(new Promise(() => undefined));
-      const pending = expect(
-        addSong({
-          generationWorkflowId: 'wf-1',
-          metadata: { ...song, lyrics: [{ t: null, text: 'mine' }] },
-        })
-      ).rejects.toThrow('stop after create');
+      const pending = expect(addSong()).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: SONG_UNVERIFIED_MESSAGE,
+      });
       await vi.advanceTimersByTimeAsync(10_000);
       await pending;
-      expect(mocks.createImage.mock.calls[0][0].metadata).toEqual(song);
+      expect(mocks.createImage).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -756,11 +833,5 @@ describe('addPostImage — generated song cover', () => {
     await postFromGenerator();
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.image.findUnique).toHaveBeenCalled();
-  });
-
-  it('copies no cover for a song posted without its workflow', async () => {
-    await expect(addSong()).rejects.toThrow('An unexpected error');
-    expect(mocks.getWorkflow).not.toHaveBeenCalled();
-    expect(mocks.stageGenerationOutputImage).not.toHaveBeenCalled();
   });
 });
