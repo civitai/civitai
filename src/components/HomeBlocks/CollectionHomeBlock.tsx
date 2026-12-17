@@ -39,8 +39,6 @@ import { useRevealableImages } from '~/components/HiddenPreferences/useRevealabl
 import { FlagRaceHomeRow } from '~/components/HatTurf/FlagRace/FlagRaceCollapsedBar';
 import { SelectionNote } from '~/components/HomeBlocks/SelectionNote';
 import { dedupeOrder, useDedupedCappedItems } from '~/components/HomeBlocks/homeBlockDedupe';
-import { useHydratedImageReactions } from '~/components/Reaction/useHydratedImageReactions';
-import { useViewerEventDecorations } from '~/components/Decorations/useViewerEventDecorations';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { PostCard } from '~/components/Cards/PostCard';
 import { ArticleCard } from '~/components/Cards/ArticleCard';
@@ -50,6 +48,8 @@ import { FlagRowProviders, useFlagRow } from '~/components/HatTurf/FlagRace/Flag
 import classes from '~/components/HomeBlocks/HomeBlock.module.scss';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
 import { ReactionSettingsProvider } from '~/components/Reaction/ReactionSettingsProvider';
+import { useHydratedImageReactions } from '~/components/Reaction/useHydratedImageReactions';
+import { useViewerEventDecorations } from '~/components/Decorations/useViewerEventDecorations';
 import { CollectionMode } from '~/shared/utils/prisma/enums';
 import { collectionHidesHatTurf } from '~/components/HatTurf/hat-turf.utils';
 import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
@@ -130,26 +130,24 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex, priorit
 
   const maxPerUser = metadata.collection?.maxPerUser;
   // Served from the same shared, viewer-agnostic entry the feed block is, so image items arrive
-  // with `reactions: []` and no viewer event hats for every viewer. Composed inline, so the list
-  // that renders IS the hydrated one — not every mistake is removed: `filtered` is still in scope,
-  // and so is what `ImagesProvider` is handed below.
-  // Hydrated AFTER the cap, so both lookups are keyed on the cards shown, not the block's pool. The
-  // server render carries only the block's first rows and the browser then fetches the whole block
-  // (`home-page-ssr`); the shown cards stay the same across that switch, so their lookups keep their
-  // key and their answer. Keyed on the pool, the switch was a new key with no answer yet, and the
-  // shown cards lost the viewer's reactions until it landed: a reaction shown as not given is one a
-  // click deletes (`useHydratedImageReactions`).
-  const items = useViewerEventDecorations(
-    useHydratedImageReactions(
-      useDedupedCappedItems(filtered as { id: number; user?: { id: number } | null }[], {
-        order: dedupeOrder(blockIndex),
-        entity: type,
-        rows: flagEvent ? Math.max(1, Math.ceil(filtered.length / ITEMS_PER_ROW)) : rows,
-        maxPerUser,
-      }),
-      { entity: type }
-    ),
-    { entity: type }
+  // with `reactions: []` for every viewer. Passed straight into the cap rather than held in a
+  // binding of its own, which removes the INVITED mistake of rendering the un-hydrated list —
+  // not every one: `filtered` is still in scope, and so is what `ImagesProvider` is handed below.
+  // Hydrated BEFORE the dedupe and cap, so the lookups are keyed on the filtered pool, which the
+  // claims of the blocks above never change.
+  const items = useDedupedCappedItems(
+    useHydratedImageReactions(useViewerEventDecorations(filtered, { entity: type }), {
+      entity: type,
+    }) as {
+      id: number;
+      user?: { id: number } | null;
+    }[],
+    {
+      order: dedupeOrder(blockIndex),
+      entity: type,
+      rows: flagEvent ? Math.max(1, Math.ceil(filtered.length / ITEMS_PER_ROW)) : rows,
+      maxPerUser,
+    }
   ) as typeof filtered;
 
   // useEffect(() => console.log({ homeBlock, filtered, items }), [homeBlock, filtered, items]);
@@ -208,8 +206,7 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex, priorit
   }
 
   const link = metadata.link || `/collections/${collection?.id ?? metadata.collection?.id}`;
-  // The first shown item's type, as the cards use: the first fetched item can differ between the
-  // server render's first rows and the whole block.
+  // The type the cards are drawn as: the first shown item's, not the first fetched.
   const Icon = icons[type];
 
   const hasInfo = !!(metadata.description || metadata.selectionNote);

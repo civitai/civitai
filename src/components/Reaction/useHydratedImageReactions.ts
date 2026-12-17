@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { ReviewReactions } from '~/shared/utils/prisma/enums';
 import { chunkIds } from '~/utils/array-helpers';
@@ -106,8 +106,7 @@ export function mergeUserImageReactions<T extends HydratableImage>(
  * home page is 9 — a FeaturedCollections block renders one section per pick and its `renderCount`
  * is 5, and one of the three Feed blocks carries models and asks nothing. Each is an Index Only
  * Scan on `ImageReaction_imageId_userId_reaction_key`, 0.4–1.2 ms over a block's whole pre-cap
- * pool (the collection block now asks about its shown cards only, see CollectionHomeBlock); ~4.6 ms
- * of replica time for the page, measured before that. These queries deliberately do NOT set `skipBatch`,
+ * pool; ~4.6 ms of replica time for the page. These queries deliberately do NOT set `skipBatch`,
  * so they collapse into one request when tRPC batching ramps.
  *
  * `useEngagedModelMembership` solves the same problem class — per-viewer state keyed by entity
@@ -152,11 +151,30 @@ export function useHydratedImageReactions<T extends HydratableImage>(
     )
   );
 
-  const byImageId = useMemo(
+  const answered = useMemo(
     () => Object.assign({}, ...queries.map((query) => query.data ?? {})),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [queries.map((query) => query.dataUpdatedAt).join(',')]
   ) as Record<number, ReviewReactions[]>;
+  // A chunk still waiting for its first answer (not one that failed: that never settles, see above).
+  const pending = queries.some((query) => query.data === undefined && !query.isError);
+
+  // The last complete answer, for this viewer. When the list's ids change (a block's pool grows from
+  // the server render's first rows to the whole block), the new key has no answer yet; until every
+  // chunk of it has one, the images the last answer covered keep its reactions rather than reading
+  // as not given — the state a click turns into a deletion. Bounded: only while a chunk is pending,
+  // only for the same viewer, and a toggle made meanwhile is the reactions store's, which the
+  // buttons read ahead of these props. What it can show stale is a reaction removed elsewhere
+  // (another tab) inside that window, which the 60 s `staleTime` already allows.
+  const settled = useRef<{ userId: number; byImageId: Record<number, ReviewReactions[]> }>();
+  useEffect(() => {
+    if (userId && !pending) settled.current = { userId, byImageId: answered };
+  }, [userId, pending, answered]);
+  const carried = pending && userId && settled.current?.userId === userId;
+  const byImageId = useMemo(
+    () => (carried ? { ...settled.current!.byImageId, ...answered } : answered),
+    [carried, answered]
+  );
 
   return useMemo(
     () => (userId ? mergeUserImageReactions(images, byImageId, userId) : images),

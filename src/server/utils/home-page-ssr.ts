@@ -74,8 +74,7 @@ type CollectionBlockLayout = { rows?: number | null; maxPerUser?: number | null 
  * How many items, from the front of the block's shuffled order, fill its rows: `rows * 7`, or with
  * `maxPerUser`, the shortest front from which the same per-creator cap (`capPerUser`) yields
  * `rows * 7` cards. Plus one row, for the cards the viewer's hidden preferences take out, which the
- * server does not apply here. Of a fetched pool of up to 100 that the page would otherwise carry
- * whole (~2.7 KB an item), a default 2-row block carries 21.
+ * server does not apply here.
  */
 export function firstRowsLimit(
   shuffledItems: readonly { data?: { user?: { id: number } | null } | null }[],
