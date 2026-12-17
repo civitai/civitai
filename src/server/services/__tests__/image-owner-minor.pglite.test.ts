@@ -35,6 +35,12 @@ vi.mock('~/server/redis/caches', async (importOriginal) => {
   };
 });
 
+const notified = vi.hoisted(() => vi.fn(async (_input: unknown) => undefined));
+vi.mock('~/server/services/notification.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  createNotification: notified,
+}));
+
 const IMAGE = 1;
 const OWNER = 99;
 const OTHER = 100;
@@ -615,6 +621,51 @@ describe('an unblock out of the minor queue, end to end', () => {
       },
     ] as never);
   };
+
+  describe("the owner's review request it answers", () => {
+    const requested = (minutesAgo: number) =>
+      holder.db
+        .exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details, "createdAt")
+        VALUES (${OWNER}, 'image', 'requestMinorReview', ${IMAGE}, '{"by":"owner"}', now() - interval '${minutesAgo} minutes')`);
+    const ownerNotices = () =>
+      notified.mock.calls.map(
+        ([input]) => input as { userId: number; type: string; details: object }
+      );
+    beforeEach(() => notified.mockClear());
+
+    it('tells the owner a kept flag was kept, as the moderator app does', async () => {
+      await unblockMinorQueue({ nsfwLevel: 1, minor: true });
+      await requested(60);
+      await unblock([IMAGE]);
+      expect(ownerNotices()).toEqual([
+        expect.objectContaining({
+          userId: OWNER,
+          type: 'image-minor-flag-kept',
+          details: expect.objectContaining({ imageId: IMAGE }),
+        }),
+      ]);
+    });
+
+    it('tells the owner a cleared flag was removed', async () => {
+      await unblockMinorQueue({ nsfwLevel: 4, minor: true });
+      await requested(60);
+      await unblock([IMAGE]);
+      expect(await image()).toEqual({ minor: false, needsReview: null });
+      expect(ownerNotices().map((n) => n.type)).toEqual(['image-minor-flag-removed']);
+    });
+
+    it('says nothing when no request is open: none, or one a ruling already answered', async () => {
+      await unblockMinorQueue({ nsfwLevel: 1, minor: true });
+      await unblock([IMAGE]);
+      await unblockMinorQueue({ nsfwLevel: 1, minor: true });
+      await requested(60);
+      await holder.db
+        .exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details, "createdAt")
+        VALUES (5, 'image', 'minorQueueAccept', ${IMAGE}, '{"minor":true}', now() - interval '30 minutes')`);
+      await unblock([IMAGE]);
+      expect(ownerNotices()).toEqual([]);
+    });
+  });
 
   it('logs a kept ruling, not a clear, when the flag was off and the restore leaves it off', async () => {
     await unblockMinorQueue({ nsfwLevel: 1, minor: false });

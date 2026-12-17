@@ -1,4 +1,5 @@
 import { minorRelatedTagIds } from './browsing-addon-tags';
+import { NsfwLevel } from './browsing-levels';
 import { cooldownEndDate } from './lock-review';
 
 /**
@@ -100,7 +101,13 @@ export const minorFlagHeldOnLiftSql = (imageAlias: string) =>
  * clears it explicitly or removes the image.
  */
 export const ownerSelfFlagUnruledSql = (imageAlias: string) =>
-  `(${imageAlias}."nsfwLevel" >= 4 AND ${ownerSelfFlagHeldSql(imageAlias)})`;
+  `(${imageAlias}."nsfwLevel" >= ${MINOR_PLAIN_ACCEPT_CLEARS_AT} AND ${ownerSelfFlagHeldSql(
+    imageAlias
+  )})`;
+
+/** The rating at and above which the minor queue's plain accept clears the flag; below it, the accept
+ *  keeps the flag. The button label, the accept's write and the owner's-flag hold all split here. */
+export const MINOR_PLAIN_ACCEPT_CLEARS_AT = NsfwLevel.R;
 
 /** The ModActivity row a ruling's tag disable writes per image; `details` holds `kind` and each
  *  tag's attributes before the write, so it can be undone. */
@@ -188,15 +195,12 @@ export function minorReviewAnsweredMessage(kept: boolean, ruledAt?: Date | strin
     : line;
 }
 
-/**
- * SQL: the image whose id is `imageIdExpr` has an owner's review request that no moderator ruling
- * (`minorRuledSql`) came at or after: the request the next minor-queue ruling answers. An owner's own
- * flag is not one; the queue shows it beside requests, but its owner did not ask for a review.
- */
-export const unansweredMinorReviewRequestSql = (imageIdExpr: string) => `EXISTS (
+/** SQL: the image whose id is `imageIdExpr` has an owner's ask matching `askSql` (on the row aliased
+ *  `req`) that no moderator ruling (`minorRuledSql`) came at or after. */
+const unruledOwnerAskSql = (imageIdExpr: string, askSql: string) => `EXISTS (
   SELECT 1 FROM "ModActivity" req
   WHERE req."entityType" = 'image' AND req."entityId" = ${imageIdExpr}
-    AND req.activity = '${OWNER_MINOR_REVIEW_ACTIVITY}'
+    AND ${askSql}
     AND NOT EXISTS (
       SELECT 1 FROM "ModActivity" ruled
       WHERE ruled."entityType" = 'image' AND ruled."entityId" = req."entityId"
@@ -204,3 +208,18 @@ export const unansweredMinorReviewRequestSql = (imageIdExpr: string) => `EXISTS 
         AND ruled."createdAt" >= req."createdAt"
     )
 )`;
+
+const reviewRequestSql = (alias: string) => `${alias}.activity = '${OWNER_MINOR_REVIEW_ACTIVITY}'`;
+
+/**
+ * SQL: the image whose id is `imageIdExpr` has an owner's review request that no moderator ruling
+ * came at or after: the request the next minor-queue ruling answers. An owner's own flag is not one;
+ * the queue shows it beside requests (`ownerAskedMinorReviewSql`), but its owner did not ask.
+ */
+export const unansweredMinorReviewRequestSql = (imageIdExpr: string) =>
+  unruledOwnerAskSql(imageIdExpr, reviewRequestSql('req'));
+
+/** SQL: `unansweredMinorReviewRequestSql`, or the owner's own `minor:true` with no ruling since: what
+ *  the minor queue marks as the owner asking for a review. */
+export const ownerAskedMinorReviewSql = (imageIdExpr: string) =>
+  unruledOwnerAskSql(imageIdExpr, `(${reviewRequestSql('req')} OR ${ownerFlaggedSql('req')})`);

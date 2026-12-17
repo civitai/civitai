@@ -24,6 +24,7 @@ import {
 import {
   MINOR_CLEARED_ACTIVITY,
   MINOR_KEPT_ACTIVITY,
+  MINOR_PLAIN_ACCEPT_CLEARS_AT,
   ownerSelfFlagUnruledSql,
   unansweredMinorReviewRequestSql,
 } from '@civitai/shared/minor-review-activity';
@@ -435,7 +436,7 @@ async function acceptImageUnder(
           ? {
               minor: removeMinorFlag
                 ? false
-                : sql<boolean>`CASE WHEN "nsfwLevel" >= 4 THEN FALSE ELSE TRUE END`,
+                : sql<boolean>`CASE WHEN "nsfwLevel" >= ${MINOR_PLAIN_ACCEPT_CLEARS_AT} THEN FALSE ELSE TRUE END`,
             }
           : {}),
       })

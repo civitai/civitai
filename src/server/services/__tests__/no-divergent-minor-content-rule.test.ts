@@ -28,7 +28,12 @@ const RULE_MODULES = [
  * Permissive sites, by file, the exact compare they keep, and how many times it appears there. Keyed
  * by text rather than line, so an unrelated edit above one does not fail the guard.
  */
-const ACCEPT_CASE = 'CASE WHEN "nsfwLevel" >= 4 THEN FALSE ELSE TRUE END';
+/** Both accepts split on the shared MINOR_PLAIN_ACCEPT_CLEARS_AT, which the detector does not read as a
+ *  hand-written compare; the ledger still holds each site to one copy. */
+const ACCEPT_CASE =
+  'CASE WHEN "nsfwLevel" >= ${MINOR_PLAIN_ACCEPT_CLEARS_AT} THEN FALSE ELSE TRUE END';
+/** A hand-written compare the detector flags, for the guard's own tests below. */
+const HAND_CASE = 'CASE WHEN "nsfwLevel" >= 4 THEN FALSE ELSE TRUE END';
 const PERMIT_SITES = [
   { file: 'src/server/services/image.service.ts', snippet: ACCEPT_CASE, count: 1 },
   {
@@ -40,7 +45,7 @@ const PERMIT_SITES = [
   // match that CASE, not the content rule (which also restricts an unrated image).
   {
     file: 'packages/civitai-shared/src/minor-review-activity.ts',
-    snippet: '${imageAlias}."nsfwLevel" >= 4',
+    snippet: '${imageAlias}."nsfwLevel" >= ${MINOR_PLAIN_ACCEPT_CLEARS_AT}',
     count: 1,
   },
 ];
@@ -134,10 +139,10 @@ describe('the minor content rule has one definition', () => {
     }
   });
 
-  const permitted = [`const accept = sql\`"minor" = ${ACCEPT_CASE}\`;`, 'const other = 1;'].join(
+  const permitted = [`const accept = sql\`"minor" = ${HAND_CASE}\`;`, 'const other = 1;'].join(
     '\n'
   );
-  const permits = [{ file: 'x.ts', snippet: ACCEPT_CASE, count: 1 }];
+  const permits = [{ file: 'x.ts', snippet: HAND_CASE, count: 1 }];
 
   it('a permissive site that moves down a line still passes', () => {
     expect(handWrittenMinorRatingCompares('x.ts', permitted)).toEqual(['x.ts:1']);
@@ -146,13 +151,13 @@ describe('the minor content rule has one definition', () => {
   });
 
   it('a hand compare on the same line as a permissive site still fails', () => {
-    const sameLine = `const accept = sql\`"minor" = ${ACCEPT_CASE}\` && level >= NsfwLevel.R;`;
+    const sameLine = `const accept = sql\`"minor" = ${HAND_CASE}\` && level >= NsfwLevel.R;`;
     expect(unlistedCompares('x.ts', sameLine, permits)).toEqual(['x.ts:1']);
   });
 
   it('counts a second copy of a permissive compare', () => {
-    expect(occurrences(permitted, ACCEPT_CASE)).toBe(1);
-    expect(occurrences(`${permitted}\n${permitted}`, ACCEPT_CASE)).toBe(2);
+    expect(occurrences(permitted, HAND_CASE)).toBe(1);
+    expect(occurrences(`${permitted}\n${permitted}`, HAND_CASE)).toBe(2);
   });
 
   it('a hand compare planted beside a permissive site still fails', () => {

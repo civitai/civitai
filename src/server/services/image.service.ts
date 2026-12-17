@@ -51,9 +51,11 @@ import { chunk, countBy, isEqual, uniq, uniqBy } from 'lodash-es';
 import {
   MINOR_CLEARED_ACTIVITY,
   MINOR_KEPT_ACTIVITY,
+  MINOR_PLAIN_ACCEPT_CLEARS_AT,
   MINOR_QUEUE_REVIEW_DETAILS,
   MINOR_REVIEW_QUEUE,
   ownerSelfFlagUnruledSql,
+  unansweredMinorReviewRequestSql,
 } from '@civitai/shared/minor-review-activity';
 import {
   filterViewableModelVersions,
@@ -333,6 +335,7 @@ import {
 import type { ImageModActivity } from '~/server/services/moderator.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { createNotification } from '~/server/services/notification.service';
+import { notifyMinorReviewsAnswered } from '~/server/services/minor-review-notice';
 import { notifyImageAutoBlocked } from '~/server/services/image-rule-block-notice';
 import {
   queueComicsForPanelImages,
@@ -1664,6 +1667,8 @@ export async function handleUnblockImages({
               ruleReason: string | null;
               ownReviewId: number | null;
               minor: boolean;
+              wasMinor: boolean;
+              answersRequest: boolean;
             }[]
           >`
           WITH written AS (
@@ -1678,7 +1683,7 @@ export async function handleUnblockImages({
               needsReview === 'minor'
                 ? removeMinorFlag
                   ? Prisma.sql`"minor" = FALSE,`
-                  : Prisma.sql`"minor" = CASE WHEN "nsfwLevel" >= 4 THEN FALSE ELSE TRUE END,`
+                  : Prisma.sql`"minor" = CASE WHEN "nsfwLevel" >= ${MINOR_PLAIN_ACCEPT_CLEARS_AT} THEN FALSE ELSE TRUE END,`
                 : Prisma.sql``
             }
             "ingestion" = ${liftedIngestionSql}
@@ -1695,7 +1700,13 @@ export async function handleUnblockImages({
             minor,
             -- A subquery in RETURNING reads the statement's snapshot: the value before this update,
             -- unless a write that committed while it waited on the row lock changed it.
-            (SELECT pre.minor FROM "Image" pre WHERE pre.id = "Image".id) AS "wasMinor"
+            (SELECT pre.minor FROM "Image" pre WHERE pre.id = "Image".id) AS "wasMinor",
+            -- Same snapshot: read before the ruling below is logged, which then answers the request.
+            ${
+              logsMinorRuling
+                ? Prisma.raw(unansweredMinorReviewRequestSql('"Image".id'))
+                : Prisma.sql`false`
+            } AS "answersRequest"
           )${
             logsMinorRuling
               ? Prisma.sql`, reviewed AS (
@@ -1802,6 +1813,16 @@ export async function handleUnblockImages({
             );
           }),
         ]);
+        if (minorRulingModeratorId)
+          await notifyMinorReviewsAnswered(
+            rows.flatMap((row) => {
+              const image = lifted.find(({ id }) => id === row.id);
+              const cleared = row.wasMinor && !row.minor;
+              return image && row.answersRequest && (cleared || row.minor)
+                ? [{ imageId: row.id, ownerId: image.userId, kept: !cleared }]
+                : [];
+            })
+          );
         // A plain accept that left the image unflagged is a ruling too.
         const fromMinorQueue = new Set(grouped[MINOR_REVIEW_QUEUE] ?? []);
         if (minorRulingModeratorId)
