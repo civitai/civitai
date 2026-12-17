@@ -94,10 +94,13 @@ async function seed(ringAgeHours: number) {
     await entry(id, i < 2 ? 1800 - i : 1500 - i, new Date('2026-12-02T00:00:00Z'));
 }
 
-/** ClickHouse: the ring registered from one IP; nobody cast votes. */
+/** ClickHouse: the ring registered from one IP; one ring account cast votes in this crucible. */
 const fakeCh = (opts: { failIps?: boolean } = {}) => ({
   $query: async <T extends object>(sql: string): Promise<T[]> => {
-    if (sql.includes('crucible_votes')) return [];
+    if (sql.includes('crucible_votes'))
+      return (sql.includes(`crucibleId = ${CRUCIBLE}`) && sql.includes(String(RING[1]))
+        ? [{ userId: String(RING[1]), votes: '7' }]
+        : []) as unknown as T[];
     if (opts.failIps) throw new Error('ClickHouse timed out');
     return RING.map((userId) => ({ targetUserId: userId, ip: '203.0.113.7' })) as unknown as T[];
   },
@@ -155,6 +158,7 @@ describe('crucible abuse check', () => {
     expect(top).toContain(`Crucible #${CRUCIBLE}, owner #1, Active, ends 2026-12-08T00:00Z`);
     expect(top).toMatch(/3 entries \(\d+, \d+, \d+\), best rank #1 \(in a prize position\)/);
     expect(top).toContain('votes received 30, votes cast 0');
+    expect(report.findings.find((f) => f.userId === RING[1])!.reason).toContain('votes cast 7');
     expect(top).toContain(`shares a registration IP with ${RING.length - 1} other entrants`);
     expect(top).toContain('email domain ring-mail.test');
     expect(top).toContain('1 prior reports');
@@ -182,6 +186,19 @@ describe('crucible abuse check', () => {
       'wouldFile.burst': 1,
       'wouldFile.cluster': 1,
     });
+  });
+
+  it('files a crucible again on the next run when the board did not take its report', async () => {
+    const { d, reports } = deps();
+    const sink = d.sendReport;
+    d.sendReport = async () => {
+      throw new Error('moderator app unavailable');
+    };
+    await expect(runCrucibleAbuseCheck(d)).rejects.toThrow('moderator app unavailable');
+    d.sendReport = sink;
+    d.now = () => new Date(NOW.getTime() + 10 * 60_000);
+    expect(await runCrucibleAbuseCheck(d)).toMatchObject({ checked: 1, findings: RING.length });
+    expect(reports).toHaveLength(1);
   });
 
   it('checks a crucible once: the next run does not file it again', async () => {

@@ -1,8 +1,4 @@
-import {
-  MAX_FINDINGS_PER_REPORT,
-  MAX_REASON_LENGTH,
-  type AbuseReportInput,
-} from '@civitai/moderation';
+import { MAX_REASON_LENGTH, type AbuseReportInput } from '@civitai/moderation';
 import { parseConfig } from './config';
 import type { RegistrationIpRow } from '~/server/services/bot-account-detection/evidence';
 import type { CrucibleAbuseReader, DueCrucible } from './read';
@@ -132,14 +128,15 @@ export async function runCrucibleAbuseCheck(
   const after = cursor && cursor > floor ? cursor : floor;
   const due = await deps.reader.dueCrucibles(after, until);
 
-  const findings: AbuseReportInput['findings'] = [];
-  const counters: Record<string, number> = { checked: 0, degraded: 0, filedCrucibles: 0 };
-  for (const s of SIGNALS) counters[`wouldFile.${s}`] = 0;
-
+  const totals = { checked: 0, findings: 0, degraded: 0 };
+  // One report per crucible, sent in close order, and the cursor follows each send: a board
+  // outage leaves the unsent crucibles for the next run, and a group never spans two reports.
   for (const crucible of due) {
     const entries = await deps.reader.entries(crucible.id);
     if (!entries.length) continue;
-    counters.checked++;
+    const findings: AbuseReportInput['findings'] = [];
+    const counters: Record<string, number> = { checked: 1, degraded: 0, filedCrucibles: 0 };
+    for (const s of SIGNALS) counters[`wouldFile.${s}`] = 0;
     const missing: string[] = [];
 
     let ips: RegistrationIpRow[] | null = null;
@@ -200,29 +197,24 @@ export async function runCrucibleAbuseCheck(
     }
 
     if (missing.length) {
-      counters.degraded++;
+      counters.degraded = 1;
       deps.log('error', 'crucible-abuse-check-degraded', { crucibleId: crucible.id, missing });
     }
-  }
 
-  if (due.length) {
-    const finishedAt = deps.now().toISOString();
-    for (let i = 0; i === 0 || i < findings.length; i += MAX_FINDINGS_PER_REPORT)
-      await deps.sendReport({
-        detector: CRUCIBLE_ABUSE_DETECTOR,
-        startedAt: startedAt.toISOString(),
-        finishedAt,
-        summary: `${kind}: ${counters.checked} crucibles checked, ${counters.filedCrucibles} filed (shadow).`,
-        counters,
-        findings: findings.slice(i, i + MAX_FINDINGS_PER_REPORT),
-        requireGroupKey: true,
-      });
+    await deps.sendReport({
+      detector: CRUCIBLE_ABUSE_DETECTOR,
+      startedAt: startedAt.toISOString(),
+      finishedAt: deps.now().toISOString(),
+      summary: `${kind}: crucible #${crucible.id}, ${findings.length} findings (shadow).`,
+      counters,
+      findings,
+      requireGroupKey: true,
+    });
+    await deps.cursor.set(crucible.entriesCloseAt);
+    totals.checked++;
+    totals.findings += findings.length;
+    totals.degraded += counters.degraded;
   }
   await deps.cursor.set(until);
-  return {
-    status: 'ran',
-    checked: counters.checked,
-    findings: findings.length,
-    degraded: counters.degraded,
-  };
+  return { status: 'ran', ...totals };
 }

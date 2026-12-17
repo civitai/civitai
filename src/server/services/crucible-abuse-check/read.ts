@@ -34,7 +34,7 @@ export type EntrantEntry = {
 
 /** The reads the check makes. A port, so a test runs it against PGlite and a fake ClickHouse. */
 export type CrucibleAbuseReader = {
-  /** Crucibles whose entries closed in (`after`, `until`], not cancelled. */
+  /** Active or Completed crucibles whose entries closed in (`after`, `until`], in close order. */
   dueCrucibles: (after: Date, until: Date) => Promise<DueCrucible[]>;
   entries: (crucibleId: number) => Promise<EntrantEntry[]>;
   /** Null when ClickHouse is not configured. Throws when it is and the read fails. */
@@ -45,7 +45,10 @@ export type CrucibleAbuseReader = {
 
 type Db = Pick<typeof dbRead, '$queryRaw'>;
 
-// The SQL twin of getCrucibleEntriesCloseAt, as in the entry insert's guard.
+/** Ids per ClickHouse `IN (...)`, so a large crucible stays under the query size limit. */
+const ID_CHUNK = 4_000;
+
+// The SQL twin of getCrucibleEntriesCloseAt: change one, change both.
 const entriesCloseSql = Prisma.sql`(c."endAt" - (c."endAt" - c."startAt") * (c."entryCutoffPercent" / 100.0))`;
 
 export function createCrucibleAbuseReader(
@@ -67,7 +70,7 @@ export function createCrucibleAbuseReader(
           AND c."endAt" > ${after}
           AND ${entriesCloseSql} > ${after}
           AND ${entriesCloseSql} <= ${until}
-        ORDER BY c.id
+        ORDER BY "entriesCloseAt", c.id
       `;
       return rows.map(({ prizes, ...row }) => ({ ...row, prizePositions: prizes }));
     },
@@ -107,7 +110,14 @@ export function createCrucibleAbuseReader(
       : null,
 
     registrationIps: evidence.hasRegistrationIps
-      ? (userIds, createdAfter) => evidence.listRegistrationIps(userIds, createdAfter)
+      ? async (userIds, createdAfter) => {
+          const rows: RegistrationIpRow[] = [];
+          for (let i = 0; i < userIds.length; i += ID_CHUNK)
+            rows.push(
+              ...(await evidence.listRegistrationIps(userIds.slice(i, i + ID_CHUNK), createdAfter))
+            );
+          return rows;
+        }
       : null,
   };
 }
