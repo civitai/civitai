@@ -13,10 +13,7 @@ const HomeBlockShuffleSeedContext = createContext<number | undefined>(undefined)
 export function HomeBlockShuffleSeedProvider({
   seed,
   children,
-}: {
-  seed: number | undefined;
-  children: React.ReactNode;
-}) {
+}: React.PropsWithChildren<{ seed: number | undefined }>) {
   return (
     <HomeBlockShuffleSeedContext.Provider value={seed}>
       {children}

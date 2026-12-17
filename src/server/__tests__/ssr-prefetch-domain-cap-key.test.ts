@@ -11,6 +11,7 @@ import { homeBlockContentInput } from '~/server/utils/home-page-ssr';
 import { serverDomainMap } from '~/server/utils/server-domain';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { HomeBlockType } from '~/shared/utils/prisma/enums';
 
 /**
  * A server render's prefetch is dehydrated under the input the CLIENT asks with, while the procedure
@@ -111,7 +112,12 @@ describe("the home page's first-block prefetch", () => {
     });
     const ssg = helpers(host);
     // A viewer's clone of a system block: the component reads the source's id (501).
-    const input = homeBlockContentInput({ id: 13, sourceId: 501, source: { userId: -1 } });
+    const input = homeBlockContentInput({
+      id: 13,
+      type: HomeBlockType.Feed,
+      sourceId: 501,
+      source: { userId: -1 },
+    });
     await ssg.homeBlock.getHomeBlock.prefetch(input);
 
     const blockKey = [['homeBlock', 'getHomeBlock'], { input: { id: 501 }, type: 'query' }];
