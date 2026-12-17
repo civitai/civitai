@@ -3878,6 +3878,18 @@ const REDIS_KEYS_UNPREFIXED = {
      */
     SAME_URL_LOOP: 'ssr:same-url-loop',
   },
+  CRAWLER_BUDGET: {
+    /*
+      Use: requests from one known crawler family on one surface (page renders, tRPC requests) in
+      one fixed window, counted across every server, for the crawler budget
+      (src/server/utils/crawler-budget.server.ts). Losing an entry only lets that family through
+      for the rest of the window.
+      Structure: integer, key = `crawler-budget:<surface>:<family>`, INCRBY + EXPIRE
+      (CRAWLER_BUDGET_WINDOW_SECONDS) through the shared fixed-window helper. One key per family and
+      surface, so at most eight keys exist at a time.
+     */
+    BASE: 'crawler-budget',
+  },
   REACTION: {
     /*
       Use: marks a reaction toggle arriving, so a reverse toggle on the same user, entity and

@@ -71,12 +71,28 @@ const countOnCache: SsrLoopCounter = async (current, previous) => {
   return parseSsrLoopReply(reply);
 };
 
-function sendLoopRefusal(res: ServerResponse) {
+/**
+ * A 429 with `Retry-After` and a one-line text body, never stored by a shared cache. Shared with the
+ * crawler budget (`~/server/utils/crawler-budget.server`).
+ */
+export function sendTooManyRequests(
+  res: ServerResponse,
+  retryAfterSeconds: number,
+  message: string
+) {
   res.statusCode = 429;
-  res.setHeader('Retry-After', String(SSR_LOOP_RETRY_AFTER_SECONDS));
+  res.setHeader('Retry-After', String(retryAfterSeconds));
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-  res.end('Too many requests for this page. Please wait a moment and try again.');
+  res.end(message);
+}
+
+function sendLoopRefusal(res: ServerResponse) {
+  sendTooManyRequests(
+    res,
+    SSR_LOOP_RETRY_AFTER_SECONDS,
+    'Too many requests for this page. Please wait a moment and try again.'
+  );
 }
 
 /** What a started count settled to: tripped, with the subject's kind for the metric, or not. */
