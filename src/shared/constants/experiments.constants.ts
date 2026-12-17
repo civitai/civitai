@@ -17,6 +17,11 @@ export const experiments = {
     variants: ['control', 'badge-popover'],
     defaultVariant: 'control',
   },
+  trainingCheckoutMembershipOffer: {
+    fliptKey: 'exp-training-checkout-membership-offer',
+    variants: ['control', 'offer'],
+    defaultVariant: 'control',
+  },
 } as const satisfies Record<string, ExperimentDef>;
 
 export type ExperimentKey = keyof typeof experiments;
@@ -45,7 +50,7 @@ export type ExperimentAssignmentSource = (typeof EXPERIMENT_ASSIGNMENT_SOURCES)[
 export type ExperimentAssignment = { variant: string; assignment: ExperimentAssignmentSource };
 export type ExperimentAssignments = Record<ExperimentKey, ExperimentAssignment>;
 
-export const EXPERIMENT_SURFACES = ['image-detail', 'feed-card'] as const;
+export const EXPERIMENT_SURFACES = ['image-detail', 'feed-card', 'training-checkout'] as const;
 export type ExperimentSurface = (typeof EXPERIMENT_SURFACES)[number];
 
 export const HAT_TURF_CLIENT_ACTIONS = [

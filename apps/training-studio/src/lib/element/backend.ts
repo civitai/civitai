@@ -59,6 +59,9 @@ export interface StudioElementHost {
   /** Auto-label is free to the user, so it must run on the host's system-paid path: a workflow
    *  submitted with the user's token is charged to the user. A host without these makes
    *  auto-label unavailable rather than charge for it. */
+  /** A membership plan to offer non-members on Review (the host runs the A/B and logs exposure).
+   *  Omit, or resolve null, and Review shows no offer. */
+  getMembershipOffer?: StudioBackend['getMembershipOffer'];
   autoLabelSubmit?: StudioBackend['autoLabelSubmit'];
   autoLabelPoll?: StudioBackend['autoLabelPoll'];
   config: {
@@ -280,5 +283,7 @@ export function elementBackend(host: StudioElementHost): StudioBackend {
     getBuzz: async () => (host.getBuzzBalances ? host.getBuzzBalances() : null),
 
     getServiceStatus: hostStatus,
+
+    getMembershipOffer: async () => (host.getMembershipOffer ? host.getMembershipOffer() : null),
   };
 }
