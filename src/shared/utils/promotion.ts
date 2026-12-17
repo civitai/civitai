@@ -148,6 +148,10 @@ export type GalleryPromotionRefusal = 'noImages' | 'unrated' | 'aboveMaxLevel' |
  *
  * `hiddenByHost` covers the promoter, a tag and an image alike, so a refusal
  * never tells the buyer which of the host's private lists they are on.
+ *
+ * Any hidden image refuses the whole post. The same hidden lists are also read by
+ * passesGalleryRules (per image), notifyNewlyPinnedPosts (notifies if any image is visible) and
+ * feed-go's GallerySettings (gallery.go). A change to what counts as hidden likely belongs in each.
  */
 export function galleryPromotionRefusal({
   placerId,

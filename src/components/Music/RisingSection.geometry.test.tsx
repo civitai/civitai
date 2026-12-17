@@ -67,6 +67,7 @@ vi.mock('~/components/Dialog/RoutedDialogLink', async (importOriginal) => ({
 }));
 
 import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
+import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { RisingSection } from '~/components/Music/MusicLandingSections';
 import { songCovers } from '~/components/MusicPlayer/__tests__/song-covers-trpc-stub';
 
@@ -87,6 +88,7 @@ const allTiles = () =>
 const tiles = () => allTiles().filter((tile) => tile.getBoundingClientRect().width > 0);
 const titleOf = (tile: Element) =>
   [...tile.querySelectorAll('span')].find((span) => span.textContent?.startsWith('Song '))!;
+const playOf = (tile: Element) => tile.querySelector('button[aria-label^="Play "]')!;
 const box = (el: Element) => {
   const r = el.getBoundingClientRect();
   return { w: Math.round(r.width), h: Math.round(r.height) };
@@ -129,7 +131,9 @@ describe.each([1, 2, 3, 4, 5, 7])('Rising this week with %i songs', (count) => {
     server.rising = Array.from({ length: count }, (_, i) => i + 1);
     await renderAtViewport(
       <SignedOutSessionProvider>
-        <RisingSection />
+        <MasonryProvider columnWidth={320} maxSingleColumnWidth={450}>
+          <RisingSection />
+        </MasonryProvider>
       </SignedOutSessionProvider>,
       DESKTOP
     );
@@ -138,62 +142,45 @@ describe.each([1, 2, 3, 4, 5, 7])('Rising this week with %i songs', (count) => {
     // The large tile spans both 210px rows.
     expect(tiles()[0].getBoundingClientRect().height).toBe(440);
   });
-
-  test('fills the grid at 390 with no empty cell', async () => {
-    server.rising = Array.from({ length: count }, (_, i) => i + 1);
-    await renderAtViewport(
-      <SignedOutSessionProvider>
-        <PhoneContent />
-      </SignedOutSessionProvider>,
-      PHONE_VIEWPORT
-    );
-    await vi.waitFor(() => expect(tiles()).toHaveLength(Math.min(count, 4)));
-    expectNoEmptyCells(8);
-    // Square large tile, as Pencil `P5rvz`'s 176px one; nothing overflows into a scrollbar.
-    const large = box(tiles()[0]);
-    expect(large.w).toBe(large.h);
-    expect(large.w).toBeGreaterThanOrEqual(174);
-    expect(large.w).toBeLessThanOrEqual(178);
-    const grid = tiles()[0].parentElement!;
-    expect(grid.scrollWidth).toBeLessThanOrEqual(grid.clientWidth);
-    expect(grid.scrollHeight).toBeLessThanOrEqual(grid.clientHeight);
-    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(PHONE_VIEWPORT.width);
-  });
 });
 
-test('at 390 with 4 or more songs the mosaic follows Pencil `P5rvz`: large, two square smalls, a wide one under them', async () => {
+test('at 390 the songs scroll as song cards, each named with its title and creator', async () => {
   server.rising = [1, 2, 3, 4, 5, 6, 7];
   await renderAtViewport(
     <SignedOutSessionProvider>
-      <PhoneContent />
+      <MasonryProvider columnWidth={320} maxSingleColumnWidth={450}>
+        <PhoneContent />
+      </MasonryProvider>
     </SignedOutSessionProvider>,
     PHONE_VIEWPORT
   );
-  await vi.waitFor(() => expect(tiles()).toHaveLength(4));
-  const [large, a, b, wide] = tiles().map((tile) => tile.getBoundingClientRect());
-  for (const small of [a, b]) {
-    expect(Math.round(small.width)).toBe(Math.round(small.height));
-    expect(Math.round(small.height)).toBeGreaterThanOrEqual(83);
-    expect(Math.round(small.height)).toBeLessThanOrEqual(85);
-  }
-  expect(Math.round(a.top)).toBe(Math.round(b.top));
-  expect(Math.round(wide.left)).toBe(Math.round(a.left));
-  expect(Math.round(wide.right)).toBe(Math.round(b.right));
-  expect(Math.round(wide.bottom)).toBe(Math.round(large.bottom));
-  // Small tiles are cover only; the large one keeps its title at 15px; small discs are 40px.
-  const [largeTile, ...small] = tiles();
-  for (const tile of small) {
-    expect(titleOf(tile).getBoundingClientRect().height).toBe(0);
-    expect(box(tile.querySelector('button')!)).toEqual({ w: 40, h: 40 });
-  }
-  expect(getComputedStyle(titleOf(largeTile)).fontSize).toBe('15px');
+  await vi.waitFor(() =>
+    expect(document.querySelector('a[href="/user/artist1/music"]')).toBeTruthy()
+  );
+  // The mosaic is not laid out: the cards carry the songs.
+  const mosaic = document.querySelector<HTMLElement>('[style*="--rising-columns"]')!;
+  expect(mosaic.getBoundingClientRect().width).toBe(0);
+  const links = [...document.querySelectorAll('a[href^="/user/artist"]')].filter(
+    (link) => link.getBoundingClientRect().width > 0
+  );
+  expect(links).toHaveLength(7);
+  const row = links[0].closest('.overflow-x-auto')!;
+  // One row that scrolls sideways, inside the page: the page itself never scrolls sideways.
+  expect(row.scrollWidth).toBeGreaterThan(row.clientWidth);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(PHONE_VIEWPORT.width);
+  const first = links[0].getBoundingClientRect();
+  const second = links[1].getBoundingClientRect();
+  expect(Math.round(first.top)).toBe(Math.round(second.top));
+  expect(document.body.textContent).toContain('Song 1');
 });
 
 test('a lone tile at 1440 is no wider than the large tile', async () => {
   server.rising = [1];
   await renderAtViewport(
     <SignedOutSessionProvider>
-      <RisingSection />
+      <MasonryProvider columnWidth={320} maxSingleColumnWidth={450}>
+        <RisingSection />
+      </MasonryProvider>
     </SignedOutSessionProvider>,
     DESKTOP
   );
@@ -205,7 +192,9 @@ test('with 7 songs at 1440 the small tiles follow Pencil `CnGl0`: wide/narrow/mi
   server.rising = [1, 2, 3, 4, 5, 6, 7];
   await renderAtViewport(
     <SignedOutSessionProvider>
-      <RisingSection />
+      <MasonryProvider columnWidth={320} maxSingleColumnWidth={450}>
+        <RisingSection />
+      </MasonryProvider>
     </SignedOutSessionProvider>,
     DESKTOP
   );
@@ -233,7 +222,9 @@ test('a cover fills a wide small tile, past the width its image was requested at
   }));
   await renderAtViewport(
     <SignedOutSessionProvider>
-      <RisingSection />
+      <MasonryProvider columnWidth={320} maxSingleColumnWidth={450}>
+        <RisingSection />
+      </MasonryProvider>
     </SignedOutSessionProvider>,
     DESKTOP
   );
@@ -247,4 +238,30 @@ test('a cover fills a wide small tile, past the width its image was requested at
   expect(img.width).toBeCloseTo(tile.width, 0);
   songCovers.reset();
   URL.revokeObjectURL(coverUrl);
+});
+
+// Bottom-left, at the 8px inset of the song card's cover overlays; the title and byline sit above it.
+test('at 1440 each tile keeps its play button over its title, as a Song Card does', async () => {
+  server.rising = [1, 2, 3, 4, 5, 6, 7];
+  await renderAtViewport(
+    <SignedOutSessionProvider>
+      <MasonryProvider columnWidth={320} maxSingleColumnWidth={450}>
+        <RisingSection />
+      </MasonryProvider>
+    </SignedOutSessionProvider>,
+    DESKTOP
+  );
+  await vi.waitFor(() => expect(tiles().length).toBeGreaterThanOrEqual(4));
+  for (const tile of tiles()) {
+    const t = tile.getBoundingClientRect();
+    const play = playOf(tile).getBoundingClientRect();
+    expect(Math.round(play.left - t.left), 'left inset').toBe(8);
+    const text = titleOf(tile).parentElement!.getBoundingClientRect();
+    expect(t.bottom - text.bottom, 'bottom inset').toBeGreaterThanOrEqual(8);
+    expect(t.bottom - text.bottom, 'bottom inset').toBeLessThanOrEqual(16);
+    expect(play.bottom, 'button over the title').toBeLessThanOrEqual(text.top);
+    expect(Math.round(text.left - t.left), 'text shares the button edge').toBe(8);
+    expect(play.top).toBeGreaterThanOrEqual(t.top);
+    expect(text.right).toBeLessThanOrEqual(t.right);
+  }
 });

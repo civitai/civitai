@@ -10,10 +10,7 @@ import { hasScope, TokenScope } from '~/shared/constants/token-scope.constants';
 import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
 
-/**
- * Internal: the orchestrator reads it, so keep it out of the public API docs. `generator` relies on
- * getOrchestratorToken being the only creator of System keys.
- */
+/** Which kind of credential a token is. Internal: not in the public API docs. */
 type TokenSource = 'generator' | 'apiKey' | 'oauth';
 
 function tokenSourceOf(req: NextApiRequest, subject: { type: 'apiKey' | 'oauth' }): TokenSource {

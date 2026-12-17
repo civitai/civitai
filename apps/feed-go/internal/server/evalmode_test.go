@@ -203,11 +203,10 @@ func TestEvalModeStubsWithoutAnUpstream(t *testing.T) {
 }
 
 // An eval pod is never sampled: the shadow and probe routes are not mounted (404), its health and
-// metrics routes are. (Not as-posts', model.getAll's, the images route's or `[id]`'s shadow: none is
-// mounted on any pod, each one's Node implementation being deleted.)
+// metrics routes are. (Not as-posts', model.getAll's, the model list's, the images route's or `[id]`'s
+// shadow: none is mounted on any pod, each one's Node implementation being deleted.)
 func TestEvalModeUnmountsShadowAndProbe(t *testing.T) {
 	paths := []string{
-		"/internal/shadow" + V1ModelsPath,
 		"/internal/shadow/" + ProcedureInfinite, "/internal/shadow/" + ProcedureAssociated,
 		ProbePathPrefix + Procedure,
 	} // not site search's: its shadow endpoint is not mounted at all (sitesearch_node_deleted_test.go)

@@ -588,9 +588,12 @@ describe('the batch workflows and lint.yml', () => {
     test: `${PR_GATE} && (${MIRROR_TRUST})`,
     'test-public': `${PR_GATE} && !(${MIRROR_TRUST})`,
   };
+  // The four fast Go services folded golangci-lint into `test` (2026-12-17): test + lint is still
+  // far under the Lint workflow's critical path, so one job replaces two. feed-go folded its lint
+  // into `flipt-parity` instead: parity ~70s + lint ~103s stays under its ~730s test job, whereas
+  // adding ~103s to `test` would lengthen the PR critical path.
   const go = (extra: Record<string, string> = {}) => ({
     test: PR_GATE,
-    lint: PR_GATE,
     vuln: DISPATCH,
     mod: DISPATCH,
     fuzz: DISPATCH,

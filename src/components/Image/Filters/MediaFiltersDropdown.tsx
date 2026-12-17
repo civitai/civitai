@@ -387,13 +387,15 @@ export function MediaFiltersDropdown({
     patchPending(value);
   };
 
+  // The server counts the store's defaults, the browser the viewer's saved filters, so the dot as
+  // well as the count waits for mount: one side may count 0 and drop the dot the other drew.
   const target = (
     <Indicator
       offset={4}
       label={isClient && filterLength ? filterLength : undefined}
       size={16}
       zIndex={10}
-      disabled={!filterLength}
+      disabled={!isClient || !filterLength}
       inline
     >
       <FilterButton {...buttonProps} icon={IconFilter} onClick={toggle} active={opened}>

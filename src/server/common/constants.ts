@@ -1132,6 +1132,7 @@ export const baseModelLicenses: Record<BaseModel, LicenseDetails | undefined> = 
   MAI: baseLicenses['microsoft product terms'],
   Reve: baseLicenses['reve tos'],
   'Muse Image': baseLicenses['meta model api'],
+  'Muse Video': baseLicenses['meta model api'],
   'Wan Image 2.7': baseLicenses['wan tos'],
   'Wan Video 2.7': baseLicenses['wan tos'],
   'Wan Video 3.0': baseLicenses['wan tos'],

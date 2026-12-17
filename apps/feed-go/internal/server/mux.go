@@ -123,8 +123,8 @@ func publicRoutes(s *Server) []publicRoute {
 }
 
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
-// mirrored route but image.getImagesAsPostsInfinite, model.getAll, site search, GET /api/v1/models/[id]
-// and GET /api/v1/images), the Go-first
+// mirrored route but image.getImagesAsPostsInfinite, model.getAll, site search, the two
+// GET /api/v1/models routes and GET /api/v1/images), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
 // (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator`,
 // `/internal/serve/hiddenPreferences.getHidden` and `/internal/serve/image.getGenerationData`,
@@ -155,10 +155,10 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	// No shadow endpoint for GET /api/v1/images (V1ImagesPath) either: the Node app's implementation is
 	// deleted, so it has no answer to post here. ShadowV1Handler stays: the golden and port tests drive
 	// it with Node's recorded answers.
-	mux.HandleFunc("/internal/shadow"+V1ModelsPath, s.ShadowV1ModelsHandler)
-	// No shadow endpoint for GET /api/v1/models/[id] (V1ModelsPath + "/id"): the Node app's
-	// implementation of it is deleted, so it has no answer to post here. ShadowV1ModelsIDHandler stays:
-	// the golden and port tests drive it with Node's recorded answers.
+	// No shadow endpoint for either public model route, the list (V1ModelsPath) or GET
+	// /api/v1/models/[id] (V1ModelsPath + "/id"): the Node app's implementation of each is deleted, so
+	// it has no answer to post here. ShadowV1ModelsHandler and ShadowV1ModelsIDHandler stay: the golden
+	// and port tests drive them with Node's recorded answers.
 	mux.HandleFunc("/internal/shadow/"+ProcedureInfinite, s.ShadowInfiniteHandler)
 	// No shadow endpoint for model.getAll (ProcedureModelGetAll): the Node app's implementation is
 	// deleted, so it has no answer to post here. ShadowModelGetAllHandler stays: the golden and port

@@ -184,7 +184,6 @@ describe('/api/v1/me spend limit', () => {
   });
 });
 
-// The orchestrator limits on-site-only models to the site's own generator by this field.
 describe('/api/v1/me tokenSource', () => {
   it('tells the site generator’s System key apart from a personal key and an OAuth token', async () => {
     rows.push({ ...rows[0], id: 72, key: 'hash-of-site', type: 'System', buzzLimit: null });

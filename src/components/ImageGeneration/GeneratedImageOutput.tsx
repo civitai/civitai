@@ -4,6 +4,7 @@ import type { DragEvent, MouseEvent } from 'react';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
 import type { ImageBlob, StepData } from '~/shared/orchestrator/workflow-data';
 import { mediaDropzoneData } from '~/store/post-image-transmitter.store';
+import { sourceMetadataStore } from '~/store/source-metadata.store';
 
 import { getStepMeta } from './GenerationForm/generation.utils';
 
@@ -28,6 +29,7 @@ export function GeneratedImageOutput({
       workflowId: image.workflowId,
       blobId: image.id,
     });
+    sourceMetadataStore.setGenerationSource(image);
     e.dataTransfer.setData('text/uri-list', url);
 
     // Set only the drag-feedback "ghost" (the translucent preview under the cursor).

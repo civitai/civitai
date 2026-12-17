@@ -30,7 +30,12 @@ import {
   MUSIC_PLAYER_Z_INDEX,
   PlayerTooltip,
 } from '~/components/MusicPlayer/MusicPlayerLayers';
-import { dimmed, SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
+import {
+  dimmed,
+  PlayerCreator,
+  SongArt,
+  songCreatorHref,
+} from '~/components/MusicPlayer/MusicPlayerParts';
 import { MusicNowPlayingSheet } from '~/components/MusicPlayer/MusicNowPlayingSheet';
 import {
   hoverSurface,
@@ -128,18 +133,29 @@ function CompactBar({ track }: { track: MusicTrack }) {
             >
               {track.title || 'Untitled song'}
             </span>
-            <span
-              className={clsx(
-                'truncate text-xs font-semibold',
-                onColour ? 'text-white/90' : dimmed
-              )}
-            >
-              {error ? "Couldn't play this song" : track.creator.username}
-            </span>
+            {error ? (
+              <span
+                className={clsx(
+                  'truncate text-xs font-semibold',
+                  onColour ? 'text-white/90' : dimmed
+                )}
+              >
+                Couldn&apos;t play this song
+              </span>
+            ) : (
+              <PlayerCreator
+                creator={track.creator}
+                size="xs"
+                avatarSize={16}
+                badgeSize={14}
+                className={onColour ? 'text-white/90' : dimmed}
+              />
+            )}
           </span>
         </button>
         <div className="flex shrink-0 items-center gap-1">
           <RoutedDialogLink
+            underline="never"
             name="imageDetail"
             state={{ imageId: track.id, comments: true }}
             aria-label="Comments"
@@ -288,16 +304,17 @@ function SongDetailLink({
 }) {
   return (
     <RoutedDialogLink
+      underline="never"
       name="imageDetail"
       state={{ imageId: track.id }}
-      className={clsx('hover:underline', className)}
+      className={className}
     >
       {children}
     </RoutedDialogLink>
   );
 }
 
-/** The creator's name, linking to their profile, or the playback error in its place. */
+/** The creator, linking to their music, or the playback error in its place. */
 function CreatorLine({
   track,
   error,
@@ -312,9 +329,9 @@ function CreatorLine({
   return (
     <NextLink
       href={songCreatorHref(track.creator.username)}
-      className={clsx('truncate hover:underline', className)}
+      className={clsx('flex min-h-6 min-w-0 items-center', className)}
     >
-      {track.creator.username}
+      <PlayerCreator creator={track.creator} size="xs" avatarSize={18} badgeSize={14} />
     </NextLink>
   );
 }

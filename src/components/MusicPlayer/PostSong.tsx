@@ -20,8 +20,12 @@ import { useStoredSongPeaks } from '~/components/MusicPlayer/useStoredSongPeaks'
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { useSongListPlays } from '~/components/Music/useSongPlays';
 import { useMusicPlayerCovers } from '~/components/MusicPlayer/useMusicPlayerCover';
-import type { MusicTrack } from '~/store/music-player.store';
-import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
+import type { MusicTrack, SongCreator } from '~/store/music-player.store';
+import {
+  trackCreator,
+  useMusicPlayerStore,
+  useMusicPlayheadStore,
+} from '~/store/music-player.store';
 import {
   clampPlaybackTime,
   formatPlaybackTime,
@@ -35,7 +39,7 @@ export type SongImage = {
   id: number;
   url: string;
   metadata?: unknown;
-  user: { id: number; username?: string | null };
+  user: SongCreator;
 };
 
 /**
@@ -56,7 +60,7 @@ export function songTrack(image: SongImage): MusicTrack {
     url: image.url,
     title: metadata.title ?? '',
     durationSec: metadata.duration ?? 0,
-    creator: { id: image.user.id, username: image.user.username ?? '' },
+    creator: trackCreator(image.user),
   };
 }
 
@@ -147,6 +151,7 @@ export function PostSongCard({
     <div className="grid grid-cols-[96px_minmax(0,1fr)] gap-3 p-3 sm:grid-cols-[152px_minmax(0,1fr)] sm:gap-x-5 sm:p-4">
       {/* 96px, not 88: the guard's rating toggle ("PG | MINOR") must fit on it. */}
       <RoutedDialogLink
+        underline="never"
         name="imageDetail"
         state={{ imageId: song.id }}
         aria-label={`Open ${title}`}
@@ -158,9 +163,10 @@ export function PostSongCard({
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           {/* No equalizer: the pause button and the filling waveform already say it is playing. */}
           <RoutedDialogLink
+            underline="never"
             name="imageDetail"
             state={{ imageId: song.id }}
-            className="truncate text-lg font-bold leading-tight text-black hover:underline sm:text-2xl dark:text-white"
+            className="truncate text-lg font-bold leading-tight text-black sm:text-2xl dark:text-white"
           >
             {title}
           </RoutedDialogLink>

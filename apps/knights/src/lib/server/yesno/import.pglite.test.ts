@@ -171,7 +171,7 @@ describe('importYesNo', () => {
       noEffect: 'R3',
       voteCount: 0,
       minRank: 'Knight',
-      votesNeeded: 5,
+      votesNeeded: 4,
     });
     // Two questions on the same image and axis are two items.
     expect(c).toMatchObject({ externalId: 'c', imageId: 10 });

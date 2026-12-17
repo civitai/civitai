@@ -4,7 +4,7 @@ name: content-policy-go
 # see apps/content-policy-go/DESIGN.md). It is not a pnpm workspace member, so none of the Node suites
 # see it. This workflow is its only Go gate, with content-policy-go.yml's gates: gofmt, vet, the unit tests
 # under -race with a test-count floor and coverage floors, the integration test and a build of the
-# binary (job `test`); golangci-lint (`lint`); govulncheck (`vuln`); go.mod tidiness and module
+# binary and golangci-lint (job `test`); govulncheck (`vuln`); go.mod tidiness and module
 # checksums (`mod`); and a short run of every fuzz target for a fixed number of executions (`fuzz`).
 # The gate scripts live in apps/content-policy-go/ci.
 #
@@ -28,8 +28,8 @@ name: content-policy-go
 # runs on PRs and `main` they caught nothing the PR's own `test` and `lint` did not. They run on a
 # dispatch: the 2-hour batch on `main` (lint.yml's `batch-suites` job dispatches this workflow with
 # `batch: true` when a path below changed since the last green batch), a hand dispatch, or the
-# `full-ci` label's dispatch on a draft. A batch dispatch runs ONLY those jobs (`test`, `lint`
-# already ran on the push), and a red one turns the `Batch suites (main batch)` commit status red,
+# `full-ci` label's dispatch on a draft. A batch dispatch runs ONLY those jobs (`test` already
+# ran on the push), and a red one turns the `Batch suites (main batch)` commit status red,
 # which opens a CI-watch item naming the commit range; nothing bisects it automatically.
 on:
   pull_request:
@@ -171,6 +171,21 @@ jobs:
       - name: go build
         run: CGO_ENABLED=0 go build -trimpath -o /tmp/content-policy-go ./cmd/content-policy-go
 
+      # Folded in from its own job (2026-12-17): test (80-116s) + lint (42-58s) stays far
+      # under the Lint workflow's ~500s p50, so one job replaces two without lengthening
+      # the PR critical path. Runs even if an earlier test step failed, like the old job.
+      # Configuration: apps/content-policy-go/.golangci.yml (v2 format, feed-go's linter set). Any finding
+      # fails the step.
+      - name: golangci-lint
+        if: ${{ !cancelled() }}
+        # golangci/golangci-lint-action v9.3.0
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
+        with:
+          # Restores everywhere; saves only on a push / dispatch / schedule run on `main`.
+          skip-save-cache: ${{ !(contains(fromJSON('["push", "workflow_dispatch", "schedule"]'), github.event_name) && github.ref == 'refs/heads/main') }}
+          version: v2.15.0
+          working-directory: apps/content-policy-go
+
       # Last, so the build cache holds what the steps above built. Saves only on `main`.
       - uses: ./.github/actions/go-cache-save
 
@@ -201,38 +216,6 @@ jobs:
           --health-retries 30
     defaults: *content-policy-go-test-defaults
     steps: *content-policy-go-test-steps
-
-  lint:
-    name: content-policy-go golangci-lint
-    runs-on: ubuntu-latest
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: apps/content-policy-go/go.mod
-          cache: false
-
-      # setup-go's cache is off: it saves on every ref. Restore-only here, same key.
-      - uses: ./.github/actions/go-cache-restore
-        with:
-          dependency-path: apps/content-policy-go/go.sum
-
-      # Configuration: apps/content-policy-go/.golangci.yml (v2 format, feed-go's linter set). Any finding
-      # fails the step.
-      - name: golangci-lint
-        # golangci/golangci-lint-action v9.3.0
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
-        with:
-          # Restores everywhere; saves only on a push / dispatch / schedule run on `main`.
-          skip-save-cache: ${{ !(contains(fromJSON('["push", "workflow_dispatch", "schedule"]'), github.event_name) && github.ref == 'refs/heads/main') }}
-          version: v2.15.0
-          working-directory: apps/content-policy-go
-
-      # Last, so the build cache holds what the steps above built. Saves only on `main`.
-      - uses: ./.github/actions/go-cache-save
 
   vuln:
     name: content-policy-go govulncheck

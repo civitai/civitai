@@ -58,7 +58,6 @@ function builderKind(sf: ts.SourceFile): 'none' | 'narrowed' | 'unnarrowed' {
 // Each count is the definition or import plus each call.
 const REST_HELPER_LEDGER: Record<string, number> = {
   'src/pages/api/blocks/submit-version.ts': 2,
-  'src/pages/api/v1/models/index.ts': 2,
   'src/server/auth/full-user-credential.ts': 3,
   'src/server/auth/rest-viewer.ts': 2,
   'src/server/auth/session-scope.ts': 2,
