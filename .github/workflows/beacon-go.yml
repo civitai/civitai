@@ -3,8 +3,8 @@ name: beacon-go
 # apps/beacon-go is a Go module (the browser beacons /api/internal/ping and /api/internal/pulse; see
 # apps/beacon-go/DESIGN.md). It is not a pnpm workspace member, so none of the Node suites see it.
 # This workflow is its only gate, with feed-go.yml's gates: gofmt, vet, the unit tests under -race
-# with a test-count floor and coverage floors, and a build of the binary (job `test`); golangci-lint
-# (`lint`); govulncheck (`vuln`); go.mod tidiness and module checksums (`mod`); and a short run of
+# with a test-count floor and coverage floors, a build of the binary and golangci-lint (job `test`);
+# govulncheck (`vuln`); go.mod tidiness and module checksums (`mod`); and a short run of
 # every fuzz target for a fixed number of executions (`fuzz`). The gate scripts live in apps/beacon-go/ci.
 #
 # The golden tests read testdata/golden (written by testdata/golden/gen.ts from the Node code) and
@@ -28,8 +28,8 @@ name: beacon-go
 # runs on PRs and `main` they caught nothing the PR's own `test` and `lint` did not. They run on a
 # dispatch: the 2-hour batch on `main` (lint.yml's `batch-suites` job dispatches this workflow with
 # `batch: true` when a path below changed since the last green batch), a hand dispatch, or the
-# `full-ci` label's dispatch on a draft. A batch dispatch runs ONLY those jobs (`test`, `lint`
-# already ran on the push), and a red one turns the `Batch suites (main batch)` commit status red,
+# `full-ci` label's dispatch on a draft. A batch dispatch runs ONLY those jobs (`test` already
+# ran on the push), and a red one turns the `Batch suites (main batch)` commit status red,
 # which opens a CI-watch item naming the commit range; nothing bisects it automatically.
 on:
   pull_request:
@@ -149,30 +149,13 @@ jobs:
       - name: go build
         run: CGO_ENABLED=0 go build -trimpath -o /tmp/beacon-go ./cmd/beacon-go
 
-      # Last, so the build cache holds what the steps above built. Saves only on `main`.
-      - uses: ./.github/actions/go-cache-save
-
-  lint:
-    name: beacon-go golangci-lint
-    runs-on: ubuntu-latest
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: apps/beacon-go/go.mod
-          cache: false
-
-      # setup-go's cache is off: it saves on every ref. Restore-only here, same key.
-      - uses: ./.github/actions/go-cache-restore
-        with:
-          dependency-path: apps/beacon-go/go.sum
-
+      # Folded in from its own job (2026-12-17): test (80-116s) + lint (42-58s) stays far
+      # under the Lint workflow's ~500s p50, so one job replaces two without lengthening
+      # the PR critical path. Runs even if an earlier test step failed, like the old job.
       # Configuration: apps/beacon-go/.golangci.yml (v2 format, feed-go's linter set). Any finding
       # fails the step.
       - name: golangci-lint
+        if: ${{ !cancelled() }}
         # golangci/golangci-lint-action v9.3.0
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
         with:
