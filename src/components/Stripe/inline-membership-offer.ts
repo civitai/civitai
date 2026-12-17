@@ -1,5 +1,6 @@
 import { capitalize } from 'lodash-es';
 import {
+  canSellMemberships,
   getEligibleUpgradePlans,
   pickClosestPlanByPrice,
 } from '~/components/Stripe/memberships.util';
@@ -30,9 +31,7 @@ export function getInlineMembershipOffer({
   >;
   selectedUnitAmount?: number;
 }): InlineMembershipOffer | null {
-  // The same gates as useCanUpgrade.
-  if (features.disablePayments && !features.prepaidMemberships) return null;
-  if (!features.membershipsV2) return null;
+  if (!canSellMemberships(features)) return null;
 
   const eligible = getEligibleUpgradePlans(products, subscription);
   const target = selectedUnitAmount

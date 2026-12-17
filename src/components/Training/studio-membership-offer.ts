@@ -4,7 +4,7 @@ import {
   type InlineMembershipOffer,
 } from '~/components/Stripe/inline-membership-offer';
 import {
-  experiments,
+  unavailableAssignment,
   type ExperimentAssignment,
   type ExperimentAssignments,
 } from '~/shared/constants/experiments.constants';
@@ -51,9 +51,9 @@ export async function studioMembershipOffer({
   let assigned: ExperimentAssignment;
   try {
     // A missing key is deploy skew (the server doesn't list this experiment yet), as in useExperiment.
-    assigned = (await fetchAssignments())[KEY] ?? unavailable();
+    assigned = (await fetchAssignments())[KEY] ?? unavailableAssignment(KEY);
   } catch {
-    assigned = unavailable();
+    assigned = unavailableAssignment(KEY);
   }
   logExperimentExposure(
     {
@@ -67,8 +67,3 @@ export async function studioMembershipOffer({
   );
   return assigned.variant === 'offer' ? offer : null;
 }
-
-const unavailable = (): ExperimentAssignment => ({
-  variant: experiments[KEY].defaultVariant,
-  assignment: 'unavailable',
-});

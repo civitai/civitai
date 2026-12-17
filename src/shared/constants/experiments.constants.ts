@@ -72,6 +72,11 @@ export const EXPERIMENT_PIN_SEGMENT_PREFIX = 'exp-pin-';
 /** Moderator-only preview: `civ-exp=hatTurfFeedCard:badge-popover`. */
 export const EXPERIMENT_OVERRIDE_COOKIE = 'civ-exp';
 
+/** The arm for a viewer whose assignment couldn't be read (deploy skew, a failed fetch). */
+export function unavailableAssignment(key: ExperimentKey): ExperimentAssignment {
+  return { variant: experiments[key].defaultVariant, assignment: 'unavailable' };
+}
+
 export function isExperimentVariant<K extends ExperimentKey>(
   key: K,
   variant: string | null | undefined

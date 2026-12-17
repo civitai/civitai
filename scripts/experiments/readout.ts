@@ -64,8 +64,8 @@ export const READOUT_PLANS: Record<ExperimentKey, ReadoutPlan> = {
     split: [0.5, 0.5],
     readOn: '2026-11-24',
   },
-  // Pre-registered in the item 2 plan: one primary, no secondaries. A training-start guardrail can't
-  // be read here (runs live in the orchestrator), and the offer opens in a new tab, leaving Review.
+  // One primary, no secondaries. A training-start guardrail can't be read here (runs live in the
+  // orchestrator), and the offer opens in a new tab, leaving Review in place.
   trainingCheckoutMembershipOffer: {
     loader: 'membership',
     primary: 'membership30d',
