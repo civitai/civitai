@@ -36,7 +36,7 @@ func TestServeV1ModelsPortedShapesWithoutReplay(t *testing.T) {
 	} {
 		t.Run(c.target+" on", func(t *testing.T) {
 			reg := prometheus.NewRegistry()
-			node := restAnswer(http.StatusOK, v1ListBody, v1PublicCC, v1ListETag)
+			node := restAnswer(v1ListBody, v1PublicCC, v1ListETag)
 			s, trpcNode := v1ParitySrv(t, reg, node)
 			cfg := v1models.Config{BaseURL: "https://s.example"}
 			withV1Switch(&cfg, c.sw)
@@ -58,7 +58,7 @@ func TestServeV1ModelsPortedShapesWithoutReplay(t *testing.T) {
 		})
 		t.Run(c.target+" off", func(t *testing.T) {
 			reg := prometheus.NewRegistry()
-			node := restAnswer(http.StatusOK, v1ListBody, v1PublicCC, v1ListETag)
+			node := restAnswer(v1ListBody, v1PublicCC, v1ListETag)
 			s, _ := v1ParitySrv(t, reg, node)
 			s.V1Models = &V1ModelsDeps{Deps: &v1models.Deps{Config: v1models.Config{BaseURL: "https://s.example"}}}
 			up := s.V1Fallback.(*v1Upstream)

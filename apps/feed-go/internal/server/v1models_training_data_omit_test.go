@@ -157,7 +157,7 @@ func TestServeV1ModelsTrainingDataDriftKeepsTheFallback(t *testing.T) {
 func TestServeParitySkipsTrainingDataOmitted(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, _ := versionServer(t, reg, true, nil)
-	node := restAnswer(http.StatusOK, v1DetailBody, v1PublicCC, v1DetailETag)
+	node := restAnswer(v1DetailBody, v1PublicCC, v1DetailETag)
 	s.Parity = &ServeParity{V1Upstream: node, Queue: make(chan struct{}, 4), Timeout: 2 * time.Second,
 		Rates: map[string]float64{EndpointV1ModelVersions: 1}, Random: func() float64 { return 0 }}
 	r := v1Request("/api/v1/model-versions/42", nil)

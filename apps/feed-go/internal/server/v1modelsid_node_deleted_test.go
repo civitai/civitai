@@ -52,7 +52,7 @@ func TestServeParityNeverReplaysTheModelID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := prometheus.NewRegistry()
-			node := restAnswer(http.StatusOK, v1DetailBody, v1DetailCC, v1DetailETag)
+			node := restAnswer(v1DetailBody, v1DetailCC, v1DetailETag)
 			s, trpcNode := v1ParitySrv(t, reg, node)
 			s.Resolver, _ = v1BearerResolver(t)
 			s.V1BearerAuth = true

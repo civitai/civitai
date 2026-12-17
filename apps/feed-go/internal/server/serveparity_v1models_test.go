@@ -26,11 +26,11 @@ func v1ParitySrv(t *testing.T, reg *prometheus.Registry, v1 http.Handler) (s *Se
 	return s, trpcNode
 }
 
-// restAnswer is the Node app's answer to a model route: status, body, and the response headers the
+// restAnswer is the Node app's 200 answer to a model route: body, and the response headers the
 // public route writes for that body (literals: TestServeV1ModelsOnServesTheList and
 // TestServeV1ModelsOnServesOneModel pin the same values on Go's side).
-func restAnswer(status int, body, cacheControl, etag string) *nodeStub {
-	return &nodeStub{status: status, body: body, respHdr: map[string]string{
+func restAnswer(body, cacheControl, etag string) *nodeStub {
+	return &nodeStub{status: http.StatusOK, body: body, respHdr: map[string]string{
 		"X-Frame-Options":              "DENY",
 		"Vary":                         "Authorization",
 		"Access-Control-Allow-Origin":  "*",

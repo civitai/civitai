@@ -70,7 +70,7 @@ func TestServeParityNeverReplaysModelVersions(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			reg := prometheus.NewRegistry()
-			node := restAnswer(http.StatusOK, v1DetailBody, v1PublicCC, v1DetailETag)
+			node := restAnswer(v1DetailBody, v1PublicCC, v1DetailETag)
 			ans := c.ans
 			s, trpcNode := versionsParitySrv(t, reg, node, &ans)
 			w := httptest.NewRecorder()
@@ -106,7 +106,7 @@ func TestServedKeyAnswerIsNeverReplayed(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			reg := prometheus.NewRegistry()
-			node := restAnswer(http.StatusOK, v1DetailBody, v1PublicCC, v1DetailETag)
+			node := restAnswer(v1DetailBody, v1PublicCC, v1DetailETag)
 			s, _ := versionServer(t, reg, true, nil)
 			s.Resolver, s.V1ModelVersionsServeCredential = r, true
 			s.V1Models = &V1ModelsDeps{Deps: &v1models.Deps{}}

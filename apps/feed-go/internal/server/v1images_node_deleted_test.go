@@ -51,7 +51,7 @@ func TestServeParityNeverReplaysV1Images(t *testing.T) {
 			s.computeV1Fn = nil
 			resolver, _ := bearerResolver(t)
 			s.Resolver, s.V1, s.ServeV1ImagesBearer = resolver, keyedV1Deps(&recordingFeed{}), true
-			node := restAnswer(http.StatusOK, `{"items":[],"metadata":{}}`, "max-age=0, private, no-cache", `"x"`)
+			node := restAnswer(`{"items":[],"metadata":{}}`, "max-age=0, private, no-cache", `"x"`)
 			s.Parity = &ServeParity{Rate: 1, Upstream: nodeAnswering(servedPayload), V1Upstream: node, V1ImagesUpstream: node,
 				Queue: make(chan struct{}, 4), Timeout: 2 * time.Second, Random: func() float64 { return 0 }}
 			w := httptest.NewRecorder()

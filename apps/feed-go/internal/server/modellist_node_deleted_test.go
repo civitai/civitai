@@ -74,7 +74,7 @@ func TestServeParityNeverReplaysTheModelList(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := prometheus.NewRegistry()
-			node := restAnswer(http.StatusOK, v1ListBody, "max-age=0, private, no-cache", v1ListETag)
+			node := restAnswer(v1ListBody, "max-age=0, private, no-cache", v1ListETag)
 			s, trpcNode := v1ParitySrv(t, reg, node)
 			s.Resolver, _ = v1BearerResolver(t)
 			s.V1ModelsServeCredential = true
