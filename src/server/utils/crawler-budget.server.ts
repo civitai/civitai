@@ -3,7 +3,10 @@ import type { IncomingMessage, ServerResponse } from 'http';
 // pure helper with no client state.
 import { checkFixedWindowWith, type FixedWindowCounter } from '@civitai/redis';
 import { FLIPT_FEATURE_FLAGS, isFliptSync } from '~/server/flipt/client';
-import { crawlerBudgetRejectionCounter } from '~/server/prom/crawler-budget.metrics';
+import {
+  crawlerBudgetRejectionCounter,
+  crawlerBudgetStoreErrorCounter,
+} from '~/server/prom/crawler-budget.metrics';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
 import { createCachedFlagGate } from '~/server/utils/cached-flag-gate';
@@ -37,7 +40,8 @@ import {
  * one substring scan of its User-Agent and never reaches this module's cache call.
  *
  * FAILS OPEN: a cache error, a reply that is not a count, an open cache breaker, or a counter
- * slower than `CRAWLER_BUDGET_COUNT_DEADLINE_MS` lets the request through.
+ * slower than `CRAWLER_BUDGET_COUNT_DEADLINE_MS` lets the request through. A cache error or a
+ * non-count reply is counted on `crawler_budget_store_errors_total` (`countingOnly`).
  *
  * The counter is the shared fixed-window helper (`checkFixedWindowWith`, also behind the public REST
  * limiter), not `claimRateLimitAttempt`: that one keys a sliding window per caller, throws a tRPC
@@ -69,21 +73,35 @@ export function crawlerBudgetKey(surface: CrawlerBudgetSurface, family: CrawlerF
   return `${REDIS_KEYS.CRAWLER_BUDGET.BASE}:${surface}:${family}`;
 }
 
+/** Counts a failed store command on `crawler_budget_store_errors_total`, then rethrows it. */
+async function observed<T>(op: 'incrBy' | 'expire' | 'ttl', run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    crawlerBudgetStoreErrorCounter.inc({ op });
+    throw err;
+  }
+}
+
 /**
  * Wraps a counter so a reply that is not a count is a store failure, which the fixed-window helper
- * admits. Without it, a malformed reply compares as over the budget and refuses.
+ * admits. Without it, a malformed reply compares as over the budget and refuses. Every failure
+ * (a thrown command or a non-count reply) is counted on `crawler_budget_store_errors_total` before
+ * it reaches the helper, which swallows it: without that, a broken store admits every crawler while
+ * the rejection counter reads 0, as if none were over its budget.
  */
 function countingOnly(counter: FixedWindowCounter): FixedWindowCounter {
   return {
-    async incrBy(key, by) {
-      const count: unknown = await counter.incrBy(key, by);
-      if (typeof count !== 'number' || !Number.isFinite(count)) {
-        throw new Error('crawler budget: the counter did not answer a count');
-      }
-      return count;
-    },
-    expire: (key, seconds) => counter.expire(key, seconds),
-    ttl: (key) => counter.ttl(key),
+    incrBy: (key, by) =>
+      observed('incrBy', async () => {
+        const count: unknown = await counter.incrBy(key, by);
+        if (typeof count !== 'number' || !Number.isFinite(count)) {
+          throw new Error('crawler budget: the counter did not answer a count');
+        }
+        return count;
+      }),
+    expire: (key, seconds) => observed('expire', () => counter.expire(key, seconds)),
+    ttl: (key) => observed('ttl', () => counter.ttl(key)),
   };
 }
 

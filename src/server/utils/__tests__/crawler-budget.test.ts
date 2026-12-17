@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import type { FixedWindowCounter } from '@civitai/redis';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { crawlerBudgetStoreErrorCounter } from '~/server/prom/crawler-budget.metrics';
 import {
   crawlerBudgetFlagOn,
   crawlerBudgetKey,
@@ -195,21 +196,77 @@ describe('isCrawlerOverBudget', () => {
     ).toBe(false);
   });
 
-  it('fails open within the deadline when the store never answers', async () => {
-    const { counter } = memoryStore();
-    counter.incrBy.mockImplementation(() => new Promise<number>(() => undefined));
-    const started = performance.now();
-    const over = await isCrawlerOverBudget('sogou', 'page', {
-      counter,
-      enabled: ON,
-      budgets: { page: 0, trpc: 0 },
+  describe('store failures are counted (crawler_budget_store_errors_total)', () => {
+    const storeErrors = async (op?: string) =>
+      (await crawlerBudgetStoreErrorCounter.get()).values
+        .filter((v) => op === undefined || v.labels.op === op)
+        .reduce((sum, v) => sum + v.value, 0);
+    const check = (counter: FixedWindowCounter) =>
+      isCrawlerOverBudget('sogou', 'page', { counter, enabled: ON, budgets: OVER_BUDGET });
+    const OVER_BUDGET = { page: 0, trpc: 0 };
+
+    it('an incrBy that throws: admitted, and counted once as op=incrBy', async () => {
+      const { counter } = memoryStore();
+      counter.incrBy.mockRejectedValue(new Error('WRONGTYPE'));
+      const [all, incr] = [await storeErrors(), await storeErrors('incrBy')];
+      expect(await check(counter)).toBe(false);
+      expect((await storeErrors()) - all).toBe(1);
+      expect((await storeErrors('incrBy')) - incr).toBe(1);
     });
-    const waited = performance.now() - started;
-    expect(over).toBe(false);
-    expect(counter.incrBy).toHaveBeenCalledTimes(1);
-    // Released by the 50ms deadline: not before it, and before a deadline ten times as long.
-    expect(waited).toBeGreaterThanOrEqual(45);
-    expect(waited).toBeLessThan(400);
+
+    it('an incrBy that answers no count: admitted, and counted once as op=incrBy', async () => {
+      const { counter } = memoryStore();
+      counter.incrBy.mockResolvedValue('OK' as unknown as number);
+      const [all, incr] = [await storeErrors(), await storeErrors('incrBy')];
+      expect(await check(counter)).toBe(false);
+      expect((await storeErrors()) - all).toBe(1);
+      expect((await storeErrors('incrBy')) - incr).toBe(1);
+    });
+
+    it('a ttl that throws: admitted, and counted once as op=ttl', async () => {
+      const { counter } = memoryStore();
+      // A count past 1 makes the helper read the TTL.
+      counter.incrBy.mockResolvedValue(5);
+      counter.ttl.mockRejectedValue(new Error('WRONGTYPE'));
+      const [all, ttl] = [await storeErrors(), await storeErrors('ttl')];
+      expect(await check(counter)).toBe(false);
+      expect((await storeErrors()) - all).toBe(1);
+      expect((await storeErrors('ttl')) - ttl).toBe(1);
+    });
+
+    it('a healthy store, within and over the budget, counts nothing', async () => {
+      const { counter } = memoryStore();
+      const all = await storeErrors();
+      const page = () =>
+        isCrawlerOverBudget('sogou', 'page', { counter, enabled: ON, budgets: FIXTURE_BUDGETS });
+      expect(await run(5, page)).toEqual([false, false, false, true, true]);
+      expect((await storeErrors()) - all).toBe(0);
+    });
+  });
+
+  describe('when the store never answers', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('fails open at the 50ms deadline: still waiting at 49ms, admitted at 50ms', async () => {
+      const { counter } = memoryStore();
+      counter.incrBy.mockImplementation(() => new Promise<number>(() => undefined));
+      let over: boolean | undefined;
+      void isCrawlerOverBudget('sogou', 'page', {
+        counter,
+        enabled: ON,
+        budgets: { page: 0, trpc: 0 },
+      }).then((v) => {
+        over = v;
+      });
+      // On injected time, so the bound is exact: a shorter deadline settles by 49ms, a longer one
+      // (100ms, 300ms) has not settled at 50ms.
+      await vi.advanceTimersByTimeAsync(49);
+      expect(counter.incrBy).toHaveBeenCalledTimes(1);
+      expect(over).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(over).toBe(false);
+    });
   });
 
   it('kill switch off: never counts', async () => {
