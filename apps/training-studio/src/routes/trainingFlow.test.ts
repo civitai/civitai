@@ -16,6 +16,7 @@ import {
 } from '$lib/data/trainingModels';
 import {
   datasetBatches,
+  withLateUploads,
   imagesInScope,
   newBatch,
   MAX_SAMPLE_PROMPTS,
@@ -781,6 +782,23 @@ describe('matchesTagFilter', () => {
   it("ignores case, so a typed tag finds the tagger's", () => {
     expect(matchesTagFilter(tags, { include: ['Dress'], exclude: [] })).toBe(true);
     expect(matchesTagFilter(tags, { include: [], exclude: ['SMILE'] })).toBe(false);
+  });
+});
+
+describe('withLateUploads', () => {
+  const settled = new Set([1, 2]);
+  it('appends images that finished uploading after the editor opened', () => {
+    const images = [
+      { id: 1, status: 'uploaded' as const },
+      { id: 3, status: 'uploaded' as const },
+      { id: 4, status: 'uploading' as const },
+    ];
+    expect(withLateUploads([1, 2], images, settled)).toEqual([1, 2, 3]);
+  });
+  it('keeps a late upload once it leaves the view, and never adds a settled image', () => {
+    const seq = [1, 3];
+    // 3 was tagged out of "Unlabeled"; 2 was tagged into "Labeled" — neither changes the pass.
+    expect(withLateUploads(seq, [{ id: 2, status: 'uploaded' }], settled)).toBe(seq);
   });
 });
 
