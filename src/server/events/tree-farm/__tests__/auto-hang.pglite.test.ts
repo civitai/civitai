@@ -8,6 +8,7 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { testerFlag } from '~/test-utils/testerFlagFake';
+import { UserFlag } from '~/shared/constants/user-flags.constants';
 
 /**
  * Civchan's tick against the real EventTree migrations and the real hang path. Flipt and Redis are
@@ -774,6 +775,30 @@ describe('the switches', () => {
     fx.members.add(2);
     await expect(assertCanTurnOnAutoHang(1, true, isMember)).rejects.toThrow("can't hang for you");
     await expect(assertCanTurnOnAutoHang(2, true, isMember)).resolves.toBeUndefined();
+  });
+
+  // Product decision: the points flag takes credit, not play; a memorial still stops her.
+  it('lets a points-excluded player turn her on, but not a memorialized one', async () => {
+    await player(1, range(11), { on: false });
+    await player(2, range(11), { on: false });
+    await h.pg.query(`UPDATE "User" SET flags = $1 WHERE id = 1`, [
+      UserFlag.ExcludeFromEventPoints,
+    ]);
+    await h.pg.query(`UPDATE "User" SET flags = $1 WHERE id = 2`, [
+      UserFlag.ExcludeFromEventPoints | UserFlag.Memorialized,
+    ]);
+    await expect(assertCanTurnOnAutoHang(1, true, isMember)).resolves.toBeUndefined();
+    await expect(assertCanTurnOnAutoHang(2, true, isMember)).rejects.toThrow("can't hang for you");
+  });
+
+  it.each([
+    ['banned', `"bannedAt" = now()`],
+    ['deleted', `"deletedAt" = now()`],
+    ['muted', `muted = true`],
+  ])('refuses "on" to a %s player', async (_, set) => {
+    await player(1, range(11), { on: false });
+    await h.pg.exec(`UPDATE "User" SET ${set} WHERE id = 1`);
+    await expect(assertCanTurnOnAutoHang(1, true, isMember)).rejects.toThrow("can't hang for you");
   });
 
   it('keeps per-ornament opt-outs through the master switch going off and on', async () => {
