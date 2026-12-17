@@ -455,10 +455,12 @@ decisions 5 and 6.
   label, which the graph gives its own sliders by version id, needs a `FEW_STEP_BUILDS` entry in
   `src/shared/form-graph/generation/few-step-builds.ts`, written with the graph's version
   constants, to become one. The build opens on its first version.
-- **A sampling mode is a `base_model_sampling_mode` row** `(baseModelId, mode, buildId)`: a LoRA of
-  that mode on the base model's checkpoints samples with the build's band, under the LoRA's own
-  band where its uploader set one. Without a row, the version editor offers no mode for that base
-  model's LoRAs and the server refuses one.
+- **A sampling mode is a `base_model_sampling_mode` row** `(baseModelId, mode, buildId,
+  defaultLoraVersionId?)`: a LoRA of that mode on the base model's checkpoints samples with the
+  build's band, under the LoRA's own band where its uploader set one. `defaultLoraVersionId` is the
+  LoRA version the option starts on when neither the user's last pick nor the checkpoint names one.
+  Without a row, the version editor offers no mode for that base model's LoRAs and the server
+  refuses one.
 - **Until the constants are deleted, a turbo row comes from the constants.** A turbo preset in
   `ecosystemSettings[].defaults.turbo.settings` (`TURBO_PRESETS`, in
   `packages/civitai-shared/src/basemodel.constants.ts`) makes the renderer add a turbo row for the
@@ -469,7 +471,7 @@ decisions 5 and 6.
   band, and a fit row offers the base model's add-ons on the build. A real "<source> Turbo" gets
   that fit row from the constants: the same ecosystem, or a cross-ecosystem rule.
 - **The generator shows the option only on graphs that mount the shared block:**
-  `samplingModeResources` and `samplingModeSlider` (Anima), or `comfyResourceBlock` (MOSS Image,
+  `samplingModeBlock` and `samplingModeSlider` (Anima), or `comfyResourceBlock` (MOSS Image,
   Fibo 2.0), all from `src/shared/form-graph/generation/sampling-mode.ts`. On those graphs the plain
   resource picker hides every sampling mode LoRA. A graph without the block shows no option.
 - 🔴 **A second base model in an ecosystem has no default checkpoint unless `data.ts` declares one,

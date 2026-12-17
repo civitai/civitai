@@ -479,8 +479,8 @@ function resolveGraphParamsFromImageMeta({
       ? (metaRecord.type as string)
       : (metaRecord.process as string | undefined);
 
-  // Meta written since the base model selection names its base model and no ecosystem; the
-  // resources' answer wins, but an image with none keeps the meta's.
+  // Meta written since the base model selection names its base model (and the previous release's
+  // ecosystem key beside it); the resources' answer wins, but an image with none keeps the meta's.
   const selected =
     baseModel ?? (typeof metaRecord.baseModel === 'string' ? metaRecord.baseModel : undefined);
   // If the ecosystem is 'other' or missing, try to infer from the checkpoint resource

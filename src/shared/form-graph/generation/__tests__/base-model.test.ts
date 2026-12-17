@@ -44,7 +44,7 @@ describe('normalizeSelection', () => {
 });
 
 describe('withLegacyEcosystem', () => {
-  // The release before base models reads only `ecosystem`: from stored params and presets, and in
+  // The release before base models reads `ecosystem`: from stored params and presets, and in
   // submits that reach its servers mid-deploy.
   const generating = (['image', 'video', 'audio', 'model3d'] as const).flatMap((t) =>
     getGeneratingBaseModels(t)

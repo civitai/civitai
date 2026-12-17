@@ -28,6 +28,7 @@ import { parseAIRSafe } from '~/shared/utils/air';
 import type { LooseGenerationData } from './form-graph/types';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { isMediaHost } from '~/shared/utils/media-host';
 import { logToAxiom } from '~/server/logging/client';
@@ -356,10 +357,12 @@ function resolveWorkflowFromParams(
 // =============================================================================
 
 /**
- * Infers the ecosystem key when params.baseModel/ecosystem is missing.
+ * Infers the selection when params name none.
  *
  * Priority:
- * 1. params.ecosystem or params.baseModel (legacy) - already present
+ * 1. A base model key in params.baseModel, else params.ecosystem or a legacy params.baseModel.
+ *    Params written since the base model selection carry both, and the ecosystem key is the
+ *    previous release's, which several base models share.
  * 2. params.engine → ENGINE_TO_BASE_MODEL lookup
  * 3. Enriched resources → getBaseModelFromResources (checkpoint baseModel → group)
  */
@@ -367,7 +370,10 @@ export function inferBaseModel(
   params: GeneratedImageStepMetadata['params'],
   enrichedResources: GenerationResource[]
 ): string | undefined {
-  // 1. Direct from params (check both new 'ecosystem' and legacy 'baseModel')
+  const selected = params
+    ? normalizeSelection(params as Record<string, unknown>).baseModel
+    : undefined;
+  if (selected) return selected;
   if ((params as any)?.ecosystem) return (params as any).ecosystem;
   if (params?.baseModel) return params.baseModel;
 

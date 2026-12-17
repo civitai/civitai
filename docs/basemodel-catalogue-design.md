@@ -141,7 +141,9 @@ experimental?, defaultFor?, label? }`** (the three flags default to locked, self
    its uploader changed it) as its own, and keeps it. A mode with no released build
    gets a build base model made for it. A new mode is an enum value (deploy the regenerated client
    before the migration); a new base model for an existing mode is a build. The display label comes
-   from a map in code (`samplingModeNames` in `src/shared/utils/lora-sampling-mode.ts`).
+   from a map in code (`samplingModeNames` in `src/shared/utils/lora-sampling-mode.ts`). A row may
+   name the LoRA version the option starts on (`defaultLoraVersionId`), used where neither the user's last pick nor the checkpoint names one (decided
+   2026-12-15).
 6. **Few-step builds are base models.** Anima Turbo, MOSS Image Turbo, ZImage Turbo and
    Flux.1 S are base models with their own bands. Ernie Turbo, Boogu Turbo, Lens Turbo and MageFlow
    Turbo join them (decided 2026-10-23): today the graphs give those versions their own

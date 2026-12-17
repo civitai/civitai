@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { getSamplingModes, samplingModes } from '@civitai/shared/basemodel2';
 import {
   additionalResources,
+  samplingModeLoraToAdd,
   samplingModeMetaOf,
   type ResourcesSamplingModeMeta,
 } from '~/shared/form-graph/generation/sampling-mode';
@@ -302,5 +303,155 @@ describe('the sliders with a sampling mode LoRA on', () => {
     store.set({ resources: [] });
     expect(slider(store, 'steps')).toMatchObject({ min: 4, max: 60, value: 40 });
     expect(slider(store, 'steps').recommended).toBeUndefined();
+  });
+});
+
+describe('the turbo LoRA switching Turbo on adds', () => {
+  it("starts on the catalogue's default for the base model", () => {
+    expect(samplingModeMeta(mossStore()).turboPick?.id).toBe(
+      getSamplingModes('MOSS Image').find((m) => m.mode === 'turbo')!.defaultLoraVersionId
+    );
+  });
+
+  it("starts on the checkpoint's own turbo LoRA, with its strength, where it names one", () => {
+    const store = storeFor({
+      id: mossImageVersionIds.sft,
+      baseModel: 'MOSS Image',
+      model: { id: 3005406, type: 'Checkpoint' },
+      settings: { turboLora: { id: 9000007, strength: 0.8 } },
+    });
+    expect(samplingModeMeta(store).turboPick).toMatchObject({ id: 9000007, strength: 0.8 });
+  });
+
+  it("falls back to the base model's default, not the checkpoint's own", () => {
+    const store = storeFor({
+      id: mossImageVersionIds.sft,
+      baseModel: 'MOSS Image',
+      model: { id: 3005406, type: 'Checkpoint' },
+      settings: { turboLora: { id: 9000007 } },
+    });
+    expect(samplingModeMeta(store).turboDefault?.id).toBe(
+      getSamplingModes('MOSS Image').find((m) => m.mode === 'turbo')!.defaultLoraVersionId
+    );
+  });
+
+  it('is the last one used, still after Turbo is switched off', () => {
+    const store = mossStore();
+    store.set({ resources: [otherLora, mossTurboLora] });
+    store.set({ resources: [otherLora] });
+    expect(samplingModeMeta(store).active).toBeUndefined();
+    expect(samplingModeMeta(store).turboPick?.id).toBe(mossTurboLora.id);
+  });
+
+  it('counts the remembered pick as the Turbo LoRA before it is hydrated', () => {
+    const store = mossStore();
+    store.set({ resources: [mossTurboLora] });
+    store.set({ resources: [otherLora, { id: mossTurboLora.id, model: { type: 'LORA' } }] });
+    expect(samplingModeMeta(store).active?.id).toBe(mossTurboLora.id);
+    expect(samplingModeMeta(store).withoutSamplingMode.map((r) => r.id)).toEqual([otherLora.id]);
+  });
+
+  it('is not sent', () => {
+    const result = generationHub.parse(
+      {
+        workflow: 'txt2img',
+        prompt: 'x',
+        baseModel: 'MOSS Image',
+        model: {
+          id: mossImageVersionIds.sft,
+          baseModel: 'MOSS Image',
+          model: { type: 'Checkpoint' },
+        },
+        resources: [mossTurboLora],
+        turboLora: mossTurboLora,
+      },
+      EXT
+    );
+    expect(result.success).toBe(true);
+    expect(result.success && (result.data as Record<string, unknown>).turboLora).toBeUndefined();
+  });
+});
+
+describe('samplingModeLoraToAdd', () => {
+  const pick = { id: 1, model: { type: 'LORA' }, strength: 0.7 };
+  const fallback = { id: 2, model: { type: 'LORA' } };
+  const hydrated = (id: number, canGenerate = true) =>
+    ({ id, model: { id: id + 100, type: 'LORA' }, canGenerate, strength: 1 } as never);
+
+  it('adds the pick, at its strength, once hydrated', () => {
+    expect(
+      samplingModeLoraToAdd({
+        pick,
+        hydrated: hydrated(1),
+        loading: false,
+        fallback,
+        fallbackHydrated: undefined,
+      })
+    ).toMatchObject({ status: 'ready', lora: { id: 1, strength: 0.7 } });
+  });
+
+  it("falls back to the default while the pick can't be generated with", () => {
+    expect(
+      samplingModeLoraToAdd({
+        pick,
+        hydrated: hydrated(1, false),
+        loading: false,
+        fallback,
+        fallbackHydrated: hydrated(2),
+      })
+    ).toMatchObject({ status: 'fallback', lora: { id: 2 } });
+  });
+
+  it('has nothing to add when neither can be generated with', () => {
+    expect(
+      samplingModeLoraToAdd({
+        pick,
+        hydrated: hydrated(1, false),
+        loading: false,
+        fallback,
+        fallbackHydrated: hydrated(2, false),
+      }).status
+    ).toBe('unavailable');
+  });
+});
+
+describe('a checkpoint switch with Turbo on', () => {
+  const mossCheckpoint = (id: number, turboLora?: number) => ({
+    id,
+    baseModel: 'MOSS Image',
+    model: { id: id + 1, type: 'Checkpoint' },
+    ...(turboLora != null && { settings: { turboLora: { id: turboLora } } }),
+  });
+
+  it("swaps the old checkpoint's default for the new one's", () => {
+    const store = storeFor(mossCheckpoint(9100001, 9000011));
+    store.set({ resources: [otherLora, { id: 9000011, model: { type: 'LORA' } }] });
+    store.set({ model: mossCheckpoint(9100002, 9000013) });
+    expect(resourceIds(store)).toEqual([otherLora.id, 9000013]);
+  });
+
+  it('keeps a turbo LoRA the user chose', () => {
+    const store = storeFor(mossCheckpoint(9100001, 9000011));
+    store.set({ resources: [mossTurboLora] });
+    store.set({ model: mossCheckpoint(9100002, 9000013) });
+    expect(resourceIds(store)).toEqual([mossTurboLora.id]);
+  });
+});
+
+describe('a remix that brings its own resources with a checkpoint', () => {
+  it('keeps its turbo LoRA', () => {
+    const checkpoint = (id: number, turboLora: number) => ({
+      id,
+      baseModel: 'MOSS Image',
+      model: { id: id + 1, type: 'Checkpoint' },
+      settings: { turboLora: { id: turboLora } },
+    });
+    const store = storeFor(checkpoint(9100001, 9000011));
+    store.set({ resources: [{ id: 9000011, model: { type: 'LORA' } }] });
+    store.set({
+      model: checkpoint(9100002, 9000013),
+      resources: [{ id: 9000011, model: { type: 'LORA' } }],
+    });
+    expect(resourceIds(store)).toEqual([9000011]);
   });
 });

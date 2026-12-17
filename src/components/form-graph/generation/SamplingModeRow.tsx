@@ -1,17 +1,22 @@
-import { Checkbox, SegmentedControl, Stack } from '@mantine/core';
+import { Checkbox, SegmentedControl, Stack, Text } from '@mantine/core';
 import { useState } from 'react';
 import type { SamplingMode } from '@civitai/shared/basemodel2/model';
 import { openResourceSelectModal } from '~/components/Dialog/triggers/resource-select';
+import { useResourceData } from '~/components/generation_v2/inputs/ResourceDataProvider';
 import { ResourceSelectInput } from '~/components/generation_v2/inputs/ResourceSelectInput';
-import type { ResourcesSamplingModeMeta } from '~/shared/form-graph/generation/sampling-mode';
+import {
+  samplingModeLoraToAdd,
+  type ResourcesSamplingModeMeta,
+} from '~/shared/form-graph/generation/sampling-mode';
 import type { ResourceData } from '~/shared/form-graph/generation/defs';
 import type { GenerationResource } from '~/shared/types/generation.types';
 import { samplingModeLoraLabel, samplingModeName } from '~/shared/utils/lora-sampling-mode';
 import { asResourceValue } from '~/shared/utils/resource.utils';
 
 /**
- * Nothing is stored as a default: switching it on opens the picker, and the option is on once a
- * LoRA is chosen.
+ * Switching Turbo on adds the checkpoint's remembered pick, else its default; if that can't be
+ * generated with, the base model's default. With none usable, and for the other modes, it opens
+ * the picker. The option is on once a LoRA is chosen.
  */
 export function SamplingModeRow({
   samplingMode,
@@ -27,6 +32,19 @@ export function SamplingModeRow({
   const loraLabel = samplingModeLoraLabel(mode);
   const options = { ...samplingMode.options, samplingModeOnly: mode };
   const enabled = !!samplingMode.active;
+
+  const pick = mode === 'turbo' ? samplingMode.turboPick : undefined;
+  const { data: hydrated, isLoading } = useResourceData(pick?.id);
+  const fallback = samplingMode.turboDefault;
+  const needsFallback = !!pick && !isLoading && (!hydrated || hydrated.canGenerate === false);
+  const { data: fallbackHydrated } = useResourceData(
+    needsFallback && fallback && fallback.id !== pick?.id ? fallback.id : undefined
+  );
+  const toAdd = pick
+    ? samplingModeLoraToAdd({ pick, hydrated, loading: isLoading, fallback, fallbackHydrated })
+    : undefined;
+  const lora = toAdd && 'lora' in toAdd ? toAdd.lora : undefined;
+
   const choose = () =>
     openResourceSelectModal({
       title: `Choose a ${loraLabel}`,
@@ -34,6 +52,8 @@ export function SamplingModeRow({
       selectSource: 'generation',
       onSelect: (resource) => onChange(asResourceValue(resource) as ResourceData),
     });
+  const switchOn = () => (lora ? onChange(lora) : choose());
+
   return (
     <Stack gap={0} className="overflow-hidden rounded-md border border-gray-3 dark:border-dark-4">
       <Checkbox
@@ -45,8 +65,8 @@ export function SamplingModeRow({
             : 'Fewer steps for faster, cheaper images, at some cost to quality'
         }
         checked={enabled}
-        disabled={!enabled && samplingMode.full}
-        onChange={(e) => (e.currentTarget.checked ? choose() : onChange(undefined))}
+        disabled={!enabled && (samplingMode.full || toAdd?.status === 'loading')}
+        onChange={(e) => (e.currentTarget.checked ? switchOn() : onChange(undefined))}
       />
       {modes.length > 1 && !enabled && (
         <SegmentedControl
@@ -68,6 +88,11 @@ export function SamplingModeRow({
           allowRemove={false}
           allowSwap
         />
+      )}
+      {enabled && toAdd?.status === 'fallback' && samplingMode.active?.id !== pick?.id && (
+        <Text size="xs" c="yellow.6" className="px-3 pb-3">
+          Your {loraLabel} isn&apos;t available right now, so {label} uses the default one.
+        </Text>
       )}
     </Stack>
   );

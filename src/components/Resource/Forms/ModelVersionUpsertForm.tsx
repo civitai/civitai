@@ -23,7 +23,7 @@ import {
   useMantineTheme,
 } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
-import { IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
+import { IconAlertTriangle, IconInfoCircle, IconPlus } from '@tabler/icons-react';
 import { getQueryKey } from '@trpc/react-query';
 import { uniq } from 'lodash-es';
 import { useRouter } from 'next/router';
@@ -37,6 +37,9 @@ import { EarlyAccessLockedRow } from '~/components/CreatorJourney/EarlyAccessLoc
 import { creatorScoreFromSession } from '~/shared/utils/creator-score';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import InputResourceSelectMultiple from '~/components/ImageGeneration/GenerationForm/ResourceSelectMultiple';
+import { ResourceSelect } from '~/components/ImageGeneration/GenerationForm/ResourceSelect';
+import type { GenerationResource } from '~/shared/types/generation.types';
+import { defaultStrength } from '~/shared/utils/resource.utils';
 import { MAX_DONATION_GOAL, MIN_DONATION_GOAL } from '~/shared/constants/donation-goal.constants';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useCreatorProgramRequirements } from '~/components/Buzz/CreatorProgramV2/CreatorProgram.util';
@@ -368,6 +371,25 @@ export function ModelVersionUpsertForm({
     form.setValue('settings.samplingMode', mode, { shouldDirty: true, shouldValidate: true });
   // The turbo block a save keeps for the previous release fills its empty bands from this.
   const turboPreset = samplingModes.find((m) => m.mode === 'turbo')?.sampling ?? undefined;
+  const showTurboLoraPicker =
+    isCheckpointVersion && getSamplingModes(baseModel).some((m) => m.mode === 'turbo');
+  // The form keeps the id and strength; the card needs the resource, picked here or fetched for a stored id.
+  const turboLoraSetting = form.watch('settings.generation.turboLora');
+  const turboLoraId = turboLoraSetting?.id;
+  const [pickedTurboLora, setPickedTurboLora] = useState<GenerationResource | null>(null);
+  const { data: storedTurboLora } = trpc.generation.getResourceDataByIds.useQuery(
+    { ids: [turboLoraId ?? 0] },
+    { enabled: showTurboLoraPicker && !!turboLoraId && pickedTurboLora?.id !== turboLoraId }
+  );
+  const turboLoraResource = !turboLoraId
+    ? null
+    : pickedTurboLora?.id === turboLoraId
+    ? pickedTurboLora
+    : storedTurboLora?.find((r) => r.id === turboLoraId) ?? null;
+  const turboLora = turboLoraResource && {
+    ...turboLoraResource,
+    strength: turboLoraSetting?.strength ?? undefined,
+  };
   const { isDirty } = form.formState;
   const paidAccessConfig = form.watch('paidAccessConfig');
   // The three generation grants the terms model supports. Seeded from the stored config so an existing
@@ -698,7 +720,10 @@ export function ModelVersionUpsertForm({
   }: Schema) => {
     const schemaResult = querySchema.safeParse(router.query);
     const settings = writeSamplingModeSettings(
-      scopeRecommendedSettings(data.settings, { samplingModeSection: showSamplingModeSection }),
+      scopeRecommendedSettings(data.settings, {
+        samplingModeSection: showSamplingModeSection,
+        turboLoraPicker: showTurboLoraPicker,
+      }),
       turboPreset
     );
     const decision = decideModelVersionSubmit(
@@ -1239,10 +1264,75 @@ export function ModelVersionUpsertForm({
                   />
                 </Group>
               </Stack>
-              {(showClipSkip || showStrengthInput || showRecommendedResources) && (
+              {(showClipSkip ||
+                showStrengthInput ||
+                showRecommendedResources ||
+                showTurboLoraPicker) && (
                 <Stack gap={4}>
                   <Divider label="Recommended Settings" />
                   <Group gap="xs" className="*:grow">
+                    {showTurboLoraPicker && (
+                      <Stack gap="xs" w="100%">
+                        <ResourceSelect
+                          buttonLabel={
+                            <Stack gap={2} align="center" py="xs">
+                              <Group gap={6}>
+                                <IconPlus size={18} />
+                                <Text fw={600}>Default turbo LoRA</Text>
+                              </Group>
+                              <Text size="xs" c="dimmed" ta="center" fw={400}>
+                                What the generator&apos;s Turbo picker starts on with this
+                                checkpoint. Leave empty to use the base model&apos;s default, where
+                                it has one.
+                              </Text>
+                            </Stack>
+                          }
+                          buttonProps={{
+                            variant: 'default',
+                            h: 'auto',
+                            leftSection: null,
+                            className: 'border-2 border-dashed',
+                            styles: {
+                              root: { borderColor: 'var(--mantine-color-default-border)' },
+                              label: { whiteSpace: 'normal' },
+                            },
+                          }}
+                          value={turboLora}
+                          onChange={(resource) => {
+                            setPickedTurboLora(resource);
+                            // The card hands back its slider value; at the LoRA's default, store none.
+                            const strength =
+                              resource &&
+                              resource.id === turboLoraId &&
+                              'strength' in resource &&
+                              typeof resource.strength === 'number' &&
+                              resource.strength !== defaultStrength(resource)
+                                ? resource.strength
+                                : undefined;
+                            form.setValue(
+                              'settings.generation.turboLora',
+                              resource ? { id: resource.id, strength } : null,
+                              { shouldDirty: true }
+                            );
+                          }}
+                          selectSource="modelVersion"
+                          options={{
+                            resources: TURBO_VARIANT_MODEL_TYPES.map((type) => ({
+                              type,
+                              baseModels: [baseModel],
+                            })),
+                            samplingModeOnly: 'turbo',
+                          }}
+                        />
+                        {turboLora && (turboLora.isPrivate || !turboLora.canGenerate) && (
+                          <Text size="xs" c="yellow.6">
+                            This LoRA is not published or not generatable right now. Until it is,
+                            the generator uses the base model&apos;s default where it has one, and
+                            your pick is kept.
+                          </Text>
+                        )}
+                      </Stack>
+                    )}
                     {showClipSkip && (
                       <InputNumber
                         name="clipSkip"

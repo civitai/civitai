@@ -9,12 +9,15 @@ type Settings = ModelVersionUpsertInput['settings'];
  */
 export function scopeRecommendedSettings(
   settings: Settings,
-  rendered: { samplingModeSection: boolean }
+  rendered: { samplingModeSection: boolean; turboLoraPicker: boolean }
 ): Settings {
   if (!settings) return settings;
   const samplingMode = rendered.samplingModeSection ? settings.samplingMode : undefined;
   return {
     ...settings,
+    generation: rendered.turboLoraPicker
+      ? { turboLora: settings.generation?.turboLora }
+      : undefined,
     samplingMode,
     sampling: samplingMode ? settings.sampling : undefined,
     turbo: undefined,

@@ -11,10 +11,11 @@ describe('scopeRecommendedSettings', () => {
   it('drops a sampling mode the editor no longer renders, with its sampling', () => {
     const scoped = scopeRecommendedSettings(
       { strength: 1, samplingMode: 'turbo', sampling },
-      { samplingModeSection: false }
+      { samplingModeSection: false, turboLoraPicker: false }
     );
     expect(scoped).toEqual({
       strength: 1,
+      generation: undefined,
       samplingMode: undefined,
       sampling: undefined,
       turbo: undefined,
@@ -25,7 +26,7 @@ describe('scopeRecommendedSettings', () => {
   it('keeps a sampling mode the editor rendered, with its sampling, and no loaded turbo block', () => {
     const scoped = scopeRecommendedSettings(
       { samplingMode: 'turbo', sampling, turbo: sampling },
-      { samplingModeSection: true }
+      { samplingModeSection: true, turboLoraPicker: false }
     );
     expect(scoped).toMatchObject({ samplingMode: 'turbo', sampling });
     expect(scoped?.turbo).toBeUndefined();
@@ -36,21 +37,33 @@ describe('scopeRecommendedSettings', () => {
   it('drops a band left over from a sampling mode that was switched off', () => {
     const scoped = scopeRecommendedSettings(
       { samplingMode: null, sampling },
-      { samplingModeSection: true }
+      { samplingModeSection: true, turboLoraPicker: false }
     );
     expect(scoped?.sampling).toBeUndefined();
   });
 
-  // Saves replace the whole settings JSON, and a rollback's generator reads this key.
-  it("keeps a checkpoint's stored Turbo LoRA through the form schema and the scope", () => {
+  // Saves replace the whole settings JSON, and the generator's Turbo starts on this key.
+  it("keeps a checkpoint's Turbo LoRA through the form schema where the editor shows its picker", () => {
     const generation = { turboLora: { id: 7, strength: 0.8 } };
     const parsed = recommendedSettingsSchema.parse({ strength: 1, generation });
-    expect(scopeRecommendedSettings(parsed, { samplingModeSection: false })?.generation).toEqual(
-      generation
-    );
+    expect(
+      scopeRecommendedSettings(parsed, { samplingModeSection: false, turboLoraPicker: true })
+        ?.generation
+    ).toEqual(generation);
+  });
+
+  // A checkpoint moved to a base model with no turbo mode keeps its old pick in the form.
+  it("drops a Turbo LoRA the editor didn't show", () => {
+    const settings = { generation: { turboLora: { id: 7 } } };
+    expect(
+      scopeRecommendedSettings(settings, { samplingModeSection: false, turboLoraPicker: false })
+        ?.generation
+    ).toBeUndefined();
   });
 
   it('passes an absent settings object through', () => {
-    expect(scopeRecommendedSettings(null, { samplingModeSection: true })).toBeNull();
+    expect(
+      scopeRecommendedSettings(null, { samplingModeSection: true, turboLoraPicker: false })
+    ).toBeNull();
   });
 });

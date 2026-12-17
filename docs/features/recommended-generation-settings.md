@@ -13,20 +13,23 @@
 >   beside it until the release settles.
 > - The generator offers one sampling mode option on the graphs that mount it (Anima base, Fibo 2.0 and
 >   MOSS Image today), wherever the checkpoint's base model offers a sampling mode: named by the
->   mode, with a mode choice where there are several. **No default LoRA**: switching it on opens
->   the picker, and it is on once a LoRA is chosen. On those graphs Additional Resources' picker offers no
+>   mode, with a mode choice where there are several. Switching Turbo on adds the last turbo LoRA
+>   used with the checkpoint, else the checkpoint's `settings.generation.turboLora`, else the
+>   catalogue's default for its base model; with none, and for the other modes, it opens the
+>   picker, and it is on once a LoRA is chosen. On those graphs Additional Resources' picker offers no
 >   sampling mode LoRA (one brought in by a remix stays). Once step 4 relabels the few-step builds,
 >   one such as Anima Turbo has neither the option nor the LoRAs to pick; until then the Anima Turbo
->   checkpoint is labelled Anima and offers the Turbo option. This release's generator ignores the checkpoint's
->   `settings.generation.turboLora`. A save keeps it only while it names a Turbo LoRA that loads on
->   the checkpoint by the fit rows, and otherwise clears it; resource data still serves it, for a
->   rollback. The MOSS graph's default LoRA is removed.
+>   checkpoint is labelled Anima and offers the Turbo option. A save keeps the checkpoint's
+>   `settings.generation.turboLora` only while it names a Turbo LoRA that loads on the checkpoint by
+>   the fit rows, and otherwise clears it; the checkpoint editor sets it where the base model has a
+>   turbo mode. A mode row's default LoRA is on its catalogue row. The last pick is kept per
+>   checkpoint, and a checkpoint switch swaps only the old checkpoint's default LoRA.
 > - With a sampling mode LoRA on, the sliders keep their range, widened where the mode's band
 >   (its build's band: Anima Turbo's, MOSS Image Turbo's, Fibo 2.0 Turbo's) reaches past it, and recommend the LoRA's own band or else the mode's. The ecosystem turbo presets no
 >   longer apply.
 >
 > The rest of this page records the turbo design as it shipped; its code references (`turbo.ts`,
-> `TurboRow`, the `turboLora` form field, `excludeTurbo`/`turboOnly`, `withExistingTurboLora`,
+> `TurboRow`, `excludeTurbo`/`turboOnly`, `withExistingTurboLora`,
 > `recommendedGenerationSettingsSchema`) no longer exist. Current code:
 > `src/shared/form-graph/generation/sampling-mode.ts`, `SamplingModeRow.tsx`, and the picker's
 > `samplingMode`/`excludeSamplingModes` filter.

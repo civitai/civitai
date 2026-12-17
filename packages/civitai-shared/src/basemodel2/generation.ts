@@ -146,16 +146,23 @@ export function getGeneratingBaseModels(outputType: OutputType): string[] {
 
 /**
  * The sampling modes a checkpoint of this base model can take, each with the band the generation
- * then uses: its build's, which a LoRA's own band overrides.
+ * then uses (its build's, which a LoRA's own band overrides) and the LoRA it starts on, if any.
  */
 export function getSamplingModes(
   checkpointKey: string
-): { mode: SamplingMode; sampling: Sampling }[] {
+): { mode: SamplingMode; sampling: Sampling; defaultLoraVersionId?: number }[] {
   const c = getBaseModel(checkpointKey);
   if (!c) return [];
   return data.baseModelSamplingMode.flatMap((m) => {
     const sampling =
       m.baseModelId === c.id && data.baseModel.find((b) => b.id === m.buildId)?.settings.sampling;
-    return sampling ? [{ mode: m.mode, sampling }] : [];
+    if (!sampling) return [];
+    return [
+      {
+        mode: m.mode,
+        sampling,
+        ...(m.defaultLoraVersionId != null && { defaultLoraVersionId: m.defaultLoraVersionId }),
+      },
+    ];
   });
 }

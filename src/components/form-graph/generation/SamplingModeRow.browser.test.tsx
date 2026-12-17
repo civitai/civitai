@@ -9,6 +9,9 @@ import { useDialogStore } from '~/components/Dialog/dialogStore';
 import { SamplingModeRow } from '~/components/form-graph/generation/SamplingModeRow';
 import { ResourceDataProvider } from '~/components/generation_v2/inputs/ResourceDataProvider';
 
+const render = (ui: React.ReactElement) =>
+  renderWithProviders(<ResourceDataProvider>{ui}</ResourceDataProvider>);
+
 type Mode = ResourcesSamplingModeMeta['modes'][number]['mode'];
 const lora = { id: 9000003, baseModel: 'MOSS Image', model: { id: 1, type: 'LORA' } };
 
@@ -33,7 +36,7 @@ beforeEach(() => useDialogStore.setState({ dialogs: [], closing: [] }));
 describe('SamplingModeRow', () => {
   test('switching it on opens the picker pinned to the mode, and a pick turns it on', async () => {
     const onChange = vi.fn();
-    renderWithProviders(<SamplingModeRow samplingMode={meta()} onChange={onChange} />);
+    render(<SamplingModeRow samplingMode={meta()} onChange={onChange} />);
     await userEvent.click(page.getByRole('checkbox', { name: 'Turbo' }));
     expect(onChange).not.toHaveBeenCalled();
     expect(openedWith()).toMatchObject({
@@ -47,10 +50,8 @@ describe('SamplingModeRow', () => {
   test('switching it off removes the LoRA', async () => {
     const onChange = vi.fn();
     const active = lora as unknown as ResourceData;
-    renderWithProviders(
-      <ResourceDataProvider>
-        <SamplingModeRow samplingMode={meta({ active, activeMode: 'turbo' })} onChange={onChange} />
-      </ResourceDataProvider>
+    render(
+      <SamplingModeRow samplingMode={meta({ active, activeMode: 'turbo' })} onChange={onChange} />
     );
     await expect.element(page.getByRole('checkbox', { name: 'Turbo' })).toBeChecked();
     await userEvent.click(page.getByRole('checkbox', { name: 'Turbo' }));
@@ -59,14 +60,12 @@ describe('SamplingModeRow', () => {
   });
 
   test('cannot be switched on with every resource slot taken', async () => {
-    renderWithProviders(<SamplingModeRow samplingMode={meta({ full: true })} onChange={vi.fn()} />);
+    render(<SamplingModeRow samplingMode={meta({ full: true })} onChange={vi.fn()} />);
     await expect.element(page.getByRole('checkbox', { name: 'Turbo' })).toBeDisabled();
   });
 
   test('with several modes, the picker opens pinned to the mode chosen', async () => {
-    renderWithProviders(
-      <SamplingModeRow samplingMode={meta({}, ['turbo', 'lightning'])} onChange={vi.fn()} />
-    );
+    render(<SamplingModeRow samplingMode={meta({}, ['turbo', 'lightning'])} onChange={vi.fn()} />);
     await userEvent.click(page.getByText('Lightning', { exact: true }));
     await userEvent.click(page.getByRole('checkbox', { name: 'Sampling mode' }));
     expect(openedWith()).toMatchObject({

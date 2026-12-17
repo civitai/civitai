@@ -226,22 +226,27 @@ export type TargetValues = {
 };
 
 /** Base model options by surface; a key already saved but no longer listed stays, to be removed. */
+export function baseModelTargetOptions(attachedKeys: string[]) {
+  const groups = getBaseModelSelectData()
+    .map((g) => ({ ...g, items: g.items.filter((i) => !UNGATEABLE_BASE_MODELS.has(i.value)) }))
+    .filter((g) => g.items.length);
+  const listed = new Set(groups.flatMap((g) => g.items.map((i) => i.value)));
+  const unlisted = attachedKeys.filter((key) => !listed.has(key));
+  return unlisted.length
+    ? [
+        ...groups,
+        { group: 'Not listed', items: unlisted.map((value) => ({ value, label: value })) },
+      ]
+    : groups;
+}
+
 function useBaseModelOptions(attachedKeys: string[]) {
   const fingerprint = attachedKeys.join(',');
-  return useMemo(() => {
-    const groups = getBaseModelSelectData()
-      .map((g) => ({ ...g, items: g.items.filter((i) => !UNGATEABLE_BASE_MODELS.has(i.value)) }))
-      .filter((g) => g.items.length);
-    const listed = new Set(groups.flatMap((g) => g.items.map((i) => i.value)));
-    const unlisted = attachedKeys.filter((key) => !listed.has(key));
-    return unlisted.length
-      ? [
-          ...groups,
-          { group: 'Not listed', items: unlisted.map((value) => ({ value, label: value })) },
-        ]
-      : groups;
+  return useMemo(
+    () => baseModelTargetOptions(attachedKeys),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- attachedKeys is rebuilt each render; compare by value
-  }, [fingerprint]);
+    [fingerprint]
+  );
 }
 
 export function TargetInputs({

@@ -183,9 +183,15 @@ export type SamplingMode = (typeof samplingModes)[number];
 /**
  * A sampling mode a base model offers: a LoRA of that mode on one of its checkpoints samples with
  * the build's band (Anima's turbo, with Anima Turbo's). A base model with no row offers no mode.
- * The primary key is (baseModelId, mode).
+ * The primary key is (baseModelId, mode). `defaultLoraVersionId` is the LoRA version the option
+ * starts on where neither the user's last pick nor the checkpoint names one.
  */
-export type BaseModelSamplingModeRow = { baseModelId: number; mode: SamplingMode; buildId: number };
+export type BaseModelSamplingModeRow = {
+  baseModelId: number;
+  mode: SamplingMode;
+  buildId: number;
+  defaultLoraVersionId?: number | null;
+};
 
 /** A picker entry; it starts on its default base model's default checkpoint. */
 export type SurfaceRow = {

@@ -62,12 +62,12 @@ Several PRs, not one release:
       - Once the rollout is done, run both preset migrations' `UPDATE`s again (not their
         `ALTER`s): they fill `surface` and `baseModel` on presets the previous release created in
         between.
-   3. **After the cutover** (decided 2026-12-03; by then a rollback of this release is off the
-      table), drop the stored checkpoint default turbo LoRA, which nothing reads any more:
-
-      ```sql
-      UPDATE "ModelVersion" SET settings = settings - 'generation' WHERE settings ? 'generation';
-      ```
+      - Release feed-go (`pnpm run release:feed-go`), whose resource select reads
+        `filterSamplingMode`. Until it is live, every sampling mode picker search falls back from
+        feed-go to Node.
+   3. **Not dropped** (was: drop the checkpoint default turbo LoRA after the cutover, decided
+      2026-12-03): `settings.generation.turboLora` is Turbo's default again (2026-12-15), so it
+      stays.
 
    4. **After the cutover:** the cleanup PR. It stops writing the turbo block, and
       deletes `readSamplingModeSettings`, `writeSamplingModeSettings`, the old-block branch of
@@ -177,34 +177,39 @@ mode (decided 2026-11-06).
   LoRAs of that mode the fit rows say load on it, labelled with the mode. A Lightning LoRA filed
   under SDXL 1.0 is offered on Pony through Pony's own Lightning row. On Anima and MOSS that is
   the existing Turbo toggle.
-- The LoRA pick is required while an option is on. **No default is stored**: this release's generator ignores
-  the checkpoint setting `settings.generation.turboLora` (its server still serves it for the
-  previous release), and the family default LoRA in `moss-image.graph.ts` is removed.
+- The LoRA pick is required while an option is on. Switching Turbo on adds the last turbo LoRA
+  used with the checkpoint (the form's `turboLora` field, kept per checkpoint under the previous
+  release's key), else the checkpoint's own `settings.generation.turboLora`, else the mode row's
+  `defaultLoraVersionId`. With none of them, and for the other modes, it
+  opens the picker.
 - Sampling with a sampling mode LoRA applied is the mode's band (`getSamplingModes`) under the
   LoRA's own override
   (`samplingModeSlider`). This replaces the ecosystem turbo presets and the clamp in
   `turbo.ts`.
 
-**Built (2026-11-06)**, decided with Briant:
+**Built (2026-11-06):**
 
 - **One option, on the graphs that mount the sampling mode block (Anima, MOSS Image, Fibo 2.0),
   wherever the checkpoint's base model offers a sampling mode.** A new build for another base model
   also needs its graph to mount the block. It is named by the mode where there is one ("Turbo"),
   and called "Sampling mode" with a mode choice where there are several. Anima base gains it. The MOSS toggle is the same option.
-- **Switching it on opens the picker**, pinned to the mode and to the base models the fit rows
-  load on the checkpoint. It is on once a LoRA is chosen; cancelling leaves it off.
+- **Switching it on adds the remembered or default LoRA (above)**, or else opens the picker,
+  pinned to the mode and to the base models the fit rows load on the checkpoint. It is on once a
+  LoRA is chosen; cancelling leaves it off.
 - **Bands stay advisory.** With a sampling mode LoRA on, the slider keeps the graph's range,
   widened (never narrowed) to take in the mode's band, so Anima base reaches Anima Turbo's
   steps below 8. It recommends the LoRA's own band, clamped to that range since it is
   uploader-supplied, or else the mode's band from the catalogue.
 - `src/shared/form-graph/generation/sampling-mode.ts` replaces `turbo.ts`, and `SamplingModeRow`
-  replaces `TurboRow`. The sampling mode LoRA lives only in `resources`, so the `turboLora` form
-  field and its checkpoint-switch swap are gone.
-- **This release's generator ignores the checkpoint's `settings.generation.turboLora`.** Saves
+  replaces `TurboRow`. The sampling mode LoRA lives in `resources`; the `turboLora` field
+  remembers the turbo pick per checkpoint, and a checkpoint switch swaps the old checkpoint's
+  default LoRA for the new one's (any other stays).
+- **The generator reads the checkpoint's `settings.generation.turboLora`** as Turbo's default. Saves
   keep it if the checkpoint's base model offers the turbo mode and it is a Turbo LoRA that loads
   on the checkpoint by the fit rows (the previous release
   checked the ecosystem and refused the save; this one drops the key instead), and resource data
-  still serves it, so the previous release's MOSS Turbo toggle still starts on it. Release step 3 drops the key.
+  still serves it. The checkpoint editor offers it where the base model has a turbo mode (removed
+  2026-11-10, restored 2026-12-15).
 - **The generator now loads the catalogue in the browser.** It measured 16.8 KB gzipped (2026-11-06), alongside
   `basemodel.constants` until that file is deleted.
 
@@ -547,9 +552,11 @@ server).
   rules and generator messages with no `baseModels` (saved before them, or a skill rule on an ecosystem) and for the self-hosted list a server of the previous release
   sends (`selfHostedDisabledBaseModelsOf`), and `presetSurfaceOf` for every preset row
   (its `ecosystem` first), and the preset service's `rootOf` (`getRootEcosystem`) for settings-only
-  preset visibility. The one place they are written is `withLegacyEcosystem`, for the previous
-  release, which reads only `ecosystem`: it adds the base model's key to submits, price checks,
-  stored params and preset values. Drop it with the cleanup PR.
+  preset visibility. They are also written, for the previous release, whose submit graph, presets
+  and never-rated video check read only `ecosystem`: by `withLegacyEcosystem` (submits, price
+  checks, stored params and preset values) and by `legacyEcosystemsOf` (the preset row's
+  `ecosystem` column, gate rules' and generator messages' `ecosystems` copies, the config's
+  `selfHostedDisabledEcosystems`, the licence accept). Drop them with the cleanup PR.
 - Gate rules target base models (`GateRule.baseModels`; decided 2026-11-10, base models rather
   than surfaces, so a rule on one Flux.2 Klein build leaves the others open). An older rule's
   `ecosystems` are read as every base model of each, so no rewrite is needed; the moderator
@@ -746,7 +753,7 @@ Done when all of these hold, and the catalogue's data rules (`rules.test.ts`) pa
 1. `packages/civitai-shared/src/basemodel.constants.ts` and its shim
    `src/shared/constants/basemodel.constants.ts` are deleted, with `basemodel2.test.ts`, and
    `basemodel2/` is renamed `basemodel/`.
-2. `git grep -nE "UNGATEABLE_BASE_MODELS|FEW_STEP_BUILDS|withLegacyEcosystem|settings\.turbo|turboLora|getEcosystemTurboSettings|versions\.turbo|baseModelLicenses|baseLicenses|civitaiLicenseAgreements|getEcosystemByAirSegment|ecosystemGroups"`
+2. `git grep -nE "UNGATEABLE_BASE_MODELS|FEW_STEP_BUILDS|withLegacyEcosystem|legacyEcosystemsOf|settings\.turbo|getEcosystemTurboSettings|versions\.turbo|baseModelLicenses|baseLicenses|civitaiLicenseAgreements|getEcosystemByAirSegment|ecosystemGroups"`
    over `src apps packages .claude/skills` finds nothing.
 3. The step 1 and 4 SQL has run: on prod no `ModelVersion.settings` has a `turbo` key. Step 5's
    migration has run, and no `GenerationPreset` has a null `surface`.

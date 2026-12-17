@@ -6,7 +6,11 @@ import {
   type SamplingMode,
 } from '@civitai/shared/basemodel2';
 import { TURBO_VARIANT_MODEL_TYPES } from '~/shared/constants/generation.constants';
+import type { GenerationResource } from '~/shared/types/generation.types';
+import { asResourceValue, defaultStrength } from '~/shared/utils/resource.utils';
 import {
+  resourceInputSchema,
+  resourceSchema,
   resourcesDef,
   sliderDef,
   type ResourceData,
@@ -14,7 +18,7 @@ import {
   type ResourcesMeta,
   withLegacyTurbo,
 } from './defs';
-import { modelIdOf, perModelSlider } from './shared';
+import { modelIdOf, perModelScope, perModelSlider } from './shared';
 
 export type SamplingModeOption = ReturnType<typeof getSamplingModes>[number];
 
@@ -33,18 +37,22 @@ export function samplingModesFor(baseModel: string, model: unknown): SamplingMod
 export const samplingModeOf = (resource: unknown): SamplingMode | undefined =>
   (withLegacyTurbo(resource) as ResourceData | null | undefined)?.samplingMode;
 
-const isSamplingModeOf = (modes: readonly SamplingMode[]) => (resource: unknown) => {
-  const mode = samplingModeOf(resource);
-  return !!mode && modes.includes(mode);
-};
+/** A LoRA of one of these modes, or the remembered turbo pick, which may not be hydrated yet. */
+const isSamplingModeOf =
+  (modes: readonly SamplingMode[], pickId?: number) => (resource: unknown) => {
+    const mode = samplingModeOf(resource);
+    if (mode) return modes.includes(mode);
+    return pickId != null && (resource as ResourceData | undefined)?.id === pickId;
+  };
 
 /** The last to arrive wins: a sampling mode LoRA brought in by any route replaces the one before it. */
 function activeSamplingMode(
   resources: readonly unknown[] | undefined,
-  modes: readonly SamplingMode[]
+  modes: readonly SamplingMode[],
+  pickId?: number
 ): ResourceData | undefined {
   if (!resources) return undefined;
-  const isModeLora = isSamplingModeOf(modes);
+  const isModeLora = isSamplingModeOf(modes, pickId);
   for (let i = resources.length - 1; i >= 0; i--) {
     if (isModeLora(resources[i])) return resources[i] as ResourceData;
   }
@@ -68,6 +76,10 @@ export interface ResourcesSamplingModeMeta {
   withoutSamplingMode: ResourceData[];
   /** The picker for the LoRA, before it is pinned to a mode. */
   options: ResourcesMeta['options'];
+  /** What switching Turbo on adds: the last pick for this checkpoint, else its default. */
+  turboPick: ResourceData | undefined;
+  /** What it adds instead when the pick can't be generated with: the base model's default. */
+  turboDefault: ResourceData | undefined;
 }
 
 /** The resources meta's sampling mode part; undefined where the checkpoint takes none. */
@@ -96,10 +108,13 @@ function samplingModeResourcesDef(opts: {
   model: unknown;
   limit: number;
   modes: SamplingModeOption[];
+  turboLora: ResourceData | undefined;
 }) {
-  const { baseModel, model, limit, modes } = opts;
+  const { baseModel, model, limit, modes, turboLora } = opts;
   const modeKeys = modes.map((m) => m.mode);
-  const isModeLora = isSamplingModeOf(modeKeys);
+  const pickId = turboLora?.id;
+  const isModeLora = isSamplingModeOf(modeKeys, pickId);
+  const turboDefault = catalogueTurboLora(baseModel, model);
   const loraOptions = samplingModeLoraOptions(baseModel, model);
   const def = withoutSamplingModeLoras({ baseModel, limit });
   return {
@@ -107,7 +122,7 @@ function samplingModeResourcesDef(opts: {
     meta: (value: ResourceData[] | undefined) => {
       const resources = value ?? [];
       const base = def.meta(resources);
-      const active = activeSamplingMode(resources, modeKeys);
+      const active = activeSamplingMode(resources, modeKeys, pickId);
       return {
         ...base,
         samplingMode: {
@@ -121,6 +136,10 @@ function samplingModeResourcesDef(opts: {
             resources: loraOptions,
             excludeIds: active ? [active.id] : [],
           },
+          turboPick: modeKeys.includes('turbo')
+            ? turboLora ?? defaultTurboLora(baseModel, model)
+            : undefined,
+          turboDefault: modeKeys.includes('turbo') ? turboDefault : undefined,
         } satisfies ResourcesSamplingModeMeta,
       };
     },
@@ -128,7 +147,7 @@ function samplingModeResourcesDef(opts: {
     correct: (value: ResourceData[]) => {
       const corrected = def.correct(value);
       const resources = corrected ? (corrected.value as ResourceData[]) : value;
-      const active = activeSamplingMode(resources, modeKeys);
+      const active = activeSamplingMode(resources, modeKeys, pickId);
       if (!active || resources.filter(isModeLora).length < 2) return corrected;
       return {
         value: resources.filter((r) => r === active || !isModeLora(r)),
@@ -161,12 +180,130 @@ function withoutSamplingModeLoras(opts: { baseModel: string; limit: number }) {
   };
 }
 
-export const samplingModeResources = ({ _ext }: { _ext: ResourceBlockNeeds }) => {
+const samplingModeResources = ({
+  _ext,
+  turboLora,
+}: {
+  _ext: ResourceBlockNeeds;
+  turboLora?: ResourceData;
+}) => {
   const base = { baseModel: _ext.baseModel, limit: _ext.limits.maxResources };
   const modes = samplingModesFor(_ext.baseModel, _ext.model);
-  if (modes.length) return samplingModeResourcesDef({ ...base, model: _ext.model, modes });
+  if (modes.length)
+    return samplingModeResourcesDef({ ...base, model: _ext.model, modes, turboLora });
   return withoutSamplingModeLoras(base);
 };
+
+/** A LoRA by id, before it is hydrated; a strength left unset defers to the LoRA's own default. */
+const loraValue = (id: number, strength?: number): ResourceData => ({
+  id,
+  model: { type: 'LORA' },
+  ...(strength != null ? { strength } : {}),
+});
+
+function catalogueTurboLora(baseModel: string, model: unknown): ResourceData | undefined {
+  const id = samplingModesFor(baseModel, model).find(
+    (m) => m.mode === 'turbo'
+  )?.defaultLoraVersionId;
+  return id != null ? loraValue(id) : undefined;
+}
+
+/** The checkpoint's own turbo LoRA (its version settings), else the catalogue's. */
+function defaultTurboLora(baseModel: string, model: unknown): ResourceData | undefined {
+  const own = (
+    model as { settings?: { turboLora?: { id: number; strength?: number } } } | undefined
+  )?.settings?.turboLora;
+  return own ? loraValue(own.id, own.strength) : catalogueTurboLora(baseModel, model);
+}
+
+/**
+ * The last turbo LoRA used with this checkpoint, so switching Turbo on adds it again. Kept under the
+ * previous release's `turboLora` key and scope, so a pick survives the deploy and a rollback. Never
+ * sent: the request carries the LoRA in `resources`.
+ */
+const turboLoraDef = ({ _ext }: { _ext: ResourceBlockNeeds }) =>
+  samplingModesFor(_ext.baseModel, _ext.model).some((m) => m.mode === 'turbo')
+    ? {
+        input: resourceInputSchema.optional(),
+        output: resourceSchema.optional(),
+        default: defaultTurboLora(_ext.baseModel, _ext.model),
+        toOutput: () => undefined,
+        scope: perModelScope({ model: _ext.model }),
+      }
+    : null;
+
+type TurboState = {
+  baseModel?: string;
+  model?: unknown;
+  turboLora?: ResourceData;
+  resources?: unknown;
+};
+
+/**
+ * `resources` and the remembered turbo pick, which follows whichever turbo LoRA arrives in it. A
+ * checkpoint switch swaps the active turbo LoRA only when it is the old checkpoint's default (a Base
+ * build's distill is wrong on an SFT one); any other stays, and a patch that brings its own
+ * resources (a remix) wins.
+ */
+export const samplingModeBlock = defineGraph<ResourceBlockNeeds>()
+  .field('turboLora', turboLoraDef)
+  .field('resources', samplingModeResources)
+  .effect({
+    resources: (value: unknown, { next }: { next: TurboState }) => {
+      if (!Array.isArray(value)) return;
+      const active = activeSamplingMode(value, ['turbo'], next.turboLora?.id);
+      return active && active.id !== next.turboLora?.id ? { turboLora: active } : undefined;
+    },
+    model: (
+      model: unknown,
+      {
+        patch,
+        state,
+        next,
+      }: { patch: Readonly<Record<string, unknown>>; state: TurboState; next: TurboState }
+    ) => {
+      const resources = next.resources;
+      if ('resources' in patch || !Array.isArray(resources)) return;
+      const old = state.turboLora;
+      const oldDefault = defaultTurboLora(state.baseModel ?? '', state.model);
+      if (!old || old.id !== oldDefault?.id) return;
+      const active = activeSamplingMode(resources, ['turbo'], old.id);
+      if (!active || active.id !== old.id) return;
+      const fresh = defaultTurboLora(next.baseModel ?? '', model);
+      if (!fresh || fresh.id === active.id) return;
+      const rest = resources.filter((r) => r !== active);
+      const present = rest.some((r) => (r as ResourceData).id === fresh.id);
+      return { resources: present ? rest : [...rest, fresh] };
+    },
+  });
+
+export type SamplingModeLoraToAdd =
+  | { status: 'loading' }
+  | { status: 'ready' | 'fallback'; lora: ResourceData }
+  | { status: 'unavailable' };
+
+/** What switching the option on adds: the pick once hydrated, else the base model's default when the pick can't be generated with. */
+export function samplingModeLoraToAdd(args: {
+  pick: ResourceData;
+  hydrated: GenerationResource | undefined;
+  loading: boolean;
+  fallback: ResourceData | undefined;
+  fallbackHydrated: GenerationResource | undefined;
+}): SamplingModeLoraToAdd {
+  const { pick, hydrated, loading, fallback, fallbackHydrated } = args;
+  if (loading) return { status: 'loading' };
+  if (hydrated && hydrated.canGenerate !== false)
+    return { status: 'ready', lora: asResourceValue(hydrated, pick.strength) as ResourceData };
+  if (!fallback || fallback.id === pick.id) return { status: 'unavailable' };
+  if (!fallbackHydrated || fallbackHydrated.canGenerate === false) return { status: 'unavailable' };
+  return {
+    status: 'fallback',
+    lora: {
+      ...(asResourceValue(fallbackHydrated) as ResourceData),
+      strength: defaultStrength(fallbackHydrated),
+    },
+  };
+}
 
 type SamplingModeSliderCtx = {
   _ext: { baseModel: string; model?: unknown };
@@ -211,7 +348,7 @@ export function comfyResourceBlock(opts: { cfgScale?: SliderOpts; steps?: Slider
   const slider = (sliderOpts: SliderOpts | undefined, key: SamplingKey) =>
     sliderOpts ? samplingModeSlider(sliderOpts, key) : () => null;
   return defineGraph<ResourceBlockNeeds>()
-    .field('resources', samplingModeResources)
+    .use(samplingModeBlock)
     .field('cfgScale', slider(opts.cfgScale, 'cfgScale'))
     .field('steps', slider(opts.steps, 'steps'));
 }

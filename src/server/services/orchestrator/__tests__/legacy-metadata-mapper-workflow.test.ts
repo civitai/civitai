@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveWorkflow } from '../legacy-metadata-mapper';
+import { inferBaseModel, resolveWorkflow } from '../legacy-metadata-mapper';
 
 // Stored metadata names a base model, or an older ecosystem key; either picks the same workflow.
 describe('the workflow stored metadata resolves to', () => {
@@ -20,5 +20,19 @@ describe('the workflow stored metadata resolves to', () => {
     expect(resolveWorkflow(undefined, { process: 'txt2img' } as never, 'WanVideo-25-T2V', 0)).toBe(
       'txt2vid'
     );
+  });
+});
+
+// Params written since the base model selection carry the previous release's ecosystem key too, and
+// several base models share one: the base model must win, or an SDXL Lightning remix lands on SDXL 1.0.
+describe('the selection stored metadata resolves to', () => {
+  it('is the base model, not the ecosystem key written beside it', () => {
+    expect(inferBaseModel({ baseModel: 'SDXL Lightning', ecosystem: 'SDXL' } as never, [])).toBe(
+      'SDXL Lightning'
+    );
+  });
+
+  it('is the ecosystem key where the legacy baseModel field holds no base model', () => {
+    expect(inferBaseModel({ baseModel: 'SDXL', ecosystem: 'Pony' } as never, [])).toBe('Pony');
   });
 });

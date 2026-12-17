@@ -427,6 +427,22 @@ describe('generateFromGraph — reply + persistence (mutants G and H)', () => {
     ]);
   });
 
+  // The release before base models reads `ecosystem` from stored params: without it, a rollback
+  // holds never-rated videos and can remix onto the wrong family.
+  it('🔴 stores the base model with the ecosystem key the previous release reads', async () => {
+    submitWorkflow.mockClear();
+    const { ecosystem: _sent, ...rest } = input(QWEN_DEFAULT);
+    await generateFromGraph({
+      input: { ...rest, baseModel: 'Qwen' },
+      externalCtx: ctx(),
+      ...common,
+    } as never);
+
+    const body = submitWorkflow.mock.calls[0][0].body as Record<string, unknown>;
+    const params = (body.metadata as { params: Record<string, unknown> }).params;
+    expect(params).toMatchObject({ baseModel: 'Qwen', ecosystem: 'Qwen' });
+  });
+
   it('🔴 the persisted record survives the orchestrator round-trip into the formatted reply', async () => {
     // The end-to-end property that actually matters: submit -> persisted on the
     // workflow -> echoed back -> SURFACED by the formatter's allowlist. A poll

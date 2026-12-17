@@ -7458,8 +7458,13 @@ export const data: Tables = {
 
   baseModelSamplingMode: [
     { baseModelId: BM.Anima, mode: 'turbo', buildId: BM.AnimaTurbo },
-    { baseModelId: BM.Fibo2, mode: 'turbo', buildId: BM.Fibo2Turbo },
-    { baseModelId: BM.MossImage, mode: 'turbo', buildId: BM.MossImageTurbo },
+    { baseModelId: BM.Fibo2, mode: 'turbo', buildId: BM.Fibo2Turbo, defaultLoraVersionId: 3469218 },
+    {
+      baseModelId: BM.MossImage,
+      mode: 'turbo',
+      buildId: BM.MossImageTurbo,
+      defaultLoraVersionId: 3411385,
+    },
   ],
 
   surface: [

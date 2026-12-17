@@ -32,6 +32,15 @@ const declared = new Map(
     r.support === 'generation' ? [[writtenKey.get(r.baseModelId)!, r.settings] as const] : []
   )
 );
+// The constants carry no default LoRA, so each is read back from data.ts by base model key and
+// mode; a render would otherwise erase them.
+const declaredModeLoras = new Map(
+  written.baseModelSamplingMode.flatMap((m) =>
+    m.defaultLoraVersionId != null
+      ? [[`${writtenKey.get(m.baseModelId)}|${m.mode}`, m.defaultLoraVersionId] as const]
+      : []
+  )
+);
 const t = tablesFromConstants(
   [
     ...Object.values(trainingModelInfo).map((v) => ({
@@ -200,11 +209,17 @@ ${fitBlock}
 
   baseModelSamplingMode: [
 ${rows(
-  t.baseModelSamplingMode.map((m) => ({
-    baseModelId: B(m.baseModelId),
-    mode: m.mode,
-    buildId: B(m.buildId),
-  }))
+  t.baseModelSamplingMode.map((m) => {
+    const defaultLora = declaredModeLoras.get(
+      `${t.baseModel.find((b) => b.id === m.baseModelId)?.key}|${m.mode}`
+    );
+    return {
+      baseModelId: B(m.baseModelId),
+      mode: m.mode,
+      buildId: B(m.buildId),
+      ...(defaultLora != null && { defaultLoraVersionId: defaultLora }),
+    };
+  })
 )}
   ],
 

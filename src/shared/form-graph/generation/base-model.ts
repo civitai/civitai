@@ -22,7 +22,7 @@ export function normalizeSelection<R extends Record<string, unknown>>(
 
 /**
  * `values` with the ecosystem key of their base model beside it, for the release before base
- * models, which reads only `ecosystem`: on submits and price checks that reach one of its servers
+ * models, which reads `ecosystem`: on submits and price checks that reach one of its servers
  * mid-deploy, and on stored params and presets it reads after a rollback. `normalizeSelection`
  * drops it again.
  */
