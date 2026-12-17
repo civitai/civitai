@@ -8,7 +8,6 @@ import type { ResourceData } from '~/shared/form-graph/generation/defs';
 import { isRawAirResource } from '~/shared/utils/air';
 import type { GenerationResourceValue } from '~/shared/types/generation.types';
 
-/** The generation form's persisted record. */
 export const GENERATION_FORM_STORAGE_KEY = 'form-graph:generation';
 
 /**
@@ -18,24 +17,33 @@ export const GENERATION_FORM_STORAGE_KEY = 'form-graph:generation';
  */
 export function getAllSurfaceVersionIdsForPrefetch(): number[] {
   const ids = new Set(allDefaultVersionIds);
+  const record = readGenerationFormRecord();
   for (const { key } of getSurfaces()) {
-    const lastUsedId = getLastUsedCheckpointIdFor(key);
+    const lastUsedId = getLastUsedCheckpointIdFor(key, record);
     if (lastUsedId) ids.add(lastUsedId);
   }
   return [...ids];
 }
 
-/** The model version last used on a surface, from the form's record; undefined if none. */
-export function getLastUsedCheckpointIdFor(surface: string): number | undefined {
-  if (typeof localStorage === 'undefined') return undefined;
+/** The form's persisted record, parsed; empty where there is none. Pass it to each lookup in a loop. */
+export function readGenerationFormRecord(): Record<string, unknown> {
+  if (typeof localStorage === 'undefined') return {};
   try {
     const record = JSON.parse(localStorage.getItem(GENERATION_FORM_STORAGE_KEY) ?? '{}');
-    const model = record?.[scopedAddress('model', surface)];
-    const id = typeof model === 'number' ? model : model?.id;
-    return typeof id === 'number' ? id : undefined;
+    return record && typeof record === 'object' ? record : {};
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+/** The model version last used on a surface, from the form's record; undefined if none. */
+export function getLastUsedCheckpointIdFor(
+  surface: string,
+  record: Record<string, unknown> = readGenerationFormRecord()
+): number | undefined {
+  const model = record[scopedAddress('model', surface)] as number | { id?: unknown } | undefined;
+  const id = typeof model === 'number' ? model : model?.id;
+  return typeof id === 'number' ? id : undefined;
 }
 
 /** Convert a GenerationResourceValue to the form-graph ResourceData.

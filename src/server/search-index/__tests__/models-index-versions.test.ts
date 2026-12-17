@@ -73,7 +73,7 @@ describe('models search document versions carry the disclosure, never the raw fl
 });
 
 // The picker's Turbo and mode filters read these, so a LoRA saved under an older settings shape
-// must index the same as one saved today.
+// must index the same as one saved with `samplingMode`.
 describe('models search document versions carry the sampling mode from every settings shape', () => {
   const band = { steps: { min: 4, max: 8, default: 6 }, cfgScale: { min: 1, max: 2, default: 1 } };
   it.each([

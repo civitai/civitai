@@ -24,7 +24,6 @@ export function getSelectableBaseModels(isModerator?: boolean): BaseModelRow[] {
   return data.baseModel.filter((b) => isModerator || !b.hidden);
 }
 
-/** Whether a base model is disabled. */
 export function isBaseModelDisabled(key: string | null | undefined): boolean {
   return !!getBaseModel(key)?.disabled;
 }

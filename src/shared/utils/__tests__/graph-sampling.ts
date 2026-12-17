@@ -20,7 +20,7 @@ const EXT = {
 } as unknown as GenerationCtx;
 
 /**
- * The steps and CFG sliders the generator shows today for a checkpoint of this base model, or
+ * The steps and CFG sliders the generator shows for a checkpoint of this base model, or
  * null where it shows neither (or offers no workflow to show them in, as Ideogram 4.0). Undefined
  * where the base model does not generate. A version id reads a version filed under it instead of
  * the default (a few-step build's).

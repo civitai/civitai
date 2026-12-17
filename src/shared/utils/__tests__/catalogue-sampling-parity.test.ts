@@ -40,7 +40,7 @@ describe('sampling follows the generator', () => {
     }
   });
 
-  it("each few-step build carries the sliders its versions get today, not its source's", () => {
+  it("each few-step build carries the sliders its versions get, not its source's", () => {
     for (const build of FEW_STEP_BUILDS) {
       const row = data.baseModel.find((b) => b.key === build.name)!;
       for (const versionId of build.versionIds)

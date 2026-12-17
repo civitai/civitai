@@ -390,11 +390,8 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
     //
     // Set the workflow FIRST and read the field's own meta, rather than asking
     // `getImagesLimit` for an (base model, workflow) pair we cannot name: append crosses
-    // output types ("send to Image-to-Video"), and the current base model does not belong to
-    // the target workflow. That pin resolves to a different base model, so the probe fails
-    // closed and returns no cap at all — measured undefined for every cross-output target,
-    // which left the newest image to be trimmed after all. The store answers exactly,
-    // because by then it has resolved the target and corrected its base model.
+    // output types. The store answers exactly, because by then it has resolved the target
+    // and corrected its base model.
     store.set({ workflow: targetWorkflow });
     const cap = (store.getField('images')?.meta as { max?: number } | undefined)?.max;
     const mergedImages =
@@ -464,10 +461,8 @@ export function applyGenerationData(store: GenerationStore, data: GenerationData
           },
           onConfirm: (selected) => {
             if (!selected) return;
-            // Step 1: switch workflow+base model so the store restores
-            // that branch's remembered resources from its buckets.
+            // The switch restores that branch's remembered resources; incoming merge on top.
             store.set({ ...params, baseModel: selected, workflow: resolvedWorkflow });
-            // Step 2: merge incoming on top of the restored resources.
             const restoredResources = (state().resources ?? []) as ResourceData[];
             const filtered = filterCompatibleResources(selected, restoredResources, incomingIds);
             store.set({

@@ -354,18 +354,12 @@ export function MetadataExtractionFooter() {
 }
 
 /**
- * Detects whether the SELECTED base model is shown-but-disabled for the current
- * user, merging every gate source — the self-hosted toggle and the rules model
- * — into one resolution (the picker already filtered out hidden ones, so a
- * selected value is at worst `disabled`/`memberOnly`). Returns the blocked
- * base model (or undefined) plus its state + optional rule message. Consumed
- * by `GenerationLayout`, which renders `SelfHostedBlockedAlert` in the same slot
- * as `MembershipUpsell` and hides the form controls while blocked.
+ * The selected base model's footer-taking gate, from the self-hosted toggle and the rules. The
+ * picker already filtered out hidden ones, so a selected value is at worst disabled or memberOnly.
  */
 export function useSelfHostedBlock() {
   const { selfHostedMode, selfHostedDisabledBaseModels, gateRules } = useGenerationConfig();
-  // Subscribe to only `baseModel` — not the whole form — so prompt/seed/etc.
-  // edits don't needlessly re-render this.
+  // Subscribe to baseModel only: the whole form re-renders on every keystroke.
   const selected = useGenerationFormValue<string>('baseModel');
   if (!selected) return { blockedBaseModel: undefined, state: undefined, message: undefined };
 
@@ -392,14 +386,6 @@ export function useSelfHostedBlock() {
   };
 }
 
-/**
- * Footer-spanning alert shown when the selected base model can't be generated
- * (self-hosted toggle or a gate rule). Styled like `MembershipUpsell`
- * (edge-to-edge, bigger title, filled CTA). `memberOnly` → membership upsell
- * with a "Become a member" button; `disabled` → temporarily unavailable. A
- * rule's `message` overrides only the body copy, layered on the same
- * badge/title/CTA. Renders null when not blocked.
- */
 export function SelfHostedBlockedAlert() {
   const { blockedBaseModel, state, message } = useSelfHostedBlock();
   const serverDomains = useServerDomains();

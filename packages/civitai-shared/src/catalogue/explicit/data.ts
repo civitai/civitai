@@ -6,11 +6,11 @@
  * packages/civitai-shared/src/__tests__/basemodel2.test.ts checks it answers what the constants
  * answer.
  *
- * Base models of one of today's ecosystems have full fit rows both ways; each cross-ecosystem
- * rule is a row from every label of its source to every label of its target. Rows noted "via
- * the root fallback today" come from rules aimed at a parent ecosystem, which today also reach
- * its children. A row nothing can read (a disabled base model, a type the source does not
- * generate, a target that does not generate) is left out.
+ * Base models of one ecosystem have full fit rows both ways; each cross-ecosystem rule is a row
+ * from every label of its source to every label of its target. Rows noted "via the root
+ * fallback" come from rules aimed at a parent ecosystem, which also reach its children. A row
+ * nothing can read (a disabled base model, a type the source does not generate, a target that
+ * does not generate) is left out.
  *
  * The few-step builds the constants do not have are new base models, not parity: the source's
  * add-ons work on them with some loss; nothing is offered back. A real "<source> Turbo" base model

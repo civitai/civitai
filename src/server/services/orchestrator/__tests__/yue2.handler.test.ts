@@ -241,9 +241,8 @@ describe('YuE2 visibility', () => {
     );
   });
 
-  // Gate rules are the ONLY mechanism that hides a surface now that the
-  // feature-flag gate is gone, and this is the only absolute assertion that the
-  // fold runs at all — deleting it otherwise breaks no test.
+  // Gate rules are the only mechanism that hides a surface; this is the only absolute assertion
+  // that the fold runs at all, since deleting it otherwise breaks no test.
   it('hides a surface a gate rule targets, and leaves its siblings alone', () => {
     const gateRules = [
       {

@@ -4,8 +4,8 @@ import * as old from '../basemodel.constants';
 import * as next from '../basemodel2';
 
 // Each function in basemodel2/ against the export it replaces, for every base model
-// today's constants know. Base models the catalogue adds (the few-step builds) have no old
-// answer, so the comparisons run over today's records.
+// the constants know. Base models the catalogue adds (the few-step builds) have no old
+// answer, so the comparisons run over the constants' records.
 const records = old.baseModelRecords;
 const types = [...new Set(old.ecosystemSupport.flatMap((s) => s.modelTypes))] as ModelType[];
 const known = new Set(records.map((b) => b.name));
@@ -127,7 +127,7 @@ describe('support', () => {
     }
   });
 
-  // Over base models that generate: today's list also carries locks of ecosystems that do not
+  // Over base models that generate: the constants' list also carries locks of ecosystems that do not
   // (Mochi, the original Wan Video ones), which nothing can act on.
   it('locked base models', () => {
     const mismatches = records
@@ -148,7 +148,7 @@ describe('support', () => {
     expect(mismatches).toEqual([]);
   });
 
-  // Except that a disabled base model takes no bids; today's rule never looked.
+  // Except that a disabled base model takes no bids; the constants' rule never looked.
   it('auctionable base models', () => {
     for (const b of records.filter((r) => r.disabled)) expect(next.canAuction(b.name)).toBe(false);
     const mismatches = records
@@ -193,7 +193,7 @@ describe('compatibility', () => {
     for (const c of checkpoints)
       for (const a of records)
         for (const type of types) {
-          // What the generator acts on today: the add-on must generate the type, then the
+          // What the generator acts on: the add-on must generate the type, then the
           // ecosystems' support decides.
           const today = old.isBaseModelGenerationSupported(a.name, type)
             ? old.getGenerationSupport(c.ecosystemId, a.ecosystemId, type)
@@ -289,7 +289,7 @@ describe('surfaces', () => {
 
 describe('add-on options and defaults', () => {
   // Except that an add-on whose own base model does not generate its type is not offered:
-  // today's resource options list AuraFlow LoRAs on Pony V7, which generation then refuses
+  // the constants' resource options list AuraFlow LoRAs on Pony V7, which generation then refuses
   // (`isBaseModelGenerationSupported`), as the picker's own list already does.
   it('the add-on base models a checkpoint offers, per type', () => {
     const mismatches: string[] = [];
@@ -342,9 +342,9 @@ describe('add-on options and defaults', () => {
   });
 
   // Anima and Fibo 2.0 differ by decision: their turbo LoRAs sample as their Turbo checkpoint does,
-  // not as today's turbo preset (design doc, decision 5). A Turbo build offers no mode, though it
-  // shares its ecosystem's preset today.
-  it('the turbo sampling mode samples as today’s turbo preset, or as the Turbo build where decided', () => {
+  // not as the turbo preset (design doc, decision 5). A Turbo build offers no mode, though it
+  // shares its ecosystem's preset in the constants.
+  it('the turbo sampling mode samples as the turbo preset, or as the Turbo build where decided', () => {
     for (const b of records) {
       const today = old.getEcosystemTurboSettings(b.ecosystemId);
       const derived = next.getSamplingModes(b.name).find((m) => m.mode === 'turbo');

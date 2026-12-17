@@ -29,14 +29,14 @@ const EXT = {
   gateRules: [],
 } as unknown as GenerationCtx;
 const generating = data.baseModel.filter((b) => catalogue.isSupported(b.id, 'generation'));
-// Today's base models answer through their ecosystem; the new ones have none to compare with.
+// The constants' base models answer through their ecosystem; new ones have none to compare with.
 const today = generating.flatMap((b) => {
   const record = baseModelRecords.find((r) => r.name === b.key);
   const ecosystem = record && ecosystems.find((e) => e.id === record.ecosystemId);
   return ecosystem ? [{ key: b.key, ecosystem }] : [];
 });
 const workflowIds = workflowConfigsArray.map((w) => w.key);
-// Today a group override shows these workflows on an ecosystem its own lists leave out (Wan);
+// A group override shows these workflows on an ecosystem its own lists leave out (Wan);
 // the base model lists carry them instead.
 const overridden = (workflowId: string, ecosystemId: number) =>
   workflowGroups.some((g) =>
@@ -53,7 +53,7 @@ describe('workflow availability follows the base model', () => {
     expect(today.length).toBeGreaterThan(0);
   });
 
-  it('a base model offers the workflows its ecosystem offers today', () => {
+  it('a base model offers the workflows its ecosystem offers in the constants', () => {
     const mismatches = today.flatMap(({ key, ecosystem }) =>
       workflowIds
         .filter((w) => isWorkflowAvailableFor(w, key) !== availableToday(w, ecosystem.id))

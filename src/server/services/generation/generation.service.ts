@@ -1014,8 +1014,12 @@ export function __resetGenerationConfigLastKnownForTests() {
   gateRulesRead.reset();
 }
 
+/** A rolled-back release reads only `ecosystems`, so a rule saved with base models carries both. */
+const withRollbackEcosystems = <T extends { baseModels?: string[]; ecosystems: string[] }>(r: T): T =>
+  r.baseModels?.length ? { ...r, ecosystems: legacyEcosystemsOf(r.baseModels) } : r;
+
 export async function saveGateRule(rule: GateRule): Promise<GateRule> {
-  const parsed = gateRuleSchema.parse(rule);
+  const parsed = withRollbackEcosystems(gateRuleSchema.parse(rule));
   await gateRuleStore.save(parsed);
   return parsed;
 }
@@ -1032,7 +1036,7 @@ export async function getGeneratorMessages(): Promise<GeneratorMessage[]> {
 }
 
 export async function saveGeneratorMessage(message: GeneratorMessage) {
-  const parsed = generatorMessageSchema.parse(message);
+  const parsed = withRollbackEcosystems(generatorMessageSchema.parse(message));
   const record = { ...parsed, createdAt: parsed.createdAt ?? Date.now() };
   await generatorMessageStore.save(record);
   return record;

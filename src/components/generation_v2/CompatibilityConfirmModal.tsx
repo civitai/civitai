@@ -22,7 +22,10 @@ import {
 import { baseModelForSurface } from '~/store/surface-base-model.store';
 import { ResourceItemContent } from '~/components/generation_v2/inputs/ResourceItemContent';
 import { ResidencyBatchProvider } from '~/components/ResourceLoad/ResourceResidency';
-import { getLastUsedCheckpointIdFor } from '~/components/Generation/form-helpers';
+import {
+  getLastUsedCheckpointIdFor,
+  readGenerationFormRecord,
+} from '~/components/Generation/form-helpers';
 import { useResourceDataStore } from '~/store/resource-data.store';
 
 // =============================================================================
@@ -31,14 +34,10 @@ import { useResourceDataStore } from '~/store/resource-data.store';
 
 export type PendingChange = {
   value: string;
-  /** Workflow option ID (e.g., 'img2vid#0' for aliases) */
   optionId: string;
   currentBaseModel: string;
-  /** Surfaces offering the selected workflow */
   compatibleSurfaces: string[];
-  /** Pre-selected base model (from last-used or default) */
   defaultBaseModel: string;
-  /** Whether the current base model is incompatible with the selected workflow */
   incompatible?: boolean;
 };
 
@@ -92,8 +91,9 @@ function CompatibilityConfirmModalContent({
   // Version ID to show per surface: the last-used one once loaded, else the default
   const versionIdByKey = useMemo(() => {
     const map = new Map<string, number>();
+    const record = readGenerationFormRecord();
     for (const option of options) {
-      const lastUsedId = getLastUsedCheckpointIdFor(option.key);
+      const lastUsedId = getLastUsedCheckpointIdFor(option.key, record);
       const defaultId = getGenerationSettings(option.baseModel)?.defaultVersionId;
       if (lastUsedId && storeResources.has(lastUsedId)) map.set(option.key, lastUsedId);
       else if (defaultId) map.set(option.key, defaultId);
@@ -103,7 +103,7 @@ function CompatibilityConfirmModalContent({
 
   const [selectedKey, setSelectedKey] = useState(() => options[0]?.key ?? '');
 
-  // Use optionId for alias-aware lookup like "First/Last Frame"
+  // Look up by optionId, so aliases like "First/Last Frame" resolve.
   const workflowLabel =
     workflowOptionById.get(pendingChange.optionId)?.label ?? pendingChange.value;
   const currentLabel =

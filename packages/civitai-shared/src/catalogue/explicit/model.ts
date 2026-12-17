@@ -1,23 +1,8 @@
 /**
- * The catalogue with every answer written out: no ecosystem, no group, no pool.
- *
- * A base model's add-ons work on itself. Every other pair is a `fit` row: add-ons of one
- * type made for one base model, used on another, at a level. A row is the whole answer for
- * its pair, direction and type; nothing spreads from one row to another base model.
- *
- * - `base_model`: the label every version carries, by its key, with its AIR segment, media
- *   types and settings (sampling bands among them).
- * - `base_model_sampling_mode`: a sampling mode (turbo, lightning, …) a base model offers, and its
- *   few-step build: a LoRA of that mode switches the base model's checkpoints to the build's band.
- * - `base_model_support`: one row per base model and support type (generation, training,
- *   auction): whether it is on, for which add-on types, and settings of that type's own. A
- *   generation row's settings hold the default checkpoint, whether it is locked, API-only and
- *   experimental, and the output types the generator opens on it; a training row's, the AIR
- *   segments its LoRAs carry where they differ.
- * - `fit`: one direction of compatibility between two base models, for one add-on type.
- * - `surface`: navigation. The key is the per-user settings bucket; a base model names the
- *   entry it is listed in.
- * - `version`: the existing ModelVersion, joined by its `baseModel` string, the base model's key.
+ * The catalogue with every answer written out: no ecosystem, no group, no pool. A base model's
+ * add-ons work on itself; every other pair is a `fit` row, the whole answer for its pair, direction
+ * and type, and nothing spreads from one row to another. `version` joins ModelVersion by its
+ * `baseModel` string, the base model's key.
  */
 import * as z from 'zod';
 import type { ModelType } from '@civitai/db-schema/enums';
@@ -139,7 +124,7 @@ export type BaseModelRow = {
    * arms branch on it. Goes when they branch on surfaces (step 9 of the integration plan).
    */
   legacyEcosystemKey?: string;
-  /** Display text; nothing reads it yet (see docs/basemodel-descriptions.md). */
+  /** Display text, for the descriptions in docs/basemodel-descriptions.md. */
   description?: string;
   settings: BaseModelSettings;
   /** Where mature content is refused for it; absent where it is refused nowhere. */

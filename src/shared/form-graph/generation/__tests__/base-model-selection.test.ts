@@ -101,6 +101,7 @@ describe('gate rules through the base model field', () => {
     const hidden = [{ ...rule([], 'hidden'), baseModels: ['SDXL 1.0'] }];
     const store = generationHub.createStore({ ext: { ...EXT, gateRules: hidden } });
     store.set({ workflow: 'txt2img', baseModel: 'SDXL 1.0' });
+    expect(state(store)).toMatchObject({ baseModel: 'SDXL 0.9', surface: 'SDXL' });
     expect((store.getSnapshot().state as { model?: { id: number } }).model?.id).toBeDefined();
   });
 
@@ -155,8 +156,7 @@ describe('the derived surface', () => {
   it('falls to a usable base model when the one written names none', () => {
     const store = generationHub.createStore({ ext: EXT });
     store.set({ workflow: 'txt2img', baseModel: 'Not A Base Model' });
-    expect(state(store).surface).toBeTruthy();
-    expect(state(store).baseModel).not.toBe('Not A Base Model');
+    expect(state(store)).toMatchObject({ baseModel: 'SD 1.5', surface: 'SD1' });
   });
 });
 

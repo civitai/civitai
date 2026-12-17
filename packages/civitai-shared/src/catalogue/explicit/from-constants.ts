@@ -50,8 +50,8 @@ const settingsOf = (s: {
   ...(s.clipSkip && { clipSkip: true }),
   ...(s.seoName && { seoName: s.seoName }),
 });
-// 3D models claim "image" today but output 3D models; Other is an unknown architecture, for
-// which today's resolver answers no media type.
+// 3D models claim "image" in the constants but output 3D models; Other is an unknown
+// architecture and has no media type.
 const mediaTypesToday = (b: {
   name: string;
   type: MediaType | MediaType[];
@@ -65,12 +65,7 @@ const mediaTypesToday = (b: {
     ? [...b.type]
     : [b.type];
 
-/**
- * Default checkpoints are declared on each generation row of data.ts and kept as written, as is
- * `defaultFor`, except that a base model alone in its ecosystem always takes the constants'
- * default. A base model data.ts lacks takes its ecosystem's default when it is that ecosystem's
- * first base model.
- */
+/** A base model alone in its ecosystem always takes the constants' default; others keep data.ts's. */
 function defaultVersionToday(
   baseModelId: number,
   key: string,
@@ -266,7 +261,7 @@ export function tablesFromConstants(
       for (const b of labelsOf(r.targetEcosystemId))
         add(a, b, typesOf(r.modelTypes), r.support, null);
 
-  // A rule aimed at a root ecosystem also reaches that root's children today.
+  // A rule aimed at a root ecosystem also reaches that root's children.
   for (const child of ecosystems.filter((e) => e.parentEcosystemId)) {
     const root = getRootEcosystem(child.id);
     if (root.id === child.id) continue;
@@ -474,8 +469,8 @@ export function tablesFromConstants(
 
 /**
  * Every ecosystem group, then every ecosystem in no group as its own entry. The key is the
- * generator's per-user settings bucket (the group's id, else the ecosystem's key); each of
- * today's buckets keeps a surface.
+ * generator's per-user settings bucket (the group's id, else the ecosystem's key); each existing
+ * bucket keeps a surface.
  */
 function surfacesFromConstants(
   surface: { id: number; key: string; name: string }[]

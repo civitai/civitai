@@ -1,5 +1,8 @@
 # Catalogue integration plan
 
+**Status:** in progress. The generator steps are in PR #11378 (open, not released); the cutover
+(step 6) and the move to Postgres (step 8) follow.
+
 > 2026-10-22, updated 2026-12-04. How the explicit catalogue in
 > `packages/civitai-shared/src/catalogue/explicit/` (tables and readers in `model.ts`, rows in
 > `data.ts`, parity pinned by `packages/civitai-shared/src/__tests__/basemodel2.test.ts` and the app-side

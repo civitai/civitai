@@ -25,7 +25,7 @@ const types = [...new Set(ecosystemSupport.flatMap((s) => s.modelTypes))] as Mod
 const byName = (name: string) => data.baseModel.find((b) => b.key === name)!;
 
 describe('media types and settings buckets', () => {
-  // Grok generates both; the item's own type decides, which today's first-entry rule gets wrong.
+  // Grok generates both; the item's own type decides, which the constants' first-entry rule gets wrong.
   it("a base model with several media types takes the media item's own", () => {
     const grok = byName('Grok').id;
     expect(catalogue.mediaTypes(grok)).toEqual(['image', 'video']);
@@ -34,7 +34,7 @@ describe('media types and settings buckets', () => {
     expect(catalogue.mediaType(byName('SDXL 1.0').id, 'video')).toBe('image');
   });
 
-  it("every one of today's settings buckets is a surface", () => {
+  it('every settings bucket is a surface', () => {
     const bucketsToday = ecosystems
       .filter((e) => baseModelRecords.some((b) => b.ecosystemId === e.id))
       .map((e) => ecosystemGroups.find((g) => g.ecosystemIds.includes(e.id))?.id ?? e.key);
@@ -116,7 +116,7 @@ describe('addLike', () => {
 });
 
 describe('generation settings', () => {
-  // Today one default serves the whole ecosystem; here each generation row declares its own.
+  // The constants have one default per ecosystem; here each generation row declares its own.
   it("each ecosystem's default sits on one of its base models", () => {
     const mismatches: string[] = [];
     for (const e of ecosystemSettings) {
@@ -132,7 +132,7 @@ describe('generation settings', () => {
     expect(mismatches).toEqual([]);
   });
 
-  it("each picker entry starts on the checkpoint today's entry starts on", () => {
+  it("each picker entry starts on the checkpoint the constants' entry starts on", () => {
     const mismatches: string[] = [];
     for (const s of data.surface) {
       const group = ecosystemGroups.find((g) => g.id === s.key);
@@ -150,7 +150,7 @@ describe('generation settings', () => {
     expect(mismatches).toEqual([]);
   });
 
-  it('API-only and experimental flags match today', () => {
+  it('API-only and experimental flags match the constants', () => {
     const mismatches: string[] = [];
     for (const b of baseModelRecords) {
       // A disabled base model has no generation row.

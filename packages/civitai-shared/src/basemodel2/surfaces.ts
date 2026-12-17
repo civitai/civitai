@@ -66,7 +66,6 @@ export function baseModelsOfEcosystem(key: string): string[] {
   return getSurfaceBaseModels(key).filter((b) => !getBaseModel(b)?.legacyEcosystemKey);
 }
 
-/** The surface families, by name. */
 export function getSurfaceFamilies(): SurfaceFamily[] {
   return catalogue
     .familiesInOrder()
@@ -128,7 +127,6 @@ export function getSurfaceKeyFor(value: string | null | undefined): string | und
   return surfaceId ? surfaceById.get(surfaceId)?.key : undefined;
 }
 
-/** The surface listing a base model. */
 export function getSurfaceFor(baseModelKey: string): Surface | undefined {
   const key = getSurfaceKeyFor(baseModelKey);
   return key ? getSurface(key) : undefined;

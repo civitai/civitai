@@ -121,7 +121,6 @@ export function getAddonOptions(
     .filter((o) => o.full.length || o.partial.length);
 }
 
-/** Every default checkpoint version, for prefetching. */
 export const allDefaultVersionIds: readonly number[] = [
   ...new Set(
     data.baseModelSupport.flatMap((r) =>
@@ -130,7 +129,6 @@ export const allDefaultVersionIds: readonly number[] = [
   ),
 ];
 
-/** Base models that generate this output type. */
 export function getGeneratingBaseModels(outputType: OutputType): string[] {
   return data.baseModel
     .filter((b) => catalogue.isSupported(b.id, 'generation') && b.mediaTypes.includes(outputType))

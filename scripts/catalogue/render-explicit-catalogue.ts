@@ -67,7 +67,7 @@ const t = tablesFromConstants(
   FEW_STEP_BUILDS
 );
 
-// Base models keep today's BM constant names; a build made for a turbo sampling mode is named after
+// Base models keep their BM constant names; a build made for a turbo sampling mode is named after
 // its base, and the other few-step builds get a name from their key.
 const bmKey = new Map<number, string>(Object.entries(BM).map(([k, v]) => [v, k]));
 for (const m of t.baseModelSamplingMode)
@@ -75,7 +75,7 @@ for (const m of t.baseModelSamplingMode)
 for (const b of t.baseModel)
   if (!bmKey.has(b.id)) bmKey.set(b.id, b.key.replace(/[^A-Za-z0-9]/g, ''));
 
-// Rows are grouped under today's ecosystem, for review; new base models sit with their source.
+// Rows are grouped under their constants ecosystem, for review; new base models sit with their source.
 const ecosystemOf = new Map<number, number>(baseModelRecords.map((b) => [b.id, b.ecosystemId]));
 for (const m of t.baseModelSamplingMode)
   ecosystemOf.set(m.buildId, ecosystemOf.get(m.baseModelId)!);
@@ -167,11 +167,11 @@ const file = `/**
  * packages/civitai-shared/src/__tests__/basemodel2.test.ts checks it answers what the constants
  * answer.
  *
- * Base models of one of today's ecosystems have full fit rows both ways; each cross-ecosystem
- * rule is a row from every label of its source to every label of its target. Rows noted "via
- * the root fallback today" come from rules aimed at a parent ecosystem, which today also reach
- * its children. A row nothing can read (a disabled base model, a type the source does not
- * generate, a target that does not generate) is left out.
+ * Base models of one ecosystem have full fit rows both ways; each cross-ecosystem rule is a row
+ * from every label of its source to every label of its target. Rows noted "via the root
+ * fallback" come from rules aimed at a parent ecosystem, which also reach its children. A row
+ * nothing can read (a disabled base model, a type the source does not generate, a target that
+ * does not generate) is left out.
  *
  * The few-step builds the constants do not have are new base models, not parity: the source's
  * add-ons work on them with some loss; nothing is offered back. A real "<source> Turbo" base model
@@ -261,7 +261,7 @@ const baseModelsOf = (ecosystemIds: number[]) =>
     t.baseModel.filter((b) => ecosystemOf.get(b.id) === e && generates.has(b.id)).map((b) => b.id)
   );
 const idList = (ids: number[]) => `[${ids.map((id) => `BM.${bmKey.get(id)}`).join(', ')}]`;
-// Today a group override shows these workflows on its ecosystems whatever their own lists say
+// A group override shows these workflows on its ecosystems whatever their own lists say
 // (Wan: the graph picks the T2V or I2V backend from the mode). Here those base models are on
 // each workflow's list instead, after its own, so the list's first is unchanged.
 const listOf = new Map(

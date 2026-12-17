@@ -863,10 +863,8 @@ function normalizeInput(input: Record<string, unknown>): Record<string, unknown>
  * Validates input using the generation graph and returns the validated output.
  * The output type is discriminated by the workflow property.
  *
- * Also returns the computed-node keys active for this branch that callers strip
- * from anything persisted as form-input metadata (computed values like
- * `triggerWords` are derived, not user input): all of them except an emitted
- * `baseModel`, which is kept (`storedComputedKeys`).
+ * Also returns the computed keys callers strip from persisted form-input metadata (all but an
+ * emitted `baseModel`; `storedComputedKeys`).
  */
 export function validateInput(input: Record<string, unknown>, externalCtx: GenerationCtx) {
   // The tRPC entries are `.input(z.any())`, and `generateFromGraph` reads its form values off
@@ -1165,7 +1163,6 @@ async function createStepInputs(
       break;
 
     default: {
-      // Base model workflows - the surface must be defined
       if (!('surface' in data) || !data.surface) {
         throw throwBadRequestError('baseModel is required for base model workflows');
       }

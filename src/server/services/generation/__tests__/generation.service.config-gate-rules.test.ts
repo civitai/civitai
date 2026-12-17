@@ -172,6 +172,15 @@ describe('getGenerationConfig gate rules', () => {
  * The rules are read on every mini call and every generation submit. The migration marker is set
  * once and never cleared, so for a minute after a process read it set, it reads only the rules hash.
  */
+// A rolled-back release reads only `ecosystems`.
+describe('a saved gate rule', () => {
+  it('carries the ecosystems of its base models, whatever the client sent', async () => {
+    const saved = await saveGateRule({ ...rules[0], id: 'rule-rollback', ecosystems: [] });
+    expect(saved.ecosystems).toEqual(legacyEcosystemsOf(['Pony']));
+    expect(saved.ecosystems.length).toBeGreaterThan(0);
+  });
+});
+
 describe('gate rule reads', () => {
   const callsFor = (fn: { mock: { calls: unknown[][] } }, key: string) =>
     fn.mock.calls.filter(([k]) => k === key).length;
