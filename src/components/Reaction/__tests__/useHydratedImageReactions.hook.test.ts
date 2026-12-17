@@ -227,7 +227,6 @@ describe('useHydratedImageReactions while a new key is pending', () => {
     viewerId.current = undefined;
   });
 
-  /** Settles an answer for image 1, then moves to a pool of images 1 and 2 whose answer pends. */
   function settleThenGrow(nextViewer: number | undefined) {
     const pool = { current: [{ id: 1, reactions: [] as never[] }] };
     queryResults.current = [{ data: { 1: ['Like'] }, dataUpdatedAt: 1 }];

@@ -204,7 +204,6 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex, priorit
   }
 
   const link = metadata.link || `/collections/${collection?.id ?? metadata.collection?.id}`;
-  // `type`, which every card in the block is drawn as, not the first fetched item's type.
   const Icon = icons[type];
 
   const hasInfo = !!(metadata.description || metadata.selectionNote);
