@@ -25,6 +25,9 @@ import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
 import type { SsrLoopReqMark } from '~/shared/constants/ssr-loop-guard.constants';
 import { SSR_LOOP_REQ_KEY } from '~/shared/constants/ssr-loop-guard.constants';
 import type * as SsrLoopGuardServer from '~/server/utils/ssr-loop-guard.server';
+import type { CrawlerFamily } from '~/shared/constants/crawler-budget.constants';
+import { matchCrawlerFamily } from '~/shared/constants/crawler-budget.constants';
+import type * as CrawlerBudgetServer from '~/server/utils/crawler-budget.server';
 import type { BotCacheRouteName } from '~/server/bot-cache/bot-cache';
 import type { AppContext, AppProps } from 'next/app';
 import App from 'next/app';
@@ -670,6 +673,21 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
       });
     }
   }
+  // Crawler budget: a known crawler family's renders are counted site-wide, once per request. Any
+  // other request pays only the User-Agent match and never loads the server module.
+  let crawlerBudget: typeof CrawlerBudgetServer | undefined;
+  let crawlerCount: Promise<CrawlerFamily | null> | undefined;
+  if (typeof window === 'undefined') {
+    const crawlerFamily = loopFirstRun ? matchCrawlerFamily(request.headers['user-agent']) : null;
+    if (crawlerFamily) {
+      crawlerBudget = await import('~/server/utils/crawler-budget.server');
+      crawlerCount = crawlerBudget.startCrawlerPageBudget({
+        req: request,
+        pathname: appContext.ctx.pathname,
+        family: crawlerFamily,
+      });
+    }
+  }
 
   // The per-user settings bootstrap, read in-process (the same function
   // `/api/user/settings` serves). This sits on EVERY SSR page render's critical
@@ -926,9 +944,16 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
   // Same-URL loop guard: settle the count before the page-specific seed and the page.
   // A tripped viewer is answered 429 here; `createServerSideProps` then skips the page's data work,
   // and Next renders nothing for the sent response. An auth redirect above answered first and wins.
+  // The crawler budget settles at the same point, and is marked the same way.
   if (typeof window === 'undefined') {
     if (loopGuard && loopCount) {
       if (await loopGuard.finishSsrLoopGuard(appContext.ctx.res, loopCount)) {
+        loopReq[SSR_LOOP_REQ_KEY] = 'tripped';
+        return { pageProps, ...appProps };
+      }
+    }
+    if (crawlerBudget && crawlerCount) {
+      if (await crawlerBudget.finishCrawlerPageBudget(appContext.ctx.res, crawlerCount)) {
         loopReq[SSR_LOOP_REQ_KEY] = 'tripped';
         return { pageProps, ...appProps };
       }
