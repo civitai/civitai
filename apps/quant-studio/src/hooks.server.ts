@@ -2,6 +2,7 @@ import type { Handle, ServerInit } from '@sveltejs/kit';
 import { building, dev } from '$app/environment';
 import {
   isNavigationRequest,
+  spokeForbiddenResponse,
   spokeReauthResponse,
   spokeUnavailableResponse,
   withSetCookies,
@@ -71,7 +72,11 @@ export const handle: Handle = async ({ event, resolve }) => {
   }
   if (result.status === 'reauth') return spokeReauthResponse(result.authorize);
   if (result.status === 'forbidden') {
-    return new Response(null, { status: 303, headers: { location: FORBIDDEN_REDIRECT } });
+    return spokeForbiddenResponse(event.request, {
+      appName: 'Quant Studio',
+      username: result.user.username,
+      backUrl: FORBIDDEN_REDIRECT,
+    });
   }
 
   if (!(await isQuantStudioAllowed(result.user))) {
