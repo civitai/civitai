@@ -12,5 +12,7 @@ export default defineConfig({
     name: 'app:knights',
     environment: 'node',
     include: ['src/**/*.{test,spec}.ts'],
+    // pglite runs Postgres in WASM: a multi-query test that takes 2-4 s alone passes 5 s on a loaded CI shard.
+    testTimeout: 30_000,
   },
 });
