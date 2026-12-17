@@ -38,6 +38,7 @@ import {
   restoreModelHandler,
   setModelCollectionShowcaseHandler,
   setModelMinorHandler,
+  setModelPoiHandler,
   setModelSfwOnlyHandler,
   toggleCheckpointCoverageHandler,
   toggleGalleryPostHiddenHandler,
@@ -91,6 +92,7 @@ import {
   setAssociatedResourcesSchema,
   setModelCollectionShowcaseSchema,
   setModelMinorSchema,
+  setModelPoiSchema,
   setModelSfwOnlySchema,
   setModelOfficialSchema,
   setModelsCategorySchema,
@@ -688,5 +690,6 @@ export const modelRouter = router({
       setModelOfficial({ ...input, isModerator: ctx.user.isModerator ?? false })
     ),
   setMinor: moderatorProcedure.input(setModelMinorSchema).mutation(setModelMinorHandler),
+  setPoi: moderatorProcedure.input(setModelPoiSchema).mutation(setModelPoiHandler),
   setSfwOnly: moderatorProcedure.input(setModelSfwOnlySchema).mutation(setModelSfwOnlyHandler),
 });

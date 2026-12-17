@@ -115,6 +115,7 @@ import type {
   ReorderModelVersionsSchema,
   SetModelCollectionShowcaseInput,
   SetModelMinorInput,
+  SetModelPoiInput,
   SetModelSfwOnlyInput,
   ToggleCheckpointCoverageInput,
   ToggleModelLockInput,
@@ -178,6 +179,7 @@ import {
   publishPrivateModel,
   restoreModelById,
   setModelMinor,
+  setModelPoi,
   setModelSfwOnly,
   setModelShowcaseCollection,
   toggleCheckpointCoverage,
@@ -1953,6 +1955,26 @@ export const setModelMinorHandler = async ({
       tracker: ctx.track,
       isModerator: ctx.user.isModerator,
       recordTextScanRuling: true,
+    });
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    else throw throwDbError(error);
+  }
+};
+
+export const setModelPoiHandler = async ({
+  input,
+  ctx,
+}: {
+  input: SetModelPoiInput;
+  ctx: ProtectedContext;
+}) => {
+  try {
+    return await setModelPoi({
+      ...input,
+      userId: ctx.user.id,
+      tracker: ctx.track,
+      isModerator: ctx.user.isModerator,
     });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
