@@ -1014,6 +1014,8 @@ jobs:
       KYSELY_HOT_READS_13_PARITY_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
       # Likewise for the kysely-hot-reads-14 suite (its own `hot_reads_14_parity` schema).
       KYSELY_HOT_READS_14_PARITY_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+      # Likewise for the kysely-hot-reads-15 suite (its own `hot_reads_15_parity` schema).
+      KYSELY_HOT_READS_15_PARITY_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
       # The image_delivery_lookup(url) parity suite: creates and drops its own database and roles
       # on this server, so it needs the superuser URL.
       IMAGE_DELIVERY_LOOKUP_FN_PARITY_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
