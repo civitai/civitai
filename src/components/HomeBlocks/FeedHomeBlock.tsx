@@ -20,6 +20,7 @@ import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApp
 import { HostCrucibleTile } from '~/components/HomeBlocks/HostCrucibleTile';
 import { layoutCrucibleRow, useGridSlots } from '~/components/HomeBlocks/useGridSlots';
 import { ITEMS_PER_ROW } from '~/components/HomeBlocks/homeBlockItems';
+import { HOME_BLOCK_DEFAULT_ROWS } from '~/shared/constants/home-block.constants';
 import { SelectionNote } from '~/components/HomeBlocks/SelectionNote';
 import {
   dedupeOrder,
@@ -78,7 +79,7 @@ const FeedHomeBlockContent = ({
   isLoading,
   priority,
 }: Props & { feedItems?: FeedBlockItems; isLoading: boolean }) => {
-  const rows = metadata.feed?.rows ?? 2;
+  const rows = metadata.feed?.rows ?? HOME_BLOCK_DEFAULT_ROWS;
   const currentUser = useCurrentUser();
   const title = metadata.title ?? 'Feed';
 

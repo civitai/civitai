@@ -16,14 +16,16 @@ import {
 const { act } = React;
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const ITEMS = Array.from({ length: 12 }, (_, i) => 100 + i);
+const IDS = Array.from({ length: 12 }, (_, i) => 100 + i);
+const ITEMS = IDS.map((id) => ({ id }));
+const ids = (items: readonly { id: number }[]) => items.map((item) => item.id);
 
-function Block({ items, salt }: { items: number[]; salt: number }) {
+function Block({ items, salt }: { items: { id: number }[]; salt: number }) {
   const shuffled = useHomeBlockShuffle(items, salt);
   return React.createElement(
     'ol',
     null,
-    shuffled.map((id) => React.createElement('li', { key: id }, String(id)))
+    shuffled.map(({ id }) => React.createElement('li', { key: id }, String(id)))
   );
 }
 
@@ -59,8 +61,8 @@ const listed = (list: Element) =>
   [...list.querySelectorAll('li')].map((li) => Number(li.textContent));
 
 // Page seed 42: the order of a block salted 0 and of one salted 1000 (pinned, not recomputed).
-const BLOCK_AT_SALT_0 = [102, 100, 105, 110, 109, 111, 103, 101, 106, 108, 104, 107];
-const BLOCK_AT_SALT_1000 = [100, 108, 102, 106, 111, 110, 109, 107, 101, 105, 104, 103];
+const BLOCK_AT_SALT_0 = [108, 109, 103, 100, 111, 101, 107, 110, 106, 102, 104, 105];
+const BLOCK_AT_SALT_1000 = [110, 111, 104, 107, 105, 102, 100, 103, 108, 101, 109, 106];
 
 afterEach(() => {
   document.body.innerHTML = '';
@@ -72,9 +74,9 @@ describe('home block shuffle', () => {
 
     expect(errors).toEqual([]);
     const order = [...html.matchAll(/<li>(\d+)<\/li>/g)].map((m) => Number(m[1]));
-    expect([...order].sort()).toEqual(ITEMS);
+    expect([...order].sort()).toEqual(IDS);
     // Shuffled, not left in the fetched order.
-    expect(order).not.toEqual(ITEMS);
+    expect(order).not.toEqual(IDS);
   });
 
   it('does not hydrate without a seed (the random order differs between the two renders)', async () => {
@@ -85,12 +87,14 @@ describe('home block shuffle', () => {
 
   it('gives each seed its own order, and each block of one page its own', () => {
     const orders = new Set(
-      Array.from({ length: 8 }, (_, seed) => seededShuffle(ITEMS, seed).join())
+      Array.from({ length: 8 }, (_, seed) => ids(seededShuffle(ITEMS, seed)).join())
     );
     expect(orders.size).toBe(8);
 
     // Two blocks of one page (salted by their dedupe order) are not shuffled alike.
-    expect(seededShuffle(ITEMS, 42 + 0).join()).not.toBe(seededShuffle(ITEMS, 42 + 1000).join());
+    expect(ids(seededShuffle(ITEMS, 42 + 0)).join()).not.toBe(
+      ids(seededShuffle(ITEMS, 42 + 1000)).join()
+    );
   });
 
   it('shuffles each block of one page by its own salt', async () => {
@@ -109,7 +113,7 @@ describe('home block shuffle', () => {
   });
 
   it('keeps a seedless block in its order when only its salt changes (it moved)', async () => {
-    const seen: number[][] = [];
+    const seen: { id: number }[][] = [];
     const Probe = ({ salt }: { salt: number }) => {
       seen.push(useHomeBlockShuffle(ITEMS, salt));
       return null;
@@ -142,5 +146,22 @@ describe('home block shuffle', () => {
     const items = [...ITEMS];
     seededShuffle(items, 7);
     expect(items).toEqual(ITEMS);
+  });
+
+  // The server render carries only a block's first items (`firstRowsOfCollectionBlock`); once the
+  // browser has the whole block, those items must keep their places at its front.
+  it('orders any subset of a block as the whole block orders those items', () => {
+    const whole = Array.from({ length: 100 }, (_, i) => ({ id: 7001 + i * 13 }));
+    for (const seed of [0, 42, 1000, 424242 + 1000, -5]) {
+      const order = ids(seededShuffle(whole, seed));
+      // Every third item, and the first fourteen the whole block shows.
+      for (const subset of [
+        whole.filter((_, i) => i % 3 === 0),
+        whole.filter((item) => order.slice(0, 14).includes(item.id)),
+      ]) {
+        const kept = new Set(ids(subset));
+        expect(ids(seededShuffle(subset, seed))).toEqual(order.filter((id) => kept.has(id)));
+      }
+    }
   });
 });
