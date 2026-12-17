@@ -20,7 +20,7 @@ import (
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutV1Images(t *testing.T) {
-	want := []string{"infinite", "v1-model-versions", "remix-gallery-visibility"}
+	want := []string{"infinite", "remix-gallery-visibility"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
@@ -29,8 +29,8 @@ func TestServeParityEndpointsWithoutV1Images(t *testing.T) {
 	if p.on(EndpointV1Images) {
 		t.Fatal("the sampler is on for v1-images, with its upstream set")
 	}
-	if !p.on(EndpointV1ModelVersions) { // control: the same sampler replays the model-versions route
-		t.Fatal("the sampler is off for v1-model-versions")
+	if !p.on(EndpointInfinite) { // control: the same sampler replays image.getInfinite
+		t.Fatal("the sampler is off for infinite")
 	}
 }
 
@@ -70,25 +70,25 @@ func TestServeParityNeverReplaysV1Images(t *testing.T) {
 	}
 }
 
-// No serve-parity series is seeded for v1-images; v1-model-versions's are (the control).
+// No serve-parity series is seeded for v1-images; image.getInfinite's are (the control).
 func TestServeParitySeriesWithoutV1Images(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// 3 replayed routes x 11 outcomes, less node_not_found on the 2 that are not
-	// remix-gallery-visibility and skipped_training_data_omitted on the 2 that are not the model-versions
-	// route.
-	if n := testutil.CollectAndCount(m.ServeParity); n != 3*11-2-2 {
-		t.Fatalf("feed_go_serve_parity_total has %d series, want 29", n)
+	// 2 replayed routes x 11 outcomes, less node_not_found on the 1 that is not
+	// remix-gallery-visibility and skipped_training_data_omitted on both (the model list's and
+	// model-versions', neither replayed: modellist_ and modelversions_node_deleted_test.go).
+	if n := testutil.CollectAndCount(m.ServeParity); n != 2*11-1-2 {
+		t.Fatalf("feed_go_serve_parity_total has %d series, want 19", n)
 	}
 	for _, o := range ServeParityOutcomes {
 		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1Images, "outcome": o}); found {
 			t.Errorf("serve_parity{v1-images,%s} is seeded", o)
 		}
-		if o == ParityNodeNotFound { // remix-gallery-visibility's only, so not a v1-model-versions control
-			continue
+		if o == ParityNodeNotFound || o == ParitySkippedTrainingDataOmitted {
+			continue // remix-gallery-visibility's alone (DESIGN.md §7.2); the model routes' alone, neither replayed
 		}
-		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1ModelVersions, "outcome": o}); !found {
-			t.Errorf("control: serve_parity{v1-model-versions,%s} is not seeded", o)
+		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointInfinite, "outcome": o}); !found {
+			t.Errorf("control: serve_parity{infinite,%s} is not seeded", o)
 		}
 	}
 	// Nor a serve-parity comparison series (source="serve-parity" of feed_go_shadow_compare_total).
@@ -97,8 +97,8 @@ func TestServeParitySeriesWithoutV1Images(t *testing.T) {
 			t.Errorf("shadow_compare{v1-images,%s,serve-parity} is seeded, but v1-images is not replayed", r)
 		}
 	}
-	if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointV1ModelVersions, "result": "match", SourceLabel: SourceServeParity}); !found {
-		t.Error("control: shadow_compare{v1-model-versions,match,serve-parity} is not seeded")
+	if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointInfinite, "result": "match", SourceLabel: SourceServeParity}); !found {
+		t.Error("control: shadow_compare{infinite,match,serve-parity} is not seeded")
 	}
 }
 

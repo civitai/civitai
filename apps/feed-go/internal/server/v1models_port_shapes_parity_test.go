@@ -13,8 +13,8 @@ import (
 // The list shapes ported behind FEED_GO_V1_MODELS_SERVE_PRICE and FEED_GO_V1_MODELS_SERVE_DOWNLOADABLE:
 // with its switch on, a request naming `priceMin`, `priceMax` or `downloadable` is answered here; off,
 // it is handed back as before. Neither is replayed: the list's Node implementation is deleted
-// (DESIGN.md §20.6), so it is not in ParityEndpoints; the model-versions route on the same server and
-// sampler is replayed once (the control that the sampler is on). The compute is the stub (its body is
+// (DESIGN.md §20.6), so it is not in ParityEndpoints; image.getInfinite on the same server and
+// sampler is replayed once (replaysInfiniteOnce: the control that the sampler is on). The compute is the stub (its body is
 // v1ListBody); the shape is decided by the route's own parse of the query, which runs after the
 // compute (v1ModelsCompute).
 
@@ -54,7 +54,7 @@ func TestServeV1ModelsPortedShapesWithoutReplay(t *testing.T) {
 			if v := v1ParityTotal(t, reg, EndpointV1Models); v != 0 {
 				t.Fatalf("serve_parity{v1-models} = %v, want 0", v)
 			}
-			replaysModelVersionsOnce(t, s, reg, node)
+			replaysInfiniteOnce(t, s, reg, trpcNode)
 		})
 		t.Run(c.target+" off", func(t *testing.T) {
 			reg := prometheus.NewRegistry()

@@ -11,8 +11,9 @@ import (
 
 // GET /api/v1/model-versions/[id] for every caller x version visibility state (DESIGN.md §37.5),
 // held to testdata/golden/v1-model-versions/visibility.json. Each case's `expect` is the REAL Node
-// handler's answer: src/tests/api/v1/model-versions/private-visibility.test.ts ("the feed-go visibility
-// golden") runs src/pages/api/v1/model-versions/[id].ts over the same file and requires it. Never derived from this
+// handler's answer: src/tests/api/v1/model-versions/private-visibility.test.ts ran
+// src/pages/api/v1/model-versions/[id].ts over the same file and required it, until that handler was
+// deleted (DESIGN.md §20.8). The file is now a frozen record of Node's answers. Never derived from this
 // port: when a case fails here, the port is wrong.
 
 type visibilityFixture struct {

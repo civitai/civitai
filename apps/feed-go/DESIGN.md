@@ -7049,10 +7049,13 @@ the app keeps no Node implementation of either public model route. With the list
   statement header the samples carried, and the `v1-models` label of the app's sample counter), and this
   service's shadow endpoint for it (`/internal/shadow/api/v1/models` is no longer mounted;
   `ShadowV1ModelsHandler` stays, the golden and port tests drive it with Node's recorded answers);
-- its serve-side parity replay (§7.2: `ParityEndpoints`). Neither model route is replayed now;
-  `V1Upstream` (`FEED_GO_V1_FALLBACK_URL`) stays for `GET /api/v1/model-versions/[id]` (§37), whose
-  replays now pin the training-data-omitted skip the list's did. `parityReplaysCredential`'s list
-  classes stay, unreached, as `[id]`'s do;
+- its serve-side parity replay (§7.2: `ParityEndpoints`). Neither model route is replayed now, nor
+  `GET /api/v1/model-versions/[id]` (§20.8), so no REST route is: `V1Upstream` is never used by a
+  replay, and the training-data-omitted skip no served answer reaches is pinned below the draw
+  (`TestServeParitySkipsTrainingDataOmitted`). `parityReplaysCredential`'s list classes stay, unreached,
+  as `[id]`'s do. Rollout order, as for §20.8: before a release built with this list rolls, the
+  deployment stops naming `v1-models` in `FEED_GO_SERVE_PARITY_ENDPOINT_RATES` (startup refuses an
+  endpoint the sampler does not replay: `validateParityRates`);
 - the Node golden test of the v1-models fixtures (`src/server/__tests__/feed-go-v1-models.golden.test.ts`,
   which ran the list's fixtures only after §20.7): with neither route left to run, it is deleted. Its
   checks of the Node constants this service mirrors (the SFW mask, the mature-restricted and
@@ -7165,6 +7168,41 @@ hand-back off, every fallback of §16.2 and §16.10 on `[id]` is a 503, except t
 credentialed-Origin reasons above, which are handed back to the app. A Training Data rules drift (`v1-models-training-data-drift`) is answered without its Training
 Data files instead of the 503 with `FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT` (§16.8, "A rules drift on a
 hand-back-off route").
+
+### 20.8 Deleted: `GET /api/v1/model-versions/[id]` (`v1-model-versions`)
+
+The Node app's handler for the public single-version route is deleted: its version statement, its
+moderator view (a moderator's key or session read unpublished versions: `restModeratorViewer`) and its
+owner-or-moderator viewer read for a version of a `poi` or Private model (`restOwnerOrModeratorViewer`).
+The route keeps its wrapper (`MixedAuthEndpoint` with `MODEL_VIEW_SCOPE`: the request metrics, the CORS
+preflight, the 405, the session read with its banned 403, the `etag` query's `X-Expires`) and the id's
+400s (its zod schema and `Missing modelVersionId`, which read no database), and answers everything else
+through the app's REST forwarder (`src/pages/api/v1/model-versions/[id].ts`, route `v1-model-versions`,
+the request budget plus 1 s), so the app's middleware (the region policy, the `/api/v1` cache headers)
+still runs first. The response shaping the handler called (`resModelVersionDetails`,
+`prepareModelVersionResponse`, `getVersionShowcaseImages`, `showcaseVariesByRegion`) stays in the same
+file: the by-hash routes (`/api/v1/model-versions/by-hash/[hash]`, `POST /api/v1/model-versions/by-hash`)
+answer through it, and it stays the writer of the caches this route reads on a miss
+(`v1-model-versions-id-node-deleted.ledger.test.ts`).
+
+The credential is forwarded as received (an Authorization header, a `?token=` left in the query, the
+session cookie): this route is not in `FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES`. This service's route
+decides it with `FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL` (§37.5): a moderator's unpublished view, an
+owner's or moderator's Private and `poi` versions, and every other key's or session's public answer, as
+the deleted handler answered them. With that switch off, every such request is its `bearer-token` or
+`v1-model-versions-session-cookie` hand-back, which is this service's 503 once `v1-model-versions` is in
+`FEED_GO_HANDBACK_OFF`: the switch must be on before this route's hand-back is turned off.
+
+Not replayed any more (§37.3, §37.6): `v1-model-versions` is out of `ParityEndpoints`, as the model
+routes' were (the list's with §20.6), so no REST route is replayed. After the deletion a replay would reach the app's forwarder, which forwards it here, so it
+would compare this service with itself, and a signed key replay (`FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS`)
+would have this service bookkeep the key a second time. Rollout order: before a release built with this
+list rolls, the deployment stops naming the route in `FEED_GO_SERVE_PARITY_ENDPOINT_RATES` (the process
+refuses to start when that variable names an endpoint the sampler does not replay:
+`validateParityRates`, `cmd/feed-go/parity.go`) and sets `FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS` off. Left
+on, that switch is accepted and does nothing (`withModelVersionsKeys`); it is still refused without a key
+(`ValidateModelVersionsParityKeys`). `modelversions_node_deleted_test.go` holds the route out of the
+replay, signed or not.
 
 ## 21. `homeBlock.getHomeBlock` (tRPC; served only behind `FEED_GO_SERVE_HOME_BLOCK`, default off)
 
@@ -9452,8 +9490,8 @@ The public single-version route (`src/pages/api/v1/model-versions/[id].ts`, a `M
 with scope `MODEL_VIEW_SCOPE`). Ported in `internal/v1models/modelversion.go` (`ServeModelVersion`) and
 served by `internal/server/v1modelversions.go`, mounted under `/api/v1/model-versions/` with
 `FEED_GO_V1_FALLBACK_URL` (the Node app that answers `/api/v1`, which every hand-back reaches). It has
-no Node shadow: its served answers are replayed to that Node app from day one (§7.2), so its serving
-ladder is judged on serve-side parity.
+no Node shadow: its served answers were replayed to that Node app from day one (§7.2), so its serving
+ladder was judged on serve-side parity, until its Node implementation was deleted (§20.8).
 
 ### 37.1 What the Node path does
 
@@ -9524,7 +9562,13 @@ the committed file differs, so a new base model regenerates it.
 
 ### 37.3 Parity
 
-No Node shadow, so the evidence is the serve-side replay (§7.2): `v1-model-versions` is in
+**No longer replayed** (§20.8): the Node implementation is deleted, so `v1-model-versions` is out of
+`ParityEndpoints`; a replay would only compare this service with itself through the app's forwarder.
+The deployment's `FEED_GO_SERVE_PARITY_ENDPOINT_RATES` must stop naming it before a release built
+without it rolls (startup refuses the name, `validateParityRates`). What follows is how the route was
+judged until then.
+
+No Node shadow, so the evidence was the serve-side replay (§7.2): `v1-model-versions` was in
 `ParityEndpoints`, replayed to `FEED_GO_V1_FALLBACK_URL`'s app with the request's own headers, compared
 by `CompareJSON` / `ClassifyV1ModelID` (one object: a differing body is `fields`, a 404 against a 200
 `membership`), the REST header list included (`X-Expires` by presence: each side's value is the
@@ -9581,14 +9625,24 @@ not handed back at all with the switch on). A Private version answered here is `
 (resModelVersionDetails). A request carrying a caller credential is answered on MixedAuthEndpoint's
 credentialed arm (Vary `Authorization, Cookie`, the private cache), whatever its viewer.
 
-The caller x version matrix is held to the real handler by `testdata/golden/v1-model-versions/
-visibility.json` (`gen-v1-model-versions.mjs`): the app's `private-visibility.test.ts` runs the
-handler over every case, `internal/v1models/modelversion_golden_test.go` this port.
+The caller x version matrix was held to the real handler by `testdata/golden/v1-model-versions/
+visibility.json` (`gen-v1-model-versions.mjs`): the app's `private-visibility.test.ts` ran the
+handler over every case until the handler was deleted (§20.8). The file is now a frozen record of
+Node's answers, which `internal/v1models/modelversion_golden_test.go` still holds this port to; a new
+case has no Node answer to take.
 
 `FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD` (default off) answers a method other than GET with the
 wrapper's preflight 200 or 405, as `FEED_GO_V1_MODELS_ANSWER_METHOD` does for the list (`v1Method`).
 
 ### 37.6 Key callers in the parity replay (`FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS`, default off)
+
+**Inert since the deletion** (§20.8): the route is not replayed, so no key answer is replayed, signed or
+not, and `feed_go_serve_parity_signed_total` has no series. The switch is accepted at startup and does
+nothing (`withModelVersionsKeys`, `cmd/feed-go/parity.go`; the startup log reads `on=false
+route_replayed=false`); it is still refused on without a key (`ValidateModelVersionsParityKeys`). Set it
+off in the deployment before a release built without the route in `ParityEndpoints` rolls. The signing
+code and its unit tests (`signReplay`, `keyReplay`) stay, unreached, and the Node app's verifier is
+unchanged. What follows is how it worked while the route was replayed.
 
 The serve-side replay (§37.3) skips every request carrying an API credential (`skipped_credential`),
 so a soak of this route would hold only signed-out answers to Node's. With the switch on, a served
@@ -9690,8 +9744,8 @@ the route is in `FEED_GO_HANDBACK_OFF`, so the switch must be on before #12418 m
 Held to the real Node app by `testdata/golden/v1-model-versions/region-etag.json`: the app's
 `region-etag-golden.test.ts` measures every case on the handler under its real MixedAuthEndpoint (the
 query through Next's parser, the replication read on a mocked primary, a fixed clock), and the raw
-conditional lines through Node's own http parser and Next's bundled `fresh`, and requires each
-`expect`; `internal/v1models/modelversion_region_golden_test.go` and
+conditional lines through Node's own http parser and Next's bundled `fresh`, and required each
+`expect` until the handler's deletion (§20.8: the file is a frozen record since); `internal/v1models/modelversion_region_golden_test.go` and
 `internal/server/v1modelversions_region_etag_test.go` require the same of this port (the conditional
 lines through Go's own request parser).
 

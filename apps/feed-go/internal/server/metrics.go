@@ -52,7 +52,8 @@ type Metrics struct {
 	ServeParity *prometheus.CounterVec
 	// ServeParitySigned counts the signed key replays among them (feed_go_serve_parity_signed_total:
 	// endpoint, outcome), so a soak can show API-key callers were replayed and compared
-	// (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS). Every signed replay is in ServeParity too.
+	// (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS). Every signed replay is in ServeParity too. Seeded on
+	// nothing while model-versions is not in ParityEndpoints (its Node implementation is deleted).
 	ServeParitySigned *prometheus.CounterVec
 
 	// ShadowViewer counts the body comparison results of the endpoints whose answer reports a viewer

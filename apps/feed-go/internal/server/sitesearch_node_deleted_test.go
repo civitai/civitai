@@ -20,7 +20,7 @@ import (
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutSiteSearch(t *testing.T) {
-	want := []string{"infinite", "v1-model-versions", "remix-gallery-visibility"}
+	want := []string{"infinite", "remix-gallery-visibility"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
@@ -28,8 +28,8 @@ func TestServeParityEndpointsWithoutSiteSearch(t *testing.T) {
 	if p.on(EndpointSearch) || p.upstream(EndpointSearch) != nil {
 		t.Fatal("the sampler is on for site-search, or has an upstream for it")
 	}
-	if !p.on(EndpointV1ModelVersions) { // control: the same sampler, with its upstreams, replays /api/v1/model-versions
-		t.Fatal("the sampler is off for v1-model-versions")
+	if !p.on(EndpointInfinite) { // control: the same sampler replays image.getInfinite
+		t.Fatal("the sampler is off for infinite")
 	}
 }
 
@@ -62,8 +62,8 @@ func TestServeParityNeverReplaysSiteSearch(t *testing.T) {
 	}
 }
 
-// No serve-parity series is seeded for site search, nor its churn check's; /api/v1/model-versions's
-// are (the control).
+// No serve-parity series is seeded for site search, nor its churn check's; image.getInfinite's are
+// (the control).
 func TestServeParitySeriesWithoutSiteSearch(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	NewMetrics(reg)
@@ -71,11 +71,11 @@ func TestServeParitySeriesWithoutSiteSearch(t *testing.T) {
 		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointSearch, "outcome": o}); found {
 			t.Errorf("serve_parity{site-search,%s} is seeded, but site-search is not replayed", o)
 		}
-		if o == "node_not_found" {
-			continue // remix-gallery-visibility's alone (DESIGN.md §7.2)
+		if o == ParityNodeNotFound || o == ParitySkippedTrainingDataOmitted {
+			continue // remix-gallery-visibility's alone (DESIGN.md §7.2); the model routes' alone, neither replayed
 		}
-		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1ModelVersions, "outcome": o}); !found {
-			t.Errorf("control: serve_parity{v1-model-versions,%s} is not seeded", o)
+		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointInfinite, "outcome": o}); !found {
+			t.Errorf("control: serve_parity{infinite,%s} is not seeded", o)
 		}
 	}
 	for _, r := range []string{"match", "fields", "order", "membership", "facet_counts", "bad_request"} {
@@ -83,8 +83,8 @@ func TestServeParitySeriesWithoutSiteSearch(t *testing.T) {
 			t.Errorf("shadow_compare{site-search,%s,serve-parity} is seeded, but site-search is not replayed", r)
 		}
 	}
-	if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointV1ModelVersions, "result": "match", SourceLabel: SourceServeParity}); !found {
-		t.Error("control: shadow_compare{v1-model-versions,match,serve-parity} is not seeded")
+	if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointInfinite, "result": "match", SourceLabel: SourceServeParity}); !found {
+		t.Error("control: shadow_compare{infinite,match,serve-parity} is not seeded")
 	}
 	// The churn check's and the shadow servable probe's families export no series.
 	mfs, err := reg.Gather()
