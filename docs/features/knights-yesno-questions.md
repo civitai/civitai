@@ -23,8 +23,9 @@ shared with ratings. What marks one is `audience` (`players` or `moderators`); a
 The item's question (`questionKey`) is one `KnightsQuestion` per axis, `knights.yesno.<axis>`, kind `bool`, options yes and no.
 Its `prompt` is a plain fallback question for the axis (`axisPrompt` in `keys.ts`), shown only where an item or Acolyte pair has no
 question text of its own; overlapping axes share one;
-`votesToResolve` (default 5) feeds the label store's rule row (`minHuman`); it and `maxVotes` no longer decide a question in the game,
-which follows the rating stage rule below. The item's own `votesNeeded` is unused for yes/no.
+`votesToResolve` (`YESNO_CONSENSUS_VOTES`, 4, the Knight stage's count) is what `judgesNeeded` reads; the label store's rule row
+takes `minHuman` from the same constant, so a question settled on four unanimous answers has a store outcome. Neither it nor
+`maxVotes` decides a question in the game, which follows the rating stage rule below. The item's own `votesNeeded` is unused for yes/no.
 Statuses: `Open`, `Consensus`, `Reported` (players reported it, see [Reports](#reports)), `Closed` (reason `no-consensus`, `unplayable`, `stale`, `retired`, `moderator-retired` or `report-removed`). A yes/no item is never `Resolved`, so write-back and the rating
 escalation and settle sweeps never touch it (it has no `expiresAt`; its own stage escalation is below). Rating `getFeed` and `castVote` exclude items with an `audience`. The partial unique index that allows one
 open rating item per question and image exempts yes/no items, which share an axis and an image.
@@ -205,11 +206,13 @@ At the close, in the same transaction:
 
 ## Closing without an answer
 
-The tick (`sweep.ts`) closes, with no outcome, answered players' questions that cannot finish on their own: their image is no longer
-shown or their axis is switched off (`unplayable`), or nobody has answered for 14 days (`DEFAULT_YESNO.maxAgeDays`, `stale`).
-Votes become `inconclusive`, their gold is dropped, the vote XP stays, labels already written stay. The sweep walks every answered
-question in id order a page at a time within a time budget and steps over one it cannot close, so a few cannot hold back the rest. Questions with no answers hold nothing
-and are left open. Moderators' questions are not swept. A vote locks its own player row first, then the item row; a close, whether in a vote or in the sweep, locks the item row, then the voters' player rows in id order.
+The tick (`sweep.ts`) closes, with no outcome, players' questions that cannot finish on their own: their image is no longer
+shown or their axis is switched off (`unplayable`, answered or not), or an answered one nobody has answered since for 14 days
+(`DEFAULT_YESNO.maxAgeDays`, `stale`). "No longer shown" is `servableImageForSweeps`: content removed or a post not published, never a
+cause that only hides (a Private post, a hidden model, a banned owner), which can be undone. Votes become `inconclusive`, their gold is
+dropped, the vote XP stays, labels already written stay. The sweep walks every open question in id order a page at a time within a time
+budget and steps over one it cannot close, so a few cannot hold back the rest. A question with no answers is never closed for its age
+alone, so a large import is not retired for being waited on. Moderators' questions are not swept. A vote locks its own player row first, then the item row; a close, whether in a vote or in the sweep, locks the item row, then the voters' player rows in id order.
 
 ## Labels
 
