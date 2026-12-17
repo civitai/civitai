@@ -81,7 +81,7 @@
       <tr>
         <th class="py-2 pr-3">File</th>
         <th class="py-2 pr-3">Version</th>
-        <th class="py-2 pr-3">Deleted</th>
+        <th class="py-2 pr-3">Due since</th>
         <th class="py-2 pr-3">Mark</th>
         <th class="py-2 pr-3">Attempts</th>
         <th class="py-2 pr-3">Last run</th>
@@ -97,7 +97,12 @@
               {file.modelVersionId}
             </a>
           </td>
-          <td class="py-2 pr-3">{dateTime(file.deletedAt)}</td>
+          <td class="py-2 pr-3">
+            {dateTime(file.dueSince)}
+            <span class="block text-xs text-dark-2">
+              {file.dueBy === 'deleted' ? '30 days after deletion' : '23 days after training'}
+            </span>
+          </td>
           <td class="py-2 pr-3">
             {#if file.confirmDeleted && file.lastReport?.reason === 'waiting-for-lookup'}
               <span>deleted by hand, waiting for the lookup</span>
@@ -105,6 +110,9 @@
               <span>confirmed deleted, awaiting check</span>
             {:else if file.reason}
               <span>{file.reason}</span>
+              {#if file.skipSharer}
+                <span class="block text-xs text-dark-2">file {file.skipSharer} uses it</span>
+              {/if}
               {#if file.markedAt}
                 <span class="block text-xs text-dark-2">since {dateTime(file.markedAt)}</span>
               {/if}
