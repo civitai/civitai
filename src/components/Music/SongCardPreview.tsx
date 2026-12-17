@@ -24,7 +24,7 @@ export function SongCardPreview({
   const title = (song.metadata as { title?: string } | null | undefined)?.title || UNTITLED_SONG;
   return (
     <div style={{ width }}>
-      <SongCardSurface frame={songFrame(decoration?.data)} hat={hat} cardWidth={width}>
+      <SongCardSurface frame={songFrame(decoration?.data)} eventDecoration={hat} cardWidth={width}>
         <SongCardArt
           songId={song.id}
           showCover

@@ -55,8 +55,8 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
   return (
     <SongCardSurface
       frame={cosmetic}
-      hat={data.eventDecoration?.data}
-      hatOn={{ entityType: 'Image', entityId: data.id }}
+      eventDecoration={data.eventDecoration?.data}
+      eventDecorationOn={{ entityType: 'Image', entityId: data.id }}
       height={height}
     >
       <div className="group relative min-h-0 w-full flex-1 overflow-hidden">

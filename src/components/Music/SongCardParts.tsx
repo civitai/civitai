@@ -15,15 +15,15 @@ export const SONG_CARD_TITLE = 'truncate text-[17px] font-bold leading-5';
 /** The card's frame and surface, shared with the decoration pickers' preview. */
 export function SongCardSurface({
   frame,
-  hat,
-  hatOn,
+  eventDecoration,
+  eventDecorationOn,
   cardWidth,
   height,
   children,
 }: {
   frame: ContentDecorationCosmetic['data'] | undefined;
-  hat?: EventDecorationData;
-  hatOn?: { entityType: 'Image'; entityId: number };
+  eventDecoration?: EventDecorationData;
+  eventDecorationOn?: { entityType: 'Image'; entityId: number };
   cardWidth?: number;
   height?: number;
   children: React.ReactNode;
@@ -33,8 +33,8 @@ export function SongCardSurface({
     // card fills it inside the frame.
     <TwCosmeticWrapper
       cosmetic={frame}
-      eventDecoration={hat}
-      eventDecorationOn={hatOn}
+      eventDecoration={eventDecoration}
+      eventDecorationOn={eventDecorationOn}
       cardWidth={cardWidth}
       style={frame && height !== undefined ? { height } : undefined}
     >

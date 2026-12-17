@@ -13,8 +13,11 @@ export async function loadContentSettings() {
     const { Context, createContentSettingsStore } = await import(
       '~/providers/BrowserSettingsProvider'
     );
+    // A mock can leave either export undefined.
     settings =
-      Context && createContentSettingsStore ? { Context, createContentSettingsStore } : undefined;
+      Context && typeof createContentSettingsStore === 'function'
+        ? { Context, createContentSettingsStore }
+        : undefined;
   } catch {
     // A mock without these exports throws on access.
     settings = undefined;
