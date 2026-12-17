@@ -26,7 +26,7 @@ func modelsRequest() *http.Request {
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutModelGetAll(t *testing.T) {
-	want := []string{"infinite", "v1-models", "remix-gallery-visibility"}
+	want := []string{"infinite", "remix-gallery-visibility"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
@@ -78,11 +78,11 @@ func TestServeParityNeverReplaysModelGetAll(t *testing.T) {
 func TestServeParitySeriesWithoutModelGetAll(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// 3 replayed routes x 11 outcomes, less node_not_found on the 2 that are not
-	// remix-gallery-visibility and skipped_training_data_omitted on the 2 that are not the model list
-	// (model-versions is not replayed: modelversions_node_deleted_test.go).
-	if n := testutil.CollectAndCount(m.ServeParity); n != 3*11-2-2 {
-		t.Fatalf("feed_go_serve_parity_total has %d series, want 29", n)
+	// 2 replayed routes x 11 outcomes, less node_not_found on the 1 that is not
+	// remix-gallery-visibility and skipped_training_data_omitted on both (the model list's and
+	// model-versions', neither replayed: modellist_ and modelversions_node_deleted_test.go).
+	if n := testutil.CollectAndCount(m.ServeParity); n != 2*11-1-2 {
+		t.Fatalf("feed_go_serve_parity_total has %d series, want 19", n)
 	}
 	mfs, err := reg.Gather()
 	if err != nil {

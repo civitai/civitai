@@ -51,19 +51,18 @@ const (
 const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 
 // ParityEndpoints are the routes the sampler replays: the public tRPC routes whose answers the shadow
-// comparison describes, and the public model list (REST: Node's plain-JSON body and the REST header
-// list are compared, as its shadow samples are).
+// comparison describes (no REST route: the Node implementation of each is deleted, below).
 //
 // Not model.getAll (EndpointModelGetAll): the Node app's implementation of it is deleted (DESIGN.md
 // §20.2), so a replay would only reach the app's forwarder back to this service and compare this
 // service with itself.
 //
-// Not image.getImagesAsPostsInfinite (EndpointAsPosts) or `GET /api/v1/models/[id]`
-// (EndpointV1ModelsID): the Node app's implementation of each is deleted, so a replay would only reach
-// the app's forwarder back to this service and compare this service with itself. The `[id]` replay
-// code (parityReplaysCredential's and parityReplaysQueryToken's `[id]` classes, the v1-models upstream
-// it shared with the list) stays for the list and the unit tests that drive it, and is never reached
-// for `[id]`.
+// Not image.getImagesAsPostsInfinite (EndpointAsPosts), the `GET /api/v1/models` list
+// (EndpointV1Models) or `GET /api/v1/models/[id]` (EndpointV1ModelsID): the Node app's implementation
+// of each is deleted, so a replay would only reach the app's forwarder back to this service and
+// compare this service with itself. The two model routes' replay code (parityReplaysCredential's list
+// classes, parityReplaysQueryToken's `[id]` class) is never reached now; it stays, with the unit ledger
+// that drives it (TestParityReplaysCredentialOnIDQueryToken).
 //
 // Not site search (EndpointSearch) either, for the same reason (DESIGN.md §20.3); a replay would also
 // charge the viewer's rate-limit window a second time. Its replay code (the replay, its rate-limit
@@ -75,9 +74,9 @@ const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 // placement.getRemixGalleryVisibility (EndpointRemixVisibility) has no Node shadow at all, so its
 // replays are the only evidence that a served answer is Node's; the one that matters most is a host
 // Node refuses (the router's host check, NOT_FOUND) that Go served, counted apart as ParityNodeNotFound.
-// If its Node implementation is ever deleted, take it out of this list as as-posts, model.getAll, `[id]`,
-// site search, the images route and model-versions were: tRPC answers a procedure it does not have with
-// a 404 NOT_FOUND too, which would read as node_not_found.
+// If its Node implementation is ever deleted, take it out of this list as as-posts, model.getAll, the
+// model list, `[id]`, site search, the images route and model-versions were: tRPC answers a procedure it
+// does not have with a 404 NOT_FOUND too, which would read as node_not_found.
 //
 // Not `GET /api/v1/model-versions/[id]` (EndpointV1ModelVersions) either: its Node implementation is
 // deleted (DESIGN.md §20.8), so a replay would only reach the app's forwarder back to this service and
@@ -87,7 +86,9 @@ const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 // never reached now; it stays, with the unit tests that drive it. A deployment that still names it in
 // FEED_GO_SERVE_PARITY_ENDPOINT_RATES is refused at startup (cmd/feed-go/main.go), so that rate pair is
 // removed before a release built from this list rolls.
-var ParityEndpoints = []string{EndpointInfinite, EndpointV1Models, EndpointRemixVisibility}
+//
+// So no REST route is replayed: the /api/v1 upstream (V1Upstream) is never used by a replay now.
+var ParityEndpoints = []string{EndpointInfinite, EndpointRemixVisibility}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.
 const (
@@ -119,7 +120,8 @@ var ServeParityOutcomes = []string{ParityCompared, ParityDroppedQueue, ParitySki
 	ParitySkippedTrainingDataOmitted}
 
 // parityOutcomeReachable reports whether a replay of endpoint can end in outcome: node_not_found on
-// remix-gallery-visibility only, skipped_training_data_omitted on the model list and model-versions only.
+// remix-gallery-visibility only, skipped_training_data_omitted on the model list and model-versions only
+// (neither is replayed now, so it is seeded on no route).
 func parityOutcomeReachable(endpoint, outcome string) bool {
 	switch outcome {
 	case ParityNodeNotFound:

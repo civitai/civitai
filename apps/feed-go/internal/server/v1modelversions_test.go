@@ -172,7 +172,8 @@ func TestPublicMuxMountsV1ModelVersions(t *testing.T) {
 }
 
 // FEED_GO_SERVE_PARITY_ENDPOINT_RATES: an endpoint's own rate wins over the global one, both ways (on
-// replayed routes: the list, and infinite for another endpoint's rate).
+// replayed routes: infinite, and remix-gallery-visibility for another endpoint's rate; neither model
+// REST route is replayed, the Node implementation of each is deleted).
 func TestServeParityEndpointRates(t *testing.T) {
 	up := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	half := func() float64 { return 0.5 }
@@ -183,12 +184,12 @@ func TestServeParityEndpointRates(t *testing.T) {
 		endpoint string
 		want     bool
 	}{
-		{"global only", 0.6, nil, EndpointV1Models, true},
-		{"global below the draw", 0.4, nil, EndpointV1Models, false},
-		{"own rate above, global off", 0, map[string]float64{EndpointV1Models: 0.6}, EndpointV1Models, true},
-		{"own rate below, global above", 0.6, map[string]float64{EndpointV1Models: 0.4}, EndpointV1Models, false},
-		{"own rate 0 turns it off", 1, map[string]float64{EndpointV1Models: 0}, EndpointV1Models, false},
-		{"another endpoint's rate", 0.4, map[string]float64{EndpointV1Models: 1}, EndpointInfinite, false},
+		{"global only", 0.6, nil, EndpointInfinite, true},
+		{"global below the draw", 0.4, nil, EndpointInfinite, false},
+		{"own rate above, global off", 0, map[string]float64{EndpointInfinite: 0.6}, EndpointInfinite, true},
+		{"own rate below, global above", 0.6, map[string]float64{EndpointInfinite: 0.4}, EndpointInfinite, false},
+		{"own rate 0 turns it off", 1, map[string]float64{EndpointInfinite: 0}, EndpointInfinite, false},
+		{"another endpoint's rate", 0.4, map[string]float64{EndpointRemixVisibility: 1}, EndpointInfinite, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := &ServeParity{Rate: c.rate, Rates: c.rates, Upstream: up, V1Upstream: up, Random: half}

@@ -79,19 +79,27 @@ func TestNewServeParity(t *testing.T) {
 }
 
 // FEED_GO_SERVE_PARITY_ENDPOINT_RATES at startup (validateParityRates): a rate for the model-versions
-// route is refused, now that the route is not replayed (its Node implementation is deleted, DESIGN.md
-// §20.8), so a deployment still naming it fails the rollout of this release rather than starting. A
-// rate for a replayed route (the list, infinite) is accepted: the control.
+// route or the model list is refused, now that neither is replayed (the Node implementation of each is
+// deleted, DESIGN.md §20.8 and the list's), so a deployment still naming one fails the rollout of this
+// release rather than starting. A rate for a replayed route (infinite, remix-gallery-visibility) is
+// accepted: the control.
 func TestValidateParityRatesRefusesModelVersions(t *testing.T) {
-	rates, err := config.ParseParityRates("v1-model-versions=0.01")
-	if err != nil {
-		t.Fatal(err)
+	// Both model REST routes whose Node implementations are deleted: model-versions and the list.
+	for _, c := range []struct{ rates, endpoint string }{
+		{"v1-model-versions=0.01", "v1-model-versions"},
+		{"v1-models=0.01", "v1-models"},
+		{"infinite=0.5,v1-models=0.01", "v1-models"},
+	} {
+		rates, err := config.ParseParityRates(c.rates)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = validateParityRates(rates)
+		if err == nil || !strings.Contains(err.Error(), `FEED_GO_SERVE_PARITY_ENDPOINT_RATES names "`+c.endpoint+`", which the serve-side parity sampler does not replay`) {
+			t.Fatalf("%s: err %v, want the startup refusal naming %s", c.rates, err, c.endpoint)
+		}
 	}
-	err = validateParityRates(rates)
-	if err == nil || !strings.Contains(err.Error(), `FEED_GO_SERVE_PARITY_ENDPOINT_RATES names "v1-model-versions", which the serve-side parity sampler does not replay`) {
-		t.Fatalf("v1-model-versions=0.01: err %v, want the startup refusal", err)
-	}
-	for _, v := range []string{"v1-models=0.01", "infinite=0.5,v1-models=0.01", ""} {
+	for _, v := range []string{"infinite=0.5", "infinite=0.5,remix-gallery-visibility=0.1", ""} {
 		rates, err := config.ParseParityRates(v)
 		if err != nil {
 			t.Fatal(err)

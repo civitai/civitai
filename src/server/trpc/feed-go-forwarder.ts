@@ -13,7 +13,8 @@ import { matchWebhookToken } from '~/server/utils/webhook-token';
  * The thin forwarder to the Go feed service (apps/feed-go DESIGN.md §20): what a route's handler
  * becomes once its Node implementation is deleted. Wired: `image.getImagesAsPostsInfinite`
  * (image.router.ts, tRPC), `model.getAll` (`callFeedGoForwardTrpc`, model.router.ts, tRPC), site
- * search (`src/pages/api/search/[...path].ts`, REST), `GET /api/v1/models/[id]`
+ * search (`src/pages/api/search/[...path].ts`, REST), the `GET /api/v1/models` list
+ * (`src/pages/api/v1/models/index.ts`, REST), `GET /api/v1/models/[id]`
  * (`src/pages/api/v1/models/[id].ts`, REST), `GET /api/v1/images` (`src/pages/api/v1/images/index.ts`,
  * REST) and `GET /api/v1/model-versions/[id]` (`src/pages/api/v1/model-versions/[id].ts`, REST). Each
  * other route's deletion PR wires its own handler to it.
@@ -110,7 +111,9 @@ export type FeedGoForwardRestRoute = keyof typeof FEED_GO_FORWARD_REST_ROUTES;
  * caller's while FEED_GO_V1_BEARER_AUTH is on, which must stay on). `v1-images` is not listed either:
  * its Go route reads `?token=` itself (FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN, which must stay on) and
  * keeps it in `metadata.nextPage`, as Node's handler did, so converting it would drop the token from
- * the next page's URL.
+ * the next page's URL. Nor is `v1-models` (the list), for the same reason: its Go route reads the
+ * query token itself (FEED_GO_V1_MODELS_SERVE_CREDENTIAL) and keeps it in `metadata.nextPage` as its
+ * deleted Node handler did, which converting would drop.
  *
  * - `site-search`: its route is `MixedAuthEndpoint`, whose session read (getApiAuthSession →
  *   getServerAuthSession → readRequestBearerToken) takes `?token=` when there is no Authorization

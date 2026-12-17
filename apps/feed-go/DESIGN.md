@@ -1709,14 +1709,15 @@ replayed; `FEED_GO_SERVE_PARITY_V1_IMAGES` still builds an upstream no replay us
   them). A request with an API credential is never replayed (`skipped_credential`): Node would
   resolve the key's own viewer and scopes again. The credential is read as loosely as any route reads
   it (`parityCredential`): any `Authorization` line, an empty one included, or any non-empty `token`
-  query value. The exception (`parityReplaysCredential`) is the list's answered keys (§16.12),
-  replayed with its credential to the Node app a hand-back reaches; its images-route (§13.8.1) and
-  `[id]` (§16.10) classes stay in the code, unreached, as those routes are not replayed. A model route's replay also drops `If-None-Match` and `If-Modified-Since`: Node would answer
+  query value. The exceptions are the model-versions route's signed key replays (`ServeParity.keyReplay`) and,
+  historically, the list's answered keys (§16.12, `parityReplaysCredential`); the list's, images-route
+  (§13.8.1) and `[id]` (§16.10) classes stay in the code, unreached, as none of those routes is
+  replayed now (their Node implementations are deleted, §20.5, §20.6). A model route's replay also drops `If-None-Match` and `If-Modified-Since`: Node would answer
   a 304 without a body, and Go's answer (a 200 or a 304) was computed over the whole body.
 - **Marked.** The replay carries `X-Feed-Go-Parity-Replay: 1` (`ParityReplayHeader`). The Node app
   (`src/server/trpc/feed-go-parity-replay.ts`) then does not shadow-sample it (it would be posted
-  back here as a second comparison of the same request; the REST sampler, `beginRest`, skips it for
-  the model routes and site search as the tRPC one does), writes it as superjson, never devalue,
+  back here as a second comparison of the same request; the Node app has no REST sampler any more:
+  it went with the last REST sample's Node implementation, the model list, §20.6), writes it as superjson, never devalue,
   and leaves it out of its per-procedure metrics (`civitai_app_trpc_procedure_duration_seconds`,
   the call-traffic and caller counters, `src/server/trpc.ts`): after a procedure moves to Go the
   replays would otherwise be a large share of what reads as Node's calls and latency there. Its
@@ -4615,9 +4616,10 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 
 ### 16.4 The Node sampler (flag `feed-go-shadow-v1-models`, default OFF)
 
-**Historical for `[id]`:** the Node implementation of `GET /api/v1/models/[id]` is deleted (§20.7), and
-its sample with it (its credential descriptions, `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS`, and its REST
-corpus-only samples). What follows still holds for the list, and describes `[id]`'s sample as it ran.
+**Historical:** the Node implementations of both model routes are deleted, and with them every
+sample described here: the list's (§20.6, and `FEED_GO_SHADOW_V1_MODELS_QUERY`) and `[id]`'s (§20.7: its
+credential descriptions, `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS`, and its REST corpus-only samples). The
+app samples neither route now; what follows describes the samples as they ran.
 
 One flag for both routes, sampled through the REST sampler of §13.4 (`beginFeedGoShadowV1Models`,
 `captureFeedGoShadowRest`), with its own per-second bucket per route and the shared rate and
@@ -4656,11 +4658,12 @@ the go/no-go per endpoint with §13.6's queries and `feed_endpoint="v1-models"` 
 ### 16.6 Parity evidence
 
 The golden fixtures (`testdata/golden/v1-models`, written by `gen-v1-models.mjs`) hold a request and
-the world it reads. `src/server/__tests__/feed-go-v1-models.golden.test.ts` runs the REAL route
+the world it reads. `src/server/__tests__/feed-go-v1-models.golden.test.ts` ran the REAL route
 handlers over each world (only I/O mocked: the model statement, the caches' fetch, the small replica
-reads) and requires the fixture's `expect.body` to be the exact bytes `res.json` writes and
-`expect.sql` the statement it builds; `internal/v1models/golden_test.go` requires the same bytes and
-the same statement (text and bound values) from Go.
+reads) and required the fixture's `expect.body` to be the exact bytes `res.json` writes and
+`expect.sql` the statement it builds, until both handlers were deleted (§20.6, §20.7) and that test
+with them; the fixtures are now a frozen record of Node's answers. `internal/v1models/golden_test.go`
+requires the same bytes and the same statement (text and bound values) from Go.
 
 The Training Data statement is held to Node in two more ways: the golden fixtures pin its text and
 candidates (`expect.trainingDataSql`), and
@@ -4980,8 +4983,8 @@ whose decision rests on caches rather than the statement, unless
 `skipped_status`), so a Go not-found against a Node 200 is the only disagreement it counts
 (`membership`, ClassifyV1ModelID). The 404's bytes and headers are pinned instead by the goldens
 (`detail-not-found` in `v1-models/` and `v1-models-headers/`, each held to the real Node handler and
-wrappers by `src/server/__tests__/feed-go-v1-models.golden.test.ts`, which also requires the
-status) and by `TestServeV1ModelsAnswersNotFound` in `internal/server`.
+wrappers by `src/server/__tests__/feed-go-v1-models.golden.test.ts` until both handlers were deleted,
+§20.6 and §20.7, status included) and by `TestServeV1ModelsAnswersNotFound` in `internal/server`.
 
 **Conditional requests (304).** Next's `res.json` (`sendData`, then `sendEtagResponse` in
 `next/dist/server/send-payload.js`) sets the ETag and answers 304 with no body when
@@ -5268,8 +5271,9 @@ calls, with the same request, then reading the hits' ids through the model state
 
 **Switches.** `FEED_GO_V1_MODELS_SERVE_QUERY` (default off) decides the public route; off, every text
 query there is `v1-models-query`, with no search made. A shadow sample is computed whenever
-`SEARCH_HOST` is set, but the Node sampler sends one only with `FEED_GO_SHADOW_V1_MODELS_QUERY=true`
-(default off), so neither switch changes anything alone. The switch on without `SEARCH_HOST` fails
+`SEARCH_HOST` is set, but the Node sampler sent one only with `FEED_GO_SHADOW_V1_MODELS_QUERY=true`
+(default off; the sampler and the switch are gone with the list's Node implementation, §20.6), so
+neither switch changed anything alone. The switch on without `SEARCH_HOST` fails
 startup.
 
 **Failure.** Any failed search (a transport error, a status other than 2xx, a body without integer
@@ -6114,7 +6118,8 @@ served search is replayed to the Node app at `FEED_GO_SEARCH_FALLBACK_URL` (`Ser
 POST, the same path and body (the buffered copy the compute read), and the request's headers (the
 session cookie, `host`, `cf-connecting-ip`, `cf-ipcountry`, `cf-region-code`, `content-type`: what the
 viewer, the host's cap and the rate-limit bucket depend on), with `X-Feed-Go-Parity-Replay` so Node's
-sampler does not post it back (`beginRest`). A served search never carries an API credential (it is
+sampler would not post it back (historical: site search is no longer replayed, §20.3, and the Node
+app's REST sampler is gone, §20.6). A served search never carries an API credential (it is
 handed back, `bearer-token`), so `skipped_credential` does not occur in practice.
 
 - **What is compared: the two answers, not the call.** Node's response has no `upstream`; the replay
@@ -7028,6 +7033,56 @@ flag's (`v1-images-meta-rate-limited`, `v1-images-meta-rate-ip`, `v1-images-meta
 answered a `withMeta=true` caller over the `images-meta` window with its 429, the forwarder now gets
 this service's 503.
 
+### 20.6 Deleted: `GET /api/v1/models`, the list (`v1-models`)
+
+The Node app's implementation of the public model list is deleted (its handler, the text-search
+rounds, the own-list 401 and favorites lookup, the viewer narrowing, and the shared session-scope
+helper only it called). The route keeps its wrapper (`MixedAuthEndpoint`, GET only, the route's scope:
+its metrics, CORS and preflight, the 405, the session read with its banned-user refusal, the `etag`
+query's X-Expires, the default cache headers) and answers through the app's REST forwarder
+(`src/pages/api/v1/models/index.ts`), so the app's middleware (the region policy, the `/api/v1` cache
+headers) still runs first. `GET /api/v1/models/[id]` was deleted before it (§20.7), so with the list
+the app keeps no Node implementation of either public model route. With the list went:
+
+- the app's shadow sample of it, the last model-route sample (`beginFeedGoShadowV1Models`, the
+  `feed-go-shadow-v1-models` flag's reader, `FEED_GO_SHADOW_V1_MODELS_QUERY`, the Training Data
+  statement header the samples carried, and the `v1-models` label of the app's sample counter), and this
+  service's shadow endpoint for it (`/internal/shadow/api/v1/models` is no longer mounted;
+  `ShadowV1ModelsHandler` stays, the golden and port tests drive it with Node's recorded answers);
+- its serve-side parity replay (§7.2: `ParityEndpoints`). Neither model route is replayed now, nor
+  `GET /api/v1/model-versions/[id]` (§20.8), so no REST route is: `V1Upstream` is never used by a
+  replay, and the training-data-omitted skip no served answer reaches is pinned below the draw
+  (`TestServeParitySkipsTrainingDataOmitted`). `parityReplaysCredential`'s list classes stay, unreached,
+  as `[id]`'s do. Rollout order, as for §20.8: before a release built with this list rolls, the
+  deployment stops naming `v1-models` in `FEED_GO_SERVE_PARITY_ENDPOINT_RATES` (startup refuses an
+  endpoint the sampler does not replay: `validateParityRates`);
+- the Node golden test of the v1-models fixtures (`src/server/__tests__/feed-go-v1-models.golden.test.ts`,
+  which ran the list's fixtures only after §20.7): with neither route left to run, it is deleted. Its
+  checks of the Node constants this service mirrors (the SFW mask, the mature-restricted and
+  non-commercial base models) move to `src/server/__tests__/feed-go-v1-models-constants.test.ts`. This
+  service's golden tests still run every fixture, now all a frozen record of Node's answers.
+
+The eval harness never replayed this route (`evalcorpus.Endpoints` does not list it), so it has no cases
+to mark `node-deleted`. The route takes exactly `/api/v1/models` (`[id]` takes the subtree, with its own
+`nodeKeptPath`), so the list's deletion keeps no app page under its prefix.
+
+A `?token=` is forwarded as received, not as `Authorization: Bearer`
+(`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` does not list `v1-models`): this route decides a query token
+itself (§16.12, `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`, which must stay on), and keeps it in
+`metadata.nextPage` as Node did; converting it would drop it from `nextPage`.
+
+The deploy lists `v1-models` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_V1_FALLBACK_URL` set:
+`/api/v1/models/com-face` and the model-versions route are still handed back through it). The cache
+keys the deleted implementation wrote or rebuilt on a miss all keep a Node writer on a surviving path
+(`getModelsWithVersions`, through `runModelSearch` for `/api/v1/blocks/models` and
+`/api/v1/blocks/tools`), or are written by this service itself (`model-data`, `model-tags`,
+`version-files`, `version-images`, `creator-memberships`, `gallery-settings`, `tag-ids` in
+`FEED_GO_CACHE_WRITEBACK`). The Training Data rule-set hash (`feed-go:training-data-rules-live`, §16.8)
+is written only by the scheduled rule-set writer (`training-data-rules-live-writer`, civitai#11238), as
+§20.7 records; the list had stopped writing it with that change. The keys whose writer this deletion
+changes are pinned in `src/server/__tests__/v1-models-list-node-deleted.ledger.test.ts`. Every fallback
+of §16.2 is a 503 with hand-back off.
+
 ### 20.7 Deleted: `GET /api/v1/models/[id]` (`v1-models-id`)
 
 The Node app's implementation of the public single-model route is deleted: its builder
@@ -7139,7 +7194,7 @@ the deleted handler answered them. With that switch off, every such request is i
 `FEED_GO_HANDBACK_OFF`: the switch must be on before this route's hand-back is turned off.
 
 Not replayed any more (§37.3, §37.6): `v1-model-versions` is out of `ParityEndpoints`, as the model
-routes' were. After the deletion a replay would reach the app's forwarder, which forwards it here, so it
+routes' were (the list's with §20.6), so no REST route is replayed. After the deletion a replay would reach the app's forwarder, which forwards it here, so it
 would compare this service with itself, and a signed key replay (`FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS`)
 would have this service bookkeep the key a second time. Rollout order: before a release built with this
 list rolls, the deployment stops naming the route in `FEED_GO_SERVE_PARITY_ENDPOINT_RATES` (the process
