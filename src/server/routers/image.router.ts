@@ -86,11 +86,11 @@ import { getApprovedImageAppeal } from '~/server/services/image-removal-hold.ser
 import { canAppealOwnImage } from '~/server/services/report.service';
 import {
   getOwnerMinorReviewState,
-  MINOR_REVIEW_UNAVAILABLE,
   ownerFlagImageMinor,
   requestImageMinorReview,
   requestPaidImageMinorReview,
 } from '~/server/services/image-owner-minor.service';
+import { MINOR_REVIEW_UNAVAILABLE } from '~/shared/constants/minor-review.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import {
   getEntitiesCoverImageHandler,

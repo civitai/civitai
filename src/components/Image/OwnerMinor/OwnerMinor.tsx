@@ -4,6 +4,7 @@ import { IconFlag, IconMessageReport } from '@tabler/icons-react';
 import dynamic from 'next/dynamic';
 import { useState } from 'react';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
+import { MINOR_REVIEW_UNAVAILABLE } from '~/shared/constants/minor-review.constants';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -83,6 +84,13 @@ export function OwnerMinorMenuItems({ imageId, minor }: { imageId: number; minor
   );
 }
 
+// The free budget counts the owner's flags that queued an image as well as review requests, over a
+// rolling 24 hours.
+const freeLimitReachedText = (limit: number) =>
+  `You've reached the limit of ${limit} free ${
+    limit === 1 ? 'review' : 'reviews'
+  } in 24 hours, flags included. Each one frees up 24 hours after you made it.`;
+
 function OwnerMinorReviewPanel({ imageId }: { imageId: number }) {
   const { confirmRequest } = useOwnerMinorActions(imageId);
   const { data } = trpc.image.getOwnerMinorReviewState.useQuery({ id: imageId });
@@ -92,11 +100,22 @@ function OwnerMinorReviewPanel({ imageId }: { imageId: number }) {
       <Text size="sm">This image is flagged as showing a minor.</Text>
       {price ? (
         <PaidMinorReviewAction imageId={imageId} price={price} />
+      ) : data?.canRequest ? (
+        <Button size="xs" onClick={confirmRequest}>
+          Request review
+        </Button>
       ) : (
-        data?.canRequest && (
-          <Button size="xs" onClick={confirmRequest}>
-            Request review
-          </Button>
+        data && (
+          <>
+            <Button size="xs" disabled>
+              Request review
+            </Button>
+            <Text size="xs" c="dimmed">
+              {data.freeLimitReached
+                ? freeLimitReachedText(data.freeLimitReached)
+                : MINOR_REVIEW_UNAVAILABLE}
+            </Text>
+          </>
         )
       )}
     </div>

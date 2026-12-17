@@ -22,13 +22,11 @@ import { afterImagesFlagWritten } from '~/server/services/image.service';
 import { resolveUsageLimit } from '~/server/services/usage-limit-config.service';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { throwBadRequestError, throwNotFoundError } from '~/server/utils/errorHandling';
+import { MINOR_REVIEW_UNAVAILABLE } from '~/shared/constants/minor-review.constants';
 import type { UsageLimitSubject } from '~/shared/constants/usage-limits';
 
 // An image's owner may flag it as showing a minor, and may ask a moderator to review the flag.
 // The owner can only tighten: nothing here clears `minor`.
-
-export const MINOR_REVIEW_UNAVAILABLE =
-  "This image can't be sent for review now. It may not be flagged, may already be waiting for a moderator, or was reviewed recently.";
 
 export type OwnerMinorAction = 'flag' | 'requestReview';
 
@@ -335,6 +333,13 @@ const recordedFeeSql = (imageId: number, prefix: string) => Prisma.sql`
  * in the way. Every other blocker hides the button with no price, so the price says nothing about
  * queue, cooldown or ruling state. Read errors propagate, so a caller shows no button.
  */
+export type OwnerMinorReviewState = {
+  canRequest: boolean;
+  price?: number;
+  /** Set when the owner's free daily requests are used up: the daily free limit. */
+  freeLimitReached?: number;
+};
+
 export async function getOwnerMinorReviewState({
   imageId,
   userId,
@@ -345,20 +350,25 @@ export async function getOwnerMinorReviewState({
   userId: number;
   paidEnabled?: boolean;
   limitSubject?: UsageLimitSubject;
-}): Promise<{ canRequest: boolean; price?: number }> {
+}): Promise<OwnerMinorReviewState> {
   const [freeLimit, paidLimit] = await Promise.all([
     getFreeReviewLimit(limitSubject),
     paidEnabled ? getPaidReviewLimit() : 0,
   ]);
-  const [row] = await dbWrite.$queryRaw<{ free: boolean; paid: boolean }[]>`
+  const [row] = await dbWrite.$queryRaw<{ free: boolean; paid: boolean; spent: boolean }[]>`
     SELECT (${requestableSql(userId, freeLimit)}) AS free,
       (${
         paidEnabled ? paidRequestableSql(userId, freeLimit, paidLimit) : Prisma.sql`FALSE`
-      }) AS paid
+      }) AS paid,
+      NOT ${ownerQueueBudgetLeftSql(userId, freeLimit)} AS spent
     FROM "Image" WHERE ${ownerImageSql(imageId, userId)}
   `;
   if (row?.free === true) return { canRequest: true };
   if (row?.paid === true) return { canRequest: true, price: APPEAL_FEE };
+  // The spent budget is the owner's own count, the same on every image, so naming it says
+  // nothing about this image's queue or ruling state.
+  if (row?.spent === true && freeLimit !== null)
+    return { canRequest: false, freeLimitReached: freeLimit };
   return { canRequest: false };
 }
 
