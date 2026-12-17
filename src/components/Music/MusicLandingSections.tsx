@@ -131,6 +131,18 @@ const RISING_DESKTOP_COLUMNS: Record<number, string> = {
   5: '440fr 210fr 150fr 210fr 270fr',
   6: '440fr 210fr 150fr 210fr 270fr',
 };
+/**
+ * The desktop row height for `small` small tiles: the design's 210px, and past the design width
+ * half the large column less a gap, so the large tile stays square and a wide screen scales the
+ * mosaic up instead of stretching each cover across a 210px-tall row.
+ */
+export function risingDesktopRow(small: number): string {
+  const fractions = RISING_DESKTOP_COLUMNS[small].split(' ').map((column) => parseFloat(column));
+  if (fractions.length < 2) return '210px';
+  const share = fractions[0] / fractions.reduce((sum, fraction) => sum + fraction, 0);
+  const gaps = (fractions.length - 1) * 20;
+  return `max(210px, calc((100cqw - ${gaps}px) * ${share / 2} - 10px))`;
+}
 // By small-tile count, the wide (two-column) small tiles at desktop width.
 const RISING_DESKTOP_WIDE: Record<number, number[]> = { 3: [2], 5: [0, 3, 4], 6: [0, 4] };
 /** Each tile's grid placement for `count` songs, filling every cell. */
@@ -161,16 +173,29 @@ export function RisingSection() {
     <SongSection title="Rising this week" songs={songs}>
       {/* A phone has no room for a mosaic that names its songs: it scrolls their cards instead. */}
       <SongCardRow songs={songs} className="md:hidden" />
-      <div
-        className={clsx(
-          'grid grid-rows-[210px_210px] gap-5 [grid-template-columns:var(--rising-columns)] max-md:hidden',
-          lone && 'w-fit'
-        )}
-        style={{ '--rising-columns': RISING_DESKTOP_COLUMNS[songs.length - 1] } as CSSProperties}
-      >
-        {songs.map((song, index) => (
-          <RisingTile key={song.id} song={song} large={index === 0} className={placement[index]} />
-        ))}
+      {/* `cqw` in the row height reads this wrapper's width. */}
+      <div className="[container-type:inline-size] max-md:hidden">
+        <div
+          className={clsx(
+            'grid gap-5 [grid-template-columns:var(--rising-columns)] [grid-template-rows:repeat(2,var(--rising-row))]',
+            lone && 'w-fit'
+          )}
+          style={
+            {
+              '--rising-columns': RISING_DESKTOP_COLUMNS[songs.length - 1],
+              '--rising-row': risingDesktopRow(songs.length - 1),
+            } as CSSProperties
+          }
+        >
+          {songs.map((song, index) => (
+            <RisingTile
+              key={song.id}
+              song={song}
+              large={index === 0}
+              className={placement[index]}
+            />
+          ))}
+        </div>
       </div>
     </SongSection>
   );
