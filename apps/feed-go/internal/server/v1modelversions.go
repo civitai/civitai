@@ -20,9 +20,7 @@ import (
 // the Node app that answers `/api/v1`, which every request it does not answer is handed back to).
 // The list route's shape (serveV1ModelsLabelled) for one signed-out caller: the switch, the API
 // request policy, a serve slot, the compute, then the body as res.json writes it with the headers
-// MixedAuthEndpoint and the handler set, or Next's 304. Served answers were replayed to the Node app
-// for parity until its Node implementation was deleted (DESIGN.md §20.8); the route is no longer in
-// ParityEndpoints.
+// MixedAuthEndpoint and the handler set, or Next's 304.
 const (
 	EndpointV1ModelVersions = "v1-model-versions" // REST GET /api/v1/model-versions/[id]
 
