@@ -71,8 +71,8 @@ const ownerQueueBudgetLeftSql = (userId: number, freeLimit: FreeReviewLimit) =>
  *  cooldown. */
 const reviewableSql = Prisma.sql`
   "Image".minor AND "Image"."needsReview" IS NULL AND ${notRuledRecentlySql}`;
-/** `reviewableSql` plus the owner's free daily queue budget. Every failed condition gives the owner
- *  the same answer, so the refusal never says which one held. */
+/** `reviewableSql` plus the owner's free daily queue budget. A failed request gets the same
+ *  refusal whichever condition failed. */
 const requestableSql = (userId: number, freeLimit: FreeReviewLimit) => Prisma.sql`
   ${reviewableSql} AND ${ownerQueueBudgetLeftSql(userId, freeLimit)}`;
 
@@ -330,16 +330,10 @@ const recordedFeeSql = (imageId: number, prefix: string) => Prisma.sql`
 
 /**
  * Whether the owner may request a review now, and its price when only the free daily budget stands
- * in the way. Every other blocker hides the button with no price, so the price says nothing about
- * queue, cooldown or ruling state. Read errors propagate, so a caller shows no button.
+ * in the way. A spent free budget otherwise returns `freeLimitReached`; every other blocker returns
+ * neither, so the answer says nothing about queue, cooldown or ruling state. Read errors propagate,
+ * so a caller shows no button.
  */
-export type OwnerMinorReviewState = {
-  canRequest: boolean;
-  price?: number;
-  /** Set when the owner's free daily requests are used up: the daily free limit. */
-  freeLimitReached?: number;
-};
-
 export async function getOwnerMinorReviewState({
   imageId,
   userId,
@@ -350,7 +344,7 @@ export async function getOwnerMinorReviewState({
   userId: number;
   paidEnabled?: boolean;
   limitSubject?: UsageLimitSubject;
-}): Promise<OwnerMinorReviewState> {
+}): Promise<{ canRequest: boolean; price?: number; freeLimitReached?: number }> {
   const [freeLimit, paidLimit] = await Promise.all([
     getFreeReviewLimit(limitSubject),
     paidEnabled ? getPaidReviewLimit() : 0,

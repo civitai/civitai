@@ -84,8 +84,6 @@ export function OwnerMinorMenuItems({ imageId, minor }: { imageId: number; minor
   );
 }
 
-// The free budget counts the owner's flags that queued an image as well as review requests, over a
-// rolling 24 hours.
 const freeLimitReachedText = (limit: number) =>
   `You've reached the limit of ${limit} free ${
     limit === 1 ? 'review' : 'reviews'
