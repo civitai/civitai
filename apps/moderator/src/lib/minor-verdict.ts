@@ -1,4 +1,4 @@
-import { NsfwLevel } from '@civitai/shared';
+import { MINOR_PLAIN_ACCEPT_CLEARS_AT } from '@civitai/shared/minor-review-activity';
 
 /**
  * What the minor queue's plain Accept does to the flag, named on its button. The server decides it
@@ -8,7 +8,7 @@ import { NsfwLevel } from '@civitai/shared';
 export const UPHOLD_MINOR_LABEL = 'Uphold minor flag';
 export const CLEAR_MINOR_PLAIN_LABEL = 'Accept, not a minor (clears flag)';
 
-const clearsOnPlainAccept = (nsfwLevel: number) => nsfwLevel >= NsfwLevel.R;
+const clearsOnPlainAccept = (nsfwLevel: number) => nsfwLevel >= MINOR_PLAIN_ACCEPT_CLEARS_AT;
 
 export function minorPlainAcceptLabel(nsfwLevel: number) {
   return clearsOnPlainAccept(nsfwLevel) ? CLEAR_MINOR_PLAIN_LABEL : UPHOLD_MINOR_LABEL;
