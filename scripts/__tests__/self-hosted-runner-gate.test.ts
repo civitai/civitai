@@ -777,7 +777,7 @@ describe('self-hosted runner gate', () => {
       if (onDc) expect(trusted).toBe(true);
       // Two shapes: services whose image and credentials switch on trust (evaluated here), and
       // job-gated pairs, where the job `if` decides which of the two jobs runs (evaluated below).
-      // Together they cover every credentialed service (10 as of the Go split: 7 + 3).
+      // Together they cover every credentialed service; the floors below are a positive control.
       const services = credentialedJobs.flatMap(({ job }) =>
         Object.values(job.services ?? {}).filter((s) => typeof s.credentials === 'string')
       );

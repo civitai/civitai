@@ -579,6 +579,15 @@ describe('the batch workflows and lint.yml', () => {
     "(github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch";
   const DISPATCH = "github.event_name == 'workflow_dispatch'";
   const NOT_PR = "github.event_name != 'pull_request'";
+  // The Go test jobs that pull postgres from the private ghcr mirror are split on the mirror's
+  // trust clause (self-hosted-runner-gate.test.ts owns that shape): `test` for trusted runs,
+  // `test-public` for the rest. Both keep PR_GATE, so a batch runs neither.
+  const MIRROR_TRUST =
+    "github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER')))";
+  const GHCR_SPLIT = {
+    test: `${PR_GATE} && (${MIRROR_TRUST})`,
+    'test-public': `${PR_GATE} && !(${MIRROR_TRUST})`,
+  };
   const go = (extra: Record<string, string> = {}) => ({
     test: PR_GATE,
     lint: PR_GATE,
@@ -593,11 +602,11 @@ describe('the batch workflows and lint.yml', () => {
     'registry-adapter-image.yml': { image: NOT_PR },
     'storage-hook-runner-image.yml': { image: NOT_PR },
     'windows-dev-env.yml': { smoke: DISPATCH },
-    'feed-go.yml': go({ 'flipt-parity': PR_GATE, bench: DISPATCH }),
+    'feed-go.yml': go({ ...GHCR_SPLIT, 'flipt-parity': PR_GATE, bench: DISPATCH }),
     'beacon-go.yml': go(),
-    'app-index-go.yml': go(),
+    'app-index-go.yml': go(GHCR_SPLIT),
     'app-data-go.yml': go(),
-    'content-policy-go.yml': go(),
+    'content-policy-go.yml': go(GHCR_SPLIT),
   };
 
   it('dispatches exactly the ledger workflows', () => {
