@@ -370,7 +370,7 @@ jobs:
   test-public:
     name: feed-go vet + test + build (Docker Hub postgres)
     runs-on: ubuntu-latest
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch && !(github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))))
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch && (github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))))
     timeout-minutes: 20
     permissions:
       contents: read
