@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { participationBannedSql } from '~/server/services/participation-ban';
+import { treeFarmParticipantSql } from '~/server/events/tree-farm/player';
 import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 
 /**
@@ -13,14 +13,13 @@ export const profileTreeIdSql = (ownerId: number) => Prisma.sql`
 `;
 
 /**
- * The owner turned the section on, and is not banned, participation-banned or deleted. Shared by
- * the profile read and the hang gate, so they agree on when a profile shows a tree.
+ * The owner turned the section on and passes treeFarmParticipantSql (a participation ban does not
+ * hide it). Shared by the profile read and the hang gate, so they agree on when a profile shows a tree.
  */
 export const profileTreeOnSql = (ownerId: number) => Prisma.sql`
   EXISTS (
     SELECT 1 FROM "UserProfile" up JOIN "User" u ON u.id = up."userId"
-    WHERE up."userId" = ${ownerId} AND u."bannedAt" IS NULL AND u."deletedAt" IS NULL
-      AND NOT ${participationBannedSql()}
+    WHERE up."userId" = ${ownerId} AND ${treeFarmParticipantSql()}
       AND up."profileSectionsSettings" @> '[{"key": "holiday", "enabled": true}]'::jsonb
   )
 `;

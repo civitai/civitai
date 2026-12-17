@@ -21,6 +21,7 @@ export function EventShop({
   boxColor = 'var(--mantine-color-violet-5)',
   title = 'Ornament shop',
   subtitle,
+  notice,
   children,
 }: {
   event: string;
@@ -31,6 +32,8 @@ export function EventShop({
   title?: string;
   /** `boxListed`: a box card renders below. The server lists none in some regions or states. */
   subtitle: (boxListed: boolean) => string;
+  /** Rendered above everything for sale. */
+  notice?: ReactNode;
   /** Rendered under the box: the event's other items for sale. */
   children?: ReactNode;
 }) {
@@ -53,6 +56,7 @@ export function EventShop({
           Open the shop
         </Button>
       </EventSectionHeading>
+      {notice}
       {boxes.length > 0
         ? boxes.map((view) => (
             <div key={view.boxDefinitionId} className="flex flex-col gap-4">
