@@ -225,8 +225,8 @@ export function ModelCardContextMenu({ data }: { data: UseQueryModelReturn[numbe
         </ToggleModelPoi>
       ),
     });
-    // Minor and POI already force (and lock) sfwOnly, so the toggle would only ever offer an
-    // "Unset" the server refuses.
+    // Minor and POI force (and lock) sfwOnly. The server refuses the unset only for minor; for POI
+    // it would succeed and drop the POI's nsfw/sfwOnly locks.
     if (!data.minor && !data.poi)
       contextMenuItems.push({
         key: 'set-sfw-only',

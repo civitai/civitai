@@ -1240,8 +1240,9 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
                                       </Menu.Item>
                                     )}
                                   </ToggleModelPoi>
-                                  {/* Minor and POI already force (and lock) sfwOnly, so the toggle
-                                    would only ever offer an "Unset" the server refuses. */}
+                                  {/* Minor and POI force (and lock) sfwOnly. The server refuses the unset
+                                    only for minor; for POI it would succeed and drop the POI's
+                                    nsfw/sfwOnly locks. */}
                                   {!model.minor && !model.poi && (
                                     <ToggleSfwOnlyModel modelId={model.id} sfwOnly={model.sfwOnly}>
                                       {({ onClick }) => (
