@@ -4,11 +4,6 @@ import type { RegistrationIpRow } from '~/server/services/bot-account-detection/
 import type { CrucibleAbuseReader, DueCrucible } from './read';
 import { SIGNALS, computeSignals, type CrucibleSignals, type Member } from './signals';
 
-/**
- * The per-crucible abuse check, shadow phase. Once a crucible's entries close, it reads the
- * entrants and files the young-account signal to the abuse board for a person to judge. Its only
- * effect is the report: it bans, removes and holds nothing.
- */
 export const CRUCIBLE_ABUSE_DETECTOR = 'crucible-abuse-check';
 /** One check per crucible, when its entries close. Part of the finding's key, (crucible, kind). */
 export const ENTRY_CLOSE_RUN = 'entry-close';
@@ -41,7 +36,7 @@ export type CrucibleAbuseCheckResult =
 
 export const groupKeyOf = (crucibleId: number, kind: string) => `crucible:${crucibleId}:${kind}`;
 
-/** The moderator app's bulk-ban page, pre-filled with these accounts and nothing it would expand. */
+/** Ids only: an `ips` or `domains` param would widen the list to accounts nobody flagged. */
 export function bulkBanLink(baseUrl: string, userIds: number[]) {
   const url = new URL('/retool/bulk-ban', baseUrl);
   url.searchParams.set('ids', userIds.slice(0, MAX_LINK_IDS).join(','));
@@ -131,7 +126,7 @@ export async function runCrucibleAbuseCheck(
   const totals = { checked: 0, findings: 0, degraded: 0 };
   // One report per crucible, sent in close order, and the cursor follows each send: a board
   // outage leaves the unsent crucibles for the next run, and a group never spans two reports.
-  for (const crucible of due) {
+  for (const [i, crucible] of due.entries()) {
     const entries = await deps.reader.entries(crucible.id);
     if (!entries.length) continue;
     const findings: AbuseReportInput['findings'] = [];
@@ -210,7 +205,11 @@ export async function runCrucibleAbuseCheck(
       findings,
       requireGroupKey: true,
     });
-    await deps.cursor.set(crucible.entriesCloseAt);
+    // Crucibles can close at the same instant, and the next run reads strictly after the cursor:
+    // move it only past a close time whose crucibles have all been sent.
+    const next = due[i + 1];
+    if (!next || next.entriesCloseAt > crucible.entriesCloseAt)
+      await deps.cursor.set(crucible.entriesCloseAt);
     totals.checked++;
     totals.findings += findings.length;
     totals.degraded += counters.degraded;

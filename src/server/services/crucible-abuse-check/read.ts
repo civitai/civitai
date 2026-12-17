@@ -3,6 +3,7 @@ import { clickhouse } from '~/server/clickhouse/client';
 import { dbRead } from '~/server/db/client';
 import { normalizeEmailDomain } from '~/server/services/bot-account-detection/cohort';
 import {
+  chunk,
   createEvidenceReader,
   type EvidenceClickhouse,
   type RegistrationIpRow,
@@ -48,8 +49,9 @@ type Db = Pick<typeof dbRead, '$queryRaw'>;
 /** Ids per ClickHouse `IN (...)`, so a large crucible stays under the query size limit. */
 const ID_CHUNK = 4_000;
 
-// The SQL twin of getCrucibleEntriesCloseAt: change one, change both.
-const entriesCloseSql = Prisma.sql`(c."endAt" - (c."endAt" - c."startAt") * (c."entryCutoffPercent" / 100.0))`;
+// The SQL twin of getCrucibleEntriesCloseAt: change one, change both. Cut to milliseconds, as a
+// JS Date holds it, so the cursor stored from it compares equal and the crucible is not re-read.
+const entriesCloseSql = Prisma.sql`date_trunc('milliseconds', c."endAt" - (c."endAt" - c."startAt") * (c."entryCutoffPercent" / 100.0))`;
 
 export function createCrucibleAbuseReader(
   deps: { db?: Db; ch?: EvidenceClickhouse | null } = {}
@@ -110,14 +112,12 @@ export function createCrucibleAbuseReader(
       : null,
 
     registrationIps: evidence.hasRegistrationIps
-      ? async (userIds, createdAfter) => {
-          const rows: RegistrationIpRow[] = [];
-          for (let i = 0; i < userIds.length; i += ID_CHUNK)
-            rows.push(
-              ...(await evidence.listRegistrationIps(userIds.slice(i, i + ID_CHUNK), createdAfter))
-            );
-          return rows;
-        }
+      ? async (userIds, createdAfter) =>
+          (
+            await Promise.all(
+              chunk(userIds, ID_CHUNK).map((ids) => evidence.listRegistrationIps(ids, createdAfter))
+            )
+          ).flat()
       : null,
   };
 }

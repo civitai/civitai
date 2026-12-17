@@ -43,7 +43,6 @@ export type CrucibleSignals = {
   ipSource: boolean;
 };
 
-/** Entries in standing order: final positions once set, else score. */
 export function rankEntries(entries: EntrantEntry[]): EntrantEntry[] {
   return [...entries].sort((a, b) => {
     if (a.position != null || b.position != null)
@@ -52,7 +51,6 @@ export function rankEntries(entries: EntrantEntry[]): EntrantEntry[] {
   });
 }
 
-/** The most accounts whose creation falls inside one window of `windowMs`. */
 function densestWindow(createdAt: number[], windowMs: number): number {
   const sorted = [...createdAt].sort((a, b) => a - b);
   let best = 0;

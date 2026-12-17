@@ -803,7 +803,6 @@ export function chunk<T>(items: T[], size: number): T[][] {
  * does not.
  */
 export function buildCohortSignals(args: {
-  /** Only the id and domain are read, so the crucible abuse check indexes its entrants here too. */
   members: Pick<BotAccountCohortMember, 'userId' | 'emailDomain'>[];
   registrationIps: RegistrationIpRow[];
   /** Optional so a caller indexing one source at a time — a source-by-source grading run — does not

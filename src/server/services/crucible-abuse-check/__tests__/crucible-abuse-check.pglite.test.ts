@@ -183,6 +183,7 @@ describe('crucible abuse check', () => {
     // The shadow signals that do not read account age still record what they would have filed.
     expect(reports[0].counters).toMatchObject({
       'wouldFile.youngTopN': 0,
+      'wouldFile.entriesPerYoung': 0,
       'wouldFile.burst': 1,
       'wouldFile.cluster': 1,
     });
@@ -199,6 +200,54 @@ describe('crucible abuse check', () => {
     d.now = () => new Date(NOW.getTime() + 10 * 60_000);
     expect(await runCrucibleAbuseCheck(d)).toMatchObject({ checked: 1, findings: RING.length });
     expect(reports).toHaveLength(1);
+  });
+
+  it('sends one report per crucible, and a retry files only the crucible the board refused', async () => {
+    const laterEnd = new Date(END.getTime() + 2 * HOUR);
+    await h.pg.query(`INSERT INTO "Crucible" VALUES (702, 2, 'Active', $1, $2, 10, '{"1":100}')`, [
+      START,
+      laterEnd,
+    ]);
+    await h.pg.query(
+      `INSERT INTO "CrucibleEntry" VALUES (902, 702, $1, 902, 1500, NULL, 5, '2026-12-02T00:00:00Z')`,
+      [REGULARS[0]]
+    );
+    const { d, reports } = deps({ now: () => new Date(laterEnd.getTime()) });
+    const sink = d.sendReport;
+    d.sendReport = async (r) => {
+      if (r.summary?.includes('#702')) throw new Error('moderator app unavailable');
+      return sink(r);
+    };
+    await expect(runCrucibleAbuseCheck(d)).rejects.toThrow('moderator app unavailable');
+    d.sendReport = sink;
+    await runCrucibleAbuseCheck(d);
+    expect(reports.map((r) => r.summary?.match(/#(\d+)/)?.[1])).toEqual([String(CRUCIBLE), '702']);
+    expect(new Set(reports[0].findings.map((f) => f.groupKey))).toEqual(
+      new Set([`crucible:${CRUCIBLE}:entry-close`])
+    );
+    expect(reports[1].findings).toEqual([]);
+  });
+
+  it('retries a crucible that closed at the same instant as one already sent', async () => {
+    await h.pg.query(`INSERT INTO "Crucible" VALUES (701, 2, 'Active', $1, $2, 10, '{"1":100}')`, [
+      START,
+      END,
+    ]);
+    await h.pg.query(
+      `INSERT INTO "CrucibleEntry" VALUES (900, 701, $1, 900, 1500, NULL, 5, '2026-12-02T00:00:00Z')`,
+      [REGULARS[0]]
+    );
+    const { d, reports } = deps();
+    const sink = d.sendReport;
+    d.sendReport = async (r) => {
+      if (r.summary?.includes('#701')) throw new Error('moderator app unavailable');
+      return sink(r);
+    };
+    await expect(runCrucibleAbuseCheck(d)).rejects.toThrow('moderator app unavailable');
+    d.sendReport = sink;
+    d.now = () => new Date(NOW.getTime() + 10 * 60_000);
+    await runCrucibleAbuseCheck(d);
+    expect(reports.some((r) => r.summary?.includes('#701'))).toBe(true);
   });
 
   it('checks a crucible once: the next run does not file it again', async () => {
