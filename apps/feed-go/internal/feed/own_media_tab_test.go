@@ -69,3 +69,34 @@ func TestOwnMediaTabLeavesOtherOwnReads(t *testing.T) {
 		t.Fatal("control: the plain own tab must read as the own media tab")
 	}
 }
+
+// A narrowing filter sends the owner's read to the feed, as in Node (ownMediaTabNarrowed); one case per
+// field of the list.
+func TestOwnMediaTabNarrowedByAFilter(t *testing.T) {
+	for name, edit := range map[string]func(in *InfiniteInput){
+		"baseModels":     func(in *InfiniteInput) { in.BaseModels = []string{"SDXL 1.0"} },
+		"tools":          func(in *InfiniteInput) { in.Tools = []int{1} },
+		"techniques":     func(in *InfiniteInput) { in.Techniques = []int{1} },
+		"tags":           func(in *InfiniteInput) { in.Tags = []int{1} },
+		"fromPlatform":   func(in *InfiniteInput) { in.FromPlatform = true },
+		"include meta":   func(in *InfiniteInput) { in.WithMeta = true },
+		"period":         func(in *InfiniteInput) { in.Period = "Week" },
+		"generation":     func(in *InfiniteInput) { in.Generation = []string{"txt2img"} },
+		"modelVersionId": func(in *InfiniteInput) { in.ModelVersionID = 1 },
+		"followed":       func(in *InfiniteInput) { in.Followed = true },
+		"model3dId":      func(in *InfiniteInput) { in.Model3DID = 1 },
+		"newCreators":    func(in *InfiniteInput) { in.NewCreators = true },
+	} {
+		if in := tab(SortNewest, edit); in.ownMediaTab(5) {
+			t.Errorf("%s: read as the own media tab", name)
+		}
+	}
+	for name, edit := range map[string]func(in *InfiniteInput){
+		"types=[video] alone": func(in *InfiniteInput) { in.Types = []string{"video"} },
+		"period AllTime":      func(in *InfiniteInput) { in.Period = "AllTime" },
+	} {
+		if in := tab(SortNewest, edit); !in.ownMediaTab(5) {
+			t.Errorf("control %s: must still read as the own media tab", name)
+		}
+	}
+}

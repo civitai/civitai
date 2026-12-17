@@ -465,19 +465,62 @@ export function requiresImageDbPath(input: {
 }
 
 /**
+ * A filter that keeps only some of the owner's rows. Postgres walks the owner's whole gallery by id
+ * for one of these and can hit the statement timeout on a large gallery, so such a read goes to the
+ * feed, where the owner sees only published, cleared images. `period` is here as a conservative call
+ * on its createdAt bound, not a measured timeout. Every input key is classified in
+ * image.controller.feed-source.test.ts; feed-go's twin is `ownMediaTabNarrowed`
+ * (apps/feed-go/internal/feed/infinite.go), and the two lists change together.
+ */
+export function ownMediaTabNarrowed(input: {
+  baseModels?: string[] | null;
+  tools?: number[] | null;
+  techniques?: number[] | null;
+  tags?: number[] | null;
+  fromPlatform?: boolean | null;
+  withMeta?: boolean | null;
+  include?: readonly string[] | null;
+  period?: string | null;
+  generation?: string[] | null;
+  modelVersionId?: number | null;
+  followed?: boolean | null;
+  model3dId?: number | null;
+  reviewId?: number | null;
+  newCreators?: boolean | null;
+}) {
+  return (
+    !!input.baseModels?.length ||
+    !!input.tools?.length ||
+    !!input.techniques?.length ||
+    !!input.tags?.length ||
+    !!input.fromPlatform ||
+    !!input.withMeta ||
+    !!input.include?.includes('meta') ||
+    (!!input.period && input.period !== MetricTimeframe.AllTime) ||
+    !!input.generation?.length ||
+    !!input.modelVersionId ||
+    !!input.followed ||
+    !!input.model3dId ||
+    !!input.reviewId ||
+    !!input.newCreators
+  );
+}
+
+/**
  * The owner's own media tab in Newest or Oldest order, which is read from Postgres so their held and
  * still-scanning images show: the feed has neither. `viewerId` is the session user with the owner's
  * view (`credentialViews`), never an id from input. Other sorts stay on the feed, where the owner
- * does not see held images: getAllImages has no reaction order. Drafts, the submit pickers and every
- * other Postgres-path shape keep their own reads. feed-go falls back on exactly this shape
- * (`ownMediaTab`, apps/feed-go/internal/feed/infinite.go).
+ * does not see held images: getAllImages has no reaction order. Drafts, the submit pickers, every
+ * other Postgres-path shape and a narrowing filter (`ownMediaTabNarrowed`) keep their own reads.
+ * feed-go falls back on exactly this shape (`ownMediaTab`, apps/feed-go/internal/feed/infinite.go).
  */
 export function isOwnMediaTabRead(
-  input: Parameters<typeof requiresImageDbPath>[0] & {
-    hubId?: number | null;
-    sort?: string | null;
-    notPublished?: boolean | null;
-  },
+  input: Parameters<typeof requiresImageDbPath>[0] &
+    Parameters<typeof ownMediaTabNarrowed>[0] & {
+      hubId?: number | null;
+      sort?: string | null;
+      notPublished?: boolean | null;
+    },
   viewerId: number | undefined
 ) {
   return (
@@ -486,7 +529,8 @@ export function isOwnMediaTabRead(
     (input.sort === ImageSort.Newest || input.sort === ImageSort.Oldest) &&
     !input.hubId &&
     !input.notPublished &&
-    !requiresImageDbPath(input)
+    !requiresImageDbPath(input) &&
+    !ownMediaTabNarrowed(input)
   );
 }
 

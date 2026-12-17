@@ -918,7 +918,16 @@ const ReasonOwnMediaTab = "infinite-own-media-tab"
 // (req.Viewer), never a key user's: a key has no owner view.
 func (in *InfiniteInput) ownMediaTab(viewerID int) bool {
 	return viewerID != 0 && in.UserID == viewerID && (in.Sort == SortNewest || in.Sort == SortOldest) &&
-		in.HubID == 0 && !in.NotPublished && !in.dbPath()
+		in.HubID == 0 && !in.NotPublished && !in.dbPath() && !in.ownMediaTabNarrowed()
+}
+
+// ownMediaTabNarrowed is ownMediaTabNarrowed (src/server/schema/image.schema.ts): a filter that keeps
+// only some of the owner's rows, which Node serves from the feed rather than walk the whole gallery in
+// Postgres. The two lists change together. `reviewId` is absent: Parse falls back on it.
+func (in *InfiniteInput) ownMediaTabNarrowed() bool {
+	return len(in.BaseModels) > 0 || len(in.Tools) > 0 || len(in.Techniques) > 0 || len(in.Tags) > 0 ||
+		in.FromPlatform || in.WithMeta || (in.Period != "" && in.Period != "AllTime") ||
+		len(in.Generation) > 0 || in.ModelVersionID != 0 || in.Followed || in.Model3DID != 0 || in.NewCreators
 }
 
 // withPublishedOnlyScoped is getInfiniteImagesHandler's `scopedInput`: `publishedOnly` beside a

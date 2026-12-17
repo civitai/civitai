@@ -41,7 +41,7 @@ vi.mock('~/server/utils/cache-helpers', async (importOriginal) => ({
 
 import { env } from '~/env/server';
 import { getAllImages } from '../image.service';
-import { imageHasMetaSql, ownerTabImageSql } from '~/server/common/image-visibility';
+import { ownerTabImageSql } from '~/server/common/image-visibility';
 
 const VIEWER = { id: 10, isModerator: false };
 const OTHER_VIEWER = { id: 11, isModerator: false };
@@ -165,20 +165,5 @@ describe("the owner's own media tab and the query cache", () => {
     });
     expect(liftsFor(keyed.query, OWNER.id)).toBe(false);
     expect(squash(keyed.query.text)).toContain('i."needsReview" IS NULL');
-  });
-});
-
-describe('the metadata filter on a creator-scoped read', () => {
-  const filters = { ...profile, withMeta: true };
-  const hasMeta = (query: { text: string }) =>
-    squash(query.text).includes(squash(imageHasMetaSql().text));
-
-  it("applies on the owner's own media tab", async () => {
-    expect(hasMeta((await readTab({ ...filters, ownerSeesHeld: true }, OWNER)).query)).toBe(true);
-  });
-
-  it('never appears off the owner read: every other caller is unchanged', async () => {
-    for (const viewer of [OWNER, STRANGER, MODERATOR, undefined])
-      expect(hasMeta((await readTab(filters, viewer)).query)).toBe(false);
   });
 });
