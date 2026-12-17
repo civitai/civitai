@@ -5,10 +5,7 @@ import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { openaiVersionIds } from '~/shared/form-graph/generation/image/openai.graph';
 import type { GenerationCtx } from '~/shared/generation/context';
 
-/**
- * Reported by a user, 2026-10: every Reset sent the generator back to the default base model.
- * Reset clears the active family only, and keeps the base model and workflow.
- */
+/** Reset clears the active family only, and keeps the base model and workflow. */
 const EXT: GenerationCtx = {
   limits: { maxQuantity: 8, maxResources: 9, vidQuantity: 4 },
   user: { isMember: true, tier: 'gold' },
