@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { rowChangesBeforeLock } from '~/server/services/__tests__/model-row-lock.fake';
 import { galleryRulesOf, passesGalleryRules } from '~/server/services/version-showcase.service';
-
-const { mockBustGallerySettings } = vi.hoisted(() => ({ mockBustGallerySettings: vi.fn() }));
-vi.mock('~/server/services/creator-gallery-hidden-users.service', () => ({
-  bustModelGallerySettings: mockBustGallerySettings,
-  getCreatorGalleryHiddenUserIds: vi.fn(),
-}));
+import {
+  toggleModel3DGalleryPostHidden,
+  updateModel3DGallerySettings,
+} from '~/server/services/model3d.service';
 
 const { toggleGalleryPostHiddenHandler, updateGallerySettingsHandler } = await import(
   '../model.controller'
@@ -54,7 +54,6 @@ const toggle = (hidden: boolean, userId = OWNER, isModerator = false) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockBustGallerySettings.mockResolvedValue(undefined);
   dbMock.dbRead.modelVersion.findFirst.mockResolvedValue({ id: VERSION } as never);
   dbMock.dbRead.image.findMany.mockResolvedValue(POST_IMAGES.map((id) => ({ id })) as never);
   dbMock.dbWrite.model.update.mockImplementation((async ({ data }: { data: object }) => ({
@@ -70,7 +69,9 @@ describe('toggleGalleryPostHiddenHandler', () => {
     const settings = writtenSettings();
     expect(settings.hiddenPosts).toEqual({ [VERSION]: [POST] });
     expect(settings.hiddenImages).toEqual({ [VERSION]: [OTHER_HIDDEN_IMAGE] });
-    expect(mockBustGallerySettings).toHaveBeenCalledWith([MODEL]);
+    expect(redisMock.redis.del).toHaveBeenCalledWith([
+      `${REDIS_KEYS.MODEL.GALLERY_SETTINGS}:${MODEL}`,
+    ]);
   });
 
   it('showing the post also shows its images hidden one at a time, and only those', async () => {
@@ -142,17 +143,19 @@ describe('passesGalleryRules — a hidden post', () => {
   });
 });
 
-describe('toggleModel3DGalleryPostHidden', () => {
+describe('3D model gallery: hidden posts', () => {
   const stored3d = (gallerySettings: object) =>
     dbMock.dbWrite.model3D.findUnique.mockResolvedValue({
       id: MODEL,
       userId: OWNER,
       gallerySettings,
     } as never);
-  const toggle3d = async (hidden: boolean, userId = OWNER) => {
-    const { toggleModel3DGalleryPostHidden } = await import('~/server/services/model3d.service');
-    return toggleModel3DGalleryPostHidden({ input: { id: MODEL, postId: POST, hidden }, userId });
-  };
+  const toggle3d = (hidden: boolean, userId = OWNER, isModerator = false) =>
+    toggleModel3DGalleryPostHidden({
+      input: { id: MODEL, postId: POST, hidden },
+      userId,
+      isModerator,
+    });
   const written3d = () =>
     (dbMock.dbWrite.model3D.update.mock.calls[0][0] as { data: { gallerySettings: object } }).data
       .gallerySettings;
@@ -173,5 +176,24 @@ describe('toggleModel3DGalleryPostHidden', () => {
     stored3d({});
     await expect(toggle3d(true, OWNER + 1)).rejects.toThrow();
     expect(dbMock.dbWrite.model3D.update).not.toHaveBeenCalled();
+  });
+
+  it('lets a moderator hide a post on any 3D model', async () => {
+    stored3d({});
+    await toggle3d(true, OWNER + 1, true);
+    expect(written3d()).toEqual({ posts: [POST] });
+  });
+
+  // The gallery form saves the whole settings blob and never sends the hidden posts.
+  it('a gallery form save keeps the stored hidden posts', async () => {
+    stored3d({ images: [OTHER_HIDDEN_IMAGE], posts: [POST] });
+    await updateModel3DGallerySettings({
+      input: {
+        id: MODEL,
+        gallerySettings: { hiddenUsers: [], hiddenTags: [], hiddenImages: [] },
+      },
+      userId: OWNER,
+    } as never);
+    expect(written3d()).toEqual({ users: [], tags: [], images: [], posts: [POST] });
   });
 });
