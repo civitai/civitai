@@ -113,3 +113,31 @@ describe('image upscale with Bria Upscale Exact', () => {
     });
   });
 });
+
+describe('image upscale with a gated upscaler version (#12709)', () => {
+  const BRIA_VERSION = 3518863;
+  const upscalerMeta = (gateRules: GenerationCtx['gateRules']) => {
+    const store = generationHub.createStore({ ext: { ...EXT, gateRules } });
+    store.set({ workflow: 'img2img:upscale' });
+    return store.getField('upscaler')?.meta as {
+      options: { excludeIds: number[] };
+      versions?: { options: { value: number }[] };
+    };
+  };
+
+  it('leaves it out of both pickers', () => {
+    const meta = upscalerMeta([
+      {
+        availableTo: 'moderators',
+        presentation: 'hidden',
+        message: null,
+        ecosystems: [],
+        workflows: [],
+        modelVersionIds: [BRIA_VERSION],
+      },
+    ] as never);
+    expect(meta.options.excludeIds).toContain(BRIA_VERSION);
+    expect(meta.versions?.options.map((o) => o.value)).not.toContain(BRIA_VERSION);
+    expect(upscalerMeta([]).options.excludeIds).not.toContain(BRIA_VERSION);
+  });
+});

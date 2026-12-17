@@ -199,14 +199,17 @@ export const HIRES_UPSCALER = {
 
 export const imageUpscale = defineGraph<GenerationCtx>()
   .field('images', imagesDef({ min: 1, max: MAX_UPSCALE_IMAGES }))
-  .field('upscaler', ({ _ext }) => ({
-    ...UPSCALER,
-    meta: (value: ResourceData | undefined) =>
-      upscalerMeta(
-        value ? [value.id] : [],
-        filterVersionGroup(UPSCALER_VERSIONS, unselectableVersionIds(_ext.gateRules ?? []))
-      ),
-  }))
+  .field('upscaler', ({ _ext }) => {
+    const gated = unselectableVersionIds(_ext.gateRules ?? []);
+    return {
+      ...UPSCALER,
+      meta: (value: ResourceData | undefined) =>
+        upscalerMeta(
+          [...gated, ...(value ? [value.id] : [])],
+          filterVersionGroup(UPSCALER_VERSIONS, gated)
+        ),
+    };
+  })
   .field('upscaleSelection', ({ images }) => {
     const batch = images ?? [];
     const firstImage = batch[0];
