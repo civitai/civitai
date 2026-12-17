@@ -2177,9 +2177,7 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("serve-side parity, /api/v1/images", "FEED_GO_SERVE_PARITY_V1_IMAGES", mc.ParityImages,
 		"on", srv.Parity != nil && srv.Parity.V1ImagesUpstream != nil)
-	// The model-versions route's API-key answers, replayed signed (never the secret itself in a log), only
-	// while the route is replayed: since its Node implementation was deleted it is not, and the switch
-	// does nothing ("on" false, "route_replayed" false).
+	// The replay secret itself is never logged, only where it came from (secret_from).
 	srv.Parity = withModelVersionsKeys(srv.Parity, mc.ModelVersionsParityKeys, cfg.ParityReplaySecret)
 	log.Info("serve-side parity, model-versions API keys", "FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS", mc.ModelVersionsParityKeys,
 		"on", srv.Parity != nil && srv.Parity.V1ModelVersionsKeys,

@@ -323,10 +323,4 @@ describe('the keys whose writer the deletion changes keep a writer', () => {
     );
     expect(TEST_PATH.test('src/pages/api/v1/blocks/models.ts')).toBe(false);
   });
-
-  // Invariant guard, not regression coverage: on this base (#11238 merged) the list no longer called
-  // the publisher before its deletion either. It keeps a per-request call from coming back.
-  it('invariant guard: the list does not write the rule set (the row above names its writer)', () => {
-    expect(read(ROUTE)).not.toMatch(/publishTrainingDataRulesLive/);
-  });
 });

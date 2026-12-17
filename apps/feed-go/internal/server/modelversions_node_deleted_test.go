@@ -40,7 +40,7 @@ func TestServeParityEndpointsWithoutModelVersions(t *testing.T) {
 }
 
 // versionsParitySrv is v1ParitySrv with the model-versions route on over ans, its own rate 1 and the
-// key-replay switch on with a secret: everything a replay of it needed before the deletion.
+// key-replay switch on with a secret.
 func versionsParitySrv(t *testing.T, reg *prometheus.Registry, node *nodeStub, ans *v1models.VersionAnswer) (*Server, *nodeStub) {
 	t.Helper()
 	s, trpcNode := v1ParitySrv(t, reg, node)
@@ -55,10 +55,9 @@ func versionsParitySrv(t *testing.T, reg *prometheus.Registry, node *nodeStub, a
 }
 
 // A served model-versions answer (found, not found) is never replayed, at its own rate 1 with the
-// /api/v1 upstream and the key switch set; before the deletion each was replayed once (compared,
-// TestServeParityV1ModelVersions). The served answer is the positive control that the request reached
-// the compute; image.getInfinite on the same server is replayed once (replaysInfiniteOnce: the control
-// that the sampler is on).
+// /api/v1 upstream and the key switch set. The served answer is the positive control that the request
+// reached the compute; image.getInfinite on the same server is replayed once (replaysInfiniteOnce: the
+// control that the sampler is on).
 func TestServeParityNeverReplaysModelVersions(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -93,8 +92,8 @@ func TestServeParityNeverReplaysModelVersions(t *testing.T) {
 // The seam with the credential port (#12440) and the key switch (#12453): the REAL compute decides a
 // full-scope key's caller (v1ModelVersionsCaller over the real resolver), the port (stubbed) answers it,
 // the answer is served, and with FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS on and a secret it is never
-// replayed, signed or not, and no signed outcome is counted. Before the deletion it was replayed once,
-// signed (TestServedKeyAnswerIsReplayedSigned), so this service never bookkeeps the key a second time.
+// replayed, signed or not, and no signed outcome is counted, so this service never bookkeeps the key a
+// second time. The served answer for the key's user is the positive control that the compute ran.
 func TestServedKeyAnswerIsNeverReplayed(t *testing.T) {
 	r, _ := v1BearerResolver(t)
 	for _, c := range []struct {

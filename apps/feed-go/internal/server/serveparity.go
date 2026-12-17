@@ -51,43 +51,24 @@ const (
 const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 
 // ParityEndpoints are the routes the sampler replays: the public tRPC routes whose answers the shadow
-// comparison describes (no REST route: the Node implementation of each is deleted, below).
+// comparison describes.
 //
-// Not model.getAll (EndpointModelGetAll): the Node app's implementation of it is deleted (DESIGN.md
-// §20.2), so a replay would only reach the app's forwarder back to this service and compare this
-// service with itself.
-//
-// Not image.getImagesAsPostsInfinite (EndpointAsPosts), the `GET /api/v1/models` list
-// (EndpointV1Models) or `GET /api/v1/models/[id]` (EndpointV1ModelsID): the Node app's implementation
-// of each is deleted, so a replay would only reach the app's forwarder back to this service and
-// compare this service with itself. The two model routes' replay code (parityReplaysCredential's list
-// classes, parityReplaysQueryToken's `[id]` class) is never reached now; it stays, with the unit ledger
-// that drives it (TestParityReplaysCredentialOnIDQueryToken).
-//
-// Not site search (EndpointSearch) either, for the same reason (DESIGN.md §20.3); a replay would also
-// charge the viewer's rate-limit window a second time. Its replay code (the replay, its rate-limit
-// refund, the churn check behind FEED_GO_SEARCH_PARITY_FACET_COUNTS) is deleted.
-//
-// Not the images route (EndpointV1Images) either, for the same reason (DESIGN.md §20.5); its upstream
-// (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES) is therefore never used.
+// Not image.getImagesAsPostsInfinite, model.getAll, site search, nor any REST route (`/api/v1/images`,
+// the `/api/v1/models` list and `[id]`, `/api/v1/model-versions/[id]`): the Node implementation of each
+// is deleted (DESIGN.md §20.1-§20.3, §20.5-§20.8), so a replay would only reach the app's forwarder
+// back to this service and compare this service with itself, and a signed key replay
+// (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS) would have this service bookkeep the key a second time. The
+// REST routes' replay code (V1Upstream, V1ImagesUpstream, parityReplaysCredential, keyReplay,
+// signReplay, the signed series) is unreachable but kept for its unit tests; site search's is deleted.
+// A deployment whose FEED_GO_SERVE_PARITY_ENDPOINT_RATES names a route not in this list is refused at
+// startup (validateParityRates, cmd/feed-go), so that rate pair is removed before a release built from
+// this list rolls.
 //
 // placement.getRemixGalleryVisibility (EndpointRemixVisibility) has no Node shadow at all, so its
 // replays are the only evidence that a served answer is Node's; the one that matters most is a host
 // Node refuses (the router's host check, NOT_FOUND) that Go served, counted apart as ParityNodeNotFound.
-// If its Node implementation is ever deleted, take it out of this list as as-posts, model.getAll, the
-// model list, `[id]`, site search, the images route and model-versions were: tRPC answers a procedure it
-// does not have with a 404 NOT_FOUND too, which would read as node_not_found.
-//
-// Not `GET /api/v1/model-versions/[id]` (EndpointV1ModelVersions) either: its Node implementation is
-// deleted (DESIGN.md §20.8), so a replay would only reach the app's forwarder back to this service and
-// compare this service with itself, and a signed key replay (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS,
-// §37.6) would also have this service bookkeep the key a second time. Its replay code (the
-// v1-model-versions class of parityReplaysCredential, keyReplay, signReplay and the signed series) is
-// never reached now; it stays, with the unit tests that drive it. A deployment that still names it in
-// FEED_GO_SERVE_PARITY_ENDPOINT_RATES is refused at startup (cmd/feed-go/main.go), so that rate pair is
-// removed before a release built from this list rolls.
-//
-// So no REST route is replayed: the /api/v1 upstream (V1Upstream) is never used by a replay now.
+// If its Node implementation is ever deleted, take it out of this list as the routes above were: tRPC
+// answers a procedure it does not have with a 404 NOT_FOUND too, which would read as node_not_found.
 var ParityEndpoints = []string{EndpointInfinite, EndpointRemixVisibility}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.
@@ -120,8 +101,7 @@ var ServeParityOutcomes = []string{ParityCompared, ParityDroppedQueue, ParitySki
 	ParitySkippedTrainingDataOmitted}
 
 // parityOutcomeReachable reports whether a replay of endpoint can end in outcome: node_not_found on
-// remix-gallery-visibility only, skipped_training_data_omitted on the model list and model-versions only
-// (neither is replayed now, so it is seeded on no route).
+// remix-gallery-visibility only; skipped_training_data_omitted on no replayed route.
 func parityOutcomeReachable(endpoint, outcome string) bool {
 	switch outcome {
 	case ParityNodeNotFound:
@@ -189,9 +169,8 @@ type ServeParity struct {
 	// Upstream answers the replay: the fallback proxy to the Node app (FEED_GO_FALLBACK_URL), with
 	// its own error accounting (a replay's failure is not a fallback's).
 	Upstream http.Handler
-	// V1Upstream answers the replay of a public model route (`/api/v1/models`, `/api/v1/models/[id]`):
-	// its own proxy to the Node app those routes hand back to (FEED_GO_V1_FALLBACK_URL). nil: those
-	// routes are not replayed.
+	// V1Upstream is the proxy (FEED_GO_V1_FALLBACK_URL) a replay of a public model route would go to;
+	// unused while no REST route is replayed (ParityEndpoints).
 	V1Upstream http.Handler
 	// V1ImagesUpstream answers the replay of the public images route (`/api/v1/images`): its own proxy
 	// to the Node app that route hands back to (FEED_GO_V1_IMAGES_FALLBACK_URL), set only with
