@@ -27,7 +27,9 @@ const { ledger, lookupPayment, getPriceEstimate, grantBuzzPurchase, trackModActi
       // NowPayments' /estimate at the USD prices the fixtures imply ($20 paid in each).
       getPriceEstimate: vi.fn(
         async ({ amount, currency_from }: { amount: number; currency_from: string }) => {
-          const usd = ({ btc: 66_667, sol: 104.3 } as Record<string, number>)[currency_from];
+          const usd = ({ btc: 66_667, sol: 104.3, eth: 562 } as Record<string, number>)[
+            currency_from
+          ];
           return usd ? { estimated_amount: amount * usd } : null;
         }
       ),
@@ -281,6 +283,34 @@ describe('creditDeposit', () => {
 
     expect(result).toMatchObject({ credited: false, reason: 'Held: outcome_exceeds_paid' });
     expect(grantBuzzPurchase).not.toHaveBeenCalled();
+  });
+
+  // Nothing automatic moves a held row; this route is the one way out once the list prices it.
+  it('credits a deposit held for no USD rate once, after its currency is priced', async () => {
+    livePayment({ pay_currency: 'ethop', actually_paid: 0.035, outcome_amount: 18.5 });
+    const heldRow = {
+      status: 'held',
+      buzzCredited: null,
+      createdAt: new Date('2026-10-24T08:00:00Z'),
+    };
+    dbMock.dbRead.cryptoDeposit.findUnique.mockResolvedValue(heldRow);
+    dbMock.dbWrite.cryptoDeposit.findUnique.mockResolvedValue(heldRow);
+
+    const first = await credit();
+    const second = await credit();
+
+    expect(first).toMatchObject({ credited: true, decision: 'credit' });
+    expect(deposits()).toEqual([
+      expect.objectContaining({
+        externalTransactionId: `np-deposit-${PAYMENT_ID}`,
+        amount: 18_500,
+      }),
+    ]);
+    expect(dbMock.dbWrite.cryptoDeposit.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: 'finished' } })
+    );
+    expect(second).toMatchObject({ credited: false, decision: 'refused' });
+    expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a second credit of the same payment', async () => {

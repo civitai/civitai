@@ -99,11 +99,13 @@ const DEPOSIT_NO_RATE_HELD_MESSAGE =
 /**
  * Currencies NowPayments takes but /estimate cannot always price, keyed by the pay_currency code it
  * sends. Consulted only when /estimate gives no rate (or refuses short of a 5xx), never over a rate
- * it gives.
+ * it gives. Adding a currency does not release deposits already held as paid_rate_unknown: nothing
+ * automatic moves a held row. A moderator credits each through the nowpayments/credit-deposit route.
  */
 const UNPRICED_CURRENCY_RATES: Record<string, { usd: number } | { priceAs: string }> = {
   arcusdc: { usd: 1 }, // USDC on Arc
   btcb: { priceAs: 'btc' }, // Bitcoin on BNB Chain
+  ethop: { priceAs: 'eth' }, // Ether on Optimism
   pyusd: { usd: 1 }, // PayPal USD on Ethereum
   pyusdsol: { usd: 1 }, // PayPal USD on Solana
 };

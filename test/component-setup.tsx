@@ -21,6 +21,7 @@ import type * as SessionModule from '~/components/CivitaiWrapped/CivitaiSessionP
 import type { AuthedUser } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import type * as FeatureFlagsModule from '~/providers/FeatureFlagsContext';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
+import { ContentSettings, loadContentSettings } from './content-settings';
 // Raw text, NOT a stylesheet import — see the block below for why that distinction
 // is the whole point.
 import globalsCss from '~/styles/globals.css?raw';
@@ -241,7 +242,9 @@ function Providers({ children }: { children: React.ReactNode }) {
   });
   return (
     <QueryClientProvider client={queryClient}>
-      <MantineProvider>{children}</MantineProvider>
+      <MantineProvider>
+        <ContentSettings>{children}</ContentSettings>
+      </MantineProvider>
     </QueryClientProvider>
   );
 }
@@ -258,6 +261,7 @@ let FlagsProvider: typeof FeatureFlagsModule.FixedFeatureFlagsProvider;
 beforeAll(async () => {
   session = await import('~/components/CivitaiWrapped/CivitaiSessionProvider');
   FlagsProvider = (await import('~/providers/FeatureFlagsContext')).FixedFeatureFlagsProvider;
+  await loadContentSettings();
 });
 
 /**
@@ -281,7 +285,7 @@ type ViewerOptions = {
   flags?: Partial<FeatureAccess>;
 };
 
-function viewerWrapper({ user, flags = {} }: ViewerOptions) {
+export function viewerWrapper({ user, flags = {} }: ViewerOptions) {
   return function Viewer({ children }: { children: React.ReactNode }) {
     const { FixedSessionProvider, SignedOutSessionProvider } = session;
     return (

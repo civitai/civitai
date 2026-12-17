@@ -340,8 +340,17 @@ function ImagesFeed({
   // An upload that failed falls back to the plain feed too, its message under the chip.
   const searchingUpload = !!upload && !uploadErrorKind;
   const searching = (!!searchInput && !searchFailed) || searchingUpload;
+  // A song's card and row show its creator's avatar, which is their profile picture. A feed with no
+  // type filter returns songs too.
+  const showsSongs =
+    filterType === 'music' ||
+    (!!features.music && (!filters.types?.length || filters.types.includes(MediaType.audio)));
   const feed = useQueryImages(
-    { ...filters, browsingLevel, include: ['cosmetics'] },
+    {
+      ...filters,
+      browsingLevel,
+      include: showsSongs ? ['cosmetics', 'profilePictures'] : ['cosmetics'],
+    },
     { keepPreviousData: true, enabled: !searching && !refusal }
   );
   const { debugRetryActive, debugDelayMs } = feed;

@@ -9,6 +9,7 @@ import { PromptEditorShell } from '~/components/Generate/Input/PromptEditorShell
 import { ImageUploadMultipleInput } from '~/components/generation_v2/inputs/ImageUploadMultipleInput';
 import { ResourceAlerts } from '~/components/generation_v2/ResourceAlerts';
 import { SeedInput } from '~/components/generation_v2/inputs/SeedInput';
+import { SelectInput } from '~/components/generation_v2/inputs/SelectInput';
 import { SliderInput } from '~/components/generation_v2/inputs/SliderInput';
 import { audioHub } from '~/shared/form-graph/generation/audio/hub.graph';
 import { yue2ScorePlanningInfo } from '~/shared/constants/yue2.constants';
@@ -246,6 +247,24 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
             min={meta?.min ?? 40}
             max={meta?.max ?? 200}
             step={meta?.step ?? 1}
+          />
+        )}
+      />
+      <Controller
+        graph={audioHub}
+        name="key"
+        render={({ value, meta, onChange }) => (
+          <SelectInput
+            label={
+              <ControllerLabel
+                label="Key"
+                info="Auto picks a key that fits your description and lyrics."
+              />
+            }
+            value={value}
+            onChange={onChange}
+            options={[...(meta?.options ?? [])]}
+            searchable
           />
         )}
       />

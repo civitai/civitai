@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { branch, defineGraph, type FieldDef } from 'form-graph';
 import { checkpointDef } from '../checkpoint';
-import { truncateCoerce, clampCoerce, SEED, boolDef, imagesDef, sliderDef } from '../defs';
+import { truncateCoerce, clampCoerce, SEED, boolDef, enumDef, imagesDef, sliderDef } from '../defs';
 import { familyScope, modelIdOf, type FamilyExt } from '../shared';
+import { ACE_KEY_AUTO, ACE_KEYS } from './ace-keys';
 import {
   audioLyricsDef,
   audioPromptDef,
@@ -120,6 +121,16 @@ const custom = defineGraph<AceExt>()
       max: ACE_AUDIO_MAX_BPM,
       step: 1,
       default: ACE_AUDIO_DEFAULT_BPM,
+    })
+  )
+  .field(
+    'key',
+    enumDef({
+      options: [
+        { label: 'Auto', value: ACE_KEY_AUTO },
+        ...ACE_KEYS.map((key) => ({ label: key, value: key })),
+      ],
+      default: ACE_KEY_AUTO,
     })
   )
   .field('instrumentalWeight', WEIGHT)

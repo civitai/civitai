@@ -305,7 +305,13 @@
     "Muse Image": [
       "Checkpoint"
     ],
+    "Muse Video": [
+      "Checkpoint"
+    ],
     "MuseImage": [
+      "Checkpoint"
+    ],
+    "MuseVideo": [
       "Checkpoint"
     ],
     "Nano Banana": [
@@ -739,6 +745,9 @@
     "Muse Image": [
       "MuseImage"
     ],
+    "Muse Video": [
+      "MuseVideo"
+    ],
     "Nano Banana": [
       "NanoBanana"
     ],
@@ -976,6 +985,7 @@
     "Ming Image Design 0.1",
     "MiniMax Music 3",
     "Muse Image",
+    "Muse Video",
     "Nano Banana",
     "OpenAI",
     "Pony V7",
