@@ -249,6 +249,8 @@ export const ECO = {
   Grok: 61,
   HappyHorse: 52,
   HappyWan: 104,
+  // Separate weights from Muse Image.
+  MuseVideo: 105,
   // FLUX-3 ships as separate weight releases per modality (Video, Image, and
   // the open-weight Dev backbone later) off a shared multimodal architecture.
   // Shared architecture is not shared weights, so each gets its own ecosystem —
@@ -834,6 +836,13 @@ export const ecosystems: EcosystemRecord[] = [
     familyId: 25,
     sortOrder: 195,
   },
+  {
+    id: ECO.MuseVideo,
+    key: 'MuseVideo',
+    displayName: 'Muse Video',
+    familyId: 25,
+    sortOrder: 196,
+  },
 
   // HiDream Family (familyId: 19)
   {
@@ -1339,6 +1348,8 @@ export const ecosystemSupport: EcosystemSupport[] = [
 
   // Muse Image - checkpoint only (Meta Muse Image, locked, FAL engine, no LoRA support)
   { ecosystemId: ECO.MuseImage, supportType: 'generation', modelTypes: checkpointOnly },
+
+  { ecosystemId: ECO.MuseVideo, supportType: 'generation', modelTypes: checkpointOnly },
 
   // MageFlow - checkpoint only (Microsoft Mage Flow, six official builds, no community LoRAs yet)
   { ecosystemId: ECO.MageFlow, supportType: 'generation', modelTypes: checkpointOnly },
@@ -2001,6 +2012,13 @@ export const ecosystemSettings: EcosystemSettings[] = [
     },
   },
   {
+    ecosystemId: ECO.MuseVideo,
+    defaults: {
+      model: { id: 3521841 },
+      modelLocked: true,
+    },
+  },
+  {
     ecosystemId: ECO.MageFlow,
     defaults: {
       model: { id: 3172038 },
@@ -2529,6 +2547,7 @@ export const BM = {
   Fibo2: 120,
   Fibo2Turbo: 121,
   Ideogram46: 122,
+  MuseVideo: 125,
 } as const;
 
 // Guard against duplicate ids — `baseModelById` is keyed by id, so collisions
@@ -2865,7 +2884,7 @@ export const licenses: LicenseRecord[] = [
   },
   {
     id: 43,
-    // Muse Image ships API-only, through Meta’s Model API.
+    // Muse Image and Muse Video ship API-only, through Meta’s Model API.
     name: 'Meta Model API Terms of Service',
     url: 'https://dev.meta.ai/legal/terms-of-service',
   },
@@ -3107,7 +3126,7 @@ export const ecosystemFamilies: BaseModelFamilyRecord[] = [
   {
     id: 25,
     name: 'Meta',
-    description: "Meta Superintelligence Labs' agentic image generation and editing models",
+    description: "Meta Superintelligence Labs' image and video generation models",
   },
   {
     id: 26,
@@ -3961,6 +3980,15 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: "Meta's agentic image generation and editing model",
     type: 'image',
     ecosystemId: ECO.MuseImage,
+    licenseId: 43,
+  },
+
+  {
+    id: BM.MuseVideo,
+    name: 'Muse Video',
+    description: "Meta's video generation model, with sound",
+    type: 'video',
+    ecosystemId: ECO.MuseVideo,
     licenseId: 43,
   },
 
