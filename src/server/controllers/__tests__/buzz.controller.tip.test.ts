@@ -406,7 +406,7 @@ describe('createBuzzTipTransactionHandler — a model that is not commercially a
     ],
     ['it has only hidden 9B versions', [v('Flux.2 Klein 9B', 'Draft')]],
     ['all its versions are Flux.3 Klein', [v('Flux.3 Klein'), v('Flux.3 Klein-base')]],
-    ['its versions are Ideogram 4.0 and Qwen 2.1', [v('Ideogram 4.0'), v('Qwen 2.1')]],
+    ['all its versions are Ideogram 4.0', [v('Ideogram 4.0')]],
   ])('refuses a tip on a model when %s, and moves no Buzz', async (_, versions) => {
     const ledger = installLedger();
     mockVersionFindMany.mockResolvedValue(versions as never);

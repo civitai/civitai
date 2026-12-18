@@ -912,6 +912,14 @@ const baseLicenses: Record<string, LicenseDetails> = {
     poweredBy: 'MiniMax-H3-Image',
     requiresSameLicense: true,
   },
+  'qwen civitai generation': {
+    // Same as licence 57 in basemodel.constants. Civitai's terms for Qwen 2.1 on the platform,
+    // not the Qwen Research License of the public weights ('qwen research' above).
+    url: 'https://civitai.com/content/licenses/qwen-image-2-1-generation-license',
+    name: 'Qwen-Image-2.1 Civitai Generation License',
+    notice:
+      "Qwen-Image-2.1 is developed by Alibaba Cloud. Generating with it on Civitai, including training LoRAs on it, is licensed for commercial use: you may use the images you generate here commercially, subject to Civitai's Terms of Service. This does not license the model weights for use outside Civitai.",
+  },
   'bria fibo': {
     // Same as licence 56 in basemodel.constants.
     url: 'https://civitai.com/content/licenses/fibo-2-platform-license',
@@ -1096,7 +1104,7 @@ export const baseModelLicenses: Record<BaseModel, LicenseDetails | undefined> = 
   'Wan Video 2.5 T2V': baseLicenses['wan tos'],
   'Wan Video 2.5 I2V': baseLicenses['wan tos'],
   Qwen: baseLicenses['apache 2.0'],
-  'Qwen 2.1': baseLicenses['qwen research'],
+  'Qwen 2.1': baseLicenses['qwen civitai generation'],
   Seedream: baseLicenses['seedream'],
   'Sora 2': baseLicenses['openai'],
   ZImageTurbo: baseLicenses['apache 2.0'],

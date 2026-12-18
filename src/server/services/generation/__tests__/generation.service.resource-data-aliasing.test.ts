@@ -384,7 +384,6 @@ describe('getResourceData — non-commercial base models', () => {
     'Flux.3 Klein',
     'Flux.3 Klein-base',
     'Ideogram 4.0',
-    'Qwen 2.1',
   ])('a %s version takes no tips', async (baseModel) => {
     expect((await resourceFor({ baseModel })).tipsEnabled).toBe(false);
   });

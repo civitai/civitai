@@ -33,7 +33,7 @@ func isMatureRestrictedForModels(baseModel string) bool {
 // in step with the Node list by src/server/__tests__/feed-go-v1-models-constants.test.ts.
 var nonCommercialBaseModels = []string{
 	"Stable Cascade", "Flux.1 Krea", "Flux.1 Kontext", "Flux.3 Klein", "Flux.3 Klein-base", "Flux.2 D",
-	"Flux.2 Klein 9B", "Flux.2 Klein 9B-base", "Qwen 2.1", "Ideogram 4.0",
+	"Flux.2 Klein 9B", "Flux.2 Klein 9B-base", "Ideogram 4.0",
 }
 
 // Version flags stripped from the public API (toPublicApiVersionFlags): PartnerService, PartnerTrains.
