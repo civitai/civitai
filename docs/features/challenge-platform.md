@@ -156,8 +156,8 @@ generated and judged with, resolved at creation by `resolveDailyPlan`:
     Scheduled system dailies starting on or after 2027-01-01 whose cover is still creation's copy (postless,
     owned by the judge's user). A moderator's own cover is never replaced.
   - *Per daily:* an LLM writes an image prompt from the title, theme, invitation and occasion; one Nano Banana 3
-    workflow makes 4 images (once more on Nano Banana Pro only when the workflow fails, expires, sticks or
-    cannot be submitted). Outputs the orchestrator rated above PG are dropped; the rest are stored as bare
+    workflow makes 4 images (a failed, expired, cancelled, stuck or unsubmittable workflow gets one more try on
+    Nano Banana Pro; a scan still unfinished after 2 hours gets one more 2-hour wait on the same images). Outputs the orchestrator rated above PG are dropped; the rest are stored as bare
     images owned by the judge's user and scanned. A vision LLM picks the one that best shows the theme among
     those that pass the cover rule (`challengeCoverImageSql`), are not a person of interest, are `Scanned` and
     are `nsfwLevel` 1.
@@ -169,7 +169,8 @@ generated and judged with, resolved at creation by `resolveDailyPlan`:
     30 minutes after 5 infrastructure failures in an hour. A row stuck mid-move for 30 minutes falls back and is
     never resubmitted. Alerts (Axiom `daily-challenge-cover.alert`): breaker, ceiling, an unreadable brake, and a
     high fallback share among recent dailies.
-  - *A theme rewrite* by the reschedule route restarts a daily's `coverGen` at `pending`.
+  - *A theme rewrite* by the reschedule route restarts a daily's `coverGen` at `pending`, unless its cover is no
+    longer the one the job expects (a moderator's own) or the row was rolled back.
   - *Rollback:* turn the flag off, then by hand set `coverImageId` and `Collection.imageId` back to
     `coverGen.fallbackImageId` on Scheduled rows whose cover is still the generated one, and mark them
     `rolledBack`.

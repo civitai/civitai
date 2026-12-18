@@ -1545,9 +1545,8 @@ export async function upsertChallenge({
       // path below: the findUnique above ran on the read replica, and `tryGenerateThemeElements`
       // can spend seconds in an LLM call before we get here. `claimChallengeForCompletion` may
       // have flipped the challenge to Completing in that window. An unconditional update would
-      // then write `data.status` (pinned back to the pre-read Active) and the stale metadata
-      // snapshot over the fresh claim — un-claiming a challenge mid-completion and dropping the
-      // completingClaimedAt stamp the stuck-challenge reset keys off.
+      // then write `data.status` (pinned back to the pre-read Active) over the fresh claim,
+      // un-claiming a challenge mid-completion.
       const { count } = await tx.challenge.updateMany({
         where: { id, status: challenge.status },
         data: {
@@ -1563,11 +1562,9 @@ export async function upsertChallenge({
             ? (data.prizeDistribution as unknown as Prisma.InputJsonValue)
             : Prisma.JsonNull,
           judgingCategories: effectiveJudgingCategories,
-          // metadata is not in this write: a whole-column replace from the replica read above
-          // would put back an older copy of keys other writers move meanwhile (the review job's
-          // `reviewedAt`/`pendingReview`, a re-judge, the cover job's `coverGen`, whose lost move
-          // can pay for a second generation). themeElements is merged into the row as it is now,
-          // below.
+          // metadata is deliberately not written here: a replace from the replica read would revert
+          // keys other writers move (`reviewedAt`/`pendingReview`, `coverGen`, whose lost move can
+          // pay for a second generation). themeElements is merged below.
         },
       });
       if (count === 0) {

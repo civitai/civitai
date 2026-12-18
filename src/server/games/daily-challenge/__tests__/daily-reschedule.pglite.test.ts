@@ -165,6 +165,46 @@ describe('writeReschedule', () => {
     expect((metadata as { coverGen: object }).coverGen).not.toHaveProperty('workflowId');
   });
 
+  it.each([
+    [12, 777, 'fallback', 'a moderator set their own cover'],
+    [13, 500, 'rolledBack', 'the generated cover was rolled back'],
+  ])('leaves coverGen alone on row %i: %s', async (id, cover, status) => {
+    const coverGen = { status, fallbackImageId: 500, expectedCoverId: 500 };
+    await db.query(
+      `INSERT INTO "Challenge" (id, source, status, "startsAt", "visibleAt", "collectionId", "coverImageId", metadata)
+       VALUES ($1, 'System', 'Scheduled', now() + interval '8 days', now() + interval '5 days', $1 * 10, $2, $3)`,
+      [id, cover, JSON.stringify({ coverGen })]
+    );
+    const [row] = await eligibleRows({ ids: [id as number] }, false);
+
+    expect(await write(id as number, hashOf(preImage(row)))).toBe('updated');
+    expect((await fetchRow(id as number)).metadata).toMatchObject({ coverGen });
+  });
+
+  it('rubricOnly does not restart a generated cover', async () => {
+    const coverGen = { status: 'done', fallbackImageId: 500, expectedCoverId: 501 };
+    await db.query(
+      `INSERT INTO "Challenge" (id, source, status, "startsAt", "visibleAt", "collectionId", "coverImageId", metadata)
+       VALUES (14, 'System', 'Scheduled', now() + interval '1 day', now() - interval '1 day', 140, 501, $1)`,
+      [JSON.stringify({ coverGen })]
+    );
+    const [row] = await eligibleRows({ ids: [14] }, true);
+
+    const result = await writeReschedule({
+      challengeId: 14,
+      preImageHash: hashOf(preImage(row)),
+      rubricOnly: true,
+      article,
+      judgeId: 9,
+      judgingEngine: 'legacy-absolute',
+      judgingCategories: [{ key: 'theme', weight: 100 }],
+      dailyPlan: null,
+    });
+
+    expect(result).toBe('updated');
+    expect((await fetchRow(14)).metadata).toMatchObject({ coverGen });
+  });
+
   it('refuses a row that changed since the dry run', async () => {
     const [row] = await eligibleRows({ ids: [7] }, false);
     const hash = hashOf(preImage(row));

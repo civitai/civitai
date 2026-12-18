@@ -9,6 +9,7 @@ import {
   afterInfraFailure,
   COVER_MODELS,
   generatingOutcome,
+  initialCoverGen,
   moveCoverGen,
   readCandidates,
   scanningOutcome,
@@ -257,7 +258,7 @@ describe('decisions', () => {
     ]);
   });
 
-  it('a content outcome falls back without the outage model', () => {
+  it('no output rated PG is a content outcome, not an infrastructure one', () => {
     const gen = coverGen({ status: 'generating', movedAt: minutesAgo(5) });
 
     expect(generatingOutcome(gen, workflow('succeeded', [NsfwLevel.PG13]) as never, now).kind).toBe(
@@ -314,6 +315,24 @@ describe('decisions', () => {
     expect(scanningOutcome(late, [{ id: 1, ingestion: 'Pending', passes: false }], now).kind).toBe(
       'infra'
     );
+  });
+});
+
+describe('initialCoverGen', () => {
+  const now = new Date('2027-01-05T00:00:00Z');
+  const hours = (h: number) => new Date(now.getTime() + h * 3_600_000);
+
+  it('starts pending on the showcase copy when the daily goes public after the lead time', () => {
+    expect(initialCoverGen(100, hours(3), now)).toMatchObject({
+      status: 'pending',
+      fallbackImageId: 100,
+      expectedCoverId: 100,
+    });
+  });
+
+  it('starts nothing when the daily goes public within the lead time', () => {
+    expect(initialCoverGen(100, hours(2), now)).toBeUndefined();
+    expect(initialCoverGen(100, hours(1), now)).toBeUndefined();
   });
 });
 

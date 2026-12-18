@@ -89,9 +89,12 @@ export type RescheduleWrite = {
 
 /**
  * A new theme restarts a generated cover (challenge-cover-gen.ts) so it follows the theme. Only a
- * row that already has one: the cover job adopts the rest itself.
+ * row that already has one (the cover job adopts the rest itself), whose cover is still the one the
+ * job expects: a moderator's own cover, or a rolled-back row, is left alone.
  */
 const coverGenRestartSql = Prisma.sql`(CASE WHEN jsonb_typeof(c.metadata->'coverGen') = 'object'
+    AND c.metadata->'coverGen'->>'expectedCoverId' = c."coverImageId"::text
+    AND c.metadata->'coverGen'->>'status' IS DISTINCT FROM 'rolledBack'
   THEN jsonb_build_object('coverGen', jsonb_build_object(
     'status', 'pending',
     'fallbackImageId', c.metadata->'coverGen'->'fallbackImageId',

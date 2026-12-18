@@ -459,13 +459,18 @@ async function submit(row: Row, budget: Budget, now: Date) {
     body: { tags: ['daily-challenge-cover', `challenge-${row.id}`], steps: [step] },
   }).catch((e: unknown) => ({ data: undefined, error: e }));
   if (data?.id) {
-    await moveCoverGen(
+    const tracked = await moveCoverGen(
       row.id,
       { status: 'submitting' },
       { status: 'generating', workflowId: data.id },
       now
     );
-    log('submitted', { challengeId: row.id, model, workflowId: data.id });
+    // Untracked: a reschedule restarted the row meanwhile. Logged so the spend reconciles.
+    log(tracked ? 'submitted' : 'submitted untracked', {
+      challengeId: row.id,
+      model,
+      workflowId: data.id,
+    });
     return;
   }
   await onInfraFailure(
@@ -527,12 +532,12 @@ async function settleScan(row: Row, now: Date) {
   if (outcome.kind === 'content') return toFallback(row, outcome.reason, now);
   if (outcome.kind === 'infra') {
     await recordInfraFailure(row.id, outcome.reason);
-    // Once back to pending, so a scanner outage pauses the work instead of using the row up.
+    // One more wait on the same candidates, so a scanner outage neither uses the row up nor pays again.
     if (row.gen.scanRequeued) return toFallback(row, outcome.reason, now);
     return moveCoverGen(
       row.id,
       { status: 'scanning' },
-      { status: 'pending', scanRequeued: true, reason: outcome.reason },
+      { status: 'scanning', scanRequeued: true, reason: outcome.reason },
       now
     );
   }

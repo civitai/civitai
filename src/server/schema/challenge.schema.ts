@@ -149,7 +149,7 @@ export const coverGenSchema = z.object({
   prompt: z.string().optional(),
   workflowId: z.string().optional(),
   candidateIds: z.array(z.number()).optional(),
-  // ISO time of the last status move; the stuck and scan timeouts count from it.
+  // ISO time of the last status move; the stuck, generating and scan timeouts count from it.
   movedAt: z.string().optional(),
   scanRequeued: z.boolean().optional(),
   reason: z.string().optional(),
@@ -218,8 +218,8 @@ export const challengeMetadataSchema = z.object({
     .object({ attempts: z.number(), lastAttemptAt: z.string() })
     .optional()
     .catch(undefined),
-  // A system daily's generated cover (challenge-cover-gen.ts), moved only by guarded jsonb_set in
-  // that file. `.catch` so a malformed value drops this key instead of failing the whole parse.
+  // A system daily's generated cover (challenge-cover-gen.ts). `.catch` so a malformed value drops
+  // this key instead of failing the whole parse.
   coverGen: coverGenSchema.optional().catch(undefined),
   // Written once by the admin/temp challenge migration endpoint. No reader today, so losing it is
   // cosmetic — declared because the rule above is only worth anything if it is applied uniformly.
