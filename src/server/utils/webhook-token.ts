@@ -118,6 +118,21 @@ export function matchScopedWebhookToken(
   return undefined;
 }
 
+/**
+ * Whether `presented` is exactly a configured token that a probe or webhook caller sends as a bearer:
+ * `WEBHOOK_TOKEN`, `WEBHOOK_TOKEN_PREVIOUS`, `PROBE_TOKEN`, or a scoped token. Compared in constant
+ * time by the matchers above; unset or blank values match nothing. Says nothing about which route
+ * accepts it: the failed-API-key throttle reads it (api-key-auth-throttle.ts) so that such a token is
+ * never refused or counted as an API key.
+ */
+export function isServiceBearerToken(presented: unknown): boolean {
+  return (
+    matchWebhookToken(presented) !== undefined ||
+    matchProbeToken(presented) !== undefined ||
+    matchScopedWebhookToken(presented, SCOPES) !== undefined
+  );
+}
+
 /** Every configured scoped token value, ignored ones included, for redaction and distinctness. */
 export function scopedWebhookTokenValues(): string[] {
   return SCOPES.map((scope) => env[WEBHOOK_TOKEN_SCOPES[scope].env]).filter(isConfiguredSecret);
