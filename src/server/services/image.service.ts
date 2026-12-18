@@ -133,6 +133,7 @@ import {
   scanKeepsRowSql,
   blockedMediaListConditions,
   RESCAN_OF_SCANNED_KEY,
+  RESTORED_SCAN_DROPPED_KEYS,
   rescanOfScannedSql,
   ownerCsamMarkedColumnSql,
   type ScanFailureKind,
@@ -2672,7 +2673,9 @@ async function markImageScanSubmitFailure({
           )
         ) ELSE '{}'::jsonb END
       ) || ${keepPermanentScanFailureSql()}) - 'rescanSent'
-        - CASE WHEN ${isPermanent}::boolean THEN ${RESCAN_OF_SCANNED_KEY}::text ELSE '' END
+        - CASE WHEN NOT ${isPermanent}::boolean THEN ARRAY[]::text[]
+          WHEN ${rescanOfScannedSql()} THEN ${RESTORED_SCAN_DROPPED_KEYS}::text[]
+          ELSE ARRAY[${RESCAN_OF_SCANNED_KEY}::text] END
     WHERE id = ${imageId}
       -- Submit retries can outlive the callback, so a late failure must not clobber a verdict.
       AND "ingestion" = ANY(ARRAY['Pending','Rescan','Error']::"ImageIngestionStatus"[])

@@ -195,6 +195,7 @@ export default WebhookEndpoint(async (req, res) => {
 
   let queued = 0;
   let markedError = 0;
+  let keptOutOfRetries = 0;
   await batchProcessor({
     params: { batchSize: BATCH_SIZE, concurrency, ids: await inScopeIds(postIds, ids) },
     runContext: res,
@@ -205,11 +206,12 @@ export default WebhookEndpoint(async (req, res) => {
       const count = await queueNeverScannedRescan(batch, runScope);
       queued += count.queued.length;
       markedError += count.failed.length;
+      keptOutOfRetries += count.spent.length;
       console.log(
-        `rescan-judge-collection-images: batch ${batchNumber} of ${batchCount}: queued ${count.queued.length} markedError ${count.failed.length}`
+        `rescan-judge-collection-images: batch ${batchNumber} of ${batchCount}: queued ${count.queued.length} markedError ${count.failed.length} keptOutOfRetries ${count.spent.length}`
       );
     },
   });
 
-  return res.status(200).json({ dryRun, cohorts, queued, markedError });
+  return res.status(200).json({ dryRun, cohorts, queued, markedError, keptOutOfRetries });
 });

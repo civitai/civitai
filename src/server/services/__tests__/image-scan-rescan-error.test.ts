@@ -77,10 +77,10 @@ describe('a failed rescan of an image that was already Scanned', () => {
     );
   });
 
-  it('still errors when the row has been blocked since the rescan began', async () => {
+  it('holds a rescan blocked since it began for its next try, and errors one at the Blocked level', async () => {
     expect(
       await afterError({ ingestion: 'Rescan', scanJobs: rescanOfScanned, blockedFor: 'moderated' })
-    ).not.toBe('Scanned');
+    ).toBe('Rescan');
     expect(
       await afterError({
         ingestion: 'Rescan',

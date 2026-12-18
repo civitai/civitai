@@ -289,23 +289,18 @@ describe('rescan-judge-collection-images: a run', () => {
     expect(row.metadata.judgeRating).toMatchObject({ legacy: true, nsfwLevel: X });
   });
 
-  it('marks a Scanned image with no workflow at the retry limit as Error, seeded, with no queue insert', async () => {
+  it('leaves a Scanned image with no workflow at the retry limit as it was, and counts it', async () => {
     await db.exec(
       `UPDATE "Image" SET "scanJobs" = '{"retryCount": ${IMAGE_RESCAN_RETRY_LIMIT}}' WHERE id = 101`
     );
+    const before = (await snapshot()).find((r) => r.id === 101);
 
     expect((await call({})).body.cohorts).toMatchObject({ scannedNoJobs: 1, outOfRetries: 1 });
     const { body } = await call({ dryRun: 'false' });
 
-    expect(body).toMatchObject({ queued: 1, markedError: 1 });
+    expect(body).toMatchObject({ queued: 1, markedError: 0, keptOutOfRetries: 1 });
     expect(await rescanned()).toEqual([102]);
-    const row = (await snapshot()).find((r) => r.id === 101) as unknown as {
-      ingestion: string;
-      queued: number;
-      metadata: { judgeRating: { legacy: boolean; nsfwLevel: number } };
-    };
-    expect(row).toMatchObject({ ingestion: 'Error', queued: 0 });
-    expect(row.metadata.judgeRating).toMatchObject({ legacy: true, nsfwLevel: X });
+    expect((await snapshot()).find((r) => r.id === 101)).toEqual(before);
   });
 
   it.each([

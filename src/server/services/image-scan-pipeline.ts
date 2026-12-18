@@ -94,6 +94,7 @@ import {
   keepPermanentScanFailureSql,
   ingestionAfterVerdictSql,
   RESCAN_OF_SCANNED_KEY,
+  RESTORED_SCAN_DROPPED_KEYS,
   scanKeepsRowSql,
   ingestionKeptAfterVerdict,
   reviewKeyAfterSql,
@@ -293,16 +294,17 @@ export function extractFailedSteps(steps: unknown[]): string[] {
 }
 
 /**
- * Flip an image to `Error` (a NotFound, Blocked or held Rescan row keeps its state, and a rescan of
- * a Scanned row stays in Rescan to retry or goes back to Scanned, see `ingestionAfterScanErrorSql`), increment its scan
- * `retryCount`, and stamp a small `scanJobs.error = { status, failureType, failedSteps, reason,
- * failureClass, at }` so a plain Postgres query can tell WHY a scan errored (and which step)
- * without an orchestrator lookup — and so the `ingest-images` cron can pick a retry ceiling from
- * `failureClass`. retryCount increments on every recorded failure: it's the absolute attempt count
- * the per-class ceilings are applied against. Returns the new retryCount, mediaType, userId,
- * failureClass, and the stored ingestion and blockedFor, which the owner signal reports; all but
- * failureClass are `null` when no row matched (e.g. the image was deleted between scan request and
- * callback) or the failure was `ignored`.
+ * Flip an image to `Error`, or keep the state `ingestionAfterScanErrorSql` keeps (a NotFound,
+ * Blocked or held Rescan row; a rescan of a Scanned row still retrying, or put back to Scanned
+ * once it fails for good). Increment its scan `retryCount`, and stamp a small `scanJobs.error =
+ * { status, failureType, failedSteps, reason, failureClass, at }` so a plain Postgres query can
+ * tell WHY a scan errored (and which step) without an orchestrator lookup — and so the
+ * `ingest-images` cron can pick a retry ceiling from `failureClass`. retryCount increments on
+ * every recorded failure: it's the absolute attempt count the per-class ceilings are applied
+ * against. Returns the new retryCount, mediaType, userId, failureClass, and the stored ingestion
+ * and blockedFor, which the owner signal reports; all but failureClass are `null` when no row
+ * matched (e.g. the image was deleted between scan request and callback) or the failure was
+ * `ignored`.
  *
  * A failure from a workflow other than the one stored on the row changes nothing and returns
  * `ignored`: it comes from an earlier send of the same image, whose successor is still running or
@@ -379,8 +381,10 @@ export async function markImageScanError({
         ${errorJson}::jsonb
       ) || ${keepPermanentScanFailureSql()}) - 'rescanSent'
         -- A rescan still retrying keeps its mark.
-        - CASE WHEN ${ingestionAfter} = 'Rescan'::"ImageIngestionStatus" THEN ''
-          ELSE ${RESCAN_OF_SCANNED_KEY}::text END
+        - CASE WHEN ${ingestionAfter} = 'Rescan'::"ImageIngestionStatus" THEN ARRAY[]::text[]
+          WHEN ${ingestionAfter} = 'Scanned'::"ImageIngestionStatus"
+            THEN ${RESTORED_SCAN_DROPPED_KEYS}::text[]
+          ELSE ARRAY[${RESCAN_OF_SCANNED_KEY}::text] END
     WHERE id = ${imageId}
       AND (${recordsAnyWorkflow({ failureType, reason })}::boolean
         OR "scanJobs"->>'workflowId' IS NULL
@@ -666,7 +670,7 @@ export const reviewKeyAfterSkipSql = (
  * Queues a CDN access sync for the image when `condition` holds on its row. A failure is logged and
  * never thrown: the caller's write has landed, and a retried callback would count twice.
  */
-async function queueCdnAccessSyncWhen(imageId: number, condition: Prisma.Sql, name: string) {
+export async function queueCdnAccessSyncWhen(imageId: number, condition: Prisma.Sql, name: string) {
   await dbWrite.$queryRaw`
     SELECT queue_cdn_access_sync(id, 'Image', NULL)::text AS queued
     FROM "Image" WHERE id = ${imageId} AND ${condition}

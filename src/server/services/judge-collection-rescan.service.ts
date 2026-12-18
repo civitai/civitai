@@ -31,13 +31,27 @@ export const rescannableImageSql = (alias: string) => {
 /**
  * Sends never-scanned images to the scan, once, seeding the level the judges applied as a legacy
  * floor in the same statement. `scope` narrows the rows further, over `Image` `i` and its `Post`
- * `p`. An image that is blocked, held for review or already queued or scanning is left alone; one
- * out of rescan retries is marked `Error` rather than left in a `Rescan` the scan would never
- * pick up. Returns the ids it queued and the ids it marked `Error`.
+ * `p`. An image that is blocked, held for review or already queued or scanning is left alone. One
+ * out of rescan retries has failed its scan: a `Scanned` one keeps its state (`spent`), and any
+ * other is marked `Error` (`failed`) rather than left in a `Rescan` the scan would never pick up.
+ * Returns the ids it queued, marked `Error`, and left `Scanned` out of retries.
  */
 export async function queueNeverScannedRescan(imageIds: number[], scope: Prisma.Sql) {
-  if (!imageIds.length) return { queued: [] as number[], failed: [] as number[] };
+  if (!imageIds.length)
+    return { queued: [] as number[], failed: [] as number[], spent: [] as number[] };
   const outOfRetries = Prisma.sql`COALESCE((i."scanJobs"->>'retryCount')::int, 0) >= ${IMAGE_RESCAN_RETRY_LIMIT}`;
+  const scannedOutOfRetries = Prisma.sql`(i.ingestion = ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus" AND ${outOfRetries})`;
+  const ids = Prisma.join(imageIds);
+  const eligible = Prisma.sql`p.id = i."postId"
+      AND ${scope}
+      AND ${rescannableImageSql('i')}
+      AND i."needsReview" IS NULL`;
+  const spent = (
+    await dbWrite.$queryRaw<{ id: number }[]>`
+      SELECT i.id FROM "Image" i, "Post" p
+      WHERE i.id IN (${ids}) AND ${eligible} AND ${scannedOutOfRetries}
+    `
+  ).map((r) => r.id);
   const rows = await dbWrite.$queryRaw<{ id: number; ingestion: ImageIngestionStatus }[]>`
     UPDATE "Image" i
     SET
@@ -46,19 +60,13 @@ export async function queueNeverScannedRescan(imageIds: number[], scope: Prisma.
         THEN ${ImageIngestionStatus.Error}::"ImageIngestionStatus"
         ELSE ${ImageIngestionStatus.Rescan}::"ImageIngestionStatus"
       END,
-      "scanJobs" = CASE WHEN ${outOfRetries} OR i.ingestion <> ${
-    ImageIngestionStatus.Scanned
-  }::"ImageIngestionStatus"
+      "scanJobs" = CASE WHEN i.ingestion <> ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus"
         THEN i."scanJobs"
         ELSE COALESCE(i."scanJobs", '{}'::jsonb) || jsonb_build_object(${RESCAN_OF_SCANNED_KEY}::text, TRUE)
       END,
       "updatedAt" = NOW()
     FROM "Post" p
-    WHERE p.id = i."postId"
-      AND i.id IN (${Prisma.join(imageIds)})
-      AND ${scope}
-      AND ${rescannableImageSql('i')}
-      AND i."needsReview" IS NULL
+    WHERE i.id IN (${ids}) AND ${eligible} AND NOT ${scannedOutOfRetries}
     RETURNING i.id, i.ingestion
   `;
   const queued = rows.filter((r) => r.ingestion === ImageIngestionStatus.Rescan).map((r) => r.id);
@@ -71,5 +79,5 @@ export async function queueNeverScannedRescan(imageIds: number[], scope: Prisma.
       ON CONFLICT DO NOTHING
     `;
   }
-  return { queued, failed };
+  return { queued, failed, spent };
 }

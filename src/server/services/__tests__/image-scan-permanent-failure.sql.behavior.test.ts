@@ -54,7 +54,7 @@ setEnv({
 const { ingestImage } = await import('~/server/services/image.service');
 const { ingestImages } = await import('~/server/jobs/image-ingestion');
 const { markImageScanError } = await import('~/server/services/image-scan-pipeline');
-const { queueNeverScannedRescan } = await import(
+const { queueNeverScannedRescan, neverScannedImageSql } = await import(
   '~/server/services/judge-collection-rescan.service'
 );
 const { effectiveScanFailureClass } = await import('~/server/services/image-scan-failure');
@@ -260,6 +260,16 @@ describe('a rescan of a Scanned image that ends without a verdict', () => {
   };
   const marker = async (id: number) =>
     ((await stored(id)).scanJobs as { rescanOfScanned?: boolean }).rescanOfScanned;
+  /** Back to never scanned: the judge-collection flows send it to the scan again. */
+  const neverScanned = async (id: number) => {
+    const sql = neverScannedImageSql('i');
+    return (
+      await pg.query<{ never: boolean }>(
+        `SELECT ${sql.text} AS never FROM "Image" i WHERE id = $${sql.values.length + 1}`,
+        [...sql.values, id]
+      )
+    ).rows[0].never;
+  };
 
   it('goes back to Scanned on a permanent submit failure, and drops the marker', async () => {
     await insertRescan(30);
@@ -267,6 +277,7 @@ describe('a rescan of a Scanned image that ends without a verdict', () => {
     await submit(30);
     expect((await stored(30)).ingestion).toBe('Scanned');
     expect(await marker(30)).toBeUndefined();
+    expect(await neverScanned(30)).toBe(true);
   });
 
   it('goes to Error on a permanent submit failure when it was never rated, or never marked', async () => {
@@ -320,6 +331,7 @@ describe('a rescan of a Scanned image that ends without a verdict', () => {
 
       expect((await stored(37)).ingestion).toBe('Scanned');
       expect(await marker(37)).toBeUndefined();
+      expect(await neverScanned(37)).toBe(true);
     });
 
     it('stays in Rescan with its marker on a transient failure, for the cron to re-send', async () => {
@@ -329,6 +341,7 @@ describe('a rescan of a Scanned image that ends without a verdict', () => {
 
       expect((await stored(38)).ingestion).toBe('Rescan');
       expect(await marker(38)).toBe(true);
+      expect((await stored(38)).scanJobs).toMatchObject({ workflowId: 'wf-resubmit' });
     });
   });
 
@@ -338,8 +351,25 @@ describe('a rescan of a Scanned image that ends without a verdict', () => {
     await runCron([35, 36]);
     expect((await stored(35)).ingestion).toBe('Scanned');
     expect(await marker(35)).toBeUndefined();
+    expect(await neverScanned(35)).toBe(true);
     expect((await stored(36)).ingestion).toBe('Error');
     expect(await marker(36)).toBeUndefined();
+  });
+
+  it('is not sent to the scan again, or marked Error, once its retries are spent', async () => {
+    await insertRescan(39, { retryCount: 9 });
+    await runCron([39]);
+    await pg.query(`INSERT INTO "Post" (id) VALUES (1) ON CONFLICT DO NOTHING`);
+    await pg.query(`UPDATE "Image" SET "postId" = 1 WHERE id = 39`);
+    const before = await stored(39);
+    expect(before.ingestion).toBe('Scanned');
+
+    expect(await queueNeverScannedRescan([39], Prisma.sql`TRUE`)).toEqual({
+      queued: [],
+      failed: [],
+      spent: [39],
+    });
+    expect(await stored(39)).toEqual(before);
   });
 });
 

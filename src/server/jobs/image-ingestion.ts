@@ -6,6 +6,7 @@ import {
   hasBlockMarkerSql,
   keepPermanentScanFailureSql,
   RESCAN_OF_SCANNED_KEY,
+  RESTORED_SCAN_DROPPED_KEYS,
   rescanOfScannedSql,
 } from '~/server/common/image-visibility';
 import { MODERATOR_TAKEDOWN_ACTIVITIES } from '~/server/common/moderator-takedown-activities';
@@ -571,7 +572,8 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
       UPDATE "Image"
       SET ingestion = CASE WHEN ${rescanOfScannedSql()} THEN 'Scanned'::"ImageIngestionStatus"
           ELSE 'Error'::"ImageIngestionStatus" END,
-        "scanJobs" = ("scanJobs" - 'lastFailure' - ${RESCAN_OF_SCANNED_KEY}::text)
+        "scanJobs" = ("scanJobs" - 'lastFailure' - CASE WHEN ${rescanOfScannedSql()}
+            THEN ${RESTORED_SCAN_DROPPED_KEYS}::text[] ELSE ARRAY[${RESCAN_OF_SCANNED_KEY}::text] END)
           || ${keepPermanentScanFailureSql()}
       WHERE id = ANY(${exhaustedRescanIds})
         AND ingestion = 'Rescan'::"ImageIngestionStatus"
