@@ -172,8 +172,7 @@ const UPSCALER_INPUT = resourceInputSchema.optional();
 
 /**
  * `run` is passed only by Hi-res Fix, where source and scale are fixed: a pick past its limits with
- * no fallback goes back to the default. Elsewhere a size is disabled when no image in the batch can
- * reach it, and an image it can't take is left out.
+ * no fallback goes back to the default.
  */
 export function upscalerDef(
   gateRules: GateRuleView[] | undefined,
