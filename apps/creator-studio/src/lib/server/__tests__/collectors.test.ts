@@ -60,6 +60,7 @@ const row = (userId: number, extra: Record<string, unknown> = {}) => ({
   userId,
   createdAt: new Date('2026-09-01T12:00:00Z'),
   collections: 1,
+  named: [{ id: 1000 + userId, name: `c${userId}` }],
   username: `u${userId}`,
   bannedAt: null,
   image: null,
@@ -67,7 +68,7 @@ const row = (userId: number, extra: Record<string, unknown> = {}) => ({
 });
 
 const isFollowProbe = (q: Query) => q.text.includes('"UserEngagement"');
-const isTotal = (q: Query) => q.text.includes('count(DISTINCT ci."addedById")');
+const isTotal = (q: Query) => q.text.includes('count(DISTINCT c."userId")');
 const pageQuery = () =>
   state.queries
     .filter((q) => !isFollowProbe(q) && !isTotal(q) && !q.text.startsWith('SELECT id'))
@@ -145,10 +146,9 @@ describe('getCollectors privacy', () => {
       expect(q?.text).toContain("ci.status = 'ACCEPTED'");
       expect(q?.text).toContain("c.read = 'Public'");
       expect(q?.text).toContain("c.availability = 'Public'");
-      expect(q?.text).toContain('ci."addedById" <> ');
+      expect(q?.text).toMatch(/AND c\."userId" <> \$\d+ AND ci\."addedById" IS DISTINCT FROM \$\d+/);
       expect(q?.text).toContain("c.mode IS DISTINCT FROM 'Contest'");
       expect(q?.text).toContain('o."deletedAt" IS NULL');
-      expect(q?.text).toContain('a."deletedAt" IS NULL');
       expect(q?.params).toContain(OWNER);
     }
   );
@@ -185,8 +185,9 @@ describe('getCollectors page', () => {
   it('pages older accounts with userId < cursor, descending, without OFFSET', async () => {
     await getCollectors({} as never, OWNER, 'image', IMAGE, { dir: 'after', userId: 500 });
     const q = pageQuery();
-    expect(q?.text).toContain('AND "ci"."addedById" < $');
-    expect(q?.text).toMatch(/ORDER BY ci\."addedById" DESC LIMIT/);
+    expect(q?.text).toContain('AND "c"."userId" < $');
+    expect(q?.text).toMatch(/ORDER BY c\."userId" DESC LIMIT/);
+    expect(q?.text).toContain('GROUP BY c."userId"');
     expect(q?.text).not.toMatch(/offset/i);
     expect(q?.params).toContain(500);
     expect(q?.params).toContain(REACTORS_PAGE_SIZE + 1);
@@ -198,9 +199,34 @@ describe('getCollectors page', () => {
       dir: 'before',
       userId: 500,
     });
-    expect(pageQuery()?.text).toContain('AND "ci"."addedById" > $');
-    expect(pageQuery()?.text).toMatch(/ORDER BY ci\."addedById" ASC LIMIT/);
+    expect(pageQuery()?.text).toContain('AND "c"."userId" > $');
+    expect(pageQuery()?.text).toMatch(/ORDER BY c\."userId" ASC LIMIT/);
     expect(page?.collectors.map((c) => c.userId)).toEqual([502, 501]);
+  });
+});
+
+describe('getCollectors collections', () => {
+  it('names the collections on each row', async () => {
+    database([
+      row(30, { collections: 5, named: [{ id: 7, name: 'Comedy' }, { id: 8, name: 'Faves' }] }),
+      row(20, { named: null }),
+    ]);
+    const page = await getCollectors({} as never, OWNER, 'image', IMAGE, null);
+    expect(page?.collectors.map((c) => [c.userId, c.collections, c.named])).toEqual([
+      [30, 5, [{ id: 7, name: 'Comedy' }, { id: 8, name: 'Faves' }]],
+      [20, 1, []],
+    ]);
+  });
+
+  it('pages from the system user, who owns site collections such as Featured', async () => {
+    const GET = collectorsHandler('image', 'imageId');
+    const res = await GET({
+      locals: { user: { id: OWNER } },
+      params: { imageId: String(IMAGE) },
+      url: new URL('http://x/c?before=-1'),
+    } as never);
+    expect(res.status).toBe(200);
+    expect(pageQuery()?.params).toContain(-1);
   });
 });
 
@@ -213,6 +239,7 @@ describe('parseKeysetCursor', () => {
     'after=-5',
     'after=1e5',
     'after=2147483648',
+    'after=-1',
     'before=',
     'after=5&before=9',
   ])('rejects %s', (qs) => expect(parse(qs).ok).toBe(false));
@@ -221,5 +248,14 @@ describe('parseKeysetCursor', () => {
     expect(parse('after=2947079')).toEqual({ ok: true, value: { dir: 'after', userId: 2947079 } });
     expect(parse('before=7')).toEqual({ ok: true, value: { dir: 'before', userId: 7 } });
     expect(parse('')).toEqual({ ok: true, value: null });
+  });
+
+  it('reads the system user as a cursor only when the list can hold it', () => {
+    const sys = (qs: string) =>
+      parseKeysetCursor(new URLSearchParams(qs), { allowSystemUser: true });
+    expect(sys('before=-1')).toEqual({ ok: true, value: { dir: 'before', userId: -1 } });
+    expect(sys('after=-1')).toEqual({ ok: true, value: { dir: 'after', userId: -1 } });
+    expect(sys('after=-2').ok).toBe(false);
+    expect(parse('before=-1').ok).toBe(false);
   });
 });
