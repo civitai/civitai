@@ -26,10 +26,6 @@ export function oauthScopeBitsFor(scopes: string[]): bigint {
 // `auth: "oauth"` alongside an `apps:storage:*` scope. See the docblock at the definition.
 export { manifestWantsOauthToken } from '~/shared/constants/block-scope.constants';
 
-// MOVED to `~/shared/constants/block-scope.constants` and re-exported here, for the same
-// reason as `manifestWantsOauthToken` above: `block-manifest-validator.service.ts` (client-
-// bundled) now reads it to refuse `auth: "oauth"` without this scope. See the docblock at
-// the definition.
 export { OAUTH_BASELINE_BLOCK_SCOPE } from '~/shared/constants/block-scope.constants';
 
 /**
@@ -45,11 +41,9 @@ export { OAUTH_BASELINE_BLOCK_SCOPE } from '~/shared/constants/block-scope.const
  * persistent "missing permissions" banner, and re-consent re-offers the same set.
  *
  * So the caller must not enter the OAuth branch for such a manifest — it gets a
- * clean block JWT with an honest (empty) consent signal instead. A manifest
- * validator rule cannot substitute: it gates SUBMISSION, and the stuck population
- * is manifests that are ALREADY APPROVED. That rule now exists too
- * (`oauthMissingBaselineScopeError` in `block-manifest-validator.service.ts`), so
- * no NEW manifest of this shape is accepted; this fallback stays for the approved ones.
+ * clean block JWT with an honest (empty) consent signal instead. The submit-time
+ * rule (`oauthMissingBaselineScopeError`) cannot substitute: it covers NEW manifests
+ * only, and the stuck population is manifests that are ALREADY APPROVED.
  *
  * `declaredScopes` must be the manifest's declared set (post approved-snapshot
  * intersection), NOT the viewer's granted subset — the question is what the app

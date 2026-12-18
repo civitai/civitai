@@ -284,9 +284,8 @@ export function oauthAppStorageConflictError(conflictingScopes: readonly string[
  * enter the OAuth branch for a manifest that never declared the scope (#5127 F1 — otherwise
  * the consent loop never terminates), and `/api/v1/block-tokens` hands the app a block JWT
  * instead. APIs that require an OAuth access token — the orchestrator — answer that bearer
- * with 401, so every such call from the app fails while the app itself loads fine. That
- * runtime fallback is deliberate and stays (it protects manifests approved before this rule);
- * this refusal stops NEW manifests of the shape at submit.
+ * with 401, so every such call from the app fails while the app itself loads fine. The
+ * fallback covers manifests approved before this rule; this refusal stops new ones.
  *
  * Built here, like `oauthAppStorageConflictError`, so a test can pin the WHOLE normalised
  * string. The civitai/cli `validate` command mirrors this text verbatim.
@@ -724,10 +723,8 @@ export class BlockManifestValidator {
         errors.push(oauthAppStorageConflictError(storageScopes));
       }
 
-      // CROSS-FIELD: `auth: "oauth"` without `user:read:self` is refused — no OAuth token can
-      // be minted for it, so the runtime falls back to a block JWT that OAuth-only APIs 401.
-      // Same placement and same `manifestWantsOauthToken` predicate as the rule above, for the
-      // same reasons. Independent of it: a manifest can trip both, and each names its own fix.
+      // CROSS-FIELD: `auth: "oauth"` without `user:read:self` (see oauthMissingBaselineScopeError).
+      // Independent of the storage rule above: a manifest can trip both, and each names its own fix.
       if (manifestWantsOauthToken(m) && !m.scopes.includes(OAUTH_BASELINE_BLOCK_SCOPE)) {
         errors.push(oauthMissingBaselineScopeError());
       }
