@@ -387,3 +387,106 @@ describe('requests without an API key are never throttled', () => {
     ).toMatchObject({ bucket: 'ip' });
   });
 });
+
+// A health probe or webhook caller authenticates with a configured token sent as a bearer. When it
+// shares an egress address with a client that keeps presenting dead API keys, the throttle must
+// neither refuse it nor count it: its token is not an API key. Anything that is not EXACTLY one of
+// those tokens still is, so the exemption cannot be reached by sending something close to one.
+describe('configured probe and webhook tokens are not API keys', () => {
+  // API-key shaped (no `:` or `.`), pairwise distinct, and distinct from every key used above.
+  const PROBE = `probe7${'p'.repeat(34)}`;
+  const WEBHOOK = `hook7${'w'.repeat(35)}`;
+  const WEBHOOK_PREVIOUS = `prevhook7${'v'.repeat(31)}`;
+  const SCOPED = `scoped7${'s'.repeat(33)}`;
+  const TOKENS = [
+    ['PROBE_TOKEN', PROBE],
+    ['WEBHOOK_TOKEN', WEBHOOK],
+    ['WEBHOOK_TOKEN_PREVIOUS', WEBHOOK_PREVIOUS],
+    ['a scoped webhook token', SCOPED],
+  ] as const;
+  /** Values one edit away from `token`: a prefix, a suffix, one character longer, one changed. */
+  const nearMisses = (token: string) => [
+    token.slice(0, -1),
+    token.slice(1),
+    `${token}x`,
+    `x${token}`,
+    `${token.slice(0, 20)}${token[20] === 'Q' ? 'R' : 'Q'}${token.slice(21)}`,
+  ];
+
+  beforeEach(() => {
+    setEnv({
+      PROBE_TOKEN: PROBE,
+      WEBHOOK_TOKEN: WEBHOOK,
+      WEBHOOK_TOKEN_PREVIOUS: WEBHOOK_PREVIOUS,
+      WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: SCOPED,
+    });
+  });
+
+  describe('from a source in cooldown', () => {
+    beforeEach(async () => {
+      await fail(CLIENT, IP_THRESHOLD);
+      // Positive control: the source IS throttled for an API key.
+      expect(await requestApiKeyAuthRefusal(withKey(CLIENT))).toMatchObject({ bucket: 'ip' });
+    });
+
+    it.each(TOKENS)('%s as a Bearer is not refused', async (_name, token) => {
+      expect(await requestApiKeyAuthRefusal(withKey(CLIENT, token))).toBeNull();
+    });
+
+    it('PROBE_TOKEN in ?token= is not refused', async () => {
+      expect(await requestApiKeyAuthRefusal(from(CLIENT, {}, `/api/health?token=${PROBE}`))).toBe(
+        null
+      );
+    });
+
+    it.each(TOKENS)(
+      'a value one edit away from %s is an API key: refused',
+      async (_name, token) => {
+        for (const value of nearMisses(token))
+          expect(await requestApiKeyAuthRefusal(withKey(CLIENT, value)), value).toMatchObject({
+            bucket: 'ip',
+          });
+      }
+    );
+
+    it('the probe value is an API key while PROBE_TOKEN is unset or blank', async () => {
+      for (const blank of [undefined, '', '   ']) {
+        setEnv({ PROBE_TOKEN: blank });
+        expect(await requestApiKeyAuthRefusal(withKey(CLIENT, PROBE))).toMatchObject({
+          bucket: 'ip',
+        });
+      }
+    });
+  });
+
+  describe('counting', () => {
+    beforeEach(() => {
+      // Shadow counts every miss and never refuses, so a later request is still looked up after the
+      // source crosses its threshold; enforce is restored to read the result.
+      mode.variant = 'shadow';
+      // Whatever is looked up matches no live key.
+      dbMock.dbWrite.apiKey.findFirst.mockResolvedValue(null);
+    });
+
+    it.each(TOKENS)('%s is never counted as a failed key', async (_name, token) => {
+      const before = await sum(apiKeyAuthFailureCounter, { bucket: 'ip' });
+      for (let i = 0; i < IP_THRESHOLD; i++)
+        expect(await authenticateRequestBearer(withKey(CLIENT, token), token)).toBeNull();
+      await new Promise((r) => setImmediate(r));
+      expect((await sum(apiKeyAuthFailureCounter, { bucket: 'ip' })) - before).toBe(0);
+      mode.variant = 'enforce';
+      expect(await refusal(CLIENT)).toBeNull();
+    });
+
+    it.each(TOKENS)('a value one edit away from %s is counted', async (_name, token) => {
+      const before = await sum(apiKeyAuthFailureCounter, { bucket: 'ip' });
+      const values = nearMisses(token);
+      for (const value of values) await authenticateRequestBearer(withKey(CLIENT, value), value);
+      await vi.waitFor(async () =>
+        expect((await sum(apiKeyAuthFailureCounter, { bucket: 'ip' })) - before).toBe(values.length)
+      );
+      mode.variant = 'enforce';
+      expect(await refusal(CLIENT)).toMatchObject({ bucket: 'ip' });
+    });
+  });
+});

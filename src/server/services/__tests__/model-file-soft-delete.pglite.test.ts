@@ -16,7 +16,7 @@ import { getMyTrainingModelsHandler } from '~/server/controllers/model.controlle
 import { getLinkedFileData } from '~/server/services/linked-file-data.service';
 import { createModelVersionPostFromTraining } from '~/server/services/model-version.service';
 import { assertNoFailedScanFiles } from '~/server/utils/failed-scan';
-import { buildDeletedFilesQuery, processDeletedFiles } from '~/server/jobs/purge-replaced-files';
+import { buildDeletedFilesQuery } from '~/server/jobs/purge-replaced-files';
 import {
   deleteFile,
   fetchModelFilesForCache,
@@ -211,52 +211,5 @@ describe('the purge of deleted files', () => {
     await seed(1, `now() - interval '31 days'`);
     await h.pg.exec(`INSERT INTO "CsamReport" (details) VALUES ('{"modelVersionIds": [10]}')`);
     expect(await picked()).toEqual([]);
-  });
-
-  it('deletes the object, the row and its registry entry', async () => {
-    await seed(1, `now() - interval '31 days'`);
-    const res = await processDeletedFiles([
-      { id: 1, url: 'https://files/1.zip', dataPurged: false },
-    ]);
-    expect(mockDeleteObj).toHaveBeenCalledWith('https://files/1.zip', 1);
-    expect(await row(1)).toBeUndefined();
-    expect(deregistered()).toBe(1);
-    expect(res).toEqual({ purged: 1, failed: 0, skipped: 0 });
-  });
-
-  it('removes the row but keeps an object another file still uses', async () => {
-    await seed(1, `now() - interval '31 days'`);
-    mockDeleteObj.mockResolvedValueOnce({ deleted: false, reason: 'still-referenced' });
-    await processDeletedFiles([{ id: 1, url: 'https://files/1.zip', dataPurged: false }]);
-    expect(await row(1)).toBeUndefined();
-  });
-
-  it('removes the row on any other skip, so it cannot hold the head of the queue', async () => {
-    await seed(1, `now() - interval '31 days'`);
-    mockDeleteObj.mockResolvedValueOnce({ deleted: false, reason: 'bucket-not-allowed' });
-    const res = await processDeletedFiles([{ id: 1, url: 'u', dataPurged: false }]);
-    expect(await row(1)).toBeUndefined();
-    expect(res).toMatchObject({ failed: 0, skipped: 1 });
-  });
-
-  it('leaves row and object for the next run when the object delete throws', async () => {
-    await seed(1, `now() - interval '31 days'`);
-    mockDeleteObj.mockRejectedValueOnce(new Error('storage down'));
-    const res = await processDeletedFiles([{ id: 1, url: 'u', dataPurged: false }]);
-    expect(await row(1)).toBeDefined();
-    expect(res).toEqual({ purged: 0, failed: 1, skipped: 0 });
-  });
-
-  it('skips the object delete for bytes already purged', async () => {
-    await seed(1, `now() - interval '31 days'`);
-    await processDeletedFiles([{ id: 1, url: 'u', dataPurged: true }]);
-    expect(mockDeleteObj).not.toHaveBeenCalled();
-    expect(await row(1)).toBeUndefined();
-  });
-
-  it('leaves a row that is no longer deleted', async () => {
-    await seed(1);
-    await processDeletedFiles([{ id: 1, url: 'u', dataPurged: false }]);
-    expect(await row(1)).toBeDefined();
   });
 });

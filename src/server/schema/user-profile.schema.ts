@@ -5,6 +5,7 @@ import { imageReferenceInputSchema } from '~/server/schema/image.schema';
 import { getSanitizedStringSchema } from '~/server/schema/utils.schema';
 import { SearchIndexEntityTypes } from '~/components/Search/parsers/base';
 import { LinkType } from '~/shared/utils/prisma/enums';
+import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import { creatorCardStatsPreferences, profilePictureSchema } from './user.schema';
 
 export type GetUserProfileSchema = z.infer<typeof getUserProfileSchema>;
@@ -35,6 +36,7 @@ export const ProfileSectionTypeDef = {
   Recent: 'recent',
   Music: 'music',
   Holiday: 'holiday',
+  Folders: 'folders',
 } as const;
 
 export type ProfileSectionType = (typeof ProfileSectionTypeDef)[keyof typeof ProfileSectionTypeDef];
@@ -59,6 +61,8 @@ export const profileSectionSchema = z.object({
   ]),
   enabled: z.boolean(),
   width: z.enum(profileSectionWidths).optional(),
+  /** The Folders section's folders, in order. */
+  folderIds: z.array(z.number().int().positive()).max(profileFolderLimits.foldersPerRow).optional(),
 });
 
 export const showcaseSectionTypes = ['Model', 'Article', 'Image'] as const;

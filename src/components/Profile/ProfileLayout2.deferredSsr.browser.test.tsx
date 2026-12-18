@@ -18,11 +18,12 @@ import type * as TrpcModule from '~/utils/trpc';
  * it the page). Its data hooks are fixed, its sidebar and navigation are probes, the header is real
  * down to its cover's `<img>` (under the real feature-flag and hidden-preferences providers), `Meta`
  * records what the page hands its `<head>`, and `AppLayout` is reduced to its loading / NotFound /
- * slots decision.
+ * slots decision, so it cannot see geometry: the shell's layout shift is pinned in
+ * `ProfileLayout2.layoutShift.geometry.test.tsx`.
  *
  * - The server HTML keeps the navigation and the header with its cover (usually the page's largest
- *   paint), byte for byte as the full page renders it, and puts a loader in place of the sidebar
- *   and sections, with the same `<head>` as the full page; the hydrating render reproduces it, and
+ *   paint), byte for byte as the full page renders it, a skeleton in the sidebar's column and a
+ *   loader in place of the sections, with the same `<head>` as the full page; the hydrating render reproduces it, and
  *   the rest renders once the client has mounted, around the same cover `<img>`.
  * - A missing profile is NotFound and a profile whose owner blocked the viewer is the blocked panel,
  *   on the server, never the shell: the `skip` arm keeps `userProfile.get` for exactly that

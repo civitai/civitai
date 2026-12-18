@@ -2152,17 +2152,13 @@ export const getCreatorShopResaleStats = async ({ userId }: { userId: number }) 
 // Moderator: review queue
 // ---------------------------------------------------------------------------
 
-// A tab of reviewed items goes by when each was approved or sent back. Pending and All go by
-// submission: on All, ordering by verdict would put every unreviewed item after the reviewed ones.
-// `id` breaks ties so a page boundary can't drop or repeat an item.
+// Every tab goes by submission, the date each row shows. `id` breaks ties so a page boundary can't
+// drop or repeat an item.
 export const reviewQueueOrder = (
-  sort: GetReviewQueueInput['sort'],
-  status: GetReviewQueueInput['status']
+  sort: GetReviewQueueInput['sort']
 ): Prisma.CosmeticShopItemOrderByWithRelationInput[] => {
   const dir = sort === 'newest' ? 'desc' : 'asc';
-  return !status || status === CosmeticShopItemStatus.PendingReview
-    ? [{ createdAt: dir }, { id: dir }]
-    : [{ reviewedAt: { sort: dir, nulls: 'last' } }, { createdAt: dir }, { id: dir }];
+  return [{ createdAt: dir }, { id: dir }];
 };
 
 const insensitive = (value: string) => ({ contains: value, mode: 'insensitive' as const });
@@ -2287,7 +2283,7 @@ export const getCreatorShopReviewQueue = async ({
       where,
       take,
       skip,
-      orderBy: reviewQueueOrder(sort, filters.status),
+      orderBy: reviewQueueOrder(sort),
       select: {
         ...creatorShopItemSelect,
         eventTags: true,

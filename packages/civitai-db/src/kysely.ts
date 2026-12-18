@@ -1,5 +1,6 @@
 import { Kysely, PostgresDialect, sql, type KyselyPlugin } from 'kysely';
 import { Pool, types, type PoolConfig } from 'pg';
+import { intString } from './env';
 import { guardPool } from './pool-guard';
 
 // Re-export `sql` so apps build raw fragments without a direct kysely dependency — the db layer owns it.
@@ -89,6 +90,15 @@ function forceSslNoVerify(connectionString?: string): string | undefined {
 }
 
 /**
+ * A pool size from an env value such as `DATABASE_POOL_MAX`; unset or empty leaves the factory default.
+ * Throws on anything but a positive integer, so a typo fails at boot instead of silently resizing.
+ */
+export function poolMaxFromEnv(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  return intString(1).parse(raw);
+}
+
+/**
  * `pool` is the PRIMARY pg pool backing `dbWrite`. Handed back because Kysely does not expose its
  * dialect's pool, and an app that builds its own re-derives the SSL and sizing config this factory owns.
  */
@@ -99,7 +109,7 @@ export interface CreateKyselyClientsOptions extends PoolConfig {
   pool?: Pool;
   /** Pre-built read pool (replica). Defaults to the write pool. */
   readPool?: Pool;
-  /** Connection string for a read replica, to derive a second pool. */
+  /** Connection string for a read replica, to derive a second pool; one equal to `connectionString` shares the write pool. */
   replicaConnectionString?: string;
   /** Collapse to a single `{ db }` — no replica, or read-your-writes flows. */
   singleClient?: boolean;
@@ -149,15 +159,16 @@ export function createKyselyClients<DB>(
   // apps/notifications). `max`/`idleTimeoutMillis`/`connectionTimeoutMillis` match the sibling
   // `createPool` factory, and the timeout matches the value the monolith already runs in production.
   //
-  // Caller-supplied values win — `poolConfig` is spread last.
+  // Caller-supplied values win — `poolConfig` is spread last, except that an explicit `max: undefined`
+  // (what `poolMaxFromEnv` returns for an unset env) keeps the default rather than pg's 10.
   // ORDER-DEPENDENT: this snapshots `poolConfig.connectionString`, so the `sslNoVerify` rewrite
   // above must stay ABOVE it — otherwise the primary pool silently connects without
   // `sslmode=no-verify`. Pinned by the sslNoVerify case in kysely.pool-defaults.test.ts.
   const config: PoolConfig = {
-    max: 20,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,
     ...poolConfig,
+    max: poolConfig.max ?? 20,
   };
 
   const make = (p: Pool) => new Kysely<DB>({ dialect: new PostgresDialect({ pool: p }), plugins });
@@ -170,7 +181,7 @@ export function createKyselyClients<DB>(
   if (singleClient) return { db: primary, pool: primaryPool };
 
   const dbRead =
-    readPool || replicaString
+    readPool || (replicaString && replicaString !== config.connectionString)
       ? make(readPool ?? guard(new Pool({ ...config, connectionString: replicaString })))
       : primary;
   return { dbRead, dbWrite: primary, pool: primaryPool };
