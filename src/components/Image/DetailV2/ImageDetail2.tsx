@@ -611,8 +611,9 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     contentNsfwLevel: imageDetailGateLevel(image, forcedBrowsingLevel),
     bypassRating: isOwner || !!currentUser?.isModerator,
     meta: {
-      title,
+      // A song brings its own title; `title` in front of the spread would be dead code (TS2783).
       ...(songMeta ?? {
+        title,
         images: image,
         ogEndpoint: `/api/og?type=image&id=${image.id}`,
         schema: mediaSchema,
