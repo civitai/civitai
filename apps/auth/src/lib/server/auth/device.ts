@@ -307,26 +307,22 @@ export async function wasSignedOutSince(userId: number, since: number): Promise<
   }
 }
 
-// A browser with no account list has no other account for its apps to follow.
-const POINT_SCRIPT = `
-  if redis.call('HLEN', KEYS[1]) >= 2 then
-    redis.call('SET', KEYS[2], ARGV[1], 'EX', ARGV[2])
-    return 1
-  end
-  return 0
-`;
+const HLEN_SCRIPT = `return redis.call('HLEN', KEYS[1])`;
 
 /**
  * Record `principal` as the account the hub signed this browser in as, for its signed-in apps to follow. Only
- * where the hub's own cookie reaches the browser, and only while the browser has an account list. Best-effort.
+ * where the hub's own cookie reaches the browser, and only while the browser has an account list (a browser
+ * without one has no other account to follow). Best-effort.
  */
 export async function writeActivePointer(deviceId: string, principal: number): Promise<void> {
   try {
-    await evalSys(
-      POINT_SCRIPT,
-      [key(deviceId), activeKey(deviceId)],
-      [`${principal}:${Date.now()}`, String(DEVICE_TTL_S)]
-    );
+    // Two single-key calls, not one script: on a cluster the two keys can sit in different slots. A list
+    // that changes between them only makes the pointer stale, and the hub's account check still decides
+    // who an app signs in as.
+    if (Number(await evalSys(HLEN_SCRIPT, [key(deviceId)], [])) < 2) return;
+    await getSysRedis()?.set(activeKey(deviceId), `${principal}:${Date.now()}`, {
+      EX: DEVICE_TTL_S,
+    });
   } catch {
     // best-effort, like touchAccount
   }

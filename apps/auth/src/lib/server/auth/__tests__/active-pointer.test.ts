@@ -145,3 +145,30 @@ describe('the active pointer at sign-in', () => {
     expect(pointerOf('device-2')).toBeUndefined();
   });
 });
+
+describe('writeActivePointer', () => {
+  it('points a browser with two accounts in its list at the principal', async () => {
+    await h.sys.hSet(accounts('device-3'), '100', String(Date.now()));
+    await h.sys.hSet(accounts('device-3'), '200', String(Date.now()));
+    await writeActivePointer('device-3', 200);
+    expect(pointerOf('device-3')?.split(':')[0]).toBe('200');
+    expect(h.sys.ttls.get(`${REDIS_SYS_KEYS.DEVICE.ACTIVE}:device-3`)).toBe((30 * DAY_MS) / 1000);
+  });
+
+  it('writes nothing while the list has one account', async () => {
+    await h.sys.hSet(accounts('device-3'), '200', String(Date.now()));
+    await writeActivePointer('device-3', 200);
+    expect(pointerOf('device-3')).toBeUndefined();
+  });
+
+  it('a store error does not reach the caller', async () => {
+    await h.sys.hSet(accounts('device-3'), '100', String(Date.now()));
+    await h.sys.hSet(accounts('device-3'), '200', String(Date.now()));
+    const set = vi.spyOn(h.sys, 'set').mockRejectedValueOnce(new Error('down'));
+    await expect(writeActivePointer('device-3', 200)).resolves.toBeUndefined();
+    set.mockRestore();
+    const evalSpy = vi.spyOn(h.sys, 'eval').mockRejectedValueOnce(new Error('down'));
+    await expect(writeActivePointer('device-3', 200)).resolves.toBeUndefined();
+    evalSpy.mockRestore();
+  });
+});
