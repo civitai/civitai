@@ -3,6 +3,7 @@ import { Kysely, PostgresDialect } from 'kysely';
 import { dev } from '$app/environment';
 import { env } from '$env/dynamic/private';
 import type { DB } from '@civitai/db-schema/kysely';
+import { poolMaxFromEnv } from '@civitai/db/kysely';
 import { logAxiomError } from '../axiom';
 import { hubTypes, sendDatesAsUtc } from './utc';
 
@@ -38,7 +39,7 @@ sendDatesAsUtc();
 const pool = new Pool({
   connectionString: buildConnectionString(),
   types: hubTypes,
-  max: 20,
+  max: poolMaxFromEnv(env.DATABASE_POOL_MAX) ?? 20,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 5_000,
 });
