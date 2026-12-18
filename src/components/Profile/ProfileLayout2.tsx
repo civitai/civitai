@@ -64,10 +64,12 @@ export function ProfileLayout2({
   );
   const { blockedUsers } = useHiddenPreferencesData();
   const isBlocked = blockedUsers.some((x) => x.id === user?.id);
-  // `ssrSignedInSkipPrefetchUser`: getServerSideProps prefetched what the `<head>`, the NotFound
-  // and the blocked-by-them panel read, but not the creator card, so the server renders those with
-  // a loader in place of the sidebar, header and sections. The hydrating render matches it; the
-  // rest then renders as it does after a client-side navigation.
+  // `ssrSignedInSkipPrefetchUser`: getServerSideProps prefetched what the `<head>`, the NotFound,
+  // the blocked-by-them panel and the header (its cover) read, but not the creator card, so the
+  // server renders those and the header with a loader in place of the sidebar and sections. The
+  // header reads no creator card on the server: only its phone layout draws the sidebar, and the
+  // server and the hydrating render measure no width, so they take the wider layout. The hydrating
+  // render matches it; the rest then renders as it does after a client-side navigation.
   const deferredShell = useSsrDeferredShell(deferredSsr);
 
   const stats = user?.stats;
@@ -214,13 +216,13 @@ export function ProfileLayout2({
             <div className="mx-auto flex h-full items-center">
               <NoContent message="Unable to display content because you have blocked this user" />
             </div>
-          ) : deferredShell ? (
-            <PageLoader />
           ) : (
+            // The shell keeps the header, whose cover is usually the page's largest paint, at the
+            // same place in the tree, so the cover's <img> survives the switch to the full page.
             <>
               {user && <ProfilePageCustomization userId={user.id} />}
               <ProfileHeader username={username} />
-              {children}
+              {deferredShell ? <PageLoader /> : children}
             </>
           )}
         </div>
