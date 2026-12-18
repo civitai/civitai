@@ -72,9 +72,10 @@ describe('ingestImage URL allowlist (submit seam)', () => {
     // The one write is the submit-failure stamp: permanent class -> ingestion=Error,
     // so the cron terminalizes on this attempt instead of retrying forever.
     expect(captured).toHaveLength(1);
-    // Args: (template, isPermanent, ImageIngestionStatus.Error, ...the rest, imageId).
+    // Args: (template, isPermanent, ...the CASE arms, imageId). Found by value, not index,
+    // so a new CASE arm doesn't shift it.
     expect(captured[0][1]).toBe(true);
-    expect(captured[0][2]).toBe('Error');
+    expect(captured[0].slice(2)).toContain('Error');
     const errorJson = JSON.parse(String(captured[0].find((v) => String(v).includes('send-fail'))));
     expect(errorJson.failureType).toBe('send-fail');
     expect(errorJson.responseStatus).toBe(400);
