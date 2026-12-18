@@ -38,6 +38,15 @@ const APP_CTX = {
   allowedOrigins: ['https://blocks.civitai.com'],
 };
 
+// An `auth: "oauth"` manifest must declare `user:read:self` (the scope every OAuth app token
+// carries), and that scope needs the UserRead bit on the app's OauthClient. Fixtures that are
+// about something OTHER than that rule use these so they stay valid on it.
+const OAUTH_APP_CTX = {
+  ...APP_CTX,
+  allowedScopes: TokenScope.ModelsRead | TokenScope.UserRead,
+};
+const OAUTH_BASE_SCOPES = ['models:read:self', 'user:read:self'];
+
 describe('BlockManifestValidator', () => {
   it('accepts a fully valid manifest', () => {
     const result = BlockManifestValidator.validate(VALID_MANIFEST, APP_CTX);
@@ -707,7 +716,12 @@ describe('BlockManifestValidator', () => {
 
   describe('auth (optional credential opt-in)', () => {
     it.each(['block-token', 'oauth'])('accepts auth %j', (auth) => {
-      expect(BlockManifestValidator.validate({ ...VALID_MANIFEST, auth }, APP_CTX)).toEqual({
+      expect(
+        BlockManifestValidator.validate(
+          { ...VALID_MANIFEST, auth, scopes: OAUTH_BASE_SCOPES },
+          OAUTH_APP_CTX
+        )
+      ).toEqual({
         valid: true,
       });
     });
@@ -769,13 +783,14 @@ describe('BlockManifestValidator', () => {
         {
           ...VALID_MANIFEST,
           auth: 'oauth',
-          scopes: ['models:read:self', storageScope],
+          // `user:read:self` declared so the separate oauth-baseline-scope rule stays silent.
+          scopes: [...OAUTH_BASE_SCOPES, storageScope],
           // `apps:storage:shared:write` is a SENSITIVE scope, so it needs a justification
           // or the sensitive-scope rule reports its own (different) error. Supplied for
           // every case so this test is only ever red for the reason it names.
           scopeJustifications: { [storageScope]: 'Persist the user’s saved presets.' },
         },
-        APP_CTX
+        OAUTH_APP_CTX
       );
       expect(result.valid).toBe(false);
       if (!result.valid) {
@@ -792,8 +807,8 @@ describe('BlockManifestValidator', () => {
     it('names EVERY conflicting scope, in declaration order, in one error', () => {
       const declared = ['apps:storage:shared:read', 'apps:storage:write'];
       const result = BlockManifestValidator.validate(
-        { ...VALID_MANIFEST, auth: 'oauth', scopes: ['models:read:self', ...declared] },
-        APP_CTX
+        { ...VALID_MANIFEST, auth: 'oauth', scopes: [...OAUTH_BASE_SCOPES, ...declared] },
+        OAUTH_APP_CTX
       );
       expect(result.valid).toBe(false);
       if (!result.valid) {
@@ -816,9 +831,9 @@ describe('BlockManifestValidator', () => {
         {
           ...VALID_MANIFEST,
           auth: 'oauth',
-          scopes: ['models:read:self', 'apps:storage:shared:read'],
+          scopes: [...OAUTH_BASE_SCOPES, 'apps:storage:shared:read'],
         },
-        APP_CTX
+        OAUTH_APP_CTX
       );
       expect(result.valid).toBe(false);
       const message = result.valid
@@ -856,7 +871,7 @@ describe('BlockManifestValidator', () => {
       const manifest = {
         ...SUBMITTABLE_MANIFEST,
         auth: 'oauth',
-        scopes: ['models:read:self', 'apps:storage:shared:read'],
+        scopes: [...OAUTH_BASE_SCOPES, 'apps:storage:shared:read'],
       };
       // POSITIVE CONTROL that the knob is real and IS being passed: the sensitive-scope rule
       // it governs really does stop firing under the same options object.
@@ -867,7 +882,7 @@ describe('BlockManifestValidator', () => {
       );
       expect(sensitive).toEqual({ valid: true });
 
-      const result = await BlockManifestValidator.validateSubmission(manifest, APP_CTX, {
+      const result = await BlockManifestValidator.validateSubmission(manifest, OAUTH_APP_CTX, {
         enforceSensitiveScopeJustification: false,
       });
       expect(result.valid).toBe(false);
@@ -915,11 +930,114 @@ describe('BlockManifestValidator', () => {
           {
             ...VALID_MANIFEST,
             auth: 'oauth',
-            scopes: ['models:read:self', 'collections:read:self'],
+            scopes: [...OAUTH_BASE_SCOPES, 'collections:read:self'],
           },
+          OAUTH_APP_CTX
+        )
+      ).toEqual({ valid: true });
+    });
+  });
+
+  /**
+   * `auth: "oauth"` without `user:read:self` — refused. Every OAuth app token carries
+   * UserRead, so the runtime (`manifestCanMintOauthToken`) never mints one for a manifest
+   * that did not declare the scope and hands the app a block JWT instead; OAuth-only APIs
+   * (the orchestrator) 401 that bearer. The runtime fallback stays for apps approved before
+   * this rule; the rule stops new manifests of the shape at every submission path.
+   */
+  describe('auth "oauth" requires user:read:self', () => {
+    // 🔴 A LITERAL, DELIBERATELY — not `oauthMissingBaselineScopeError()` read back out of the
+    // implementation, for the reasons given on the storage refusal above. The civitai/cli
+    // `validate` command mirrors this text verbatim; change both together.
+    const EXPECTED_REFUSAL =
+      'auth "oauth" requires the user:read:self scope: this manifest sets "auth" to "oauth" ' +
+      'but does not declare user:read:self in "scopes". Every OAuth token carries ' +
+      'user:read:self, so without it no OAuth token can be minted for this app — the host ' +
+      'falls back to a block token, and APIs that need an OAuth token (the orchestrator, for ' +
+      'one) reject that block token with 401. Fix it either way: add "user:read:self" to ' +
+      '"scopes", or set "auth" to "block-token".';
+    const normalise = (s: string) => s.replace(/\s+/g, ' ').trim();
+
+    it.each<[string, string[]]>([
+      ['another scope declared', ['models:read:self']],
+      ['no scopes at all', []],
+    ])('rejects auth "oauth" without user:read:self (%s), naming both fixes', (_, scopes) => {
+      const result = BlockManifestValidator.validate(
+        { ...VALID_MANIFEST, auth: 'oauth', scopes },
+        APP_CTX
+      );
+      expect(result.valid).toBe(false);
+      if (!result.valid) {
+        // 🔴 REACHABILITY: the manifest is otherwise valid, so this rule is the ONLY one that
+        // can have refused it, and the one error is pinned as the whole normalised string.
+        expect(result.errors.map(normalise)).toEqual([normalise(EXPECTED_REFUSAL)]);
+      }
+    });
+
+    // Every submission path (submit, updateManifest, the git-push webhook, the developer
+    // manifest API, approve) calls `validateSubmission`, and approve / updateManifest /
+    // git-push pass the relaxation knobs. Neither knob exempts this rule.
+    it('is refused by validateSubmission, including under the approve/push relaxations', async () => {
+      const result = await BlockManifestValidator.validateSubmission(
+        { ...SUBMITTABLE_MANIFEST, auth: 'oauth', scopes: ['models:read:self'] },
+        APP_CTX,
+        { enforceSensitiveScopeJustification: false, strictIssueTrackerLink: false }
+      );
+      expect(result.valid).toBe(false);
+      if (!result.valid) {
+        expect(result.errors.map(normalise)).toEqual([normalise(EXPECTED_REFUSAL)]);
+      }
+    });
+
+    it('accepts auth "oauth" that declares user:read:self', () => {
+      expect(
+        BlockManifestValidator.validate(
+          { ...VALID_MANIFEST, auth: 'oauth', scopes: ['user:read:self'] },
+          OAUTH_APP_CTX
+        )
+      ).toEqual({ valid: true });
+    });
+
+    // The block-token path is untouched: a block JWT does not carry UserRead.
+    it.each<[string, Record<string, unknown>]>([
+      ['auth "block-token"', { auth: 'block-token' }],
+      ['an omitted auth', {}],
+    ])('still accepts %s without user:read:self', (_, extra) => {
+      expect(
+        BlockManifestValidator.validate(
+          { ...VALID_MANIFEST, ...extra, scopes: ['models:read:self'] },
           APP_CTX
         )
       ).toEqual({ valid: true });
+    });
+
+    // Independent of the storage refusal: a manifest that trips both gets both fixes.
+    it('reports alongside the app-storage refusal when a manifest trips both', () => {
+      const result = BlockManifestValidator.validate(
+        { ...VALID_MANIFEST, auth: 'oauth', scopes: ['models:read:self', 'apps:storage:read'] },
+        APP_CTX
+      );
+      expect(result.valid).toBe(false);
+      if (!result.valid) {
+        expect(result.errors).toHaveLength(2);
+        expect(result.errors.map(normalise)).toContain(normalise(EXPECTED_REFUSAL));
+        expect(result.errors.some((e) => e.includes('cannot be combined with app storage'))).toBe(
+          true
+        );
+      }
+    });
+
+    // An invalid `auth` is reported once, by the auth-mode check, not twice.
+    it('stays silent for an invalid auth value', () => {
+      const result = BlockManifestValidator.validate(
+        { ...VALID_MANIFEST, auth: 'OAuth', scopes: ['models:read:self'] },
+        APP_CTX
+      );
+      expect(result.valid).toBe(false);
+      if (!result.valid) {
+        expect(result.errors).toHaveLength(1);
+        expect(result.errors[0]).toMatch(/^auth must be one of/);
+      }
     });
   });
 

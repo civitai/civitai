@@ -2,6 +2,7 @@ import {
   BLOCK_SCOPE_TO_OAUTH_BIT,
   isKnownBlockScope,
   manifestWantsOauthToken,
+  OAUTH_BASELINE_BLOCK_SCOPE,
 } from '~/shared/constants/block-scope.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
@@ -25,20 +26,11 @@ export function oauthScopeBitsFor(scopes: string[]): bigint {
 // `auth: "oauth"` alongside an `apps:storage:*` scope. See the docblock at the definition.
 export { manifestWantsOauthToken } from '~/shared/constants/block-scope.constants';
 
-/**
- * The block scope that maps to `TokenScope.UserRead`, which EVERY OAuth app token
- * carries: `oauthScopeBitsFor` above forces the bit, and so does the hub's
- * `app-token` route. #5127 — because the bit cannot be dropped, the viewer must
- * have consented to this scope before a token exists, and the app must have
- * DECLARED it before a viewer can be asked.
- *
- * Named here, once, because two different checks need the same fact in two
- * spellings: the consent mirror tests the BIT (what the hub compares), this module
- * tests the SCOPE NAME (what a manifest declares). `block-oauth-scope.test.ts`
- * pins `BLOCK_SCOPE_TO_OAUTH_BIT[OAUTH_BASELINE_BLOCK_SCOPE] === TokenScope.UserRead`
- * so the two spellings cannot drift into disagreement.
- */
-export const OAUTH_BASELINE_BLOCK_SCOPE = 'user:read:self';
+// MOVED to `~/shared/constants/block-scope.constants` and re-exported here, for the same
+// reason as `manifestWantsOauthToken` above: `block-manifest-validator.service.ts` (client-
+// bundled) now reads it to refuse `auth: "oauth"` without this scope. See the docblock at
+// the definition.
+export { OAUTH_BASELINE_BLOCK_SCOPE } from '~/shared/constants/block-scope.constants';
 
 /**
  * Whether an `auth: "oauth"` manifest can mint an OAuth token AT ALL.
@@ -55,7 +47,9 @@ export const OAUTH_BASELINE_BLOCK_SCOPE = 'user:read:self';
  * So the caller must not enter the OAuth branch for such a manifest — it gets a
  * clean block JWT with an honest (empty) consent signal instead. A manifest
  * validator rule cannot substitute: it gates SUBMISSION, and the stuck population
- * is manifests that are ALREADY APPROVED.
+ * is manifests that are ALREADY APPROVED. That rule now exists too
+ * (`oauthMissingBaselineScopeError` in `block-manifest-validator.service.ts`), so
+ * no NEW manifest of this shape is accepted; this fallback stays for the approved ones.
  *
  * `declaredScopes` must be the manifest's declared set (post approved-snapshot
  * intersection), NOT the viewer's granted subset — the question is what the app

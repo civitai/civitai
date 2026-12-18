@@ -8,6 +8,7 @@ import {
   appStorageScopesIn,
   isKnownBlockScope,
   manifestWantsOauthToken,
+  OAUTH_BASELINE_BLOCK_SCOPE,
   sensitiveScopeJustificationError,
   unjustifiedSensitiveScopes,
   validateBlockScopesAgainstOauthClient,
@@ -272,6 +273,32 @@ export function oauthAppStorageConflictError(conflictingScopes: readonly string[
     `or remove ${named} from "scopes". This is a CURRENT limitation, not a permanent one — ` +
     `teaching the app-storage resolvers to accept the claims the block-scope middleware ` +
     `has already resolved is the intended fix, and this rule is expected to be lifted then.`
+  );
+}
+
+/**
+ * The refusal for `auth: "oauth"` WITHOUT `user:read:self` (OAUTH_BASELINE_BLOCK_SCOPE).
+ *
+ * 🔴 Without this guard the combination is approved and then fails SILENTLY: every OAuth app
+ * token carries `UserRead`, so `manifestCanMintOauthToken` (block-oauth-scope.ts) refuses to
+ * enter the OAuth branch for a manifest that never declared the scope (#5127 F1 — otherwise
+ * the consent loop never terminates), and `/api/v1/block-tokens` hands the app a block JWT
+ * instead. APIs that require an OAuth access token — the orchestrator — answer that bearer
+ * with 401, so every such call from the app fails while the app itself loads fine. That
+ * runtime fallback is deliberate and stays (it protects manifests approved before this rule);
+ * this refusal stops NEW manifests of the shape at submit.
+ *
+ * Built here, like `oauthAppStorageConflictError`, so a test can pin the WHOLE normalised
+ * string. The civitai/cli `validate` command mirrors this text verbatim.
+ */
+export function oauthMissingBaselineScopeError(): string {
+  const scope = OAUTH_BASELINE_BLOCK_SCOPE;
+  return (
+    `auth "oauth" requires the ${scope} scope: this manifest sets "auth" to "oauth" but does ` +
+    `not declare ${scope} in "scopes". Every OAuth token carries ${scope}, so without it no ` +
+    `OAuth token can be minted for this app — the host falls back to a block token, and APIs ` +
+    `that need an OAuth token (the orchestrator, for one) reject that block token with 401. ` +
+    `Fix it either way: add "${scope}" to "scopes", or set "auth" to "block-token".`
   );
 }
 
@@ -695,6 +722,14 @@ export class BlockManifestValidator {
       const storageScopes = appStorageScopesIn(m.scopes as unknown[]);
       if (manifestWantsOauthToken(m) && storageScopes.length > 0) {
         errors.push(oauthAppStorageConflictError(storageScopes));
+      }
+
+      // CROSS-FIELD: `auth: "oauth"` without `user:read:self` is refused — no OAuth token can
+      // be minted for it, so the runtime falls back to a block JWT that OAuth-only APIs 401.
+      // Same placement and same `manifestWantsOauthToken` predicate as the rule above, for the
+      // same reasons. Independent of it: a manifest can trip both, and each names its own fix.
+      if (manifestWantsOauthToken(m) && !m.scopes.includes(OAUTH_BASELINE_BLOCK_SCOPE)) {
+        errors.push(oauthMissingBaselineScopeError());
       }
     }
 

@@ -68,6 +68,12 @@ response and `BLOCK_INIT.token` carry `kind: "block" | "oauth"` so
 Anonymous viewers and blocks without the field keep the JWT path exactly as
 described above.
 
+Every OAuth app token carries `user:read:self`, so an `auth: "oauth"` manifest
+must declare that scope. Manifest validation refuses one that does not. A
+manifest approved before that rule still loads: the mint falls back to the JWT
+(`manifestCanMintOauthToken`), which OAuth-only APIs such as the orchestrator
+reject with 401.
+
 In the author's own dev tunnel the same token kind is minted at any app status.
 The CLI sends the local manifest's `auth` at tunnel start (`declaredAuth` on
 the session; an older CLI falls back to the stored or pending manifest). A

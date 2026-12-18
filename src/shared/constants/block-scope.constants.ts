@@ -328,6 +328,27 @@ export function manifestWantsOauthToken(manifest: unknown): boolean {
 }
 
 /**
+ * The block scope that maps to `TokenScope.UserRead`, which EVERY OAuth app token
+ * carries: `oauthScopeBitsFor` forces the bit, and so does the hub's `app-token`
+ * route. #5127 — because the bit cannot be dropped, the viewer must have consented
+ * to this scope before a token exists, and the app must have DECLARED it before a
+ * viewer can be asked.
+ *
+ * Named once, because several checks need the same fact in two spellings: the
+ * consent mirror tests the BIT (what the hub compares); `manifestCanMintOauthToken`
+ * (the runtime) and `BlockManifestValidator` (the submit gate, which refuses
+ * `auth: "oauth"` without it) test the SCOPE NAME (what a manifest declares).
+ * `block-oauth-scope.test.ts` pins
+ * `BLOCK_SCOPE_TO_OAUTH_BIT[OAUTH_BASELINE_BLOCK_SCOPE] === TokenScope.UserRead` so
+ * the two spellings cannot drift into disagreement.
+ *
+ * Lives HERE, in the client-safe shared module, for the same reason as
+ * `manifestWantsOauthToken` above; `~/server/services/blocks/block-oauth-scope`
+ * re-exports it.
+ */
+export const OAUTH_BASELINE_BLOCK_SCOPE = 'user:read:self';
+
+/**
  * MOD REVIEW SANDBOX "run for real" (#2831) — the AGGREGATE (session) Buzz
  * ceiling a moderator's OWN account can spend across ALL run-for-real
  * generations of ONE pending publish request. This is the number surfaced in
