@@ -174,6 +174,24 @@ export function MatureSourceNotice({
 }
 
 /**
+ * Rings the field for a moment (`[data-field-highlight]` in globals.css). On desktop the field is
+ * often already in view, so the scroll alone shows nothing happened.
+ */
+function highlightField(field: HTMLElement) {
+  field.removeAttribute('data-field-highlight');
+  // Forces a reflow so a second tap restarts the animation instead of continuing it.
+  void field.offsetWidth;
+  field.setAttribute('data-field-highlight', '');
+  const clear = (event: AnimationEvent) => {
+    // A child's own animation bubbles up here too.
+    if (event.target !== field) return;
+    field.removeAttribute('data-field-highlight');
+    field.removeEventListener('animationend', clear);
+  };
+  field.addEventListener('animationend', clear);
+}
+
+/**
  * Scrolls the form to the field a footer alert names, for fields that mark themselves with
  * `data-generation-field`; the footer can be a long way below the field it is about.
  */
@@ -188,7 +206,12 @@ export function ShowFieldButton({ fieldKey }: { fieldKey: string }) {
     <UnstyledButton
       data-tap-area
       className="ml-1 font-semibold text-blue-4 underline"
-      onClick={() => find()?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+      onClick={() => {
+        const field = find();
+        if (!field) return;
+        field.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        highlightField(field);
+      }}
     >
       Show
     </UnstyledButton>
