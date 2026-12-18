@@ -31,6 +31,7 @@ import {
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useEffect, useState } from 'react';
 import { GeneratedOutput } from '~/components/ImageGeneration/GeneratedOutput';
+import { GeneratedOutputActionsPlaceholder } from '~/components/ImageGeneration/GeneratedOutputActions';
 import { openGeneratedOutputLightbox } from '~/components/Dialog/triggers/generated-output-lightbox';
 import { GenerationDetailsTable } from '~/components/ImageGeneration/GenerationDetails';
 import { songPromptOf } from '~/components/Music/song-prompt';
@@ -703,11 +704,18 @@ function StepOutputs({
     : undefined;
 
   const awaitingOutput = step ? step.awaitingOutput : request.awaitingOutput;
+  // One placeholder per output still to come, so the card is its final height from the start
+  // rather than growing a tile per output as they land (on a phone that pushes every card below
+  // it down). Outputs the orchestrator hasn't listed yet are counted from the requested quantity.
+  const awaitingOutputs = step ? step.awaitingOutputs : request.awaitingOutputs;
+  const unlistedOutputs = step || request.outputCount ? 0 : request.expectedOutputCount;
+  const placeholderCount = Math.max(1, awaitingOutputs.length + unlistedOutputs);
 
   return (
     <>
       {step && <WorkflowStatusAlert status={request.status} failureReason={stepFailure} />}
       <div
+        data-testid="output-grid"
         className={clsx(classes.grid, {
           [classes.asSidebar]: !features.largerGenerationImages,
         })}
@@ -746,48 +754,66 @@ function StepOutputs({
           transactions={request.transactions}
           resources={request.resources}
         />
-        {(processing || (pending && !waitingOnDownloads)) && awaitingOutput && (
-          <TwCard
-            className="items-center justify-center border"
-            style={{ aspectRatio: images[0]?.aspect ?? 1 }}
-          >
-            {processing && (
-              <>
-                <Loader size={24} />
-                <Text c="dimmed" size="xs" align="center">
-                  Generating
-                </Text>
-              </>
-            )}
-            {pending &&
-              (queuePosition ? (
-                <>
-                  {queuePosition.support === 'unavailable' && (
+        {(processing || (pending && !waitingOnDownloads)) &&
+          awaitingOutput &&
+          Array.from({ length: placeholderCount }, (_, index) => (
+            // Laid out like a landed output's tile (GeneratedOutputWrapper): the media box, then the
+            // footer it gets once the output lands.
+            <TwCard
+              // Keyed by the output it stands for, so the others stay put when one lands.
+              key={awaitingOutputs[index]?.id ?? `placeholder-${index}`}
+              data-testid="output-placeholder"
+              className="w-full max-w-full self-start border"
+            >
+              <div
+                className="flex flex-col items-center justify-center"
+                style={{ aspectRatio: awaitingOutputs[index]?.aspect ?? images[0]?.aspect ?? 1 }}
+              >
+                {processing && (
+                  <>
+                    <Loader size={24} />
                     <Text c="dimmed" size="xs" align="center">
-                      Request queued — your generation will begin shortly
+                      Generating
                     </Text>
-                  )}
-                  {!!queuePosition.precedingJobs && (
-                    <Text c="dimmed" size="xs" align="center">
-                      Your position in queue: {queuePosition.precedingJobs}
-                    </Text>
-                  )}
-                  {queuePosition.estimatedStartAt && (
-                    <Text size="xs" c="dimmed">
-                      Estimated start time:{' '}
-                      {formatDateMin(new Date(queuePosition.estimatedStartAt))}
-                    </Text>
-                  )}
-                </>
-              ) : (
-                <Text c="dimmed" size="xs" align="center">
-                  Pending
-                </Text>
-              ))}
-          </TwCard>
-        )}
+                  </>
+                )}
+                {pending && index === 0 && <PendingPlaceholderText queuePosition={queuePosition} />}
+              </div>
+              <GeneratedOutputActionsPlaceholder />
+            </TwCard>
+          ))}
       </div>
     </>
+  );
+}
+
+function PendingPlaceholderText({
+  queuePosition,
+}: {
+  queuePosition?: WorkflowData['steps'][number]['queuePosition'];
+}) {
+  return queuePosition ? (
+    <>
+      {queuePosition.support === 'unavailable' && (
+        <Text c="dimmed" size="xs" align="center">
+          Request queued — your generation will begin shortly
+        </Text>
+      )}
+      {!!queuePosition.precedingJobs && (
+        <Text c="dimmed" size="xs" align="center">
+          Your position in queue: {queuePosition.precedingJobs}
+        </Text>
+      )}
+      {queuePosition.estimatedStartAt && (
+        <Text size="xs" c="dimmed">
+          Estimated start time: {formatDateMin(new Date(queuePosition.estimatedStartAt))}
+        </Text>
+      )}
+    </>
+  ) : (
+    <Text c="dimmed" size="xs" align="center">
+      Pending
+    </Text>
   );
 }
 

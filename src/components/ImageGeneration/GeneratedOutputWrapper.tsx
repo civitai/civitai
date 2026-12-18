@@ -30,7 +30,11 @@ import { TwCard } from '~/components/TwCard/TwCard';
 import { GeneratedItemWorkflowMenu } from '~/components/generation_v2/GeneratedItemWorkflowMenu';
 import type { AudioBlob, ImageBlob, VideoBlob } from '~/shared/orchestrator/workflow-data';
 
-import { GeneratedOutputActions, useDownloadOutput } from './GeneratedOutputActions';
+import {
+  GeneratedOutputActions,
+  GeneratedOutputActionsPlaceholder,
+  useDownloadOutput,
+} from './GeneratedOutputActions';
 import { useMobileGenerator } from '~/hooks/useMobileGenerator';
 import { useMenuSheet } from '~/components/Drawer/useMenuSheet';
 import classes from './GeneratedImage.module.css';
@@ -177,7 +181,14 @@ export function GeneratedOutputWrapper({
         selected && 'ring-2 ring-blue-5/60'
       )}
     >
-      {!isLightbox && !inView && <div style={{ aspectRatio }} />}
+      {/* Out of view: a stand-in as tall as the tile it becomes, footer included, so the tile
+          scrolling into view doesn't push what is below it. */}
+      {!isLightbox && !inView && (
+        <>
+          <div style={{ aspectRatio }} />
+          {!image.blockedReason && <GeneratedOutputActionsPlaceholder />}
+        </>
+      )}
       {(isLightbox || inView) && (
         <>
           <div
