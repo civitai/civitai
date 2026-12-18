@@ -95,12 +95,14 @@ export function Queue() {
       </Text>
       <PrependScrollAnchor itemIds={ids}>
         <div className="flex flex-col gap-2">
-          {data.map((request) => (
+          {data.map((request, index) => (
             <QueueItem
               key={request.id}
               id={request.id.toString()}
               request={request}
               markerTags={markerTags}
+              // The top card is on screen at first paint and its first image is often the LCP.
+              priority={index === 0}
             />
           ))}
         </div>
