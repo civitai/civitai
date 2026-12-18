@@ -201,25 +201,31 @@ describe('reviewProbation', () => {
     expect(await statusOf(id)).toBe('active');
   });
 
-  it('logs each promoted and retired check, so the moved rows can be found again', async () => {
+  it('logs one event per run listing every promoted and retired check, so the moved rows can be found again', async () => {
     const kept = await check(10, {}, agree(16, 4));
     const weak = await check(11, {}, agree(15, 5));
     vi.mocked(logToAxiom).mockClear();
 
     await review();
 
-    const events = vi.mocked(logToAxiom).mock.calls.map(([event]) => event);
-    expect(events).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          name: 'knights-agreement-promoted',
-          payload: { id: kept.id, imageId: 10, answer: '4', players: 20, exact: 0.8 },
-        }),
-        expect.objectContaining({
-          name: 'knights-agreement-retired',
-          payload: { id: weak.id, imageId: 11, answer: '4', players: 20, exact: 0.75 },
-        }),
-      ])
-    );
+    expect(vi.mocked(logToAxiom).mock.calls.map(([event]) => event)).toEqual([
+      {
+        type: 'info',
+        name: 'knights-agreement-review',
+        payload: {
+          promoted: [{ id: kept.id, imageId: 10, answer: '4', players: 20, exact: 0.8 }],
+          retired: [{ id: weak.id, imageId: 11, answer: '4', players: 20, exact: 0.75 }],
+        },
+      },
+    ]);
+  });
+
+  it('logs nothing when no check moved', async () => {
+    await check(10, {}, agree(10, 0));
+    vi.mocked(logToAxiom).mockClear();
+
+    await review();
+
+    expect(logToAxiom).not.toHaveBeenCalled();
   });
 });
