@@ -74,7 +74,8 @@ describe('smites', () => {
   it('works every active smite of a correct voter down by one when the item settles', async () => {
     for (const u of [1, 2, 3, 4, 5]) await seedPlayer(pg, u);
     await pg.query(
-      `INSERT INTO "NewOrderSmite" ("targetPlayerId","remaining") VALUES (1,5),(1,1),(5,5)`
+      `INSERT INTO "NewOrderSmite" ("targetPlayerId","remaining","createdAt") VALUES (1,5,$1),(1,1,$1),(5,5,$1)`,
+      [new Date(NOW.getTime() - 60_000)]
     );
     await resolveItemWith([1, 2, 3, 4], [5]);
     const rows = await smiteRows(1);
@@ -82,6 +83,16 @@ describe('smites', () => {
     expect(rows[1]).toMatchObject({ remaining: 0, cleansedReason: 'Smite expired' });
     expect(rows[1].cleansedAt).not.toBeNull();
     expect((await smiteRows(5))[0].remaining).toBe(5);
+  });
+
+  it('does not work a smite off by a correct vote cast before it', async () => {
+    for (const u of [1, 2, 3, 4, 5]) await seedPlayer(pg, u);
+    await pg.query(
+      `INSERT INTO "NewOrderSmite" ("targetPlayerId","remaining","createdAt") VALUES (1,5,$1)`,
+      [new Date(NOW.getTime() + 60_000)]
+    );
+    await resolveItemWith([1, 2, 3, 4], [5]);
+    expect(await smiteRows(1)).toMatchObject([{ remaining: 5, cleansedAt: null }]);
   });
 
   it('lapses a smite after the expiry days', async () => {

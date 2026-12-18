@@ -132,12 +132,13 @@ promoted) or `inquisitor` (two agreeing moderators).
 ## Smites (`src/lib/server/smites`)
 
 - Smites live in the shared `NewOrderSmite` table; `voteWeight` already reads them.
-- A skill-check smite has size 25 (`SMITES.size`; the original game used 100): each correct vote settled by `payOutVotes` works
-  every active smite down by one, counted per vote even when one settlement pays several (`workOffSmites(…, total.correct)`), and
-  a smite at 0 is cleansed. The tick lapses old ones (`expireSmites`) under the same player-row lock order, never for a player
+- A skill-check smite has size 75 (`SMITES.size`; the original game used 100): each correct vote settled by `payOutVotes` works
+  down by one every active smite written before the vote was cast, counted per vote even when one settlement pays several
+  (`workOffSmites(…, total.correctCastAt)`), and a smite at 0 is cleansed. A vote cast before the smite never counts, however late
+  it settles: otherwise a heavy voter's unsettled votes cleared a smite within minutes and three never stood together. The tick lapses old ones (`expireSmites`) under the same player-row lock order, never for a player
   whose reset is due.
 - Progress shows to the player: `PlayerStatus.heartBack` (`heartBackOf`, the active smite with the fewest left) feeds the hearts'
-  tooltip, the rail ("12/25 to the next"), the home page's smite card and the Codex; a right skill-check answer while a smite is
+  tooltip, the rail ("12/75 to the next"), the home page's smite card and the Codex; a right skill-check answer while a smite is
   active shows a "+1 toward your next heart" cue on `/play`.
 - Reset: the Knights app calls the main app's `POST /api/mod/knights/reset-player` (`x-webhook-token`), naming its smite limit.
   The endpoint reuses the single `resetPlayer` under a per-player lock and is safe to repeat. If the call fails the active smites
