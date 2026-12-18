@@ -547,10 +547,18 @@ describe.skipIf(!URL_BASE)('gift claim on Postgres', () => {
   describe("monthly limit on claims of a creator's links", () => {
     const CREATOR = OWNER;
     const OTHER_CREATOR = USERS + 1;
-    // This UTC month: claims made by the test itself are recorded at now().
-    const today = new Date();
-    const START = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
-    const END = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1));
+    // The database's UTC month, not the JS clock's: the claim stamps its row with the database's
+    // now(), and the nightly clock-shift run moves only the JS Date.
+    let START: Date;
+    let END: Date;
+    beforeAll(async () => {
+      const { rows } = await sql.query(
+        `SELECT extract(epoch FROM date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') * 1000 AS s,
+                extract(epoch FROM (date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC') * 1000 AS e`
+      );
+      START = new Date(Number(rows[0].s));
+      END = new Date(Number(rows[0].e));
+    });
     /** `ms` after the start of this month, as a timestamp(3) literal. */
     const at = (ms: number) =>
       new Date(START.getTime() + ms).toISOString().replace('T', ' ').replace('Z', '');
