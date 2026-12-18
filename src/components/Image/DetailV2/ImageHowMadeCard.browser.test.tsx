@@ -128,8 +128,6 @@ describe('How it was made', () => {
     ).toEqual(['Generation data']);
   });
 
-  // A Resources tab of its own put the models an image was made with a click away, where the old
-  // Generation data card showed them above the prompt.
   test('resources show above the prompt on the first tab, with no click; other tabs mount on a click', async () => {
     generationData = everything;
     render(<ImageHowMadeCard imageId={IMAGE_ID} />);

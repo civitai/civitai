@@ -62,7 +62,6 @@ beforeEach(() => {
 });
 
 describe('the Discussion card', () => {
-  // Who reacted is on the reaction bar's hover card for the owner; a tab here repeated it.
   test('the comments, with no tabs and no read of who reacted', async () => {
     render();
     await expect.element(header()).toHaveAttribute('aria-expanded', 'true');

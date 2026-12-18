@@ -129,7 +129,6 @@ describe('the tags card, folded', () => {
     expect(visibleLinks().rows).toBe(1);
   });
 
-  // Comma-joined names were hard to tell apart; each tag is its own pill.
   test('each tag is its own pill linking to its feed, under its display name', async () => {
     tags = [tag(1, 'castle'), tag(2, '1girl'), tag(3, 'river')];
     render(card());
@@ -152,23 +151,15 @@ describe('the tags card, folded', () => {
     expect(document.body.textContent).not.toContain('restricted');
   });
 
-  test('a tag click follows its link and leaves the card folded', async () => {
+  test('a tag click does not fold or unfold the card', async () => {
     tags = manyTags.slice(0, 3);
     render(card());
     const link = page.getByRole('link', { name: 'tag number 1' });
     await expect.element(link).toBeVisible();
     const element = link.element() as HTMLElement;
-    let followed = false;
-    element.addEventListener(
-      'click',
-      (event) => {
-        followed = true;
-        event.preventDefault();
-      },
-      { once: true }
-    );
+    // Keep the test page in place: the link would otherwise navigate the frame.
+    element.addEventListener('click', (event) => event.preventDefault(), { once: true });
     element.click();
-    expect(followed).toBe(true);
     await expect.element(header()).toHaveAttribute('aria-expanded', 'false');
   });
 

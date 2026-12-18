@@ -369,8 +369,6 @@ describe('image detail sidebar — ssr-client-only-sections', () => {
     expect(order).toEqual([...TAIL]);
   });
 
-  // Tags were once one line at the very bottom, where testers lost the rating (which decides an
-  // image's reach) and the votes; they are a card again, second under the post.
   test('new sidebar: the tags card is second, directly under the post, and the only tags', async () => {
     flags.current = { imageDetailSidebarV2: true };
     const { container } = await serverThenHydrate(true);
