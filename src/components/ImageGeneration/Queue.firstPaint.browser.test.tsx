@@ -10,12 +10,10 @@ import { FiltersProvider } from '~/providers/FiltersProvider';
 import type { UserContentSettings } from '~/server/schema/user.schema';
 
 /**
- * /generate's LCP is the top queue card: its prompt text or its first output image. Both wait for
- * the Queue's first page, which the Queue used to request only once it mounted (after the viewport
- * measurement, and on a narrow viewport after the panel chunk). These pin the two fixes: the early
- * start (`usePrefetchGeneratorQueue`, which the page calls) sends that request before the Queue
- * mounts, on the exact cache entry the Queue then reads, and the top card's first image loads
- * ahead of the rest.
+ * /generate's LCP is the top queue card (prompt text or first output image), and both wait for
+ * the Queue's first page. These tests pin that usePrefetchGeneratorQueue sends the request before
+ * the Queue mounts, on the cache entry the Queue reads, and that only the top card's first image
+ * loads eagerly at high priority.
  */
 
 const QUEUE = 'orchestrator.queryGeneratedImages';
