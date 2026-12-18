@@ -123,6 +123,17 @@ export function milestonePollMs({ onScreen }: Pick<PollState, 'onScreen'>) {
 }
 type PollState = { onScreen: boolean; live: boolean; signedIn: boolean };
 
+/**
+ * A profile card's tree. Pushes reach only a signed-in viewer (a signals token needs a user), so off a
+ * live connection it polls like the line. Live, only a full tree changes without a hang: it ships, and
+ * the push's re-read can hit a lagging replica. No tree (none, or shipped), no poll.
+ */
+export function profileTreePollMs(status: 'line' | 'full' | undefined, poll: PollState) {
+  if (!status) return false;
+  if (status === 'full') return linePollMs({ ...poll, onScreen: true, live: false });
+  return poll.live ? false : linePollMs(poll);
+}
+
 /** Re-reads once when a surface comes back on screen, since its polls were paused. */
 export function useRefetchOnScreen(refetch: () => unknown) {
   const onScreen = useTreeFarmOnScreen();

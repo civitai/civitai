@@ -212,20 +212,29 @@ export function ImageGenerationForm({ store }: { store: GenerationStore }) {
         graph={generationHub}
         name="upscaler"
         render={({ value, meta, onChange }) => (
-          <ResourceSelectInput
-            value={value}
-            onChange={onChange}
-            label={
-              <ControllerLabel
-                label="Upscaler"
-                info="Select the upscaler model to use for enhancing image resolution."
+          <div className="flex flex-col gap-2">
+            <ResourceSelectInput
+              value={value}
+              onChange={onChange}
+              label={
+                <ControllerLabel
+                  label="Upscaler"
+                  info="Select the upscaler model to use for enhancing image resolution."
+                />
+              }
+              buttonLabel="Select Upscaler"
+              modalTitle="Select Upscaler"
+              options={meta?.options}
+              allowRemove={!meta?.required}
+            />
+            {meta?.versions && (
+              <VersionGroupSelector
+                versions={meta.versions}
+                modelId={value?.id}
+                onChange={onChange}
               />
-            }
-            buttonLabel="Select Upscaler"
-            modalTitle="Select Upscaler"
-            options={meta?.options}
-            allowRemove={!meta?.required}
-          />
+            )}
+          </div>
         )}
       />
       <Controller

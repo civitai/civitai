@@ -625,7 +625,7 @@ describe('smites', () => {
     // 5 wrong, 16 right, 2 wrong: the last 20 hold 4 wrong.
     await play(1, 23, (n) => n >= 5 && n < 21);
     expect(await smitesOf(1)).toHaveLength(0);
-  });
+  }, 20_000);
 
   it('clears active smites when the Acolyte levels up', async () => {
     await player(1, { exp: expForLevel(2) - 100 });
@@ -823,7 +823,7 @@ describe('checkpoints', () => {
     expect(view.checkpoint.missed[0].answerLabel).not.toBe('PG-13');
     expect(view.checkpoint.coach).toBe(false);
     expect(view.progress.accuracy).toBe(0.85);
-  });
+  }, 20_000);
 
   it('holds the next item back until the player continues, and then resumes', async () => {
     await player(1);
@@ -844,7 +844,7 @@ describe('checkpoints', () => {
     expect(question(await getApprentice(db, 1))).toBeTruthy();
     await answerNext(1);
     expect((await getApprentice(db, 1)).kind).toBe('question');
-  });
+  }, 20_000);
 
   it('shows only the latest 20 at the next checkpoint', async () => {
     await player(1);

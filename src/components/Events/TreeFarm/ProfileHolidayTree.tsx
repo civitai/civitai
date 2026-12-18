@@ -11,7 +11,13 @@ import { trpc } from '~/utils/trpc';
 import { OrnamentShelf } from './TreeFarmCheerBoard';
 import { TreeCard } from './TreeFarmLineSection';
 import { useTreeFarmAccess } from './tree-farm.data';
-import { linePollMs, useTreeFarmLive, useTreeFarmLiveSurface } from './tree-farm-live';
+import {
+  profileTreePollMs,
+  useTreeFarmLineIsLive,
+  useTreeFarmLive,
+  useTreeFarmLiveSurface,
+  useTreeFarmOnScreen,
+} from './tree-farm-live';
 import { useRefreshAfterHang } from './tree-farm.hang';
 import { useTreeFarmImagesStore } from './tree-farm.store';
 import { TREE_FARM_EVENT } from './tree-farm.types';
@@ -32,16 +38,14 @@ export function ProfileHolidayTree({
   const { canRead } = useTreeFarmAccess();
   const browsingLevel = useBrowsingLevelDebounced();
   const signedIn = !!useCurrentUser();
+  const onScreen = useTreeFarmOnScreen();
+  const live = useTreeFarmLineIsLive();
   const { data } = trpc.treeFarm.getProfileTree.useQuery(
     { userId, browsingLevel },
     {
       enabled: canRead,
-      // Only a full tree changes without a hang: it ships. The push's re-read can hit a lagging
-      // replica, so poll at the unpushed rate while full (normally just the load-in).
       refetchInterval: (query) =>
-        query.state.data?.tree.status === 'full'
-          ? linePollMs({ onScreen: true, live: false, signedIn })
-          : false,
+        profileTreePollMs(query.state.data?.tree.status, { onScreen, live, signedIn }),
     }
   );
   if (!data) return null;

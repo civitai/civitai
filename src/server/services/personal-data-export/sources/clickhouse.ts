@@ -113,6 +113,7 @@ export const USER_JOB_TYPES: ReadonlySet<string> = new Set(
     'BooguImageComfy',
     'FaceFixComfy',
     'Fibo2Comfy',
+    'Fibo2UpscalerComfy',
     'Flux2DevComfy',
     'Flux2KleinComfy',
     'Flux2KleinKvComfy',

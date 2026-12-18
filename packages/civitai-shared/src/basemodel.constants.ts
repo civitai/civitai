@@ -171,6 +171,17 @@ export const RELAYVSR_UPSCALER_MODEL = 'relayvsr';
 /** The orchestrator refuses a RelayVSR source larger than this many pixels. */
 export const RELAYVSR_MAX_SOURCE_PIXELS = 2048 * 2048;
 
+export const BRIA_UPSCALER = { modelId: 3084770, versionId: 3518863 } as const;
+/** The orchestrator runs Bria Upscale Exact by this name, and only on its comfy engine. */
+export const BRIA_UPSCALER_MODEL = 'bria-upscale-exact';
+/** What the orchestrator accepts for Bria Upscale Exact. */
+export const BRIA_UPSCALER_LIMITS = {
+  minSourceSide: 256,
+  maxSourcePixels: 2048 * 2048,
+  maxAspectRatio: 8,
+  maxScale: 4,
+} as const;
+
 export const ECO = {
   // Root ecosystems - Image models
   SD1: 1,

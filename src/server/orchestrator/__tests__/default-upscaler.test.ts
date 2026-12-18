@@ -13,6 +13,7 @@ const OFFICIAL_REMACRI_VERSION = 3432055;
 const OFFICIAL_REMACRI_AIR = 'urn:air:other:upscaler:civitai:3022421@3432055';
 const RELAYVSR_VERSION = 3506190;
 const RELAYVSR_AIR = 'urn:air:other:diffusionmodel:civitai:3076433@3506190';
+const BRIA_VERSION = 3518863;
 
 const airs = {
   getOrThrow: (id: number) =>
@@ -96,6 +97,10 @@ describe('RelayVSR is the default image upscaler', () => {
     });
   });
 
+  it('standalone: a Bria Upscale Exact pick sends model "bria-upscale-exact"', () => {
+    expect(standaloneUpscalerInput(BRIA_VERSION)).toMatchObject({ model: 'bria-upscale-exact' });
+  });
+
   it('standalone: falls back to Remacri for a RelayVSR source over 2048x2048 pixels', () => {
     expect(standaloneUpscalerInput(RELAYVSR_VERSION, { width: 2048, height: 2048 })).toMatchObject({
       model: 'relayvsr',
@@ -125,12 +130,19 @@ describe('RelayVSR is the default image upscaler', () => {
   });
 });
 
-function parseUpscaler(workflow: string) {
+function parseUpscaler(workflow: string, upscalerId?: number) {
   const images = workflow.startsWith('img2img')
     ? [{ url: 'https://example.test/a.png', width: 1024, height: 1024 }]
     : undefined;
   const result = generationHub.parse(
-    { workflow, surface: 'SDXL', model: { id: 1 }, prompt: 'a cat', images },
+    {
+      workflow,
+      surface: 'SDXL',
+      model: { id: 1 },
+      prompt: 'a cat',
+      images,
+      ...(upscalerId && { upscaler: { id: upscalerId, model: { type: 'Upscaler' } } }),
+    },
     EXT
   );
   if (!result.success) throw new Error(`parse failed: ${JSON.stringify(result.errors)}`);
@@ -143,6 +155,11 @@ describe('Hi-res Fix offers an upscaler picker', () => {
     expect(parseUpscaler('img2img:hires-fix')?.id).toBe(RELAYVSR_VERSION);
     expect(parseUpscaler('txt2img')).toBeUndefined();
     expect(parseUpscaler('img2img')).toBeUndefined();
+  });
+
+  it('puts a Bria Upscale Exact pick, which Hi-res Fix cannot run, back to RelayVSR', () => {
+    expect(parseUpscaler('txt2img:hires-fix', BRIA_VERSION)?.id).toBe(RELAYVSR_VERSION);
+    expect(parseUpscaler('img2img:upscale', BRIA_VERSION)?.id).toBe(BRIA_VERSION);
   });
 
   it('sends the AIR of any other pick, Remacri included', async () => {
