@@ -67,9 +67,7 @@ function GenerateLayout({ children }: { children: ReactElement }) {
   const mobileGenerator = useMobileGenerator();
   const muted = !!currentUser?.muted;
 
-  // Nothing renders until the viewport is measured; then the generator panel's chunk loads, and the
-  // Queue (inside that panel on a narrow viewport) mounts and asks for its first page. Start the
-  // chunk and that page now, so they overlap.
+  // Warm the panel chunk and the queue's first page before the viewport measurement lets them mount.
   usePrefetchGeneratorQueue({ enabled: !muted });
   useEffect(() => {
     if (!muted) void import('~/components/ImageGeneration/GenerationTabs');

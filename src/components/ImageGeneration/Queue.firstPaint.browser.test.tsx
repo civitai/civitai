@@ -91,7 +91,11 @@ function Shell({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** The page's shape: something gates the Queue's mount (the viewport measurement, the panel chunk). */
+/**
+ * A stand-in with the page's shape: something gates the Queue's mount (the viewport measurement,
+ * the panel chunk). It pins usePrefetchGeneratorQueue, not the page's own call to it, which no test
+ * renders.
+ */
 function GeneratePage({ prefetch }: { prefetch: boolean }) {
   const [queueMounted, setQueueMounted] = useState(false);
   return (
