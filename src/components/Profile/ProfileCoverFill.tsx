@@ -1,5 +1,8 @@
 import type { MediaType } from '~/shared/utils/prisma/enums';
+import React from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { constants } from '~/server/common/constants';
+import classes from './ProfileHeader.module.scss';
 
 type CoverImage = {
   id: number;
@@ -8,6 +11,22 @@ type CoverImage = {
   type: MediaType;
   width?: number | null;
 };
+
+/** The cover's 4:1 box, bled to the screen edges on phones. */
+export function ProfileCoverFrame({ children }: { children: React.ReactNode }) {
+  return (
+    <div
+      className={classes.coverImageWrapper}
+      style={
+        {
+          '--cover-image-size': `${constants.profile.coverImageAspectRatio * 100}%`,
+        } as React.CSSProperties
+      }
+    >
+      <div className={classes.coverImage}>{children}</div>
+    </div>
+  );
+}
 
 /** The redesign cover: fills its box, cropping a cover wider than it rather than leaving bands. */
 export function ProfileCoverFill({ image }: { image: CoverImage }) {
