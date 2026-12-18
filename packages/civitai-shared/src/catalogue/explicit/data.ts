@@ -1160,7 +1160,7 @@ export const data: Tables = {
       key: 'Qwen 2.1',
       air: 'qwen21',
       mediaTypes: ['image'],
-      licenceId: 45,
+      licenceId: 57,
       surfaceId: 40,
       settings: {
         sampling: {
@@ -2717,6 +2717,18 @@ export const data: Tables = {
       ],
       nonCommercial: false,
       requiresSameLicense: true,
+    },
+    {
+      id: 57,
+      name: 'Qwen-Image-2.1 Civitai Generation License',
+      url: 'https://civitai.com/content/licenses/qwen-image-2-1-generation-license',
+      notice:
+        "Qwen-Image-2.1 is developed by Alibaba Cloud. Generating with it on Civitai, including training LoRAs on it, is licensed for commercial use: you may use the images you generate here commercially, subject to Civitai's Terms of Service. This does not license the model weights for use outside Civitai.",
+      poweredBy: null,
+      attribution: null,
+      usageTerms: null,
+      nonCommercial: false,
+      requiresSameLicense: false,
     },
   ],
 

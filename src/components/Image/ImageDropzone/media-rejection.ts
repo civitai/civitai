@@ -1,5 +1,5 @@
 import type { FileRejection } from '@mantine/dropzone';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 
 type Limits = {
   extensions: string[];
@@ -23,10 +23,10 @@ export function describeMediaRejection(
     if (video)
       text += ` Videos can be up to ${video.seconds} seconds, ${
         video.maxDimension
-      }px, and ${formatBytes(video.maxSize)}.`;
+      }px, and ${formatByteLimit(video.maxSize)}.`;
   } else if (codes.includes('file-too-large')) {
     text = maxSize
-      ? `${name} is ${formatBytes(first.file.size)}. The limit is ${formatBytes(maxSize)}.`
+      ? `${name} is ${formatByteLimit(first.file.size)}. The limit is ${formatByteLimit(maxSize)}.`
       : `${name} is too large.`;
   } else if (codes.includes('too-many-files')) {
     text = `Too many files${maxFiles ? `. Add up to ${maxFiles} at a time` : ''}.`;

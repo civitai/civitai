@@ -11,7 +11,7 @@ import {
   hasEmptyLoopSeam,
 } from '~/server/schema/creator-shop.schema';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 
 export type CosmeticImageValidation = {
   checks: AutoCheck[];
@@ -182,9 +182,9 @@ export async function validateCosmeticImage(
   }
   checks.push({
     key: 'size',
-    label: `Under ${formatBytes(maxSize)}`,
+    label: `Under ${formatByteLimit(maxSize)}`,
     passed: file.size <= maxSize,
-    detail: formatBytes(file.size),
+    detail: formatByteLimit(file.size),
   });
 
   return {

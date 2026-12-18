@@ -271,6 +271,10 @@ const STRANGER = 3;
 const ORNAMENT = 501;
 const pose = { x: 0.5, y: 0.5, scale: 0.1, rotation: 0 };
 
+// Plant, hang and join refuse once the wall clock passes ENDS_AT, so each test runs pinned inside
+// the event. PGlite's now() reads the same faked Date, so SQL and JS agree on the time.
+const DURING_EVENT = new Date('2026-12-20T12:00:00Z');
+
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 beforeAll(async () => {
   h = await startPglitePrisma(PREREQUISITES);
@@ -290,10 +294,13 @@ beforeAll(async () => {
   `);
 });
 afterAll(async () => {
+  vi.useRealTimers();
   await h?.stop();
 });
 
 beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(DURING_EVENT);
   testerFlag.reset({ public: true });
   const w = dbMock.dbWrite;
   // dbRead too: placeOrnament refreshes the ready count from the replica after a hang.
@@ -910,6 +917,15 @@ describe('planting (checks 2 and 3)', () => {
       await readyTrees(PRIVATE_PLANT_RESERVE + 1);
       holdCharge('k');
       testerFlag.reset({ public: false });
+
+      await expect(plant('k')).rejects.toThrow('The Tree Farm is closed');
+      expect(owed()).toEqual([]);
+    });
+
+    it('refunds a held charge once the clock reaches ENDS_AT, with the flag still on', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      holdCharge('k');
+      vi.setSystemTime(TREE_FARM_2026_ENDS_AT);
 
       await expect(plant('k')).rejects.toThrow('The Tree Farm is closed');
       expect(owed()).toEqual([]);

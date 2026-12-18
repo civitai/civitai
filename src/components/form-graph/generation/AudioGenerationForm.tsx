@@ -355,9 +355,9 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
         <Controller
           graph={audioHub}
           name="seed"
-          render={({ value, onChange, note }) => (
+          render={({ value, meta, onChange, note }) => (
             <div className="flex flex-col gap-1">
-              <SeedInput value={value} onChange={onChange} label="Seed" />
+              <SeedInput value={value} onChange={onChange} label="Seed" max={meta?.max} />
               <FieldCorrectionNote note={note} />
             </div>
           )}

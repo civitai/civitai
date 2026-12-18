@@ -3040,6 +3040,14 @@ export const licenses: LicenseRecord[] = [
     usageTerms: fiboUsageTerms,
     requiresSameLicense: true,
   },
+  {
+    id: 57,
+    // Civitai's own terms for Qwen 2.1 on the platform, not the research licence (id 45) of the public weights.
+    name: 'Qwen-Image-2.1 Civitai Generation License',
+    url: 'https://civitai.com/content/licenses/qwen-image-2-1-generation-license',
+    notice:
+      "Qwen-Image-2.1 is developed by Alibaba Cloud. Generating with it on Civitai, including training LoRAs on it, is licensed for commercial use: you may use the images you generate here commercially, subject to Civitai's Terms of Service. This does not license the model weights for use outside Civitai.",
+  },
 ];
 
 export const licenseById = new Map(licenses.map((l) => [l.id, l]));
@@ -3781,7 +3789,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: "Qwen's 7B model for text-to-image generation and multi-reference image editing",
     type: 'image',
     ecosystemId: ECO.Qwen21,
-    licenseId: 45,
+    licenseId: 57,
   },
   {
     id: BM.Qwen3,

@@ -7,7 +7,7 @@ import {
   cosmeticImageRequirements,
 } from '~/server/schema/creator-shop.schema';
 import { CosmeticShopItemStatus, CosmeticType, MediaType } from '~/shared/utils/prisma/enums';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 
 export type PreviewCosmetic = ComponentProps<typeof CosmeticPreview>['cosmetic'];
 
@@ -72,6 +72,6 @@ export function requirementRows(type: CosmeticType, maxSize: number): AutoCheck[
   ];
   if (req.requireTransparency)
     rows.push({ key: 'transparency', label: 'Transparent background', passed: false });
-  rows.push({ key: 'size', label: `Under ${formatBytes(maxSize)}`, passed: false });
+  rows.push({ key: 'size', label: `Under ${formatByteLimit(maxSize)}`, passed: false });
   return rows;
 }

@@ -6,6 +6,7 @@ import type { FieldDef } from 'form-graph';
 import type { VersionGroup } from './checkpoint';
 import {
   CUSTOM_ASPECT_RATIO,
+  MAX_RANDOM_SEED,
   MAX_SEED,
   flux1ProAspectRatioBuckets,
   flux1ProCustomDimensionLimits,
@@ -92,11 +93,8 @@ import { imageObjectSchema, type ImageObjectValue } from '~/shared/generation/va
 
 // --- sliders / enums / seed ---------------------------------------------------
 
-/**
- * A seed, or undefined for random. `max` is the provider's ceiling: most take uint32
- * (`SEED`); a provider that takes signed int32 passes `MAX_RANDOM_SEED`.
- */
-export function seedDef(max: number): FieldDef<number | undefined, { max: number }> {
+/** A seed, or undefined for random, up to the provider's ceiling `max`. */
+function seedDef(max: number): FieldDef<number | undefined, { max: number }> {
   return {
     input: z
       .union([z.null(), z.undefined(), z.coerce.number().int().min(1).max(max)])
@@ -122,6 +120,8 @@ export function seedDef(max: number): FieldDef<number | undefined, { max: number
 }
 
 export const SEED = seedDef(MAX_SEED);
+/** For a provider whose seed is a signed int32: a larger one is refused with a 400 and no job. */
+export const INT32_SEED = seedDef(MAX_RANDOM_SEED);
 
 /**
  * The standard edit-images field: present on every non-txt workflow,

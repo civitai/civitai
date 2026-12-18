@@ -334,6 +334,26 @@ describe('def constraint correction', () => {
       expect(state(store).seed).toBe(42);
       expect(store.getNotes()).not.toContainEqual(expect.objectContaining({ key: 'seed' }));
     });
+
+    // The orchestrator takes these seeds as Int32 and 400s anything larger, creating no job.
+    it.each(['Ace', 'MiniMaxMusic3', 'YuE2'])(
+      '%s drops a seed past the int32 cap and keeps the cap itself',
+      (ecosystem) => {
+        const store = generationHub.createStore({ ext: EXT });
+        store.set({ workflow: 'txt2music', ecosystem, prompt: 'a tune' });
+
+        store.set({ seed: 2_147_483_648 });
+        expectValid(store);
+        expect(state(store).seed).toBeUndefined();
+        expect(store.getNotes()).toContainEqual(
+          expect.objectContaining({ key: 'seed', kind: 'seed_unreproducible' })
+        );
+
+        store.set({ seed: 2_147_483_647 });
+        expectValid(store);
+        expect(state(store).seed).toBe(2_147_483_647);
+      }
+    );
   });
 
   describe('textDef', () => {

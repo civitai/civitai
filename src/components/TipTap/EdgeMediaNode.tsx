@@ -7,7 +7,7 @@ import { constants } from '~/server/common/constants';
 import { useEffect, useRef } from 'react';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { fetchBlobAsFile } from '~/utils/file-utils';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { Loader } from '@mantine/core';
 import { hideNotification, showNotification } from '@mantine/notifications';
 import { MEDIA_TYPE } from '~/shared/constants/mime-types';
@@ -85,7 +85,9 @@ export const EdgeMediaEditNode = EdgeMediaNode.extend<NodeOptions>({
           // Validate file size
           if (file.size > this.options.maxFileSize) {
             showWarningNotification({
-              message: `File is too big. Max file size is ${formatBytes(this.options.maxFileSize)}`,
+              message: `File is too big. Max file size is ${formatByteLimit(
+                this.options.maxFileSize
+              )}`,
             });
             return true;
           }
