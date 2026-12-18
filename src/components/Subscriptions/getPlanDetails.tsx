@@ -218,24 +218,24 @@ export const getPlanDetails: (
           </Text>
         ),
       },
-      features.vault
-        ? {
-            content: (
-              <Text>
-                <Text td="underline" component="a" href="/product/vault" target="_blank">
-                  Civitai Vault
-                </Text>
-                :{' '}
-                {(metadata.vaultSizeKb ?? 0) === 0
-                  ? 'not included'
-                  : `${formatKByteLimit(metadata.vaultSizeKb ?? 0)} of model storage`}
-              </Text>
-            ),
-            icon: <IconCloud size={benefitIconSize} />,
-            iconColor: metadata.vaultSizeKb ? 'grape' : 'gray',
-            iconVariant: 'light' as ThemeIconVariant,
-          }
-        : undefined,
+      // Not gated on `features.vault`: that flag is off only for signed-out visitors, who are the
+      // ones comparing plans.
+      {
+        content: (
+          <Text>
+            <Text td="underline" component="a" href="/product/vault" target="_blank">
+              Civitai Vault
+            </Text>
+            :{' '}
+            {(metadata.vaultSizeKb ?? 0) === 0
+              ? 'not included'
+              : `${formatKByteLimit(metadata.vaultSizeKb ?? 0)} of model storage`}
+          </Text>
+        ),
+        icon: <IconCloud size={benefitIconSize} />,
+        iconColor: metadata.vaultSizeKb ? 'grape' : 'gray',
+        iconVariant: 'light' as ThemeIconVariant,
+      },
       {
         icon: <IconHeartHandshake size={benefitIconSize} />,
         iconColor: !!metadata.tier && metadata.tier !== 'free' ? 'grape' : 'gray',
