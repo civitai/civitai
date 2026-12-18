@@ -63,7 +63,7 @@ export const quantExpiresAt = (quant: Pick<MyQuant, 'createdAt'>) =>
   new Date(new Date(quant.createdAt).getTime() + QUANT_KEEP_DAYS * 24 * 60 * 60 * 1000);
 
 /**
- * The viewer's quants from the last 30 days, across every model. Refetches every 10 s while one is
+ * The viewer's quants from the last 30 days, across every model. Refetches every 30 s while one is
  * running, and at once when the orchestrator signals one of them moved.
  */
 export function useMyQuants() {
