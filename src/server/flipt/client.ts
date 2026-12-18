@@ -348,6 +348,10 @@ export enum FLIPT_FEATURE_FLAGS {
   RECIPE_RUNNER_LOOP = 'recipe-runner-loop',
   // The weekly missed-notification digest email (`missed-notification-digest` job), evaluated per user.
   MISSED_NOTIFICATION_DIGEST = 'missed-notification-digest',
+  // The Tree Farm end-of-event job (`tree-farm-post-event`): ornaments become stickers, the event-only
+  // nameplate is removed. Read with no user; off, missing or unreadable: the job does nothing. Leave it
+  // on until claims close: grants still write unlimited copies, and only a later run gives them their 100.
+  TREE_FARM_2026_POST_EVENT = 'tree-farm-2026-post-event',
   // The "see it on civitai.red" pointer for a training dataset .com refuses for its rating
   // (`trainingDataPublicView`). Off, missing or unreachable: no pointer, the dataset is absent as
   // before. BOOLEAN ONLY: evaluated with no entity and no context.

@@ -123,6 +123,7 @@ import {
   eventTurfReconcile,
 } from '~/server/jobs/event-engine-work';
 import { treeFarmBoardsJob } from '~/server/jobs/tree-farm-boards';
+import { treeFarmPostEventJob } from '~/server/jobs/tree-farm-post-event';
 import { handleAuctions } from '~/server/jobs/handle-auctions';
 // import { refreshImageGenerationCoverage } from '~/server/jobs/refresh-image-generation-coverage';
 import { cdnAccessReconcile, cdnAccessSync } from '~/server/jobs/cdn-access-sync';
@@ -315,6 +316,7 @@ export const jobs: Job[] = [
   eventRosterReconcile,
   eventTurfReconcile,
   treeFarmBoardsJob,
+  treeFarmPostEventJob,
   ...csamJobs,
   buildPersonalDataExportsJob,
   resourceGenerationAvailability,
