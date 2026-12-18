@@ -578,6 +578,53 @@ describe('the /music page searched', () => {
   });
 });
 
+describe('the /music page sorted by Most Played', () => {
+  test('lists the songs index’s most played songs for the period and genre, in its order', async () => {
+    localStorage.setItem('music-filters', JSON.stringify({ sort: 'Most Played', period: 'Month' }));
+    landing.searchIds = [3, 1, 2];
+    Router.query = { tags: '29' };
+    await render();
+
+    await expect.element(page.getByText('Song 3')).toBeVisible();
+    const titles = page
+      .getByText(/^Song \d$/)
+      .elements()
+      .map((el) => el.textContent);
+    expect(titles).toEqual(['Song 3', 'Song 1', 'Song 2']);
+    expect(landing.searchInputs.at(-1)).toMatchObject({
+      sort: 'mostPlayed',
+      period: 'Month',
+      tagIds: [29],
+      browsingLevel: expect.any(Number),
+    });
+    expect(page.getByTestId('feed').elements()).toHaveLength(0);
+    await expect.element(page.getByRole('heading', { name: 'Synthwave' })).toBeVisible();
+  });
+
+  test('says when a genre has no songs in the period', async () => {
+    localStorage.setItem('music-filters', JSON.stringify({ sort: 'Most Played', period: 'Week' }));
+    Router.query = { tags: '29' };
+    await render();
+
+    await expect.element(page.getByText('No Synthwave songs in this period')).toBeVisible();
+  });
+
+  test('says when there are no songs in the period', async () => {
+    localStorage.setItem('music-filters', JSON.stringify({ sort: 'Most Played', period: 'Week' }));
+    await render();
+
+    await expect.element(page.getByText('No songs in this period')).toBeVisible();
+  });
+
+  test('any other sort stays on the image feed', async () => {
+    localStorage.setItem('music-filters', JSON.stringify({ sort: 'Most Comments' }));
+    await render();
+
+    await expect.element(page.getByTestId('feed')).toBeInTheDocument();
+    expect(landing.searchInputs).toHaveLength(0);
+  });
+});
+
 describe('the card / list view toggle', () => {
   test('switches the feed between cards and rows and is remembered after a remount', async () => {
     const first = await render();

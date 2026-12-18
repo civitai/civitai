@@ -52,6 +52,11 @@ export enum ImageSort {
   RecentlyAdded = 'Recently Added',
 }
 
+/** Sorts only the songs index can rank. Never send one to the image feed. */
+export enum MusicSort {
+  MostPlayed = 'Most Played',
+}
+
 export const ImageSortHidden = {
   Random: ImageSort.Random,
   RecentlyAdded: ImageSort.RecentlyAdded,

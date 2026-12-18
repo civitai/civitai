@@ -36,6 +36,10 @@ import {
 } from '~/components/Music/SongViewToggle';
 import { TagChipRow } from '~/components/Tags/TagChipRow';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useFiltersContext } from '~/providers/FiltersProvider';
+import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { MusicSort } from '~/server/common/enums';
+import type { SearchSongsInput } from '~/server/schema/song-search.schema';
 import { SONG_GENRES } from '~/shared/constants/song-genres';
 import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { constants } from '~/server/common/constants';
@@ -114,6 +118,7 @@ export function MusicFeedPage() {
                   </IsClient>
                   <AllMusicSection
                     genreChips={genreChips}
+                    tagIds={tagIds.length ? tagIds : undefined}
                     listName={listName}
                     filters={filters}
                     view={view}
@@ -149,17 +154,24 @@ function MusicColumns({ children }: { children: ReactNode }) {
 
 function AllMusicSection({
   genreChips,
+  tagIds,
   listName,
   filters,
   view,
   onViewChange,
 }: {
   genreChips: ReactNode;
+  tagIds?: number[];
   listName: string;
   filters: Omit<ReturnType<typeof useImageFilters>, 'hidden'>;
   view: SongFeedView;
   onViewChange: (view: SongFeedView) => void;
 }) {
+  const sort = useFiltersContext((state) => state.music.sort);
+  const emptyGenre =
+    listName !== ALL_MUSIC ? (
+      <EmptyGenre genre={listName} allTime={filters.period === MetricTimeframe.AllTime} />
+    ) : undefined;
   return (
     <section className="flex flex-col gap-4">
       {genreChips}
@@ -174,18 +186,27 @@ function AllMusicSection({
         </FeedControlsAnchor>
       </div>
       <IsClient>
-        <ImagesInfinite
-          filterType="music"
-          filters={{ ...filters, types: [MediaType.audio] }}
-          listItem={view === 'list' ? SONG_ROWS : undefined}
-          songListName={listName}
-          emptyState={
-            listName !== ALL_MUSIC ? (
-              <EmptyGenre genre={listName} allTime={filters.period === MetricTimeframe.AllTime} />
-            ) : undefined
-          }
-          showEof
-        />
+        {sort === MusicSort.MostPlayed ? (
+          <SearchedSongs
+            input={{
+              sort: 'mostPlayed',
+              period: filters.period,
+              tagIds,
+            }}
+            name={listName}
+            view={view}
+            emptyState={emptyGenre ?? <NoContent message="No songs in this period" />}
+          />
+        ) : (
+          <ImagesInfinite
+            filterType="music"
+            filters={{ ...filters, types: [MediaType.audio] }}
+            listItem={view === 'list' ? SONG_ROWS : undefined}
+            songListName={listName}
+            emptyState={emptyGenre}
+            showEof
+          />
+        )}
       </IsClient>
     </section>
   );
@@ -221,10 +242,43 @@ function SongSearchResults({
   view: SongFeedView;
   onViewChange: (view: SongFeedView) => void;
 }) {
+  const title = `Results for “${query}”`;
+  return (
+    <section className="flex flex-col gap-4">
+      {genreChips}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Title order={2} className={clsx('text-3xl font-bold', songTextBright)}>
+          {title}
+        </Title>
+        <SongViewToggle value={view} onChange={onViewChange} />
+      </div>
+      <SearchedSongs
+        input={{ query, sort: 'relevance', tagIds }}
+        name={title}
+        view={view}
+        emptyState={<NoContent message="No songs match your search" />}
+      />
+    </section>
+  );
+}
+
+/** The songs index's ids for `input`, in its order, as a song list that pages on request. */
+function SearchedSongs({
+  input,
+  name,
+  view,
+  emptyState,
+}: {
+  input: Partial<Pick<SearchSongsInput, 'query' | 'sort' | 'period' | 'tagIds'>>;
+  name: string;
+  view: SongFeedView;
+  emptyState: ReactNode;
+}) {
   const features = useFeatureFlags();
   const { columnWidth } = useMasonryContext();
+  const browsingLevel = useBrowsingLevelDebounced();
   const search = trpc.image.searchSongs.useInfiniteQuery(
-    { query, sort: 'relevance', tagIds },
+    { ...input, browsingLevel },
     { enabled: !!features.music, getNextPageParam: (page) => page.nextCursor }
   );
   const ids = useMemo(
@@ -240,17 +294,9 @@ function SongSearchResults({
     max: ids.length,
     enabled: !!features.music,
   });
-  const title = `Results for “${query}”`;
 
   return (
-    <section className="flex flex-col gap-4">
-      {genreChips}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Title order={2} className={clsx('text-3xl font-bold', songTextBright)}>
-          {title}
-        </Title>
-        <SongViewToggle value={view} onChange={onViewChange} />
-      </div>
+    <>
       {search.error || isError ? (
         <SemanticSearchError error={search.error ?? { message: '' }} />
       ) : search.isLoading || isLoading ? (
@@ -258,9 +304,9 @@ function SongSearchResults({
           <Loader />
         </Center>
       ) : !songs.length ? (
-        <NoContent message="No songs match your search" />
+        emptyState
       ) : (
-        <SongListProviders name={title} songs={songs}>
+        <SongListProviders name={name} songs={songs}>
           {view === 'list' ? (
             <div className="flex flex-col">
               {songs.map((song, index) => (
@@ -289,6 +335,6 @@ function SongSearchResults({
           </Button>
         </Center>
       )}
-    </section>
+    </>
   );
 }

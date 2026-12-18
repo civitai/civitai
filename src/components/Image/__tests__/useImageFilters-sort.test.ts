@@ -25,6 +25,7 @@ vi.mock('~/providers/FiltersProvider', () => ({
       modelImages: state.storeFilters,
       images: state.storeFilters,
       videos: state.storeFilters,
+      music: state.storeFilters,
     }),
 }));
 
@@ -37,7 +38,7 @@ vi.mock('~/hooks/useZodRouteParams', () => ({
 }));
 
 import { useImageFilters } from '~/components/Image/image.utils';
-import { ImageSort } from '~/server/common/enums';
+import { ImageSort, MusicSort } from '~/server/common/enums';
 
 function renderHook<T>(useCb: () => T) {
   const root = createRoot(document.createElement('div'));
@@ -68,6 +69,13 @@ describe('useImageFilters — the sort the query actually runs on', () => {
 
     state.storeFilters = { sort: ImageSort.Hot, followed: true };
     expect(renderHook(() => useImageFilters('images')).sort).toBe(ImageSort.MostReactions);
+  });
+
+  it('asks the image feed for Most Reactions while /music is sorted by Most Played', () => {
+    state.storeFilters = { sort: MusicSort.MostPlayed, period: 'Week' };
+    const filters = renderHook(() => useImageFilters('music'));
+    expect(filters.sort).toBe(ImageSort.MostReactions);
+    expect(filters.period).toBe('Week');
   });
 
   it('replaces a stored sort this viewer is not offered', () => {
