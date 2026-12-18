@@ -26,6 +26,13 @@ const KEY_RULE =
 const INSTRUMENTAL =
   'This request is instrumental. Return an empty lyrics string. Describe instruments, not singers, and specify no vocals in the caption.';
 
+/**
+ * The music model reads the prompt as given, so an escaped `\n` reaches it as two characters. Asked
+ * only for "a blank line", the drafting model wrote backslash-n pairs and no line breaks.
+ */
+const SINGLE_PROMPT_LINE_BREAKS =
+  'Separate lines in prompt with real line breaks; never write the two characters backslash and n in place of one.';
+
 type MusicConcept = {
   /** How the music model reads its description. */
   caption: 'structured' | 'brief';
@@ -59,7 +66,7 @@ export function createMusicConceptStep(
   const text = { type: 'string' };
   // caption before lyrics, lyrics before the prompt that repeats them: the order the model writes in
   const fields: Record<string, object> = concept.singlePrompt
-    ? { lyrics: text, prompt: text }
+    ? { lyrics: text, prompt: { ...text, description: SINGLE_PROMPT_LINE_BREAKS } }
     : { caption: text, lyrics: text };
   const rules = [
     'You write song concepts for a music generation model.',
@@ -67,7 +74,7 @@ export function createMusicConceptStep(
   ];
   if (concept.singlePrompt) {
     rules.push(
-      `Then write prompt, the model's whole input: begin with "${concept.singlePrompt.opening}", follow with ${description}, then a blank line, "${concept.singlePrompt.lyricsHeader}" on its own line, and the lyrics exactly as you wrote them. Keep prompt under ${concept.singlePrompt.maxLength} characters.`
+      `Then write prompt, the model's whole input: begin with "${concept.singlePrompt.opening}", follow with ${description}, then a blank line, "${concept.singlePrompt.lyricsHeader}" on its own line, and the lyrics exactly as you wrote them. ${SINGLE_PROMPT_LINE_BREAKS} Keep prompt under ${concept.singlePrompt.maxLength} characters.`
     );
   } else rules.push(`The caption is ${description}.`);
   if (concept.bpm) {

@@ -119,6 +119,18 @@ describe('Seed Audio', () => {
       expect(format.required).toContain('prompt');
       // asked for a separate caption too, the drafting model returned only the opening line
       expect(format.required).not.toContain('caption');
+      // the audio step reads the drafted prompt verbatim: a JSON-escaped "\\n" reached Seed Audio
+      // as two characters, so the draft is told to use real line breaks in the prompt
+      expect(draft).toContain('real line breaks');
+      expect(
+        (
+          steps[0].input as {
+            responseFormat: {
+              jsonSchema: { schema: { properties: Record<string, { description?: string }> } };
+            };
+          }
+        ).responseFormat.jsonSchema.schema.properties.prompt.description
+      ).toContain('real line breaks');
       expect(steps[1]).toEqual({
         $type: 'seedAudioGen',
         input: {
