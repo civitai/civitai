@@ -16,7 +16,7 @@ export const ArticlesSearchIndexSortBy = [
   `${ARTICLES_SEARCH_INDEX}:stats.viewCount:desc`,
   `${ARTICLES_SEARCH_INDEX}:stats.commentCount:desc`,
   `${ARTICLES_SEARCH_INDEX}:stats.tippedAmountCount:desc`,
-  `${ARTICLES_SEARCH_INDEX}:createdAt:desc`,
+  `${ARTICLES_SEARCH_INDEX}:publishedAt:desc`,
 ] as const;
 
 const defaultSortBy = ArticlesSearchIndexSortBy[0];
