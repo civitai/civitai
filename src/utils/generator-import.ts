@@ -41,7 +41,6 @@ export async function downloadGeneratorImages(
     toFile: (asset, blob, idx) =>
       asset.mediaType === 'audio'
         ? {
-            // Typed as the Post button types it: an audio name and mime, never an image's.
             file: generatedMediaFile(asset.url, blob, 'audio'),
             meta: asset.meta ?? { prompt: asset.label },
             generationWorkflowId: asset.generationWorkflowId,

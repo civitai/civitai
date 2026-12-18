@@ -40,9 +40,8 @@ import type {
   ImageSelectSource,
   ImageSelectTrainingFilter,
 } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
-import { getStepMeta } from '~/components/ImageGeneration/GenerationForm/generation.utils';
 import type { PostableGeneratedMedia } from '~/components/ImageGeneration/utils/postGeneratedMedia';
-import { toPostableMedia } from '~/components/ImageGeneration/utils/toPostableMedia';
+import { toGeneratedSelection } from '~/components/ImageGeneration/utils/toPostableMedia';
 import { MarkerFiltersDropdown } from '~/components/ImageGeneration/MarkerFiltersDropdown';
 import {
   matchesMarkerTags,
@@ -127,17 +126,8 @@ function getItemDate(item: GridItem) {
 
 function toSelectedImage(item: GridItem): SelectedImage {
   switch (item.type) {
-    case 'generation': {
-      const { mediaType, audioMetadata, generatedOutput } = toPostableMedia(item.img);
-      return {
-        url: item.img.url,
-        label: ((item.img.step.params as any)?.prompt as string) ?? '',
-        type: item.img.type,
-        meta: getStepMeta(item.img.step),
-        generationWorkflowId: item.img.workflowId,
-        ...(mediaType && { mediaType, audioMetadata, generatedOutput }),
-      };
-    }
+    case 'generation':
+      return toGeneratedSelection(item.img);
     case 'uploaded':
       return {
         url: item.img.url,
