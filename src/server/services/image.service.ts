@@ -1,4 +1,5 @@
 import { modelFaceReader } from '~/server/utils/browsing-level';
+import { collectionItemAddedByIdForViewer } from '~/server/utils/collection-item-adder';
 import { generationDataGateActive } from '~/shared/utils/generation-data-access';
 import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
 import {
@@ -15,7 +16,6 @@ import {
   loosensImageLevelSql,
 } from '~/server/services/moderator-withheld.service';
 import { reviewOfImageSql } from '~/server/services/creator-service-review-image-sql';
-import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
 import { modelNotWithheldSql } from '~/server/utils/model-withheld';
 import { ilikeContains } from '~/server/utils/ilike';
 import {
@@ -132,6 +132,9 @@ import {
   unblockedMetadataSql,
   scanKeepsRowSql,
   blockedMediaListConditions,
+  RESCAN_OF_SCANNED_KEY,
+  RESTORED_SCAN_DROPPED_KEYS,
+  rescanOfScannedSql,
   ownerCsamMarkedColumnSql,
   type ScanFailureKind,
   type ScanFailureReason,
@@ -431,6 +434,7 @@ import {
   classifyImageScanFailure,
   ImageScanFailureClass,
   rescanInFlightSql,
+  rescanRetriesSpentSql,
 } from '~/server/services/image-scan-failure';
 import { withRetries } from '~/utils/errorHandling';
 import { purgeObjectVersions } from '@civitai/storage/s3-purge-versions';
@@ -2376,7 +2380,7 @@ export async function rerateLiftedSongs(ids: number[]) {
  */
 export async function rescanUnratedImages(ids: number[], ownReviewIds: number[] = []) {
   if (!ids.length) return;
-  const outOfRetries = Prisma.sql`COALESCE((i."scanJobs"->>'retryCount')::int, 0) >= ${IMAGE_RESCAN_RETRY_LIMIT}`;
+  const outOfRetries = rescanRetriesSpentSql('i');
   const rows = await dbWrite.$queryRaw<{ id: number; ingestion: ImageIngestionStatus }[]>`
     UPDATE "Image" i
     SET ingestion = CASE WHEN ${outOfRetries}
@@ -2639,13 +2643,14 @@ async function markImageScanSubmitFailure({
     at: new Date().toISOString(),
   });
 
-  await dbClient.$executeRaw`
+  const updated = await dbClient.$executeRaw`
     UPDATE "Image"
     SET
       -- Transient keeps its status; Error would demote a fresh upload to the hourly lane.
       "ingestion" = CASE
-        WHEN ${isPermanent}::boolean THEN ${ImageIngestionStatus.Error}::"ImageIngestionStatus"
-        ELSE "ingestion"
+        WHEN NOT ${isPermanent}::boolean THEN "ingestion"
+        WHEN ${rescanOfScannedSql()} THEN ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus"
+        ELSE ${ImageIngestionStatus.Error}::"ImageIngestionStatus"
       END,
       "scanRequestedAt" = ${scanRequestedAt},
       "scanJobs" = (jsonb_set(
@@ -2669,10 +2674,20 @@ async function markImageScanSubmitFailure({
           )
         ) ELSE '{}'::jsonb END
       ) || ${keepPermanentScanFailureSql()}) - 'rescanSent'
+        - CASE WHEN NOT ${isPermanent}::boolean THEN ARRAY[]::text[]
+          WHEN ${rescanOfScannedSql()} THEN ${RESTORED_SCAN_DROPPED_KEYS}::text[]
+          ELSE ARRAY[${RESCAN_OF_SCANNED_KEY}::text] END
     WHERE id = ${imageId}
       -- Submit retries can outlive the callback, so a late failure must not clobber a verdict.
       AND "ingestion" = ANY(ARRAY['Pending','Rescan','Error']::"ImageIngestionStatus"[])
   `;
+  // A permanent failure can put a rescan back to Scanned, which the index may have dropped while it
+  // waited; an update for a row left at Error only re-reads it.
+  if (isPermanent && updated)
+    await queueImageSearchIndexUpdate({
+      ids: [imageId],
+      action: SearchIndexUpdateQueueAction.Update,
+    });
 
   return failureClass;
 }
@@ -2797,7 +2812,9 @@ export const ingestImage = async ({
           END,
           'lastFailure', COALESCE("scanJobs"->'error', "scanJobs"->'lastFailure'),
           -- The cron holds a Rescan while this scan runs; any other row drops the mark here.
-          'rescanSent', CASE WHEN "ingestion" = 'Rescan'::"ImageIngestionStatus" THEN TRUE END
+          'rescanSent', CASE WHEN "ingestion" = 'Rescan'::"ImageIngestionStatus" THEN TRUE END,
+          ${RESCAN_OF_SCANNED_KEY}::text, CASE WHEN "ingestion" = 'Rescan'::"ImageIngestionStatus"
+            AND COALESCE(("scanJobs"->>${RESCAN_OF_SCANNED_KEY}::text)::boolean, FALSE) THEN TRUE END
         )) || ${keepPermanentScanFailureSql()}
       WHERE id = ${id}
     `;
@@ -4201,8 +4218,8 @@ const getAllImagesUncaptured = async (
         // Model" chip on the feed-modal path. See the model3dId override below.
         model3dId?: number | null;
         collectionItemStatus?: CollectionItemStatus | null;
-        // Who put the item in the collection — the removal rule accepts them, so the card needs
-        // it to offer the action. Only present on a collection-filtered feed.
+        // Who put the item in the collection: for the owner and managers always, for anyone else
+        // only on their own items (Remove). Only present on a collection-filtered feed.
         collectionItemAddedById?: number | null;
       }
     > = filtered.map(({ userId: creatorId, cursorId, unpublishedAt, collectionItemNote, ...i }) => {
@@ -4214,6 +4231,16 @@ const getAllImagesUncaptured = async (
       return {
         // A pending feed lists the owner's held images; they learn only that one is held.
         ...imageForViewer(i, isModerator),
+        // The raw rows are cached across viewers, so the adder is gated here, per viewer.
+        ...(collectionId
+          ? {
+              collectionItemAddedById: collectionItemAddedByIdForViewer({
+                addedById: i.collectionItemAddedById,
+                permissions: prefetchedCollectionPermissions,
+                viewerId: userId,
+              }),
+            }
+          : {}),
         // Override the RAW `p."model3dId"` (spread in from `i` above) with the
         // visibility-gated value: keep the id only when the viewer may see the
         // linked Model3D, else null. Drives the feed-modal chip from a prop —

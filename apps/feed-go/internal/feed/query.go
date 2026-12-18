@@ -138,6 +138,8 @@ type ImagesQuery struct {
 	// and a moderator's view has no acceptableMinor clause. Not personalized: the query keeps its
 	// cache policy (the viewer id is bound into it for a signed-in viewer).
 	CollectionID int
+	// CollectionAddersVisible: see collectionAddersVisible.
+	CollectionAddersVisible bool
 	// CollectionTagID is `collectionTagId` (with a CollectionID only; 0 = none): only the items
 	// carrying that tag.
 	CollectionTagID int
