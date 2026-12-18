@@ -47,7 +47,7 @@ export function QuantizeEntryRow({ versionId }: { versionId: number }) {
   const mine = quants.filter((q) => q.modelVersionId === versionId && q.state !== 'expired');
 
   return (
-    <div className="border-t border-gray-2 dark:border-dark-5">
+    <div className="border-t border-gray-3 dark:border-dark-4">
       <UnstyledButton
         onClick={() =>
           openDialog(() => import('~/components/QuantStudio/QuantizeModal'), { versionId })
@@ -73,13 +73,21 @@ export function QuantizeEntryRow({ versionId }: { versionId: number }) {
         </Group>
       </UnstyledButton>
       {mine.length > 0 && (
-        <div className="px-3 pb-2">
-          <Text size="xs" fw={600} c="dimmed" tt="uppercase" pb={4} style={{ letterSpacing: 0.5 }}>
+        <div className="pb-0.5">
+          <Text
+            size="xs"
+            fw={600}
+            c="dimmed"
+            tt="uppercase"
+            px="sm"
+            pb={4}
+            style={{ letterSpacing: 0.5 }}
+          >
             Your quants of this version
           </Text>
-          <div className="divide-y divide-gray-2 dark:divide-dark-4">
+          <div className="divide-y divide-gray-3 dark:divide-dark-4">
             {mine.map((quant) => (
-              <div key={quant.workflowId} className="py-1.5">
+              <div key={quant.workflowId} className="px-3 py-1.5">
                 <MyQuantRow quant={quant} />
               </div>
             ))}
