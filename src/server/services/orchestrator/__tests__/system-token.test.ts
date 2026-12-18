@@ -37,11 +37,18 @@ function stubNetwork() {
   return sent;
 }
 
+// Each test starts past the previous one's token-replacement floor (30 s, per process).
+let clock = Date.now();
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime((clock += 60_000));
   installFakeCacheRedis();
   setEnv({ ORCHESTRATOR_CLIENT_ID: 'site', ORCHESTRATOR_CLIENT_SECRET: 's3cret' });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('the system orchestrator credential', () => {
   it('is the classical key when no service client is configured', async () => {

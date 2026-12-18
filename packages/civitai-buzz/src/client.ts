@@ -2,7 +2,12 @@
 // (fetch + retry + status→error) and typed per-endpoint methods. Account-aware methods take
 // the app's *friendly* account types and map to the buzz API internally (see ./account-types).
 // Domain concerns (balance pre-checks, entity lookups, DB co-writes) stay in the consuming app.
-import { createServiceTokenSource, ServiceTokenError } from '@civitai/auth/service-token';
+import {
+  createServiceTokenSource,
+  sendWithServiceToken,
+  ServiceTokenUnavailableError,
+  type ServiceCredential,
+} from '@civitai/auth/service-token';
 import { loadBuzzEnv, type BuzzConfig } from './env';
 import { toApiType, toApiTransaction, type BuzzAccountType } from './account-types';
 import type {
@@ -121,14 +126,10 @@ export type CreateBuzzClientOptions = Partial<BuzzConfig> & {
    * The token source for the configured service client. Absent, each client caches its own token in
    * process; an app running many processes passes one they share (the main app's `hubServiceToken`).
    */
-  serviceToken?: (serviceClient: BuzzServiceClient) => BuzzServiceToken;
+  serviceToken?: (serviceClient: BuzzServiceClient) => ServiceCredential;
 };
 
 export type BuzzServiceClient = NonNullable<BuzzConfig['serviceClient']>;
-export type BuzzServiceToken = {
-  token(): Promise<string>;
-  invalidate(): void | Promise<void>;
-};
 
 export type BuzzAccountResponse = { id: number; balance: number; lifetimeBalance: number };
 
@@ -267,9 +268,9 @@ export const isSafeToRetry = (error: unknown) => {
 /**
  * Whether a failed WRITE may have committed on the ledger, so its outcome is unknown until the
  * external id is looked up (and a lookup that finds nothing may mean "not yet"). False only where
- * nothing can have landed: a connection that never opened (`isSafeToRetry`), a service token the hub
- * would not mint (nothing was sent), or an answer from the
- * service refusing it, a 4xx other than 408 (a proxy may time out a request it forwarded) and 409
+ * nothing can have landed: a connection that never opened (`isSafeToRetry`), a service token that could
+ * not be had (`ServiceTokenUnavailableError`: nothing was sent), or an answer from the service
+ * refusing it, a 4xx other than 408 (a proxy may time out a request it forwarded) and 409
  * (the id is already taken). True for everything else: a 5xx, a client deadline, a reset, a
  * runtime transport timeout (a `TypeError` whose cause is e.g. `UND_ERR_HEADERS_TIMEOUT`), and any
  * error not recognised here.
@@ -277,7 +278,7 @@ export const isSafeToRetry = (error: unknown) => {
  * Reads the status from a `BuzzApiError`, or from one a consumer's `mapError` wrapped as `cause`.
  */
 export const writeMayHaveLanded = (error: unknown): boolean => {
-  if (isSafeToRetry(error) || error instanceof ServiceTokenError) return false;
+  if (isSafeToRetry(error) || error instanceof ServiceTokenUnavailableError) return false;
   const status = buzzApiStatusOf(error);
   if (status === undefined) return true;
   return !(status >= 400 && status < 500 && status !== 408 && status !== 409);
@@ -357,7 +358,7 @@ export function createBuzzClient(options: CreateBuzzClientOptions = {}) {
     return value;
   }
 
-  let tokenSource: BuzzServiceToken | null | undefined;
+  let tokenSource: ServiceCredential | null | undefined;
   function credential() {
     if (tokenSource === undefined) {
       const serviceClient = envOverrides.serviceClient ?? loadBuzzEnv().serviceClient;
@@ -366,24 +367,19 @@ export function createBuzzClient(options: CreateBuzzClientOptions = {}) {
     return tokenSource;
   }
 
-  async function send(url: string, init: RequestInit | undefined, timeoutMs: number | undefined) {
-    const source = credential();
-    const attempt = async () => {
+  function send(url: string, init: RequestInit | undefined, timeoutMs: number | undefined) {
+    const attempt = (token?: string) => {
       const headers = new Headers(init?.headers);
-      if (source) headers.set('Authorization', `Bearer ${await source.token()}`);
+      if (token) headers.set('Authorization', `Bearer ${token}`);
+      // A fresh signal per send: a resend after a 401 gets its own deadline.
       return fetch(url, {
         ...init,
         headers,
         ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
       });
     };
-    const response = await attempt();
-    if (response.status !== 401 || !source) return response;
-    // A 401 is refused before the service acts, so even a write is safe to send again.
-    await source.invalidate();
-    const retried = await attempt();
-    if (retried.status === 401) await source.invalidate();
-    return retried;
+    const source = credential();
+    return source ? sendWithServiceToken(source, attempt) : attempt();
   }
 
   /** Low-level request. Returns parsed JSON; on a non-2xx status throws (mapped via

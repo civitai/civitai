@@ -1,7 +1,6 @@
 // Package-owned env schema for @civitai/buzz. BUZZ_ENDPOINT is the base URL of the
 // buzz service; required in prod, optional in dev (mirrors the app's server-schema slice).
-// BUZZ_CLIENT_ID, BUZZ_CLIENT_SECRET and BUZZ_RESOURCE are the app's auth-hub service client and the
-// buzz service's resource there: set together, every request carries the client's token.
+// BUZZ_RESOURCE is the buzz service's resource identifier at the auth hub, not its URL.
 import * as z from 'zod';
 
 const isProd = process.env.NODE_ENV === 'production';

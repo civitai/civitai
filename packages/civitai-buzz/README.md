@@ -38,13 +38,7 @@ const buzzService = createBuzzClient({
 const account = await buzzService.getUserBuzzByAccountType(userId, 'yellow');
 const report = await buzzService.getUserTransactionsReport(userId, query);
 // externalTransactionId is required: derive it from the business event, so a retry reuses it.
-await buzzService.createTransaction({
-  fromAccountId,
-  toAccountId,
-  amount,
-  type,
-  externalTransactionId /* … */,
-});
+await buzzService.createTransaction({ fromAccountId, toAccountId, amount, type, externalTransactionId, /* … */ });
 ```
 
 `createBuzzClient(options)` returns a client with typed endpoint methods:
@@ -60,8 +54,7 @@ On a non-2xx status the client throws `BuzzApiError` (carrying `status`), or the
 provided.
 
 With a service client configured (below), a request the service refuses with 401 is sent once more with a
-fresh token. Each client caches its token in its own process; pass `serviceToken` to share one across
-processes (the main app passes `hubServiceToken`).
+fresh token.
 
 ## Env
 

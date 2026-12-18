@@ -7,8 +7,10 @@ import {
   createServiceTokenSource,
   mintServiceToken,
   ORCHESTRATION_RESOURCE,
+  sendWithServiceToken,
   serviceTokenFetch,
   ServiceTokenError,
+  ServiceTokenUnavailableError,
   systemOrchestratorCredential,
 } from '../service-token';
 
@@ -111,6 +113,18 @@ describe('createServiceTokenSource', () => {
     await settle();
     t.release();
     expect(new Set(await Promise.all(calls))).toEqual(new Set(['tok-2']));
+    expect(t.mint).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a rejection of a token it has already replaced', async () => {
+    const t = setup(900);
+    await t.source.token();
+    t.source.invalidate('tok-1');
+    expect(await t.source.token()).toBe('tok-2');
+
+    t.at(40_000);
+    t.source.invalidate('tok-1');
+    expect(await t.source.token()).toBe('tok-2');
     expect(t.mint).toHaveBeenCalledTimes(2);
   });
 
@@ -335,6 +349,73 @@ describe('systemOrchestratorCredential', () => {
     expect(credential?.kind).toBe('classic');
     expect(await credential?.token()).toBe('classic');
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('sendWithServiceToken', () => {
+  const credential = (tokens: string[]) => {
+    let held = tokens.shift()!;
+    const invalidated: (string | undefined)[] = [];
+    return {
+      invalidated,
+      token: async () => held,
+      invalidate: async (rejected?: string) => {
+        invalidated.push(rejected);
+        held = tokens.shift() ?? held;
+      },
+    };
+  };
+  const refusing = (accepted?: string) =>
+    vi.fn(async (token: string) => new Response(null, { status: token === accepted ? 200 : 401 }));
+
+  it('sends once more with the replacement after a 401, naming the token refused', async () => {
+    const source = credential(['a', 'b']);
+    const send = refusing('b');
+
+    expect((await sendWithServiceToken(source, send)).status).toBe(200);
+    expect(send.mock.calls.map(([token]) => token)).toEqual(['a', 'b']);
+    expect(source.invalidated).toEqual(['a']);
+  });
+
+  it('sends at most twice, and reports a refused replacement too', async () => {
+    const source = credential(['a', 'b', 'c']);
+    const send = refusing();
+
+    expect((await sendWithServiceToken(source, send)).status).toBe(401);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(source.invalidated).toEqual(['a', 'b']);
+  });
+
+  it('does not resend the refused token when the source has no replacement yet', async () => {
+    const source = credential(['a']);
+    const send = refusing();
+
+    expect((await sendWithServiceToken(source, send)).status).toBe(401);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers the 401 when the source cannot drop the token', async () => {
+    const send = refusing();
+    const source = {
+      token: async () => 'a',
+      invalidate: () => Promise.reject(new Error('cache down')),
+    };
+
+    expect((await sendWithServiceToken(source, send)).status).toBe(401);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends nothing, and says so, when no token can be had', async () => {
+    const send = refusing();
+    const cause = new Error('hub timeout');
+
+    const error = await sendWithServiceToken(
+      { token: () => Promise.reject(cause), invalidate: () => {} },
+      send
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ServiceTokenUnavailableError);
+    expect((error as Error).cause).toBe(cause);
+    expect(send).not.toHaveBeenCalled();
   });
 });
 
