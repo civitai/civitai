@@ -35,7 +35,7 @@ import {
 import { getImageDimensions } from '~/utils/image-utils';
 import { ExifParser } from '~/utils/metadata';
 import clsx from 'clsx';
-import { almostEqual, formatBytes } from '~/utils/number-helpers';
+import { almostEqual, formatByteLimit } from '~/utils/number-helpers';
 import { Dropzone } from '@mantine/dropzone';
 import { IMAGE_MIME_TYPE } from '~/shared/constants/mime-types';
 import { IconFileSearch, IconPalette, IconPhoto, IconUpload, IconX } from '@tabler/icons-react';
@@ -226,7 +226,7 @@ function MetadataAction({ url, apply }: { url: string; apply?: ImageMetadataAppl
 }
 
 const iconSize = 18;
-const maxSizeFormatted = formatBytes(maxOrchestratorImageFileSize);
+const maxSizeFormatted = formatByteLimit(maxOrchestratorImageFileSize);
 
 const IMAGE_PREP_TIMEOUT_ERROR =
   "Couldn't process this image on your device. Try a smaller photo or a screenshot.";

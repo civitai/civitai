@@ -7,7 +7,7 @@ import {
   getMimeTypesFromMediaTypes,
 } from '~/shared/constants/mime-types';
 import type { MediaType } from '~/shared/utils/prisma/enums';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { showWarningNotification } from '~/utils/notifications';
 
 type Props = Omit<RichTextEditorControlProps, 'icon' | 'onClick'> & {
@@ -38,7 +38,7 @@ export function InsertImageControl({ accepts = ['image'], maxFileSize, ...props 
       }
       if (maxFileSize && file.size > maxFileSize) {
         showWarningNotification({
-          message: `File is too big. Max file size is ${formatBytes(maxFileSize)}`,
+          message: `File is too big. Max file size is ${formatByteLimit(maxFileSize)}`,
         });
         continue;
       }
@@ -89,7 +89,7 @@ export function InsertImageControlLegacy({ accepts = ['image'], maxFileSize, ...
       }
       if (maxFileSize && file.size > maxFileSize) {
         showWarningNotification({
-          message: `File is too big. Max file size is ${formatBytes(maxFileSize)}`,
+          message: `File is too big. Max file size is ${formatByteLimit(maxFileSize)}`,
         });
         continue;
       }

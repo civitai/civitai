@@ -22,7 +22,7 @@ import type {
 } from '~/server/schema/subscriptions.schema';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { SubscriptionPlan } from '~/server/services/subscriptions.service';
-import { formatKBytes, numberWithCommas } from '~/utils/number-helpers';
+import { formatKByteLimit, numberWithCommas } from '~/utils/number-helpers';
 import { capitalize } from '~/utils/string-helpers';
 import { isDefined } from '~/utils/type-guards';
 
@@ -228,7 +228,7 @@ export const getPlanDetails: (
                 :{' '}
                 {(metadata.vaultSizeKb ?? 0) === 0
                   ? 'not included'
-                  : `${formatKBytes(metadata.vaultSizeKb ?? 0)} of model storage`}
+                  : `${formatKByteLimit(metadata.vaultSizeKb ?? 0)} of model storage`}
               </Text>
             ),
             icon: <IconCloud size={benefitIconSize} />,
