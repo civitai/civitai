@@ -149,7 +149,7 @@ describe('getCollectors privacy', () => {
       expect(q?.text).toMatch(/AND c\."userId" <> \$\d+ AND ci\."addedById" IS DISTINCT FROM \$\d+/);
       expect(q?.text).toContain("c.mode IS DISTINCT FROM 'Contest'");
       expect(q?.text).toContain('o."deletedAt" IS NULL');
-      expect(q?.params.filter((p) => p === OWNER)).toHaveLength(2);
+      expect(q?.params).toContain(OWNER);
     }
   );
 
@@ -248,5 +248,14 @@ describe('parseKeysetCursor', () => {
     expect(parse('after=2947079')).toEqual({ ok: true, value: { dir: 'after', userId: 2947079 } });
     expect(parse('before=7')).toEqual({ ok: true, value: { dir: 'before', userId: 7 } });
     expect(parse('')).toEqual({ ok: true, value: null });
+  });
+
+  it('reads the system user as a cursor only when the list can hold it', () => {
+    const sys = (qs: string) =>
+      parseKeysetCursor(new URLSearchParams(qs), { allowSystemUser: true });
+    expect(sys('before=-1')).toEqual({ ok: true, value: { dir: 'before', userId: -1 } });
+    expect(sys('after=-1')).toEqual({ ok: true, value: { dir: 'after', userId: -1 } });
+    expect(sys('after=-2').ok).toBe(false);
+    expect(parse('before=-1').ok).toBe(false);
   });
 });

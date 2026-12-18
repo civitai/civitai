@@ -21,6 +21,9 @@ import {
   type ReactorCursor,
 } from '$lib/analytics/reactors';
 
+/** Collections named on one row; the rest are only counted in `collections`. */
+const COLLECTIONS_NAMED = 3;
+
 /**
  * Who has one piece of the caller's content in a public collection. Only `read = Public` collections count: a
  * private or unlisted collection is not browsable by anyone else, so naming its owner here would expose a
@@ -34,9 +37,6 @@ import {
  * Keyset-paged on the owner's `userId`, newest account first, like the reactors list. Accounts the site's metrics
  * leave out are left out of the total and the list, as on the reactors list.
  */
-/** Collections named on one row; the rest are only counted in `collections`. */
-const COLLECTIONS_NAMED = 3;
-
 export async function getCollectors(
   db: typeof dbRead,
   ownerId: number,

@@ -135,7 +135,7 @@
                   {#if c.banned}<Badge variant="outline" class="text-[10px]">Banned</Badge>{/if}
                 </div>
                 <p class="truncate text-xs text-dark-2">
-                  {date(c.collectedAt)} · in
+                  Collected {date(c.collectedAt)} in
                   {#each c.named as col, i (col.id)}{i > 0 ? ', ' : ' '}<a
                       href={civitaiUrl(`collections/${col.id}`, {})}
                       target="_blank"
