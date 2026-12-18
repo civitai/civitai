@@ -36,7 +36,7 @@ inside civitai.com as the `<civitai-quant-studio>` web component.
   means Expired. A download re-runs the source check, so a version the user can no longer download
   (or one taken down) takes its quants' downloads with it.
 - **Share** calls the main app's `POST /api/v1/quants/share { workflowId }` and shows only when the
-  `quantStudioShare` flag is on (off for everyone). Quants are private to their owner: civitai.com
+  `quantStudioShare` flag is on. Quants are private to their owner: civitai.com
   lists only the viewer's own, so a shared quant is not shown anywhere.
 - **Flags** (`civitai-app` Flipt environment): `quantStudio` gates the app (absent: moderators only);
   `quantStudioShare` shows Share (absent: off for everyone).

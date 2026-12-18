@@ -36,7 +36,6 @@ export function useQuantizable({
   return !!candidate && !!summary && FULL_PRECISIONS.has(summaryPrecision(summary) ?? '');
 }
 
-/** Lists only the viewer's own quants of this version: each buyer sees and downloads only their own. */
 export function QuantizeEntryRow({ versionId }: { versionId: number }) {
   const { quants } = useMyQuants();
   const quotes = useQuantQuotes(versionId);
