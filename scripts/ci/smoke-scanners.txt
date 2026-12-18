@@ -165,7 +165,6 @@ src/server/events/__tests__/event-decoration-feature-flag.test.ts
 src/server/jobs/__tests__/auto-feature-health-check.test.ts
 src/server/jobs/__tests__/build-resource-intent-cooc.test.ts
 src/server/jobs/__tests__/delete-old-training-data-lock.test.ts
-src/server/jobs/__tests__/delete-old-training-data-purge.test.ts
 src/server/jobs/__tests__/deliver-creator-compensation.test.ts
 src/server/jobs/__tests__/gdpr-stripe-scrub.wiring.test.ts
 src/server/jobs/__tests__/job-disconnect-lock.test.ts
