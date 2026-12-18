@@ -144,7 +144,6 @@ describe('generateArticle prompt framing', () => {
     const [url] = (user.content as { type: string; image_url?: { url: string } }[])
       .filter((c) => c.type === 'image_url')
       .map((c) => c.image_url?.url ?? '');
-    // The edge URL's file name reaches the model; a generated cover replaces this image.
     expect(url).toContain('/example.');
     expect(url).not.toContain('cover');
   });
