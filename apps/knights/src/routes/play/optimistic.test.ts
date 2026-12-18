@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   BUFFER_TARGET,
+  createHeadWaiter,
   refillCount,
   MAX_EXCLUDED,
   createItemBuffer,
@@ -286,17 +287,20 @@ describe('createItemBuffer', () => {
     expect(buffer.tokens()).toEqual(['token-1']);
   });
 
-  it('asks for more once 2 or fewer are buffered, and for enough to reach 3', () => {
+  it('asks for more once 3 or fewer are buffered, and for enough to reach 6', () => {
     const buffer = createItemBuffer();
     expect(buffer.needsRefill()).toBe(true);
-    expect(buffer.missing()).toBe(3);
-    fill(buffer, ['a', 'b', 'c', 'd']);
-    expect(buffer.size).toBe(3);
+    expect(buffer.missing()).toBe(6);
+    fill(buffer, ['a', 'b', 'c', 'd', 'e', 'f', 'g']);
+    expect(buffer.size).toBe(6);
     expect(buffer.needsRefill()).toBe(false);
     expect(buffer.missing()).toBe(0);
     buffer.next();
+    buffer.next();
+    expect(buffer.needsRefill()).toBe(false);
+    buffer.next();
     expect(buffer.needsRefill()).toBe(true);
-    expect(buffer.missing()).toBe(1);
+    expect(buffer.missing()).toBe(3);
   });
 
   it('drops one item by key and clears all', () => {
@@ -316,8 +320,77 @@ describe('refillCount', () => {
   });
 
   it('tops up to the full buffer otherwise, always asking for at least one', () => {
-    expect(refillCount(1)).toBe(2);
-    expect(refillCount(3)).toBe(1);
+    expect(refillCount(1)).toBe(5);
+    expect(refillCount(3)).toBe(3);
+    expect(refillCount(BUFFER_TARGET)).toBe(1);
+  });
+});
+
+describe('createHeadWaiter', () => {
+  const head = picked('a');
+
+  it('answers at once with a head that is already decoded', async () => {
+    const waiter = createHeadWaiter({ peek: () => head, pending: () => true });
+    await expect(waiter.wait(1000)).resolves.toBe(head);
+  });
+
+  it('answers at once with nothing when nothing is buffered or on its way', async () => {
+    const waiter = createHeadWaiter({ peek: () => null, pending: () => false });
+    await expect(waiter.wait(1000)).resolves.toBeNull();
+  });
+
+  // The clock never moves in these two, so only notify() can wake the waiter: a no-op notify leaves it pending.
+  const drain = async () => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  };
+
+  it('waits for the head to be decoded, then hands it over when woken', async () => {
+    vi.useFakeTimers();
+    try {
+      let ready: PickedItem | null = null;
+      const waiter = createHeadWaiter({ peek: () => ready, pending: () => true });
+      let result: PickedItem | null | 'waiting' = 'waiting';
+      void waiter.wait(60_000).then((value) => (result = value));
+      waiter.notify();
+      await drain();
+      expect(result).toBe('waiting');
+      ready = head;
+      waiter.notify();
+      await drain();
+      expect(result).toBe(head);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops waiting with nothing once woken after the buffer empties and no refill is left', async () => {
+    vi.useFakeTimers();
+    try {
+      let pending = true;
+      const waiter = createHeadWaiter({ peek: () => null, pending: () => pending });
+      let result: PickedItem | null | 'waiting' = 'waiting';
+      void waiter.wait(60_000).then((value) => (result = value));
+      await drain();
+      expect(result).toBe('waiting');
+      pending = false;
+      waiter.notify();
+      await drain();
+      expect(result).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up after the timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const waiter = createHeadWaiter({ peek: () => null, pending: () => true });
+      const waiting = waiter.wait(1000);
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(waiting).resolves.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
