@@ -23,7 +23,7 @@ import {
   hoursSinceTreeFarmStart,
   paceWindowStart,
 } from './milestone-pace';
-import { stickerOrnamentSql } from './ornament-row';
+import { stickerOrnamentEverSql } from './ornament-row';
 import { getPaceKnobs } from './tuning';
 import { SHOWCASE_OFF, SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
@@ -267,7 +267,7 @@ export async function hiddenOrnamentIds(ids: number[]) {
 }
 
 const ornamentIdsSql = () => Prisma.sql`
-  SELECT c.id FROM "Cosmetic" c WHERE ${stickerOrnamentSql()}
+  SELECT c.id FROM "Cosmetic" c WHERE ${stickerOrnamentEverSql()}
 `;
 
 /**
@@ -544,8 +544,7 @@ export function revealedRungs(rungs: Rung[]) {
   return next === -1 ? rungs : rungs.slice(0, next + 1);
 }
 
-// An eventOnly cosmetic is meant to leave every holder at the event end; no job removes it yet, so
-// closing its claims then is all that is enforced today.
+// The end-of-event job removes an eventOnly cosmetic from every holder at ENDS_AT, so its claims close then too.
 const claimEnd = (cosmetic: RungCosmetic) =>
   (cosmetic.data as { eventOnly?: unknown } | null)?.eventOnly === true
     ? TREE_FARM_2026_ENDS_AT
@@ -1036,7 +1035,7 @@ export async function getOwnedOrnaments(userIds: number[]) {
     FROM "UserCosmetic" uc
     JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
     WHERE uc."userId" = ANY(${userIds}::int[])
-      AND ${stickerOrnamentSql()}
+      AND ${stickerOrnamentEverSql()}
     GROUP BY uc."userId", c.id
     ORDER BY uc."userId", min(uc."obtainedAt"), c.id
   `;
@@ -1060,7 +1059,7 @@ export const showcasePicksSql = (userIds: number[]) => {
     -- Guard the cast: one user's non-numeric or out-of-int-range pick would otherwise fail the whole query.
     LEFT JOIN "Cosmetic" c
       ON c.id = CASE WHEN ${pick} ~ '^[0-9]{1,9}$' THEN (${pick})::int END
-      AND ${stickerOrnamentSql()}
+      AND ${stickerOrnamentEverSql()}
       AND EXISTS (
         SELECT 1 FROM "UserCosmetic" uc WHERE uc."userId" = u.id AND uc."cosmeticId" = c.id
       )
@@ -1119,7 +1118,7 @@ export const mostHungOrnamentsSql = (userIds: number[]) => Prisma.sql`
         AND p.data ->> 'cosmeticId' ~ '^[0-9]{1,9}$'
       GROUP BY 1, 2
     ) h
-    JOIN "Cosmetic" c ON c.id = h."cosmeticId" AND ${stickerOrnamentSql()}
+    JOIN "Cosmetic" c ON c.id = h."cosmeticId" AND ${stickerOrnamentEverSql()}
     ORDER BY h."userId", h.hung DESC, h."lastHung" DESC
   `;
 

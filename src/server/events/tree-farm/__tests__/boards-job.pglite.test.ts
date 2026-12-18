@@ -656,6 +656,31 @@ describe('the roster', () => {
     ]);
   });
 
+  // The boards refresh until claims close, a week past the end-of-event job that retires ornaments.
+  it('still counts and shelves ornaments the end-of-event job retired', async () => {
+    const retired = (id: number) => ({
+      ...ornament(id),
+      data: { event: EVENT, ornamentRetired: true, uses: 100, url: `o${id}.png` },
+    });
+    await h.pg.query(
+      `UPDATE "Cosmetic" SET data = (data - 'ornament') || '{"ornamentRetired": true, "uses": 100}'`
+    );
+    dbMock.dbRead.cosmetic.findMany.mockResolvedValue([O1, O2, RATED, O4].map(retired) as never);
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+
+    expect((await roster('owned')).items.map((i) => [i.userId, i.stats[0]])).toEqual([
+      [2, 3],
+      [1, 2],
+      [3, 0],
+    ]);
+    await h.recover();
+    const shelves = await getOwnedOrnaments([1, 2]);
+    expect([1, 2].map((id) => shelves.get(id)?.map((o) => o.cosmeticId))).toEqual([
+      [O1, O2],
+      [O4, O1, O2],
+    ]);
+  });
+
   it('sorts by ornaments placed, counting a player who owns none as 0', async () => {
     expect((await roster('ornaments')).items.map((i) => [i.rank, i.userId, i.stats])).toEqual([
       [1, 2, [3, 3, 1]],

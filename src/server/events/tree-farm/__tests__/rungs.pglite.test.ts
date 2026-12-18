@@ -259,7 +259,7 @@ describe('openReachedRungs', () => {
     expect((await rungRow(idOf(0))).availableEnd).toEqual(closedAt);
   });
 
-  // The end-of-event job is to remove an eventOnly cosmetic at ENDS_AT; a claim after that must be impossible.
+  // The end-of-event job removes an eventOnly cosmetic at ENDS_AT, so a claim after that must be impossible.
   it('closes an eventOnly rung at the event end and every other rung at the claim end', async () => {
     await setTargets(TARGETS);
     await h.pg.query(
