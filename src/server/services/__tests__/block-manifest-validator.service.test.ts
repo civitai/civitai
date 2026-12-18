@@ -945,6 +945,7 @@ describe('BlockManifestValidator', () => {
    * (the orchestrator) 401 that bearer. The runtime fallback stays for apps approved before
    * this rule; the rule stops new manifests of the shape at every submission path.
    */
+  // Policy: docs/features/app-blocks.md, "OAuth access tokens (manifest `auth: "oauth"`)".
   describe('auth "oauth" requires user:read:self', () => {
     // 🔴 A LITERAL, DELIBERATELY — not `oauthMissingBaselineScopeError()` read back out of the
     // implementation, for the reasons given on the storage refusal above. The civitai/cli
@@ -974,9 +975,9 @@ describe('BlockManifestValidator', () => {
       }
     });
 
-    // Every submission path (submit, updateManifest, the git-push webhook, the developer
-    // manifest API, approve) calls `validateSubmission`, and approve / updateManifest /
-    // git-push pass the relaxation knobs. Neither knob exempts this rule.
+    // Every submission path calls `validateSubmission`. Approve passes both relaxation knobs;
+    // updateManifest and the git-push webhook pass `strictIssueTrackerLink: false` only. Neither
+    // knob exempts this rule (approve itself: publish-request.orchestration.test.ts).
     it('is refused by validateSubmission, including under the approve/push relaxations', async () => {
       const result = await BlockManifestValidator.validateSubmission(
         { ...SUBMITTABLE_MANIFEST, auth: 'oauth', scopes: ['models:read:self'] },

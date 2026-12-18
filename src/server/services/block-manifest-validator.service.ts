@@ -279,16 +279,12 @@ export function oauthAppStorageConflictError(conflictingScopes: readonly string[
 /**
  * The refusal for `auth: "oauth"` WITHOUT `user:read:self` (OAUTH_BASELINE_BLOCK_SCOPE).
  *
- * 🔴 Without this guard the combination is approved and then fails SILENTLY: every OAuth app
- * token carries `UserRead`, so `manifestCanMintOauthToken` (block-oauth-scope.ts) refuses to
- * enter the OAuth branch for a manifest that never declared the scope (#5127 F1 — otherwise
- * the consent loop never terminates), and `/api/v1/block-tokens` hands the app a block JWT
- * instead. APIs that require an OAuth access token — the orchestrator — answer that bearer
- * with 401, so every such call from the app fails while the app itself loads fine. The
- * fallback covers manifests approved before this rule; this refusal stops new ones.
+ * No OAuth token can be minted for such a manifest (see `manifestCanMintOauthToken`), so the
+ * app gets a block JWT that OAuth-only APIs reject with 401. That runtime fallback stays for
+ * manifests approved before this rule; this refusal stops new ones.
  *
- * Built here, like `oauthAppStorageConflictError`, so a test can pin the WHOLE normalised
- * string. The civitai/cli `validate` command mirrors this text verbatim.
+ * A test pins the WHOLE normalised string as a literal, and the civitai/cli `validate`
+ * command mirrors it verbatim: change the three together.
  */
 export function oauthMissingBaselineScopeError(): string {
   const scope = OAUTH_BASELINE_BLOCK_SCOPE;
@@ -723,8 +719,7 @@ export class BlockManifestValidator {
         errors.push(oauthAppStorageConflictError(storageScopes));
       }
 
-      // CROSS-FIELD: `auth: "oauth"` without `user:read:self` (see oauthMissingBaselineScopeError).
-      // Independent of the storage rule above: a manifest can trip both, and each names its own fix.
+      // Independent of the storage rule above: a manifest can trip both.
       if (manifestWantsOauthToken(m) && !m.scopes.includes(OAUTH_BASELINE_BLOCK_SCOPE)) {
         errors.push(oauthMissingBaselineScopeError());
       }
