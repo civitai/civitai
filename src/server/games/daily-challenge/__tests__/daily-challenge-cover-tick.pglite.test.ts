@@ -186,6 +186,35 @@ describe('runDailyChallengeCoverTick', () => {
     expect(alerts('ceiling')).toHaveLength(0);
   });
 
+  it('submits nothing when the breaker cannot be read', async () => {
+    orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-1'));
+    await daily(1, {});
+    const read = vi.mocked(redisMock.redis.get).getMockImplementation()!;
+    vi.mocked(redisMock.redis.get).mockImplementation(((key: string) =>
+      key === REDIS_KEYS.DAILY_CHALLENGE_COVER.BREAKER
+        ? Promise.reject(new Error('redis down'))
+        : read(key as never)) as never);
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect((await coverGenOf(1)).gen.status).toBe('pending');
+  });
+
+  it('submits nothing and alerts when the daily count cannot be taken', async () => {
+    orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-1'));
+    await daily(1, {});
+    vi.mocked(redisMock.redis.multi).mockImplementation(() => {
+      throw new Error('redis down');
+    });
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect((await coverGenOf(1)).gen.status).toBe('pending');
+    expect(alerts('brakeUnreadable')).toHaveLength(1);
+  });
+
   it('falls back without submitting once a moderator has replaced the cover', async () => {
     orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-1'));
     await daily(1, {});
