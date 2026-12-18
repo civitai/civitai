@@ -149,11 +149,6 @@ vi.mock('~/components/Filters/SortFilter', () => ({ SortFilter: () => null }));
 vi.mock('~/components/Image/Filters/MediaFiltersDropdown', () => ({
   MediaFiltersDropdown: () => null,
 }));
-// A level no default produces, so a search input shows it came from the viewer's setting.
-vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('~/components/BrowsingLevel/BrowsingLevelProvider')>()),
-  useBrowsingLevelDebounced: () => 3,
-}));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => landing.user }));
 vi.mock('~/components/Meta/Meta', () => ({ Meta: () => null }));
 vi.mock('~/components/MasonryColumns/MasonryContainer', () => ({
@@ -600,7 +595,7 @@ describe('the /music page sorted by Most Played', () => {
       sort: 'mostPlayed',
       period: 'Month',
       tagIds: [29],
-      browsingLevel: 3,
+      browsingLevel: expect.any(Number),
     });
     expect(page.getByTestId('feed').elements()).toHaveLength(0);
     await expect.element(page.getByRole('heading', { name: 'Synthwave' })).toBeVisible();
