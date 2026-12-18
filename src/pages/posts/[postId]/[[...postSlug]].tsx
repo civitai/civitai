@@ -41,11 +41,13 @@ export const getServerSideProps = createServerSideProps({
 
       if (!post) return { notFound: true };
 
-      // `ssrSignedInSkipPrefetchPosts`: every 404 and access decision above is made in both arms.
-      // `skip` keeps `post.get` (the `<head>`, and NotFound when the viewer gets no post), the
-      // contest details (the rating the page gates on) and the hidden preferences (NotFound for a
-      // creator the viewer blocked), and leaves the image list to the client; the content renders
-      // as a loading shell until the client has mounted.
+      // `ssrSignedInSkipPrefetchPosts`: every 404 and access decision above is made in both arms,
+      // and so is every prefetch: `post.get` (the `<head>`, and NotFound when the viewer gets no
+      // post), the image list (the shell's first image, usually the page's largest paint; the same
+      // query the page reads, so the client asks for none of it again), the contest details (the
+      // rating the page gates on) and the hidden preferences (NotFound for a creator the viewer
+      // blocked). `skip` only renders less: the first image, and a loader in place of the rest of
+      // the content until the client has mounted.
       const deferredSsr =
         resolveSsrPrefetchCohort({
           ctx,
@@ -55,32 +57,30 @@ export const getServerSideProps = createServerSideProps({
         }) === 'skip';
 
       await ssg?.post.get.prefetch({ id: postId });
-      if (!deferredSsr) {
-        const imageFilters = await withSsrServiceSpan('getServerImageQueryFilters', () =>
-          getServerImageQueryFilters(
-            getServerBrowsingLevel({
-              canViewNsfw: features?.canViewNsfw ?? false,
-              user: session?.user,
-            }),
-            { isModerator: session?.user?.isModerator }
-          )
-        );
-        // Node's resolver, or the same query answered by feed-go behind
-        // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).
-        if (imageFilters && ssg)
-          await prefetchImageInfiniteForSsr({
-            ssg,
-            req: ctx.req,
-            session,
-            input: {
-              postId,
-              pending: !!session?.user,
-              withMeta: false,
-              include: [],
-              ...imageFilters,
-            },
-          });
-      }
+      const imageFilters = await withSsrServiceSpan('getServerImageQueryFilters', () =>
+        getServerImageQueryFilters(
+          getServerBrowsingLevel({
+            canViewNsfw: features?.canViewNsfw ?? false,
+            user: session?.user,
+          }),
+          { isModerator: session?.user?.isModerator }
+        )
+      );
+      // Node's resolver, or the same query answered by feed-go behind
+      // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).
+      if (imageFilters && ssg)
+        await prefetchImageInfiniteForSsr({
+          ssg,
+          req: ctx.req,
+          session,
+          input: {
+            postId,
+            pending: !!session?.user,
+            withMeta: false,
+            include: [],
+            ...imageFilters,
+          },
+        });
       await ssg?.post.getContestCollectionDetails.prefetch({ id: postId });
       await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
 

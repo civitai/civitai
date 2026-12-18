@@ -5,6 +5,7 @@ import type { Root } from 'react-dom/client';
 import { hydrateRoot } from 'react-dom/client';
 import { DEFAULT_THEME, MantineProvider } from '@mantine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type * as TrpcModule from '~/utils/trpc';
 
@@ -14,17 +15,21 @@ import type * as TrpcModule from '~/utils/trpc';
 /**
  * `/user/[username]` under `ssrSignedInSkipPrefetchUser`'s `skip` arm (`deferredSsr`), across a
  * real `renderToString` → `hydrateRoot` of the real `ProfileLayout2` (as `UserProfileLayout` hands
- * it the page). Its data hooks are fixed, its sidebar, header and navigation are probes, `Meta`
+ * it the page). Its data hooks are fixed, its sidebar and navigation are probes, the header is real
+ * down to its cover's `<img>` (under the real feature-flag and hidden-preferences providers), `Meta`
  * records what the page hands its `<head>`, and `AppLayout` is reduced to its loading / NotFound /
  * slots decision.
  *
- * - The server HTML keeps the navigation and puts a loader in place of the sidebar, header and
- *   sections, with the same `<head>` as the full page; the hydrating render reproduces it, and the
- *   rest renders once the client has mounted.
+ * - The server HTML keeps the navigation and the header with its cover (usually the page's largest
+ *   paint), byte for byte as the full page renders it, and puts a loader in place of the sidebar
+ *   and sections, with the same `<head>` as the full page; the hydrating render reproduces it, and
+ *   the rest renders once the client has mounted, around the same cover `<img>`.
  * - A missing profile is NotFound and a profile whose owner blocked the viewer is the blocked panel,
  *   on the server, never the shell: the `skip` arm keeps `userProfile.get` for exactly that
  *   (`src/tests/pages/user/user-page-skip-prefetch.test.ts`).
  */
+
+const COVER_URL = 'cover-7c3f1e.jpeg';
 
 const user = {
   id: 7,
@@ -32,16 +37,34 @@ const user = {
   profilePicture: null,
   bannedAt: null as Date | null,
   deletedAt: null,
+  muted: false,
   rank: null,
   stats: { followerCountAllTime: 20, thumbsUpCountAllTime: 3, downloadCountAllTime: 4 },
+  profile: {
+    message: null,
+    messageAddedAt: null,
+    coverImage: {
+      id: 41,
+      url: COVER_URL,
+      name: 'cover',
+      type: 'image',
+      width: 1600,
+      height: 400,
+      hash: null,
+      nsfwLevel: 1,
+      userId: 7,
+      tags: [],
+    },
+  },
 };
 
 const m = vi.hoisted(() => ({
   user: null as unknown,
   shareable: undefined as boolean | undefined,
   // ONE router object, as Next's is.
-  router: { query: {} as Record<string, string> },
+  router: { pathname: '/user/[username]', query: {} as Record<string, string> },
   meta: [] as Record<string, unknown>[],
+  features: {} as Record<string, boolean>,
 }));
 
 vi.mock('next/router', async (importOriginal) => ({
@@ -103,9 +126,6 @@ vi.mock('~/components/PageLoader/PageLoader', () => ({
 vi.mock('~/components/Profile/ProfileSidebar', () => ({
   ProfileSidebar: () => <div data-testid="profile-sidebar" />,
 }));
-vi.mock('~/components/Profile/ProfileHeader', () => ({
-  ProfileHeader: () => <div data-testid="profile-header" />,
-}));
 vi.mock('~/components/Profile/ProfileNavigation', () => ({
   ProfileNavigation: () => <div data-testid="profile-navigation" />,
   SubnavProfileNavigation: () => <div data-testid="profile-navigation" />,
@@ -125,6 +145,12 @@ vi.mock('~/components/LoginRedirect/LoginRedirect', async (o) => ({
 }));
 
 const { UserProfileLayout } = await import('~/components/Profile/ProfileLayout2');
+const { ContainerProvider } = await import('~/components/ContainerProvider/ContainerProvider');
+const { FixedFeatureFlagsProvider } = await import('~/providers/FeatureFlagsContext');
+const { BrowserSettingsProvider } = await import('~/providers/BrowserSettingsProvider');
+const { HiddenPreferencesProvider } = await import(
+  '~/components/HiddenPreferences/HiddenPreferencesProvider'
+);
 
 const HYDRATION_RE =
   /(Hydration failed|An error occurred during hydration|The server HTML was replaced|Expected server HTML|did not match|Text content does not match)/i;
@@ -140,6 +166,7 @@ beforeEach(() => {
   m.shareable = undefined;
   m.router.query = { username: 'maker' };
   m.meta = [];
+  m.features = {};
   consoleErrors = [];
   recoverable = [];
   const original = console.error;
@@ -175,11 +202,27 @@ function ProfileOverview(_: { deferredSsr?: boolean }) {
 function Tree({ client, deferredSsr }: { client: QueryClient; deferredSsr: boolean }) {
   // As `_app` does: the layout gets the page element with the page's props.
   return (
-    <QueryClientProvider client={client}>
-      <MantineProvider theme={{ colors: { accent: DEFAULT_THEME.colors.orange } }}>
-        {UserProfileLayout(<ProfileOverview {...(deferredSsr ? { deferredSsr } : {})} />)}
-      </MantineProvider>
-    </QueryClientProvider>
+    <SignedOutSessionProvider>
+      <QueryClientProvider client={client}>
+        <MantineProvider theme={{ colors: { accent: DEFAULT_THEME.colors.orange } }}>
+          <FixedFeatureFlagsProvider flags={m.features}>
+            {/* The cover passes the viewer's hidden preferences; none are set here. */}
+            <BrowserSettingsProvider>
+              <HiddenPreferencesProvider>
+                {/* The app's own container, which the header measures for its phone layout. */}
+                <div style={{ width: 1280 }}>
+                  <ContainerProvider containerName="main">
+                    {UserProfileLayout(
+                      <ProfileOverview {...(deferredSsr ? { deferredSsr } : {})} />
+                    )}
+                  </ContainerProvider>
+                </div>
+              </HiddenPreferencesProvider>
+            </BrowserSettingsProvider>
+          </FixedFeatureFlagsProvider>
+        </MantineProvider>
+      </QueryClientProvider>
+    </SignedOutSessionProvider>
   );
 }
 
@@ -199,6 +242,8 @@ async function serverThenHydrate(server: boolean, client = server) {
   container.innerHTML = html;
   document.body.appendChild(container);
   containers.push(container);
+  // Hydration adopts the server's nodes: the cover `<img>` as the server sent it.
+  const serverCover = coverImg(container);
   roots.push(
     hydrateRoot(container, <Tree client={new QueryClient()} deferredSsr={client} />, {
       onRecoverableError: (err) =>
@@ -206,12 +251,22 @@ async function serverThenHydrate(server: boolean, client = server) {
     })
   );
   await flush();
-  return { html, container };
+  return { html, container, serverCover };
 }
 
 const has = (html: string, id: string) => html.includes(`data-testid="${id}"`);
 const count = (html: string, id: string) => html.split(`data-testid="${id}"`).length - 1;
-const CONTENT = ['profile-sidebar', 'profile-header', 'profile-sections'];
+const CONTENT = ['profile-sidebar', 'profile-sections'];
+const coverImg = (root: ParentNode) =>
+  [...root.querySelectorAll('img')].find((img) => img.src.includes(COVER_URL)) ?? null;
+/** The cover `<img>` tags in a server HTML string. */
+const coverTags = (html: string) => {
+  const root = document.createElement('div');
+  root.innerHTML = html;
+  return [...root.querySelectorAll('img')]
+    .filter((img) => img.src.includes(COVER_URL))
+    .map((img) => img.outerHTML);
+};
 
 describe('profile — deferredSsr (ssrSignedInSkipPrefetchUser skip arm)', () => {
   test('INSTRUMENT CHECK: hydrating the shell with the full page IS reported as a mismatch', async () => {
@@ -221,14 +276,15 @@ describe('profile — deferredSsr (ssrSignedInSkipPrefetchUser skip arm)', () =>
 
   test('deferredSsr false (flag off, anonymous, bots, every other profile tab): as before', async () => {
     const { html } = await serverThenHydrate(false);
-    // Positive control: the probes do reach the server HTML.
+    // Positive control: the probes and the cover do reach the server HTML.
     expect(CONTENT.filter((id) => !has(html, id))).toEqual([]);
+    expect(coverTags(html)).toHaveLength(1);
     expect(has(html, 'page-loader')).toBe(false);
     expect(hydrationErrors()).toEqual([]);
   });
 
-  test('server HTML is the navigation and one loader; it hydrates with no mismatch, then the rest renders', async () => {
-    const { html, container } = await serverThenHydrate(true);
+  test('server HTML is the navigation, the header and one loader; it hydrates with no mismatch, then the rest renders', async () => {
+    const { html, container, serverCover } = await serverThenHydrate(true);
 
     expect(count(html, 'page-loader')).toBe(1);
     expect(has(html, 'profile-navigation')).toBe(true);
@@ -238,7 +294,27 @@ describe('profile — deferredSsr (ssrSignedInSkipPrefetchUser skip arm)', () =>
     for (const id of CONTENT)
       expect(container.querySelector(`[data-testid="${id}"]`), id).not.toBeNull();
     expect(container.querySelector('[data-testid="page-loader"]')).toBeNull();
+    // The cover the server sent is the one the full page shows: not replaced by a second <img>.
+    expect(serverCover).not.toBeNull();
+    expect(coverImg(container)).toBe(serverCover);
   });
+
+  // The classic cover and the redesign's are different components.
+  test.each([false, true])(
+    "the shell's server HTML has the cover, the page's largest paint, at high priority, exactly as the full page's (redesign %s)",
+    (redesign) => {
+      m.features = { profileRedesign: redesign };
+      const shell = coverTags(serverRender(true).html);
+      const full = coverTags(serverRender(false).html);
+
+      expect(shell).toHaveLength(1);
+      const img = document.createElement('div');
+      img.innerHTML = shell[0];
+      expect(img.firstElementChild?.getAttribute('fetchpriority')).toBe('high');
+      expect(img.firstElementChild?.getAttribute('loading')).toBe('eager');
+      expect(shell).toEqual(full);
+    }
+  );
 
   test('the shell fills <head> exactly as the full page does', () => {
     const full = serverRender(false).meta;
