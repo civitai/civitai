@@ -158,8 +158,9 @@ All of these stop touching S3 and rely on the trigger+job instead:
   [:2801](../src/server/services/model-version.service.ts#L2801),
   [model.service.ts:1753](../src/server/services/model.service.ts#L1753),
   [purge-replaced-files.ts](../src/server/jobs/purge-replaced-files.ts) (→ folds into phase-2 replacement trigger).
-- Training: `deleteObject` — [training.service.ts](../src/server/services/training.service.ts) (×4),
-  [delete-old-training-data.ts](../src/server/jobs/delete-old-training-data.ts).
+- Training: `deleteObject` — [training.service.ts](../src/server/services/training.service.ts) (×4).
+  The nightly dataset purge ([delete-old-training-data.ts](../src/server/jobs/delete-old-training-data.ts))
+  goes through `purgeStoredObject`, not a direct delete.
 - Vault: `deleteManyObjects` — [vault.service.ts:292](../src/server/services/vault.service.ts#L292).
 - Attachments (`File`) — currently **not** deleted anywhere; the trigger on `File` fixes the existing orphan.
 
@@ -186,7 +187,7 @@ Predates the `JobQueue` unification; still live. Same idea, one job per domain i
 | --- | --- | --- | --- |
 | [purge-replaced-files.ts](../src/server/jobs/purge-replaced-files.ts) | `ModelFile.replacedAt` < now−30d AND `dataPurged` not true | refcount (`deleteModelFileObject` → `urlsSafeToDelete`) | sets `dataPurged = true` |
 | [purge-replaced-files.ts](../src/server/jobs/purge-replaced-files.ts) (second scan) | `ModelFile.deletedAt` < now−30d (owner-deleted Training Data), oldest first, capped per run | refcount; on any skip the object stays and only the row goes; a thrown delete retries next run | deletes the row |
-| [delete-old-training-data.ts](../src/server/jobs/delete-old-training-data.ts) | training `completedAt` > 30d, non-public, `dataPurged` not true | — | sets `dataPurged` |
+| [delete-old-training-data.ts](../src/server/jobs/delete-old-training-data.ts) | Training Data of non-public trained versions (InReview, Approved, Failed, Paused, Denied; the weights lock is not read), no open report, `TRAINING_PURGE_DAYS` (23) past the training clock (`completedAt` → `end_time` → last history → version `createdAt`); Flipt `training-data-purge`, `training-data-purge-dry-run` | `purgeStoredObject` ([stored-object-purge.service.ts](../src/server/services/stored-object-purge.service.ts)): refcount; a live file sharing the object marks the row `purgeSkip='shares-live-file'` | copies to `S3_UPLOAD_B2_TRAINING_QUARANTINE_BUCKET` first (unset: dry run only; over 5 GiB: deleted without a copy), then sets `dataPurged`; other done rows of the group get `dataPurged` or `metadata.purgedWithFile`; a failure leaves a mark |
 | [user-deleted-cleanup.ts](../src/server/jobs/user-deleted-cleanup.ts) | `User.deletedAt` ≥ last run | — | `getJobDate`/`setLastRun` watermark |
 
 Postgres `onDelete: Cascade`/`SetNull` handles related-**row** cleanup for free; jobs exist only for the

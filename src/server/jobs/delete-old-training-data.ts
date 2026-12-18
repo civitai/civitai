@@ -129,31 +129,9 @@ export const DELETE_OLD_TRAINING_DATA_CALLER_CUT_SECONDS = 60 * 60;
  * to cover it would also block legitimate daily runs. The fix for that case is bounding the work
  * done per pass, not growing this number.
  *
- * 🔴 WHAT THIS CHANGE TAKES AWAY, WHICH IS EASY TO MISS BECAUSE THE DUPLICATE PASSES LOOK LIKE PURE
- * WASTE. They are not purely wasteful in general: each pass re-runs the query, which filters on
- * `dataPurged is not true`, so a later pass skips what an earlier one finished and can make
- * net-new progress. Going from four passes a day to one therefore removes throughput in principle.
- * Measured before shipping this, it removes NONE in practice — every row currently eligible fails
- * its delete and none is ever marked purged, so all four passes achieve nothing and one pass
- * achieves the same nothing.
- *
- * 🔴 HOW TO RE-TEST THAT, BECAUSE A CLAIM WITH NO INSTRUMENT IS THE ONE THAT ROTS SILENTLY: take
- * this job's own eligibility predicate — the `WHERE` clause below, minus its `dataPurged` term —
- * and group it by `dataPurged`. Compare the newest `completedAt` in each arm. If the purged arm's
- * newest is far older than the unpurged arm's newest, nothing has been purged since that date and
- * the paragraph above still holds; if the two track each other, purging is working again and this
- * whole caveat is spent. (At the time of writing the purged arm's newest trailed the unpurged
- * arm's by months.) 🔴 THAT IS A STATEMENT ABOUT TODAY AND IT EXPIRES. Whoever repairs
- * the delete path must re-ask it, because from that moment a single serial pass per day is the
- * whole throughput: the walk is one awaited delete plus one awaited update per row, and a row
- * whose delete throws is never marked purged and so returns every day forever. If one pass cannot
- * clear a day's inflow the backlog grows monotonically and files outlive the retention this job
- * exists to enforce. `deleteManyObjects` already exists in `~/utils/s3-utils` and is the obvious
- * lever.
- *
- * ⚠ An earlier draft of this paragraph said "the query takes no `LIMIT`". It does now — see
- * DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS, added in the same change that repaired the delete
- * path, 60-odd lines below the sentence that denied it.
+ * A pass is capped (DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS), so the lock above is what stops
+ * the caller's retries from starting a second pass while one runs. A failed purge that writes a
+ * mark brings the dataset back only per RETRYABLE_MARKS.
  */
 export const DELETE_OLD_TRAINING_DATA_LOCK_SECONDS = 6 * 60 * 60;
 
@@ -277,17 +255,19 @@ export async function runTrainingPurge({
             break;
           }
           if (result.liveSharer) {
-            // A live file of another type uses the object: it never comes due, so stop drawing it.
+            // A live file of another type uses the object. The mark is permanent: if that file is deleted
+            // later, the dataset comes back only through a moderator retry.
             count('marked:shares-live-file');
             await mergeMetadata(row.id, {
               purgeSkip: 'shares-live-file',
               purgeSkipSharer: result.liveSharer,
             });
           } else if (result.reason === 'needs-locate') {
-            // Not a mark: the deleted-file purge's clear of it never reaches a live dataset.
+            // No mark: a needs-locate mark on a live dataset would never be cleared.
             count('needs-locate');
           } else if (result.reason === 'shared') {
-            // Its sharers are not due yet; it is drawn again on a later night.
+            // Something not done still uses the object (some never will be, such as a public dataset);
+            // unmarked, it may be drawn again on a later night.
             count('shared');
           } else {
             count(`marked:${await writeMark(row, result.reason)}`);
@@ -330,7 +310,6 @@ export const deleteOldTrainingData = createJob(
 
     // Resolved once, beside the switch, so a pass cannot change mode halfway through.
     const dryRun = await isFlipt(FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_DRY_RUN);
-    // A real pass needs a quarantine; without one only a dry run runs.
     const quarantine = getTrainingQuarantine();
     if (!dryRun && !quarantine) {
       logJob({ type: 'info', message: `Skipped, quarantine-not-configured` });

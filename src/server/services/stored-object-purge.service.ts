@@ -71,7 +71,8 @@ export type Quarantine = { client: S3Client; bucket: string };
 /** The log line written before each delete; the caller sends it to the job log. */
 export type DeleteLog = (entry: StoredObject & { fileId: number; versionIds: string[] }) => void;
 
-/** Marks only the training purge writes; they say nothing to the deleted-file purge, which copies nothing. */
+/** Marks only the training purge writes. The deleted-file purge copies nothing, so it takes a row
+ * marked only with one of these and starts its own attempt count. */
 export const QUARANTINE_MARKS: readonly PurgeMark[] = [
   'quarantine-not-configured',
   'quarantine-copy-failed',
@@ -127,7 +128,8 @@ export const DELETED_DUE: DueRule = {
   sharerDone: Prisma.sql`(${deletedDue} OR ${purgedDataset})`,
 };
 
-// Cast only text shaped like an ISO date, so one bad value cannot fail the whole query.
+// Cast only text shaped like an ISO date. The shape is not a calendar check: an impossible date
+// (Feb 30, year 0) still fails the query.
 const ISO_TIMESTAMP = String.raw`^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])([T ]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]\d{2}(:?\d{2})?)?)?$`;
 const safeTimestamp = (text: Prisma.Sql) =>
   Prisma.sql`(CASE WHEN ${text} ~ ${ISO_TIMESTAMP} THEN (${text})::timestamptz END)`;
@@ -293,7 +295,7 @@ export type Blocking = 'clear' | 'held' | 'shared' | 'row-changed';
  * has no row, or an open report on any version involved. Sharers are the resolver's other file ids
  * and every row whose url is one of `urls`. `row-changed` when the file's own row is gone, has
  * another url or is no longer due. A read error is `held`. When shared, `liveSharer` names a live
- * row of another type than Training Data, if any: that one never stops blocking.
+ * row of another type than Training Data, if any: it blocks for as long as it stays live.
  */
 export async function readBlockingDetail({
   fileId,

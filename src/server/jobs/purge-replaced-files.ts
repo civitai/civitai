@@ -309,7 +309,7 @@ async function confirmDeletedRows(state: RunState) {
     if (check !== 'empty' || !located) {
       count(state, `confirm:${check}`);
       await noteConfirm(row.id, check);
-      // Only these three need a person; the other results are re-checked on the next pass.
+      // Only these three need a person.
       if (check === 'not-empty' || check === 'key-mismatch' || check === 'not-allowed')
         state.needsPerson.push(row.id);
       continue;
