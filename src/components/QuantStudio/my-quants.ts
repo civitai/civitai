@@ -1,6 +1,8 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
+import { create } from 'zustand';
 import { onWorkflowSignal } from '~/components/Orchestrator/workflowHooks';
+import { registerSignalGroup } from '~/components/Signals/signals-registry.store';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
@@ -63,8 +65,8 @@ export const quantExpiresAt = (quant: Pick<MyQuant, 'createdAt'>) =>
   new Date(new Date(quant.createdAt).getTime() + QUANT_KEEP_DAYS * 24 * 60 * 60 * 1000);
 
 /**
- * The viewer's recent quants across every model. Refetches every 30 s while one runs, and at once on a
- * workflow signal when this tab has the generation signals connected.
+ * The viewer's recent quants across every model. While one runs, refetches every 30 s and at once on a
+ * workflow signal.
  */
 export function useMyQuants() {
   const features = useFeatureFlags();
@@ -79,6 +81,9 @@ export function useMyQuants() {
     refetchInterval: (query) =>
       query.state.data?.some((q) => q.state === 'running') ? RUNNING_REFETCH_MS : false,
   });
+  // Workflow signals only arrive once the generation group is connected. Registration lasts for the
+  // tab, as the generator's does: the registry has no unregister, so one consumer can't drop another's.
+  if (enabled && data?.some((q) => q.state === 'running')) registerSignalGroup('generation');
 
   useEffect(() => {
     if (!enabled) return;
@@ -120,11 +125,24 @@ export function useQuantQuotes(
  * window or the tracker mid-submit and reopening it in this tab won't offer the same paid submit again
  * for `SUBMIT_HOLD_MS`. A reload or another tab starts with no holds.
  */
-const submitHolds = new Map<string, number>();
+const useSubmitHolds = create<{ holds: Record<string, number> }>(() => ({ holds: {} }));
 const SUBMIT_HOLD_MS = 15 * 60 * 1000;
 const holdKey = (versionId: number, format: string) => `${versionId}:${format}`;
+const heldIn = (holds: Record<string, number>, versionId: number, format: string) =>
+  Date.now() - (holds[holdKey(versionId, format)] ?? -Infinity) < SUBMIT_HOLD_MS;
 export const isSubmitHeld = (versionId: number, format: string) =>
-  Date.now() - (submitHolds.get(holdKey(versionId, format)) ?? -Infinity) < SUBMIT_HOLD_MS;
+  heldIn(useSubmitHolds.getState().holds, versionId, format);
+/** `isSubmitHeld`, re-rendering the caller when a hold starts or ends. */
+export function useIsSubmitHeld() {
+  const holds = useSubmitHolds((s) => s.holds);
+  return (versionId: number, format: string) => heldIn(holds, versionId, format);
+}
+const updateHolds = (update: (holds: Record<string, number>) => void) =>
+  useSubmitHolds.setState(({ holds }) => {
+    const next = { ...holds };
+    update(next);
+    return { holds: next };
+  });
 
 /** A failed submit with no answer, or a 5xx, may still have started a paid workflow. */
 export const mayHaveCharged = (e: Error & { status?: number }) => !e.status || e.status >= 500;
@@ -132,16 +150,20 @@ export const mayHaveCharged = (e: Error & { status?: number }) => !e.status || e
 /** Starts one quant per format. Each is its own paid workflow, so some can start and some not. */
 export async function submitQuants(versionId: number, formats: string[]) {
   const at = Date.now();
-  for (const format of formats) submitHolds.set(holdKey(versionId, format), at);
+  updateHolds((holds) => {
+    for (const format of formats) holds[holdKey(versionId, format)] = at;
+  });
   const results = await Promise.allSettled(
     formats.map((format) =>
       studio<MyQuant>('quants', { method: 'POST', body: { modelVersionId: versionId, format } })
     )
   );
-  results.forEach((r, i) => {
-    if (r.status === 'fulfilled' || !mayHaveCharged(r.reason as Error & { status?: number }))
-      submitHolds.delete(holdKey(versionId, formats[i]));
-  });
+  updateHolds((holds) =>
+    results.forEach((r, i) => {
+      if (r.status === 'fulfilled' || !mayHaveCharged(r.reason as Error & { status?: number }))
+        delete holds[holdKey(versionId, formats[i])];
+    })
+  );
   const started = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
   const failed = results.flatMap((r) =>
     r.status === 'rejected' ? [r.reason as Error & { status?: number }] : []

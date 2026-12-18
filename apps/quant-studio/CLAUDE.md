@@ -25,9 +25,10 @@ inside civitai.com as the `<civitai-quant-studio>` web component.
   4xx, which charged nothing. Any other submit failure (no answer, a 5xx, an unreadable 2xx) answers
   502, because a paid workflow may have started; the main app holds that version and format for 15
   minutes (`isSubmitHeld` in `src/components/QuantStudio/my-quants.ts`) instead of offering a retry.
+  A failed read of the source, before anything is submitted, answers 424.
 - **Signals.** With `SIGNALS_ENDPOINT` set, each submit adds callbacks to the user's workflow-update
-  signal. civitai.com reacts to them only in a tab with the generation signals connected; otherwise
-  it refetches every 30 s while a quant runs.
+  signal. civitai.com connects the generation signals while the viewer has a quant running, and
+  also refetches every 30 s until none is.
 - **Lifetime.** My quants lists quants created in the last 30 days (`RETENTION_DAYS`). The file lives on
   the orchestrator's blob lifetime; one that is gone before then shows as Expired, with Re-create. A
   file the orchestrator blocked shows as Blocked, with no Re-create. A download goes through the blob

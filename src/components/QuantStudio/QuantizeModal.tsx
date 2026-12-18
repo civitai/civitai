@@ -5,10 +5,10 @@ import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import {
-  isSubmitHeld,
   mayHaveCharged,
   QUANT_KEEP_DAYS,
   useQuantQuotes,
+  useIsSubmitHeld,
   useStartQuants,
   WINDOW_FORMATS,
 } from '~/components/QuantStudio/my-quants';
@@ -20,6 +20,7 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
   const dialog = useDialogContext();
   const quotes = useQuantQuotes(versionId, { fresh: true });
   const start = useStartQuants(versionId);
+  const isSubmitHeld = useIsSubmitHeld();
   const [picked, setPicked] = useState<string[]>([WINDOW_FORMATS[0].format]);
 
   const priced = WINDOW_FORMATS.map((f, i) => ({ ...f, quote: quotes[i] }));
@@ -125,7 +126,13 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
           mt="xs"
           buzzAmount={total}
           accountTypes={['yellow', 'blue']}
-          label={chosen.length === 1 ? 'Make 1 copy' : `Make ${chosen.length} copies`}
+          label={
+            !chosen.length
+              ? 'Choose a format'
+              : chosen.length === 1
+              ? 'Make 1 copy'
+              : `Make ${chosen.length} copies`
+          }
           onPerformTransaction={submit}
           loading={start.isPending}
           disabled={!chosen.length || !quotesReady}

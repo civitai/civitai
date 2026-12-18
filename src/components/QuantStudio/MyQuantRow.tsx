@@ -6,9 +6,9 @@ import { NextLink as Link } from '~/components/NextLink/NextLink';
 import type { MyQuant } from '~/components/QuantStudio/my-quants';
 import {
   downloadQuant,
-  isSubmitHeld,
   quantExpiresAt,
   useMyQuants,
+  useIsSubmitHeld,
   useQuantQuotes,
   useStartQuants,
 } from '~/components/QuantStudio/my-quants';
@@ -50,6 +50,7 @@ export function DownloadQuantButton({ quant }: { quant: MyQuant }) {
 
 function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }) {
   const start = useStartQuants(versionId);
+  const isSubmitHeld = useIsSubmitHeld();
   // Today's price, fetched fresh: the orchestrator charges its live price, not the old one.
   const [quote] = useQuantQuotes(versionId, { fresh: true, formats: [quant.format] });
   const retry = () =>
