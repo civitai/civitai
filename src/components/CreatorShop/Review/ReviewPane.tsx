@@ -20,11 +20,13 @@ import { PackContentsPanel } from '~/components/CreatorShop/Pack/PackContentsPan
 import { PriorReviewCard } from '~/components/CreatorShop/PriorReviewCard';
 import { AtRealSize } from '~/components/CreatorShop/Review/AtRealSize';
 import { FrameFitPanel } from '~/components/CreatorShop/Review/FrameFitPanel';
+import { ListingTextPanel } from '~/components/CreatorShop/Review/ListingTextPanel';
 import { ReviewFacts } from '~/components/CreatorShop/Review/ReviewFacts';
 import { ReviewMoreDetails } from '~/components/CreatorShop/Review/ReviewMoreDetails';
 import { ReviewStage, useStagePrefs } from '~/components/CreatorShop/Review/ReviewStage';
 import {
   itemTypeLabel,
+  listingTextLock,
   reviewKindOf,
   statusMeta,
   type ReviewKind,
@@ -33,6 +35,7 @@ import {
 import { priorReviewFromHistory } from '~/components/CreatorShop/review-history';
 import { ShopItemEventTagsPanel } from '~/components/CreatorShop/ShopItemEventTagsPanel';
 import { SimilarArtworkCard } from '~/components/CreatorShop/SimilarArtworkCard';
+import { useMutateCreatorShop } from '~/components/CreatorShop/creator-shop.util';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema';
@@ -131,6 +134,8 @@ export function ReviewPane({
     item.status !== CosmeticShopItemStatus.Archived &&
     item.status !== CosmeticShopItemStatus.Rejected;
 
+  const textLock = listingTextLock(item.status);
+
   const previewCosmetic = useMemo(() => {
     if (!item.cosmetic) return null;
     if (kind !== 'frame') return item.cosmetic as unknown as PreviewCosmetic;
@@ -150,6 +155,8 @@ export function ReviewPane({
     onError: (error) =>
       showErrorNotification({ title: 'Failed to save fit', error: new Error(error.message) }),
   });
+
+  const { updateItem: saveText } = useMutateCreatorShop();
 
   const { data: pack } = trpc.creatorShop.getPack.useQuery(
     { id: item.id },
@@ -321,6 +328,17 @@ export function ReviewPane({
             item={item}
             packPartsTotal={pack?.members.reduce((sum, m) => sum + m.listPrice, 0)}
           />
+          {!isPack && !!item.cosmetic && (
+            <ListingTextPanel
+              cosmeticName={item.cosmetic.name}
+              cosmeticDescription={item.cosmetic.description}
+              listingTitle={item.title}
+              editable={textLock.editable}
+              lockedReason={textLock.reason ?? ''}
+              saving={saveText.isPending}
+              onSave={(changes) => saveText.mutate({ id: item.id, ...changes })}
+            />
+          )}
           {item.status !== CosmeticShopItemStatus.Archived && kind !== 'mysteryPack' && (
             <ShopItemEventTagsPanel shopItemId={item.id} onFindTag={onFindTag} />
           )}

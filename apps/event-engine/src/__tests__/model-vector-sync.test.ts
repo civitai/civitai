@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import { Embedder, type EmbedInput } from '@/vector-sync/embedder';
+import { staticCredential } from '@/vector-sync/service-token';
 import {
   cleanHtml,
   modelDocument,
@@ -277,7 +278,7 @@ test('a text input is sent to the orchestrator as text', async () => {
   }) as unknown as typeof fetch;
   const e = new Embedder({
     endpoint: 'http://orch',
-    token: 't',
+    credential: staticCredential('t'),
     maxInFlight: 8,
     maxRetries: 0,
     priority: 'low',
@@ -377,7 +378,7 @@ describe('second review fixes', () => {
     }) as unknown as typeof fetch;
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 8,
       maxRetries: 0,
       priority: 'low',

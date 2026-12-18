@@ -125,28 +125,26 @@ export async function reviewProbation(
     );
     return {
       review: { promoted: promoted.size, retired: retired.size, demoted: demoted.size },
-      moved: [
-        ...promote
-          .filter((t) => promoted.has(t.id))
-          .map((t) => ['knights-agreement-promoted', t] as const),
-        ...retire
-          .filter((t) => retired.has(t.id))
-          .map((t) => ['knights-agreement-retired', t] as const),
-      ],
+      moved: {
+        promoted: promote.filter((t) => promoted.has(t.id)),
+        retired: retire.filter((t) => retired.has(t.id)),
+      },
     };
   });
-  // Logged once committed: the promoted and retired ids, so a revert can find them (demotions are not logged).
-  for (const [name, t] of moved)
+  // Logged once committed, as one event per run: per-row events past the Axiom client's in-flight cap are dropped.
+  // The promoted and retired ids let a revert find them (demotions are not logged).
+  const entry = (t: (typeof moved.promoted)[number]) => ({
+    id: t.id,
+    imageId: t.imageId,
+    answer: t.answer,
+    players: t.players,
+    exact: t.exact / t.players,
+  });
+  if (moved.promoted.length + moved.retired.length > 0)
     void logToAxiom({
       type: 'info',
-      name,
-      payload: {
-        id: t.id,
-        imageId: t.imageId,
-        answer: t.answer,
-        players: t.players,
-        exact: t.exact / t.players,
-      },
+      name: 'knights-agreement-review',
+      payload: { promoted: moved.promoted.map(entry), retired: moved.retired.map(entry) },
     });
   return review;
 }
