@@ -350,7 +350,7 @@ export enum FLIPT_FEATURE_FLAGS {
   MISSED_NOTIFICATION_DIGEST = 'missed-notification-digest',
   // The Tree Farm end-of-event job (`tree-farm-post-event`): ornaments become stickers, the event-only
   // nameplate is removed. Read with no user; off, missing or unreadable: the job does nothing. Leave it
-  // on once it has run: grants still write unlimited copies, and only a later run gives them their 100.
+  // on until claims close: grants still write unlimited copies, and only a later run gives them their 100.
   TREE_FARM_2026_POST_EVENT = 'tree-farm-2026-post-event',
   // The "see it on civitai.red" pointer for a training dataset .com refuses for its rating
   // (`trainingDataPublicView`). Off, missing or unreachable: no pointer, the dataset is absent as

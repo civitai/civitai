@@ -457,14 +457,17 @@ async function getMilestoneTargets(db: typeof dbRead | typeof dbWrite) {
   );
 }
 
+/** A Tree Farm milestone reward, the Cosmetic row aliased `c`. */
+export const milestoneCosmeticSql = Prisma.sql`c.source = 'Claim'
+  AND c.data ->> ${TREE_FARM_2026_MILESTONE_KEY} = ${EVENT}`;
+
 /** A name matching 2+ cosmetics yields null; openReachedRungs logs it. */
 async function readRungCosmetics(db: typeof dbRead | typeof dbWrite) {
   const names = TREE_FARM_MILESTONES.map((rung) => rung.cosmeticName);
   const [rows, rawTargets] = await Promise.all([
     db.$queryRaw<RungCosmetic[]>`
-      SELECT id, name, type::text AS type, "availableStart", "availableEnd", "availableQuery", data FROM "Cosmetic"
-      WHERE name = ANY(${names}::text[]) AND source = 'Claim'
-        AND data->>${TREE_FARM_2026_MILESTONE_KEY} = ${EVENT}
+      SELECT c.id, c.name, c.type::text AS type, c."availableStart", c."availableEnd", c."availableQuery", c.data
+      FROM "Cosmetic" c WHERE c.name = ANY(${names}::text[]) AND ${milestoneCosmeticSql}
     `,
     getMilestoneTargets(db),
   ]);
@@ -544,7 +547,7 @@ export function revealedRungs(rungs: Rung[]) {
   return next === -1 ? rungs : rungs.slice(0, next + 1);
 }
 
-// The end-of-event job removes an eventOnly cosmetic from every holder at ENDS_AT, so its claims close then too.
+// After ENDS_AT the end-of-event job removes an eventOnly cosmetic from every holder, so its claims close at ENDS_AT.
 const claimEnd = (cosmetic: RungCosmetic) =>
   (cosmetic.data as { eventOnly?: unknown } | null)?.eventOnly === true
     ? TREE_FARM_2026_ENDS_AT

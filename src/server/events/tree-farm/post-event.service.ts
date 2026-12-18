@@ -8,27 +8,22 @@ import {
   refreshUserCosmeticCache,
 } from '~/server/redis/caches';
 import { revokeCosmeticsFromUsers } from '~/server/services/cosmetic.service';
-import {
-  TREE_FARM_2026_ENDS_AT,
-  TREE_FARM_2026_EVENT,
-  TREE_FARM_2026_MILESTONE_KEY,
-} from '~/shared/constants/treefarm2026.constants';
+import { TREE_FARM_2026_ENDS_AT } from '~/shared/constants/treefarm2026.constants';
 import { chunk } from 'lodash-es';
+import { milestoneCosmeticSql } from './boards.service';
 import { retiredOrnamentCosmeticSql, stickerOrnamentSql } from './ornament-row';
 
-/** Uses each copy of an ornament becomes worth when the event ends (Justin: 100 per copy owned). */
+/** Uses each copy of an ornament is worth once the event ends: per copy owned, so 3 copies are 300. */
 export const RETIRED_ORNAMENT_USES = 100;
 
 const HOLDER_BATCH = 1000;
 
 /** The event-only milestone cosmetic every holder loses at the end (prod: the Evergreen Nameplate). */
-const eventOnlyMilestoneSql = Prisma.sql`c.source = 'Claim'
-  AND c.data ->> ${TREE_FARM_2026_MILESTONE_KEY} = ${TREE_FARM_2026_EVENT}
-  AND c.data -> 'eventOnly' = 'true'::jsonb`;
+const eventOnlyMilestoneSql = Prisma.sql`${milestoneCosmeticSql} AND c.data -> 'eventOnly' = 'true'::jsonb`;
 
 const retiredSticker = Prisma.sql`c.type = 'Sticker'::"CosmeticType" AND ${retiredOrnamentCosmeticSql()}`;
 
-/** What a run would do, read without writing; the end checks want every count at 0. */
+/** What a run would do, read without writing. The end check wants liveOrnaments, unfilledRetired and nameplateHoldings at 0. */
 export async function readPostEventCounts() {
   const [row] = await dbWrite.$queryRaw<
     {
@@ -60,17 +55,18 @@ export async function readPostEventCounts() {
  * claim or grant), so it never refills spent uses.
  */
 export async function retireOrnaments() {
-  return dbWrite.$transaction(async (tx) => {
-    const flipped = (
-      await tx.$queryRaw<{ id: number }[]>`
+  return dbWrite.$transaction(
+    async (tx) => {
+      const flipped = (
+        await tx.$queryRaw<{ id: number }[]>`
         UPDATE "Cosmetic" c
         SET data = (c.data - 'ornament')
           || jsonb_build_object('ornamentRetired', true, 'uses', ${RETIRED_ORNAMENT_USES}::int)
         WHERE ${stickerOrnamentSql()}
         RETURNING c.id
       `
-    ).map((r) => r.id);
-    const holders = await tx.$queryRaw<{ userId: number }[]>`
+      ).map((r) => r.id);
+      const holders = await tx.$queryRaw<{ userId: number }[]>`
       WITH set AS (
         UPDATE "UserCosmetic" uc
         SET "remaining" = ${RETIRED_ORNAMENT_USES}::int
@@ -82,8 +78,10 @@ export async function retireOrnaments() {
       )
       SELECT DISTINCT "userId" FROM set
     `;
-    return { flipped, holders: holders.map((r) => r.userId) };
-  });
+      return { flipped, holders: holders.map((r) => r.userId) };
+    },
+    { timeout: 120_000 }
+  );
 }
 
 /** Takes the event-only milestone cosmetic from every holder: unequips, deletes, refreshes caches. */
@@ -122,7 +120,7 @@ async function refreshCaches(cosmeticIds: number[], userIds: number[]) {
 }
 
 export const defaultPostEventDeps: PostEventDeps = {
-  // Dark until the Release Captain turns it on, after Justin's yes; off or unreadable reads as off.
+  // Dark by default; off or unreadable reads as off.
   isOn: () => isFlipt(FLIPT_FEATURE_FLAGS.TREE_FARM_2026_POST_EVENT),
   revoke: revokeCosmeticsFromUsers,
   refreshCaches,
