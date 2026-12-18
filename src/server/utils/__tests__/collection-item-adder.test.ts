@@ -42,4 +42,24 @@ describe('collectionItemAddedByIdForViewer', () => {
       })
     ).toBe(ADDER);
   });
+
+  it('shows the adder to an owner even without the manage flag', () => {
+    expect(
+      collectionItemAddedByIdForViewer({
+        addedById: ADDER,
+        permissions: { isOwner: true, manage: false },
+        viewerId: 1,
+      })
+    ).toBe(ADDER);
+  });
+
+  it('answers null for an item with no recorded adder, even to the owner', () => {
+    expect(
+      collectionItemAddedByIdForViewer({
+        addedById: null,
+        permissions: { isOwner: true, manage: true },
+        viewerId: 1,
+      })
+    ).toBeNull();
+  });
 });

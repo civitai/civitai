@@ -4,7 +4,7 @@ import type { CollectionContributorPermissionFlags } from '~/server/services/col
  * Who added a collection item, as the viewer may see it. The collection's owner and its managers
  * (moderators hold `manage` too) see every adder; anyone else sees only their own, which the
  * collection page needs to offer them Remove. Mirrored in
- * apps/feed-go/internal/feed/collection.go (collectionAdderVisible).
+ * apps/feed-go/internal/feed/collection.go (collectionAddersVisible).
  */
 export function collectionItemAddedByIdForViewer({
   addedById,
