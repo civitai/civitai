@@ -49,7 +49,7 @@ import useIsClient from '~/hooks/useIsClient';
 import { constants } from '~/server/common/constants';
 import { IMAGE_MIME_TYPE } from '~/shared/constants/mime-types';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import styles from './ImageUpload.module.css';
 import clsx from 'clsx';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -105,7 +105,7 @@ export function ImageUpload({
     if (files.length + droppedFiles.length > max) return;
 
     const hasLargeFile = droppedFiles.some((file) => file.size > maxSize);
-    if (hasLargeFile) return setError(`Files should not exceed ${formatBytes(maxSize)}`);
+    if (hasLargeFile) return setError(`Files should not exceed ${formatByteLimit(maxSize)}`);
 
     setError('');
     const toUpload = droppedFiles.map((file) => ({ url: URL.createObjectURL(file), file }));
@@ -186,7 +186,7 @@ export function ImageUpload({
               </Text>
               <Text size="sm" c="dimmed" inline mt={7}>
                 {max ? `Attach up to ${max} files` : 'Attach as many files as you like'}
-                {`, each file should not exceed ${formatBytes(maxSize)}`}
+                {`, each file should not exceed ${formatByteLimit(maxSize)}`}
               </Text>
             </div>
           </Group>

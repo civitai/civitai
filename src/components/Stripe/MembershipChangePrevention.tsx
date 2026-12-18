@@ -36,7 +36,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { PaymentProvider } from '~/shared/utils/prisma/enums';
 import type { Price } from '~/shared/utils/prisma/models';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
-import { formatKBytes } from '~/utils/number-helpers';
+import { formatKByteLimit } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
 import { useAvailableBuzz } from '~/components/Buzz/useAvailableBuzz';
 import { getSubscriptionDisplayBuzzType } from '~/shared/utils/buzz-membership';
@@ -463,7 +463,7 @@ export const VaultStorageDowngrade = ({
             <Text align="center">
               You have{' '}
               <Text component="span" fw="bold">
-                {formatKBytes(vault?.usedStorageKb ?? 0)}
+                {formatKByteLimit(vault?.usedStorageKb ?? 0)}
               </Text>{' '}
               of storage used and{' '}
               <Text component="span" fw="bold">
