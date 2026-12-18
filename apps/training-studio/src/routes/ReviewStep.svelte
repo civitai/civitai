@@ -17,6 +17,7 @@
   import BuzzAmount from '$lib/components/BuzzAmount.svelte';
   import { FILES_PROCESSING_MESSAGE, FilesProcessingError } from '$lib/files-processing';
   import { holdsStart, readinessMessage, type ReadinessView } from './uploadReadiness';
+  import { datasetLimitMessage, type DatasetLimit } from '$lib/dataset-limit';
   import {
     holdsSubmit,
     ratingNote as ratingNoteFor,
@@ -117,6 +118,8 @@
     readiness = { kind: 'off' },
     rating = { kind: 'off' },
     readinessRemoveCount,
+    limit = null,
+    limitRemoveCount,
     onCheckReadinessAgain,
     onRemoveFiles,
     onStart,
@@ -155,6 +158,9 @@
     readiness?: ReadinessView;
     /** How many images or pairs Remove takes out when files can't be used or stay stuck processing. */
     readinessRemoveCount?: number;
+    /** The rating the orchestrator will limit this run to, and the dataset files that cause it. */
+    limit?: DatasetLimit | null;
+    limitRemoveCount?: number;
     onCheckReadinessAgain: () => void;
     onRemoveFiles: (blobIds: string[]) => void;
     onStart: (
@@ -625,6 +631,12 @@
       holdsStart(readiness)
   );
   const startBlocked = $derived(startBlockedOther || ratingHeld);
+  const limitNote = $derived(
+    datasetLimitMessage(limit, {
+      removeCount: limitRemoveCount,
+      noun: trainsPairs ? 'pair' : 'image',
+    })
+  );
   const readinessNote = $derived(
     readinessMessage(readiness, {
       removeCount: readinessRemoveCount,
@@ -1346,6 +1358,17 @@
     {/if}
     {#if ratingNote && !ratingHeld}
       <p class="mt-2 text-center font-mono text-xs text-dark-2">{ratingNote}</p>
+    {/if}
+    {#if limit && limitNote}
+      {@const blobIds = limit.blobIds}
+      <div class="mt-2 flex flex-col items-center gap-2">
+        <p class="text-center font-mono text-xs text-dark-2">{limitNote}</p>
+        {#if blobIds.length > 0}
+          <Button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
+            Remove {(limitRemoveCount ?? blobIds.length) === 1 ? 'it' : 'them'}
+          </Button>
+        {/if}
+      </div>
     {/if}
     <p class="mt-3 text-center font-mono text-xs text-dark-2">
       Refunded automatically if training fails

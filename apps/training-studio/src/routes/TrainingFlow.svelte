@@ -58,6 +58,7 @@
   import { MatureRepriceError } from '$lib/mature-charge';
   import { newSubmitKey } from '$lib/submit-key';
   import { watchReadiness, type ReadinessView } from './uploadReadiness';
+  import type { DatasetLimit } from '$lib/dataset-limit';
   import { watchDatasetRating, type RatingView } from './ratingWatch';
   import {
     draftEntries,
@@ -396,6 +397,33 @@
   const readinessSettled = $derived(
     readinessView.kind === 'ready' || readinessView.kind === 'off'
   );
+  // Asked once every file is ready: a file still being scanned is not yet known to limit the run.
+  let datasetLimit = $state<{ key: string; limit: DatasetLimit | null } | null>(null);
+  $effect(() => {
+    const ask = backend().datasetLimit;
+    if (step !== 3 || !ask || !readinessSettled) return;
+    const key = datasetKey;
+    const run = untrack(readinessRun);
+    if (!run) return;
+    let stale = false;
+    ask(run, untrack(() => datasetBlobIds))
+      .then((limit) => {
+        if (!stale) datasetLimit = { key, limit };
+      })
+      .catch(() => undefined);
+    return () => {
+      stale = true;
+      datasetLimit = null;
+    };
+  });
+  const limitView = $derived(datasetLimit?.key === datasetKey ? datasetLimit.limit : null);
+  const limitRemoveCount = $derived.by(() => {
+    if (!limitView || !trainsPairs) return limitView?.blobIds.length;
+    const gone = new Set(limitView.blobIds);
+    return pairs.filter((p) => gone.has(p.before.blobId ?? '') || gone.has(p.after?.blobId ?? ''))
+      .length;
+  });
+
   // An edit pair goes as a whole, so Remove counts the pairs it takes out.
   const readinessRemoveCount = $derived.by(() => {
     if (readinessView.kind !== 'unusable' && readinessView.kind !== 'slow') return undefined;
@@ -735,6 +763,8 @@
       rating={ratingView}
       readiness={readinessView}
       {readinessRemoveCount}
+      limit={limitView}
+      {limitRemoveCount}
       onCheckReadinessAgain={() => readinessRound++}
       onRemoveFiles={removeDatasetFiles}
       onStart={start}

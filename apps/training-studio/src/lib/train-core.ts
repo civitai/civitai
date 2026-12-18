@@ -464,6 +464,26 @@ export async function trainingDataReady(
   return isTrainingDataNotReady(error, response?.status) ? false : null;
 }
 
+/** The rating the orchestrator would limit this run to, from a whatif of the real submit body (never
+ *  charges); null when it would not limit it, or gave no answer. */
+export async function trainingNsfwLimit(
+  client: OrchestratorClient,
+  run: TrainingRunInput
+): Promise<string | null> {
+  try {
+    validateRun(run, 'run');
+  } catch {
+    return null;
+  }
+  const { data } = await submitWorkflow({
+    client,
+    body: trainingSteps(run, 'events', false),
+    query: { whatif: true },
+    signal: AbortSignal.timeout(READINESS_WHATIF_TIMEOUT_MS),
+  });
+  return data?.nsfwLevel ?? null;
+}
+
 // Unauthorized (expired token), request timeout, rate limited.
 const TRANSIENT_CLIENT_STATUSES = new Set([401, 408, 429]);
 
