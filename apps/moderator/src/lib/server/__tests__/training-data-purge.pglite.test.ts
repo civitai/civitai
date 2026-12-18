@@ -62,6 +62,7 @@ beforeEach(async () => {
       id int PRIMARY KEY, "uploadType" text, "trainingStatus" text, "createdAt" timestamp(3)
     );
     INSERT INTO "ModelVersion" VALUES (20, 'Trained', 'Approved', now() - interval '100 days');
+    CREATE TABLE "CsamReport" (details jsonb, "reportSentAt" timestamp(3), "archivedAt" timestamp(3));
     CREATE TABLE "ModActivity" (
       id serial, "userId" int, "entityType" text, "entityId" int, activity text,
       "createdAt" timestamp(3) DEFAULT now(), details jsonb
@@ -192,6 +193,34 @@ describe('datasets past their run', () => {
   ])('%s: listed %i', async (_name, expected, trainingResults) => {
     await seedRun(1, trainingResults);
     expect((await listDueTrainingFiles(1)).total).toBe(expected);
+  });
+
+  it('leaves out a version on an open report, as the jobs do', async () => {
+    await seedRun(1, { completedAt: daysAgo(40) });
+    await seed(2, 40);
+    await db.query(`INSERT INTO "CsamReport" (details) VALUES ('{"modelVersionIds":[10, 20]}')`);
+
+    expect((await listDueTrainingFiles(1)).total).toBe(0);
+  });
+
+  it('retries by reason only the rows it lists', async () => {
+    const mark = { purgeSkipReason: 'locate-failed', purgeSkippedAt: daysAgo(2) };
+    await seedRun(1, { completedAt: daysAgo(40) }, mark);
+    await seedRun(2, { completedAt: daysAgo(10) }, mark);
+
+    expect(await retryPurge(MOD, { reason: 'locate-failed' })).toBe(1);
+    expect(await metadataOf(2)).toHaveProperty('purgeSkipReason');
+  });
+
+  it('shows and retries a permanent skip over an older retryable mark', async () => {
+    await seedRun(
+      1,
+      { completedAt: daysAgo(40) },
+      { purgeSkipReason: 'locate-failed', purgeSkip: 'shares-live-file', purgeSkipSharer: 9 }
+    );
+
+    expect((await listDueTrainingFiles(1)).items[0].reason).toBe('shares-live-file');
+    expect(await retryPurge(MOD, { reason: 'shares-live-file' })).toBe(1);
   });
 
   it('lists a dataset a live file shares, with that file, by due date, and retry clears the mark', async () => {

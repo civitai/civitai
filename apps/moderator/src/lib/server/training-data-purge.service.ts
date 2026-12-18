@@ -1,6 +1,7 @@
 import { sql } from '@civitai/db/kysely';
 import { dbRead, dbWrite } from './db';
 import { recordModActivity, recordModActivityBatch } from './mod-activity';
+import { DELETED_PURGE_DAYS, TRAINING_PURGE_DAYS } from '$lib/training-data-purge';
 
 /**
  * The purge jobs (src/server/jobs/purge-replaced-files.ts for deleted files,
@@ -9,16 +10,14 @@ import { recordModActivity, recordModActivityBatch } from './mod-activity';
  */
 
 export const PURGE_PAGE_SIZE = 50;
-const GRACE = sql`now() - interval '30 days'`;
-/** Days after a run ends that its dataset is due; TRAINING_PURGE_DAYS in the main app. */
-const TRAINING_PURGE_DAYS = 23;
+const GRACE = sql`now() - make_interval(days => ${sql.lit(DELETED_PURGE_DAYS)})`;
+const deletedDue = sql`mf."deletedAt" < ${GRACE}`;
 
-// The training clock, as trainingClockSql in src/server/services/stored-object-purge.service.ts:
-// the run's completedAt, its job end, its last event, else the version's creation.
 const ISO_TIMESTAMP = String.raw`^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])([T ]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]\d{2}(:?\d{2})?)?)?$`;
 const safeTimestamp = (text: ReturnType<typeof sql>) =>
   sql`(CASE WHEN ${text} ~ ${ISO_TIMESTAMP} THEN (${text})::timestamptz END)`;
 const results = sql`mf.metadata -> 'trainingResults'`;
+// Keep in step with trainingClockSql in src/server/services/stored-object-purge.service.ts.
 const trainingClock = sql`COALESCE(
   ${safeTimestamp(sql`${results} ->> 'completedAt'`)},
   ${safeTimestamp(sql`${results} ->> 'end_time'`)},
@@ -47,26 +46,36 @@ export type DueTrainingFile = {
   confirmDeleted: { backend: string; bucket: string; key: string } | null;
 };
 
-// Deleted over 30 days ago, or not purged and past its day by the training clock.
+// The jobs leave a version on an open report alone, as trainingDataOnOpenReportSql in the main app.
+const onOpenReport = sql`EXISTS (
+  SELECT 1 FROM "CsamReport" ocr
+  WHERE (ocr."reportSentAt" IS NULL OR ocr."archivedAt" IS NULL)
+    AND jsonb_typeof(ocr.details -> 'modelVersionIds') = 'array'
+    AND ocr.details -> 'modelVersionIds' @> jsonb_build_array(mf."modelVersionId"))`;
+
+// Marked rows stay listed so they can be cleared: the job's own draw leaves them out.
 const dueRows = sql`
   FROM "ModelFile" mf
   LEFT JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
   WHERE mf.type = 'Training Data'
-    AND (mf."deletedAt" < ${GRACE} OR (
+    AND NOT ${onOpenReport}
+    AND (${deletedDue} OR (
       mf."dataPurged" IS NOT TRUE
       AND mf.visibility != 'Public'
       AND mv."uploadType" = 'Trained'
       AND mv."trainingStatus" IN ('InReview', 'Approved', 'Failed', 'Paused', 'Denied')
       AND ${trainingDueSince} < now()))`;
 
-const dueBy = sql`CASE WHEN mf."deletedAt" < ${GRACE} THEN 'deleted' ELSE 'training' END`;
+// purgeSkip first: it is permanent, while a purgeSkipReason from an earlier night can linger beside it.
+const skipReason = sql`COALESCE(mf.metadata ->> 'purgeSkip', mf.metadata ->> 'purgeSkipReason')`;
 
 const columns = sql`
   mf.id, mf."modelVersionId", mf.url,
-  ${dueBy} AS "dueBy",
-  CASE WHEN mf."deletedAt" < ${GRACE} THEN mf."deletedAt" + interval '30 days'
+  CASE WHEN ${deletedDue} THEN 'deleted' ELSE 'training' END AS "dueBy",
+  CASE WHEN ${deletedDue}
+    THEN mf."deletedAt" + make_interval(days => ${sql.lit(DELETED_PURGE_DAYS)})
     ELSE ${trainingDueSince} END AS "dueSince",
-  COALESCE(mf.metadata ->> 'purgeSkipReason', mf.metadata ->> 'purgeSkip') AS reason,
+  ${skipReason} AS reason,
   (mf.metadata ->> 'purgeSkipSharer')::int AS "skipSharer",
   mf.metadata ->> 'purgeSkippedAt' AS "markedAt",
   (mf.metadata ->> 'purgeAttempts')::int AS attempts,
@@ -94,20 +103,19 @@ const clearMark = sql`metadata - 'purgeSkippedAt' - 'purgeSkipReason' - 'purgeAt
 
 /**
  * Clears one row's mark or hand confirmation, or every due row's mark with `reason`, so the next run
- * tries them again. Any deleted file type: the job marks all of them, the list shows Training Data.
+ * tries them again. Any deleted file type: the deleted-file job marks all of them, the list shows
+ * Training Data.
  */
 export async function retryPurge(
   userId: number,
   target: { fileId: number } | { reason: string }
 ): Promise<number> {
   const which =
-    'fileId' in target
-      ? sql`mf.id = ${target.fileId}`
-      : sql`COALESCE(mf.metadata ->> 'purgeSkipReason', mf.metadata ->> 'purgeSkip') = ${target.reason}`;
+    'fileId' in target ? sql`mf.id = ${target.fileId}` : sql`${skipReason} = ${target.reason}`;
   const { rows } = await sql<{ id: number }>`
     UPDATE "ModelFile" mf SET metadata = ${clearMark}
     WHERE ${which} AND mf.metadata ?| array['purgeSkipReason', 'confirmDeleted', 'purgeSkip']
-      AND (mf."deletedAt" < ${GRACE} OR mf.type = 'Training Data')
+      AND (${deletedDue} OR mf.id IN (SELECT mf.id ${dueRows}))
     RETURNING mf.id`.execute(dbWrite);
   await recordModActivityBatch({
     userId,
@@ -122,8 +130,8 @@ export type StoredPlace = { backend: 'b2' | 'default'; bucket: string; key: stri
 
 /**
  * Records that a person deleted the object by hand at `place`. The next purge run checks that place
- * and the recorded address before it drops the row. Any due Training Data row is accepted, marked or
- * not.
+ * and the recorded address before it drops the row. Any deleted-due Training Data row is accepted,
+ * marked or not; the training purge does not read this.
  */
 export async function confirmDeletedByHand(
   userId: number,
@@ -136,7 +144,7 @@ export async function confirmDeletedByHand(
     SET metadata = COALESCE(mf.metadata, '{}'::jsonb) || jsonb_build_object(
       'confirmDeleted', ${JSON.stringify(confirmDeleted)}::jsonb)
     WHERE mf.id = ${fileId}
-      AND mf.type = 'Training Data' AND mf."deletedAt" < ${GRACE}
+      AND mf.type = 'Training Data' AND ${deletedDue}
     RETURNING mf.id`.execute(dbWrite);
   if (!rows.length) return false;
   await recordModActivity({

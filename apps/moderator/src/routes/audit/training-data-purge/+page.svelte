@@ -7,6 +7,7 @@
   import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import NumberedPager from '$lib/components/NumberedPager.svelte';
   import { dateTime, LINK_CLASS } from '$lib/format';
+  import { DELETED_PURGE_DAYS, TRAINING_PURGE_DAYS } from '$lib/training-data-purge';
   import { urlWith } from '$lib/url';
   import type { ActionData, PageData } from './$types';
 
@@ -16,8 +17,9 @@
 <header class="page-header">
   <h1>Training Data Purge</h1>
   <p>
-    Deleted Training Data files more than 30 days past their deletion whose row the nightly purge
-    has not dropped yet, oldest first, whether or not the purge marked them.
+    Training Data files the nightly purge has not finished: deleted files {DELETED_PURGE_DAYS} days
+    past their deletion, and datasets {TRAINING_PURGE_DAYS} days past their training run. Oldest
+    first, whether or not the purge marked them.
   </p>
 </header>
 
@@ -100,7 +102,9 @@
           <td class="py-2 pr-3">
             {dateTime(file.dueSince)}
             <span class="block text-xs text-dark-2">
-              {file.dueBy === 'deleted' ? '30 days after deletion' : '23 days after training'}
+              {file.dueBy === 'deleted'
+                ? `${DELETED_PURGE_DAYS} days after deletion`
+                : `${TRAINING_PURGE_DAYS} days after training`}
             </span>
           </td>
           <td class="py-2 pr-3">
