@@ -319,6 +319,10 @@ export const config = {
     imageLocation: process.env.VECTOR_IMAGE_LOCATION ?? '',
     orchestratorEndpoint: process.env.ORCHESTRATOR_ENDPOINT ?? '',
     embedToken: process.env.VECTOR_EMBED_TOKEN ?? '',
+    // A hub service client for the orchestrator; without it, the classical VECTOR_EMBED_TOKEN.
+    embedClientId: process.env.ORCHESTRATOR_CLIENT_ID ?? '',
+    embedClientSecret: process.env.ORCHESTRATOR_CLIENT_SECRET ?? '',
+    hubUrl: process.env.AUTH_HUB_INTERNAL_URL ?? process.env.AUTH_JWT_ISSUER ?? '',
     // Orchestrator jobs in flight per process: one per step, i.e. per image. An upper bound: the
     // orchestrator's per-account quota (its RateLimit headers) usually lowers it.
     embedMaxInFlight: vectorInt('VECTOR_EMBED_MAX_IN_FLIGHT', 500, 1),
