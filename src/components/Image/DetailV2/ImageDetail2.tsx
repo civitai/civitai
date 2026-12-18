@@ -612,6 +612,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     bypassRating: isOwner || !!currentUser?.isModerator,
     meta: {
       // A song brings its own title; `title` in front of the spread would be dead code (TS2783).
+      title,
       ...(songMeta ?? {
         title,
         images: image,
