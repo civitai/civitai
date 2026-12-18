@@ -152,6 +152,7 @@ export const trainingClockSql = Prisma.sql`COALESCE(
  * Whether dataset row `f` is due for the training purge: not public, not already purged, not marked
  * (a retryable mark comes back after a day), of a trained version on no open report, and its run
  * ended over TRAINING_PURGE_DAYS ago.
+ * A Paused run is held for moderator review and keeps its dataset until it is resolved.
  */
 export const trainingDueSql = Prisma.sql`(f.type = 'Training Data'
   AND f."dataPurged" IS NOT TRUE
@@ -164,7 +165,7 @@ export const trainingDueSql = Prisma.sql`(f.type = 'Training Data'
     SELECT 1 FROM "ModelVersion" mv
     WHERE mv.id = f."modelVersionId"
       AND mv."uploadType" = 'Trained'
-      AND mv."trainingStatus" IN ('InReview', 'Approved', 'Failed', 'Paused', 'Denied')
+      AND mv."trainingStatus" IN ('InReview', 'Approved', 'Failed', 'Denied')
       AND NOT ${trainingDataOnOpenReportSql(Prisma.raw('mv.id'))}
       AND ${trainingClockSql} < now() - make_interval(days => ${Prisma.raw(
   String(TRAINING_PURGE_DAYS)

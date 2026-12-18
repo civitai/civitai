@@ -615,8 +615,7 @@ export function quarantineKeyFor(sourceBucket: string, key: string): string {
  *
  * ⚠ A single `CopyObject` is capped by the backend (5 GiB on B2/S3-compatible). Above that this
  * throws, which lands on `copy-failed`, which refuses the delete — so an oversized object is
- * skipped and reported rather than deleted without a copy. (The training purge checks size first
- * and deletes an object over COPY_OBJECT_MAX_BYTES without a copy.) That is the correct failure, but it
+ * skipped and reported rather than deleted without a copy. That is the correct failure, but it
  * is a SKIP that recurs every pass, so a persistent `copy-failed` on the same id means the
  * object needs a multipart copy this function does not implement.
  */

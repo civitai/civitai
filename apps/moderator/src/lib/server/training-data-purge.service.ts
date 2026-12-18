@@ -66,7 +66,7 @@ const dueRows = sql`
       mf."dataPurged" IS NOT TRUE
       AND mf.visibility != 'Public'
       AND mv."uploadType" = 'Trained'
-      AND mv."trainingStatus" IN ('InReview', 'Approved', 'Failed', 'Paused', 'Denied')
+      AND mv."trainingStatus" IN ('InReview', 'Approved', 'Failed', 'Denied')
       AND ${trainingDueSince} < now()))`;
 
 // purgeSkip first: it is permanent, while a purgeSkipReason from an earlier night can linger beside it.

@@ -312,8 +312,8 @@ async function confirmDeletedRows(state: RunState) {
       : await confirmPlacesEmpty(row.url, entered, object);
     if (check !== 'empty' || !located) {
       count(state, `confirm:${check}`);
+      // confirmDeleted keeps the row off the automatic delete; only this pass re-checks it, each night.
       await noteConfirm(row.id, check);
-      // Only these three need a person.
       if (check === 'not-empty' || check === 'key-mismatch' || check === 'not-allowed')
         state.needsPerson.push(row.id);
       continue;

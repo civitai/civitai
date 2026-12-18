@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { notifyModAlert } from '~/server/common/mod-alert';
 import { dbWrite } from '~/server/db/client';
 import { FLIPT_FEATURE_FLAGS, getFliptVariant, isFlipt } from '~/server/flipt/client';
@@ -9,6 +10,8 @@ import {
   purgeStoredObject,
   type Quarantine,
   TRAINING_DUE,
+  TRAINING_PURGE_DAYS,
+  trainingClockSql,
   trainingDueSql,
   writeMark,
 } from '~/server/services/stored-object-purge.service';
@@ -169,12 +172,12 @@ export const DELETE_OLD_TRAINING_DATA_LOCK_SECONDS = 6 * 60 * 60;
  * the outcome this paragraph exists to prevent, so the paragraph has to name the step.
  *
  * Then: dry-run on, purge on, read one night's output, then dry-run off. What to read, named
- * because a runbook that says "read the output" is not one: the `Finished` line carries
- * `eligibleTotal` (the whole backlog, uncapped), `dryRunWouldDelete` and `dryRunWouldSkip` (the
- * capped sample, split — divide by the FIRST of those, not their sum, or you project a rate the
- * real pass cannot hit). Both per-row line kinds carry the identifiers behind those totals; only
- * the `Dry run, would skip` lines carry a `reason`, because a row that would be deleted has
- * none — it reports the backend instead. Skipping a step is a choice someone may make; not
+ * because a runbook that says "read the output" is not one: the `Finished` line (and the mod
+ * alert) carries `eligibleTotal` (the whole backlog, uncapped), `drawn` (the capped sample),
+ * `report-only` (drawn rows that would be deleted) and one `report:<reason>` count per reason a
+ * row would be marked instead. Project from `report-only`, not from `drawn`, or you project a
+ * rate the real pass cannot hit. Each `training purge report-only` line carries the row id and
+ * the places it would delete. Skipping a step is a choice someone may make; not
  * knowing there was a step is the failure this paragraph prevents.
  *
  * A consequence worth knowing rather than discovering: a capped pass finishes far inside the
@@ -210,6 +213,16 @@ export async function runTrainingPurge({
     SELECT count(*) AS total FROM "ModelFile" f
     WHERE f.type = 'Training Data' AND ${trainingDueSql}
   `;
+  // Held runs the purge waits on; a forgotten hold shows here.
+  const [{ pausedPastDue }] = await dbWrite.$queryRaw<{ pausedPastDue: bigint }[]>`
+    SELECT count(DISTINCT mv.id) AS "pausedPastDue"
+    FROM "ModelFile" f JOIN "ModelVersion" mv ON mv.id = f."modelVersionId"
+    WHERE f.type = 'Training Data' AND f."dataPurged" IS NOT TRUE AND f.visibility != 'Public'
+      AND mv."uploadType" = 'Trained' AND mv."trainingStatus" = 'Paused'
+      AND ${trainingClockSql} < now() - make_interval(days => ${Prisma.raw(
+    String(TRAINING_PURGE_DAYS)
+  )})
+  `;
   // Random, so rows that stay due by design (shared, held) cannot take every slot each night.
   const oldTraining = await dbWrite.$queryRaw<OldTrainingRow[]>`
     SELECT f.id, f.url, (f.metadata ->> 'purgeAttempts')::int AS "purgeAttempts"
@@ -221,6 +234,7 @@ export async function runTrainingPurge({
 
   const counts: Record<string, number> = {};
   const count = (key: string) => (counts[key] = (counts[key] ?? 0) + 1);
+  if (pausedPastDue) counts['paused-past-due'] = Number(pausedPastDue);
 
   for (const row of oldTraining) {
     try {
@@ -338,7 +352,7 @@ export const deleteOldTrainingData = createJob(
       message: `Finished`,
       data: { dryRun, drawn, eligibleTotal: total, cap, ...counts },
     });
-    if (drawn) {
+    if (drawn || counts['paused-past-due']) {
       const text = alertText({ counts, needsPerson: [], needsLocateOverdue: 0 });
       const header = `${dryRun ? 'Dry run, ' : ''}${drawn} of ${total} due drawn`;
       const outcome = await notifyModAlert('Training data: nightly purge', `${header}\n${text}`);

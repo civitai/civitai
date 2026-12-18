@@ -1203,7 +1203,7 @@ describe('runTrainingPurge', () => {
 
     it.each([
       ['Failed', 1],
-      ['Paused', 1],
+      ['Paused', 0],
       ['Denied', 1],
       ['InReview', 1],
       ['Processing', 0],
@@ -1214,6 +1214,19 @@ describe('runTrainingPurge', () => {
       expect((await run(true)).total).toBe(expected);
     });
 
+    it('keeps a held (Paused) dataset and counts the hold once it is past due', async () => {
+      await seedVersion(21, 'Paused');
+      await seedVersion(22, 'Paused');
+      await seedRow(1, 21);
+      await seedRow(2, 22, { trainingResults: { completedAt: daysAgo(10) } });
+
+      const result = await run();
+      expect(result.drawn).toBe(0);
+      expect(result.counts).toEqual({ 'paused-past-due': 1 });
+      expect(await row(1)).toMatchObject({ dataPurged: false });
+    });
+
+    // The lock guards a model's weights, not its training data: docs/features/weights-lock.md.
     it('draws a weights-locked version: the lock does not keep training data', async () => {
       await h.pg.query('UPDATE "ModelVersion" SET flags = 1 WHERE id = 20');
       await seedRow(1, 20);
