@@ -42,7 +42,6 @@ export function ImageHowMadeCard({ imageId }: { imageId: number }) {
       onTabChange={(tab) => sendSidebarEvent('howMade', 'tab', { tab })}
       tabs={[
         {
-          // Resources share the first tab: a tab of their own put them a click away.
           value: 'generation-data',
           label: 'Generation data',
           hidden: !signInRequired && !meta && !resourceCount,

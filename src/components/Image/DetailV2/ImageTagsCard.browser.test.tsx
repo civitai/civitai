@@ -212,6 +212,16 @@ describe('the tags card, open (any signed-in viewer)', () => {
     expect(localStorage.getItem('image-detail-section:tags')).toBe('true');
   });
 
+  test('signed out, the card still opens to every tag as a link', async () => {
+    window.isAuthed = false;
+    render(card(), { viewer: null });
+    await expect.element(more()).toBeVisible();
+    clickChevron();
+    await expect.element(header()).toHaveAttribute('aria-expanded', 'true');
+    await expect.element(page.getByRole('link', { name: 'tag number 30' })).toBeVisible();
+    expect(chip('tag number 1').querySelector('a')?.getAttribute('href')).toContain('tags=1');
+  });
+
   test('a viewer upvotes, downvotes and un-votes; each reaches the server', async () => {
     tags = manyTags.slice(0, 3);
     render(card());

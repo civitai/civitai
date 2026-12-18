@@ -43,8 +43,7 @@ export function ImageSidebarEventsProvider({
   children,
 }: {
   imageId: number;
-  /** The new sidebar: "How it was made" replaces Generation data, and the tags are a card, so
-   * their folds are the ones reported. */
+  /** The new sidebar, whose "How it was made" and tags card folds are the ones reported. */
   howMade?: boolean;
   children: ReactNode;
 }) {
