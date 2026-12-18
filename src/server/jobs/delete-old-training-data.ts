@@ -134,9 +134,9 @@ export const DELETE_OLD_TRAINING_DATA_CALLER_CUT_SECONDS = 60 * 60;
  * to cover it would also block legitimate daily runs. The fix for that case is bounding the work
  * done per pass, not growing this number.
  *
- * A pass is capped (DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS), so the lock above is what stops
- * the caller's retries from starting a second pass while one runs. A failed purge that writes a
- * mark brings the dataset back only per RETRYABLE_MARKS.
+ * The lock stops a retry from starting a second pass only while a pass is still running; a capped
+ * pass (DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS) usually ends well before the caller's cut. A
+ * failed purge that writes a mark brings the dataset back only per RETRYABLE_MARKS.
  */
 export const DELETE_OLD_TRAINING_DATA_LOCK_SECONDS = 6 * 60 * 60;
 
