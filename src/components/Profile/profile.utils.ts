@@ -106,6 +106,7 @@ export const shouldDisplayUserNullState = ({
   withRecentSection = false,
   withMusicSection = false,
   withFoldersSection = false,
+  folderCount,
 }: {
   overview?: Partial<UserOverview>;
   userWithProfile: UserWithProfile;
@@ -117,6 +118,8 @@ export const shouldDisplayUserNullState = ({
   withMusicSection?: boolean;
   /** Only when the viewer has the `profileRedesign` and `profileFolders` flags. */
   withFoldersSection?: boolean;
+  /** The folders the Folders section would show; undefined until they load, like `overview`. */
+  folderCount?: number;
 }) => {
   if (userWithProfile.bannedAt) return true;
   const userSections = (userWithProfile?.profile?.profileSectionsSettings ??
@@ -142,9 +145,8 @@ export const shouldDisplayUserNullState = ({
     (s) => s.items.length > 0 && someSectionEnabled([customShowcaseKey(s.id)])
   );
 
-  // The overview carries no folder count, so a Folders section the owner turned on counts as content.
   return (
-    !someSectionEnabled(['folders']) &&
+    (folderCount === 0 || !someSectionEnabled(['folders'])) &&
     !hasCustomShowcase &&
     (showcaseItems.length === 0 || !someSectionEnabled(['showcase'])) &&
     (overview?.modelCount === 0 || !someSectionEnabled(['modelsOverview', 'popularModels'])) &&

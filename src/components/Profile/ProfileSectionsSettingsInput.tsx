@@ -1,3 +1,4 @@
+import { restrictToVerticalAxis } from '~/utils/dnd-kit-modifiers';
 import type { InputWrapperProps } from '@mantine/core';
 import { ActionIcon, Button, Chip, Group, Input, Stack, Switch, Text } from '@mantine/core';
 import React, { useState } from 'react';
@@ -17,11 +18,8 @@ import {
 } from '~/components/Profile/profile.utils';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import ShowcaseSectionModal from '~/components/Profile/ShowcaseSectionModal';
-import type { DragEndEvent, Modifier, UniqueIdentifier } from '@dnd-kit/core';
+import type { DragEndEvent, UniqueIdentifier } from '@dnd-kit/core';
 import { rectIntersection, DndContext, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
-
-// Lock dragging to the vertical axis (sections only reorder up/down).
-const restrictToVerticalAxis: Modifier = ({ transform }) => ({ ...transform, x: 0 });
 import { arrayMove, SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { SortableHandleRow } from '~/components/ImageUpload/SortableHandleRow';
 import { isEqual } from 'lodash-es';

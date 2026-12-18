@@ -31,7 +31,8 @@ export default function ProfileHiddenTabsModal({
   const utils = trpc.useUtils();
   const storedHidden = privacySettings?.hiddenTabs ?? [];
   const [hidden, setHidden] = useState(() => new Set<ProfileHideableTab>(storedHidden));
-  const { settings } = useCurrentUserSettingsState();
+  // Unresolved, `settings` would rebuild `navigation` from the defaults and overwrite a saved bar.
+  const { settings, isResolved } = useCurrentUserSettingsState();
   const storedKeepLabels = settings?.navigation?.keepProfileLabels ?? false;
   const [keepLabels, setKeepLabels] = useState<boolean>();
   const settingsMutation = useMutateUserSettings();
@@ -63,7 +64,7 @@ export default function ProfileHiddenTabsModal({
     const saves: Promise<unknown>[] = [
       mutation.mutateAsync({ userId, privacySettings: { ...privacySettings, hiddenTabs } }),
     ];
-    if (keepLabels !== undefined && keepLabels !== storedKeepLabels)
+    if (isResolved && keepLabels !== undefined && keepLabels !== storedKeepLabels)
       saves.push(
         settingsMutation.mutateAsync({
           navigation: navigationWithKeepProfileLabels(settings, keepLabels),
@@ -112,6 +113,7 @@ export default function ProfileHiddenTabsModal({
             <Switch
               checked={keepLabels ?? storedKeepLabels}
               onChange={(e) => setKeepLabels(e.currentTarget.checked)}
+              disabled={!isResolved}
               aria-label="Keep profile tab labels"
             />
           </Group>

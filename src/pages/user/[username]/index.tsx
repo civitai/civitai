@@ -15,6 +15,8 @@ import {
 import { ProfileSectionComponent } from '~/components/Profile/profile-section-components';
 import { CustomShowcaseSection } from '~/components/Profile/Sections/CustomShowcaseSection';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { overviewFolders } from '~/components/Profile/Folders/folder-rows';
 import sectionClasses from '~/components/Profile/ProfileSection.module.css';
 import clsx from 'clsx';
 
@@ -107,6 +109,17 @@ function ProfileOverview() {
     [user, showcaseSections, profileRedesign, music, withFolders]
   );
 
+  // The same query as the Folders section, so the two share one request.
+  const foldersSection = sections.find((section) => section.key === 'folders');
+  const browsingLevel = useBrowsingLevelDebounced();
+  const { data: folderData } = trpc.profileFolders.getAll.useQuery(
+    { userId: user?.id ?? 0, browsingLevel },
+    { enabled: !!user && !!foldersSection }
+  );
+  const folderCount = folderData
+    ? overviewFolders(folderData.rows, foldersSection?.folderIds).length
+    : undefined;
+
   if (isLoading) {
     return (
       <Center mt="md">
@@ -126,6 +139,7 @@ function ProfileOverview() {
     withRecentSection: profileRedesign,
     withMusicSection: !!music,
     withFoldersSection: withFolders,
+    folderCount,
   });
 
   return (

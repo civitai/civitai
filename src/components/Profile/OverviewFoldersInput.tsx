@@ -1,5 +1,6 @@
+import { restrictToVerticalAxis } from '~/utils/dnd-kit-modifiers';
 import { ActionIcon, Button, Group, Loader, Stack, Text } from '@mantine/core';
-import type { DragEndEvent, Modifier } from '@dnd-kit/core';
+import type { DragEndEvent } from '@dnd-kit/core';
 import { DndContext, PointerSensor, rectIntersection, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { IconArrowsMoveVertical, IconPlus, IconX } from '@tabler/icons-react';
@@ -7,8 +8,6 @@ import { SortableHandleRow } from '~/components/ImageUpload/SortableHandleRow';
 import { overviewFolders } from '~/components/Profile/Folders/folder-rows';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import { trpc } from '~/utils/trpc';
-
-const restrictToVerticalAxis: Modifier = ({ transform }) => ({ ...transform, x: 0 });
 
 /** "Folders on your Overview": the owner's picks for the Folders section, in order. */
 export function OverviewFoldersInput({
