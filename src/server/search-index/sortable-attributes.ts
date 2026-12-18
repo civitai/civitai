@@ -35,6 +35,7 @@ import {
 // src/server/meilisearch/cleanup.ts pages on it.
 export const articlesSortableAttributes = [
   'createdAt',
+  'publishedAt',
   'id',
   'stats.commentCount',
   'stats.favoriteCount',
