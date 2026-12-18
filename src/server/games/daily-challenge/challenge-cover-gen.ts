@@ -159,12 +159,12 @@ const coverWinnerSql = () => Prisma.sql`(
 )`;
 
 /**
- * Moves a row's `coverGen` from `from` (and its workflow, when given), merging `patch`. False when
- * the row is no longer there: another tick or a reschedule moved it first.
+ * Moves a row's `coverGen` from `from` (and its workflow or `movedAt`, when given), merging `patch`.
+ * False when the row is no longer there: another tick or a reschedule moved it first.
  */
 export async function moveCoverGen(
   challengeId: number,
-  from: { status: CoverGenStatus; workflowId?: string },
+  from: { status: CoverGenStatus; workflowId?: string; movedAt?: string },
   patch: Partial<CoverGen> & { status: CoverGenStatus },
   now = new Date()
 ) {
@@ -183,14 +183,15 @@ export async function moveCoverGen(
           ? Prisma.sql`AND ${coverGenSql}->>'workflowId' = ${from.workflowId}`
           : Prisma.empty
       }
+      ${from.movedAt ? Prisma.sql`AND ${coverGenSql}->>'movedAt' = ${from.movedAt}` : Prisma.empty}
   `;
   return moved === 1;
 }
 
 /**
  * Starts `coverGen` on queued system dailies that have none, whose cover is still the copy creation
- * made (no post, owned by the judge's account) and that go public later than the lead time. A
- * moderator's own cover, and covers made by hand before ADOPT_FROM, are left alone.
+ * made (no post, owned by the judge's account), that start on or after ADOPT_FROM and go public
+ * later than the lead time. A moderator's own cover is left alone.
  */
 export async function adoptQueuedDailies(now = new Date()) {
   return dbWrite.$executeRaw`
@@ -413,10 +414,12 @@ async function submit(row: Row, budget: Budget, now: Date) {
       invitation: row.invitation,
       occasion: row.occasion,
     }));
+  // movedAt: a theme rewrite since the read restarts the row at pending with a new movedAt, and
+  // this prompt is for the old theme.
   if (
     !(await moveCoverGen(
       row.id,
-      { status: 'pending' },
+      { status: 'pending', movedAt: row.gen.movedAt },
       { status: 'submitting', prompt, model },
       now
     ))

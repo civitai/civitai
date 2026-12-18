@@ -175,6 +175,19 @@ describe('moveCoverGen', () => {
     expect(metadata).toMatchObject({ pendingReview: { '9': 1 } });
   });
 
+  it('refuses a claim on a row restarted since it was read', async () => {
+    await daily({ gen: { status: 'pending', movedAt: '2026-12-18T10:00:00.000Z' } });
+
+    expect(
+      await moveCoverGen(
+        1,
+        { status: 'pending', movedAt: '2026-12-18T09:00:00.000Z' },
+        { status: 'submitting', prompt: 'old theme' }
+      )
+    ).toBe(false);
+    expect((await state()).gen?.status).toBe('pending');
+  });
+
   it("refuses a move for another workflow's result", async () => {
     await daily({ gen: { status: 'generating', workflowId: 'wf-new' } });
 
