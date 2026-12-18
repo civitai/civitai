@@ -3,7 +3,7 @@ import { escapeHtml } from '@civitai/shared/html-escape';
 import { dev } from '$app/environment';
 import type { RequestHandler } from './$types';
 import { clearSession, readHubSession } from '$lib/server/auth/session';
-import { clearDeviceCookie } from '$lib/server/auth/device';
+import { clearDeviceCookie, deleteActivePointer } from '$lib/server/auth/device';
 import { clearLegacyCookies } from '$lib/server/auth/legacy-cookies';
 import { sessions } from '$lib/server/auth/registry';
 import { endDeviceSessions } from '$lib/server/auth/lineage';
@@ -64,6 +64,7 @@ export const POST: RequestHandler = async ({ cookies, locals, url }) => {
   // already signed out by an earlier leg of the same logout.
   const caller = locals.session ?? (await signedOutCaller(readHubSession(cookies)?.value));
   await endDeviceSessions(caller, locals.deviceId);
+  if (locals.deviceId) await deleteActivePointer(locals.deviceId);
   // Signing out of an impersonation ends everything minted under this moderator's impersonations (App Block
   // tokens included), as exit does. Unlike exit, a failed write doesn't stop the sign-out: refusing it would
   // keep the impersonation session itself live.

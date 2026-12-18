@@ -2330,6 +2330,10 @@ export const REDIS_SYS_KEYS = {
   DEVICE: {
     // Per-browser account-switch set — hash `device:accounts:${deviceId}` of userId → lastSwitchedAt.
     ACCOUNTS: 'device:accounts',
+    // The account the hub last signed this browser in as — `auth:device-active:${deviceId}` =
+    // `${userId}:${writtenAtMs}`, written only while the browser has an account list. Signed-in apps read it on a
+    // page load to follow an account switch. TTL = the account list's.
+    ACTIVE: 'auth:device-active',
   },
   SWAP: {
     // Single-use marker for redeemed cross-domain swap tokens — `swap:used:${jti}` (TTL = swap max age).
