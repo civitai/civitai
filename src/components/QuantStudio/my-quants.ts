@@ -116,6 +116,16 @@ export function useQuantQuotes(
   });
 }
 
+/**
+ * Paid submits in flight or with no clear answer, by version and format. Module scope, so closing the
+ * window or the tracker mid-submit and reopening it can't offer the same paid submit again.
+ */
+const submitHolds = new Map<string, number>();
+const SUBMIT_HOLD_MS = 15 * 60 * 1000;
+const holdKey = (versionId: number, format: string) => `${versionId}:${format}`;
+export const isSubmitHeld = (versionId: number, format: string) =>
+  Date.now() - (submitHolds.get(holdKey(versionId, format)) ?? -Infinity) < SUBMIT_HOLD_MS;
+
 /** A failed submit with no answer, or a 5xx, may still have started a paid workflow. */
 export const mayHaveCharged = (e: Error & { status?: number }) => !e.status || e.status >= 500;
 
@@ -125,11 +135,18 @@ export const mayHaveCharged = (e: Error & { status?: number }) => !e.status || e
  * and been charged; the caller must not offer the same submit again until the list has refetched.
  */
 export async function submitQuants(versionId: number, formats: string[]) {
+  const at = Date.now();
+  for (const format of formats) submitHolds.set(holdKey(versionId, format), at);
   const results = await Promise.allSettled(
     formats.map((format) =>
       studio<MyQuant>('quants', { method: 'POST', body: { modelVersionId: versionId, format } })
     )
   );
+  // Released only when the answer is clear: it started (and is now in the list) or it was refused.
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled' || !mayHaveCharged(r.reason as Error & { status?: number }))
+      submitHolds.delete(holdKey(versionId, formats[i]));
+  });
   const started = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
   const failed = results.flatMap((r) =>
     r.status === 'rejected' ? [r.reason as Error & { status?: number }] : []

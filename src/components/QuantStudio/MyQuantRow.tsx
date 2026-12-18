@@ -6,6 +6,7 @@ import { NextLink as Link } from '~/components/NextLink/NextLink';
 import type { MyQuant } from '~/components/QuantStudio/my-quants';
 import {
   downloadQuant,
+  isSubmitHeld,
   quantExpiresAt,
   useMyQuants,
   useQuantQuotes,
@@ -47,29 +48,14 @@ export function DownloadQuantButton({ quant }: { quant: MyQuant }) {
   );
 }
 
-/**
- * Failed quants whose Retry started or may have, by workflowId. Module scope so the hold survives
- * the row remounting (the tracker popover closing) while a slow paid submit may still be landing.
- */
-const retryHolds = new Map<string, number>();
-const RETRY_HOLD_MS = 15 * 60 * 1000;
-const isHeld = (workflowId: string) =>
-  Date.now() - (retryHolds.get(workflowId) ?? -Infinity) < RETRY_HOLD_MS;
-
 function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }) {
   const start = useStartQuants(versionId);
   // Today's price, fetched fresh: the orchestrator charges its live price, not the old one.
   const [quote] = useQuantQuotes(versionId, { fresh: true, formats: [quant.format] });
-  const [maybeStarted, setMaybeStarted] = useState(() => isHeld(quant.workflowId));
-  const hold = () => {
-    retryHolds.set(quant.workflowId, Date.now());
-    setMaybeStarted(true);
-  };
   const retry = () =>
     start.mutate([quant.format], {
       onSuccess: ({ started, failed, unconfirmed }) => {
         if (started.length) {
-          hold();
           showSuccessNotification({
             title: 'Quant started',
             message: 'The new copy shows in your quants list.',
@@ -77,7 +63,6 @@ function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }
           return;
         }
         if (unconfirmed) {
-          hold();
           showErrorNotification({
             title: 'Retry may have started',
             error: new Error('Check your quants list before retrying again.'),
@@ -95,7 +80,9 @@ function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }
       label="Retry"
       onPerformTransaction={retry}
       loading={start.isPending}
-      disabled={maybeStarted || typeof quote?.data !== 'number' || quote.isFetching}
+      disabled={
+        isSubmitHeld(versionId, quant.format) || typeof quote?.data !== 'number' || quote.isFetching
+      }
     />
   );
 }

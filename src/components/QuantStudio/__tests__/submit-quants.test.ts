@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { submitQuants } from '~/components/QuantStudio/my-quants';
+import { isSubmitHeld, submitQuants } from '~/components/QuantStudio/my-quants';
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -44,5 +44,21 @@ describe('submitQuants', () => {
 
     expect(result.unconfirmed).toBe(false);
     expect(result.failed[0].message).toBe('Not enough Buzz');
+  });
+
+  it('holds a possibly charged format against a second paid submit, and releases a clear answer', async () => {
+    studioAnswers({
+      int8_convrot: json(200, { workflowId: 'wf-2', format: 'int8_convrot' }),
+      fp8: json(502, { message: 'Bad gateway' }),
+      int4: json(403, { message: 'Not enough Buzz' }),
+    });
+
+    const pending = submitQuants(8, ['int8_convrot', 'fp8', 'int4']);
+    expect(isSubmitHeld(8, 'int4')).toBe(true);
+    await pending;
+
+    expect(isSubmitHeld(8, 'fp8')).toBe(true);
+    expect(isSubmitHeld(8, 'int8_convrot')).toBe(false);
+    expect(isSubmitHeld(8, 'int4')).toBe(false);
   });
 });

@@ -5,6 +5,7 @@ import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import {
+  isSubmitHeld,
   mayHaveCharged,
   QUANT_KEEP_DAYS,
   useQuantQuotes,
@@ -23,8 +24,10 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
   const [picked, setPicked] = useState<string[]>([WINDOW_FORMATS[0].format]);
 
   const priced = WINDOW_FORMATS.map((f, i) => ({ ...f, quote: quotes[i] }));
-  // A format whose quote failed can't be bought, so it drops out even if it was ticked by default.
-  const chosen = priced.filter((f) => picked.includes(f.format) && !f.quote.isError);
+  // A format whose quote failed, or whose last paid submit may still be landing, can't be bought.
+  const chosen = priced.filter(
+    (f) => picked.includes(f.format) && !f.quote.isError && !isSubmitHeld(versionId, f.format)
+  );
   const quotesReady = chosen.every((f) => typeof f.quote.data === 'number' && !f.quote.isFetching);
   const total = chosen.reduce((sum, f) => sum + (f.quote.data ?? 0), 0);
 
@@ -62,7 +65,8 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
           the best fit depends on your GPU, VRAM and RAM.
         </Text>
         {priced.map(({ format, advice, quote, ...rest }) => {
-          const unavailable = quote.isError;
+          const held = isSubmitHeld(versionId, format);
+          const unavailable = quote.isError || held;
           const on = picked.includes(format) && !unavailable;
           return (
             <UnstyledButton
@@ -102,7 +106,11 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
                     )}
                   </Group>
                   <Text size="xs" c="dimmed">
-                    {unavailable ? (quote.error as Error).message : advice}
+                    {held
+                      ? 'A copy may already be starting. Check your quants before trying again.'
+                      : unavailable
+                      ? (quote.error as Error).message
+                      : advice}
                   </Text>
                 </div>
                 {quote.isLoading ? (
