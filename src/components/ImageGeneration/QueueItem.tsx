@@ -1137,14 +1137,15 @@ function CanUpgradeBlock({
             {' '}
             {features.isGreen ? (
               <Anchor component={Link} href={pricingHref} size="xs">
-                Become a member
+                Members
               </Anchor>
             ) : (
               <Anchor href={pricingHref} target="_blank" rel="noreferrer nofollow" size="xs">
-                Become a member
+                Members
               </Anchor>
             )}{' '}
-            to use Blue Buzz for mature content.
+            can use Blue Buzz on future mature generations. This result still needs Yellow Buzz to
+            unlock.
           </>
         )}
       </Text>

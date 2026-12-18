@@ -1,5 +1,10 @@
 import { Anchor, Button, Card, Group, Stack, Text, ThemeIcon } from '@mantine/core';
-import { IconAlertTriangle, IconArrowRight, IconCreditCard, IconDiamond } from '@tabler/icons-react';
+import {
+  IconAlertTriangle,
+  IconArrowRight,
+  IconCreditCard,
+  IconDiamond,
+} from '@tabler/icons-react';
 import { capitalize } from 'lodash-es';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useServerDomains } from '~/providers/AppProvider';
@@ -15,14 +20,14 @@ import { trpc } from '~/utils/trpc';
  * to redirect users uncomfortable with crypto to civitai.green where they can
  * pay with card — either for Green Buzz direct or a membership.
  */
-export function NoCryptoUpsell() {
+export function NoCryptoUpsell({ yellowPurchase = false }: { yellowPurchase?: boolean }) {
   const currentUser = useCurrentUser();
   const serverDomains = useServerDomains();
   const syncAccount = useSyncAccount();
 
   const { data: products = [] } = trpc.subscriptions.getPlans.useQuery(
     { paymentProvider: PaymentProvider.Stripe },
-    { enabled: !!currentUser }
+    { enabled: !!currentUser && !yellowPurchase }
   );
 
   // Lead with Bronze — lowest price of entry, best conversion hook.
@@ -34,6 +39,37 @@ export function NoCryptoUpsell() {
   const greenDomain = serverDomains.green;
   const greenBuzzUrl = syncAccount(`//${greenDomain}/purchase/buzz`);
   const greenPricingUrl = syncAccount(`//${greenDomain}/pricing`);
+
+  // A card buys Green Buzz or a membership, and neither unlocks the mature result a Yellow
+  // purchase is for: no membership checkout here (hq:civitai_red_unlock_z306).
+  if (yellowPurchase) {
+    return (
+      <Card padding="md" radius="md" withBorder>
+        <Stack gap="sm">
+          <Group gap="sm" wrap="nowrap" align="flex-start">
+            <ThemeIcon size={36} radius="xl" variant="light" color="yellow" className="shrink-0">
+              <IconAlertTriangle size={20} />
+            </ThemeIcon>
+            <Text size="sm">
+              Yellow Buzz is bought with crypto here. Paying by card on {greenDomain} gets you Green
+              Buzz or a membership, and neither one unlocks mature results.
+            </Text>
+          </Group>
+          <Anchor
+            href={greenBuzzUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            size="xs"
+            fw={600}
+            c="green.4"
+            className="inline-flex items-center gap-1"
+          >
+            Buy Green Buzz <IconArrowRight size={12} />
+          </Anchor>
+        </Stack>
+      </Card>
+    );
+  }
 
   if (!headlinePlan) {
     // Fall back to a simpler version when plan data hasn't loaded.
