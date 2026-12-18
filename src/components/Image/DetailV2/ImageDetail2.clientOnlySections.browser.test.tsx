@@ -57,7 +57,10 @@ const TAIL = [
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcModule>()),
-  trpc: (await import('../../../../test/trpcProxyStub')).makeTrpcProxy(),
+  // A contest post: the new sidebar's post card then needs no image reads to render.
+  trpc: (await import('../../../../test/trpcProxyStub')).makeTrpcProxy({
+    'post.get': { useQuery: () => ({ data: { id: 5, collectionId: 1, user: { id: 2 } } }) },
+  }),
 }));
 vi.mock('~/components/Image/Detail/ImageDetailProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageDetailProviderModule>()),
@@ -207,9 +210,7 @@ vi.mock('~/components/Image/DetailV2/ImageDetailPostCard', async (o) => ({
 }));
 vi.mock('~/components/VotableTags/VotableTags', async (o) => ({
   ...(await o<object>()),
-  VotableTags: ({ variant = 'full' }: { variant?: string }) => (
-    <div data-testid={variant === 'line' ? 'tags-line' : 'votable-tags'} />
-  ),
+  VotableTags: () => <div data-testid="votable-tags" />,
 }));
 vi.mock('~/components/Image/DetailV2/ImageProcess', async (o) => ({
   ...(await o<object>()),
@@ -368,14 +369,17 @@ describe('image detail sidebar — ssr-client-only-sections', () => {
     expect(order).toEqual([...TAIL]);
   });
 
-  test("tags as a line: the last thing in the sidebar, after External data; today's card goes", async () => {
+  // Tags were once one line at the very bottom, where testers lost the rating (which decides an
+  // image's reach) and the votes; they are a card again, second under the post.
+  test('new sidebar: the tags card is second, directly under the post, and the only tags', async () => {
     flags.current = { imageDetailSidebarV2: true };
     const { container } = await serverThenHydrate(true);
     const ids = [...container.querySelectorAll('[data-testid]')].map((el) =>
       el.getAttribute('data-testid')
     );
-    expect(ids).not.toContain('votable-tags');
-    expect(ids.indexOf('tags-line')).toBeGreaterThan(ids.indexOf('external-meta'));
-    expect(ids.at(-1)).toBe('tags-line');
+    const post = ids.indexOf('post-card');
+    expect(post).toBeGreaterThan(-1);
+    expect(ids[post + 1]).toBe('votable-tags');
+    expect(ids.filter((id) => id === 'votable-tags')).toHaveLength(1);
   });
 });

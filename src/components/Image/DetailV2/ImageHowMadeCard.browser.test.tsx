@@ -125,36 +125,37 @@ describe('How it was made', () => {
         .getByRole('tab')
         .elements()
         .map((t) => t.textContent)
-    ).toEqual(['Prompt']);
+    ).toEqual(['Generation data']);
   });
 
-  test('shows each non-empty tab, every resource, and only the active tab mounts', async () => {
+  // A Resources tab of its own put the models an image was made with a click away, where the old
+  // Generation data card showed them above the prompt.
+  test('resources show above the prompt on the first tab, with no click; other tabs mount on a click', async () => {
     generationData = everything;
     render(<ImageHowMadeCard imageId={IMAGE_ID} />);
-    await expect.element(tab(/Resources/)).toBeVisible();
+    await expect.element(page.getByText('Model 1')).toBeVisible();
+    await expect.element(page.getByText('a lighthouse at dusk')).toBeVisible();
+    expect(page.getByText(/^Model \d$/).elements()).toHaveLength(3);
+    await expect.element(page.getByText('Show 2 more')).toBeVisible();
     expect(
       page
         .getByRole('tab')
         .elements()
         .map((t) => t.textContent)
-    ).toEqual(['Prompt', 'Resources5', 'Process']);
+    ).toEqual(['Generation data', 'Process']);
     expect(document.body.textContent).not.toContain('ComfyUI');
-
-    await tab(/Resources/).click();
-    await expect.element(page.getByText('Model 5')).toBeVisible();
-    expect(document.body.textContent).not.toContain('Show 2 more');
-    expect(document.body.textContent).not.toContain('a lighthouse at dusk');
 
     await tab('Process').click();
     await expect.element(page.getByText('ComfyUI')).toBeVisible();
+    expect(document.body.textContent).not.toContain('a lighthouse at dusk');
     expect(localStorage.getItem('image-detail-tab:how-made')).toBe('"process"');
   });
 
-  test('a remembered tab that is empty on this image falls back to Prompt', async () => {
+  test('a remembered tab that is empty on this image falls back to Generation data', async () => {
     localStorage.setItem('image-detail-tab:how-made', '"process"');
     render(<ImageHowMadeCard imageId={IMAGE_ID} />);
     await expect.element(page.getByText('a lighthouse at dusk')).toBeVisible();
-    await expect.element(tab('Prompt')).toHaveAttribute('aria-selected', 'true');
+    await expect.element(tab('Generation data')).toHaveAttribute('aria-selected', 'true');
   });
 
   test('renders nothing when every tab is empty', async () => {
@@ -205,7 +206,7 @@ describe('How it was made', () => {
         <ImageProcess imageId={IMAGE_ID} />
       </>
     );
-    await expect.element(tab(/Resources/)).toBeVisible();
+    await expect.element(page.getByText('Model 1')).toBeVisible();
     expect(calls.filter((path) => path === 'image.getGenerationData')).toHaveLength(1);
   });
 });
@@ -214,7 +215,7 @@ describe('How it was made, narrow and signed out', () => {
   test('at phone width the tabs stay on one row and scroll sideways', async () => {
     generationData = { ...everything, remixOfIds: [] };
     render(<ImageHowMadeCard imageId={IMAGE_ID} />, { width: 300 });
-    await expect.element(tab(/Resources/)).toBeVisible();
+    await expect.element(tab('Process')).toBeVisible();
 
     const list = page.getByRole('tablist').element() as HTMLElement;
     const tops = page
@@ -238,7 +239,7 @@ describe('How it was made, narrow and signed out', () => {
         .getByRole('tab')
         .elements()
         .map((t) => t.textContent)
-    ).toEqual(['Prompt', 'Process']);
+    ).toEqual(['Generation data', 'Process']);
 
     await tab('Process').click();
     await expect.element(page.getByText('ComfyUI')).toBeVisible();

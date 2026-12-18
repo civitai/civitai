@@ -34,7 +34,7 @@ const answer: ScriptedAnswer = (path, input) => {
 };
 const reactorReads = () => calls.filter((call) => call.path === 'reaction.getImageReactors');
 
-function Card({ likedBy, linkedTo }: { likedBy: boolean; linkedTo?: number }) {
+function Card({ linkedTo }: { linkedTo?: number }) {
   return (
     <ScriptedTrpcNetwork answer={answer} staleTime={Infinity}>
       <FeatureFlagsProvider flags={{ canViewNsfw: true } as unknown as FeatureAccess}>
@@ -42,12 +42,7 @@ function Card({ likedBy, linkedTo }: { likedBy: boolean; linkedTo?: number }) {
           <HiddenPreferencesProvider>
             <BrowserRouterProvider>
               <div style={{ width: 450 }}>
-                <ImageDiscussionCard
-                  imageId={IMAGE_ID}
-                  userId={OWNER}
-                  likedBy={likedBy}
-                  linkedTo={linkedTo}
-                />
+                <ImageDiscussionCard imageId={IMAGE_ID} userId={OWNER} linkedTo={linkedTo} />
               </div>
             </BrowserRouterProvider>
           </HiddenPreferencesProvider>
@@ -56,12 +51,9 @@ function Card({ likedBy, linkedTo }: { likedBy: boolean; linkedTo?: number }) {
     </ScriptedTrpcNetwork>
   );
 }
-const render = (props: { likedBy: boolean; linkedTo?: number }) =>
+const render = (props: { linkedTo?: number } = {}) =>
   renderWithProviders(<Card {...props} />, { user: { id: OWNER, username: 'owner' } as never });
 
-const tab = (name: string) => page.getByRole('tab', { name });
-const commentsPanel = () =>
-  document.querySelector<HTMLElement>('[role="tabpanel"][id$="-panel-comments"]');
 const header = () => page.getByRole('button', { name: /(Collapse|Expand) Discussion/ });
 
 beforeEach(() => {
@@ -69,69 +61,10 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-describe('Discussion with a Liked by tab (the owner, flag on)', () => {
-  test('opens on Comments, and reads who reacted only once Liked by is picked', async () => {
-    render({ likedBy: true });
-    await expect.element(tab('Comments')).toHaveAttribute('aria-selected', 'true');
-    expect(reactorReads()).toHaveLength(0);
-
-    await tab('Liked by').click();
-    await expect.element(page.getByText('reactor-a')).toBeVisible();
-    expect(reactorReads()).toEqual([
-      { path: 'reaction.getImageReactors', input: { id: IMAGE_ID } },
-    ]);
-  });
-
-  test('never remembers Liked by: the next page opens on Comments, with no read', async () => {
-    const first = await render({ likedBy: true });
-    await tab('Liked by').click();
-    await expect.element(page.getByText('reactor-a')).toBeVisible();
-    await first.unmount();
-    calls = [];
-
-    render({ likedBy: true });
-    await expect.element(tab('Comments')).toHaveAttribute('aria-selected', 'true');
-    expect(reactorReads()).toHaveLength(0);
-  });
-
-  test('keeps the comments mounted while Liked by is shown, so a draft survives', async () => {
-    render({ likedBy: true });
-    await expect.element(tab('Comments')).toBeVisible();
-    // The comment section itself, which holds any draft.
-    const section = commentsPanel()?.firstElementChild;
-    expect(section).toBeTruthy();
-
-    await tab('Liked by').click();
-    await expect.element(page.getByText('reactor-a')).toBeVisible();
-    expect(section!.isConnected).toBe(true);
-
-    await tab('Comments').click();
-    expect(commentsPanel()?.firstElementChild).toBe(section);
-  });
-
-  test('a comment link opens the folded card on Comments', async () => {
-    localStorage.setItem('image-detail-section:discussion', 'false');
-    const screen = await render({ likedBy: true });
-    await expect.element(header()).toHaveAttribute('aria-expanded', 'false');
-
-    await screen.rerender(<Card likedBy linkedTo={777} />);
-    await expect.element(header()).toHaveAttribute('aria-expanded', 'true');
-    await expect.element(tab('Comments')).toHaveAttribute('aria-selected', 'true');
-  });
-
-  test('a comment link while Liked by is shown brings the card back to Comments', async () => {
-    const screen = await render({ likedBy: true, linkedTo: 1 });
-    await tab('Liked by').click();
-    await expect.element(tab('Liked by')).toHaveAttribute('aria-selected', 'true');
-
-    await screen.rerender(<Card likedBy linkedTo={2} />);
-    await expect.element(tab('Comments')).toHaveAttribute('aria-selected', 'true');
-  });
-});
-
-describe("everyone else: today's Discussion card", () => {
+describe('the Discussion card', () => {
+  // Who reacted is on the reaction bar's hover card for the owner; a tab here repeated it.
   test('the comments, with no tabs and no read of who reacted', async () => {
-    render({ likedBy: false });
+    render();
     await expect.element(header()).toHaveAttribute('aria-expanded', 'true');
     // The comments rendered: the card's body, below its header, is not empty.
     await expect
@@ -144,9 +77,9 @@ describe("everyone else: today's Discussion card", () => {
 
   test('a comment link opens the folded card', async () => {
     localStorage.setItem('image-detail-section:discussion', 'false');
-    const screen = await render({ likedBy: false });
+    const screen = await render();
     await expect.element(header()).toHaveAttribute('aria-expanded', 'false');
-    await screen.rerender(<Card likedBy={false} linkedTo={777} />);
+    await screen.rerender(<Card linkedTo={777} />);
     await expect.element(header()).toHaveAttribute('aria-expanded', 'true');
   });
 });

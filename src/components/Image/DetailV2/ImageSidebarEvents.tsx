@@ -6,6 +6,7 @@ import {
   HOW_MADE_CARD_KEY,
   howMadeDefaultOpen,
   SHOW_ALL_TAGS_KEY,
+  TAGS_CARD_KEY,
 } from '~/components/Image/DetailV2/image-sidebar-storage';
 import { enqueueTrackEvent } from '~/components/TrackView/trackEventBuffer';
 import type { ImageSidebarAction, ImageSidebarCard } from '~/server/schema/track.schema';
@@ -42,7 +43,8 @@ export function ImageSidebarEventsProvider({
   children,
 }: {
   imageId: number;
-  /** "How it was made" replaces Generation data, so its fold is the one reported. */
+  /** The new sidebar: "How it was made" replaces Generation data, and the tags are a card, so
+   * their folds are the ones reported. */
   howMade?: boolean;
   children: ReactNode;
 }) {
@@ -77,7 +79,15 @@ export function ImageSidebarEventsProvider({
           })
         )
       );
-    send('tags', state(readLocalStorageValue({ key: SHOW_ALL_TAGS_KEY, defaultValue: false })));
+    send(
+      'tags',
+      state(
+        readLocalStorageValue({
+          key: howMade ? collapsibleCardStorageKey(TAGS_CARD_KEY) : SHOW_ALL_TAGS_KEY,
+          defaultValue: false,
+        })
+      )
+    );
     // Once per session, on the first image's mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

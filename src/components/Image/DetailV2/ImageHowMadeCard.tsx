@@ -1,3 +1,4 @@
+import { Divider } from '@mantine/core';
 import { IconForms } from '@tabler/icons-react';
 import { uniqBy } from 'lodash-es';
 import { CopyAllMetaButton } from '~/components/Image/DetailV2/CopyAllMetaButton';
@@ -16,7 +17,7 @@ import { useImageGenerationData } from '~/components/Image/DetailV2/useImageGene
 import { useImageProcessData } from '~/components/Image/DetailV2/useImageProcessData';
 
 /**
- * "How it was made": Process, Remixed from and Generation data in one tabbed card. Each tab is
+ * "How it was made": Generation data, Process and Remixed from in one tabbed card. Each tab is
  * hidden by the rule its old card used, and every reader of generation data here goes through the
  * same hooks, so the page still sends one generation-data request.
  */
@@ -36,22 +37,24 @@ export function ImageHowMadeCard({ imageId }: { imageId: number }) {
       storageKey={HOW_MADE_CARD_KEY}
       defaultOpen={howMadeDefaultOpen()}
       actions={meta && <CopyAllMetaButton meta={meta} card="howMade" />}
-      defaultTab="prompt"
+      defaultTab="generation-data"
       onToggle={(open) => sendSidebarEvent('howMade', open ? 'open' : 'close')}
       onTabChange={(tab) => sendSidebarEvent('howMade', 'tab', { tab })}
       tabs={[
         {
-          value: 'prompt',
-          label: 'Prompt',
-          hidden: !signInRequired && !meta,
-          content: signInRequired ? <GenerationDataSignIn /> : <ImageMeta imageId={imageId} />,
-        },
-        {
-          value: 'resources',
-          label: 'Resources',
-          count: resourceCount,
-          hidden: signInRequired || !resourceCount,
-          content: <ImageResources imageId={imageId} limit={null} />,
+          // Resources share the first tab: a tab of their own put them a click away.
+          value: 'generation-data',
+          label: 'Generation data',
+          hidden: !signInRequired && !meta && !resourceCount,
+          content: signInRequired ? (
+            <GenerationDataSignIn />
+          ) : (
+            <>
+              <ImageResources imageId={imageId} />
+              {!!resourceCount && (meta?.prompt || meta?.negativePrompt) && <Divider />}
+              <ImageMeta imageId={imageId} />
+            </>
+          ),
         },
         {
           value: 'process',
