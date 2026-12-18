@@ -28,7 +28,6 @@ describe('ShowFieldButton', () => {
     expect(scroll).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
   });
 
-  // On desktop the field is often already in view, so the scroll alone shows nothing.
   test('rings the field until its highlight animation ends, and again on a second tap', async () => {
     renderWithProviders(
       <div>
