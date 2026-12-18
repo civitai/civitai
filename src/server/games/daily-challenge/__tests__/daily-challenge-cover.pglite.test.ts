@@ -65,10 +65,10 @@ const coverGen = (gen: Partial<CoverGen> = {}): CoverGen => ({
   ...gen,
 });
 
+type DailyRow = { status?: string; visibleAt?: string; cover?: number; gen?: Partial<CoverGen> };
+
 /** A Scheduled daily public in 2 days, cover 100 (the showcase copy), collection 50. */
-async function daily(
-  row: { status?: string; visibleAt?: string; cover?: number; gen?: Partial<CoverGen> } = {}
-) {
+async function daily(row: DailyRow = {}) {
   await db.query(`INSERT INTO "Image" (id) VALUES (100) ON CONFLICT DO NOTHING`);
   await db.query(`INSERT INTO "Collection" VALUES (50, $1)`, [row.cover ?? 100]);
   await db.query(
@@ -113,11 +113,11 @@ describe('swapCover', () => {
     expect(after.metadata).toMatchObject({ pendingReview: { '9': 1 } });
   });
 
-  it.each([
+  it.each<[string, DailyRow]>([
     ['a moderator changed the cover', { cover: 150 }],
     ['the challenge is Active', { status: 'Active' }],
     ['the challenge is already public', { visibleAt: `now() - interval '1 minute'` }],
-    ['the row is no longer scanning', { gen: { status: 'fallback' as const } }],
+    ['the row is no longer scanning', { gen: { status: 'fallback' } }],
   ])('refuses when %s', async (_, row) => {
     await daily(row);
     await candidate(200);
