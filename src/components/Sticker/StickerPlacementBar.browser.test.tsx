@@ -2,7 +2,6 @@ import { NsfwLevel } from '~/server/common/enums';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type * as PlacementUtil from '~/components/Sticker/placement.util';
-import type * as StickerUtil from '~/components/Sticker/sticker.util';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
 import { StickerPlacementBar } from '~/components/Sticker/StickerPlacementBar';
@@ -123,6 +122,7 @@ vi.mock('~/components/Sticker/placement.util', async (importOriginal) => ({
       isLoading: queryState.allowanceRemaining == null,
     };
   },
+  useOwnsSticker: () => queryState.ownedStickers > 0,
   useImagePlacementSpace: () => ({
     space: {
       mode: 'open',
@@ -131,14 +131,6 @@ vi.mock('~/components/Sticker/placement.util', async (importOriginal) => ({
       freeSlots: queryState.freeSlots,
       freeSlotsRemaining: queryState.freeSlotsRemaining,
     },
-    isLoading: false,
-  }),
-}));
-vi.mock('~/components/Sticker/sticker.util', async (importOriginal) => ({
-  ...(await importOriginal<typeof StickerUtil>()),
-  useOwnedSticker: () => ({
-    sticker: Array.from({ length: queryState.ownedStickers }, (_, i) => ({ id: i })),
-    bySlug: new Map(),
     isLoading: false,
   }),
 }));
