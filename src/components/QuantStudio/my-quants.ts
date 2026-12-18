@@ -132,7 +132,7 @@ export const mayHaveCharged = (e: Error & { status?: number }) => !e.status || e
 /**
  * Starts one quant per format. Each one is its own paid workflow, so some can start and some not.
  * `unconfirmed`: a submit failed with no answer from the Studio, or a 5xx, so it may have started
- * and been charged; the caller must not offer the same submit again until the list has refetched.
+ * and been charged; that format stays held (`isSubmitHeld`) for `SUBMIT_HOLD_MS`.
  */
 export async function submitQuants(versionId: number, formats: string[]) {
   const at = Date.now();
