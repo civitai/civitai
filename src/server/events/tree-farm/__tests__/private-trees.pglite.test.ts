@@ -272,8 +272,7 @@ const ORNAMENT = 501;
 const pose = { x: 0.5, y: 0.5, scale: 0.1, rotation: 0 };
 
 // Plant, hang and join refuse once the wall clock passes ENDS_AT, so each test runs pinned inside
-// the event; without it every run after ENDS_AT (and the +14d clock-shift run from mid-December)
-// goes red.
+// the event. PGlite's now() reads the same faked Date, so SQL and JS agree on the time.
 const DURING_EVENT = new Date('2026-12-20T12:00:00Z');
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
@@ -1122,10 +1121,6 @@ describe('the end of the event with the line switched off', () => {
 // connection inside its transaction, which PGlite's one connection cannot serve: that half is in
 // tree-farm.concurrency.pg.test.ts. Here the publish fails fast on the uncached collection id.
 describe('shipping a private tree (check 5)', () => {
-  // Shipping compares a "fullAt" the database stamps with now() against the JS clock, so a pinned
-  // clock behind the database's would never see the tree as loaded. Shipping has no open check.
-  beforeEach(() => vi.useRealTimers());
-
   it('moves the post and image to the sponsor and is counted as shipped', async () => {
     const { id, imageId } = await privateTree('private_full', { ornaments: TREE_CAPACITY });
     await h.pg.exec(
