@@ -163,11 +163,17 @@ export const createStableDiffusionInput = defineHandler<
     if (!source.width || !target.width || !target.height)
       throw new Error('Hires fix needs source and upscale dimensions');
     if (!data.upscaler) throw new Error('Hires fix needs an upscaler');
+    const scale = target.width / source.width;
     const input: ImageUpscalerInputWritable = {
       engine: 'comfy',
       image,
-      model: upscalerStepModel(data.upscaler.id, ctx.airs.getOrThrow(data.upscaler.id), source),
-      scale: target.width / source.width,
+      model: upscalerStepModel(
+        data.upscaler.id,
+        ctx.airs.getOrThrow(data.upscaler.id),
+        source,
+        scale
+      ),
+      scale,
       outputFormat: hiddenFormat,
     };
     const upscaleIndex = push({

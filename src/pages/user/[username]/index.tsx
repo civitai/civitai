@@ -37,8 +37,9 @@ export const getServerSideProps = createServerSideProps({
       // check, which decide the layout's NotFound, its blocked-by-them panel and every tag of its
       // `<head>` (title, description, og:image, canonical, noindex), plus the hidden preferences
       // (the panel for a creator the viewer blocked), and leaves the creator card's
-      // `user.getCreator` to the client; the sidebar, header and sections render as a loading
-      // shell until the client has mounted (`ProfileLayout2`).
+      // `user.getCreator` to the client. The header renders in full from the profile (its cover is
+      // usually the page's largest paint); the sidebar and sections render as a loading shell until
+      // the client has mounted (`ProfileLayout2`).
       deferredSsr =
         resolveSsrPrefetchCohort({ ctx, session, features, route: '/user/[username]' }) === 'skip';
       // Prefetch under the route's own spelling, not the slugified `username`: the layout queries

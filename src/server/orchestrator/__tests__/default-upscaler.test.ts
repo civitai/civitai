@@ -130,9 +130,13 @@ describe('RelayVSR is the default image upscaler', () => {
   });
 });
 
-function parseUpscaler(workflow: string, upscalerId?: number) {
+function parseUpscaler(
+  workflow: string,
+  upscalerId?: number,
+  size = { width: 1024, height: 1024 }
+) {
   const images = workflow.startsWith('img2img')
-    ? [{ url: 'https://example.test/a.png', width: 1024, height: 1024 }]
+    ? [{ url: 'https://example.test/a.png', ...size }]
     : undefined;
   const result = generationHub.parse(
     {
@@ -157,9 +161,17 @@ describe('Hi-res Fix offers an upscaler picker', () => {
     expect(parseUpscaler('img2img')).toBeUndefined();
   });
 
-  it('puts a Bria Upscale Exact pick, which Hi-res Fix cannot run, back to RelayVSR', () => {
-    expect(parseUpscaler('txt2img:hires-fix', BRIA_VERSION)?.id).toBe(RELAYVSR_VERSION);
-    expect(parseUpscaler('img2img:upscale', BRIA_VERSION)?.id).toBe(BRIA_VERSION);
+  it('keeps an upscaler pick its limits allow, and puts one they refuse back to RelayVSR', () => {
+    expect(parseUpscaler('txt2img:hires-fix', BRIA_VERSION)?.id).toBe(BRIA_VERSION);
+    expect(parseUpscaler('img2img:hires-fix', BRIA_VERSION)?.id).toBe(BRIA_VERSION);
+    const overPixelLimit = { width: 2049, height: 2048 };
+    expect(parseUpscaler('img2img:hires-fix', BRIA_VERSION, overPixelLimit)?.id).toBe(
+      RELAYVSR_VERSION
+    );
+    const underMinSide = { width: 200, height: 200 };
+    expect(parseUpscaler('img2img:hires-fix', BRIA_VERSION, underMinSide)?.id).toBe(
+      RELAYVSR_VERSION
+    );
   });
 
   it('sends the AIR of any other pick, Remacri included', async () => {

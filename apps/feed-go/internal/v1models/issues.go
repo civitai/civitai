@@ -289,6 +289,18 @@ func ErrSortRecentlyAdded() error {
 	})
 }
 
+// ErrIDsRefused is the `v1-models-ids-db-error` fallback of an `ids` value the database refuses as
+// getModelsRaw binds it (a fraction, an integer outside int4: `mm."modelId" IN (…)`), carrying the
+// app's answer: the driver's error is not a TRPCError, so handleEndpointError's last branch writes the
+// generic 500 envelope (restErrorBody(INTERNAL_SERVER_ERROR, GENERIC_SERVER_ERROR_MESSAGE)) under
+// noStore (nodeanswer.V1ModelsIDsRefused).
+func ErrIDsRefused() error {
+	return nodeanswer.Wrap(fallback.New("v1-models-ids-db-error"), nodeanswer.Answer{
+		Kind: nodeanswer.V1ModelsIDsRefused, Status: 500,
+		Body: []byte(nodeanswer.ServerErrorBody), CacheControl: handlerErrorCacheControl,
+	})
+}
+
 // ErrUserNotFound is the `v1-models-username-miss` fallback of a username neither the replica nor the
 // primary has a user for, carrying getModelsRaw's answer: throwNotFoundError('User not found'),
 // written by handleEndpointError as `{"message":…}` with a 404 under noStore

@@ -9,6 +9,7 @@ import {
 import { TREE_ORNAMENT_SCALE } from '~/shared/constants/treefarm2026.constants';
 import { treePlacementSpace } from '~/components/Events/TreeFarm/tree-farm.utils';
 import { freeRefusalMessage, freeRefusalOutcome } from '~/components/Sticker/free-offer';
+import { useOwnedSticker } from '~/components/Sticker/sticker.util';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -352,6 +353,15 @@ export function useFreePlacementStanding(imageId?: number, enabled = true) {
   );
 
   return { standing: data, isLoading };
+}
+
+/**
+ * Whether the viewer is known to own at least one sticker — false while that is
+ * still loading. Reads the cached user-cosmetics query, so it costs no new call.
+ */
+export function useOwnsSticker() {
+  const { sticker, isLoading } = useOwnedSticker();
+  return !isLoading && sticker.length > 0;
 }
 
 export function useImagePlacementSpace(imageId?: number) {

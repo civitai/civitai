@@ -490,7 +490,7 @@ export function StickerPlacementTray({
                         setShopping(true);
                       }}
                     >
-                      Browse the sticker shop
+                      Buy stickers with Buzz
                     </Button>
                   </div>
                 </div>

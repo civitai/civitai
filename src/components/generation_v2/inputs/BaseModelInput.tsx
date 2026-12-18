@@ -66,7 +66,6 @@ export interface BaseModelInputProps {
   disabled?: boolean;
   /** Check if a surface is compatible with the current workflow */
   isCompatible?: (surfaceKey: string) => boolean;
-  /** Get the target workflow label for an incompatible surface */
   getTargetWorkflow?: (surfaceKey: string) => string;
   /** Current output type - only surfaces generating this type will be shown */
   outputType?: 'image' | 'video' | 'audio' | 'model3d';
@@ -139,7 +138,6 @@ export interface BaseModelListContentProps {
   groupedByFamily: FamilyGroup[];
   /** All items grouped by family (no outputType filter) for search */
   allGroupedByFamily: FamilyGroup[];
-  /** Get the target workflow label for an incompatible surface */
   getTargetWorkflow?: (surfaceKey: string) => string;
   onSelect: (key: string) => void;
   /** Surface key → its shown-but-disabled state (badge/tooltip per state). */

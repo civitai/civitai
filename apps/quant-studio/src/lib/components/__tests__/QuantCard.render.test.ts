@@ -27,6 +27,8 @@ const card = (state: QuantState) => {
     versionName: 'v1',
     estimatedSizeKB: null,
     blobId: null,
+    charged: null,
+    refunded: null,
   };
   return render(QuantCardHost, { props: { row, host } }).body;
 };

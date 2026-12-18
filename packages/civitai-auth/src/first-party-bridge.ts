@@ -119,6 +119,8 @@ export function buildAuthorizeRedirect(opts: {
   /** `select_account` asks the hub to let the user pick which account signs in to this app. Any other value is
    *  dropped. */
   prompt?: string | null;
+  /** Follow the hub to `f`, silently: the hub answers `login_required` unless its session is `f`. */
+  follow?: { f: number; P: string };
 }): AuthorizeRedirect {
   const hub = hubBaseUrl();
   if (!hub) throw new Error('[@civitai/auth] hub not configured (AUTH_JWT_ISSUER)');
@@ -136,9 +138,16 @@ export function buildAuthorizeRedirect(opts: {
   url.searchParams.set('state', state);
   url.searchParams.set('code_challenge', challenge);
   url.searchParams.set('code_challenge_method', 'S256');
-  if (opts.prompt === SELECT_ACCOUNT_PROMPT) url.searchParams.set('prompt', SELECT_ACCOUNT_PROMPT);
+  const picking = !opts.follow && opts.prompt === SELECT_ACCOUNT_PROMPT;
+  if (opts.follow) {
+    url.searchParams.set('prompt', 'none');
+    url.searchParams.set('account', String(opts.follow.f));
+  } else if (picking) url.searchParams.set('prompt', SELECT_ACCOUNT_PROMPT);
 
-  const payload = encodeURIComponent(JSON.stringify({ v: verifier, s: state, r: returnUrl }));
+  const stash: Stash = { v: verifier, s: state, r: returnUrl };
+  if (picking) stash.p = SELECT_ACCOUNT_PROMPT;
+  if (opts.follow) Object.assign(stash, { f: opts.follow.f, P: opts.follow.P });
+  const payload = encodeURIComponent(JSON.stringify(stash));
   const secure = opts.secure ?? isSecureCookie();
   return {
     location: url.toString(),
@@ -166,12 +175,26 @@ export function buildAuthorizeRedirect(opts: {
 export type FirstPartyCallbackResult =
   /** Success — set `token` as the session cookie and continue to `returnUrl`. `deviceId` (when the hub returns
    * one) is the SHARED family device id; set it as the spoke's civ-device so its account switcher matches the
-   * rest of the family. */
-  | { token: string; returnUrl: string; deviceId?: string; clearCookies: string[] }
+   * rest of the family. `picked`: the user chose this account for this app (the account chooser, or a code the
+   * hub minted for an account other than its own session's). `follow`: the flow was a follow (see spoke-follow.ts). */
+  | {
+      token: string;
+      returnUrl: string;
+      deviceId?: string;
+      picked?: boolean;
+      follow?: FollowStash;
+      clearCookies: string[];
+    }
   /** Failure — redirect to `/login?error=<error>` (e.g. `oauth_state`, `oauth_exchange`, or the hub's error).
    * `detail` (diagnostic only, not user-facing) sub-classifies the failure so a spoke can log WHICH cause it
    * hit — the sub-causes of `oauth_state` in particular need different fixes (see below). */
-  | { error: string; returnUrl: string; detail?: string; clearCookies: string[] };
+  | {
+      error: string;
+      returnUrl: string;
+      detail?: string;
+      follow?: FollowStash;
+      clearCookies: string[];
+    };
 
 /**
  * Complete first-party login: verify `state` against this flow's bridge cookie, then exchange the code for a civ-token
@@ -232,9 +255,13 @@ export async function completeFirstPartyCallback(opts: {
   // A stash under this state's name but holding another state is no stash for this flow.
   if (stash && stash.s !== state) stash = undefined;
   const returnUrl = safePath(stash?.r);
+  const follow =
+    stash && typeof stash.f === 'number' && typeof stash.P === 'string'
+      ? { f: stash.f, P: stash.P }
+      : undefined;
 
   // Deny / error from the hub → surface the reason.
-  if (opts.query.error) return { error: opts.query.error, returnUrl, clearCookies };
+  if (opts.query.error) return { error: opts.query.error, returnUrl, follow, clearCookies };
 
   // The single 'oauth_state' code hid three DISTINCT failures that each need a different fix, so `detail`
   // splits them:
@@ -242,7 +269,8 @@ export async function completeFirstPartyCallback(opts: {
   //   no_cookie      — no bridge cookie came back at all: not delivered, expired, or already consumed by an
   //                    earlier callback for this flow (a duplicate or back-button callback)
   //   state_mismatch — another flow's bridge cookie came back, but none holds this state
-  if (!code || !state) return { error: 'oauth_state', returnUrl, detail: 'no_code', clearCookies };
+  if (!code || !state)
+    return { error: 'oauth_state', returnUrl, detail: 'no_code', follow, clearCookies };
   if (!stash?.v) {
     const detail = stashCookieSeen ? 'state_mismatch' : 'no_cookie';
     return { error: 'oauth_state', returnUrl, detail, clearCookies };
@@ -262,19 +290,28 @@ export async function completeFirstPartyCallback(opts: {
       body: JSON.stringify({ code, code_verifier: stash.v, client_id: firstPartyClientId(origin) }),
     });
     if (res.ok) {
-      const data = (await res.json()) as { token?: string; deviceId?: string };
+      const data = (await res.json()) as { token?: string; deviceId?: string; picked?: boolean };
       if (data.token)
-        return { token: data.token, returnUrl, deviceId: data.deviceId, clearCookies };
+        return {
+          token: data.token,
+          returnUrl,
+          deviceId: data.deviceId,
+          ...((stash.p === SELECT_ACCOUNT_PROMPT || data.picked === true) && { picked: true }),
+          follow,
+          clearCookies,
+        };
     }
     // hub reachable but rejected the code
-    return { error: 'oauth_exchange', returnUrl, detail: 'declined', clearCookies };
+    return { error: 'oauth_exchange', returnUrl, detail: 'declined', follow, clearCookies };
   } catch {
     // hub unreachable / fetch threw
-    return { error: 'oauth_exchange', returnUrl, detail: 'network', clearCookies };
+    return { error: 'oauth_exchange', returnUrl, detail: 'network', follow, clearCookies };
   }
 }
 
-type Stash = { v?: string; s?: string; r?: string };
+type FollowStash = { f: number; P: string };
+/** `p`: the prompt the flow asked for. `f`, `P`: a follow's target account and pointer value. */
+type Stash = { v?: string; s?: string; r?: string; p?: string; f?: number; P?: string };
 
 function parseStash(raw: string | undefined): Stash | undefined {
   if (!raw) return undefined;

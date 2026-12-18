@@ -185,6 +185,8 @@ export const routes: ApiRoutes = {
   'text-scan/csam-hold/refer': () => import('~/server/api-routes/mod/text-scan/csam-hold/refer'),
   'text-scan/csam-hold/resolve': () =>
     import('~/server/api-routes/mod/text-scan/csam-hold/resolve'),
+  'text-scan/csam-hold/reverse': () =>
+    import('~/server/api-routes/mod/text-scan/csam-hold/reverse'),
   'text-scan/csam-hold/set-report-choice': () =>
     import('~/server/api-routes/mod/text-scan/csam-hold/set-report-choice'),
   'text-scan/model-rules-hold/resolve': () =>

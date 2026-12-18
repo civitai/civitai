@@ -295,7 +295,6 @@ export async function applyWorkflowWithCheck({
   const isEnhancement = config?.enhancement === true;
   const isModel3d = config?.category === 'model3d';
 
-  // Enhancement and standalone workflows: apply directly (no base model choice needed)
   if (isEnhancement || isStandalone || isModel3d) {
     // Upscale always appends images to build a batch
     if (workflowId === 'img2img:upscale') {
@@ -351,7 +350,6 @@ export async function applyWorkflowWithCheck({
     return;
   }
 
-  // Incompatible base model: the surface picker modal
   const pendingChange = {
     ...buildWorkflowPendingChange({
       workflowId,

@@ -52,7 +52,7 @@ describe('owner-exempt block reasons come from OWNER_MEDIA_EXEMPT_BLOCKS at ever
   });
 
   it('🔴 the scan keep-row rule and scan-error ingestion exclude every exempt reason', () => {
-    for (const sql of [scanKeepsRowSql(), ingestionAfterScanErrorSql()]) {
+    for (const sql of [scanKeepsRowSql(), ingestionAfterScanErrorSql({ permanent: false })]) {
       expect(sql.values).toEqual(expect.arrayContaining([...exempt]));
     }
   });

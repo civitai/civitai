@@ -14,6 +14,7 @@ import { ModerationNav } from '~/components/Moderation/ModerationNav';
 import { NotificationBell } from '~/components/Notifications/NotificationBell';
 import { ResourceLoadDrain } from '~/components/ResourceLoad/resource-load.utils';
 import { UploadTracker } from '~/components/Resource/UploadTracker';
+import { QuantFinishedToasts, QuantTracker } from '~/components/QuantStudio/QuantTracker';
 import { SupportButton } from '~/components/SupportButton/SupportButton';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -142,6 +143,12 @@ export function AppHeader({ renderSearchComponent = defaultRenderSearchComponent
             {currentUser && (
               <>
                 <UploadTracker />
+                {features.quantStudio && (
+                  <>
+                    <QuantTracker />
+                    <QuantFinishedToasts />
+                  </>
+                )}
                 {showLinkButton && <CivitaiLinkPopover />}
               </>
             )}
@@ -206,6 +213,7 @@ export function AppHeader({ renderSearchComponent = defaultRenderSearchComponent
               </LegacyActionIcon>
             )}
             {currentUser && showLinkButton && <CivitaiLinkPopover />}
+            {currentUser && features.quantStudio && <QuantTracker />}
             {currentUser && <NotificationBell />}
             {currentUser && showChat && <ChatButton />}
             {/*{currentUser?.isModerator && <ModerationNav />}*/}

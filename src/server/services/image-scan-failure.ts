@@ -16,7 +16,11 @@
  */
 
 import { Prisma } from '@prisma/client';
-import { ImageScanFailureClass, imageScanRetryLimit } from '@civitai/shared/rating-review';
+import {
+  IMAGE_RESCAN_RETRY_LIMIT,
+  ImageScanFailureClass,
+  imageScanRetryLimit,
+} from '@civitai/shared/rating-review';
 import { env } from '~/env/server';
 
 // Retry ceilings by class. The cron ALWAYS increments `scanJobs.retryCount` on every
@@ -33,6 +37,12 @@ export {
   IMAGE_SCAN_UNKNOWN_RETRY_LIMIT,
   isStalledScanSpent,
 } from '@civitai/shared/rating-review';
+
+/** Out of rescan retries, over `Image` aliased `alias`. */
+export const rescanRetriesSpentSql = (alias: 'i' | 'Image') =>
+  Prisma.sql`COALESCE((${Prisma.raw(
+    `"${alias}"`
+  )}."scanJobs"->>'retryCount')::int, 0) >= ${IMAGE_RESCAN_RETRY_LIMIT}`;
 
 /**
  * A Rescan whose scan was sent and has not come back (`scanJobs.rescanSent`, set by a successful

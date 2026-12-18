@@ -21,6 +21,7 @@ import {
 } from '~/components/ImageGeneration/utils/generationImage.select';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { Meta } from '~/components/Meta/Meta';
+import { usePrefetchGeneratorQueue } from '~/components/ImageGeneration/utils/generationRequestHooks';
 import { useRefreshResidencyOnOpen } from '~/components/ResourceLoad/ResourceResidency';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useHasClientHistory } from '~/store/ClientHistoryStore';
@@ -65,6 +66,12 @@ function GenerateLayout({ children }: { children: ReactElement }) {
   const fullScreen = useGenerationPanelFullScreen();
   const mobileGenerator = useMobileGenerator();
   const muted = !!currentUser?.muted;
+
+  // Warm the panel chunk and the queue's first page before the viewport measurement lets them mount.
+  usePrefetchGeneratorQueue({ enabled: !muted });
+  useEffect(() => {
+    if (!muted) void import('~/components/ImageGeneration/GenerationTabs');
+  }, [muted]);
 
   // Leaving /generate keeps the generator open in the sidebar.
   useEffect(() => {

@@ -286,6 +286,11 @@ type PostModActivity = {
   activity: 'takedown' | 'clearTakedown' | 'republish';
 };
 
+type TextScanHoldModActivity = {
+  entityType: 'textScanHold';
+  activity: 'reverseCsamHold';
+};
+
 type PostTextModActivity = {
   entityType: 'postText';
   activity: 'refuse' | 'restore' | 'csamHold';
@@ -338,6 +343,7 @@ type ModActivity = {
   | SearchQueryRuleModActivity
   | PostModActivity
   | PostTextModActivity
+  | TextScanHoldModActivity
   | CommentV3ModActivity
 );
 

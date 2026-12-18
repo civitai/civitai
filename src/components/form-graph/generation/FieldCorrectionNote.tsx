@@ -42,6 +42,8 @@ const MESSAGES: Record<string, (detail: Record<string, unknown>) => string> = {
   out_of_range: (d) => `Adjusted to ${fmt(d.to)}, the closest value this model allows.`,
   duration_range: (d) => `Adjusted to ${fmt(d.to)}s, the closest length this model allows.`,
   quantity_out_of_range: (d) => `Adjusted to ${fmt(d.to)} — the most you can queue here.`,
+  upscaler_limits: () =>
+    "That upscaler can't take this image at this size, so the default is used.",
   seed_unreproducible: () =>
     'Seed cleared: it was outside the range this generator can reproduce, so a random one is used.',
 };
