@@ -72,7 +72,9 @@ Every OAuth app token carries `user:read:self`, so an `auth: "oauth"` manifest
 must declare that scope. Manifest validation refuses one that does not. A
 manifest approved before that rule still loads: the mint falls back to the JWT
 (`manifestCanMintOauthToken`), which OAuth-only APIs such as the orchestrator
-reject with 401. Its next manifest edit is refused until it declares the scope.
+reject with 401. Every later submission, web manifest edit or direct repo push
+(a source-only push included, since the push webhook re-validates the whole
+manifest) is refused until the manifest declares the scope.
 Make that change by submitting a new version (`civitai app submit`): the
 submit path checks scopes against the new manifest. The web manifest editor and
 a direct repo push check against the app's stored OAuth client, whose ceiling
