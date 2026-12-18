@@ -1,3 +1,4 @@
+import { collectionItemAddedByIdForViewer } from '~/server/utils/collection-item-adder';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
@@ -3467,6 +3468,11 @@ export const getUserCollectionItemsByItem = async ({
 
       return {
         ...collectionItem,
+        addedById: collectionItemAddedByIdForViewer({
+          addedById: collectionItem.addedById,
+          permissions: permission,
+          viewerId: userId,
+        }),
         canRemoveItem:
           collectionItem.addedById === userId || ownsEntity || permission.manage || !!isModerator,
       };
