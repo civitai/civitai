@@ -49,6 +49,80 @@ describe('downloadGeneratorImages', () => {
     expect(JSON.stringify(options)).not.toContain('SECRET');
     expect(options.context.host).toBe('orchestrator.example.com');
   });
+
+  describe('a song', () => {
+    const song = (file: string, type: 'audio' | 'video') =>
+      ({
+        url: `https://orchestrator.example.com/signed/${file}?sig=SECRET`,
+        type,
+        label: 'a song',
+        generationWorkflowId: 'wf-1',
+        mediaType: 'audio',
+        audioMetadata: { title: 'A song' },
+        generatedOutput: { workflowId: 'wf-1', blobId: 'blob-1' },
+      } as never);
+    const serve = (mime: string) =>
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(new Blob(['a'], { type: mime })))
+      );
+
+    // An audio file named .jpg and typed image/jpeg was loaded as an image and failed.
+    it('keeps its audio name and type, and stays a song', async () => {
+      serve('audio/mpeg');
+      const { files } = await downloadGeneratorImages([song('abc.mp3', 'audio')]);
+
+      expect(files[0].file.name).toBe('abc.mp3');
+      expect(files[0].file.type).toBe('audio/mpeg');
+      expect(files[0]).toMatchObject({
+        mediaType: 'audio',
+        audioMetadata: { title: 'A song' },
+        generatedOutput: { workflowId: 'wf-1', blobId: 'blob-1' },
+        generationWorkflowId: 'wf-1',
+      });
+    });
+
+    it('with a cover is a video file posted as a song', async () => {
+      serve('video/mp4');
+      const { files } = await downloadGeneratorImages([song('abc.mp4', 'video')]);
+
+      expect(files[0].file.name).toBe('abc.mp4');
+      expect(files[0].file.type).toBe('video/mp4');
+      expect(files[0].mediaType).toBe('audio');
+    });
+
+    it('served with a mime the uploader does not know is typed by its extension', async () => {
+      serve('audio/x-wav');
+      const { files } = await downloadGeneratorImages([song('abc.wav', 'audio')]);
+
+      expect(files[0].file.type).toBe('audio/vnd.wave');
+    });
+
+    it('in a batch of two, both stay songs', async () => {
+      serve('audio/mpeg');
+      const { files } = await downloadGeneratorImages([
+        song('one.mp3', 'audio'),
+        song('two.mp3', 'audio'),
+      ]);
+
+      expect(files.map((f) => [f.file.name, f.file.type, f.mediaType])).toEqual([
+        ['one.mp3', 'audio/mpeg', 'audio'],
+        ['two.mp3', 'audio/mpeg', 'audio'],
+      ]);
+    });
+  });
+
+  it('still names an image as a jpg import', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Blob(['i'], { type: 'image/png' })))
+    );
+    const { files } = await downloadGeneratorImages([asset('pic', 'image')]);
+
+    expect(files[0].file.name).toMatch(/^generator_import_\d+_0\.jpg$/);
+    expect(files[0].file.type).toBe('image/png');
+    expect(files[0].mediaType).toBeUndefined();
+  });
 });
 
 describe('notifyGeneratorImportFailures', () => {
