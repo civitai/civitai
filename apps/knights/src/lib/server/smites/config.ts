@@ -2,8 +2,7 @@
 export const BASE_SMITE_SIZE = 10;
 /**
  * Correct verdicts, cast after the smite, that work off a skill-check smite. The original game used 100 (10x the base), which
- * at a 30-image Watch made a lost heart last days. 25 let a heavy voter clear a smite within minutes, so three never stood
- * together and the career reset never came.
+ * at a 30-image Watch made a lost heart last days.
  */
 const SKILL_CHECK_SMITE_SIZE = 75;
 

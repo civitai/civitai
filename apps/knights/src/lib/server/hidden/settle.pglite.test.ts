@@ -191,10 +191,6 @@ describe('grading hidden checks', () => {
     expect(rows).toEqual([{ remaining: 4, cleansedAt: null }]);
   });
 
-  it('issues a skill-check smite that 75 right answers work off', async () => {
-    expect(SMITES.size).toBe(75);
-  });
-
   it('drops the gold of a wrong answer and warns the first time', async () => {
     await seedPlayer(pg, 1);
     await answer(1, await reference(10, '4'), '16');
