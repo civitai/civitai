@@ -400,9 +400,11 @@ export const workflowConfigs: WorkflowConfigs = {
       ECO.Flux3Video,
       ECO.MuseVideo,
     ],
-    // Grok runs referenceToVideo only on v1.5, Flux 3 Video only on v3.1.
+    // Grok runs referenceToVideo only on v1.5, Flux 3 Video only on v3.1; Kling V4.5 Preview has
+    // no reference-to-video.
     excludeModelVersionIds: [
       viduVersionIds.q3,
+      klingVersionIds.v4_5_preview,
       grokVersionIds['v1.0'],
       grokVersionIds['v2.0'],
       flux3VideoVersionIds['v3.0'],
@@ -475,6 +477,7 @@ export const workflowConfigs: WorkflowConfigs = {
       klingVersionIds.v2,
       klingVersionIds.v2_5_turbo,
       klingVersionIds.v3,
+      klingVersionIds.v4_5_preview,
     ],
   },
 

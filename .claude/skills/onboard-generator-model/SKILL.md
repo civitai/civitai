@@ -70,10 +70,13 @@ Show the user the case, the kind, the phases and where the run will stop, for de
    1. `official-model-admin create-version --kind <kind>`, using the kind from Phase 0.
    2. **Hosted weights only:** get the files onto the version. If the weights are on Hugging Face, ask the user to queue the repo at `/moderator/huggingface-import`, then attach each transferred file with `official-model-admin attach-import` — see "From Hugging Face" in that skill's step 4; you choose the file type, so read the filenames rather than guessing. Otherwise give the user the upload link `create-version` prints and **stop until they say the upload is done**. Either way, then run `official-model-admin files --version <id>` until it reports READY. If it reports NOT READY, pass its reason on to the user.
    3. `generation-coverage add`, labelled with the base model name. Required for the version you set as the ecosystem default unless it is `ExternalGeneration` (see "A generator default must not depend on its model's licence" in `add-generation-support`).
-   4. **Partner disclosure.** If a partner, not Civitai, runs the model, ask the user to choose
-      **Mark partner service** on the version's moderator menu, and **Mark partner trains** too if that
-      partner may use prompts and results to improve its models. The generator shows the icons from those bits. A 3D
-      ecosystem has no version to mark: add its key to `PARTNER_SERVICE_ECOSYSTEMS`
+   4. **Partner disclosure.** If a partner, not Civitai, runs the model, mark it yourself:
+      `official-model-admin partner --version <id> --writable`, adding `--trains` when that partner
+      may use prompts and results to improve its models. The engine's orchestrator input (or a base
+      class it inherits) says whether a partner runs it, and the line's earlier versions show which
+      bits they carry. Whether a partner trains is a fact about its terms, so ask the user rather
+      than inferring it. A 3D ecosystem has no version to mark: add its key to
+      `PARTNER_SERVICE_ECOSYSTEMS`
       (`src/shared/constants/partner-ecosystems.constants.ts`).
 
 4. **Gate, before the deploy.** `generation-gate-rules add`:
@@ -88,11 +91,14 @@ Show the user the case, the kind, the phases and where the run will stop, for de
    through the orchestrator, so it needs no deploy. `covers.mjs` reads `ORCHESTRATOR_*` from the root
    `.env` and saves to `~/Downloads/launch-covers/<Version name> (<versionId>)/<name>-<n>.<ext>`.
    - **Aspect ratio: 1:1 whenever the model offers it; otherwise portrait, and landscape only when
-     there is no portrait option.** Use the largest size the version supports at that ratio.
+     there is no portrait option.** Target 1080p; when the version doesn't offer it, take the
+     closest size it does offer.
    - Write a spec with one entry per version per prompt (`main` and `alt`, `quantity: 2` each). Build
      each `input` the way the new handler does (same engine, model, variant fields); prompts should
      show what the model is good at, and a model known for text rendering gets its own name in the
-     image. Video versions take `"stepType": "videoGen"`.
+     image. Video versions take `"stepType": "videoGen"`, and most video inputs have no `quantity`:
+     write two entries per prompt, each with its own `seed` (identical inputs can return the same
+     file), or reword the second when the engine takes no seed.
    - Run `covers.mjs whatif <spec>` and tell the user the Buzz total, then `covers.mjs submit <spec>`.
    - Look at the results (text spelled right, nothing broken) before handing them over; regenerate a
      bad one rather than passing it on.
@@ -115,4 +121,4 @@ community finetunes can cite them.
 - **Ask before every `--writable` call.** Each one writes to production.
 - **Never continue past a deploy stop on the assumption that the deploy has probably landed.** Check.
 - **Never publish.**
-- **End the run by listing every production write it made:** models and versions created, descriptions written, coverage rows, gate-rule changes, and the Buzz spent on covers.
+- **End the run by listing every production write it made:** models and versions created, descriptions written, coverage rows, partner-disclosure flags, gate-rule changes, and the Buzz spent on covers.

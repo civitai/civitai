@@ -40,6 +40,7 @@ const EXTERNAL_ENGINES = [
 
 const { flags, writable, fail, required, requiredInt, oneOf, dryRun, dispatch } = createCli([
   'writable',
+  'trains',
   'no-download',
   'optional',
   'storage-registration-follows',
@@ -355,6 +356,27 @@ This version needs its model files before it can generate. Give the user this li
   node .claude/skills/official-model-admin/model.mjs files --version ${id}`);
 }
 
+// ModelVersionFlag.PartnerService / PartnerTrains in packages/civitai-shared/src/model-version-flags.constants.ts
+const PARTNER_SERVICE = 32;
+const PARTNER_TRAINS = 64;
+
+function readPartnerFlags(id) {
+  const { rows } = queryDb(`SELECT flags FROM "ModelVersion" WHERE id = ${id}`);
+  if (!rows.length) fail(`No model version ${id}.`);
+  const flags = Number(rows[0].flags);
+  return { partnerService: !!(flags & PARTNER_SERVICE), partnerTrains: !!(flags & PARTNER_TRAINS) };
+}
+
+async function partner() {
+  const id = requiredInt('version');
+  const payload = { id, partnerService: true, partnerTrains: !!flags.trains };
+  console.log(`Version ${id} now:`, readPartnerFlags(id));
+  if (!writable) return dryRun('generation.setPartnerDisclosure', payload);
+
+  const { partnerService, partnerTrains } = await trpcCall('generation.setPartnerDisclosure', payload);
+  console.log(`Set. Version ${id}:`, { partnerService, partnerTrains });
+}
+
 async function files() {
   const id = requiredInt('version');
   const version = await trpcCall('modelVersion.getById', { id, withFiles: true }, 'GET');
@@ -522,6 +544,7 @@ const HELP = `Usage: node .claude/skills/official-model-admin/model.mjs <command
   evidence            [--ecosystem <key>] [--base-model <name>]      API-only or hosted weights?
   create-version      --model-id <id> --name <n> --base-model <name> --kind <api-only|hosted-weights>
                       [--no-download] [--writable]
+  partner             --version <id> [--trains] [--writable]         mark it a partner service (and partner trains)
   files               --version <id>                                 are the uploaded files ready?
   hf-imports          [--repo <owner/name>] [--group <name>]         Hugging Face transfers and their state
   attach-import       --import <id> --version <id> --type <type> [--fp <precision>] [--optional] [--writable]
@@ -543,6 +566,7 @@ dispatch(
     transfer,
     evidence,
     'create-version': createVersion,
+    partner,
     files,
     'hf-imports': hfImports,
     'attach-import': attachImport,
