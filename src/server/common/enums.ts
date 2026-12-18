@@ -52,7 +52,7 @@ export enum ImageSort {
   RecentlyAdded = 'Recently Added',
 }
 
-/** /music's own sorts, beside the image feed's. Ranked by the songs index, not the image feed. */
+/** Sorts only the songs index can rank. Never send one to the image feed. */
 export enum MusicSort {
   MostPlayed = 'Most Played',
 }

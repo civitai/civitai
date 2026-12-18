@@ -71,7 +71,6 @@ describe('useImageFilters — the sort the query actually runs on', () => {
     expect(renderHook(() => useImageFilters('images')).sort).toBe(ImageSort.MostReactions);
   });
 
-  // /music lists Most Played from the songs index; the image feed has no play order to ask for.
   it('asks the image feed for Most Reactions while /music is sorted by Most Played', () => {
     state.storeFilters = { sort: MusicSort.MostPlayed, period: 'Week' };
     const filters = renderHook(() => useImageFilters('music'));
