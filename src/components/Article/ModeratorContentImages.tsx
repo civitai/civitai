@@ -29,6 +29,7 @@ export type ModeratorContentImage = {
 };
 
 const SCANNED = 'Scanned';
+const PAGE_SIZE = 50;
 
 const INGESTION_LABELS: Record<string, string> = {
   NotFound: 'Not found',
@@ -62,9 +63,11 @@ export function ModeratorContentImages({
   const needsLook = images?.filter((image) => image.ingestion !== SCANNED) ?? [];
   const [opened, setOpened] = useState(needsLook.length > 0);
   const [showAll, setShowAll] = useState(false);
+  const [shown, setShown] = useState(PAGE_SIZE);
   if (!isModerator || !images?.length) return null;
 
   const rows = showAll || !needsLook.length ? images : needsLook;
+  const hidden = rows.length - shown;
   return (
     <Paper withBorder p="sm" radius="md" data-testid="mod-content-images">
       <Stack gap="xs">
@@ -87,7 +90,7 @@ export function ModeratorContentImages({
           <>
             {/* Bounded so the header stays in reach on an article with hundreds of images. */}
             <Stack gap="xs" className="max-h-[60vh] overflow-y-auto">
-              {rows.map((image) => (
+              {rows.slice(0, shown).map((image) => (
                 <Group key={image.id} gap="sm" wrap="nowrap">
                   <div className="relative size-12 shrink-0 overflow-hidden rounded bg-gray-1 dark:bg-gray-8">
                     {image.url === null ? (
@@ -107,6 +110,17 @@ export function ModeratorContentImages({
                   </Text>
                 </Group>
               ))}
+              {hidden > 0 && (
+                <Anchor
+                  component="button"
+                  type="button"
+                  size="xs"
+                  className="self-start"
+                  onClick={() => setShown((n) => n + PAGE_SIZE)}
+                >
+                  Show {Math.min(hidden, PAGE_SIZE)} more ({hidden} not shown)
+                </Anchor>
+              )}
             </Stack>
             {needsLook.length > 0 && needsLook.length < images.length && (
               <Anchor

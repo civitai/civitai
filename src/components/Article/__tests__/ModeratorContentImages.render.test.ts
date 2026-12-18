@@ -67,6 +67,24 @@ describe('ModeratorContentImages', () => {
     expect(el.querySelector('a[href="/images/33"]')).not.toBeNull();
   });
 
+  it('lists a long set 50 at a time', () => {
+    const many = Array.from({ length: 120 }, (_, i) => ({
+      id: 1000 + i,
+      url: 'u',
+      ingestion: 'Scanned',
+    }));
+    const el = render({ images: many, isModerator: true });
+    click(header(el));
+    const rows = () => el.querySelectorAll('a[href^="/images/"]').length;
+    expect(rows()).toBe(50);
+
+    click(button(el, 'Show 50 more (70 not shown)'));
+    expect(rows()).toBe(100);
+    click(button(el, 'Show 20 more (20 not shown)'));
+    expect(rows()).toBe(120);
+    expect(button(el, 'Show ')).toBeUndefined();
+  });
+
   it('draws a thumbnail for a normal image and none for an image sent without a url', () => {
     const el = render({ images, isModerator: true });
     click(button(el, 'Show all'));
