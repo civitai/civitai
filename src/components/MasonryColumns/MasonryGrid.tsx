@@ -132,14 +132,10 @@ export function MasonryGrid<TData>({
 }
 
 /**
- * Counts the times the list was replaced rather than extended, for the cards' keys.
- *
- * When a search's filter, sort or query changes, the old hits stay on screen until the new ones
- * arrive. A card whose id is in both sets would keep its node and move to its new cell, and the
- * browser scores that move as a layout shift: it lands after the response, outside the 500ms input
- * exemption. A new generation gives every card a new key, so the new results paint as new nodes,
- * which are not shifts. Loading the next page only appends, keeps the generation, and leaves the
- * cards on screen untouched.
+ * Counts replacements (not appends) of the list, for the cards' keys. A card whose id is in both
+ * the old and new results would keep its node and move cell, which the browser scores as a layout
+ * shift; a new generation remounts every card instead. Appending a page keeps the generation. A
+ * removal counts as a replacement too: keeping the nodes would move the remaining cards the same way.
  */
 function useReplacementGeneration(ids: (string | number)[] | undefined) {
   const [state, setState] = useState({ ids, generation: 0 });

@@ -257,11 +257,23 @@ export class WorkflowData {
   get outputCount() {
     return this.shownOutput.length;
   }
+  /**
+   * How many outputs the user should end up with: the shown outputs once the orchestrator has
+   * listed any, else the quantity the request asked for. Under-counts when only some of several
+   * shown steps have listed their outputs yet.
+   */
+  get expectedOutputCount(): number {
+    return this.outputCount || ((this.params.quantity as number | undefined) ?? 1);
+  }
   get completedCount() {
     return this.#shownSteps.reduce((n, s) => n + s.completedCount, 0);
   }
   get processingCount() {
-    return this.#shownSteps.reduce((n, s) => n + s.processingCount, 0);
+    return this.awaitingOutputs.length;
+  }
+  /** Shown outputs still waiting on a result. See `StepData.awaitingOutputs`. */
+  get awaitingOutputs(): Array<ImageBlob | VideoBlob | AudioBlob | Model3DBlob> {
+    return this.#shownSteps.flatMap((s) => s.awaitingOutputs);
   }
   get blockedCount() {
     return this.#shownSteps.reduce((n, s) => n + s.blockedCount, 0);
@@ -396,8 +408,15 @@ export class StepData {
   }
   /** Count of outputs still waiting on a result (step hasn't terminated, blob not yet available, not blocked). */
   get processingCount(): number {
-    if (this.status && orchestratorCompletedStatuses.includes(this.status)) return 0;
-    return this.output.filter((x) => !x.available && !x.blockedReason).length;
+    return this.awaitingOutputs.length;
+  }
+  /**
+   * Outputs the orchestrator has listed that are still waiting on a result: the step hasn't
+   * terminated, the blob isn't available yet, and it isn't blocked.
+   */
+  get awaitingOutputs(): Array<ImageBlob | VideoBlob | AudioBlob | Model3DBlob> {
+    if (this.status && orchestratorCompletedStatuses.includes(this.status)) return [];
+    return this.output.filter((x) => !x.available && !x.blockedReason);
   }
   /** Count of outputs with a blockedReason. */
   get blockedCount(): number {
