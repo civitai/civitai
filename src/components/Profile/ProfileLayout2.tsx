@@ -193,9 +193,8 @@ export function ProfileLayout2({
         loading={isInitialLoading}
         notFound={!user || !user.username}
         left={
-          // The shell keeps the sidebar's column, with a skeleton in it: inserting the column
-          // once the client has mounted moved and narrowed the whole main area (a layout shift
-          // on every desktop load of the shell).
+          // The shell keeps the sidebar's column (skeleton inside) so the main area's position and
+          // width match the full page.
           blockedByThem ? null : (
             <div
               data-profile-sidebar

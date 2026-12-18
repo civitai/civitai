@@ -7,8 +7,6 @@
  * the sidebar's extras) fails unanswered, which leaves the page's frame as it is.
  *
  * The claim: the main area does not move or change width between the shell and the full page.
- * The shell used to leave the sidebar's 320px column out and insert it on mount, which shifted and
- * narrowed the whole main scroll area on every desktop load.
  */
 import { renderToString } from 'react-dom/server';
 import { hydrateRoot, type Root } from 'react-dom/client';
