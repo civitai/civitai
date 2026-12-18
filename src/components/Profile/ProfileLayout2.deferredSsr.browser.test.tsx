@@ -16,9 +16,9 @@ import type * as TrpcModule from '~/utils/trpc';
  * `/user/[username]` under `ssrSignedInSkipPrefetchUser`'s `skip` arm (`deferredSsr`), across a
  * real `renderToString` → `hydrateRoot` of the real `ProfileLayout2` (as `UserProfileLayout` hands
  * it the page). Its data hooks are fixed, its sidebar and navigation are probes, the header is real
- * down to its cover's `<img>` (only its announcements and image menu are stubbed), `Meta` records
- * what the page hands its `<head>`, and `AppLayout` is reduced to its loading / NotFound / slots
- * decision.
+ * down to its cover's `<img>` (under the real feature-flag and hidden-preferences providers), `Meta`
+ * records what the page hands its `<head>`, and `AppLayout` is reduced to its loading / NotFound /
+ * slots decision.
  *
  * - The server HTML keeps the navigation and the header with its cover (usually the page's largest
  *   paint), byte for byte as the full page renders it, and puts a loader in place of the sidebar
@@ -62,7 +62,7 @@ const m = vi.hoisted(() => ({
   user: null as unknown,
   shareable: undefined as boolean | undefined,
   // ONE router object, as Next's is.
-  router: { query: {} as Record<string, string> },
+  router: { pathname: '/user/[username]', query: {} as Record<string, string> },
   meta: [] as Record<string, unknown>[],
   features: {} as Record<string, boolean>,
 }));
@@ -126,24 +126,6 @@ vi.mock('~/components/PageLoader/PageLoader', () => ({
 vi.mock('~/components/Profile/ProfileSidebar', () => ({
   ProfileSidebar: () => <div data-testid="profile-sidebar" />,
 }));
-vi.mock('~/providers/FeatureFlagsProvider', async (o) => ({
-  ...(await o<object>()),
-  useFeatureFlags: () => m.features,
-  useOptionalFeatureFlags: () => m.features,
-}));
-// The cover passes the viewer's hidden preferences (prefetched in both arms); none hide it here.
-vi.mock('~/components/HiddenPreferences/useApplyHiddenPreferences', () => ({
-  useApplyHiddenPreferences: ({ data }: { data?: unknown[] }) => ({ items: data ?? [] }),
-}));
-vi.mock('~/components/Announcements/CreatorAnnouncementsCarousel', () => ({
-  CreatorAnnouncementsCarousel: () => null,
-}));
-vi.mock('~/components/Announcements/CreatorAnnouncementsEntry', () => ({
-  CreatorAnnouncementsEntry: () => null,
-}));
-vi.mock('~/components/Image/ContextMenu/ImageContextMenu', () => ({
-  ImageContextMenu: () => null,
-}));
 vi.mock('~/components/Profile/ProfileNavigation', () => ({
   ProfileNavigation: () => <div data-testid="profile-navigation" />,
   SubnavProfileNavigation: () => <div data-testid="profile-navigation" />,
@@ -164,6 +146,11 @@ vi.mock('~/components/LoginRedirect/LoginRedirect', async (o) => ({
 
 const { UserProfileLayout } = await import('~/components/Profile/ProfileLayout2');
 const { ContainerProvider } = await import('~/components/ContainerProvider/ContainerProvider');
+const { FixedFeatureFlagsProvider } = await import('~/providers/FeatureFlagsContext');
+const { BrowserSettingsProvider } = await import('~/providers/BrowserSettingsProvider');
+const { HiddenPreferencesProvider } = await import(
+  '~/components/HiddenPreferences/HiddenPreferencesProvider'
+);
 
 const HYDRATION_RE =
   /(Hydration failed|An error occurred during hydration|The server HTML was replaced|Expected server HTML|did not match|Text content does not match)/i;
@@ -218,12 +205,21 @@ function Tree({ client, deferredSsr }: { client: QueryClient; deferredSsr: boole
     <SignedOutSessionProvider>
       <QueryClientProvider client={client}>
         <MantineProvider theme={{ colors: { accent: DEFAULT_THEME.colors.orange } }}>
-          {/* The app's own container, which the header measures for its phone layout. */}
-          <div style={{ width: 1280 }}>
-            <ContainerProvider containerName="main">
-              {UserProfileLayout(<ProfileOverview {...(deferredSsr ? { deferredSsr } : {})} />)}
-            </ContainerProvider>
-          </div>
+          <FixedFeatureFlagsProvider flags={m.features}>
+            {/* The cover passes the viewer's hidden preferences; none are set here. */}
+            <BrowserSettingsProvider>
+              <HiddenPreferencesProvider>
+                {/* The app's own container, which the header measures for its phone layout. */}
+                <div style={{ width: 1280 }}>
+                  <ContainerProvider containerName="main">
+                    {UserProfileLayout(
+                      <ProfileOverview {...(deferredSsr ? { deferredSsr } : {})} />
+                    )}
+                  </ContainerProvider>
+                </div>
+              </HiddenPreferencesProvider>
+            </BrowserSettingsProvider>
+          </FixedFeatureFlagsProvider>
         </MantineProvider>
       </QueryClientProvider>
     </SignedOutSessionProvider>

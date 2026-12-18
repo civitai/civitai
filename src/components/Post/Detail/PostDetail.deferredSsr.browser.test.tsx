@@ -17,7 +17,7 @@ import '../../../../test/component-setup';
  * real `renderToString` → `hydrateRoot` of the real `PostDetail`, with the mock set of
  * `PostDetail.clientOnlySections.browser.test.tsx` (its data hooks fixed, its leaves probes;
  * `Gated` records what the page gates on and hands its `<head>`), except that `PostImages` is real
- * down to each image's `<img>` (only the controls around an image are stubbed).
+ * down to each image's `<img>`, under the real app context.
  *
  * - The server HTML is the post's first image (usually the page's largest paint), byte for byte as
  *   the full page renders it, and a loader in place of the rest of the content, inside the same
@@ -202,17 +202,6 @@ vi.mock('~/components/Post/Detail/PostPublishedWithApp', async (o) => ({
   ...(await o<object>()),
   PostPublishedWithApp: stub,
 }));
-// The images are real down to their `<img>`; the controls around each one are not measured here.
-vi.mock('~/components/Sticker/StickerPlacementBatchProvider', async (o) => ({
-  ...(await o<object>()),
-  StickerPlacementBatchProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
-}));
-vi.mock('~/components/Reaction/Reactions', () => ({ Reactions: stub }));
-vi.mock('~/components/Image/ContextMenu/ImageContextMenu', () => ({ ImageContextMenu: stub }));
-vi.mock('~/components/Image/Meta/ImageMetaPopover', () => ({ ImageMetaPopover2: stub }));
-vi.mock('~/components/Post/Detail/PostContestCollectionInfoAlert', () => ({
-  PostContestCollectionInfoAlert: stub,
-}));
 // Probe: the comment section.
 vi.mock('~/components/Post/Detail/PostComments', async (o) => ({
   ...(await o<object>()),
@@ -221,6 +210,21 @@ vi.mock('~/components/Post/Detail/PostComments', async (o) => ({
 
 const { PostDetail } = await import('~/components/Post/Detail/PostDetail');
 const { ContainerProvider } = await import('~/components/ContainerProvider/ContainerProvider');
+const { AppProvider } = await import('~/providers/AppProvider');
+
+const APP = {
+  settings: {},
+  domain: 'blue',
+  host: 'civitai.com',
+  serverDomains: {
+    blue: { primary: 'civitai.com', aliases: [] },
+    red: { primary: 'civitai.red', aliases: [] },
+    green: { primary: 'civitai.green', aliases: [] },
+  },
+  availableOAuthProviders: [],
+  verifiedBot: null,
+  isAuthed: false,
+} as unknown as Omit<React.ComponentProps<typeof AppProvider>, 'children'>;
 
 const HYDRATION_RE =
   /(Hydration failed|An error occurred during hydration|The server HTML was replaced|Expected server HTML|did not match|Text content does not match)/i;
@@ -269,11 +273,14 @@ function Tree({ client, deferredSsr }: { client: QueryClient; deferredSsr: boole
     <SignedOutSessionProvider>
       <QueryClientProvider client={client}>
         <MantineProvider theme={{ colors: { accent: DEFAULT_THEME.colors.orange } }}>
-          <div style={{ width: 1280, height: 900 }}>
-            <ContainerProvider containerName="main">
-              <PostDetail postId={post.id} deferredSsr={deferredSsr} />
-            </ContainerProvider>
-          </div>
+          {/* The real app context (an image card's Buzz tip reads the site's domains). */}
+          <AppProvider {...APP}>
+            <div style={{ width: 1280, height: 900 }}>
+              <ContainerProvider containerName="main">
+                <PostDetail postId={post.id} deferredSsr={deferredSsr} />
+              </ContainerProvider>
+            </div>
+          </AppProvider>
         </MantineProvider>
       </QueryClientProvider>
     </SignedOutSessionProvider>
