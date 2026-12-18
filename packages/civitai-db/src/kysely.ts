@@ -1,5 +1,6 @@
 import { Kysely, PostgresDialect, sql, type KyselyPlugin } from 'kysely';
 import { Pool, types, type PoolConfig } from 'pg';
+import { intString } from './env';
 import { guardPool } from './pool-guard';
 
 // Re-export `sql` so apps build raw fragments without a direct kysely dependency — the db layer owns it.
@@ -94,9 +95,7 @@ function forceSslNoVerify(connectionString?: string): string | undefined {
  */
 export function poolMaxFromEnv(raw: string | undefined): number | undefined {
   if (raw === undefined || raw.trim() === '') return undefined;
-  const max = Number(raw);
-  if (!Number.isInteger(max) || max < 1) throw new Error(`Invalid pool size: ${raw}`);
-  return max;
+  return intString(1).parse(raw);
 }
 
 /**
@@ -160,7 +159,8 @@ export function createKyselyClients<DB>(
   // apps/notifications). `max`/`idleTimeoutMillis`/`connectionTimeoutMillis` match the sibling
   // `createPool` factory, and the timeout matches the value the monolith already runs in production.
   //
-  // Caller-supplied values win — `poolConfig` is spread last.
+  // Caller-supplied values win — `poolConfig` is spread last, except that an explicit `max: undefined`
+  // (what `poolMaxFromEnv` returns for an unset env) keeps the default rather than pg's 10.
   // ORDER-DEPENDENT: this snapshots `poolConfig.connectionString`, so the `sslNoVerify` rewrite
   // above must stay ABOVE it — otherwise the primary pool silently connects without
   // `sslmode=no-verify`. Pinned by the sslNoVerify case in kysely.pool-defaults.test.ts.
