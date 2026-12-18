@@ -2465,6 +2465,8 @@ enum TextScanHoldStatus {
   Pending
   Dismissed
   Confirmed
+  /// A Confirmed csam hold a second moderator reversed; the confirm's fields stay, `meta.reversal` records the reversal.
+  Reversed
 }
 
 // A text-scan verdict held for a moderator. Partial indexes Prisma cannot model live in the text_scan_hold migrations.
