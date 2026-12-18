@@ -46,3 +46,24 @@ func TestBuildSongsHidden(t *testing.T) {
 		t.Fatalf("moderator: want no song clause:\n%s", b.SQL)
 	}
 }
+
+// A signed-out image.getInfinite (the /music feed) serves songs when the `music` flag is on for
+// `anonymous` (canSeeSongs(undefined)), and hides them when it is off.
+func TestServeInfiniteSignedOutSongs(t *testing.T) {
+	for _, c := range []struct {
+		flag   bool
+		hidden bool
+	}{{true, false}, {false, true}} {
+		f := newInfFixture(t)
+		f.rows = []RawImage{infRow(31, 702)}
+		if _, _, _, err := serveInf(t, f, map[string]any{"reactions": []any{"Like"}, "types": []any{"audio"}}, InfiniteRequest{SignedOutCanSeeSongs: c.flag}); err != nil {
+			t.Fatalf("flag %v: %v", c.flag, err)
+		}
+		if len(f.sql) != 1 {
+			t.Fatalf("flag %v: %d page queries, want 1", c.flag, len(f.sql))
+		}
+		if got := strings.Contains(f.sql[0], songsHiddenSQL); got != c.hidden {
+			t.Fatalf("flag %v: audio clause %v, want %v:\n%s", c.flag, got, c.hidden, f.sql[0])
+		}
+	}
+}
