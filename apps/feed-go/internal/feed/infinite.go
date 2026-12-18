@@ -1959,6 +1959,7 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 				{Key: "nextCursor", Val: superjson.Undefined{}}, {Key: "items", Val: []any{}}, {Key: "source", Val: "db"},
 			}, Trivial: true}, nil
 		}
+		q.CollectionAddersVisible = collectionAddersVisible(perm, Viewer{ID: q.sessionUser(), IsModerator: viewer.IsModerator})
 	}
 	if in.Sort == SortRandom {
 		// The cursor's seed when it is truthy, else the stored one (getCollectionRandomSeed), read
@@ -2115,6 +2116,7 @@ func fetchInfiniteRows(ctx context.Context, d *InfiniteDeps, q ImagesQuery, view
 			return nil, nil, fallback.New("collection-judge-score")
 		}
 	}
+	gateCollectionAdders(rows, q.CollectionAddersVisible, q.sessionUser())
 	hy, err := hydrateRows(ctx, d.Hydrator, rows, viewer, q.sessionUser(), d.Config.VisibleDecorationEvents, inc)
 	if err != nil {
 		return nil, nil, err

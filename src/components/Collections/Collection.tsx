@@ -79,6 +79,7 @@ import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { SortFilter } from '~/components/Filters';
 import { AdaptiveFiltersDropdown } from '~/components/Filters/AdaptiveFiltersDropdown';
 import { ImageContextMenuProvider } from '~/components/Image/ContextMenu/ImageContextMenuProvider';
+import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { MediaFiltersDropdown } from '~/components/Image/Filters/MediaFiltersDropdown';
 import { useUpdateCollectionCoverImage } from '~/components/Image/hooks/useUpdateCollectionCoverImage';
 import { useImageQueryParams } from '~/components/Image/image.utils';
@@ -299,9 +300,19 @@ const ImageCollection = ({
     <ImageContextMenuProvider
       additionalMenuItemsBefore={(image) => {
         const canUpdateCover = !!permissions?.manage && !!image.id;
+        // Only owners and managers are told who added an item; anyone else sees just their own.
+        const addedById = permissions?.manage ? image.collectionItemAddedById : null;
 
         return (
           <>
+            {addedById && (
+              <>
+                <Menu.Label>Added by</Menu.Label>
+                <div className="px-3 pb-2">
+                  <UserAvatar userId={addedById} size="xs" withUsername linkToProfile />
+                </div>
+              </>
+            )}
             {canUpdateCover && (
               <Menu.Item
                 leftSection={

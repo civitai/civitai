@@ -66,6 +66,39 @@ func collectionReadable(p *hydrate.CollectionPermission, viewer Viewer, contribu
 	return false, nil
 }
 
+// collectionAddersVisible is collectionItemAddedByIdForViewer's owner-or-manager test
+// (src/server/utils/collection-item-adder.ts, `isOwner || manage`): the owner, a moderator, or a
+// viewer whose contributor row holds MANAGE.
+func collectionAddersVisible(p *hydrate.CollectionPermission, viewer Viewer) bool {
+	if p == nil || viewer.ID == 0 {
+		return false
+	}
+	if viewer.ID == p.OwnerID || viewer.IsModerator {
+		return true
+	}
+	for _, perm := range p.Contributor {
+		if perm == "MANAGE" {
+			return true
+		}
+	}
+	return false
+}
+
+// gateCollectionAdders clears each item's adder the viewer may not see: every one but their own,
+// unless visible. A cleared item is a copy, so a cached row is never changed.
+func gateCollectionAdders(rows []RawImage, visible bool, viewerID int) {
+	if visible {
+		return
+	}
+	for i := range rows {
+		c := rows[i].Collection
+		if c == nil || c.AddedByID == nil || (viewerID != 0 && *c.AddedByID == viewerID) {
+			continue
+		}
+		rows[i].Collection = &CollectionItem{Note: c.Note, Status: c.Status}
+	}
+}
+
 // judgeScore is parseJudgeScore(note) (src/server/games/daily-challenge/daily-challenge.utils.ts:
 // `JSON.parse(note)?.score ?? null`, null when the parse throws) as a wire value: nil for no note, a
 // note that is not JSON, a JSON value that is not an object, or an object whose `score` is absent or
