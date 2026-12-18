@@ -38,7 +38,13 @@ const buzzService = createBuzzClient({
 const account = await buzzService.getUserBuzzByAccountType(userId, 'yellow');
 const report = await buzzService.getUserTransactionsReport(userId, query);
 // externalTransactionId is required: derive it from the business event, so a retry reuses it.
-await buzzService.createTransaction({ fromAccountId, toAccountId, amount, type, externalTransactionId, /* … */ });
+await buzzService.createTransaction({
+  fromAccountId,
+  toAccountId,
+  amount,
+  type,
+  externalTransactionId /* … */,
+});
 ```
 
 `createBuzzClient(options)` returns a client with typed endpoint methods:
@@ -55,7 +61,7 @@ provided.
 
 ## Env
 
-| Var             | Required  | Notes                                         |
-| --------------- | --------- | --------------------------------------------- |
-| `BUZZ_ENDPOINT` | prod only | base URL of the buzz service; optional in dev |
-| `BUZZ_CLIENT_ID`, `BUZZ_CLIENT_SECRET`, `BUZZ_RESOURCE` | no | the app's auth-hub service client and the buzz service's resource at the hub. Set together, every request carries the client's token (see docs/auth/service-clients.md); the hub address comes from `@civitai/auth`'s env |
+| Var                                                     | Required  | Notes                                                                                                                                                                                                                     |
+| ------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BUZZ_ENDPOINT`                                         | prod only | base URL of the buzz service; optional in dev                                                                                                                                                                             |
+| `BUZZ_CLIENT_ID`, `BUZZ_CLIENT_SECRET`, `BUZZ_RESOURCE` | no        | the app's auth-hub service client and the buzz service's resource at the hub. Set together, every request carries the client's token (see docs/auth/service-clients.md); the hub address comes from `@civitai/auth`'s env |

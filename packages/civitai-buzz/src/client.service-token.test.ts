@@ -45,7 +45,11 @@ async function hubAndBuzz(accepted: string) {
   // @civitai/auth reads the hub's address once per module instance.
   vi.resetModules();
   const { createBuzzClient } = await import('./client');
-  const serviceClient = { clientId: 'client', clientSecret: 'secret', resource: 'https://buzz.test' };
+  const serviceClient = {
+    clientId: 'client',
+    clientSecret: 'secret',
+    resource: 'https://buzz.test',
+  };
   return createBuzzClient({ endpoint, serviceClient, retries: 0 });
 }
 

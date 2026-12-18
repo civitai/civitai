@@ -35,7 +35,8 @@ function buildEnv() {
   return {
     endpoint: parsed.data.BUZZ_ENDPOINT,
     isProd,
-    serviceClient: clientId && clientSecret && resource ? { clientId, clientSecret, resource } : null,
+    serviceClient:
+      clientId && clientSecret && resource ? { clientId, clientSecret, resource } : null,
   };
 }
 
