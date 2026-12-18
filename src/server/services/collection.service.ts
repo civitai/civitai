@@ -1,3 +1,4 @@
+import { collectionItemAddedByIdForViewer } from '~/server/utils/collection-item-adder';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
@@ -320,13 +321,13 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
     keyset = !anchor
       ? { id: { in: [] } }
       : anchor.createdAt === null
-        ? { OR: [{ createdAt: null, id: { lte: cursor } }, { createdAt: { not: null } }] }
-        : {
-            OR: [
-              { createdAt: anchor.createdAt, id: { lte: cursor } },
-              { createdAt: { lt: anchor.createdAt } },
-            ],
-          };
+      ? { OR: [{ createdAt: null, id: { lte: cursor } }, { createdAt: { not: null } }] }
+      : {
+          OR: [
+            { createdAt: anchor.createdAt, id: { lte: cursor } },
+            { createdAt: { lt: anchor.createdAt } },
+          ],
+        };
   }
 
   // Optional case-insensitive name search (additive — `query` is omitted by every
@@ -3467,6 +3468,11 @@ export const getUserCollectionItemsByItem = async ({
 
       return {
         ...collectionItem,
+        addedById: collectionItemAddedByIdForViewer({
+          addedById: collectionItem.addedById,
+          permissions: permission,
+          viewerId: userId,
+        }),
         canRemoveItem:
           collectionItem.addedById === userId || ownsEntity || permission.manage || !!isModerator,
       };

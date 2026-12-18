@@ -85,7 +85,7 @@ func collectionAddersVisible(p *hydrate.CollectionPermission, viewer Viewer) boo
 }
 
 // gateCollectionAdders clears each item's adder the viewer may not see: every one but their own,
-// unless visible. A cleared item is a copy, so a cached row is never changed.
+// unless visible.
 func gateCollectionAdders(rows []RawImage, visible bool, viewerID int) {
 	if visible {
 		return

@@ -300,7 +300,6 @@ const ImageCollection = ({
     <ImageContextMenuProvider
       additionalMenuItemsBefore={(image) => {
         const canUpdateCover = !!permissions?.manage && !!image.id;
-        // Only owners and managers are told who added an item; anyone else sees just their own.
         const addedById = permissions?.manage ? image.collectionItemAddedById : null;
 
         return (
