@@ -15,7 +15,6 @@ import {
   loosensImageLevelSql,
 } from '~/server/services/moderator-withheld.service';
 import { reviewOfImageSql } from '~/server/services/creator-service-review-image-sql';
-import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
 import { modelNotWithheldSql } from '~/server/utils/model-withheld';
 import { ilikeContains } from '~/server/utils/ilike';
 import {
@@ -434,6 +433,7 @@ import {
   classifyImageScanFailure,
   ImageScanFailureClass,
   rescanInFlightSql,
+  rescanRetriesSpentSql,
 } from '~/server/services/image-scan-failure';
 import { withRetries } from '~/utils/errorHandling';
 import { purgeObjectVersions } from '@civitai/storage/s3-purge-versions';
@@ -2379,7 +2379,7 @@ export async function rerateLiftedSongs(ids: number[]) {
  */
 export async function rescanUnratedImages(ids: number[], ownReviewIds: number[] = []) {
   if (!ids.length) return;
-  const outOfRetries = Prisma.sql`COALESCE((i."scanJobs"->>'retryCount')::int, 0) >= ${IMAGE_RESCAN_RETRY_LIMIT}`;
+  const outOfRetries = rescanRetriesSpentSql('i');
   const rows = await dbWrite.$queryRaw<{ id: number; ingestion: ImageIngestionStatus }[]>`
     UPDATE "Image" i
     SET ingestion = CASE WHEN ${outOfRetries}

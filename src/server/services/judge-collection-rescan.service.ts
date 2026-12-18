@@ -3,7 +3,7 @@ import { NsfwLevel } from '~/server/common/enums';
 import { RESCAN_OF_SCANNED_KEY } from '~/server/common/image-visibility';
 import { hasScanWorkflowSql, legacyJudgeRatingSeedSql } from '~/server/common/judge-rating';
 import { dbWrite } from '~/server/db/client';
-import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
+import { rescanRetriesSpentSql } from '~/server/services/image-scan-failure';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 
 /**
@@ -39,7 +39,7 @@ export const rescannableImageSql = (alias: string) => {
 export async function queueNeverScannedRescan(imageIds: number[], scope: Prisma.Sql) {
   if (!imageIds.length)
     return { queued: [] as number[], failed: [] as number[], spent: [] as number[] };
-  const outOfRetries = Prisma.sql`COALESCE((i."scanJobs"->>'retryCount')::int, 0) >= ${IMAGE_RESCAN_RETRY_LIMIT}`;
+  const outOfRetries = rescanRetriesSpentSql('i');
   const scannedOutOfRetries = Prisma.sql`(i.ingestion = ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus" AND ${outOfRetries})`;
   const ids = Prisma.join(imageIds);
   const eligible = Prisma.sql`p.id = i."postId"

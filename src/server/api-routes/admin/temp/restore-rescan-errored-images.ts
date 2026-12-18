@@ -3,24 +3,12 @@ import * as z from 'zod';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { earlierScanStandsSql, RESTORED_SCAN_DROPPED_KEYS } from '~/server/common/image-visibility';
 import { dbWrite } from '~/server/db/client';
-import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
+import { rescanRetriesSpentSql } from '~/server/services/image-scan-failure';
 import { queueCdnAccessSyncWhen } from '~/server/services/image-scan-pipeline';
 import { queueImageSearchIndexUpdate } from '~/server/services/image.service';
 import { bustCachesForPosts } from '~/server/services/post.service';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { booleanString, commaDelimitedNumberArray } from '~/utils/zod-helpers';
-
-/**
- * Puts named images that a failed rescan left at `Error` back to `Scanned`, keeping the recorded
- * failure, and requeues them for the search index and CDN access. Only an image whose earlier scan
- * stands (`earlierScanStandsSql`) and whose rescan failed (a recorded scan error, or its retries
- * spent) is restored; the others are reported and left alone. Like the automatic restores, it drops
- * the failed attempt's `workflowId`, so the image reads as never scanned again. A dry run by
- * default; it writes only on a POST with `dryRun=false`.
- *
- * `revert=true` undoes it for the named ids: a row this route restored goes back to `Error` and is
- * taken out of the search index.
- */
 
 const RESTORED_KEY = 'restoredFromRescanError';
 
@@ -33,13 +21,23 @@ const schema = z.object({
 const restorable = Prisma.sql`(
   "ingestion" = 'Error'::"ImageIngestionStatus"
   AND ${earlierScanStandsSql()}
-  AND ("scanJobs" ? 'error'
-    OR COALESCE(("scanJobs"->>'retryCount')::int, 0) >= ${IMAGE_RESCAN_RETRY_LIMIT})
+  AND ("scanJobs" ? 'error' OR ${rescanRetriesSpentSql('Image')})
 )`;
 const revertable = Prisma.sql`(
   "ingestion" = 'Scanned'::"ImageIngestionStatus" AND "scanJobs" ? ${RESTORED_KEY}::text
 )`;
 
+/**
+ * Puts named images that a failed rescan left at `Error` back to `Scanned`, keeping the recorded
+ * failure, and requeues them for the search index and CDN access. Only an image whose earlier scan
+ * stands (`earlierScanStandsSql`) and whose rescan failed (a recorded scan error, or its retries
+ * spent) is restored; the others are reported and left alone. Like the automatic restores, it drops
+ * the failed attempt's `workflowId`, so the image reads as never scanned again. A dry run by
+ * default; it writes only on a POST with `dryRun=false`.
+ *
+ * `revert=true` undoes it for the named ids: a row this route restored goes back to `Error` and is
+ * taken out of the search index.
+ */
 export default WebhookEndpoint(async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'POST')
     return res.status(405).json({ error: 'Method not allowed' });

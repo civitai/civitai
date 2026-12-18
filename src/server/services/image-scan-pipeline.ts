@@ -389,6 +389,9 @@ export async function markImageScanError({
       AND (${recordsAnyWorkflow({ failureType, reason })}::boolean
         OR "scanJobs"->>'workflowId' IS NULL
         OR "scanJobs"->>'workflowId' = ${workflowId})
+      -- Scanned with no workflow: never scanned, or a failed rescan put back. No scan of it is
+      -- running, so a failure is a late one from an earlier send and must not demote it.
+      AND NOT ("ingestion" = 'Scanned'::"ImageIngestionStatus" AND "scanJobs"->>'workflowId' IS NULL)
     RETURNING ("scanJobs"->>'retryCount')::int as "retryCount", type as "mediaType",
       "userId", "ingestion", "blockedFor"
   `;

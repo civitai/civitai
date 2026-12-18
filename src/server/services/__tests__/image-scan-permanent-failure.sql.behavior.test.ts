@@ -334,6 +334,26 @@ describe('a rescan of a Scanned image that ends without a verdict', () => {
       expect(await neverScanned(37)).toBe(true);
     });
 
+    it('stays Scanned when a late failure from an earlier send arrives after the restore', async () => {
+      await rescanAndSubmit(40);
+      await callbackFails(40, 'corrupt media');
+      const restored = await stored(40);
+      expect(restored.ingestion).toBe('Scanned');
+
+      for (const failureType of ['job-failed', 'processing-failed'])
+        await markImageScanError({
+          workflowId: 'wf-earlier',
+          imageId: 40,
+          status: 'failed',
+          failureType,
+          failedSteps: [],
+          reason: 'connection reset',
+        });
+
+      expect(await stored(40)).toEqual(restored);
+      expect(await neverScanned(40)).toBe(true);
+    });
+
     it('stays in Rescan with its marker on a transient failure, for the cron to re-send', async () => {
       await rescanAndSubmit(38);
 
