@@ -2,11 +2,7 @@
 // (fetch + retry + status→error) and typed per-endpoint methods. Account-aware methods take
 // the app's *friendly* account types and map to the buzz API internally (see ./account-types).
 // Domain concerns (balance pre-checks, entity lookups, DB co-writes) stay in the consuming app.
-import {
-  createServiceTokenSource,
-  serviceTokenFetch,
-  type ServiceTokenSource,
-} from '@civitai/auth/service-token';
+import { createServiceTokenSource, ServiceTokenError } from '@civitai/auth/service-token';
 import { loadBuzzEnv, type BuzzConfig } from './env';
 import { toApiType, toApiTransaction, type BuzzAccountType } from './account-types';
 import type {
@@ -121,6 +117,17 @@ export type CreateBuzzClientOptions = Partial<BuzzConfig> & {
   /** Map a BuzzApiError to the consumer's own error before it's thrown (e.g. tRPC/HTTP).
    *  Return (or throw) the error to raise; applied once, after retries are exhausted. */
   mapError?: (error: BuzzApiError) => unknown;
+  /**
+   * The token source for the configured service client. Absent, each client caches its own token in
+   * process; an app running many processes passes one they share (the main app's `hubServiceToken`).
+   */
+  serviceToken?: (serviceClient: BuzzServiceClient) => BuzzServiceToken;
+};
+
+export type BuzzServiceClient = NonNullable<BuzzConfig['serviceClient']>;
+export type BuzzServiceToken = {
+  token(): Promise<string>;
+  invalidate(): void | Promise<void>;
 };
 
 export type BuzzAccountResponse = { id: number; balance: number; lifetimeBalance: number };
@@ -260,7 +267,8 @@ export const isSafeToRetry = (error: unknown) => {
 /**
  * Whether a failed WRITE may have committed on the ledger, so its outcome is unknown until the
  * external id is looked up (and a lookup that finds nothing may mean "not yet"). False only where
- * nothing can have landed: a connection that never opened (`isSafeToRetry`), or an answer from the
+ * nothing can have landed: a connection that never opened (`isSafeToRetry`), a service token the hub
+ * would not mint (nothing was sent), or an answer from the
  * service refusing it, a 4xx other than 408 (a proxy may time out a request it forwarded) and 409
  * (the id is already taken). True for everything else: a 5xx, a client deadline, a reset, a
  * runtime transport timeout (a `TypeError` whose cause is e.g. `UND_ERR_HEADERS_TIMEOUT`), and any
@@ -269,7 +277,7 @@ export const isSafeToRetry = (error: unknown) => {
  * Reads the status from a `BuzzApiError`, or from one a consumer's `mapError` wrapped as `cause`.
  */
 export const writeMayHaveLanded = (error: unknown): boolean => {
-  if (isSafeToRetry(error)) return false;
+  if (isSafeToRetry(error) || error instanceof ServiceTokenError) return false;
   const status = buzzApiStatusOf(error);
   if (status === undefined) return true;
   return !(status >= 400 && status < 500 && status !== 408 && status !== 409);
@@ -339,6 +347,7 @@ export function createBuzzClient(options: CreateBuzzClientOptions = {}) {
     mapError,
     transactionTimeoutMs,
     readTimeoutMs = DEFAULT_READ_TIMEOUT_MS,
+    serviceToken = createServiceTokenSource,
     ...envOverrides
   } = options;
 
@@ -348,14 +357,34 @@ export function createBuzzClient(options: CreateBuzzClientOptions = {}) {
     return value;
   }
 
-  let tokenSource: ServiceTokenSource | null | undefined;
-  const authorizedFetch = serviceTokenFetch(() => {
+  let tokenSource: BuzzServiceToken | null | undefined;
+  function credential() {
     if (tokenSource === undefined) {
       const serviceClient = envOverrides.serviceClient ?? loadBuzzEnv().serviceClient;
-      tokenSource = serviceClient ? createServiceTokenSource(serviceClient) : null;
+      tokenSource = serviceClient ? serviceToken(serviceClient) : null;
     }
     return tokenSource;
-  });
+  }
+
+  async function send(url: string, init: RequestInit | undefined, timeoutMs: number | undefined) {
+    const source = credential();
+    const attempt = async () => {
+      const headers = new Headers(init?.headers);
+      if (source) headers.set('Authorization', `Bearer ${await source.token()}`);
+      return fetch(url, {
+        ...init,
+        headers,
+        ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+      });
+    };
+    const response = await attempt();
+    if (response.status !== 401 || !source) return response;
+    // A 401 is refused before the service acts, so even a write is safe to send again.
+    await source.invalidate();
+    const retried = await attempt();
+    if (retried.status === 401) await source.invalidate();
+    return retried;
+  }
 
   /** Low-level request. Returns parsed JSON; on a non-2xx status throws (mapped via
    *  `mapError` when provided, else `BuzzApiError`). With `opts.allow404`, a 404 resolves to
@@ -384,11 +413,7 @@ export function createBuzzClient(options: CreateBuzzClientOptions = {}) {
       return await withRetries(
         async () => {
           const url = `${endpoint()}${urlPart}`;
-          // A fresh signal per attempt: the bound is per request, not shared across retries.
-          const response = await authorizedFetch(url, {
-            ...init,
-            ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
-          });
+          const response = await send(url, init, timeoutMs);
           if (!response.ok) {
             if (opts?.allow404 && response.status === 404) return null as T;
             log?.('request failed', {

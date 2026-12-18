@@ -59,6 +59,10 @@ await buzzService.createTransaction({
 On a non-2xx status the client throws `BuzzApiError` (carrying `status`), or the result of `mapError` if
 provided.
 
+With a service client configured (below), a request the service refuses with 401 is sent once more with a
+fresh token. Each client caches its token in its own process; pass `serviceToken` to share one across
+processes (the main app passes `hubServiceToken`).
+
 ## Env
 
 | Var                                                     | Required  | Notes                                                                                                                                                                                                                     |
