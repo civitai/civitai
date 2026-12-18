@@ -2,7 +2,7 @@ import { Group, Text, ThemeIcon, UnstyledButton } from '@mantine/core';
 import { IconChevronRight, IconStack2 } from '@tabler/icons-react';
 import { useMemo } from 'react';
 import { openDialog } from '~/components/Dialog/openDialog';
-import { useMyQuants, useQuantQuotes } from '~/components/QuantStudio/my-quants';
+import { useMyQuants } from '~/components/QuantStudio/my-quants';
 import { MyQuantRow } from '~/components/QuantStudio/MyQuantRow';
 import { useTensorSummary } from '~/components/Model/ModelVersions/useTensorSummary';
 import { summaryPrecision } from '~/utils/model-tensor-metadata';
@@ -38,8 +38,6 @@ export function useQuantizable({
 
 export function QuantizeEntryRow({ versionId }: { versionId: number }) {
   const { quants } = useMyQuants();
-  const quotes = useQuantQuotes(versionId);
-  const prices = quotes.flatMap((q) => (typeof q.data === 'number' ? [q.data] : []));
   const mine = quants.filter((q) => q.modelVersionId === versionId && q.state !== 'expired');
 
   return (
@@ -61,7 +59,6 @@ export function QuantizeEntryRow({ versionId }: { versionId: number }) {
               </Text>
               <Text size="xs" c="dimmed">
                 int8, fp8, nvfp4, int4
-                {prices.length > 0 && <> · from ⚡ {Math.min(...prices).toLocaleString()}</>}
               </Text>
             </div>
           </Group>

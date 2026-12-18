@@ -40,7 +40,6 @@ export const QUANT_KEEP_DAYS = 30;
 
 const MY_QUANTS_KEY = ['quant-studio', 'my-quants'];
 const RUNNING_REFETCH_MS = 30_000;
-const QUOTE_STALE_MS = 30 * 60 * 1000;
 
 /** One of Quant Studio's routes, through this app's forward (`/api/quant-studio/studio/*`). */
 async function studio<T>(path: string, init?: { method: 'POST'; body: unknown }): Promise<T> {
@@ -97,15 +96,13 @@ export function useMyQuants() {
   return { quants: enabled ? data ?? [] : [] };
 }
 
-type QuoteOptions = { fresh?: boolean; formats?: string[] };
-
 /**
- * The orchestrator's price per format (a whatif submit, nothing charged). `fresh` is for surfaces where
- * the user confirms the amount.
+ * The orchestrator's live price per format (a whatif submit, nothing charged), fetched fresh on mount:
+ * it is the amount the user confirms.
  */
 export function useQuantQuotes(
   versionId: number,
-  { fresh = false, formats = WINDOW_FORMATS.map((f) => f.format) }: QuoteOptions = {}
+  formats: string[] = WINDOW_FORMATS.map((f) => f.format)
 ) {
   return useQueries({
     queries: formats.map((format) => ({
@@ -114,7 +111,7 @@ export function useQuantQuotes(
         studio<{ total: number | null }>(
           `quote?${new URLSearchParams({ modelVersionId: String(versionId), format })}`
         ).then((r) => r.total),
-      staleTime: fresh ? 0 : QUOTE_STALE_MS,
+      staleTime: 0,
       retry: false,
     })),
   });

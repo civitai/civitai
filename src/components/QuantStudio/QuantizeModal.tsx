@@ -18,7 +18,7 @@ import { showErrorNotification, showSuccessNotification } from '~/utils/notifica
 
 export default function QuantizeModal({ versionId }: { versionId: number }) {
   const dialog = useDialogContext();
-  const quotes = useQuantQuotes(versionId, { fresh: true });
+  const quotes = useQuantQuotes(versionId);
   const start = useStartQuants(versionId);
   const isSubmitHeld = useIsSubmitHeld();
   const [picked, setPicked] = useState<string[]>([WINDOW_FORMATS[0].format]);
