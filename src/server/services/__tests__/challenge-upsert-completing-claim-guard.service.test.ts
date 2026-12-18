@@ -1,5 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
 const mockDbRead = dbMock.dbRead;
 const mockDbWrite = dbMock.dbWrite;
@@ -217,5 +219,57 @@ describe('upsertChallenge — must not overwrite a challenge claimed for complet
 
     expect(result).toEqual({ id: 1, title: 'A test challenge' });
     expect(mockTx.challenge.findUniqueOrThrow).toHaveBeenCalledWith({ where: { id: 1 } });
+  });
+});
+
+describe('upsertChallenge — merges themeElements into the primary row', () => {
+  let db: PGlite;
+  beforeAll(async () => {
+    db = new PGlite();
+    await db.exec(`
+      CREATE TABLE "Challenge" (
+        id int PRIMARY KEY, metadata jsonb, "nsfwLevel" int, "moderatorNsfwLevel" int
+      );
+    `);
+  }, 60_000);
+  afterAll(() => db.close());
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await db.exec(`TRUNCATE "Challenge"`);
+    mockTx.challenge.updateMany.mockResolvedValue({ count: 1 });
+    mockTx.$executeRaw.mockImplementation(pgliteRaw(db, { intParams: true }).executeRaw as never);
+    mockDbWrite.$transaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(mockTx));
+    // The replica's copy predates the keys other writers set on the primary.
+    mockDbRead.challenge.findUnique.mockResolvedValue(storedChallenge(ChallengeStatus.Scheduled));
+  });
+
+  const save = () =>
+    upsertChallenge({ ...baseInput, id: 1, status: ChallengeStatus.Scheduled } as never);
+  const metadata = async () =>
+    (await db.query<{ metadata: unknown }>(`SELECT metadata FROM "Challenge" WHERE id = 1`)).rows[0]
+      .metadata;
+
+  it('keeps coverGen and pendingReview written on the primary since the replica read', async () => {
+    const coverGen = { status: 'generating', workflowId: 'wf-1', expectedCoverId: 100 };
+    await db.query(`INSERT INTO "Challenge" (id, metadata) VALUES (1, $1)`, [
+      JSON.stringify({ coverGen, pendingReview: { '9': 1 }, themeElements: ['old'] }),
+    ]);
+
+    await save();
+
+    expect(await metadata()).toEqual({
+      coverGen,
+      pendingReview: { '9': 1 },
+      themeElements: ['already', 'provided'],
+    });
+  });
+
+  it('turns metadata that is not an object into one holding the elements', async () => {
+    await db.query(`INSERT INTO "Challenge" (id, metadata) VALUES (1, 'null'::jsonb)`);
+
+    await save();
+
+    expect(await metadata()).toEqual({ themeElements: ['already', 'provided'] });
   });
 });

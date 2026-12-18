@@ -1,0 +1,242 @@
+import { PGlite } from '@electric-sql/pglite';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import {
+  coverGenForNewDaily,
+  runDailyChallengeCoverTick,
+} from '~/server/games/daily-challenge/challenge-cover-gen';
+import { REDIS_KEYS } from '~/server/redis/client';
+import type { CoverGen } from '~/server/schema/challenge.schema';
+
+/** The cover job's tick end to end on an in-process Postgres: brakes, spend and the fallback path. */
+
+const orchestrator = vi.hoisted(() => ({ submitWorkflow: vi.fn(), getWorkflow: vi.fn() }));
+vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  submitWorkflow: orchestrator.submitWorkflow,
+  getWorkflow: orchestrator.getWorkflow,
+}));
+const flag = vi.hoisted(() => ({ on: vi.fn() }));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  isFlipt: flag.on,
+}));
+
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
+
+const NOW = new Date('2027-01-10T12:00:00Z');
+const HOUR = 60 * 60 * 1000;
+
+let db: PGlite;
+beforeAll(async () => {
+  db = new PGlite();
+  await db.exec(`
+    CREATE TYPE "ImageIngestionStatus" AS ENUM
+      ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
+    CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
+    CREATE TABLE "Post" (
+      id int PRIMARY KEY, "publishedAt" timestamp, availability "Availability" NOT NULL
+    );
+    CREATE TABLE "Image" (
+      id int PRIMARY KEY, "userId" int NOT NULL DEFAULT 7, "postId" int,
+      ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned', "nsfwLevel" int NOT NULL DEFAULT 1,
+      poi boolean NOT NULL DEFAULT false, "modelRestricted" boolean NOT NULL DEFAULT false,
+      "blockedFor" text, "needsReview" text, "tosViolation" boolean NOT NULL DEFAULT false,
+      "acceptableMinor" boolean NOT NULL DEFAULT false, minor boolean NOT NULL DEFAULT false
+    );
+    CREATE TABLE "ChallengeJudge" (id int PRIMARY KEY, "userId" int NOT NULL);
+    CREATE TABLE "Collection" (id int PRIMARY KEY, "imageId" int);
+    CREATE TABLE "Challenge" (
+      id int PRIMARY KEY, source text NOT NULL DEFAULT 'System', title text NOT NULL DEFAULT 'T',
+      theme text, invitation text, "createdById" int NOT NULL DEFAULT 7,
+      status text NOT NULL DEFAULT 'Scheduled', "startsAt" timestamp, "visibleAt" timestamp,
+      "coverImageId" int, "collectionId" int, "judgeId" int, metadata jsonb
+    );
+    INSERT INTO "ChallengeJudge" VALUES (3, 7);
+  `);
+});
+afterAll(() => db.close());
+
+beforeEach(async () => {
+  await db.exec(`TRUNCATE "Image", "Post", "Collection", "Challenge"`);
+  const raw = pgliteRaw(db, { intParams: true });
+  vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation(raw.queryRaw as never);
+  vi.mocked(dbMock.dbWrite.$executeRaw).mockImplementation(raw.executeRaw as never);
+  installFakeCacheRedis();
+  orchestrator.submitWorkflow.mockReset();
+  orchestrator.getWorkflow.mockReset();
+  flag.on.mockReset().mockResolvedValue(true);
+});
+
+/** A Scheduled system daily public in 2 days, with cover 100 and `coverGen` as given. */
+async function daily(id: number, gen: Partial<CoverGen>) {
+  await db.query(`INSERT INTO "Image" (id) VALUES (100) ON CONFLICT DO NOTHING`);
+  await db.query(`INSERT INTO "Collection" VALUES ($1, 100)`, [id]);
+  await db.query(
+    `INSERT INTO "Challenge" (id, "startsAt", "visibleAt", "coverImageId", "collectionId", "judgeId", metadata)
+     VALUES ($1, $2, $2, 100, $1, 3, $3)`,
+    [
+      id,
+      new Date(NOW.getTime() + 48 * HOUR).toISOString(),
+      JSON.stringify({
+        coverGen: {
+          status: 'pending',
+          fallbackImageId: 100,
+          expectedCoverId: 100,
+          prompt: 'a lighthouse at dusk',
+          movedAt: NOW.toISOString(),
+          ...gen,
+        },
+      }),
+    ]
+  );
+}
+
+async function coverGenOf(id: number) {
+  const { rows } = await db.query<{ gen: CoverGen; cover: number }>(
+    `SELECT metadata->'coverGen' AS gen, "coverImageId" AS cover FROM "Challenge" WHERE id = $1`,
+    [id]
+  );
+  return rows[0];
+}
+
+const submitted = (id: string) => ({ data: { id }, error: undefined });
+const alerts = (type: string) =>
+  vi
+    .mocked(loggingMock.logToAxiom)
+    .mock.calls.filter(
+      ([entry]) =>
+        (entry as { name?: string }).name === 'daily-challenge-cover.alert' &&
+        (entry as { payload?: { alertType?: string } }).payload?.alertType === type
+    );
+
+describe('runDailyChallengeCoverTick', () => {
+  it('does nothing with the flag off: no adoption, no workflow', async () => {
+    flag.on.mockResolvedValue(false);
+    await daily(1, {});
+
+    expect(await runDailyChallengeCoverTick(NOW)).toEqual({ skipped: true });
+    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect((await coverGenOf(1)).gen.status).toBe('pending');
+  });
+
+  it('submits a pending row once, even when two ticks overlap', async () => {
+    orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-1'));
+    await daily(1, {});
+
+    await Promise.all([runDailyChallengeCoverTick(NOW), runDailyChallengeCoverTick(NOW)]);
+
+    expect(orchestrator.submitWorkflow).toHaveBeenCalledTimes(1);
+    expect(await coverGenOf(1)).toMatchObject({
+      gen: { status: 'generating', workflowId: 'wf-1', model: 'nano-banana-3' },
+    });
+  });
+
+  it('stops at the daily ceiling, puts the row back to pending and alerts', async () => {
+    await redisMock.redis.set(
+      `${REDIS_KEYS.DAILY_CHALLENGE_COVER.SUBMISSIONS}:${NOW.toISOString().slice(0, 10)}`,
+      '12'
+    );
+    await daily(1, {});
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect((await coverGenOf(1)).gen.status).toBe('pending');
+    expect(alerts('ceiling')).toHaveLength(1);
+  });
+
+  it('submits nothing while the breaker is open', async () => {
+    await redisMock.redis.set(REDIS_KEYS.DAILY_CHALLENGE_COVER.BREAKER, '1');
+    await daily(1, {});
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect((await coverGenOf(1)).gen.status).toBe('pending');
+  });
+
+  it('opens the breaker on the fifth failure in an hour, so the next row in the tick is not submitted', async () => {
+    await redisMock.redis.set(REDIS_KEYS.DAILY_CHALLENGE_COVER.FAILURES, '4');
+    orchestrator.submitWorkflow.mockResolvedValue({ data: undefined, error: { detail: 'down' } });
+    await daily(1, {});
+    await daily(2, {});
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(orchestrator.submitWorkflow).toHaveBeenCalledTimes(1);
+    expect(await redisMock.redis.get(REDIS_KEYS.DAILY_CHALLENGE_COVER.BREAKER)).not.toBeNull();
+    expect(alerts('breaker')).toHaveLength(1);
+    expect((await coverGenOf(1)).gen).toMatchObject({
+      status: 'pending',
+      model: 'nano-banana-pro',
+    });
+    expect((await coverGenOf(2)).gen.status).toBe('pending');
+  });
+
+  it('retries a failed workflow once on the outage model, then falls back to the showcase cover', async () => {
+    await daily(1, { status: 'generating', workflowId: 'wf-1', model: 'nano-banana-3' });
+    orchestrator.getWorkflow.mockResolvedValue({ data: { status: 'failed', steps: [] } });
+    orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-2'));
+
+    await runDailyChallengeCoverTick(NOW);
+    expect((await coverGenOf(1)).gen).toMatchObject({
+      status: 'pending',
+      model: 'nano-banana-pro',
+    });
+
+    await runDailyChallengeCoverTick(new Date(NOW.getTime() + 60_000));
+    expect(orchestrator.submitWorkflow).toHaveBeenCalledTimes(1);
+    const [{ body }] = orchestrator.submitWorkflow.mock.calls[0];
+    expect(body.steps[0].input.model).toBe('nano-banana-pro');
+    expect((await coverGenOf(1)).gen).toMatchObject({ status: 'generating', workflowId: 'wf-2' });
+
+    await runDailyChallengeCoverTick(new Date(NOW.getTime() + 120_000));
+    expect(orchestrator.submitWorkflow).toHaveBeenCalledTimes(1);
+    expect(await coverGenOf(1)).toMatchObject({ cover: 100, gen: { status: 'fallback' } });
+  });
+
+  it('waits once more on a scan that timed out, then falls back without paying again', async () => {
+    await db.query(`INSERT INTO "Image" (id, ingestion) VALUES (200, 'Pending')`);
+    await daily(1, {
+      status: 'scanning',
+      model: 'nano-banana-3',
+      candidateIds: [200],
+      movedAt: new Date(NOW.getTime() - 3 * HOUR).toISOString(),
+    });
+
+    await runDailyChallengeCoverTick(NOW);
+    expect((await coverGenOf(1)).gen).toMatchObject({ status: 'scanning', scanRequeued: true });
+
+    await runDailyChallengeCoverTick(new Date(NOW.getTime() + HOUR));
+    expect((await coverGenOf(1)).gen.status).toBe('scanning');
+
+    await runDailyChallengeCoverTick(new Date(NOW.getTime() + 3 * HOUR));
+    expect(await coverGenOf(1)).toMatchObject({
+      cover: 100,
+      gen: { status: 'fallback', reason: 'scan unfinished' },
+    });
+    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+  });
+});
+
+describe('coverGenForNewDaily', () => {
+  const later = () => new Date(Date.now() + 48 * HOUR);
+
+  it('starts no coverGen while the flag is off', async () => {
+    flag.on.mockResolvedValue(false);
+    expect(await coverGenForNewDaily(100, later())).toBeUndefined();
+  });
+
+  it('starts a pending coverGen on the creation cover while the flag is on', async () => {
+    expect(await coverGenForNewDaily(100, later())).toMatchObject({
+      status: 'pending',
+      fallbackImageId: 100,
+      expectedCoverId: 100,
+    });
+  });
+});
