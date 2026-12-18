@@ -17,10 +17,11 @@ export const POST: RequestHandler = async (event) => {
   const deviceId = locals.deviceId;
   if (!deviceId) error(401, 'no device');
 
-  const follow = isInternalRequest(request) ? await readFollow(request) : false;
+  const internal = isInternalRequest(request);
+  const follow = internal ? await readFollow(request) : false;
   const userId = await readUserId(request);
 
-  const result = await switchToLinkedAccount(event, deviceId, userId);
+  const result = await switchToLinkedAccount(event, deviceId, userId, !internal);
   if (!result.ok) error(result.status, SWITCH_ERRORS[result.reason]);
   // civitai.com asks for a ticket so the browser can bring the hub's own session along (/switch/follow).
   const followTicket = follow ? await issueFollowTicket(result.token, deviceId) : undefined;

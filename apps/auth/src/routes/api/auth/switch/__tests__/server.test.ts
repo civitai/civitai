@@ -24,6 +24,8 @@ vi.mock('$lib/server/auth/mod-activity', () => ({ trackImpersonation: h.trackImp
 vi.mock('$lib/server/axiom', () => ({ logToAxiom: h.logToAxiom }));
 
 vi.mock('$lib/server/auth/device', () => ({
+  writeActivePointer: async () => undefined,
+  deleteActivePointer: async () => undefined,
   isLinkedAndFresh: h.isLinkedAndFresh,
   linkedAt: async (d: string, id: number) => ((await h.isLinkedAndFresh(d, id)) ? LINKED_AT : null),
   wasSignedOutSince: h.wasSignedOutSince,

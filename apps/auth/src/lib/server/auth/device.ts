@@ -38,6 +38,7 @@ const DEVICE_COOKIE = deviceCookieName(); // `__Secure-civ-device` in prod, `civ
 const DEVICE_TTL_S = 30 * 24 * 60 * 60;
 const ACCOUNT_IDLE_MS = DEVICE_TTL_S * 1000; // per-account: "hasn't switched to this account in 30 days → re-login"
 const key = (deviceId: string) => `${REDIS_SYS_KEYS.DEVICE.ACCOUNTS}:${deviceId}` as const;
+const activeKey = (deviceId: string) => `${REDIS_SYS_KEYS.DEVICE.ACTIVE}:${deviceId}` as const;
 
 const cookieOpts = {
   path: '/' as const,
@@ -303,6 +304,41 @@ export async function wasSignedOutSince(userId: number, since: number): Promise<
     return cut != null && Number(cut) > since;
   } catch {
     return true;
+  }
+}
+
+// A browser with no account list has no other account for its apps to follow.
+const POINT_SCRIPT = `
+  if redis.call('HLEN', KEYS[1]) >= 2 then
+    redis.call('SET', KEYS[2], ARGV[1], 'EX', ARGV[2])
+    return 1
+  end
+  return 0
+`;
+
+/**
+ * Record `principal` as the account the hub signed this browser in as, for its signed-in apps to follow. Only
+ * where the hub's own cookie reaches the browser, and only while the browser has an account list. Best-effort.
+ */
+export async function writeActivePointer(deviceId: string, principal: number): Promise<void> {
+  try {
+    await evalSys(
+      POINT_SCRIPT,
+      [key(deviceId), activeKey(deviceId)],
+      [`${principal}:${Date.now()}`, String(DEVICE_TTL_S)]
+    );
+  } catch {
+    // best-effort, like touchAccount
+  }
+}
+
+const UNPOINT_SCRIPT = `redis.call('DEL', KEYS[1]) return 1`;
+
+export async function deleteActivePointer(deviceId: string): Promise<void> {
+  try {
+    await evalSys(UNPOINT_SCRIPT, [activeKey(deviceId)], []);
+  } catch {
+    // best-effort, like touchAccount
   }
 }
 

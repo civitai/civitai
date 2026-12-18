@@ -49,6 +49,8 @@ vi.mock('$lib/server/auth/mod-activity', () => ({ trackImpersonation: async () =
 vi.mock('$lib/server/auth/verifier', () => ({ verifier: { verifyToken: h.verifyToken } }));
 vi.mock('$lib/server/auth/cookie', () => ({ cookieDomain: () => undefined }));
 vi.mock('$lib/server/auth/device', () => ({
+  writeActivePointer: async () => undefined,
+  deleteActivePointer: async () => undefined,
   getOrCreateDeviceId: () => 'device-1',
   getDeviceId: () => 'device-1',
   linkAccount: vi.fn(async () => 'none'),
