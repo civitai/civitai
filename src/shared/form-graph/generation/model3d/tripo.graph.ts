@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { cachedFactory, defineGraph } from 'form-graph';
-import { MAX_RANDOM_SEED } from '~/shared/constants/generation.constants';
-import { clampCorrect, boolDef, enumDef, imagesDef, seedDef, textDef } from '../defs';
+import { clampCorrect, boolDef, enumDef, imagesDef, INT32_SEED, textDef } from '../defs';
 import { familyScope, nonBlank, type FamilyExt } from '../shared';
 
 /**
@@ -135,7 +134,7 @@ export const tripo = defineGraph<FamilyExt>({ scope: familyScope })
       : enumDef({ options: tripoOrientationOptions, default: 'default' })
   )
   // Tripo takes signed 32-bit seeds
-  .field('seed', seedDef(MAX_RANDOM_SEED))
-  .field('textureSeed', seedDef(MAX_RANDOM_SEED));
+  .field('seed', INT32_SEED)
+  .field('textureSeed', INT32_SEED);
 
 export { TRIPO_MIN_FACE_LIMIT, TRIPO_MAX_FACE_LIMIT };
