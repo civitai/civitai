@@ -438,6 +438,16 @@ describe('serviceTokenFetch', () => {
     expect(sent).toEqual(['Bearer t1', 'Bearer t2']);
   });
 
+  it('names the refused token when it drops it', async () => {
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 401 }));
+    const invalidate = vi.fn();
+
+    await serviceTokenFetch(() => ({ token: async () => 'tok-1', invalidate }))(
+      'https://fetch.test/a'
+    );
+    expect(invalidate).toHaveBeenCalledWith('tok-1');
+  });
+
   it('sends the request unchanged with no credential', async () => {
     let sent: Request | undefined;
     vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {

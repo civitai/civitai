@@ -37,7 +37,7 @@ function stubNetwork() {
   return sent;
 }
 
-// Each test starts past the previous one's token-replacement floor (30 s, per process).
+// Each test starts past the previous one's per-process token-replacement floor (hub-service-token.ts).
 let clock = Date.now();
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });

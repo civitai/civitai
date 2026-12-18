@@ -105,6 +105,42 @@ describe('hubServiceToken', () => {
     }
   });
 
+  it('ignores a late rejection of a token it has already replaced, even past the floor', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      hub.mockResolvedValueOnce(issued('t1')).mockResolvedValueOnce(issued('t2'));
+      const source = hubServiceToken('https://a.test', client);
+
+      await source.token();
+      await source.invalidate('t1');
+      vi.advanceTimersByTime(31_000);
+      await source.invalidate('t1');
+      expect(hub).toHaveBeenCalledTimes(2);
+      expect(await source.token()).toBe('t2');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('replaces a token again once the floor passes, when its first replacement failed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      hub
+        .mockResolvedValueOnce(issued('stale'))
+        .mockResolvedValueOnce(new Response('', { status: 503 }))
+        .mockResolvedValueOnce(issued('fresh'));
+      const source = hubServiceToken('https://a.test', client);
+
+      await source.token();
+      await source.invalidate('stale');
+      vi.advanceTimersByTime(31_000);
+      await source.invalidate('stale');
+      expect(await source.token()).toBe('fresh');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps serving the cached token when its replacement cannot be minted', async () => {
     hub
       .mockResolvedValueOnce(issued('stale'))

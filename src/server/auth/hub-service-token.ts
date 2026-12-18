@@ -39,15 +39,22 @@ export function hubServiceToken(resource: string, client: HubServiceClient) {
     const last = replacements.get(key);
     const alreadyReplaced = rejected !== undefined && last?.rejected === rejected;
     if (last && (alreadyReplaced || Date.now() - last.at < REPLACEMENT_FLOOR_MS)) return last.done;
-    const done = mint(client, resource)
+    const entry: { rejected?: string; at: number; done: Promise<void> } = {
+      rejected,
+      at: Date.now(),
+      done: Promise.resolve(),
+    };
+    entry.done = mint(client, resource)
       .then((fresh) => setFetchThroughCache(key, fresh, { ttl: SERVICE_TOKEN_TTL_SECONDS }))
-      // A failed mint leaves the cached token in place; the floor keeps the next try from hammering the hub.
       .then(
         () => undefined,
-        () => undefined
+        // The refused token stays cached: forget it was handled, so it is replaced once the floor passes.
+        () => {
+          entry.rejected = undefined;
+        }
       );
-    replacements.set(key, { rejected, at: Date.now(), done });
-    return done;
+    replacements.set(key, entry);
+    return entry.done;
   };
 
   return {

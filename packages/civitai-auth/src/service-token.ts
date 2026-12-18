@@ -185,7 +185,7 @@ export class ServiceTokenUnavailableError extends Error {
 
 export interface ServiceCredential {
   token(): Promise<string>;
-  /** `rejected` is the token the resource refused; a source that has already replaced it does nothing. */
+  /** `rejected` is the token the resource refused; a source may use it to ignore a rejection of a token it has already replaced. */
   invalidate(rejected?: string): void | Promise<void>;
 }
 
@@ -214,6 +214,8 @@ export async function sendWithServiceToken(
   // A source that will not replace the token yet (its mint floor) hands the same one back.
   const fresh = await token();
   if (fresh === first) return res;
+  // An unread body holds its connection until garbage collection.
+  await res.body?.cancel().catch(() => {});
   const retried = await send(fresh);
   if (retried.status === 401) await Promise.resolve(credential.invalidate(fresh)).catch(() => {});
   return retried;
