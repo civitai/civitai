@@ -133,7 +133,6 @@ export const tripo = defineGraph<FamilyExt>({ scope: familyScope })
       ? null
       : enumDef({ options: tripoOrientationOptions, default: 'default' })
   )
-  // Tripo takes signed 32-bit seeds
   .field('seed', INT32_SEED)
   .field('textureSeed', INT32_SEED);
 
