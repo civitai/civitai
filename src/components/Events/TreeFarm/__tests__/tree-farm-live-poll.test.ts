@@ -7,6 +7,7 @@ import {
   goalPollMs,
   linePollMs,
   milestonePollMs,
+  profileTreePollMs,
   useMarkLineLive,
   useMarkLiveSurface,
   useRefetchOnScreen,
@@ -235,5 +236,35 @@ describe('re-reading the shipped list when the polled count rises', () => {
     show(791, { topic: TOPIC, connected: true });
     vi.advanceTimersByTime(SHIPPED_POLL_REREAD_AGAIN_MS);
     expect(reread).not.toHaveBeenCalled();
+  });
+});
+
+// A signed-out viewer has no signals token, so no push ever reaches a profile card: the card sat at
+// 18 / 20 through its tree filling and shipping. Off a live connection it must poll; do not narrow
+// this back to full trees only.
+describe('profileTreePollMs', () => {
+  const on = { onScreen: true, signedIn: false };
+
+  it('polls a filling tree when pushes do not reach the page (signed out)', () => {
+    expect(profileTreePollMs('line', { ...on, live: false })).toBe(30_000);
+    expect(profileTreePollMs('line', { ...on, live: false, signedIn: true })).toBe(15_000);
+  });
+
+  it('leaves a filling tree to its pushes when live', () => {
+    expect(profileTreePollMs('line', { ...on, live: true, signedIn: true })).toBe(false);
+  });
+
+  it('polls a full tree until it ships, live or not', () => {
+    expect(profileTreePollMs('full', { ...on, live: true, signedIn: true })).toBe(15_000);
+    expect(profileTreePollMs('full', { onScreen: false, live: false, signedIn: false })).toBe(
+      30_000
+    );
+  });
+
+  it('stops off screen, and once there is no tree', () => {
+    expect(profileTreePollMs('line', { onScreen: false, live: false, signedIn: false })).toBe(
+      false
+    );
+    expect(profileTreePollMs(undefined, { ...on, live: false })).toBe(false);
   });
 });

@@ -108,6 +108,27 @@ describe('an ACE song in simple mode', () => {
   });
 });
 
+describe('an ACE song in custom mode', () => {
+  it('sends the chosen key', async () => {
+    const all = await steps(custom({ key: 'E minor' }));
+    expect(all.map((s) => s.$type)).toEqual(['aceStepAudio']);
+    expect(all[0].input.key).toBe('E minor');
+  });
+
+  it('with an Auto key, drafts one from the description and lyrics', async () => {
+    const all = await steps(custom({ key: 'auto', generateCover: true }));
+    expect(all.map((s) => s.$type)).toEqual(['imageGen', 'chatCompletion', 'aceStepAudio']);
+    expect(all[2].input.key).toEqual({ $ref: '$1', path: 'output.parsed.key' });
+    const draft = all[1].input as {
+      messages: { content: string }[];
+      responseFormat: { jsonSchema: { schema: { properties: { key: { enum: string[] } } } } };
+    };
+    expect(draft.messages.at(-1)!.content).toContain('neon rain');
+    expect(draft.responseFormat.jsonSchema.schema.properties.key.enum).toContain('E minor');
+    expect(draft.responseFormat.jsonSchema.schema.properties.key.enum).not.toContain('auto');
+  });
+});
+
 // A snippet variant's steps follow earlier ones in the same workflow, and a cover step comes first.
 it.each([
   [false, '$3'],

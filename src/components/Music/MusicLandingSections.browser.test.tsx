@@ -118,12 +118,16 @@ const renderSections = (ui: ReactNode) =>
 const playFromList = vi.fn<(list: MusicList) => void>();
 
 const heading = (name: string) => page.getByRole('heading', { name, level: 2 });
-// Hidden ones included: a phone lays out only the first four Rising tiles.
-const titles = () =>
-  page
-    .getByRole('button', { name: /^Play Song /, includeHidden: true })
-    .elements()
-    .map((el) => el.getAttribute('aria-label')?.replace('Play ', ''));
+// Each song once, in order: Rising draws its songs twice, as phone cards and as desktop tiles, one
+// of the two hidden by the breakpoint.
+const titles = () => [
+  ...new Set(
+    page
+      .getByRole('button', { name: /^Play Song /, includeHidden: true })
+      .elements()
+      .map((el) => el.getAttribute('aria-label')?.replace('Play ', ''))
+  ),
+];
 
 beforeEach(() => {
   server.music = true;
@@ -174,6 +178,18 @@ describe('Rising this week', () => {
   test('is hidden when no song was played this week', async () => {
     await renderSections(<RisingSection />);
     expect(page.getByRole('heading').elements()).toHaveLength(0);
+  });
+
+  test("a tile names its creator with their avatar, linking to the creator's music", async () => {
+    server.rising = [3];
+    await renderSections(<RisingSection />);
+    const link = page.getByRole('link', { name: /artist3/ }).last();
+    await expect.element(link).toHaveAttribute('href', '/user/artist3/music');
+    expect(link.element().querySelector('.mantine-Avatar-root')).not.toBeNull();
+    // Drawn over the cover, so white as the title is, in either colour scheme.
+    const color = (text: string) =>
+      getComputedStyle(page.getByText(text, { exact: true }).last().element()).color;
+    expect(color('artist3')).toBe(color('Song 3'));
   });
 
   test('the 2nd song plays with the songs after it as Up next, "Rising this week"', async () => {

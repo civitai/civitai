@@ -157,6 +157,7 @@ const TXT2VID_IDS = [
   ECO.HappyHorse,
   ECO.HappyWan,
   ECO.Flux3Video,
+  ECO.MuseVideo,
 ];
 
 /** I2V-only Wan ecosystems (no T2V support) — added to video:create with required images */
@@ -397,6 +398,7 @@ export const workflowConfigs: WorkflowConfigs = {
       ECO.Grok,
       ECO.Seedance,
       ECO.Flux3Video,
+      ECO.MuseVideo,
     ],
     // Grok runs referenceToVideo only on v1.5, Flux 3 Video only on v3.1.
     excludeModelVersionIds: [
@@ -455,7 +457,14 @@ export const workflowConfigs: WorkflowConfigs = {
     label: 'Edit Video',
     description: 'Edit a video with AI',
     category: 'video',
-    ecosystemIds: [ECO.Grok, ECO.WanVideo27, ECO.HappyHorse, ECO.HappyWan, ECO.Kling],
+    ecosystemIds: [
+      ECO.Grok,
+      ECO.WanVideo27,
+      ECO.HappyHorse,
+      ECO.HappyWan,
+      ECO.Kling,
+      ECO.MuseVideo,
+    ],
     // HappyHorse v1.1 has no videoEdit operation — v1.0 only.
     // Grok edit-video is likewise v1.0-only, and Kling edits are V4-only.
     excludeModelVersionIds: [
@@ -475,7 +484,7 @@ export const workflowConfigs: WorkflowConfigs = {
     description: 'Extend a video with new content',
     category: 'video',
     // LTXV23 stays off: its extendVideo produced poor results.
-    ecosystemIds: [ECO.HappyWan],
+    ecosystemIds: [ECO.HappyWan, ECO.MuseVideo],
   },
 
   // ===========================================================================

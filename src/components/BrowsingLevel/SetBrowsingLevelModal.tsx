@@ -2,6 +2,7 @@ import { Group, Modal, Paper, Stack, Text, UnstyledButton } from '@mantine/core'
 import clsx from 'clsx';
 import { useState } from 'react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
+import { atLeastOverMobileSheet } from '~/shared/constants/app-layout.constants';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import {
   browsingLevels,
@@ -85,8 +86,16 @@ export default function SetBrowsingLevelModal({
       ? (browsingLevelReasons as Record<number, string[] | undefined>)[selectedNsfwLevel]
       : undefined) ?? [];
 
+  // At least the layer of the tags content dialog it opens from (V2 sidebar); a later dialog on the
+  // same layer stacks above it by mount order, as a ConfirmDialog does.
+  const zIndex = atLeastOverMobileSheet(dialog.zIndex);
+
   return (
-    <Modal title={isModerator ? 'Image ratings' : 'Vote for image rating'} {...dialog}>
+    <Modal
+      title={isModerator ? 'Image ratings' : 'Vote for image rating'}
+      {...dialog}
+      zIndex={zIndex}
+    >
       <Stack mt={4} gap="md">
         {!hideLevelSelect && (
           <Paper
@@ -99,6 +108,7 @@ export default function SetBrowsingLevelModal({
                 key={level}
                 enabled={isOwnerRaise(level)}
                 withinPortal
+                zIndex={zIndex + 1}
                 position="bottom"
                 width={280}
                 message={

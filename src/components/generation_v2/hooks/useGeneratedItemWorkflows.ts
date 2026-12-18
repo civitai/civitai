@@ -217,14 +217,7 @@ async function resolveImageDimensions(image: BlobData) {
 async function appendUpscaleImage(image: BlobData) {
   generationGraphPanel.setViewWithReturn('generate');
 
-  // Store source metadata for enhancement tracking
-  if (image.params || image.resources) {
-    sourceMetadataStore.setMetadata(image.url, {
-      params: image.params,
-      resources: image.resources,
-      ...(image.remixOfId != null ? { remixOfId: image.remixOfId } : {}),
-    });
-  }
+  sourceMetadataStore.setGenerationSource(image);
 
   const dimensions = await resolveImageDimensions(image);
   if (!dimensions) return;
@@ -274,14 +267,7 @@ async function applyWorkflowToForm({
 
   recordSourceRating(image.url, image.nsfwLevel);
 
-  if (isEnhancement && (image.params || image.resources)) {
-    // Store original generation data as source metadata
-    sourceMetadataStore.setMetadata(image.url, {
-      params: image.params,
-      resources: image.resources,
-      ...(image.remixOfId != null ? { remixOfId: image.remixOfId } : {}),
-    });
-  }
+  if (isEnhancement) sourceMetadataStore.setGenerationSource(image);
 
   generationGraphStore.setData({
     params: {
@@ -460,16 +446,9 @@ export async function applyBulkWorkflow(
 
   generationGraphPanel.setViewWithReturn('generate');
 
-  // Store source metadata for each image
   for (const image of batch) {
     recordSourceRating(image.url, image.nsfwLevel);
-    if (image.params || image.resources) {
-      sourceMetadataStore.setMetadata(image.url, {
-        params: image.params,
-        resources: image.resources,
-        ...(image.remixOfId != null ? { remixOfId: image.remixOfId } : {}),
-      });
-    }
+    sourceMetadataStore.setGenerationSource(image);
   }
 
   const resolved = (

@@ -70,3 +70,74 @@ describe('image upscale with RelayVSR', () => {
     expect(parse(REMACRI_VERSION, 2049, 2048).annotations[0]).toMatchObject({ color: 'green' });
   });
 });
+
+describe('image upscale with Bria Upscale Exact', () => {
+  const BRIA_VERSION = 3518863;
+  const parse = (width: number, height: number, upscaleSelection: unknown) => {
+    const result = generationHub.parse(
+      {
+        workflow: 'img2img:upscale',
+        images: [{ url: 'https://example.com/a.png', width, height }],
+        upscaler: { id: BRIA_VERSION, model: { type: 'Upscaler' } },
+        upscaleSelection,
+      },
+      EXT
+    );
+    if (!result.success) throw new Error(`parse failed: ${JSON.stringify(result.errors)}`);
+    return result.data as { targetDimensions: unknown[]; annotations: unknown[] };
+  };
+  const x15 = { type: 'multiplier', multiplier: 1.5 };
+  const to4k = { type: 'resolution', resolution: 3840 };
+
+  it.each([
+    ['the smallest side', 256, 2048, x15],
+    ['the largest area', 2048, 2048, x15],
+    ['exactly x4', 960, 960, to4k],
+  ])('upscales %s it accepts', (_, width, height, selection) => {
+    const data = parse(width, height, selection);
+    expect(data.targetDimensions[0]).not.toBeNull();
+    expect(data.annotations[0]).toMatchObject({ color: 'green' });
+  });
+
+  it.each([
+    ['a side under 256px', 255, 1024, x15, /256px/],
+    ['an area over 2048x2048', 2049, 2048, x15, /2048x2048/],
+    ['an aspect ratio over 8:1', 2304, 256, x15, /8:1/],
+    ['more than x4', 959, 959, to4k, /x4/],
+  ])('leaves out %s and says why', (_, width, height, selection, reason) => {
+    const data = parse(width, height, selection);
+    expect(data.targetDimensions[0]).toBeNull();
+    expect(data.annotations[0]).toMatchObject({
+      color: 'red',
+      tooltip: expect.stringMatching(reason),
+    });
+  });
+});
+
+describe('image upscale with a gated upscaler version (#12709)', () => {
+  const BRIA_VERSION = 3518863;
+  const upscalerMeta = (gateRules: GenerationCtx['gateRules']) => {
+    const store = generationHub.createStore({ ext: { ...EXT, gateRules } });
+    store.set({ workflow: 'img2img:upscale' });
+    return store.getField('upscaler')?.meta as {
+      options: { excludeIds: number[] };
+      versions?: { options: { value: number }[] };
+    };
+  };
+
+  it('leaves it out of both pickers', () => {
+    const meta = upscalerMeta([
+      {
+        availableTo: 'moderators',
+        presentation: 'hidden',
+        message: null,
+        ecosystems: [],
+        workflows: [],
+        modelVersionIds: [BRIA_VERSION],
+      },
+    ] as never);
+    expect(meta.options.excludeIds).toContain(BRIA_VERSION);
+    expect(meta.versions?.options.map((o) => o.value)).not.toContain(BRIA_VERSION);
+    expect(upscalerMeta([]).options.excludeIds).not.toContain(BRIA_VERSION);
+  });
+});
