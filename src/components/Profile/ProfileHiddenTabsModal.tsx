@@ -1,6 +1,11 @@
-import { Button, Group, Modal, Paper, Stack, Switch, Text } from '@mantine/core';
+import { Button, Divider, Group, Modal, Paper, Stack, Switch, Text } from '@mantine/core';
 import { useState } from 'react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
+import { navigationWithKeepProfileLabels } from '~/components/HomeContentToggle/nav-rows';
+import {
+  useCurrentUserSettingsState,
+  useMutateUserSettings,
+} from '~/components/UserSettings/hooks';
 import type {
   PrivacySettingsSchema,
   ProfileHideableTab,
@@ -26,12 +31,13 @@ export default function ProfileHiddenTabsModal({
   const utils = trpc.useUtils();
   const storedHidden = privacySettings?.hiddenTabs ?? [];
   const [hidden, setHidden] = useState(() => new Set<ProfileHideableTab>(storedHidden));
+  const { settings } = useCurrentUserSettingsState();
+  const storedKeepLabels = settings?.navigation?.keepProfileLabels ?? false;
+  const [keepLabels, setKeepLabels] = useState<boolean>();
+  const settingsMutation = useMutateUserSettings();
 
   const mutation = trpc.userProfile.update.useMutation({
-    onSuccess: async () => {
-      await utils.userProfile.get.invalidate({ username });
-      dialog.onClose();
-    },
+    onSuccess: () => utils.userProfile.get.invalidate({ username }),
     onError: (error) =>
       showErrorNotification({
         title: 'Could not save your profile tabs',
@@ -54,7 +60,17 @@ export default function ProfileHiddenTabsModal({
       ...storedHidden.filter((key) => !listed.has(key)),
       ...tabs.filter((tab) => hidden.has(tab.key)).map((tab) => tab.key),
     ];
-    mutation.mutate({ userId, privacySettings: { ...privacySettings, hiddenTabs } });
+    const saves: Promise<unknown>[] = [
+      mutation.mutateAsync({ userId, privacySettings: { ...privacySettings, hiddenTabs } }),
+    ];
+    if (keepLabels !== undefined && keepLabels !== storedKeepLabels)
+      saves.push(
+        settingsMutation.mutateAsync({
+          navigation: navigationWithKeepProfileLabels(settings, keepLabels),
+        })
+      );
+    // Each mutation reports its own failure; the window stays open so nothing is lost.
+    Promise.all(saves).then(dialog.onClose, () => undefined);
   };
 
   return (
@@ -81,11 +97,30 @@ export default function ProfileHiddenTabsModal({
             </Paper>
           ))}
         </Stack>
+        <Divider label="For you only" labelPosition="left" />
+        <Paper withBorder radius="md" p="sm">
+          <Group justify="space-between" wrap="nowrap" gap="sm">
+            <Stack gap={0} style={{ minWidth: 0 }}>
+              <Text size="sm" fw={600}>
+                Keep profile tab labels
+              </Text>
+              <Text size="xs" c="dimmed">
+                On every profile you visit, scroll the tabs on narrow screens instead of shrinking
+                them to icons. Your visitors keep their own setting.
+              </Text>
+            </Stack>
+            <Switch
+              checked={keepLabels ?? storedKeepLabels}
+              onChange={(e) => setKeepLabels(e.currentTarget.checked)}
+              aria-label="Keep profile tab labels"
+            />
+          </Group>
+        </Paper>
         <Group justify="flex-end">
           <Button variant="default" onClick={dialog.onClose}>
             Cancel
           </Button>
-          <Button onClick={handleSave} loading={mutation.isPending}>
+          <Button onClick={handleSave} loading={mutation.isPending || settingsMutation.isPending}>
             Save
           </Button>
         </Group>

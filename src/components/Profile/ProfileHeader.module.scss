@@ -1,5 +1,5 @@
 .message {
-  @container (max-width: theme('screens.sm')) {
+  @container main (max-width: theme('screens.sm')) {
     border-radius: 0;
     width: auto;
     margin-left: -16px;
@@ -13,7 +13,10 @@
   padding: var(--mantine-spacing-xs);
   border: 1px solid light-dark(var(--mantine-color-gray-3), var(--mantine-color-dark-4));
   border-radius: var(--mantine-radius-md);
-  background: var(--profile-card-bg, light-dark(var(--mantine-color-white), var(--mantine-color-dark-6)));
+  background: var(
+    --profile-card-bg,
+    light-dark(var(--mantine-color-white), var(--mantine-color-dark-6))
+  );
   backdrop-filter: var(--profile-card-blur, none);
   color: var(--mantine-color-text);
 }
@@ -31,7 +34,7 @@
   align-items: center;
   justify-content: center;
 
-  @container (max-width: theme('screens.sm')) {
+  @container main (max-width: theme('screens.sm')) {
     width: auto;
     margin-left: -16px;
     margin-right: -16px;
@@ -46,12 +49,11 @@
   width: 100%;
   overflow: hidden;
   height: 0;
-  padding-bottom: var(--cover-image-size-desktop);
+  padding-bottom: var(--cover-image-size);
 
-  @container (max-width: theme('screens.sm')) {
+  @container main (max-width: theme('screens.sm')) {
     width: auto;
     border-radius: 0;
-    padding-bottom: var(--cover-image-size-mobile);
 
     div {
       border-radius: 0;
@@ -72,16 +74,13 @@
   margin-right: -16px;
   padding: 16px;
   position: relative;
-  background: light-dark(
-    var(--mantine-color-gray-0),
-    var(--mantine-color-dark-6)
-  );
+  background: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
 }
 
 .profileSectionWithCoverImage {
   padding: 0 16px;
 
-  >div {
+  > div {
     position: relative;
     height: auto;
     top: -36px;

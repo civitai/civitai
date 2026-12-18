@@ -27,6 +27,8 @@ import { SortableHandleRow } from '~/components/ImageUpload/SortableHandleRow';
 import { isEqual } from 'lodash-es';
 import { withController } from '~/libs/form/hoc/withController';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { OverviewFoldersInput } from '~/components/Profile/OverviewFoldersInput';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 
 type ProfileSectionsSettingsInputProps = Omit<InputWrapperProps, 'children' | 'onChange'> & {
   value?: ProfileSectionSchema[];
@@ -43,6 +45,7 @@ export const ProfileSectionsSettingsInput = ({
   ...props
 }: ProfileSectionsSettingsInputProps) => {
   const features = useFeatureFlags();
+  const currentUser = useCurrentUser();
   const [sections, setSections] = useState<ProfileSectionSchema[]>(
     getAllAvailableProfileSections(value || [], showcaseSections)
   );
@@ -85,6 +88,10 @@ export const ProfileSectionsSettingsInput = ({
     );
   };
 
+  const onFolderIdsChange = (folderIds: number[]) => {
+    setSections((current) => current.map((s) => (s.key === 'folders' ? { ...s, folderIds } : s)));
+  };
+
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
 
   const handleDragEnd = (event: DragEndEvent) => {
@@ -119,6 +126,8 @@ export const ProfileSectionsSettingsInput = ({
                 if (s.key === 'creatorJourney' && !features.creatorJourney) return null;
                 if (s.key === 'recent' && !features.profileRedesign) return null;
                 if (s.key === 'music' && !features.music) return null;
+                if (s.key === 'folders' && !(features.profileRedesign && features.profileFolders))
+                  return null;
                 // Toggled only from the Tree Farm page.
                 if (s.key === 'holiday') return null;
                 const showcase = getShowcaseSectionByKey(s.key, showcaseSections);
@@ -167,6 +176,15 @@ export const ProfileSectionsSettingsInput = ({
                         ml={features.profileRedesign ? undefined : 'auto'}
                       />
                     </Group>
+                    {s.key === 'folders' && s.enabled && currentUser && (
+                      <div className="mt-2">
+                        <OverviewFoldersInput
+                          userId={currentUser.id}
+                          value={s.folderIds}
+                          onChange={onFolderIdsChange}
+                        />
+                      </div>
+                    )}
                   </SortableHandleRow>
                 );
               })}
