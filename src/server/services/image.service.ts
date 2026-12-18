@@ -519,6 +519,7 @@ import {
   sanitizeProvenance,
   storedSourceImageIds,
 } from '~/server/services/orchestrator/remix-provenance';
+import { stripNul } from '~/server/utils/jsonb-object';
 import { probeCreatedImageMedia } from '~/server/utils/created-image-media-probe';
 import {
   assertBareUploadKeys,
@@ -6809,6 +6810,9 @@ export async function createImage({
     postId: image.postId ?? null,
   });
 
+  // A file's embedded metadata can carry U+0000, and the row would then fail to write.
+  image.meta = stripNul(image.meta);
+  image.metadata = stripNul(image.metadata);
   const meta = sanitizeProvenance(
     image.meta as Record<string, unknown> | null | undefined,
     verifiedSourceImageIds
