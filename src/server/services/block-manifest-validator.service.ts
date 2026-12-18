@@ -715,7 +715,6 @@ export class BlockManifestValidator {
         errors.push(oauthAppStorageConflictError(storageScopes));
       }
 
-      // Independent of the storage rule above: a manifest can trip both.
       if (manifestWantsOauthToken(m) && !manifestCanMintOauthToken(m, m.scopes as string[])) {
         errors.push(oauthMissingBaselineScopeError());
       }
