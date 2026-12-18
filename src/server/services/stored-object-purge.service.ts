@@ -1,3 +1,4 @@
+import { isOrchestratorUrl } from '~/server/common/constants';
 import { deleteEveryVersion, listKeyVersions } from '@civitai/storage/s3-purge-versions';
 import type { S3Client } from '@aws-sdk/client-s3';
 import { Prisma } from '@prisma/client';
@@ -45,6 +46,7 @@ export type PurgeMark =
   | 'location-ambiguous'
   | 'version-remains'
   | 'r2-no-quarantine'
+  | 'orchestrator-hosted'
   | 'quarantine-copy-failed'
   | 'quarantine-verify-failed';
 
@@ -460,6 +462,8 @@ export async function purgeStoredObject({
   const deletesOn = async () =>
     deleteEnabled ?? (await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE));
   const none: Involved = { otherFileIds: [], urls: [url] };
+  // The orchestrator's own store: neither bucket list reaches it.
+  if (isOrchestratorUrl(url)) return { outcome: 'marked', reason: 'orchestrator-hosted' };
   if (!(await isFlipt(FLIPT_FEATURE_FLAGS.STORAGE_RESOLVER_LOCATE)))
     return { outcome: 'marked', reason: 'needs-locate' };
   const located = await locateStoredObject(fileId);

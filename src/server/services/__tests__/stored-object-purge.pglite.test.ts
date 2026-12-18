@@ -1133,6 +1133,14 @@ describe('runTrainingPurge', () => {
     expect(b2.entriesFor('ds.zip')).toEqual([]);
   });
 
+  it('marks a dataset on the orchestrator without a lookup; a dry run counts it', async () => {
+    await seedRow(1, 20, { url: 'https://orchestration-new.civitai.com/v2/consumer/blobs/ds.zip' });
+
+    expect((await run(true)).counts).toEqual({ 'report:orchestrator-hosted': 1 });
+    expect((await run()).counts).toEqual({ 'marked:orchestrator-hosted': 1 });
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+  });
+
   it('marks an object held in R2 and keeps it; a dry run counts it', async () => {
     await seedRow(1, 20, { url: SETTLED_URL });
     resolverHas(1, { backend: 'cloudflare', bucket: SETTLED, key: 'abc.zip' });
