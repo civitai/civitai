@@ -150,7 +150,6 @@ export function DownloadVariantDropdown({
 
   const quantSection = canQuantize ? <QuantizeEntryRow versionId={versionId} /> : null;
 
-  // One file: the file summary above a full-width download button
   if (modelFiles.length === 1) {
     const file = modelFiles[0];
     return (

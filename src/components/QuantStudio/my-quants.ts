@@ -112,25 +112,27 @@ export function useQuantQuotes(versionId: number, { fresh = false } = {}) {
 
 /**
  * Starts one quant per format. Each one is its own paid workflow, so some can start and some not.
- * `unconfirmed`: a submit failed with no answer from the Studio, so it may have started and been
- * charged; the caller must not offer the same submit again until the list has refetched.
+ * `unconfirmed`: a submit failed with no answer from the Studio, or a 5xx, so it may have started
+ * and been charged; the caller must not offer the same submit again until the list has refetched.
  */
+export async function submitQuants(versionId: number, formats: string[]) {
+  const results = await Promise.allSettled(
+    formats.map((format) =>
+      studio<MyQuant>('quants', { method: 'POST', body: { modelVersionId: versionId, format } })
+    )
+  );
+  const started = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+  const failed = results.flatMap((r) =>
+    r.status === 'rejected' ? [r.reason as Error & { status?: number }] : []
+  );
+  const unconfirmed = failed.some((e) => !e.status || e.status >= 500);
+  return { started, failed, unconfirmed };
+}
+
 export function useStartQuants(versionId: number) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (formats: string[]) => {
-      const results = await Promise.allSettled(
-        formats.map((format) =>
-          studio<MyQuant>('quants', { method: 'POST', body: { modelVersionId: versionId, format } })
-        )
-      );
-      const started = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
-      const failed = results.flatMap((r) =>
-        r.status === 'rejected' ? [r.reason as Error & { status?: number }] : []
-      );
-      const unconfirmed = failed.some((e) => !e.status || e.status >= 500);
-      return { started, failed, unconfirmed };
-    },
+    mutationFn: (formats: string[]) => submitQuants(versionId, formats),
     onSuccess: ({ started }) => {
       queryClient.setQueryData<MyQuant[]>(MY_QUANTS_KEY, (old) => [...started, ...(old ?? [])]);
     },
