@@ -6,6 +6,7 @@ export const dailyChallengeCoverJob = createJob(
   'daily-challenge-cover',
   '*/15 * * * *',
   () => runDailyChallengeCoverTick(),
-  // Under the 900s cron, so a tick cannot overlap itself.
+  // Lapses before the next 900s trigger, so a wedged tick cannot hold the job off. A slow tick may
+  // overlap the next one; each state move only applies from the status its tick read.
   { lockExpiration: 840 }
 );

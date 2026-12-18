@@ -20,6 +20,23 @@ vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
   submitWorkflow: orchestrator.submitWorkflow,
   getWorkflow: orchestrator.getWorkflow,
 }));
+// Storage upload, the vision pick (an LLM call) and createImage's own side effects stand in here;
+// createImage writes a Pending row to the in-process Postgres, as the scan would find it.
+const staging = vi.hoisted(() => ({ stage: vi.fn() }));
+vi.mock('~/server/services/blocks/block-image-upload.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  stageGenerationOutputImage: staging.stage,
+}));
+const images = vi.hoisted(() => ({ create: vi.fn() }));
+vi.mock('~/server/services/image.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  createImage: images.create,
+}));
+const vision = vi.hoisted(() => ({ pick: vi.fn() }));
+vi.mock('~/server/games/daily-challenge/generative-content', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  pickCoverCandidate: vision.pick,
+}));
 const flag = vi.hoisted(() => ({ on: vi.fn() }));
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -71,6 +88,27 @@ beforeEach(async () => {
   orchestrator.getWorkflow.mockReset();
   vi.mocked(loggingMock.logToAxiom).mockClear();
   flag.on.mockReset().mockResolvedValue(true);
+  staging.stage.mockReset().mockResolvedValue({
+    url: 'staged-key',
+    mimeType: 'image/jpeg',
+    hash: 'h',
+    width: 1536,
+    height: 1024,
+    metadata: {},
+  });
+  let nextImageId = 500;
+  images.create.mockReset().mockImplementation(async ({ userId }: { userId: number }) => {
+    const id = nextImageId++;
+    await db.query(`INSERT INTO "Image" (id, "userId", ingestion) VALUES ($1, $2, 'Pending')`, [
+      id,
+      userId,
+    ]);
+    return { id };
+  });
+  vision.pick.mockReset();
+  vi.mocked(dbMock.dbWrite.image.findMany).mockImplementation((async (args: {
+    where: { id: { in: number[] } };
+  }) => args.where.id.in.map((id) => ({ id, url: `u${id}`, width: 1536, height: 1024 }))) as never);
 });
 
 /** A Scheduled system daily public in 2 days, with cover 100 and `coverGen` as given. */
@@ -227,6 +265,74 @@ describe('runDailyChallengeCoverTick', () => {
     await runDailyChallengeCoverTick(new Date(NOW.getTime() + 120_000));
     expect(orchestrator.submitWorkflow).toHaveBeenCalledTimes(1);
     expect(await coverGenOf(1)).toMatchObject({ cover: 100, gen: { status: 'fallback' } });
+  });
+
+  const finished = (count: number) => ({
+    data: {
+      status: 'succeeded',
+      steps: [
+        {
+          $type: 'imageGen',
+          output: {
+            images: Array.from({ length: count }, (_, i) => ({
+              id: `b${i}`,
+              type: 'image',
+              url: `https://blob/${i}`,
+              available: true,
+              nsfwLevel: 'pg',
+            })),
+          },
+        },
+      ],
+    },
+  });
+
+  it('takes a finished workflow through staging, the scan and the pick to the swapped cover', async () => {
+    await daily(1, { status: 'generating', workflowId: 'wf-1', model: 'nano-banana-3' });
+    orchestrator.getWorkflow.mockResolvedValue(finished(2));
+
+    await runDailyChallengeCoverTick(NOW);
+    expect((await coverGenOf(1)).gen).toMatchObject({
+      status: 'scanning',
+      candidateIds: [500, 501],
+    });
+    expect(images.create.mock.calls.map(([input]) => input.userId)).toEqual([7, 7]);
+
+    await db.query(`UPDATE "Image" SET ingestion = 'Scanned' WHERE id IN (500, 501)`);
+    vision.pick.mockResolvedValue(501);
+    await runDailyChallengeCoverTick(new Date(NOW.getTime() + HOUR));
+
+    expect(await coverGenOf(1)).toMatchObject({ cover: 501, gen: { status: 'done' } });
+    const { rows } = await db.query<{ imageId: number }>(
+      `SELECT "imageId" FROM "Collection" WHERE id = 1`
+    );
+    expect(rows[0].imageId).toBe(501);
+  });
+
+  it('falls back on the current cover when the swap refuses the pick', async () => {
+    await db.query(`INSERT INTO "Image" (id) VALUES (200), (201)`);
+    await db.query(`INSERT INTO "Image" (id, "nsfwLevel") VALUES (202, 4)`);
+    await daily(1, { status: 'scanning', model: 'nano-banana-3', candidateIds: [200, 201] });
+    vision.pick.mockResolvedValue(202);
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(await coverGenOf(1)).toMatchObject({ cover: 100, gen: { status: 'fallback' } });
+  });
+
+  it('falls back when no output could be staged, without resubmitting', async () => {
+    await daily(1, { status: 'generating', workflowId: 'wf-1', model: 'nano-banana-3' });
+    orchestrator.getWorkflow.mockResolvedValue(finished(2));
+    staging.stage.mockRejectedValue(new Error('upload failed'));
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(await coverGenOf(1)).toMatchObject({
+      cover: 100,
+      gen: { status: 'fallback', reason: 'no output could be staged' },
+    });
+    expect(images.create).not.toHaveBeenCalled();
+    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
   });
 
   it('waits once more on a scan that timed out, then falls back without paying again', async () => {
