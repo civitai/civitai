@@ -68,6 +68,11 @@ function scannedSites(): Record<string, number> {
 }
 
 const LEDGER: Record<string, { decision: Decision; sites: number; evidence: string }> = {
+  'src/pages/api/og.tsx#ogSongCoverSelect': {
+    decision: 'gate-only',
+    sites: 2,
+    evidence: 'isPlayerSongCover decides; only the url reaches the card',
+  },
   'src/pages/api/og.tsx#ogArticleImageSelect': {
     decision: 'gate-only',
     sites: 2,

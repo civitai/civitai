@@ -15,6 +15,8 @@ import {
 import { ProfileSectionComponent } from '~/components/Profile/profile-section-components';
 import { CustomShowcaseSection } from '~/components/Profile/Sections/CustomShowcaseSection';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { overviewFolders } from '~/components/Profile/Folders/folder-rows';
 import sectionClasses from '~/components/Profile/ProfileSection.module.css';
 import clsx from 'clsx';
 
@@ -81,7 +83,8 @@ function ProfileOverview() {
   const { data: userOverview } = trpc.userProfile.overview.useQuery({ username });
 
   useMilestoneLanding(user);
-  const { profileShowcases, profileRedesign, music } = useFeatureFlags();
+  const { profileShowcases, profileRedesign, music, profileFolders } = useFeatureFlags();
+  const withFolders = !!profileRedesign && !!profileFolders;
   const showcaseSections = useMemo(
     () => (profileShowcases ? user?.profile?.showcaseSections ?? [] : []),
     [profileShowcases, user]
@@ -100,10 +103,22 @@ function ProfileOverview() {
               // The sidebar draws it.
               section.key !== 'holiday' &&
               (profileRedesign || section.key !== 'recent') &&
-              (music || section.key !== 'music')
+              (music || section.key !== 'music') &&
+              (withFolders || section.key !== 'folders')
           ),
-    [user, showcaseSections, profileRedesign, music]
+    [user, showcaseSections, profileRedesign, music, withFolders]
   );
+
+  // The same query as the Folders section, so the two share one request.
+  const foldersSection = sections.find((section) => section.key === 'folders');
+  const browsingLevel = useBrowsingLevelDebounced();
+  const { data: folderData } = trpc.profileFolders.getAll.useQuery(
+    { userId: user?.id ?? 0, browsingLevel },
+    { enabled: !!user && !!foldersSection }
+  );
+  const folderCount = folderData
+    ? overviewFolders(folderData.rows, foldersSection?.folderIds).length
+    : undefined;
 
   if (isLoading) {
     return (
@@ -123,6 +138,8 @@ function ProfileOverview() {
     showcaseSections,
     withRecentSection: profileRedesign,
     withMusicSection: !!music,
+    withFoldersSection: withFolders,
+    folderCount,
   });
 
   return (

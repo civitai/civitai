@@ -11,7 +11,11 @@ import { useQueryCreatorAnnouncements } from '~/components/Announcements/creator
 import { ProfileNavigation } from '~/components/Profile/ProfileNavigation';
 import { ProfileSidebar } from '~/components/Profile/ProfileSidebar';
 import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesignLayout';
-import { ProfileCoverFill, ProfileCoverImage } from '~/components/Profile/ProfileCoverFill';
+import {
+  ProfileCoverFill,
+  ProfileCoverFrame,
+  ProfileCoverImage,
+} from '~/components/Profile/ProfileCoverFill';
 import { shouldShowProfileMessage } from '~/components/Profile/profile.utils';
 import { hideForBannedOwner } from '~/shared/utils/banned-profile';
 import { DaysFromNow } from '~/components/Dates/DaysFromNow';
@@ -26,7 +30,6 @@ import sidebarSurface from './ProfileSidebarSurface.module.scss';
 import clsx from 'clsx';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { openUserProfileEditModal } from '~/components/Dialog/triggers/user-profile-edit';
-import { constants } from '~/server/common/constants';
 
 export function ProfileHeader({ username }: { username: string }) {
   const { data: user } = trpc.userProfile.get.useQuery({
@@ -68,39 +71,25 @@ export function ProfileHeader({ username }: { username: string }) {
     }
 
     return (
-      <div
-        className={classes.coverImageWrapper}
-        style={
-          {
-            '--cover-image-size-desktop': `${constants.profile.coverImageAspectRatio * 100}%`,
-            '--cover-image-size-mobile': `${
-              (redesign
-                ? constants.profile.redesignMobileCoverImageAspectRatio
-                : constants.profile.mobileCoverImageAspectRatio) * 100
-            }%`,
-          } as React.CSSProperties
-        }
-      >
-        <div className={classes.coverImage}>
-          <ImageGuard2 image={image}>
-            {(safe) => (
-              <>
-                {!safe ? (
-                  <MediaHash {...image} style={{ width: '100%', height: '100%' }} />
-                ) : redesign ? (
-                  <ProfileCoverFill image={image} />
-                ) : (
-                  <ProfileCoverImage image={image} />
-                )}
-                <div className={classes.coverImageNsfwActions}>
-                  <ImageGuard2.BlurToggle className="absolute left-2 top-2 z-10" />
-                  <ImageContextMenu image={image} className="absolute right-2 top-2 z-10" />
-                </div>
-              </>
-            )}
-          </ImageGuard2>
-        </div>
-      </div>
+      <ProfileCoverFrame>
+        <ImageGuard2 image={image}>
+          {(safe) => (
+            <>
+              {!safe ? (
+                <MediaHash {...image} style={{ width: '100%', height: '100%' }} />
+              ) : redesign ? (
+                <ProfileCoverFill image={image} />
+              ) : (
+                <ProfileCoverImage image={image} />
+              )}
+              <div className={classes.coverImageNsfwActions}>
+                <ImageGuard2.BlurToggle className="absolute left-2 top-2 z-10" />
+                <ImageContextMenu image={image} className="absolute right-2 top-2 z-10" />
+              </div>
+            </>
+          )}
+        </ImageGuard2>
+      </ProfileCoverFrame>
     );
   };
 

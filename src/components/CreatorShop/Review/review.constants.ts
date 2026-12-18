@@ -77,3 +77,27 @@ export const placementRatingDescriptions: Record<StickerPlacementRating, string>
   nsfwOnly:
     'Blocks placing it on PG or PG-13 images, and hides it where it is already placed on one.',
 };
+
+/**
+ * Whether a moderator may edit an item's name and description from the review pane. Not on
+ * RequestedChanges: `updateCreatorShopItem` moves an edited item there to PendingReview, which would
+ * resubmit it on the creator's behalf.
+ */
+export function listingTextLock(status: CosmeticShopItemStatus | null): {
+  editable: boolean;
+  reason: string | null;
+} {
+  if (
+    status === CosmeticShopItemStatus.Published ||
+    status === CosmeticShopItemStatus.PendingReview
+  )
+    return { editable: true, reason: null };
+  if (status === CosmeticShopItemStatus.RequestedChanges)
+    return {
+      editable: false,
+      reason: 'Waiting on the creator: editing now would resubmit it for them.',
+    };
+  if (status === CosmeticShopItemStatus.Rejected || status === CosmeticShopItemStatus.Archived)
+    return { editable: false, reason: 'Rejected and archived items cannot be edited.' };
+  return { editable: false, reason: 'Only published and pending items can be edited here.' };
+}

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { PGlite } from '@electric-sql/pglite';
 import { beforeEach, describe, expect, test } from 'vitest';
 import { Embedder } from '@/vector-sync/embedder';
+import { staticCredential } from '@/vector-sync/service-token';
 import { drain, type BlobKeyFor } from '@/vector-sync/review-set/drain';
 import { handleImageEvents, IMAGE_TOPIC } from '@/vector-sync/review-set/handler';
 import { reconcile, type TxDb } from '@/vector-sync/review-set/set';
@@ -128,7 +129,7 @@ function orchestrator() {
   }) as unknown as typeof fetch;
   const embedder = new Embedder({
     endpoint: 'http://orch',
-    token: 't',
+    credential: staticCredential('t'),
     maxInFlight: 100,
     maxRetries: 1,
     priority: 'low',

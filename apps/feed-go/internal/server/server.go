@@ -1457,6 +1457,8 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 			req.Viewer = v
 			req.ViewerUsername = user.Username
 		}
+	} else if user == nil {
+		req.SignedOutCanSeeSongs = s.canSeeSongs(ctx, nil, false)
 	}
 	return req, user, crawler, nil
 }

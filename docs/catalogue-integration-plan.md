@@ -734,6 +734,18 @@ by hand, and seeded from `data.ts`, which is the source by then. In the same ste
   event engine's feed copies read the same source. `EcosystemCheckpoints` either becomes a check that each `defaultVersionId` is covered,
   or the coverage view reads the defaults.
 - Readers that import `data.ts` statically read through a cached service instead.
+- feed-go reads the catalogue at runtime too. Today it embeds two snapshots generated from Node's
+  functions, `internal/modelfeed/basemodels.json` (`scripts/feed-go-basemodels.ts`) and
+  `internal/v1models/air.json` (`scripts/feed-go-air.ts`), kept in step by their schema-drift tests.
+  A snapshot changes only with a feed-go release, so a catalogue row edited in the admin UI would
+  not reach Go until then. Both snapshots are replaced by a cached read of the tables, and the
+  generator scripts and drift tests are deleted. `basemodels.go` and `modelversion_air.go` load them into
+  package globals when the package loads, so the read needs a loader that tests can give a fixture
+  table.
+  The Go tests that assert a catalogue fact (which gate targets reach a base model, which model
+  types it generates, its AIR ecosystem) move to that fixture. Tests that pass a base model name
+  through as data (feed inputs, hydrated rows, served versions) stay as they are, since
+  `ModelVersion.baseModel` stays a string.
 - The admin UI ships, with `addLike` and `supportLike`.
 
 Licences go first (decided 2026-12-04), in this order:

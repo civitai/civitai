@@ -28,7 +28,7 @@ import { parseAIRSafe } from '~/shared/utils/air';
 import type { LooseGenerationData } from './form-graph/types';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
-import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
+import { normalizeSelection, withLegacyEcosystem } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { isMediaHost } from '~/shared/utils/media-host';
 import { logToAxiom } from '~/server/logging/client';
@@ -502,6 +502,10 @@ export function mapDataToGraphInput(
   // Count images from params
   const imageCount = p?.images?.length ?? (p?.sourceImage ? 1 : 0);
 
+  // The previous release reads the selection from `ecosystem`, as a key.
+  const baseModel = resolveBaseModel(ecosystem);
+  const selection = baseModel ? withLegacyEcosystem({ baseModel }) : { ecosystem };
+
   // Resolve workflow from step type + params + ecosystem context
   const workflow = resolveWorkflow(options?.stepType, p, ecosystem, imageCount);
 
@@ -615,7 +619,7 @@ export function mapDataToGraphInput(
     // Legacy field names that map to different graph node keys
     openAITransparentBackground,
     openAIQuality,
-    baseModel: _legacyBaseModel, // Legacy field - mapped to 'ecosystem' below
+    baseModel: _legacyBaseModel, // Read by inferBaseModel; written back below
     // Overridden by computed values below
     workflow: _wf,
     aspectRatio: _ar,
@@ -652,7 +656,7 @@ export function mapDataToGraphInput(
   return removeEmpty({
     ...passthrough,
     workflow,
-    ecosystem, // Maps from legacy 'baseModel' field
+    ...selection,
     aspectRatio,
     images,
     transformations: mappedTransformations,

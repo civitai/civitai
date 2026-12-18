@@ -29,6 +29,7 @@ import { useDeferredSend } from '~/components/CreatorShop/Review/useDeferredSend
 import { nextQueueSelection } from '~/components/CreatorShop/review-queue-selection';
 import type { StatusFilter } from '~/components/CreatorShop/Submit/review-queue-query';
 import {
+  itemIdFromQuery,
   statusFromQuery,
   typesFromQuery,
 } from '~/components/CreatorShop/Submit/review-queue-query';
@@ -83,19 +84,24 @@ const isTypingOrInDialog = (event: KeyboardEvent) =>
 function CreatorShopReviewPage() {
   const currentUser = useCurrentUser();
   const router = useRouter();
+  // `?item=<id>` opens one listing with the same filters `openItem` sets (refinements and creator
+  // start empty anyway).
+  const [linkedItemId] = useState(() => itemIdFromQuery(router.query.item));
   // Seeded from the URL once, then owned by this component. Not kept in sync
   // with `router.query` on every render: the page writes the query itself, and
   // two writers on one value is how a filter ends up fighting its own history
   // entry.
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(
-    () => statusFromQuery(router.query.status, statusTabs) ?? CosmeticShopItemStatus.PendingReview
+    () =>
+      statusFromQuery(router.query.status, statusTabs) ??
+      (linkedItemId ? 'all' : CosmeticShopItemStatus.PendingReview)
   );
   const [typeFilter, setTypeFilter] = useState<ReviewQueueFilterType[]>(() =>
-    typesFromQuery(router.query.type)
+    linkedItemId ? [] : typesFromQuery(router.query.type)
   );
   const [sort, setSort] = useState<ReviewQueueSort>('oldest');
   const [page, setPage] = useState(1);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(linkedItemId ? `#${linkedItemId}` : '');
   const [query] = useDebouncedValue(search.trim(), 300);
   const [refinements, setRefinements] = useState<QueueRefinements>({});
   const [creator, setCreator] = useState<{ id: number; username: string } | null>(null);
@@ -120,7 +126,7 @@ function CreatorShopReviewPage() {
   const { reviewItem, deleteItem, takedownItem } = useMutateCreatorShop();
 
   const queryUtils = trpc.useUtils();
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(linkedItemId);
   const [note, setNote] = useState('');
   const [noteError, setNoteError] = useState<string | null>(null);
   const restoreNoteRef = useRef<NoteRestore | null>(null);
@@ -226,7 +232,8 @@ function CreatorShopReviewPage() {
   // intermediate selection.
   useEffect(() => {
     const preserved = Object.entries(router.query).filter(
-      ([key, value]) => typeof value === 'string' && key !== 'status' && key !== 'type'
+      ([key, value]) =>
+        typeof value === 'string' && key !== 'status' && key !== 'type' && key !== 'item'
     ) as [string, string][];
 
     const next: Record<string, string> = Object.fromEntries(preserved);
