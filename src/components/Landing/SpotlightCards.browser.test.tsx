@@ -221,7 +221,8 @@ describe('SpotlightCards (the Stage)', () => {
     await expect.poll(tiles).toEqual(['Card 2']);
     const cover = box('[data-testid="spotlight-cover"]');
     const tile = box('[data-testid="spotlight-tile"]');
-    expect(tile.width).toBe(tile.height);
+    // Layout can land a subpixel apart (266.0001 vs 266); square within half a pixel.
+    expect(Math.abs(tile.width - tile.height)).toBeLessThan(0.5);
     expect(tile.height).toBeLessThan(cover.height);
   });
 
