@@ -76,7 +76,7 @@ export function ModeratorContentImages({
           aria-expanded={opened}
           className="-m-1 rounded p-1 hover:bg-gray-0 dark:hover:bg-dark-5"
         >
-          <Group gap="xs" columnGap="xs" rowGap={0}>
+          <Group gap="xs" style={{ rowGap: 0 }}>
             {opened ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
             <Text fw={600} size="sm">
               Content images ({images.length})
