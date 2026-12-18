@@ -129,6 +129,10 @@ const main = () => document.querySelector('main')?.parentElement ?? null;
  */
 async function loadPage(viewport: { width: number; height: number }, deferredSsr: boolean) {
   await page.viewport(viewport.width, viewport.height);
+  // The resize can land after `page.viewport` resolves; the server render must see the same
+  // width as hydration, or width-dependent markup differs between the two.
+  await expect.poll(observedViewport).toEqual(viewport);
+  await nextLayout();
   // The setup file's one router object, which `useRouter` returns.
   Object.assign(Router, {
     query: { username: 'maker' },
