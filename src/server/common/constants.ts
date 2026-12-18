@@ -913,8 +913,7 @@ const baseLicenses: Record<string, LicenseDetails> = {
     requiresSameLicense: true,
   },
   'qwen civitai generation': {
-    // Same as licence 57 in basemodel.constants. Civitai's terms for Qwen 2.1 on the platform,
-    // not the Qwen Research License of the public weights ('qwen research' above).
+    // Civitai's terms for Qwen 2.1 on the platform, not the research licence of the public weights.
     url: 'https://civitai.com/content/licenses/qwen-image-2-1-generation-license',
     name: 'Qwen-Image-2.1 Civitai Generation License',
     notice:
