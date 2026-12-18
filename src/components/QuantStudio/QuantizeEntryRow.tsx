@@ -1,4 +1,4 @@
-import { Group, Stack, Text, ThemeIcon, UnstyledButton } from '@mantine/core';
+import { Group, Text, ThemeIcon, UnstyledButton } from '@mantine/core';
 import { IconChevronRight, IconStack2 } from '@tabler/icons-react';
 import { useMemo } from 'react';
 import { openDialog } from '~/components/Dialog/openDialog';
@@ -77,11 +77,13 @@ export function QuantizeEntryRow({ versionId }: { versionId: number }) {
           <Text size="xs" fw={600} c="dimmed" tt="uppercase" pb={4} style={{ letterSpacing: 0.5 }}>
             Your quants of this version
           </Text>
-          <Stack gap={6}>
+          <div className="divide-y divide-gray-2 dark:divide-dark-4">
             {mine.map((quant) => (
-              <MyQuantRow key={quant.workflowId} quant={quant} />
+              <div key={quant.workflowId} className="py-1.5">
+                <MyQuantRow quant={quant} />
+              </div>
             ))}
-          </Stack>
+          </div>
         </div>
       )}
     </div>

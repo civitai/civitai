@@ -115,8 +115,8 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
           disabled={!chosen.length || !quotesReady}
         />
         <Text size="xs" c="dimmed">
-          A few minutes each. You can leave this page: progress shows in the header. Free to
-          download again for {QUANT_KEEP_DAYS} days.
+          A few minutes each. You can leave this page: progress shows in the header. Available to
+          download for {QUANT_KEEP_DAYS} days.
         </Text>
       </Stack>
     </Modal>

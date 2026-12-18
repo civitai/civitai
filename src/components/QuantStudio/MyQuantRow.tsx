@@ -1,4 +1,4 @@
-import { Badge, Button, Group, Progress, Text } from '@mantine/core';
+import { ActionIcon, Badge, Group, Progress, Text } from '@mantine/core';
 import { IconDownload } from '@tabler/icons-react';
 import { useState } from 'react';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
@@ -25,10 +25,11 @@ const STATE_BADGE: Partial<Record<MyQuant['state'], { label: string; color: stri
 export function DownloadQuantButton({ quant }: { quant: MyQuant }) {
   const [busy, setBusy] = useState(false);
   return (
-    <Button
-      size="compact-sm"
+    <ActionIcon
+      size="md"
       variant="light"
-      leftSection={<IconDownload size={14} />}
+      aria-label="Download"
+      title="Download"
       loading={busy}
       onClick={async () => {
         setBusy(true);
@@ -41,8 +42,8 @@ export function DownloadQuantButton({ quant }: { quant: MyQuant }) {
         }
       }}
     >
-      Download
-    </Button>
+      <IconDownload size={16} />
+    </ActionIcon>
   );
 }
 
@@ -99,7 +100,7 @@ export function MyQuantRow({ quant, showModel = false }: { quant: MyQuant; showM
   else if (quant.state === 'ready')
     detail = (
       <Text size="xs" c="dimmed">
-        Free to download until {formatDate(quantExpiresAt(quant), 'MMM D')}
+        Available until {formatDate(quantExpiresAt(quant), 'MMM D')}
       </Text>
     );
   else if (quant.state === 'failed')
