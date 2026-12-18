@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { NsfwLevel } from '~/server/common/enums';
 import { ingestionAfterScanErrorSql } from '~/server/common/image-visibility';
+import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
 
 let db: PGlite;
 
@@ -26,8 +27,8 @@ type Row = {
   scannedAt?: string | null;
 };
 
-// Runs the real fragment the scan error UPDATE uses against one row.
-async function afterError(row: Row) {
+// Runs the real fragment the scan error UPDATE uses against one row; permanent unless `transient`.
+async function afterError(row: Row, { transient = false } = {}) {
   await db.query(`DELETE FROM "Image"`);
   await db.query(`INSERT INTO "Image" VALUES (1, $1, $2, $3, $4, $5, $6)`, [
     row.ingestion,
@@ -37,7 +38,9 @@ async function afterError(row: Row) {
     row.scanJobs ? JSON.stringify(row.scanJobs) : null,
     row.scannedAt === undefined ? '2026-01-01' : row.scannedAt,
   ]);
-  const sql = Prisma.sql`UPDATE "Image" SET ingestion = ${ingestionAfterScanErrorSql()} WHERE id = 1 RETURNING ingestion::text AS ingestion`;
+  const sql = Prisma.sql`UPDATE "Image" SET ingestion = ${ingestionAfterScanErrorSql({
+    permanent: !transient,
+  })} WHERE id = 1 RETURNING ingestion::text AS ingestion`;
   const r = await db.query(sql.text, sql.values as unknown[]);
   return (r.rows[0] as { ingestion: string }).ingestion;
 }
@@ -47,6 +50,16 @@ const rescanOfScanned = { retryCount: 0, rescanOfScanned: true };
 describe('a failed rescan of an image that was already Scanned', () => {
   it('goes back to Scanned rather than Error', async () => {
     expect(await afterError({ ingestion: 'Rescan', scanJobs: rescanOfScanned })).toBe('Scanned');
+  });
+
+  it('stays in Rescan on a transient failure until its retries are spent', async () => {
+    expect(
+      await afterError({ ingestion: 'Rescan', scanJobs: rescanOfScanned }, { transient: true })
+    ).toBe('Rescan');
+    const lastTry = { ...rescanOfScanned, retryCount: IMAGE_RESCAN_RETRY_LIMIT - 1 };
+    expect(await afterError({ ingestion: 'Rescan', scanJobs: lastTry }, { transient: true })).toBe(
+      'Scanned'
+    );
   });
 
   it('still errors a rescan of an image that was never Scanned', async () => {

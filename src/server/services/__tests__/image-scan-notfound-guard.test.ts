@@ -27,7 +27,8 @@ async function run(current: string, fragment: Prisma.Sql) {
   return (r.rows[0] as { ingestion: string }).ingestion;
 }
 const after = (current: string, verdict: string) => run(current, ingestionAfterVerdictSql(verdict));
-const afterError = (current: string) => run(current, ingestionAfterScanErrorSql());
+const afterError = (current: string) =>
+  run(current, ingestionAfterScanErrorSql({ permanent: false }));
 
 // Do not delete these to "simplify" the scan UPDATE: a stale clean result would republish a hidden
 // (NotFound) image.

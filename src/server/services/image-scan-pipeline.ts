@@ -69,7 +69,10 @@ import {
 import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
 import { queueScanSampleForKnights } from '~/server/services/knights/sources';
-import { classifyImageScanFailure } from '~/server/services/image-scan-failure';
+import {
+  classifyImageScanFailure,
+  ImageScanFailureClass,
+} from '~/server/services/image-scan-failure';
 import type { MediaMetadata } from '~/server/schema/media.schema';
 import {
   refreshProfilePicturesForImages,
@@ -291,7 +294,7 @@ export function extractFailedSteps(steps: unknown[]): string[] {
 
 /**
  * Flip an image to `Error` (a NotFound, Blocked or held Rescan row keeps its state, and a rescan of
- * a Scanned row goes back to Scanned, see `ingestionAfterScanErrorSql`), increment its scan
+ * a Scanned row stays in Rescan to retry or goes back to Scanned, see `ingestionAfterScanErrorSql`), increment its scan
  * `retryCount`, and stamp a small `scanJobs.error = { status, failureType, failedSteps, reason,
  * failureClass, at }` so a plain Postgres query can tell WHY a scan errored (and which step)
  * without an orchestrator lookup — and so the `ingest-images` cron can pick a retry ceiling from
@@ -334,6 +337,9 @@ export async function markImageScanError({
   failureClass: string;
 }> {
   const failureClass = classifyImageScanFailure({ reason, failureType, middleware, failedSteps });
+  const ingestionAfter = ingestionAfterScanErrorSql({
+    permanent: failureClass === ImageScanFailureClass.Permanent,
+  });
   // undefined keys are dropped by JSON.stringify, so an absent middleware
   // simply doesn't appear in the stored blob.
   const errorJson = JSON.stringify({
@@ -358,7 +364,7 @@ export async function markImageScanError({
   >`
     UPDATE "Image"
     SET
-      "ingestion" = ${ingestionAfterScanErrorSql()},
+      "ingestion" = ${ingestionAfter},
       "scanJobs" = (jsonb_set(
         jsonb_set(
           jsonb_set(
@@ -371,7 +377,10 @@ export async function markImageScanError({
         ),
         '{error}',
         ${errorJson}::jsonb
-      ) || ${keepPermanentScanFailureSql()}) - 'rescanSent' - ${RESCAN_OF_SCANNED_KEY}::text
+      ) || ${keepPermanentScanFailureSql()}) - 'rescanSent'
+        -- A rescan still retrying keeps its mark.
+        - CASE WHEN ${ingestionAfter} = 'Rescan'::"ImageIngestionStatus" THEN ''
+          ELSE ${RESCAN_OF_SCANNED_KEY}::text END
     WHERE id = ${imageId}
       AND (${recordsAnyWorkflow({ failureType, reason })}::boolean
         OR "scanJobs"->>'workflowId' IS NULL

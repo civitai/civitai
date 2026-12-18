@@ -889,10 +889,21 @@ export const rescanOfScannedSql = () => Prisma.sql`(
   AND "nsfwLevel" >= ${judgeRatingFloorSql()}
 )`;
 
-/** The `ingestion` a scan error writes. Reads the row before the error's retry count is added. */
-export const ingestionAfterScanErrorSql = () => Prisma.sql`(CASE
+/**
+ * The `ingestion` a scan error writes. Reads the row before the error's retry count is added. A
+ * rescan of a Scanned row goes back to Scanned once the failure is permanent or its retries are
+ * spent, and stays in Rescan for the cron to re-send otherwise.
+ */
+export const ingestionAfterScanErrorSql = ({
+  permanent,
+}: {
+  permanent: boolean;
+}) => Prisma.sql`(CASE
   WHEN "ingestion" = 'NotFound'::"ImageIngestionStatus" OR "ingestion" = 'Blocked'::"ImageIngestionStatus" THEN "ingestion"
-  WHEN ${rescanOfScannedSql()} THEN 'Scanned'::"ImageIngestionStatus"
+  WHEN ${rescanOfScannedSql()} AND (${permanent}::boolean
+    OR COALESCE(("scanJobs"->>'retryCount')::int, 0) + 1 >= ${IMAGE_RESCAN_RETRY_LIMIT})
+    THEN 'Scanned'::"ImageIngestionStatus"
+  WHEN ${rescanOfScannedSql()} THEN "ingestion"
   WHEN "ingestion" = 'Rescan'::"ImageIngestionStatus"
     AND "blockedFor" IS NOT NULL AND "blockedFor" NOT IN (${Prisma.join(OWNER_MEDIA_EXEMPT_BLOCKS)})
     AND COALESCE(("scanJobs"->>'retryCount')::int, 0) + 1 < ${IMAGE_RESCAN_RETRY_LIMIT}

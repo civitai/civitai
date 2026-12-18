@@ -12,7 +12,7 @@ import { booleanString, commaDelimitedNumberArray } from '~/utils/zod-helpers';
  * Puts named images that a failed rescan left at `Error` back to `Scanned`, keeping the recorded
  * failure, and requeues them for the search index and CDN access. Only an image with an earlier
  * scan (`scannedAt`), no block, and a level not below a judge's rating is restored; the others are
- * reported and left alone. A GET is a dry run.
+ * reported and left alone. A dry run by default; it writes only on a POST with `dryRun=false`.
  *
  * `revert=true` undoes it for the named ids: a `Scanned` row carrying a scan error goes back to
  * `Error` and is taken out of the search index.

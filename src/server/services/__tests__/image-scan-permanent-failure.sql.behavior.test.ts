@@ -4,6 +4,7 @@ import {
   submitWorkflow,
 } from '@civitai/orchestration-client';
 import { PGlite } from '@electric-sql/pglite';
+import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Flipt from '~/server/flipt/client';
 import type * as Orchestrator from '~/server/services/orchestrator/orchestrator.service';
@@ -53,6 +54,9 @@ setEnv({
 const { ingestImage } = await import('~/server/services/image.service');
 const { ingestImages } = await import('~/server/jobs/image-ingestion');
 const { markImageScanError } = await import('~/server/services/image-scan-pipeline');
+const { queueNeverScannedRescan } = await import(
+  '~/server/services/judge-collection-rescan.service'
+);
 const { effectiveScanFailureClass } = await import('~/server/services/image-scan-failure');
 const { createImageIngestionRequest } = await vi.importActual<typeof Orchestrator>(
   '~/server/services/orchestrator/orchestrator.service'
@@ -75,8 +79,10 @@ beforeAll(async () => {
       "scanRequestedAt" timestamp(3), "createdAt" timestamp(3) NOT NULL,
       ingestion "ImageIngestionStatus" NOT NULL, "scanJobs" jsonb, "userId" int,
       "nsfwLevelLocked" boolean NOT NULL DEFAULT TRUE, metadata jsonb, "blockedFor" text,
-      "nsfwLevel" int NOT NULL DEFAULT 1, "scannedAt" timestamp(3)
+      "nsfwLevel" int NOT NULL DEFAULT 1, "scannedAt" timestamp(3), "postId" int, "needsReview" text,
+      "updatedAt" timestamp(3)
     );
+    CREATE TABLE "Post" (id int PRIMARY KEY, "collectionId" int);
     CREATE TABLE "ImageConnection" ("imageId" int, "entityType" text, "entityId" int);
     CREATE TABLE "Article" (id int PRIMARY KEY, status "ArticleStatus");
     CREATE TABLE "JobQueue" (type "JobQueueType", "entityType" "EntityType", "entityId" int);
@@ -100,7 +106,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await pg.exec(`TRUNCATE "Image", "JobQueue"`);
+  await pg.exec(`TRUNCATE "Image", "JobQueue", "Post"`);
   mockCreateImageIngestionRequest.mockReset();
   dbMock.dbRead.$queryRaw.mockReset();
 });
@@ -282,18 +288,48 @@ describe('a rescan of a Scanned image that ends without a verdict', () => {
     expect(await marker(33)).toBe(true);
   });
 
-  it('goes back to Scanned when the scan callback fails, and drops the marker', async () => {
-    await insertRescan(34);
-    await markImageScanError({
-      workflowId: 'wf-first',
-      imageId: 34,
-      status: 'failed',
-      failureType: 'job-failed',
-      failedSteps: [],
-      reason: 'connection reset',
+  describe('through the real rescan, submit and callback', () => {
+    /** A Scanned image with an earlier rating and no scan workflow, sent to rescan and submitted. */
+    const rescanAndSubmit = async (id: number) => {
+      await pg.query(
+        `INSERT INTO "Image" (id, url, width, height, "createdAt", ingestion, "scannedAt", "postId")
+         VALUES ($1, $2, 100, 100, $3, 'Scanned', $3, 1)`,
+        [id, url(id), ago(2 * HOUR)]
+      );
+      await pg.query(`INSERT INTO "Post" (id) VALUES (1) ON CONFLICT DO NOTHING`);
+      await queueNeverScannedRescan([id], Prisma.sql`TRUE`);
+      submitSucceeds();
+      await submit(id);
+    };
+    const callbackFails = (id: number, reason: string) =>
+      markImageScanError({
+        workflowId: 'wf-resubmit',
+        imageId: id,
+        status: 'failed',
+        failureType: 'job-failed',
+        failedSteps: [],
+        reason,
+      });
+
+    it('goes back to Scanned on a permanent failure, and drops the marker', async () => {
+      await rescanAndSubmit(37);
+      expect((await stored(37)).ingestion).toBe('Rescan');
+      expect(await marker(37)).toBe(true);
+
+      await callbackFails(37, 'corrupt media');
+
+      expect((await stored(37)).ingestion).toBe('Scanned');
+      expect(await marker(37)).toBeUndefined();
     });
-    expect((await stored(34)).ingestion).toBe('Scanned');
-    expect(await marker(34)).toBeUndefined();
+
+    it('stays in Rescan with its marker on a transient failure, for the cron to re-send', async () => {
+      await rescanAndSubmit(38);
+
+      await callbackFails(38, 'connection reset');
+
+      expect((await stored(38)).ingestion).toBe('Rescan');
+      expect(await marker(38)).toBe(true);
+    });
   });
 
   it('goes back to Scanned when the cron gives up on it, unless it was never rated', async () => {
