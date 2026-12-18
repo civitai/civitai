@@ -611,8 +611,10 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     contentNsfwLevel: imageDetailGateLevel(image, forcedBrowsingLevel),
     bypassRating: isOwner || !!currentUser?.isModerator,
     meta: {
-      title,
+      // A song brings its own title (songPageMeta); everything else uses the generic one. Spreading
+      // after a literal `title` is a TS2783 error in the prod build.
       ...(songMeta ?? {
+        title,
         images: image,
         ogEndpoint: `/api/og?type=image&id=${image.id}`,
         schema: mediaSchema,
