@@ -7,13 +7,13 @@ import {
   submitWorkflow,
   type BuzzClientAccount,
   type ModelQuantizationFormat,
-  type WorkflowCallback,
 } from '@civitai/orchestration-client';
 import { env } from '$env/dynamic/private';
 import {
   QUANT_TAG,
   quantStep,
   quantWorkflowBody,
+  signalCallbacks,
   workflowToQuant,
   type QuantRow,
   type QuantSource,
@@ -75,22 +75,6 @@ export async function quoteQuant(
   return data.cost?.total ?? null;
 }
 
-/**
- * Step events to the user's `orchestrator:workflow-update` signal, as the main app's
- * `getWorkflowCallbacks` sends them, so the model page and header hear a quant move. None without
- * SIGNALS_ENDPOINT: the main app then refetches on its own.
- */
-export function quantCallbacks(userId: number): WorkflowCallback[] | undefined {
-  const endpoint = env.SIGNALS_ENDPOINT;
-  if (!endpoint) return undefined;
-  return [
-    {
-      url: `${endpoint.replace(/\/+$/, '')}/users/${userId}/signals/orchestrator:workflow-update`,
-      type: ['step:*'],
-    },
-  ];
-}
-
 export async function submitQuant(
   token: string,
   userId: number,
@@ -102,7 +86,7 @@ export async function submitQuant(
     body: {
       ...quantWorkflowBody(source, format),
       currencies: CURRENCIES,
-      callbacks: quantCallbacks(userId),
+      callbacks: signalCallbacks(env.SIGNALS_ENDPOINT, userId),
     },
   });
   const row = data && workflowToQuant(data);

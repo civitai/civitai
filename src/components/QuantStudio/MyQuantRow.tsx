@@ -4,7 +4,13 @@ import { useState } from 'react';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import type { MyQuant } from '~/components/QuantStudio/my-quants';
-import { downloadQuant, quantExpiresAt, useStartQuants } from '~/components/QuantStudio/my-quants';
+import {
+  downloadQuant,
+  quantExpiresAt,
+  useQuantQuotes,
+  useStartQuants,
+  WINDOW_FORMATS,
+} from '~/components/QuantStudio/my-quants';
 import { quantFormatLabel } from '~/shared/constants/quant-studio.constants';
 import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification } from '~/utils/notifications';
@@ -42,6 +48,9 @@ export function DownloadQuantButton({ quant }: { quant: MyQuant }) {
 
 function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }) {
   const start = useStartQuants(versionId);
+  // Today's price, fetched fresh: the orchestrator charges its live price, not the old one.
+  const quotes = useQuantQuotes(versionId, { fresh: true });
+  const quote = quotes[WINDOW_FORMATS.findIndex((f) => f.format === quant.format)];
   const retry = () =>
     start.mutate([quant.format], {
       onSuccess: ({ failed }) => {
@@ -51,11 +60,12 @@ function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }
   return (
     <BuzzTransactionButton
       size="compact-sm"
-      buzzAmount={quant.charged ?? 0}
+      buzzAmount={quote?.data ?? 0}
       accountTypes={['yellow', 'blue']}
       label="Retry"
       onPerformTransaction={retry}
       loading={start.isPending}
+      disabled={typeof quote?.data !== 'number' || quote.isFetching}
     />
   );
 }
@@ -138,7 +148,7 @@ export function MyQuantRow({ quant, showModel = false }: { quant: MyQuant; showM
         {detail}
       </div>
       {quant.state === 'ready' && <DownloadQuantButton quant={quant} />}
-      {quant.state === 'failed' && quant.modelVersionId && quant.charged ? (
+      {quant.state === 'failed' && quant.modelVersionId ? (
         <RetryButton quant={quant} versionId={quant.modelVersionId} />
       ) : null}
     </Group>

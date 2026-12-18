@@ -37,7 +37,7 @@ export const WINDOW_FORMATS = [
 export const QUANT_KEEP_DAYS = 30;
 
 const MY_QUANTS_KEY = ['quant-studio', 'my-quants'];
-const RUNNING_REFETCH_MS = 10_000;
+const RUNNING_REFETCH_MS = 30_000;
 const QUOTE_STALE_MS = 30 * 60 * 1000;
 
 /** One of Quant Studio's routes, through this app's forward (`/api/quant-studio/studio/*`). */
@@ -49,9 +49,12 @@ async function studio<T>(path: string, init?: { method: 'POST'; body: unknown })
   });
   const body = await response.json().catch(() => null);
   if (!response.ok)
-    throw new Error(
-      (body as { message?: string } | null)?.message ??
-        `Quant Studio answered HTTP ${response.status}.`
+    throw Object.assign(
+      new Error(
+        (body as { message?: string } | null)?.message ??
+          `Quant Studio answered HTTP ${response.status}.`
+      ),
+      { status: response.status }
     );
   return body as T;
 }
@@ -68,7 +71,7 @@ export function useMyQuants() {
   const currentUser = useCurrentUser();
   const enabled = !!features.quantStudio && !!currentUser;
   const queryClient = useQueryClient();
-  const { data, isLoading } = useQuery({
+  const { data } = useQuery({
     queryKey: MY_QUANTS_KEY,
     queryFn: () => studio<MyQuant[]>('quants'),
     enabled,
@@ -86,11 +89,14 @@ export function useMyQuants() {
     });
   }, [enabled, queryClient]);
 
-  return { quants: enabled ? data ?? [] : [], isLoading: enabled && isLoading };
+  return { quants: enabled ? data ?? [] : [] };
 }
 
-/** The orchestrator's price for each format of this version (a whatif submit, nothing charged). */
-export function useQuantQuotes(versionId: number, enabled: boolean) {
+/**
+ * The orchestrator's price for each format of this version (a whatif submit, nothing charged).
+ * `fresh` refetches on mount, for a surface where the user confirms the amount.
+ */
+export function useQuantQuotes(versionId: number, { fresh = false } = {}) {
   return useQueries({
     queries: WINDOW_FORMATS.map(({ format }) => ({
       queryKey: ['quant-studio', 'quote', versionId, format],
@@ -98,14 +104,17 @@ export function useQuantQuotes(versionId: number, enabled: boolean) {
         studio<{ total: number | null }>(
           `quote?${new URLSearchParams({ modelVersionId: String(versionId), format })}`
         ).then((r) => r.total),
-      enabled,
-      staleTime: QUOTE_STALE_MS,
+      staleTime: fresh ? 0 : QUOTE_STALE_MS,
       retry: false,
     })),
   });
 }
 
-/** Starts one quant per format. Each one is its own paid workflow, so some can start and some not. */
+/**
+ * Starts one quant per format. Each one is its own paid workflow, so some can start and some not.
+ * `unconfirmed`: a submit failed with no answer from the Studio, so it may have started and been
+ * charged; the caller must not offer the same submit again until the list has refetched.
+ */
 export function useStartQuants(versionId: number) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -116,13 +125,16 @@ export function useStartQuants(versionId: number) {
         )
       );
       const started = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
-      const failed = results.flatMap((r) => (r.status === 'rejected' ? [r.reason as Error] : []));
-      return { started, failed };
+      const failed = results.flatMap((r) =>
+        r.status === 'rejected' ? [r.reason as Error & { status?: number }] : []
+      );
+      const unconfirmed = failed.some((e) => !e.status || e.status >= 500);
+      return { started, failed, unconfirmed };
     },
     onSuccess: ({ started }) => {
       queryClient.setQueryData<MyQuant[]>(MY_QUANTS_KEY, (old) => [...started, ...(old ?? [])]);
-      void queryClient.invalidateQueries({ queryKey: MY_QUANTS_KEY });
     },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: MY_QUANTS_KEY }),
   });
 }
 

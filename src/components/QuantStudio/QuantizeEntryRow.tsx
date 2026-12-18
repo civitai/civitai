@@ -42,7 +42,7 @@ export function useQuantizable({
  */
 export function QuantizeEntryRow({ versionId }: { versionId: number }) {
   const { quants } = useMyQuants();
-  const quotes = useQuantQuotes(versionId, true);
+  const quotes = useQuantQuotes(versionId);
   const prices = quotes.flatMap((q) => (typeof q.data === 'number' ? [q.data] : []));
   const mine = quants.filter((q) => q.modelVersionId === versionId && q.state !== 'expired');
 

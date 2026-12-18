@@ -159,14 +159,40 @@ interface RawWorkflow {
   status?: string;
   metadata?: Record<string, unknown> | null;
   steps?: Array<Record<string, unknown>> | null;
-  transactions?: { list?: Array<{ type?: string; amount?: number }> | null } | null;
+  transactions?: {
+    list?: Array<{ type?: string; amount?: number; accountType?: string }> | null;
+  } | null;
 }
 
-function sumTransactions(workflow: RawWorkflow, type: 'debit' | 'credit'): number {
-  let total = 0;
-  for (const t of workflow.transactions?.list ?? [])
-    if (t.type === type && typeof t.amount === 'number') total += t.amount;
-  return total;
+/** Buzz charged, and credited back per account up to what that account was charged, as the main
+ *  app's getRefundSummary reads it. */
+function billing(workflow: RawWorkflow): { charged: number; refunded: number } {
+  const debits = new Map<string | undefined, number>();
+  const credits = new Map<string | undefined, number>();
+  for (const t of workflow.transactions?.list ?? []) {
+    if (typeof t.amount !== 'number') continue;
+    const into = t.type === 'debit' ? debits : t.type === 'credit' ? credits : null;
+    into?.set(t.accountType, (into.get(t.accountType) ?? 0) + t.amount);
+  }
+  let charged = 0;
+  let refunded = 0;
+  for (const [account, debited] of debits) {
+    charged += debited;
+    refunded += Math.min(debited, credits.get(account) ?? 0);
+  }
+  return { charged, refunded };
+}
+
+/** Step events to the user's `orchestrator:workflow-update` signal, the URL the main app's
+ *  getWorkflowCallbacks builds. None without a signals endpoint. */
+export function signalCallbacks(endpoint: string | undefined, userId: number) {
+  if (!endpoint) return undefined;
+  return [
+    {
+      url: `${endpoint.replace(/\/+$/, '')}/users/${userId}/signals/orchestrator:workflow-update`,
+      type: ['step:*' as const],
+    },
+  ];
 }
 
 const RUNNING = new Set(['unassigned', 'preparing', 'scheduled', 'processing']);
@@ -197,8 +223,7 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
       ? 'running'
       : 'failed';
   const rate = step.estimatedProgressRate;
-  const charged = sumTransactions(workflow, 'debit');
-  const credited = Math.min(sumTransactions(workflow, 'credit'), charged);
+  const { charged, refunded } = billing(workflow);
   return {
     workflowId: workflow.id,
     createdAt: workflow.createdAt ?? '',
@@ -216,7 +241,7 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
         : null,
     blobId: state === 'ready' ? blob?.id ?? null : null,
     charged: charged > 0 ? charged : null,
-    refunded: credited > 0 ? credited : null,
+    refunded: refunded > 0 ? refunded : null,
   };
 }
 

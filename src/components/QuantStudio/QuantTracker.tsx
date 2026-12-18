@@ -1,7 +1,7 @@
 import { Divider, Group, Indicator, Stack, Text } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import { IconCheck, IconExclamationMark, IconStack2 } from '@tabler/icons-react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { Popover } from '~/components/MantineOverlays';
 import type { MyQuant } from '~/components/QuantStudio/my-quants';
@@ -25,10 +25,12 @@ const isRecent = (q: MyQuant) =>
 export function QuantTracker() {
   const { quants } = useMyQuants();
   const [seen, setSeen] = useLocalStorage<string[]>({ key: SEEN_KEY, defaultValue: [] });
+  const [opened, setOpened] = useState(false);
 
   const running = quants.filter((q) => q.state === 'running');
   const news = quants.filter((q) => isFinished(q) && isRecent(q) && !seen.includes(q.workflowId));
-  if (!running.length && !news.length) return null;
+  // Opening marks everything seen; stay mounted until it closes so the list doesn't vanish.
+  if (!running.length && !news.length && !opened) return null;
 
   const listed = quants.filter((q) => q.state === 'running' || (isFinished(q) && isRecent(q)));
   const failedNews = news.some((q) => q.state === 'failed');
@@ -46,7 +48,11 @@ export function QuantTracker() {
     <Popover
       width={360}
       position="bottom-end"
-      onOpen={() => setSeen(listed.filter(isFinished).map((q) => q.workflowId))}
+      onOpen={() => {
+        setOpened(true);
+        setSeen(listed.filter(isFinished).map((q) => q.workflowId));
+      }}
+      onClose={() => setOpened(false)}
     >
       <Popover.Target>
         <Indicator color={color} label={label} size={16}>

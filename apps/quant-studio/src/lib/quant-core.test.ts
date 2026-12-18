@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   parseVersionInput,
   quantWorkflowBody,
+  signalCallbacks,
   toQuantSource,
   workflowToQuant,
   type VersionResponse,
@@ -132,20 +133,34 @@ describe('workflowToQuant', () => {
     expect(workflowToQuant(workflow({ status }))?.state).toBe('failed');
   });
 
-  it('reads the refund off the workflow transactions, never more than was charged', () => {
-    const failed = (list: Array<{ type: string; amount: number }>) =>
+  it('reads the refund per Buzz account, never more than that account was charged', () => {
+    const failed = (list: Array<{ type: string; amount: number; accountType: string }>) =>
       workflowToQuant({ ...workflow({ status: 'failed' }), transactions: { list } });
-    expect(failed([{ type: 'debit', amount: 7 }])).toMatchObject({ charged: 7, refunded: null });
-    expect(
-      failed([
-        { type: 'debit', amount: 7 },
-        { type: 'credit', amount: 9 },
-      ])
-    ).toMatchObject({ charged: 7, refunded: 7 });
+    const debit = { type: 'debit', amount: 7, accountType: 'yellow' };
+    expect(failed([debit])).toMatchObject({ charged: 7, refunded: null });
+    expect(failed([debit, { type: 'credit', amount: 9, accountType: 'yellow' }])).toMatchObject({
+      charged: 7,
+      refunded: 7,
+    });
+    expect(failed([debit, { type: 'credit', amount: 7, accountType: 'blue' }])).toMatchObject({
+      refunded: null,
+    });
   });
 
   it('skips a workflow with no quant step', () => {
     expect(workflowToQuant({ id: 'wf2', steps: [{ $type: 'imageGen' }] })).toBeNull();
+  });
+});
+
+describe('signalCallbacks', () => {
+  it("sends step events to the user's workflow-update signal, and nothing without an endpoint", () => {
+    expect(signalCallbacks('https://signals.example/', 42)).toEqual([
+      {
+        url: 'https://signals.example/users/42/signals/orchestrator:workflow-update',
+        type: ['step:*'],
+      },
+    ]);
+    expect(signalCallbacks(undefined, 42)).toBeUndefined();
   });
 });
 

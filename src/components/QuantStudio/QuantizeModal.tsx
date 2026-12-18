@@ -17,13 +17,13 @@ import { showErrorNotification, showSuccessNotification } from '~/utils/notifica
 /** Pick one or more formats of this version and pay for them, each at its orchestrator quote. */
 export default function QuantizeModal({ versionId }: { versionId: number }) {
   const dialog = useDialogContext();
-  const quotes = useQuantQuotes(versionId, true);
+  const quotes = useQuantQuotes(versionId, { fresh: true });
   const start = useStartQuants(versionId);
   const [picked, setPicked] = useState<string[]>([WINDOW_FORMATS[0].format]);
 
   const priced = WINDOW_FORMATS.map((f, i) => ({ ...f, quote: quotes[i] }));
   const chosen = priced.filter((f) => picked.includes(f.format));
-  const quotesReady = chosen.every((f) => typeof f.quote.data === 'number');
+  const quotesReady = chosen.every((f) => typeof f.quote.data === 'number' && !f.quote.isFetching);
   const total = chosen.reduce((sum, f) => sum + (f.quote.data ?? 0), 0);
 
   const toggle = (format: string) =>
@@ -31,7 +31,9 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
 
   const submit = () =>
     start.mutate(picked, {
-      onSuccess: ({ started, failed }) => {
+      onSuccess: ({ started, failed, unconfirmed }) => {
+        // Unconfirmed may have been charged: close rather than leave the same submit armed.
+        if (unconfirmed && !started.length) dialog.onClose();
         if (started.length) {
           dialog.onClose();
           showSuccessNotification({
