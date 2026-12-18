@@ -9,6 +9,7 @@ import { StickerHistoryButton } from '~/components/Sticker/StickerHistoryPanel';
 import { StickerPlacementTray } from '~/components/Sticker/StickerPlacementTray';
 import { StickerPreviewToggle } from '~/components/Sticker/StickerPreviewToggle';
 import { barFreeLabel, freeHintText } from '~/components/Sticker/free-offer';
+import { useOwnedSticker } from '~/components/Sticker/sticker.util';
 import {
   useFreePlacementStanding,
   useImagePlacementSpace,
@@ -155,7 +156,11 @@ export function StickerPlacementBar({
   // price that turns into "free".
   const freeLabel = canPlace ? barFreeLabel(space ?? undefined, standing) : null;
 
-  const hint = canPlace ? freeHintText(space ?? undefined, standing) : null;
+  // "Free" here means placing a sticker you already own. Without one, the hint
+  // leads into the paid shop, so it waits until ownership is known to be non-zero.
+  const { sticker: owned, isLoading: ownedLoading } = useOwnedSticker();
+  const ownsSticker = !ownedLoading && owned.length > 0;
+  const hint = canPlace && ownsSticker ? freeHintText(space ?? undefined, standing) : null;
   const [dismissedDay, setDismissedDay] = useState(readDismissedDay);
   const dismissHint = useCallback(() => {
     const day = utcDay();

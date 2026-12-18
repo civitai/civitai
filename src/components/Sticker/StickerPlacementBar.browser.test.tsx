@@ -2,6 +2,7 @@ import { NsfwLevel } from '~/server/common/enums';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type * as PlacementUtil from '~/components/Sticker/placement.util';
+import type * as StickerUtil from '~/components/Sticker/sticker.util';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
 import { StickerPlacementBar } from '~/components/Sticker/StickerPlacementBar';
@@ -59,6 +60,8 @@ const queryState = {
   usedHere: false,
   /** Whether a viewer is signed in at all — the other half of the query guard. */
   signedIn: true,
+  /** How many stickers the viewer owns — the hint is about placing one. */
+  ownedStickers: 1,
 };
 
 /** What the bar passed as `enabled`, verbatim — see the cost test. */
@@ -128,6 +131,14 @@ vi.mock('~/components/Sticker/placement.util', async (importOriginal) => ({
       freeSlots: queryState.freeSlots,
       freeSlotsRemaining: queryState.freeSlotsRemaining,
     },
+    isLoading: false,
+  }),
+}));
+vi.mock('~/components/Sticker/sticker.util', async (importOriginal) => ({
+  ...(await importOriginal<typeof StickerUtil>()),
+  useOwnedSticker: () => ({
+    sticker: Array.from({ length: queryState.ownedStickers }, (_, i) => ({ id: i })),
+    bySlug: new Map(),
     isLoading: false,
   }),
 }));
@@ -310,6 +321,7 @@ describe('StickerPlacementBar — free slots', () => {
     allowanceRemaining: undefined as number | undefined,
     usedHere: false,
     signedIn: true,
+    ownedStickers: 1,
   };
 
   // By exact name, because the comparison below renders twice in one test and
@@ -485,6 +497,21 @@ describe('StickerPlacementBar — free slots', () => {
     expect(page.getByText(/free sticker/i).elements()).toHaveLength(0);
     // The button is still there and still opens the tray, which is where the
     // reason lives now.
+    expect(page.getByRole('button', { name: /^Place a sticker/ }).elements()).toHaveLength(1);
+  });
+
+  test('does not advertise a free sticker to a viewer who owns none', async () => {
+    localStorage.removeItem('sticker-free-hint-dismissed');
+    Object.assign(queryState, settled, {
+      freeSlots: 4,
+      freeSlotsRemaining: 2,
+      allowanceRemaining: 1,
+      ownedStickers: 0,
+    });
+    await renderBar();
+
+    // They would follow it into a shop that sells for Buzz.
+    expect(page.getByText(/free sticker/i).elements()).toHaveLength(0);
     expect(page.getByRole('button', { name: /^Place a sticker/ }).elements()).toHaveLength(1);
   });
 
