@@ -92,6 +92,7 @@
         refund={data.request.kind === 'found' ? data.request.refund : null}
         originals={data.request.kind === 'found' ? data.request.originals : null}
         overturnFailure={data.overturnFailure}
+        draftAuthor={data.draftAuthor}
       />
 
       <DisputeUserPanel dispute={d} record={r} />

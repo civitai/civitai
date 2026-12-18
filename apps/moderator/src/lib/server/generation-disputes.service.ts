@@ -389,6 +389,42 @@ const DISPUTE_ENTITY = 'generationDispute';
 const OVERTURN_FAILURE_ACTIVITY: `generationDispute:${DisputeEvent}` =
   'generationDispute:overturnFailed';
 
+/**
+ * Who last saved the open dispute's overturn draft (a Save draft or a claim, which saves it too), and
+ * when; null when there is no draft or the dispute is decided.
+ */
+export async function getDraftAuthor(
+  dispute: Pick<
+    GenerationDisputeRow,
+    'id' | 'status' | 'outputs' | 'resolvedReason' | 'resolvedMessage' | 'internalNote'
+  >
+): Promise<{ moderatorId: number; by: string; at: Date } | null> {
+  const open = dispute.status === 'Pending' || dispute.status === 'Resolving';
+  const hasDraft =
+    !!dispute.resolvedReason ||
+    !!dispute.resolvedMessage ||
+    !!dispute.internalNote ||
+    dispute.outputs.some((o) => o.overturnLevel);
+  if (!open || !hasDraft) return null;
+  const row = await dbRead
+    .selectFrom('ModActivity')
+    .select(['userId', 'createdAt'])
+    .where('entityType', '=', DISPUTE_ENTITY)
+    .where('entityId', '=', dispute.id)
+    .where('activity', 'in', ['generationDispute:draftSaved', 'generationDispute:claimed'])
+    .orderBy('createdAt', 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  if (!row?.userId) return null;
+  const names = await usersByIds([row.userId]);
+  return {
+    moderatorId: row.userId,
+    by: names.get(row.userId)?.username ?? `#${row.userId}`,
+    at: row.createdAt,
+  };
+}
+
 /** The last failed overturn attempt since the current claim, or null. */
 export async function getLastOverturnFailure(
   dispute: Pick<GenerationDisputeRow, 'id' | 'status' | 'resolvingAt'>

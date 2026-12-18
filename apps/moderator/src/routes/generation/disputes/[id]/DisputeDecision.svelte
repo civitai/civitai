@@ -17,7 +17,12 @@
   import { reasonRefusal } from '$lib/reason-refusal';
   import { overturnBlocker, upholdBlocker } from './ruling-blockers';
   import { levelLabel, ratingChanges } from './rating-change';
-  import { overturnDraft, overturnProgress, type StepState } from './overturn-progress';
+  import {
+    draftReplaceWarning,
+    overturnDraft,
+    overturnProgress,
+    type StepState,
+  } from './overturn-progress';
   import { resolutionReasonLabel, resolutionReasonsFor } from '@civitai/shared/resolution-reasons';
   import RatedBy from '$lib/components/RatedBy.svelte';
   import { FormState } from '$lib/form-state.svelte';
@@ -33,6 +38,7 @@
     refund,
     originals,
     overturnFailure = null,
+    draftAuthor = null,
   }: {
     dispute: GenerationDisputeRow;
     /** The request's own limits, for what the user will get; null when the request could not be read. */
@@ -42,6 +48,8 @@
     originals: Record<string, BlobView> | null;
     /** The last failed attempt of the overturn in progress, since its claim. */
     overturnFailure?: { error: string; at: Date | string } | null;
+    /** Who last saved the overturn draft, and when: shown, and asked about before replacing it. */
+    draftAuthor?: { moderatorId: number; by: string; at: Date | string } | null;
   } = $props();
 
   // What a claim saved, or a released claim kept: the form starts from it (the page keys this
@@ -151,8 +159,12 @@
     },
     onSubmit: ({ cancel, action }) => {
       done = null;
-      // Save draft posts the same fields without starting anything: no confirm.
-      if (action.search.includes('saveOverturnDraft')) return;
+      // Save draft starts nothing: confirmed only when it replaces another moderator's draft.
+      if (action.search.includes('saveOverturnDraft')) {
+        const replaces = draftReplaceWarning(draftAuthor, page.data.user?.id, relativeTime);
+        if (replaces && !confirm(replaces)) cancel();
+        return;
+      }
       const hidden = dispute.outputs.filter((o) => staysHidden(picks[o.id] ?? '')).length;
       const changes = ratingChanges(dispute.outputs, currentLevel, picks).join('\n');
       if (
@@ -263,6 +275,14 @@
         </div>
         {#if claim.error}<p class="m-0 text-red-300">{claim.error}</p>{/if}
       </div>
+    {/if}
+
+    {#if draftAuthor}
+      <p class="m-0 text-xs text-dark-2" data-draft-author>
+        Draft saved by <span class="text-dark-0">{draftAuthor.by}</span>, {relativeTime(
+          draftAuthor.at
+        )}
+      </p>
     {/if}
 
     <!-- Overturn -->

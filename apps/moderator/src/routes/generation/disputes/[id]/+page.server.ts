@@ -11,6 +11,7 @@ import { releaseAction, rerateAction, reviewAction } from '$lib/server/blob-acti
 import {
   expireGenerationDispute,
   getDisputeHistory,
+  getDraftAuthor,
   getGenerationDispute,
   getLastOverturnFailure,
   getUserDisputeRecord,
@@ -36,15 +37,25 @@ export const load: PageServerLoad = async ({ params, locals, url, setHeaders }) 
   if (!id.success) error(404, 'No such dispute.');
   const dispute = await getGenerationDispute(id.data);
   if (!dispute) error(404, 'No such dispute.');
-  const [request, record, overturnFailure, history] = await Promise.all([
+  const [request, record, overturnFailure, history, draftAuthor] = await Promise.all([
     getGenerationRequest(dispute.workflowId, asModerator(locals.user.id)),
     getUserDisputeRecord(dispute.userId),
     getLastOverturnFailure(dispute),
     getDisputeHistory(dispute),
+    getDraftAuthor(dispute),
   ]);
   // The originals' links are short-lived and must not outlive this page in any cache.
   setHeaders({ 'cache-control': 'no-store' });
-  return { dispute, request, record, overturnFailure, history, returnTo: url.pathname, wide: true };
+  return {
+    dispute,
+    request,
+    record,
+    overturnFailure,
+    history,
+    draftAuthor,
+    returnTo: url.pathname,
+    wide: true,
+  };
 };
 
 type DisputeEvent = RequestEvent<{ id: string }>;

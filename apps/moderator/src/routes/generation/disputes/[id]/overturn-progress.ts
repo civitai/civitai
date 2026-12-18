@@ -67,3 +67,13 @@ export function overturnDraft(o: {
     note: o.internalNote ?? '',
   };
 }
+
+/** The confirm before Save draft replaces another moderator's draft; null when it is the viewer's own. */
+export function draftReplaceWarning(
+  author: { moderatorId: number; by: string; at: Date | string } | null,
+  viewerId: number | undefined,
+  ago: (at: Date | string) => string
+): string | null {
+  if (!author || author.moderatorId === viewerId) return null;
+  return `This replaces ${author.by}'s draft from ${ago(author.at)}.`;
+}

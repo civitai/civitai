@@ -39,8 +39,13 @@ const { actions } = await import('../../../routes/generation/disputes/[id]/+page
 const { BLOB_ACTIONS } = await import('$lib/blob-actions');
 const { WORKFLOW_REFUND } = await import('$lib/workflow-refund');
 const { isGenerationDisputeRevoked } = await import('@civitai/shared/generation-dispute');
-const { getDisputeHistory, getGenerationDispute, getLastOverturnFailure, listGenerationDisputes } =
-  await import('../generation-disputes.service');
+const {
+  getDisputeHistory,
+  getDraftAuthor,
+  getGenerationDispute,
+  getLastOverturnFailure,
+  listGenerationDisputes,
+} = await import('../generation-disputes.service');
 
 const MIGRATION = join(
   process.cwd(),
@@ -398,6 +403,13 @@ describe('overturning a generation dispute', () => {
   });
 
   it('saves a draft of the overturn without starting it, only while no one else is overturning', async () => {
+    // Nothing entered yet: no draft to credit to anyone, whatever the log says.
+    await db.query(
+      `INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId") VALUES ($1, 'generationDispute:claimed', 'generationDispute', 1)`,
+      [MOD]
+    );
+    expect(await getDraftAuthor((await getGenerationDispute(1))!)).toBeNull();
+
     expect(
       await act('saveOverturnDraft', {
         'level:a.png': 'pg13',
@@ -430,6 +442,15 @@ describe('overturning a generation dispute', () => {
     });
     expect(rerates()).toEqual([]);
     expect(refunds()).toEqual([]);
+    // Who saved it shows on the form and in the history.
+    expect(await getDraftAuthor((await getGenerationDispute(1))!)).toMatchObject({
+      moderatorId: MOD,
+      by: 'mod',
+    });
+    expect((await getDisputeHistory((await getGenerationDispute(1))!))[0]).toMatchObject({
+      text: 'Saved an overturn draft',
+      by: 'mod',
+    });
 
     // The moderator's own claim takes a draft, as does one gone stale.
     for (const [holder, age] of [

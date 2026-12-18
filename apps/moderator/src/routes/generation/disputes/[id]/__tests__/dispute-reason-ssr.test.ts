@@ -5,7 +5,7 @@ import { appFileUrl, compileForSsr, type SsrComponent } from '../../../../../tes
 import { reasonRefusal } from '$lib/reason-refusal';
 import { overturnBlocker, revokeBlocker, upholdBlocker } from '../ruling-blockers';
 import { ratingChanges } from '../rating-change';
-import { overturnDraft, overturnProgress } from '../overturn-progress';
+import { draftReplaceWarning, overturnDraft, overturnProgress } from '../overturn-progress';
 
 /**
  * A dispute's required reasons, server-rendered: each ruling's button stays disabled until its reason
@@ -466,6 +466,29 @@ describe('an overturn in progress', () => {
       state: 'skipped',
       note: 'Paid from a fund.',
     });
+  });
+
+  it("says who saved the draft, and asks before replacing another moderator's", () => {
+    (globalThis as { __page?: unknown }).__page = { data: { grants: GRANTS } };
+    const root = show(
+      decision.render({
+        dispute: resolving,
+        workflow: { allowMatureContent: false, nsfwCap: null },
+        refund: ready(false),
+        originals: { 'a.png': view() },
+        draftAuthor: { moderatorId: 5, by: 'other-mod', at: new Date() },
+      })
+    );
+    expect(
+      root.querySelector('[data-draft-author]')?.textContent?.replace(/\s+/g, ' ').trim()
+    ).toBe('Draft saved by other-mod, 5 minutes ago');
+    const author = { moderatorId: 5, by: 'other-mod', at: new Date() };
+    const ago = () => '5 minutes ago';
+    expect(draftReplaceWarning(author, 990000090, ago)).toBe(
+      "This replaces other-mod's draft from 5 minutes ago."
+    );
+    expect(draftReplaceWarning(author, 5, ago)).toBeNull();
+    expect(draftReplaceWarning(null, 5, ago)).toBeNull();
   });
 
   it("never pre-fills an overturn with an uphold's reason", () => {
