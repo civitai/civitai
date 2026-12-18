@@ -274,6 +274,23 @@ describe('systemOrchestratorCredential', () => {
     expect(new URLSearchParams(String(init.body)).get('resource')).toBe(ORCHESTRATION_RESOURCE);
   });
 
+  it('mints for the in-cluster orchestrator address too', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({ access_token: 'hub-tok', token_type: 'Bearer', expires_in: 900 })
+      )
+    );
+    const credential = systemOrchestratorCredential({
+      ORCHESTRATOR_CLIENT_ID: 'in-cluster-client',
+      ORCHESTRATOR_CLIENT_SECRET: 'x',
+      ORCHESTRATOR_ENDPOINT: 'http://orchestration-api.orchestration-poc.svc.cluster.local:8080',
+    });
+
+    expect(credential?.kind).toBe('service');
+    expect(await credential?.token()).toBe('hub-tok');
+  });
+
   it('is null, never classical, when the endpoint is not the resource it mints for, and reports it once', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);

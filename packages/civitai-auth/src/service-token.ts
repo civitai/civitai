@@ -192,6 +192,9 @@ export function serviceTokenFetch(
 }
 
 export const ORCHESTRATION_RESOURCE = 'https://orchestration.civitai.com';
+/** The same prod orchestrator, reached from inside the cluster. */
+const ORCHESTRATION_IN_CLUSTER_ORIGIN =
+  'http://orchestration-api.orchestration-poc.svc.cluster.local:8080';
 
 export type SystemOrchestratorEnv = {
   ORCHESTRATOR_CLIENT_ID?: string;
@@ -226,8 +229,8 @@ const reportedMisconfigurations = new Set<string>();
  * An app's own orchestrator credential: a hub service token when `ORCHESTRATOR_CLIENT_ID` and
  * `ORCHESTRATOR_CLIENT_SECRET` are set, and only that; else the classical `ORCHESTRATOR_ACCESS_TOKEN`;
  * else null. `ORCHESTRATOR_MODE=dev` stays classical, since the service resource is the prod
- * orchestrator. With the client set but `ORCHESTRATOR_ENDPOINT` on another origin than that resource, it is
- * null, and `onMisconfigured` hears of it once. The main app's counterpart, `getSystemOrchestratorToken`, has
+ * orchestrator. With the client set but `ORCHESTRATOR_ENDPOINT` neither that resource nor its in-cluster address, it
+ * is null, and `onMisconfigured` hears of it once. The main app's counterpart, `getSystemOrchestratorToken`, has
  * neither the dev nor the origin rule, deliberately.
  */
 export function systemOrchestratorCredential(
@@ -240,7 +243,7 @@ export function systemOrchestratorCredential(
     // fall back to the classical key when the client is configured.
     const endpointOrigin = originOf(env.ORCHESTRATOR_ENDPOINT);
     const resourceOrigin = new URL(ORCHESTRATION_RESOURCE).origin;
-    if (endpointOrigin !== resourceOrigin) {
+    if (endpointOrigin !== resourceOrigin && endpointOrigin !== ORCHESTRATION_IN_CLUSTER_ORIGIN) {
       const reportKey = `${clientId}\n${endpointOrigin}`;
       if (!reportedMisconfigurations.has(reportKey)) {
         reportedMisconfigurations.add(reportKey);
