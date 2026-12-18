@@ -143,6 +143,9 @@ describe('/api/og?type=song', () => {
     ['rated mature', { nsfwLevel: 4 }],
     ['held for review', { needsReview: 'minor' }],
     ['not scanned yet', { ingestion: 'Pending' }],
+    ['blocked', { blockedFor: 'tos' }],
+    ['flagged as showing a minor', { acceptableMinor: true }],
+    ["another user's", { userId: 99 }],
   ])('draws the default art in place of a cover %s', async (_, over) => {
     const drawnCard = await card(song(), cover(over));
     expect(drawnCard.imageUrl).toBeNull();

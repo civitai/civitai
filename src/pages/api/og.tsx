@@ -32,8 +32,7 @@ import {
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { isPlayerSongCover } from '@civitai/db-queries/profile-picture-clear';
 import { getSongCovers } from '~/server/services/post.service';
-import { songTitle } from '~/server/services/audio-scan/song-title';
-import { UNTITLED_SONG } from '~/components/Music/song-card.constants';
+import { songPreviewName } from '~/components/Music/SongDetail/song-page-meta';
 import { treeImagePasses } from '~/server/events/tree-farm/line.service';
 import { getPrivateTreeInviteCard } from '~/server/events/tree-farm/private-tree.read';
 import { abbreviateNumber } from '~/utils/number-helpers';
@@ -133,7 +132,6 @@ type EntityData = {
   creatorAvatarUrl?: string | null;
   imageUrl: string | null;
   imageAspectRatio: number;
-  /** Drawn in place of the logo when there is no image. */
   art?: 'song';
   stats: StatItem[];
 };
@@ -652,13 +650,8 @@ async function fetchSongData(id: number, req: NextApiRequest): Promise<EntityDat
   const cover = covers.get(id);
   const metric = metrics[id];
   const creator = song.user.username ?? 'Unknown';
-  // The card has no rating gate, so a mature song's title stays off it as its cover does.
-  const title = getIsSafeBrowsingLevel(song.nsfwLevel)
-    ? songTitle(song.metadata) ?? UNTITLED_SONG
-    : `Song by ${creator}`;
-
   return {
-    title,
+    title: songPreviewName(song) ?? `Song by ${creator}`,
     description: '',
     creator,
     ...buildEntityImage(cover && isPlayerSongCover(cover) ? getSafeImage(cover) : null),
@@ -848,7 +841,7 @@ async function fetchTreeInviteData(code: string): Promise<EntityData | null> {
 // Entity types whose visibility the owner can withdraw after a link is shared. They
 // take the short cache below, so revocation is not deferred by the edge. A tree invite's
 // counts move with every hang, and its tree can be pulled by moderation.
-const REVOCABLE_TYPES = new Set(['hub', 'bounty', 'tree-invite']);
+const REVOCABLE_TYPES = new Set(['hub', 'bounty', 'tree-invite', 'song']);
 const SHORT_CACHE = 'public, max-age=300, s-maxage=300';
 
 const dataFetchers: Record<
@@ -891,7 +884,7 @@ function CoverImage({ url, aspectRatio }: { url: string; aspectRatio: number }) 
   );
 }
 
-// The default song art (`SongArt`'s gradient tile with a music note), square.
+// Satori copy of MusicPlayerParts' SongArt; keep the gradient in sync.
 function SongArt() {
   return (
     <div
