@@ -580,6 +580,18 @@ describe('processDeletedFiles', () => {
     expect((await fileRow(1)).metadata).toMatchObject({ purgeAttempts: 2 });
   });
 
+  it('starts its own count on a row the training purge marked for want of a quarantine', async () => {
+    resolverHas(1, unknownStore);
+    await setMetadata(1, {
+      purgeSkippedAt: '2026-01-01T00:00:00.000Z',
+      purgeSkipReason: 'quarantine-copy-failed',
+      purgeAttempts: 5,
+    });
+
+    expect((await run()).counts).toEqual({ 'marked:locate-failed': 1 });
+    expect((await fileRow(1)).metadata).toMatchObject({ purgeAttempts: 1 });
+  });
+
   it('stops retrying after five attempts and names the row for a person', async () => {
     resolverHas(1, unknownStore);
     await setMetadata(1, {

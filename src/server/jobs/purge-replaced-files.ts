@@ -219,7 +219,9 @@ async function runRows(state: RunState, rows: DeletedRow[], stopAt: number) {
 const deletedRowColumns = Prisma.sql`
   mf.id, mf.url, mf."deletedAt",
   (mf."dataPurged" OR COALESCE(mf.metadata ? 'purgedWithFile', false)) AS "dataPurged",
-  (mf.metadata ->> 'purgeAttempts')::int AS "purgeAttempts",
+  -- A training-purge quarantine mark's attempts were not this job's, so it starts its own count.
+  CASE WHEN mf.metadata ->> 'purgeSkipReason' = ANY(${[...QUARANTINE_MARKS]}::text[]) THEN NULL
+    ELSE (mf.metadata ->> 'purgeAttempts')::int END AS "purgeAttempts",
   mf.metadata ->> 'purgeSkipReason' AS "purgeSkipReason"`;
 
 export function buildDeletedFilesQuery(): Prisma.Sql {
