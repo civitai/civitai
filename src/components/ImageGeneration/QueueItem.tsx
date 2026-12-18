@@ -131,14 +131,17 @@ export function QueueItem({
   request,
   id,
   markerTags,
+  priority,
 }: {
   request: WorkflowData;
   id: string;
   markerTags?: string[];
+  /** The top card: rendered without waiting for the observer, its first image loaded first. */
+  priority?: boolean;
 }) {
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
-  const [ref, inView] = useInViewDynamic({ id });
+  const [ref, inView] = useInViewDynamic({ id, initialInView: priority || undefined });
   const compact = useMobileGenerator();
 
   const { unstableResources } = useGenerationConfig();
@@ -476,7 +479,7 @@ export function QueueItem({
             {stepDisplay === 'separate' ? (
               request.steps
                 .filter((step) => !step.suppressOutput)
-                .map((step) => {
+                .map((step, stepIndex) => {
                   const stepConfig =
                     workflowConfigs[step.params.workflow as keyof typeof workflowConfigs];
                   return (
@@ -494,6 +497,7 @@ export function QueueItem({
                         waitingOnDownloads={waitingOnDownloads}
                         markerTags={markerTags}
                         outputActions={display?.outputActions}
+                        priority={priority && stepIndex === 0}
                       />
                     </div>
                   );
@@ -509,6 +513,7 @@ export function QueueItem({
                 waitingOnDownloads={waitingOnDownloads}
                 markerTags={markerTags}
                 outputActions={display?.outputActions}
+                priority={priority}
               />
             )}
           </div>
@@ -673,6 +678,7 @@ function StepOutputs({
   waitingOnDownloads,
   markerTags,
   outputActions,
+  priority,
 }: {
   step: StepData | null;
   request: WorkflowData;
@@ -684,6 +690,8 @@ function StepOutputs({
   waitingOnDownloads?: boolean;
   markerTags?: string[];
   outputActions?: readonly OutputAction[];
+  /** Load the first output ahead of everything else (the top queue card's). */
+  priority?: boolean;
 }) {
   const images = step ? step.output : request.steps.flatMap((s) => s.output);
   const allDisplayImages = step ? step.displayOutput : request.displayOutput;
@@ -719,12 +727,16 @@ function StepOutputs({
           [classes.asSidebar]: !features.largerGenerationImages,
         })}
       >
-        {displayImages.map((image) =>
+        {displayImages.map((image, index) =>
           image.blockedReason === 'siteRestricted' ? (
             <SiteRestrictedBlock key={image.id} />
           ) : outputActions && image.type === 'image' && image.available && !image.blockedReason ? (
             <div key={image.id} className="flex flex-col gap-1.5">
-              <GeneratedOutput image={image} onOpen={() => openGeneratedOutputLightbox(image)} />
+              <GeneratedOutput
+                image={image}
+                onOpen={() => openGeneratedOutputLightbox(image)}
+                priority={priority && index === 0}
+              />
               <OutputActions output={image} actions={outputActions} />
             </div>
           ) : (
@@ -732,6 +744,7 @@ function StepOutputs({
               key={image.id}
               image={image}
               onOpen={() => openGeneratedOutputLightbox(image)}
+              priority={priority && index === 0}
             />
           )
         )}
