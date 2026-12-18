@@ -10,7 +10,6 @@ import { DownloadQuantButton, MyQuantRow } from '~/components/QuantStudio/MyQuan
 import { quantFormatLabel } from '~/shared/constants/quant-studio.constants';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
-/** A finished quant started within this long counts as news on the tracker, until the popover is opened. */
 const NEWS_HOURS = 24;
 const SEEN_KEY = 'quant-tracker-seen';
 
@@ -18,10 +17,7 @@ const isFinished = (q: MyQuant) => q.state === 'ready' || q.state === 'failed';
 const isRecent = (q: MyQuant) =>
   Date.now() - new Date(q.createdAt).getTime() < NEWS_HOURS * 60 * 60 * 1000;
 
-/**
- * The header's quant button, beside the upload tracker: shown while a quant runs or one finished
- * since the viewer last opened it. Lists running quants and those finished recently, across all models.
- */
+/** The header's quant button, beside the upload tracker. */
 export function QuantTracker() {
   const { quants } = useMyQuants();
   const [seen, setSeen] = useLocalStorage<string[]>({ key: SEEN_KEY, defaultValue: [] });

@@ -184,7 +184,7 @@ function billing(workflow: RawWorkflow): { charged: number; refunded: number } {
 }
 
 /** Step events to the user's `orchestrator:workflow-update` signal, the URL the main app's
- *  getWorkflowCallbacks builds. None without a signals endpoint. */
+ *  getWorkflowCallbacks builds. */
 export function signalCallbacks(endpoint: string | undefined, userId: number) {
   if (!endpoint) return undefined;
   return [

@@ -16,7 +16,6 @@ import { quantFormatLabel } from '~/shared/constants/quant-studio.constants';
 import { Currency } from '~/shared/utils/prisma/enums';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
-/** Pick one or more formats of this version and pay for them, each at its orchestrator quote. */
 export default function QuantizeModal({ versionId }: { versionId: number }) {
   const dialog = useDialogContext();
   const quotes = useQuantQuotes(versionId, { fresh: true });

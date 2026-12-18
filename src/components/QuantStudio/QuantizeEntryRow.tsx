@@ -36,10 +36,7 @@ export function useQuantizable({
   return !!candidate && !!summary && FULL_PRECISIONS.has(summaryPrecision(summary) ?? '');
 }
 
-/**
- * The line under Download: opens the format window here, and lists the viewer's own quants of this
- * version below it. Quants are private: each buyer sees and downloads only their own.
- */
+/** Lists only the viewer's own quants of this version: each buyer sees and downloads only their own. */
 export function QuantizeEntryRow({ versionId }: { versionId: number }) {
   const { quants } = useMyQuants();
   const quotes = useQuantQuotes(versionId);

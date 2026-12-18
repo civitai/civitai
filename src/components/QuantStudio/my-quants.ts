@@ -63,8 +63,8 @@ export const quantExpiresAt = (quant: Pick<MyQuant, 'createdAt'>) =>
   new Date(new Date(quant.createdAt).getTime() + QUANT_KEEP_DAYS * 24 * 60 * 60 * 1000);
 
 /**
- * The viewer's recent quants across every model. Refetches on a timer while one is running, and at
- * once when the orchestrator signals one of them moved.
+ * The viewer's recent quants across every model. Refetches every 30 s while one runs, and at once on a
+ * workflow signal when this tab has the generation signals connected.
  */
 export function useMyQuants() {
   const features = useFeatureFlags();
@@ -95,9 +95,8 @@ export function useMyQuants() {
 type QuoteOptions = { fresh?: boolean; formats?: string[] };
 
 /**
- * The orchestrator's price for each format of this version (a whatif submit, nothing charged).
- * `fresh` refetches on mount, for a surface where the user confirms the amount; `formats` limits it
- * to the formats that surface prices.
+ * The orchestrator's price per format (a whatif submit, nothing charged). `fresh` is for surfaces where
+ * the user confirms the amount.
  */
 export function useQuantQuotes(
   versionId: number,
@@ -118,7 +117,8 @@ export function useQuantQuotes(
 
 /**
  * Paid submits in flight or with no clear answer, by version and format. Module scope, so closing the
- * window or the tracker mid-submit and reopening it can't offer the same paid submit again.
+ * window or the tracker mid-submit and reopening it in this tab won't offer the same paid submit again
+ * for `SUBMIT_HOLD_MS`. A reload or another tab starts with no holds.
  */
 const submitHolds = new Map<string, number>();
 const SUBMIT_HOLD_MS = 15 * 60 * 1000;
@@ -129,11 +129,7 @@ export const isSubmitHeld = (versionId: number, format: string) =>
 /** A failed submit with no answer, or a 5xx, may still have started a paid workflow. */
 export const mayHaveCharged = (e: Error & { status?: number }) => !e.status || e.status >= 500;
 
-/**
- * Starts one quant per format. Each one is its own paid workflow, so some can start and some not.
- * `unconfirmed`: a submit failed with no answer from the Studio, or a 5xx, so it may have started
- * and been charged; that format stays held (`isSubmitHeld`) for `SUBMIT_HOLD_MS`.
- */
+/** Starts one quant per format. Each is its own paid workflow, so some can start and some not. */
 export async function submitQuants(versionId: number, formats: string[]) {
   const at = Date.now();
   for (const format of formats) submitHolds.set(holdKey(versionId, format), at);
@@ -142,7 +138,6 @@ export async function submitQuants(versionId: number, formats: string[]) {
       studio<MyQuant>('quants', { method: 'POST', body: { modelVersionId: versionId, format } })
     )
   );
-  // Released only when the answer is clear: it started (and is now in the list) or it was refused.
   results.forEach((r, i) => {
     if (r.status === 'fulfilled' || !mayHaveCharged(r.reason as Error & { status?: number }))
       submitHolds.delete(holdKey(versionId, formats[i]));
@@ -166,7 +161,6 @@ export function useStartQuants(versionId: number) {
   });
 }
 
-/** Sends the browser to a fresh signed URL for a ready quant's file. */
 export async function downloadQuant(workflowId: string) {
   const { url } = await studio<{ url: string }>(
     `quants/${encodeURIComponent(workflowId)}/download`,

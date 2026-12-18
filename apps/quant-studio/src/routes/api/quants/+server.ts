@@ -37,8 +37,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       status: err.status,
       message: err.message,
     });
-    // Only the orchestrator's own 4xx refusal is known to have charged nothing. Anything else (no
-    // answer, a 5xx, a 2xx we could not read) may have started a paid workflow: 502 tells the caller.
+    // Only the orchestrator's own 4xx is known to have charged nothing; anything else may have started
+    // a paid workflow, so 502, which the main app treats as possibly charged.
     const refused = err.status !== undefined && err.status >= 400 && err.status < 500;
     error(refused ? 422 : 502, err.message);
   }

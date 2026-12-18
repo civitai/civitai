@@ -87,7 +87,6 @@ function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }
   );
 }
 
-/** One of the viewer's quants: progress while it runs, Download when ready, Retry when it failed. */
 export function MyQuantRow({ quant, showModel = false }: { quant: MyQuant; showModel?: boolean }) {
   const badge = STATE_BADGE[quant.state];
   const percent = quant.progress === null ? null : Math.round(quant.progress * 100);
@@ -96,7 +95,7 @@ export function MyQuantRow({ quant, showModel = false }: { quant: MyQuant; showM
       ? `/models/${quant.modelId}?modelVersionId=${quant.modelVersionId}`
       : undefined;
 
-  // A newer copy of the same version and format replaces this failed one's Retry, even after a remount.
+  // A newer copy of the same version and format that has not failed supersedes this failed one's Retry.
   const { quants } = useMyQuants();
   const superseded =
     quant.state === 'failed' &&

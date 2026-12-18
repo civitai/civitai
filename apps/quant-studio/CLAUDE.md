@@ -21,6 +21,13 @@ inside civitai.com as the `<civitai-quant-studio>` web component.
   yet is asked for `Download`. This is for a readable refusal.
 - **Price** is one orchestrator `whatif` for the selected format. Nothing is precomputed. Workflows
   pay in Yellow or Blue Buzz.
+- **Submit errors.** `POST /api/quants` answers 422 only when the orchestrator itself refused with a
+  4xx, which charged nothing. Any other submit failure (no answer, a 5xx, an unreadable 2xx) answers
+  502, because a paid workflow may have started; the main app holds that version and format for 15
+  minutes (`isSubmitHeld` in `src/components/QuantStudio/my-quants.ts`) instead of offering a retry.
+- **Signals.** With `SIGNALS_ENDPOINT` set, each submit adds callbacks to the user's workflow-update
+  signal. civitai.com reacts to them only in a tab with the generation signals connected; otherwise
+  it refetches every 30 s while a quant runs.
 - **Lifetime.** My quants lists quants created in the last 30 days (`RETENTION_DAYS`). The file lives on
   the orchestrator's blob lifetime; one that is gone before then shows as Expired, with Re-create. A
   file the orchestrator blocked shows as Blocked, with no Re-create. A download goes through the blob
@@ -28,7 +35,8 @@ inside civitai.com as the `<civitai-quant-studio>` web component.
   means Expired. A download re-runs the source check, so a version the user can no longer download
   (or one taken down) takes its quants' downloads with it.
 - **Share** calls the main app's `POST /api/v1/quants/share { workflowId }` and shows only when the
-  `quantStudioShare` flag is on.
+  `quantStudioShare` flag is on (off for everyone). Quants are private to their owner: civitai.com
+  lists only the viewer's own, so a shared quant is not shown anywhere.
 - **Flags** (`civitai-app` Flipt environment): `quantStudio` gates the app (absent: moderators only);
   `quantStudioShare` shows Share (absent: off for everyone).
 
