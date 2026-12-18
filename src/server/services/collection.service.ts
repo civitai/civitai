@@ -3828,7 +3828,7 @@ export const updateCollectionItemsStatus = async ({
       `;
 
       if (unrated.length) {
-        const { failed } = await queueNeverScannedRescan(
+        const { failed, spent } = await queueNeverScannedRescan(
           unrated.filter((r) => r.state === 'scanning').map((r) => r.imageId),
           Prisma.sql`p."collectionId" = ${collectionId}`
         );
@@ -3836,7 +3836,7 @@ export const updateCollectionItemsStatus = async ({
           throw throwBadRequestError(
             'Some of the items selected are waiting for moderator review.'
           );
-        if (failed.length || unrated.some((r) => r.state === 'failed'))
+        if (failed.length || spent.length || unrated.some((r) => r.state === 'failed'))
           throw throwBadRequestError(
             'The scan failed for some of the items selected; ask a moderator.'
           );
@@ -5493,11 +5493,11 @@ export const setCollectionItemNsfwLevel = async ({
   // Both branches can send the image back through the scan.
   await assertMayLoosenImagesAs([imageId], { isModerator, csamReview });
   if (image.ingestion !== ImageIngestionStatus.Scanned || !image.scanned) {
-    const { failed } = await queueNeverScannedRescan(
+    const { failed, spent } = await queueNeverScannedRescan(
       [imageId],
       Prisma.sql`p."collectionId" = ${collectionItem.collectionId}`
     );
-    if (failed.length) throw throwBadRequestError(SCAN_FAILED_ERROR);
+    if (failed.length || spent.length) throw throwBadRequestError(SCAN_FAILED_ERROR);
     throw throwBadRequestError('This image is still being scanned. Try again shortly.');
   }
 

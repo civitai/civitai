@@ -78,6 +78,11 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
     sites: 2,
     evidence: 'toCoverFields: cover url and level',
   },
+  'src/server/api-routes/admin/temp/restore-rescan-errored-images.ts#revertable': {
+    decision: 'gate-only',
+    sites: 1,
+    evidence: 'eligibility for an admin restore; answers ids',
+  },
   'src/server/api-routes/mod/restore-images.ts#schema': {
     decision: 'gate-only',
     sites: 2,

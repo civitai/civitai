@@ -69,7 +69,10 @@ import {
 import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
 import { queueScanSampleForKnights } from '~/server/services/knights/sources';
-import { classifyImageScanFailure } from '~/server/services/image-scan-failure';
+import {
+  classifyImageScanFailure,
+  ImageScanFailureClass,
+} from '~/server/services/image-scan-failure';
 import type { MediaMetadata } from '~/server/schema/media.schema';
 import {
   refreshProfilePicturesForImages,
@@ -90,6 +93,8 @@ import {
   ingestionAfterScanErrorSql,
   keepPermanentScanFailureSql,
   ingestionAfterVerdictSql,
+  RESCAN_OF_SCANNED_KEY,
+  RESTORED_SCAN_DROPPED_KEYS,
   scanKeepsRowSql,
   ingestionKeptAfterVerdict,
   reviewKeyAfterSql,
@@ -289,16 +294,17 @@ export function extractFailedSteps(steps: unknown[]): string[] {
 }
 
 /**
- * Flip an image to `Error` (a NotFound, Blocked or held Rescan row keeps its state, see
- * `ingestionAfterScanErrorSql`), increment its scan `retryCount`, and stamp a small
- * `scanJobs.error = { status, failureType, failedSteps, reason, failureClass, at }`
- * so a plain Postgres query can tell WHY a scan errored (and which step) without an
- * orchestrator lookup — and so the `ingest-images` cron can pick a retry ceiling
- * from `failureClass`. retryCount increments on every recorded failure: it's the absolute attempt
- * count the per-class ceilings are applied against. Returns the new retryCount, mediaType,
- * userId, failureClass, and the stored ingestion and blockedFor, which the owner signal
- * reports; all but failureClass are `null` when no row matched (e.g. the image was deleted
- * between scan request and callback) or the failure was `ignored`.
+ * Flip an image to `Error`, or keep the state `ingestionAfterScanErrorSql` keeps (a NotFound,
+ * Blocked or held Rescan row; a rescan of a Scanned row still retrying, or put back to Scanned
+ * once it fails for good). Increment its scan `retryCount`, and stamp a small `scanJobs.error =
+ * { status, failureType, failedSteps, reason, failureClass, at }` so a plain Postgres query can
+ * tell WHY a scan errored (and which step) without an orchestrator lookup — and so the
+ * `ingest-images` cron can pick a retry ceiling from `failureClass`. retryCount increments on
+ * every recorded failure: it's the absolute attempt count the per-class ceilings are applied
+ * against. Returns the new retryCount, mediaType, userId, failureClass, and the stored ingestion
+ * and blockedFor, which the owner signal reports; all but failureClass are `null` when no row
+ * matched (e.g. the image was deleted between scan request and callback) or the failure was
+ * `ignored`.
  *
  * A failure from a workflow other than the one stored on the row changes nothing and returns
  * `ignored`: it comes from an earlier send of the same image, whose successor is still running or
@@ -333,6 +339,9 @@ export async function markImageScanError({
   failureClass: string;
 }> {
   const failureClass = classifyImageScanFailure({ reason, failureType, middleware, failedSteps });
+  const ingestionAfter = ingestionAfterScanErrorSql({
+    permanent: failureClass === ImageScanFailureClass.Permanent,
+  });
   // undefined keys are dropped by JSON.stringify, so an absent middleware
   // simply doesn't appear in the stored blob.
   const errorJson = JSON.stringify({
@@ -357,7 +366,7 @@ export async function markImageScanError({
   >`
     UPDATE "Image"
     SET
-      "ingestion" = ${ingestionAfterScanErrorSql()},
+      "ingestion" = ${ingestionAfter},
       "scanJobs" = (jsonb_set(
         jsonb_set(
           jsonb_set(
@@ -371,10 +380,18 @@ export async function markImageScanError({
         '{error}',
         ${errorJson}::jsonb
       ) || ${keepPermanentScanFailureSql()}) - 'rescanSent'
+        -- A rescan still retrying keeps its mark.
+        - CASE WHEN ${ingestionAfter} = 'Rescan'::"ImageIngestionStatus" THEN ARRAY[]::text[]
+          WHEN ${ingestionAfter} = 'Scanned'::"ImageIngestionStatus"
+            THEN ${RESTORED_SCAN_DROPPED_KEYS}::text[]
+          ELSE ARRAY[${RESCAN_OF_SCANNED_KEY}::text] END
     WHERE id = ${imageId}
       AND (${recordsAnyWorkflow({ failureType, reason })}::boolean
         OR "scanJobs"->>'workflowId' IS NULL
         OR "scanJobs"->>'workflowId' = ${workflowId})
+      -- Scanned with no workflow: never scanned, or a failed rescan put back. No scan of it is
+      -- running, so a failure is a late one from an earlier send and must not demote it.
+      AND NOT ("ingestion" = 'Scanned'::"ImageIngestionStatus" AND "scanJobs"->>'workflowId' IS NULL)
     RETURNING ("scanJobs"->>'retryCount')::int as "retryCount", type as "mediaType",
       "userId", "ingestion", "blockedFor"
   `;
@@ -414,6 +431,12 @@ export async function markImageScanError({
     }::"ImageIngestionStatus" AND ${scanKeepsRowSql('Image')}`,
     'scan-error-cdn-sync'
   );
+  // A failed rescan put the row back to Scanned: the index may have dropped it while it waited.
+  if (rows[0]?.ingestion === ImageIngestionStatus.Scanned)
+    await queueImageSearchIndexUpdate({
+      ids: [imageId],
+      action: SearchIndexUpdateQueueAction.Update,
+    });
   return {
     ignored: false,
     retryCount: rows[0]?.retryCount ?? null,
@@ -650,7 +673,7 @@ export const reviewKeyAfterSkipSql = (
  * Queues a CDN access sync for the image when `condition` holds on its row. A failure is logged and
  * never thrown: the caller's write has landed, and a retried callback would count twice.
  */
-async function queueCdnAccessSyncWhen(imageId: number, condition: Prisma.Sql, name: string) {
+export async function queueCdnAccessSyncWhen(imageId: number, condition: Prisma.Sql, name: string) {
   await dbWrite.$queryRaw`
     SELECT queue_cdn_access_sync(id, 'Image', NULL)::text AS queued
     FROM "Image" WHERE id = ${imageId} AND ${condition}
@@ -823,7 +846,7 @@ export async function resolveScanOutcome({
         "pHash" = COALESCE(${pHash ?? null}, "pHash"),
         "scanJobs" = jsonb_set(COALESCE("scanJobs", '{}'), '{workflowId}', ${JSON.stringify(
           workflowId
-        )}::jsonb) - 'rescanSent'${axesTerm}
+        )}::jsonb) - 'rescanSent' - ${RESCAN_OF_SCANNED_KEY}::text${axesTerm}
       WHERE id = ${image.id}
     `,
       axesSet,
@@ -1026,7 +1049,7 @@ export async function resolveScanOutcome({
       "metadata" = ${withoutGraceMarkersSql(metadataSet)},
       "scanJobs" = jsonb_set(COALESCE("scanJobs", '{}'), '{workflowId}', ${JSON.stringify(
         workflowId
-      )}::jsonb) - 'rescanSent'${axesTerm}
+      )}::jsonb) - 'rescanSent' - ${RESCAN_OF_SCANNED_KEY}::text${axesTerm}
     WHERE id = ${image.id}${blocking ? Prisma.empty : Prisma.sql` AND NOT ${graceBlockedSql}`}${
         lifting
           ? Prisma.sql` AND NOT ${blockKeptByBanSql(

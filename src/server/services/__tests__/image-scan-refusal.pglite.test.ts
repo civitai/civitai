@@ -31,7 +31,7 @@ beforeAll(async () => {
       ingestion "ImageIngestionStatus" NOT NULL, "nsfwLevel" int NOT NULL DEFAULT 0,
       "nsfwLevelLocked" boolean NOT NULL DEFAULT false, "blockedFor" text, "needsReview" text,
       "tosViolation" boolean NOT NULL DEFAULT false, metadata jsonb, "scanJobs" jsonb,
-      "scanRequestedAt" timestamp(3), "userId" int NOT NULL DEFAULT 7
+      "scanRequestedAt" timestamp(3), "userId" int NOT NULL DEFAULT 7, "scannedAt" timestamp(3)
     );
   `);
 }, 60_000);
