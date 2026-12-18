@@ -47,8 +47,6 @@ func TestBuildSongsHidden(t *testing.T) {
 	}
 }
 
-// A signed-out image.getInfinite (the /music feed) serves songs when the `music` flag is on for
-// `anonymous` (canSeeSongs(undefined)), and hides them when it is off.
 func TestServeInfiniteSignedOutSongs(t *testing.T) {
 	for _, c := range []struct {
 		flag   bool

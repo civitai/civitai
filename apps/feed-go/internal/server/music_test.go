@@ -3,10 +3,14 @@ package server
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
+	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 )
 
 // canSeeSongs: a moderator always, anyone else only with the `music` flag; no reader or a failed read
@@ -47,5 +51,33 @@ func TestCanSeeSongsSignedOutEntity(t *testing.T) {
 	want := []stubFlagCall{{"anonymous", map[string]string{"isLoggedIn": "false", "deploymentId": "dep-1"}}}
 	if got := flag.asked(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("flag reads %+v, want %+v", got, want)
+	}
+}
+
+// image.getInfinite carries the signed-out answer into the request (the /music feed's songs), and only
+// for a request with no user: a signed-in viewer's own answer is on its Viewer.
+func TestInfiniteRequestSignedOutSongs(t *testing.T) {
+	get := func(ctx context.Context, flag bool) feed.InfiniteRequest {
+		t.Helper()
+		s := &Server{Resolver: &auth.Resolver{}, Infinite: &feed.InfiniteDeps{}, Music: &stubUserFlag{on: flag}}
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet,
+			"/api/trpc/"+ProcedureInfinite+"?input="+url.QueryEscape(`{"json":{"types":["audio"],"limit":10}}`), nil)
+		req, _, _, err := s.prepareInfiniteViewer(ctx, r)
+		if err != nil {
+			t.Fatalf("flag %v: %v", flag, err)
+		}
+		return req
+	}
+	signedOut := auth.WithResolved(context.Background(), nil, nil)
+	if req := get(signedOut, true); !req.SignedOutCanSeeSongs || req.Viewer != nil {
+		t.Fatalf("signed out, flag on: SignedOutCanSeeSongs %v, viewer %+v; want true, nil", req.SignedOutCanSeeSongs, req.Viewer)
+	}
+	if req := get(signedOut, false); req.SignedOutCanSeeSongs {
+		t.Fatal("signed out, flag off: SignedOutCanSeeSongs true")
+	}
+	signedIn := auth.WithResolved(context.Background(), &auth.SessionUser{ID: 4101}, nil)
+	req := get(signedIn, true)
+	if req.SignedOutCanSeeSongs || req.Viewer == nil || !req.Viewer.CanSeeSongs {
+		t.Fatalf("signed in, flag on: SignedOutCanSeeSongs %v, viewer %+v; want false and a viewer who sees songs", req.SignedOutCanSeeSongs, req.Viewer)
 	}
 }

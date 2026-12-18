@@ -1384,8 +1384,7 @@ type InfiniteRequest struct {
 	// rather than feedViewer's owner id. Its IsModerator is always false (withModeratorRightsFor withholds a
 	// moderator's rights on such a key), and CanSeeSongs is canSeeSongs for that user. nil for every other request.
 	KeyUser *Viewer
-	// SignedOutCanSeeSongs is canSeeSongs(undefined) (the `music` flag for `anonymous`), read only when
-	// the request has no user at all.
+	// SignedOutCanSeeSongs is canSeeSongs(undefined); set only when the request has no user at all.
 	SignedOutCanSeeSongs bool
 	// Cap is the domain cap (browsing.DomainCap); 0 = uncapped.
 	Cap int
