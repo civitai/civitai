@@ -207,9 +207,11 @@ export const DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS = 2000;
 export async function runTrainingPurge({
   dryRun,
   quarantine,
+  cap = DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS,
 }: {
   dryRun: boolean;
   quarantine?: Quarantine;
+  cap?: number;
 }) {
   if (!dryRun && !quarantine) throw new Error('a training purge that deletes needs a quarantine');
   // The uncapped total beside the capped draw, so the backlog stays readable.
@@ -223,7 +225,7 @@ export async function runTrainingPurge({
     FROM "ModelFile" f
     WHERE f.type = 'Training Data' AND ${trainingDueSql}
     ORDER BY random()
-    LIMIT ${DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS}
+    LIMIT ${cap}
   `;
 
   const counts: Record<string, number> = {};
@@ -281,6 +283,9 @@ export async function runTrainingPurge({
               purgeSkip: 'shares-live-file',
               purgeSkipSharer: result.liveSharer,
             });
+          } else if (result.reason === 'needs-locate') {
+            // Not a mark: the deleted-file purge's clear of it never reaches a live dataset.
+            count('needs-locate');
           } else if (result.reason === 'shared') {
             // Its sharers are not due yet; it is drawn again on a later night.
             count('shared');
@@ -325,7 +330,7 @@ export const deleteOldTrainingData = createJob(
 
     // Resolved once, beside the switch, so a pass cannot change mode halfway through.
     const dryRun = await isFlipt(FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_DRY_RUN);
-    // Nothing is deleted without a quarantine copy: with no quarantine configured, only a dry run runs.
+    // A real pass needs a quarantine; without one only a dry run runs.
     const quarantine = getTrainingQuarantine();
     if (!dryRun && !quarantine) {
       logJob({ type: 'info', message: `Skipped, quarantine-not-configured` });

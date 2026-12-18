@@ -626,6 +626,30 @@ describe('processDeletedFiles', () => {
     expect((await run()).counts).toEqual({ purged: 1 });
   });
 
+  it('takes a row the training purge marked for want of a quarantine', async () => {
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
+    b2.putVersion('abc.zip');
+    await setMetadata(1, {
+      purgeSkippedAt: '2026-01-01T00:00:00.000Z',
+      purgeSkipReason: 'quarantine-not-configured',
+      purgeAttempts: 1,
+    });
+
+    expect((await run()).counts).toEqual({ purged: 1 });
+  });
+
+  it('CONTROL: leaves a row with any other final mark', async () => {
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
+    b2.putVersion('abc.zip');
+    await setMetadata(1, {
+      purgeSkippedAt: '2026-01-01T00:00:00.000Z',
+      purgeSkipReason: 'object-not-found',
+      purgeAttempts: 1,
+    });
+
+    expect((await run()).counts).toEqual({});
+  });
+
   it('keeps the row, purged, until its resolver entry is removed', async () => {
     resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
     b2.putVersion('abc.zip');
@@ -952,10 +976,6 @@ describe('processDeletedFiles', () => {
   });
 });
 
-/**
- * The quarantine client: HEAD and CopyObject over the sources a test registers, into one
- * quarantine bucket.
- */
 function fakeQuarantine() {
   const QBUCKET = 'training-quarantine';
   const sources = new Map<string, number>();
@@ -1036,7 +1056,6 @@ describe('runTrainingPurge', () => {
         deletedDaysAgo,
       ]
     );
-  /** A due dataset whose object the resolver places in B2, with a copyable source. */
   const dueDataset = async (id: number, versionId = 20, otherFileIds: number[] = [], size = 1) => {
     await seedRow(id, versionId);
     resolverHas(id, { backend: 'backblaze', bucket: B2(), key: 'ds.zip', otherFileIds });
@@ -1149,7 +1168,7 @@ describe('runTrainingPurge', () => {
       expect((await run(true)).total).toBe(expected);
     });
 
-    it('draws a weights-locked version', async () => {
+    it('draws a weights-locked version: the lock does not keep training data', async () => {
       await h.pg.query('UPDATE "ModelVersion" SET flags = 1 WHERE id = 20');
       await seedRow(1, 20);
       expect((await run(true)).total).toBe(1);
@@ -1166,6 +1185,14 @@ describe('runTrainingPurge', () => {
         `UPDATE "ModelFile" SET metadata = metadata || '{"purgeSkip":"shares-live-file"}' WHERE id = 3`
       );
       expect((await run(true)).total).toBe(0);
+    });
+
+    it('draws at most the cap, and counts every due row', async () => {
+      await seedRow(1, 20);
+      await seedRow(2, 20);
+      await seedRow(3, 20);
+      const result = await runTrainingPurge({ dryRun: true, cap: 2 });
+      expect(result).toMatchObject({ total: 3, drawn: 2 });
     });
 
     it('draws a retryable mark again after a day, and a final mark never', async () => {
@@ -1281,6 +1308,14 @@ describe('runTrainingPurge', () => {
       await run();
 
       expect((await row(1)).metadata).toMatchObject({ purgeSkipSharer: 3 });
+    });
+
+    it('leaves a dataset unmarked while the locate switch is off', async () => {
+      flags.locate = false;
+      await dueDataset(1);
+
+      expect((await run()).counts).toMatchObject({ 'needs-locate': 1 });
+      expect((await row(1)).metadata).not.toHaveProperty('purgeSkipReason');
     });
 
     it('marks no row of the group when the delete fails', async () => {

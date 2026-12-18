@@ -576,6 +576,15 @@ export function getQuarantineS3Client(): S3Client | undefined {
 export function getTrainingQuarantine(): { client: S3Client; bucket: string } | undefined {
   const bucket = env.S3_UPLOAD_B2_TRAINING_QUARANTINE_BUCKET;
   const client = getQuarantineS3Client();
+  if (bucket && isAllowedModelFileBucket(bucket)) {
+    // A quarantine the purge may delete from is no quarantine.
+    logToAxiom({
+      type: 'error',
+      name: 'training-quarantine',
+      message: 'training quarantine bucket is a model-file bucket; refusing it',
+    }).catch(() => undefined);
+    return undefined;
+  }
   return bucket && client ? { client, bucket } : undefined;
 }
 
@@ -606,7 +615,8 @@ export function quarantineKeyFor(sourceBucket: string, key: string): string {
  *
  * ⚠ A single `CopyObject` is capped by the backend (5 GiB on B2/S3-compatible). Above that this
  * throws, which lands on `copy-failed`, which refuses the delete — so an oversized object is
- * skipped and reported rather than deleted without a copy. That is the correct failure, but it
+ * skipped and reported rather than deleted without a copy. (The training purge checks size first
+ * and deletes an object over COPY_OBJECT_MAX_BYTES without a copy.) That is the correct failure, but it
  * is a SKIP that recurs every pass, so a persistent `copy-failed` on the same id means the
  * object needs a multipart copy this function does not implement.
  */

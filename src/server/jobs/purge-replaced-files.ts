@@ -10,6 +10,7 @@ import {
   purgeStoredObject,
   readBlocking,
   recordedUrls,
+  QUARANTINE_MARKS,
   RETRYABLE_MARKS,
   type StoredObject,
   writeMark,
@@ -227,7 +228,9 @@ export function buildDeletedFilesQuery(): Prisma.Sql {
     SELECT ${deletedRowColumns}
     FROM "ModelFile" mf
     WHERE mf."deletedAt" < now() - make_interval(days => ${Prisma.raw(String(GRACE_DAYS))})
-      AND NOT (COALESCE(mf.metadata, '{}'::jsonb) ?| array['purgeSkippedAt', 'confirmDeleted'])
+      AND NOT (COALESCE(mf.metadata, '{}'::jsonb) ? 'confirmDeleted')
+      AND (NOT (COALESCE(mf.metadata, '{}'::jsonb) ? 'purgeSkippedAt')
+        OR mf.metadata ->> 'purgeSkipReason' = ANY(${[...QUARANTINE_MARKS]}::text[]))
       AND NOT ${onOpenReport}
     ORDER BY mf."deletedAt"
     LIMIT ${Prisma.raw(String(DELETED_PURGE_LIMIT))}
@@ -304,7 +307,7 @@ async function confirmDeletedRows(state: RunState) {
     if (check !== 'empty' || !located) {
       count(state, `confirm:${check}`);
       await noteConfirm(row.id, check);
-      // These rows stay off the automatic delete and only this pass re-checks them, so a person must act.
+      // Only these three need a person; the other results are re-checked on the next pass.
       if (check === 'not-empty' || check === 'key-mismatch' || check === 'not-allowed')
         state.needsPerson.push(row.id);
       continue;

@@ -23,7 +23,7 @@ import {
 } from '~/utils/storage-resolver';
 
 const GRACE_DAYS = 30;
-/** Days after a run ends that its dataset is purged: 30 less the 5-day quarantine and a 2-day margin. */
+/** Days after a run ends that its dataset is purged: the 30-day grace less the quarantine window and a margin. */
 export const TRAINING_PURGE_DAYS = 23;
 /** The largest object one CopyObject can copy on B2. */
 export const COPY_OBJECT_MAX_BYTES = 5 * 1024 ** 3;
@@ -71,6 +71,12 @@ export type Quarantine = { client: S3Client; bucket: string };
 /** The log line written before each delete; the caller sends it to the job log. */
 export type DeleteLog = (entry: StoredObject & { fileId: number; versionIds: string[] }) => void;
 
+/** Marks only the training purge writes; they say nothing to the deleted-file purge, which copies nothing. */
+export const QUARANTINE_MARKS: readonly PurgeMark[] = [
+  'quarantine-not-configured',
+  'quarantine-copy-failed',
+  'quarantine-verify-failed',
+];
 export const RETRYABLE_MARKS: ReadonlySet<string> = new Set([
   'locate-failed',
   'locate-timeout',
