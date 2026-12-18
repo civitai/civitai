@@ -361,9 +361,10 @@ export const OAUTH_BASELINE_BLOCK_SCOPE = 'user:read:self';
  * persistent "missing permissions" banner, and re-consent re-offers the same set.
  *
  * So the caller must not enter the OAuth branch for such a manifest — it gets a
- * clean block JWT with an honest (empty) consent signal instead. The submit-time
- * rule (`oauthMissingBaselineScopeError`, which calls this) cannot substitute: it covers NEW manifests
- * only, and the stuck population is manifests that are ALREADY APPROVED.
+ * clean block JWT with an honest (empty) consent signal instead. The manifest
+ * validator's rule (`oauthMissingBaselineScopeError`) cannot substitute: it only runs
+ * when a manifest is validated, and the stuck population is manifests that are
+ * ALREADY APPROVED and never re-validated.
  *
  * `declaredScopes` must be the manifest's declared set (post approved-snapshot
  * intersection), NOT the viewer's granted subset — the question is what the app
