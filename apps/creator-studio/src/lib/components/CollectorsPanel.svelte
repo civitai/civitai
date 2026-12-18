@@ -10,6 +10,7 @@
   import { getEdgeUrl } from '$lib/media/edge-url';
   import { civitaiUrl } from '$lib/model-url';
   import type { CollectorPage } from '$lib/analytics/collectors';
+  import { SYSTEM_USER_ID } from '$lib/analytics/reactors';
 
   let { endpoint, noun }: { endpoint: string; noun: string } = $props();
 
@@ -116,7 +117,9 @@
               </Avatar>
               <div class="min-w-0 flex-1">
                 <div class="flex min-w-0 items-center gap-1.5">
-                  {#if c.username}
+                  {#if c.userId === SYSTEM_USER_ID}
+                    <span class="truncate text-sm text-white">Civitai</span>
+                  {:else if c.username}
                     <a
                       href={civitaiUrl(`user/${encodeURIComponent(c.username)}`, {})}
                       target="_blank"
@@ -131,9 +134,16 @@
                     >{/if}
                   {#if c.banned}<Badge variant="outline" class="text-[10px]">Banned</Badge>{/if}
                 </div>
-                <p class="text-xs text-dark-2">
-                  Collected {date(c.collectedAt)}{c.collections > 1
-                    ? ` · ${c.collections} collections`
+                <p class="truncate text-xs text-dark-2">
+                  {date(c.collectedAt)} · in
+                  {#each c.named as col, i (col.id)}{i > 0 ? ', ' : ' '}<a
+                      href={civitaiUrl(`collections/${col.id}`, {})}
+                      target="_blank"
+                      rel="noreferrer"
+                      class="text-dark-1 hover:underline"
+                      title={col.name}>{col.name}</a
+                    >{/each}{c.collections > c.named.length
+                    ? ` +${c.collections - c.named.length} more`
                     : ''}
                 </p>
               </div>

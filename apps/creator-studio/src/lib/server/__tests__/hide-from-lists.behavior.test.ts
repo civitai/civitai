@@ -82,7 +82,7 @@ beforeAll(async () => {
     CREATE TABLE "ArticleReaction" ("articleId" int, "userId" int, reaction text, "createdAt" timestamp);
     CREATE TABLE "UserEngagement" ("userId" int, "targetUserId" int, type text);
     CREATE TABLE "Collection" (
-      id int PRIMARY KEY, "userId" int, read text, availability text, mode text
+      id int PRIMARY KEY, "userId" int, read text, availability text, mode text, name text DEFAULT 'Faves'
     );
     CREATE TABLE "CollectionItem" (
       "collectionId" int, "imageId" int, status text, "addedById" int, "createdAt" timestamp DEFAULT now()
@@ -361,57 +361,73 @@ describe('Creator Studio "Who reacted" and "Who collected" avatars', () => {
   });
 });
 
-// Decision (hq:creator_studio_who_24n2): the collector is whoever added the item, so a contributor's add to a
-// shared public collection is credited to the contributor. Do not go back to owner-added items only: that hid
-// every contributor add from the creator.
+// Decision (hq:creator_studio_who_24n2, revised): the collector is the collection's owner, and a contributor's add to
+// a shared public collection counts for that owner. Do not go back to owner-added items only (it hid every
+// contributor add) or to naming the contributor (it named someone who does not own the collection).
 describe('Creator Studio "Who collected" in a shared collection', () => {
   const SHARED = 9500;
+  const HIDDEN_SHARED = 9501;
+  const FEATURED = 9502;
   const SHARED_OWNER = 120;
   const CONTRIBUTOR = 130;
-  const HIDDEN_CONTRIBUTOR = 140;
+  const HIDDEN_OWNER = 140;
+  const SYSTEM = -1;
   const BY_CONTRIBUTOR = 970;
   const BY_OWNER = 971;
-  const BY_HIDDEN = 972;
+  const IN_HIDDEN = 972;
   const BY_CREATOR = 973;
+  const FEATURED_IMAGE = 974;
   const page = (image: number) => getCollectors(holder.db as never, OWNER, 'image', image, null);
+  const rows = (p: Awaited<ReturnType<typeof page>>) =>
+    p?.collectors.map((c) => [c.userId, c.collections, c.named]);
 
   beforeAll(async () => {
     await holder.db.exec(`
       INSERT INTO "User" (id, username, settings) VALUES
         (${SHARED_OWNER}, 'shared-owner', '{}'),
         (${CONTRIBUTOR}, 'contributor', '{}'),
-        (${HIDDEN_CONTRIBUTOR}, 'hidden-contributor', '{"hideFromReactionLists": true}');
+        (${HIDDEN_OWNER}, 'hidden-owner', '{"hideFromReactionLists": true}'),
+        (${SYSTEM}, 'civitai', '{}');
       INSERT INTO "Image" (id, "userId") VALUES
-        (${BY_CONTRIBUTOR}, ${OWNER}), (${BY_OWNER}, ${OWNER}), (${BY_HIDDEN}, ${OWNER}), (${BY_CREATOR}, ${OWNER});
-      INSERT INTO "Collection" VALUES (${SHARED}, ${SHARED_OWNER}, 'Public', 'Public', NULL);
+        (${BY_CONTRIBUTOR}, ${OWNER}), (${BY_OWNER}, ${OWNER}), (${IN_HIDDEN}, ${OWNER}), (${BY_CREATOR}, ${OWNER}),
+        (${FEATURED_IMAGE}, ${OWNER});
+      INSERT INTO "Collection" (id, "userId", read, availability, mode, name) VALUES
+        (${SHARED}, ${SHARED_OWNER}, 'Public', 'Public', NULL, 'The Comedy Club'),
+        (${HIDDEN_SHARED}, ${HIDDEN_OWNER}, 'Public', 'Public', NULL, 'Secret Club'),
+        (${FEATURED}, ${SYSTEM}, 'Public', 'Public', NULL, 'Featured Images');
       INSERT INTO "CollectionItem" ("collectionId", "imageId", status, "addedById") VALUES
         (${SHARED}, ${BY_CONTRIBUTOR}, 'ACCEPTED', ${CONTRIBUTOR}),
         (${SHARED}, ${BY_OWNER}, 'ACCEPTED', ${SHARED_OWNER}),
-        (${SHARED}, ${BY_HIDDEN}, 'ACCEPTED', ${HIDDEN_CONTRIBUTOR}),
-        (${SHARED}, ${BY_CREATOR}, 'ACCEPTED', ${OWNER});
+        (${HIDDEN_SHARED}, ${IN_HIDDEN}, 'ACCEPTED', ${CONTRIBUTOR}),
+        (${SHARED}, ${BY_CREATOR}, 'ACCEPTED', ${OWNER}),
+        (${FEATURED}, ${FEATURED_IMAGE}, 'ACCEPTED', ${CONTRIBUTOR});
     `);
   });
 
-  it("a contributor's add is listed and counted under the contributor", async () => {
+  it("a contributor's add is listed under the collection's owner, naming the collection", async () => {
     const p = await page(BY_CONTRIBUTOR);
-    expect(p?.collectors.map((c) => [c.userId, c.collections])).toEqual([[CONTRIBUTOR, 1]]);
+    expect(rows(p)).toEqual([[SHARED_OWNER, 1, [{ id: SHARED, name: 'The Comedy Club' }]]]);
     expect(p?.total).toBe(1);
   });
 
-  it("the collection owner's own add is still listed under the owner", async () => {
+  it("the collection owner's own add is listed under the owner", async () => {
     const p = await page(BY_OWNER);
-    expect(p?.collectors.map((c) => [c.userId, c.collections])).toEqual([[SHARED_OWNER, 1]]);
-    expect(p?.total).toBe(1);
+    expect(rows(p)).toEqual([[SHARED_OWNER, 1, [{ id: SHARED, name: 'The Comedy Club' }]]]);
   });
 
-  it('a contributor hidden from reaction lists is absent from the list, still in the total', async () => {
-    const p = await page(BY_HIDDEN);
+  it('a site collection such as Featured is listed under the system user', async () => {
+    const p = await page(FEATURED_IMAGE);
+    expect(rows(p)).toEqual([[SYSTEM, 1, [{ id: FEATURED, name: 'Featured Images' }]]]);
+  });
+
+  it('an owner hidden from reaction lists is absent from the list, still in the total', async () => {
+    const p = await page(IN_HIDDEN);
     expect(p?.collectors).toEqual([]);
     expect(p?.total).toBe(1);
   });
 
-  it('a contributor the metrics do not count is absent from the list and the total', async () => {
-    notCounted.ids = [CONTRIBUTOR];
+  it('an owner the metrics do not count is absent from the list and the total', async () => {
+    notCounted.ids = [SHARED_OWNER];
     try {
       const p = await page(BY_CONTRIBUTOR);
       expect(p?.collectors).toEqual([]);
