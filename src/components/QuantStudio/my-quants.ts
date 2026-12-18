@@ -1,0 +1,136 @@
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
+import { onWorkflowSignal } from '~/components/Orchestrator/workflowHooks';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+
+/** Quant Studio's `QuantRow` (apps/quant-studio/src/lib/quant-core.ts), as its API answers. */
+export type MyQuant = {
+  workflowId: string;
+  createdAt: string;
+  state: 'running' | 'ready' | 'expired' | 'blocked' | 'failed';
+  format: string;
+  /** 0..1 while running, when the orchestrator has an estimate. */
+  progress: number | null;
+  modelVersionId: number | null;
+  modelId: number | null;
+  modelName: string;
+  versionName: string;
+  charged: number | null;
+  refunded: number | null;
+};
+
+/** The formats the window offers, in order. int8 is ticked by default. */
+export const WINDOW_FORMATS = [
+  {
+    format: 'int8_convrot',
+    badge: 'Most GPUs',
+    advice:
+      'Works on most GPUs. About half the size for newer models. Older models like SD 1.5 shrink much less. Quality stays close to the original.',
+  },
+  { format: 'fp8', advice: 'For RTX 40 series and newer.' },
+  { format: 'nvfp4', advice: 'For RTX 50 series. The smallest format these cards run quickly.' },
+  { format: 'int4', advice: 'For low VRAM. Smallest file, with some quality loss.' },
+] as const;
+
+/** The orchestrator lists a user's workflows for this long, so a ready quant stays downloadable. */
+export const QUANT_KEEP_DAYS = 30;
+
+const MY_QUANTS_KEY = ['quant-studio', 'my-quants'];
+const RUNNING_REFETCH_MS = 10_000;
+const QUOTE_STALE_MS = 30 * 60 * 1000;
+
+/** One of Quant Studio's routes, through this app's forward (`/api/quant-studio/studio/*`). */
+async function studio<T>(path: string, init?: { method: 'POST'; body: unknown }): Promise<T> {
+  const response = await fetch(`/api/quant-studio/studio/${path}`, {
+    method: init?.method ?? 'GET',
+    headers: init ? { 'Content-Type': 'application/json' } : undefined,
+    body: init ? JSON.stringify(init.body) : undefined,
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok)
+    throw new Error(
+      (body as { message?: string } | null)?.message ??
+        `Quant Studio answered HTTP ${response.status}.`
+    );
+  return body as T;
+}
+
+export const quantExpiresAt = (quant: Pick<MyQuant, 'createdAt'>) =>
+  new Date(new Date(quant.createdAt).getTime() + QUANT_KEEP_DAYS * 24 * 60 * 60 * 1000);
+
+/**
+ * The viewer's quants from the last 30 days, across every model. Refetches every 10 s while one is
+ * running, and at once when the orchestrator signals one of them moved.
+ */
+export function useMyQuants() {
+  const features = useFeatureFlags();
+  const currentUser = useCurrentUser();
+  const enabled = !!features.quantStudio && !!currentUser;
+  const queryClient = useQueryClient();
+  const { data, isLoading } = useQuery({
+    queryKey: MY_QUANTS_KEY,
+    queryFn: () => studio<MyQuant[]>('quants'),
+    enabled,
+    staleTime: 30_000,
+    refetchInterval: (query) =>
+      query.state.data?.some((q) => q.state === 'running') ? RUNNING_REFETCH_MS : false,
+  });
+
+  useEffect(() => {
+    if (!enabled) return;
+    return onWorkflowSignal(({ workflowId }) => {
+      const known = queryClient.getQueryData<MyQuant[]>(MY_QUANTS_KEY);
+      if (known?.some((q) => q.workflowId === workflowId))
+        void queryClient.invalidateQueries({ queryKey: MY_QUANTS_KEY });
+    });
+  }, [enabled, queryClient]);
+
+  return { quants: enabled ? data ?? [] : [], isLoading: enabled && isLoading };
+}
+
+/** The orchestrator's price for each format of this version (a whatif submit, nothing charged). */
+export function useQuantQuotes(versionId: number, enabled: boolean) {
+  return useQueries({
+    queries: WINDOW_FORMATS.map(({ format }) => ({
+      queryKey: ['quant-studio', 'quote', versionId, format],
+      queryFn: () =>
+        studio<{ total: number | null }>(
+          `quote?${new URLSearchParams({ modelVersionId: String(versionId), format })}`
+        ).then((r) => r.total),
+      enabled,
+      staleTime: QUOTE_STALE_MS,
+      retry: false,
+    })),
+  });
+}
+
+/** Starts one quant per format. Each one is its own paid workflow, so some can start and some not. */
+export function useStartQuants(versionId: number) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (formats: string[]) => {
+      const results = await Promise.allSettled(
+        formats.map((format) =>
+          studio<MyQuant>('quants', { method: 'POST', body: { modelVersionId: versionId, format } })
+        )
+      );
+      const started = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+      const failed = results.flatMap((r) => (r.status === 'rejected' ? [r.reason as Error] : []));
+      return { started, failed };
+    },
+    onSuccess: ({ started }) => {
+      queryClient.setQueryData<MyQuant[]>(MY_QUANTS_KEY, (old) => [...started, ...(old ?? [])]);
+      void queryClient.invalidateQueries({ queryKey: MY_QUANTS_KEY });
+    },
+  });
+}
+
+/** Sends the browser to a fresh signed URL for a ready quant's file. */
+export async function downloadQuant(workflowId: string) {
+  const { url } = await studio<{ url: string }>(
+    `quants/${encodeURIComponent(workflowId)}/download`,
+    { method: 'POST', body: {} }
+  );
+  window.location.assign(url);
+}

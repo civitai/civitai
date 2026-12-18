@@ -1,12 +1,13 @@
-import { Group, Text, ThemeIcon } from '@mantine/core';
-import { IconArrowUpRight, IconStack2 } from '@tabler/icons-react';
+import { Group, Stack, Text, ThemeIcon, UnstyledButton } from '@mantine/core';
+import { IconChevronRight, IconStack2 } from '@tabler/icons-react';
 import { useMemo } from 'react';
-import { NextLink as Link } from '~/components/NextLink/NextLink';
+import { openDialog } from '~/components/Dialog/openDialog';
+import { useMyQuants, useQuantQuotes } from '~/components/QuantStudio/my-quants';
+import { MyQuantRow } from '~/components/QuantStudio/MyQuantRow';
 import { useTensorSummary } from '~/components/Model/ModelVersions/useTensorSummary';
 import { summaryPrecision } from '~/utils/model-tensor-metadata';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
-import { quantStudioNewHref } from '~/shared/constants/quant-studio.constants';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import type { ModelById } from '~/types/router';
 
@@ -35,29 +36,54 @@ export function useQuantizable({
   return !!candidate && !!summary && FULL_PRECISIONS.has(summaryPrecision(summary) ?? '');
 }
 
-/** A row in the download picker that opens Quant Studio with this version preselected. */
+/**
+ * The line under Download: opens the format window here, and lists the viewer's own quants of this
+ * version below it. Quants are private: each buyer sees and downloads only their own.
+ */
 export function QuantizeEntryRow({ versionId }: { versionId: number }) {
+  const { quants } = useMyQuants();
+  const quotes = useQuantQuotes(versionId, true);
+  const prices = quotes.flatMap((q) => (typeof q.data === 'number' ? [q.data] : []));
+  const mine = quants.filter((q) => q.modelVersionId === versionId && q.state !== 'expired');
+
   return (
-    <Link
-      href={quantStudioNewHref(versionId)}
-      className="block border-t border-gray-2 px-3 py-2 hover:bg-gray-1 dark:border-dark-5 dark:hover:bg-dark-6/50"
-    >
-      <Group justify="space-between" wrap="nowrap">
-        <Group gap="sm" wrap="nowrap">
-          <ThemeIcon size={36} radius="md" color="violet" variant="light">
-            <IconStack2 size={20} />
-          </ThemeIcon>
-          <div>
-            <Text size="sm" fw={500}>
-              Make a quantized copy
-            </Text>
-            <Text size="xs" c="dimmed">
-              int8, fp8, nvfp4, int4 and more, in Quant Studio
-            </Text>
-          </div>
+    <div className="border-t border-gray-2 dark:border-dark-5">
+      <UnstyledButton
+        onClick={() =>
+          openDialog(() => import('~/components/QuantStudio/QuantizeModal'), { versionId })
+        }
+        className="block w-full px-3 py-2 hover:bg-gray-1 dark:hover:bg-dark-6/50"
+      >
+        <Group justify="space-between" wrap="nowrap">
+          <Group gap="sm" wrap="nowrap">
+            <ThemeIcon size={36} radius="md" color="violet" variant="light">
+              <IconStack2 size={20} />
+            </ThemeIcon>
+            <div>
+              <Text size="sm" fw={500}>
+                Make a quantized copy
+              </Text>
+              <Text size="xs" c="dimmed">
+                int8, fp8, nvfp4, int4
+                {prices.length > 0 && <> · from ⚡ {Math.min(...prices).toLocaleString()}</>}
+              </Text>
+            </div>
+          </Group>
+          <IconChevronRight size={16} className="shrink-0 text-dark-2" />
         </Group>
-        <IconArrowUpRight size={16} className="shrink-0 text-dark-2" />
-      </Group>
-    </Link>
+      </UnstyledButton>
+      {mine.length > 0 && (
+        <div className="px-3 pb-2">
+          <Text size="xs" fw={600} c="dimmed" tt="uppercase" pb={4} style={{ letterSpacing: 0.5 }}>
+            Your quants of this version
+          </Text>
+          <Stack gap={6}>
+            {mine.map((quant) => (
+              <MyQuantRow key={quant.workflowId} quant={quant} />
+            ))}
+          </Stack>
+        </div>
+      )}
+    </div>
   );
 }

@@ -25,7 +25,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   const token = await requireToken(locals);
   const source = await requireSource(token, locals, modelVersionId);
   try {
-    return json(await submitQuant(token, source, format));
+    return json(await submitQuant(token, locals.user.id, source, format));
   } catch (err) {
     if (!(err instanceof OrchestratorError)) throw err;
     void logToAxiom({

@@ -147,6 +147,10 @@ export interface QuantRow {
   versionName: string;
   estimatedSizeKB: number | null;
   blobId: string | null;
+  /** Buzz the workflow was charged, from its own transactions; null before it is billed. */
+  charged: number | null;
+  /** Buzz the orchestrator credited back (a refund); null when nothing was credited. */
+  refunded: number | null;
 }
 
 interface RawWorkflow {
@@ -155,6 +159,14 @@ interface RawWorkflow {
   status?: string;
   metadata?: Record<string, unknown> | null;
   steps?: Array<Record<string, unknown>> | null;
+  transactions?: { list?: Array<{ type?: string; amount?: number }> | null } | null;
+}
+
+function sumTransactions(workflow: RawWorkflow, type: 'debit' | 'credit'): number {
+  let total = 0;
+  for (const t of workflow.transactions?.list ?? [])
+    if (t.type === type && typeof t.amount === 'number') total += t.amount;
+  return total;
 }
 
 const RUNNING = new Set(['unassigned', 'preparing', 'scheduled', 'processing']);
@@ -185,6 +197,8 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
       ? 'running'
       : 'failed';
   const rate = step.estimatedProgressRate;
+  const charged = sumTransactions(workflow, 'debit');
+  const credited = Math.min(sumTransactions(workflow, 'credit'), charged);
   return {
     workflowId: workflow.id,
     createdAt: workflow.createdAt ?? '',
@@ -201,6 +215,8 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
         ? estimatedSizeKB(meta.sourceSizeKB, format)
         : null,
     blobId: state === 'ready' ? blob?.id ?? null : null,
+    charged: charged > 0 ? charged : null,
+    refunded: credited > 0 ? credited : null,
   };
 }
 

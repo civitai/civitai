@@ -132,6 +132,18 @@ describe('workflowToQuant', () => {
     expect(workflowToQuant(workflow({ status }))?.state).toBe('failed');
   });
 
+  it('reads the refund off the workflow transactions, never more than was charged', () => {
+    const failed = (list: Array<{ type: string; amount: number }>) =>
+      workflowToQuant({ ...workflow({ status: 'failed' }), transactions: { list } });
+    expect(failed([{ type: 'debit', amount: 7 }])).toMatchObject({ charged: 7, refunded: null });
+    expect(
+      failed([
+        { type: 'debit', amount: 7 },
+        { type: 'credit', amount: 9 },
+      ])
+    ).toMatchObject({ charged: 7, refunded: 7 });
+  });
+
   it('skips a workflow with no quant step', () => {
     expect(workflowToQuant({ id: 'wf2', steps: [{ $type: 'imageGen' }] })).toBeNull();
   });
