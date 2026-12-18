@@ -132,6 +132,8 @@ import {
   unblockedMetadataSql,
   scanKeepsRowSql,
   blockedMediaListConditions,
+  RESCAN_OF_SCANNED_KEY,
+  rescanOfScannedSql,
   ownerCsamMarkedColumnSql,
   type ScanFailureKind,
   type ScanFailureReason,
@@ -2382,6 +2384,9 @@ export async function rescanUnratedImages(ids: number[], ownReviewIds: number[] 
     SET ingestion = CASE WHEN ${outOfRetries}
       THEN ${ImageIngestionStatus.Error}::"ImageIngestionStatus"
       ELSE ${ImageIngestionStatus.Rescan}::"ImageIngestionStatus"
+    END,
+    "scanJobs" = CASE WHEN ${outOfRetries} THEN i."scanJobs"
+      ELSE COALESCE(i."scanJobs", '{}'::jsonb) || jsonb_build_object(${RESCAN_OF_SCANNED_KEY}::text, TRUE)
     END
     WHERE i.id = ANY(${ids}::int[])
       AND i.ingestion = ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus"
@@ -2644,8 +2649,9 @@ async function markImageScanSubmitFailure({
     SET
       -- Transient keeps its status; Error would demote a fresh upload to the hourly lane.
       "ingestion" = CASE
-        WHEN ${isPermanent}::boolean THEN ${ImageIngestionStatus.Error}::"ImageIngestionStatus"
-        ELSE "ingestion"
+        WHEN NOT ${isPermanent}::boolean THEN "ingestion"
+        WHEN ${rescanOfScannedSql()} THEN ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus"
+        ELSE ${ImageIngestionStatus.Error}::"ImageIngestionStatus"
       END,
       "scanRequestedAt" = ${scanRequestedAt},
       "scanJobs" = (jsonb_set(
@@ -2669,6 +2675,7 @@ async function markImageScanSubmitFailure({
           )
         ) ELSE '{}'::jsonb END
       ) || ${keepPermanentScanFailureSql()}) - 'rescanSent'
+        - CASE WHEN ${isPermanent}::boolean THEN ${RESCAN_OF_SCANNED_KEY}::text ELSE '' END
     WHERE id = ${imageId}
       -- Submit retries can outlive the callback, so a late failure must not clobber a verdict.
       AND "ingestion" = ANY(ARRAY['Pending','Rescan','Error']::"ImageIngestionStatus"[])

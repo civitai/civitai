@@ -1,0 +1,83 @@
+import { PGlite } from '@electric-sql/pglite';
+import { Prisma } from '@prisma/client';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { NsfwLevel } from '~/server/common/enums';
+import { ingestionAfterScanErrorSql } from '~/server/common/image-visibility';
+
+let db: PGlite;
+
+beforeAll(async () => {
+  db = new PGlite();
+  await db.exec(`
+    CREATE TYPE "ImageIngestionStatus" AS ENUM
+      ('Pending','Scanned','Error','Blocked','NotFound','PendingManualAssignment','Rescan');
+    CREATE TABLE "Image" (id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL,
+      "nsfwLevel" int NOT NULL DEFAULT 1, metadata jsonb, "blockedFor" text, "scanJobs" jsonb);
+  `);
+});
+
+type Row = {
+  ingestion: string;
+  nsfwLevel?: number;
+  metadata?: object;
+  blockedFor?: string;
+  scanJobs?: object;
+};
+
+// Runs the real fragment the scan error UPDATE uses against one row.
+async function afterError(row: Row) {
+  await db.query(`DELETE FROM "Image"`);
+  await db.query(`INSERT INTO "Image" VALUES (1, $1, $2, $3, $4, $5)`, [
+    row.ingestion,
+    row.nsfwLevel ?? NsfwLevel.PG,
+    row.metadata ? JSON.stringify(row.metadata) : null,
+    row.blockedFor ?? null,
+    row.scanJobs ? JSON.stringify(row.scanJobs) : null,
+  ]);
+  const sql = Prisma.sql`UPDATE "Image" SET ingestion = ${ingestionAfterScanErrorSql()} WHERE id = 1 RETURNING ingestion::text AS ingestion`;
+  const r = await db.query(sql.text, sql.values as unknown[]);
+  return (r.rows[0] as { ingestion: string }).ingestion;
+}
+
+const rescanOfScanned = { retryCount: 0, rescanOfScanned: true };
+
+describe('a failed rescan of an image that was already Scanned', () => {
+  it('goes back to Scanned rather than Error', async () => {
+    expect(await afterError({ ingestion: 'Rescan', scanJobs: rescanOfScanned })).toBe('Scanned');
+  });
+
+  it('still errors a rescan of an image that was never Scanned', async () => {
+    expect(await afterError({ ingestion: 'Rescan', scanJobs: { retryCount: 0 } })).toBe('Error');
+    expect(await afterError({ ingestion: 'Pending' })).toBe('Error');
+  });
+
+  it('still errors when the row has been blocked since the rescan began', async () => {
+    expect(
+      await afterError({
+        ingestion: 'Rescan',
+        scanJobs: rescanOfScanned,
+        nsfwLevel: NsfwLevel.Blocked,
+      })
+    ).toBe('Error');
+  });
+
+  // A judge's rating above the current level waits on the rescan; restoring would show it below it.
+  it('still errors when a judge rated it above its current level', async () => {
+    expect(
+      await afterError({
+        ingestion: 'Rescan',
+        scanJobs: rescanOfScanned,
+        nsfwLevel: NsfwLevel.PG,
+        metadata: { judgeRating: { nsfwLevel: NsfwLevel.X } },
+      })
+    ).toBe('Error');
+    expect(
+      await afterError({
+        ingestion: 'Rescan',
+        scanJobs: rescanOfScanned,
+        nsfwLevel: NsfwLevel.R,
+        metadata: { judgeRating: { nsfwLevel: NsfwLevel.R } },
+      })
+    ).toBe('Scanned');
+  });
+});

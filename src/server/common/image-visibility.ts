@@ -27,6 +27,7 @@ import {
 } from '@civitai/shared/owner-deleted-lift';
 import { liftedRuleKeysSql, RULE_BLOCK_STATE } from '@civitai/shared/rule-hold-review';
 import { isMinorContentRestricted } from '@civitai/shared/minor-content-gate';
+import { JUDGE_RATING_METADATA_KEY } from '~/shared/utils/block-provenance-metadata';
 import { blockedForNamesCsam, csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
 import {
   minorContentNotRestrictedWhere,
@@ -867,9 +868,29 @@ export const unblockedMetadataSql = Prisma.raw(
   unblockLift.metadata(`"metadata" - ${liftedRuleKeysSql('"Image"')} - ${MINUS_GRACE_KEYS_SQL}`)
 );
 
+/**
+ * `scanJobs` key a rescan sets when it moves a `Scanned` row to `Rescan`, so an attempt that ends
+ * without a verdict can put the row back. Every write that ends the attempt drops it.
+ */
+export const RESCAN_OF_SCANNED_KEY = 'rescanOfScanned';
+
+/**
+ * A `Rescan` row, over bare `Image` columns, that was `Scanned` before the rescan and is still
+ * fine to show at its current level: unblocked, and not below a judge's rating, which a rescan
+ * holds back until its checks have run at that level.
+ */
+export const rescanOfScannedSql = () => Prisma.sql`(
+  "ingestion" = 'Rescan'::"ImageIngestionStatus"
+  AND COALESCE(("scanJobs"->>${RESCAN_OF_SCANNED_KEY}::text)::boolean, FALSE)
+  AND "blockedFor" IS NULL
+  AND "nsfwLevel" <> ${NsfwLevel.Blocked}
+  AND "nsfwLevel" >= COALESCE(("metadata"->${JUDGE_RATING_METADATA_KEY}::text->>'nsfwLevel')::int, 0)
+)`;
+
 /** The `ingestion` a scan error writes. Reads the row before the error's retry count is added. */
 export const ingestionAfterScanErrorSql = () => Prisma.sql`(CASE
   WHEN "ingestion" = 'NotFound'::"ImageIngestionStatus" OR "ingestion" = 'Blocked'::"ImageIngestionStatus" THEN "ingestion"
+  WHEN ${rescanOfScannedSql()} THEN 'Scanned'::"ImageIngestionStatus"
   WHEN "ingestion" = 'Rescan'::"ImageIngestionStatus"
     AND "blockedFor" IS NOT NULL AND "blockedFor" NOT IN (${Prisma.join(OWNER_MEDIA_EXEMPT_BLOCKS)})
     AND COALESCE(("scanJobs"->>'retryCount')::int, 0) + 1 < ${IMAGE_RESCAN_RETRY_LIMIT}

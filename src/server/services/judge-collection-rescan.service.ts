@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { NsfwLevel } from '~/server/common/enums';
+import { RESCAN_OF_SCANNED_KEY } from '~/server/common/image-visibility';
 import { hasScanWorkflowSql, legacyJudgeRatingSeedSql } from '~/server/common/judge-rating';
 import { dbWrite } from '~/server/db/client';
 import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
@@ -44,6 +45,12 @@ export async function queueNeverScannedRescan(imageIds: number[], scope: Prisma.
       ingestion = CASE WHEN ${outOfRetries}
         THEN ${ImageIngestionStatus.Error}::"ImageIngestionStatus"
         ELSE ${ImageIngestionStatus.Rescan}::"ImageIngestionStatus"
+      END,
+      "scanJobs" = CASE WHEN ${outOfRetries} OR i.ingestion <> ${
+    ImageIngestionStatus.Scanned
+  }::"ImageIngestionStatus"
+        THEN i."scanJobs"
+        ELSE COALESCE(i."scanJobs", '{}'::jsonb) || jsonb_build_object(${RESCAN_OF_SCANNED_KEY}::text, TRUE)
       END,
       "updatedAt" = NOW()
     FROM "Post" p

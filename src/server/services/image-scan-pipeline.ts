@@ -90,6 +90,7 @@ import {
   ingestionAfterScanErrorSql,
   keepPermanentScanFailureSql,
   ingestionAfterVerdictSql,
+  RESCAN_OF_SCANNED_KEY,
   scanKeepsRowSql,
   ingestionKeptAfterVerdict,
   reviewKeyAfterSql,
@@ -289,8 +290,8 @@ export function extractFailedSteps(steps: unknown[]): string[] {
 }
 
 /**
- * Flip an image to `Error` (a NotFound, Blocked or held Rescan row keeps its state, see
- * `ingestionAfterScanErrorSql`), increment its scan `retryCount`, and stamp a small
+ * Flip an image to `Error` (a NotFound, Blocked or held Rescan row keeps its state, and a rescan
+ * of a Scanned row goes back to Scanned, see `ingestionAfterScanErrorSql`), increment its scan `retryCount`, and stamp a small
  * `scanJobs.error = { status, failureType, failedSteps, reason, failureClass, at }`
  * so a plain Postgres query can tell WHY a scan errored (and which step) without an
  * orchestrator lookup — and so the `ingest-images` cron can pick a retry ceiling
@@ -370,7 +371,7 @@ export async function markImageScanError({
         ),
         '{error}',
         ${errorJson}::jsonb
-      ) || ${keepPermanentScanFailureSql()}) - 'rescanSent'
+      ) || ${keepPermanentScanFailureSql()}) - 'rescanSent' - ${RESCAN_OF_SCANNED_KEY}::text
     WHERE id = ${imageId}
       AND (${recordsAnyWorkflow({ failureType, reason })}::boolean
         OR "scanJobs"->>'workflowId' IS NULL
@@ -414,6 +415,12 @@ export async function markImageScanError({
     }::"ImageIngestionStatus" AND ${scanKeepsRowSql('Image')}`,
     'scan-error-cdn-sync'
   );
+  // A failed rescan put the row back to Scanned: the index may have dropped it while it waited.
+  if (rows[0]?.ingestion === ImageIngestionStatus.Scanned)
+    await queueImageSearchIndexUpdate({
+      ids: [imageId],
+      action: SearchIndexUpdateQueueAction.Update,
+    });
   return {
     ignored: false,
     retryCount: rows[0]?.retryCount ?? null,
@@ -823,7 +830,7 @@ export async function resolveScanOutcome({
         "pHash" = COALESCE(${pHash ?? null}, "pHash"),
         "scanJobs" = jsonb_set(COALESCE("scanJobs", '{}'), '{workflowId}', ${JSON.stringify(
           workflowId
-        )}::jsonb) - 'rescanSent'${axesTerm}
+        )}::jsonb) - 'rescanSent' - ${RESCAN_OF_SCANNED_KEY}::text${axesTerm}
       WHERE id = ${image.id}
     `,
       axesSet,
@@ -1026,7 +1033,7 @@ export async function resolveScanOutcome({
       "metadata" = ${withoutGraceMarkersSql(metadataSet)},
       "scanJobs" = jsonb_set(COALESCE("scanJobs", '{}'), '{workflowId}', ${JSON.stringify(
         workflowId
-      )}::jsonb) - 'rescanSent'${axesTerm}
+      )}::jsonb) - 'rescanSent' - ${RESCAN_OF_SCANNED_KEY}::text${axesTerm}
     WHERE id = ${image.id}${blocking ? Prisma.empty : Prisma.sql` AND NOT ${graceBlockedSql}`}${
         lifting
           ? Prisma.sql` AND NOT ${blockKeptByBanSql(

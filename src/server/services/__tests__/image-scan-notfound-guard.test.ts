@@ -14,6 +14,7 @@ beforeAll(async () => {
     CREATE TYPE "ImageIngestionStatus" AS ENUM
       ('Pending','Scanned','Error','Blocked','NotFound','PendingManualAssignment','Rescan');
     CREATE TABLE "Image" (id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL, metadata jsonb,
+      "nsfwLevel" int NOT NULL DEFAULT 1,
       "blockedFor" text, "scanJobs" jsonb);
   `);
 });

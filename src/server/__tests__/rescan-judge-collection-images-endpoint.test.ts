@@ -481,10 +481,11 @@ describe('rescan-judge-collection-images: a run', () => {
       before.filter((r) => !IN_SCOPE.includes(r.id))
     );
     expect(rows.filter((r) => IN_SCOPE.includes(r.id))).toEqual([
+      // Scanned before: a failed rescan puts it back.
       {
         id: 101,
         ingestion: 'Rescan',
-        scanJobs: null,
+        scanJobs: { rescanOfScanned: true },
         blockedFor: null,
         nsfwLevel: X,
         metadata: seeded,
