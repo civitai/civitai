@@ -69,6 +69,7 @@ beforeEach(async () => {
   installFakeCacheRedis();
   orchestrator.submitWorkflow.mockReset();
   orchestrator.getWorkflow.mockReset();
+  vi.mocked(loggingMock.logToAxiom).mockClear();
   flag.on.mockReset().mockResolvedValue(true);
 });
 
@@ -136,11 +137,25 @@ describe('runDailyChallengeCoverTick', () => {
     });
   });
 
-  it('stops at the daily ceiling, puts the row back to pending and alerts', async () => {
-    await redisMock.redis.set(
+  const takenToday = (n: number) =>
+    redisMock.redis.set(
       `${REDIS_KEYS.DAILY_CHALLENGE_COVER.SUBMISSIONS}:${NOW.toISOString().slice(0, 10)}`,
-      '12'
+      String(n)
     );
+
+  it('allows the twelfth submission of the day', async () => {
+    orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-1'));
+    await takenToday(11);
+    await daily(1, {});
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(orchestrator.submitWorkflow).toHaveBeenCalledTimes(1);
+    expect(alerts('ceiling')).toHaveLength(0);
+  });
+
+  it('stops at the daily ceiling, puts the row back to pending and alerts', async () => {
+    await takenToday(12);
     await daily(1, {});
 
     await runDailyChallengeCoverTick(NOW);

@@ -81,9 +81,6 @@ export async function coverGenForNewDaily(coverImageId: number, visibleAt: Date)
   return initialCoverGen(coverImageId, visibleAt, new Date());
 }
 
-// Decisions
-// ----------------------------------------------
-
 type OutputImage = ReturnType<typeof outputImages>[number];
 
 export type GeneratingOutcome =
@@ -150,9 +147,6 @@ function movedAtMs(coverGen: CoverGen) {
   // An unreadable stamp counts as old, so the row times out instead of waiting forever.
   return Number.isFinite(ms) ? ms : 0;
 }
-
-// SQL
-// ----------------------------------------------
 
 const coverGenSql = Prisma.sql`c.metadata->'coverGen'`;
 
@@ -305,9 +299,6 @@ export async function swapCover(
   return (result?.swapped ?? 0) === 1;
 }
 
-// Brakes
-// ----------------------------------------------
-
 type AlertType = 'breaker' | 'ceiling' | 'fallbackShare' | 'brakeUnreadable';
 
 async function alert(type: AlertType, details: Record<string, unknown>) {
@@ -375,9 +366,6 @@ async function submissionsAllowed() {
     return false;
   }
 }
-
-// The tick
-// ----------------------------------------------
 
 type Row = ActiveRow & { gen: CoverGen };
 type Budget = { submits: number; stagings: number; canSubmit: boolean };
