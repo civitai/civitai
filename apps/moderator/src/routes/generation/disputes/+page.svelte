@@ -75,9 +75,13 @@
     <ul class="m-0 flex list-none flex-col gap-2 p-0" data-dispute-list>
       {#each data.items as d (d.id)}
         <li>
+          <!-- A claimed overturn is not a fresh Pending dispute: tinted and badged, never mistaken for one. -->
           <a
             href={generationDisputeUrl(d.id)}
-            class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-dark-4 bg-dark-6 px-4 py-3 hover:bg-dark-5"
+            data-resolving={d.status === 'Resolving' ? '' : undefined}
+            class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-4 py-3 {d.status === 'Resolving'
+              ? 'border-l-4 border-blue-400/60 bg-blue-500/10 hover:bg-blue-500/15'
+              : 'border-dark-4 bg-dark-6 hover:bg-dark-5'}"
           >
             <span class="font-semibold text-white">{d.username ?? `#${d.userId}`}</span>
             <span class="text-xs text-dark-2">#{d.id}</span>
@@ -87,8 +91,10 @@
             </span>
             <span class="text-xs text-dark-1">{plural(d.outputs.length, 'disputed output')}</span>
             {#if d.status === 'Resolving'}
-              <span class="rounded bg-blue-500/20 px-1.5 py-px text-[11px] text-blue-200">
-                Overturn in progress{d.resolvingBy ? ` · ${d.resolvingBy}` : ''}
+              <span class="rounded bg-blue-500/30 px-1.5 py-px text-[11px] font-semibold text-blue-100">
+                Overturn in progress{d.resolvingBy ? ` · ${d.resolvingBy}` : ''}{d.resolvingAt
+                  ? ` · ${shortAge(d.resolvingAt)}`
+                  : ''}
               </span>
             {/if}
             {#if d.status === 'Pending' || d.status === 'Resolving'}

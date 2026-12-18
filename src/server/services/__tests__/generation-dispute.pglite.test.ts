@@ -138,15 +138,28 @@ describe('filing a dispute', () => {
 describe("what a dispute's owner is told", () => {
   it('shows a claimed overturn as pending, and a ruling with its reason and refund', async () => {
     await file(request([out('a', 'MatureContent')]));
-    await pg.query(
-      `UPDATE "GenerationDispute" SET status = 'Resolving', "resolvedReason" = 'generation-misrated'`
-    );
-    let [state] = await getGenerationDisputeStates({ userId: USER, workflowIds: [WORKFLOW] }, db);
-    expect(state).toMatchObject({ status: 'Pending', reason: null, refunded: null });
-
+    // A claimed overturn, and a released one: both carry a moderator's draft, which is never shown.
+    for (const status of ['Resolving', 'Pending']) {
+      await pg.query(
+        `UPDATE "GenerationDispute" SET status = $1, "resolvedReason" = 'generation-misrated',
+          "resolvedMessage" = 'draft to the user', refunded = '{"blue":300}', "refundNote" = 'draft'`,
+        [status]
+      );
+      const [draft] = await getGenerationDisputeStates(
+        { userId: USER, workflowIds: [WORKFLOW] },
+        db
+      );
+      expect(draft).toMatchObject({
+        status: 'Pending',
+        reason: null,
+        message: null,
+        refunded: null,
+        refundNote: null,
+      });
+    }
     await pg.query(`UPDATE "GenerationDispute" SET status = 'Overturned', refunded = '{"blue":300}',
       "resolvedMessage" = 'Rated PG-13 now.'`);
-    [state] = await getGenerationDisputeStates({ userId: USER, workflowIds: [WORKFLOW] }, db);
+    const [state] = await getGenerationDisputeStates({ userId: USER, workflowIds: [WORKFLOW] }, db);
     expect(state).toMatchObject({
       status: 'Overturned',
       reason: 'Rated too high',

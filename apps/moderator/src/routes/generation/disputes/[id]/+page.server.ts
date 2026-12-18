@@ -1,17 +1,23 @@
 import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { z } from 'zod';
-import { RESOLUTION_NOTE_MAX_LENGTH } from '@civitai/shared/resolution-reasons';
+import {
+  RESOLUTION_NOTE_MAX_LENGTH,
+  resolutionReasonsFor,
+} from '@civitai/shared/resolution-reasons';
 import type { Actions, PageServerLoad } from './$types';
 import { requiresGrant } from '$lib/server/access';
 import { requirePermission } from '$lib/server/api-guard';
 import { releaseAction, rerateAction, reviewAction } from '$lib/server/blob-action-requests';
 import {
   expireGenerationDispute,
+  getDisputeHistory,
   getGenerationDispute,
+  getLastOverturnFailure,
   getUserDisputeRecord,
   overturnGenerationDispute,
   releaseGenerationDispute,
   restoreGenerationDisputes,
+  saveOverturnDraft,
   revokeGenerationDisputes,
   upholdGenerationDispute,
   type RulingResult,
@@ -30,13 +36,15 @@ export const load: PageServerLoad = async ({ params, locals, url, setHeaders }) 
   if (!id.success) error(404, 'No such dispute.');
   const dispute = await getGenerationDispute(id.data);
   if (!dispute) error(404, 'No such dispute.');
-  const [request, record] = await Promise.all([
+  const [request, record, overturnFailure, history] = await Promise.all([
     getGenerationRequest(dispute.workflowId, asModerator(locals.user.id)),
     getUserDisputeRecord(dispute.userId),
+    getLastOverturnFailure(dispute),
+    getDisputeHistory(dispute),
   ]);
   // The originals' links are short-lived and must not outlive this page in any cache.
   setHeaders({ 'cache-control': 'no-store' });
-  return { dispute, request, record, returnTo: url.pathname, wide: true };
+  return { dispute, request, record, overturnFailure, history, returnTo: url.pathname, wide: true };
 };
 
 type DisputeEvent = RequestEvent<{ id: string }>;
@@ -73,6 +81,21 @@ const messageField = z
   .transform((v) => v || null);
 
 const upholdSchema = z.object({ ...resolutionReasonFields, message: messageField });
+const draftSchema = z.object({
+  resolvedReason: z
+    .string()
+    .trim()
+    .max(100)
+    .optional()
+    .transform((v) => v || null),
+  internalNotes: z
+    .string()
+    .trim()
+    .max(RESOLUTION_NOTE_MAX_LENGTH)
+    .optional()
+    .transform((v) => v || null),
+  message: messageField,
+});
 
 export const actions: Actions = {
   // The request view's writes on an output, on this dispute's request.
@@ -91,7 +114,8 @@ export const actions: Actions = {
       const input = parseForm(upholdSchema, form);
       if (typeof input === 'string') return fail(400, { error: input, scope: 'ruling' });
       const reason = checkedResolutionReason('generationDispute', 'Overturned', input);
-      if (typeof reason === 'string') return fail(400, { error: reason, scope: 'ruling' });
+      if (typeof reason === 'string')
+        return fail(400, { error: reason, scope: 'ruling', field: 'reason' });
       const levels: Record<string, string> = {};
       for (const [key, value] of form)
         if (key.startsWith('level:') && typeof value === 'string') levels[key.slice(6)] = value;
@@ -116,7 +140,8 @@ export const actions: Actions = {
     const input = parseForm(upholdSchema, await event.request.formData());
     if (typeof input === 'string') return fail(400, { error: input, scope: 'ruling' });
     const reason = checkedResolutionReason('generationDispute', 'Upheld', input);
-    if (typeof reason === 'string') return fail(400, { error: reason, scope: 'ruling' });
+    if (typeof reason === 'string')
+      return fail(400, { error: reason, scope: 'ruling', field: 'reason' });
     return answer(
       event,
       await upholdGenerationDispute({
@@ -127,6 +152,36 @@ export const actions: Actions = {
         internalNote: reason.internalNotes ?? null,
       })
     );
+  }),
+
+  // The overturn form's own fields, kept without starting it; no field is required.
+  saveOverturnDraft: requiresGrant('generation.dispute.resolve', async (event: DisputeEvent) => {
+    const id = disputeId(event);
+    if (!id) return fail(404, { error: 'No such dispute.', scope: 'ruling' });
+    const form = await event.request.formData();
+    const input = parseForm(draftSchema, form);
+    if (typeof input === 'string') return fail(400, { error: input, scope: 'ruling' });
+    const levels: Record<string, string> = {};
+    for (const [key, value] of form)
+      if (key.startsWith('level:') && typeof value === 'string') levels[key.slice(6)] = value;
+    const result = await saveOverturnDraft({
+      disputeId: id,
+      moderatorId: event.locals.user.id,
+      levels,
+      // Only an overturn's own reason is kept; anything else is dropped, not refused.
+      reason:
+        input.resolvedReason &&
+        resolutionReasonsFor('generationDispute', 'Overturned').some(
+          (r) => r.value === input.resolvedReason
+        )
+          ? input.resolvedReason
+          : null,
+      message: input.message,
+      internalNote: input.internalNotes,
+    });
+    return result.ok
+      ? { done: 'draft' }
+      : fail(result.status, { error: result.error, scope: 'ruling' });
   }),
 
   releaseClaim: requiresGrant('generation.dispute.resolve', async (event: DisputeEvent) => {
@@ -150,7 +205,7 @@ export const actions: Actions = {
     if (!dispute) return fail(404, { error: 'No such dispute.', scope: 'revoke' });
     const reason = String((await event.request.formData()).get('reason') ?? '').trim();
     if (!reason || reason.length > RESOLUTION_NOTE_MAX_LENGTH)
-      return fail(400, { error: 'Give a reason (internal).', scope: 'revoke' });
+      return fail(400, { error: 'Give a reason (internal).', scope: 'revoke', field: 'reason' });
     const result = await revokeGenerationDisputes({
       userId: dispute.userId,
       moderatorId: event.locals.user.id,

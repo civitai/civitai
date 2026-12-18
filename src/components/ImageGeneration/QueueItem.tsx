@@ -54,7 +54,7 @@ import { TwCard } from '~/components/TwCard/TwCard';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useGenerationDisputesContext } from '~/components/ImageGeneration/GeneratedRequestsProvider';
 import {
-  disputeOffer,
+  blockedOutputsAction,
   GenerationDisputePanel,
   openDisputeFor,
 } from '~/components/GenerationDispute/GenerationDisputePanel';
@@ -883,10 +883,10 @@ function SubmitBlockedImagesForReviewButton({
   const disputes = useGenerationDisputesContext();
   if (!request.blockedCount || !currentUser?.username) return null;
 
-  // With disputes on, the flag opens the in-app dispute, and shows only while one can be filed.
-  if (disputes) {
-    const offer = disputeOffer(request, disputes);
-    if (offer.kind !== 'dispute') return null;
+  const action = blockedOutputsAction(request, disputes);
+  if (!action) return null;
+  if (action.kind === 'dispute') {
+    const { offer } = action;
     return (
       <ButtonTooltip {...tooltipProps} label="Dispute blocked outputs">
         <LegacyActionIcon

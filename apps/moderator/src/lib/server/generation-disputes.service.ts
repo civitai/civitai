@@ -23,7 +23,11 @@ import { confirmsClear, getBlobViews, isCsamReview, originalsToAsk } from './man
 import { rerateBlob } from './blob-actions';
 import { mapBounded } from './bounded';
 import { dbRead, dbWrite } from './db';
-import { recordOutputRerate } from './generation-output-history';
+import {
+  OUTPUT_RERATE_ACTIVITY,
+  recordOutputRerate,
+  WORKFLOW_REFUND_ACTIVITY,
+} from './generation-output-history';
 import { escapeLike } from './like';
 import { recordModActivity } from './mod-activity';
 import { asModerator, orchestratorSignInFailure } from './moderator-orchestrator';
@@ -63,6 +67,7 @@ export type GenerationDisputeRow = {
   status: GenerationDisputeStatus;
   createdAt: Date;
   /** Who claimed an overturn in progress, and when. */
+  resolvingById: number | null;
   resolvingBy: string | null;
   resolvingAt: Date | null;
   resolvedBy: string | null;
@@ -133,6 +138,7 @@ async function hydrate(rows: RawRow[]): Promise<GenerationDisputeRow[]> {
     userNote: r.userNote,
     status: r.status as GenerationDisputeStatus,
     createdAt: r.createdAt,
+    resolvingById: r.resolvingById,
     resolvingBy: name(r.resolvingById),
     resolvingAt: r.resolvingAt,
     resolvedBy: name(r.resolvedById),
@@ -305,10 +311,12 @@ async function notifyBestEffort(
   dispute: Pick<GenerationDisputeRow, 'id' | 'userId'>,
   type: Parameters<typeof notify>[1],
   details: Record<string, unknown>,
-  outcome: GenerationDisputeStatus
+  outcome: GenerationDisputeStatus,
+  moderatorId: number
 ): Promise<string | undefined> {
   try {
     await notify(dispute, type, details);
+    await recordDisputeEvent(dispute.id, moderatorId, 'noticeSent', { outcome });
     return undefined;
   } catch {
     void logToAxiom({
@@ -316,9 +324,34 @@ async function notifyBestEffort(
       type: 'warning',
       payload: { disputeId: dispute.id, outcome },
     });
+    await recordDisputeEvent(dispute.id, moderatorId, 'noticeFailed', { outcome });
     return "The user could not be told; they'll see the ruling in the generator.";
   }
 }
+
+/** One step of a dispute's handling, for its history (`getDisputeHistory`). Best-effort. */
+const recordDisputeEvent = (
+  disputeId: number,
+  moderatorId: number,
+  event: DisputeEvent,
+  details?: Record<string, unknown>
+) =>
+  recordModActivity({
+    userId: moderatorId,
+    entityType: DISPUTE_ENTITY,
+    entityId: disputeId,
+    activity: `generationDispute:${event}`,
+    details,
+  });
+
+type DisputeEvent =
+  | 'claimed'
+  | 'draftSaved'
+  | 'overturnFailed'
+  | 'released'
+  | 'expired'
+  | 'noticeSent'
+  | 'noticeFailed';
 
 /**
  * Overturn: re-rate each disputed output to the level the moderator picked, refund the whole request,
@@ -327,7 +360,55 @@ async function notifyBestEffort(
  * resumed by running it again. The notice comes after the close and is best-effort: a failed one is
  * logged and reported to the moderator, and the user sees the ruling in the generator.
  */
-export async function overturnGenerationDispute(input: {
+type OverturnInput = Parameters<typeof runOverturn>[0];
+
+/**
+ * Overturn, recording a failed attempt on a claimed dispute so the panel can say what stopped it
+ * (`getLastOverturnFailure`). Refusals before the claim leave nothing to resume and are not recorded.
+ */
+export async function overturnGenerationDispute(input: OverturnInput): Promise<RulingResult> {
+  const result = await runOverturn(input);
+  if (!result.ok && !result.signInRequired) {
+    const claimed = await dbWrite
+      .selectFrom('GenerationDispute')
+      .select('id')
+      .where('id', '=', input.disputeId)
+      .where('status', '=', 'Resolving')
+      .where('resolvingById', '=', input.moderatorId)
+      .executeTakeFirst();
+    if (claimed)
+      await recordDisputeEvent(input.disputeId, input.moderatorId, 'overturnFailed', {
+        error: result.error,
+        status: result.status,
+      });
+  }
+  return result;
+}
+
+const DISPUTE_ENTITY = 'generationDispute';
+const OVERTURN_FAILURE_ACTIVITY: `generationDispute:${DisputeEvent}` =
+  'generationDispute:overturnFailed';
+
+/** The last failed overturn attempt since the current claim, or null. */
+export async function getLastOverturnFailure(
+  dispute: Pick<GenerationDisputeRow, 'id' | 'status' | 'resolvingAt'>
+): Promise<{ error: string; at: Date } | null> {
+  if (dispute.status !== 'Resolving' || !dispute.resolvingAt) return null;
+  const row = await dbRead
+    .selectFrom('ModActivity')
+    .select(['details', 'createdAt'])
+    .where('entityType', '=', DISPUTE_ENTITY)
+    .where('entityId', '=', dispute.id)
+    .where('activity', '=', OVERTURN_FAILURE_ACTIVITY)
+    .where('createdAt', '>=', dispute.resolvingAt)
+    .orderBy('createdAt', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  const error = (row?.details as { error?: unknown } | null)?.error;
+  return row && typeof error === 'string' ? { error, at: row.createdAt } : null;
+}
+
+async function runOverturn(input: {
   disputeId: number;
   moderatorId: number;
   /** The level for each disputed output, by blob id. */
@@ -444,7 +525,19 @@ export async function overturnGenerationDispute(input: {
   const claimedAt = new Date();
   const claimed = await dbWrite
     .updateTable('GenerationDispute')
-    .set({ status: 'Resolving', resolvingById: input.moderatorId, resolvingAt: claimedAt })
+    .set({
+      status: 'Resolving',
+      resolvingById: input.moderatorId,
+      resolvingAt: claimedAt,
+      // What the moderator entered, kept so a resume (or a released draft) starts from it. The user is
+      // shown a reason or message only once the ruling is final.
+      resolvedReason: input.reason,
+      resolvedMessage: input.message,
+      internalNote: input.internalNote,
+      outputs: JSON.stringify(
+        dispute.outputs.map((o) => ({ ...o, overturnLevel: input.levels[o.id] ?? null }))
+      ),
+    })
     .where('id', '=', dispute.id)
     .where((eb) =>
       eb.or([
@@ -456,6 +549,9 @@ export async function overturnGenerationDispute(input: {
     .executeTakeFirst();
   if (!claimed)
     return refuse(409, 'Another moderator decided this dispute, or is overturning it now.');
+  await recordDisputeEvent(dispute.id, input.moderatorId, 'claimed', {
+    resumed: dispute.status === 'Resolving',
+  });
   /** Whether this overturn still holds its claim: released, taken over or decided means stop. */
   const stillClaimed = async () =>
     !!(await dbWrite
@@ -609,7 +705,8 @@ export async function overturnGenerationDispute(input: {
       refunded,
       refundNote: refundNote ?? undefined,
     },
-    'Overturned'
+    'Overturned',
+    input.moderatorId
   );
   return { ok: true, status: 'Overturned', warning };
 }
@@ -652,15 +749,6 @@ export async function upholdGenerationDispute(input: {
   const earlier = dispute.resolvingAt
     ? 'A moderator had started to overturn it first; any rating change or refund already made stands.'
     : undefined;
-  const warning = await notifyBestEffort(
-    dispute,
-    'generation-dispute-upheld',
-    {
-      reasonLabel: resolutionReasonLabel(input.reason) ?? input.reason,
-      message: [input.message, earlier].filter(Boolean).join(' ') || undefined,
-    },
-    'Upheld'
-  );
   await recordModActivity({
     userId: input.moderatorId,
     entityType: 'user',
@@ -668,6 +756,16 @@ export async function upholdGenerationDispute(input: {
     activity: 'generationDispute:uphold',
     details: { disputeId: dispute.id, workflowId: dispute.workflowId, reason: input.reason },
   });
+  const warning = await notifyBestEffort(
+    dispute,
+    'generation-dispute-upheld',
+    {
+      reasonLabel: resolutionReasonLabel(input.reason) ?? input.reason,
+      message: [input.message, earlier].filter(Boolean).join(' ') || undefined,
+    },
+    'Upheld',
+    input.moderatorId
+  );
   return { ok: true, status: 'Upheld', warning };
 }
 
@@ -676,6 +774,49 @@ export async function upholdGenerationDispute(input: {
  * any time, anyone else once the claim is older than an overturn can run, so a running one is never
  * pulled from under it.
  */
+/**
+ * Keep what a moderator has entered for an overturn, without starting it: the reason, the message, the
+ * internal note and each output's level. On an open dispute only, and not on one another moderator
+ * is overturning now. Nothing reaches the user until a ruling is final.
+ */
+export async function saveOverturnDraft(input: {
+  disputeId: number;
+  moderatorId: number;
+  levels: Record<string, string>;
+  reason: string | null;
+  message: string | null;
+  internalNote: string | null;
+}): Promise<RulingResult | { ok: true; status: 'draft' }> {
+  const dispute = await getGenerationDispute(input.disputeId);
+  if (!dispute) return refuse(404, 'No such dispute.');
+  const saved = await dbWrite
+    .updateTable('GenerationDispute')
+    .set({
+      resolvedReason: input.reason,
+      resolvedMessage: input.message,
+      internalNote: input.internalNote,
+      outputs: JSON.stringify(
+        dispute.outputs.map((o) => ({
+          ...o,
+          overturnLevel: isRerateLevel(input.levels[o.id]) ? input.levels[o.id] : null,
+        }))
+      ),
+    })
+    .where('id', '=', dispute.id)
+    .where((eb) =>
+      eb.or([
+        eb('status', '=', 'Pending'),
+        eb.and([eb('status', '=', 'Resolving'), claimHeldBy(eb, input.moderatorId)]),
+      ])
+    )
+    .returning('id')
+    .executeTakeFirst();
+  if (!saved)
+    return refuse(409, 'This dispute was decided, or another moderator is overturning it now.');
+  await recordDisputeEvent(dispute.id, input.moderatorId, 'draftSaved', { reason: input.reason });
+  return { ok: true, status: 'draft' };
+}
+
 export async function releaseGenerationDispute(
   disputeId: number,
   moderatorId: number
@@ -688,6 +829,7 @@ export async function releaseGenerationDispute(
     .where((eb) => claimHeldBy(eb, moderatorId))
     .returning('id')
     .executeTakeFirst();
+  if (released) await recordDisputeEvent(disputeId, moderatorId, 'released');
   return released
     ? { ok: true, status: 'Pending' }
     : refuse(409, 'Only a claimed overturn can be released, by its claimer or once it is stale.');
@@ -715,13 +857,28 @@ export async function expireGenerationDispute(input: {
   if (still) return refuse(409, 'The orchestrator still has this request: rule on it instead.');
   const closed = await dbWrite
     .updateTable('GenerationDispute')
-    .set({ status: 'Expired', resolvedById: input.moderatorId, resolvedAt: new Date() })
+    // An overturn's draft reason and message are cleared: an expired ruling tells the user neither.
+    .set({
+      status: 'Expired',
+      resolvedById: input.moderatorId,
+      resolvedAt: new Date(),
+      resolvedReason: null,
+      resolvedMessage: null,
+      internalNote: null,
+    })
     .where('id', '=', dispute.id)
     .where('status', 'in', ['Pending', 'Resolving'])
     .returning('id')
     .executeTakeFirst();
   if (!closed) return refuse(409, `This dispute was already ${dispute.status.toLowerCase()}.`);
-  const warning = await notifyBestEffort(dispute, 'generation-dispute-expired', {}, 'Expired');
+  await recordDisputeEvent(dispute.id, input.moderatorId, 'expired');
+  const warning = await notifyBestEffort(
+    dispute,
+    'generation-dispute-expired',
+    {},
+    'Expired',
+    input.moderatorId
+  );
   return { ok: true, status: 'Expired', warning };
 }
 
@@ -778,4 +935,141 @@ export async function restoreGenerationDisputes(input: { userId: number; moderat
     activity: 'generationDispute:restore',
   });
   return { ok: true as const };
+}
+
+/** One line of a dispute's history, newest first. */
+export type DisputeHistoryEntry = {
+  key: string;
+  at: Date;
+  /** Who did it: a moderator's name, or the user for the filing. */
+  by: string | null;
+  text: string;
+  tone: 'default' | 'success' | 'error';
+};
+
+const DISPUTE_EVENT_TEXT: Record<
+  string,
+  (d: Record<string, unknown>) => Omit<DisputeHistoryEntry, 'key' | 'at' | 'by'>
+> = {
+  'generationDispute:claimed': (d) => ({
+    text: d.resumed ? 'Resumed the overturn' : 'Started an overturn (claimed it)',
+    tone: 'default',
+  }),
+  'generationDispute:draftSaved': () => ({ text: 'Saved an overturn draft', tone: 'default' }),
+  'generationDispute:overturnFailed': (d) => ({
+    text: `Overturn attempt failed: ${typeof d.error === 'string' ? d.error : 'unknown error'}`,
+    tone: 'error',
+  }),
+  'generationDispute:released': () => ({
+    text: 'Released the overturn to Pending',
+    tone: 'default',
+  }),
+  'generationDispute:overturn': (d) => ({
+    text: `Overturned${
+      typeof d.reason === 'string' ? ` (${resolutionReasonLabel(d.reason) ?? d.reason})` : ''
+    }`,
+    tone: 'success',
+  }),
+  'generationDispute:uphold': (d) => ({
+    text: `Upheld${
+      typeof d.reason === 'string' ? ` (${resolutionReasonLabel(d.reason) ?? d.reason})` : ''
+    }`,
+    tone: 'default',
+  }),
+  'generationDispute:expired': () => ({ text: 'Closed as expired', tone: 'default' }),
+  'generationDispute:noticeSent': (d) => ({
+    text: `The user was told${
+      typeof d.outcome === 'string' ? ` (${d.outcome.toLowerCase()})` : ''
+    }`,
+    tone: 'default',
+  }),
+  'generationDispute:noticeFailed': (d) => ({
+    text: `The user could not be told${
+      typeof d.outcome === 'string' ? ` (${d.outcome.toLowerCase()})` : ''
+    }`,
+    tone: 'error',
+  }),
+  'generationDispute:revoke': (d) => ({
+    text: `Turned the user's disputes off${
+      typeof d.revokedUntil === 'string' ? ` until ${d.revokedUntil.slice(0, 10)}` : ''
+    }${typeof d.reason === 'string' ? `: ${d.reason}` : ''}`,
+    tone: 'default',
+  }),
+  'generationDispute:restore': () => ({
+    text: "Turned the user's disputes back on",
+    tone: 'default',
+  }),
+  [OUTPUT_RERATE_ACTIVITY]: (d) => ({
+    text: `Re-rated ${typeof d.blobId === 'string' ? d.blobId : 'an output'}: ${
+      typeof d.from === 'string' ? d.from.toUpperCase() : 'unrated'
+    } → ${typeof d.to === 'string' ? d.to.toUpperCase() : '?'}`,
+    tone: 'default',
+  }),
+  [WORKFLOW_REFUND_ACTIVITY]: (d) => {
+    const parts = Object.entries((d.refunded as Record<string, number> | null) ?? {}).map(
+      ([account, amount]) => `${amount} ${account}`
+    );
+    return { text: `Refunded ${parts.join(', ') || 'nothing'}`, tone: 'success' };
+  },
+};
+
+/**
+ * Everything done on a dispute, newest first: its filing, each claim, draft, re-rate, refund (and failed
+ * attempt), release, ruling and notice, and turning the user's disputes off or on since it was filed.
+ */
+export async function getDisputeHistory(
+  dispute: Pick<
+    GenerationDisputeRow,
+    'id' | 'userId' | 'username' | 'workflowId' | 'createdAt' | 'userNote'
+  >
+): Promise<DisputeHistoryEntry[]> {
+  const rows = await dbRead
+    .selectFrom('ModActivity')
+    .select(['id', 'userId', 'activity', 'createdAt', 'details'])
+    .where((eb) =>
+      eb.or([
+        eb.and([eb('entityType', '=', DISPUTE_ENTITY), eb('entityId', '=', dispute.id)]),
+        eb.and([
+          eb('entityType', '=', 'user'),
+          eb('entityId', '=', dispute.userId),
+          eb.or([
+            eb(sql<string>`details->>'disputeId'`, '=', String(dispute.id)),
+            eb.and([
+              eb('activity', 'in', [OUTPUT_RERATE_ACTIVITY, WORKFLOW_REFUND_ACTIVITY]),
+              eb(sql<string>`details->>'workflowId'`, '=', dispute.workflowId),
+            ]),
+            eb.and([
+              eb('activity', 'in', ['generationDispute:revoke', 'generationDispute:restore']),
+              eb('createdAt', '>=', dispute.createdAt),
+            ]),
+          ]),
+        ]),
+      ])
+    )
+    .orderBy('createdAt', 'desc')
+    // Two steps in the same millisecond keep the order they were written in.
+    .orderBy('id', 'desc')
+    .limit(200)
+    .execute();
+  const names = await usersByIds(rows.map((r) => r.userId).filter((id): id is number => !!id));
+  const entries: DisputeHistoryEntry[] = rows.flatMap((r) => {
+    const describe = DISPUTE_EVENT_TEXT[r.activity];
+    if (!describe) return [];
+    return [
+      {
+        key: String(r.id),
+        at: r.createdAt,
+        by: r.userId ? names.get(r.userId)?.username ?? `#${r.userId}` : null,
+        ...describe((r.details as Record<string, unknown> | null) ?? {}),
+      },
+    ];
+  });
+  entries.push({
+    key: 'filed',
+    at: dispute.createdAt,
+    by: dispute.username ?? `#${dispute.userId}`,
+    text: `Filed the dispute${dispute.userNote ? `: “${dispute.userNote}”` : ''}`,
+    tone: 'default',
+  });
+  return entries;
 }

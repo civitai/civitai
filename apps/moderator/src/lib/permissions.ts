@@ -116,10 +116,11 @@ export const PERMISSIONS = [
   // The widest read in the app: everything an account generated on-site and in Comfy Cloud, published
   // or not, prompts included. Reaching User Lookup or the restriction queue is not consent to that.
   { id: 'user.generations.view', label: 'View a user’s generated media' },
-  // Writes to a generated output on the orchestrator (release a ceiling block, record a review verdict),
-  // apart from viewing it: seeing what an account generated is not deciding what it may see.
-  { id: 'generation.output.moderate', label: 'Release or review a generated output' },
-  // Money: gives a user back the whole Buzz charge of one generation request, each account's to that
+  // Writes to a generated output on the orchestrator (re-rate it, release a ceiling block, record a
+  // review verdict), apart from viewing it: seeing what an account generated is not deciding what it
+  // may see.
+  { id: 'generation.output.moderate', label: 'Re-rate, release or review a generated output' },
+  // Money: gives a user back all or part of a generation request's Buzz charge, each account's to that
   // account. Apart from moderating its outputs: deciding what an output may show is not paying out.
   { id: 'generation.refund', label: 'Refund a generation request’s Buzz' },
   // Ruling on a user's dispute of a blocked generation: Overturn (re-rate and refund, which also needs

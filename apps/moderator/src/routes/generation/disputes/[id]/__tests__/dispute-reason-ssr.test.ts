@@ -1,0 +1,482 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { appFileUrl, compileForSsr, type SsrComponent } from '../../../../../test/svelte-ssr';
+import { reasonRefusal } from '$lib/reason-refusal';
+import { overturnBlocker, revokeBlocker, upholdBlocker } from '../ruling-blockers';
+import { ratingChanges } from '../rating-change';
+import { overturnDraft, overturnProgress } from '../overturn-progress';
+
+/**
+ * A dispute's required reasons, server-rendered: each ruling's button stays disabled until its reason
+ * is chosen, and says so in text the button points at. The rules themselves are unit-tested below;
+ * the components are compiled with their UI primitives as plain stand-ins that keep the attributes.
+ */
+const DIR = 'src/routes/generation/disputes/[id]';
+const STUBS = {
+  Button: `<script>let { children, type = 'button', variant, size, ...rest } = $props();</script><button {type} {...rest}>{@render children?.()}</button>`,
+  Field: `<script>let { children, ...rest } = $props();</script><div>{@render children?.()}</div>`,
+  Textarea: `<script>let { value = $bindable(''), ...rest } = $props();</script><textarea {...rest}>{value}</textarea>`,
+  Input: `<script>let { value = $bindable(''), ...rest } = $props();</script><input {value} {...rest} />`,
+  Label: `<script>let { children, ...rest } = $props();</script><label {...rest}>{@render children?.()}</label>`,
+  Reason: `<script>let { as, required, error, idPrefix, reason = $bindable(''), note = $bindable('') } = $props();</script><div data-reason={idPrefix} data-reason-value={reason} data-note={note} data-as={as} data-required={String(!!required)}>{error ?? ''}</div>`,
+  Unavailable: readFileSync(
+    new URL(appFileUrl('src/lib/components/triage/DecisionUnavailable.svelte')),
+    'utf8'
+  ),
+  Item: `<script>let { children, value, class: cls, ...rest } = $props();</script><div data-value={value} {...rest}>{@render children?.()}</div>`,
+  RatedBy: `<script>let { ratedBy } = $props();</script>Rated by {ratedBy.username ?? ratedBy.id}`,
+  SelectRoot: `<script>let { children, value = $bindable('') } = $props();</script>{@render children?.()}`,
+  SelectTrigger: `<script>let { children, ...rest } = $props();</script><button {...rest}>{@render children?.()}</button>`,
+  SelectNone: `<script>let { children } = $props();</script>`,
+};
+const shared = (name: string) =>
+  [
+    new RegExp(`from '@civitai/shared/${name}';`),
+    `from '${appFileUrl(`../../packages/civitai-shared/src/${name}.ts`)}';`,
+  ] as [RegExp, string];
+const COMMON: [RegExp, string][] = [
+  [/import \{ enhance \} from '\$app\/forms';/, 'const enhance = () => ({});'],
+  [/import \{ page \} from '\$app\/state';/, 'const page = globalThis.__page;'],
+  [/import \{ Button \} from '[^']+';/, "import Button from './Button.js';"],
+  [
+    /import DecisionUnavailable from '[^']+';/,
+    "import DecisionUnavailable from './Unavailable.js';",
+  ],
+  [/from '\$lib\/reason-refusal';/, `from '${appFileUrl('src/lib/reason-refusal.ts')}';`],
+  [/from '\.\/ruling-blockers';/, `from '${appFileUrl(`${DIR}/ruling-blockers.ts`)}';`],
+  [
+    /import \{ FormState \} from '\$lib\/form-state\.svelte';/,
+    'class FormState { error = null; warning = null; submitting = false; enhance = () => ({}); }',
+  ],
+  [/import \{ denied \} from '\$lib\/permissions';/, 'const denied = (p) => `Needs ${p}.`;'],
+];
+
+let decision: SsrComponent;
+let user: SsrComponent;
+let fields: SsrComponent;
+beforeAll(async () => {
+  decision = await compileForSsr({
+    file: `${DIR}/DisputeDecision.svelte`,
+    stubs: STUBS,
+    imports: [
+      ...COMMON,
+      [/import \{ Textarea \} from '[^']+';/, "import Textarea from './Textarea.js';"],
+      [
+        /import \{ ToggleGroup, ToggleGroupItem \} from '[^']+';/,
+        "import ToggleGroup from './Field.js'; import ToggleGroupItem from './Item.js';",
+      ],
+      shared('orchestrator-nsfw-level'),
+      shared('orchestrator-blocked-reason'),
+      // Pulls a sibling module by an extensionless path, which this loader cannot follow; the rule
+      // only colours the "stays hidden" line, which these tests do not reach.
+      [/import \{ withheldByRating \} from '[^']+';/, 'const withheldByRating = () => null;'],
+      [
+        /import ResolutionReasonFields from '[^']+';/,
+        "import ResolutionReasonFields from './Reason.js';",
+      ],
+      [
+        /import \{ num, relativeTime \} from '\$lib\/format';/,
+        "const num = (n) => String(n); const relativeTime = () => '5 minutes ago';",
+      ],
+      [/from '\.\/overturn-progress';/, `from '${appFileUrl(`${DIR}/overturn-progress.ts`)}';`],
+      shared('resolution-reasons'),
+      [/from '\.\/rating-change';/, `from '${appFileUrl(`${DIR}/rating-change.ts`)}';`],
+      [/import RatedBy from '[^']+';/, "import RatedBy from './RatedBy.js';"],
+      [/import type \{ BlobView \} from '[^']+';/, ''],
+      [/import type \{[^}]*\} from '\$lib\/server\/generation-disputes\.service';/, ''],
+      [/import type \{[^}]*\} from '\$lib\/workflow-refund';/, ''],
+    ],
+  });
+  user = await compileForSsr({
+    file: `${DIR}/DisputeUserPanel.svelte`,
+    stubs: STUBS,
+    imports: [
+      ...COMMON,
+      [/import \{ Input \} from '[^']+';/, "import Input from './Input.js';"],
+      [/import \{ Label \} from '[^']+';/, "import Label from './Label.js';"],
+      [
+        /import \{ GENERATION_DISPUTE_REVOKE_DAYS \} from '[^']+';/,
+        'const GENERATION_DISPUTE_REVOKE_DAYS = 30;',
+      ],
+      [/import \{ userLookupUrl \} from '\$lib\/entity-url';/, 'const userLookupUrl = () => "#";'],
+      [
+        /import \{ dateTime, LINK_CLASS \} from '\$lib\/format';/,
+        'const dateTime = (d) => String(d); const LINK_CLASS = "";',
+      ],
+      [/import type \{[^}]*\} from '\$lib\/server\/generation-disputes\.service';/, ''],
+    ],
+  });
+  fields = await compileForSsr({
+    file: 'src/lib/components/ResolutionReasonFields.svelte',
+    stubs: STUBS,
+    imports: [
+      [/import \{ Label \} from '[^']+';/, "import Label from './Label.js';"],
+      [
+        /import \* as Select from '[^']+';/,
+        "import SelectRoot from './SelectRoot.js'; import SelectTrigger from './SelectTrigger.js'; import SelectNone from './SelectNone.js'; const Select = { Root: SelectRoot, Trigger: SelectTrigger, Content: SelectNone, Item: SelectNone };",
+      ],
+      [/import \{ Textarea \} from '[^']+';/, "import Textarea from './Field.js';"],
+      [/import \{ cn \} from '[^']+';/, "const cn = (...c) => c.filter(Boolean).join(' ');"],
+      [/import type \{ ResolutionSubject \} from '[^']+';/, ''],
+      shared('resolution-reasons'),
+    ],
+  });
+});
+afterAll(() => {
+  decision?.dispose();
+  user?.dispose();
+  fields?.dispose();
+});
+
+const GRANTS = {
+  'generation.dispute.resolve': true,
+  'generation.refund': true,
+  'generation.dispute.revoke': true,
+};
+const dispute = (status = 'Pending') => ({
+  id: 7,
+  userId: 990004821,
+  username: 'owner',
+  status,
+  outputs: [{ id: 'a.png', blockedReason: 'MatureContent', nsfwLevel: 'x' }],
+  resolvingAt: null,
+  resolvingBy: null,
+});
+const show = (html: string) => {
+  document.body.innerHTML = html;
+  return document.body;
+};
+const button = (root: HTMLElement, text: RegExp) =>
+  [...root.querySelectorAll('button')].find((b) => text.test(b.textContent ?? ''))!;
+const describedBy = (root: HTMLElement, el: Element) =>
+  root.querySelector(`#${el.getAttribute('aria-describedby')}`)?.textContent ?? null;
+
+describe('the dispute ruling, before a reason is chosen', () => {
+  it('keeps Overturn and Uphold disabled, and says why under each', () => {
+    (globalThis as { __page?: unknown }).__page = { data: { grants: GRANTS } };
+    const root = show(
+      decision.render({
+        dispute: dispute(),
+        workflow: { allowMatureContent: false, nsfwCap: null },
+        refund: null,
+        originals: null,
+      })
+    );
+    const overturn = button(root, /^\s*Overturn\s*$/);
+    const uphold = button(root, /^\s*Uphold\s*$/);
+    expect(overturn.disabled).toBe(true);
+    expect(describedBy(root, overturn)).toBe(
+      'Pick a rating for every output and choose a reason to overturn.'
+    );
+    expect(uphold.disabled).toBe(true);
+    expect(describedBy(root, uphold)).toBe('Choose a reason to uphold.');
+    // Both reasons are the dropdown, marked required.
+    for (const prefix of ['overturn', 'uphold']) {
+      const field = root.querySelector(`[data-reason="${prefix}"]`)!;
+      expect(field.getAttribute('data-as')).toBe('select');
+      expect(field.getAttribute('data-required')).toBe('true');
+    }
+  });
+
+  it('keeps Revoke disabled until a reason is written, with a labelled field', () => {
+    (globalThis as { __page?: unknown }).__page = { data: { grants: GRANTS } };
+    const root = show(
+      user.render({
+        dispute: dispute(),
+        record: { filed30d: 1, overturned30d: 0, upheld30d: 0, today: 1, revokedUntil: null },
+      })
+    );
+    const revoke = button(root, /Revoke disputes/);
+    expect(revoke.disabled).toBe(true);
+    expect(describedBy(root, revoke)).toBe('Write a reason to revoke.');
+    expect(root.querySelector('label[for="revoke-reason"]')?.textContent?.trim()).toBe(
+      'Reason (required)'
+    );
+  });
+});
+
+describe("each disputed output's current rating", () => {
+  const view = (over: Record<string, unknown>) => ({
+    status: 'withheld',
+    contentType: 'image/png',
+    nsfwLevel: 'X',
+    nsfwCeiling: null,
+    blockedReason: 'MatureContent',
+    review: null,
+    ratedBy: null,
+    recorded: true,
+    ...over,
+  });
+  const render = (originals: Record<string, unknown> | null) => {
+    (globalThis as { __page?: unknown }).__page = { data: { grants: GRANTS } };
+    return show(
+      decision.render({
+        dispute: dispute(),
+        workflow: { allowMatureContent: false, nsfwCap: null },
+        refund: null,
+        originals,
+      })
+    );
+  };
+  const now = (root: HTMLElement) =>
+    root.querySelector('[data-current-rating="a.png"]')?.textContent?.replace(/\s+/g, ' ').trim();
+
+  it("shows the blob record's rating, the scanner's, and marks it on the picker without picking it", () => {
+    const root = render({ 'a.png': view({}) });
+    expect(now(root)).toBe('Now: X (scanner)');
+    expect(
+      [...root.querySelectorAll('[data-current]')].map((e) => e.getAttribute('data-value'))
+    ).toEqual(['x']);
+    expect(root.querySelector<HTMLInputElement>('input[name="level:a.png"]')?.value).toBe('');
+  });
+
+  it('names who rated it by hand', () => {
+    const root = render({
+      'a.png': view({
+        nsfwLevel: 'PG13',
+        ratedBy: { id: 'civitai-5', username: 'luis', at: null },
+      }),
+    });
+    expect(now(root)).toBe('Now: PG-13 · Rated by luis');
+    expect(root.querySelector('[data-current]')?.getAttribute('data-value')).toBe('pg13');
+  });
+
+  it('says the rating is unknown when the record could not be read', () => {
+    for (const originals of [
+      null,
+      { 'a.png': view({ status: 'unreadable', nsfwLevel: null }) },
+      // Read, but with no metadata: its silence is not "unrated".
+      { 'a.png': view({ nsfwLevel: null, recorded: false }) },
+      // Metadata, but no rating where the dispute recorded one.
+      { 'a.png': view({ nsfwLevel: null, blockedReason: 'MatureContent' }) },
+    ]) {
+      const root = render(originals);
+      expect(now(root)).toBe('Current rating unknown');
+      expect(root.querySelector('[data-current]')).toBeNull();
+    }
+  });
+
+  it("reads the orchestrator's unrated code as unrated, not as a rating", () => {
+    const root = render({ 'a.png': view({ nsfwLevel: 'NA' }) });
+    expect(now(root)).toBe('Now: unrated');
+    expect(root.querySelector('[data-current]')).toBeNull();
+  });
+
+  it('lists each change for the confirm step', () => {
+    const outputs = [{ id: 'a.png' }, { id: 'b.png' }, { id: 'c.png' }];
+    const current: Record<string, string | null | undefined> = { 'a.png': 'X', 'b.png': null };
+    expect(
+      ratingChanges(outputs, (id) => current[id], { 'a.png': 'pg13', 'b.png': 'r', 'c.png': 'pg' })
+    ).toEqual(['a.png: X → PG-13', 'b.png: unrated → R', 'c.png: unknown → PG']);
+  });
+});
+
+describe('the reason dropdown', () => {
+  const render = (props: Record<string, unknown>) =>
+    show(
+      fields.render({
+        subject: 'generationDispute',
+        verdict: 'Upheld',
+        idPrefix: 'uphold',
+        as: 'select',
+        required: true,
+        ...props,
+      })
+    );
+
+  it('starts on a prompt, never on a reason, and says it is required', () => {
+    const root = render({});
+    expect(root.querySelector('legend')?.textContent?.trim()).toBe('Reason (required)');
+    expect(root.querySelector('#uphold-reason')?.textContent?.trim()).toBe('Choose a reason…');
+    expect(root.querySelector<HTMLInputElement>('input[name="resolvedReason"]')?.value).toBe('');
+  });
+
+  it('shows the chosen reason, and the server refusal on the field', () => {
+    const root = render({ reason: 'generation-correctly-rated', error: 'Say why.' });
+    expect(root.querySelector('#uphold-reason')?.textContent?.trim()).toBe('Correctly rated');
+    expect(root.querySelector('#uphold-reason-error')?.textContent).toBe('Say why.');
+    expect(root.querySelector('#uphold-reason')?.getAttribute('aria-describedby')).toBe(
+      'uphold-reason-error'
+    );
+  });
+});
+
+describe('the rules behind the disabled buttons', () => {
+  it('clear once the reason (and every rating) is chosen', () => {
+    const misrated = 'generation-misrated';
+    expect(overturnBlocker({ permitted: true, allPicked: false, reason: misrated, note: '' })).toBe(
+      'Pick a rating for every output to overturn.'
+    );
+    expect(overturnBlocker({ permitted: true, allPicked: true, reason: '', note: '' })).toBe(
+      'Choose a reason to overturn.'
+    );
+    expect(
+      overturnBlocker({ permitted: true, allPicked: true, reason: misrated, note: '' })
+    ).toBeNull();
+    expect(
+      upholdBlocker({ permitted: true, reason: 'generation-correctly-rated', note: '' })
+    ).toBeNull();
+    // "Other" needs its note before the button frees, as the server would refuse it.
+    expect(upholdBlocker({ permitted: true, reason: 'other', note: '  ' })).toBe(
+      'Add a note when the reason is Other.'
+    );
+    expect(upholdBlocker({ permitted: true, reason: 'other', note: 'context' })).toBeNull();
+    expect(overturnBlocker({ permitted: true, allPicked: true, reason: 'other', note: '' })).toBe(
+      'Add a note when the reason is Other.'
+    );
+    expect(revokeBlocker({ permitted: true, reason: '   ' })).toBe('Write a reason to revoke.');
+    expect(revokeBlocker({ permitted: true, reason: 'bad faith' })).toBeNull();
+  });
+
+  it('leave a moderator without the permission to the permission message', () => {
+    expect(
+      overturnBlocker({ permitted: false, allPicked: false, reason: '', note: '' })
+    ).toBeNull();
+    expect(upholdBlocker({ permitted: false, reason: '', note: '' })).toBeNull();
+    expect(revokeBlocker({ permitted: false, reason: '' })).toBeNull();
+  });
+
+  it('puts only a refused reason on the field, not every refusal', () => {
+    expect(
+      reasonRefusal({ type: 'failure', status: 400, data: { error: 'Pick one.', field: 'reason' } })
+    ).toBe('Pick one.');
+    expect(
+      reasonRefusal({ type: 'failure', status: 409, data: { error: 'Already upheld.' } })
+    ).toBeNull();
+    expect(reasonRefusal({ type: 'success', status: 200, data: {} })).toBeNull();
+  });
+});
+
+describe('an overturn in progress', () => {
+  const view = (over: Record<string, unknown> = {}) => ({
+    status: 'withheld',
+    contentType: 'image/png',
+    nsfwLevel: 'PG13',
+    nsfwCeiling: null,
+    blockedReason: null,
+    review: null,
+    ratedBy: { id: 'civitai-990000090', username: 'mod', at: null },
+    recorded: true,
+    ...over,
+  });
+  const resolving = {
+    ...dispute('Resolving'),
+    outputs: [
+      { id: 'a.png', blockedReason: 'MatureContent', nsfwLevel: 'x', overturnLevel: 'pg13' },
+    ],
+    resolvingById: 990000090,
+    resolvingBy: 'mod',
+    resolvingAt: new Date('2026-12-18T16:13:15Z'),
+    resolvedReason: 'generation-misrated',
+    resolvedMessage: 'It is a dig site.',
+    internalNote: 'checked the set',
+  };
+  const ready = (refunded: boolean) => ({
+    kind: 'ready',
+    accounts: [
+      { accountType: 'green', charged: 60, refunded: refunded ? 60 : 0, refundedAt: null },
+    ],
+    refunded,
+    blocked: null,
+  });
+
+  it('shows who claimed it, which steps are done, the last error, and Resume first', () => {
+    (globalThis as { __page?: unknown }).__page = { data: { grants: GRANTS } };
+    const root = show(
+      decision.render({
+        dispute: resolving,
+        workflow: { allowMatureContent: false, nsfwCap: null },
+        refund: ready(false),
+        originals: { 'a.png': view() },
+        overturnFailure: { error: 'The Buzz ledger has no such transaction.', at: new Date() },
+      })
+    );
+    const banner = root.querySelector('[data-overturn-banner]')!;
+    expect(banner.textContent).toContain('Overturn in progress');
+    expect(banner.textContent).toContain('Claimed by mod, 5 minutes ago');
+    const step = (name: string) =>
+      banner.querySelector(`[data-step="${name}"]`)?.textContent?.trim();
+    expect(step('rerated')).toBe('✓ Re-rated');
+    expect(step('refund')).toBe('✗ Refund');
+    expect(step('closed')).toBe('✗ Closed');
+    expect(banner.querySelector('[data-overturn-failure]')?.textContent).toContain(
+      'no such transaction'
+    );
+    const buttons = [...banner.querySelectorAll('button')].map((b) => b.textContent?.trim());
+    expect(buttons).toEqual(['Resume overturn', 'Release to Pending']);
+    expect(banner.querySelector('button')?.getAttribute('form')).toBe('overturn-form');
+  });
+
+  it('starts the overturn form from what the claim saved', () => {
+    (globalThis as { __page?: unknown }).__page = { data: { grants: GRANTS } };
+    const root = show(
+      decision.render({
+        dispute: resolving,
+        workflow: { allowMatureContent: false, nsfwCap: null },
+        refund: ready(false),
+        originals: { 'a.png': view() },
+      })
+    );
+    expect(root.querySelector<HTMLInputElement>('input[name="level:a.png"]')?.value).toBe('pg13');
+    const reason = root.querySelector('[data-reason="overturn"]')!;
+    expect(reason.getAttribute('data-reason-value')).toBe('generation-misrated');
+    expect(reason.getAttribute('data-note')).toBe('checked the set');
+    expect(root.querySelector('#overturn-form textarea[name="message"]')?.textContent).toBe(
+      'It is a dig site.'
+    );
+    // Every rating and the reason are there, so Resume is ready.
+    expect(root.querySelector<HTMLButtonElement>('[data-overturn-banner] button')?.disabled).toBe(
+      false
+    );
+  });
+
+  it('reads the steps from the blob records and the ledger', () => {
+    const base = { outputs: resolving.outputs, claimerId: 990000090 };
+    const of = (o: Record<string, unknown>) =>
+      overturnProgress({ ...base, originals: null, refund: null, ...o } as never);
+    expect(of({ originals: { 'a.png': view() }, refund: ready(true) })).toMatchObject({
+      rerated: 'done',
+      refund: { state: 'done' },
+    });
+    // At the saved level, whoever rated it (a takeover, or a level already there); not at it: to do.
+    expect(of({ originals: { 'a.png': view({ ratedBy: { id: 'civitai-5' } }) } }).rerated).toBe(
+      'done'
+    );
+    expect(of({ originals: { 'a.png': view({ nsfwLevel: 'R' }) } }).rerated).toBe('todo');
+    // A claim from before levels were saved: the claimer's own re-rate is the evidence.
+    const unsaved = {
+      outputs: [{ ...resolving.outputs[0], overturnLevel: undefined }],
+      claimerId: 990000090,
+    };
+    expect(
+      overturnProgress({
+        ...unsaved,
+        originals: { 'a.png': view({ ratedBy: { id: 'civitai-5' } }) },
+        refund: null,
+      } as never).rerated
+    ).toBe('todo');
+    expect(
+      overturnProgress({ ...unsaved, originals: { 'a.png': view() }, refund: null } as never)
+        .rerated
+    ).toBe('done');
+    expect(of({ originals: null }).rerated).toBe('unknown');
+    expect(of({ refund: { kind: 'unknown', error: 'x' } }).refund.state).toBe('unknown');
+    expect(of({ refund: { ...ready(false), blocked: 'Paid from a fund.' } }).refund).toEqual({
+      state: 'skipped',
+      note: 'Paid from a fund.',
+    });
+  });
+
+  it("never pre-fills an overturn with an uphold's reason", () => {
+    expect(
+      overturnDraft({
+        outputs: [],
+        resolvedReason: 'generation-correctly-rated',
+        resolvedMessage: null,
+        internalNote: null,
+        overturnReasons: ['generation-misrated'],
+      }).reason
+    ).toBe('');
+  });
+});

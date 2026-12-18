@@ -119,4 +119,6 @@ export type GenerationDisputeOutput = {
   id: string;
   blockedReason: string;
   nsfwLevel: string | null;
+  /** The level an overturn in progress (or its released draft) sets; written by Mods Studio's claim. */
+  overturnLevel?: string | null;
 };

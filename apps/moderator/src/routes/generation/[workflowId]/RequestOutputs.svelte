@@ -1,9 +1,6 @@
 <script lang="ts">
   import { orchestratorBlockedReasonLabel } from '@civitai/shared/orchestrator-blocked-reason';
-  import {
-    ORCHESTRATOR_NSFW_LEVEL_LABELS,
-    type OrchestratorNsfwLevel,
-  } from '@civitai/shared/orchestrator-nsfw-level';
+  import { orchestratorNsfwLevelLabel } from '@civitai/shared/orchestrator-nsfw-level';
   import { SvelteSet } from 'svelte/reactivity';
   import Lightbox from '$lib/components/Lightbox.svelte';
   import ZoomPan from '$lib/components/ZoomPan.svelte';
@@ -35,10 +32,7 @@
   const originalOf = (o: WithheldOutput) => (o.id ? (originals[o.id] ?? null) : null);
 
   // A level this list does not know is shown as written: reading it as "Unrated" would be false.
-  const levelLabel = (level: string | null) =>
-    !level || level.toLowerCase() === 'na'
-      ? 'Unrated'
-      : (ORCHESTRATOR_NSFW_LEVEL_LABELS[level.toLowerCase() as OrchestratorNsfwLevel] ?? level);
+  const levelLabel = (level: string | null) => orchestratorNsfwLevelLabel(level) ?? 'Unrated';
 
   // No original for moderators: the route withholds it (moderation-blocked, CSAM-reviewed).
   const withheldOriginals = $derived(

@@ -36,14 +36,24 @@ export function useGenerationDisputes(workflows: WorkflowData[]) {
       refetchOnMount: 'always',
     }
   );
-  return useMemo(() => {
-    if (!enabled || !data) return null;
-    return {
-      byWorkflow: new Map(data.disputes.map((d) => [d.workflowId, d])),
-      revokedUntil: data.revokedUntil,
-      limit: data.limit,
-    };
-  }, [enabled, data]);
+  return useMemo(() => disputesView(enabled, data), [enabled, data]);
 }
+
+/**
+ * The viewer's dispute state as the generator uses it; null with the flag off whatever was read, and
+ * null until it is read. Null is what every dispute surface treats as "disputes are not on".
+ */
+export function disputesView(enabled: boolean, data: DisputeData | null | undefined) {
+  if (!enabled || !data) return null;
+  return {
+    byWorkflow: new Map(data.disputes.map((d) => [d.workflowId, d])),
+    revokedUntil: data.revokedUntil,
+    limit: data.limit,
+  };
+}
+
+type DisputeData = NonNullable<
+  ReturnType<typeof trpc.orchestrator.getGenerationDisputes.useQuery>['data']
+>;
 
 export type GenerationDisputes = NonNullable<ReturnType<typeof useGenerationDisputes>>;

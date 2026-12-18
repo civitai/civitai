@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { disputeOffer } from '~/components/GenerationDispute/GenerationDisputePanel';
-import { disputeWorkflowIds } from '~/components/GenerationDispute/useGenerationDisputes';
+import {
+  blockedOutputsAction,
+  disputeOffer,
+} from '~/components/GenerationDispute/GenerationDisputePanel';
+import {
+  disputesView,
+  disputeWorkflowIds,
+} from '~/components/GenerationDispute/useGenerationDisputes';
 import type { GenerationDisputes } from '~/components/GenerationDispute/useGenerationDisputes';
 
 /** What the generator offers under a request's hidden outputs, and which requests it asks about. */
@@ -77,5 +83,31 @@ describe('the dispute window in the generator', () => {
     expect(disputeOffer(req(['MatureContent'], 'w1', at(30.1)), disputes())).toEqual({
       kind: 'none',
     });
+  });
+});
+
+describe('before disputes are widened (the flag off for this viewer)', () => {
+  it('reads no dispute state, so every dispute surface is off', () => {
+    const data = {
+      disputes: [],
+      revokedUntil: null,
+      limit: { limit: 3, remaining: 3, nextAt: null },
+    };
+    expect(disputesView(false, data as never)).toBeNull();
+    expect(disputesView(true, undefined)).toBeNull();
+    expect(disputesView(true, data as never)).toMatchObject({ revokedUntil: null });
+  });
+
+  it('keeps the orange flag on the old review form, exactly as before', () => {
+    expect(blockedOutputsAction(req(['MatureContent']), null)).toEqual({ kind: 'legacyForm' });
+  });
+
+  it('with disputes on, opens the in-app dispute while one can be filed, and hides it otherwise', () => {
+    expect(blockedOutputsAction(req(['MatureContent']), disputes())).toMatchObject({
+      kind: 'dispute',
+      offer: { kind: 'dispute' },
+    });
+    const filed = disputes({ byWorkflow: new Map([['w1', { workflowId: 'w1' } as never]]) });
+    expect(blockedOutputsAction(req(['MatureContent']), filed)).toBeNull();
   });
 });

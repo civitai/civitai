@@ -13,6 +13,23 @@ export type DisputeOffer =
   | { kind: 'notDisputable' }
   | { kind: 'none' };
 
+/**
+ * What a request's orange flag does: without disputes (the flag off for this viewer, or their state not
+ * read) it opens the old external review form, exactly as before; with them, it opens the in-app
+ * dispute while one can be filed, and is hidden otherwise.
+ */
+export function blockedOutputsAction(
+  request: { id: string; createdAt: Date | string; blockedReasons: string[] },
+  disputes: GenerationDisputes | null
+):
+  | { kind: 'legacyForm' }
+  | { kind: 'dispute'; offer: Extract<DisputeOffer, { kind: 'dispute' }> }
+  | null {
+  if (!disputes) return { kind: 'legacyForm' };
+  const offer = disputeOffer(request, disputes);
+  return offer.kind === 'dispute' ? { kind: 'dispute', offer } : null;
+}
+
 export function disputeOffer(
   request: { id: string; createdAt: Date | string; blockedReasons: string[] },
   disputes: GenerationDisputes

@@ -492,9 +492,10 @@ const featureFlags = createFeatureFlags({
   takedownRequests: { availability: ['mod'], fliptKey: 'takedown-requests' },
   // Every entity except Article, which keeps `articleRatingDispute`. Flipt-down falls back to off.
   ratingDispute: { availability: [], fliptKey: 'rating-dispute' },
-  // Disputing a blocked generation from the generator (filing, the dispute-state read, the UI). Dark
-  // without Flipt: a missing key or an outage fails closed, never open to every moderator.
-  generationBlockDisputes: { availability: [], fliptKey: 'generation-block-disputes' },
+  // Disputing a blocked generation from the generator (filing, the dispute-state read, the UI, the
+  // daily cap's usage row). Moderators first: they have it from deploy, and with Flipt down or the
+  // key missing; widening it to users is a Flipt change.
+  generationBlockDisputes: { availability: ['mod'], fliptKey: 'generation-block-disputes' },
   // The on-site appeal form (`/appeal`) and the appeal box on the banned screen.
   siteAppealForm: { availability: ['mod'], fliptKey: 'site-appeal-form' },
   adminTags: ['mod', 'granted'],

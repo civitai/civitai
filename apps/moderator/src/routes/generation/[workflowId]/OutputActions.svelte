@@ -6,17 +6,17 @@
   import {
     ORCHESTRATOR_NSFW_LEVELS,
     ORCHESTRATOR_NSFW_LEVEL_LABELS,
+    orchestratorNsfwLevelLabel,
   } from '@civitai/shared/orchestrator-nsfw-level';
   import {
     BLOB_ACTIONS,
     type BlobAction,
     blockedByCeiling,
-    isRerateLevel,
     REVIEW_VERDICT_LABELS,
     REVIEW_VERDICTS,
   } from '$lib/blob-actions';
+  import RatedBy from '$lib/components/RatedBy.svelte';
   import { FormState } from '$lib/form-state.svelte';
-  import { dateTime, relativeTime } from '$lib/format';
   import { denied } from '$lib/permissions';
   import type { BlobView } from '$lib/server/manager-blobs';
 
@@ -70,7 +70,7 @@
     onSubmit: (input) => {
       done = null;
       input.formData.set('nsfwLevel', picked);
-      const label = isRerateLevel(picked) ? ORCHESTRATOR_NSFW_LEVEL_LABELS[picked] : picked;
+      const label = orchestratorNsfwLevelLabel(picked) ?? picked;
       if (
         !confirm(
           `Rate this output ${label}, as you? Who can see it follows its new rating: if the request ` +
@@ -127,14 +127,7 @@
       {/each}
     </ToggleGroup>
     {#if view.ratedBy}
-      <p class="mt-1 text-[11px] text-dark-2">
-        Rated by {view.ratedBy.username ?? view.ratedBy.id}
-        {#if view.ratedBy.at}
-          <time datetime={view.ratedBy.at} title={dateTime(view.ratedBy.at)}
-            >{relativeTime(view.ratedBy.at)}</time
-          >
-        {/if}
-      </p>
+      <p class="mt-1 text-[11px] text-dark-2"><RatedBy ratedBy={view.ratedBy} /></p>
     {/if}
     {#if !enabled('rerate')}<p class="mt-1 text-[11px] text-dark-2">{why('rerate')}</p>{/if}
     {#if rerate.error}<p class="mt-1 text-red-300">{rerate.error}</p>{/if}

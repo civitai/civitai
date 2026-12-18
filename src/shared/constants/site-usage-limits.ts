@@ -766,6 +766,7 @@ export const siteUsageLimitDefs = [
     label: 'Generation disputes per day',
     window: rolling(DAY),
     base: 3,
+    featureFlag: 'generationBlockDisputes',
     ...listed('generationDispute:create', 'shown'),
   },
   {
@@ -777,6 +778,7 @@ export const siteUsageLimitDefs = [
     label: 'Generation dispute attempts per hour',
     window: rolling(HOUR),
     base: 30,
+    featureFlag: 'generationBlockDisputes',
     ...listed('generationDispute:attempt'),
   },
   {

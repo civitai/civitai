@@ -9,6 +9,7 @@
   import RequestSidebar from '../../[workflowId]/RequestSidebar.svelte';
   import RequestSummary from '../../[workflowId]/RequestSummary.svelte';
   import DisputeDecision from './DisputeDecision.svelte';
+  import DisputeHistory from './DisputeHistory.svelte';
   import DisputeUserPanel from './DisputeUserPanel.svelte';
   import type { PageData } from './$types';
 
@@ -89,9 +90,13 @@
         dispute={d}
         workflow={data.request.kind === 'found' ? data.request.workflow : null}
         refund={data.request.kind === 'found' ? data.request.refund : null}
+        originals={data.request.kind === 'found' ? data.request.originals : null}
+        overturnFailure={data.overturnFailure}
       />
 
       <DisputeUserPanel dispute={d} record={r} />
+
+      <DisputeHistory entries={data.history} />
 
       {#if data.request.kind === 'found'}
         <RequestSidebar

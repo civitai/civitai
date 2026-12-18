@@ -83,6 +83,11 @@ export type UsageLimitDef = UsageLimitValues & {
   /** A gate (a limit-0 block) that overrides may not change. */
   configurable?: false;
   /**
+   * Code-only: the feature flag the limited action sits behind. Its row is listed only to a caller
+   * who has the flag, so the Usage page never shows a limit on something they cannot do.
+   */
+  featureFlag?: string;
+  /**
    * Code-only: an ABUSE limit whose refusal still reports its counts (`limit`, `used`,
    * `remaining`, and the window's), as a product limit's does. `kind` alone still decides what an
    * override may do (only a product limit can be disabled), so a cap can be shown to its user and

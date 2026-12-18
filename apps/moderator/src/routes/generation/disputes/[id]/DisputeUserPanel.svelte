@@ -3,6 +3,10 @@
   import { page } from '$app/state';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { Input } from '@civitai/ui/components/ui/input/index.js';
+  import { Label } from '@civitai/ui/components/ui/label/index.js';
+  import DecisionUnavailable from '$lib/components/triage/DecisionUnavailable.svelte';
+  import { reasonRefusal } from '$lib/reason-refusal';
+  import { revokeBlocker } from './ruling-blockers';
   import { GENERATION_DISPUTE_REVOKE_DAYS } from '@civitai/shared/generation-dispute';
   import { userLookupUrl } from '$lib/entity-url';
   import { FormState } from '$lib/form-state.svelte';
@@ -18,7 +22,19 @@
     $props();
 
   const canRevoke = $derived(!!page.data.grants?.['generation.dispute.revoke']);
-  const revoking = new FormState({ onSuccess: null, reload: true, reset: true });
+  let revokeReason = $state('');
+  let revokeReasonError = $state<string | null>(null);
+  let revokeRefused = $state(false);
+  const revokeBlocked = $derived(revokeBlocker({ permitted: canRevoke, reason: revokeReason }));
+  const revoking = new FormState({
+    onSuccess: () => (revokeReason = ''),
+    reload: true,
+    reset: false,
+    onSettled: (result) => {
+      revokeReasonError = reasonRefusal(result);
+      revokeRefused = !!revokeReasonError;
+    },
+  });
   const restoring = new FormState({ onSuccess: null, reload: true, reset: false });
 </script>
 
@@ -46,28 +62,43 @@
     </form>
   {:else}
     <form method="POST" action="?/revoke" use:enhance={revoking.enhance} class="space-y-2">
+      <Label for="revoke-reason" class="text-xs tracking-wide text-dark-2 uppercase">
+        Reason (required)
+      </Label>
       <Input
+        id="revoke-reason"
         name="reason"
         required
         maxlength={500}
-        placeholder="Reason (internal). For example: repeated bad-faith disputes"
+        placeholder="Why, never shown to the user. For example: repeated bad-faith disputes"
         disabled={!canRevoke}
+        aria-invalid={revokeReasonError ? true : undefined}
+        aria-describedby={revokeReasonError ? 'revoke-reason-error' : undefined}
+        bind:value={
+          () => revokeReason,
+          (v) => ((revokeReason = v), (revokeReasonError = null))
+        }
       />
+      {#if revokeReasonError}
+        <p id="revoke-reason-error" class="m-0 text-xs text-red-300">{revokeReasonError}</p>
+      {/if}
       <Button
         type="submit"
         size="sm"
         variant="outline"
-        disabled={!canRevoke || revoking.submitting}
+        disabled={!canRevoke || !!revokeBlocked || revoking.submitting}
+        aria-describedby={revokeBlocked ? 'revoke-unavailable' : undefined}
         title={canRevoke ? undefined : denied('generation.dispute.revoke')}
       >
         Revoke disputes for {GENERATION_DISPUTE_REVOKE_DAYS} days
       </Button>
+      <DecisionUnavailable id="revoke-unavailable" reasons={[revokeBlocked]} />
       <p class="m-0 text-[11px] text-dark-2">
         Their “Dispute this block” turns off at once. Pending disputes stay in the queue.
       </p>
     </form>
   {/if}
-  {#if revoking.error || restoring.error}
-    <p class="m-0 text-xs text-red-300">{revoking.error ?? restoring.error}</p>
+  {#if (revoking.error && !revokeRefused) || restoring.error}
+    <p class="m-0 text-xs text-red-300">{restoring.error ?? revoking.error}</p>
   {/if}
 </section>

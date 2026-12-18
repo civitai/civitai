@@ -317,6 +317,11 @@ refund. Steps:
 1. **Claim:** a status-guarded update `Pending → Resolving` that records the moderator. Only one
    moderator gets the row; an Uphold can no longer win it. A row already `Resolving` may be resumed (by
    any moderator with the grants) after a failure.
+   The claim also saves what the moderator entered (reason, message, internal note, each output's
+   level), so a resume starts from it; "Save draft" keeps the same fields without claiming, and a
+   released claim keeps them as a draft. The user sees a reason or message only once the ruling is
+   final, and Close-as-expired clears them. Every claim, draft, re-rate, refund, failed attempt,
+   release, ruling and notice is a `ModActivity` row, listed newest first in the dispute's history.
 2. `checkOutputWrite`: read the workflow once, as the moderator, and every output's blob record in one
    batch (`getBlobViews`), both as the moderator. If any output now has a child-safety block or a CSAM
    review, stop: the row goes back to `Pending` and the queue says it belongs to the child-safety review.
@@ -452,21 +457,26 @@ successive groups of commits.
 generator UI, the flag and the notification types; Mods Studio (`release:moderator`) carries the queue,
 Overturn and the revocation. Order:
 
-1. The Flipt flag `generation-block-disputes` is created **disabled, with no rules**, before either
-   release.
+1. The Flipt flag `generation-block-disputes` is created **targeting moderators only**, before either
+   release. The code's own fallback is the same (`availability: ['mod']`), so moderators have it from
+   deploy, and with Flipt down or the key missing; nobody else does.
 2. The `GenerationDispute` migration is applied by hand to each writable environment, with the dry run
    and drift check from `.claude/rules/database.md`.
-3. The main app releases (filing and notification types exist, the flag still off).
+3. The main app releases (filing and notification types exist, the flag on for moderators only, so they
+   can try filing before anyone else).
 4. Mods Studio releases (the queue, held by nobody until ticked on `/admin`).
 
-**Who turns it on:** the flag is flipped by the Release Captain's flag-state change, after the policy
-owner approves; the Mods Studio page grants and permissions are given by the moderation lead.
+**Who widens it:** moderators have it from the start (this replaces the earlier "off at release", which
+was safe only while no moderator could rule; Mods Studio ships in the same PR). Widening it to users is
+a Flipt change, made by the Release Captain's flag-state PR after the policy owner approves. The Mods
+Studio page grants and permissions are given by the moderation lead.
 
 **Brakes:**
 
-- The flag covers every user-facing path, each checked on the server. "Off" means no rollout rules
-  (Flipt's `enabled` is only the no-match default). It stays off for users until the queue's grants are
-  held, the live checks above have passed, and the volume below is measured.
+- The flag covers every user-facing path, each checked on the server: filing and the dispute-state read
+  refuse before any read, the generator's dispute UI and its daily-cap usage row show only with it, and
+  without it the orange flag opens the old external review form as before. It stays moderators-only
+  until the queue's grants are held, the live checks above have passed, and the volume below is measured.
 - The queue page and its permissions are held by nobody until ticked on `/admin`.
 - Overturn refuses while (a)'s re-rate or refund switch is off.
 

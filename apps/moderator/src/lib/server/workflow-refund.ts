@@ -1,4 +1,5 @@
 import {
+  buzzApiStatusOf,
   refundExternalTransactionId,
   refundTransactionOnce,
   settleOrchestratorCredits,
@@ -160,6 +161,9 @@ async function runRefund(
 
   const refunded: Record<string, number> = {};
   const failures: string[] = [];
+  // A charge the ledger does not know is not a failure worth retrying: this app is asking another
+  // environment's ledger than the one the orchestrator charged.
+  let unknownToLedger = false;
   // Which refund on the ledger is THIS call's: a repeat answered 200, or a retry after a lost answer
   // answered 409, says nothing about who made it. Its details carry this, read back after the call.
   const attemptId = crypto.randomUUID();
@@ -184,6 +188,7 @@ async function runRefund(
     } catch (e) {
       console.error('[workflow-refund] refund failed', e);
       failures.push(leg.accountType);
+      if (buzzApiStatusOf(e) === 404) unknownToLedger = true;
     }
   }
 
@@ -192,7 +197,9 @@ async function runRefund(
     return {
       ok: false,
       status: 502,
-      error: `The Buzz service did not refund the ${failures.join(', ')} charge; try again.`,
+      error: unknownToLedger
+        ? 'The Buzz ledger has no such transaction. Is BUZZ_ENDPOINT the right environment?'
+        : `The Buzz service did not refund the ${failures.join(', ')} charge; try again.`,
       refunded,
     };
   return { ok: true, refunded, alreadyRefunded: !Object.keys(refunded).length };

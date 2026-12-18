@@ -39,7 +39,8 @@ const { actions } = await import('../../../routes/generation/disputes/[id]/+page
 const { BLOB_ACTIONS } = await import('$lib/blob-actions');
 const { WORKFLOW_REFUND } = await import('$lib/workflow-refund');
 const { isGenerationDisputeRevoked } = await import('@civitai/shared/generation-dispute');
-const { listGenerationDisputes } = await import('../generation-disputes.service');
+const { getDisputeHistory, getGenerationDispute, getLastOverturnFailure, listGenerationDisputes } =
+  await import('../generation-disputes.service');
 
 const MIGRATION = join(
   process.cwd(),
@@ -218,8 +219,14 @@ const act = (
     locals: { user: { id: MOD }, grants },
     url: new URL(`https://mods.example/generation/disputes/1?/${name}`),
     request: new Request('https://mods.example/x', { method: 'POST', body }),
-  } as never) as Promise<{ status?: number; data?: { error?: string }; done?: string }>;
+  } as never) as Promise<{
+    status?: number;
+    data?: { error?: string; field?: string };
+    done?: string;
+  }>;
 };
+const overturnWith = (fields: Record<string, string>) =>
+  act('overturn', { 'level:a.png': 'pg13', 'level:b.png': 'r', ...fields });
 const overturn = (grants?: Record<string, boolean>) =>
   act(
     'overturn',
@@ -281,10 +288,12 @@ describe('overturning a generation dispute', () => {
       await db.query<{ activity: string }>(`SELECT activity FROM "ModActivity" ORDER BY id`)
     ).rows.map((r) => r.activity);
     expect(activities).toEqual([
+      'generationDispute:claimed',
       'generationOutput:rerate',
       'generationOutput:rerate',
       'generationWorkflow:refund',
       'generationDispute:overturn',
+      'generationDispute:noticeSent',
     ]);
   });
 
@@ -329,6 +338,149 @@ describe('overturning a generation dispute', () => {
     expect(refunds()).toHaveLength(1);
     expect(notifications).toHaveLength(1);
     expect((await row()).refunded).toEqual({ blue: 300 });
+  });
+
+  it('keeps what the moderator entered on the claim, records the failed attempt, and keeps it as a draft when released', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(String(url)).origin === 'https://buzz.example' && init?.method === 'POST'
+        ? new Response('down', { status: 503 })
+        : answer(url, init)
+    );
+    expect(
+      await overturnWith({
+        resolvedReason: 'generation-misrated',
+        message: 'It is a dig site.',
+        internalNotes: 'checked the full set',
+      })
+    ).toMatchObject({ status: 502 });
+    const saved = async () =>
+      (
+        await db.query<{
+          status: string;
+          resolvedReason: string | null;
+          resolvedMessage: string | null;
+          internalNote: string | null;
+          outputs: { id: string; overturnLevel?: string | null }[];
+        }>(
+          `SELECT status, "resolvedReason", "resolvedMessage", "internalNote", outputs FROM "GenerationDispute" WHERE id = 1`
+        )
+      ).rows[0];
+    expect(await saved()).toMatchObject({
+      status: 'Resolving',
+      resolvedReason: 'generation-misrated',
+      resolvedMessage: 'It is a dig site.',
+      internalNote: 'checked the full set',
+      outputs: [
+        expect.objectContaining({ id: 'a.png', overturnLevel: 'pg13' }),
+        expect.objectContaining({ id: 'b.png', overturnLevel: 'r' }),
+      ],
+    });
+    const dispute = await getGenerationDispute(1);
+    expect(await getLastOverturnFailure(dispute!)).toMatchObject({
+      error: expect.stringMatching(/did not refund/),
+    });
+
+    // A failure from before the current claim is not this attempt's.
+    await db.query(
+      `UPDATE "GenerationDispute" SET "resolvingAt" = now() + interval '1 minute' WHERE id = 1`
+    );
+    expect(await getLastOverturnFailure((await getGenerationDispute(1))!)).toBeNull();
+
+    // Released, the draft stays for the next moderator; nothing of it is shown to the user yet.
+    expect(await act('releaseClaim', {})).toMatchObject({ done: 'Pending' });
+    expect(await saved()).toMatchObject({
+      status: 'Pending',
+      resolvedMessage: 'It is a dig site.',
+      outputs: [expect.objectContaining({ overturnLevel: 'pg13' }), expect.anything()],
+    });
+    expect(await getLastOverturnFailure((await getGenerationDispute(1))!)).toBeNull();
+  });
+
+  it('saves a draft of the overturn without starting it, only while no one else is overturning', async () => {
+    expect(
+      await act('saveOverturnDraft', {
+        'level:a.png': 'pg13',
+        'level:b.png': 'nonsense',
+        resolvedReason: 'generation-correctly-rated', // an uphold reason: dropped, not kept
+        message: 'Thanks for flagging it.',
+        internalNotes: 'half done',
+      })
+    ).toMatchObject({ done: 'draft' });
+    const saved = (
+      await db.query<{
+        status: string;
+        resolvedReason: string | null;
+        resolvedMessage: string | null;
+        internalNote: string | null;
+        outputs: { id: string; overturnLevel?: string | null }[];
+      }>(
+        `SELECT status, "resolvedReason", "resolvedMessage", "internalNote", outputs FROM "GenerationDispute" WHERE id = 1`
+      )
+    ).rows[0];
+    expect(saved).toMatchObject({
+      status: 'Pending',
+      resolvedReason: null,
+      resolvedMessage: 'Thanks for flagging it.',
+      internalNote: 'half done',
+      outputs: [
+        expect.objectContaining({ id: 'a.png', overturnLevel: 'pg13' }),
+        expect.objectContaining({ id: 'b.png', overturnLevel: null }),
+      ],
+    });
+    expect(rerates()).toEqual([]);
+    expect(refunds()).toEqual([]);
+
+    // The moderator's own claim takes a draft, as does one gone stale.
+    for (const [holder, age] of [
+      [MOD, '0 minutes'],
+      [5, '10 minutes'],
+    ] as const) {
+      await db.query(
+        `UPDATE "GenerationDispute" SET status = 'Resolving', "resolvingById" = $1, "resolvingAt" = now() - $2::interval WHERE id = 1`,
+        [holder, age]
+      );
+      expect(await act('saveOverturnDraft', { message: `mine ${holder}` })).toMatchObject({
+        done: 'draft',
+      });
+    }
+
+    // Another moderator's live overturn is theirs: no draft over it.
+    await db.query(
+      `UPDATE "GenerationDispute" SET status = 'Resolving', "resolvingById" = 5, "resolvingAt" = now() WHERE id = 1`
+    );
+    expect(await act('saveOverturnDraft', { message: 'x' })).toMatchObject({ status: 409 });
+  });
+
+  it('keeps every step in the history, newest first, failed attempts included', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    let refundDown = true;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      refundDown &&
+      new URL(String(url)).origin === 'https://buzz.example' &&
+      init?.method === 'POST'
+        ? new Response('down', { status: 503 })
+        : answer(url, init)
+    );
+    expect(await overturn()).toMatchObject({ status: 502 });
+    refundDown = false;
+    expect(await overturn()).toMatchObject({ done: 'Overturned' });
+
+    const history = await getDisputeHistory((await getGenerationDispute(1))!);
+    expect(history.map((e) => e.text)).toEqual([
+      'The user was told (overturned)',
+      'Overturned (Rated too high)',
+      'Refunded 300 blue',
+      'Resumed the overturn',
+      expect.stringMatching(/^Overturn attempt failed: The Buzz service did not refund/),
+      'Re-rated b.png: X → R',
+      'Re-rated a.png: X → PG13',
+      'Started an overturn (claimed it)',
+      'Filed the dispute: “a dig site, nothing explicit”',
+    ]);
+    expect(history[0].by).toBe('mod');
+    expect(history.at(-1)?.by).toBe('owner');
+    expect(history.find((e) => e.text.startsWith('Overturn attempt failed'))?.tone).toBe('error');
   });
 
   it('does not close a dispute another moderator has taken over since the refund', async () => {
@@ -629,6 +781,20 @@ describe('overturning a generation dispute', () => {
     expect(refunds()).toEqual([]);
   });
 
+  it('says the ledger has no such charge, rather than to try again, and stays resumable', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(String(url)).origin === 'https://buzz.example' && init?.method === 'POST'
+        ? new Response('Not Found', { status: 404 })
+        : answer(url, init)
+    );
+    expect(await overturn()).toMatchObject({
+      status: 502,
+      data: { error: expect.stringMatching(/no such transaction.*BUZZ_ENDPOINT/) },
+    });
+    expect(await row()).toMatchObject({ status: 'Resolving', refunded: null });
+  });
+
   it('overturns a request it cannot refund without a refund, and says why', async () => {
     legs = [{ type: 'Debit', amount: 300, accountType: 'Blue', id: 'fund-12' }];
     expect(await overturn()).toMatchObject({ done: 'Overturned' });
@@ -679,6 +845,18 @@ describe('upholding, expiring and revoking', () => {
     });
   });
 
+  it("marks a missing reason as the reason field's, so the page shows it there", async () => {
+    expect(await act('uphold', { resolvedReason: '' })).toMatchObject({
+      status: 400,
+      data: { field: 'reason' },
+    });
+    expect(await overturnWith({ resolvedReason: '' })).toMatchObject({
+      status: 400,
+      data: { field: 'reason' },
+    });
+    expect(await row()).toMatchObject({ status: 'Pending' });
+  });
+
   it('upholds even when the user cannot be told, and says so to the moderator', async () => {
     notifyStatus = 503;
     expect(await act('uphold', { resolvedReason: 'generation-correctly-rated' })).toMatchObject({
@@ -686,17 +864,38 @@ describe('upholding, expiring and revoking', () => {
       warning: expect.stringMatching(/could not be told/),
     });
     expect(await row()).toMatchObject({ status: 'Upheld' });
+    expect(
+      (await getDisputeHistory((await getGenerationDispute(1))!)).slice(0, 2).map((e) => e.text)
+    ).toEqual(['The user could not be told (upheld)', 'Upheld (Correctly rated)']);
   });
 
   it('closes a dispute as expired only once the orchestrator no longer has its request', async () => {
     expect(await act('expire', {})).toMatchObject({ status: 409 });
+    // An overturn's released draft is on the row; an expired ruling must not carry it to the user.
+    await db.query(
+      `UPDATE "GenerationDispute" SET "resolvedReason" = 'generation-misrated', "resolvedMessage" = 'draft', "internalNote" = 'for the overturn' WHERE id = 1`
+    );
     workflowGone = true;
     expect(await act('expire', {})).toMatchObject({ done: 'Expired' });
     expect(notifications.map((n) => n.type)).toEqual(['generation-dispute-expired']);
+    expect(
+      (
+        await db.query(
+          `SELECT "resolvedReason", "resolvedMessage", "internalNote" FROM "GenerationDispute" WHERE id = 1`
+        )
+      ).rows[0]
+    ).toEqual({ resolvedReason: null, resolvedMessage: null, internalNote: null });
+    // Newest first: the notice follows the close.
+    expect(
+      (await getDisputeHistory((await getGenerationDispute(1))!)).slice(0, 2).map((e) => e.text)
+    ).toEqual(['The user was told (expired)', 'Closed as expired']);
   });
 
   it("turns a user's disputes off for 30 days, keeping the rest of their meta, and back on", async () => {
-    expect(await act('revoke', { reason: '' })).toMatchObject({ status: 400 });
+    expect(await act('revoke', { reason: '' })).toMatchObject({
+      status: 400,
+      data: { field: 'reason' },
+    });
     expect(await act('revoke', { reason: 'bad-faith disputes' })).toMatchObject({
       done: 'revoked',
     });

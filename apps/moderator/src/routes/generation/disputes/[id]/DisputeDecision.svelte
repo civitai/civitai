@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { enhance } from '$app/forms';
   import { page } from '$app/state';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
@@ -12,22 +13,66 @@
   import { withheldByRating } from '@civitai/shared/orchestrator-rating-block';
   import { orchestratorBlockedReasonLabel } from '@civitai/shared/orchestrator-blocked-reason';
   import ResolutionReasonFields from '$lib/components/ResolutionReasonFields.svelte';
+  import DecisionUnavailable from '$lib/components/triage/DecisionUnavailable.svelte';
+  import { reasonRefusal } from '$lib/reason-refusal';
+  import { overturnBlocker, upholdBlocker } from './ruling-blockers';
+  import { levelLabel, ratingChanges } from './rating-change';
+  import { overturnDraft, overturnProgress, type StepState } from './overturn-progress';
+  import { resolutionReasonLabel, resolutionReasonsFor } from '@civitai/shared/resolution-reasons';
+  import RatedBy from '$lib/components/RatedBy.svelte';
   import { FormState } from '$lib/form-state.svelte';
   import { denied } from '$lib/permissions';
-  import { num } from '$lib/format';
+  import { num, relativeTime } from '$lib/format';
   import type { GenerationDisputeRow } from '$lib/server/generation-disputes.service';
   import type { RefundState } from '$lib/workflow-refund';
+  import type { BlobView } from '$lib/server/manager-blobs';
 
   let {
     dispute,
     workflow,
     refund,
+    originals,
+    overturnFailure = null,
   }: {
     dispute: GenerationDisputeRow;
     /** The request's own limits, for what the user will get; null when the request could not be read. */
     workflow: { allowMatureContent: boolean; nsfwCap: string | null } | null;
     refund: RefundState | null;
+    /** Each output's blob record, by blob id; null when the request could not be read. */
+    originals: Record<string, BlobView> | null;
+    /** The last failed attempt of the overturn in progress, since its claim. */
+    overturnFailure?: { error: string; at: Date | string } | null;
   } = $props();
+
+  // What a claim saved, or a released claim kept: the form starts from it (the page keys this
+  // component by dispute, so it is read once per dispute).
+  const draft = untrack(() =>
+    overturnDraft({
+      ...dispute,
+      overturnReasons: resolutionReasonsFor('generationDispute', 'Overturned').map((r) => r.value),
+    })
+  );
+  const progress = $derived(
+    dispute.status === 'Resolving'
+      ? overturnProgress({
+          outputs: dispute.outputs,
+          claimerId: dispute.resolvingById,
+          originals,
+          refund,
+        })
+      : null
+  );
+  const MARK: Record<StepState, string> = { done: '✓', todo: '✗', unknown: '?', skipped: '–' };
+
+  // An output's rating now, from its blob record: undefined when the record could not be read, or
+  // lacks the rating the dispute recorded (as `confirmsClear` reads it), null when it is unrated.
+  const currentLevel = (id: string): string | null | undefined => {
+    const view = originals?.[id];
+    if (!view || (view.status !== 'original' && view.status !== 'withheld') || !view.recorded)
+      return undefined;
+    const disputedAt = dispute.outputs.find((o) => o.id === id)?.nsfwLevel;
+    return view.nsfwLevel ?? (levelLabel(disputedAt) ? undefined : null);
+  };
 
   const grants = $derived(page.data.grants ?? {});
   const canResolve = $derived(!!grants['generation.dispute.resolve']);
@@ -35,7 +80,9 @@
   const open = $derived(dispute.status === 'Pending' || dispute.status === 'Resolving');
 
   // One pick per disputed output, by blob id; reset with the dispute (the page keys this component).
-  let picks = $state<Record<string, OrchestratorNsfwLevel>>({});
+  let picks = $state<Record<string, OrchestratorNsfwLevel>>(
+    draft.picks as Record<string, OrchestratorNsfwLevel>
+  );
   const allPicked = $derived(dispute.outputs.every((o) => picks[o.id]));
   const setAll = (level: OrchestratorNsfwLevel) =>
     (picks = Object.fromEntries(dispute.outputs.map((o) => [o.id, level])));
@@ -66,27 +113,51 @@
           : `Refunds ${owed} Buzz, each to its own account.`
   );
 
-  let overturnReason = $state('');
-  let overturnNote = $state('');
+  let overturnReason = $state(draft.reason);
+  let overturnNote = $state(draft.note);
+  let overturnMessage = $state(draft.message);
   let upholdReason = $state('');
   let upholdNote = $state('');
+  // The server's refusal of a reason or its note, shown on the field until either changes or the form
+  // is sent. `…Refused` keeps it out of the form's general error line even once it is cleared.
+  let overturnReasonError = $state<string | null>(null);
+  let upholdReasonError = $state<string | null>(null);
+  let overturnRefused = $state(false);
+  let upholdRefused = $state(false);
+
+  const overturnBlocked = $derived(
+    overturnBlocker({ permitted: canOverturn, allPicked, reason: overturnReason, note: overturnNote })
+  );
+  const upholdBlocked = $derived(
+    upholdBlocker({ permitted: canResolve, reason: upholdReason, note: upholdNote })
+  );
 
   let done = $state<{ text: string; warning: string | null } | null>(null);
   const overturn = new FormState({
     // Shown below the ruling, which replaces this form once the page reloads.
-    onSuccess: () =>
-      (done = {
-        text: overturn.warning ? 'Overturned.' : 'Overturned. The user was told.',
-        warning: overturn.warning,
-      }),
+    onSuccess: (data) =>
+      (done =
+        data?.done === 'draft'
+          ? { text: 'Draft saved.', warning: null }
+          : {
+              text: overturn.warning ? 'Overturned.' : 'Overturned. The user was told.',
+              warning: overturn.warning,
+            }),
     reload: true,
     reset: false,
-    onSubmit: ({ cancel }) => {
+    onSettled: (result) => {
+      overturnReasonError = reasonRefusal(result);
+      overturnRefused = !!overturnReasonError;
+    },
+    onSubmit: ({ cancel, action }) => {
       done = null;
+      // Save draft posts the same fields without starting anything: no confirm.
+      if (action.search.includes('saveOverturnDraft')) return;
       const hidden = dispute.outputs.filter((o) => staysHidden(picks[o.id] ?? '')).length;
+      const changes = ratingChanges(dispute.outputs, currentLevel, picks).join('\n');
       if (
         !confirm(
-          `Overturn dispute #${dispute.id}? ${dispute.outputs.length - hidden} output(s) released${
+          `Overturn dispute #${dispute.id}?\n\n${changes}\n\n${dispute.outputs.length - hidden} output(s) released${
             hidden ? `, ${hidden} stay hidden under the request's Buzz type` : ''
           }. ${refundLine} The user is told.`
         )
@@ -102,6 +173,10 @@
       }),
     reload: true,
     reset: false,
+    onSettled: (result) => {
+      upholdReasonError = reasonRefusal(result);
+      upholdRefused = !!upholdReasonError;
+    },
     onSubmit: ({ cancel }) => {
       done = null;
       const warning = dispute.resolvingAt
@@ -121,7 +196,11 @@
       <p class="m-0 text-white">
         {dispute.status}{dispute.resolvedBy ? ` by ${dispute.resolvedBy}` : ''}
       </p>
-      {#if dispute.resolvedReason}<p class="m-0 text-dark-1">{dispute.resolvedReason}</p>{/if}
+      {#if dispute.resolvedReason}
+        <p class="m-0 text-dark-1">
+          {resolutionReasonLabel(dispute.resolvedReason) ?? dispute.resolvedReason}
+        </p>
+      {/if}
       {#if dispute.resolvedMessage}
         <p class="m-0 text-dark-2">To the user: “{dispute.resolvedMessage}”</p>
       {/if}
@@ -139,22 +218,61 @@
       {/if}
     </div>
   {:else}
-    {#if dispute.status === 'Resolving'}
-      <div class="rounded-md border border-blue-500/30 bg-blue-500/10 p-3 text-xs text-blue-200">
-        An overturn is in progress{dispute.resolvingBy ? ` (${dispute.resolvingBy})` : ''}. Run
-        Overturn again to resume it; the steps already done are not repeated. Or release it to
-        Pending.
-        <form method="POST" action="?/releaseClaim" use:enhance={claim.enhance} class="mt-2">
-          <Button type="submit" size="sm" variant="outline" disabled={!canResolve || claim.submitting}>
-            Release to Pending
+    {#if dispute.status === 'Resolving' && progress}
+      <div
+        data-overturn-banner
+        class="space-y-2 rounded-md border border-blue-400/60 bg-blue-500/15 p-3 text-xs text-blue-100"
+      >
+        <p class="m-0 text-sm font-semibold text-white">Overturn in progress</p>
+        <p class="m-0">
+          Claimed by {dispute.resolvingBy ?? 'a moderator'}, {relativeTime(dispute.resolvingAt)}. Resuming
+          repeats nothing already done.
+        </p>
+        <ul class="m-0 list-none space-y-0.5 p-0" data-overturn-steps>
+          <li data-step="rerated">{MARK[progress.rerated]} Re-rated</li>
+          <li data-step="refund">
+            {MARK[progress.refund.state]} Refund{progress.refund.note ? `: ${progress.refund.note}` : ''}
+          </li>
+          <li data-step="closed">{MARK[progress.closed]} Closed</li>
+        </ul>
+        {#if overturnFailure}
+          <p class="m-0 text-red-300" data-overturn-failure>
+            Last attempt failed {relativeTime(overturnFailure.at)}: {overturnFailure.error}
+          </p>
+        {/if}
+        <div class="flex flex-wrap items-center gap-2">
+          <Button
+            type="submit"
+            form="overturn-form"
+            size="sm"
+            disabled={!canOverturn || !!overturnBlocked || overturn.submitting}
+            aria-describedby={overturnBlocked ? 'overturn-unavailable' : undefined}
+          >
+            Resume overturn
           </Button>
-          {#if claim.error}<p class="m-0 mt-1 text-red-300">{claim.error}</p>{/if}
-        </form>
+          <form method="POST" action="?/releaseClaim" use:enhance={claim.enhance}>
+            <Button
+              type="submit"
+              size="sm"
+              variant="outline"
+              disabled={!canResolve || claim.submitting}
+            >
+              Release to Pending
+            </Button>
+          </form>
+        </div>
+        {#if claim.error}<p class="m-0 text-red-300">{claim.error}</p>{/if}
       </div>
     {/if}
 
     <!-- Overturn -->
-    <form method="POST" action="?/overturn" use:enhance={overturn.enhance} class="space-y-3">
+    <form
+      id="overturn-form"
+      method="POST"
+      action="?/overturn"
+      use:enhance={overturn.enhance}
+      class="space-y-3"
+    >
       <p class="m-0 text-xs font-semibold text-dark-1">OVERTURN: SET THE CORRECT RATING</p>
       <div class="flex flex-wrap items-center gap-1 text-xs">
         <span class="text-dark-2">All:</span>
@@ -166,26 +284,57 @@
       </div>
       <ul class="m-0 list-none space-y-2 p-0">
         {#each dispute.outputs as output (output.id)}
+          {@const now = currentLevel(output.id)}
+          {@const nowKey = now?.toLowerCase()}
+          {@const ratedBy = originals?.[output.id]?.ratedBy}
           <li class="space-y-1 text-xs">
             <p class="m-0 font-mono break-all text-dark-2">
-              {output.id} · {orchestratorBlockedReasonLabel(output.blockedReason)} · was {output.nsfwLevel?.toUpperCase() ??
-                'unrated'}
+              {output.id} · {orchestratorBlockedReasonLabel(output.blockedReason)} · disputed at {levelLabel(
+                output.nsfwLevel
+              ) ?? 'unrated'}
+            </p>
+            <p class="m-0 text-dark-1" data-current-rating={output.id}>
+              {#if now === undefined}
+                Current rating unknown
+              {:else}
+                Now: <span class="font-semibold text-white">{levelLabel(now) ?? 'unrated'}</span>
+                {#if ratedBy}
+                  · <RatedBy {ratedBy} />
+                {:else if levelLabel(now)}
+                  (scanner)
+                {/if}
+              {/if}
             </p>
             <input type="hidden" name="level:{output.id}" value={picks[output.id] ?? ''} />
             <ToggleGroup
               type="single"
               variant="outline"
               size="sm"
-              bind:value={() => picks[output.id] ?? '', (v) => (picks = { ...picks, [output.id]: v as OrchestratorNsfwLevel })}
+              bind:value={
+                () => picks[output.id] ?? '',
+                (v) => (picks = { ...picks, [output.id]: v as OrchestratorNsfwLevel })
+              }
               class="w-full"
             >
               {#each ORCHESTRATOR_NSFW_LEVELS as lv (lv)}
-                <ToggleGroupItem value={lv} class="flex-1 text-[11px]">
+                <ToggleGroupItem
+                  value={lv}
+                  class="flex-1 text-[11px] {nowKey === lv
+                    ? 'outline-1 outline-offset-[-3px] outline-amber-300/70 outline-dashed'
+                    : ''}"
+                  title={nowKey === lv ? 'Current rating' : undefined}
+                  data-current={nowKey === lv ? '' : undefined}
+                >
                   {ORCHESTRATOR_NSFW_LEVEL_LABELS[lv]}
                 </ToggleGroupItem>
               {/each}
             </ToggleGroup>
             {#if picks[output.id]}
+              <p class="m-0 text-dark-2" data-rating-change={output.id}>
+                {now === undefined ? 'unknown' : (levelLabel(now) ?? 'unrated')} → {levelLabel(
+                  picks[output.id]
+                )}
+              </p>
               <p class="m-0 {staysHidden(picks[output.id]) ? 'text-amber-300' : 'text-emerald-300'}">
                 {staysHidden(picks[output.id])
                   ? 'Stays hidden: above what the request allows (green-paid requests allow no mature results).'
@@ -200,28 +349,51 @@
         subject="generationDispute"
         verdict="Overturned"
         idPrefix="overturn"
-        bind:reason={overturnReason}
-        bind:note={overturnNote}
+        as="select"
+        required
+        error={overturnReasonError}
+        bind:reason={
+          () => overturnReason,
+          (v) => ((overturnReason = v), (overturnReasonError = null))
+        }
+        bind:note={
+          () => overturnNote,
+          (v) => ((overturnNote = v), (overturnReasonError = null))
+        }
       />
       <Textarea
         name="message"
         rows={2}
         maxlength={1000}
+        bind:value={overturnMessage}
         placeholder="Message to the user (optional, they see this)"
       />
       <Button
         type="submit"
-        disabled={!canOverturn || !allPicked || !overturnReason || overturn.submitting}
+        disabled={!canOverturn || !!overturnBlocked || overturn.submitting}
+        aria-describedby={overturnBlocked ? 'overturn-unavailable' : undefined}
         title={canOverturn ? undefined : denied(canResolve ? 'generation.refund' : 'generation.dispute.resolve')}
       >
-        Overturn
+        {dispute.status === 'Resolving' ? 'Resume overturn' : 'Overturn'}
       </Button>
+      <Button
+        type="submit"
+        variant="outline"
+        formaction="?/saveOverturnDraft"
+        disabled={!canResolve || overturn.submitting}
+        title={canResolve ? undefined : denied('generation.dispute.resolve')}
+      >
+        Save draft
+      </Button>
+      <DecisionUnavailable id="overturn-unavailable" reasons={[overturnBlocked]} />
       {#if !canOverturn}
         <p class="m-0 text-[11px] text-dark-2">
           {denied(canResolve ? 'generation.refund' : 'generation.dispute.resolve')}
         </p>
       {/if}
-      {#if overturn.error}<p class="m-0 text-xs text-red-300">{overturn.error}</p>{/if}
+      {#if overturn.error && !overturnRefused}
+        <p class="m-0 text-xs text-red-300">{overturn.error}</p>
+      {/if}
     </form>
 
     <!-- Uphold -->
@@ -232,8 +404,17 @@
           subject="generationDispute"
           verdict="Upheld"
           idPrefix="uphold"
-          bind:reason={upholdReason}
-          bind:note={upholdNote}
+          as="select"
+          required
+          error={upholdReasonError}
+          bind:reason={
+            () => upholdReason,
+            (v) => ((upholdReason = v), (upholdReasonError = null))
+          }
+          bind:note={
+            () => upholdNote,
+            (v) => ((upholdNote = v), (upholdReasonError = null))
+          }
         />
         <Textarea
           name="message"
@@ -244,12 +425,16 @@
         <Button
           type="submit"
           variant="outline"
-          disabled={!canResolve || !upholdReason || uphold.submitting}
+          disabled={!canResolve || !!upholdBlocked || uphold.submitting}
+          aria-describedby={upholdBlocked ? 'uphold-unavailable' : undefined}
           title={canResolve ? undefined : denied('generation.dispute.resolve')}
         >
           Uphold
         </Button>
-        {#if uphold.error}<p class="m-0 text-xs text-red-300">{uphold.error}</p>{/if}
+        <DecisionUnavailable id="uphold-unavailable" reasons={[upholdBlocked]} />
+        {#if uphold.error && !upholdRefused}
+          <p class="m-0 text-xs text-red-300">{uphold.error}</p>
+        {/if}
       </form>
     {/if}
   {/if}

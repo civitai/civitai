@@ -227,6 +227,13 @@ const orchestratorOwnWorkProcedure = protectedProcedure
   .use(orchestratorMiddlewareFor({ allowRestricted: true }))
   .use(enforceGenerationVersion)
   .use(regionProxyMiddleware);
+// Filing a generation dispute: the flag first, so a caller without it is refused before the token
+// read or anything else.
+const generationDisputeProcedure = protectedProcedure
+  .use(isFlagProtected('generationBlockDisputes'))
+  .use(orchestratorMiddlewareFor({ allowRestricted: true }))
+  .use(enforceGenerationVersion)
+  .use(regionProxyMiddleware);
 const orchestratorGuardedProcedure = guardedProcedure
   .use(orchestratorMiddleware)
   .use(experimentalMiddleware)
@@ -518,9 +525,8 @@ export const orchestratorRouter = router({
       )
     ),
   /** File a dispute of a request's blocked outputs (one per request, ever; capped per day). */
-  fileGenerationDispute: orchestratorOwnWorkProcedure
+  fileGenerationDispute: generationDisputeProcedure
     .meta({ requiredScope: TokenScope.AIServicesWrite })
-    .use(isFlagProtected('generationBlockDisputes'))
     .input(
       z.object({
         workflowId: z.string().min(1).max(128),
