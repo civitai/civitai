@@ -4,15 +4,26 @@ import { setEnv } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import '~/__tests__/mocks/logging.mock';
 import '~/__tests__/mocks/redis.mock';
+import type * as CivitaiAuth from '@civitai/auth';
 import type * as FliptClient from '~/server/flipt/client';
 
 /**
  * The failed-API-key throttle's 429 gate runs in `withApiMetrics`, before any token-secured wrapper
- * reads its token. A health probe (or a webhook caller) sending its configured token as a Bearer from
- * an address that an unrelated client got throttled must still reach the handler: the probe reports
- * the site down otherwise. Real wrappers and throttle; the boundaries are the flag and the fake cache
- * store.
+ * reads its token. A health probe (or a webhook, job or internal service caller) sending its
+ * configured token as a Bearer from an address that an unrelated client got throttled must still
+ * reach the handler: the probe reports the site down otherwise. Real wrappers, routes and throttle;
+ * the boundaries are the flag, the auth package's env and the fake cache store.
  */
+
+// AUTH_INTERNAL_TOKEN is read from the auth package's env, which memoizes; answered from here.
+const authEnv = vi.hoisted(() => ({ internalToken: undefined as string | undefined }));
+vi.mock('@civitai/auth', async (importOriginal) => {
+  const actual = await importOriginal<typeof CivitaiAuth>();
+  return {
+    ...actual,
+    loadAuthEnv: () => ({ ...actual.loadAuthEnv(), AUTH_INTERNAL_TOKEN: authEnv.internalToken }),
+  };
+});
 
 const mode = vi.hoisted(() => ({ variant: null as string | null }));
 vi.mock('~/server/flipt/client', async (importOriginal) => {
@@ -34,7 +45,12 @@ vi.mock('~/server/prom/http-errors', async (importOriginal) => ({
   instrumentApiResponse: () => undefined,
 }));
 
-const { ProbeEndpoint, WebhookEndpoint } = await import('~/server/utils/endpoint-helpers');
+const { JobEndpoint, ProbeEndpoint, WebhookEndpoint } = await import(
+  '~/server/utils/endpoint-helpers'
+);
+// The real route: it reads AUTH_INTERNAL_TOKEN per request and answers 405 to anything but POST.
+const emailEventsRoute = (await import('~/pages/api/internal/email-events'))
+  .default as unknown as Handler;
 const { recordApiKeyAuthFailure } = await import('~/server/auth/api-key-auth-throttle');
 
 // Fixture limits no default equals (30, 100, 600 s, 1800 s).
@@ -48,10 +64,17 @@ const OTHER = '198.51.100.12';
 const PROBE = `probe9${'k'.repeat(34)}`;
 const WEBHOOK = `hook9${'h'.repeat(35)}`;
 const SCOPED = `scoped9${'u'.repeat(33)}`;
+const JOB = `job9${'b'.repeat(36)}`;
+const INTERNAL = `internal9${'i'.repeat(31)}`;
 
 type Handler = (req: NextApiRequest, res: NextApiResponse) => Promise<void>;
 
-async function call(endpoint: Handler, address: string, bearer: string) {
+async function call(
+  endpoint: Handler,
+  address: string,
+  bearer: string | undefined,
+  url = '/api/health'
+) {
   const res = {
     statusCode: 200,
     headersSent: false,
@@ -71,12 +94,12 @@ async function call(endpoint: Handler, address: string, bearer: string) {
   };
   const req = {
     method: 'GET',
-    url: '/api/health',
-    query: {},
+    url,
+    query: Object.fromEntries(new URL(url, 'http://localhost').searchParams),
     headers: {
       'cf-connecting-ip': address,
       'cf-ray': 'test-ray',
-      authorization: `Bearer ${bearer}`,
+      ...(bearer !== undefined && { authorization: `Bearer ${bearer}` }),
     },
     socket: {},
   };
@@ -90,6 +113,7 @@ const ok = vi.fn(async (_req: NextApiRequest, res: NextApiResponse) => {
 const healthRoute = ProbeEndpoint(ok) as unknown as Handler;
 const webhookRoute = WebhookEndpoint(ok) as unknown as Handler;
 const scopedRoute = WebhookEndpoint(ok, { scopes: ['user-lookup'] }) as unknown as Handler;
+const jobRoute = JobEndpoint(ok) as unknown as Handler;
 
 const NOW = Date.UTC(2026, 0, 7, 9, 0, 0);
 
@@ -104,7 +128,9 @@ beforeEach(async () => {
     WEBHOOK_TOKEN: WEBHOOK,
     WEBHOOK_TOKEN_PREVIOUS: undefined,
     WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: SCOPED,
+    JOB_TOKEN: JOB,
   });
+  authEnv.internalToken = INTERNAL;
   installFakeCacheRedis();
   ok.mockClear();
   // An unrelated client behind the shared egress address keeps presenting a dead key.
@@ -139,10 +165,39 @@ describe('a source in cooldown for failed API keys', () => {
     expect(ok).toHaveBeenCalledTimes(2);
   });
 
+  it('serves a job caller sending JOB_TOKEN as a Bearer or in ?token=', async () => {
+    expect((await call(jobRoute, SHARED_EGRESS, JOB)).statusCode).toBe(200);
+    const query = `/api/internal/get-jobs?token=${JOB}`;
+    expect((await call(jobRoute, SHARED_EGRESS, undefined, query)).statusCode).toBe(200);
+    expect(ok).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets an internal service sending AUTH_INTERNAL_TOKEN as a Bearer reach the route', async () => {
+    // 405: past the throttle and the token check, the route's own method check answers.
+    const url = '/api/internal/email-events';
+    expect((await call(emailEventsRoute, SHARED_EGRESS, INTERNAL, url)).statusCode).toBe(405);
+    // Control: a wrong token from an address that is not throttled is the wrapper's 401.
+    expect((await call(emailEventsRoute, OTHER, 'z'.repeat(40), url)).statusCode).toBe(401);
+  });
+
+  it.each([
+    ['JOB_TOKEN', JOB, () => setEnv({ JOB_TOKEN: '  ' })],
+    ['AUTH_INTERNAL_TOKEN', INTERNAL, () => void (authEnv.internalToken = '  ')],
+  ] as const)(
+    'refuses the %s value with 429 while that token is blank',
+    async (_n, token, blank) => {
+      blank();
+      expect((await call(jobRoute, SHARED_EGRESS, token)).statusCode).toBe(429);
+      expect(ok).not.toHaveBeenCalled();
+    }
+  );
+
   it.each([
     ['PROBE_TOKEN', PROBE, healthRoute],
     ['WEBHOOK_TOKEN', WEBHOOK, webhookRoute],
     ['the scoped token', SCOPED, scopedRoute],
+    ['JOB_TOKEN', JOB, jobRoute],
+    ['AUTH_INTERNAL_TOKEN', INTERNAL, emailEventsRoute],
   ] as const)('refuses a value one edit away from %s with 429', async (_name, token, route) => {
     for (const value of [
       token.slice(0, -1),
