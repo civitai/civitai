@@ -28,7 +28,7 @@ import {
   type ImageEntry,
 } from '../defs';
 import { familyScope, textBlock, type FamilyExt, narrowEcosystem } from '../shared';
-import { HIRES_UPSCALER } from '../workflows/image-upscale.graph';
+import { upscalerDef } from '../workflows/image-upscale.graph';
 
 /**
  * Stable Diffusion family (SD1 / SDXL / Pony / Illustrious / NoobAI).
@@ -169,7 +169,17 @@ export const sd = defineGraph<FamilyExt>({ scope: familyScope })
   })
   .field(
     'upscaler',
-    workflowScoped(({ _ext }) => (_ext.workflow.endsWith(':hires-fix') ? HIRES_UPSCALER : null))
+    workflowScoped(({ images, aspectRatio, _ext }) => {
+      if (!_ext.workflow.endsWith(':hires-fix')) return null;
+      const source = {
+        width: images?.[0]?.width ?? aspectRatio?.width,
+        height: images?.[0]?.height ?? aspectRatio?.height,
+      };
+      const target = upscaleDims(_ext.workflow, images, aspectRatio);
+      const run =
+        target && source.width ? { source, scale: target.width / source.width } : undefined;
+      return upscalerDef(_ext.gateRules, run);
+    })
   )
   .computed(
     'upscaleWidth',

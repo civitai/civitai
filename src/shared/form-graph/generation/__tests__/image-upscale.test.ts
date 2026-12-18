@@ -103,7 +103,6 @@ describe('image upscale with Bria Upscale Exact', () => {
     ['a side under 256px', 255, 1024, x15, /256px/],
     ['an area over 2048x2048', 2049, 2048, x15, /2048x2048/],
     ['an aspect ratio over 8:1', 2304, 256, x15, /8:1/],
-    ['more than x4', 959, 959, to4k, /x4/],
   ])('leaves out %s and says why', (_, width, height, selection, reason) => {
     const data = parse(width, height, selection);
     expect(data.targetDimensions[0]).toBeNull();
@@ -112,32 +111,65 @@ describe('image upscale with Bria Upscale Exact', () => {
       tooltip: expect.stringMatching(reason),
     });
   });
+
+  it('offers no size it would scale past x4, and moves a request off one', () => {
+    const store = generationHub.createStore({ ext: EXT });
+    store.set({
+      workflow: 'img2img:upscale',
+      images: [{ url: 'https://example.com/a.png', width: 959, height: 959 }],
+      upscaler: { id: BRIA_VERSION, model: { type: 'Upscaler' } },
+    });
+    const meta = store.getField('upscaleSelection')?.meta as {
+      resolutionOptions: { resolution: number; disabled: boolean }[];
+    };
+    expect(meta.resolutionOptions.find((o) => o.resolution === 3840)?.disabled).toBe(true);
+    expect(parse(960, 960, to4k).targetDimensions[0]).not.toBeNull();
+    expect(parse(959, 959, to4k).targetDimensions[0]).toMatchObject({ effectiveMultiplier: 1.5 });
+  });
 });
 
-describe('image upscale with a gated upscaler version (#12709)', () => {
+describe('the upscaler quick options, standalone and in Hi-res Fix (#12709)', () => {
+  const REMACRI_VERSION = 3432055;
+  const RELAYVSR_VERSION = 3506190;
   const BRIA_VERSION = 3518863;
-  const upscalerMeta = (gateRules: GenerationCtx['gateRules']) => {
+  const gateBria = [
+    {
+      availableTo: 'moderators',
+      presentation: 'hidden',
+      message: null,
+      ecosystems: [],
+      workflows: [],
+      modelVersionIds: [BRIA_VERSION],
+    },
+  ] as never;
+  const upscalerMeta = (workflow: string, gateRules: GenerationCtx['gateRules']) => {
     const store = generationHub.createStore({ ext: { ...EXT, gateRules } });
-    store.set({ workflow: 'img2img:upscale' });
+    store.set(
+      (workflow.endsWith(':hires-fix') ? { workflow, ecosystem: 'SDXL' } : { workflow }) as never
+    );
     return store.getField('upscaler')?.meta as {
       options: { excludeIds: number[] };
       versions?: { options: { value: number }[] };
     };
   };
 
-  it('leaves it out of both pickers', () => {
-    const meta = upscalerMeta([
-      {
-        availableTo: 'moderators',
-        presentation: 'hidden',
-        message: null,
-        ecosystems: [],
-        workflows: [],
-        modelVersionIds: [BRIA_VERSION],
-      },
-    ] as never);
-    expect(meta.options.excludeIds).toContain(BRIA_VERSION);
-    expect(meta.versions?.options.map((o) => o.value)).not.toContain(BRIA_VERSION);
-    expect(upscalerMeta([]).options.excludeIds).not.toContain(BRIA_VERSION);
-  });
+  it.each(['img2img:upscale', 'txt2img:hires-fix'])(
+    '%s offers Remacri, RelayVSR and Bria, and leaves a gated one out of both pickers',
+    (workflow) => {
+      const open = upscalerMeta(workflow, []);
+      expect(open.versions?.options.map((o) => o.value)).toEqual([
+        REMACRI_VERSION,
+        RELAYVSR_VERSION,
+        BRIA_VERSION,
+      ]);
+      expect(open.options.excludeIds).not.toContain(BRIA_VERSION);
+
+      const gated = upscalerMeta(workflow, gateBria);
+      expect(gated.versions?.options.map((o) => o.value)).toEqual([
+        REMACRI_VERSION,
+        RELAYVSR_VERSION,
+      ]);
+      expect(gated.options.excludeIds).toContain(BRIA_VERSION);
+    }
+  );
 });
