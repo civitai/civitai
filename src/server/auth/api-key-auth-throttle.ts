@@ -20,9 +20,10 @@ import { isAuthenticatedParityReplay } from './feed-go-parity-replay-auth';
  *
  * A FAILURE is a request presenting an API key that the bearer lookup matched to no live key
  * (`BearerTokenOptions.onKeyMiss`). A session cookie, a request with no credential, a key that
- * matched and was refused for another reason (scope, a banned user), and tokens that are not API
- * keys (`isThrottledApiKeyCredential`: a JWT, a per-provider token, or exactly a configured probe or
- * webhook token) are never failures, and are never refused by the throttle either.
+ * matched and was refused for another reason (scope, a banned user), and tokens the throttle does not
+ * treat as API keys (those failing `isThrottledApiKeyCredential`: a JWT, a per-provider token, or
+ * exactly a configured shared service token) are never failures, and are never refused by the
+ * throttle either.
  *
  * Failures are counted per SOURCE, two of them per request: the client address (`ip`) and its
  * network (`net`: IPv4 /24, IPv6 /48), each in a fixed window of API_KEY_AUTH_FAILURE_WINDOW_SECONDS.
@@ -96,9 +97,9 @@ export function isApiKeyCredential(token: string | null | undefined): token is s
 
 /**
  * Whether the throttle refuses and counts `token` as an API key: `isApiKeyCredential`, and not
- * exactly a configured probe or webhook token (`isServiceBearerToken`). A health check or webhook
- * caller sharing an address with a throttled client is otherwise refused before its wrapper reads its
- * token. Anything not exactly one of those tokens, a near miss included, is still an API key. The one
+ * exactly a configured shared service token (`isServiceBearerToken`). A probe, webhook, job or
+ * internal service caller sharing an address with a throttled client is otherwise refused before its
+ * wrapper reads its token. Anything not exactly one of those tokens, a near miss included, is still an API key. The one
  * predicate both throttle entry points read (`requestApiKeyAuthRefusal`, `authenticateRequestBearer`).
  */
 export function isThrottledApiKeyCredential(token: string | null | undefined): token is string {

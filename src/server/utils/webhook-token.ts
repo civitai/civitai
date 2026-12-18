@@ -1,3 +1,4 @@
+import { loadAuthEnv } from '@civitai/auth';
 import { env } from '~/env/server';
 import { isConfiguredSecret } from '~/server/utils/configured-secret';
 import { timingSafeEqualStrings } from '~/server/utils/timing-safe-equal';
@@ -118,19 +119,38 @@ export function matchScopedWebhookToken(
   return undefined;
 }
 
-/**
- * Whether `presented` is exactly a configured token that a probe or webhook caller sends as a bearer:
- * `WEBHOOK_TOKEN`, `WEBHOOK_TOKEN_PREVIOUS`, `PROBE_TOKEN`, or a scoped token. Compared in constant
- * time by the matchers above; unset or blank values match nothing. Says nothing about which route
- * accepts it: the failed-API-key throttle reads it (api-key-auth-throttle.ts) so that such a token is
- * never refused or counted as an API key.
- */
+/** Whether `presented` is exactly one of `serviceBearerTokenValues`, compared in constant time. */
 export function isServiceBearerToken(presented: unknown): boolean {
-  return (
-    matchWebhookToken(presented) !== undefined ||
-    matchProbeToken(presented) !== undefined ||
-    matchScopedWebhookToken(presented, SCOPES) !== undefined
-  );
+  if (typeof presented !== 'string') return false;
+  let matched = false;
+  // Every value is compared, so the time taken does not say which one matched.
+  for (const value of serviceBearerTokenValues())
+    matched = timingSafeEqualStrings(value, presented) || matched;
+  return matched;
+}
+
+/**
+ * Every configured shared token some route accepts as `Authorization: Bearer` or `?token=`: the
+ * webhook tokens, the scoped tokens (ignored ones included), `PROBE_TOKEN`, `JOB_TOKEN` (JobEndpoint)
+ * and `AUTH_INTERNAL_TOKEN` (the /api/internal/email-* routes). Unset or blank values are left out.
+ */
+export function serviceBearerTokenValues(): string[] {
+  return [
+    ...webhookTokenValues(),
+    ...scopedWebhookTokenValues(),
+    env.PROBE_TOKEN,
+    env.JOB_TOKEN,
+    authInternalToken(),
+  ].filter(isConfiguredSecret);
+}
+
+/** `AUTH_INTERNAL_TOKEN` as the routes accepting it read it; an auth env that fails to load is unset. */
+function authInternalToken(): string | undefined {
+  try {
+    return loadAuthEnv().AUTH_INTERNAL_TOKEN;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Every configured scoped token value, ignored ones included, for redaction and distinctness. */
