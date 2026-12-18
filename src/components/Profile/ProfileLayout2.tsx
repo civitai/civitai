@@ -65,11 +65,9 @@ export function ProfileLayout2({
   const { blockedUsers } = useHiddenPreferencesData();
   const isBlocked = blockedUsers.some((x) => x.id === user?.id);
   // `ssrSignedInSkipPrefetchUser`: getServerSideProps prefetched what the `<head>`, the NotFound,
-  // the blocked-by-them panel and the header (its cover) read, but not the creator card, so the
-  // server renders those and the header with a loader in place of the sidebar and sections. The
-  // header reads no creator card on the server: only its phone layout draws the sidebar, and the
-  // server and the hydrating render measure no width, so they take the wider layout. The hydrating
-  // render matches it; the rest then renders as it does after a client-side navigation.
+  // the blocked-by-them panel and the header cover read, but not the creator card, so the server
+  // renders those with a loader in place of the sidebar and sections. The header's phone layout is
+  // the only one that reads the creator card; the server takes the wider layout.
   const deferredShell = useSsrDeferredShell(deferredSsr);
 
   const stats = user?.stats;
