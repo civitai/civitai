@@ -5,6 +5,7 @@ import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import {
+  mayHaveCharged,
   QUANT_KEEP_DAYS,
   useQuantQuotes,
   useStartQuants,
@@ -44,7 +45,11 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
               message: 'Progress shows here and in the header. You can leave this page.',
             });
           }
-          for (const error of failed) showErrorNotification({ title: 'Quant not started', error });
+          for (const error of failed)
+            showErrorNotification({
+              title: mayHaveCharged(error) ? 'Quant may have started' : 'Quant not started',
+              error,
+            });
         },
       }
     );

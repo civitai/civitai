@@ -63,8 +63,8 @@ export const quantExpiresAt = (quant: Pick<MyQuant, 'createdAt'>) =>
   new Date(new Date(quant.createdAt).getTime() + QUANT_KEEP_DAYS * 24 * 60 * 60 * 1000);
 
 /**
- * The viewer's quants from the last 30 days, across every model. Refetches every 30 s while one is
- * running, and at once when the orchestrator signals one of them moved.
+ * The viewer's recent quants across every model. Refetches on a timer while one is running, and at
+ * once when the orchestrator signals one of them moved.
  */
 export function useMyQuants() {
   const features = useFeatureFlags();
@@ -116,6 +116,9 @@ export function useQuantQuotes(
   });
 }
 
+/** A failed submit with no answer, or a 5xx, may still have started a paid workflow. */
+export const mayHaveCharged = (e: Error & { status?: number }) => !e.status || e.status >= 500;
+
 /**
  * Starts one quant per format. Each one is its own paid workflow, so some can start and some not.
  * `unconfirmed`: a submit failed with no answer from the Studio, or a 5xx, so it may have started
@@ -131,7 +134,7 @@ export async function submitQuants(versionId: number, formats: string[]) {
   const failed = results.flatMap((r) =>
     r.status === 'rejected' ? [r.reason as Error & { status?: number }] : []
   );
-  const unconfirmed = failed.some((e) => !e.status || e.status >= 500);
+  const unconfirmed = failed.some(mayHaveCharged);
   return { started, failed, unconfirmed };
 }
 
