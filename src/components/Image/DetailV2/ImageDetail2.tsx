@@ -604,6 +604,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   }`;
 
   const songMeta = isSong ? songPageMeta(image) : undefined;
+  const mediaSchema = buildImageMediaSchema({ image, title, baseUrl: env.NEXT_PUBLIC_BASE_URL });
 
   // One `<Gated>` (rating gate and `<head>`) for the full page and for the shell.
   const gatedProps = {
@@ -614,7 +615,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
       ...(songMeta ?? {
         images: image,
         ogEndpoint: `/api/og?type=image&id=${image.id}`,
-        schema: buildImageMediaSchema({ image, title, baseUrl: env.NEXT_PUBLIC_BASE_URL }),
+        schema: mediaSchema,
       }),
       canonical: `/images/${image.id}`,
       breadcrumb: buildBreadcrumbSchema(env.NEXT_PUBLIC_BASE_URL ?? '', [
