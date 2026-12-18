@@ -62,6 +62,12 @@ const answer = (userId: number, referenceId: number, value: string, at = NOW) =>
   answerHiddenCheck(db, { userId, referenceId, answer: value }, { now: () => at });
 const settle = (at: Date) =>
   settleHiddenChecks(db, { now: at, settings, resetPlayer, mirrorXp: mirror as never });
+/** Active smites on player 1 with these `remaining`, all written at `at`. */
+const smitesAt = (at: Date, ...remaining: number[]) =>
+  pg.query(
+    `INSERT INTO "NewOrderSmite" ("targetPlayerId","remaining","createdAt") SELECT 1, r, $1 FROM unnest($2::int[]) r`,
+    [at.toISOString(), remaining]
+  );
 const player = async (id: number) =>
   (
     await pg.query<{ exp: number; goldPending: number; goldEarned: number }>(
@@ -142,7 +148,7 @@ describe('grading hidden checks', () => {
 
   it('works smites off on a right answer, as a correct queue vote does', async () => {
     await seedPlayer(pg, 1);
-    await pg.query(`INSERT INTO "NewOrderSmite" ("targetPlayerId","remaining") VALUES (1,5),(1,1)`);
+    await smitesAt(minutes(-1), 5, 1);
     await answer(1, await reference(10), '4');
     await settle(minutes(31));
     const rows = (
@@ -156,9 +162,7 @@ describe('grading hidden checks', () => {
 
   it('works a smite off by every right answer settled in one sweep, not once per sweep', async () => {
     await seedPlayer(pg, 1);
-    await pg.query(
-      `INSERT INTO "NewOrderSmite" ("targetPlayerId","remaining") VALUES (1,10),(1,2)`
-    );
+    await smitesAt(minutes(-1), 10, 2);
     await answer(1, await reference(10), '4');
     await answer(1, await reference(11), '4', minutes(1));
     await answer(1, await reference(12), '4', minutes(2));
@@ -173,8 +177,18 @@ describe('grading hidden checks', () => {
     expect(rows[1].cleansedAt).not.toBeNull();
   });
 
-  it('issues a skill-check smite that 25 right answers work off', async () => {
-    expect(SMITES.size).toBe(25);
+  it('works a smite off only by right answers cast after it', async () => {
+    await seedPlayer(pg, 1);
+    await answer(1, await reference(10), '4');
+    await smitesAt(minutes(1), 5);
+    await answer(1, await reference(11), '4', minutes(2));
+    await settle(minutes(40));
+    const rows = (
+      await pg.query<{ remaining: number; cleansedAt: Date | null }>(
+        `SELECT remaining, "cleansedAt" FROM "NewOrderSmite" ORDER BY id`
+      )
+    ).rows;
+    expect(rows).toEqual([{ remaining: 4, cleansedAt: null }]);
   });
 
   it('drops the gold of a wrong answer and warns the first time', async () => {
