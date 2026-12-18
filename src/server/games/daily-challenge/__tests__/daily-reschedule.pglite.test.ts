@@ -24,7 +24,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, source text, status text, "startsAt" timestamp, "visibleAt" timestamp,
       "collectionId" int, title text, description text, theme text, invitation text,
       "judgeId" int, "judgingEngine" text DEFAULT 'legacy-absolute', "judgingCategories" jsonb,
-      metadata jsonb
+      "coverImageId" int, metadata jsonb
     );
     CREATE TABLE "CollectionItem" (id int, "collectionId" int);
     INSERT INTO "Challenge" (id, source, status, "startsAt", "visibleAt", "collectionId", metadata) VALUES
@@ -144,6 +144,25 @@ describe('writeReschedule', () => {
       themeElements: ['glass dome'],
       dailyPlan: { setKey: 'cute' },
     });
+    // No generated cover to restart: the cover job adopts such rows itself.
+    expect(after.metadata).not.toHaveProperty('coverGen');
+  });
+
+  it('restarts a generated cover so it follows the new theme', async () => {
+    await db.query(
+      `INSERT INTO "Challenge" (id, source, status, "startsAt", "visibleAt", "collectionId", "coverImageId", metadata)
+       VALUES (11, 'System', 'Scheduled', now() + interval '8 days', now() + interval '5 days', 110, 501,
+               '{"coverGen": {"status": "done", "fallbackImageId": 500, "expectedCoverId": 501, "workflowId": "wf-old"}}')`
+    );
+    const [row] = await eligibleRows({ ids: [11] }, false);
+
+    expect(await write(11, hashOf(preImage(row)))).toBe('updated');
+
+    const { metadata } = await fetchRow(11);
+    expect(metadata).toMatchObject({
+      coverGen: { status: 'pending', fallbackImageId: 500, expectedCoverId: 501 },
+    });
+    expect((metadata as { coverGen: object }).coverGen).not.toHaveProperty('workflowId');
   });
 
   it('refuses a row that changed since the dry run', async () => {

@@ -87,6 +87,19 @@ export type RescheduleWrite = {
   dailyPlan: Record<string, unknown> | null;
 };
 
+/**
+ * A new theme restarts a generated cover (challenge-cover-gen.ts) so it follows the theme. Only a
+ * row that already has one: the cover job adopts the rest itself.
+ */
+const coverGenRestartSql = Prisma.sql`(CASE WHEN jsonb_typeof(c.metadata->'coverGen') = 'object'
+  THEN jsonb_build_object('coverGen', jsonb_build_object(
+    'status', 'pending',
+    'fallbackImageId', c.metadata->'coverGen'->'fallbackImageId',
+    'expectedCoverId', c."coverImageId",
+    'movedAt', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+  ))
+  ELSE '{}'::jsonb END)`;
+
 export async function writeReschedule(write: RescheduleWrite) {
   // primary: the hash must be compared with the row as it is now; a lagging replica would let an
   // edit made since the dry run be overwritten.
@@ -112,7 +125,7 @@ export async function writeReschedule(write: RescheduleWrite) {
         metadata = ((CASE WHEN jsonb_typeof(c.metadata) = 'object' THEN c.metadata ELSE '{}'::jsonb END)
                     - ${write.dailyPlan ? '' : 'dailyPlan'}) || ${JSON.stringify(
     metadataPatch
-  )}::jsonb
+  )}::jsonb || ${article ? coverGenRestartSql : Prisma.sql`'{}'::jsonb`}
     WHERE c.id = ${row.id} AND ${guardSql(write.rubricOnly)}
   `;
   return updated === 1 ? 'updated' : 'guard refused the write';

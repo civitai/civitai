@@ -3076,6 +3076,14 @@ export const REDIS_SYS_KEYS = {
 // `RedisKeyStringsCache` / `RedisKeyTemplateCache` are derived from these literals and are
 // unchanged by the prefixing.
 const REDIS_KEYS_UNPREFIXED = {
+  // The daily challenge cover job's brakes (challenge-cover-gen.ts): a per-day submission count,
+  // an hourly failure count, the breaker's pause and its alert throttle. All expire.
+  DAILY_CHALLENGE_COVER: {
+    SUBMISSIONS: 'daily-challenge-cover:submissions',
+    FAILURES: 'daily-challenge-cover:failures',
+    BREAKER: 'daily-challenge-cover:breaker',
+    ALERT: 'daily-challenge-cover:alert',
+  },
   POST_INTENT: {
     RATE_LIMIT: 'post-intent:rate-limit',
   },

@@ -127,6 +127,35 @@ const challengeCompletionSummarySchema = z.object({
 });
 export type ChallengeCompletionSummary = z.infer<typeof challengeCompletionSummarySchema>;
 
+export const COVER_GEN_STATUSES = [
+  'pending',
+  'submitting',
+  'generating',
+  'staging',
+  'scanning',
+  'done',
+  'fallback',
+  'rolledBack',
+] as const;
+export type CoverGenStatus = (typeof COVER_GEN_STATUSES)[number];
+
+export const coverGenSchema = z.object({
+  status: z.enum(COVER_GEN_STATUSES),
+  // The cover the challenge was created with, restored on rollback.
+  fallbackImageId: z.number(),
+  // The cover a swap may replace: the swap refuses when the challenge's cover is anything else.
+  expectedCoverId: z.number(),
+  model: z.string().optional(),
+  prompt: z.string().optional(),
+  workflowId: z.string().optional(),
+  candidateIds: z.array(z.number()).optional(),
+  // ISO time of the last status move; the stuck and scan timeouts count from it.
+  movedAt: z.string().optional(),
+  scanRequeued: z.boolean().optional(),
+  reason: z.string().optional(),
+});
+export type CoverGen = z.infer<typeof coverGenSchema>;
+
 // Zod schema for Challenge.metadata (Json? column)
 //
 // Every key the column can hold must be declared here. `parseChallengeMetadata` uses this schema's
@@ -189,6 +218,9 @@ export const challengeMetadataSchema = z.object({
     .object({ attempts: z.number(), lastAttemptAt: z.string() })
     .optional()
     .catch(undefined),
+  // A system daily's generated cover (challenge-cover-gen.ts), moved only by guarded jsonb_set in
+  // that file. `.catch` so a malformed value drops this key instead of failing the whole parse.
+  coverGen: coverGenSchema.optional().catch(undefined),
   // Written once by the admin/temp challenge migration endpoint. No reader today, so losing it is
   // cosmetic — declared because the rule above is only worth anything if it is applied uniformly.
   migratedAt: z.string().optional(),
