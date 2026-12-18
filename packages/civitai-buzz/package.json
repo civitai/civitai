@@ -15,6 +15,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@civitai/auth": "workspace:*",
     "@civitai/shared": "workspace:*",
     "zod": "^4.0.17"
   }

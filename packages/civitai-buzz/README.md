@@ -58,3 +58,4 @@ provided.
 | Var             | Required  | Notes                                         |
 | --------------- | --------- | --------------------------------------------- |
 | `BUZZ_ENDPOINT` | prod only | base URL of the buzz service; optional in dev |
+| `BUZZ_CLIENT_ID`, `BUZZ_CLIENT_SECRET`, `BUZZ_RESOURCE` | no | the app's auth-hub service client and the buzz service's resource at the hub. Set together, every request carries the client's token (see docs/auth/service-clients.md); the hub address comes from `@civitai/auth`'s env |

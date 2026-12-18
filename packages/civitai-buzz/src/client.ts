@@ -2,6 +2,11 @@
 // (fetch + retry + status→error) and typed per-endpoint methods. Account-aware methods take
 // the app's *friendly* account types and map to the buzz API internally (see ./account-types).
 // Domain concerns (balance pre-checks, entity lookups, DB co-writes) stay in the consuming app.
+import {
+  createServiceTokenSource,
+  serviceTokenFetch,
+  type ServiceTokenSource,
+} from '@civitai/auth/service-token';
 import { loadBuzzEnv, type BuzzConfig } from './env';
 import { toApiType, toApiTransaction, type BuzzAccountType } from './account-types';
 import type {
@@ -343,6 +348,15 @@ export function createBuzzClient(options: CreateBuzzClientOptions = {}) {
     return value;
   }
 
+  let tokenSource: ServiceTokenSource | null | undefined;
+  const authorizedFetch = serviceTokenFetch(() => {
+    if (tokenSource === undefined) {
+      const serviceClient = envOverrides.serviceClient ?? loadBuzzEnv().serviceClient;
+      tokenSource = serviceClient ? createServiceTokenSource(serviceClient) : null;
+    }
+    return tokenSource;
+  });
+
   /** Low-level request. Returns parsed JSON; on a non-2xx status throws (mapped via
    *  `mapError` when provided, else `BuzzApiError`). With `opts.allow404`, a 404 resolves to
    *  `null` instead of throwing. Defaults follow the method: a GET/HEAD is a read (read bound,
@@ -371,7 +385,7 @@ export function createBuzzClient(options: CreateBuzzClientOptions = {}) {
         async () => {
           const url = `${endpoint()}${urlPart}`;
           // A fresh signal per attempt: the bound is per request, not shared across retries.
-          const response = await fetch(url, {
+          const response = await authorizedFetch(url, {
             ...init,
             ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
           });
