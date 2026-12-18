@@ -15,7 +15,7 @@
   import ResolutionReasonFields from '$lib/components/ResolutionReasonFields.svelte';
   import DecisionUnavailable from '$lib/components/triage/DecisionUnavailable.svelte';
   import { reasonRefusal } from '$lib/reason-refusal';
-  import { overturnBlocker, upholdBlocker } from './ruling-blockers';
+  import { overturnBlocker, refundChoiceBlocker, upholdBlocker } from './ruling-blockers';
   import { levelLabel, ratingChanges } from './rating-change';
   import {
     draftReplaceWarning,
@@ -25,10 +25,17 @@
   } from './overturn-progress';
   import { resolutionReasonLabel, resolutionReasonsFor } from '@civitai/shared/resolution-reasons';
   import RatedBy from '$lib/components/RatedBy.svelte';
+  import RefundChoiceFields from '$lib/components/RefundChoiceFields.svelte';
   import { FormState } from '$lib/form-state.svelte';
   import { denied } from '$lib/permissions';
   import { num, relativeTime } from '$lib/format';
   import type { GenerationDisputeRow } from '$lib/server/generation-disputes.service';
+  import {
+    formatRefundAmounts,
+    refundAmounts,
+    refundLeft,
+    type RefundChoice,
+  } from '$lib/refund-amounts';
   import type { RefundState } from '$lib/workflow-refund';
   import type { BlobView } from '$lib/server/manager-blobs';
 
@@ -37,6 +44,7 @@
     workflow,
     refund,
     originals,
+    outputCount = 0,
     overturnFailure = null,
     draftAuthor = null,
   }: {
@@ -46,10 +54,17 @@
     refund: RefundState | null;
     /** Each output's blob record, by blob id; null when the request could not be read. */
     originals: Record<string, BlobView> | null;
+    /** The request's outputs with a blob, for the released outputs' share of the refund. */
+    outputCount?: number;
     /** The last failed attempt of the overturn in progress, since its claim. */
     overturnFailure?: { error: string; at: Date | string } | null;
     /** Who last saved the overturn draft, and when: shown, and asked about before replacing it. */
-    draftAuthor?: { moderatorId: number; by: string; at: Date | string } | null;
+    draftAuthor?: {
+      moderatorId: number;
+      by: string;
+      at: Date | string;
+      refund: { choice: RefundChoice; amount?: number; noRefundReason?: string | null } | null;
+    } | null;
   } = $props();
 
   // What a claim saved, or a released claim kept: the form starts from it (the page keys this
@@ -67,6 +82,7 @@
           claimerId: dispute.resolvingById,
           originals,
           refund,
+          refundChoice: draftAuthor?.refund?.choice ?? 'whole',
         })
       : null
   );
@@ -121,6 +137,48 @@
           : `Refunds ${owed} Buzz, each to its own account.`
   );
 
+  // The refund: everything left by default; the released outputs' share, a set amount, or none.
+  // From the draft or claim, when there is one: a resume starts from the same refund choice.
+  const draftRefund = untrack(() => draftAuthor?.refund ?? null);
+  let refundChoice = $state<RefundChoice>(draftRefund?.choice ?? 'whole');
+  let refundAmount = $state<number | null>(draftRefund?.amount ?? null);
+  let noRefundReason = $state(draftRefund?.noRefundReason ?? '');
+  const refundAccounts = $derived(
+    refund?.kind === 'ready' && !refund.blocked && !refund.refunded ? refund.accounts : null
+  );
+  const leftTotal = $derived(
+    refundAccounts ? Object.values(refundLeft(refundAccounts)).reduce((t, n) => t + n, 0) : 0
+  );
+  const released = $derived(
+    dispute.outputs.filter((o) => picks[o.id] && !staysHidden(picks[o.id])).length
+  );
+  const chosenAmounts = $derived(
+    !refundAccounts || refundChoice === 'none'
+      ? {}
+      : refundAmounts(
+          refundAccounts,
+          refundChoice === 'share'
+            ? { kind: 'share', released, outputs: outputCount }
+            : refundChoice === 'custom'
+              ? { kind: 'custom', amount: refundAmount ?? 0 }
+              : { kind: 'whole' }
+        )
+  );
+  const refundSummary = $derived(
+    !refundAccounts
+      ? refundLine
+      : refundChoice === 'none'
+        ? 'No refund.'
+        : `Refunds ${formatRefundAmounts(chosenAmounts)} Buzz, each to its own account${
+            refundChoice === 'share' ? ` (${released} of ${outputCount} outputs released)` : ''
+          }.`
+  );
+  const refundBlocked = $derived(
+    refundAccounts
+      ? refundChoiceBlocker({ choice: refundChoice, amount: refundAmount, left: leftTotal, noRefundReason })
+      : null
+  );
+
   let overturnReason = $state(draft.reason);
   let overturnNote = $state(draft.note);
   let overturnMessage = $state(draft.message);
@@ -134,7 +192,8 @@
   let upholdRefused = $state(false);
 
   const overturnBlocked = $derived(
-    overturnBlocker({ permitted: canOverturn, allPicked, reason: overturnReason, note: overturnNote })
+    overturnBlocker({ permitted: canOverturn, allPicked, reason: overturnReason, note: overturnNote }) ??
+      (canOverturn ? refundBlocked : null)
   );
   const upholdBlocked = $derived(
     upholdBlocker({ permitted: canResolve, reason: upholdReason, note: upholdNote })
@@ -171,7 +230,7 @@
         !confirm(
           `Overturn dispute #${dispute.id}?\n\n${changes}\n\n${dispute.outputs.length - hidden} output(s) released${
             hidden ? `, ${hidden} stay hidden under the request's Buzz type` : ''
-          }. ${refundLine} The user is told.`
+          }. ${refundSummary} The user is told.`
         )
       )
         cancel();
@@ -364,7 +423,21 @@
           </li>
         {/each}
       </ul>
-      <p class="m-0 text-xs text-dark-1">{refundLine}</p>
+      {#if refundAccounts}
+        <div class="space-y-1.5 text-xs" data-refund-choice>
+          <p class="m-0 font-semibold text-dark-1">REFUND</p>
+          <RefundChoiceFields
+            choices={['whole', 'share', 'custom', 'none']}
+            left={leftTotal}
+            bind:choice={refundChoice}
+            bind:amount={refundAmount}
+            bind:noRefundReason
+          />
+          <p class="m-0 text-dark-1" data-refund-summary>{refundSummary}</p>
+        </div>
+      {:else}
+        <p class="m-0 text-xs text-dark-1">{refundLine}</p>
+      {/if}
       <ResolutionReasonFields
         subject="generationDispute"
         verdict="Overturned"

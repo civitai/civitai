@@ -3,7 +3,13 @@ import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { appFileUrl, compileForSsr, type SsrComponent } from '../../../../../test/svelte-ssr';
 import { reasonRefusal } from '$lib/reason-refusal';
-import { overturnBlocker, revokeBlocker, upholdBlocker } from '../ruling-blockers';
+import {
+  overturnBlocker,
+  refundChoiceBlocker,
+  revokeBlocker,
+  upholdBlocker,
+} from '../ruling-blockers';
+import { formatRefundAmounts, refundAmounts } from '$lib/refund-amounts';
 import { ratingChanges } from '../rating-change';
 import { draftReplaceWarning, overturnDraft, overturnProgress } from '../overturn-progress';
 
@@ -26,6 +32,7 @@ const STUBS = {
   ),
   Item: `<script>let { children, value, class: cls, ...rest } = $props();</script><div data-value={value} {...rest}>{@render children?.()}</div>`,
   RatedBy: `<script>let { ratedBy } = $props();</script>Rated by {ratedBy.username ?? ratedBy.id}`,
+  Choice: `<script>let { choice = $bindable('whole'), amount = $bindable(null), noRefundReason = $bindable(''), choices } = $props();</script><input type="hidden" name="refundChoice" value={choice} /><div data-choices={choices.join(',')}></div>`,
   SelectRoot: `<script>let { children, value = $bindable('') } = $props();</script>{@render children?.()}`,
   SelectTrigger: `<script>let { children, ...rest } = $props();</script><button {...rest}>{@render children?.()}</button>`,
   SelectNone: `<script>let { children } = $props();</script>`,
@@ -85,7 +92,9 @@ beforeAll(async () => {
       [/import RatedBy from '[^']+';/, "import RatedBy from './RatedBy.js';"],
       [/import type \{ BlobView \} from '[^']+';/, ''],
       [/import type \{[^}]*\} from '\$lib\/server\/generation-disputes\.service';/, ''],
+      [/from '\$lib\/refund-amounts';/, `from '${appFileUrl('src/lib/refund-amounts.ts')}';`],
       [/import type \{[^}]*\} from '\$lib\/workflow-refund';/, ''],
+      [/import RefundChoiceFields from '[^']+';/, "import RefundChoiceFields from './Choice.js';"],
     ],
   });
   user = await compileForSsr({
@@ -462,6 +471,14 @@ describe('an overturn in progress', () => {
     ).toBe('done');
     expect(of({ originals: null }).rerated).toBe('unknown');
     expect(of({ refund: { kind: 'unknown', error: 'x' } }).refund.state).toBe('unknown');
+    // A share or a set amount is done once anything is back; no refund is skipped.
+    const partly = {
+      ...ready(false),
+      accounts: [{ accountType: 'green', charged: 60, refunded: 15, refundedAt: null }],
+    };
+    expect(of({ refund: partly, refundChoice: 'share' }).refund.state).toBe('done');
+    expect(of({ refund: partly, refundChoice: 'whole' }).refund.state).toBe('todo');
+    expect(of({ refund: partly, refundChoice: 'none' }).refund.state).toBe('skipped');
     expect(of({ refund: { ...ready(false), blocked: 'Paid from a fund.' } }).refund).toEqual({
       state: 'skipped',
       note: 'Paid from a fund.',
@@ -501,5 +518,73 @@ describe('an overturn in progress', () => {
         overturnReasons: ['generation-misrated'],
       }).reason
     ).toBe('');
+  });
+});
+
+describe('the refund choice', () => {
+  const accounts = [
+    { accountType: 'blue', charged: 300, refunded: 0, refundedAt: null },
+    { accountType: 'yellow', charged: 50, refunded: 0, refundedAt: null },
+  ];
+
+  it('sizes each choice per account, rounded down, never past what is left', () => {
+    expect(refundAmounts(accounts, { kind: 'whole' })).toEqual({ blue: 300, yellow: 50 });
+    // 1 of 4 outputs released: a quarter of each charge, rounded down.
+    expect(refundAmounts(accounts, { kind: 'share', released: 1, outputs: 4 })).toEqual({
+      blue: 75,
+      yellow: 12,
+    });
+    // 70 of the 350 left, split by what is left in each, the parts adding up to 70.
+    expect(refundAmounts(accounts, { kind: 'custom', amount: 70 })).toEqual({
+      blue: 60,
+      yellow: 10,
+    });
+    expect(refundAmounts(accounts, { kind: 'custom', amount: 1 })).toEqual({ blue: 1 });
+    // An odd Buzz between two equal accounts is not lost to rounding.
+    const even = [accounts[0], { ...accounts[1], charged: 300 }];
+    expect(refundAmounts(even, { kind: 'custom', amount: 51 })).toEqual({ blue: 26, yellow: 25 });
+    expect(refundAmounts(accounts, { kind: 'custom', amount: 349 })).toEqual({
+      blue: 299,
+      yellow: 50,
+    });
+    // Blue mostly back already: what is left decides the split, never more than that.
+    const partlyBack = [{ ...accounts[0], refunded: 280 }, accounts[1]];
+    expect(refundAmounts(partlyBack, { kind: 'custom', amount: 35 })).toEqual({
+      blue: 10,
+      yellow: 25,
+    });
+    expect(refundAmounts(partlyBack, { kind: 'custom', amount: 350 })).toEqual({
+      blue: 20,
+      yellow: 50,
+    });
+    expect(formatRefundAmounts({ blue: 1500, yellow: 10 })).toBe('1,500 blue, 10 yellow');
+    expect(formatRefundAmounts({})).toBe('nothing');
+  });
+
+  it('holds Overturn back until a set amount fits, or no refund has its reason', () => {
+    const base = { amount: null, left: 350, noRefundReason: '' };
+    expect(refundChoiceBlocker({ ...base, choice: 'whole' })).toBeNull();
+    expect(refundChoiceBlocker({ ...base, choice: 'custom' })).toMatch(/whole number/);
+    expect(refundChoiceBlocker({ ...base, choice: 'custom', amount: 351 })).toMatch(/Only 350/);
+    expect(refundChoiceBlocker({ ...base, choice: 'custom', amount: 350 })).toBeNull();
+    expect(refundChoiceBlocker({ ...base, choice: 'none' })).toMatch(/refunds nothing/);
+    expect(refundChoiceBlocker({ ...base, choice: 'none', noRefundReason: 'promo' })).toBeNull();
+  });
+
+  it('offers the choice on the overturn, defaulting to the whole request', () => {
+    (globalThis as { __page?: unknown }).__page = { data: { grants: GRANTS } };
+    const root = show(
+      decision.render({
+        dispute: dispute(),
+        workflow: { allowMatureContent: false, nsfwCap: null },
+        refund: { kind: 'ready', accounts, refunded: false, blocked: null },
+        originals: null,
+        outputCount: 4,
+      })
+    );
+    expect(root.querySelector<HTMLInputElement>('input[name="refundChoice"]')?.value).toBe('whole');
+    expect(root.querySelector('[data-refund-summary]')?.textContent).toBe(
+      'Refunds 300 blue, 50 yellow Buzz, each to its own account.'
+    );
   });
 });

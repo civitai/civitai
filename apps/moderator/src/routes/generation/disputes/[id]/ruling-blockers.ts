@@ -28,3 +28,20 @@ export const upholdBlocker = (o: { permitted: boolean; reason: string; note: str
 
 export const revokeBlocker = (o: { permitted: boolean; reason: string }) =>
   o.permitted && !o.reason.trim() ? 'Write a reason to revoke.' : null;
+
+/** Why the chosen refund cannot be sent yet: a set amount must be a whole number up to what is left;
+ *  no refund needs its reason. */
+export function refundChoiceBlocker(o: {
+  choice: 'whole' | 'share' | 'custom' | 'none';
+  amount: number | null;
+  left: number;
+  noRefundReason: string;
+}): string | null {
+  if (o.choice === 'custom' && !(o.amount && Number.isInteger(o.amount) && o.amount > 0))
+    return 'Enter a whole number of Buzz to refund.';
+  if (o.choice === 'custom' && o.amount! > o.left)
+    return `Only ${o.left.toLocaleString('en-US')} Buzz is left to refund.`;
+  if (o.choice === 'none' && !o.noRefundReason.trim())
+    return 'Say why this overturn refunds nothing.';
+  return null;
+}

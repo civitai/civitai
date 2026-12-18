@@ -1032,6 +1032,20 @@ describe("refunding a request's Buzz", () => {
       if (hub) return hub;
       const u = new URL(String(url));
       if (u.origin === 'https://buzz.example') {
+        // A credit: one row per external id, as the real ledger keeps.
+        if (u.pathname === '/transaction' && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body));
+          const status = refuse.get(String(body.externalTransactionId).split(':')[2]);
+          if (status) return new Response('no', { status });
+          if (ledger.has(body.externalTransactionId))
+            return new Response('exists', { status: 409 });
+          ledger.set(body.externalTransactionId, {
+            date: '2026-12-15T12:00:00Z',
+            amount: body.amount,
+            details: body.details,
+          });
+          return Response.json({ transactionId: `t-${body.externalTransactionId}` });
+        }
         const posted = /^\/transactions\/([^/]+)\/refund$/.exec(u.pathname)?.[1];
         if (posted && init?.method === 'POST') {
           const status = refuse.get(posted);
@@ -1060,10 +1074,17 @@ describe("refunding a request's Buzz", () => {
   const refund = (
     reason = 'Charged for outputs it never got',
     grants: Record<string, boolean> = { 'user.generations.view': true, 'generation.refund': true },
-    actor = ACTOR
+    actor = ACTOR,
+    amount?: number,
+    key: string = crypto.randomUUID()
   ) => {
     const body = new FormData();
     body.set('reason', reason);
+    body.set('refundKey', key);
+    if (amount !== undefined) {
+      body.set('refundChoice', 'custom');
+      body.set('refundAmount', String(amount));
+    }
     return actions.refund({
       params: { workflowId: ID },
       locals: { user: { id: actor }, grants },
@@ -1098,8 +1119,13 @@ describe("refunding a request's Buzz", () => {
     expect(await refund()).toMatchObject({ done: 'refund', refunded: { blue: 300, yellow: 50 } });
     expect(refundPosts()).toEqual([
       {
-        path: `/transactions/${BLUE}/refund`,
-        body: {
+        path: '/transaction',
+        body: expect.objectContaining({
+          externalTransactionId: `generation-refund:${ID}:blue:1`,
+          fromAccountId: 0,
+          toAccountId: 990004821,
+          amount: 300,
+          type: 7,
           description: 'Refund: generation (moderator)',
           details: {
             workflowId: ID,
@@ -1107,10 +1133,18 @@ describe("refunding a request's Buzz", () => {
             moderatorId: ACTOR,
             reason: 'Charged for outputs it never got',
             refundAttemptId: expect.any(String),
+            refundChoice: 'whole',
+            refundRequest: { kind: 'whole' },
+            idempotencyKey: expect.stringMatching(/^submission:/),
           },
-        },
+        }),
       },
-      expect.objectContaining({ path: `/transactions/${YELLOW}/refund` }),
+      expect.objectContaining({
+        body: expect.objectContaining({
+          externalTransactionId: `generation-refund:${ID}:yellow:1`,
+          amount: 50,
+        }),
+      }),
     ]);
     expect(await logged()).toEqual([
       {
@@ -1120,6 +1154,7 @@ describe("refunding a request's Buzz", () => {
           workflowId: ID,
           refunded: { blue: 300, yellow: 50 },
           reason: 'Charged for outputs it never got',
+          choice: 'whole',
         },
       },
     ]);
@@ -1130,6 +1165,92 @@ describe("refunding a request's Buzz", () => {
     expect(await logged()).toHaveLength(1);
   });
 
+  it('refunds a set amount split by each charge, then only what is left, never past the charge', async () => {
+    WORKFLOW_REFUND.ready = true;
+    // 70 of 350 charged: 300 blue and 50 yellow, so 60 blue and 10 yellow.
+    expect(await refund(undefined, undefined, undefined, 70)).toMatchObject({
+      done: 'refund',
+      refunded: { blue: 60, yellow: 10 },
+    });
+    // More than is left is refused, not cut down.
+    expect(await refund(undefined, undefined, undefined, 281)).toMatchObject({
+      status: 400,
+      data: { error: expect.stringMatching(/Only 280 Buzz is left/) },
+    });
+    // The whole refund now gives back the rest, under the next credit of each account.
+    expect(await refund()).toMatchObject({ done: 'refund', refunded: { blue: 240, yellow: 40 } });
+    expect(refundPosts().map((p) => p.body.externalTransactionId)).toEqual([
+      `generation-refund:${ID}:blue:1`,
+      `generation-refund:${ID}:yellow:1`,
+      `generation-refund:${ID}:blue:2`,
+      `generation-refund:${ID}:yellow:2`,
+    ]);
+    expect(await refund(undefined, undefined, undefined, 1)).toMatchObject({ status: 400 });
+    expect(await refund()).toMatchObject({ alreadyRefunded: true, refunded: {} });
+  });
+
+  it('pays one submit once, even when its answer and its read-back were both lost', async () => {
+    WORKFLOW_REFUND.ready = true;
+    workflow = legs([{ type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE }]);
+    const answer = fetchMock.getMockImplementation()!;
+    let readBackDown = true;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const u = new URL(String(url));
+      if (readBackDown && u.pathname.startsWith('/transactions/generation-refund') && !init?.method)
+        return ledger.size ? new Response('down', { status: 503 }) : answer(url, init);
+      return answer(url, init);
+    });
+    const key = crypto.randomUUID();
+    expect(await refund(undefined, undefined, undefined, 100, key)).toMatchObject({
+      status: 502,
+      data: {
+        error: expect.stringMatching(/could not confirm it\. Try again: it is not paid twice/),
+      },
+    });
+    readBackDown = false;
+    // The same submit again: the credit it already made is found, nothing more is sent.
+    expect(await refund(undefined, undefined, undefined, 100, key)).toMatchObject({
+      done: 'refund',
+      alreadyRefunded: true,
+    });
+    expect(refundPosts()).toHaveLength(1);
+    // A new decision is a new submit, and may refund again within what is left.
+    expect(await refund(undefined, undefined, undefined, 100)).toMatchObject({
+      refunded: { blue: 100 },
+    });
+  });
+
+  it('refuses to finish a submit with a different amount than it started with', async () => {
+    WORKFLOW_REFUND.ready = true;
+    refuse.set('yellow', 500);
+    const key = crypto.randomUUID();
+    expect(await refund(undefined, undefined, undefined, 70, key)).toMatchObject({ status: 502 });
+    refuse.clear();
+    expect(await refund(undefined, undefined, undefined, 80, key)).toMatchObject({
+      status: 409,
+      data: { error: expect.stringMatching(/already started as a set amount of 70 Buzz/) },
+    });
+    // The same amount finishes it: yellow's 10, nothing more for blue.
+    expect(await refund(undefined, undefined, undefined, 70, key)).toMatchObject({
+      refunded: { yellow: 10 },
+    });
+  });
+
+  it('splits a set amount by what is left in each account, to the Buzz', async () => {
+    WORKFLOW_REFUND.ready = true;
+    // Blue fully back already; all 50 of a set amount of 50 go to yellow, not a share of it.
+    ledger.set(`refund-${BLUE}`, { date: '2026-12-14T09:00:00Z', amount: 300 });
+    expect(await refund(undefined, undefined, undefined, 50)).toMatchObject({
+      refunded: { yellow: 50 },
+    });
+  });
+
+  it('counts a reversal made before refunds were credits, and refunds only the rest', async () => {
+    WORKFLOW_REFUND.ready = true;
+    ledger.set(`refund-${BLUE}`, { date: '2026-12-14T09:00:00Z', amount: 300 });
+    expect(await refund()).toMatchObject({ done: 'refund', refunded: { yellow: 50 } });
+    expect(refundPosts()).toHaveLength(1);
+  });
   it('refuses while off, without the permission, or without a reason, and moves no Buzz', async () => {
     expect(await refund()).toMatchObject({ status: 409 });
     WORKFLOW_REFUND.ready = true;
@@ -1151,54 +1272,40 @@ describe("refunding a request's Buzz", () => {
     expect(refundPosts()).toEqual([]);
   });
 
-  it('counts and logs nothing that another refund made first, between its read and its write', async () => {
+  it('refunds nothing and logs nothing when another refund takes the same credit first', async () => {
     WORKFLOW_REFUND.ready = true;
     workflow = legs([{ type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE }]);
-    // The plan's read sees no refund; the next read (just before the refund) sees another's.
-    const answer = fetchMock.getMockImplementation()!;
-    let reads = 0;
-    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (String(url) === `https://buzz.example/transactions/refund-${BLUE}` && !init?.method)
-        if (reads++ === 1)
-          ledger.set(`refund-${BLUE}`, { date: '2026-12-15T12:00:00Z', amount: 300 });
-      return answer(url, init);
-    });
-    expect(await refund()).toMatchObject({ done: 'refund', alreadyRefunded: true, refunded: {} });
-    expect(refundPosts()).toEqual([]);
-    expect(await logged()).toEqual([]);
-  });
-
-  it('takes a conflict for a refund already on the ledger as done, and counts none of it', async () => {
-    WORKFLOW_REFUND.ready = true;
-    workflow = legs([{ type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE }]);
+    // Both read no credit; the other's lands first under the same id, so this one is refused.
     const answer = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (init?.method === 'POST' && String(url).includes(BLUE)) {
-        ledger.set(`refund-${BLUE}`, { date: '2026-12-15T12:00:00Z', amount: 300 });
-        return new Response('conflict', { status: 409 });
-      }
-      return answer(url, init);
-    });
-    expect(await refund()).toMatchObject({ done: 'refund', alreadyRefunded: true, refunded: {} });
-    expect(await logged()).toEqual([]);
-  });
-
-  it("counts nothing when Buzz answers a repeat refund 200 with another call's refund", async () => {
-    WORKFLOW_REFUND.ready = true;
-    workflow = legs([{ type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE }]);
-    // Two moderators at once: both read no refund; the other's POST lands first.
-    const answer = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (init?.method === 'POST' && String(url).includes(BLUE))
-        ledger.set(`refund-${BLUE}`, {
+      if (init?.method === 'POST' && new URL(String(url)).pathname === '/transaction')
+        ledger.set(`generation-refund:${ID}:blue:1`, {
           date: '2026-12-15T12:00:00Z',
           amount: 300,
           details: { refundAttemptId: 'the-other-call' },
         });
       return answer(url, init);
     });
-    expect(await refund()).toMatchObject({ done: 'refund', alreadyRefunded: true, refunded: {} });
+    expect(await refund()).toMatchObject({
+      status: 409,
+      data: { error: expect.stringMatching(/same moment/), refunded: {} },
+    });
     expect(await logged()).toEqual([]);
+  });
+
+  it('counts a credit that landed although its answer was lost, by its own attempt id', async () => {
+    WORKFLOW_REFUND.ready = true;
+    workflow = legs([{ type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE }]);
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && new URL(String(url)).pathname === '/transaction') {
+        await answer(url, init);
+        return new Response('lost', { status: 504 });
+      }
+      return answer(url, init);
+    });
+    expect(await refund()).toMatchObject({ done: 'refund', refunded: { blue: 300 } });
+    expect(await logged()).toMatchObject([{ details: { refunded: { blue: 300 } } }]);
   });
 
   it('shows a request it cannot refund as blocked, never as refunded', async () => {
@@ -1233,7 +1340,7 @@ describe("refunding a request's Buzz", () => {
 
   it('logs only what landed when one account fails, and says which failed', async () => {
     WORKFLOW_REFUND.ready = true;
-    refuse.set(YELLOW, 500);
+    refuse.set('yellow', 500);
     expect(await refund()).toMatchObject({ status: 502, data: { refunded: { blue: 300 } } });
     expect(await logged()).toMatchObject([{ details: { refunded: { blue: 300 } } }]);
   });

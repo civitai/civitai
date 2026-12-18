@@ -156,6 +156,17 @@ beforeEach(async () => {
       return Response.json({});
     }
     if (u.origin === 'https://buzz.example') {
+      // A credit: one row per external id, as the real ledger keeps.
+      if (u.pathname === '/transaction' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        if (ledger.has(body.externalTransactionId)) return new Response('exists', { status: 409 });
+        ledger.set(body.externalTransactionId, {
+          date: '2026-12-16T12:00:00Z',
+          amount: body.amount,
+          details: body.details,
+        });
+        return Response.json({ transactionId: `t-${body.externalTransactionId}` });
+      }
       const posted = /^\/transactions\/([^/]+)\/refund$/.exec(u.pathname)?.[1];
       if (posted && init?.method === 'POST') {
         if (!ledger.has(`refund-${posted}`))
@@ -502,6 +513,147 @@ describe('overturning a generation dispute', () => {
     expect(history[0].by).toBe('mod');
     expect(history.at(-1)?.by).toBe('owner');
     expect(history.find((e) => e.text.startsWith('Overturn attempt failed'))?.tone).toBe('error');
+  });
+
+  it("refunds the released outputs' share, once, even across a resume", async () => {
+    // a.png to PG-13 is released; b.png to R stays hidden (this request allows no mature results):
+    // 1 of its 2 outputs, so half of the 300 blue.
+    const answer = fetchMock.getMockImplementation()!;
+    // The credit lands, then the ledger cannot be read back: left claimed, to resume.
+    let readBackDown = false;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const u = new URL(String(url));
+      if (readBackDown && u.pathname.startsWith('/transactions/generation-refund') && !init?.method)
+        return new Response('down', { status: 503 });
+      const res = await answer(url, init);
+      if (init?.method === 'POST' && u.pathname === '/transaction') readBackDown = true;
+      return res;
+    });
+    const shareFields = {
+      resolvedReason: 'generation-misrated',
+      message: 'It is a dig site.',
+      refundChoice: 'share',
+    };
+    expect(await overturnWith(shareFields)).toMatchObject({ status: 502 });
+    readBackDown = false;
+    fetchMock.mockImplementation(answer);
+    expect(await overturnWith(shareFields)).toMatchObject({ done: 'Overturned' });
+    expect(refunds()).toHaveLength(1);
+    expect(JSON.parse(String(refunds()[0][1]?.body))).toMatchObject({
+      amount: 150,
+      details: { disputeId: 1, refundChoice: 'share' },
+    });
+    expect((await row()).refunded).toEqual({ blue: 150 });
+  });
+
+  it('refunds a set amount, or nothing with a reason that stays in the history', async () => {
+    expect(
+      await overturnWith({ resolvedReason: 'generation-misrated', refundChoice: 'none' })
+    ).toMatchObject({ status: 400 });
+    expect(
+      await overturnWith({
+        resolvedReason: 'generation-misrated',
+        refundChoice: 'none',
+        noRefundReason: 'Generated with a free promotion',
+      })
+    ).toMatchObject({ done: 'Overturned' });
+    expect(refunds()).toEqual([]);
+    expect((await row()).refunded).toEqual({});
+    const history = await getDisputeHistory((await getGenerationDispute(1))!);
+    expect(history.map((e) => e.text)).toContain(
+      'Overturned (Rated too high), no refund: Generated with a free promotion'
+    );
+  });
+
+  it('on a resume, refunds only the accounts an earlier attempt did not pay', async () => {
+    legs = [
+      { type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE },
+      {
+        type: 'Debit',
+        amount: 50,
+        accountType: 'Yellow',
+        id: '0193a27b-e800-7000-8000-000000000022',
+      },
+    ];
+    const answer = fetchMock.getMockImplementation()!;
+    let yellowDown = true;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (yellowDown && init?.method === 'POST' && String(init.body).includes(':yellow:'))
+        return new Response('down', { status: 503 });
+      return answer(url, init);
+    });
+    expect(await overturn()).toMatchObject({ status: 502 });
+    yellowDown = false;
+    expect(await overturn()).toMatchObject({ done: 'Overturned' });
+    expect((await row()).refunded).toEqual({ blue: 300, yellow: 50 });
+    // Blue once, yellow once (its first try was refused before landing).
+    const landed = refunds().filter(([, init]) => !String(init?.body).includes('"down"'));
+    expect(
+      new Set(landed.map(([, init]) => JSON.parse(String(init?.body)).externalTransactionId))
+    ).toEqual(new Set([`generation-refund:${ID}:blue:1`, `generation-refund:${ID}:yellow:1`]));
+  });
+
+  it('resumes a set amount on the parts it first planned, never more in total', async () => {
+    legs = [
+      { type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE },
+      {
+        type: 'Debit',
+        amount: 50,
+        accountType: 'Yellow',
+        id: '0193a27b-e800-7000-8000-000000000022',
+      },
+    ];
+    const answer = fetchMock.getMockImplementation()!;
+    let yellowDown = true;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (yellowDown && init?.method === 'POST' && String(init.body).includes(':yellow:'))
+        return new Response('down', { status: 503 });
+      return answer(url, init);
+    });
+    const fields = {
+      resolvedReason: 'generation-misrated',
+      refundChoice: 'custom',
+      refundAmount: '70',
+    };
+    expect(await overturnWith(fields)).toMatchObject({ status: 502 });
+    yellowDown = false;
+    // The claim keeps the choice for the form; another choice on resume is refused, not mixed in.
+    expect((await getDraftAuthor((await getGenerationDispute(1))!))?.refund).toMatchObject({
+      choice: 'custom',
+      amount: 70,
+    });
+    expect(await overturnWith({ ...fields, refundChoice: 'whole' })).toMatchObject({
+      status: 409,
+    });
+    expect(await overturnWith(fields)).toMatchObject({ done: 'Overturned' });
+    // 60 blue then 10 yellow: the 70 the moderator chose, not a fresh split of what was left.
+    expect((await row()).refunded).toEqual({ blue: 60, yellow: 10 });
+  });
+
+  it('stays claimed when another refund of the request lands first, to resume', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && new URL(String(url)).pathname === '/transaction')
+        ledger.set(`generation-refund:${ID}:blue:1`, {
+          date: '2026-12-16T12:00:00Z',
+          amount: 300,
+          details: { refundAttemptId: 'someone-else', idempotencyKey: 'submission:x' },
+        });
+      return answer(url, init);
+    });
+    expect(await overturn()).toMatchObject({ status: 409 });
+    expect(await row()).toMatchObject({ status: 'Resolving' });
+  });
+
+  it('refunds a set amount, split by what is left', async () => {
+    expect(
+      await overturnWith({
+        resolvedReason: 'generation-misrated',
+        refundChoice: 'custom',
+        refundAmount: '120',
+      })
+    ).toMatchObject({ done: 'Overturned' });
+    expect((await row()).refunded).toEqual({ blue: 120 });
   });
 
   it('does not close a dispute another moderator has taken over since the refund', async () => {

@@ -73,6 +73,11 @@ export type GeneratedMedia = {
 /** Whether a served output carries its own blob id; without one the reader keys it by its url. */
 export const hasBlobId = (m: GeneratedMedia) => m.id !== m.url;
 
+/** A request's delivered outputs, served or withheld (not one still running or failed): what a
+ *  released share divides by. */
+export const requestOutputCount = (w: Pick<GeneratedWorkflow, 'media' | 'withheld'>) =>
+  w.media.length + w.withheld.filter((o) => !o.unserved).length;
+
 export type GeneratedWorkflow = {
   id: string;
   /** Whether the request allowed mature results (green-paid ones never do), and its rating cap. */

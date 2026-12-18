@@ -24,6 +24,7 @@ import {
   type RulingResult,
 } from '$lib/server/generation-disputes.service';
 import { getGenerationRequest } from '$lib/server/generation-request.service';
+import { requestOutputCount } from '$lib/server/user-workflows.service';
 import { asModerator, signInPath } from '$lib/server/moderator-orchestrator';
 import { int4Id, parseForm } from '$lib/server/query';
 import { resolutionReasonFields, checkedResolutionReason } from '$lib/server/resolution-reason';
@@ -47,6 +48,8 @@ export const load: PageServerLoad = async ({ params, locals, url, setHeaders }) 
   // The originals' links are short-lived and must not outlive this page in any cache.
   setHeaders({ 'cache-control': 'no-store' });
   return {
+    // What a released share divides by, by the rule the overturn itself uses.
+    outputCount: request.kind === 'found' ? requestOutputCount(request.workflow) : 0,
     dispute,
     request,
     record,
@@ -92,6 +95,21 @@ const messageField = z
   .transform((v) => v || null);
 
 const upholdSchema = z.object({ ...resolutionReasonFields, message: messageField });
+
+/** The overturn's refund choice; anything unreadable is the whole refund, the default. */
+function refundChoiceOf(form: FormData) {
+  const choice = String(form.get('refundChoice') ?? 'whole');
+  const amount = Number(String(form.get('refundAmount') ?? '').trim());
+  const noRefundReason =
+    String(form.get('noRefundReason') ?? '')
+      .trim()
+      .slice(0, 500) || null;
+  return {
+    choice: (['whole', 'share', 'custom', 'none'] as const).find((c) => c === choice) ?? 'whole',
+    amount: Number.isFinite(amount) ? amount : undefined,
+    noRefundReason,
+  };
+}
 const draftSchema = z.object({
   resolvedReason: z
     .string()
@@ -140,6 +158,7 @@ export const actions: Actions = {
           message: input.message,
           internalNote: reason.internalNotes ?? null,
           mayRefundLarge: !!event.locals.grants['generation.refund.large'],
+          refund: refundChoiceOf(form),
         })
       );
     })
@@ -189,6 +208,7 @@ export const actions: Actions = {
           : null,
       message: input.message,
       internalNote: input.internalNotes,
+      refund: refundChoiceOf(form),
     });
     return result.ok
       ? { done: 'draft' }

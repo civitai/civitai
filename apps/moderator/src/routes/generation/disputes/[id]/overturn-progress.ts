@@ -18,6 +18,8 @@ export function overturnProgress(o: {
   claimerId: number | null;
   originals: Record<string, BlobView> | null;
   refund: RefundState | null;
+  /** The claim's refund choice: a share or a set amount is done once anything is back. */
+  refundChoice?: 'whole' | 'share' | 'custom' | 'none';
 }): OverturnProgress {
   let rerated: StepState;
   if (!o.originals || !o.claimerId) rerated = 'unknown';
@@ -38,10 +40,16 @@ export function overturnProgress(o: {
   }
 
   let refund: OverturnProgress['refund'];
-  if (!o.refund || o.refund.kind === 'unknown')
+  if (o.refundChoice === 'none') refund = { state: 'skipped', note: 'no refund chosen' };
+  else if (!o.refund || o.refund.kind === 'unknown')
     refund = { state: 'unknown', note: 'the ledger could not be read' };
   else if (o.refund.kind === 'none') refund = { state: 'skipped', note: 'nothing was charged' };
   else if (o.refund.refunded) refund = { state: 'done', note: null };
+  else if (
+    (o.refundChoice === 'share' || o.refundChoice === 'custom') &&
+    o.refund.accounts.some((a) => a.refunded > 0)
+  )
+    refund = { state: 'done', note: null };
   else if (o.refund.blocked) refund = { state: 'skipped', note: o.refund.blocked };
   else refund = { state: 'todo', note: null };
 

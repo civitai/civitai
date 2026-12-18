@@ -1,6 +1,6 @@
 /**
- * Refunding a whole generation request's Buzz from Mods Studio: each charge leg back to the account it
- * came from, once. Off until its own `ready` is set, apart from the output actions' switches.
+ * Refunding all or part of a generation request's Buzz from Mods Studio, each account's part back to
+ * that account. Off until its own `ready` is set, apart from the output actions' switches.
  */
 export const WORKFLOW_REFUND = { ready: false, note: 'Waiting on a first live test' };
 

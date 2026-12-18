@@ -91,6 +91,7 @@
         workflow={data.request.kind === 'found' ? data.request.workflow : null}
         refund={data.request.kind === 'found' ? data.request.refund : null}
         originals={data.request.kind === 'found' ? data.request.originals : null}
+        outputCount={data.outputCount}
         overturnFailure={data.overturnFailure}
         draftAuthor={data.draftAuthor}
       />

@@ -8,14 +8,26 @@ import { parseWorkflowId } from './workflow-id';
 type Event = RequestEvent<{ workflowId: string }>;
 
 /**
- * Refund the request's whole Buzz charge. The legs are read again now, as the moderator, from the
- * workflow the route names; nothing about them comes from the form but the reason.
+ * Refund the request's Buzz: all of what is left, or a set amount. The legs are read again now, as the
+ * moderator, from the workflow the route names; the form gives only the reason and the amount, which
+ * is never more than is left.
  */
 export async function refundAction(event: Event) {
   if (!WORKFLOW_REFUND.ready) return fail(409, { error: WORKFLOW_REFUND.note, scope: 'refund' });
   const form = await event.request.formData();
   const reason = String(form.get('reason') ?? '').trim();
   if (!reason) return fail(400, { error: 'Give a reason for the refund.', scope: 'refund' });
+  const submission = String(form.get('refundKey') ?? '').trim();
+  if (!/^[0-9a-f-]{36}$/i.test(submission))
+    return fail(400, { error: 'Reload the page and try again.', scope: 'refund' });
+  // All of what is left (the default), or a set amount, split across the accounts.
+  let custom: number | null = null;
+  if (form.get('refundChoice') === 'custom') {
+    const amount = Number(String(form.get('refundAmount') ?? '').trim());
+    if (!Number.isInteger(amount) || amount <= 0)
+      return fail(400, { error: 'Enter a whole number of Buzz to refund.', scope: 'refund' });
+    custom = amount;
+  }
   if (reason.length > REFUND_REASON_MAX)
     return fail(400, {
       error: `Keep the reason under ${REFUND_REASON_MAX} characters.`,
@@ -50,6 +62,9 @@ export async function refundAction(event: Event) {
     workflowId,
     reason,
     legs: found.legs,
+    request: custom ? { kind: 'custom', amount: custom } : { kind: 'whole' },
+    // One submit of the form: resubmitting it (after a lost answer) never pays twice.
+    idempotencyKey: `submission:${submission}`,
   });
   return result.ok
     ? { done: 'refund', refunded: result.refunded, alreadyRefunded: result.alreadyRefunded }

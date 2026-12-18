@@ -62,7 +62,7 @@ export async function getGenerationRequest(
     ).then(nameRaters),
     // Ledger reads by the debits' ids; the ids themselves never reach the page.
     legs
-      ? getRefundState(legs)
+      ? getRefundState(workflowId, legs)
       : ({
           kind: 'unknown',
           error: "The orchestrator's answer carried no charges.",

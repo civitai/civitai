@@ -15,6 +15,7 @@ import { withheldByRating } from '@civitai/shared/orchestrator-rating-block';
 import { orchestratorExpiresAt } from '@civitai/shared/orchestrator-retention';
 import { resolutionReasonLabel } from '@civitai/shared/resolution-reasons';
 import { BLOB_ACTIONS, isRerateLevel } from '$lib/blob-actions';
+import type { RefundChoice } from '$lib/refund-amounts';
 import { WORKFLOW_REFUND } from '$lib/workflow-refund';
 import { GENERATION_DISPUTE_PAGE_SIZE } from '$lib/generation-dispute';
 import { logToAxiom } from './axiom';
@@ -32,9 +33,9 @@ import { escapeLike } from './like';
 import { recordModActivity } from './mod-activity';
 import { asModerator, orchestratorSignInFailure } from './moderator-orchestrator';
 import { getNotifications } from './notifications';
-import { getUserWorkflowWithLegs, hasBlobId } from './user-workflows.service';
+import { getUserWorkflowWithLegs, hasBlobId, requestOutputCount } from './user-workflows.service';
 import { usersByIds } from './users.service';
-import { getRefundState, refundWorkflow } from './workflow-refund';
+import { getRefundState, refundWorkflow, type RefundRequest } from './workflow-refund';
 import { parseWorkflowId } from './workflow-id';
 
 /**
@@ -362,6 +363,9 @@ type DisputeEvent =
  */
 type OverturnInput = Parameters<typeof runOverturn>[0];
 
+/** An overturn's refund choice as a draft keeps it. */
+export type DraftRefund = { choice: RefundChoice; amount?: number; noRefundReason?: string | null };
+
 /**
  * Overturn, recording a failed attempt on a claimed dispute so the panel can say what stopped it
  * (`getLastOverturnFailure`). Refusals before the claim leave nothing to resume and are not recorded.
@@ -398,7 +402,7 @@ export async function getDraftAuthor(
     GenerationDisputeRow,
     'id' | 'status' | 'outputs' | 'resolvedReason' | 'resolvedMessage' | 'internalNote'
   >
-): Promise<{ moderatorId: number; by: string; at: Date } | null> {
+): Promise<{ moderatorId: number; by: string; at: Date; refund: DraftRefund | null } | null> {
   const open = dispute.status === 'Pending' || dispute.status === 'Resolving';
   const hasDraft =
     !!dispute.resolvedReason ||
@@ -408,7 +412,7 @@ export async function getDraftAuthor(
   if (!open || !hasDraft) return null;
   const row = await dbRead
     .selectFrom('ModActivity')
-    .select(['userId', 'createdAt'])
+    .select(['userId', 'createdAt', 'details'])
     .where('entityType', '=', DISPUTE_ENTITY)
     .where('entityId', '=', dispute.id)
     .where('activity', 'in', ['generationDispute:draftSaved', 'generationDispute:claimed'])
@@ -418,10 +422,12 @@ export async function getDraftAuthor(
     .executeTakeFirst();
   if (!row?.userId) return null;
   const names = await usersByIds([row.userId]);
+  const refund = (row.details as { refund?: DraftRefund } | null)?.refund;
   return {
     moderatorId: row.userId,
     by: names.get(row.userId)?.username ?? `#${row.userId}`,
     at: row.createdAt,
+    refund: refund && typeof refund.choice === 'string' ? refund : null,
   };
 }
 
@@ -455,7 +461,20 @@ async function runOverturn(input: {
   internalNote: string | null;
   /** Holds the large-refund permission (read only when the refund cap is set). */
   mayRefundLarge: boolean;
+  /**
+   * How much to refund: everything left (the default), the released outputs' share of the charge, a
+   * set amount, or nothing (with `noRefundReason`, kept in the history, never shown to the user).
+   */
+  refund?: { choice: RefundChoice; amount?: number; noRefundReason?: string | null };
 }): Promise<RulingResult> {
+  const refundChoice = input.refund?.choice ?? 'whole';
+  if (refundChoice === 'none' && !input.refund?.noRefundReason?.trim())
+    return refuse(400, 'Say why this overturn refunds nothing.');
+  if (
+    refundChoice === 'custom' &&
+    !(Number.isInteger(input.refund?.amount) && input.refund!.amount! > 0)
+  )
+    return refuse(400, 'Enter a whole number of Buzz to refund.');
   if (!BLOB_ACTIONS.rerate.ready || !WORKFLOW_REFUND.ready)
     return refuse(409, 'Overturns are off until re-rating and refunds are turned on.');
   const dispute = await getGenerationDispute(input.disputeId);
@@ -546,9 +565,38 @@ async function runOverturn(input: {
   if (legs === null)
     return refuse(502, "The orchestrator's answer carried no charges; run Overturn again.");
   const charged = legs.filter((l) => l.type === 'debit').reduce((t, l) => t + l.amount, 0);
+  // What would be released, by the one rating rule: an output re-rated above what the request allows
+  // (green-paid ones never allow mature results) stays hidden. Sizes the released share.
+  const staysHidden = blobIds
+    .map((id) => input.levels[id])
+    .filter((level) =>
+      withheldByRating({
+        nsfwLevel: level,
+        nsfwCap: checked.workflow.nsfwCap,
+        allowMatureContent: checked.workflow.allowMatureContent,
+      })
+    );
+  const outputCount = requestOutputCount(checked.workflow);
+  const refundRequest: RefundRequest | null =
+    refundChoice === 'none'
+      ? null
+      : refundChoice === 'share'
+      ? { kind: 'share', released: blobIds.length - staysHidden.length, outputs: outputCount }
+      : refundChoice === 'custom'
+      ? { kind: 'custom', amount: input.refund!.amount! }
+      : { kind: 'whole' };
+  // The cap applies to what this overturn would refund at most, not to the whole charge.
+  const atMost =
+    refundRequest === null
+      ? 0
+      : refundRequest.kind === 'custom'
+      ? Math.min(refundRequest.amount, charged)
+      : refundRequest.kind === 'share' && refundRequest.outputs > 0
+      ? Math.floor((charged * refundRequest.released) / refundRequest.outputs)
+      : charged;
   if (
     GENERATION_DISPUTE_REFUND_CAP_BUZZ !== null &&
-    charged > GENERATION_DISPUTE_REFUND_CAP_BUZZ &&
+    atMost > GENERATION_DISPUTE_REFUND_CAP_BUZZ &&
     !input.mayRefundLarge
   )
     return refuse(
@@ -587,6 +635,8 @@ async function runOverturn(input: {
     return refuse(409, 'Another moderator decided this dispute, or is overturning it now.');
   await recordDisputeEvent(dispute.id, input.moderatorId, 'claimed', {
     resumed: dispute.status === 'Resolving',
+    // Kept so a resume starts from the same refund choice (the refund itself refuses another).
+    refund: input.refund ?? { choice: 'whole' },
   });
   /** Whether this overturn still holds its claim: released, taken over or decided means stop. */
   const stillClaimed = async () =>
@@ -657,25 +707,32 @@ async function runOverturn(input: {
 
   if (!(await stillClaimed())) return lostClaim();
 
-  // Refund the whole request. One it will not refund (nothing charged, fund-paid, partly credited by
-  // the orchestrator) overturns without a refund, and says why; a Buzz failure stays to be resumed.
+  // Refund what the moderator chose (made once per dispute). One it will not refund (nothing
+  // charged, fund-paid, partly credited by the orchestrator) overturns without a refund, and says
+  // why; a Buzz failure, or a refund racing this one, stays to be resumed.
   const reason = resolutionReasonLabel(input.reason) ?? input.reason;
-  const refund = await refundWorkflow({
-    moderatorId: input.moderatorId,
-    ownerId: dispute.userId,
-    workflowId: dispute.workflowId,
-    reason: `Dispute #${dispute.id} overturned: ${reason}`,
-    legs,
-    via: 'dispute',
-  });
   let refundNote: string | null = null;
-  if (!refund.ok) {
-    if (refund.status !== 409)
-      return refuse(refund.status, `${refund.error} Run Overturn again to resume.`);
-    refundNote = refund.error;
+  if (refundRequest) {
+    const refund = await refundWorkflow({
+      moderatorId: input.moderatorId,
+      ownerId: dispute.userId,
+      workflowId: dispute.workflowId,
+      reason: `Dispute #${dispute.id} overturned: ${reason}`,
+      legs,
+      request: refundRequest,
+      idempotencyKey: `dispute:${dispute.id}`,
+      disputeId: dispute.id,
+      via: 'dispute',
+    });
+    if (!refund.ok) {
+      const unrefundable = refund.status === 409 && !refund.raced && !refund.choiceChanged;
+      if (!unrefundable)
+        return refuse(refund.status, `${refund.error} Run Overturn again to resume.`);
+      refundNote = refund.error;
+    }
   }
   // What the request has got back, as the ledger shows it now, never this call's part alone.
-  const state = await getRefundState(legs);
+  const state = await getRefundState(dispute.workflowId, legs);
   // Never tell the user "no refund" because the ledger could not be read back.
   if (state.kind === 'unknown') return refuse(502, `${state.error} Run Overturn again to resume.`);
   const refunded: GenerationDisputeRefund =
@@ -685,17 +742,6 @@ async function runOverturn(input: {
         )
       : {};
 
-  // What the user will get, by the one rating rule: an output re-rated above what the request allows
-  // (green-paid ones never allow mature results) stays hidden.
-  const staysHidden = blobIds
-    .map((id) => input.levels[id])
-    .filter((level) =>
-      withheldByRating({
-        nsfwLevel: level,
-        nsfwCap: checked.workflow.nsfwCap,
-        allowMatureContent: checked.workflow.allowMatureContent,
-      })
-    );
   // Close, while the claim is still this overturn's (status, moderator and the claim's own time): the
   // money has moved, so the ruling is recorded before anything else can fail.
   const closed = await dbWrite
@@ -727,6 +773,8 @@ async function runOverturn(input: {
       workflowId: dispute.workflowId,
       reason: input.reason,
       note: input.internalNote ?? undefined,
+      refundChoice,
+      noRefundReason: refundChoice === 'none' ? input.refund?.noRefundReason : undefined,
     },
   });
 
@@ -822,6 +870,7 @@ export async function saveOverturnDraft(input: {
   reason: string | null;
   message: string | null;
   internalNote: string | null;
+  refund?: DraftRefund;
 }): Promise<RulingResult | { ok: true; status: 'draft' }> {
   const dispute = await getGenerationDispute(input.disputeId);
   if (!dispute) return refuse(404, 'No such dispute.');
@@ -849,7 +898,10 @@ export async function saveOverturnDraft(input: {
     .executeTakeFirst();
   if (!saved)
     return refuse(409, 'This dispute was decided, or another moderator is overturning it now.');
-  await recordDisputeEvent(dispute.id, input.moderatorId, 'draftSaved', { reason: input.reason });
+  await recordDisputeEvent(dispute.id, input.moderatorId, 'draftSaved', {
+    reason: input.reason,
+    refund: input.refund ?? { choice: 'whole' },
+  });
   return { ok: true, status: 'draft' };
 }
 
@@ -1003,6 +1055,10 @@ const DISPUTE_EVENT_TEXT: Record<
   'generationDispute:overturn': (d) => ({
     text: `Overturned${
       typeof d.reason === 'string' ? ` (${resolutionReasonLabel(d.reason) ?? d.reason})` : ''
+    }${
+      d.refundChoice === 'none'
+        ? `, no refund${typeof d.noRefundReason === 'string' ? `: ${d.noRefundReason}` : ''}`
+        : ''
     }`,
     tone: 'success',
   }),
@@ -1045,7 +1101,13 @@ const DISPUTE_EVENT_TEXT: Record<
     const parts = Object.entries((d.refunded as Record<string, number> | null) ?? {}).map(
       ([account, amount]) => `${amount} ${account}`
     );
-    return { text: `Refunded ${parts.join(', ') || 'nothing'}`, tone: 'success' };
+    const choice =
+      d.choice === 'share'
+        ? " (the released outputs' share)"
+        : d.choice === 'custom'
+        ? ' (a set amount)'
+        : '';
+    return { text: `Refunded ${parts.join(', ') || 'nothing'}${choice}`, tone: 'success' };
   },
 };
 

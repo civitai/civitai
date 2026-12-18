@@ -11,6 +11,8 @@
   import type { RequestHistoryEntry } from '$lib/server/generation-output-history';
   import type { RequestOwner } from '$lib/server/generation-request';
   import type { WorkflowCharge } from '$lib/server/user-workflows.service';
+  import RefundChoiceFields from '$lib/components/RefundChoiceFields.svelte';
+  import { formatRefundAmounts, refundAmounts, type RefundChoice } from '$lib/refund-amounts';
   import { REFUND_REASON_MAX, WORKFLOW_REFUND, type RefundState } from '$lib/workflow-refund';
 
   let {
@@ -51,18 +53,49 @@
   const amounts = (byAccount: { accountType: string; amount: number }[]) =>
     byAccount.map((a) => `${num(a.amount)} ${a.accountType}`).join(', ');
 
+  // All of what is left (the default), or a set amount split across the accounts by their charges.
+  let refundChoice = $state<RefundChoice>('whole');
+  // One per submit: a resubmit after a lost answer reuses it, so the server pays it once.
+  let refundKey = $state(crypto.randomUUID());
+  let refundAmount = $state<number | null>(null);
+  let refundReason = $state('');
+  const leftTotal = $derived(owed.reduce((t, a) => t + a.amount, 0));
+  const chosen = $derived(
+    refund.kind === 'ready'
+      ? refundAmounts(
+          refund.accounts,
+          refundChoice === 'custom' ? { kind: 'custom', amount: refundAmount ?? 0 } : { kind: 'whole' }
+        )
+      : {}
+  );
+  const amountProblem = $derived(
+    refundChoice !== 'custom'
+      ? null
+      : !refundAmount || !Number.isInteger(refundAmount) || refundAmount <= 0
+        ? 'Enter a whole number of Buzz.'
+        : refundAmount > leftTotal
+          ? `Only ${num(leftTotal)} Buzz is left to refund.`
+          : null
+  );
+
   let done = $state<string | null>(null);
   const refunding = new FormState({
     onSuccess: (data) => {
+      // A fresh decision next time: new key, nothing carried over.
+      refundKey = crypto.randomUUID();
+      refundChoice = 'whole';
+      refundAmount = null;
+      refundReason = '';
       done = data?.alreadyRefunded ? 'It was already refunded.' : 'Refunded.';
     },
     reload: true,
-    reset: true,
+    // The choice is posted from a hidden input a reset would blank while the toggle still shows it.
+    reset: false,
     onSubmit: ({ cancel }) => {
       done = null;
       if (
         !confirm(
-          `Refund this request's Buzz to its owner, as you? Each account gets back its own: ${amounts(owed)}.`
+          `Refund ${formatRefundAmounts(chosen)} Buzz to this request's owner, as you? Each account gets back its own part.`
         )
       )
         cancel();
@@ -141,8 +174,18 @@
           </p>
         {:else}
           <form method="POST" action="?/refund" use:enhance={refunding.enhance} class="space-y-2">
+            <input type="hidden" name="refundKey" value={refundKey} />
+            <RefundChoiceFields
+              choices={['whole', 'custom']}
+              left={leftTotal}
+              bind:choice={refundChoice}
+              bind:amount={refundAmount}
+              disabled={!offered || !canRefund || refunding.submitting}
+            />
+            {#if amountProblem}<p class="m-0 text-[11px] text-amber-300">{amountProblem}</p>{/if}
             <Textarea
               name="reason"
+              bind:value={refundReason}
               required
               maxlength={REFUND_REASON_MAX}
               rows={2}
@@ -153,10 +196,10 @@
               type="submit"
               size="sm"
               variant="outline"
-              disabled={!offered || !canRefund || refunding.submitting}
+              disabled={!offered || !canRefund || refunding.submitting || !!amountProblem}
               title={offered && canRefund ? undefined : why}
             >
-              Refund {amounts(owed)}
+              Refund {formatRefundAmounts(chosen)}
             </Button>
             {#if !(offered && canRefund)}<p class="text-[11px] text-dark-2">{why}</p>{/if}
             {#if refunding.error}<p class="text-red-300">{refunding.error}</p>{/if}

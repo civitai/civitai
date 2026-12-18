@@ -62,13 +62,20 @@ export const recordWorkflowRefund = (input: {
   workflowId: string;
   refunded: Record<string, number>;
   reason: string;
+  /** The moderator's choice: everything left, an overturn's released share, or a set amount. */
+  choice?: string;
 }) =>
   recordModActivity({
     userId: input.moderatorId,
     entityType: 'user',
     entityId: input.ownerId,
     activity: WORKFLOW_REFUND_ACTIVITY,
-    details: { workflowId: input.workflowId, refunded: input.refunded, reason: input.reason },
+    details: {
+      workflowId: input.workflowId,
+      refunded: input.refunded,
+      reason: input.reason,
+      choice: input.choice ?? 'whole',
+    },
   });
 
 const HISTORY_LIMIT = 200;
