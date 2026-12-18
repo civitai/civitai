@@ -11,7 +11,13 @@ import type * as FliptClient from '~/server/flipt/client';
 const { stores, flags, located, resolver, trainingQuarantine } = vi.hoisted(() => ({
   resolver: { deregistered: [] as number[], deregisterDown: false },
   stores: { b2: null as unknown, r2: null as unknown },
-  flags: { locate: true, delete: true, trainingPurge: true, trainingDryRun: false },
+  flags: {
+    locate: true,
+    delete: true,
+    trainingPurge: true,
+    trainingDryRun: false,
+    cap: null as string | null,
+  },
   trainingQuarantine: { current: undefined as unknown },
   located: new Map<number, { status: number; body?: unknown; raw?: string; timeout?: true }>(),
 }));
@@ -50,6 +56,8 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
         : flag === actual.FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_DRY_RUN
         ? flags.trainingDryRun
         : false,
+    getFliptVariant: async (flag: string) =>
+      flag === actual.FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_CAP ? flags.cap : null,
   };
 });
 
@@ -643,7 +651,7 @@ describe('processDeletedFiles', () => {
     b2.putVersion('abc.zip');
     await setMetadata(1, {
       purgeSkippedAt: '2026-01-01T00:00:00.000Z',
-      purgeSkipReason: 'quarantine-not-configured',
+      purgeSkipReason: 'r2-no-quarantine',
       purgeAttempts: 1,
     });
 
@@ -993,6 +1001,7 @@ function fakeQuarantine() {
   const sources = new Map<string, number>();
   const copies = new Map<string, number>();
   let copyShort = false;
+  let onCopy: (() => Promise<unknown>) | undefined;
   const notFound = () => Object.assign(new Error('not found'), { name: 'NotFound' });
   return {
     bucket: QBUCKET,
@@ -1000,6 +1009,9 @@ function fakeQuarantine() {
     source: (bucket: string, key: string, size = 1) => sources.set(`${bucket}/${key}`, size),
     shortCopies: () => {
       copyShort = true;
+    },
+    onCopy: (run: () => Promise<unknown>) => {
+      onCopy = run;
     },
     client: {
       async send(command: unknown) {
@@ -1014,6 +1026,7 @@ function fakeQuarantine() {
           const size = sources.get(from);
           if (size === undefined) throw notFound();
           copies.set(command.input.Key!, copyShort ? size - 1 : size);
+          await onCopy?.();
           return {};
         }
         throw new Error(`fake quarantine: unexpected ${(command as object).constructor.name}`);
@@ -1081,6 +1094,16 @@ describe('runTrainingPurge', () => {
     await seedVersion(20);
   });
 
+  it('deletes nothing when a hold appears while the copy runs', async () => {
+    await dueDataset(1);
+    q.onCopy(() =>
+      h.pg.exec(`INSERT INTO "CsamReport" (details) VALUES ('{"modelVersionIds":[20]}')`)
+    );
+
+    expect((await run()).counts).toEqual({ held: 1 });
+    expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+  });
+
   it('copies the object to quarantine, deletes it and marks the row purged', async () => {
     await dueDataset(1);
 
@@ -1117,10 +1140,10 @@ describe('runTrainingPurge', () => {
 
     expect((await run(true)).counts).toEqual({
       'report-only': 1,
-      'report:quarantine-not-configured': 1,
+      'report:r2-no-quarantine': 1,
     });
     expect((await row(1)).metadata).not.toHaveProperty('purgeSkipReason');
-    expect((await run()).counts).toEqual({ 'marked:quarantine-not-configured': 1 });
+    expect((await run()).counts).toEqual({ 'marked:r2-no-quarantine': 1 });
     expect(r2.has(SETTLED, 'abc.zip')).toBe(true);
   });
 
@@ -1159,13 +1182,16 @@ describe('runTrainingPurge', () => {
       expect(await drawnIds()).toBe(expected);
     });
 
-    it('falls back to the version creation date when the run left no time', async () => {
-      await seedVersion(21, 'Approved', 10);
-      await seedRow(1, 20, { trainingResults: { completedAt: 'not a date' } });
-      await seedRow(2, 21, { trainingResults: {} });
+    it.each(['not a date', '2026-02-30', '0000-01-01', '2026-01-01T00:00+99', 'epoch'])(
+      'falls back to the version creation date for completedAt %s',
+      async (completedAt) => {
+        await seedVersion(21, 'Approved', 10);
+        await seedRow(1, 20, { trainingResults: { completedAt } });
+        await seedRow(2, 21, { trainingResults: {} });
 
-      expect((await run(true)).total).toBe(1);
-    });
+        expect((await run(true)).total).toBe(1);
+      }
+    );
 
     it.each([
       ['Failed', 1],
@@ -1230,6 +1256,7 @@ describe('runTrainingPurge', () => {
     beforeEach(() => {
       flags.trainingPurge = true;
       flags.trainingDryRun = false;
+      flags.cap = null;
       trainingQuarantine.current = undefined;
     });
 
@@ -1265,6 +1292,31 @@ describe('runTrainingPurge', () => {
 
       await job();
       expect((await row(1)).dataPurged).toBe(true);
+    });
+
+    it('deletes and marks nothing while deleted-file-purge-delete is off', async () => {
+      await dueDataset(1);
+      trainingQuarantine.current = quarantine();
+      flags.delete = false;
+
+      expect(await job()).toMatchObject({ dryRun: true, drawn: 1 });
+      expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+      expect(await row(1)).toMatchObject({ dataPurged: false });
+      expect((await row(1)).metadata).not.toHaveProperty('purgeSkipReason');
+    });
+
+    it('draws no more rows than training-data-purge-cap', async () => {
+      await seedRow(1, 20);
+      await seedRow(2, 20);
+      await seedRow(3, 20);
+      flags.trainingDryRun = true;
+
+      flags.cap = '2';
+      expect(await job()).toMatchObject({ drawn: 2 });
+      for (const bad of ['0', '-1', 'abc', '2.5', null]) {
+        flags.cap = bad;
+        expect(await job()).toMatchObject({ drawn: 3 });
+      }
     });
   });
 

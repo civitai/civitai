@@ -44,7 +44,7 @@ export type PurgeMark =
   | 'moved-during-purge'
   | 'location-ambiguous'
   | 'version-remains'
-  | 'quarantine-not-configured'
+  | 'r2-no-quarantine'
   | 'quarantine-copy-failed'
   | 'quarantine-verify-failed';
 
@@ -74,7 +74,7 @@ export type DeleteLog = (entry: StoredObject & { fileId: number; versionIds: str
 /** Marks only the training purge writes. The deleted-file purge copies nothing, so it takes a row
  * marked only with one of these and starts its own attempt count. */
 export const QUARANTINE_MARKS: readonly PurgeMark[] = [
-  'quarantine-not-configured',
+  'r2-no-quarantine',
   'quarantine-copy-failed',
   'quarantine-verify-failed',
 ];
@@ -128,11 +128,12 @@ export const DELETED_DUE: DueRule = {
   sharerDone: Prisma.sql`(${deletedDue} OR ${purgedDataset})`,
 };
 
-// Cast only text shaped like an ISO date. The shape is not a calendar check: an impossible date
-// (Feb 30, year 0) still fails the query.
+// Cast only text shaped like an ISO date that Postgres also accepts (PG16+), so a bad value (Feb 30,
+// year 0) reads as no date instead of failing the query, and a word such as 'epoch' never casts.
 const ISO_TIMESTAMP = String.raw`^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])([T ]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]\d{2}(:?\d{2})?)?)?$`;
 const safeTimestamp = (text: Prisma.Sql) =>
-  Prisma.sql`(CASE WHEN ${text} ~ ${ISO_TIMESTAMP} THEN (${text})::timestamptz END)`;
+  Prisma.sql`(CASE WHEN ${text} ~ ${ISO_TIMESTAMP} AND pg_input_is_valid(${text}, 'timestamptz')
+    THEN (${text})::timestamptz END)`;
 
 const trainingResults = Prisma.sql`f.metadata -> 'trainingResults'`;
 
@@ -376,8 +377,7 @@ async function copyFound(
   found: Found[],
   quarantine: Quarantine
 ): Promise<{ oversize: StoredObject[] } | { failed: PurgeMark }> {
-  if (found.some(({ place }) => place.backend !== 'b2'))
-    return { failed: 'quarantine-not-configured' };
+  if (found.some(({ place }) => place.backend !== 'b2')) return { failed: 'r2-no-quarantine' };
   const oversize: StoredObject[] = [];
   for (const { place } of found) {
     const head = await headObject(place.bucket, place.key, quarantine.client);
@@ -508,7 +508,14 @@ export async function purgeStoredObject({
   const involved: Involved = { otherFileIds: sharers.otherFileIds, urls: sharers.urls };
   if (!lookup.found.length) return { outcome: 'already-gone', locate, involved, oversize: [] };
 
-  // Right before deleting: the location and the holds again, since either may have changed mid-run.
+  let oversize: StoredObject[] = [];
+  if (quarantine) {
+    const copied = await copyFound(lookup.found, quarantine);
+    if ('failed' in copied) return { outcome: 'marked', reason: copied.failed };
+    oversize = copied.oversize;
+  }
+  // Right before deleting: the location and the holds again, since either may have changed mid-run (a
+  // large copy takes minutes).
   const again = await locateStoredObject(fileId);
   if (again.status === 'failed') return { outcome: 'marked', reason: locateFailure(again) };
   const moved = locatedObject(again);
@@ -522,12 +529,6 @@ export async function purgeStoredObject({
   );
   if (last) return last;
 
-  let oversize: StoredObject[] = [];
-  if (quarantine) {
-    const copied = await copyFound(lookup.found, quarantine);
-    if ('failed' in copied) return { outcome: 'marked', reason: copied.failed };
-    oversize = copied.oversize;
-  }
   const failed = await deleteFound(fileId, lookup.found, log);
   if (failed) return { outcome: 'marked', reason: failed };
   return {

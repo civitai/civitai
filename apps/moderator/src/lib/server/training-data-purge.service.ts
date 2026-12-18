@@ -13,9 +13,12 @@ export const PURGE_PAGE_SIZE = 50;
 const GRACE = sql`now() - make_interval(days => ${sql.lit(DELETED_PURGE_DAYS)})`;
 const deletedDue = sql`mf."deletedAt" < ${GRACE}`;
 
+// Cast only text shaped like an ISO date that Postgres also accepts (PG16+), so a bad value (Feb 30,
+// year 0) reads as no date instead of failing the query, and a word such as 'epoch' never casts.
 const ISO_TIMESTAMP = String.raw`^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])([T ]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d+)?)?(Z|[+-]\d{2}(:?\d{2})?)?)?$`;
 const safeTimestamp = (text: ReturnType<typeof sql>) =>
-  sql`(CASE WHEN ${text} ~ ${ISO_TIMESTAMP} THEN (${text})::timestamptz END)`;
+  sql`(CASE WHEN ${text} ~ ${ISO_TIMESTAMP} AND pg_input_is_valid(${text}, 'timestamptz')
+    THEN (${text})::timestamptz END)`;
 const results = sql`mf.metadata -> 'trainingResults'`;
 // Keep in step with trainingClockSql in src/server/services/stored-object-purge.service.ts.
 const trainingClock = sql`COALESCE(

@@ -1,5 +1,7 @@
+import { notifyModAlert } from '~/server/common/mod-alert';
 import { dbWrite } from '~/server/db/client';
-import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import { FLIPT_FEATURE_FLAGS, getFliptVariant, isFlipt } from '~/server/flipt/client';
+import { alertText } from '~/server/jobs/purge-replaced-files';
 import { logToAxiom } from '~/server/logging/client';
 import {
   markGroupPurged,
@@ -154,7 +156,10 @@ export const DELETE_OLD_TRAINING_DATA_LOCK_SECONDS = 6 * 60 * 60;
  * 🔴 THE ARMING ORDER, WRITTEN DOWN BECAUSE TWO DEFAULT-OFF FLAGS THAT NOBODY RECORDS ARE A TRAP
  * RATHER THAN A SAFEGUARD. Both `training-data-purge` and `training-data-purge-dry-run` default
  * off, so turning ON only the purge goes straight to real deletes — the dry run cannot protect a
- * first pass unless it is turned on FIRST.
+ * first pass unless it is turned on FIRST. Deletes also need `deleted-file-purge-delete`; with it
+ * off, a pass is a dry run whatever the dry-run flag says, so that flag is the rollback for both
+ * purges. `training-data-purge-cap` (a variant whose key is a row count, at most this constant)
+ * lowers the cap for one batch without a deploy.
  *
  * 🔴 STEP ZERO, WHICH AN EARLIER DRAFT OF THIS PARAGRAPH OMITTED AND WHICH IS THE ONE THAT BITES:
  * BOTH flags must exist and be flippable before any of the steps below can be taken. `isFlipt`
@@ -177,6 +182,14 @@ export const DELETE_OLD_TRAINING_DATA_LOCK_SECONDS = 6 * 60 * 60;
  * mitigation — see DELETE_OLD_TRAINING_DATA_LOCK_SECONDS, which says so in those words.
  */
 export const DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS = 2000;
+
+/** The cap for tonight: `training-data-purge-cap`'s variant key when it is a smaller positive count. */
+export async function trainingPurgeCap() {
+  const n = Number(await getFliptVariant(FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_CAP));
+  return Number.isInteger(n) && n > 0 && n < DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS
+    ? n
+    : DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS;
+}
 
 /**
  * One pass: draws up to the cap of due datasets at random and purges each through the stored-object
@@ -242,7 +255,7 @@ export async function runTrainingPurge({
           count('report-only');
           // R2 has no quarantine, so the real pass would mark these instead of deleting.
           if (result.wouldDelete.some((p) => p.backend === 'default'))
-            count('report:quarantine-not-configured');
+            count('report:r2-no-quarantine');
           logJob({
             type: 'info',
             message: 'training purge report-only',
@@ -309,27 +322,31 @@ export const deleteOldTrainingData = createJob(
     }
 
     // Resolved once, beside the switch, so a pass cannot change mode halfway through.
-    const dryRun = await isFlipt(FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_DRY_RUN);
+    const dryRun =
+      (await isFlipt(FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_DRY_RUN)) ||
+      !(await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE));
+    const cap = await trainingPurgeCap();
     const quarantine = getTrainingQuarantine();
     if (!dryRun && !quarantine) {
       logJob({ type: 'info', message: `Skipped, quarantine-not-configured` });
       return { status: 'ok', skipped: 'quarantine-not-configured' };
     }
 
-    const { total, drawn, counts } = await runTrainingPurge({ dryRun, quarantine });
+    const { total, drawn, counts } = await runTrainingPurge({ dryRun, quarantine, cap });
     logJob({
       type: 'info',
       message: `Finished`,
-      data: {
-        dryRun,
-        drawn,
-        eligibleTotal: total,
-        cap: DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS,
-        ...counts,
-      },
+      data: { dryRun, drawn, eligibleTotal: total, cap, ...counts },
     });
+    if (drawn) {
+      const text = alertText({ counts, needsPerson: [], needsLocateOverdue: 0 });
+      const header = `${dryRun ? 'Dry run, ' : ''}${drawn} of ${total} due drawn`;
+      const outcome = await notifyModAlert('Training data: nightly purge', `${header}\n${text}`);
+      if (outcome !== 'delivered')
+        logJob({ message: 'training purge alert not delivered', data: { outcome } });
+    }
 
-    return { status: 'ok' };
+    return { status: 'ok', dryRun, drawn };
   },
   // Both of these, or neither: the lock has to be long enough to outlast the caller's retries AND
   // has to survive the disconnect that precedes them. See the two constants above for the sizing

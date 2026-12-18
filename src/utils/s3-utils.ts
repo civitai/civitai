@@ -582,7 +582,7 @@ export function getTrainingQuarantine(): { client: S3Client; bucket: string } | 
       type: 'error',
       name: 'training-quarantine',
       message: 'training quarantine bucket is a model-file bucket; refusing it',
-    }).catch(() => undefined);
+    });
     return undefined;
   }
   return bucket && client ? { client, bucket } : undefined;

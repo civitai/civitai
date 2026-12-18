@@ -180,6 +180,11 @@ describe('datasets past their run', () => {
       { completedAt: 'soon', end_time: daysAgo(40) },
     ],
     [
+      'an impossible completedAt and a job end 40 days ago',
+      1,
+      { completedAt: '2026-02-30', end_time: daysAgo(40) },
+    ],
+    [
       'an unreadable completedAt and a last event 40 days ago',
       1,
       { completedAt: 'soon', history: [{ time: daysAgo(60) }, { time: daysAgo(40) }] },

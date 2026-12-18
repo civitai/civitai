@@ -224,12 +224,16 @@ const deletedRowColumns = Prisma.sql`
     ELSE (mf.metadata ->> 'purgeAttempts')::int END AS "purgeAttempts",
   mf.metadata ->> 'purgeSkipReason' AS "purgeSkipReason"`;
 
+const pastGrace = Prisma.sql`mf."deletedAt" < now() - make_interval(days => ${Prisma.raw(
+  String(GRACE_DAYS)
+)})`;
+
 export function buildDeletedFilesQuery(): Prisma.Sql {
   const onOpenReport = trainingDataOnOpenReportSql(Prisma.raw('mf."modelVersionId"'));
   return Prisma.sql`
     SELECT ${deletedRowColumns}
     FROM "ModelFile" mf
-    WHERE mf."deletedAt" < now() - make_interval(days => ${Prisma.raw(String(GRACE_DAYS))})
+    WHERE ${pastGrace}
       AND NOT (COALESCE(mf.metadata, '{}'::jsonb) ? 'confirmDeleted')
       AND (NOT (COALESCE(mf.metadata, '{}'::jsonb) ? 'purgeSkippedAt')
         OR mf.metadata ->> 'purgeSkipReason' = ANY(${[...QUARANTINE_MARKS]}::text[]))
