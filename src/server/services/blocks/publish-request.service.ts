@@ -4501,6 +4501,11 @@ async function approveRequestUnderClaim(
   // `strictIssueTrackerLink: false` for the same reason: a manifest stored before `bugs` became a
   // string-only rule must stay approvable. A non-conforming `bugs` is a warning, and the approve's
   // listing sync publishes no link for it (`resolveListingIssueTracker`).
+  //
+  // NOT exempted, deliberately: `auth: "oauth"` without `user:read:self`
+  // (`oauthMissingBaselineScopeError`). A legacy pending request of that shape is refused here
+  // rather than approved, because approving it would ship an app whose OAuth-only calls all 401;
+  // the moderator sees the message and the author resubmits with the scope or `auth: "block-token"`.
   const validation = await BlockManifestValidator.validateSubmission(manifest, validationCtx, {
     enforceSensitiveScopeJustification: false,
     strictIssueTrackerLink: false,
