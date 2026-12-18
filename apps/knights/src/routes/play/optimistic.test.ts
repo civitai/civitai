@@ -328,7 +328,6 @@ describe('refillCount', () => {
 
 describe('createHeadWaiter', () => {
   const head = picked('a');
-  const flush = () => new Promise<void>((done) => setTimeout(done, 0));
 
   it('answers at once with a head that is already decoded', async () => {
     const waiter = createHeadWaiter({ peek: () => head, pending: () => true });
@@ -340,24 +339,46 @@ describe('createHeadWaiter', () => {
     await expect(waiter.wait(1000)).resolves.toBeNull();
   });
 
-  it('waits for the head to be decoded, then hands it over', async () => {
-    let ready: PickedItem | null = null;
-    const waiter = createHeadWaiter({ peek: () => ready, pending: () => true });
-    const waiting = waiter.wait(1000);
-    waiter.notify();
-    await flush();
-    ready = head;
-    waiter.notify();
-    await expect(waiting).resolves.toBe(head);
+  // The clock never moves in these two, so only notify() can wake the waiter: a no-op notify leaves it pending.
+  const drain = async () => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  };
+
+  it('waits for the head to be decoded, then hands it over when woken', async () => {
+    vi.useFakeTimers();
+    try {
+      let ready: PickedItem | null = null;
+      const waiter = createHeadWaiter({ peek: () => ready, pending: () => true });
+      let result: PickedItem | null | 'waiting' = 'waiting';
+      void waiter.wait(60_000).then((value) => (result = value));
+      waiter.notify();
+      await drain();
+      expect(result).toBe('waiting');
+      ready = head;
+      waiter.notify();
+      await drain();
+      expect(result).toBe(head);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('stops waiting with nothing once the buffer empties and no refill is left', async () => {
-    let pending = true;
-    const waiter = createHeadWaiter({ peek: () => null, pending: () => pending });
-    const waiting = waiter.wait(1000);
-    pending = false;
-    waiter.notify();
-    await expect(waiting).resolves.toBeNull();
+  it('stops waiting with nothing once woken after the buffer empties and no refill is left', async () => {
+    vi.useFakeTimers();
+    try {
+      let pending = true;
+      const waiter = createHeadWaiter({ peek: () => null, pending: () => pending });
+      let result: PickedItem | null | 'waiting' = 'waiting';
+      void waiter.wait(60_000).then((value) => (result = value));
+      await drain();
+      expect(result).toBe('waiting');
+      pending = false;
+      waiter.notify();
+      await drain();
+      expect(result).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('gives up after the timeout', async () => {
