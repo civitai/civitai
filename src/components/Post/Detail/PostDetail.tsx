@@ -210,12 +210,9 @@ export function PostDetailContent({ postId, deferredSsr }: Props) {
     },
   };
 
-  // `ssrSignedInSkipPrefetchPosts`: getServerSideProps prefetched the post, its contest details, the
-  // hidden preferences (so a missing post or a blocked creator is already NotFound above) and the
-  // image list, so the server renders the gate, the `<head>` and the post's first image (usually
-  // the page's largest paint, with the same load priority as on the full page) with a loader in
-  // place of the rest. The hydrating render matches it; the content then renders as it does after a
-  // client-side navigation, from the same image list.
+  // `ssrSignedInSkipPrefetchPosts`: getServerSideProps prefetched the post, contest details, hidden
+  // preferences and image list (so NotFound is already decided above); the shell renders the gate,
+  // the `<head>` and the first image, with a loader for the rest. The hydrating render must match it.
   if (deferredShell) {
     return (
       <Gated {...gatedProps}>
