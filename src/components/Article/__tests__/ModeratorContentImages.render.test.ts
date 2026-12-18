@@ -31,22 +31,50 @@ function render(props: React.ComponentProps<typeof ModeratorContentImages>) {
 const images = [
   { id: 11, url: 'normal-uuid', ingestion: 'Scanned' },
   { id: 22, url: null, ingestion: 'Blocked' },
+  { id: 33, url: 'other-uuid', ingestion: 'Scanned' },
 ];
+const allScanned = images.filter((image) => image.ingestion === 'Scanned');
+
+function click(el: Element | null | undefined) {
+  act(() => (el as HTMLElement).click());
+}
+const header = (el: HTMLElement) => el.querySelector('button[aria-expanded]');
+const button = (el: HTMLElement, text: string) =>
+  [...el.querySelectorAll('button')].find((b) => b.textContent?.startsWith(text));
 
 describe('ModeratorContentImages', () => {
-  it('lists each image for a moderator with its page link, lookup link and state', () => {
-    const el = render({ images, isModerator: true });
+  it('starts collapsed with a count by state when every image is scanned, and expands on click', () => {
+    const el = render({ images: allScanned, isModerator: true });
     expect(el.textContent).toContain('Content images (2)');
+    expect(el.textContent).toContain('2 Scanned');
+    expect(el.querySelector('a[href="/images/11"]')).toBeNull();
+
+    click(header(el));
     expect(el.querySelector('a[href="/images/11"]')).not.toBeNull();
-    expect(el.querySelector('a[href="/images/22"]')).not.toBeNull();
+    expect(el.querySelector('a[href="/images/33"]')).not.toBeNull();
     expect(el.querySelectorAll('a[aria-label="Lookup Image"]')).toHaveLength(2);
-    expect(el.textContent).toContain('Blocked');
+  });
+
+  it('opens on the images that are not scanned, and lists all of them on request', () => {
+    const el = render({ images, isModerator: true });
+    expect(el.textContent).toContain('2 Scanned · 1 Blocked');
+    expect(header(el)?.getAttribute('aria-expanded')).toBe('true');
+    expect(el.querySelector('a[href="/images/22"]')).not.toBeNull();
+    expect(el.querySelector('a[href="/images/11"]')).toBeNull();
+
+    click(button(el, 'Show all (3)'));
+    expect(el.querySelector('a[href="/images/11"]')).not.toBeNull();
+    expect(el.querySelector('a[href="/images/33"]')).not.toBeNull();
   });
 
   it('draws a thumbnail for a normal image and none for an image sent without a url', () => {
     const el = render({ images, isModerator: true });
+    click(button(el, 'Show all'));
     const thumbs = [...el.querySelectorAll('img')];
-    expect(thumbs.map((t) => t.getAttribute('alt'))).toEqual(['Content image 11']);
+    expect(thumbs.map((t) => t.getAttribute('alt'))).toEqual([
+      'Content image 11',
+      'Content image 33',
+    ]);
   });
 
   it('renders nothing for a non-moderator, even when handed the images', () => {
