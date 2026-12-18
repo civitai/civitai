@@ -26,10 +26,7 @@ const KEY_RULE =
 const INSTRUMENTAL =
   'This request is instrumental. Return an empty lyrics string. Describe instruments, not singers, and specify no vocals in the caption.';
 
-/**
- * The music model reads the prompt as given, so an escaped `\n` reaches it as two characters. Asked
- * only for "a blank line", the drafting model wrote backslash-n pairs and no line breaks.
- */
+/** The music model reads the prompt as given, so an escaped `\n` reaches it as two characters. */
 const SINGLE_PROMPT_LINE_BREAKS =
   'Separate lines in prompt with real line breaks; never write the two characters backslash and n in place of one.';
 

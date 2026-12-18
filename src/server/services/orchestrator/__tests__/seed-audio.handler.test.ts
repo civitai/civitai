@@ -113,24 +113,23 @@ describe('Seed Audio', () => {
       expect(draft).toContain('a song of at most 60 seconds.');
       expect(draft).toContain(String(SEED_AUDIO_MAX_PROMPT_LENGTH));
       // the audio step reads output.parsed.prompt, so the draft must be made to return it
-      const format = (
-        steps[0].input as { responseFormat: { jsonSchema: { schema: { required: string[] } } } }
-      ).responseFormat.jsonSchema.schema;
+      const { messages, responseFormat } = steps[0].input as {
+        messages: { role: string; content: string }[];
+        responseFormat: {
+          jsonSchema: {
+            schema: { required: string[]; properties: Record<string, { description?: string }> };
+          };
+        };
+      };
+      const format = responseFormat.jsonSchema.schema;
       expect(format.required).toContain('prompt');
       // asked for a separate caption too, the drafting model returned only the opening line
       expect(format.required).not.toContain('caption');
-      // the audio step reads the drafted prompt verbatim: a JSON-escaped "\\n" reached Seed Audio
-      // as two characters, so the draft is told to use real line breaks in the prompt
-      expect(draft).toContain('real line breaks');
-      expect(
-        (
-          steps[0].input as {
-            responseFormat: {
-              jsonSchema: { schema: { properties: Record<string, { description?: string }> } };
-            };
-          }
-        ).responseFormat.jsonSchema.schema.properties.prompt.description
-      ).toContain('real line breaks');
+      // the audio step reads the drafted prompt verbatim, so a JSON-escaped "\\n" would reach
+      // Seed Audio as two characters: the rules and the field both ask for real line breaks
+      const system = messages.find((m) => m.role === 'system')?.content;
+      expect(system).toContain('real line breaks');
+      expect(format.properties.prompt.description).toContain('real line breaks');
       expect(steps[1]).toEqual({
         $type: 'seedAudioGen',
         input: {
