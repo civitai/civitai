@@ -239,6 +239,17 @@ describe('upsertChallenge — merges themeElements into the primary row', () => 
     await db.exec(`TRUNCATE "Challenge"`);
     mockTx.challenge.updateMany.mockResolvedValue({ count: 1 });
     mockTx.$executeRaw.mockImplementation(pgliteRaw(db, { intParams: true }).executeRaw as never);
+    // The row update lands on the same primary row, so a metadata replace there would show.
+    mockTx.challenge.updateMany.mockImplementation(
+      async ({ where, data }: { where: { id: number }; data: { metadata?: unknown } }) => {
+        if (data.metadata !== undefined)
+          await db.query(`UPDATE "Challenge" SET metadata = $1 WHERE id = $2`, [
+            JSON.stringify(data.metadata),
+            where.id,
+          ]);
+        return { count: 1 };
+      }
+    );
     mockDbWrite.$transaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(mockTx));
     // The replica's copy predates the keys other writers set on the primary.
     mockDbRead.challenge.findUnique.mockResolvedValue(storedChallenge(ChallengeStatus.Scheduled));

@@ -190,7 +190,7 @@ export async function moveCoverGen(
 /**
  * Starts `coverGen` on queued system dailies that have none, whose cover is still the copy creation
  * made (no post, owned by the judge's account) and that go public later than the lead time. A
- * moderator's own cover, and December's hand-made ones, are left alone.
+ * moderator's own cover, and covers made by hand before ADOPT_FROM, are left alone.
  */
 export async function adoptQueuedDailies(now = new Date()) {
   return dbWrite.$executeRaw`

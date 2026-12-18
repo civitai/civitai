@@ -151,7 +151,8 @@ generated and judged with, resolved at creation by `resolveDailyPlan`:
 - **Generated covers** (`challenge-cover-gen.ts`, flag `daily-challenge-generated-cover`): a system daily is
   still created with the showcase copy as its cover, and the `daily-challenge-cover` job replaces it with one
   drawn for the day's theme before it goes public. State is `Challenge.metadata.coverGen`: `pending` →
-  `submitting` → `generating` → `staging` → `scanning` → `done`, or `fallback`, which keeps the showcase copy.
+  `submitting` → `generating` → `staging` → `scanning` → `done`, or `fallback`, which keeps the current
+  cover: the showcase copy, or after a theme rewrite of a `done` row, the cover generated for the old theme.
   - *Who gets one:* dailies created while the flag is on and more than 2 hours from `visibleAt`, and queued
     Scheduled system dailies starting on or after 2027-01-01 whose cover is still creation's copy (postless,
     owned by the judge's user). A moderator's own cover is never replaced.
