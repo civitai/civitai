@@ -244,6 +244,7 @@ export function elementBackend(host: StudioElementHost): StudioBackend {
     submitTraining: server.submitTraining,
 
     datasetRating: host.studioServer ? server.datasetRating : undefined,
+    datasetLimit: host.studioServer ? server.datasetLimit : undefined,
     pendingLicenses: host.studioServer ? server.pendingLicenses : undefined,
     acceptLicense: host.studioServer ? server.acceptLicense : undefined,
 

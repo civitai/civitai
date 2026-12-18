@@ -188,6 +188,7 @@ Runs on the Studio server, reached through the host's `studioServer`:
 - **Submit training** — `POST /api/train`.
 - **Train further (quote + submit)** — `/api/continue-training`.
 - **Review's mature count** — `POST /api/dataset-rating`.
+- **Review's rating-limit warning** — `POST /api/dataset-limit`.
 - **Generate an edit** — `POST /api/edit-image` (its quote and poll stay browser calls).
 - **Suggest an instruction** — `POST /api/suggest-instruction` (its quote and poll stay browser calls).
 - **Epoch archive** — `POST /api/epoch-archive?id=…&kind=weights|samples`.

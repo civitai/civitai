@@ -13,6 +13,7 @@ export const STUDIO_FORWARD_ROUTES: Readonly<Record<string, readonly string[]>> 
   train: ['POST'],
   'continue-training': ['GET', 'POST'],
   'dataset-rating': ['POST'],
+  'dataset-limit': ['POST'],
   'edit-image': ['POST'],
   'suggest-instruction': ['POST'],
   'epoch-archive': ['POST'],
