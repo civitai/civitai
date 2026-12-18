@@ -30,7 +30,7 @@ function render(props: React.ComponentProps<typeof ModeratorContentImages>) {
 
 const images = [
   { id: 11, url: 'normal-uuid', ingestion: 'Scanned' },
-  { id: 22, url: null, ingestion: 'Blocked' },
+  { id: 22, url: null, ingestion: 'NotFound' },
   { id: 33, url: 'other-uuid', ingestion: 'Scanned' },
 ];
 const allScanned = images.filter((image) => image.ingestion === 'Scanned');
@@ -57,7 +57,7 @@ describe('ModeratorContentImages', () => {
 
   it('opens on the images that are not scanned, and lists all of them on request', () => {
     const el = render({ images, isModerator: true });
-    expect(el.textContent).toContain('2 Scanned · 1 Blocked');
+    expect(el.textContent).toContain('2 Scanned · 1 Not found');
     expect(header(el)?.getAttribute('aria-expanded')).toBe('true');
     expect(el.querySelector('a[href="/images/22"]')).not.toBeNull();
     expect(el.querySelector('a[href="/images/11"]')).toBeNull();

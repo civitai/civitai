@@ -30,13 +30,20 @@ export type ModeratorContentImage = {
 
 const SCANNED = 'Scanned';
 
+const INGESTION_LABELS: Record<string, string> = {
+  NotFound: 'Not found',
+  PendingManualAssignment: 'Awaiting manual review',
+  Rescan: 'Rescan queued',
+};
+const ingestionLabel = (state: string) => INGESTION_LABELS[state] ?? state;
+
 /** "85 Scanned · 3 Pending · 1 Blocked", most common state first. */
 function summarizeIngestion(images: ModeratorContentImage[]) {
   const counts = new Map<string, number>();
   for (const { ingestion } of images) counts.set(ingestion, (counts.get(ingestion) ?? 0) + 1);
   return [...counts]
     .sort((a, b) => b[1] - a[1])
-    .map(([state, count]) => `${count} ${state}`)
+    .map(([state, count]) => `${count} ${ingestionLabel(state)}`)
     .join(' · ');
 }
 
@@ -61,8 +68,12 @@ export function ModeratorContentImages({
   return (
     <Paper withBorder p="sm" radius="md" data-testid="mod-content-images">
       <Stack gap="xs">
-        <UnstyledButton onClick={() => setOpened((o) => !o)} aria-expanded={opened}>
-          <Group gap="xs" wrap="nowrap">
+        <UnstyledButton
+          onClick={() => setOpened((o) => !o)}
+          aria-expanded={opened}
+          className="-m-1 rounded p-1 hover:bg-gray-0 dark:hover:bg-dark-5"
+        >
+          <Group gap="xs" columnGap="xs" rowGap={0}>
             {opened ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
             <Text fw={600} size="sm">
               Content images ({images.length})
@@ -74,31 +85,35 @@ export function ModeratorContentImages({
         </UnstyledButton>
         {opened && (
           <>
-            {rows.map((image) => (
-              <Group key={image.id} gap="sm" wrap="nowrap">
-                <div className="relative size-12 shrink-0 overflow-hidden rounded bg-gray-1 dark:bg-gray-8">
-                  {image.url === null ? (
-                    <WithheldMedia compact />
-                  ) : (
-                    <EdgeMedia
-                      src={image.url}
-                      width={48}
-                      className="size-full object-cover"
-                      alt={`Content image ${image.id}`}
-                    />
-                  )}
-                </div>
-                <ModeratorImageIdLinks id={image.id} />
-                <Text size="xs" c="dimmed">
-                  {image.ingestion}
-                </Text>
-              </Group>
-            ))}
+            {/* Bounded so the header stays in reach on an article with hundreds of images. */}
+            <Stack gap="xs" className="max-h-[60vh] overflow-y-auto">
+              {rows.map((image) => (
+                <Group key={image.id} gap="sm" wrap="nowrap">
+                  <div className="relative size-12 shrink-0 overflow-hidden rounded bg-gray-1 dark:bg-gray-8">
+                    {image.url === null ? (
+                      <WithheldMedia compact />
+                    ) : (
+                      <EdgeMedia
+                        src={image.url}
+                        width={48}
+                        className="size-full object-cover"
+                        alt={`Content image ${image.id}`}
+                      />
+                    )}
+                  </div>
+                  <ModeratorImageIdLinks id={image.id} />
+                  <Text size="xs" c="dimmed">
+                    {ingestionLabel(image.ingestion)}
+                  </Text>
+                </Group>
+              ))}
+            </Stack>
             {needsLook.length > 0 && needsLook.length < images.length && (
               <Anchor
                 component="button"
                 type="button"
                 size="xs"
+                className="self-start"
                 onClick={() => setShowAll((s) => !s)}
               >
                 {showAll
