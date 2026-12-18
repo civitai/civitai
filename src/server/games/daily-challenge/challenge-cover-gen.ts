@@ -27,7 +27,7 @@ import { exceedsNsfwLevel } from '~/shared/constants/orchestrator.constants';
 /**
  * Generated covers for system dailies. A daily is created with a copy of its featured model's
  * showcase image as the cover; this job replaces it with a cover drawn for the day's theme, and
- * leaves the copy in place whenever that does not work out. Every state move is a jsonb_set guarded
+ * leaves the current cover in place whenever that does not work out. Every state move is a jsonb_set guarded
  * on the current status (and workflow), so an overlapping tick or a retry is a no-op.
  * docs/features/challenge-platform.md → Generated covers.
  */
@@ -135,7 +135,7 @@ export function scanningOutcome(
   return { kind: 'content', reason: 'no candidate passed the cover gate' };
 }
 
-/** After an infrastructure failure: once more on the outage model, else the showcase cover. */
+/** After an infrastructure failure: once more on the outage model, else keep the current cover. */
 export function afterInfraFailure(coverGen: CoverGen): Partial<CoverGen> {
   if ((coverGen.model ?? COVER_MODELS.first) === COVER_MODELS.first)
     return { status: 'pending', model: COVER_MODELS.outage };
