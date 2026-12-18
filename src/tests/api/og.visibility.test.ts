@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
+import type * as NextOg from 'next/og';
 import type * as ChallengeService from '~/server/services/challenge.service';
 import type * as FeatureFlagsService from '~/server/services/feature-flags.service';
 import type * as ImageVisibilityService from '~/server/services/image-visibility.service';
@@ -15,15 +16,30 @@ import { envMock } from '~/__tests__/mocks/env.mock';
 
 const {
   assertImageVisibleToViewer,
+  drawnTitles,
   getChallengeDetail,
   getFeatureFlagsAsync,
   getImageMetricsObject,
 } = vi.hoisted(() => ({
   assertImageVisibleToViewer: vi.fn(),
+  drawnTitles: [] as string[],
   getImageMetricsObject: vi.fn(async () => ({})),
   getChallengeDetail: vi.fn(),
   getFeatureFlagsAsync: vi.fn(),
 }));
+// Records the title each card is drawn with, and draws it.
+vi.mock('next/og', async (importOriginal) => {
+  const { ImageResponse } = await importOriginal<typeof NextOg>();
+  return {
+    ImageResponse: class extends ImageResponse {
+      constructor(...args: ConstructorParameters<typeof ImageResponse>) {
+        const data = (args[0] as { props?: { data?: { title: string } } }).props?.data;
+        if (data) drawnTitles.push(data.title);
+        super(...args);
+      }
+    },
+  };
+});
 // Image stats read a live cache; the card swallows its failure, but only after a timeout.
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
@@ -182,6 +198,82 @@ describe('/api/og?type=image', () => {
   it('hides an image the image page would not show', async () => {
     assertImageVisibleToViewer.mockRejectedValue(new Error('NOT_FOUND'));
     expect(await render('image')).toBe(FALLBACK_CACHE);
+  });
+});
+
+describe('/api/og?type=image for a song', () => {
+  const SHORT_CACHE = 'public, max-age=300, s-maxage=300';
+  // A 1x1 PNG: the card embeds whatever cover it fetched.
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64'
+  );
+  const fetchMock = vi.fn<typeof fetch>(
+    async () => new Response(png, { status: 200, headers: { 'content-type': 'image/png' } })
+  );
+  const fetchedUrls = () => fetchMock.mock.calls.map(([url]) => String(url));
+  const song = {
+    id: 7,
+    url: 'song-audio',
+    nsfwLevel: 1,
+    type: 'audio',
+    width: null,
+    height: null,
+    metadata: { title: 'Night Drive' },
+    track: { coverImageId: 9 },
+    user: { username: 'u' },
+    post: { title: null, modelVersion: null },
+  };
+  const cover = {
+    id: 9,
+    userId: 1,
+    postId: null,
+    url: 'song-cover',
+    type: 'image',
+    nsfwLevel: 1,
+    width: 1,
+    height: 1,
+    ingestion: 'Scanned',
+    blockedFor: null,
+    needsReview: null,
+    acceptableMinor: false,
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockClear();
+    drawnTitles.length = 0;
+    getFeatureFlagsAsync.mockResolvedValue({ music: true });
+    assertImageVisibleToViewer.mockResolvedValue({ userId: 1, nsfwLevel: 1, postId: 3 });
+    dbMock.dbRead.image.findFirst.mockResolvedValue(song);
+    dbMock.dbRead.image.findMany.mockResolvedValue([{ id: 7, userId: 1, postId: 3 }, cover]);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("asks the image page rule with the request's music flag", async () => {
+    await render('image');
+    expect(assertImageVisibleToViewer).toHaveBeenCalledWith({ id: 7, music: true });
+  });
+
+  it('draws the song cover, never the audio, on the short cache', async () => {
+    expect(await render('image')).toBe(SHORT_CACHE);
+    expect(drawnTitles).toEqual(['Song on Civitai']);
+    expect(fetchedUrls().some((url) => url.includes('song-cover'))).toBe(true);
+    expect(fetchedUrls().some((url) => url.includes('song-audio'))).toBe(false);
+  });
+
+  it.each([
+    ['held for review', { needsReview: 'minor' }],
+    ['blocked', { blockedFor: 'tos' }],
+    ['flagged as showing a minor', { acceptableMinor: true }],
+    ['mature', { nsfwLevel: 4 }],
+  ])('draws no cover that is %s', async (_, over) => {
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      { id: 7, userId: 1, postId: 3 },
+      { ...cover, ...over },
+    ]);
+    expect(await render('image')).toBe(SHORT_CACHE);
+    expect(fetchedUrls()).toEqual([]);
   });
 });
 

@@ -1182,6 +1182,18 @@ const playerCoverSelect = {
   userId: true,
 } satisfies Prisma.ImageSelect;
 
+/**
+ * Each song's cover as the global player may show it, before any viewer's browsing level: the
+ * rule the moderator's song card reads too.
+ */
+export async function getPlayerSongCovers<S extends Prisma.ImageSelect>(
+  songs: { id: number; type: MediaType; track?: SongTrack | null }[],
+  extraSelect?: S
+) {
+  const covers = await getSongCovers(songs, dbRead, { ...playerCoverSelect, ...extraSelect });
+  return new Map([...covers].filter(([, cover]) => isPlayerSongCover(cover)));
+}
+
 export type PlayerSongCover = {
   songId: number;
   id: number;
@@ -1218,10 +1230,9 @@ export async function getSongCoversForPlayer({
     where: { id: { in: [...visible] } },
     select: { id: true, type: true, track: { select: { coverImageId: true } } },
   });
-  const covers = await getSongCovers(songs, dbRead, playerCoverSelect);
+  const covers = await getPlayerSongCovers(songs);
   return [...covers].flatMap(([songId, cover]) =>
-    // The rule the moderator's song card reads too; the browsing level is the public player's own.
-    isPlayerSongCover(cover) &&
+    // The browsing level is the public player's own.
     canViewImageMedia(ctx, { nsfwLevel: cover.nsfwLevel, user: { id: cover.userId } })
       ? [{ songId, id: cover.id, url: cover.url, hash: cover.hash, nsfwLevel: cover.nsfwLevel }]
       : []

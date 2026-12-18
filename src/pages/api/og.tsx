@@ -12,6 +12,7 @@ import {
   mayBeTextRated,
 } from '~/server/services/bounty-rated-level';
 import { getImageMetricsObject } from '~/server/services/image.service';
+import { getPlayerSongCovers } from '~/server/services/post.service';
 import {
   getIsSafeBrowsingLevel,
   publicBrowsingLevelsFlag,
@@ -129,6 +130,8 @@ type EntityData = {
   imageUrl: string | null;
   imageAspectRatio: number;
   stats: StatItem[];
+  /** Takes the short cache: a song's cover is purged under the cover's id, not the song's card. */
+  shortCache?: boolean;
 };
 
 // --- Constants ---
@@ -546,14 +549,28 @@ async function fetchPostData(id: number): Promise<EntityData | null> {
   };
 }
 
-async function fetchImageData(id: number): Promise<EntityData | null> {
+/** The cover the global player shows for the song, or null. */
+async function getSongCardCover(song: {
+  id: number;
+  type: MediaType;
+  track: { coverImageId: number | null } | null;
+}): Promise<OgImage | null> {
+  const covers = await getPlayerSongCovers([song], { type: true, width: true, height: true });
+  return covers.get(song.id) ?? null;
+}
+
+async function fetchImageData(id: number, req: NextApiRequest): Promise<EntityData | null> {
+  // A song is found only with the `music` flag, read for an anonymous viewer on this request's host.
+  const features = await getFeatureFlagsAsync({ req });
   const [visible, image] = await Promise.all([
     // The image page's anonymous rule. Any failure hides the card rather than showing it.
-    assertImageVisibleToViewer({ id }).catch(() => null),
+    assertImageVisibleToViewer({ id, music: features.music }).catch(() => null),
     dbRead.image.findFirst({
       where: { id, tosViolation: false, needsReview: null, ingestion: 'Scanned' },
       select: {
         ...ogImageSelect,
+        id: true,
+        track: { select: { coverImageId: true } },
         user: { select: { username: true } },
         post: {
           select: {
@@ -566,12 +583,17 @@ async function fetchImageData(id: number): Promise<EntityData | null> {
   ]);
   if (!visible || !image) return null;
 
+  const isSong = image.type === MediaType.audio;
   const modelName = image.post?.modelVersion?.model?.name;
   const postTitle = image.post?.title;
-  const title = postTitle || (modelName ? `Generated with ${modelName}` : 'Image on Civitai');
+  // A song's title can go public before its own text verdict, and a preview is cached off-site.
+  const title =
+    postTitle ||
+    (isSong ? 'Song on Civitai' : modelName ? `Generated with ${modelName}` : 'Image on Civitai');
 
-  // Only show the image if it's SFW; otherwise card renders with logo placeholder
-  const safeImage = getSafeImage(image);
+  // Only show the image if it's SFW; otherwise card renders with logo placeholder. A song's
+  // picture is its cover, under the player's rule; the song row's own url is the audio.
+  const safeImage = getSafeImage(isSong ? await getSongCardCover(image) : image);
 
   let reactionCount = 0;
   let commentCount = 0;
@@ -605,6 +627,7 @@ async function fetchImageData(id: number): Promise<EntityData | null> {
       { value: formatStat(collectedCount), label: 'Collected' },
       { value: formatStat(viewCount), label: 'Views' },
     ],
+    shortCache: isSong,
   };
 }
 
@@ -1358,7 +1381,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     res.setHeader('Content-Type', 'image/png');
     // A takedown purges a card only on hosts with a Cloudflare zone; elsewhere it must expire.
     const purgeable = hasPurgeZone(req.headers.host);
-    if (data && !coverFetchFailed && (REVOCABLE_TYPES.has(type) || !purgeable)) {
+    if (data && !coverFetchFailed && (REVOCABLE_TYPES.has(type) || data.shortCache || !purgeable)) {
       // A hub's sharing can be switched back off, and the share dialog tells the
       // owner every link they handed out stops working. The long branch below would
       // keep serving that hub's name, description and owner from the CDN edge for a
