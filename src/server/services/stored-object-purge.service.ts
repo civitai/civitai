@@ -182,10 +182,9 @@ const sameLocation = (a: LocatedObject | null, b: LocatedObject | null) =>
     a.altKey === b.altKey);
 
 /**
- * Where the object may be, in groups that may each hold it at most once: the resolver's answer (either
- * key, and every allowlisted bucket of its store for a key held without one), the same keys in B2, since a file moved there keeps
- * its key, and the url's own place. Null when nothing is known or any place is outside the delete
- * allowlist.
+ * Places the object may be, grouped so each group holds it at most once. B2 is searched for the same
+ * keys because a file moved there keeps its key. Null when nothing is known or a place is outside the
+ * delete allowlist.
  */
 function candidatesFor(url: string, located: LocatedObject | null): StoredObject[][] | null {
   const fromUrl = resolveModelFileDeleteTarget(url);
@@ -541,13 +540,9 @@ const keyForms = (key: string) => {
 };
 
 /**
- * Whether a place a person reports deleting by hand, the place the resolver holds (`located`) and
- * the file's recorded address all hold no version and no delete marker. The entered key must be the
- * recorded key (as written or decoded) or one the resolver holds, since a moved file keeps its key;
- * with no resolver answer, or a key it holds without a bucket, each key is also checked in every
- * allowlisted bucket. `not-allowed` when any place is outside the
- * delete allowlist; `not-checked` when a store could not answer; `key-mismatch` when the entered key
- * is not one of those keys.
+ * Whether the place a person deleted by hand, the resolver's place and the recorded address all hold no
+ * version and no delete marker. The entered key must already be known for the file, since a moved file
+ * keeps its key; with no bucket known, every allowlisted bucket is searched as well.
  */
 export async function confirmPlacesEmpty(
   url: string,

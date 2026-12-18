@@ -1408,7 +1408,7 @@ export function parseB2Url(rawUrl: string): { bucket: string; key: string } | nu
 /**
  * The urls a ModelFile row may record for an object: the virtual-host and path forms on its store's
  * endpoint, each of which `resolveModelFileDeleteTarget` parses back to the same place. Exact strings,
- * so a lookup on them can use an index on url (production has one; the schema does not declare it).
+ * so a lookup matches url by equality.
  */
 export function modelFileUrlsFor({
   backend,
