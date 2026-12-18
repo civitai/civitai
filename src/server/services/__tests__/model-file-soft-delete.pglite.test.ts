@@ -167,7 +167,9 @@ describe('a deleted file is gone from owner and public reads', () => {
 
   it("a linking version's view of its linked file", async () => {
     const links = [1, 2].map((fileId) => ({ fileId, modelVersionId: 10 }));
-    expect([...(await getLinkedFileData(links)).keys()]).toEqual([1]);
+    // Version 10 is publicly listable; that check is linked-component-listable.pglite.test.ts'.
+    dbMock.dbRead.$queryRaw.mockResolvedValueOnce([{ id: 10 }] as never);
+    expect([...(await getLinkedFileData(links, undefined)).keys()]).toEqual([1]);
   });
 
   it("the publish check's count of files that failed their scan", async () => {

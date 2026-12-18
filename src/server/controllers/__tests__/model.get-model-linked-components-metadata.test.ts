@@ -11,7 +11,9 @@ import { ApiKeyType, ModelStatus } from '~/shared/utils/prisma/enums';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { installUserCosmeticCacheFake } from '~/test-utils/userCosmeticCacheFake';
 
-const { getModel } = vi.hoisted(() => ({ getModel: vi.fn() }));
+const { getModel } = vi.hoisted(() => ({
+  getModel: vi.fn(),
+}));
 
 vi.mock('@civitai/db-queries/hot-reads-3', async (importOriginal) => ({
   ...(await importOriginal<typeof HotReads3>()),
@@ -42,6 +44,12 @@ vi.mock('~/server/services/generation/generation.service', async (importOriginal
 }));
 
 const { hasEntityAccess } = vi.hoisted(() => ({ hasEntityAccess: vi.fn() }));
+// The download rule's reads find no rows: the linked version does not exist for a signed-in viewer.
+vi.mock('~/server/db/kyselyDb', async () => {
+  const { pgliteKysely } = await import('~/__tests__/pglite-kysely');
+  const empty = pgliteKysely(() => ({ query: async () => ({ rows: [] }) } as never));
+  return { kyselyRead: empty, kyselyWrite: empty };
+});
 vi.mock('~/server/services/common.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   hasEntityAccess,
@@ -93,6 +101,8 @@ beforeEach(() => {
       },
     ],
   });
+  // The linked version is publicly listable (linked-component-listable.pglite.test.ts runs that SQL).
+  dbMock.dbRead.$queryRaw.mockResolvedValue([{ id: 20 }] as never);
   dbMock.dbRead.modelFile.findMany.mockResolvedValue([
     {
       id: LINKED_FILE,
@@ -174,6 +184,24 @@ describe('model.getById linked components', () => {
       fp: 'fp16',
       quantType: 'Q4_K_M',
     });
+  });
+});
+
+describe('model.getById linked components whose version is not publicly listable', () => {
+  beforeEach(() => {
+    dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
+  });
+  const linkedFor = (user: object | undefined) =>
+    getModelHandler({ input: { id: 1 }, ctx: { user, features: {} } } as never).then(
+      (m) => m.modelVersions[0].linkedComponents
+    );
+
+  it('are left out for an anonymous caller', async () => {
+    expect(await linkedFor(undefined)).toEqual([]);
+  });
+
+  it('are left out for a signed-in viewer who may not download the linked version (it does not exist for them)', async () => {
+    expect(await linkedFor({ id: 8, isModerator: false })).toEqual([]);
   });
 });
 

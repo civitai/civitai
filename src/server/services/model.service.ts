@@ -386,6 +386,7 @@ import {
   paidAccessLiveSql,
   paidAccessPriceSql,
 } from '~/server/services/paid-access-sql';
+import { linkedTargetListableSql } from '~/server/services/linked-component-sql';
 import { prepareFile } from '~/utils/file-helpers';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { deleteModelFileObjects } from '~/utils/s3-utils';
@@ -6276,12 +6277,18 @@ export const unpublishModelById = async ({
 };
 
 export const getVaeFiles = async ({ vaeIds }: { vaeIds: number[] }) => {
+  if (!vaeIds.length) return [];
+  const listable = await dbRead.$queryRaw<{ id: number }[]>`
+    SELECT v.id FROM unnest(${vaeIds}::int[]) AS v(id)
+    WHERE ${linkedTargetListableSql(Prisma.sql`v.id`)}
+  `;
+  if (!listable.length) return [];
   const files = (
     await dbRead.modelFile.findMany({
       // No replacedAt/visibility filter needed: only primary `Model` files are read here,
       // and primary files are never quarantined (linked-component replace rejects them).
       where: {
-        modelVersionId: { in: vaeIds },
+        modelVersionId: { in: listable.map((v) => v.id) },
         type: 'Model',
       },
       select: { ...modelFileSelect, modelVersionId: true },
