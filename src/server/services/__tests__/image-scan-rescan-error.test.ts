@@ -12,7 +12,8 @@ beforeAll(async () => {
     CREATE TYPE "ImageIngestionStatus" AS ENUM
       ('Pending','Scanned','Error','Blocked','NotFound','PendingManualAssignment','Rescan');
     CREATE TABLE "Image" (id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL,
-      "nsfwLevel" int NOT NULL DEFAULT 1, metadata jsonb, "blockedFor" text, "scanJobs" jsonb);
+      "nsfwLevel" int NOT NULL DEFAULT 1, metadata jsonb, "blockedFor" text, "scanJobs" jsonb,
+      "scannedAt" timestamp(3));
   `);
 });
 
@@ -22,17 +23,19 @@ type Row = {
   metadata?: object;
   blockedFor?: string;
   scanJobs?: object;
+  scannedAt?: string | null;
 };
 
 // Runs the real fragment the scan error UPDATE uses against one row.
 async function afterError(row: Row) {
   await db.query(`DELETE FROM "Image"`);
-  await db.query(`INSERT INTO "Image" VALUES (1, $1, $2, $3, $4, $5)`, [
+  await db.query(`INSERT INTO "Image" VALUES (1, $1, $2, $3, $4, $5, $6)`, [
     row.ingestion,
     row.nsfwLevel ?? NsfwLevel.PG,
     row.metadata ? JSON.stringify(row.metadata) : null,
     row.blockedFor ?? null,
     row.scanJobs ? JSON.stringify(row.scanJobs) : null,
+    row.scannedAt === undefined ? '2026-01-01' : row.scannedAt,
   ]);
   const sql = Prisma.sql`UPDATE "Image" SET ingestion = ${ingestionAfterScanErrorSql()} WHERE id = 1 RETURNING ingestion::text AS ingestion`;
   const r = await db.query(sql.text, sql.values as unknown[]);
@@ -51,7 +54,20 @@ describe('a failed rescan of an image that was already Scanned', () => {
     expect(await afterError({ ingestion: 'Pending' })).toBe('Error');
   });
 
+  // Scanned without a rating (a never-scanned or unrated row) is no earlier verdict to go back to.
+  it('still errors a rescan of a row that was Scanned without a rating', async () => {
+    expect(
+      await afterError({ ingestion: 'Rescan', scanJobs: rescanOfScanned, scannedAt: null })
+    ).toBe('Error');
+    expect(await afterError({ ingestion: 'Rescan', scanJobs: rescanOfScanned, nsfwLevel: 0 })).toBe(
+      'Error'
+    );
+  });
+
   it('still errors when the row has been blocked since the rescan began', async () => {
+    expect(
+      await afterError({ ingestion: 'Rescan', scanJobs: rescanOfScanned, blockedFor: 'moderated' })
+    ).not.toBe('Scanned');
     expect(
       await afterError({
         ingestion: 'Rescan',

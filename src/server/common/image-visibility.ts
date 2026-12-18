@@ -875,15 +875,17 @@ export const unblockedMetadataSql = Prisma.raw(
 export const RESCAN_OF_SCANNED_KEY = 'rescanOfScanned';
 
 /**
- * A `Rescan` row, over bare `Image` columns, that was `Scanned` before the rescan and is still
- * fine to show at its current level: unblocked, and not below a judge's rating, which a rescan
- * holds back until its checks have run at that level.
+ * A `Rescan` row, over bare `Image` columns, that was `Scanned` before the rescan after a scan that
+ * rated it (`scannedAt`, a level above 0), and is still fine to show at its current level:
+ * unblocked, and not below a judge's rating, which a rescan holds back until its checks have run
+ * at that level. A row marked `Scanned` without a rating is not put back: its rescan keeps retrying.
  */
 export const rescanOfScannedSql = () => Prisma.sql`(
   "ingestion" = 'Rescan'::"ImageIngestionStatus"
   AND COALESCE(("scanJobs"->>${RESCAN_OF_SCANNED_KEY}::text)::boolean, FALSE)
+  AND "scannedAt" IS NOT NULL
   AND "blockedFor" IS NULL
-  AND "nsfwLevel" <> ${NsfwLevel.Blocked}
+  AND "nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})
   AND "nsfwLevel" >= COALESCE(("metadata"->${JUDGE_RATING_METADATA_KEY}::text->>'nsfwLevel')::int, 0)
 )`;
 

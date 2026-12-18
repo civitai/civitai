@@ -54,7 +54,9 @@ export default WebhookEndpoint(async (req, res) => {
   const skipped = rows.filter((r) => !r.eligible).map(({ id, ingestion }) => ({ id, ingestion }));
   const missing = ids.filter((id) => !rows.some((r) => r.id === id));
   // Restored, but still held from other viewers until a moderator settles the review.
-  const heldForReview = rows.filter((r) => r.eligible && r.needsReview).map((r) => r.id);
+  const heldForReview = revert
+    ? []
+    : rows.filter((r) => r.eligible && r.needsReview).map((r) => r.id);
   if (dryRun || !matched.length)
     return res.status(200).json({ dryRun, revert, matched, skipped, missing, heldForReview });
 

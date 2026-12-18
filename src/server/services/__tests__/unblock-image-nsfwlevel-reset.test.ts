@@ -670,7 +670,7 @@ describe('handleUnblockImages when one chunk fails while another is still liftin
       const rescans = dbWrite.$queryRaw.mock.calls.filter(([s]) =>
         /SET ingestion = CASE/.test(sqlOf(s))
       );
-      expect(rescans.map((call) => call[6])).toEqual([[1]]);
+      expect(rescans.map((call) => call[4])).toEqual([[1]]);
       expect(vi.mocked(imagesMetricsSearchIndex.queueUpdate).mock.calls).toEqual([
         [[{ id: 1, action: SearchIndexUpdateQueueAction.Update }]],
       ]);

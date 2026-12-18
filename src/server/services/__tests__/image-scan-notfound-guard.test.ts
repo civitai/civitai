@@ -15,7 +15,7 @@ beforeAll(async () => {
       ('Pending','Scanned','Error','Blocked','NotFound','PendingManualAssignment','Rescan');
     CREATE TABLE "Image" (id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL, metadata jsonb,
       "nsfwLevel" int NOT NULL DEFAULT 1,
-      "blockedFor" text, "scanJobs" jsonb);
+      "blockedFor" text, "scanJobs" jsonb, "scannedAt" timestamp(3));
   `);
 });
 

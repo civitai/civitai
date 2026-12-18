@@ -75,7 +75,7 @@ beforeAll(async () => {
       "scanRequestedAt" timestamp(3), "createdAt" timestamp(3) NOT NULL,
       ingestion "ImageIngestionStatus" NOT NULL, "scanJobs" jsonb, "userId" int,
       "nsfwLevelLocked" boolean NOT NULL DEFAULT TRUE, metadata jsonb, "blockedFor" text,
-      "nsfwLevel" int NOT NULL DEFAULT 1
+      "nsfwLevel" int NOT NULL DEFAULT 1, "scannedAt" timestamp(3)
     );
     CREATE TABLE "ImageConnection" ("imageId" int, "entityType" text, "entityId" int);
     CREATE TABLE "Article" (id int PRIMARY KEY, status "ArticleStatus");
@@ -239,6 +239,71 @@ describe('a permanent scan failure on a row with a locked rating', () => {
     expect(row.scanJobs.error?.failureClass).not.toBe('permanent');
     expect(row.scanJobs.permanentFailure).toBe(true);
     expect(row.reviewed).toBe(false);
+  });
+});
+
+describe('a rescan of a Scanned image that ends without a verdict', () => {
+  /** A Rescan row the rescan marked as Scanned before; `rated: false` was Scanned with no scan. */
+  const insertRescan = async (id: number, { marked = true, rated = true, retryCount = 0 } = {}) => {
+    await insert(
+      id,
+      { retryCount, workflowId: 'wf-first', ...(marked && { rescanOfScanned: true }) },
+      { ingestion: 'Rescan', requestedAgo: 2 * HOUR }
+    );
+    if (rated) await pg.query(`UPDATE "Image" SET "scannedAt" = $1 WHERE id = $2`, [ago(HOUR), id]);
+  };
+  const marker = async (id: number) =>
+    ((await stored(id)).scanJobs as { rescanOfScanned?: boolean }).rescanOfScanned;
+
+  it('goes back to Scanned on a permanent submit failure, and drops the marker', async () => {
+    await insertRescan(30);
+    submitFails(400);
+    await submit(30);
+    expect((await stored(30)).ingestion).toBe('Scanned');
+    expect(await marker(30)).toBeUndefined();
+  });
+
+  it('goes to Error on a permanent submit failure when it was never rated, or never marked', async () => {
+    await insertRescan(31, { rated: false });
+    await insertRescan(32, { marked: false });
+    submitFails(400);
+    await submit(31);
+    await submit(32);
+    expect((await stored(31)).ingestion).toBe('Error');
+    expect(await marker(31)).toBeUndefined();
+    expect((await stored(32)).ingestion).toBe('Error');
+  });
+
+  it('keeps Rescan and the marker on a transient submit failure', async () => {
+    await insertRescan(33);
+    submitFails(429);
+    await submit(33);
+    expect((await stored(33)).ingestion).toBe('Rescan');
+    expect(await marker(33)).toBe(true);
+  });
+
+  it('goes back to Scanned when the scan callback fails, and drops the marker', async () => {
+    await insertRescan(34);
+    await markImageScanError({
+      workflowId: 'wf-first',
+      imageId: 34,
+      status: 'failed',
+      failureType: 'job-failed',
+      failedSteps: [],
+      reason: 'connection reset',
+    });
+    expect((await stored(34)).ingestion).toBe('Scanned');
+    expect(await marker(34)).toBeUndefined();
+  });
+
+  it('goes back to Scanned when the cron gives up on it, unless it was never rated', async () => {
+    await insertRescan(35, { retryCount: 9 });
+    await insertRescan(36, { retryCount: 9, rated: false });
+    await runCron([35, 36]);
+    expect((await stored(35)).ingestion).toBe('Scanned');
+    expect(await marker(35)).toBeUndefined();
+    expect((await stored(36)).ingestion).toBe('Error');
+    expect(await marker(36)).toBeUndefined();
   });
 });
 

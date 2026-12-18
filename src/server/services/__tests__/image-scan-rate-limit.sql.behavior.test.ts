@@ -56,7 +56,7 @@ beforeAll(async () => {
       id int PRIMARY KEY, url text, type text DEFAULT 'image', width int, height int, meta jsonb,
       "scanRequestedAt" timestamp(3), "createdAt" timestamp(3) NOT NULL,
       ingestion "ImageIngestionStatus" NOT NULL, "scanJobs" jsonb,
-      "blockedFor" text, "nsfwLevel" int NOT NULL DEFAULT 1, metadata jsonb
+      "blockedFor" text, "nsfwLevel" int NOT NULL DEFAULT 1, metadata jsonb, "scannedAt" timestamp(3)
     );
     CREATE TABLE "ImageConnection" ("imageId" int, "entityType" text, "entityId" int);
     CREATE TABLE "Article" (id int PRIMARY KEY, status "ArticleStatus");

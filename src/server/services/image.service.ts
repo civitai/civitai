@@ -2384,9 +2384,6 @@ export async function rescanUnratedImages(ids: number[], ownReviewIds: number[] 
     SET ingestion = CASE WHEN ${outOfRetries}
       THEN ${ImageIngestionStatus.Error}::"ImageIngestionStatus"
       ELSE ${ImageIngestionStatus.Rescan}::"ImageIngestionStatus"
-    END,
-    "scanJobs" = CASE WHEN ${outOfRetries} THEN i."scanJobs"
-      ELSE COALESCE(i."scanJobs", '{}'::jsonb) || jsonb_build_object(${RESCAN_OF_SCANNED_KEY}::text, TRUE)
     END
     WHERE i.id = ANY(${ids}::int[])
       AND i.ingestion = ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus"
@@ -2644,7 +2641,7 @@ async function markImageScanSubmitFailure({
     at: new Date().toISOString(),
   });
 
-  await dbClient.$executeRaw`
+  const updated = await dbClient.$executeRaw`
     UPDATE "Image"
     SET
       -- Transient keeps its status; Error would demote a fresh upload to the hourly lane.
@@ -2680,6 +2677,13 @@ async function markImageScanSubmitFailure({
       -- Submit retries can outlive the callback, so a late failure must not clobber a verdict.
       AND "ingestion" = ANY(ARRAY['Pending','Rescan','Error']::"ImageIngestionStatus"[])
   `;
+  // A permanent failure can put a rescan back to Scanned, which the index may have dropped while it
+  // waited; an update for a row left at Error only re-reads it.
+  if (isPermanent && updated)
+    await queueImageSearchIndexUpdate({
+      ids: [imageId],
+      action: SearchIndexUpdateQueueAction.Update,
+    });
 
   return failureClass;
 }

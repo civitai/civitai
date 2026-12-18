@@ -555,17 +555,18 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   }
 
   // A still-`Rescan` image that's now stale has exhausted its retry cap without
-  // the scan ever returning. Terminalize it to `Error` so it stops reading as
-  // in-flight system-wide — otherwise article scan-status keeps it in the
-  // pending bucket and the panel polls a never-settling row forever.
+  // the scan ever returning. Terminalize it to `Error` (or back to `Scanned`, see
+  // `rescanOfScannedSql`) so it stops reading as in-flight system-wide — otherwise
+  // article scan-status keeps it in the pending bucket and the panel polls a
+  // never-settling row forever.
   const exhaustedRescanIds = images
     .filter((img) => img.ingestion === 'Rescan' && staleIdSet.has(img.id))
     .map((img) => img.id);
   if (exhaustedRescanIds.length > 0) {
-    // The flip to Error re-queues the row (the Image scan-queue trigger). Dropping lastFailure
-    // keeps an earlier episode's class from re-opening its retries: the row takes its class
-    // from `error` if it has one, else the unknown cap.
-    // A rescan of a Scanned row goes back to Scanned instead.
+    // The flip to Error re-queues the row (the Image scan-queue trigger); a row put back to
+    // Scanned is requeued for the index instead. Dropping lastFailure keeps an earlier episode's
+    // class from re-opening its retries: the row takes its class from `error` if it has one,
+    // else the unknown cap.
     const restored = await dbWrite.$queryRaw<{ id: number; scanned: boolean }[]>`
       UPDATE "Image"
       SET ingestion = CASE WHEN ${rescanOfScannedSql()} THEN 'Scanned'::"ImageIngestionStatus"

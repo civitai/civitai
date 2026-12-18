@@ -290,16 +290,16 @@ export function extractFailedSteps(steps: unknown[]): string[] {
 }
 
 /**
- * Flip an image to `Error` (a NotFound, Blocked or held Rescan row keeps its state, and a rescan
- * of a Scanned row goes back to Scanned, see `ingestionAfterScanErrorSql`), increment its scan `retryCount`, and stamp a small
- * `scanJobs.error = { status, failureType, failedSteps, reason, failureClass, at }`
- * so a plain Postgres query can tell WHY a scan errored (and which step) without an
- * orchestrator lookup — and so the `ingest-images` cron can pick a retry ceiling
- * from `failureClass`. retryCount increments on every recorded failure: it's the absolute attempt
- * count the per-class ceilings are applied against. Returns the new retryCount, mediaType,
- * userId, failureClass, and the stored ingestion and blockedFor, which the owner signal
- * reports; all but failureClass are `null` when no row matched (e.g. the image was deleted
- * between scan request and callback) or the failure was `ignored`.
+ * Flip an image to `Error` (a NotFound, Blocked or held Rescan row keeps its state, and a rescan of
+ * a Scanned row goes back to Scanned, see `ingestionAfterScanErrorSql`), increment its scan
+ * `retryCount`, and stamp a small `scanJobs.error = { status, failureType, failedSteps, reason,
+ * failureClass, at }` so a plain Postgres query can tell WHY a scan errored (and which step)
+ * without an orchestrator lookup — and so the `ingest-images` cron can pick a retry ceiling from
+ * `failureClass`. retryCount increments on every recorded failure: it's the absolute attempt count
+ * the per-class ceilings are applied against. Returns the new retryCount, mediaType, userId,
+ * failureClass, and the stored ingestion and blockedFor, which the owner signal reports; all but
+ * failureClass are `null` when no row matched (e.g. the image was deleted between scan request and
+ * callback) or the failure was `ignored`.
  *
  * A failure from a workflow other than the one stored on the row changes nothing and returns
  * `ignored`: it comes from an earlier send of the same image, whose successor is still running or
