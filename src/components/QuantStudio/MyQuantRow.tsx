@@ -96,7 +96,6 @@ export function MyQuantRow({ quant, showModel = false }: { quant: MyQuant; showM
       ? `/models/${quant.modelId}?modelVersionId=${quant.modelVersionId}`
       : undefined;
 
-  // A newer copy of the same version and format that has not failed supersedes this failed one's Retry.
   const { quants } = useMyQuants();
   const superseded =
     quant.state === 'failed' &&

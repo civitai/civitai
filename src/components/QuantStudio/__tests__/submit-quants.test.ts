@@ -61,4 +61,19 @@ describe('submitQuants', () => {
     expect(isSubmitHeld(8, 'int8_convrot')).toBe(false);
     expect(isSubmitHeld(8, 'int4')).toBe(false);
   });
+
+  it('releases a possibly charged format after 15 minutes', async () => {
+    vi.useFakeTimers();
+    try {
+      studioAnswers({ fp8: json(502, { message: 'Bad gateway' }) });
+      await submitQuants(6, ['fp8']);
+
+      vi.advanceTimersByTime(14 * 60 * 1000);
+      expect(isSubmitHeld(6, 'fp8')).toBe(true);
+      vi.advanceTimersByTime(60 * 1000);
+      expect(isSubmitHeld(6, 'fp8')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

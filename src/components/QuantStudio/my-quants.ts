@@ -35,7 +35,7 @@ export const WINDOW_FORMATS = [
   { format: 'int4', advice: 'For low VRAM. Smallest file, with some quality loss.' },
 ] as const;
 
-/** The orchestrator lists a user's workflows for this long, so a ready quant stays downloadable. */
+/** Quant Studio lists a user's quants for this long (`RETENTION_DAYS` in its orchestrator.ts). */
 export const QUANT_KEEP_DAYS = 30;
 
 const MY_QUANTS_KEY = ['quant-studio', 'my-quants'];
@@ -120,11 +120,7 @@ export function useQuantQuotes(
   });
 }
 
-/**
- * Paid submits in flight or with no clear answer, by version and format. Module scope, so closing the
- * window or the tracker mid-submit and reopening it in this tab won't offer the same paid submit again
- * for `SUBMIT_HOLD_MS`. A reload or another tab starts with no holds.
- */
+/** Paid submits in flight or with no clear answer, by version and format. Module scope: survives the window closing, not a reload. */
 const useSubmitHolds = create<{ holds: Record<string, number> }>(() => ({ holds: {} }));
 const SUBMIT_HOLD_MS = 15 * 60 * 1000;
 const holdKey = (versionId: number, format: string) => `${versionId}:${format}`;
