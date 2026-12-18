@@ -938,14 +938,7 @@ describe('BlockManifestValidator', () => {
     });
   });
 
-  /**
-   * `auth: "oauth"` without `user:read:self` — refused. Every OAuth app token carries
-   * UserRead, so the runtime (`manifestCanMintOauthToken`) never mints one for a manifest
-   * that did not declare the scope and hands the app a block JWT instead; OAuth-only APIs
-   * (the orchestrator) 401 that bearer. The runtime fallback stays for apps approved before
-   * this rule; the rule stops new manifests of the shape at every submission path.
-   */
-  // Policy: docs/features/app-blocks.md, "OAuth access tokens (manifest `auth: "oauth"`)".
+  // Refused at every submission path. Policy: docs/features/app-blocks.md, "OAuth access tokens".
   describe('auth "oauth" requires user:read:self', () => {
     // 🔴 A LITERAL, DELIBERATELY — not `oauthMissingBaselineScopeError()` read back out of the
     // implementation, for the reasons given on the storage refusal above. The civitai/cli
@@ -999,7 +992,6 @@ describe('BlockManifestValidator', () => {
       ).toEqual({ valid: true });
     });
 
-    // The block-token path is untouched: a block JWT does not carry UserRead.
     it.each<[string, Record<string, unknown>]>([
       ['auth "block-token"', { auth: 'block-token' }],
       ['an omitted auth', {}],

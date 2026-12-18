@@ -7,6 +7,7 @@
 import {
   appStorageScopesIn,
   isKnownBlockScope,
+  manifestCanMintOauthToken,
   manifestWantsOauthToken,
   OAUTH_BASELINE_BLOCK_SCOPE,
   sensitiveScopeJustificationError,
@@ -278,13 +279,8 @@ export function oauthAppStorageConflictError(conflictingScopes: readonly string[
 
 /**
  * The refusal for `auth: "oauth"` WITHOUT `user:read:self` (OAUTH_BASELINE_BLOCK_SCOPE).
- *
- * No OAuth token can be minted for such a manifest (see `manifestCanMintOauthToken`), so the
- * app gets a block JWT that OAuth-only APIs reject with 401. That runtime fallback stays for
- * manifests approved before this rule; this refusal stops new ones.
- *
- * A test pins the WHOLE normalised string as a literal, and the civitai/cli `validate`
- * command mirrors it verbatim: change the three together.
+ * Built here so a test can pin the WHOLE string; civitai/cli `validate` mirrors it verbatim,
+ * so change both together. The runtime fallback lives in `manifestCanMintOauthToken`.
  */
 export function oauthMissingBaselineScopeError(): string {
   const scope = OAUTH_BASELINE_BLOCK_SCOPE;
@@ -720,7 +716,7 @@ export class BlockManifestValidator {
       }
 
       // Independent of the storage rule above: a manifest can trip both.
-      if (manifestWantsOauthToken(m) && !m.scopes.includes(OAUTH_BASELINE_BLOCK_SCOPE)) {
+      if (manifestWantsOauthToken(m) && !manifestCanMintOauthToken(m, m.scopes as string[])) {
         errors.push(oauthMissingBaselineScopeError());
       }
     }

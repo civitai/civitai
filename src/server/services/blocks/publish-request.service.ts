@@ -4502,8 +4502,7 @@ async function approveRequestUnderClaim(
   // string-only rule must stay approvable. A non-conforming `bugs` is a warning, and the approve's
   // listing sync publishes no link for it (`resolveListingIssueTracker`).
   //
-  // Deliberately NOT relaxed: `auth: "oauth"` without `user:read:self`
-  // (`oauthMissingBaselineScopeError`). Approving it would ship an app whose OAuth-only calls 401.
+  // NOT exempted, deliberately: oauthMissingBaselineScopeError (a legacy pending request is refused).
   const validation = await BlockManifestValidator.validateSubmission(manifest, validationCtx, {
     enforceSensitiveScopeJustification: false,
     strictIssueTrackerLink: false,
