@@ -99,8 +99,8 @@ export function isApiKeyCredential(token: string | null | undefined): token is s
  * Whether the throttle refuses and counts `token` as an API key: `isApiKeyCredential`, and not
  * exactly a configured shared service token (`isServiceBearerToken`). A probe, webhook, job or
  * internal service caller sharing an address with a throttled client is otherwise refused before its
- * wrapper reads its token. Anything not exactly one of those tokens, a near miss included, is still an API key. The one
- * predicate both throttle entry points read (`requestApiKeyAuthRefusal`, `authenticateRequestBearer`).
+ * wrapper reads its token. The one predicate both throttle entry points read
+ * (`requestApiKeyAuthRefusal`, `authenticateRequestBearer`).
  */
 export function isThrottledApiKeyCredential(token: string | null | undefined): token is string {
   return isApiKeyCredential(token) && !isServiceBearerToken(token);
