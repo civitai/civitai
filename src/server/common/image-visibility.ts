@@ -27,7 +27,7 @@ import {
 } from '@civitai/shared/owner-deleted-lift';
 import { liftedRuleKeysSql, RULE_BLOCK_STATE } from '@civitai/shared/rule-hold-review';
 import { isMinorContentRestricted } from '@civitai/shared/minor-content-gate';
-import { JUDGE_RATING_METADATA_KEY } from '~/shared/utils/block-provenance-metadata';
+import { judgeRatingFloorSql } from '~/server/common/judge-rating';
 import { blockedForNamesCsam, csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
 import {
   minorContentNotRestrictedWhere,
@@ -886,7 +886,7 @@ export const rescanOfScannedSql = () => Prisma.sql`(
   AND "scannedAt" IS NOT NULL
   AND "blockedFor" IS NULL
   AND "nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})
-  AND "nsfwLevel" >= COALESCE(("metadata"->${JUDGE_RATING_METADATA_KEY}::text->>'nsfwLevel')::int, 0)
+  AND "nsfwLevel" >= ${judgeRatingFloorSql()}
 )`;
 
 /** The `ingestion` a scan error writes. Reads the row before the error's retry count is added. */

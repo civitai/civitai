@@ -4,7 +4,7 @@ import { NsfwLevel, SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { queueImageSearchIndexUpdate } from '~/server/services/image.service';
 import { bustCachesForPosts } from '~/server/services/post.service';
-import { JUDGE_RATING_METADATA_KEY } from '~/shared/utils/block-provenance-metadata';
+import { judgeRatingFloorSql } from '~/server/common/judge-rating';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { booleanString, commaDelimitedNumberArray } from '~/utils/zod-helpers';
 
@@ -30,7 +30,7 @@ const restorable = Prisma.sql`(
   AND i."scanJobs" ? 'error'
   AND i."blockedFor" IS NULL
   AND i."nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})
-  AND i."nsfwLevel" >= COALESCE((i.metadata->${JUDGE_RATING_METADATA_KEY}::text->>'nsfwLevel')::int, 0)
+  AND i."nsfwLevel" >= ${judgeRatingFloorSql('i."metadata"')}
 )`;
 const revertable = Prisma.sql`(
   i.ingestion = 'Scanned'::"ImageIngestionStatus" AND i."scanJobs" ? 'error'

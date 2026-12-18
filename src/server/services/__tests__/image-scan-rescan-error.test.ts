@@ -96,4 +96,15 @@ describe('a failed rescan of an image that was already Scanned', () => {
       })
     ).toBe('Scanned');
   });
+
+  // The scan-error write runs this on every row: a malformed rating must not make it throw.
+  it('reads a malformed judge rating as no rating', async () => {
+    expect(
+      await afterError({
+        ingestion: 'Rescan',
+        scanJobs: rescanOfScanned,
+        metadata: { judgeRating: { nsfwLevel: 'high' } },
+      })
+    ).toBe('Scanned');
+  });
 });

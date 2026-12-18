@@ -69,8 +69,8 @@ describe('ingestImage URL allowlist (submit seam)', () => {
     expect(result).toBe(false);
     expect(mockCreateImageIngestionRequest).not.toHaveBeenCalled();
 
-    // The one write is the submit-failure stamp: permanent class -> ingestion=Error,
-    // so the cron terminalizes on this attempt instead of retrying forever.
+    // The one write is the submit-failure stamp: a permanent class ends the attempt (Error, or
+    // Scanned for a rescan of a Scanned row), so the cron does not retry it forever.
     expect(captured).toHaveLength(1);
     // Args: (template, isPermanent, ...). Where a permanent failure leaves the row is run in SQL by
     // image-scan-permanent-failure.sql.behavior.test.ts.
