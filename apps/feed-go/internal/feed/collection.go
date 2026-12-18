@@ -84,8 +84,7 @@ func collectionAddersVisible(p *hydrate.CollectionPermission, viewer Viewer) boo
 	return false
 }
 
-// gateCollectionAdders clears each item's adder the viewer may not see: every one but their own,
-// unless visible.
+// gateCollectionAdders keeps an adder only when visible or it is the viewer's own.
 func gateCollectionAdders(rows []RawImage, visible bool, viewerID int) {
 	if visible {
 		return
