@@ -419,6 +419,12 @@ function isAllowedModelFileBucket(bucket: string | undefined): bucket is string 
   return !!bucket && MODEL_FILE_BUCKET_ALLOWLIST.has(bucket);
 }
 
+/** Every allowlisted model-file bucket, by the store that holds it. */
+export function modelFileBucketsByStore(): { b2: string[]; default: string[] } {
+  const b2 = [...new Set([getUploadBucket('b2'), 'civitai-modelfiles'])];
+  return { b2, default: [...MODEL_FILE_BUCKET_ALLOWLIST].filter((b) => !b2.includes(b)) };
+}
+
 /**
  * Filter `urls` to those that NO live ModelFile row references.
  *
@@ -688,6 +694,22 @@ export type ModelFileDeleteTarget =
   // from the warn below — the plural helper still logs it, so one event name had two payload
   // shapes and nothing said so.
   | { ok: false; reason: 'bucket-not-allowed'; backend: 'b2' | 'default'; bucket: string };
+
+/** The allowlist half of `resolveModelFileDeleteTarget`, for a place known by bucket and key. */
+export function checkModelFileDeleteTarget({
+  backend,
+  bucket,
+  key,
+}: {
+  backend: 'b2' | 'default';
+  bucket: string;
+  key: string;
+}): ModelFileDeleteTarget {
+  if (!key) return { ok: false, reason: 'unparseable' };
+  if (!isAllowedModelFileBucket(bucket))
+    return { ok: false, reason: 'bucket-not-allowed', backend, bucket };
+  return { ok: true, backend, bucket, key };
+}
 
 export function resolveModelFileDeleteTarget(url: string): ModelFileDeleteTarget {
   if (!url) return { ok: false, reason: 'empty-url' };
@@ -1371,6 +1393,26 @@ export function parseB2Url(rawUrl: string): { bucket: string; key: string } | nu
   const key = url.pathname.replace(/^\/+/, '');
   if (!key) return null;
   return { bucket, key };
+}
+
+/**
+ * The urls a ModelFile row may record for an object: the virtual-host and path forms on its store's
+ * endpoint, each of which `resolveModelFileDeleteTarget` parses back to the same place. Exact strings,
+ * so a lookup on them can use an index on url (production has one; the schema does not declare it).
+ */
+export function modelFileUrlsFor({
+  backend,
+  bucket,
+  key,
+}: {
+  backend: 'b2' | 'default';
+  bucket: string;
+  key: string;
+}): string[] {
+  const endpoint = backend === 'b2' ? env.S3_UPLOAD_B2_ENDPOINT : env.S3_UPLOAD_ENDPOINT;
+  if (!endpoint) return [];
+  const { protocol, host } = new URL(endpoint);
+  return [`${protocol}//${bucket}.${host}/${key}`, `${protocol}//${host}/${bucket}/${key}`];
 }
 
 export async function getGetUrl(

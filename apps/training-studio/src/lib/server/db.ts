@@ -1,4 +1,4 @@
-import { createKyselyClients } from '@civitai/db/kysely';
+import { createKyselyClients, poolMaxFromEnv } from '@civitai/db/kysely';
 import { env } from '$env/dynamic/private';
 import type { DB } from '@civitai/db-schema/kysely';
 
@@ -13,6 +13,7 @@ function required(name: 'DATABASE_URL'): string {
 // self-signed cert (same as the moderator app and the main app's db-helpers).
 export const { db } = createKyselyClients<DB>({
   connectionString: required('DATABASE_URL'),
+  max: poolMaxFromEnv(env.DATABASE_POOL_MAX),
   sslNoVerify: true,
   singleClient: true,
 });
