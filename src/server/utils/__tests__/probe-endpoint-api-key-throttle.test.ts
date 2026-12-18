@@ -181,8 +181,8 @@ describe('a source in cooldown for failed API keys', () => {
   });
 
   it.each([
-    ['JOB_TOKEN', JOB, () => setEnv({ JOB_TOKEN: '  ' })],
-    ['AUTH_INTERNAL_TOKEN', INTERNAL, () => void (authEnv.internalToken = '  ')],
+    ['JOB_TOKEN', JOB, (): void => setEnv({ JOB_TOKEN: '  ' })],
+    ['AUTH_INTERNAL_TOKEN', INTERNAL, (): void => void (authEnv.internalToken = '  ')],
   ] as const)(
     'refuses the %s value with 429 while that token is blank',
     async (_n, token, blank) => {

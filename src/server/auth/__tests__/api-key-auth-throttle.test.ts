@@ -423,9 +423,13 @@ describe('configured probe, webhook, job and internal service tokens are not API
   ] as const;
   /** Unsets or blanks one token, leaving the others configured. */
   const UNSETTERS = [
-    ['PROBE_TOKEN', PROBE, (value?: string) => setEnv({ PROBE_TOKEN: value })],
-    ['JOB_TOKEN', JOB, (value?: string) => setEnv({ JOB_TOKEN: value })],
-    ['AUTH_INTERNAL_TOKEN', INTERNAL, (value?: string) => void (authEnv.internalToken = value)],
+    ['PROBE_TOKEN', PROBE, (value?: string): void => setEnv({ PROBE_TOKEN: value })],
+    ['JOB_TOKEN', JOB, (value?: string): void => setEnv({ JOB_TOKEN: value })],
+    [
+      'AUTH_INTERNAL_TOKEN',
+      INTERNAL,
+      (value?: string): void => void (authEnv.internalToken = value),
+    ],
   ] as const;
   /** Values one edit away from `token`: a prefix, a suffix, one character longer, one changed. */
   const nearMisses = (token: string) => [
