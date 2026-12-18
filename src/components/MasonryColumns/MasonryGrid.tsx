@@ -1,5 +1,5 @@
 import { Button, useComputedColorScheme } from '@mantine/core';
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { MasonryRenderItemProps } from '~/components/MasonryColumns/masonry.types';
 import { useCreateAdFeed } from '~/components/Ads/ads.utils';
 import { useAdsContext } from '~/components/Ads/AdsProvider';
@@ -64,6 +64,7 @@ export function MasonryGrid<TData>({
       }),
     [columnCount, data, adsReallyAreEnabled]
   );
+  const generation = useReplacementGeneration(itemId ? data.map(itemId) : undefined);
 
   return items.length ? (
     <div
@@ -78,7 +79,10 @@ export function MasonryGrid<TData>({
       }}
     >
       {items.map((item, index) => {
-        const key = item.type === 'data' ? itemId?.(item.data) ?? index : `ad_${index}`;
+        // Ads keep their slot keys: `createAdFeed` keeps their positions for a column count, so a
+        // new result set does not move them, and remounting one would request a new ad.
+        const key =
+          item.type === 'data' ? `${generation}:${itemId?.(item.data) ?? index}` : `ad_${index}`;
 
         return item.type === 'data' ? (
           <RenderComponent
@@ -125,4 +129,26 @@ export function MasonryGrid<TData>({
   ) : (
     <div style={{ height: columnWidth }}>{empty}</div>
   );
+}
+
+/**
+ * Counts the times the list was replaced rather than extended, for the cards' keys.
+ *
+ * When a search's filter, sort or query changes, the old hits stay on screen until the new ones
+ * arrive. A card whose id is in both sets would keep its node and move to its new cell, and the
+ * browser scores that move as a layout shift: it lands after the response, outside the 500ms input
+ * exemption. A new generation gives every card a new key, so the new results paint as new nodes,
+ * which are not shifts. Loading the next page only appends, keeps the generation, and leaves the
+ * cards on screen untouched.
+ */
+function useReplacementGeneration(ids: (string | number)[] | undefined) {
+  const [state, setState] = useState({ ids, generation: 0 });
+  if (ids && state.ids && ids.join(',') !== state.ids.join(',')) {
+    const extended = state.ids.length <= ids.length && state.ids.every((id, i) => ids[i] === id);
+    // Updating state while rendering is React's pattern for deriving from the previous render:
+    // it re-renders before committing, so the stale keys never reach the DOM.
+    setState({ ids, generation: extended ? state.generation : state.generation + 1 });
+    return extended ? state.generation : state.generation + 1;
+  }
+  return state.generation;
 }
