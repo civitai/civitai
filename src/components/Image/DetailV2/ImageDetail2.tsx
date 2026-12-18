@@ -101,6 +101,7 @@ import { ImageExploreCard } from '~/components/Image/DetailV2/ImageExploreCard';
 import { ImageHowMadeCard } from '~/components/Image/DetailV2/ImageHowMadeCard';
 import { ImageDetailPostSummary } from '~/components/Image/DetailV2/ImageDetailPostSummary';
 import { ImageSidebarEventsProvider } from '~/components/Image/DetailV2/ImageSidebarEvents';
+import { ImageTagsCard } from '~/components/Image/DetailV2/ImageTagsCard';
 import { ImagePublishedWithApp } from '~/components/Image/DetailV2/ImagePublishedWithApp';
 import { RemixGalleryCard } from '~/components/RemixGallery/RemixGalleryCard';
 import { ImageProcess } from '~/components/Image/DetailV2/ImageProcess';
@@ -1158,6 +1159,13 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           {features.imageDetailSidebarV2 && image.postId && (
                             <ImageDetailPostSummary imageId={image.id} postId={image.postId} />
                           )}
+                          {features.imageDetailSidebarV2 && (
+                            <ImageTagsCard
+                              imageId={image.id}
+                              nsfwLevel={image.nsfwLevel}
+                              mediaType={image.type}
+                            />
+                          )}
                           {!features.imageDetailSidebarV2 && (
                             <VotableTags
                               entityType="image"
@@ -1199,7 +1207,6 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                               userId={image.user.id}
                               song={isSong ? image : undefined}
                               linkedTo={linkedTo}
-                              likedBy={!!features.imageDetailSidebarV2 && isOwner}
                             />
                           </div>
                           {isSong && <SongMoreFromCard song={image} />}
@@ -1211,16 +1218,6 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             userId={currentUser?.id}
                           />
                           <ImageExternalMeta imageId={image.id} />
-                          {features.imageDetailSidebarV2 && (
-                            <VotableTags
-                              entityType="image"
-                              entityId={image.id}
-                              canAdd
-                              variant="line"
-                              nsfwLevel={image.nsfwLevel}
-                              mediaType={image.type}
-                            />
-                          )}
                         </ImageSidebarEventsProvider>
                       )}
                     </ClientOnlySection>
