@@ -10,7 +10,8 @@ import { isVimeoOrigin, readVimeoPlayerMessage } from './vimeo-player-message';
 
 /**
  * How long the player has to report it is ready before the fallback is shown. A video Vimeo will
- * not play (disabled, removed, domain-restricted) loads Vimeo's error page, which never reports.
+ * not play (disabled, removed, domain-restricted) usually posts an `error` at once; this covers one
+ * that posts nothing.
  */
 export const VIMEO_READY_TIMEOUT_MS = 10_000;
 
@@ -96,8 +97,6 @@ export const VimeoEmbed = ({
         <iframe
           ref={iframeRef}
           src={`${data}&autoplay=1&transparent=0`}
-          // A player that loaded before the listener was attached answers a ping with `ready`.
-          onLoad={(e) => e.currentTarget.contentWindow?.postMessage({ method: 'ping' }, '*')}
           allowFullScreen
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
         />

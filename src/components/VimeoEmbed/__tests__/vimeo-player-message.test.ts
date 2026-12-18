@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { isVimeoOrigin, readVimeoPlayerMessage } from '../vimeo-player-message';
 
 describe('readVimeoPlayerMessage', () => {
-  it('reads ready as an object, a JSON string, or a ping answer', () => {
+  it('reads ready as an object or a JSON string', () => {
     expect(readVimeoPlayerMessage({ event: 'ready', player_id: 'x' })).toBe('ready');
     expect(readVimeoPlayerMessage('{"event":"ready"}')).toBe('ready');
-    expect(readVimeoPlayerMessage({ method: 'ping' })).toBe('ready');
+  });
+
+  it('does not take a ping answer for ready', () => {
+    // Vimeo's unavailable-video page could answer one; only the player's own `ready` cancels the fallback.
+    expect(readVimeoPlayerMessage({ method: 'ping' })).toBeNull();
   });
 
   it('reads an error, and ignores anything else', () => {
@@ -23,5 +27,6 @@ describe('isVimeoOrigin', () => {
     expect(isVimeoOrigin('https://player.vimeo.com')).toBe(true);
     expect(isVimeoOrigin('https://vimeo.com.evil.example')).toBe(false);
     expect(isVimeoOrigin('http://player.vimeo.com')).toBe(false);
+    expect(isVimeoOrigin('https://vimeo.com')).toBe(false);
   });
 });

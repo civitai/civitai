@@ -9,18 +9,11 @@ export function readVimeoPlayerMessage(data: unknown): 'ready' | 'error' | null 
     }
   }
   if (!message || typeof message !== 'object') return null;
-  const { event, method } = message as { event?: unknown; method?: unknown };
-  if (event === 'ready' || method === 'ping') return 'ready';
+  const { event } = message as { event?: unknown };
+  if (event === 'ready') return 'ready';
   if (event === 'error') return 'error';
   return null;
 }
 
 /** A message from a Vimeo player frame. */
-export const isVimeoOrigin = (origin: string) => {
-  try {
-    const { hostname, protocol } = new URL(origin);
-    return protocol === 'https:' && (hostname === 'vimeo.com' || hostname.endsWith('.vimeo.com'));
-  } catch {
-    return false;
-  }
-};
+export const isVimeoOrigin = (origin: string) => origin === 'https://player.vimeo.com';
