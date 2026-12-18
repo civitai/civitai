@@ -1,25 +1,17 @@
 <script lang="ts">
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { ORIGIN_LABEL } from '$lib/components/UserWorkflowCard.svelte';
-  import { clipboardFeedback } from '$lib/clipboard.svelte';
+  import CopyText from '$lib/components/CopyText.svelte';
   import { LINK_CLASS, dateTime } from '$lib/format';
   import type { GeneratedWorkflow } from '$lib/server/user-workflows.service';
 
   let { workflow }: { workflow: GeneratedWorkflow } = $props();
-
-  const clipboard = clipboardFeedback();
 </script>
 
 <section class="rounded-xl border border-dark-4 bg-dark-6 p-5">
   <div class="flex flex-wrap items-center gap-2">
     <code data-workflow-id class="font-mono text-sm break-all text-white">{workflow.id}</code>
-    <button
-      type="button"
-      class="text-xs {LINK_CLASS}"
-      onclick={() => clipboard.copy(workflow.id, 'id')}
-    >
-      {clipboard.copied('id') ? 'Copied' : clipboard.failed('id') ? 'Copy failed' : 'Copy'}
-    </button>
+    <CopyText text={workflow.id} ariaLabel="Copy the workflow id" />
     {#if workflow.status}
       <Badge
         variant={workflow.status.toLowerCase() === 'succeeded' ? 'secondary' : 'destructive'}

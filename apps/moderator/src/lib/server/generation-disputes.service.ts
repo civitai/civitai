@@ -1091,12 +1091,6 @@ const DISPUTE_EVENT_TEXT: Record<
     text: "Turned the user's disputes back on",
     tone: 'default',
   }),
-  [OUTPUT_RERATE_ACTIVITY]: (d) => ({
-    text: `Re-rated ${typeof d.blobId === 'string' ? d.blobId : 'an output'}: ${
-      typeof d.from === 'string' ? d.from.toUpperCase() : 'unrated'
-    } → ${typeof d.to === 'string' ? d.to.toUpperCase() : '?'}`,
-    tone: 'default',
-  }),
   [WORKFLOW_REFUND_ACTIVITY]: (d) => {
     const parts = Object.entries((d.refunded as Record<string, number> | null) ?? {}).map(
       ([account, amount]) => `${amount} ${account}`
@@ -1111,6 +1105,30 @@ const DISPUTE_EVENT_TEXT: Record<
   },
 };
 
+/** Re-rates closer together than this, by one moderator, are one action. */
+const RERATE_GROUP_MS = 60_000;
+
+/** "Re-rated 4 outputs: X → R", or each one's change when they differ, oldest first (as given). */
+function rerateLine(details: Record<string, unknown>[], outputNumber: Map<string, number>) {
+  const level = (v: unknown) => (typeof v === 'string' ? v.toUpperCase() : 'unrated');
+  const change = (d: Record<string, unknown>) => `${level(d.from)} → ${level(d.to)}`;
+  // A disputed output by its number; any other output of the request by the start of its id.
+  const name = (d: Record<string, unknown>) =>
+    typeof d.blobId !== 'string'
+      ? 'output ?'
+      : outputNumber.has(d.blobId)
+      ? `output #${outputNumber.get(d.blobId)}`
+      : `output ${d.blobId.slice(0, 8)}…`;
+  const changes = details;
+  if (changes.length === 1) return `Re-rated ${name(changes[0])}: ${change(changes[0])}`;
+  const all = new Set(changes.map(change));
+  return all.size === 1
+    ? `Re-rated ${changes.length} outputs: ${[...all][0]}`
+    : `Re-rated ${changes.length} outputs: ${changes
+        .map((d) => `${name(d).replace('output ', '')} ${change(d)}`)
+        .join(', ')}`;
+}
+
 /**
  * Everything done on a dispute, newest first: its filing, each claim, draft, re-rate, refund (and failed
  * attempt), release, ruling and notice, and turning the user's disputes off or on since it was filed.
@@ -1118,7 +1136,7 @@ const DISPUTE_EVENT_TEXT: Record<
 export async function getDisputeHistory(
   dispute: Pick<
     GenerationDisputeRow,
-    'id' | 'userId' | 'username' | 'workflowId' | 'createdAt' | 'userNote'
+    'id' | 'userId' | 'username' | 'workflowId' | 'createdAt' | 'userNote' | 'outputs'
   >
 ): Promise<DisputeHistoryEntry[]> {
   const rows = await dbRead
@@ -1150,18 +1168,52 @@ export async function getDisputeHistory(
     .limit(200)
     .execute();
   const names = await usersByIds(rows.map((r) => r.userId).filter((id): id is number => !!id));
-  const entries: DisputeHistoryEntry[] = rows.flatMap((r) => {
+  const outputNumber = new Map(dispute.outputs.map((o, i) => [o.id, i + 1] as const));
+  const entries: DisputeHistoryEntry[] = [];
+  // Oldest first, so an action's re-rates group from its first one; listed newest first below.
+  const ascending = [...rows].reverse();
+  for (let i = 0; i < ascending.length; i++) {
+    const r = ascending[i];
+    const by = r.userId ? names.get(r.userId)?.username ?? `#${r.userId}` : null;
+    if (r.activity === OUTPUT_RERATE_ACTIVITY) {
+      // One action's re-rates: the same moderator, moments apart, each output once. A second change
+      // to an output already in the group is another action, and starts its own line.
+      const group = [r];
+      const blobOf = (row: (typeof rows)[number]) =>
+        (row.details as { blobId?: unknown } | null)?.blobId;
+      const seen = new Set([blobOf(r)]);
+      while (
+        ascending[i + 1]?.activity === OUTPUT_RERATE_ACTIVITY &&
+        ascending[i + 1].userId === r.userId &&
+        ascending[i + 1].createdAt.getTime() - r.createdAt.getTime() <= RERATE_GROUP_MS &&
+        !seen.has(blobOf(ascending[i + 1]))
+      ) {
+        seen.add(blobOf(ascending[i + 1]));
+        group.push(ascending[++i]);
+      }
+      const last = group[group.length - 1];
+      entries.push({
+        key: String(last.id),
+        at: last.createdAt,
+        by,
+        text: rerateLine(
+          group.map((g) => (g.details as Record<string, unknown> | null) ?? {}),
+          outputNumber
+        ),
+        tone: 'default',
+      });
+      continue;
+    }
     const describe = DISPUTE_EVENT_TEXT[r.activity];
-    if (!describe) return [];
-    return [
-      {
-        key: String(r.id),
-        at: r.createdAt,
-        by: r.userId ? names.get(r.userId)?.username ?? `#${r.userId}` : null,
-        ...describe((r.details as Record<string, unknown> | null) ?? {}),
-      },
-    ];
-  });
+    if (!describe) continue;
+    entries.push({
+      key: String(r.id),
+      at: r.createdAt,
+      by,
+      ...describe((r.details as Record<string, unknown> | null) ?? {}),
+    });
+  }
+  entries.reverse();
   entries.push({
     key: 'filed',
     at: dispute.createdAt,

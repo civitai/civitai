@@ -10,6 +10,7 @@
   import RequestSummary from '../../[workflowId]/RequestSummary.svelte';
   import DisputeDecision from './DisputeDecision.svelte';
   import DisputeHistory from './DisputeHistory.svelte';
+  import SignInExpiry from '$lib/components/SignInExpiry.svelte';
   import DisputeUserPanel from './DisputeUserPanel.svelte';
   import type { PageData } from './$types';
 
@@ -36,6 +37,7 @@
     <a href={GENERATION_DISPUTES_PATH} class={LINK_CLASS}>← Generation disputes</a>
     · {d.status === 'Resolving' ? 'Overturn in progress' : d.status} · filed {shortAge(d.createdAt)} ago
   </p>
+  <SignInExpiry expiresAt={data.signInExpiresAt} returnTo={data.returnTo} />
 </header>
 
 {#key d.id}
@@ -45,8 +47,9 @@
         <h2 class="text-[11px] font-semibold tracking-[0.5px] text-dark-2">THE USER'S SIDE</h2>
         <p class="m-0 mt-1 text-white">{d.userNote ? `“${d.userNote}”` : 'No note.'}</p>
         <p class="m-0 mt-1 text-xs text-dark-2">
-          Filed {dateTime(d.createdAt)} · {d.outputs.length} disputed output(s):
-          <span class="font-mono">{d.outputs.map((o) => o.id).join(', ')}</span>
+          Filed {dateTime(d.createdAt)} · {d.outputs.length === 1
+            ? 'Output #1 disputed'
+            : `Outputs #1–#${d.outputs.length} disputed`} (each listed under the ruling)
         </p>
       </section>
 
@@ -61,6 +64,7 @@
             (a, b) => Number(disputed.has(b.id ?? '')) - Number(disputed.has(a.id ?? ''))
           )}
           originals={data.request.originals}
+          numbers={Object.fromEntries(d.outputs.map((o, i) => [o.id, i + 1]))}
           history={data.request.history}
         />
       {:else if data.request.kind === 'signInRequired'}
@@ -93,6 +97,15 @@
         originals={data.request.kind === 'found' ? data.request.originals : null}
         outputCount={data.outputCount}
         overturnFailure={data.overturnFailure}
+        requestProblem={data.request.kind === 'found'
+          ? null
+          : data.request.kind === 'signInRequired'
+            ? 'Sign in to the orchestrator to read the request.'
+            : data.request.kind === 'notFound'
+              ? 'The orchestrator no longer has this request: close the dispute as expired.'
+              : data.request.kind === 'invalid'
+                ? 'The dispute names no valid workflow id.'
+                : 'The request could not be read; reload to try again.'}
         draftAuthor={data.draftAuthor}
       />
 

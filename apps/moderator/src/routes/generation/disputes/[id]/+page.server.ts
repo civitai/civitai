@@ -25,6 +25,7 @@ import {
 } from '$lib/server/generation-disputes.service';
 import { getGenerationRequest } from '$lib/server/generation-request.service';
 import { requestOutputCount } from '$lib/server/user-workflows.service';
+import { orchestratorSignInExpiresAt } from '$lib/server/orchestrator-sign-in-expiry';
 import { asModerator, signInPath } from '$lib/server/moderator-orchestrator';
 import { int4Id, parseForm } from '$lib/server/query';
 import { resolutionReasonFields, checkedResolutionReason } from '$lib/server/resolution-reason';
@@ -38,16 +39,19 @@ export const load: PageServerLoad = async ({ params, locals, url, setHeaders }) 
   if (!id.success) error(404, 'No such dispute.');
   const dispute = await getGenerationDispute(id.data);
   if (!dispute) error(404, 'No such dispute.');
-  const [request, record, overturnFailure, history, draftAuthor] = await Promise.all([
-    getGenerationRequest(dispute.workflowId, asModerator(locals.user.id)),
-    getUserDisputeRecord(dispute.userId),
-    getLastOverturnFailure(dispute),
-    getDisputeHistory(dispute),
-    getDraftAuthor(dispute),
-  ]);
+  const [request, record, overturnFailure, history, draftAuthor, signInExpiresAt] =
+    await Promise.all([
+      getGenerationRequest(dispute.workflowId, asModerator(locals.user.id)),
+      getUserDisputeRecord(dispute.userId),
+      getLastOverturnFailure(dispute),
+      getDisputeHistory(dispute),
+      getDraftAuthor(dispute),
+      orchestratorSignInExpiresAt(locals.user.id),
+    ]);
   // The originals' links are short-lived and must not outlive this page in any cache.
   setHeaders({ 'cache-control': 'no-store' });
   return {
+    signInExpiresAt,
     // What a released share divides by, by the rule the overturn itself uses.
     outputCount: request.kind === 'found' ? requestOutputCount(request.workflow) : 0,
     dispute,

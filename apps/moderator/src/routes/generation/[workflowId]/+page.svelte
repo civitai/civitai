@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SignInExpiry from '$lib/components/SignInExpiry.svelte';
   import LookupSearch from '$lib/components/LookupSearch.svelte';
   import OrchestratorSignInPrompt from '$lib/components/OrchestratorSignInPrompt.svelte';
   import { userLookupUrl } from '$lib/entity-url';
@@ -14,6 +15,7 @@
 <header class="page-header">
   <h1>Generation request</h1>
   <p>One request's prompt, settings and every output, blocked or not.</p>
+  <SignInExpiry expiresAt={data.signInExpiresAt} returnTo={data.returnTo} />
 </header>
 
 <LookupSearch

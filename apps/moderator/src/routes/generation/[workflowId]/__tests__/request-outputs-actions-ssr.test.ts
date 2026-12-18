@@ -77,6 +77,20 @@ function show(
 }
 
 describe("a request's outputs", () => {
+  it("shows a dispute's output numbers on its tiles, and none elsewhere", () => {
+    document.body.innerHTML = outputs.render({
+      history: { entries: {}, unavailable: false },
+      workflowId: '990004821-20261206183012345-k2xq',
+      media: [media('served.png')],
+      withheld: [{ id: 'withheld.png', reason: 'MatureContent', nsfwLevel: 'x', unserved: null }],
+      originals: { 'withheld.png': view('withheld'), 'served.png': view('original') },
+      numbers: { 'withheld.png': 1 },
+    });
+    expect(
+      [...document.querySelectorAll('[data-output-number]')].map((e) => e.textContent)
+    ).toEqual(['Output #1']);
+  });
+
   it('give a served output the actions panel, as a withheld one has, saying which it is', () => {
     expect(
       show({

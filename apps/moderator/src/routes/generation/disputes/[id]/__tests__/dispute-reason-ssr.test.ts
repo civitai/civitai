@@ -33,6 +33,7 @@ const STUBS = {
   Item: `<script>let { children, value, class: cls, ...rest } = $props();</script><div data-value={value} {...rest}>{@render children?.()}</div>`,
   RatedBy: `<script>let { ratedBy } = $props();</script>Rated by {ratedBy.username ?? ratedBy.id}`,
   Choice: `<script>let { choice = $bindable('whole'), amount = $bindable(null), noRefundReason = $bindable(''), choices } = $props();</script><input type="hidden" name="refundChoice" value={choice} /><div data-choices={choices.join(',')}></div>`,
+  Copy: `<script>let { text, label = 'Copy', ariaLabel } = $props();</script><button type="button" title={text} aria-label={ariaLabel}>{label}</button>`,
   SelectRoot: `<script>let { children, value = $bindable('') } = $props();</script>{@render children?.()}`,
   SelectTrigger: `<script>let { children, ...rest } = $props();</script><button {...rest}>{@render children?.()}</button>`,
   SelectNone: `<script>let { children } = $props();</script>`,
@@ -87,6 +88,7 @@ beforeAll(async () => {
         "const num = (n) => String(n); const relativeTime = () => '5 minutes ago';",
       ],
       [/from '\.\/overturn-progress';/, `from '${appFileUrl(`${DIR}/overturn-progress.ts`)}';`],
+      [/import CopyText from '[^']+';/, "import CopyText from './Copy.js';"],
       shared('resolution-reasons'),
       [/from '\.\/rating-change';/, `from '${appFileUrl(`${DIR}/rating-change.ts`)}';`],
       [/import RatedBy from '[^']+';/, "import RatedBy from './RatedBy.js';"],
@@ -173,15 +175,19 @@ describe('the dispute ruling, before a reason is chosen', () => {
       })
     );
     const overturn = button(root, /^\s*Overturn\s*$/);
-    const uphold = button(root, /^\s*Uphold\s*$/);
     expect(overturn.disabled).toBe(true);
     expect(describedBy(root, overturn)).toBe(
       'Pick a rating for every output and choose a reason to overturn.'
     );
-    expect(uphold.disabled).toBe(true);
-    expect(describedBy(root, uphold)).toBe('Choose a reason to uphold.');
-    // Both reasons are the dropdown, marked required.
-    for (const prefix of ['overturn', 'uphold']) {
+    // One form at a time: the toggle offers both, Overturn first; Uphold's form waits for it.
+    expect(
+      [...root.querySelectorAll('[data-value="overturn"], [data-value="uphold"]')].map((e) =>
+        e.getAttribute('data-value')
+      )
+    ).toEqual(['overturn', 'uphold']);
+    expect(root.querySelector('form[action="?/uphold"]')).toBeNull();
+    // The overturn's reason is the dropdown, marked required.
+    for (const prefix of ['overturn']) {
       const field = root.querySelector(`[data-reason="${prefix}"]`)!;
       expect(field.getAttribute('data-as')).toBe('select');
       expect(field.getAttribute('data-required')).toBe('true');
@@ -277,7 +283,7 @@ describe("each disputed output's current rating", () => {
     const current: Record<string, string | null | undefined> = { 'a.png': 'X', 'b.png': null };
     expect(
       ratingChanges(outputs, (id) => current[id], { 'a.png': 'pg13', 'b.png': 'r', 'c.png': 'pg' })
-    ).toEqual(['a.png: X → PG-13', 'b.png: unrated → R', 'c.png: unknown → PG']);
+    ).toEqual(['Output #1: X → PG-13', 'Output #2: unrated → R', 'Output #3: unknown → PG']);
   });
 });
 
@@ -585,6 +591,86 @@ describe('the refund choice', () => {
     expect(root.querySelector<HTMLInputElement>('input[name="refundChoice"]')?.value).toBe('whole');
     expect(root.querySelector('[data-refund-summary]')?.textContent).toBe(
       'Refunds 300 blue, 50 yellow Buzz, each to its own account.'
+    );
+  });
+});
+
+describe('the ruling panel says what it needs', () => {
+  const render = (props: Record<string, unknown>) => {
+    (globalThis as { __page?: unknown }).__page = { data: { grants: GRANTS } };
+    return show(
+      decision.render({
+        dispute: dispute(),
+        workflow: null,
+        refund: null,
+        originals: null,
+        ...props,
+      })
+    );
+  };
+
+  it('holds Overturn while the request cannot be read, and says why and what to do', () => {
+    const root = render({ requestProblem: 'Sign in to the orchestrator to read the request.' });
+    const overturn = button(root, /^\s*Overturn\s*$/);
+    expect(overturn.disabled).toBe(true);
+    expect(describedBy(root, overturn)).toBe(
+      'Overturn needs the request. Sign in to the orchestrator to read the request.'
+    );
+    expect(root.textContent).toContain(
+      'Whether the request can be refunded is unknown until it can be read. Sign in to the orchestrator'
+    );
+  });
+
+  it('says there is nothing to refund when nothing was charged, not that it is unknown', () => {
+    const root = render({
+      workflow: { allowMatureContent: false, nsfwCap: null },
+      refund: { kind: 'none' },
+    });
+    expect(root.textContent).toContain('Nothing was charged, so there is nothing to refund.');
+    expect(root.textContent).not.toContain('until it can be read');
+  });
+
+  it('sends a moderator to the Buzz service only for a ledger it could not read', () => {
+    const root = render({
+      workflow: { allowMatureContent: false, nsfwCap: null },
+      refund: { kind: 'unknown', error: "The orchestrator's answer carried no charges." },
+    });
+    expect(root.textContent).toContain('carried no charges. Reload to try again.');
+    expect(root.textContent).not.toContain('Buzz service');
+  });
+
+  it('says why the refund is unknown when the ledger could not be read, and what to do', () => {
+    const root = render({
+      workflow: { allowMatureContent: false, nsfwCap: null },
+      refund: {
+        kind: 'unknown',
+        error: 'The Buzz ledger could not be asked whether it is refunded.',
+      },
+    });
+    expect(root.textContent).toMatch(
+      /could not be asked whether it is refunded\. Reload to try again/
+    );
+  });
+
+  it('names each output by its number, with its id one click away', () => {
+    const root = render({ workflow: { allowMatureContent: false, nsfwCap: null } });
+    expect(root.textContent).toContain('Output #1');
+    const copy = [...root.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Copy id'
+    );
+    expect(copy?.getAttribute('title')).toBe('a.png');
+  });
+
+  it("heads the revoke form as turning the user's disputes off", () => {
+    (globalThis as { __page?: unknown }).__page = { data: { grants: GRANTS } };
+    const root = show(
+      user.render({
+        dispute: dispute(),
+        record: { filed30d: 1, overturned30d: 0, upheld30d: 0, today: 1, revokedUntil: null },
+      })
+    );
+    expect(root.querySelector('form[action="?/revoke"] h3')?.textContent).toBe(
+      "Turn this user's disputes off"
     );
   });
 });

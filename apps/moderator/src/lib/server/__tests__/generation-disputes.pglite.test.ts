@@ -505,8 +505,7 @@ describe('overturning a generation dispute', () => {
       'Refunded 300 blue',
       'Resumed the overturn',
       expect.stringMatching(/^Overturn attempt failed: The Buzz service did not refund/),
-      'Re-rated b.png: X → R',
-      'Re-rated a.png: X → PG13',
+      'Re-rated 2 outputs: #1 X → PG13, #2 X → R',
       'Started an overturn (claimed it)',
       'Filed the dispute: “a dig site, nothing explicit”',
     ]);
@@ -654,6 +653,49 @@ describe('overturning a generation dispute', () => {
       })
     ).toMatchObject({ done: 'Overturned' });
     expect((await row()).refunded).toEqual({ blue: 120 });
+  });
+
+  it("groups one overturn's re-rates into one history line", async () => {
+    expect(
+      await act('overturn', {
+        'level:a.png': 'r',
+        'level:b.png': 'r',
+        resolvedReason: 'generation-misrated',
+      })
+    ).toMatchObject({ done: 'Overturned' });
+    const history = await getDisputeHistory((await getGenerationDispute(1))!);
+    expect(history.filter((e) => e.text.startsWith('Re-rated')).map((e) => e.text)).toEqual([
+      'Re-rated 2 outputs: X → R',
+    ]);
+  });
+
+  it('starts a new re-rate line for another moderator, a later action, or a second change', async () => {
+    const rerate = (userId: number, blobId: string, from: string, to: string, at: string) =>
+      db.query(
+        `INSERT INTO "ModActivity" ("userId", activity, "entityType", "entityId", details, "createdAt")
+         VALUES ($1, 'generationOutput:rerate', 'user', $2, $3, $4)`,
+        [userId, OWNER, JSON.stringify({ workflowId: ID, blobId, from, to }), at]
+      );
+    await db.query(`INSERT INTO "User" (id, username) VALUES (5, 'other-mod')`);
+    await rerate(MOD, 'a.png', 'x', 'r', '2026-12-18T10:00:00Z');
+    await rerate(MOD, 'b.png', 'x', 'r', '2026-12-18T10:00:10Z');
+    // The same output changed again moments later: its own line.
+    await rerate(MOD, 'a.png', 'r', 'pg13', '2026-12-18T10:00:20Z');
+    // Another moderator, then a later action of the first, then a served output not in the dispute.
+    await rerate(5, 'b.png', 'r', 'pg', '2026-12-18T10:00:30Z');
+    await rerate(MOD, 'served-output-9.png', 'pg', 'r', '2026-12-18T10:05:00Z');
+    // The same moderator again, minutes later: another action.
+    await rerate(MOD, 'served-output-10.png', 'pg', 'x', '2026-12-18T10:07:00Z');
+    const lines = (await getDisputeHistory((await getGenerationDispute(1))!))
+      .filter((e) => e.text.startsWith('Re-rated'))
+      .map((e) => `${e.by}: ${e.text}`);
+    expect(lines).toEqual([
+      'mod: Re-rated output served-o…: PG → X',
+      'mod: Re-rated output served-o…: PG → R',
+      'other-mod: Re-rated output #2: R → PG',
+      'mod: Re-rated output #1: R → PG13',
+      'mod: Re-rated 2 outputs: X → R',
+    ]);
   });
 
   it('does not close a dispute another moderator has taken over since the refund', async () => {

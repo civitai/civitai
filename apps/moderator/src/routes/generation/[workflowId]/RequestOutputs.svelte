@@ -19,6 +19,7 @@
     withheld,
     originals,
     history,
+    numbers = {},
   }: {
     workflowId: string;
     media: GeneratedMedia[];
@@ -27,6 +28,8 @@
     originals: Record<string, BlobView>;
     /** What moderators did to each output, newest first, by blob id. */
     history: { entries: Record<string, OutputHistoryEntry[]>; unavailable: boolean };
+    /** A dispute's numbering of its outputs ("Output #1"), by blob id, shown on each tile. */
+    numbers?: Record<string, number>;
   } = $props();
 
   const originalOf = (o: WithheldOutput) => (o.id ? (originals[o.id] ?? null) : null);
@@ -163,6 +166,9 @@
         Scanner rating <span class="text-white">{levelLabel(v.output.nsfwLevel)}</span>
       </p>
       {@render blobRecord(v.view)}
+      {#if v.output.id && numbers[v.output.id]}
+        <p class="m-0 font-semibold text-dark-0">Output #{numbers[v.output.id]}</p>
+      {/if}
       <p class="font-mono break-all text-dark-2">{v.output.id}</p>
       {@render actionsFor(v.output.id, v.view, v.kind === 'withheld')}
     </div>
@@ -282,6 +288,9 @@
               Scanner rating <span class="text-white">{levelLabel(output.nsfwLevel)}</span>
             </p>
             {@render blobRecord(original)}
+            {#if output.id && numbers[output.id]}
+              <p class="m-0 font-semibold text-dark-0" data-output-number>Output #{numbers[output.id]}</p>
+            {/if}
             {#if output.id}<p class="font-mono break-all text-dark-2">{output.id}</p>{/if}
             {@render actionsFor(output.id, original, true)}
           </div>

@@ -61,7 +61,13 @@
       </Button>
     </form>
   {:else}
-    <form method="POST" action="?/revoke" use:enhance={revoking.enhance} class="space-y-2">
+    <form
+      method="POST"
+      action="?/revoke"
+      use:enhance={revoking.enhance}
+      class="space-y-2 border-t border-dark-4 pt-2"
+    >
+      <h3 class="m-0 text-xs font-semibold text-dark-1">Turn this user's disputes off</h3>
       <Label for="revoke-reason" class="text-xs tracking-wide text-dark-2 uppercase">
         Reason (required)
       </Label>

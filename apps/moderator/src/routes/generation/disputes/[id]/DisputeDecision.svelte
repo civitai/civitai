@@ -26,6 +26,7 @@
   import { resolutionReasonLabel, resolutionReasonsFor } from '@civitai/shared/resolution-reasons';
   import RatedBy from '$lib/components/RatedBy.svelte';
   import RefundChoiceFields from '$lib/components/RefundChoiceFields.svelte';
+  import CopyText from '$lib/components/CopyText.svelte';
   import { FormState } from '$lib/form-state.svelte';
   import { denied } from '$lib/permissions';
   import { num, relativeTime } from '$lib/format';
@@ -45,6 +46,7 @@
     refund,
     originals,
     outputCount = 0,
+    requestProblem = null,
     overturnFailure = null,
     draftAuthor = null,
   }: {
@@ -56,6 +58,8 @@
     originals: Record<string, BlobView> | null;
     /** The request's outputs with a blob, for the released outputs' share of the refund. */
     outputCount?: number;
+    /** Why the request could not be read, and what to do; null when it was read. Overturn needs it. */
+    requestProblem?: string | null;
     /** The last failed attempt of the overturn in progress, since its claim. */
     overturnFailure?: { error: string; at: Date | string } | null;
     /** Who last saved the overturn draft, and when: shown, and asked about before replacing it. */
@@ -128,13 +132,21 @@
       : ''
   );
   const refundLine = $derived(
-    refund?.kind !== 'ready'
-      ? 'Whether the request can be refunded is unknown.'
-      : refund.blocked
-        ? `No refund: ${refund.blocked}`
-        : refund.refunded
-          ? 'Already fully refunded.'
-          : `Refunds ${owed} Buzz, each to its own account.`
+    refund?.kind === 'unknown'
+      ? `${refund.error} Reload to try again${
+          /ledger/i.test(refund.error)
+            ? '; if it keeps failing, ask an infra owner to check the Buzz service'
+            : ''
+        }.`
+      : refund?.kind === 'none'
+        ? 'Nothing was charged, so there is nothing to refund.'
+        : refund?.kind !== 'ready'
+          ? `Whether the request can be refunded is unknown until it can be read. ${requestProblem ?? ''}`.trim()
+          : refund.blocked
+            ? `No refund: ${refund.blocked}`
+            : refund.refunded
+              ? 'Already fully refunded.'
+              : `Refunds ${owed} Buzz, each to its own account.`
   );
 
   // The refund: everything left by default; the released outputs' share, a set amount, or none.
@@ -183,6 +195,7 @@
   let overturnNote = $state(draft.note);
   let overturnMessage = $state(draft.message);
   let upholdReason = $state('');
+  let upholdMessage = $state('');
   let upholdNote = $state('');
   // The server's refusal of a reason or its note, shown on the field until either changes or the form
   // is sent. `…Refused` keeps it out of the form's general error line even once it is cleared.
@@ -192,9 +205,17 @@
   let upholdRefused = $state(false);
 
   const overturnBlocked = $derived(
-    overturnBlocker({ permitted: canOverturn, allPicked, reason: overturnReason, note: overturnNote }) ??
-      (canOverturn ? refundBlocked : null)
+    canOverturn && requestProblem
+      ? `Overturn needs the request. ${requestProblem}`
+      : (overturnBlocker({
+          permitted: canOverturn,
+          allPicked,
+          reason: overturnReason,
+          note: overturnNote,
+        }) ?? (canOverturn ? refundBlocked : null))
   );
+  // Overturn | Uphold: one form at a time. An overturn in progress has only the overturn.
+  let ruling = $state<'overturn' | 'uphold'>('overturn');
   const upholdBlocked = $derived(
     upholdBlocker({ permitted: canResolve, reason: upholdReason, note: upholdNote })
   );
@@ -344,154 +365,180 @@
       </p>
     {/if}
 
-    <!-- Overturn -->
-    <form
-      id="overturn-form"
-      method="POST"
-      action="?/overturn"
-      use:enhance={overturn.enhance}
-      class="space-y-3"
-    >
-      <p class="m-0 text-xs font-semibold text-dark-1">OVERTURN: SET THE CORRECT RATING</p>
-      <div class="flex flex-wrap items-center gap-1 text-xs">
-        <span class="text-dark-2">All:</span>
-        {#each ORCHESTRATOR_NSFW_LEVELS as lv (lv)}
-          <Button type="button" size="sm" variant="outline" onclick={() => setAll(lv)}>
-            {ORCHESTRATOR_NSFW_LEVEL_LABELS[lv]}
-          </Button>
-        {/each}
-      </div>
-      <ul class="m-0 list-none space-y-2 p-0">
-        {#each dispute.outputs as output (output.id)}
-          {@const now = currentLevel(output.id)}
-          {@const nowKey = now?.toLowerCase()}
-          {@const ratedBy = originals?.[output.id]?.ratedBy}
-          <li class="space-y-1 text-xs">
-            <p class="m-0 font-mono break-all text-dark-2">
-              {output.id} · {orchestratorBlockedReasonLabel(output.blockedReason)} · disputed at {levelLabel(
-                output.nsfwLevel
-              ) ?? 'unrated'}
-            </p>
-            <p class="m-0 text-dark-1" data-current-rating={output.id}>
-              {#if now === undefined}
-                Current rating unknown
-              {:else}
-                Now: <span class="font-semibold text-white">{levelLabel(now) ?? 'unrated'}</span>
-                {#if ratedBy}
-                  · <RatedBy {ratedBy} />
-                {:else if levelLabel(now)}
-                  (scanner)
-                {/if}
-              {/if}
-            </p>
-            <input type="hidden" name="level:{output.id}" value={picks[output.id] ?? ''} />
-            <ToggleGroup
-              type="single"
-              variant="outline"
-              size="sm"
-              bind:value={
-                () => picks[output.id] ?? '',
-                (v) => (picks = { ...picks, [output.id]: v as OrchestratorNsfwLevel })
-              }
-              class="w-full"
-            >
-              {#each ORCHESTRATOR_NSFW_LEVELS as lv (lv)}
-                <ToggleGroupItem
-                  value={lv}
-                  class="flex-1 text-[11px] {nowKey === lv
-                    ? 'outline-1 outline-offset-[-3px] outline-amber-300/70 outline-dashed'
-                    : ''}"
-                  title={nowKey === lv ? 'Current rating' : undefined}
-                  data-current={nowKey === lv ? '' : undefined}
-                >
-                  {ORCHESTRATOR_NSFW_LEVEL_LABELS[lv]}
-                </ToggleGroupItem>
-              {/each}
-            </ToggleGroup>
-            {#if picks[output.id]}
-              <p class="m-0 text-dark-2" data-rating-change={output.id}>
-                {now === undefined ? 'unknown' : (levelLabel(now) ?? 'unrated')} → {levelLabel(
-                  picks[output.id]
-                )}
-              </p>
-              <p class="m-0 {staysHidden(picks[output.id]) ? 'text-amber-300' : 'text-emerald-300'}">
-                {staysHidden(picks[output.id])
-                  ? 'Stays hidden: above what the request allows (green-paid requests allow no mature results).'
-                  : 'Released to the user.'}
-              </p>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-      {#if refundAccounts}
-        <div class="space-y-1.5 text-xs" data-refund-choice>
-          <p class="m-0 font-semibold text-dark-1">REFUND</p>
-          <RefundChoiceFields
-            choices={['whole', 'share', 'custom', 'none']}
-            left={leftTotal}
-            bind:choice={refundChoice}
-            bind:amount={refundAmount}
-            bind:noRefundReason
-          />
-          <p class="m-0 text-dark-1" data-refund-summary>{refundSummary}</p>
-        </div>
-      {:else}
-        <p class="m-0 text-xs text-dark-1">{refundLine}</p>
-      {/if}
-      <ResolutionReasonFields
-        subject="generationDispute"
-        verdict="Overturned"
-        idPrefix="overturn"
-        as="select"
-        required
-        error={overturnReasonError}
-        bind:reason={
-          () => overturnReason,
-          (v) => ((overturnReason = v), (overturnReasonError = null))
-        }
-        bind:note={
-          () => overturnNote,
-          (v) => ((overturnNote = v), (overturnReasonError = null))
-        }
-      />
-      <Textarea
-        name="message"
-        rows={2}
-        maxlength={1000}
-        bind:value={overturnMessage}
-        placeholder="Message to the user (optional, they see this)"
-      />
-      <Button
-        type="submit"
-        disabled={!canOverturn || !!overturnBlocked || overturn.submitting}
-        aria-describedby={overturnBlocked ? 'overturn-unavailable' : undefined}
-        title={canOverturn ? undefined : denied(canResolve ? 'generation.refund' : 'generation.dispute.resolve')}
-      >
-        {dispute.status === 'Resolving' ? 'Resume overturn' : 'Overturn'}
-      </Button>
-      <Button
-        type="submit"
+    {#if dispute.status === 'Pending'}
+      <ToggleGroup
+        type="single"
         variant="outline"
-        formaction="?/saveOverturnDraft"
-        disabled={!canResolve || overturn.submitting}
-        title={canResolve ? undefined : denied('generation.dispute.resolve')}
+        size="sm"
+        bind:value={() => ruling, (v) => v && (ruling = v as 'overturn' | 'uphold')}
+        class="w-full"
+        data-ruling-toggle
       >
-        Save draft
-      </Button>
-      <DecisionUnavailable id="overturn-unavailable" reasons={[overturnBlocked]} />
-      {#if !canOverturn}
-        <p class="m-0 text-[11px] text-dark-2">
-          {denied(canResolve ? 'generation.refund' : 'generation.dispute.resolve')}
-        </p>
-      {/if}
-      {#if overturn.error && !overturnRefused}
-        <p class="m-0 text-xs text-red-300">{overturn.error}</p>
-      {/if}
-    </form>
+        <ToggleGroupItem value="overturn" aria-label="Show the overturn form" class="flex-1">
+          Overturn
+        </ToggleGroupItem>
+        <ToggleGroupItem value="uphold" aria-label="Show the uphold form" class="flex-1">
+          Uphold
+        </ToggleGroupItem>
+      </ToggleGroup>
+    {/if}
+
+    <!-- Overturn -->
+    {#if ruling === 'overturn' || dispute.status !== 'Pending'}
+      <form
+        id="overturn-form"
+        method="POST"
+        action="?/overturn"
+        use:enhance={overturn.enhance}
+        class="space-y-3"
+      >
+        <p class="m-0 text-xs font-semibold text-dark-1">OVERTURN: SET THE CORRECT RATING</p>
+        <div class="flex flex-wrap items-center gap-1 text-xs">
+          <span class="text-dark-2">All:</span>
+          {#each ORCHESTRATOR_NSFW_LEVELS as lv (lv)}
+            <Button type="button" size="sm" variant="outline" onclick={() => setAll(lv)}>
+              {ORCHESTRATOR_NSFW_LEVEL_LABELS[lv]}
+            </Button>
+          {/each}
+        </div>
+        <ul class="m-0 list-none space-y-2 p-0">
+          {#each dispute.outputs as output, index (output.id)}
+            {@const now = currentLevel(output.id)}
+            {@const nowKey = now?.toLowerCase()}
+            {@const ratedBy = originals?.[output.id]?.ratedBy}
+            <li class="space-y-1 text-xs">
+              <p class="m-0 flex flex-wrap items-center gap-x-1.5 text-dark-2">
+                <span class="font-semibold text-dark-0">Output #{index + 1}</span>
+                <CopyText
+                  text={output.id}
+                  label="Copy id"
+                  ariaLabel="Copy output #{index + 1}'s id"
+                />
+                · {orchestratorBlockedReasonLabel(output.blockedReason)} · disputed at {levelLabel(
+                  output.nsfwLevel
+                ) ?? 'unrated'}
+              </p>
+              <p class="m-0 text-dark-1" data-current-rating={output.id}>
+                {#if now === undefined}
+                  Current rating unknown
+                {:else}
+                  Now: <span class="font-semibold text-white">{levelLabel(now) ?? 'unrated'}</span>
+                  {#if ratedBy}
+                    · <RatedBy {ratedBy} />
+                  {:else if levelLabel(now)}
+                    (scanner)
+                  {/if}
+                {/if}
+              </p>
+              <input type="hidden" name="level:{output.id}" value={picks[output.id] ?? ''} />
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                bind:value={
+                  () => picks[output.id] ?? '',
+                  (v) => (picks = { ...picks, [output.id]: v as OrchestratorNsfwLevel })
+                }
+                class="w-full"
+              >
+                {#each ORCHESTRATOR_NSFW_LEVELS as lv (lv)}
+                  <ToggleGroupItem
+                    value={lv}
+                    class="flex-1 text-[11px] {nowKey === lv
+                      ? 'outline-1 outline-offset-[-3px] outline-amber-300/70 outline-dashed'
+                      : ''}"
+                    title={nowKey === lv ? 'Current rating' : undefined}
+                    data-current={nowKey === lv ? '' : undefined}
+                  >
+                    {ORCHESTRATOR_NSFW_LEVEL_LABELS[lv]}
+                  </ToggleGroupItem>
+                {/each}
+              </ToggleGroup>
+              {#if picks[output.id]}
+                <p class="m-0 text-dark-2" data-rating-change={output.id}>
+                  {now === undefined ? 'unknown' : (levelLabel(now) ?? 'unrated')} → {levelLabel(
+                    picks[output.id]
+                  )}
+                </p>
+                <p class="m-0 {staysHidden(picks[output.id]) ? 'text-amber-300' : 'text-emerald-300'}">
+                  {staysHidden(picks[output.id])
+                    ? 'Stays hidden: above what the request allows (green-paid requests allow no mature results).'
+                    : 'Released to the user.'}
+                </p>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+        {#if refundAccounts}
+          <div class="space-y-1.5 text-xs" data-refund-choice>
+            <p class="m-0 font-semibold text-dark-1">REFUND</p>
+            <RefundChoiceFields
+              choices={['whole', 'share', 'custom', 'none']}
+              left={leftTotal}
+              bind:choice={refundChoice}
+              bind:amount={refundAmount}
+              bind:noRefundReason
+            />
+            <p class="m-0 text-dark-1" data-refund-summary>{refundSummary}</p>
+          </div>
+        {:else}
+          <p class="m-0 text-xs text-dark-1">{refundLine}</p>
+        {/if}
+        <ResolutionReasonFields
+          subject="generationDispute"
+          verdict="Overturned"
+          idPrefix="overturn"
+          as="select"
+          required
+          error={overturnReasonError}
+          bind:reason={
+            () => overturnReason,
+            (v) => ((overturnReason = v), (overturnReasonError = null))
+          }
+          bind:note={
+            () => overturnNote,
+            (v) => ((overturnNote = v), (overturnReasonError = null))
+          }
+        />
+        <Textarea
+          name="message"
+          rows={2}
+          maxlength={1000}
+          bind:value={overturnMessage}
+          placeholder="Message to the user (optional, they see this)"
+        />
+        <Button
+          type="submit"
+          disabled={!canOverturn || !!overturnBlocked || overturn.submitting}
+          aria-describedby={overturnBlocked ? 'overturn-unavailable' : undefined}
+          title={canOverturn ? undefined : denied(canResolve ? 'generation.refund' : 'generation.dispute.resolve')}
+        >
+          {dispute.status === 'Resolving' ? 'Resume overturn' : 'Overturn'}
+        </Button>
+        <Button
+          type="submit"
+          variant="outline"
+          formaction="?/saveOverturnDraft"
+          disabled={!canResolve || overturn.submitting}
+          title={canResolve ? undefined : denied('generation.dispute.resolve')}
+        >
+          Save draft
+        </Button>
+        <DecisionUnavailable id="overturn-unavailable" reasons={[overturnBlocked]} />
+        {#if !canOverturn}
+          <p class="m-0 text-[11px] text-dark-2">
+            {denied(canResolve ? 'generation.refund' : 'generation.dispute.resolve')}
+          </p>
+        {/if}
+        {#if overturn.error && !overturnRefused}
+          <p class="m-0 text-xs text-red-300">{overturn.error}</p>
+        {/if}
+      </form>
+    {/if}
 
     <!-- Uphold -->
-    {#if dispute.status === 'Pending'}
-      <form method="POST" action="?/uphold" use:enhance={uphold.enhance} class="space-y-3 border-t border-dark-4 pt-3">
+    {#if dispute.status === 'Pending' && ruling === 'uphold'}
+      <form method="POST" action="?/uphold" use:enhance={uphold.enhance} class="space-y-3">
         <p class="m-0 text-xs font-semibold text-dark-1">UPHOLD: THE BLOCK STANDS</p>
         <ResolutionReasonFields
           subject="generationDispute"
@@ -511,6 +558,7 @@
         />
         <Textarea
           name="message"
+            bind:value={upholdMessage}
           rows={2}
           maxlength={1000}
           placeholder="Message to the user (optional, they see this)"
