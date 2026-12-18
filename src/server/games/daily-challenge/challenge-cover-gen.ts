@@ -27,8 +27,8 @@ import { exceedsNsfwLevel } from '~/shared/constants/orchestrator.constants';
 /**
  * Generated covers for system dailies. A daily is created with a copy of its featured model's
  * showcase image as the cover; this job replaces it with a cover drawn for the day's theme, and
- * leaves the current cover in place whenever that does not work out. Every state move is a jsonb_set guarded
- * on the current status (and workflow), so an overlapping tick or a retry is a no-op.
+ * leaves the current cover in place whenever that does not work out. Each state move only applies
+ * from the status the tick read, so an overlapping tick or a retry is a no-op.
  * docs/features/challenge-platform.md → Generated covers.
  */
 
