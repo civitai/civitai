@@ -704,9 +704,8 @@ function StepOutputs({
     : undefined;
 
   const awaitingOutput = step ? step.awaitingOutput : request.awaitingOutput;
-  // One placeholder per output still to come, so the card is its final height from the start
-  // rather than growing a tile per output as they land (on a phone that pushes every card below
-  // it down). Outputs the orchestrator hasn't listed yet are counted from the requested quantity.
+  // Reserve a tile per output still to come so the card doesn't grow as outputs land. With no
+  // outputs listed yet (all-steps view only), count the requested quantity.
   const awaitingOutputs = step ? step.awaitingOutputs : request.awaitingOutputs;
   const unlistedOutputs = step || request.outputCount ? 0 : request.expectedOutputCount;
   const placeholderCount = Math.max(1, awaitingOutputs.length + unlistedOutputs);

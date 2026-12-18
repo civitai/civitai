@@ -144,7 +144,6 @@ export function GeneratedOutputActions({
   );
 }
 
-/** The footer's frame: its buttons, then `end` pushed to the far side. */
 function ActionsFooter({ children, end }: { children: ReactNode; end?: ReactNode }) {
   return (
     <div className={clsx(classes.actionsFooter, 'flex w-full items-center')}>
@@ -161,7 +160,7 @@ function ActionsFooter({ children, end }: { children: ReactNode; end?: ReactNode
 
 /**
  * An empty footer the height of `GeneratedOutputActions`, for a tile whose output hasn't landed
- * or isn't rendered yet: the tile is then as tall before as after, and nothing below it moves.
+ * yet: the tile is then as tall before as after, and nothing below it moves.
  */
 export function GeneratedOutputActionsPlaceholder() {
   return (

@@ -23,10 +23,7 @@ import { WorkflowData } from '~/shared/orchestrator/workflow-data';
 /** null: an output listed by the orchestrator but not landed yet. */
 type Output = { landed: true } | null;
 
-/**
- * `outputs` null: the orchestrator hasn't listed the step's outputs yet (a step backed by an
- * external API lists them only once it finishes).
- */
+/** `outputs` null: the orchestrator hasn't listed the step's outputs yet. */
 function request({
   status,
   quantity,
@@ -100,7 +97,9 @@ function Tree({ req, flags }: { req: WorkflowData; flags: Partial<FeatureAccess>
     <ScriptedTrpcNetwork answer={() => undefined}>
       <SignedOutSessionProvider>
         <FeatureFlagsProvider flags={flags as FeatureAccess}>
-          <IntersectionObserverProvider id="generation-queue">
+          {/* One provider per test: tile sizes it records are keyed by provider and output id,
+              and would otherwise carry over into the next test. */}
+          <IntersectionObserverProvider id={expect.getState().currentTestName ?? 'queue'}>
             <QueueItem id="wf-pending" request={req} />
             <div data-testid="next-card" style={{ height: 200 }}>
               the next card
