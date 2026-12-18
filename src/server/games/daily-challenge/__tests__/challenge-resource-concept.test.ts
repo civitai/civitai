@@ -114,7 +114,7 @@ describe('generateArticle prompt framing', () => {
       .text!;
   }
 
-  async function run(resourceConcept?: string) {
+  async function run(resourceConcept?: string, articleImage = image) {
     getJsonCompletion.mockResolvedValue({
       title: 't',
       invitation: 'i',
@@ -125,7 +125,7 @@ describe('generateArticle prompt framing', () => {
     await generateArticle({
       resource,
       resourceConcept,
-      image,
+      image: articleImage,
       challengeDate: new Date(0),
       prizes: [],
       entryPrizeRequirement: 10,
@@ -135,6 +135,18 @@ describe('generateArticle prompt framing', () => {
     } as never);
     return articleUserText();
   }
+
+  it('sends the showcase image as an example, not as the cover', async () => {
+    await run(CONCEPT, { id: 1, url: 'c0ffee00-1111-2222-3333-444455556666' });
+    const messages = getJsonCompletion.mock.calls[0][0].messages;
+    const user = messages.find((m: { role: string }) => m.role === 'user');
+    const [url] = (user.content as { type: string; image_url?: { url: string } }[])
+      .filter((c) => c.type === 'image_url')
+      .map((c) => c.image_url?.url ?? '');
+    // The edge URL's file name reaches the model; a generated cover replaces this image.
+    expect(url).toContain('/example.');
+    expect(url).not.toContain('cover');
+  });
 
   it('does not claim fields this step is never given', async () => {
     const text = await run(CONCEPT);

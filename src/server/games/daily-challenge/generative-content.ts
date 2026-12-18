@@ -205,7 +205,7 @@ export async function generateCollectionDetails(input: GenerateCollectionDetails
             {
               type: 'image_url' as const,
               image_url: {
-                url: judgeImageUrl(input.image, model, { name: 'cover' }),
+                url: judgeImageUrl(input.image, model, { name: 'example' }),
               },
             },
           ],
@@ -303,7 +303,7 @@ export async function generateArticle({
             {
               type: 'image_url' as const,
               image_url: {
-                url: judgeImageUrl(image, selectedModel, { name: 'cover' }),
+                url: judgeImageUrl(image, selectedModel, { name: 'example' }),
               },
             },
           ],
@@ -831,7 +831,7 @@ Reply with json
               { type: 'text', text: `${RESOURCE_FIELDS_PREAMBLE}\n\n${facts}` },
               ...input.images.map((image) => ({
                 type: 'image_url' as const,
-                image_url: { url: judgeImageUrl(image, model, { name: 'cover' }) },
+                image_url: { url: judgeImageUrl(image, model, { name: 'example' }) },
               })),
             ],
           },
