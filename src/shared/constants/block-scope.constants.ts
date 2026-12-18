@@ -363,8 +363,8 @@ export const OAUTH_BASELINE_BLOCK_SCOPE = 'user:read:self';
  * So the caller must not enter the OAuth branch for such a manifest — it gets a
  * clean block JWT with an honest (empty) consent signal instead. The manifest
  * validator's rule (`oauthMissingBaselineScopeError`) cannot substitute: it only runs
- * when a manifest is validated, and the stuck population is manifests that are
- * ALREADY APPROVED and never re-validated.
+ * when a manifest is submitted, edited or pushed, and an already-approved manifest
+ * nobody touches never reaches it.
  *
  * `declaredScopes` must be the manifest's declared set (post approved-snapshot
  * intersection), NOT the viewer's granted subset — the question is what the app
