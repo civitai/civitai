@@ -93,9 +93,8 @@ export async function cleanseSmites(
 }
 
 /**
- * Each correct, graded vote works down by one every active smite written before the vote was cast; `correctCastAt` holds when
- * each vote settled together was cast. A vote cast before the smite does not count, however late it settles. A smite at 0 is
- * cleansed.
+ * Each correct vote works down by one every active smite written before the vote was cast (`correctCastAt`: cast times of the
+ * votes settled together). A smite at 0 is cleansed.
  */
 export async function workOffSmites(
   trx: Executor,
