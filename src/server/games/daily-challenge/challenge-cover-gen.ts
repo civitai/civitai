@@ -14,6 +14,7 @@ import { redis, REDIS_KEYS } from '~/server/redis/client';
 import type { CoverGen, CoverGenStatus } from '~/server/schema/challenge.schema';
 import { coverGenSchema } from '~/server/schema/challenge.schema';
 import { stageGenerationOutputImage } from '~/server/services/blocks/block-image-upload.service';
+import type { createImage } from '~/server/services/image.service';
 import { assertGenerationAllowedNow } from '~/server/services/generation/generation-status-gate';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import type { EcosystemData } from '~/server/services/orchestrator/form-graph/types';
@@ -471,24 +472,43 @@ async function submit(row: Row, budget: Budget, now: Date) {
   );
 }
 
-async function stage(row: Row, images: OutputImage[], budget: Budget, now: Date) {
+/** What a tick reaches outside this module for: storage, the image row and the vision pick. */
+export type CoverTickDeps = {
+  stageOutputImage: typeof stageGenerationOutputImage;
+  createImage: (input: Parameters<typeof createImage>[0]) => Promise<{ id: number }>;
+  pickCover: typeof pickCoverCandidate;
+};
+
+const productionDeps: CoverTickDeps = {
+  stageOutputImage: (input) => stageGenerationOutputImage(input),
+  createImage: (input) =>
+    import('~/server/services/image.service').then((service) => service.createImage(input)),
+  pickCover: (input) => pickCoverCandidate(input),
+};
+
+async function stage(
+  row: Row,
+  images: OutputImage[],
+  budget: Budget,
+  now: Date,
+  deps: CoverTickDeps
+) {
   if (budget.stagings >= MAX_STAGE_PER_RUN) return;
   const from = { status: 'generating' as const, workflowId: row.gen.workflowId };
   if (!(await moveCoverGen(row.id, from, { status: 'staging' }, now))) return;
   budget.stagings++;
 
-  const { createImage } = await import('~/server/services/image.service');
   const candidateIds: number[] = [];
   for (const output of images) {
     try {
-      const staged = await stageGenerationOutputImage({
+      const staged = await deps.stageOutputImage({
         imageUrl: output.url,
         width: output.width ?? null,
         height: output.height ?? null,
         source: 'daily-challenge-cover',
       });
       // No post: a bare image the scan rates, owned by the judge like the showcase copy.
-      const image = await createImage({
+      const image = await deps.createImage({
         url: staged.url,
         type: 'image',
         mimeType: staged.mimeType,
@@ -516,7 +536,7 @@ async function stage(row: Row, images: OutputImage[], budget: Budget, now: Date)
   await moveCoverGen(row.id, { status: 'staging' }, { status: 'scanning', candidateIds }, now);
 }
 
-async function settleScan(row: Row, now: Date) {
+async function settleScan(row: Row, now: Date, deps: CoverTickDeps) {
   const candidates = await readCandidates(row.gen.candidateIds ?? []);
   const outcome = scanningOutcome(row.gen, candidates, now);
   if (outcome.kind === 'wait') return;
@@ -533,14 +553,16 @@ async function settleScan(row: Row, now: Date) {
     );
   }
 
-  const winnerId = await pickCoverCandidate({
-    title: row.title,
-    theme: row.theme,
-    candidates: await readCandidateImages(outcome.ids),
-  }).catch((error: unknown) => {
-    log('pick failed', { challengeId: row.id, error: safeError(error) });
-    return outcome.ids[0];
-  });
+  const winnerId = await deps
+    .pickCover({
+      title: row.title,
+      theme: row.theme,
+      candidates: await readCandidateImages(outcome.ids),
+    })
+    .catch((error: unknown) => {
+      log('pick failed', { challengeId: row.id, error: safeError(error) });
+      return outcome.ids[0];
+    });
   const id = winnerId ?? outcome.ids[0];
   if (await swapCover(row.id, row.gen.expectedCoverId, id, now)) {
     log('swapped', { challengeId: row.id, imageId: id, fallbackImageId: row.gen.fallbackImageId });
@@ -557,7 +579,7 @@ async function readCandidateImages(ids: number[]) {
   });
 }
 
-async function advance(row: Row, budget: Budget, now: Date) {
+async function advance(row: Row, budget: Budget, now: Date, deps: CoverTickDeps) {
   const { gen } = row;
   if (row.status !== 'Scheduled' || !row.visibleAt || row.visibleAt <= now)
     return toFallback(row, 'no longer scheduled before going public', now);
@@ -585,10 +607,10 @@ async function advance(row: Row, budget: Budget, now: Date) {
       if (outcome.kind === 'wait') return;
       if (outcome.kind === 'infra') return onInfraFailure(row, outcome.reason, now);
       if (outcome.kind === 'content') return toFallback(row, outcome.reason, now);
-      return stage(row, outcome.images, budget, now);
+      return stage(row, outcome.images, budget, now, deps);
     }
     case 'scanning':
-      return settleScan(row, now);
+      return settleScan(row, now, deps);
   }
 }
 
@@ -608,7 +630,10 @@ async function alertOnFallbackShare() {
   if (share.fallback / share.finished > FALLBACK_ALERT_SHARE) await alert('fallbackShare', share);
 }
 
-export async function runDailyChallengeCoverTick(now = new Date()) {
+export async function runDailyChallengeCoverTick(
+  now = new Date(),
+  deps: CoverTickDeps = productionDeps
+) {
   if (!(await isOn())) return { skipped: true };
 
   const adopted = await adoptQueuedDailies(now);
@@ -619,7 +644,7 @@ export async function runDailyChallengeCoverTick(now = new Date()) {
     if (!parsed.success) continue;
     const row: Row = { ...raw, gen: parsed.data };
     try {
-      await advance(row, budget, now);
+      await advance(row, budget, now, deps);
     } catch (error) {
       log('advance failed', {
         challengeId: row.id,

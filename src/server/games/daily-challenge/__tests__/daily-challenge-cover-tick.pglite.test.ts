@@ -9,6 +9,7 @@ import {
   coverGenForNewDaily,
   runDailyChallengeCoverTick,
 } from '~/server/games/daily-challenge/challenge-cover-gen';
+import type { CoverTickDeps } from '~/server/games/daily-challenge/challenge-cover-gen';
 import { REDIS_KEYS } from '~/server/redis/client';
 import type { CoverGen } from '~/server/schema/challenge.schema';
 
@@ -20,23 +21,16 @@ vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
   submitWorkflow: orchestrator.submitWorkflow,
   getWorkflow: orchestrator.getWorkflow,
 }));
-// Storage upload, the vision pick (an LLM call) and createImage's own side effects stand in here;
+// Storage upload, the vision pick (an LLM call) and createImage's own side effects, passed in;
 // createImage writes a Pending row to the in-process Postgres, as the scan would find it.
-const staging = vi.hoisted(() => ({ stage: vi.fn() }));
-vi.mock('~/server/services/blocks/block-image-upload.service', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  stageGenerationOutputImage: staging.stage,
-}));
-const images = vi.hoisted(() => ({ create: vi.fn() }));
-vi.mock('~/server/services/image.service', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
+const staging = { stage: vi.fn() };
+const images = { create: vi.fn() };
+const vision = { pick: vi.fn() };
+const deps: CoverTickDeps = {
+  stageOutputImage: staging.stage,
   createImage: images.create,
-}));
-const vision = vi.hoisted(() => ({ pick: vi.fn() }));
-vi.mock('~/server/games/daily-challenge/generative-content', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  pickCoverCandidate: vision.pick,
-}));
+  pickCover: vision.pick,
+};
 const flag = vi.hoisted(() => ({ on: vi.fn() }));
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -291,7 +285,7 @@ describe('runDailyChallengeCoverTick', () => {
     await daily(1, { status: 'generating', workflowId: 'wf-1', model: 'nano-banana-3' });
     orchestrator.getWorkflow.mockResolvedValue(finished(2));
 
-    await runDailyChallengeCoverTick(NOW);
+    await runDailyChallengeCoverTick(NOW, deps);
     expect((await coverGenOf(1)).gen).toMatchObject({
       status: 'scanning',
       candidateIds: [500, 501],
@@ -300,7 +294,7 @@ describe('runDailyChallengeCoverTick', () => {
 
     await db.query(`UPDATE "Image" SET ingestion = 'Scanned' WHERE id IN (500, 501)`);
     vision.pick.mockResolvedValue(501);
-    await runDailyChallengeCoverTick(new Date(NOW.getTime() + HOUR));
+    await runDailyChallengeCoverTick(new Date(NOW.getTime() + HOUR), deps);
 
     expect(await coverGenOf(1)).toMatchObject({ cover: 501, gen: { status: 'done' } });
     const { rows } = await db.query<{ imageId: number }>(
@@ -315,7 +309,7 @@ describe('runDailyChallengeCoverTick', () => {
     await daily(1, { status: 'scanning', model: 'nano-banana-3', candidateIds: [200, 201] });
     vision.pick.mockResolvedValue(202);
 
-    await runDailyChallengeCoverTick(NOW);
+    await runDailyChallengeCoverTick(NOW, deps);
 
     expect(await coverGenOf(1)).toMatchObject({ cover: 100, gen: { status: 'fallback' } });
   });
@@ -325,7 +319,7 @@ describe('runDailyChallengeCoverTick', () => {
     orchestrator.getWorkflow.mockResolvedValue(finished(2));
     staging.stage.mockRejectedValue(new Error('upload failed'));
 
-    await runDailyChallengeCoverTick(NOW);
+    await runDailyChallengeCoverTick(NOW, deps);
 
     expect(await coverGenOf(1)).toMatchObject({
       cover: 100,
