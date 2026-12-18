@@ -43,12 +43,15 @@ const version = {
 function serve(opts: {
   version?: 404 | Record<string, unknown>;
   permission: Partial<Record<'Quantize' | 'Download', boolean | number>>;
+  /** The orchestrator's answer to the submit, as an HTTP status; a workflow when omitted. */
+  orchestrator?: number;
 }) {
   const seen = { submitted: false };
   fetchMock.mockImplementation(async (input) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.host === 'orchestrator.test') {
       seen.submitted = true;
+      if (opts.orchestrator) return json({ title: 'orchestrator says no' }, opts.orchestrator);
       return json({
         id: 'wf1',
         status: 'processing',
@@ -97,6 +100,14 @@ describe('POST /api/quants', () => {
     const seen = serve({ permission: { Quantize: 400, Download: true } });
     await expect(submit()).resolves.toEqual({ status: 200 });
     expect(seen.submitted).toBe(true);
+  });
+
+  // The main app keeps a paid submit disarmed after a 502, and offers it again after a 422.
+  it('answers 422 to an orchestrator refusal, and 502 when the workflow may have been charged', async () => {
+    serve({ permission: { Quantize: true }, orchestrator: 400 });
+    await expect(submit()).resolves.toEqual({ status: 422 });
+    serve({ permission: { Quantize: true }, orchestrator: 503 });
+    await expect(submit()).resolves.toEqual({ status: 502 });
   });
 
   it('refuses, and spends nothing, when the main app says no', async () => {

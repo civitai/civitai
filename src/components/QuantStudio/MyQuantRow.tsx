@@ -7,6 +7,7 @@ import type { MyQuant } from '~/components/QuantStudio/my-quants';
 import {
   downloadQuant,
   quantExpiresAt,
+  useMyQuants,
   useQuantQuotes,
   useStartQuants,
 } from '~/components/QuantStudio/my-quants';
@@ -50,7 +51,7 @@ function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }
   const start = useStartQuants(versionId);
   // Today's price, fetched fresh: the orchestrator charges its live price, not the old one.
   const [quote] = useQuantQuotes(versionId, { fresh: true, formats: [quant.format] });
-  // Once a retry started, or may have (no clear answer), this row's paid Retry is never armed again.
+  // Disarmed once a retry started or may have (no clear answer), until the list shows the new copy.
   const [maybeStarted, setMaybeStarted] = useState(false);
   const retry = () =>
     start.mutate([quant.format], {
@@ -95,6 +96,18 @@ export function MyQuantRow({ quant, showModel = false }: { quant: MyQuant; showM
     quant.modelId && quant.modelVersionId
       ? `/models/${quant.modelId}?modelVersionId=${quant.modelVersionId}`
       : undefined;
+
+  // A newer copy of the same version and format replaces this failed one's Retry, even after a remount.
+  const { quants } = useMyQuants();
+  const superseded =
+    quant.state === 'failed' &&
+    quants.some(
+      (q) =>
+        q.modelVersionId === quant.modelVersionId &&
+        q.format === quant.format &&
+        q.state !== 'failed' &&
+        q.createdAt > quant.createdAt
+    );
 
   let detail: React.ReactNode = null;
   if (quant.state === 'running')
@@ -165,7 +178,7 @@ export function MyQuantRow({ quant, showModel = false }: { quant: MyQuant; showM
         {detail}
       </div>
       {quant.state === 'ready' && <DownloadQuantButton quant={quant} />}
-      {quant.state === 'failed' && quant.modelVersionId ? (
+      {quant.state === 'failed' && quant.modelVersionId && !superseded ? (
         <RetryButton quant={quant} versionId={quant.modelVersionId} />
       ) : null}
     </Group>

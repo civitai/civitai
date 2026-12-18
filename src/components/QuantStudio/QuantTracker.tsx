@@ -20,7 +20,7 @@ const isRecent = (q: MyQuant) =>
 
 /**
  * The header's quant button, beside the upload tracker: shown while a quant runs or one finished
- * since the viewer last opened it, and lists every quant they have going across all models.
+ * since the viewer last opened it. Lists running quants and those finished recently, across all models.
  */
 export function QuantTracker() {
   const { quants } = useMyQuants();
