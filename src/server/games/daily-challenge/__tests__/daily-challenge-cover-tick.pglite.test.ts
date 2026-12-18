@@ -154,6 +154,20 @@ describe('runDailyChallengeCoverTick', () => {
     expect(alerts('ceiling')).toHaveLength(0);
   });
 
+  it('falls back without submitting once a moderator has replaced the cover', async () => {
+    orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-1'));
+    await daily(1, {});
+    await db.query(`UPDATE "Challenge" SET "coverImageId" = 300 WHERE id = 1`);
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect(await coverGenOf(1)).toMatchObject({
+      cover: 300,
+      gen: { status: 'fallback', reason: 'cover changed' },
+    });
+  });
+
   it('stops at the daily ceiling, puts the row back to pending and alerts', async () => {
     await takenToday(12);
     await daily(1, {});

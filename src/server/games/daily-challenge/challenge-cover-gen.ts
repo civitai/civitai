@@ -558,6 +558,8 @@ async function advance(row: Row, budget: Budget, now: Date) {
   const { gen } = row;
   if (row.status !== 'Scheduled' || !row.visibleAt || row.visibleAt <= now)
     return toFallback(row, 'no longer scheduled before going public', now);
+  // A moderator's cover: the swap would refuse it, so spend nothing more.
+  if (row.coverImageId !== gen.expectedCoverId) return toFallback(row, 'cover changed', now);
 
   switch (gen.status) {
     case 'pending':
