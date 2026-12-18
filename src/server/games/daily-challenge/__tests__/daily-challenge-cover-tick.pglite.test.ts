@@ -189,11 +189,13 @@ describe('runDailyChallengeCoverTick', () => {
   it('submits nothing when the breaker cannot be read', async () => {
     orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-1'));
     await daily(1, {});
-    const read = vi.mocked(redisMock.redis.get).getMockImplementation()!;
+    const read = vi.mocked(redisMock.redis.get).getMockImplementation() as (
+      key: string
+    ) => Promise<string | null>;
     vi.mocked(redisMock.redis.get).mockImplementation(((key: string) =>
       key === REDIS_KEYS.DAILY_CHALLENGE_COVER.BREAKER
         ? Promise.reject(new Error('redis down'))
-        : read(key as never)) as never);
+        : read(key)) as never);
 
     await runDailyChallengeCoverTick(NOW);
 
