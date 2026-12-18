@@ -12,7 +12,7 @@ import {
 } from '~/components/QuantStudio/my-quants';
 import { quantFormatLabel } from '~/shared/constants/quant-studio.constants';
 import { formatDate } from '~/utils/date-helpers';
-import { showErrorNotification } from '~/utils/notifications';
+import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
 const STATE_BADGE: Partial<Record<MyQuant['state'], { label: string; color: string }>> = {
   ready: { label: 'Ready', color: 'green' },
@@ -50,11 +50,19 @@ function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }
   const start = useStartQuants(versionId);
   // Today's price, fetched fresh: the orchestrator charges its live price, not the old one.
   const [quote] = useQuantQuotes(versionId, { fresh: true, formats: [quant.format] });
-  // A retry with no clear answer may have started and been charged: never arm it again here.
+  // Once a retry started, or may have (no clear answer), this row's paid Retry is never armed again.
   const [maybeStarted, setMaybeStarted] = useState(false);
   const retry = () =>
     start.mutate([quant.format], {
-      onSuccess: ({ failed, unconfirmed }) => {
+      onSuccess: ({ started, failed, unconfirmed }) => {
+        if (started.length) {
+          setMaybeStarted(true);
+          showSuccessNotification({
+            title: 'Quant started',
+            message: 'The new copy shows in your quants list.',
+          });
+          return;
+        }
         if (unconfirmed) {
           setMaybeStarted(true);
           showErrorNotification({
