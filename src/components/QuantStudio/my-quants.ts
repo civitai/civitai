@@ -92,13 +92,19 @@ export function useMyQuants() {
   return { quants: enabled ? data ?? [] : [] };
 }
 
+type QuoteOptions = { fresh?: boolean; formats?: string[] };
+
 /**
  * The orchestrator's price for each format of this version (a whatif submit, nothing charged).
- * `fresh` refetches on mount, for a surface where the user confirms the amount.
+ * `fresh` refetches on mount, for a surface where the user confirms the amount; `formats` limits it
+ * to the formats that surface prices.
  */
-export function useQuantQuotes(versionId: number, { fresh = false } = {}) {
+export function useQuantQuotes(
+  versionId: number,
+  { fresh = false, formats = WINDOW_FORMATS.map((f) => f.format) }: QuoteOptions = {}
+) {
   return useQueries({
-    queries: WINDOW_FORMATS.map(({ format }) => ({
+    queries: formats.map((format) => ({
       queryKey: ['quant-studio', 'quote', versionId, format],
       queryFn: () =>
         studio<{ total: number | null }>(

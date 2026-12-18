@@ -10,7 +10,7 @@ import { DownloadQuantButton, MyQuantRow } from '~/components/QuantStudio/MyQuan
 import { quantFormatLabel } from '~/shared/constants/quant-studio.constants';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
-/** A finished quant counts as news on the tracker for this long, until the popover is opened. */
+/** A finished quant started within this long counts as news on the tracker, until the popover is opened. */
 const NEWS_HOURS = 24;
 const SEEN_KEY = 'quant-tracker-seen';
 

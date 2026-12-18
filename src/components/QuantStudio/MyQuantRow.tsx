@@ -9,7 +9,6 @@ import {
   quantExpiresAt,
   useQuantQuotes,
   useStartQuants,
-  WINDOW_FORMATS,
 } from '~/components/QuantStudio/my-quants';
 import { quantFormatLabel } from '~/shared/constants/quant-studio.constants';
 import { formatDate } from '~/utils/date-helpers';
@@ -50,11 +49,20 @@ export function DownloadQuantButton({ quant }: { quant: MyQuant }) {
 function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }) {
   const start = useStartQuants(versionId);
   // Today's price, fetched fresh: the orchestrator charges its live price, not the old one.
-  const quotes = useQuantQuotes(versionId, { fresh: true });
-  const quote = quotes[WINDOW_FORMATS.findIndex((f) => f.format === quant.format)];
+  const [quote] = useQuantQuotes(versionId, { fresh: true, formats: [quant.format] });
+  // A retry with no clear answer may have started and been charged: never arm it again here.
+  const [maybeStarted, setMaybeStarted] = useState(false);
   const retry = () =>
     start.mutate([quant.format], {
-      onSuccess: ({ failed }) => {
+      onSuccess: ({ failed, unconfirmed }) => {
+        if (unconfirmed) {
+          setMaybeStarted(true);
+          showErrorNotification({
+            title: 'Retry may have started',
+            error: new Error('Check your quants list before retrying again.'),
+          });
+          return;
+        }
         for (const error of failed) showErrorNotification({ title: 'Quant not started', error });
       },
     });
@@ -66,7 +74,7 @@ function RetryButton({ quant, versionId }: { quant: MyQuant; versionId: number }
       label="Retry"
       onPerformTransaction={retry}
       loading={start.isPending}
-      disabled={typeof quote?.data !== 'number' || quote.isFetching}
+      disabled={maybeStarted || typeof quote?.data !== 'number' || quote.isFetching}
     />
   );
 }

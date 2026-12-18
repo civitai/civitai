@@ -22,7 +22,8 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
   const [picked, setPicked] = useState<string[]>([WINDOW_FORMATS[0].format]);
 
   const priced = WINDOW_FORMATS.map((f, i) => ({ ...f, quote: quotes[i] }));
-  const chosen = priced.filter((f) => picked.includes(f.format));
+  // A format whose quote failed can't be bought, so it drops out even if it was ticked by default.
+  const chosen = priced.filter((f) => picked.includes(f.format) && !f.quote.isError);
   const quotesReady = chosen.every((f) => typeof f.quote.data === 'number' && !f.quote.isFetching);
   const total = chosen.reduce((sum, f) => sum + (f.quote.data ?? 0), 0);
 
@@ -30,20 +31,23 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
     setPicked((p) => (p.includes(format) ? p.filter((f) => f !== format) : [...p, format]));
 
   const submit = () =>
-    start.mutate(picked, {
-      onSuccess: ({ started, failed, unconfirmed }) => {
-        // Unconfirmed may have been charged: close rather than leave the same submit armed.
-        if (unconfirmed && !started.length) dialog.onClose();
-        if (started.length) {
-          dialog.onClose();
-          showSuccessNotification({
-            title: started.length === 1 ? 'Quant started' : `${started.length} quants started`,
-            message: 'Progress shows here and in the header. You can leave this page.',
-          });
-        }
-        for (const error of failed) showErrorNotification({ title: 'Quant not started', error });
-      },
-    });
+    start.mutate(
+      chosen.map((f) => f.format),
+      {
+        onSuccess: ({ started, failed, unconfirmed }) => {
+          // Unconfirmed may have been charged: close rather than leave the same submit armed.
+          if (unconfirmed && !started.length) dialog.onClose();
+          if (started.length) {
+            dialog.onClose();
+            showSuccessNotification({
+              title: started.length === 1 ? 'Quant started' : `${started.length} quants started`,
+              message: 'Progress shows here and in the header. You can leave this page.',
+            });
+          }
+          for (const error of failed) showErrorNotification({ title: 'Quant not started', error });
+        },
+      }
+    );
 
   return (
     <Modal {...dialog} title="Make a quantized copy" size="md">
@@ -53,8 +57,8 @@ export default function QuantizeModal({ versionId }: { versionId: number }) {
           the best fit depends on your GPU, VRAM and RAM.
         </Text>
         {priced.map(({ format, advice, quote, ...rest }) => {
-          const on = picked.includes(format);
           const unavailable = quote.isError;
+          const on = picked.includes(format) && !unavailable;
           return (
             <UnstyledButton
               key={format}
