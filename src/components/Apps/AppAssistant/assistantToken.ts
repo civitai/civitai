@@ -34,18 +34,20 @@ export function createAssistantTokenProvider({
   fetchImpl = (...args) => fetch(...args),
   now = Date.now,
   onConsentRequired,
+  route = APP_ASSISTANT_TOKEN_ROUTE,
 }: {
   fetchImpl?: typeof fetch;
   now?: () => number;
   /** Called when the route says the user has not turned the assistant on (or revoked it). */
   onConsentRequired?: () => void;
+  /** The token route to ask; CivBot has its own. */
+  route?: string;
 } = {}): AssistantTokenProvider {
   const cached = new Map<AssistantTokenPurpose, Cached>();
   const inflight = new Map<AssistantTokenPurpose, Promise<string>>();
 
   async function request(purpose: AssistantTokenPurpose, method: 'GET' | 'POST') {
-    const url =
-      method === 'POST' ? APP_ASSISTANT_TOKEN_ROUTE : `${APP_ASSISTANT_TOKEN_ROUTE}?for=${purpose}`;
+    const url = method === 'POST' ? route : `${route}?for=${purpose}`;
     const res = await fetchImpl(
       url,
       method === 'POST'
