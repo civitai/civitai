@@ -219,8 +219,8 @@ export function ImageGenerationForm({ store }: { store: GenerationStore }) {
       <Controller
         graph={generationHub}
         name="upscaler"
-        render={({ value, meta, onChange }) => (
-          <div className="flex flex-col gap-2">
+        render={({ value, meta, onChange, note }) => (
+          <div className="flex flex-col gap-1">
             <ResourceSelectInput
               value={value}
               onChange={onChange}
@@ -234,14 +234,16 @@ export function ImageGenerationForm({ store }: { store: GenerationStore }) {
               modalTitle="Select Upscaler"
               options={meta?.options}
               allowRemove={!meta?.required}
-            />
-            {meta?.versions && (
-              <VersionGroupSelector
-                versions={meta.versions}
-                modelId={value?.id}
-                onChange={onChange}
-              />
-            )}
+            >
+              {meta?.versions && (
+                <VersionGroupSelector
+                  versions={meta.versions}
+                  modelId={value?.id}
+                  onChange={onChange}
+                />
+              )}
+            </ResourceSelectInput>
+            <FieldCorrectionNote note={note} />
           </div>
         )}
       />

@@ -66,6 +66,21 @@ describe('a corrected field produces a note the UI can render', () => {
     ).toBeTruthy();
   });
 
+  it('upscaler: a Hi-res Fix pick whose limits refuse the source', () => {
+    const store = generationHub.createStore({ ext: EXT });
+    store.set({
+      workflow: 'img2img:hires-fix',
+      ecosystem: 'SDXL',
+      prompt: 'a cat',
+      images: [{ url: 'https://example.test/a.png', width: 200, height: 200 }],
+    });
+    store.set({ upscaler: { id: 3518863, model: { type: 'Upscaler' } } } as never);
+
+    const note = noteFor(store, 'upscaler');
+    expect(note?.kind).toBe('upscaler_limits');
+    expect(correctionMessage(note)).toMatch(/default/);
+  });
+
   // Guard the guard. Without this the three cases above would also pass if the message map
   // were emptied, and a kind kept in the map after its reason was renamed would never be
   // noticed — the map would quietly stop matching anything.

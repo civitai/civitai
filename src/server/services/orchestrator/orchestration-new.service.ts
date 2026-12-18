@@ -1002,7 +1002,7 @@ export function createImageUpscaleSteps(
       input: removeEmpty({
         engine: 'comfy',
         image: image.url,
-        model: upscalerStepModel(data.upscaler.id, upscalerAir, image),
+        model: upscalerStepModel(data.upscaler.id, upscalerAir, image, dims.effectiveMultiplier),
         scale: dims.effectiveMultiplier,
         outputFormat: data.outputFormat,
       }),
