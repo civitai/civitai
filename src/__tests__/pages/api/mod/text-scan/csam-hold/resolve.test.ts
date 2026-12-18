@@ -925,6 +925,8 @@ describe.each([
   });
 });
 
+// Each refusal below is a moderation-policy decision for reversals (grant holders only, a stated
+// reason, a second moderator), not an implementation detail: change it only with that decision.
 describe('textScan.reverseCsamHold', () => {
   const reverse = (body: Record<string, unknown>) => call(body, reverseHandler);
   const body = { holdId: 12, reason: 'Confirmed by mistake on review.' };

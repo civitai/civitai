@@ -22,7 +22,9 @@ import { csamHoldBars } from '~/server/services/text-scan/csam-hold-bars';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
-const { reverseCsamHold } = await import('~/server/services/text-scan/csam-hold-decision');
+const { decideCsamHold, reverseCsamHold } = await import(
+  '~/server/services/text-scan/csam-hold-decision'
+);
 
 const MIGRATIONS = path.resolve(
   __dirname,
@@ -234,6 +236,59 @@ describe('reversing a confirmed hold', () => {
     await reverse(TEXT_HOLD);
 
     expect(await held()).toBe(false);
+  });
+
+  it('leaves a PostText held while another csam hold on it is still Pending', async () => {
+    await pg.pg.exec(`
+      INSERT INTO "TextScanHold" (id, "entityType", "entityId", label, "textHash", status, "userId", text,
+          reason, "updatedAt")
+        VALUES (44, 'PostText', ${POST_TEXT}, 'csam', 'ht2', 'Pending', ${OWNER}, 'caption 2', 'r', now());
+    `);
+
+    await reverse(TEXT_HOLD);
+
+    const { rows } = await pg.pg.query<{ csamHeld: boolean }>(
+      `SELECT "csamHeld" FROM "PostText" WHERE id = ${POST_TEXT}`
+    );
+    expect(rows[0].csamHeld).toBe(true);
+  });
+
+  it('a dismissal releases a PostText no other csam hold stands on', async () => {
+    await pg.pg.exec(`UPDATE "TextScanHold" SET status = 'Pending' WHERE id = ${TEXT_HOLD}`);
+
+    await decideCsamHold({
+      holdId: TEXT_HOLD,
+      textHash: 'ht',
+      decision: 'dismiss',
+      actor: { id: REVERSER },
+      tracker: {} as never,
+    });
+
+    const { rows } = await pg.pg.query<{ csamHeld: boolean }>(
+      `SELECT "csamHeld" FROM "PostText" WHERE id = ${POST_TEXT}`
+    );
+    expect(rows[0].csamHeld).toBe(false);
+  });
+
+  it('a dismissal leaves a PostText held while another csam hold on it is Confirmed', async () => {
+    await pg.pg.exec(`
+      INSERT INTO "TextScanHold" (id, "entityType", "entityId", label, "textHash", status, "userId", text,
+          reason, "updatedAt")
+        VALUES (44, 'PostText', ${POST_TEXT}, 'csam', 'ht2', 'Pending', ${OWNER}, 'caption 2', 'r', now());
+    `);
+
+    await decideCsamHold({
+      holdId: 44,
+      textHash: 'ht2',
+      decision: 'dismiss',
+      actor: { id: REVERSER },
+      tracker: {} as never,
+    });
+
+    const { rows } = await pg.pg.query<{ csamHeld: boolean; status: string }>(
+      `SELECT t."csamHeld", h.status FROM "PostText" t, "TextScanHold" h WHERE t.id = ${POST_TEXT} AND h.id = 44`
+    );
+    expect(rows[0]).toEqual({ csamHeld: true, status: 'Dismissed' });
   });
 
   it("releases a song held for its lyrics and clears its post's takedown", async () => {

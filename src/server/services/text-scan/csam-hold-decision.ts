@@ -332,6 +332,34 @@ const subjectTypeOf = (entityType: string) =>
 
 const REPORT_NEEDS_CATEGORY = 'Filing a report needs a reportable category, not "none".';
 
+/** Clears a PostText's held flag unless another csam hold on it is still Pending or Confirmed. */
+const releasePostTextCsamHeld = (tx: Prisma.TransactionClient, postTextId: number) =>
+  tx.$executeRaw`
+    UPDATE "PostText" SET "csamHeld" = false WHERE "id" = ${postTextId}
+      AND NOT EXISTS (SELECT 1 FROM "TextScanHold" h WHERE h."entityType" = 'PostText'
+        AND h."entityId" = ${postTextId} AND h."label" = 'csam'
+        AND h."status" IN ('Pending', 'Confirmed'))
+  `;
+
+/** Removes the hold's own takedown entry from the post it took down (a Post hold, or a lyrics hold's post). */
+async function clearHoldTakedown(
+  tx: Prisma.TransactionClient,
+  hold: { entityType: string; entityId: number },
+  holdId: number
+) {
+  const postId =
+    hold.entityType === 'Post'
+      ? hold.entityId
+      : hold.entityType === TRACK_LYRICS_ENTITY_TYPE
+      ? (await tx.image.findUnique({ where: { id: hold.entityId }, select: { postId: true } }))
+          ?.postId
+      : null;
+  const cleared = postId
+    ? await clearPostTakedown(kyselyOver(tx), { postId, keys: [holdTakedownKey(holdId)] })
+    : null;
+  return { postId: postId ?? null, cleared };
+}
+
 /**
  * Applies a moderator's decision to a pending csam hold. The content, strike and ban run first and each is
  * safe to repeat, so the hold is claimed first, and a failure releases the claim and leaves it pending for a retry; the decision and its label-store
@@ -410,34 +438,20 @@ export async function decideCsamHold(args: DecideArgs) {
         },
       });
       if (count === 0) throw throwConflictError('Hold already decided or missing.');
-      // A confirm sets the text's held flag and a dismissal clears it, so a confirmed text stays
-      // from readers even when its scan never marked it held.
-      if (hold.entityType === 'PostText')
-        await tx.postText.updateMany({
-          where: { id: hold.entityId },
-          data: { csamHeld: status === 'Confirmed' },
-        });
+      // A confirm sets the text's held flag and a dismissal clears it unless another hold stands, so a
+      // confirmed text stays from readers even when its scan never marked it held.
+      if (hold.entityType === 'PostText') {
+        if (status === 'Confirmed')
+          await tx.postText.updateMany({ where: { id: hold.entityId }, data: { csamHeld: true } });
+        else await releasePostTextCsamHeld(tx, hold.entityId);
+      }
       // A confirm re-flags the song (a lift may have cleared the flag while Pending); any other status releases it.
       if (hold.entityType === TRACK_LYRICS_ENTITY_TYPE) {
         if (status === 'Confirmed') await holdSongForCsam(tx, hold.entityId, { lyrics: holdId });
         else await releaseSongCsamHold(tx, { source: 'lyrics', songIds: [hold.entityId] });
       }
       // A failed confirm can leave its takedown entry on a hold that stays Pending; dismissing removes it.
-      if (status === 'Dismissed') {
-        const postId =
-          hold.entityType === 'Post'
-            ? hold.entityId
-            : hold.entityType === TRACK_LYRICS_ENTITY_TYPE
-            ? (
-                await tx.image.findUnique({
-                  where: { id: hold.entityId },
-                  select: { postId: true },
-                })
-              )?.postId
-            : null;
-        if (postId)
-          await clearPostTakedown(kyselyOver(tx), { postId, keys: [holdTakedownKey(holdId)] });
-      }
+      if (status === 'Dismissed') await clearHoldTakedown(tx, hold, holdId);
 
       // Records nothing and returns NULL on bad input rather than raising, so a bad record never undoes the
       // decision; it lands in `label_store.record_failure`.
@@ -715,20 +729,10 @@ export async function reverseCsamHold({
     `;
     if (!changed) throw throwConflictError('Only a confirmed csam hold can be reversed.');
 
-    if (hold.entityType === 'PostText')
-      await tx.postText.updateMany({ where: { id: hold.entityId }, data: { csamHeld: false } });
+    if (hold.entityType === 'PostText') await releasePostTextCsamHeld(tx, hold.entityId);
     if (hold.entityType === TRACK_LYRICS_ENTITY_TYPE)
       await releaseSongCsamHold(tx, { source: 'lyrics', songIds: [hold.entityId] });
-    const postId =
-      hold.entityType === 'Post'
-        ? hold.entityId
-        : hold.entityType === TRACK_LYRICS_ENTITY_TYPE
-        ? (await tx.image.findUnique({ where: { id: hold.entityId }, select: { postId: true } }))
-            ?.postId
-        : null;
-    const cleared = postId
-      ? await clearPostTakedown(kyselyOver(tx), { postId, keys: [holdTakedownKey(holdId)] })
-      : null;
+    const { postId, cleared } = await clearHoldTakedown(tx, hold, holdId);
 
     // Its own source ref: the store ignores a second record under the confirm's.
     await tx.$queryRaw`
