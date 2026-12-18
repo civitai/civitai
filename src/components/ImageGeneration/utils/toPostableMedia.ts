@@ -36,7 +36,7 @@ export function toPostableMedia(output: PostableOutput): PostableGeneratedMedia 
 
 /** A generated output picked in Import from Generator. A song stays a song, whatever its container. */
 export function toGeneratedSelection(
-  output: PostableOutput & Pick<BlobData, 'type'>
+  output: PostableOutput & { type: SelectedImage['type'] }
 ): SelectedImage {
   const { url, meta, generationWorkflowId, mediaType, audioMetadata, generatedOutput } =
     toPostableMedia(output);

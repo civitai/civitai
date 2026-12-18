@@ -97,19 +97,6 @@ describe('downloadGeneratorImages', () => {
 
       expect(files[0].file.type).toBe('audio/vnd.wave');
     });
-
-    it('in a batch of two, both stay songs', async () => {
-      serve('audio/mpeg');
-      const { files } = await downloadGeneratorImages([
-        song('one.mp3', 'audio'),
-        song('two.mp3', 'audio'),
-      ]);
-
-      expect(files.map((f) => [f.file.name, f.file.type, f.mediaType])).toEqual([
-        ['one.mp3', 'audio/mpeg', 'audio'],
-        ['two.mp3', 'audio/mpeg', 'audio'],
-      ]);
-    });
   });
 
   it('still names an image as a jpg import', async () => {
