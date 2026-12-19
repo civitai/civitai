@@ -7,16 +7,17 @@
  * page module's server-only getServerSideProps graph, which a browser cannot load.
  *
  * The cache starts as the `skip` arm's getServerSideProps leaves it with `ssrModelShellHero` on —
- * `model.getById`, the hidden preferences and the carousel's image list — and every query the full
- * render would also have prefetched is answered over the wire once the client asks.
+ * `model.getById`, the hidden preferences and the carousel's image list, the last under the key
+ * built from the server's recorded prefetch input (`F.CAROUSEL_SERVER_INPUT`) and no other — and
+ * every query the server left to the client, the page's other image lists included, is answered
+ * over the wire once the client asks.
  */
 import { createElement } from 'react';
 import type { ReactElement } from 'react';
 import { renderToString } from 'react-dom/server';
-import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
+import { hydrateRoot, type Root } from 'react-dom/client';
 import Router from 'next/router';
 import { getQueryKey } from '@trpc/react-query';
-import type { QueryKey } from '@tanstack/react-query';
 import { HeadManagerContext } from 'next/dist/shared/lib/head-manager-context.shared-runtime';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { installTrpcWire, trpcWireTree } from '../../../../test/trpcWireHarness';
@@ -113,40 +114,21 @@ function tree(props: PageProps): ReactElement {
   );
 }
 
-let imageKeys: QueryKey[] | undefined;
-
 /**
- * Every `image.getInfinite` query the page reads under this viewer's settings (the carousel's and
- * the page's own), from one client render, so the cache can be seeded under exactly the keys the
- * server's prefetch fills (the prefetch's input is pinned in `model-page-skip-prefetch.test.ts`).
+ * The carousel's `image.getInfinite` requests among a wire's calls: the carousel's own query
+ * (`ModelCarousel`'s `useQueryImages`) — this version, the creator prioritized, the carousel's
+ * limit — whatever its filters, so a client key that differs from the server's in any filter still
+ * counts here.
  */
-async function learnImageKeys() {
-  if (imageKeys) return imageKeys;
-  const wire = installTrpcWire({
-    'model.getById': () => F.MODEL,
-    'hiddenPreferences.getHidden': () => ({}),
-    'image.getInfinite': () => ({ items: IMAGES, nextCursor: undefined }),
+export const carouselImageRequests = (wire: ReturnType<typeof installTrpcWire>) =>
+  wire.callsTo('image.getInfinite').filter((call) => {
+    const input = call.input as Partial<typeof F.CAROUSEL_SERVER_INPUT> | undefined;
+    return (
+      input?.modelVersionId === F.CAROUSEL_SERVER_INPUT.modelVersionId &&
+      input?.limit === F.CAROUSEL_SERVER_INPUT.limit &&
+      Array.isArray(input?.prioritizedUserIds)
+    );
   });
-  const host = document.createElement('div');
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  root.render(tree({ deferredSsr: false, initialMobile: false }));
-  try {
-    for (let i = 0; i < 200 && !host.querySelector('#gallery'); i++)
-      await new Promise((r) => setTimeout(r, 10));
-    const keys = queryClient
-      .getQueryCache()
-      .findAll({ queryKey: [['image', 'getInfinite']] })
-      .map((q) => q.queryKey);
-    if (!keys.length) throw new Error('harness: the page never asked for the carousel images');
-    imageKeys = keys;
-    return keys;
-  } finally {
-    root.unmount();
-    host.remove();
-    wire.restore();
-  }
-}
 
 export type LoadedPage = {
   html: string;
@@ -164,7 +146,6 @@ export async function loadModelPage(
   props: PageProps,
   onPainted?: (host: HTMLElement) => Promise<void> | void
 ): Promise<LoadedPage> {
-  const keys = await learnImageKeys();
   // The setup file's one router object, which `useRouter` returns.
   Object.assign(Router, {
     query: { id: String(F.MODEL_ID), slug: ['lantern-glow-portrait-lora'], modelVersionId: '9301' },
@@ -174,6 +155,7 @@ export async function loadModelPage(
   });
   const wire = installTrpcWire({
     'hiddenPreferences.getHidden': () => ({}),
+    'image.getInfinite': () => ({ items: IMAGES, nextCursor: undefined }),
     ...LEFT_TO_THE_CLIENT,
   });
   // What getServerSideProps prefetched, dehydrated into the cache.
@@ -182,11 +164,14 @@ export async function loadModelPage(
     F.MODEL
   );
   queryClient.setQueryData(getQueryKey(trpc.hiddenPreferences.getHidden, undefined, 'query'), {});
-  for (const key of keys)
-    queryClient.setQueryData(key, {
-      pages: [{ items: IMAGES, nextCursor: undefined }],
-      pageParams: [null],
-    });
+  // The carousel's image list, under the key built from the server's own prefetch input (pinned in
+  // `model-page-skip-prefetch.test.ts`) and nothing else: only the full render and the hero shell
+  // prefetch it; the loader shell leaves it to the client.
+  if (!props.deferredSsr || props.shellHero)
+    queryClient.setQueryData(
+      getQueryKey(trpc.image.getInfinite, F.CAROUSEL_SERVER_INPUT as never, 'infinite'),
+      { pages: [{ items: IMAGES, nextCursor: undefined }], pageParams: [null] }
+    );
 
   const host = document.createElement('div');
   const html = renderToString(tree(props));

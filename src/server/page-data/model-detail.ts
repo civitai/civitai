@@ -227,8 +227,11 @@ export async function resolveModelDetailPageData({
                 withMeta: false,
                 ...filters,
               },
-            }).catch(() => null);
-          })()
+            });
+            // The whole block fails soft, not just the query: a throw in the filters step (its
+            // dynamic import, the addons lookup) would otherwise reject the caller's Promise.all
+            // and fail getServerSideProps.
+          })().catch(() => null)
         : null;
 
     if (model) {

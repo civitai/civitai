@@ -232,3 +232,25 @@ export const CREATOR = {
 };
 
 export const SHOWCASE_COLLECTION = { id: 5501, name: SHOWCASE_COLLECTION_NAME, itemCount: 9 };
+
+/**
+ * The carousel's `image.getInfinite` input the model page's getServerSideProps prefetches for
+ * `MODEL` (version `VERSION_IDS[0]`), a signed-in non-moderator, no `canViewNsfw` and the default
+ * browsing-settings addons, as a literal. `model-page-skip-prefetch.test.ts` pins the server's
+ * recorded input to it; the `ssrModelShellHero` harness seeds the client cache under the key built
+ * from it alone, as the dehydrated server state would.
+ */
+export const CAROUSEL_SERVER_INPUT = {
+  modelVersionId: VERSION_IDS[0],
+  prioritizedUserIds: [CREATOR_ID],
+  period: 'AllTime',
+  sort: 'Most Reactions',
+  limit: 20,
+  pending: true,
+  include: [],
+  withMeta: false,
+  browsingLevel: 3,
+  excludedTagIds: [5161, 5162, 5188, 5249, 130818, 130820, 133182, 130401, 110980],
+  disablePoi: true,
+  disableMinor: false,
+};

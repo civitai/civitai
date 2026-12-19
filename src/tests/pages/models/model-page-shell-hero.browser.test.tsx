@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { LoadedPage } from './model-page-shell-hero.harness';
-import { HERO_URL, loadModelPage, parse, pictures } from './model-page-shell-hero.harness';
+import {
+  HERO_URL,
+  carouselImageRequests,
+  loadModelPage,
+  parse,
+  pictures,
+} from './model-page-shell-hero.harness';
 
 /**
  * `/models/[id]`'s `ssrModelShellHero` shell (`ssrSignedInSkipPrefetch`'s `skip` arm with the flag
@@ -87,13 +93,27 @@ describe('model page — ssrModelShellHero shell', () => {
     expect(pictures(loadedPage.host)[0]).toBe(serverHero);
   });
 
+  test("the client never asks for the carousel's images: the server's prefetch is under its key", async () => {
+    const loadedPage = await load({ deferredSsr: true, shellHero: true, initialMobile: false });
+    // Settled: the queries the shell left to the client have gone out and been answered.
+    await expect.poll(() => loadedPage.wire.callsTo('user.getCreator').length).toBeGreaterThan(0);
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 10));
+
+    // Positive control for the matcher and the wire: the page's other image lists did go out.
+    expect(loadedPage.wire.callsTo('image.getInfinite').length).toBeGreaterThan(0);
+    expect(carouselImageRequests(loadedPage.wire)).toEqual([]);
+  });
+
   test('ssrModelShellHero off: the loader shell, with no picture, as before', async () => {
     const loadedPage = await load({ deferredSsr: true, initialMobile: false });
 
     expect(parse(loadedPage.html).querySelectorAll(PAGE_LOADER)).toHaveLength(1);
     expect(pictures(parse(loadedPage.html))).toEqual([]);
     expect(loadedPage.hydrationErrors).toEqual([]);
-    // Control for `pictures`: the mounted page does have the first picture.
-    expect(pictures(loadedPage.host)[0]?.getAttribute('src')).toContain(HERO_URL);
+    // Control for `pictures`: the mounted page does have the first picture, once the client's own
+    // carousel request (nothing prefetched it) has been answered.
+    await expect.poll(() => pictures(loadedPage.host)[0]?.getAttribute('src')).toContain(HERO_URL);
+    // Control for `carouselImageRequests`: here the client does ask for the carousel.
+    expect(carouselImageRequests(loadedPage.wire).length).toBeGreaterThan(0);
   });
 });

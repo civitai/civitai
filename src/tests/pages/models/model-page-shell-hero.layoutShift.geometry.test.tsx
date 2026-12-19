@@ -173,3 +173,53 @@ test('control: the loader shell (ssrModelShellHero off) has no picture in its se
   // Positive control for `hero`: the picture is on the page once it has mounted.
   expect(g.mounted).not.toBeNull();
 });
+
+/**
+ * The model description's clamp (`useClampToElement`, its Spoiler region): its collapsed height and
+ * the box it draws. The shell renders no description, so the hook has nothing to measure on mount;
+ * the full page that mounts after it in the same `ModelVersionDetails` must measure it then.
+ */
+const descriptionClamp = (root: ParentNode) => {
+  const marker = [...root.querySelectorAll('p')].find(
+    (p) => p.textContent === F.MODEL_DESCRIPTION_MARKER
+  );
+  const region = marker?.closest<HTMLElement>('[role="region"]');
+  if (!region) return null;
+  return { maxHeight: region.style.maxHeight, height: Math.round(box(region).height) };
+};
+
+/** The page loaded as `loadPage` does, then the description clamp once its transition has run. */
+async function landedClamp(viewport: Viewport, props: PageProps) {
+  await loadPage(viewport, props);
+  // The Spoiler animates max-height; read it after the transition.
+  await new Promise((r) => setTimeout(r, 400));
+  await nextLayout();
+  const clamp = descriptionClamp(loaded!.host);
+  loaded!.unmount();
+  loaded = undefined;
+  return clamp;
+}
+
+/** `useClampToElement`'s floor (`ModelVersionDetails`'s `minHeight`), as a literal. */
+const CLAMP_FLOOR = '460px';
+
+describe.each(DESKTOPS)(
+  '/models shell with the hero → full page @$width: description',
+  (viewport) => {
+    test("the description's clamp is the full render's, not the floor", async () => {
+      const full = await landedClamp(viewport, { deferredSsr: false, initialMobile: false });
+      const shell = await landedClamp(viewport, {
+        deferredSsr: true,
+        shellHero: true,
+        initialMobile: false,
+      });
+
+      // Control: the full render's clamp follows the sidebar (the fixture's long description and
+      // tall sidebar put it above the floor), so "equal" is not two floors agreeing.
+      expect(full, 'no description clamp on the full render').not.toBeNull();
+      expect(full!.maxHeight).not.toBe(CLAMP_FLOOR);
+      expect(shell, 'no description clamp after the hero shell').not.toBeNull();
+      expect(shell).toEqual(full);
+    });
+  }
+);

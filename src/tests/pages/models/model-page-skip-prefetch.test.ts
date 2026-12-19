@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ModelVersionService from '~/server/services/model-version.service';
 import type * as CommonService from '~/server/services/common.service';
 import type * as BrowsingLevelUtils from '~/server/utils/browsing-level';
+import type * as SystemCache from '~/server/services/system-cache';
 import {
   SSR_PREFETCH_COHORT_REQ_KEY,
   SSR_PREFETCH_ROUTE_REQ_KEY,
@@ -27,6 +28,7 @@ import * as F from './model-page-fixture';
 const m = vi.hoisted(() => ({
   version: null as null | Record<string, unknown>,
   hasAccess: true,
+  filtersThrow: false,
 }));
 
 vi.mock('~/server/utils/server-side-helpers', () => ({
@@ -41,10 +43,30 @@ vi.mock('~/server/services/common.service', async (importOriginal) => ({
   hasEntityAccess: async ({ entityIds }: { entityIds: number[] }) =>
     entityIds.map((entityId) => ({ entityId, hasAccess: m.hasAccess })),
 }));
-vi.mock('~/server/utils/browsing-level', async (importOriginal) => ({
-  ...(await importOriginal<typeof BrowsingLevelUtils>()),
-  getServerImageQueryFilters: async () => ({ excludedTagIds: [] }),
-}));
+// The carousel prefetch's filters come from the real `getServerImageQueryFilters`, over the
+// default addon list `_app` and the client provider also use, so the input it records is the one
+// production sends (`CAROUSEL_SERVER_INPUT`). `filtersThrow` makes that step throw instead.
+vi.mock('~/server/services/system-cache', async (importOriginal) => {
+  const { DEFAULT_BROWSING_SETTINGS_ADDONS } = await import(
+    '~/shared/constants/browsing-settings-addons'
+  );
+  return {
+    ...(await importOriginal<typeof SystemCache>()),
+    getBrowsingSettingAddons: async () => DEFAULT_BROWSING_SETTINGS_ADDONS,
+  };
+});
+vi.mock('~/server/utils/browsing-level', async (importOriginal) => {
+  const actual = await importOriginal<typeof BrowsingLevelUtils>();
+  return {
+    ...actual,
+    getServerImageQueryFilters: async (
+      ...args: Parameters<typeof actual.getServerImageQueryFilters>
+    ) => {
+      if (m.filtersThrow) throw new Error('addons lookup failed');
+      return actual.getServerImageQueryFilters(...args);
+    },
+  };
+});
 
 const { getServerSideProps } = await import('~/pages/models/[id]/[[...slug]]');
 const { resolveModelDetailPageData } = await import('~/server/page-data/model-detail');
@@ -181,6 +203,7 @@ const page = (deferredSsr: boolean) => ({
 beforeEach(() => {
   m.version = PUBLIC_VERSION;
   m.hasAccess = true;
+  m.filtersThrow = false;
 });
 
 describe('model page getServerSideProps — ssrSignedInSkipPrefetch', () => {
@@ -271,18 +294,30 @@ describe('model page getServerSideProps — ssrModelShellHero', () => {
 
     expect(images(shell)).toHaveLength(1);
     expect(images(shell)).toEqual(images(full));
-    // Literal: the carousel's own query (`ModelCarousel`'s `useQueryImages`).
-    expect(images(shell)[0].input).toMatchObject({
-      modelVersionId: F.VERSION_IDS[0],
-      prioritizedUserIds: [F.CREATOR_ID],
-      period: 'AllTime',
-      sort: 'Most Reactions',
-      limit: 20,
-      pending: true,
-      include: [],
-      withMeta: false,
-    });
+    // The whole input, filters included, as a literal: the shell-hero harness seeds the client
+    // cache under the key built from this alone, and asserts the client never asks for it again.
+    expect(images(shell)[0].input).toEqual(F.CAROUSEL_SERVER_INPUT);
   });
+
+  // An error anywhere in the carousel prefetch (here the addons/filters step, before
+  // `prefetchImageInfiniteForSsr`) must not fail getServerSideProps: the page renders, and the
+  // client fetches the carousel itself.
+  it.each([
+    ['ON + skip, hero shell', { flag: true, hero: true }, { shellHero: true as const }, true],
+    ['OFF, full render', { flag: false }, {}, false],
+  ])(
+    'a carousel prefetch that throws before the query (%s) still renders the page',
+    async (_, args, extraProps, deferredSsr) => {
+      m.filtersThrow = true;
+      const { result, procs } = await run(args);
+
+      expect(procs).not.toContain('prefetchInfinite image.getInfinite');
+      expect(result).toEqual({
+        ...page(deferredSsr),
+        props: { ...page(deferredSsr).props, ...extraProps },
+      });
+    }
+  );
 
   it('OFF (the trial off): the full prefetch set and props, as without it', async () => {
     const { result, procs, cohort } = await run({ flag: false, hero: true });

@@ -267,10 +267,12 @@ function ModelVersionDetailsContent({
     modelVersion: permissionData,
   });
   const mobile = useIsMobile({ unmeasured: initialMobile });
+  // `shell` renders no description, so the clamp is off there; the flip to the full page (same
+  // instance, no other dep changes on a desktop) then re-runs the measurement.
   const { targetRef: descriptionRef, height: descriptionMaxHeight } =
     useClampToElement<HTMLDivElement>({
       referenceRef: adContainerRef,
-      enabled: !mobile,
+      enabled: !mobile && !shell,
       minHeight: 460,
     });
 
