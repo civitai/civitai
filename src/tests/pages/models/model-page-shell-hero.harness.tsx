@@ -4,8 +4,10 @@
  * the real page under `_app`'s providers and the app's real tRPC client, rendered with
  * `renderToString` as the server does and hydrated with `hydrateRoot` as the client does. The
  * network is scripted (`installTrpcWire`); the only modules of this repo the tests stub are the
- * page module's server-only getServerSideProps graph, which a browser cannot load. Those stubs
- * (and the App Router stub) live here, once, for every file that imports this harness.
+ * page module's server-only getServerSideProps graph, which a browser cannot load. Each test file
+ * stubs those itself, so the own-module mock ratchet (`no-own-module-mock-growth.test.ts`, which
+ * scans only `*.test.*` files) counts them; the App Router stub, not one of this repo's modules,
+ * lives here.
  *
  * The cache starts as the `skip` arm's getServerSideProps leaves it with `ssrModelShellHero` on —
  * `model.getById`, the hidden preferences and the carousel's image list, the last under the key
@@ -40,12 +42,7 @@ import { queryClient, trpc } from '~/utils/trpc';
 import { DEFAULT_BROWSING_SETTINGS_ADDONS } from '~/shared/constants/browsing-settings-addons';
 import * as F from './model-page-fixture';
 
-// Hoisted above this module's imports, so they apply before the page module loads.
-// The page module's getServerSideProps graph (server-only; Next strips it from client builds).
-vi.mock('~/server/utils/server-side-helpers', () => ({
-  createServerSideProps: () => async () => ({ props: {} }),
-}));
-vi.mock('~/server/page-data/model-detail', () => ({ resolveModelDetailPageData: vi.fn() }));
+// Hoisted above this module's imports, so it applies before the page module loads.
 // The App Router's hooks have no router outside Next; the page's path and query are what they return.
 vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<object>()),

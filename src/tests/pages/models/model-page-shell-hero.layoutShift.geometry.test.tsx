@@ -9,7 +9,7 @@
  * HTML, and its box does not move or change size from the shell to the full page with every query
  * answered — it is the same `<img>` node throughout — and the browser scores no layout shift.
  */
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { Viewport } from '../../../../test/geometry-setup';
 import {
@@ -21,6 +21,13 @@ import {
 import type { LoadedPage, PageProps } from './model-page-shell-hero.harness';
 import { HERO_URL, loadModelPage, pictures } from './model-page-shell-hero.harness';
 import * as F from './model-page-fixture';
+
+// The page module's getServerSideProps graph (server-only; Next strips it from client builds).
+// Here, not in the harness: the own-module mock ratchet scans only test files.
+vi.mock('~/server/utils/server-side-helpers', () => ({
+  createServerSideProps: () => async () => ({ props: {} }),
+}));
+vi.mock('~/server/page-data/model-detail', () => ({ resolveModelDetailPageData: vi.fn() }));
 
 const DESKTOPS: Viewport[] = [
   { width: 1366, height: 768 },
