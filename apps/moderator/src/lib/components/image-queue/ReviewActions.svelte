@@ -71,7 +71,7 @@
 
   const acceptLabel = $derived(reported ? 'Unaction' : 'Accept');
   const plainAcceptLabel = $derived(
-    minorQueue ? minorPlainAcceptLabel(level ?? item.nsfwLevel) : acceptLabel
+    minorQueue ? minorPlainAcceptLabel(level ?? item.nsfwLevel, item.minor) : acceptLabel
   );
 
   const plainAcceptClass = $derived(

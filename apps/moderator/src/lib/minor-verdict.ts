@@ -6,6 +6,7 @@ import { MINOR_PLAIN_ACCEPT_CLEARS_AT } from '@civitai/shared/minor-review-activ
  * so a moderator reading "Accept" as "not a minor" upheld the flag on every PG and PG-13 image.
  */
 export const UPHOLD_MINOR_LABEL = 'Uphold minor flag';
+export const MARK_MINOR_LABEL = 'Mark as minor';
 export const CLEAR_MINOR_PLAIN_LABEL = 'Accept, not a minor (clears flag)';
 
 export const clearsOnPlainAccept = (nsfwLevel: number) => nsfwLevel >= MINOR_PLAIN_ACCEPT_CLEARS_AT;
@@ -19,8 +20,10 @@ export function minorPlainAcceptClass(nsfwLevels: number[]) {
   return nsfwLevels.every(clearsOnPlainAccept) ? MINOR_CLEARS_CLASS : MINOR_KEEPS_CLASS;
 }
 
-export function minorPlainAcceptLabel(nsfwLevel: number) {
-  return clearsOnPlainAccept(nsfwLevel) ? CLEAR_MINOR_PLAIN_LABEL : UPHOLD_MINOR_LABEL;
+/** Below R the plain Accept sets the flag whatever it was, so on an unflagged image it marks it. */
+export function minorPlainAcceptLabel(nsfwLevel: number, flagged: boolean) {
+  if (clearsOnPlainAccept(nsfwLevel)) return CLEAR_MINOR_PLAIN_LABEL;
+  return flagged ? UPHOLD_MINOR_LABEL : MARK_MINOR_LABEL;
 }
 
 /** The selection bar's plain Accept over images at these ratings; a mixed batch says how it splits. */

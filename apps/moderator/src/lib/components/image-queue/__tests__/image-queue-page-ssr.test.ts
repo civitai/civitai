@@ -297,6 +297,11 @@ describe("the minor queue's plain Accept", () => {
     expect(buttons()).toEqual(['Uphold minor flag', 'Accept + clear minor']);
   });
 
+  it('reads "Mark as minor" on an unflagged PG image: below R the plain Accept sets the flag', () => {
+    show('minor', 'review-highlight', [{ ...card(NORMAL), nsfwLevel: 1, minor: false }]);
+    expect(buttons()).toEqual(['Mark as minor', 'Accept + clear minor']);
+  });
+
   it('reads as a clear on an R image', () => {
     show('minor', 'review-highlight', [{ ...card(NORMAL), nsfwLevel: 4, minor: true }]);
     expect(buttons()).toEqual(['Accept, not a minor (clears flag)']);

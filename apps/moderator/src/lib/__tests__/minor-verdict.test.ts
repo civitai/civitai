@@ -16,7 +16,12 @@ describe('minorBulkAcceptLabel', () => {
   });
 
   it('agrees with the single-image label at the R boundary', () => {
-    expect(minorPlainAcceptLabel(2)).toBe('Uphold minor flag');
-    expect(minorPlainAcceptLabel(4)).toBe('Accept, not a minor (clears flag)');
+    expect(minorPlainAcceptLabel(2, true)).toBe('Uphold minor flag');
+    expect(minorPlainAcceptLabel(4, true)).toBe('Accept, not a minor (clears flag)');
+  });
+
+  it('marks an unflagged image below R, since the plain Accept sets the flag there', () => {
+    expect(minorPlainAcceptLabel(2, false)).toBe('Mark as minor');
+    expect(minorPlainAcceptLabel(4, false)).toBe('Accept, not a minor (clears flag)');
   });
 });
