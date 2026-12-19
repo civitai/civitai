@@ -127,8 +127,8 @@ const ROW_HEIGHT_PX = 22;
 const SHELL_VERTICAL_PADDING_PX = 16; // py-2 → 8 + 8
 
 /**
- * Behind `generateEditorTouchHold`. On touch devices the editor holds at least this many rows while
- * focused and scrolls inside, because on-screen-keyboard (IME) commits are not recent input and
+ * Behind `generateEditorTouchHold`. On touch devices the editor holds at least this many rows (up to
+ * `maxRows`) while focused and scrolls inside, because on-screen-keyboard (IME) commits are not recent input and
  * growth would count as a layout shift. The height changes on focus and blur, where shifts are
  * exempt. A blur's release waits for its gesture, or the tapped control moves; a blur with no input
  * behind it (keyboard dismissed, programmatic) keeps the hold until the next click or key press. An

@@ -107,8 +107,7 @@ const shellHeight = () => shell().getBoundingClientRect().height;
 function pagePoint(el: Element) {
   const r = el.getBoundingClientRect();
   // CDP takes top-level page coordinates. The test document is a frame in the runner's page, and the
-  // runner scales that frame to fit its window (measured locally: a 390 px viewport drawn 333 px
-  // wide), so map through the frame's offset and scale.
+  // runner scales that frame to fit its window, so map through the frame's offset and scale.
   const frame = window.frameElement?.getBoundingClientRect();
   const scale = frame ? frame.width / window.innerWidth : 1;
   const x = (frame?.left ?? 0) + (r.left + r.width / 2) * scale;
