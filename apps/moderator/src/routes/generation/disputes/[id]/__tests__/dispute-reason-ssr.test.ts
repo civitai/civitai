@@ -477,12 +477,21 @@ describe('an overturn in progress', () => {
     ).toBe('done');
     expect(of({ originals: null }).rerated).toBe('unknown');
     expect(of({ refund: { kind: 'unknown', error: 'x' } }).refund.state).toBe('unknown');
-    // A share or a set amount is done once anything is back; no refund is skipped.
+    // A share or a set amount is done once this dispute's own credit is back; no refund is skipped.
     const partly = {
       ...ready(false),
       accounts: [{ accountType: 'green', charged: 60, refunded: 15, refundedAt: null }],
+      refundedByKey: { 'dispute:7': 15 },
     };
-    expect(of({ refund: partly, refundChoice: 'share' }).refund.state).toBe('done');
+    expect(of({ refund: partly, refundChoice: 'share', disputeId: 7 }).refund.state).toBe('done');
+    // Buzz back from elsewhere (the orchestrator, an earlier refund) is not this dispute's refund.
+    expect(
+      of({
+        refund: { ...partly, refundedByKey: { 'submission:x': 15 } },
+        refundChoice: 'share',
+        disputeId: 7,
+      }).refund.state
+    ).toBe('todo');
     expect(of({ refund: partly, refundChoice: 'whole' }).refund.state).toBe('todo');
     expect(of({ refund: partly, refundChoice: 'none' }).refund.state).toBe('skipped');
     expect(of({ refund: { ...ready(false), blocked: 'Paid from a fund.' } }).refund).toEqual({

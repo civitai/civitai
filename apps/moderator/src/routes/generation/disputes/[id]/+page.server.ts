@@ -6,6 +6,7 @@ import {
 } from '@civitai/shared/resolution-reasons';
 import type { Actions, PageServerLoad } from './$types';
 import { requiresGrant } from '$lib/server/access';
+import { viewingOutputs } from '$lib/server/viewing-outputs';
 import { requirePermission } from '$lib/server/api-guard';
 import { releaseAction, rerateAction, reviewAction } from '$lib/server/blob-action-requests';
 import {
@@ -132,13 +133,13 @@ const draftSchema = z.object({
 
 export const actions: Actions = {
   // The request view's writes on an output, on this dispute's request.
-  release: requiresGrant('generation.output.moderate', onRequest(releaseAction)),
-  review: requiresGrant('generation.output.moderate', onRequest(reviewAction)),
-  rerate: requiresGrant('generation.output.moderate', onRequest(rerateAction)),
-  refund: requiresGrant('generation.refund', onRequest(refundAction)),
+  release: viewingOutputs('generation.output.moderate', onRequest(releaseAction)),
+  review: viewingOutputs('generation.output.moderate', onRequest(reviewAction)),
+  rerate: viewingOutputs('generation.output.moderate', onRequest(rerateAction)),
+  refund: viewingOutputs('generation.refund', onRequest(refundAction)),
 
   // Overturn moves Buzz, so it needs the refund permission as well as the ruling one.
-  overturn: requiresGrant(
+  overturn: viewingOutputs(
     'generation.dispute.resolve',
     requiresGrant('generation.refund', async (event: DisputeEvent) => {
       const id = disputeId(event);

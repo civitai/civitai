@@ -735,8 +735,9 @@ async function runOverturn(input: {
   const state = await getRefundState(dispute.workflowId, legs);
   // Never tell the user "no refund" because the ledger could not be read back.
   if (state.kind === 'unknown') return refuse(502, `${state.error} Run Overturn again to resume.`);
+  // No refund chosen: this decision gave nothing back, whatever the request got from elsewhere.
   const refunded: GenerationDisputeRefund =
-    state.kind === 'ready'
+    state.kind === 'ready' && refundChoice !== 'none'
       ? Object.fromEntries(
           state.accounts.filter((a) => a.refunded > 0).map((a) => [a.accountType, a.refunded])
         )

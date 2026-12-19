@@ -87,6 +87,7 @@
           originals,
           refund,
           refundChoice: draftAuthor?.refund?.choice ?? 'whole',
+          disputeId: dispute.id,
         })
       : null
   );
@@ -558,7 +559,7 @@
         />
         <Textarea
           name="message"
-            bind:value={upholdMessage}
+          bind:value={upholdMessage}
           rows={2}
           maxlength={1000}
           placeholder="Message to the user (optional, they see this)"

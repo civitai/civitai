@@ -28,4 +28,6 @@ export type RefundState =
       refunded: boolean;
       /** Why it cannot be refunded here, when it cannot (a partial or fund charge). */
       blocked: string | null;
+      /** Buzz credited under each decision's key (`dispute:<id>`, `submission:<uuid>`), all accounts. */
+      refundedByKey: Record<string, number>;
     };

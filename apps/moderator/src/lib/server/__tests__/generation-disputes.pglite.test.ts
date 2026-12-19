@@ -549,6 +549,12 @@ describe('overturning a generation dispute', () => {
     expect(
       await overturnWith({ resolvedReason: 'generation-misrated', refundChoice: 'none' })
     ).toMatchObject({ status: 400 });
+    // An earlier refund from the request view already gave some back.
+    ledger.set(`generation-refund:${ID}:blue:1`, {
+      date: '2026-12-15T12:00:00Z',
+      amount: 100,
+      details: { idempotencyKey: 'submission:earlier' },
+    });
     expect(
       await overturnWith({
         resolvedReason: 'generation-misrated',
@@ -557,6 +563,7 @@ describe('overturning a generation dispute', () => {
       })
     ).toMatchObject({ done: 'Overturned' });
     expect(refunds()).toEqual([]);
+    // Nothing given back by this decision, whatever the request already had back from elsewhere.
     expect((await row()).refunded).toEqual({});
     const history = await getDisputeHistory((await getGenerationDispute(1))!);
     expect(history.map((e) => e.text)).toContain(

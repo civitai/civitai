@@ -150,28 +150,28 @@
     </form>
   {/if}
 
-{#if withheld}
+  {#if withheld}
     <form method="POST" action="?/review" use:enhance={review.enhance}>
-    <input type="hidden" name="blobId" value={blobId} />
-    <div class="flex flex-wrap items-center gap-1">
-      <span class="mr-1 text-dark-2">Review</span>
-      {#each REVIEW_VERDICTS as verdict (verdict)}
-        <Button
-          type="submit"
-          name="verdict"
-          value={verdict}
-          size="sm"
-          variant="outline"
-          disabled={!enabled('review') || review.submitting}
-          title={enabled('review') ? undefined : why('review')}
-        >
-          {REVIEW_VERDICT_LABELS[verdict]}
-        </Button>
-      {/each}
-    </div>
-    {#if !enabled('review')}<p class="mt-1 text-[11px] text-dark-2">{why('review')}</p>{/if}
-    {#if review.error}<p class="mt-1 text-red-300">{review.error}</p>{/if}
-  </form>
+      <input type="hidden" name="blobId" value={blobId} />
+      <div class="flex flex-wrap items-center gap-1">
+        <span class="mr-1 text-dark-2">Review</span>
+        {#each REVIEW_VERDICTS as verdict (verdict)}
+          <Button
+            type="submit"
+            name="verdict"
+            value={verdict}
+            size="sm"
+            variant="outline"
+            disabled={!enabled('review') || review.submitting}
+            title={enabled('review') ? undefined : why('review')}
+          >
+            {REVIEW_VERDICT_LABELS[verdict]}
+          </Button>
+        {/each}
+      </div>
+      {#if !enabled('review')}<p class="mt-1 text-[11px] text-dark-2">{why('review')}</p>{/if}
+      {#if review.error}<p class="mt-1 text-red-300">{review.error}</p>{/if}
+    </form>
   {/if}
 
   {#if done}<p class="text-emerald-300">{done}</p>{/if}

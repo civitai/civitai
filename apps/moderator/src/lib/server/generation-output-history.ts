@@ -64,6 +64,8 @@ export const recordWorkflowRefund = (input: {
   reason: string;
   /** The moderator's choice: everything left, an overturn's released share, or a set amount. */
   choice?: string;
+  /** The decision the refund belongs to, so a credit whose answer was lost is recorded once. */
+  idempotencyKey?: string;
 }) =>
   recordModActivity({
     userId: input.moderatorId,
@@ -75,8 +77,29 @@ export const recordWorkflowRefund = (input: {
       refunded: input.refunded,
       reason: input.reason,
       choice: input.choice ?? 'whole',
+      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
     },
   });
+
+/** The accounts a decision's refund is already recorded for (`idempotencyKey`), from the primary. */
+export async function refundAccountsRecorded(
+  ownerId: number,
+  workflowId: string,
+  idempotencyKey: string
+): Promise<Set<string>> {
+  const rows = await dbWrite
+    .selectFrom('ModActivity')
+    .select('details')
+    .where('entityType', '=', 'user')
+    .where('entityId', '=', ownerId)
+    .where('activity', '=', WORKFLOW_REFUND_ACTIVITY)
+    .where(sql<string>`details->>'workflowId'`, '=', workflowId)
+    .where(sql<string>`details->>'idempotencyKey'`, '=', idempotencyKey)
+    .execute();
+  return new Set(
+    rows.flatMap((r) => Object.keys((r.details as { refunded?: object } | null)?.refunded ?? {}))
+  );
+}
 
 const HISTORY_LIMIT = 200;
 

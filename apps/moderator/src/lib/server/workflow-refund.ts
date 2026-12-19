@@ -9,7 +9,7 @@ import { refundAmounts } from '$lib/refund-amounts';
 import type { RefundAccount, RefundState } from '$lib/workflow-refund';
 import { getBuzz } from './buzz';
 import { logToAxiom } from './axiom';
-import { recordWorkflowRefund } from './generation-output-history';
+import { recordWorkflowRefund, refundAccountsRecorded } from './generation-output-history';
 import type { ChargeLeg } from './user-workflows.service';
 
 /**
@@ -160,6 +160,11 @@ export async function getRefundState(
       accounts: p.accounts,
       refunded: !p.blocked && p.accounts.every((a) => a.refunded >= a.charged),
       blocked: p.blocked,
+      refundedByKey: p.credits.reduce<Record<string, number>>((byKey, c) => {
+        const key = c.details.idempotencyKey;
+        if (typeof key === 'string') byKey[key] = (byKey[key] ?? 0) + c.amount;
+        return byKey;
+      }, {}),
     };
   } catch (e) {
     console.error('[workflow-refund] ledger read failed', e);
@@ -268,6 +273,28 @@ async function runRefund(
       error: `Only ${left.toLocaleString('en-US')} Buzz is left to refund on this request.`,
       refunded: {},
     };
+  // A credit this decision made whose answer or read-back was lost was never recorded: record it now.
+  if (Object.keys(paidByKey).length) {
+    try {
+      const recorded = await refundAccountsRecorded(
+        input.ownerId,
+        input.workflowId,
+        input.idempotencyKey
+      );
+      const unrecorded = Object.fromEntries(
+        Object.entries(paidByKey).filter(([accountType]) => !recorded.has(accountType))
+      );
+      if (Object.keys(unrecorded).length)
+        await recordWorkflowRefund({
+          ...input,
+          refunded: unrecorded,
+          choice: request.kind,
+          idempotencyKey: input.idempotencyKey,
+        });
+    } catch (e) {
+      console.error('[workflow-refund] refund history catch-up failed', e);
+    }
+  }
   const target = refundAmounts(asIfUnpaid, request);
   const amounts = Object.fromEntries(
     Object.entries(target).filter(([accountType]) => !(accountType in paidByKey))
@@ -328,7 +355,13 @@ async function runRefund(
     }
   }
 
-  if (Object.keys(refunded).length) await recordWorkflowRefund({ ...input, refunded, choice });
+  if (Object.keys(refunded).length)
+    await recordWorkflowRefund({
+      ...input,
+      refunded,
+      choice,
+      idempotencyKey: input.idempotencyKey,
+    });
   if (failures.length)
     return {
       ok: false,

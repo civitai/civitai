@@ -1,6 +1,7 @@
 import { error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { requireAccess } from '$lib/server/access';
+import { canAccess } from '$lib/server/access';
+import { GENERATION_DISPUTES_PATH } from '$lib/generation-dispute';
 import { requirePermission } from '$lib/server/api-guard';
 import { logToAxiom } from '$lib/server/axiom';
 import { GENERATION_REQUEST_PATH } from '$lib/server/generation-request';
@@ -26,7 +27,12 @@ const CONNECT_TIMEOUT_MS = 15_000;
  */
 export const GET: RequestHandler = async ({ params, locals, request }) => {
   if (!locals.user) error(403, 'Not signed in.');
-  requireAccess(locals.user, GENERATION_REQUEST_PATH);
+  // Opened from the request view or a dispute: either page's grant is enough to see its originals.
+  if (
+    !canAccess(locals.user, GENERATION_REQUEST_PATH) &&
+    !canAccess(locals.user, GENERATION_DISPUTES_PATH)
+  )
+    error(403, 'You do not have access to this page.');
   requirePermission(locals, 'user.generations.view');
 
   const resolved = await resolveWithheldOutput(params.workflowId, params.blobId, locals.user.id);

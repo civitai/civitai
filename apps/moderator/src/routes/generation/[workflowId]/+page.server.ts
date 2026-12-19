@@ -1,5 +1,5 @@
 import type { Actions, PageServerLoad } from './$types';
-import { requiresGrant } from '$lib/server/access';
+import { viewingOutputs } from '$lib/server/viewing-outputs';
 import { releaseAction, rerateAction, reviewAction } from '$lib/server/blob-action-requests';
 import { requirePermission } from '$lib/server/api-guard';
 import { refundAction } from '$lib/server/workflow-refund-request';
@@ -24,8 +24,8 @@ export const load: PageServerLoad = async ({ params, locals, url, setHeaders }) 
 
 // Writes on an output: the page's own grant (by path) and their own permission, composed here.
 export const actions: Actions = {
-  release: requiresGrant('generation.output.moderate', releaseAction),
-  review: requiresGrant('generation.output.moderate', reviewAction),
-  rerate: requiresGrant('generation.output.moderate', rerateAction),
-  refund: requiresGrant('generation.refund', refundAction),
+  release: viewingOutputs('generation.output.moderate', releaseAction),
+  review: viewingOutputs('generation.output.moderate', reviewAction),
+  rerate: viewingOutputs('generation.output.moderate', rerateAction),
+  refund: viewingOutputs('generation.refund', refundAction),
 };

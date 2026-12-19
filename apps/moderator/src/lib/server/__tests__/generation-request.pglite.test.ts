@@ -314,12 +314,18 @@ describe("withheld outputs' originals", () => {
         grants = { 'user.generations.view': true },
         range,
         moderator = VIEWER,
-      }: { grants?: Record<string, boolean>; range?: string; moderator?: number } = {}
+        roles = ['moderator:admin'],
+      }: {
+        grants?: Record<string, boolean>;
+        range?: string;
+        moderator?: number;
+        roles?: string[];
+      } = {}
     ) =>
       originalGET({
         params: { workflowId: ID, blobId },
         // The super role reaches every page, so only the permission is under test here.
-        locals: { user: { id: moderator, roles: ['moderator:admin'] }, grants },
+        locals: { user: { id: moderator, roles }, grants },
         request: new Request('https://mods.example/x', { headers: range ? { range } : {} }),
       } as never) as Promise<Response>;
     // Signed in: the workflow is re-read as the moderator, like the page.
@@ -406,6 +412,30 @@ describe("withheld outputs' originals", () => {
         status: 401,
       });
       expect(originalCalls()).toEqual([]);
+    });
+
+    it("serves a moderator who holds only the dispute queue's grant, not the request view's", async () => {
+      const { applyGrants } = await import('../access');
+      applyGrants({ '/generation/disputes': ['moderator:disputes'] });
+      try {
+        signedIn({
+          'served-blocked.png': {
+            status: 200,
+            body: { url: ORIGINAL, metadata: { 'nsfw-level': 'X' } },
+          },
+        });
+        expect((await view('served-blocked.png', { roles: ['moderator:disputes'] })).status).toBe(
+          200
+        );
+        // Neither page's grant: refused before anything is read.
+        await expect(
+          view('served-blocked.png', { roles: ['moderator:other'] })
+        ).rejects.toMatchObject({
+          status: 403,
+        });
+      } finally {
+        applyGrants({});
+      }
     });
 
     it('refuses a moderator without the generated-media permission', async () => {
@@ -541,6 +571,18 @@ describe('writes on an output', () => {
   };
   const writes = () =>
     fetchMock.mock.calls.filter(([, init]) => init?.method === 'PATCH' || init?.method === 'PUT');
+
+  it('refuses a write by a moderator who may not view the outputs, before any read', async () => {
+    setReady(true);
+    expect(
+      await act(
+        'rerate',
+        { blobId: 'shown.png', nsfwLevel: 'x' },
+        { 'generation.output.moderate': true }
+      )
+    ).toMatchObject({ status: 403 });
+    expect(writes()).toEqual([]);
+  });
 
   it('keeps each action behind its own switch', async () => {
     BLOB_ACTIONS.release.ready = true;
@@ -1155,6 +1197,7 @@ describe("refunding a request's Buzz", () => {
           refunded: { blue: 300, yellow: 50 },
           reason: 'Charged for outputs it never got',
           choice: 'whole',
+          idempotencyKey: expect.stringMatching(/^submission:/),
         },
       },
     ]);
@@ -1214,6 +1257,10 @@ describe("refunding a request's Buzz", () => {
       alreadyRefunded: true,
     });
     expect(refundPosts()).toHaveLength(1);
+    // The credit the first submit could not confirm is in the history once, from the retry.
+    expect((await logged()).map((r) => (r.details as { refunded: object }).refunded)).toEqual([
+      { blue: 100 },
+    ]);
     // A new decision is a new submit, and may refund again within what is left.
     expect(await refund(undefined, undefined, undefined, 100)).toMatchObject({
       refunded: { blue: 100 },
@@ -1364,6 +1411,7 @@ describe("refunding a request's Buzz", () => {
         { accountType: 'blue', charged: 300, refunded: 300, refundedAt: '2026-12-14T09:00:00Z' },
         { accountType: 'yellow', charged: 50, refunded: 0, refundedAt: null },
       ],
+      refundedByKey: {},
     });
     // The orchestrator's own refund (a failed step) counts as refunded, with nothing on the ledger.
     ledger.clear();
@@ -1383,6 +1431,7 @@ describe("refunding a request's Buzz", () => {
       refunded: true,
       blocked: null,
       accounts: [{ accountType: 'blue', charged: 300, refunded: 300, refundedAt: null }],
+      refundedByKey: {},
     });
     expect(res.history.request).toMatchObject([
       { moderator: 'mod-r', refunded: { blue: 300 }, reason: 'never delivered' },
