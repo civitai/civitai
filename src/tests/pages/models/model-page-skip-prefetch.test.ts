@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ModelVersionService from '~/server/services/model-version.service';
 import type * as CommonService from '~/server/services/common.service';
-import type * as BrowsingLevelUtils from '~/server/utils/browsing-level';
 import type * as SystemCache from '~/server/services/system-cache';
 import {
   SSR_PREFETCH_COHORT_REQ_KEY,
@@ -28,7 +27,7 @@ import * as F from './model-page-fixture';
 const m = vi.hoisted(() => ({
   version: null as null | Record<string, unknown>,
   hasAccess: true,
-  filtersThrow: false,
+  malformedAddons: false,
 }));
 
 vi.mock('~/server/utils/server-side-helpers', () => ({
@@ -45,26 +44,16 @@ vi.mock('~/server/services/common.service', async (importOriginal) => ({
 }));
 // The carousel prefetch's filters come from the real `getServerImageQueryFilters`, over the
 // default addon list `_app` and the client provider also use, so the input it records is the one
-// production sends (`CAROUSEL_SERVER_INPUT`). `filtersThrow` makes that step throw instead.
+// production sends (`CAROUSEL_SERVER_INPUT`). `malformedAddons` hands it a stored payload that is
+// not a list (nothing validates it), so resolving the addons throws inside the prefetch.
 vi.mock('~/server/services/system-cache', async (importOriginal) => {
   const { DEFAULT_BROWSING_SETTINGS_ADDONS } = await import(
     '~/shared/constants/browsing-settings-addons'
   );
   return {
     ...(await importOriginal<typeof SystemCache>()),
-    getBrowsingSettingAddons: async () => DEFAULT_BROWSING_SETTINGS_ADDONS,
-  };
-});
-vi.mock('~/server/utils/browsing-level', async (importOriginal) => {
-  const actual = await importOriginal<typeof BrowsingLevelUtils>();
-  return {
-    ...actual,
-    getServerImageQueryFilters: async (
-      ...args: Parameters<typeof actual.getServerImageQueryFilters>
-    ) => {
-      if (m.filtersThrow) throw new Error('addons lookup failed');
-      return actual.getServerImageQueryFilters(...args);
-    },
+    getBrowsingSettingAddons: async () =>
+      m.malformedAddons ? { entries: 'not a list' } : DEFAULT_BROWSING_SETTINGS_ADDONS,
   };
 });
 
@@ -203,7 +192,7 @@ const page = (deferredSsr: boolean) => ({
 beforeEach(() => {
   m.version = PUBLIC_VERSION;
   m.hasAccess = true;
-  m.filtersThrow = false;
+  m.malformedAddons = false;
 });
 
 describe('model page getServerSideProps — ssrSignedInSkipPrefetch', () => {
@@ -308,7 +297,7 @@ describe('model page getServerSideProps — ssrModelShellHero', () => {
   ])(
     'a carousel prefetch that throws before the query (%s) still renders the page',
     async (_, args, extraProps, deferredSsr) => {
-      m.filtersThrow = true;
+      m.malformedAddons = true;
       const { result, procs } = await run(args);
 
       expect(procs).not.toContain('prefetchInfinite image.getInfinite');
