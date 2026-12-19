@@ -44,18 +44,44 @@ function Form({ touchHold }: { touchHold: boolean }) {
   );
 }
 
-async function touchDevice(enabled: boolean) {
-  await client().send('Emulation.setTouchEmulationEnabled', { enabled, maxTouchPoints: 5 });
-  // The fix keys on this query; an emulation the browser ignored would test the wrong device.
-  expect(matchMedia('(pointer: coarse)').matches, 'touch emulation did not take effect').toBe(
-    enabled
+const COARSE = '(pointer: coarse)';
+
+/**
+ * A touch device, as the editor sees it: `matchMedia('(pointer: coarse)')` matches. Stubbed in this
+ * file's own window, NOT emulated with CDP `Emulation.setTouchEmulationEnabled`: that emulation is
+ * page-wide, the runner runs the next test files in the same page, and turning it off does not
+ * bring `(hover: hover)` back (measured in Chromium's headless shell: it stays false after the
+ * emulation is off, whatever else is reset), so the files run after this one in that page saw
+ * no hover (`RoutedDialogLink.underline` failed on it).
+ * Taps are real touch input all the same (`touchTap`).
+ */
+function touchDevice(enabled: boolean) {
+  // The fine-pointer control is only a control if the browser really is one.
+  expect(window.matchMedia(COARSE).matches, 'the test browser reports a coarse pointer').toBe(
+    false
   );
+  if (!enabled) return;
+  const real = window.matchMedia.bind(window);
+  vi.spyOn(window, 'matchMedia').mockImplementation((query: string) =>
+    query === COARSE
+      ? ({
+          matches: true,
+          media: query,
+          onchange: null,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+          addListener: () => undefined,
+          removeListener: () => undefined,
+          dispatchEvent: () => false,
+        } as MediaQueryList)
+      : real(query)
+  );
+  expect(window.matchMedia(COARSE).matches).toBe(true);
 }
 
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks();
   taps = 0;
-  await client().send('Emulation.setTouchEmulationEnabled', { enabled: false });
 });
 
 const editor = () => document.querySelector<HTMLElement>('.ProseMirror')!;
@@ -137,7 +163,7 @@ async function imeCommit(text: string, touchHold: boolean) {
 
 describe('the prompt editor on a phone, typed into from the on-screen keyboard (flag on)', () => {
   test('a pasted prompt does not move the form below it', async () => {
-    await touchDevice(true);
+    touchDevice(true);
     const { score, moved } = await imeCommit(PASTED_PROMPT, true);
     expect(moved).toBe(0);
     expect(score).toBe(0);
@@ -146,7 +172,7 @@ describe('the prompt editor on a phone, typed into from the on-screen keyboard (
   });
 
   test('focusing an empty editor gives it at least 6 rows at once', async () => {
-    await touchDevice(true);
+    touchDevice(true);
     await renderAtViewport(<Form touchHold />, PHONE_VIEWPORT);
     await expect.element(page.getByText('Prompt')).toBeVisible();
     // minRows 2: shorter than 6 rows before focus.
@@ -158,7 +184,7 @@ describe('the prompt editor on a phone, typed into from the on-screen keyboard (
   });
 
   test('leaving the editor lets it fit its text again', async () => {
-    await touchDevice(true);
+    touchDevice(true);
     await imeCommit(PASTED_PROMPT, true);
     const heldBottom = shell().getBoundingClientRect().bottom;
 
@@ -170,7 +196,7 @@ describe('the prompt editor on a phone, typed into from the on-screen keyboard (
   });
 
   test('a tap on the control just below a held editor reaches it', async () => {
-    await touchDevice(true);
+    touchDevice(true);
     await imeCommit(PASTED_PROMPT, true);
     const heldBottom = shell().getBoundingClientRect().bottom;
     // The button sits within a row of the held editor's bottom edge, so the release would move it.
@@ -187,7 +213,7 @@ describe('the prompt editor on a phone, typed into from the on-screen keyboard (
   // A touch device with a mouse too: the press and the release are separate inputs, so the release
   // waits for the pointerup rather than running between them. Held 100 ms, as a hand does.
   test('a mouse click on the control just below a held editor reaches it', async () => {
-    await touchDevice(true);
+    touchDevice(true);
     await imeCommit(PASTED_PROMPT, true);
     const heldBottom = shell().getBoundingClientRect().bottom;
 
@@ -199,7 +225,7 @@ describe('the prompt editor on a phone, typed into from the on-screen keyboard (
   });
 
   test('switching apps keeps the hold; leaving within the page releases it', async () => {
-    await touchDevice(true);
+    touchDevice(true);
     await imeCommit(PASTED_PROMPT, true);
     const held = shellHeight();
     // The blur an app switch sends: focus leaves for nowhere while the document has lost focus.
@@ -222,7 +248,7 @@ describe('the prompt editor on a phone, typed into from the on-screen keyboard (
 
 describe('the prompt editor with the flag off: as before', () => {
   test('on a phone it grows with the text', async () => {
-    await touchDevice(true);
+    touchDevice(true);
     const { score, moved } = await imeCommit(PASTED_PROMPT, false);
     expect(moved).toBeGreaterThan(100);
     expect(score).toBeGreaterThan(0.05);
@@ -230,7 +256,7 @@ describe('the prompt editor with the flag off: as before', () => {
 
   // Also the positive control for `touchTap`: the tap lands on the button when nothing moves.
   test('a tap on the control below the editor reaches it', async () => {
-    await touchDevice(true);
+    touchDevice(true);
     await imeCommit(PASTED_PROMPT, false);
     await touchTap(button());
     await expect.poll(() => taps, { timeout: 2000 }).toBe(1);
@@ -241,7 +267,7 @@ describe('the prompt editor with the flag off: as before', () => {
 // press is recent input, so that growth is not counted). It is also what shows this file can see
 // a shift at all: the same commit, measured the same way, moves the form and scores.
 test('control: flag on, without a touch screen the editor grows with the text', async () => {
-  await touchDevice(false);
+  touchDevice(false);
   const { score, moved } = await imeCommit(PASTED_PROMPT, true);
   expect(moved).toBeGreaterThan(100);
   expect(score).toBeGreaterThan(0.05);
