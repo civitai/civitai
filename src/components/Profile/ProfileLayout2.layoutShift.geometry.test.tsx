@@ -44,7 +44,7 @@ vi.mock('next/navigation', async (importOriginal) => ({
  * dynamic component in the state the real server and the real first client render do:
  *
  * - `ssr` components are rendered loaded by the real server, and the client preloads them before
- *   hydrating. `loadPage` waits for them before its server render (`settleSsrImports`).
+ *   hydrating. `loadPage` waits for them before its server render (`settle`).
  * - `ssr: false` components (the header's search and user menu) render their loading output on
  *   the server and on the hydrating render, then swap in once their import resolves. A loadable
  *   starts its import on its first render and keeps its state for every later render, which here
