@@ -80,6 +80,25 @@ export type RequestAsOwnerSees = {
   outputs: { id: string; blockedReason: string | null; nsfwLevel: string | null }[];
 };
 
+/**
+ * Every output's block code as the orchestrator wrote it, whatever the step's output holds it under
+ * (`images`, `blobs`, `blob`, `video`, …): the child-safety refusal reads these, so no output kind may
+ * escape it.
+ */
+export function rawBlockedReasonsOf(
+  steps: readonly unknown[] | null | undefined
+): (string | null)[] {
+  return (steps ?? []).flatMap((step) => {
+    const output = (step as { output?: unknown } | null)?.output;
+    if (!output || typeof output !== 'object') return [];
+    return Object.values(output)
+      .flatMap((value) => (Array.isArray(value) ? value : [value]))
+      .filter((item): item is { blockedReason?: unknown } => !!item && typeof item === 'object')
+      .filter((item) => 'blockedReason' in item)
+      .map((item) => (typeof item.blockedReason === 'string' ? item.blockedReason : null));
+  });
+}
+
 /** Read with the owner's own token: it proves the request is theirs. */
 export async function readRequestAsOwnerSees({
   token,
@@ -94,16 +113,10 @@ export async function readRequestAsOwnerSees({
 }): Promise<RequestAsOwnerSees> {
   const workflow = await getWorkflow({ token, path: { workflowId } });
   if (!workflow?.id || workflow.id !== workflowId) throw throwNotFoundError('No such request.');
-  const raw = (workflow.steps ?? []).flatMap((step) => {
-    const output = (step as { output?: { images?: unknown[]; blobs?: unknown[] } }).output;
-    return [...(output?.images ?? []), ...(output?.blobs ?? [])].map(
-      (b) => ((b as { blockedReason?: string | null }).blockedReason ?? null) as string | null
-    );
-  });
   return {
     id: workflow.id,
     createdAt: workflow.createdAt,
-    rawBlockedReasons: raw,
+    rawBlockedReasons: rawBlockedReasonsOf(workflow.steps),
     outputs: await ownersView(workflow, domain, user),
   };
 }

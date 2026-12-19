@@ -6,7 +6,9 @@ import { isMatureOrchestratorNsfwLevel, orchestratorNsfwSeverity } from './orche
  * queue's "what the user will get" line, so the three cannot drift:
  *
  * - `privateGen`: a private generation shows only PG and PG-13 (`na` is the provider's own moderation,
- *   so it passes). Checked first: a private submit always carries a PG-13 cap, and this names its cause.
+ *   so it passes; if the orchestrator ever writes `na` for a failed scan, this lets unscanned private
+ *   output through). Checked first: a private submit always carries a PG-13 cap, and this names its
+ *   cause.
  * - `nsfwCapped`: rated above the request's cap.
  * - `mature`: rated R or above. Whether that blocks is the caller's (the domain being viewed, the
  *   request's `allowMatureContent`).

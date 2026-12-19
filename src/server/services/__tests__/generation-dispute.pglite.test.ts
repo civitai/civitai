@@ -7,6 +7,7 @@ import {
   fileGenerationDispute,
   getGenerationDisputeRevocation,
   getGenerationDisputeStates,
+  rawBlockedReasonsOf,
   type RequestAsOwnerSees,
 } from '~/server/services/generation-dispute.service';
 
@@ -178,5 +179,20 @@ describe("what a dispute's owner is told", () => {
     expect(await getGenerationDisputeStates({ userId: USER, workflowIds: [other] }, db)).toEqual(
       []
     );
+  });
+});
+
+describe("the orchestrator's own block codes", () => {
+  it('are read from every kind of output a step holds, so none escapes the child-safety refusal', () => {
+    expect(
+      rawBlockedReasonsOf([
+        { output: { images: [{ blockedReason: 'MatureContent' }, { blockedReason: null }] } },
+        { output: { blobs: [{ blockedReason: 'canUpgrade' }] } },
+        { output: { video: { blockedReason: 'Child Sexual - Realistic' } } },
+        { output: { blob: { blockedReason: 'tos' }, seed: 7 } },
+        { output: null },
+        {},
+      ])
+    ).toEqual(['MatureContent', null, 'canUpgrade', 'Child Sexual - Realistic', 'tos']);
   });
 });

@@ -35,7 +35,6 @@ export function disputeOffer(
   disputes: GenerationDisputes
 ): DisputeOffer {
   if (disputes.byWorkflow.has(request.id)) return { kind: 'none' };
-  // Past the window the request is about to leave the orchestrator: nothing left to rule on.
   if (!withinDisputeWindow(request.createdAt)) return { kind: 'none' };
   // The server's rule, on the reasons the generator shows: a child-safety block offers nothing at all.
   const covered = disputableOutputs(

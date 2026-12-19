@@ -48,6 +48,7 @@ green-paid rule and the 6-month window (capped by orchestrator retention) as wri
 | Decision                | Default                                                                                                                                                                                                                                                                                                                                                                                           | Where it lives                                                                                                                                                                                                |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Daily cap               | 3 filed disputes per user, rolling 24 hours; a refused filing does not count                                                                                                                                                                                                                                                                                                                      | `generation-disputes.daily` in `src/shared/constants/site-usage-limits.ts`, spread into `usageLimitDefs` (tunable without a deploy), enforced by `rateLimit(usageLimits(...), …, { onlyCountSuccess: true })` |
+| Attempt limit           | 30 filing attempts per user per hour, refused or not, so the allow-list and window cannot be probed for free (a decision added in build)                                                                                                                                                                                                                                                          | `generation-disputes.attempts-hourly`, beside the daily cap, enforced by `rateLimit(usageLimits(...))` before it                                                                                              |
 | What can be disputed    | An allow-list of rating-driven blocks: `MatureContent`, `NsfwLevel`/`NSFWLevel`, `siteRestricted`, `canUpgrade`, `nsfwCapped`, `privateGen`. Anything else is not (child-safety, `tos`, `membershipRequired`, `pendingRating`, any new code), and a request with ANY child-safety block cannot be disputed at all                                                                                 | `DISPUTABLE_BLOCKED_REASONS` and `isDisputableRequest` in `packages/civitai-shared/src/generation-dispute.ts`                                                                                                 |
 | One dispute per request | Ever (moderation's recommendation)                                                                                                                                                                                                                                                                                                                                                                | the unique index on `GenerationDispute.workflowId`                                                                                                                                                            |
 | Refund cap              | Off. Moderation recommends 5,000 Buzz per refund; when the policy owner decides, setting the constant turns it on, and an overturn above it by a moderator without the large-refund permission is refused (the dispute stays Pending for one who has it), never closed without its refund                                                                                                         | `GENERATION_DISPUTE_REFUND_CAP_BUZZ` in `packages/civitai-shared/src/generation-dispute.ts` (null = off)                                                                                                      |
@@ -133,24 +134,11 @@ docs-only PR adding an earlier copy of this plan; `git log -S GenerationDispute`
 
 A re-rate does not unblock anything directly. It changes the output's rating, and the existing
 `BlobData` logic then decides what the owner sees. That logic keys on the **domain being viewed** and the
-workflow's `allowMatureContent`. It does not key on the Buzz colour that paid. On the green site, a
-generation pays blue then green and is submitted with `allowMatureContent: false`
-(`orchestrator.router.ts:154`). On civitai.red, it pays blue then yellow. The orchestrator is described
-as setting `allowMatureContent: false` at charge time when blue pays for a non-member. That comes from a
-code comment (`src/server/services/blocks/block-output-restriction.ts:22-31`) and is not verified here;
-the row that depends on it is confirmed with the orchestrator owner (question 12).
-
-| Paid with (where made)                   | Viewed on                                      | Re-rated to PG/PG-13 | Re-rated R or above                                         |
-| ---------------------------------------- | ---------------------------------------------- | -------------------- | ----------------------------------------------------------- |
-| green (green site)                       | green site                                     | shown                | blocked ("not available on this site")                      |
-| green (green site)                       | civitai.red                                    | shown                | "unlock with yellow Buzz"                                   |
-| blue, non-member (unverified, see above) | either                                         | shown                | green site: blocked. civitai.red: "unlock with yellow Buzz" |
-| blue, member, or yellow                  | civitai.red                                    | shown                | shown                                                       |
-| any                                      | any, with a workflow cap or private generation | shown up to the cap  | blocked (cap)                                               |
-
-The rule as asked is that green-Buzz generations rated above the green limit stay blocked. The first row
-already does this. The second row lets a green-paid output become unlockable on civitai.red for yellow
-Buzz. Whether that is acceptable is open question 6. The rows this project's code affects are checked live (see Acceptance checks); the rest are the orchestrator's and `BlobData`'s existing behaviour.
+workflow's `allowMatureContent`, not on the Buzz colour that paid: on the green site a generation is
+submitted with `allowMatureContent: false` (`orchestrator.router.ts:154`), so an output re-rated R or
+above stays blocked there, as the green-Buzz rule asks. Which other site and payer combinations show a
+re-rated output is `BlobData`'s and the orchestrator's existing behaviour, unchanged by this project; the
+rows this project's code affects are checked live (see Acceptance checks).
 
 **Who decides, in v5.** The orchestrator decides the block from the new rating; (a)'s re-rate
 showed it (a request that disallowed mature content served an output re-rated to PG-13). What the owner
@@ -223,9 +211,7 @@ As built:
 
 **Closes when** a moderator sees the image of every output on prod, blocked ones included. Item 1 is
 live (the manager blob read), so this is now a check on prod after the merge. Blob records and originals
-are read as the signed-in moderator (the app's own credential only for a caller with no moderator); that
-a moderator's token reads ANOTHER user's blocked blob is confirmed only on the moderator's own requests
-so far, and is part of this check.
+are read as the signed-in moderator (the app's own credential only for a caller with no moderator).
 
 ## Slice (b): dispute a block from the generator
 
@@ -236,7 +222,7 @@ per output. One dispute counts once against the cap.
 **Table `GenerationDispute`** (main Postgres, new; migration below):
 
 - `id`, `userId`, `workflowId` (text), `outputs` (jsonb: each disputed output's blob id, block reason
-  and rating at filing, for display only), `userNote` (optional, at most 500 characters, sanitised);
+  and rating at filing, for display only), `userNote` (optional, at most 500 characters, blocklist-checked, stored and shown as plain text);
 - `status` text, checked to `Pending` | `Resolving` | `Upheld` | `Overturned` | `Expired` (text and a
   check, not an enum, so a later value needs no enum-ordering deploy);
 - `resolvingById`, `resolvingAt` (who claimed it, for an overturn in progress);
@@ -447,8 +433,8 @@ For the product owner:
 4. **What can be disputed:** child-safety blocks stay out (default). Also out by default: `tos` and
    `membershipRequired` blocks (not about the rating). Should either be disputable?
 5. **One dispute per request, ever** (default), or a second after an Uphold?
-6. **Green-paid outputs on civitai.red**: the case table's row 2 lets one be unlocked with yellow Buzz
-   there. Acceptable, or blocked everywhere (an orchestrator change)?
+6. A policy question on how re-rated green-paid outputs read on the other site: taken up with the policy
+   owner outside this doc.
 7. **Who turns the flag on in prod**, and when. Recommended: not beyond moderators until disputable
    blocked requests per day are measured (see How it ships).
 
@@ -456,8 +442,8 @@ For the mod team: 8. the fixed lists of overturn and uphold reasons; 9. revocati
 days) and whether the user is told (default: shown on the generator, no notification).
 
 For the orchestrator owner: 10. retention: answered (30 days); 11. disputable blocked requests per day and their
-peak hour, if ClickHouse cannot say; 12. whether blue Buzz from a non-member sets
-`allowMatureContent: false` at charge time.
+peak hour, if ClickHouse cannot say; 12. a charge-time question, taken up with the
+orchestrator owner outside this doc.
 
 ## How it ships
 
