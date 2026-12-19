@@ -471,7 +471,8 @@ export const getModelHandler = async ({
             modelVersionId: r.resource.id,
           }))
           .filter((l) => isDefined(l.fileId))
-      )
+      ),
+      ctx?.user
     );
 
     // Creator Controls metric privacy: resolve once per request. Owners/mods bypass;

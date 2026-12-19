@@ -1,15 +1,47 @@
+import { Prisma } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
+import { mayDownloadModelVersion } from '~/server/services/file.service';
+import { linkedTargetListableSql } from '~/server/services/linked-component-sql';
+
+type Viewer = { id?: number; isModerator?: boolean | null } | undefined;
+
+/**
+ * The linked versions `viewer` may see as components: those a signed-out visitor could download
+ * (what listings show), and those this viewer may download.
+ */
+async function viewableLinkedVersionIds(versionIds: number[], viewer: Viewer) {
+  if (versionIds.length === 0) return new Set<number>();
+  const listable = await dbRead.$queryRaw<{ id: number }[]>`
+    SELECT v.id FROM unnest(${versionIds}::int[]) AS v(id)
+    WHERE ${linkedTargetListableSql(Prisma.sql`v.id`)}
+  `;
+  const viewable = new Set(listable.map((v) => v.id));
+  if (!viewer?.id) return viewable;
+  const rest = versionIds.filter((id) => !viewable.has(id));
+  const downloadable = await Promise.all(rest.map((id) => mayDownloadModelVersion(id, viewer)));
+  rest.forEach((id, i) => downloadable[i] && viewable.add(id));
+  return viewable;
+}
 
 /**
  * The files named by linked components, keyed by id. Only the basic metadata a download link needs:
  * a linked file belongs to another model, and its raw metadata carries that owner's training results.
- * A file is read only when it is on the version its link points at.
+ * A file is read only when it is on the version its link points at, and that version is viewable
+ * (`viewableLinkedVersionIds`). A component whose file is not here is left out.
  */
-export async function getLinkedFileData(links: { fileId: number; modelVersionId: number }[]) {
+export async function getLinkedFileData(
+  allLinks: { fileId: number; modelVersionId: number }[],
+  viewer: Viewer
+) {
   const byId = new Map<
     number,
     { name: string; sizeKB: number; type: string; metadata: BasicFileMetadata | null }
   >();
+  const viewable = await viewableLinkedVersionIds(
+    [...new Set(allLinks.map((l) => l.modelVersionId))],
+    viewer
+  );
+  const links = allLinks.filter((l) => viewable.has(l.modelVersionId));
   if (links.length === 0) return byId;
   const linked = new Set(links.map((l) => `${l.fileId}:${l.modelVersionId}`));
   const files = await dbRead.modelFile.findMany({
