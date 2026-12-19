@@ -28,6 +28,8 @@ const FLAGS = [
   ['ssrSignedInSkipPrefetchImages', 'ssr-signed-in-skip-prefetch-images'],
   ['ssrSignedInSkipPrefetchPosts', 'ssr-signed-in-skip-prefetch-posts'],
   ['ssrSignedInSkipPrefetchUser', 'ssr-signed-in-skip-prefetch-user'],
+  // The model page shell's first carousel picture (`ssrSignedInSkipPrefetch`'s `skip` arm only).
+  ['ssrModelShellHero', 'ssr-model-shell-hero'],
 ] as const;
 
 describe.each(FLAGS.map(([flag, key], i) => ({ flag, key, i })))(

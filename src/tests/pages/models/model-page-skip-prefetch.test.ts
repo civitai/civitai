@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ModelVersionService from '~/server/services/model-version.service';
 import type * as CommonService from '~/server/services/common.service';
-import type * as BrowsingLevelUtils from '~/server/utils/browsing-level';
+import type * as SystemCache from '~/server/services/system-cache';
 import {
   SSR_PREFETCH_COHORT_REQ_KEY,
   SSR_PREFETCH_ROUTE_REQ_KEY,
@@ -27,6 +27,7 @@ import * as F from './model-page-fixture';
 const m = vi.hoisted(() => ({
   version: null as null | Record<string, unknown>,
   hasAccess: true,
+  malformedAddons: false,
 }));
 
 vi.mock('~/server/utils/server-side-helpers', () => ({
@@ -41,10 +42,20 @@ vi.mock('~/server/services/common.service', async (importOriginal) => ({
   hasEntityAccess: async ({ entityIds }: { entityIds: number[] }) =>
     entityIds.map((entityId) => ({ entityId, hasAccess: m.hasAccess })),
 }));
-vi.mock('~/server/utils/browsing-level', async (importOriginal) => ({
-  ...(await importOriginal<typeof BrowsingLevelUtils>()),
-  getServerImageQueryFilters: async () => ({ excludedTagIds: [] }),
-}));
+// The carousel prefetch's filters come from the real `getServerImageQueryFilters`, over the
+// default addon list `_app` and the client provider also use, so the input it records is the one
+// production sends (`CAROUSEL_SERVER_INPUT`). `malformedAddons` hands it a stored payload that is
+// not a list (nothing validates it), so resolving the addons throws inside the prefetch.
+vi.mock('~/server/services/system-cache', async (importOriginal) => {
+  const { DEFAULT_BROWSING_SETTINGS_ADDONS } = await import(
+    '~/shared/constants/browsing-settings-addons'
+  );
+  return {
+    ...(await importOriginal<typeof SystemCache>()),
+    getBrowsingSettingAddons: async () =>
+      m.malformedAddons ? { entries: 'not a list' } : DEFAULT_BROWSING_SETTINGS_ADDONS,
+  };
+});
 
 const { getServerSideProps } = await import('~/pages/models/[id]/[[...slug]]');
 const { resolveModelDetailPageData } = await import('~/server/page-data/model-detail');
@@ -64,7 +75,7 @@ type Call = { proc: string; method: string; input: unknown };
 type GetById = 'model' | 'not-found';
 
 /** An `ssg` helper that records every `<router>.<procedure>.<method>(input)` call. */
-function recordingSsg(calls: Call[], getById: GetById) {
+function recordingSsg(calls: Call[], getById: GetById, model: unknown = F.MODEL) {
   return new Proxy(
     {},
     {
@@ -77,7 +88,7 @@ function recordingSsg(calls: Call[], getById: GetById) {
                 calls.push({ proc: `${router}.${proc}`, method: 'fetch', input });
                 if (router === 'model' && proc === 'getById') {
                   if (getById === 'not-found') throw { code: 'NOT_FOUND' };
-                  return F.MODEL;
+                  return model;
                 }
                 return null;
               },
@@ -107,6 +118,8 @@ async function run({
   getById = 'model',
   id = String(F.MODEL_ID),
   pageData = false,
+  hero = false,
+  model,
 }: {
   flag: boolean;
   viewer?: Viewer;
@@ -121,6 +134,10 @@ async function run({
   id?: string;
   /** Drive the shared resolver as the static shell's page-data endpoint does. */
   pageData?: boolean;
+  /** `ssrModelShellHero`. */
+  hero?: boolean;
+  /** What `model.getById` returns (default `F.MODEL`). */
+  model?: unknown;
 }) {
   const calls: Call[] = [];
   const req: Record<string, unknown> = { url, headers, ...reqMarks };
@@ -129,7 +146,7 @@ async function run({
         resolveModelDetailPageData({ ...args, pageData: true })
     : getServerSideProps) as unknown as (args: unknown) => Promise<unknown>;
   const result = await resolver({
-    ssg: recordingSsg(calls, getById),
+    ssg: recordingSsg(calls, getById, model),
     ctx: {
       params: { id, slug: slug ?? undefined },
       query: { id, ...(slug ? { slug } : {}), ...query },
@@ -137,10 +154,11 @@ async function run({
       res: {},
     },
     session: viewer === 'signed-in' ? SIGNED_IN : null,
-    features: { ssrSignedInSkipPrefetch: flag },
+    features: { ssrSignedInSkipPrefetch: flag, ...(hero ? { ssrModelShellHero: true } : {}) },
   });
   return {
     result,
+    calls,
     procs: calls.map((c) => `${c.method} ${c.proc}`).sort(),
     cohort: req[SSR_PREFETCH_COHORT_REQ_KEY],
     route: req[SSR_PREFETCH_ROUTE_REQ_KEY],
@@ -174,6 +192,7 @@ const page = (deferredSsr: boolean) => ({
 beforeEach(() => {
   m.version = PUBLIC_VERSION;
   m.hasAccess = true;
+  m.malformedAddons = false;
 });
 
 describe('model page getServerSideProps — ssrSignedInSkipPrefetch', () => {
@@ -233,6 +252,93 @@ describe('model page getServerSideProps — ssrSignedInSkipPrefetch', () => {
     expect(procs).toEqual(FULL_SIGNED_IN);
     expect(result).toEqual(page(false));
     expect(cohort).toBeUndefined();
+  });
+});
+
+/**
+ * `ssrModelShellHero`: the `skip` arm's shell renders the carousel, so it also prefetches the
+ * carousel's image list — under exactly the full render's input, so the client finds it in the
+ * cache — and tells the page so. It changes nothing outside the `skip` arm.
+ */
+describe('model page getServerSideProps — ssrModelShellHero', () => {
+  it('ON + skip + signed in: model.getById, the hidden preferences and the carousel images; the page renders its hero shell', async () => {
+    const { result, procs, cohort } = await run({ flag: true, hero: true });
+
+    expect(procs).toEqual([
+      'fetch model.getById',
+      'prefetch hiddenPreferences.getHidden',
+      'prefetchInfinite image.getInfinite',
+    ]);
+    expect(result).toEqual({
+      ...page(true),
+      props: { ...page(true).props, shellHero: true },
+    });
+    expect(cohort).toBe('skip');
+  });
+
+  it("the shell prefetches the carousel with the full render's exact input", async () => {
+    const shell = (await run({ flag: true, hero: true })).calls;
+    const full = (await run({ flag: false })).calls;
+    const images = (calls: Call[]) => calls.filter((c) => c.proc === 'image.getInfinite');
+
+    expect(images(shell)).toHaveLength(1);
+    expect(images(shell)).toEqual(images(full));
+    // The whole input, filters included, as a literal: the shell-hero harness seeds the client
+    // cache under the key built from this alone, and asserts the client never asks for it again.
+    expect(images(shell)[0].input).toEqual(F.CAROUSEL_SERVER_INPUT);
+  });
+
+  // An error anywhere in the carousel prefetch (here the addons/filters step, before
+  // `prefetchImageInfiniteForSsr`) must not fail getServerSideProps: the page renders, and the
+  // client fetches the carousel itself.
+  it.each([
+    ['ON + skip, hero shell', { flag: true, hero: true }, { shellHero: true as const }, true],
+    ['OFF, full render', { flag: false }, {}, false],
+  ])(
+    'a carousel prefetch that throws before the query (%s) still renders the page',
+    async (_, args, extraProps, deferredSsr) => {
+      m.malformedAddons = true;
+      const { result, procs } = await run(args);
+
+      expect(procs).not.toContain('prefetchInfinite image.getInfinite');
+      expect(result).toEqual({
+        ...page(deferredSsr),
+        props: { ...page(deferredSsr).props, ...extraProps },
+      });
+    }
+  );
+
+  it('OFF (the trial off): the full prefetch set and props, as without it', async () => {
+    const { result, procs, cohort } = await run({ flag: false, hero: true });
+
+    expect(procs).toEqual(FULL_SIGNED_IN);
+    expect(result).toEqual(page(false));
+    expect(cohort).toBe('full');
+  });
+
+  it('anonymous: the full anonymous prefetch set, as without it', async () => {
+    const { result, procs } = await run({ flag: true, hero: true, viewer: 'anonymous' });
+
+    expect(procs).toEqual(FULL_ANONYMOUS);
+    expect(result).toEqual(page(false));
+  });
+
+  it("the static shell's page data: the skip set, no carousel, no hero", async () => {
+    const { result, procs } = await run({ flag: true, hero: true, pageData: true });
+
+    expect(procs).toEqual(['fetch model.getById', 'prefetch hiddenPreferences.getHidden']);
+    expect(result).toEqual(page(true));
+  });
+
+  it('a taken-down model: the hero shell, with no carousel images (they are withheld)', async () => {
+    const { result, procs } = await run({
+      flag: true,
+      hero: true,
+      model: { ...F.MODEL, mode: 'TakenDown' },
+    });
+
+    expect(procs).toEqual(['fetch model.getById', 'prefetch hiddenPreferences.getHidden']);
+    expect(result).toEqual({ ...page(true), props: { ...page(true).props, shellHero: true } });
   });
 });
 
