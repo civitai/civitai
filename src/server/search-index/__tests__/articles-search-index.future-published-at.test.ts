@@ -36,7 +36,7 @@ const article = (publishedAt: Date | null) =>
 describe('articles search index publishedAt', () => {
   it('indexes a future publishedAt as the creation date, so it cannot pin to the top of Newest', async () => {
     const { records } = await transformData({
-      articles: [article(new Date('2030-08-25T05:29:00.000Z'))],
+      articles: [article(new Date(Date.now() + 365 * 24 * 60 * 60 * 1000))],
       cosmetics: {},
     });
     expect(records[0]?.publishedAt).toEqual(createdAt);
