@@ -232,8 +232,7 @@ describe('runDailyChallengeCoverTick', () => {
     expect(alerts('brakeUnreadable')).toHaveLength(1);
   });
 
-  // DAILY_BUZZ_BUDGET is 1,000 (Justin sets the final number on the flag-on card); the quote
-  // mock is 264, the whatif price of 4 images at 2K, 3:2 on Nano Banana 3. 736 + 264 = 1,000.
+  // Pins DAILY_BUZZ_BUDGET (1,000, set in #12806): 736 listed + the 264 quote lands exactly on it.
   it('submits up to the Buzz budget, the quote included', async () => {
     orchestrator.paid.mockResolvedValue(submitted('wf-1'));
     orchestrator.query.mockResolvedValue(listed([736]));
@@ -292,6 +291,15 @@ describe('runDailyChallengeCoverTick', () => {
     [
       'a listed workflow has no cost',
       () => orchestrator.query.mockResolvedValue({ data: { items: [{}] } }),
+    ],
+    [
+      'a listed workflow has a null cost',
+      () => orchestrator.query.mockResolvedValue({ data: { items: [{ cost: { total: null } }] } }),
+    ],
+    [
+      'the quote has a null cost',
+      () =>
+        orchestrator.quote.mockResolvedValue({ data: { cost: { total: null } }, error: undefined }),
     ],
     [
       'the quote has no cost',

@@ -367,6 +367,9 @@ async function takeDailySubmission(now: Date) {
   }
 }
 
+/** A cost the orchestrator left null or absent is unreadable: NaN, never the 0 Number(null) gives. */
+const buzz = (total: unknown) => (typeof total === 'number' ? total : NaN);
+
 /** Buzz billed today to the job's workflows, read from the orchestrator so no cache eviction resets it. */
 async function spentToday(now: Date) {
   const dayStart = `${now.toISOString().slice(0, 10)}T00:00:00.000Z`;
@@ -377,7 +380,7 @@ async function spentToday(now: Date) {
   if (!data?.items) throw new Error('workflow query failed');
   // More than a page is far past any budget, and an unreadable cost cannot be counted.
   if (data.next) throw new Error('more cover workflows today than one page');
-  return data.items.reduce((sum, workflow) => sum + Number(workflow.cost?.total), 0);
+  return data.items.reduce((sum, workflow) => sum + buzz(workflow.cost?.total), 0);
 }
 
 /** The orchestrator's price for this body, from a dry run that bills nothing. */
@@ -387,7 +390,7 @@ async function quote(body: CoverWorkflowBody) {
     body,
     query: { whatif: true },
   });
-  return Number(data?.cost?.total);
+  return buzz(data?.cost?.total);
 }
 
 /** False (no submit) when this workflow would take the day past the budget, or either read fails. */
