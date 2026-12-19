@@ -37,6 +37,9 @@ import { EarlyAccessLockedRow } from '~/components/CreatorJourney/EarlyAccessLoc
 import { creatorScoreFromSession } from '~/shared/utils/creator-score';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import InputResourceSelectMultiple from '~/components/ImageGeneration/GenerationForm/ResourceSelectMultiple';
+import { ResourceSelect } from '~/components/ImageGeneration/GenerationForm/ResourceSelect';
+import type { GenerationResource } from '~/shared/types/generation.types';
+import { defaultStrength } from '~/shared/utils/resource.utils';
 import { MAX_DONATION_GOAL, MIN_DONATION_GOAL } from '~/shared/constants/donation-goal.constants';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useCreatorProgramRequirements } from '~/components/Buzz/CreatorProgramV2/CreatorProgram.util';
@@ -48,9 +51,6 @@ import {
 import { MetricPrivacyControls } from '~/components/Resource/Forms/MetricPrivacyControls';
 import { RecommendedRangeInputs } from '~/components/Resource/Forms/RecommendedRangeInputs';
 import { scopeRecommendedSettings } from '~/components/Resource/Forms/model-version-settings';
-import { ResourceSelect } from '~/components/ImageGeneration/GenerationForm/ResourceSelect';
-import type { GenerationResource } from '~/shared/types/generation.types';
-import { defaultStrength } from '~/shared/utils/resource.utils';
 import {
   getMetricVisibilityChoices,
   type HiddenModelMetrics,
@@ -73,9 +73,13 @@ import {
   isNonCommercialBaseModel,
 } from '~/server/common/constants';
 import { LORA_STRENGTH_BOUNDS } from '~/shared/constants/generation.constants';
+import { type SamplingMode, getSamplingModes } from '@civitai/shared/basemodel2';
 import {
-  getBaseModelConfig,
-  getEcosystemTurboSettings,
+  samplingModeLoraLabel,
+  readSamplingModeSettings,
+  writeSamplingModeSettings,
+} from '~/shared/utils/lora-sampling-mode';
+import {
   isMatureRestricted,
   matureRestrictedBaseModels,
 } from '~/shared/constants/basemodel.constants';
@@ -331,6 +335,7 @@ export function ModelVersionUpsertForm({
     licensingSourceVersionId: version?.licensingSourceVersionId ?? null,
     requireAuth: version?.requireAuth ?? true,
     recommendedResources: version?.recommendedResources ?? [],
+    settings: readSamplingModeSettings(version?.settings),
     // Being extra safe here and ensuring this value exists.
     usageControl: !!version?.usageControl
       ? version?.usageControl ?? ModelUsageControl.Download
@@ -357,20 +362,24 @@ export function ModelVersionUpsertForm({
     'settings.minStrength',
     'settings.maxStrength',
   ]) as number[];
-  const isTurbo = !!form.watch('settings.turbo');
-  const ecosystemTurboSettings = getEcosystemTurboSettings(
-    getBaseModelConfig(baseModel).ecosystemId
-  );
-  const showTurboSection =
-    !!ecosystemTurboSettings && TURBO_VARIANT_MODEL_TYPES.includes(model?.type as ModelType);
-  const showTurboLoraPicker = isCheckpointVersion && !!ecosystemTurboSettings;
+  const loraSamplingMode = form.watch('settings.samplingMode');
+  const samplingModes = TURBO_VARIANT_MODEL_TYPES.includes(model?.type as ModelType)
+    ? getSamplingModes(baseModel)
+    : [];
+  const showSamplingModeSection = samplingModes.length > 0;
+  const setLoraSamplingMode = (mode: SamplingMode | null) =>
+    form.setValue('settings.samplingMode', mode, { shouldDirty: true, shouldValidate: true });
+  // The turbo block a save keeps for the previous release fills its empty bands from this.
+  const turboPreset = samplingModes.find((m) => m.mode === 'turbo')?.sampling ?? undefined;
+  const showTurboLoraPicker =
+    isCheckpointVersion && getSamplingModes(baseModel).some((m) => m.mode === 'turbo');
   // The form keeps the id and strength; the card needs the resource, picked here or fetched for a stored id.
   const turboLoraSetting = form.watch('settings.generation.turboLora');
   const turboLoraId = turboLoraSetting?.id;
   const [pickedTurboLora, setPickedTurboLora] = useState<GenerationResource | null>(null);
   const { data: storedTurboLora } = trpc.generation.getResourceDataByIds.useQuery(
     { ids: [turboLoraId ?? 0] },
-    { enabled: isCheckpointVersion && !!turboLoraId && pickedTurboLora?.id !== turboLoraId }
+    { enabled: showTurboLoraPicker && !!turboLoraId && pickedTurboLora?.id !== turboLoraId }
   );
   const turboLoraResource = !turboLoraId
     ? null
@@ -710,10 +719,13 @@ export function ModelVersionUpsertForm({
     ...data
   }: Schema) => {
     const schemaResult = querySchema.safeParse(router.query);
-    const settings = scopeRecommendedSettings(data.settings, {
-      turboSection: showTurboSection,
-      turboLoraPicker: showTurboLoraPicker,
-    });
+    const settings = writeSamplingModeSettings(
+      scopeRecommendedSettings(data.settings, {
+        samplingModeSection: showSamplingModeSection,
+        turboLoraPicker: showTurboLoraPicker,
+      }),
+      turboPreset
+    );
     const decision = decideModelVersionSubmit(
       { ...data, settings, recommendedResources: rawRecommendedResources },
       {
@@ -1270,7 +1282,8 @@ export function ModelVersionUpsertForm({
                               </Group>
                               <Text size="xs" c="dimmed" ta="center" fw={400}>
                                 What the generator&apos;s Turbo picker starts on with this
-                                checkpoint. Leave empty for the ecosystem&apos;s default.
+                                checkpoint. Leave empty to use the base model&apos;s default, where
+                                it has one.
                               </Text>
                             </Stack>
                           }
@@ -1308,13 +1321,14 @@ export function ModelVersionUpsertForm({
                               type,
                               baseModels: [baseModel],
                             })),
-                            turboOnly: true,
+                            samplingModeOnly: 'turbo',
                           }}
                         />
                         {turboLora && (turboLora.isPrivate || !turboLora.canGenerate) && (
                           <Text size="xs" c="yellow.6">
-                            This LoRA is not published or not generatable right now. The generator
-                            uses the ecosystem default until it is, and your pick is kept.
+                            This LoRA is not published or not generatable right now. Until it is,
+                            the generator uses the base model&apos;s default where it has one, and
+                            your pick is kept.
                           </Text>
                         )}
                       </Stack>
@@ -1374,38 +1388,51 @@ export function ModelVersionUpsertForm({
                   </Group>
                 </Stack>
               )}
-              {showTurboSection && (
+              {showSamplingModeSection && (
                 <Stack gap="xs">
-                  <Divider label="Turbo" />
-                  <Checkbox
-                    label="Turbo variant"
-                    description="A distillation LoRA for fewer steps. The generator's Turbo picker lists it and applies these settings when it is on."
-                    checked={isTurbo}
-                    onChange={(e) =>
-                      form.setValue(
-                        'settings.turbo',
-                        e.currentTarget.checked ? ecosystemTurboSettings ?? null : null,
-                        { shouldDirty: true, shouldValidate: true }
-                      )
-                    }
-                  />
-                  {isTurbo && (
+                  <Divider label="Sampling mode" />
+                  {samplingModes.length === 1 ? (
+                    <Checkbox
+                      label={samplingModeLoraLabel(samplingModes[0].mode)}
+                      description="A distillation LoRA for fewer steps. The generator lists it under its toggle and samples with the settings below when it is on."
+                      checked={loraSamplingMode === samplingModes[0].mode}
+                      onChange={(e) =>
+                        setLoraSamplingMode(e.currentTarget.checked ? samplingModes[0].mode : null)
+                      }
+                    />
+                  ) : (
+                    <Select
+                      label="Sampling mode"
+                      description="A distillation LoRA for fewer steps. The generator lists it under its toggle and samples with the settings below when it is on."
+                      placeholder="None"
+                      clearable
+                      data={samplingModes.map((m) => ({
+                        value: m.mode,
+                        label: samplingModeLoraLabel(m.mode),
+                      }))}
+                      value={loraSamplingMode ?? null}
+                      onChange={(value) => setLoraSamplingMode((value as SamplingMode) ?? null)}
+                    />
+                  )}
+                  {loraSamplingMode && (
                     <>
+                      <Text size="xs" c="dimmed">
+                        Optional. A row left empty uses the base model&apos;s own settings for this
+                        LoRA type.
+                      </Text>
                       <RecommendedRangeInputs
-                        name="settings.turbo.steps"
+                        name="settings.sampling.steps"
                         label="Steps"
                         min={1}
                         max={100}
-                        required
                       />
                       <RecommendedRangeInputs
-                        name="settings.turbo.cfgScale"
+                        name="settings.sampling.cfgScale"
                         label="CFG scale"
                         min={0}
                         max={30}
                         step={0.5}
                         decimalScale={1}
-                        required
                       />
                     </>
                   )}

@@ -42,8 +42,8 @@ const zImageSamplerPresets = [
 /** Must be valid comfy scheduler names — comfy has no 'discrete'. */
 const zImageSchedules = ['simple'] as const;
 
-const modeOf = (ecosystem: string) => {
-  switch (ecosystem) {
+const modeOf = (baseModel: string) => {
+  switch (baseModel) {
     case 'ZImageBase':
       return 'base' as const;
     case 'ZImageTurbo':
@@ -84,12 +84,12 @@ const base = defineGraph<FamilyExt>()
   .field('seed', SEED);
 
 /** Tagged: the picked key is stamped into state as `zImageMode`. */
-const modes = branch('zImageMode', (ext: FamilyExt) => modeOf(ext.ecosystem), { turbo, base });
+const modes = branch('zImageMode', (ext: FamilyExt) => modeOf(ext.baseModel), { turbo, base });
 
 export const zimage = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: zImageModeVersionOptions },
@@ -98,7 +98,7 @@ export const zimage = defineGraph<FamilyExt>({ scope: familyScope })
   .use(modes)
   .use(
     makeTextBlock({
-      negativePrompt: (ext) => modeOf(ext.ecosystem) === 'base',
+      negativePrompt: (ext) => modeOf(ext.baseModel) === 'base',
       negativePromptRegistersTarget: false,
     })
   );

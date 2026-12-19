@@ -55,7 +55,7 @@ vi.mock('~/server/services/generation/generation.service', async () => {
   return {
     resolveTestingAccess: vi.fn(async () => false),
     getGateRules: vi.fn(async () => []),
-    getSelfHostedDisabledEcosystems: vi.fn(() => [] as string[]),
+    getSelfHostedDisabledBaseModels: vi.fn(() => [] as string[]),
     getResourceData: vi.fn(
       async (
         refs: { id: number }[],
@@ -130,7 +130,7 @@ function submit({ tier, isModerator }: { tier: string; isModerator: boolean }) {
       limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
       user: { isMember: tier !== 'free', tier },
       flags: {},
-      selfHostedDisabledEcosystems: [],
+      selfHostedDisabledBaseModels: [],
       selfHostedMode: 'enabled',
       gateRules: [],
     },

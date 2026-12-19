@@ -6,7 +6,7 @@ import type {
 } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type Operation = NonNullable<MuseV2VideoGenInputWritable['operation']>;
 
@@ -19,7 +19,7 @@ const operations: Record<string, Operation> = {
 };
 
 export const createMuseVideoInput = defineHandler<
-  EcosystemData<'MuseVideo'>,
+  SurfaceData<'MuseVideo'>,
   [VideoGenStepTemplateWritable]
 >((data) => {
   const operation = operations[data.workflow];

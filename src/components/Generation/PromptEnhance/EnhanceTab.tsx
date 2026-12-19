@@ -25,7 +25,8 @@ import {
   GenerationFooter,
   useHasGenerationSlots,
 } from '~/components/generation_v2/GenerationLayout';
-import { getGenerationEcosystemsForMediaType } from '~/shared/constants/basemodel.constants';
+import { getGeneratingBaseModels } from '@civitai/shared/basemodel2';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { buzzSpendTypes } from '~/shared/constants/buzz.constants';
 import type { SnippetReferenceValue } from '~/shared/generation/schemas/snippet-schema';
 import { showErrorNotification } from '~/utils/notifications';
@@ -113,13 +114,11 @@ export function EnhanceTab({
     defaultValue: true,
     getInitialValueInEffect: false,
   });
-  const isVideoEcosystem = useMemo(
-    () =>
-      getGenerationEcosystemsForMediaType('video').some(
-        (key) => key.toLowerCase() === ecosystem.toLowerCase()
-      ),
-    [ecosystem]
-  );
+  // Callers may still pass an older ecosystem key.
+  const isVideoEcosystem = useMemo(() => {
+    const baseModel = normalizeSelection({ baseModel: ecosystem }).baseModel;
+    return !!baseModel && getGeneratingBaseModels('video').includes(baseModel);
+  }, [ecosystem]);
   const [storedTemperature, setStoredTemperature] = useLocalStorage({
     key: TEMPERATURE_STORAGE_KEY,
     defaultValue: DEFAULT_TEMPERATURE,

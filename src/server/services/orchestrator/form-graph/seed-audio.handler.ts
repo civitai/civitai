@@ -6,9 +6,9 @@ import {
 import { conceptRef, createMusicConceptStep } from '../music-concept';
 import { defineHandler } from '../handlers/handler-factory';
 import type { StepInput } from '../handlers';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-type SeedAudioData = EcosystemData<'SeedAudio'>;
+type SeedAudioData = SurfaceData<'SeedAudio'>;
 const SONG_OPENING = 'A song.';
 
 /** Seed Audio takes one prompt, so every field but the length is joined into it here. */

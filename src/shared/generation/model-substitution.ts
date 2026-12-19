@@ -45,6 +45,7 @@
  * Injection keeps this module's import set free of the graph entirely — the server hands
  * the classifier in at collector-construction time.
  */
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
 
 /**
  * Why the graph substituted a different checkpoint version than the caller sent.
@@ -410,7 +411,7 @@ export function createModelSubstitutionCollector(
  */
 export function substitutionsFromNotes(
   notes: readonly { key: string; kind: string; detail?: Record<string, unknown> }[] | undefined,
-  resolved: { ecosystem?: string; workflow?: string }
+  resolved: { surface?: string; workflow?: string }
 ): ModelSubstitutionEvent[] {
   const out: ModelSubstitutionEvent[] = [];
   for (const note of notes ?? []) {
@@ -432,7 +433,8 @@ export function substitutionsFromNotes(
     out.push({
       requested,
       applied,
-      ecosystem: (detail.ecosystem as string | undefined) ?? resolved.ecosystem ?? '',
+      // The event's `ecosystem` dimension carries the surface key.
+      ecosystem: getSurfaceKeyFor(detail.baseModel as string | undefined) ?? resolved.surface ?? '',
       workflow: resolved.workflow ?? '',
     });
   }
