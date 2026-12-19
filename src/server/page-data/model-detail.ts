@@ -188,7 +188,6 @@ export async function resolveModelDetailPageData({
     // excludedTagIds/disablePoi/disableMinor all key the query — or the React
     // Query key won't line up and the client refetches. Fail-soft on any miss.
     // A taken-down model's images are withheld; its owner's carousel fetches them client-side.
-    // The full render and the `ssrModelShellHero` shell both call it.
     const prefetchCarouselImages = () =>
       ssg && model && modelVersionIdParsed && !isModelWithheld(model)
         ? (async () => {
@@ -228,10 +227,10 @@ export async function resolveModelDetailPageData({
                 ...filters,
               },
             });
-            // The whole block fails soft, not just the query: a throw in the filters step (its
-            // dynamic import, the addons lookup) would otherwise reject the caller's Promise.all
-            // and fail getServerSideProps.
-          })().catch(() => null)
+          })()
+            // Fail soft for the whole block (filters import, addons lookup), or a throw rejects the
+            // caller's Promise.all.
+            .catch(() => null)
         : null;
 
     if (model) {
@@ -275,10 +274,7 @@ export async function resolveModelDetailPageData({
       pageData ||
       resolveSsrPrefetchCohort({ ctx, session, features, route: MODEL_PAGE_ROUTE }) === 'skip'
     ) {
-      // `ssrModelShellHero`: the shell also renders the page above the fold with the carousel,
-      // whose first picture is the page's most common largest paint, so it also needs the
-      // carousel's image list — the same query, under the same key, the client would otherwise run
-      // after hydration. Never for the static shell's page data, which renders no HTML.
+      // Never for the static shell's page data, which renders no HTML.
       if (!pageData && features?.ssrModelShellHero) {
         await Promise.all([
           prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),

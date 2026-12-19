@@ -4,7 +4,8 @@
  * the real page under `_app`'s providers and the app's real tRPC client, rendered with
  * `renderToString` as the server does and hydrated with `hydrateRoot` as the client does. The
  * network is scripted (`installTrpcWire`); the only modules of this repo the tests stub are the
- * page module's server-only getServerSideProps graph, which a browser cannot load.
+ * page module's server-only getServerSideProps graph, which a browser cannot load. Those stubs
+ * (and the App Router stub) live here, once, for every file that imports this harness.
  *
  * The cache starts as the `skip` arm's getServerSideProps leaves it with `ssrModelShellHero` on —
  * `model.getById`, the hidden preferences and the carousel's image list, the last under the key
@@ -12,6 +13,7 @@
  * every query the server left to the client (the carousel's own, in the loader shell) is answered
  * over the wire once the client asks.
  */
+import { vi } from 'vitest';
 import { createElement } from 'react';
 import type { ReactElement } from 'react';
 import { renderToString } from 'react-dom/server';
@@ -37,6 +39,19 @@ import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvi
 import { queryClient, trpc } from '~/utils/trpc';
 import { DEFAULT_BROWSING_SETTINGS_ADDONS } from '~/shared/constants/browsing-settings-addons';
 import * as F from './model-page-fixture';
+
+// Hoisted above this module's imports, so they apply before the page module loads.
+// The page module's getServerSideProps graph (server-only; Next strips it from client builds).
+vi.mock('~/server/utils/server-side-helpers', () => ({
+  createServerSideProps: () => async () => ({ props: {} }),
+}));
+vi.mock('~/server/page-data/model-detail', () => ({ resolveModelDetailPageData: vi.fn() }));
+// The App Router's hooks have no router outside Next; the page's path and query are what they return.
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  usePathname: () => '/models/4201/lantern-glow-portrait-lora',
+  useSearchParams: () => new URLSearchParams('modelVersionId=9301'),
+}));
 
 /**
  * The carousel's pictures, each a different shape and URL: the first is landscape and the second is
@@ -121,20 +136,44 @@ function tree(props: PageProps): ReactElement {
  * counts here.
  */
 export const carouselImageRequests = (wire: ReturnType<typeof installTrpcWire>) =>
-  wire.callsTo('image.getInfinite').filter((call) => {
-    const input = call.input as Partial<typeof F.CAROUSEL_SERVER_INPUT> | undefined;
-    return (
-      input?.modelVersionId === F.CAROUSEL_SERVER_INPUT.modelVersionId &&
-      input?.limit === F.CAROUSEL_SERVER_INPUT.limit &&
-      Array.isArray(input?.prioritizedUserIds)
-    );
-  });
+  wire.callsTo('image.getInfinite').filter((call) => isCarouselInput(call.input));
+
+function isCarouselInput(value: unknown) {
+  const input = value as Partial<typeof F.CAROUSEL_SERVER_INPUT> | undefined;
+  return (
+    input?.modelVersionId === F.CAROUSEL_SERVER_INPUT.modelVersionId &&
+    input?.limit === F.CAROUSEL_SERVER_INPUT.limit &&
+    Array.isArray(input?.prioritizedUserIds)
+  );
+}
+
+/**
+ * The carousel's `image.getInfinite` entries in the query cache (the same match as
+ * `carouselImageRequests`, on each entry's input): their input, when their data was last written,
+ * whether a fetch is in flight, and how many components read them. A mounted component's query
+ * has its cache entry from its first render, so after mount this is final for the mount: a client
+ * key that differs from the seeded one is a second entry here whether or not its request has gone
+ * out yet.
+ */
+export const carouselQueries = () =>
+  queryClient
+    .getQueryCache()
+    .findAll({ queryKey: getQueryKey(trpc.image.getInfinite) })
+    .filter((q) => isCarouselInput((q.queryKey[1] as { input?: unknown } | undefined)?.input))
+    .map((q) => ({
+      input: (q.queryKey[1] as { input?: unknown }).input,
+      dataUpdatedAt: q.state.dataUpdatedAt,
+      fetchStatus: q.state.fetchStatus,
+      observers: q.getObserversCount(),
+    }));
 
 export type LoadedPage = {
   html: string;
   host: HTMLElement;
   hydrationErrors: string[];
   wire: ReturnType<typeof installTrpcWire>;
+  /** When the carousel's image list was seeded into the cache (`dataUpdatedAt`); unset if not seeded. */
+  carouselSeededAt?: number;
   unmount: () => void;
 };
 
@@ -167,11 +206,17 @@ export async function loadModelPage(
   // The carousel's image list, under the key built from the server's own prefetch input (pinned in
   // `model-page-skip-prefetch.test.ts`) and nothing else: only the full render and the hero shell
   // prefetch it; the loader shell leaves it to the client.
+  const carouselKey = getQueryKey(
+    trpc.image.getInfinite,
+    F.CAROUSEL_SERVER_INPUT as never,
+    'infinite'
+  );
   if (!props.deferredSsr || props.shellHero)
-    queryClient.setQueryData(
-      getQueryKey(trpc.image.getInfinite, F.CAROUSEL_SERVER_INPUT as never, 'infinite'),
-      { pages: [{ items: IMAGES, nextCursor: undefined }], pageParams: [null] }
-    );
+    queryClient.setQueryData(carouselKey, {
+      pages: [{ items: IMAGES, nextCursor: undefined }],
+      pageParams: [null],
+    });
+  const carouselSeededAt = queryClient.getQueryState(carouselKey)?.dataUpdatedAt;
 
   const host = document.createElement('div');
   const html = renderToString(tree(props));
@@ -193,6 +238,7 @@ export async function loadModelPage(
     host,
     hydrationErrors,
     wire,
+    carouselSeededAt,
     unmount: () => {
       root?.unmount();
       root = undefined;
