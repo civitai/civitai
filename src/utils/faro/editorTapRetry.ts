@@ -1,21 +1,12 @@
 import { faro } from '@grafana/faro-web-sdk';
 
 /**
- * Tap-retry signal for the /generate prompt editor's touch height hold (`generateEditorTouchHold`).
+ * Tap-retry signal for the /generate prompt editor's touch height hold (`generateEditorTouchHold`):
+ * counts a second tap on the same spot right after the tap that left the editor, which is what a
+ * tap the hold's release moved out from under the finger looks like. Runs in both arms; the off arm
+ * is the baseline.
  *
- * The hold changes the editor's height when it loses focus. If that change moved a control under
- * the user's finger between the tap and its click, the tap would do nothing and the user would tap
- * again. This counts that: after the editor loses focus on a touch device, a tap that lands within
- * `FIRST_TAP_MS` of the blur, followed within `RETRY_WINDOW_MS` by a second tap within
- * `RETRY_RADIUS_PX` of it, emits one `generate_editor_tap_retry` event.
- *
- * It runs in BOTH arms of the flag, so the off arm is the baseline: legitimate double taps (a
- * stepper tapped twice) count in both, and the A/B reads the DIFFERENCE between the arms, split on
- * the session attribute `session_attr_exp_generate_editor_touch_hold`. The event also carries
- * `held`, whether the editor was holding its height when it lost focus.
- *
- * WHERE TO WATCH IT: Faro `pushEvent` lands in Loki as `kind=event` with `event_name=` and
- * `event_data_*`:
+ * Read from the Faro RUM event lines, split by the experiment arm:
  *
  *   sum by (session_attr_exp_generate_editor_touch_hold) (
  *     count_over_time({source="faro-rum"} |= `kind=event` |= `generate_editor_tap_retry` [$__auto])

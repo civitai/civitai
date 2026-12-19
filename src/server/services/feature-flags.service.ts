@@ -719,10 +719,8 @@ const featureFlags = createFeatureFlags({
   // preferences that block filters by, so its first cards are in the HTML (`prefetchHomePageForSsr`).
   // Dark: Flipt is its only switch.
   homeFirstBlockSsr: { availability: [], fliptKey: 'home-first-block-ssr' },
-  // On a touch device the /generate prompt editor holds its height while focused and scrolls inside
-  // (`GenerationTextEditor`, FOCUSED_MIN_ROWS), so on-screen-keyboard input does not push the form
-  // down as a layout shift. Dark: Flipt is its only switch; off is the editor as before. Measured
-  // via RUM `exp_generate_editor_touch_hold` and the `generate_editor_tap_retry` event.
+  // The /generate prompt editor holds its height while focused on touch devices
+  // (GenerationTextEditor). Dark: Flipt is its only switch.
   generateEditorTouchHold: { availability: [], fliptKey: 'generate-editor-touch-hold' },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },

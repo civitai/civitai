@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openDialog } from '~/components/Dialog/openDialog';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsContext';
 import { watchTapRetry } from '~/utils/faro/editorTapRetry';
+import { COARSE_POINTER_QUERY } from '~/utils/phone-layout';
 import { editPromptAttentionRange } from '~/components/ImageGeneration/GenerationForm/generation.utils';
 import type { SnippetReference, SnippetsNodeValue } from '~/shared/generation/values';
 import { parsePromptSnippetReferences } from '~/utils/prompt-helpers';
@@ -126,31 +127,16 @@ const ROW_HEIGHT_PX = 22;
 const SHELL_VERTICAL_PADDING_PX = 16; // py-2 → 8 + 8
 
 /**
- * Behind `generateEditorTouchHold` (off: the editor grows with its text everywhere, as before).
- *
- * On a touch device the editor stops growing while it has focus: it takes at least this many rows
- * when focused and scrolls inside past them, then grows to fit its text again on blur.
- *
- * Why: text from an on-screen keyboard (typing, a suggestion, a clipboard paste from the keyboard)
- * reaches the page as an IME commit, not a key press. The browser does not count that as recent
- * input, so every row the editor gains moves the form below it and counts as a layout shift; a
- * prompt pasted from the keyboard's clipboard is one large shift. Focus and blur come from a tap or a
- * key press, and a shift right after one is not counted, so the height changes there instead.
- * Mouse and physical-keyboard input is recent input already, so other devices keep growing as text
- * arrives.
- *
- * The release on blur waits for the end of the gesture that moved focus away. A tap's mousedown
- * blurs the editor and its click follows in the same task, after the browser hit-tests again; a
- * release inside the mousedown would grow the editor first and move the tapped control from under
- * the finger, so the click would land elsewhere. With a mouse the click comes with the pointerup,
- * so the release waits for that. A tap's release lands right after its click, well inside the
- * 500 ms after the input; a mouse press held longer than that can see its release counted.
- *
- * Switching apps blurs the editor too (the document loses focus). The hold stays then, since focus
- * comes back to the editor on return.
+ * Behind `generateEditorTouchHold`. On touch devices the editor holds at least this many rows (up to
+ * `maxRows`) while focused and scrolls inside, because on-screen-keyboard (IME) commits are not recent input and
+ * growth would count as a layout shift. The height changes on focus and blur, where shifts are
+ * exempt. A blur's release waits for its gesture, or the tapped control moves; a blur with no input
+ * behind it (keyboard dismissed, programmatic) keeps the hold until the next click or key press. An
+ * app switch keeps the hold.
  */
 const FOCUSED_MIN_ROWS = 6;
-const COARSE_POINTER_QUERY = '(pointer: coarse)';
+/** A blur this soon after a key press or pointer input rides that input's exemption. */
+const BLUR_RIDES_INPUT_MS = 100;
 
 /**
  * Outer entry point. Bifurcates on whether the editor's subgraph opted into
@@ -605,12 +591,16 @@ function EditorBody({
   // See FOCUSED_MIN_ROWS. null: not held, the editor fits its text.
   const [heldHeight, setHeldHeight] = useState<number | null>(null);
   const touchHold = !!useOptionalFeatureFlags()?.generateEditorTouchHold;
-  // While held: whether a pointer is pressed, and the pending release (a timer or a pointerup wait).
+  // While held: whether a pointer is pressed, when the last input was, and the pending release (a
+  // timer, a pointerup wait, or a wait for the next click or key press).
   const pressingRef = useRef(false);
+  const lastInputAtRef = useRef(-Infinity);
   const releaseOnPointerUpRef = useRef(false);
+  const releaseOnNextInputRef = useRef(false);
   const releaseTimerRef = useRef<number | null>(null);
   const cancelRelease = useCallback(() => {
     releaseOnPointerUpRef.current = false;
+    releaseOnNextInputRef.current = false;
     if (releaseTimerRef.current !== null) window.clearTimeout(releaseTimerRef.current);
     releaseTimerRef.current = null;
   }, []);
@@ -629,20 +619,42 @@ function EditorBody({
     };
     const up = () => {
       pressingRef.current = false;
+      lastInputAtRef.current = performance.now();
       if (releaseOnPointerUpRef.current) releaseSoon();
+    };
+    const mouseDown = () => {
+      lastInputAtRef.current = performance.now();
+    };
+    // Released here, in capture, the growth lays out with the input's own effects; a click's target
+    // is already hit-tested, so the growth cannot move it from under the finger.
+    const releaseIfWaiting = () => {
+      if (!releaseOnNextInputRef.current) return;
+      cancelRelease();
+      setHeldHeight(null);
+    };
+    const keyDown = (e: KeyboardEvent) => {
+      // An IME's keydowns are not recent input to the browser.
+      if (e.isComposing || e.key === 'Process' || e.key === 'Unidentified') return;
+      lastInputAtRef.current = performance.now();
+      releaseIfWaiting();
     };
     window.addEventListener('pointerdown', down, true);
     window.addEventListener('pointerup', up, true);
     window.addEventListener('pointercancel', up, true);
+    window.addEventListener('mousedown', mouseDown, true);
+    window.addEventListener('keydown', keyDown, true);
+    window.addEventListener('click', releaseIfWaiting, true);
     return () => {
       window.removeEventListener('pointerdown', down, true);
       window.removeEventListener('pointerup', up, true);
       window.removeEventListener('pointercancel', up, true);
+      window.removeEventListener('mousedown', mouseDown, true);
+      window.removeEventListener('keydown', keyDown, true);
+      window.removeEventListener('click', releaseIfWaiting, true);
       pressingRef.current = false;
     };
-  }, [isHeld, releaseSoon]);
+  }, [isHeld, releaseSoon, cancelRelease]);
   useEffect(() => cancelRelease, [cancelRelease]);
-  // A flag turned off while held lets go.
   useEffect(() => {
     if (!touchHold) {
       cancelRelease();
@@ -677,7 +689,6 @@ function EditorBody({
         onFocus={(e) => {
           rest.onFocus?.(e);
           if (!touchHold) return;
-          // Focus came back before the release ran: keep holding.
           cancelRelease();
           if (heldHeight !== null) return;
           if (!window.matchMedia?.(COARSE_POINTER_QUERY).matches) return;
@@ -686,15 +697,17 @@ function EditorBody({
           setHeldHeight(maxHeight !== undefined ? Math.min(height, maxHeight) : height);
         }}
         onBlur={(e) => {
-          // Focus moving within the shell is not leaving it.
           if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
           // Both arms, touch only: the A/B's tap-retry baseline (see editorTapRetry).
           if (window.matchMedia?.(COARSE_POINTER_QUERY).matches) watchTapRetry(heldHeight !== null);
           if (heldHeight === null) return;
           // Switching apps: keep the hold, focus returns to the editor.
           if (!document.hasFocus()) return;
+          cancelRelease();
           if (pressingRef.current) releaseOnPointerUpRef.current = true;
-          else releaseSoon();
+          else if (performance.now() - lastInputAtRef.current < BLUR_RIDES_INPUT_MS) releaseSoon();
+          // No input behind this blur (the keyboard's own hide button, a programmatic blur).
+          else releaseOnNextInputRef.current = true;
         }}
         onMouseDown={(e) => {
           // Clicks in the shell's vertical padding / empty space below the text focus the
