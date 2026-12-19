@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { createTapRetryDetector, EDITOR_TAP_RETRY_EVENT } from '~/utils/faro/editorTapRetry';
+// @vitest-environment jsdom
+// jsdom for `watchTapRetry`: it listens for clicks on the window.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createTapRetryDetector,
+  EDITOR_TAP_RETRY_EVENT,
+  FIRST_TAP_MS,
+  RETRY_WINDOW_MS,
+  watchTapRetry,
+} from '~/utils/faro/editorTapRetry';
 
 // The blur is at t=1000 in every case, so a tap's `t` never equals a window constant by accident.
 const BLUR = 1000;
@@ -38,5 +46,59 @@ describe('createTapRetryDetector', () => {
 
   it('names the event the RUM query reads', () => {
     expect(EDITOR_TAP_RETRY_EVENT).toBe('generate_editor_tap_retry');
+  });
+});
+
+describe('watchTapRetry', () => {
+  // Fake timers only: `performance.now()` stays real, so every tap below is within the detector's
+  // windows, and only the stop timer can end the watch.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const tap = (x: number, y: number) =>
+    window.dispatchEvent(new MouseEvent('click', { clientX: x, clientY: y, bubbles: true }));
+
+  it.each([
+    [true, 'true'],
+    [false, 'false'],
+  ])('sends one event for a retry, held %s', (held, expected) => {
+    const pushEvent = vi.fn();
+    watchTapRetry(held, { pushEvent });
+    tap(100, 400);
+    tap(110, 390);
+    tap(110, 390);
+    expect(pushEvent.mock.calls).toEqual([
+      ['generate_editor_tap_retry', { held: expected, sampleRate: '1' }],
+    ]);
+  });
+
+  it('sends nothing for a second tap elsewhere', () => {
+    const pushEvent = vi.fn();
+    watchTapRetry(true, { pushEvent });
+    tap(100, 400);
+    tap(300, 700);
+    expect(pushEvent).not.toHaveBeenCalled();
+  });
+
+  it('stops listening once the window closes', () => {
+    const pushEvent = vi.fn();
+    watchTapRetry(true, { pushEvent });
+    vi.advanceTimersByTime(FIRST_TAP_MS + RETRY_WINDOW_MS + 1);
+    tap(100, 400);
+    tap(100, 400);
+    expect(pushEvent).not.toHaveBeenCalled();
+  });
+
+  it('stops listening when stopped', () => {
+    const pushEvent = vi.fn();
+    const stop = watchTapRetry(false, { pushEvent });
+    stop();
+    tap(100, 400);
+    tap(100, 400);
+    expect(pushEvent).not.toHaveBeenCalled();
   });
 });
