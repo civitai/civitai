@@ -113,7 +113,8 @@ const ok = vi.fn(async (_req: NextApiRequest, res: NextApiResponse) => {
 const healthRoute = ProbeEndpoint(ok) as unknown as Handler;
 const webhookRoute = WebhookEndpoint(ok) as unknown as Handler;
 const scopedRoute = WebhookEndpoint(ok, { scopes: ['user-lookup'] }) as unknown as Handler;
-const jobRoute = JobEndpoint(ok) as unknown as Handler;
+// JobEndpoint reads JOB_TOKEN when it wraps the handler, so the route is built after the fixture env.
+const jobRoute: Handler = (req, res) => (JobEndpoint(ok) as unknown as Handler)(req, res);
 
 const NOW = Date.UTC(2026, 0, 7, 9, 0, 0);
 
