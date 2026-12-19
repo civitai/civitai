@@ -9,7 +9,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { IconEye, IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { CSSProperties } from 'react';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openDialog } from '~/components/Dialog/openDialog';
 import { editPromptAttentionRange } from '~/components/ImageGeneration/GenerationForm/generation.utils';
 import type { SnippetReference, SnippetsNodeValue } from '~/shared/generation/values';
@@ -122,6 +122,21 @@ export type GenerationTextEditorProps = {
 // editor still auto-sizes naturally between those bounds.
 const ROW_HEIGHT_PX = 22;
 const SHELL_VERTICAL_PADDING_PX = 16; // py-2 → 8 + 8
+
+/**
+ * On a touch device the editor stops growing while it has focus: it takes at least this many rows
+ * when focused and scrolls inside past them, then grows to fit its text again on blur.
+ *
+ * Why: text from an on-screen keyboard (typing, a suggestion, a clipboard paste from the keyboard)
+ * reaches the page as an IME commit, not a key press. The browser does not count that as recent
+ * input, so every row the editor gains moves the form below it and counts as a layout shift; a
+ * prompt pasted from the keyboard's clipboard is one large shift. Focus and blur come from a tap or a
+ * key press, and a shift right after one is not counted, so the height changes there instead.
+ * Mouse and physical-keyboard input is recent input already, so other devices keep growing as text
+ * arrives.
+ */
+const FOCUSED_MIN_ROWS = 6;
+const COARSE_POINTER_QUERY = '(pointer: coarse)';
 
 /**
  * Outer entry point. Bifurcates on whether the editor's subgraph opted into
@@ -571,12 +586,15 @@ function EditorBody({
   // Sizing math: minRows establishes the empty-state height; maxRows caps
   // growth and switches the shell to scroll past that bound. Without
   // maxRows the editor grows freely with content.
+  const maxHeight =
+    typeof maxRows === 'number' ? maxRows * ROW_HEIGHT_PX + SHELL_VERTICAL_PADDING_PX : undefined;
+  // See FOCUSED_MIN_ROWS. null: not held, the editor fits its text.
+  const [heldHeight, setHeldHeight] = useState<number | null>(null);
   const shellStyle: CSSProperties = {
     minHeight: minRows * ROW_HEIGHT_PX + SHELL_VERTICAL_PADDING_PX,
-    ...(typeof maxRows === 'number'
-      ? { maxHeight: maxRows * ROW_HEIGHT_PX + SHELL_VERTICAL_PADDING_PX, overflowY: 'auto' }
-      : null),
+    ...(maxHeight !== undefined ? { maxHeight, overflowY: 'auto' } : null),
     ...rest.style,
+    ...(heldHeight !== null ? { height: heldHeight, overflowY: 'auto' } : null),
   };
 
   return (
@@ -597,6 +615,19 @@ function EditorBody({
           className
         )}
         style={shellStyle}
+        onFocus={(e) => {
+          rest.onFocus?.(e);
+          if (heldHeight !== null) return;
+          if (!window.matchMedia?.(COARSE_POINTER_QUERY).matches) return;
+          const focusedMin = FOCUSED_MIN_ROWS * ROW_HEIGHT_PX + SHELL_VERTICAL_PADDING_PX;
+          const height = Math.max(e.currentTarget.getBoundingClientRect().height, focusedMin);
+          setHeldHeight(maxHeight !== undefined ? Math.min(height, maxHeight) : height);
+        }}
+        onBlur={(e) => {
+          // Focus moving within the shell is not leaving it.
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          setHeldHeight(null);
+        }}
         onMouseDown={(e) => {
           // Clicks in the shell's vertical padding / empty space below the text focus the
           // editor (matching <textarea> feel); clicks inside ProseMirror keep its own caret placement.
