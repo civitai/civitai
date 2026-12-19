@@ -19,12 +19,14 @@ import {
 import { familyScope, makeTextBlock, modelIdOf, textBlock, type FamilyExt } from '../shared';
 
 /**
- * Kling (V1.6 / V2 / V2.5 Turbo on the legacy engine, V3 on kling-v3, V4 on
- * kling-v4). ref2vid exists only on V3 and V4, so that workflow forces any
- * other model to V3 — the workflow wins over the model-driven fallback.
- * vid2vid:edit is V4-only. Multi-shot prompts, elements and voices are not
- * built for V3 or V4. Legacy carries the negative prompt; V3 and V4 do not.
- * V4 always generates audio, so it has no audio toggle.
+ * Kling (V1.6 / V2 / V2.5 Turbo on the legacy engine; V3, V4 and V4.5 Preview
+ * each on their own engine). ref2vid exists only on V3 and V4, so that workflow
+ * forces any other model to V3 — the workflow wins over the model-driven
+ * fallback. vid2vid:edit is V4-only. Multi-shot prompts, elements and voices are
+ * not built for V3 or V4; V4.5 Preview's engine has none. Only legacy carries the
+ * negative prompt. V4
+ * always generates audio, so it has no audio toggle. V4.5 Preview's 480p output
+ * is a draft; the draft-to-1080p upgrade is not built.
  */
 
 const klingVersionOptions = [
@@ -33,6 +35,7 @@ const klingVersionOptions = [
   { label: 'V2.5 Turbo', value: klingVersionIds.v2_5_turbo },
   { label: 'V3', value: klingVersionIds.v3 },
   { label: 'V4', value: klingVersionIds.v4 },
+  { label: 'V4.5 Preview', value: klingVersionIds.v4_5_preview },
 ];
 
 const klingAspectRatios = [
@@ -54,7 +57,7 @@ const klingDurations = [
 const KLING_MODE_INFO =
   'Standard mode is faster to generate and more cost-effective. Professional takes longer to generate and has higher quality output.';
 
-export type KlingVersion = 'legacy' | 'v3' | 'v4';
+export type KlingVersion = 'legacy' | 'v3' | 'v4' | 'v4_5';
 
 export type KlingV3Operation = 'text-to-video' | 'image-to-video' | 'reference-to-video';
 
@@ -200,15 +203,60 @@ const v4 = defineGraph<KlingExt>()
   )
   .use(makeTextBlock({ negativePrompt: false, promptAlwaysRequired: true }));
 
+const klingV45Resolutions = [
+  { label: '480p (draft)', value: '480p' },
+  { label: '1080p', value: '1080p' },
+] as const;
+
+const klingV45AspectRatios = getAspectRatioOptions('1080p', [
+  '21:9',
+  '16:9',
+  '4:3',
+  '1:1',
+  '3:4',
+  '9:16',
+]);
+
+const V45_DURATION = refusingRangeDef({ min: 3, max: 45, default: 5 });
+
+const v4_5 = defineGraph<KlingExt>()
+  .computed('operation', ({ _ext }) =>
+    _ext.workflow.startsWith('img2vid') ? ('imageToVideo' as const) : ('textToVideo' as const)
+  )
+  .field(
+    'images',
+    workflowScoped(({ _ext }) =>
+      _ext.workflow.startsWith('img2vid')
+        ? imagesDef({
+            slots: [{ label: 'Start Image', required: true }, { label: 'End Image' }],
+            warnOnMissingAiMetadata: true,
+          })
+        : null
+    )
+  )
+  // scoped: V4's resolution options lack 480p, so a 480p pick must not ride onto V4
+  .field('resolution', {
+    ...enumDef({ options: klingV45Resolutions, default: '1080p' }),
+    scope: 'v4_5',
+  })
+  .field('duration', { ...V45_DURATION, scope: 'v4_5' })
+  .field('aspectRatio', ({ _ext }) =>
+    _ext.workflow === 'txt2vid'
+      ? aspectRatioDef({ options: klingV45AspectRatios, default: '16:9' })
+      : null
+  )
+  .use(makeTextBlock({ negativePrompt: false, promptAlwaysRequired: true }));
+
 const versionOf = (ext: KlingExt): KlingVersion => {
   const id = modelIdOf(ext.model);
+  if (id === klingVersionIds.v4_5_preview) return 'v4_5';
   if (id === klingVersionIds.v4) return 'v4';
   if (id === klingVersionIds.v3) return 'v3';
   return 'legacy';
 };
 
 /** Tagged: the picked key is stamped into state as `klingVersion`. */
-const versions = branch('klingVersion', versionOf, { legacy, v3, v4 });
+const versions = branch('klingVersion', versionOf, { legacy, v3, v4, v4_5 });
 
 export const kling = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) => {
