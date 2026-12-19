@@ -31,13 +31,17 @@ const mocks = vi.hoisted(() => {
   return { images: [image(7), image(3), image(5)] };
 });
 
-vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', () => ({
+// Spread the originals: the real ImagePreview → EdgeMedia chain imports other exports of these.
+vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   BrowsingLevelProvider: ({ children }: any) => <>{children}</>,
 }));
-vi.mock('~/providers/BrowsingSettingsAddonsProvider', () => ({
+vi.mock('~/providers/BrowsingSettingsAddonsProvider', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   BrowsingSettingsAddonsProvider: ({ children }: any) => <>{children}</>,
 }));
-vi.mock('~/components/HiddenPreferences/HiddenPreferencesProvider', () => ({
+vi.mock('~/components/HiddenPreferences/HiddenPreferencesProvider', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   HiddenPreferencesProvider: ({ children }: any) => <>{children}</>,
 }));
 // eslint-disable-next-line local-rules/no-wholesale-module-mock -- ModelCarousel imports one hook
@@ -54,7 +58,10 @@ vi.mock('~/components/ContainerProvider/useContainerSmallerThan', () => ({
 vi.mock('~/components/Tours/ToursProvider', () => ({
   useTourContext: () => ({ running: false, helpers: undefined }),
 }));
-vi.mock('~/providers/FeatureFlagsProvider', () => ({ useFeatureFlags: () => ({}) }));
+vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useFeatureFlags: () => ({}),
+}));
 vi.mock('~/components/ImageGuard/ImageGuard2', () => {
   const ImageGuard2 = ({ children }: any) => <>{children(true)}</>;
   ImageGuard2.BlurToggle = function BlurToggle() {
@@ -62,7 +69,8 @@ vi.mock('~/components/ImageGuard/ImageGuard2', () => {
   };
   return { ImageGuard2 };
 });
-vi.mock('~/components/RetractedMedia/retracted-media', () => ({
+vi.mock('~/components/RetractedMedia/retracted-media', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   useRetractedMedia: () => ({ src: undefined, onCdnError: undefined, mediaRef: undefined }),
 }));
 vi.mock('~/components/Reaction/Reactions', () => ({ Reactions: () => null }));
