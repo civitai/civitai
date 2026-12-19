@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import type { LoadedPage } from './model-page-shell-hero.harness';
+import * as F from './model-page-fixture';
 import {
   HERO_URL,
   carouselImageRequests,
+  carouselQueries,
   loadModelPage,
   parse,
   pictures,
@@ -13,7 +15,8 @@ import {
  * `/models/[id]`'s `ssrModelShellHero` shell (`ssrSignedInSkipPrefetch`'s `skip` arm with the flag
  * on), from server HTML through hydration to the mounted page, with the real page under the app's
  * real providers and tRPC client (`model-page-shell-hero.harness.tsx`; only the network is
- * scripted, and only the page module's server-only getServerSideProps graph is stubbed).
+ * scripted, and only the page module's server-only getServerSideProps graph is stubbed, in the
+ * harness).
  *
  * - With `shellHero`: the server HTML has the first carousel picture (the page's most common
  *   largest paint) and no loader, and that `<img>` is byte for byte the one the full server render
@@ -24,18 +27,6 @@ import {
  * Where the picture's box is, and that it does not move, is measured under the real cascade in
  * `model-page-shell-hero.layoutShift.geometry.test.tsx`.
  */
-
-// The page module's getServerSideProps graph (server-only; Next strips it from client builds).
-vi.mock('~/server/utils/server-side-helpers', () => ({
-  createServerSideProps: () => async () => ({ props: {} }),
-}));
-vi.mock('~/server/page-data/model-detail', () => ({ resolveModelDetailPageData: vi.fn() }));
-// The App Router's hooks have no router outside Next; the page's path and query are what they return.
-vi.mock('next/navigation', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  usePathname: () => '/models/4201/lantern-glow-portrait-lora',
-  useSearchParams: () => new URLSearchParams('modelVersionId=9301'),
-}));
 
 /** PageLoader's root: the loader the page renders in place of its content. */
 const PAGE_LOADER = '.absolute.inset-0.flex.items-center.justify-center.gap-4';
@@ -95,12 +86,27 @@ describe('model page — ssrModelShellHero shell', () => {
 
   test("the client never asks for the carousel's images: the server's prefetch is under its key", async () => {
     const loadedPage = await load({ deferredSsr: true, shellHero: true, initialMobile: false });
-    // Settled: the queries the shell left to the client have gone out and been answered.
-    await expect.poll(() => loadedPage.wire.callsTo('user.getCreator').length).toBeGreaterThan(0);
-    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 10));
 
-    // The page makes no other `image.getInfinite` request on mount, so this is exact. The matcher's
-    // positive control is the loader-shell case below, where the client does ask for the carousel.
+    // The cache, not a quiet window: the page has mounted, so the carousel's query has its entry.
+    // It reads the seeded entry, and only that one: a client key that differed from the server's
+    // in any filter would be a second entry here, whether or not its request had gone out yet;
+    // a refetch of the seeded one would be in flight or have rewritten its data.
+    expect(loadedPage.carouselSeededAt).toBeGreaterThan(0);
+    expect(carouselQueries()).toEqual([
+      {
+        input: F.CAROUSEL_SERVER_INPUT,
+        dataUpdatedAt: loadedPage.carouselSeededAt,
+        fetchStatus: 'idle',
+        observers: expect.any(Number),
+      },
+    ]);
+    expect(
+      carouselQueries()[0].observers,
+      'nothing on the page reads the seeded entry'
+    ).toBeGreaterThan(0);
+
+    // And none went out over the wire. The matcher's positive control is the loader-shell case
+    // below, where the client does ask for the carousel.
     expect(loadedPage.wire.callsTo('image.getInfinite')).toEqual([]);
     expect(carouselImageRequests(loadedPage.wire)).toEqual([]);
   });

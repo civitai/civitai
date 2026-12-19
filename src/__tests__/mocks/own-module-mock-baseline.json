@@ -3255,8 +3255,6 @@
   "src/tests/pages/images/image-page-skip-prefetch.test.ts": 2,
   "src/tests/pages/models/model-page-defer-below-fold.test.ts": 8,
   "src/tests/pages/models/model-page-defer-prefetch.test.ts": 3,
-  "src/tests/pages/models/model-page-shell-hero.browser.test.tsx": 2,
-  "src/tests/pages/models/model-page-shell-hero.layoutShift.geometry.test.tsx": 2,
   "src/tests/pages/models/model-page-skip-prefetch.blocked-creator.test.ts": 10,
   "src/tests/pages/models/model-page-skip-prefetch.hydration.test.ts": 9,
   "src/tests/pages/models/model-page-skip-prefetch.test.ts": 4,

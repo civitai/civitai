@@ -810,10 +810,8 @@ export function ModelDetailsV2({
   // gate and `<head>` with a loader in place of the content. The hydrating render must
   // match it, so it waits for the client mount too; the content then renders as it does after a
   // client-side navigation, with the queries the server skipped loading in place.
-  // `shellHero` (`ssrModelShellHero`): getServerSideProps also prefetched the carousel's image
-  // list, so the shell is the page above the fold instead — the same tree as the full page, with
-  // `ModelVersionDetails` reduced to the carousel (`shell`) — and its first picture, usually the
-  // page's largest paint, is in the server HTML where the full page puts it.
+  // shellHero: the carousel's image list is prefetched, so the shell renders it instead of a
+  // loader.
   if (deferredShell && !shellHero) {
     return (
       <Gated {...gatedProps}>
