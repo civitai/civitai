@@ -12,7 +12,12 @@
   import type { RequestOwner } from '$lib/server/generation-request';
   import type { WorkflowCharge } from '$lib/server/user-workflows.service';
   import RefundChoiceFields from '$lib/components/RefundChoiceFields.svelte';
-  import { formatRefundAmounts, refundAmounts, type RefundChoice } from '$lib/refund-amounts';
+  import {
+    customRefundAmountError,
+    formatRefundAmounts,
+    refundAmounts,
+    type RefundChoice,
+  } from '$lib/refund-amounts';
   import { REFUND_REASON_MAX, WORKFLOW_REFUND, type RefundState } from '$lib/workflow-refund';
 
   let {
@@ -53,7 +58,7 @@
   const amounts = (byAccount: { accountType: string; amount: number }[]) =>
     byAccount.map((a) => `${num(a.amount)} ${a.accountType}`).join(', ');
 
-  // All of what is left (the default), or a set amount split across the accounts by their charges.
+  // All of what is left (the default), or a set amount split across the accounts by what is left in each.
   let refundChoice = $state<RefundChoice>('whole');
   // One per submit: a resubmit after a lost answer reuses it, so the server pays it once.
   let refundKey = $state(crypto.randomUUID());
@@ -69,13 +74,7 @@
       : {}
   );
   const amountProblem = $derived(
-    refundChoice !== 'custom'
-      ? null
-      : !refundAmount || !Number.isInteger(refundAmount) || refundAmount <= 0
-        ? 'Enter a whole number of Buzz.'
-        : refundAmount > leftTotal
-          ? `Only ${num(leftTotal)} Buzz is left to refund.`
-          : null
+    refundChoice === 'custom' ? customRefundAmountError(refundAmount, leftTotal) : null
   );
 
   let done = $state<string | null>(null);

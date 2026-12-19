@@ -50,7 +50,7 @@ const unixSeconds = (v: unknown): string | null => {
 
 /**
  * Whether a blob's record, read now, can clear the output of a child-safety review: a record was read,
- * with metadata, and it carries the rating the workflow shows (an unrated output has none on either).
+ * with metadata, and it carries a rating whenever the workflow shows one (an unrated output has none).
  * A record missing what the workflow knows may be missing its review or block too, so a child-safety
  * check refuses rather than read the silence as clear.
  */

@@ -1387,9 +1387,26 @@ describe("refunding a request's Buzz", () => {
 
   it('logs only what landed when one account fails, and says which failed', async () => {
     WORKFLOW_REFUND.ready = true;
+    const KEY = crypto.randomUUID();
     refuse.set('yellow', 500);
-    expect(await refund()).toMatchObject({ status: 502, data: { refunded: { blue: 300 } } });
+    expect(await refund(undefined, undefined, undefined, undefined, KEY)).toMatchObject({
+      status: 502,
+      data: { refunded: { blue: 300 } },
+    });
     expect(await logged()).toMatchObject([{ details: { refunded: { blue: 300 } } }]);
+    // The decision paid one of its two parts: not finished until the retry sends the other.
+    const decision = async () => {
+      const res = await getGenerationRequest(ID, asService);
+      if (res.kind !== 'found' || res.refund.kind !== 'ready') throw new Error(res.kind);
+      return res.refund.byDecision[`submission:${KEY}`];
+    };
+    expect(await decision()).toEqual({ refunded: 300, finished: false });
+    refuse.clear();
+    expect(await refund(undefined, undefined, undefined, undefined, KEY)).toMatchObject({
+      done: 'refund',
+      refunded: { yellow: 50 },
+    });
+    expect(await decision()).toEqual({ refunded: 350, finished: true });
   });
 
   it('sends a moderator with no orchestrator sign-in to sign in', async () => {
@@ -1411,7 +1428,7 @@ describe("refunding a request's Buzz", () => {
         { accountType: 'blue', charged: 300, refunded: 300, refundedAt: '2026-12-14T09:00:00Z' },
         { accountType: 'yellow', charged: 50, refunded: 0, refundedAt: null },
       ],
-      refundedByKey: {},
+      byDecision: {},
     });
     // The orchestrator's own refund (a failed step) counts as refunded, with nothing on the ledger.
     ledger.clear();
@@ -1431,7 +1448,7 @@ describe("refunding a request's Buzz", () => {
       refunded: true,
       blocked: null,
       accounts: [{ accountType: 'blue', charged: 300, refunded: 300, refundedAt: null }],
-      refundedByKey: {},
+      byDecision: {},
     });
     expect(res.history.request).toMatchObject([
       { moderator: 'mod-r', refunded: { blue: 300 }, reason: 'never delivered' },

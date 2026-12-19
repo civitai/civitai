@@ -15,7 +15,7 @@ import { withheldByRating } from '@civitai/shared/orchestrator-rating-block';
 import { orchestratorExpiresAt } from '@civitai/shared/orchestrator-retention';
 import { resolutionReasonLabel } from '@civitai/shared/resolution-reasons';
 import { BLOB_ACTIONS, isRerateLevel } from '$lib/blob-actions';
-import type { RefundChoice } from '$lib/refund-amounts';
+import { customRefundAmountError, type RefundChoice } from '$lib/refund-amounts';
 import { WORKFLOW_REFUND } from '$lib/workflow-refund';
 import { GENERATION_DISPUTE_PAGE_SIZE } from '$lib/generation-dispute';
 import { logToAxiom } from './axiom';
@@ -355,8 +355,8 @@ type DisputeEvent =
   | 'noticeFailed';
 
 /**
- * Overturn: re-rate each disputed output to the level the moderator picked, refund the whole request,
- * close it, and tell the user. The row is claimed first (Pending → Resolving, the moderator recorded),
+ * Overturn: re-rate each disputed output to the level the moderator picked, refund what the moderator
+ * chose (the whole request by default), close it, and tell the user. The row is claimed first (Pending → Resolving, the moderator recorded),
  * so a concurrent Uphold cannot win it; every step up to the close is retry-safe, so a failure there is
  * resumed by running it again. The notice comes after the close and is best-effort: a failed one is
  * logged and reported to the moderator, and the user sees the ruling in the generator.
@@ -470,11 +470,9 @@ async function runOverturn(input: {
   const refundChoice = input.refund?.choice ?? 'whole';
   if (refundChoice === 'none' && !input.refund?.noRefundReason?.trim())
     return refuse(400, 'Say why this overturn refunds nothing.');
-  if (
-    refundChoice === 'custom' &&
-    !(Number.isInteger(input.refund?.amount) && input.refund!.amount! > 0)
-  )
-    return refuse(400, 'Enter a whole number of Buzz to refund.');
+  const amountError =
+    refundChoice === 'custom' ? customRefundAmountError(input.refund?.amount) : null;
+  if (amountError) return refuse(400, amountError);
   if (!BLOB_ACTIONS.rerate.ready || !WORKFLOW_REFUND.ready)
     return refuse(409, 'Overturns are off until re-rating and refunds are turned on.');
   const dispute = await getGenerationDispute(input.disputeId);
@@ -855,11 +853,6 @@ export async function upholdGenerationDispute(input: {
 }
 
 /**
- * Put a claimed overturn back to Pending (it then shows what the attempt already did): its claimer at
- * any time, anyone else once the claim is older than an overturn can run, so a running one is never
- * pulled from under it.
- */
-/**
  * Keep what a moderator has entered for an overturn, without starting it: the reason, the message, the
  * internal note and each output's level. On an open dispute only, and not on one another moderator
  * is overturning now. Nothing reaches the user until a ruling is final.
@@ -906,6 +899,11 @@ export async function saveOverturnDraft(input: {
   return { ok: true, status: 'draft' };
 }
 
+/**
+ * Put a claimed overturn back to Pending (what the attempt did stays in the dispute's history): its
+ * claimer at any time, anyone else once the claim is older than an overturn can run, so a running one
+ * is never pulled from under it.
+ */
 export async function releaseGenerationDispute(
   disputeId: number,
   moderatorId: number

@@ -3,6 +3,32 @@ import type { RefundAccount } from '$lib/workflow-refund';
 /** How much of a request's charge a refund gives back: the moderator's choice. */
 export type RefundChoice = 'whole' | 'share' | 'custom' | 'none';
 
+/**
+ * Why a set refund amount cannot be sent: it must be a whole number of Buzz above zero and, when what
+ * is left is known, no more than that.
+ */
+export function customRefundAmountError(amount: number | null | undefined, left?: number) {
+  if (!amount || !Number.isInteger(amount) || amount <= 0)
+    return 'Enter a whole number of Buzz to refund.';
+  if (left !== undefined && amount > left)
+    return `Only ${left.toLocaleString('en-US')} Buzz is left to refund.`;
+  return null;
+}
+
+/** Why the chosen refund cannot be sent yet: a set amount must be a whole number up to what is left;
+ *  no refund needs its reason. */
+export function refundChoiceBlocker(o: {
+  choice: RefundChoice;
+  amount: number | null;
+  left: number;
+  noRefundReason: string;
+}): string | null {
+  if (o.choice === 'custom') return customRefundAmountError(o.amount, o.left);
+  if (o.choice === 'none' && !o.noRefundReason.trim())
+    return 'Say why this overturn refunds nothing.';
+  return null;
+}
+
 /** Per account, what is left to give back. */
 export const refundLeft = (accounts: readonly RefundAccount[]): Record<string, number> =>
   Object.fromEntries(

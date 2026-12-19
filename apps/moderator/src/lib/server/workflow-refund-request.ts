@@ -1,4 +1,5 @@
 import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
+import { customRefundAmountError } from '$lib/refund-amounts';
 import { REFUND_REASON_MAX, WORKFLOW_REFUND } from '$lib/workflow-refund';
 import { asModerator, orchestratorSignInFailure, signInPath } from './moderator-orchestrator';
 import { getUserWorkflowWithLegs } from './user-workflows.service';
@@ -24,8 +25,8 @@ export async function refundAction(event: Event) {
   let custom: number | null = null;
   if (form.get('refundChoice') === 'custom') {
     const amount = Number(String(form.get('refundAmount') ?? '').trim());
-    if (!Number.isInteger(amount) || amount <= 0)
-      return fail(400, { error: 'Enter a whole number of Buzz to refund.', scope: 'refund' });
+    const amountError = customRefundAmountError(amount);
+    if (amountError) return fail(400, { error: amountError, scope: 'refund' });
     custom = amount;
   }
   if (reason.length > REFUND_REASON_MAX)

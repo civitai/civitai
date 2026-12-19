@@ -5,7 +5,7 @@ import {
   type BuzzAccountType,
   type RefundOnceDeps,
 } from '@civitai/buzz';
-import { refundAmounts } from '$lib/refund-amounts';
+import { customRefundAmountError, refundAmounts } from '$lib/refund-amounts';
 import type { RefundAccount, RefundState } from '$lib/workflow-refund';
 import { getBuzz } from './buzz';
 import { logToAxiom } from './axiom';
@@ -21,8 +21,8 @@ import type { ChargeLeg } from './user-workflows.service';
  * What is left per account is the charge less the orchestrator's own credits (a failed or canceled
  * step), any whole-leg reversal made before credits (`refund-<transactionId>`), and every credit
  * already filed. A refund never sends more than that. Two refunds at once pick the same `n`; the
- * ledger keeps one row per external id, so the second is refused and changes nothing: the sum of all
- * refunds on a request never passes its charge.
+ * Buzz service keeps one row per external id, so the second is refused and changes nothing: the sum
+ * of all refunds on a request never passes its charge.
  *
  * Mirrors the main app's App Blocks refund (`app-workflow-refund.service.ts`) in what it will not
  * refund: a leg with no ledger id (a fund-paid one records `fund-<id>`), or an account the orchestrator
@@ -160,16 +160,47 @@ export async function getRefundState(
       accounts: p.accounts,
       refunded: !p.blocked && p.accounts.every((a) => a.refunded >= a.charged),
       blocked: p.blocked,
-      refundedByKey: p.credits.reduce<Record<string, number>>((byKey, c) => {
-        const key = c.details.idempotencyKey;
-        if (typeof key === 'string') byKey[key] = (byKey[key] ?? 0) + c.amount;
-        return byKey;
-      }, {}),
+      byDecision: Object.fromEntries(
+        [...new Set(p.credits.map((c) => c.details.idempotencyKey))]
+          .filter((key): key is string => typeof key === 'string')
+          .map((key) => {
+            const credit = p.credits.find((c) => c.details.idempotencyKey === key);
+            const request = (credit?.details.refundRequest as RefundRequest | undefined) ?? {
+              kind: 'whole',
+            };
+            const { paid, owed } = decisionParts(p, key, request);
+            const refunded = Object.values(paid).reduce((t, n) => t + n, 0);
+            return [key, { refunded, finished: !Object.keys(owed).length }];
+          })
+      ),
     };
   } catch (e) {
     console.error('[workflow-refund] ledger read failed', e);
     return { kind: 'unknown', error: 'The Buzz ledger could not be asked whether it is refunded.' };
   }
+}
+
+/**
+ * What one decision (an idempotency key) has paid per account, what was left before it paid anything,
+ * and the parts its choice still owes. The split is planned as if it had paid nothing, so a retry
+ * lands on the same parts, and only the accounts it has not paid yet are owed.
+ */
+function decisionParts(p: Plan, key: string, request: RefundRequest) {
+  const paid: Record<string, number> = {};
+  for (const c of p.credits)
+    if (c.details.idempotencyKey === key)
+      paid[c.accountType] = (paid[c.accountType] ?? 0) + c.amount;
+  const asIfUnpaid = p.accounts.map((a) => ({
+    ...a,
+    refunded: Math.max(0, a.refunded - (paid[a.accountType] ?? 0)),
+  }));
+  const left = asIfUnpaid.reduce((t, a) => t + Math.max(0, a.charged - a.refunded), 0);
+  const owed = Object.fromEntries(
+    Object.entries(refundAmounts(asIfUnpaid, request)).filter(
+      ([accountType]) => !(accountType in paid)
+    )
+  );
+  return { paid, left, owed };
 }
 
 export type RefundResult =
@@ -242,13 +273,9 @@ async function runRefund(
   }
   if (!p) return { ok: false, status: 409, error: 'This request charged no Buzz.', refunded: {} };
   if (p.blocked) return { ok: false, status: 409, error: p.blocked, refunded: {} };
-  // What this decision already paid, per account. The split is planned as if it had paid nothing, so
-  // a retry lands on the same parts, and only the accounts it has not paid yet are sent.
-  const paidByKey: Record<string, number> = {};
   const request = input.request ?? { kind: 'whole' };
   for (const c of p.credits)
     if (c.details.idempotencyKey === input.idempotencyKey) {
-      paidByKey[c.accountType] = (paidByKey[c.accountType] ?? 0) + c.amount;
       // One decision, one choice: a retry asking for something else would pay a mix of the two.
       if (JSON.stringify(c.details.refundRequest) !== JSON.stringify(request))
         return {
@@ -261,18 +288,10 @@ async function runRefund(
           refunded: {},
         };
     }
-  const asIfUnpaid = p.accounts.map((a) => ({
-    ...a,
-    refunded: Math.max(0, a.refunded - (paidByKey[a.accountType] ?? 0)),
-  }));
-  const left = asIfUnpaid.reduce((t, a) => t + Math.max(0, a.charged - a.refunded), 0);
-  if (input.request?.kind === 'custom' && input.request.amount > left)
-    return {
-      ok: false,
-      status: 400,
-      error: `Only ${left.toLocaleString('en-US')} Buzz is left to refund on this request.`,
-      refunded: {},
-    };
+  const { paid: paidByKey, left, owed: amounts } = decisionParts(p, input.idempotencyKey, request);
+  const amountError =
+    input.request?.kind === 'custom' ? customRefundAmountError(input.request.amount, left) : null;
+  if (amountError) return { ok: false, status: 400, error: amountError, refunded: {} };
   // A credit this decision made whose answer or read-back was lost was never recorded: record it now.
   if (Object.keys(paidByKey).length) {
     try {
@@ -295,10 +314,6 @@ async function runRefund(
       console.error('[workflow-refund] refund history catch-up failed', e);
     }
   }
-  const target = refundAmounts(asIfUnpaid, request);
-  const amounts = Object.fromEntries(
-    Object.entries(target).filter(([accountType]) => !(accountType in paidByKey))
-  );
   if (!Object.keys(amounts).length)
     return {
       ok: true,

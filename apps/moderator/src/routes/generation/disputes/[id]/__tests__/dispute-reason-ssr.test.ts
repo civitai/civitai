@@ -3,13 +3,8 @@ import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { appFileUrl, compileForSsr, type SsrComponent } from '../../../../../test/svelte-ssr';
 import { reasonRefusal } from '$lib/reason-refusal';
-import {
-  overturnBlocker,
-  refundChoiceBlocker,
-  revokeBlocker,
-  upholdBlocker,
-} from '../ruling-blockers';
-import { formatRefundAmounts, refundAmounts } from '$lib/refund-amounts';
+import { overturnBlocker, revokeBlocker, upholdBlocker } from '../ruling-blockers';
+import { formatRefundAmounts, refundAmounts, refundChoiceBlocker } from '$lib/refund-amounts';
 import { ratingChanges } from '../rating-change';
 import { draftReplaceWarning, overturnDraft, overturnProgress } from '../overturn-progress';
 
@@ -394,6 +389,7 @@ describe('an overturn in progress', () => {
     ],
     refunded,
     blocked: null,
+    byDecision: {},
   });
 
   it('shows who claimed it, which steps are done, the last error, and Resume first', () => {
@@ -477,17 +473,25 @@ describe('an overturn in progress', () => {
     ).toBe('done');
     expect(of({ originals: null }).rerated).toBe('unknown');
     expect(of({ refund: { kind: 'unknown', error: 'x' } }).refund.state).toBe('unknown');
-    // A share or a set amount is done once this dispute's own credit is back; no refund is skipped.
+    // A share or a set amount is done once this dispute's key paid every part; no refund is skipped.
     const partly = {
       ...ready(false),
       accounts: [{ accountType: 'green', charged: 60, refunded: 15, refundedAt: null }],
-      refundedByKey: { 'dispute:7': 15 },
+      byDecision: { 'dispute:7': { refunded: 15, finished: true } },
     };
     expect(of({ refund: partly, refundChoice: 'share', disputeId: 7 }).refund.state).toBe('done');
+    // One account of two paid: still to do, and resuming sends the rest.
+    expect(
+      of({
+        refund: { ...partly, byDecision: { 'dispute:7': { refunded: 15, finished: false } } },
+        refundChoice: 'custom',
+        disputeId: 7,
+      }).refund
+    ).toEqual({ state: 'todo', note: expect.stringMatching(/resuming/) });
     // Buzz back from elsewhere (the orchestrator, an earlier refund) is not this dispute's refund.
     expect(
       of({
-        refund: { ...partly, refundedByKey: { 'submission:x': 15 } },
+        refund: { ...partly, byDecision: { 'submission:x': { refunded: 15, finished: true } } },
         refundChoice: 'share',
         disputeId: 7,
       }).refund.state

@@ -18,7 +18,7 @@ export function overturnProgress(o: {
   claimerId: number | null;
   originals: Record<string, BlobView> | null;
   refund: RefundState | null;
-  /** The claim's refund choice: a share or a set amount is done once this dispute's credit is back. */
+  /** The claim's refund choice: a share or a set amount is done once this dispute's key paid every part. */
   refundChoice?: 'whole' | 'share' | 'custom' | 'none';
   disputeId?: number;
 }): OverturnProgress {
@@ -48,9 +48,11 @@ export function overturnProgress(o: {
   else if (o.refund.refunded) refund = { state: 'done', note: null };
   else if (
     (o.refundChoice === 'share' || o.refundChoice === 'custom') &&
-    (o.refund.refundedByKey?.[`dispute:${o.disputeId}`] ?? 0) > 0
+    o.refund.byDecision[`dispute:${o.disputeId}`]
   )
-    refund = { state: 'done', note: null };
+    refund = o.refund.byDecision[`dispute:${o.disputeId}`].finished
+      ? { state: 'done', note: null }
+      : { state: 'todo', note: 'part refunded; resuming sends the rest' };
   else if (o.refund.blocked) refund = { state: 'skipped', note: o.refund.blocked };
   else refund = { state: 'todo', note: null };
 

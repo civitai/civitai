@@ -15,7 +15,7 @@
   import ResolutionReasonFields from '$lib/components/ResolutionReasonFields.svelte';
   import DecisionUnavailable from '$lib/components/triage/DecisionUnavailable.svelte';
   import { reasonRefusal } from '$lib/reason-refusal';
-  import { overturnBlocker, refundChoiceBlocker, upholdBlocker } from './ruling-blockers';
+  import { overturnBlocker, upholdBlocker } from './ruling-blockers';
   import { levelLabel, ratingChanges } from './rating-change';
   import {
     draftReplaceWarning,
@@ -34,6 +34,7 @@
   import {
     formatRefundAmounts,
     refundAmounts,
+    refundChoiceBlocker,
     refundLeft,
     type RefundChoice,
   } from '$lib/refund-amounts';
