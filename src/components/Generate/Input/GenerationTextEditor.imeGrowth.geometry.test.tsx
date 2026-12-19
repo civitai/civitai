@@ -280,6 +280,32 @@ describe('the prompt editor on a phone, typed into from the on-screen keyboard (
     // input, so a release after a tap, click or key press scores above 0.
   });
 
+  // An IME's keydowns are not recent input, so after such a blur they must not release the hold.
+  // One event per part of the editor's IME filter, each matching that part alone.
+  test('after a blur with no input behind it, IME keydowns keep the hold; a key press releases it', async () => {
+    touchDevice(true);
+    await imeCommit(PASTED_PROMPT, true);
+    const held = shellHeight();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    await sleep(200);
+    editor().blur();
+    expect(editor().contains(document.activeElement)).toBe(false);
+
+    const imeKeydown = async (init: KeyboardEventInit) => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, ...init }));
+      await sleep(50);
+      await nextLayout();
+      return shellHeight();
+    };
+    expect(await imeKeydown({ key: 'Process', isComposing: true })).toBe(held);
+    expect(await imeKeydown({ key: 'a', isComposing: true })).toBe(held);
+    expect(await imeKeydown({ key: 'Process', isComposing: false })).toBe(held);
+    expect(await imeKeydown({ key: 'Unidentified', isComposing: false })).toBe(held);
+
+    await userEvent.keyboard('{Shift}');
+    await expect.poll(() => shellHeight()).toBeGreaterThan(held + 100);
+  });
+
   test('a blur and a refocus in one task keep the hold', async () => {
     touchDevice(true);
     await imeCommit(PASTED_PROMPT, true);
