@@ -1,4 +1,9 @@
-import { getWorkflow, NsfwLevel, submitWorkflow } from '@civitai/orchestration-client';
+import {
+  getWorkflow,
+  NsfwLevel,
+  queryWorkflows,
+  submitWorkflow,
+} from '@civitai/orchestration-client';
 import type { Workflow } from '@civitai/orchestration-client';
 import { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
@@ -46,6 +51,10 @@ const MAX_SUBMIT_PER_RUN = 3;
 const MAX_STAGE_PER_RUN = 3;
 /** Submissions per UTC day, outage resubmissions included. */
 const DAILY_CEILING = 12;
+/** Buzz the job may spend per UTC day, as the orchestrator bills it: outage resubmissions and
+ * workflows whose submit reply was lost count too. */
+const DAILY_BUZZ_BUDGET = 1_000;
+const COVER_TAG = 'daily-challenge-cover';
 const BREAKER_FAILURES = 5;
 const BREAKER_PAUSE_S = 30 * 60;
 const HOUR_S = 60 * 60;
@@ -301,7 +310,7 @@ export async function swapCover(
   return (result?.swapped ?? 0) === 1;
 }
 
-type AlertType = 'breaker' | 'ceiling' | 'fallbackShare' | 'brakeUnreadable';
+type AlertType = 'breaker' | 'ceiling' | 'budget' | 'fallbackShare' | 'brakeUnreadable';
 
 async function alert(type: AlertType, details: Record<string, unknown>) {
   // Redis down: alert anyway, a duplicate beats a silent outage.
@@ -358,6 +367,48 @@ async function takeDailySubmission(now: Date) {
   }
 }
 
+/** Buzz billed today to the job's workflows, read from the orchestrator so no cache eviction resets it. */
+async function spentToday(now: Date) {
+  const dayStart = `${now.toISOString().slice(0, 10)}T00:00:00.000Z`;
+  const { data } = await queryWorkflows({
+    client: internalOrchestratorClient,
+    query: { tags: [COVER_TAG], fromDate: dayStart, take: 100 },
+  });
+  if (!data?.items) throw new Error('workflow query failed');
+  // More than a page is far past any budget, and an unreadable cost cannot be counted.
+  if (data.next) throw new Error('more cover workflows today than one page');
+  return data.items.reduce((sum, workflow) => sum + Number(workflow.cost?.total), 0);
+}
+
+/** The orchestrator's price for this body, from a dry run that bills nothing. */
+async function quote(body: CoverWorkflowBody) {
+  const { data } = await submitWorkflow({
+    client: internalOrchestratorClient,
+    body,
+    query: { whatif: true },
+  });
+  return Number(data?.cost?.total);
+}
+
+/** False (no submit) when this workflow would take the day past the budget, or either read fails. */
+async function withinDailyBudget(body: CoverWorkflowBody, budget: Budget, now: Date) {
+  try {
+    const [listed, cost] = await Promise.all([spentToday(now), quote(body)]);
+    if (!Number.isFinite(listed) || !Number.isFinite(cost)) throw new Error('cost not a number');
+    // Counts this run's submissions twice once the query lists them: the safe side.
+    const spent = listed + budget.quoted;
+    if (spent + cost <= DAILY_BUZZ_BUDGET) {
+      budget.quoted += cost;
+      return true;
+    }
+    await alert('budget', { budget: DAILY_BUZZ_BUDGET, spent, cost });
+    return false;
+  } catch (error) {
+    await alert('brakeUnreadable', { brake: 'budget', error: safeError(error) });
+    return false;
+  }
+}
+
 async function submissionsAllowed() {
   try {
     if (await redis.get(REDIS_KEYS.DAILY_CHALLENGE_COVER.BREAKER)) return false;
@@ -370,7 +421,9 @@ async function submissionsAllowed() {
 }
 
 type Row = ActiveRow & { gen: CoverGen };
-type Budget = { submits: number; stagings: number; canSubmit: boolean };
+type CoverWorkflowBody = NonNullable<Parameters<typeof submitWorkflow>[0]>['body'];
+/** quoted: Buzz this run has submitted, which a workflow query may not list yet. */
+type Budget = { submits: number; stagings: number; canSubmit: boolean; quoted: number };
 
 async function toFallback(row: Row, reason: string, now: Date) {
   const moved = await moveCoverGen(
@@ -428,13 +481,6 @@ async function submit(row: Row, budget: Budget, now: Date) {
     return;
   const submitting: Row = { ...row, gen: { ...row.gen, status: 'submitting', prompt, model } };
 
-  if (!(await takeDailySubmission(now))) {
-    budget.canSubmit = false;
-    await moveCoverGen(row.id, { status: 'submitting' }, { status: 'pending' }, now);
-    return;
-  }
-  budget.submits++;
-
   const [step] = await createNanoBananaInput(
     {
       surface: 'NanoBanana',
@@ -446,9 +492,18 @@ async function submit(row: Row, budget: Budget, now: Date) {
     } as unknown as SurfaceData<'NanoBanana'>,
     {} as GenerationHandlerCtx
   );
+  const body: CoverWorkflowBody = { tags: [COVER_TAG, `challenge-${row.id}`], steps: [step] };
+
+  if (!(await withinDailyBudget(body, budget, now)) || !(await takeDailySubmission(now))) {
+    budget.canSubmit = false;
+    await moveCoverGen(row.id, { status: 'submitting' }, { status: 'pending' }, now);
+    return;
+  }
+  budget.submits++;
+
   const { data, error } = await submitWorkflow({
     client: internalOrchestratorClient,
-    body: { tags: ['daily-challenge-cover', `challenge-${row.id}`], steps: [step] },
+    body,
   }).catch((e: unknown) => ({ data: undefined, error: e }));
   if (data?.id) {
     const tracked = await moveCoverGen(
@@ -638,7 +693,7 @@ export async function runDailyChallengeCoverTick(
 
   const adopted = await adoptQueuedDailies(now);
   const rows = await readActiveRows();
-  const budget: Budget = { submits: 0, stagings: 0, canSubmit: true };
+  const budget: Budget = { submits: 0, stagings: 0, canSubmit: true, quoted: 0 };
   for (const raw of rows) {
     const parsed = coverGenSchema.safeParse(raw.coverGen);
     if (!parsed.success) continue;
