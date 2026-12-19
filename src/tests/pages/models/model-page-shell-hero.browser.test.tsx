@@ -99,8 +99,9 @@ describe('model page — ssrModelShellHero shell', () => {
     await expect.poll(() => loadedPage.wire.callsTo('user.getCreator').length).toBeGreaterThan(0);
     for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 10));
 
-    // Positive control for the matcher and the wire: the page's other image lists did go out.
-    expect(loadedPage.wire.callsTo('image.getInfinite').length).toBeGreaterThan(0);
+    // The page makes no other `image.getInfinite` request on mount, so this is exact. The matcher's
+    // positive control is the loader-shell case below, where the client does ask for the carousel.
+    expect(loadedPage.wire.callsTo('image.getInfinite')).toEqual([]);
     expect(carouselImageRequests(loadedPage.wire)).toEqual([]);
   });
 

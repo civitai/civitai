@@ -9,7 +9,7 @@
  * The cache starts as the `skip` arm's getServerSideProps leaves it with `ssrModelShellHero` on —
  * `model.getById`, the hidden preferences and the carousel's image list, the last under the key
  * built from the server's recorded prefetch input (`F.CAROUSEL_SERVER_INPUT`) and no other — and
- * every query the server left to the client, the page's other image lists included, is answered
+ * every query the server left to the client (the carousel's own, in the loader shell) is answered
  * over the wire once the client asks.
  */
 import { createElement } from 'react';
