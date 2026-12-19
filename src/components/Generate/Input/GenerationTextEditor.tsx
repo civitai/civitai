@@ -11,6 +11,8 @@ import clsx from 'clsx';
 import type { CSSProperties } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openDialog } from '~/components/Dialog/openDialog';
+import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsContext';
+import { watchTapRetry } from '~/utils/faro/editorTapRetry';
 import { editPromptAttentionRange } from '~/components/ImageGeneration/GenerationForm/generation.utils';
 import type { SnippetReference, SnippetsNodeValue } from '~/shared/generation/values';
 import { parsePromptSnippetReferences } from '~/utils/prompt-helpers';
@@ -124,6 +126,8 @@ const ROW_HEIGHT_PX = 22;
 const SHELL_VERTICAL_PADDING_PX = 16; // py-2 → 8 + 8
 
 /**
+ * Behind `generateEditorTouchHold` (off: the editor grows with its text everywhere, as before).
+ *
  * On a touch device the editor stops growing while it has focus: it takes at least this many rows
  * when focused and scrolls inside past them, then grows to fit its text again on blur.
  *
@@ -134,6 +138,16 @@ const SHELL_VERTICAL_PADDING_PX = 16; // py-2 → 8 + 8
  * key press, and a shift right after one is not counted, so the height changes there instead.
  * Mouse and physical-keyboard input is recent input already, so other devices keep growing as text
  * arrives.
+ *
+ * The release on blur waits for the end of the gesture that moved focus away. A tap's mousedown
+ * blurs the editor and its click follows in the same task, after the browser hit-tests again; a
+ * release inside the mousedown would grow the editor first and move the tapped control from under
+ * the finger, so the click would land elsewhere. With a mouse the click comes with the pointerup,
+ * so the release waits for that. A tap's release lands right after its click, well inside the
+ * 500 ms after the input; a mouse press held longer than that can see its release counted.
+ *
+ * Switching apps blurs the editor too (the document loses focus). The hold stays then, since focus
+ * comes back to the editor on return.
  */
 const FOCUSED_MIN_ROWS = 6;
 const COARSE_POINTER_QUERY = '(pointer: coarse)';
@@ -590,6 +604,51 @@ function EditorBody({
     typeof maxRows === 'number' ? maxRows * ROW_HEIGHT_PX + SHELL_VERTICAL_PADDING_PX : undefined;
   // See FOCUSED_MIN_ROWS. null: not held, the editor fits its text.
   const [heldHeight, setHeldHeight] = useState<number | null>(null);
+  const touchHold = !!useOptionalFeatureFlags()?.generateEditorTouchHold;
+  // While held: whether a pointer is pressed, and the pending release (a timer or a pointerup wait).
+  const pressingRef = useRef(false);
+  const releaseOnPointerUpRef = useRef(false);
+  const releaseTimerRef = useRef<number | null>(null);
+  const cancelRelease = useCallback(() => {
+    releaseOnPointerUpRef.current = false;
+    if (releaseTimerRef.current !== null) window.clearTimeout(releaseTimerRef.current);
+    releaseTimerRef.current = null;
+  }, []);
+  const releaseSoon = useCallback(() => {
+    cancelRelease();
+    releaseTimerRef.current = window.setTimeout(() => {
+      releaseTimerRef.current = null;
+      setHeldHeight(null);
+    }, 0);
+  }, [cancelRelease]);
+  const isHeld = heldHeight !== null;
+  useEffect(() => {
+    if (!isHeld) return;
+    const down = () => {
+      pressingRef.current = true;
+    };
+    const up = () => {
+      pressingRef.current = false;
+      if (releaseOnPointerUpRef.current) releaseSoon();
+    };
+    window.addEventListener('pointerdown', down, true);
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', up, true);
+    return () => {
+      window.removeEventListener('pointerdown', down, true);
+      window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', up, true);
+      pressingRef.current = false;
+    };
+  }, [isHeld, releaseSoon]);
+  useEffect(() => cancelRelease, [cancelRelease]);
+  // A flag turned off while held lets go.
+  useEffect(() => {
+    if (!touchHold) {
+      cancelRelease();
+      setHeldHeight(null);
+    }
+  }, [touchHold, cancelRelease]);
   const shellStyle: CSSProperties = {
     minHeight: minRows * ROW_HEIGHT_PX + SHELL_VERTICAL_PADDING_PX,
     ...(maxHeight !== undefined ? { maxHeight, overflowY: 'auto' } : null),
@@ -617,6 +676,9 @@ function EditorBody({
         style={shellStyle}
         onFocus={(e) => {
           rest.onFocus?.(e);
+          if (!touchHold) return;
+          // Focus came back before the release ran: keep holding.
+          cancelRelease();
           if (heldHeight !== null) return;
           if (!window.matchMedia?.(COARSE_POINTER_QUERY).matches) return;
           const focusedMin = FOCUSED_MIN_ROWS * ROW_HEIGHT_PX + SHELL_VERTICAL_PADDING_PX;
@@ -626,7 +688,13 @@ function EditorBody({
         onBlur={(e) => {
           // Focus moving within the shell is not leaving it.
           if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-          setHeldHeight(null);
+          // Both arms, touch only: the A/B's tap-retry baseline (see editorTapRetry).
+          if (window.matchMedia?.(COARSE_POINTER_QUERY).matches) watchTapRetry(heldHeight !== null);
+          if (heldHeight === null) return;
+          // Switching apps: keep the hold, focus returns to the editor.
+          if (!document.hasFocus()) return;
+          if (pressingRef.current) releaseOnPointerUpRef.current = true;
+          else releaseSoon();
         }}
         onMouseDown={(e) => {
           // Clicks in the shell's vertical padding / empty space below the text focus the
