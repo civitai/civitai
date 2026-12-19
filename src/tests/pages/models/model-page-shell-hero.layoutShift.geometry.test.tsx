@@ -9,7 +9,7 @@
  * HTML, and its box does not move or change size from the shell to the full page with every query
  * answered — it is the same `<img>` node throughout — and the browser scores no layout shift.
  */
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import type { Viewport } from '../../../../test/geometry-setup';
 import {
@@ -21,18 +21,6 @@ import {
 import type { LoadedPage, PageProps } from './model-page-shell-hero.harness';
 import { HERO_URL, loadModelPage, pictures } from './model-page-shell-hero.harness';
 import * as F from './model-page-fixture';
-
-// The page module's getServerSideProps graph (server-only; Next strips it from client builds).
-vi.mock('~/server/utils/server-side-helpers', () => ({
-  createServerSideProps: () => async () => ({ props: {} }),
-}));
-vi.mock('~/server/page-data/model-detail', () => ({ resolveModelDetailPageData: vi.fn() }));
-// The App Router's hooks have no router outside Next; the page's path and query are what they return.
-vi.mock('next/navigation', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  usePathname: () => '/models/4201/lantern-glow-portrait-lora',
-  useSearchParams: () => new URLSearchParams('modelVersionId=9301'),
-}));
 
 const DESKTOPS: Viewport[] = [
   { width: 1366, height: 768 },

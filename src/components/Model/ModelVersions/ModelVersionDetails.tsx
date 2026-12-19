@@ -710,10 +710,8 @@ function ModelVersionDetailsContent({
       />
     ) : null;
 
-  // The model page's `ssrModelShellHero` shell: the grid with the carousel where the full render
-  // puts it (the sidebar's top on a phone, the main column's top otherwise) and nothing else. The
-  // same element types at the same places as below, so when the client has mounted and renders
-  // the rest, the carousel (and its first picture's <img>) stays in place rather than remounting.
+  // Keep element types and positions identical to the full render below, or the carousel (and its
+  // first <img>) remounts when the rest renders.
   if (shell)
     return (
       <VersionDetailsGrid ds={ds}>

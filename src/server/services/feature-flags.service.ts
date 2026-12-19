@@ -390,11 +390,8 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'ssr-signed-in-skip-prefetch-user',
   },
-  // `/models/[id]`'s `ssrSignedInSkipPrefetch` shell with its LCP element: in the `skip` arm the
-  // server also prefetches the carousel's image list (the query the client would run after
-  // hydration, so it does not) and renders the page above the fold with the real carousel, whose
-  // first picture is the page's most common largest paint, instead of a loader. Does nothing
-  // without `ssrSignedInSkipPrefetch`. Dark and fails CLOSED, as above. OFF = the loader shell.
+  // Needs `ssrSignedInSkipPrefetch`; does nothing without it. Dark and fails CLOSED, as above.
+  // OFF = the loader shell.
   ssrModelShellHero: {
     availability: [],
     fliptKey: 'ssr-model-shell-hero',
