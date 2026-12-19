@@ -299,7 +299,14 @@ describe("the minor queue's plain Accept", () => {
 
   it('reads as a clear on an R image', () => {
     show('minor', 'review-highlight', [{ ...card(NORMAL), nsfwLevel: 4, minor: true }]);
-    expect(buttons()).toEqual(['Accept, not a minor (clears flag)', 'Accept + clear minor']);
+    expect(buttons()).toEqual(['Accept, not a minor (clears flag)']);
+  });
+
+  it('offers only "Accept + clear minor" on an R image its owner flagged', () => {
+    show('minor', 'review-highlight', [
+      { ...card(NORMAL), nsfwLevel: 4, minor: true, ownerSelfFlagged: true },
+    ]);
+    expect(buttons()).toEqual(['Accept + clear minor']);
   });
 
   it('stays "Accept" outside the minor queue', () => {

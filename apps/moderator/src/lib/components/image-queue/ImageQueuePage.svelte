@@ -452,12 +452,9 @@
         <div class="flex flex-col gap-1.5">
           {#if !item.restricted}
             <div class="flex flex-wrap gap-1">
-              <Badge
-                class={item.minor
-                  ? 'bg-rose-500/15 text-rose-500'
-                  : 'bg-emerald-500/15 text-emerald-500'}
-              >
-                {item.minor ? 'Minor' : 'Not minor'}
+              <!-- The image's current flag state, not a moderator verdict: it is what the buttons below change. -->
+              <Badge variant="secondary">
+                Current: {item.minor ? 'minor' : 'not minor'}
               </Badge>
               {#if item.acceptableMinor}
                 <Badge class="bg-pink-500/15 text-pink-400">Acceptable minor</Badge>

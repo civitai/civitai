@@ -8,7 +8,16 @@ import { MINOR_PLAIN_ACCEPT_CLEARS_AT } from '@civitai/shared/minor-review-activ
 export const UPHOLD_MINOR_LABEL = 'Uphold minor flag';
 export const CLEAR_MINOR_PLAIN_LABEL = 'Accept, not a minor (clears flag)';
 
-const clearsOnPlainAccept = (nsfwLevel: number) => nsfwLevel >= MINOR_PLAIN_ACCEPT_CLEARS_AT;
+export const clearsOnPlainAccept = (nsfwLevel: number) => nsfwLevel >= MINOR_PLAIN_ACCEPT_CLEARS_AT;
+
+/** Button colour follows the effect on the flag: green clears it, amber keeps it. */
+export const MINOR_CLEARS_CLASS = 'border-emerald-600/40 text-emerald-400 hover:bg-emerald-500/10';
+export const MINOR_KEEPS_CLASS = 'border-amber-600/40 text-amber-400 hover:bg-amber-500/10';
+
+/** A mixed batch is amber: some of it keeps the flag. */
+export function minorPlainAcceptClass(nsfwLevels: number[]) {
+  return nsfwLevels.every(clearsOnPlainAccept) ? MINOR_CLEARS_CLASS : MINOR_KEEPS_CLASS;
+}
 
 export function minorPlainAcceptLabel(nsfwLevel: number) {
   return clearsOnPlainAccept(nsfwLevel) ? CLEAR_MINOR_PLAIN_LABEL : UPHOLD_MINOR_LABEL;

@@ -9,7 +9,12 @@
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { cardRemovals } from '$lib/music/song-tos';
   import { removedCovers } from '$lib/music/removed-covers';
-  import { minorPlainAcceptLabel } from '$lib/minor-verdict';
+  import {
+    MINOR_CLEARS_CLASS,
+    clearsOnPlainAccept,
+    minorPlainAcceptClass,
+    minorPlainAcceptLabel,
+  } from '$lib/minor-verdict';
 
   let {
     item,
@@ -69,6 +74,18 @@
     minorQueue ? minorPlainAcceptLabel(level ?? item.nsfwLevel) : acceptLabel
   );
 
+  const plainAcceptClass = $derived(
+    minorQueue
+      ? minorPlainAcceptClass([level ?? item.nsfwLevel])
+      : 'border-teal-600/40 text-teal-400 hover:bg-teal-500/10'
+  );
+
+  // At R and above the plain Accept already clears the flag, so a second clearing button would only
+  // repeat it. It stays where the plain Accept is refused (the owner flagged it themselves).
+  const offersClearMinor = $derived(
+    minorQueue && (item.ownerSelfFlagged || !clearsOnPlainAccept(level ?? item.nsfwLevel))
+  );
+
   const removals = $derived(cardRemovals(item, reportId));
 
   // "Remove cover" marks this card, not the card the page's `submit` would key by the cover's id
@@ -123,20 +140,20 @@
           {#if reportId}<input type="hidden" name="reportId" value={reportId} />{/if}
           <button
             type="submit"
-            class="{button} border-teal-600/40 text-teal-400 hover:bg-teal-500/10"
+            class="{button} {plainAcceptClass}"
           >
             {plainAcceptLabel}
           </button>
         </form>
       {/if}
-      {#if minorQueue}
+      {#if offersClearMinor}
         <form method="POST" action="?/accept" use:enhance={submit}>
           <input type="hidden" name="imageId" value={item.id} />
           {#if item.needsReview !== undefined}<input type="hidden" name="needsReview" value={item.needsReview ?? ''} />{/if}
           <input type="hidden" name="removeMinorFlag" value="true" />
           <button
             type="submit"
-            class="{button} border-cyan-600/40 text-cyan-400 hover:bg-cyan-500/10"
+            class="{button} {MINOR_CLEARS_CLASS}"
           >
             Accept + clear minor
           </button>
