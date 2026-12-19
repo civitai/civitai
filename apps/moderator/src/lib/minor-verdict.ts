@@ -30,7 +30,7 @@ export function minorPlainAcceptLabel(nsfwLevel: number, flagged: boolean) {
 export function minorBulkAcceptLabel(nsfwLevels: number[]) {
   const clears = nsfwLevels.filter(clearsOnPlainAccept).length;
   const keeps = nsfwLevels.length - clears;
-  if (!clears) return `${UPHOLD_MINOR_LABEL} (${keeps})`;
+  if (!clears) return `Set minor flag (${keeps})`;
   if (!keeps) return `Accept ${clears}, not a minor (clears flag)`;
-  return `Accept ${nsfwLevels.length}: uphold ${keeps}, clear ${clears} (R+)`;
+  return `Accept ${nsfwLevels.length}: set flag on ${keeps}, clear ${clears} (R+)`;
 }
