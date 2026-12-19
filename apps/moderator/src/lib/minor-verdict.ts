@@ -26,6 +26,11 @@ export function minorPlainAcceptLabel(nsfwLevel: number, flagged: boolean) {
   return flagged ? UPHOLD_MINOR_LABEL : MARK_MINOR_LABEL;
 }
 
+/** A second, explicit clear is redundant at R+; it stays where the plain Accept refuses (owner self-flag). */
+export function offersClearMinor(nsfwLevels: number[], selfFlagged: boolean) {
+  return selfFlagged || !nsfwLevels.every(clearsOnPlainAccept);
+}
+
 /** The selection bar's plain Accept over images at these ratings; a mixed batch says how it splits. */
 export function minorBulkAcceptLabel(nsfwLevels: number[]) {
   const clears = nsfwLevels.filter(clearsOnPlainAccept).length;

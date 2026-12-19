@@ -456,7 +456,6 @@
         <div class="flex flex-col gap-1.5">
           {#if !item.restricted}
             <div class="flex flex-wrap gap-1">
-              <!-- The image's current flag state, not a moderator verdict: it is what the buttons below change. -->
               <Badge variant="secondary">
                 Minor flag: {item.minor ? 'on' : 'off'}
               </Badge>

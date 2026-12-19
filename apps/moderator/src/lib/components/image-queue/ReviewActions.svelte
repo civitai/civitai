@@ -11,7 +11,7 @@
   import { removedCovers } from '$lib/music/removed-covers';
   import {
     MINOR_CLEARS_CLASS,
-    clearsOnPlainAccept,
+    offersClearMinor,
     minorPlainAcceptClass,
     minorPlainAcceptLabel,
   } from '$lib/minor-verdict';
@@ -80,10 +80,8 @@
       : 'border-teal-600/40 text-teal-400 hover:bg-teal-500/10'
   );
 
-  // At R and above the plain Accept already clears the flag, so a second clearing button would only
-  // repeat it. It stays where the plain Accept is refused (the owner flagged it themselves).
-  const offersClearMinor = $derived(
-    minorQueue && (item.ownerSelfFlagged || !clearsOnPlainAccept(level ?? item.nsfwLevel))
+  const showClearMinor = $derived(
+    minorQueue && offersClearMinor([level ?? item.nsfwLevel], !!item.ownerSelfFlagged)
   );
 
   const removals = $derived(cardRemovals(item, reportId));
@@ -146,7 +144,7 @@
           </button>
         </form>
       {/if}
-      {#if offersClearMinor}
+      {#if showClearMinor}
         <form method="POST" action="?/accept" use:enhance={submit}>
           <input type="hidden" name="imageId" value={item.id} />
           {#if item.needsReview !== undefined}<input type="hidden" name="needsReview" value={item.needsReview ?? ''} />{/if}
