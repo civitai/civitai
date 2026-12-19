@@ -17,7 +17,7 @@ import { stageGenerationOutputImage } from '~/server/services/blocks/block-image
 import type { createImage } from '~/server/services/image.service';
 import { assertGenerationAllowedNow } from '~/server/services/generation/generation-status-gate';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
-import type { EcosystemData } from '~/server/services/orchestrator/form-graph/types';
+import type { SurfaceData } from '~/server/services/orchestrator/form-graph/types';
 import { createNanoBananaInput } from '~/server/services/orchestrator/form-graph/nano-banana.handler';
 import type { GenerationHandlerCtx } from '~/server/services/orchestrator/orchestration-new.service';
 import { outputImages } from '~/server/services/remix-app-run.service';
@@ -437,13 +437,13 @@ async function submit(row: Row, budget: Budget, now: Date) {
 
   const [step] = await createNanoBananaInput(
     {
-      ecosystem: 'NanoBanana',
+      surface: 'NanoBanana',
       nanoBananaMode: model === COVER_MODELS.first ? 'v3' : 'pro',
       prompt,
       quantity: COVER_IMAGES,
       aspectRatio: { value: '3:2' },
       resolution: '2K',
-    } as unknown as EcosystemData<'NanoBanana'>,
+    } as unknown as SurfaceData<'NanoBanana'>,
     {} as GenerationHandlerCtx
   );
   const { data, error } = await submitWorkflow({
