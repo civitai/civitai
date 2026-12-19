@@ -62,7 +62,12 @@ vi.mock('next/dynamic', async (importOriginal) => {
         : loader,
       options
     );
-  return { ...real, default: recording };
+  // `next/dynamic` is CommonJS (`exports.default`, `__esModule`), and the app's
+  // `import dynamic from 'next/dynamic'` goes through Vite's CJS interop, which reads `.default`
+  // only off an object marked `__esModule`. Both the module and the function carry the mark, as
+  // the real module's do, so the import resolves to `recording` whichever of the two it is given.
+  Object.assign(recording, { __esModule: true, default: recording });
+  return { ...real, __esModule: true, default: recording };
 });
 
 /**
