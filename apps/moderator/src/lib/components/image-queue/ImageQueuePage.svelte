@@ -37,6 +37,7 @@
   import StickerPlacementRemove from '$lib/components/report-queue/StickerPlacementRemove.svelte';
   import type { ImageQueueData } from '$lib/server/image-queue';
   import { denied } from '$lib/permissions';
+  import { offersClearMinor } from '$lib/minor-verdict';
 
   // Every image queue's page: the review queues under `/images/<view>` and the reported-image queue at
   // `/reports/image`. Which one is `data.kind`; the route only loads it and names it.
@@ -135,9 +136,11 @@
         ]
       : []
   );
-  // The plain bulk Accept refuses these, so the bar must keep its explicit clear for them.
-  const verdictSelfFlagged = $derived(
-    data.view === 'minor' && selectedItems.some((i) => 'ownerSelfFlagged' in i && i.ownerSelfFlagged)
+  // Judged by the loaded rating: `ownerSelfFlagged` is only true for an image already R+ at load, so
+  // an image re-rated up to R+ here still needs the explicit clear.
+  const verdictNeedsClear = $derived(
+    data.view === 'minor' &&
+      selectedItems.some((i) => offersClearMinor([i.nsfwLevel ?? 0], 'ownerSelfFlagged' in i && !!i.ownerSelfFlagged))
   );
   /** The selection bar rated every verdict image at once; `null` rolls back to what each had before. */
   let batchRollback: Map<number, number | undefined> | undefined;
@@ -717,7 +720,7 @@
   {verdictImageIds}
   {verdictFlags}
   {verdictLevels}
-  {verdictSelfFlagged}
+  {verdictNeedsClear}
   onrated={rateBatch}
   reportIds={selectedReportIds}
   submit={bulkSubmit}

@@ -21,7 +21,7 @@
     verdictImageIds,
     verdictFlags,
     verdictLevels = [],
-    verdictSelfFlagged = false,
+    verdictNeedsClear = false,
     onrated,
     reportIds,
     submit,
@@ -39,8 +39,8 @@
     verdictFlags: string;
     /** The minor queue's verdict images' ratings, which name what its plain Accept does to the flag. */
     verdictLevels?: number[];
-    /** A selected image's owner flagged it themselves, so the plain Accept refuses it. */
-    verdictSelfFlagged?: boolean;
+    /** A selected image needs the explicit clear: loaded below R, or owner-flagged (plain Accept refuses it). */
+    verdictNeedsClear?: boolean;
     /** Told the level the bar's rating chips set over the batch, or `null` when a refusal undoes it. */
     onrated?: (level: number | null) => void;
     reportIds: string;
@@ -113,7 +113,7 @@
         {/key}
       {:else if verdictCount}
         {@render bulkButton('?/bulkAccept', verdictImageIds, plainAcceptLabel, acceptTip, minorQueue ? minorPlainAcceptClass(verdictLevels) : 'border-teal-600/40 text-teal-400 hover:bg-teal-500/10', { needsReviewByImage: verdictFlags })}
-        {#if minorQueue && offersClearMinor(verdictLevels, verdictSelfFlagged)}
+        {#if minorQueue && offersClearMinor(verdictLevels, verdictNeedsClear)}
           {@render bulkButton('?/bulkAccept', verdictImageIds, `Accept ${verdictCount} + clear minor`, 'Approve the selected images and remove their minor flag.', MINOR_CLEARS_CLASS, { removeMinorFlag: 'true', needsReviewByImage: verdictFlags })}
         {/if}
         {#key verdictImageIds}
