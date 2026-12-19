@@ -21,7 +21,7 @@ export const ArticlesSearchIndexSortBy = [
 
 const defaultSortBy = ArticlesSearchIndexSortBy[0];
 
-// Newest used to sort by createdAt; links saved or shared with that sort land on the new Newest.
+// Saved or shared links carry the old createdAt sort and would otherwise fail the enum.
 const LEGACY_NEWEST_SORT = `${ARTICLES_SEARCH_INDEX}:createdAt:desc`;
 const NEWEST_SORT = ArticlesSearchIndexSortBy[ArticlesSearchIndexSortBy.length - 1];
 
