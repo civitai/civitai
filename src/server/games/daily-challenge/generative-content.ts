@@ -217,6 +217,84 @@ export async function generateCollectionDetails(input: GenerateCollectionDetails
   return results;
 }
 
+type CoverPromptInput = {
+  title: string;
+  theme: string | null;
+  invitation: string | null;
+  occasion?: string | null;
+  model?: AIModel;
+};
+/** The image prompt for a daily's generated cover (challenge-cover-gen.ts). */
+export async function generateCoverPrompt(input: CoverPromptInput) {
+  const { result } = await withFallback('cover-prompt', input.model, (model) =>
+    pickClient(model).getJsonCompletion<{ prompt: string }>({
+      retries: 3,
+      model,
+      messages: [
+        {
+          role: 'system' as const,
+          content: `You write the image prompt for the cover of a daily AI art challenge. The cover shows the challenge's theme: its subject, a scene, an art style and a colour palette that fit it. It is family-friendly and contains no text, letters, logos or watermarks. Write one paragraph of at most 80 words.\n\nReply with json\n\n{ "prompt": "the image prompt" }`,
+        },
+        {
+          role: 'user' as const,
+          content: [
+            `Title: ${input.title}`,
+            input.theme && `Theme: ${input.theme}`,
+            input.invitation && `Invitation: ${input.invitation}`,
+            input.occasion && `Occasion: ${input.occasion}`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        },
+      ],
+    })
+  );
+  const prompt = result?.prompt?.trim();
+  if (!prompt) throw new Error('cover prompt came back empty');
+  return `${prompt} Wide landscape composition. No text, no letters, no logos, no watermark.`;
+}
+
+type PickCoverInput = {
+  title: string;
+  theme: string | null;
+  candidates: (JudgeImage & { id: number })[];
+  model?: AIModel;
+};
+/** Which candidate best shows the challenge's title, theme and the style the theme names. */
+export async function pickCoverCandidate(input: PickCoverInput) {
+  const { candidates } = input;
+  if (candidates.length <= 1) return candidates[0]?.id;
+  const { result } = await withFallback('cover-pick', input.model, (model) =>
+    pickClient(model).getJsonCompletion<{ choice: number }>({
+      retries: 3,
+      model,
+      messages: [
+        {
+          role: 'system' as const,
+          content: `You choose the cover of a daily AI art challenge from numbered images. Choose the one that best shows the challenge's title and theme, in the style the theme names.\n\nReply with json\n\n{ "choice": <the image number> }`,
+        },
+        {
+          role: 'user' as const,
+          content: [
+            {
+              type: 'text' as const,
+              text: `Title: ${input.title}\nTheme: ${input.theme ?? input.title}`,
+            },
+            ...candidates.flatMap((image, i) => [
+              { type: 'text' as const, text: `Image ${i + 1}:` },
+              {
+                type: 'image_url' as const,
+                image_url: { url: judgeImageUrl(image, model) },
+              },
+            ]),
+          ],
+        },
+      ],
+    })
+  );
+  return candidates[Number(result?.choice) - 1]?.id ?? candidates[0].id;
+}
+
 type GenerateArticleInput = {
   resource: {
     modelId: number;

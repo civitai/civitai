@@ -313,6 +313,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // date for any day without an applied entry.
   DAILY_CHALLENGE_SCHEDULE = 'daily-challenge-schedule',
   DAILY_CHALLENGE_RUBRIC_ROTATION = 'daily-challenge-rubric-rotation',
+  // Generated covers for system dailies (challenge-cover-gen.ts). Default-off: off, unknown or
+  // unreachable leaves the showcase copy as the cover and the cover job idle.
+  DAILY_CHALLENGE_GENERATED_COVER = 'daily-challenge-generated-cover',
   // Streams the two large evidence archives straight to object storage instead of staging them
   // on the container's local scratch volume first. DEFAULT-OFF — `isFlipt` returns false for an
   // unknown flag or an unreachable Flipt, which leaves the long-standing disk-staging path in

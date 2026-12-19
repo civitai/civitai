@@ -84,6 +84,7 @@ import { countReviewImages } from '~/server/jobs/count-review-images';
 import { creatorProgramJobs } from '~/server/jobs/creators-program-jobs';
 import { challengeActivationJob } from '~/server/jobs/challenge-activation';
 import { challengeAutoQueueJob } from '~/server/jobs/challenge-auto-queue';
+import { dailyChallengeCoverJob } from '~/server/jobs/daily-challenge-cover';
 import { challengeCompletionJob } from '~/server/jobs/challenge-completion';
 import { challengeHealthCheckJob } from '~/server/jobs/challenge-health-check';
 import { revokeUserTokensJob } from '~/server/jobs/revoke-user-tokens';
@@ -401,6 +402,7 @@ export const jobs: Job[] = [
   challengeActivationJob,
   challengeCompletionJob,
   challengeAutoQueueJob,
+  dailyChallengeCoverJob,
   challengeHealthCheckJob,
   revokeUserTokensJob,
   contestCollectionYoutubeUpload,
