@@ -1,4 +1,4 @@
-import type { NsfwLevel} from '@civitai/orchestration-client';
+import type { NsfwLevel } from '@civitai/orchestration-client';
 import { WorkflowStatus } from '@civitai/orchestration-client';
 import {
   isMatureOrchestratorNsfwLevel,

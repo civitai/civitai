@@ -53,7 +53,7 @@ describe('what a dispute may cover', () => {
 
 describe('the dispute window', () => {
   const now = new Date('2026-12-16T00:00:00Z');
-  // Six months by policy, capped by the orchestrator's retention window (December 2026).
+  // Six months by policy, capped by the orchestrator's retention window.
   it('is open while the orchestrator still keeps the request, and closed after', () => {
     expect(withinDisputeWindow('2026-11-17T00:00:00Z', now)).toBe(true); // 29 days
     expect(withinDisputeWindow('2026-11-16T00:00:00Z', now)).toBe(true); // exactly 30

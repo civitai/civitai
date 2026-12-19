@@ -6,7 +6,7 @@ import { ORCHESTRATOR_RETENTION_DAYS } from './orchestrator-retention';
  * number and list lives here, so an answer from the product owner is a one-line change.
  */
 
-/** The policy's window: six months from the request (policy owner, December 2026). */
+/** The policy's window: six months from the request. */
 const GENERATION_DISPUTE_POLICY_DAYS = 183;
 
 /**
@@ -22,9 +22,9 @@ export const GENERATION_DISPUTE_WINDOW_DAYS = Math.min(
 export const GENERATION_DISPUTE_REVOKE_DAYS = 30;
 
 /**
- * The most Buzz one overturn may refund without the large-refund permission, or null for no cap (the
- * policy owner has not decided; moderation recommends 5,000). Above it, an overturn by a moderator
- * without that permission is refused and the dispute stays Pending; it never closes without its refund.
+ * The most Buzz one overturn may refund without the large-refund permission, or null for no cap. Above
+ * it, an overturn by a moderator without that permission is refused and the dispute stays Pending; it
+ * never closes without its refund.
  */
 export const GENERATION_DISPUTE_REFUND_CAP_BUZZ: number | null = null;
 

@@ -1,6 +1,6 @@
 /**
- * How long the orchestrator keeps a generation request and its outputs (confirmed by the generation
- * owner, December 2026). After it, nothing of the request can be shown, re-rated or refunded.
+ * How long the orchestrator keeps a generation request and its outputs. After it, nothing of the
+ * request can be shown, re-rated or refunded.
  */
 export const ORCHESTRATOR_RETENTION_DAYS = 30;
 
