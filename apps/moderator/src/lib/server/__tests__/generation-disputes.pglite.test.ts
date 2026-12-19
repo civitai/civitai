@@ -631,7 +631,7 @@ describe('overturning a generation dispute', () => {
     // user is never told "no refund" after Buzz was sent.
     expect(
       await overturnWith({ ...fields, refundChoice: 'none', noRefundReason: 'changed' })
-    ).toMatchObject({ done: 'Overturned' });
+    ).toMatchObject({ done: 'Overturned', warning: expect.stringMatching(/already started/) });
     // 60 blue then 10 yellow: the 70 the moderator chose, not a fresh split of what was left.
     expect((await row()).refunded).toEqual({ blue: 60, yellow: 10 });
     expect(notifications.at(-1)?.details).toMatchObject({ refunded: { blue: 60, yellow: 10 } });

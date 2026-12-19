@@ -640,6 +640,25 @@ describe('the refund choice', () => {
     expect(root.querySelector('[data-refund-started]')?.textContent).toMatch(
       /already started as a set amount of 70 Buzz:\s+60 blue Buzz sent\.\s+Resuming sends the rest: 10 yellow Buzz\./
     );
+    // Blocked since (say, the orchestrator part-credited an account): nothing more is promised.
+    const blocked = show(
+      decision.render({
+        dispute: dispute(),
+        workflow: { allowMatureContent: false, nsfwCap: null },
+        refund: {
+          kind: 'ready',
+          accounts,
+          refunded: false,
+          blocked: 'Part of it was paid from a fund.',
+          byDecision: { 'dispute:7': { paid: { blue: 60 }, request, finished: false } },
+        },
+        originals: null,
+        outputCount: 4,
+      })
+    );
+    expect(blocked.querySelector('[data-refund-started]')?.textContent).toMatch(
+      /No more can be sent: Part of it was paid from a fund\./
+    );
   });
 });
 

@@ -193,9 +193,11 @@
   );
   const refundSummary = $derived(
     startedOwed
-      ? Object.keys(startedOwed).length
-        ? `Sends the rest of the refund it started: ${formatRefundAmounts(startedOwed)} Buzz.`
-        : 'The refund it started is all sent.'
+      ? refund?.kind === 'ready' && refund.blocked
+        ? `No more of the refund it started can be sent: ${refund.blocked}`
+        : Object.keys(startedOwed).length
+          ? `Sends the rest of the refund it started: ${formatRefundAmounts(startedOwed)} Buzz.`
+          : 'The refund it started is all sent.'
       : !refundAccounts
         ? refundLine
         : refundChoice === 'none'
@@ -498,9 +500,11 @@
             <p class="m-0 text-dark-1">
               This overturn's refund already started as {describeRefundRequest(started.request)}:
               {formatRefundAmounts(started.paid)} Buzz sent.
-              {Object.keys(startedOwed).length
-                ? `Resuming sends the rest: ${formatRefundAmounts(startedOwed)} Buzz.`
-                : 'Nothing more to send.'}
+              {refund?.kind === 'ready' && refund.blocked
+                ? `No more can be sent: ${refund.blocked}`
+                : Object.keys(startedOwed).length
+                  ? `Resuming sends the rest: ${formatRefundAmounts(startedOwed)} Buzz.`
+                  : 'Nothing more to send.'}
             </p>
           </div>
         {:else if refundAccounts}

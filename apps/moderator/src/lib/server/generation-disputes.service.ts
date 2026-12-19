@@ -15,7 +15,11 @@ import { withheldByRating } from '@civitai/shared/orchestrator-rating-block';
 import { orchestratorExpiresAt } from '@civitai/shared/orchestrator-retention';
 import { resolutionReasonLabel } from '@civitai/shared/resolution-reasons';
 import { BLOB_ACTIONS, isRerateLevel } from '$lib/blob-actions';
-import { customRefundAmountError, type RefundChoice } from '$lib/refund-amounts';
+import {
+  customRefundAmountError,
+  describeRefundRequest,
+  type RefundChoice,
+} from '$lib/refund-amounts';
 import { WORKFLOW_REFUND } from '$lib/workflow-refund';
 import { GENERATION_DISPUTE_PAGE_SIZE } from '$lib/generation-dispute';
 import { logToAxiom } from './axiom';
@@ -590,6 +594,12 @@ async function runOverturn(input: {
     ? { kind: 'custom', amount: input.refund!.amount! }
     : { kind: 'whole' };
   const choice: RefundChoice = refundRequest?.kind ?? 'none';
+  const choiceKept =
+    started && started.request.kind !== refundChoice
+      ? `This overturn's refund had already started as ${describeRefundRequest(
+          started.request
+        )}, so it was finished that way, not as chosen.`
+      : undefined;
   // The cap applies to what this overturn would refund at most, not to the whole charge.
   const atMost =
     refundRequest === null
@@ -640,8 +650,13 @@ async function runOverturn(input: {
     return refuse(409, 'Another moderator decided this dispute, or is overturning it now.');
   await recordDisputeEvent(dispute.id, input.moderatorId, 'claimed', {
     resumed: dispute.status === 'Resolving',
-    // Kept so a resume starts from the same refund choice (the refund itself refuses another).
-    refund: input.refund ?? { choice: 'whole' },
+    // Kept so a resume starts from the same refund choice; a refund already started keeps its own.
+    refund: started
+      ? {
+          choice: started.request.kind,
+          amount: started.request.kind === 'custom' ? started.request.amount : undefined,
+        }
+      : input.refund ?? { choice: 'whole' },
   });
   /** Whether this overturn still holds its claim: released, taken over or decided means stop. */
   const stillClaimed = async () =>
@@ -798,7 +813,11 @@ async function runOverturn(input: {
     'Overturned',
     input.moderatorId
   );
-  return { ok: true, status: 'Overturned', warning };
+  return {
+    ok: true,
+    status: 'Overturned',
+    warning: [choiceKept, warning].filter(Boolean).join(' ') || undefined,
+  };
 }
 
 /**
