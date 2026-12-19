@@ -2,7 +2,8 @@
  * `/user/[username]`'s deferred shell (`ssrSignedInSkipPrefetchUser`'s `skip` arm), measured as a
  * page load: the real `ProfileLayout2` inside the real `AppLayout`, under the app cascade, its
  * server HTML painted, then hydrated until the full page has mounted. Only the network is
- * scripted (`installTrpcWire`); no module of this repo is mocked. The profile and its overview are
+ * scripted (`installTrpcWire`); no module of this repo is mocked (`next/dynamic` is wrapped only to
+ * record its imports, see `dynamicImports`). The profile and its overview are
  * seeded into the cache, as getServerSideProps's prefetch is; every other procedure (the header's,
  * the sidebar's extras) fails unanswered, which leaves the page's frame as it is.
  *
@@ -14,6 +15,7 @@ import Router from 'next/router';
 import { getQueryKey } from '@trpc/react-query';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import type nextDynamic from 'next/dynamic';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { box, cascadeEvidence, nextLayout, observedViewport } from '../../../test/geometry-setup';
 import { installTrpcWire, trpcWireTree } from '../../../test/trpcWireHarness';
@@ -35,6 +37,48 @@ vi.mock('next/navigation', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   usePathname: () => '/user/maker',
 }));
+
+/**
+ * Every `next/dynamic` import the tree has started. A dynamic component (the header's search is
+ * one, `ssr: false`) starts its import on its first render and switches from its loading output
+ * to the component when the import resolves, and that state is shared by every later render.
+ * Resolving between `renderToString` and `hydrateRoot` makes hydration render what the server
+ * HTML lacks: a hydration error that depends only on how fast the dev server serves the module.
+ * `next/dynamic` itself is real; this only records each loader's promise so `loadPage` can wait
+ * for them before the server render.
+ */
+const dynamicImports = vi.hoisted(() => new Set<Promise<unknown>>());
+vi.mock('next/dynamic', async (importOriginal) => {
+  const real = await importOriginal<{ default: typeof nextDynamic }>();
+  const dynamic = real.default;
+  const recording: typeof dynamic = (loader, options) =>
+    dynamic(
+      typeof loader === 'function'
+        ? () => {
+            const imported = loader();
+            dynamicImports.add(Promise.resolve(imported));
+            return imported;
+          }
+        : loader,
+      options
+    );
+  return { ...real, default: recording };
+});
+
+/**
+ * Renders the tree until it starts no new dynamic import, waiting for each one, so the server
+ * render and hydration see every dynamic component in the same, resolved state. A resolved
+ * component can render further dynamic components, hence the loop.
+ */
+async function settleDynamicImports(render: () => unknown) {
+  for (let round = 0; round < 10; round++) {
+    const started = dynamicImports.size;
+    render();
+    await Promise.allSettled([...dynamicImports]);
+    if (dynamicImports.size === started) return;
+  }
+  throw new Error('the tree kept starting new next/dynamic imports after 10 renders');
+}
 
 const DESKTOPS = [
   { width: 1366, height: 768 },
@@ -149,6 +193,11 @@ async function loadPage(viewport: { width: number; height: number }, deferredSsr
     getQueryKey(trpc.userProfile.overview, { username: 'maker' }, 'query'),
     overview
   );
+
+  await settleDynamicImports(() => renderToString(tree(viewport, deferredSsr)));
+  // Control for the recorder: the header's search is a dynamic import, so an empty set means the
+  // `next/dynamic` mock never applied and the wait above waited for nothing.
+  expect(dynamicImports.size, 'no next/dynamic import was recorded').toBeGreaterThan(0);
 
   host = document.createElement('div');
   const html = renderToString(tree(viewport, deferredSsr));
