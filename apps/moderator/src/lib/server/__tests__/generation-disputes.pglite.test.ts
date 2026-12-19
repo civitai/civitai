@@ -637,6 +637,38 @@ describe('overturning a generation dispute', () => {
     expect(notifications.at(-1)?.details).toMatchObject({ refunded: { blue: 60, yellow: 10 } });
   });
 
+  it('says so when a resume sent another set amount than the one that started', async () => {
+    legs = [
+      { type: 'Debit', amount: 300, accountType: 'Blue', id: BLUE },
+      {
+        type: 'Debit',
+        amount: 50,
+        accountType: 'Yellow',
+        id: '0193a27b-e800-7000-8000-000000000022',
+      },
+    ];
+    const answer = fetchMock.getMockImplementation()!;
+    let yellowDown = true;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (yellowDown && init?.method === 'POST' && String(init.body).includes(':yellow:'))
+        return new Response('down', { status: 503 });
+      return answer(url, init);
+    });
+    const fields = {
+      resolvedReason: 'generation-misrated',
+      refundChoice: 'custom',
+      refundAmount: '70',
+    };
+    expect(await overturnWith(fields)).toMatchObject({ status: 502 });
+    yellowDown = false;
+    // A page left open from before chose 50: the 70 that started is finished, and the moderator told.
+    expect(await overturnWith({ ...fields, refundAmount: '50' })).toMatchObject({
+      done: 'Overturned',
+      warning: expect.stringMatching(/a set amount of 70 Buzz/),
+    });
+    expect((await row()).refunded).toEqual({ blue: 60, yellow: 10 });
+  });
+
   it('resumes a refund that already sent everything, though the form offers no choice', async () => {
     const answer = fetchMock.getMockImplementation()!;
     let closeFails = true;

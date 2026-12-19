@@ -584,21 +584,21 @@ async function runOverturn(input: {
   const before = await getRefundState(dispute.workflowId, legs);
   if (before.kind === 'unknown') return refuse(502, `${before.error} Run Overturn again.`);
   const started = before.kind === 'ready' ? before.byDecision[`dispute:${dispute.id}`] : undefined;
-  const refundRequest: RefundRequest | null = started
-    ? started.request
-    : refundChoice === 'none'
-    ? null
-    : refundChoice === 'share'
-    ? { kind: 'share', released: blobIds.length - staysHidden.length, outputs: outputCount }
-    : refundChoice === 'custom'
-    ? { kind: 'custom', amount: input.refund!.amount! }
-    : { kind: 'whole' };
+  const asked: RefundRequest | null =
+    refundChoice === 'none'
+      ? null
+      : refundChoice === 'share'
+      ? { kind: 'share', released: blobIds.length - staysHidden.length, outputs: outputCount }
+      : refundChoice === 'custom'
+      ? { kind: 'custom', amount: input.refund!.amount! }
+      : { kind: 'whole' };
+  const refundRequest = started ? started.request : asked;
   const choice: RefundChoice = refundRequest?.kind ?? 'none';
   const choiceKept =
-    started && started.request.kind !== refundChoice
+    started && JSON.stringify(started.request) !== JSON.stringify(asked)
       ? `This overturn's refund had already started as ${describeRefundRequest(
           started.request
-        )}, so it was finished that way, not as chosen.`
+        )}, so the resume kept to that, not to the choice sent.`
       : undefined;
   // The cap applies to what this overturn would refund at most, not to the whole charge.
   const atMost =

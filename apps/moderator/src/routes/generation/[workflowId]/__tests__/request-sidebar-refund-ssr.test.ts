@@ -31,6 +31,11 @@ beforeAll(async () => {
       ],
       [/from '\$lib\/format';/, `from '${appFileUrl('src/lib/format.ts')}';`],
       [/from '\$lib\/permissions';/, `from '${appFileUrl('src/lib/permissions.ts')}';`],
+      [/from '\$lib\/refund-amounts';/, `from '${appFileUrl('src/lib/refund-amounts.ts')}';`],
+      [
+        /import RefundChoiceFields from '\$lib\/components\/RefundChoiceFields\.svelte';/,
+        "import RefundChoiceFields from './RefundChoiceFields.js';",
+      ],
       [/import type \{[^}]*\} from '\$lib\/server\/[^']+';\n/g, ''],
       // The test's own instance of the module, so its switch can be turned on here.
       [
@@ -42,6 +47,7 @@ beforeAll(async () => {
       Slot: `<script>let { children } = $props();</script>{@render children?.()}`,
       Button: `<script>let { children, size, variant, ...rest } = $props();</script><button {...rest}>{@render children?.()}</button>`,
       Textarea: `<script>let { value = $bindable(), ...rest } = $props();</script><textarea {...rest}></textarea>`,
+      RefundChoiceFields: `<script>let { choice = $bindable('whole'), amount = $bindable(null), choices, left } = $props();</script><input type="hidden" name="refundChoice" value={choice} data-choices={choices.join(',')} data-left={left} />`,
     },
   });
 });
@@ -76,6 +82,10 @@ describe("a request's refund", () => {
     const section = show(ready([300, 0]));
     const button = section.querySelector('button');
     expect(button?.textContent).toMatch(/Refund 50 yellow/);
+    // All that is left, or a set amount up to it; the released share is an overturn's alone.
+    const choice = section.querySelector('input[name="refundChoice"]');
+    expect(choice?.getAttribute('data-choices')).toBe('whole,custom');
+    expect(choice?.getAttribute('data-left')).toBe('50');
     // Off by default: shown, disabled, with why.
     expect(button?.hasAttribute('disabled')).toBe(true);
     expect(section.textContent).toMatch(/Waiting on a first live test/);
