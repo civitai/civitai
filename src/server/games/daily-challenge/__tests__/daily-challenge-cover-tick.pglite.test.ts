@@ -232,6 +232,8 @@ describe('runDailyChallengeCoverTick', () => {
     expect(alerts('brakeUnreadable')).toHaveLength(1);
   });
 
+  // DAILY_BUZZ_BUDGET is 1,000 (Justin sets the final number on the flag-on card); the quote
+  // mock is 264, the whatif price of 4 images at 2K, 3:2 on Nano Banana 3. 736 + 264 = 1,000.
   it('submits up to the Buzz budget, the quote included', async () => {
     orchestrator.paid.mockResolvedValue(submitted('wf-1'));
     orchestrator.query.mockResolvedValue(listed([736]));
@@ -241,6 +243,15 @@ describe('runDailyChallengeCoverTick', () => {
 
     expect(orchestrator.paid).toHaveBeenCalledTimes(1);
     expect(alerts('budget')).toHaveLength(0);
+    // Only today's cover workflows count: other tags, or yesterday's spend, must not.
+    expect(orchestrator.query).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: expect.objectContaining({
+          tags: ['daily-challenge-cover'],
+          fromDate: '2027-01-10T00:00:00.000Z',
+        }),
+      })
+    );
   });
 
   it('submits nothing and alerts when the quote would take the day past the budget', async () => {

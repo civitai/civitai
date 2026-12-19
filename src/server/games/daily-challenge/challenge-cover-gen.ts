@@ -421,7 +421,7 @@ async function submissionsAllowed() {
 }
 
 type Row = ActiveRow & { gen: CoverGen };
-type CoverWorkflowBody = Parameters<typeof submitWorkflow>[0]['body'];
+type CoverWorkflowBody = NonNullable<Parameters<typeof submitWorkflow>[0]>['body'];
 /** quoted: Buzz this run has submitted, which a workflow query may not list yet. */
 type Budget = { submits: number; stagings: number; canSubmit: boolean; quoted: number };
 
