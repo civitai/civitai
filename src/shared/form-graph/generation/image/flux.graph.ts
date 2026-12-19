@@ -110,7 +110,7 @@ export const flux = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) => {
     const isDraftWorkflow = _ext.workflow === DRAFT_WORKFLOW;
     const base = checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: fluxModeVersionOptions },

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { krea2VersionIds } from '~/shared/form-graph/generation/image/krea2.graph';
 import type { GenerationCtx } from '~/shared/generation/context';
 
@@ -23,7 +24,7 @@ const EXT: GenerationCtx = {
 
 function store(versionId: number) {
   const s = generationHub.createStore({ ext: EXT });
-  s.set({ workflow: 'txt2img', ecosystem: 'Krea2', prompt: 'a cat' });
+  s.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'Krea2', prompt: 'a cat' }));
   s.set({ model: { id: versionId, model: { type: 'Checkpoint' } } });
   return s;
 }

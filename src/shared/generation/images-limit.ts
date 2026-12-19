@@ -64,7 +64,7 @@ export function getImagesLimit(ecosystem: string, workflow: string): ImagesLimit
 
   let limit: ImagesLimit | undefined;
   try {
-    const meta = probeFieldMeta('images', { workflow, ecosystem }, PROBE_CTX) as
+    const meta = probeFieldMeta('images', { workflow, baseModel: ecosystem }, PROBE_CTX) as
       | { min?: number; max?: number }
       | undefined;
     if (typeof meta?.min === 'number' && typeof meta?.max === 'number') {

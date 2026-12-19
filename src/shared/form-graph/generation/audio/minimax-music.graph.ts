@@ -42,7 +42,7 @@ const modes = branch('musicMode', [
 export const minimaxMusic = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: [{ label: 'v3.0', value: minimaxMusicVersionIds['v3.0'] }] },

@@ -33,7 +33,7 @@ const noteFor = (store: Store, key: string) => store.getField(key)?.note;
 describe('a corrected field produces a note the UI can render', () => {
   it('resolution: an option from another family', () => {
     const store = generationHub.createStore({ ext: EXT });
-    store.set({ workflow: 'txt2img', ecosystem: 'Flux3', prompt: 'a cat' });
+    store.set({ workflow: 'txt2img', baseModel: 'Flux.3', prompt: 'a cat' });
     store.set({ resolution: '8k' });
 
     const note = noteFor(store, 'resolution');
@@ -43,7 +43,7 @@ describe('a corrected field produces a note the UI can render', () => {
 
   it('seed: a value past what the generator can reproduce', () => {
     const store = generationHub.createStore({ ext: EXT });
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' });
+    store.set({ workflow: 'txt2img', baseModel: 'SDXL 1.0', prompt: 'a cat' });
     store.set({ seed: 9_999_999_999_999 });
 
     const note = noteFor(store, 'seed');
@@ -53,7 +53,7 @@ describe('a corrected field produces a note the UI can render', () => {
 
   it('duration: a length from another video family', () => {
     const store = generationHub.createStore({ ext: EXT });
-    store.set({ workflow: 'txt2vid', ecosystem: 'Grok', prompt: 'a cat' });
+    store.set({ workflow: 'txt2vid', baseModel: 'Grok', prompt: 'a cat' });
     const meta = store.getField('duration')?.meta as { max: number };
     store.set({ duration: meta.max + 1 });
 

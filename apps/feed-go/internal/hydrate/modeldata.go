@@ -26,7 +26,7 @@ var (
 // sqlModelDataVersions is dataForModelsCache's lookupFn's first query, its enum columns selected as
 // text (Prisma hands the Node code the enum's name). The ids are one int[] parameter where Node binds
 // IN (…).
-const sqlModelDataVersions = `SELECT
+var sqlModelDataVersions = `SELECT
   mv."id",
   mv.index,
   mv."modelId",
@@ -48,6 +48,7 @@ const sqlModelDataVersions = `SELECT
      AND rr.settings->>'isLinkedComponent' = 'true'
      AND rr.settings->>'componentType' = 'VAE'
      AND EXISTS (SELECT 1 FROM "ModelFile" mf WHERE mf.id = (rr.settings->>'fileId')::int)
+     AND ` + listableVaeTarget + `
    LIMIT 1) AS "vaeId",
   COALESCE(gc.covered, false) AS covered,
   COALESCE(gc."coveredNext", false) AS "coveredNext"
@@ -55,6 +56,8 @@ FROM "ModelVersion" mv
 LEFT JOIN "GenerationCoverage" gc ON gc."modelVersionId" = mv.id
 WHERE mv."modelId" = ANY($1::int[])
 ORDER BY mv."modelId", mv.index`
+
+var listableVaeTarget = LinkedTargetListable(`rr."resourceId"`)
 
 // sqlModelDataHashes is the lookupFn's second query, on the same database as the first; it mirrors
 // dataForModelsCache's (src/server/redis/caches.ts). 128 is ModelVersionFlag.WeightsLocked.

@@ -17,9 +17,9 @@ import { defineHandler } from '../handlers/handler-factory';
 import { ACE_KEY_AUTO, ACE_KEYS } from '~/shared/form-graph/generation/audio/ace-keys';
 import { conceptRef, createKeyDraftStep, createMusicConceptStep } from '../music-concept';
 import type { StepInput } from '../handlers';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-export const createAceAudioInput = defineHandler<EcosystemData<'Ace'>, StepInput[]>((data, ctx) => {
+export const createAceAudioInput = defineHandler<SurfaceData<'Ace'>, StepInput[]>((data, ctx) => {
   const diffusionModel = data.model ? ctx.airs.getOrThrow(data.model.id) : undefined;
 
   const steps: StepInput[] = [];

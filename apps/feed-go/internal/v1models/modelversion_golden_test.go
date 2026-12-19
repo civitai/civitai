@@ -123,7 +123,7 @@ func TestServeModelVersionVisibilityGolden(t *testing.T) {
 			if len(w.versionSQL) != 1 {
 				t.Fatalf("%d version statements, want 1", len(w.versionSQL))
 			}
-			if filtered := strings.Contains(w.versionSQL[0], `mv.status = 'Published'`); filtered != c.Expect.Filtered {
+			if filtered := strings.Contains(w.versionSQL[0], sqlPublishedFilter); filtered != c.Expect.Filtered {
 				t.Errorf("Published filter %v, want %v", filtered, c.Expect.Filtered)
 			}
 		})
@@ -148,7 +148,7 @@ func TestServeModelVersionViewerIgnoredWhenUndecided(t *testing.T) {
 	w = newVersionWorld()
 	w.unpublished = true
 	ans, _, err := serveVersion(t, w, VersionRequest{RedHost: true, Viewer: mod})
-	if err != nil || !ans.NotFound || !strings.Contains(w.versionSQL[0], `mv.status = 'Published'`) {
+	if err != nil || !ans.NotFound || !strings.Contains(w.versionSQL[0], sqlPublishedFilter) {
 		t.Fatalf("unpublished, undecided: %+v %v", ans, err)
 	}
 }
@@ -169,7 +169,7 @@ func TestServeModelVersionOwnerNeedsAPositiveID(t *testing.T) {
 
 // The moderator statement is the Published one minus exactly its status term (Prisma.empty).
 func TestModelVersionModeratorStatement(t *testing.T) {
-	if strings.Contains(sqlModelVersionModerator, "'Published'") || sqlModelVersionModerator == sqlModelVersion {
+	if strings.Contains(sqlModelVersionModerator, sqlPublishedFilter) || sqlModelVersionModerator == sqlModelVersion {
 		t.Fatal("the moderator statement still filters Published")
 	}
 	if strings.Replace(sqlModelVersion, sqlPublishedFilter, "", 1) != sqlModelVersionModerator ||

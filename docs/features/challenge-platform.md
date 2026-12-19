@@ -148,6 +148,33 @@ generated and judged with, resolved at creation by `resolveDailyPlan`:
     source image as a postless `Image` owned by the judge's user, and both `Challenge.coverImageId` and the
     challenge collection's `Collection.imageId` point at the copy. Point both at a new copy, not at the source.
     The copy shares the source's file URL, so keep the source image and its post.
+- **Generated covers** (`challenge-cover-gen.ts`, flag `daily-challenge-generated-cover`): a system daily is
+  still created with the showcase copy as its cover, and the `daily-challenge-cover` job replaces it with one
+  drawn for the day's theme before it goes public. State is `Challenge.metadata.coverGen`: `pending` →
+  `submitting` → `generating` → `staging` → `scanning` → `done`, or `fallback`, which keeps the current
+  cover: the showcase copy, or after a theme rewrite of a `done` row, the cover generated for the old theme.
+  - *Who gets one:* dailies created while the flag is on and more than 2 hours from `visibleAt`, and queued
+    Scheduled system dailies starting on or after 2027-01-01 whose cover is still creation's copy (postless,
+    owned by the judge's user). A moderator's own cover is never replaced.
+  - *Per daily:* an LLM writes an image prompt from the title, theme, invitation and occasion; one Nano Banana 3
+    workflow makes 4 images (a failed, expired, cancelled, stuck or unsubmittable workflow gets one more try on
+    Nano Banana Pro; a scan still unfinished after 2 hours gets one more 2-hour wait on the same images). Outputs the orchestrator rated above PG are dropped; the rest are stored as bare
+    images owned by the judge's user and scanned. A vision LLM picks the one that best shows the theme among
+    those that pass the cover rule (`challengeCoverImageSql`), are not a person of interest, are `Scanned` and
+    are `nsfwLevel` 1.
+  - *The swap* is one statement: `Challenge.coverImageId` and the collection's `Collection.imageId` move to the
+    winner, and only while the challenge is Scheduled, before `visibleAt`, and its cover is still
+    `coverGen.expectedCoverId`. Otherwise the row ends in `fallback`.
+  - *Brakes:* the flag (off: creation writes no `coverGen` and the job does nothing), the site generation
+    kill switch, at most 12 submissions per UTC day and 3 per tick, and a breaker that pauses submissions for
+    30 minutes after 5 infrastructure failures in an hour. A row stuck mid-move for 30 minutes falls back and is
+    never resubmitted. Alerts (Axiom `daily-challenge-cover.alert`): breaker, ceiling, an unreadable brake, and a
+    high fallback share among recent dailies.
+  - *A theme rewrite* by the reschedule route restarts a daily's `coverGen` at `pending`, unless its cover is no
+    longer the one the job expects (a moderator's own) or the row was rolled back.
+  - *Rollback:* turn the flag off, then by hand set `coverImageId` and `Collection.imageId` back to
+    `coverGen.fallbackImageId` on Scheduled rows whose cover is still the generated one, and mark them
+    `rolledBack`.
 
 **Runtime jobs**
 
@@ -155,6 +182,7 @@ generated and judged with, resolved at creation by `resolveDailyPlan`:
 |---|---|---|
 | `daily-challenge-setup` | `0 22 * * *` (10 PM UTC) | `createUpcomingChallenge()` — AI-generate next system challenge (if none upcoming) |
 | `challenge-auto-queue` | `0 6 * * *` (6 AM UTC) | `ensureChallengeHorizon()` — maintain 30-day horizon |
+| `daily-challenge-cover` | `*/15 * * * *` | `runDailyChallengeCoverTick()` — generated covers for system dailies (§3 Generated covers) |
 | `daily-challenge-process-entries` | `*/10 * * * *` | `reviewEntries()` — validate + AI-score across all active challenges |
 | `challenge-activation` | `0 * * * *` (hourly) | `runChallengeActivation()` — Scheduled → Active at `startsAt` |
 | `challenge-completion` | `0 * * * *` (hourly) | `runChallengeCompletion()` — pick winners past `endsAt` |
@@ -355,6 +383,7 @@ Creators can **view / edit their own `User` challenges only while `Scheduled` wi
 | `user-challenges` | `userChallenges` | user create/manage (**tester rollout**) |
 | `daily-challenge-schedule` | — | daily calendar entries (§3 Daily plan) |
 | `daily-challenge-rubric-rotation` | — | rotating rubric on unscheduled dailies |
+| `daily-challenge-generated-cover` | — | generated covers for system dailies (§3 Generated covers) |
 
 Flipt is **GitOps-only** (writes via the GitOps repo, not the API).
 

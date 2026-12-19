@@ -43,7 +43,7 @@ Nothing else starts until parity is measurable.
 ## 2. Structure: declare-then-dispatch
 
 - Discriminators are ordinary fields declared **above** the dispatch:
-  `.field('ecosystem', def)` then `.use(branch('ecosystem', [[keys, member], ...] as const))`.
+  `.field('surface', def)` then `.use(branch('surface', [[keys, member], ...] as const))`.
   Group related keys into one pair — arm count should equal *family* count, not key count.
 - State-only discriminators (never on the wire) are computeds with `{ emit: false }` fed
   to the tagged `branch(key, pick, members, { emit: false })` form.
@@ -64,7 +64,7 @@ appends for per-variant refinements. One persisted record per form
 ## 4. Types: extract, never re-declare
 
 `InferData` / `InferArm` / `InferLooseData` from the graph type the handlers
-(`EcosystemData<'X'>` pattern in `src/server/services/orchestrator/form-graph/types.ts`). Zero
+(`SurfaceData<'X'>` pattern in `src/server/services/orchestrator/form-graph/types.ts`). Zero
 `as never`; a residual cast marks a provably-dead path and says so. After type-level
 work, measure compiler cost against main (`tsc --extendedDiagnostics`, delete
 `tsconfig.tsbuildinfo`, `NODE_OPTIONS=--max_old_space_size=12288` — default heap OOMs).

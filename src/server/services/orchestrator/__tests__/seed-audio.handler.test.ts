@@ -28,13 +28,13 @@ const ctx = {
 } as unknown as GenerationHandlerCtx;
 
 const parse = (input: Record<string, unknown>, gateRules = ext.gateRules) =>
-  generationHub.parse({ ecosystem: 'SeedAudio', ...input }, { ...ext, gateRules });
+  generationHub.parse({ baseModel: 'Seed Audio', ...input }, { ...ext, gateRules });
 
 async function submit(input: Record<string, unknown>, baseStepIndex = 0) {
   const parsed = parse(input);
   if (!parsed.success) throw new Error(JSON.stringify(parsed.errors));
-  if (!('ecosystem' in parsed.data)) throw new Error('Missing ecosystem');
-  expect(parsed.data.ecosystem).toBe('SeedAudio');
+  if (!('surface' in parsed.data)) throw new Error('Missing surface');
+  expect(parsed.data.surface).toBe('SeedAudio');
   return createFormGraphStepInput(parsed.data, { ...ctx, baseStepIndex });
 }
 
@@ -64,6 +64,15 @@ describe('Seed Audio', () => {
     it('refuses a voice with no words to speak', () => {
       expect(parse({ ...voice, speechText: '  ' }).success).toBe(false);
     });
+  });
+
+  it('drops an image carried over from another audio model', async () => {
+    const [step] = await submit({
+      workflow: 'txt2sfx',
+      prompt: 'distant thunder',
+      images: [{ url: 'https://x/cover.jpg', width: 512, height: 512 }],
+    });
+    expect(step.input).not.toHaveProperty('referenceImage');
   });
 
   it('asks for a sound effect without speech or music, 5 seconds by default', async () => {
@@ -130,10 +139,10 @@ describe('Seed Audio', () => {
     });
   });
 
-  // A gate rule on the workflow or the ecosystem turns Seed Audio off; either way the parse refuses
+  // A gate rule on the workflow or the base model turns Seed Audio off; either way the parse refuses
   // instead of throwing.
   const gate = (
-    target: 'workflows' | 'ecosystems',
+    target: 'workflows' | 'baseModels',
     key: string,
     presentation: 'hidden' | 'disabled'
   ) => ({
@@ -142,19 +151,20 @@ describe('Seed Audio', () => {
     availableTo: 'nobody' as const,
     presentation,
     workflows: target === 'workflows' ? [key] : [],
-    ecosystems: target === 'ecosystems' ? [key] : [],
+    baseModels: target === 'baseModels' ? [key] : [],
+    ecosystems: [],
     modelVersionIds: [],
   });
   it.each([
     ['txt2speech', 'workflows', 'workflow'],
     ['txt2sfx', 'workflows', 'workflow'],
-    ['txt2speech', 'ecosystems', 'ecosystem'],
-    ['txt2sfx', 'ecosystems', 'ecosystem'],
+    ['txt2speech', 'baseModels', 'baseModel'],
+    ['txt2sfx', 'baseModels', 'baseModel'],
   ] as const)('%s gated on its %s is refused on %s', (workflow, target, field) => {
     const input = { workflow, prompt: 'rain', speechText: 'hi' };
     expect(parse(input).success).toBe(true);
     for (const presentation of ['hidden', 'disabled'] as const) {
-      const key = target === 'workflows' ? workflow : 'SeedAudio';
+      const key = target === 'workflows' ? workflow : 'Seed Audio';
       const gated = parse(input, [gate(target, key, presentation)]);
       expect(gated.success ? [] : Object.keys(gated.errors), presentation).toContain(field);
     }
