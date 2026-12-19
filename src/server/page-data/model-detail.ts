@@ -155,8 +155,15 @@ export async function resolveModelDetailPageData({
   let suppressAds = false;
   // `deferredSsr` (the `ssrSignedInSkipPrefetch` trial): the content renders as a loading shell
   // on the server and on the hydrating render, and fills in once the client has mounted.
-  const pageResult = (deferredSsr: boolean) => ({
-    props: { id, initialMobile: isMobileUserAgent(ctx.req.headers['user-agent']), deferredSsr },
+  // `shellHero` (`ssrModelShellHero`, `skip` arm only): the shell renders the page above the fold
+  // with the carousel rather than a loader. Absent otherwise, so the props are as before.
+  const pageResult = (deferredSsr: boolean, shellHero = false) => ({
+    props: {
+      id,
+      initialMobile: isMobileUserAgent(ctx.req.headers['user-agent']),
+      deferredSsr,
+      ...(shellHero ? { shellHero: true as const } : {}),
+    },
     gating,
     suppressAds,
   });
@@ -172,6 +179,57 @@ export async function resolveModelDetailPageData({
     // other failure still renders and lets the client retry.
     if (fetched === NOT_FOUND) return { notFound: true as const };
     const model = fetched;
+
+    // Carousel CLS fix: SSR-prefetch the images query the ModelCarousel runs
+    // client-side, so it hydrates with isLoading already false — the carousel
+    // reserves the right height from real image dimensions instead of a fixed
+    // 600px placeholder that rarely matches (layout shift). The input MUST
+    // match useQueryImages exactly — browsingLevel and the addon-derived
+    // excludedTagIds/disablePoi/disableMinor all key the query — or the React
+    // Query key won't line up and the client refetches. Fail-soft on any miss.
+    // A taken-down model's images are withheld; its owner's carousel fetches them client-side.
+    // The full render and the `ssrModelShellHero` shell both call it.
+    const prefetchCarouselImages = () =>
+      ssg && model && modelVersionIdParsed && !isModelWithheld(model)
+        ? (async () => {
+            // Mirror ModelCarousel: a minor model forces its carousel to SFW for
+            // non-moderators, so SSR must resolve at that same forced level. Using
+            // the viewer's own level here would key on a different disableMinor
+            // (and browsingLevel) than the client, orphaning the prefetch on
+            // exactly the models this matters for.
+            const forceMinorLevel = !!model.minor && !session?.user?.isModerator;
+            const browsingLevel = forceMinorLevel
+              ? forcedMinorModelBrowsingLevel(!!session?.user)
+              : getServerBrowsingLevel({
+                  canViewNsfw: features?.canViewNsfw ?? false,
+                  user: session?.user,
+                });
+            const filters = await withSsrServiceSpan('getServerImageQueryFilters', () =>
+              getServerImageQueryFilters(browsingLevel, {
+                isModerator: session?.user?.isModerator,
+              })
+            );
+            if (!filters) return null;
+            // Node's resolver, or the same query answered by feed-go behind
+            // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).
+            return prefetchImageInfiniteForSsr({
+              ssg,
+              req: ctx.req,
+              session,
+              input: {
+                modelVersionId: modelVersionIdParsed as number,
+                prioritizedUserIds: [model.user.id],
+                period: 'AllTime',
+                sort: ImageSort.MostReactions,
+                limit: CAROUSEL_LIMIT,
+                pending: true,
+                include: [],
+                withMeta: false,
+                ...filters,
+              },
+            }).catch(() => null);
+          })()
+        : null;
 
     if (model) {
       gating = {
@@ -214,6 +272,17 @@ export async function resolveModelDetailPageData({
       pageData ||
       resolveSsrPrefetchCohort({ ctx, session, features, route: MODEL_PAGE_ROUTE }) === 'skip'
     ) {
+      // `ssrModelShellHero`: the shell also renders the page above the fold with the carousel,
+      // whose first picture is the page's most common largest paint, so it also needs the
+      // carousel's image list — the same query, under the same key, the client would otherwise run
+      // after hydration. Never for the static shell's page data, which renders no HTML.
+      if (!pageData && features?.ssrModelShellHero) {
+        await Promise.all([
+          prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
+          prefetchCarouselImages(),
+        ]);
+        return pageResult(true, true);
+      }
       await prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features });
       return pageResult(true);
     }
@@ -271,54 +340,7 @@ export async function resolveModelDetailPageData({
               })
               .catch(() => null)
           : null,
-        // Carousel CLS fix: SSR-prefetch the images query the ModelCarousel runs
-        // client-side, so it hydrates with isLoading already false — the carousel
-        // reserves the right height from real image dimensions instead of a fixed
-        // 600px placeholder that rarely matches (layout shift). The input MUST
-        // match useQueryImages exactly — browsingLevel and the addon-derived
-        // excludedTagIds/disablePoi/disableMinor all key the query — or the React
-        // Query key won't line up and the client refetches. Fail-soft on any miss.
-        // A taken-down model's images are withheld; its owner's carousel fetches them client-side.
-        model && modelVersionIdParsed && !isModelWithheld(model)
-          ? (async () => {
-              // Mirror ModelCarousel: a minor model forces its carousel to SFW for
-              // non-moderators, so SSR must resolve at that same forced level. Using
-              // the viewer's own level here would key on a different disableMinor
-              // (and browsingLevel) than the client, orphaning the prefetch on
-              // exactly the models this matters for.
-              const forceMinorLevel = !!model.minor && !session?.user?.isModerator;
-              const browsingLevel = forceMinorLevel
-                ? forcedMinorModelBrowsingLevel(!!session?.user)
-                : getServerBrowsingLevel({
-                    canViewNsfw: features?.canViewNsfw ?? false,
-                    user: session?.user,
-                  });
-              const filters = await withSsrServiceSpan('getServerImageQueryFilters', () =>
-                getServerImageQueryFilters(browsingLevel, {
-                  isModerator: session?.user?.isModerator,
-                })
-              );
-              if (!filters) return null;
-              // Node's resolver, or the same query answered by feed-go behind
-              // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).
-              return prefetchImageInfiniteForSsr({
-                ssg,
-                req: ctx.req,
-                session,
-                input: {
-                  modelVersionId: modelVersionIdParsed as number,
-                  prioritizedUserIds: [model.user.id],
-                  period: 'AllTime',
-                  sort: ImageSort.MostReactions,
-                  limit: CAROUSEL_LIMIT,
-                  pending: true,
-                  include: [],
-                  withMeta: false,
-                  ...filters,
-                },
-              }).catch(() => null);
-            })()
-          : null,
+        prefetchCarouselImages(),
       ].filter(Boolean)
     );
   }
