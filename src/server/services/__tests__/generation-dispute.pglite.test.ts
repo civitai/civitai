@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { GENERATION_DISPUTE_NOTE_MAX } from '@civitai/shared/generation-dispute';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import {
   fileGenerationDispute,
@@ -108,6 +109,19 @@ describe('filing a dispute', () => {
       /already been disputed/
     );
     expect(await rows()).toHaveLength(1);
+  });
+
+  it('keeps a note trimmed and cut to the column, and no note for whitespace', async () => {
+    const note = async () =>
+      (await pg.query<{ userNote: string | null }>(`SELECT "userNote" FROM "GenerationDispute"`))
+        .rows[0].userNote;
+    await file(request([out('a', 'MatureContent')]), {
+      note: `  ${'a dig site, '.repeat(60)}  `,
+    });
+    expect(await note()).toBe('a dig site, '.repeat(60).slice(0, GENERATION_DISPUTE_NOTE_MAX));
+    await pg.exec(`DELETE FROM "GenerationDispute"`);
+    await file(request([out('a', 'MatureContent')]), { note: '   ' });
+    expect(await note()).toBeNull();
   });
 
   it("refuses someone else's request without reading it", async () => {

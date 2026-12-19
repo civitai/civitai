@@ -1,7 +1,8 @@
 # Generation review in Mods Studio, and disputing a block from the generator
 
-**Status:** (a) built on the project's PR, its writes off behind their switches; (b) and (c) being built
-on the same PR on the defaults below, which await the product owner's and the orchestrator owner's answers
+**Status:** (a), (b) and (c) built on the project's one PR: Mods Studio's writes are off behind their
+switches and filing is behind a moderators-only flag. The defaults below are one-line changes for the
+product owner's open answers.
 
 Plan v5. v4 folded in two rounds of plan review. v5 rebuilds (b) and (c) on what (a) shipped (the
 request view, the moderator re-rate through the orchestrator, the whole-request refund, and the
@@ -147,9 +148,9 @@ workflow-data.ts:474-495`, which also rewrites the reason by domain) and Mods St
 (`apps/moderator/src/lib/server/user-workflows.service.ts:199-213`, over the cap, mature not allowed).
 v5 moves the rating part into **one pure rule** in `packages/civitai-shared/src/orchestrator-rating-block.ts`
 (next to `orchestrator-nsfw-level.ts`),
-`ratingBlock({ nsfwLevel, nsfwCap, allowMatureContent, privateGeneration })`, built on
-`orchestratorNsfwSeverity` and `isMatureOrchestratorNsfwLevel`, and returns the block (`nsfwCapped`,
-`privateGen`, `MatureContent`) or none. `BlobData`, `readBlob`, the filing check and the queue's "what the
+`ratingBlock({ nsfwLevel, nsfwCap, privateGeneration })`, built on `orchestratorNsfwSeverity` and
+`isMatureOrchestratorNsfwLevel`, which returns the block (`privateGen`, `nsfwCapped`, `mature`) or none;
+`withheldByRating` adds whether the request allows mature results. `BlobData`, `readBlob`, the filing check and the queue's "what the
 user will get" line all call it (the precedent: the shared article image-level rule, #12184). The domain
 rewrite (`siteRestricted`, `canUpgrade`) stays in `BlobData`, which is the only domain-aware reader.
 
@@ -451,8 +452,7 @@ orchestrator owner outside this doc.
 
 ## How it ships
 
-**One PR for the whole project, kept a draft until it is ready.** (a), (b) and (c) land in it as
-successive groups of commits.
+**One PR for the whole project.** (a), (b) and (c) land in it as successive groups of commits.
 
 **Two release trains** (the release constraint): the main app (`release`) carries the filing, the
 generator UI, the flag and the notification types; Mods Studio (`release:moderator`) carries the queue,

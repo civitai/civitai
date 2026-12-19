@@ -3,6 +3,7 @@ import { useMemo } from 'react';
 import { GENERATION_DISPUTE_STATE_MAX_IDS } from '@civitai/shared/generation-dispute';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { WorkflowData } from '~/shared/orchestrator/workflow-data';
+import type { RouterOutput } from '~/types/router';
 import { trpc } from '~/utils/trpc';
 
 /** The requests a state read asks about: only those with a blocked output, and none with the flag off. */
@@ -52,8 +53,6 @@ export function disputesView(enabled: boolean, data: DisputeData | null | undefi
   };
 }
 
-type DisputeData = NonNullable<
-  ReturnType<typeof trpc.orchestrator.getGenerationDisputes.useQuery>['data']
->;
+type DisputeData = NonNullable<RouterOutput['orchestrator']['getGenerationDisputes']>;
 
 export type GenerationDisputes = NonNullable<ReturnType<typeof useGenerationDisputes>>;
