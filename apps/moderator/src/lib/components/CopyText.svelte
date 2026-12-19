@@ -2,7 +2,6 @@
   import { clipboardFeedback } from '$lib/clipboard.svelte';
   import { LINK_CLASS } from '$lib/format';
 
-  // An inline "Copy" link for a value the page does not spell out (an id), with its outcome in place.
   let {
     text,
     label = 'Copy',

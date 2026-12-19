@@ -2,11 +2,9 @@
   import { signInPath } from '$lib/orchestrator-sign-in';
   import { LINK_CLASS } from '$lib/format';
 
-  // When the moderator's orchestrator sign-in runs out, with a way to sign in again before it does.
   // Nothing renews it; once it lapses the page asks them to sign in.
   let { expiresAt, returnTo }: { expiresAt: Date | string | null; returnTo: string } = $props();
 
-  // Ticks while the page stays open, so the warning appears without a reload.
   let now = $state(Date.now());
   $effect(() => {
     const timer = setInterval(() => (now = Date.now()), 30_000);

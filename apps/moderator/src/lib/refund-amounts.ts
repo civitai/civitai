@@ -3,6 +3,22 @@ import type { RefundAccount } from '$lib/workflow-refund';
 /** How much of a request's charge a refund gives back: the moderator's choice. */
 export type RefundChoice = 'whole' | 'share' | 'custom' | 'none';
 
+/** A refund as sent: everything left, an overturn's released share, or a set amount. */
+export type RefundRequest =
+  | { kind: 'whole' }
+  | { kind: 'share'; released: number; outputs: number }
+  | { kind: 'custom'; amount: number };
+
+/** "a set amount of 120 Buzz", for a message about a refund already started. */
+export const describeRefundRequest = (r: RefundRequest | undefined) =>
+  !r
+    ? 'another choice'
+    : r.kind === 'custom'
+    ? `a set amount of ${r.amount.toLocaleString('en-US')} Buzz`
+    : r.kind === 'share'
+    ? `the released share (${r.released} of ${r.outputs} outputs)`
+    : 'all that was left';
+
 /**
  * Why a set refund amount cannot be sent: it must be a whole number of Buzz above zero and, when what
  * is left is known, no more than that.
@@ -43,10 +59,7 @@ export const refundLeft = (accounts: readonly RefundAccount[]): Record<string, n
  */
 export function refundAmounts(
   accounts: readonly RefundAccount[],
-  choice:
-    | { kind: 'whole' }
-    | { kind: 'share'; released: number; outputs: number }
-    | { kind: 'custom'; amount: number }
+  choice: RefundRequest
 ): Record<string, number> {
   const left = refundLeft(accounts);
   const out: Record<string, number> = {};
@@ -77,6 +90,29 @@ export function refundAmounts(
     if (amount > 0) out[a.accountType] = amount;
   }
   return out;
+}
+
+/**
+ * One decision's refund, given what it already paid per account: what was left before it paid
+ * anything, and the parts its request still owes. The split is planned as if it had paid nothing, so
+ * a retry lands on the same parts, and only the accounts it has not paid yet are owed.
+ */
+export function decisionOwed(
+  accounts: readonly RefundAccount[],
+  paid: Record<string, number>,
+  request: RefundRequest
+) {
+  const asIfUnpaid = accounts.map((a) => ({
+    ...a,
+    refunded: Math.max(0, a.refunded - (paid[a.accountType] ?? 0)),
+  }));
+  const left = asIfUnpaid.reduce((t, a) => t + Math.max(0, a.charged - a.refunded), 0);
+  const owed = Object.fromEntries(
+    Object.entries(refundAmounts(asIfUnpaid, request)).filter(
+      ([accountType]) => !(accountType in paid)
+    )
+  );
+  return { left, owed };
 }
 
 /** "60 green, 30 blue", for a confirm or a log line. */

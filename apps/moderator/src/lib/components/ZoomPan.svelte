@@ -2,7 +2,6 @@
   import type { Snippet } from 'svelte';
   import { CLICK_ZOOM, FIT, panBy, zoomAt, type View } from '$lib/zoom-pan';
 
-  // Fit to the frame; click to zoom in (again to fit), scroll to zoom around the pointer, drag to pan.
   // The parent keys it on what it shows, so a new frame starts fitted.
   let { children }: { children: Snippet } = $props();
 

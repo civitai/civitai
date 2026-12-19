@@ -575,14 +575,21 @@ async function runOverturn(input: {
       })
     );
   const outputCount = requestOutputCount(checked.workflow);
-  const refundRequest: RefundRequest | null =
-    refundChoice === 'none'
-      ? null
-      : refundChoice === 'share'
-      ? { kind: 'share', released: blobIds.length - staysHidden.length, outputs: outputCount }
-      : refundChoice === 'custom'
-      ? { kind: 'custom', amount: input.refund!.amount! }
-      : { kind: 'whole' };
+  // A refund this dispute already started keeps its request: a resume finishes it, whatever the form
+  // says now, so the user is never told "no refund" (or another amount) after Buzz was sent.
+  const before = await getRefundState(dispute.workflowId, legs);
+  if (before.kind === 'unknown') return refuse(502, `${before.error} Run Overturn again.`);
+  const started = before.kind === 'ready' ? before.byDecision[`dispute:${dispute.id}`] : undefined;
+  const refundRequest: RefundRequest | null = started
+    ? started.request
+    : refundChoice === 'none'
+    ? null
+    : refundChoice === 'share'
+    ? { kind: 'share', released: blobIds.length - staysHidden.length, outputs: outputCount }
+    : refundChoice === 'custom'
+    ? { kind: 'custom', amount: input.refund!.amount! }
+    : { kind: 'whole' };
+  const choice: RefundChoice = refundRequest?.kind ?? 'none';
   // The cap applies to what this overturn would refund at most, not to the whole charge.
   const atMost =
     refundRequest === null
@@ -735,7 +742,7 @@ async function runOverturn(input: {
   if (state.kind === 'unknown') return refuse(502, `${state.error} Run Overturn again to resume.`);
   // No refund chosen: this decision gave nothing back, whatever the request got from elsewhere.
   const refunded: GenerationDisputeRefund =
-    state.kind === 'ready' && refundChoice !== 'none'
+    state.kind === 'ready' && choice !== 'none'
       ? Object.fromEntries(
           state.accounts.filter((a) => a.refunded > 0).map((a) => [a.accountType, a.refunded])
         )
@@ -772,8 +779,8 @@ async function runOverturn(input: {
       workflowId: dispute.workflowId,
       reason: input.reason,
       note: input.internalNote ?? undefined,
-      refundChoice,
-      noRefundReason: refundChoice === 'none' ? input.refund?.noRefundReason : undefined,
+      refundChoice: choice,
+      noRefundReason: choice === 'none' ? input.refund?.noRefundReason : undefined,
     },
   });
 

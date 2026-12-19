@@ -1400,13 +1400,21 @@ describe("refunding a request's Buzz", () => {
       if (res.kind !== 'found' || res.refund.kind !== 'ready') throw new Error(res.kind);
       return res.refund.byDecision[`submission:${KEY}`];
     };
-    expect(await decision()).toEqual({ refunded: 300, finished: false });
+    expect(await decision()).toEqual({
+      paid: { blue: 300 },
+      request: { kind: 'whole' },
+      finished: false,
+    });
     refuse.clear();
     expect(await refund(undefined, undefined, undefined, undefined, KEY)).toMatchObject({
       done: 'refund',
       refunded: { yellow: 50 },
     });
-    expect(await decision()).toEqual({ refunded: 350, finished: true });
+    expect(await decision()).toEqual({
+      paid: { blue: 300, yellow: 50 },
+      request: { kind: 'whole' },
+      finished: true,
+    });
   });
 
   it('sends a moderator with no orchestrator sign-in to sign in', async () => {

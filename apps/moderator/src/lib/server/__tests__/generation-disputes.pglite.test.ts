@@ -623,17 +623,45 @@ describe('overturning a generation dispute', () => {
     };
     expect(await overturnWith(fields)).toMatchObject({ status: 502 });
     yellowDown = false;
-    // The claim keeps the choice for the form; another choice on resume is refused, not mixed in.
     expect((await getDraftAuthor((await getGenerationDispute(1))!))?.refund).toMatchObject({
       choice: 'custom',
       amount: 70,
     });
-    expect(await overturnWith({ ...fields, refundChoice: 'whole' })).toMatchObject({
-      status: 409,
-    });
-    expect(await overturnWith(fields)).toMatchObject({ done: 'Overturned' });
+    // A refund already started keeps its choice: a resume asking for none still finishes it, so the
+    // user is never told "no refund" after Buzz was sent.
+    expect(
+      await overturnWith({ ...fields, refundChoice: 'none', noRefundReason: 'changed' })
+    ).toMatchObject({ done: 'Overturned' });
     // 60 blue then 10 yellow: the 70 the moderator chose, not a fresh split of what was left.
     expect((await row()).refunded).toEqual({ blue: 60, yellow: 10 });
+    expect(notifications.at(-1)?.details).toMatchObject({ refunded: { blue: 60, yellow: 10 } });
+  });
+
+  it('resumes a refund that already sent everything, though the form offers no choice', async () => {
+    const answer = fetchMock.getMockImplementation()!;
+    let closeFails = true;
+    // The credit lands, then the read-back fails, so the row stays claimed with its refund paid.
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const u = new URL(String(url));
+      if (
+        closeFails &&
+        u.origin === 'https://buzz.example' &&
+        init?.method !== 'POST' &&
+        ledger.has(`generation-refund:${ID}:blue:1`)
+      )
+        return new Response('down', { status: 503 });
+      return answer(url, init);
+    });
+    const fields = { resolvedReason: 'generation-misrated', refundChoice: 'share' };
+    expect(await overturnWith(fields)).toMatchObject({ status: 502 });
+    closeFails = false;
+    // The page renders no choice once the request is fully refunded: the form sends the default.
+    expect(await overturnWith({ resolvedReason: 'generation-misrated' })).toMatchObject({
+      done: 'Overturned',
+    });
+    expect(refunds().filter(([, i]) => String(i?.body).includes('generation-refund'))).toHaveLength(
+      1
+    );
   });
 
   it('stays claimed when another refund of the request lands first, to resume', async () => {

@@ -474,16 +474,20 @@ describe('an overturn in progress', () => {
     expect(of({ originals: null }).rerated).toBe('unknown');
     expect(of({ refund: { kind: 'unknown', error: 'x' } }).refund.state).toBe('unknown');
     // A share or a set amount is done once this dispute's key paid every part; no refund is skipped.
+    const share = { kind: 'share', released: 1, outputs: 4 };
     const partly = {
       ...ready(false),
       accounts: [{ accountType: 'green', charged: 60, refunded: 15, refundedAt: null }],
-      byDecision: { 'dispute:7': { refunded: 15, finished: true } },
+      byDecision: { 'dispute:7': { paid: { green: 15 }, request: share, finished: true } },
     };
     expect(of({ refund: partly, refundChoice: 'share', disputeId: 7 }).refund.state).toBe('done');
     // One account of two paid: still to do, and resuming sends the rest.
     expect(
       of({
-        refund: { ...partly, byDecision: { 'dispute:7': { refunded: 15, finished: false } } },
+        refund: {
+          ...partly,
+          byDecision: { 'dispute:7': { paid: { green: 15 }, request: share, finished: false } },
+        },
         refundChoice: 'custom',
         disputeId: 7,
       }).refund
@@ -491,7 +495,10 @@ describe('an overturn in progress', () => {
     // Buzz back from elsewhere (the orchestrator, an earlier refund) is not this dispute's refund.
     expect(
       of({
-        refund: { ...partly, byDecision: { 'submission:x': { refunded: 15, finished: true } } },
+        refund: {
+          ...partly,
+          byDecision: { 'submission:x': { paid: { green: 15 }, request: share, finished: true } },
+        },
         refundChoice: 'share',
         disputeId: 7,
       }).refund.state
@@ -596,7 +603,7 @@ describe('the refund choice', () => {
       decision.render({
         dispute: dispute(),
         workflow: { allowMatureContent: false, nsfwCap: null },
-        refund: { kind: 'ready', accounts, refunded: false, blocked: null },
+        refund: { kind: 'ready', accounts, refunded: false, blocked: null, byDecision: {} },
         originals: null,
         outputCount: 4,
       })
@@ -604,6 +611,34 @@ describe('the refund choice', () => {
     expect(root.querySelector<HTMLInputElement>('input[name="refundChoice"]')?.value).toBe('whole');
     expect(root.querySelector('[data-refund-summary]')?.textContent).toBe(
       'Refunds 300 blue, 50 yellow Buzz, each to its own account.'
+    );
+  });
+
+  it('holds a refund this dispute started to its choice, and says what a resume still sends', () => {
+    (globalThis as { __page?: unknown }).__page = { data: { grants: GRANTS } };
+    const request = { kind: 'custom', amount: 70 };
+    const root = show(
+      decision.render({
+        dispute: dispute(),
+        workflow: { allowMatureContent: false, nsfwCap: null },
+        refund: {
+          kind: 'ready',
+          accounts: accounts.map((a) => (a.accountType === 'blue' ? { ...a, refunded: 60 } : a)),
+          refunded: false,
+          blocked: null,
+          byDecision: { 'dispute:7': { paid: { blue: 60 }, request, finished: false } },
+        },
+        originals: null,
+        outputCount: 4,
+      })
+    );
+    expect(root.querySelector('[data-refund-choice]')).toBeNull();
+    expect(root.querySelector<HTMLInputElement>('input[name="refundChoice"]')?.value).toBe(
+      'custom'
+    );
+    expect(root.querySelector<HTMLInputElement>('input[name="refundAmount"]')?.value).toBe('70');
+    expect(root.querySelector('[data-refund-started]')?.textContent).toMatch(
+      /already started as a set amount of 70 Buzz:\s+60 blue Buzz sent\.\s+Resuming sends the rest: 10 yellow Buzz\./
     );
   });
 });

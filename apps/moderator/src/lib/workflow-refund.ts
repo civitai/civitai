@@ -1,3 +1,5 @@
+import type { RefundRequest } from '$lib/refund-amounts';
+
 /**
  * Refunding all or part of a generation request's Buzz from Mods Studio, each account's part back to
  * that account. Off until its own `ready` is set, apart from the output actions' switches.
@@ -29,8 +31,11 @@ export type RefundState =
       /** Why it cannot be refunded here, when it cannot (a partial or fund charge). */
       blocked: string | null;
       /**
-       * Per decision key (`dispute:<id>`, `submission:<uuid>`): the Buzz credited under it, all
-       * accounts, and whether every account its choice covers has been paid.
+       * Per decision key (`dispute:<id>`, `submission:<uuid>`) that has credited something: what it
+       * paid per account, the refund it asked for, and whether every account that covers is paid.
        */
-      byDecision: Record<string, { refunded: number; finished: boolean }>;
+      byDecision: Record<
+        string,
+        { paid: Record<string, number>; request: RefundRequest; finished: boolean }
+      >;
     };

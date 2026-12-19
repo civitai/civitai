@@ -180,7 +180,7 @@ export async function rerateAction(event: Event) {
   if ('refused' in t) return t.refused;
   const level = t.form.get('nsfwLevel');
   if (!isRerateLevel(level)) return fail(400, { error: 'Pick a rating.', blobId: t.blobId });
-  // The orchestrator would accept it as a no-op; saying so is more use than "Rated".
+  // The orchestrator would accept it as a no-op.
   if (orchestratorNsfwSeverity(t.view.nsfwLevel) === orchestratorNsfwSeverity(level))
     return { done: 'rerate', unchanged: true, blobId: t.blobId };
   return settle(

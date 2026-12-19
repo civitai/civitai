@@ -5,7 +5,12 @@ import {
   type BuzzAccountType,
   type RefundOnceDeps,
 } from '@civitai/buzz';
-import { customRefundAmountError, refundAmounts } from '$lib/refund-amounts';
+import {
+  customRefundAmountError,
+  decisionOwed,
+  describeRefundRequest,
+  type RefundRequest,
+} from '$lib/refund-amounts';
 import type { RefundAccount, RefundState } from '$lib/workflow-refund';
 import { getBuzz } from './buzz';
 import { logToAxiom } from './axiom';
@@ -169,8 +174,7 @@ export async function getRefundState(
               kind: 'whole',
             };
             const { paid, owed } = decisionParts(p, key, request);
-            const refunded = Object.values(paid).reduce((t, n) => t + n, 0);
-            return [key, { refunded, finished: !Object.keys(owed).length }];
+            return [key, { paid, request, finished: !Object.keys(owed).length }];
           })
       ),
     };
@@ -180,27 +184,13 @@ export async function getRefundState(
   }
 }
 
-/**
- * What one decision (an idempotency key) has paid per account, what was left before it paid anything,
- * and the parts its choice still owes. The split is planned as if it had paid nothing, so a retry
- * lands on the same parts, and only the accounts it has not paid yet are owed.
- */
+/** What one decision (an idempotency key) paid per account, and what its request still owes. */
 function decisionParts(p: Plan, key: string, request: RefundRequest) {
   const paid: Record<string, number> = {};
   for (const c of p.credits)
     if (c.details.idempotencyKey === key)
       paid[c.accountType] = (paid[c.accountType] ?? 0) + c.amount;
-  const asIfUnpaid = p.accounts.map((a) => ({
-    ...a,
-    refunded: Math.max(0, a.refunded - (paid[a.accountType] ?? 0)),
-  }));
-  const left = asIfUnpaid.reduce((t, a) => t + Math.max(0, a.charged - a.refunded), 0);
-  const owed = Object.fromEntries(
-    Object.entries(refundAmounts(asIfUnpaid, request)).filter(
-      ([accountType]) => !(accountType in paid)
-    )
-  );
-  return { paid, left, owed };
+  return { paid, ...decisionOwed(p.accounts, paid, request) };
 }
 
 export type RefundResult =
@@ -216,11 +206,7 @@ export type RefundResult =
       choiceChanged?: boolean;
     };
 
-/** How much to give back: everything left, an overturn's released share, or a set amount. */
-export type RefundRequest =
-  | { kind: 'whole' }
-  | { kind: 'share'; released: number; outputs: number }
-  | { kind: 'custom'; amount: number };
+export type { RefundRequest };
 
 /**
  * Refunds what the request asks for (never more than is left per account), and records what THIS call
@@ -282,7 +268,7 @@ async function runRefund(
           ok: false,
           status: 409,
           choiceChanged: true,
-          error: `This refund already started as ${describeRequest(
+          error: `This refund already started as ${describeRefundRequest(
             c.details.refundRequest as RefundRequest | undefined
           )}; finish it with the same choice, or reload the page to make a new one.`,
           refunded: {},
@@ -395,15 +381,6 @@ async function runRefund(
     };
   return { ok: true, refunded, alreadyRefunded: false };
 }
-
-const describeRequest = (r: RefundRequest | undefined) =>
-  !r
-    ? 'another choice'
-    : r.kind === 'custom'
-    ? `a set amount of ${r.amount.toLocaleString('en-US')} Buzz`
-    : r.kind === 'share'
-    ? `the released share (${r.released} of ${r.outputs} outputs)`
-    : 'all that was left';
 
 /** Whether the credit now under `externalId` is this call's, this decision's earlier one, another
  *  refund's, or not there. */

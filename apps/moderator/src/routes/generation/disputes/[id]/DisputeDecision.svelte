@@ -33,6 +33,8 @@
   import type { GenerationDisputeRow } from '$lib/server/generation-disputes.service';
   import {
     formatRefundAmounts,
+    decisionOwed,
+    describeRefundRequest,
     refundAmounts,
     refundChoiceBlocker,
     refundLeft,
@@ -80,6 +82,15 @@
       overturnReasons: resolutionReasonsFor('generationDispute', 'Overturned').map((r) => r.value),
     })
   );
+  // A refund this dispute already started: its request is fixed, and a resume sends only the rest.
+  const started = $derived(
+    refund?.kind === 'ready' ? (refund.byDecision[`dispute:${dispute.id}`] ?? null) : null
+  );
+  const startedOwed = $derived(
+    started && refund?.kind === 'ready'
+      ? decisionOwed(refund.accounts, started.paid, started.request).owed
+      : null
+  );
   const progress = $derived(
     dispute.status === 'Resolving'
       ? overturnProgress({
@@ -87,7 +98,7 @@
           claimerId: dispute.resolvingById,
           originals,
           refund,
-          refundChoice: draftAuthor?.refund?.choice ?? 'whole',
+          refundChoice: started?.request.kind ?? draftAuthor?.refund?.choice ?? 'whole',
           disputeId: dispute.id,
         })
       : null
@@ -158,7 +169,9 @@
   let refundAmount = $state<number | null>(draftRefund?.amount ?? null);
   let noRefundReason = $state(draftRefund?.noRefundReason ?? '');
   const refundAccounts = $derived(
-    refund?.kind === 'ready' && !refund.blocked && !refund.refunded ? refund.accounts : null
+    refund?.kind === 'ready' && !refund.blocked && !refund.refunded && !started
+      ? refund.accounts
+      : null
   );
   const leftTotal = $derived(
     refundAccounts ? Object.values(refundLeft(refundAccounts)).reduce((t, n) => t + n, 0) : 0
@@ -179,13 +192,17 @@
         )
   );
   const refundSummary = $derived(
-    !refundAccounts
-      ? refundLine
-      : refundChoice === 'none'
-        ? 'No refund.'
-        : `Refunds ${formatRefundAmounts(chosenAmounts)} Buzz, each to its own account${
-            refundChoice === 'share' ? ` (${released} of ${outputCount} outputs released)` : ''
-          }.`
+    startedOwed
+      ? Object.keys(startedOwed).length
+        ? `Sends the rest of the refund it started: ${formatRefundAmounts(startedOwed)} Buzz.`
+        : 'The refund it started is all sent.'
+      : !refundAccounts
+        ? refundLine
+        : refundChoice === 'none'
+          ? 'No refund.'
+          : `Refunds ${formatRefundAmounts(chosenAmounts)} Buzz, each to its own account${
+              refundChoice === 'share' ? ` (${released} of ${outputCount} outputs released)` : ''
+            }.`
   );
   const refundBlocked = $derived(
     refundAccounts
@@ -471,7 +488,22 @@
             </li>
           {/each}
         </ul>
-        {#if refundAccounts}
+        {#if started && startedOwed}
+          <div class="space-y-1 text-xs" data-refund-started>
+            <p class="m-0 font-semibold text-dark-1">REFUND</p>
+            <input type="hidden" name="refundChoice" value={started.request.kind} />
+            {#if started.request.kind === 'custom'}
+              <input type="hidden" name="refundAmount" value={started.request.amount} />
+            {/if}
+            <p class="m-0 text-dark-1">
+              This overturn's refund already started as {describeRefundRequest(started.request)}:
+              {formatRefundAmounts(started.paid)} Buzz sent.
+              {Object.keys(startedOwed).length
+                ? `Resuming sends the rest: ${formatRefundAmounts(startedOwed)} Buzz.`
+                : 'Nothing more to send.'}
+            </p>
+          </div>
+        {:else if refundAccounts}
           <div class="space-y-1.5 text-xs" data-refund-choice>
             <p class="m-0 font-semibold text-dark-1">REFUND</p>
             <RefundChoiceFields

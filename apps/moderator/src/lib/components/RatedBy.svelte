@@ -2,7 +2,6 @@
   import { dateTime, relativeTime } from '$lib/format';
   import type { BlobView } from '$lib/server/manager-blobs';
 
-  // Who last set an output's rating by hand, and when; nothing when the scanner's rating stands.
   let { ratedBy }: { ratedBy: NonNullable<BlobView['ratedBy']> } = $props();
 </script>
 
