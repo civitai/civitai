@@ -356,21 +356,9 @@ This version needs its model files before it can generate. Give the user this li
   node .claude/skills/official-model-admin/model.mjs files --version ${id}`);
 }
 
-// ModelVersionFlag.PartnerService / PartnerTrains in packages/civitai-shared/src/model-version-flags.constants.ts
-const PARTNER_SERVICE = 32;
-const PARTNER_TRAINS = 64;
-
-function readPartnerFlags(id) {
-  const { rows } = queryDb(`SELECT flags FROM "ModelVersion" WHERE id = ${id}`);
-  if (!rows.length) fail(`No model version ${id}.`);
-  const flags = Number(rows[0].flags);
-  return { partnerService: !!(flags & PARTNER_SERVICE), partnerTrains: !!(flags & PARTNER_TRAINS) };
-}
-
 async function partner() {
   const id = requiredInt('version');
   const payload = { id, partnerService: true, partnerTrains: !!flags.trains };
-  console.log(`Version ${id} now:`, readPartnerFlags(id));
   if (!writable) return dryRun('generation.setPartnerDisclosure', payload);
 
   const { partnerService, partnerTrains } = await trpcCall('generation.setPartnerDisclosure', payload);

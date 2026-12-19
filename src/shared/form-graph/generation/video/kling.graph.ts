@@ -23,10 +23,9 @@ import { familyScope, makeTextBlock, modelIdOf, textBlock, type FamilyExt } from
  * each on their own engine). ref2vid exists only on V3 and V4, so that workflow
  * forces any other model to V3 — the workflow wins over the model-driven
  * fallback. vid2vid:edit is V4-only. Multi-shot prompts, elements and voices are
- * not built for V3 or V4; V4.5 Preview's engine has none. Only legacy carries the
- * negative prompt. V4
- * always generates audio, so it has no audio toggle. V4.5 Preview's 480p output
- * is a draft; the draft-to-1080p upgrade is not built.
+ * not built for V3 or V4. Only legacy carries the negative prompt. V4 always
+ * generates audio, so it has no audio toggle. V4.5 Preview's 480p output is a
+ * draft; the draft-to-1080p upgrade is not built.
  */
 
 const klingVersionOptions = [
