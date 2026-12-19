@@ -6,6 +6,8 @@ import { faro } from '@grafana/faro-web-sdk';
  * tap the hold's release moved out from under the finger looks like. Runs in both arms; the off arm
  * is the baseline.
  *
+ * Read from the Faro RUM event lines, split by the experiment arm:
+ *
  *   sum by (session_attr_exp_generate_editor_touch_hold) (
  *     count_over_time({source="faro-rum"} |= `kind=event` |= `generate_editor_tap_retry` [$__auto])
  *   )
