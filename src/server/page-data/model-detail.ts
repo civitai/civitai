@@ -274,7 +274,8 @@ export async function resolveModelDetailPageData({
       pageData ||
       resolveSsrPrefetchCohort({ ctx, session, features, route: MODEL_PAGE_ROUTE }) === 'skip'
     ) {
-      // Never for the static shell's page data, which renders no HTML.
+      // The hero prefetch is skipped for the static shell's page data (`pageData`), which renders
+      // no HTML.
       if (!pageData && features?.ssrModelShellHero) {
         await Promise.all([
           prefetchHiddenPreferencesForSsr({ ssg, req: ctx.req, session, features }),
