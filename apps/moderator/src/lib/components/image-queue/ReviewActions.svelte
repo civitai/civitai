@@ -48,7 +48,7 @@
     /** Couples the report's status to the verdict: accept → Unactioned, block → Actioned. It is also
      *  the card's selection key on the reported queue, where cards key by report rather than image. */
     reportId?: number;
-    /** The minor queue's extra button. Plain Accept keeps the flag for SFW and auto-clears it for R+,
+    /** The minor queue's extra button. Plain Accept sets the flag below R and auto-clears it for R+,
      *  which is decided server-side, except on an owner's own flag (`ownerSelfFlagged`). */
     minorQueue?: boolean;
     /** The image's rating as this page last set it, when that may differ from `item.nsfwLevel`. */
@@ -81,7 +81,9 @@
   );
 
   const showClearMinor = $derived(
-    minorQueue && offersClearMinor([level ?? item.nsfwLevel], !!item.ownerSelfFlagged)
+    // `ownerSelfFlagged` is only true for an R+ image at load, so a card re-rated up to R+ here
+    // is judged by its loaded rating too.
+    minorQueue && offersClearMinor([item.nsfwLevel, level ?? item.nsfwLevel], !!item.ownerSelfFlagged)
   );
 
   const removals = $derived(cardRemovals(item, reportId));

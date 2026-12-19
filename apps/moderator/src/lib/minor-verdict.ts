@@ -2,8 +2,8 @@ import { MINOR_PLAIN_ACCEPT_CLEARS_AT } from '@civitai/shared/minor-review-activ
 
 /**
  * What the minor queue's plain Accept does to the flag, named on its button. The server decides it
- * from the image's rating (`acceptImageUnder`): it keeps the flag below R and clears it at R and above,
- * so a moderator reading "Accept" as "not a minor" upheld the flag on every PG and PG-13 image.
+ * from the image's rating (`acceptImageUnder`): it sets the flag below R and clears it at R and above,
+ * so a moderator reading "Accept" as "not a minor" left the flag set on every PG and PG-13 image.
  */
 export const UPHOLD_MINOR_LABEL = 'Uphold minor flag';
 export const MARK_MINOR_LABEL = 'Mark as minor';
@@ -11,11 +11,11 @@ export const CLEAR_MINOR_PLAIN_LABEL = 'Accept, not a minor (clears flag)';
 
 export const clearsOnPlainAccept = (nsfwLevel: number) => nsfwLevel >= MINOR_PLAIN_ACCEPT_CLEARS_AT;
 
-/** Button colour follows the effect on the flag: green clears it, amber keeps it. */
+/** Button colour follows the effect on the flag: green clears it, amber leaves it set. */
 export const MINOR_CLEARS_CLASS = 'border-emerald-600/40 text-emerald-400 hover:bg-emerald-500/10';
 export const MINOR_KEEPS_CLASS = 'border-amber-600/40 text-amber-400 hover:bg-amber-500/10';
 
-/** A mixed batch is amber: some of it keeps the flag. */
+/** A mixed batch is amber: some of it sets the flag. */
 export function minorPlainAcceptClass(nsfwLevels: number[]) {
   return nsfwLevels.every(clearsOnPlainAccept) ? MINOR_CLEARS_CLASS : MINOR_KEEPS_CLASS;
 }
