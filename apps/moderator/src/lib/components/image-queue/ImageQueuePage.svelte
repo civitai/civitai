@@ -135,6 +135,10 @@
         ]
       : []
   );
+  // The plain bulk Accept refuses these, so the bar must keep its explicit clear for them.
+  const verdictSelfFlagged = $derived(
+    data.view === 'minor' && selectedItems.some((i) => 'ownerSelfFlagged' in i && i.ownerSelfFlagged)
+  );
   /** The selection bar rated every verdict image at once; `null` rolls back to what each had before. */
   let batchRollback: Map<number, number | undefined> | undefined;
   function rateBatch(level: number | null) {
@@ -452,12 +456,9 @@
         <div class="flex flex-col gap-1.5">
           {#if !item.restricted}
             <div class="flex flex-wrap gap-1">
-              <Badge
-                class={item.minor
-                  ? 'bg-rose-500/15 text-rose-500'
-                  : 'bg-emerald-500/15 text-emerald-500'}
-              >
-                {item.minor ? 'Minor' : 'Not minor'}
+              <!-- The image's current flag state, not a moderator verdict: it is what the buttons below change. -->
+              <Badge variant="secondary">
+                Minor flag: {item.minor ? 'on' : 'off'}
               </Badge>
               {#if item.acceptableMinor}
                 <Badge class="bg-pink-500/15 text-pink-400">Acceptable minor</Badge>
@@ -717,6 +718,7 @@
   {verdictImageIds}
   {verdictFlags}
   {verdictLevels}
+  {verdictSelfFlagged}
   onrated={rateBatch}
   reportIds={selectedReportIds}
   submit={bulkSubmit}

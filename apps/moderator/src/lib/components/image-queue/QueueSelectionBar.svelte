@@ -8,7 +8,12 @@
   import ImageCardModTools from './ImageCardModTools.svelte';
   import TosDeleteButton from './TosDeleteButton.svelte';
   import TipButton from '$lib/components/TipButton.svelte';
-  import { minorBulkAcceptLabel } from '$lib/minor-verdict';
+  import {
+    MINOR_CLEARS_CLASS,
+    clearsOnPlainAccept,
+    minorBulkAcceptLabel,
+    minorPlainAcceptClass,
+  } from '$lib/minor-verdict';
 
   let {
     selected,
@@ -16,6 +21,7 @@
     verdictImageIds,
     verdictFlags,
     verdictLevels = [],
+    verdictSelfFlagged = false,
     onrated,
     reportIds,
     submit,
@@ -33,6 +39,8 @@
     verdictFlags: string;
     /** The minor queue's verdict images' ratings, which name what its plain Accept does to the flag. */
     verdictLevels?: number[];
+    /** A selected image's owner flagged it themselves, so the plain Accept refuses it. */
+    verdictSelfFlagged?: boolean;
     /** Told the level the bar's rating chips set over the batch, or `null` when a refusal undoes it. */
     onrated?: (level: number | null) => void;
     reportIds: string;
@@ -104,9 +112,9 @@
           </RulingForm>
         {/key}
       {:else if verdictCount}
-        {@render bulkButton('?/bulkAccept', verdictImageIds, plainAcceptLabel, acceptTip, 'border-teal-600/40 text-teal-400 hover:bg-teal-500/10', { needsReviewByImage: verdictFlags })}
-        {#if minorQueue}
-          {@render bulkButton('?/bulkAccept', verdictImageIds, `Accept ${verdictCount} + clear minor`, 'Approve the selected images and remove their minor flag.', 'border-cyan-600/40 text-cyan-400 hover:bg-cyan-500/10', { removeMinorFlag: 'true', needsReviewByImage: verdictFlags })}
+        {@render bulkButton('?/bulkAccept', verdictImageIds, plainAcceptLabel, acceptTip, minorQueue ? minorPlainAcceptClass(verdictLevels) : 'border-teal-600/40 text-teal-400 hover:bg-teal-500/10', { needsReviewByImage: verdictFlags })}
+        {#if minorQueue && (verdictSelfFlagged || !verdictLevels.every(clearsOnPlainAccept))}
+          {@render bulkButton('?/bulkAccept', verdictImageIds, `Accept ${verdictCount} + clear minor`, 'Approve the selected images and remove their minor flag.', MINOR_CLEARS_CLASS, { removeMinorFlag: 'true', needsReviewByImage: verdictFlags })}
         {/if}
         {#key verdictImageIds}
           <TosDeleteButton
