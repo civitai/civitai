@@ -277,7 +277,7 @@ describe('the prompt editor on a phone, typed into from the on-screen keyboard (
       .toBeGreaterThan(heldBottom + 100);
     shifts.stop();
     // Not asserted: that the release itself scores 0. This harness never marks a shift as recent
-    // input (measured: the release after a tap, a mouse click or a key press each scored 0.068).
+    // input, so a release after a tap, click or key press scores above 0.
   });
 
   test('a blur and a refocus in one task keep the hold', async () => {
