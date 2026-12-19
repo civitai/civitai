@@ -12,8 +12,7 @@ export type AdminEndpointTokenName = (typeof ADMIN_ENDPOINT_TOKENS)[number];
 
 /**
  * Every configured shared or admin token value: the shared service tokens
- * (`serviceBearerTokenValues`: webhook, scoped webhook, probe, job, internal) and each admin
- * endpoint's.
+ * (`serviceBearerTokenValues`) and each admin endpoint's.
  */
 export function configuredTokenValues(except?: AdminEndpointTokenName): string[] {
   return [
