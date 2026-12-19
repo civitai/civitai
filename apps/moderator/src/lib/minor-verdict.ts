@@ -14,7 +14,6 @@ export const clearsOnPlainAccept = (nsfwLevel: number) => nsfwLevel >= MINOR_PLA
 export const MINOR_CLEARS_CLASS = 'border-emerald-600/40 text-emerald-400 hover:bg-emerald-500/10';
 export const MINOR_SETS_CLASS = 'border-amber-600/40 text-amber-400 hover:bg-amber-500/10';
 
-/** A mixed batch is amber: some of it sets the flag. */
 export function minorPlainAcceptClass(nsfwLevels: number[]) {
   return nsfwLevels.every(clearsOnPlainAccept) ? MINOR_CLEARS_CLASS : MINOR_SETS_CLASS;
 }

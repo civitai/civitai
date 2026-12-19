@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { minorBulkAcceptLabel, minorPlainAcceptLabel, offersClearMinor } from '../minor-verdict';
+import {
+  MINOR_CLEARS_CLASS,
+  MINOR_SETS_CLASS,
+  minorBulkAcceptLabel,
+  minorPlainAcceptClass,
+  minorPlainAcceptLabel,
+  offersClearMinor,
+} from '../minor-verdict';
 
 // nsfwLevel: PG 1, PG-13 2, R 4, X 8.
 describe('minorBulkAcceptLabel', () => {
@@ -37,5 +44,16 @@ describe('offersClearMinor', () => {
 
   it('stays for an owner-flagged image, which the plain Accept refuses, even at R+', () => {
     expect(offersClearMinor([4], true)).toBe(true);
+  });
+});
+
+describe('minorPlainAcceptClass', () => {
+  it('is green only when every image is cleared by the plain Accept', () => {
+    expect(minorPlainAcceptClass([4, 8])).toBe(MINOR_CLEARS_CLASS);
+  });
+
+  it('is amber when any image ends up flagged, so a mixed batch is amber', () => {
+    expect(minorPlainAcceptClass([1])).toBe(MINOR_SETS_CLASS);
+    expect(minorPlainAcceptClass([4, 2])).toBe(MINOR_SETS_CLASS);
   });
 });
