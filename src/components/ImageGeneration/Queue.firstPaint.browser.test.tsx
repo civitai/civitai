@@ -220,12 +220,12 @@ describe('/generate queue first page from the document script', () => {
   let fetchSpy: MockInstance<typeof fetch>;
 
   /** Answers the script's request the way the server does: `{ result: { data } }`, superjson. */
-  const serverAnswer = (status = 200) =>
+  const serverAnswer = (status = 200, data: unknown = QUEUE_PAGE) =>
     vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async () =>
         status === 200
-          ? Response.json({ result: { data: superjson.serialize(QUEUE_PAGE) } })
+          ? Response.json({ result: { data: superjson.serialize(data) } })
           : new Response('{}', { status })
       );
   const runDocumentScript = () => new Function(generatorQueueEarlyScript())();
@@ -308,6 +308,22 @@ describe('/generate queue first page from the document script', () => {
     await expect.element(page.getByRole('button', { name: 'Mount queue' })).toBeVisible();
     await expect.poll(() => window[GENERATOR_QUEUE_EARLY_GLOBAL]).toBeUndefined();
     expect(queueRequests()).toHaveLength(0);
+  });
+
+  test('a 2xx answer that is not a queue page is not adopted: the app sends its own', async () => {
+    fetchSpy = serverAnswer(200, { notAPage: true });
+    runDocumentScript();
+
+    renderWithProviders(
+      <Shell>
+        <GeneratePage prefetch />
+      </Shell>,
+      { user: { id: 1 } }
+    );
+    await page.getByRole('button', { name: 'Mount queue' }).click();
+    await expect.element(page.getByText('top card prompt')).toBeVisible();
+    expect(earlyFetches()).toHaveLength(1);
+    expect(queueRequests()).toHaveLength(1);
   });
 
   test('when the early request fails, the app sends its own once and the Queue renders it', async () => {
