@@ -40,6 +40,39 @@ describe('applySearchProfilePictures', () => {
     expect(next[0].user.profilePicture).toBeNull();
   });
 
+  // The search document's avatar and the lookup's are parsed from two different responses, so an
+  // unchanged avatar is EQUAL but never the same object. Identity comparison would re-clone every
+  // hit by a known user on each recompute and re-render cards whose avatar did not move.
+  it('keeps the hit when the avatar is equal but a distinct object', () => {
+    const fromDocument = { id: 999, url: 'current-url', nsfwLevel: 1 };
+    const fromLookup = { id: 999, url: 'current-url', nsfwLevel: 1 };
+    const hits = [hit(USER_A, fromDocument), hit(USER_B)];
+
+    const next = applySearchProfilePictures(hits, { [USER_A]: fromLookup });
+
+    expect(next).toBe(hits);
+    expect(next[0]).toBe(hits[0]);
+  });
+
+  it('treats a missing and a removed (null) avatar as the same answer', () => {
+    const hits = [hit(USER_A, null)];
+    expect(applySearchProfilePictures(hits, { [USER_A]: undefined })).toBe(hits);
+  });
+
+  it('swaps an avatar whose url moved under the same id', () => {
+    const next = applySearchProfilePictures([hit(USER_A, { id: 999, url: 'old' })], {
+      [USER_A]: { id: 999, url: 'new' },
+    });
+    expect(next[0].user.profilePicture).toEqual({ id: 999, url: 'new' });
+  });
+
+  // Only documents that carry a stored avatar are hydrated: a hit whose user has no
+  // `profilePicture` key (e.g. an index that does not denormalize it) is left alone.
+  it('leaves a hit whose user carries no profilePicture key', () => {
+    const hits = [{ id: 1, user: { id: USER_A } }];
+    expect(applySearchProfilePictures(hits, { [USER_A]: CURRENT })).toBe(hits);
+  });
+
   it('returns the same array when every known avatar already matches', () => {
     const hits = [hit(USER_A, CURRENT), { id: 1 }, { id: 2, user: null }];
     expect(applySearchProfilePictures(hits, { [USER_A]: CURRENT })).toBe(hits);
