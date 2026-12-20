@@ -70,7 +70,7 @@ const COLLECTION = 900;
 const BEFORE_START = new Date(START.getTime() - 24 * 60 * 60 * 1000);
 const AFTER_START = new Date(START.getTime() + 60 * 60 * 1000);
 // Trees: 1 shipped in the preview; 2 shipped and published in the preview, then failed by the repair;
-// 3 on the line; 4 full; 5 ready; 6 shipped after START; 7 and 8 another event's.
+// 3 on the line; 4 full; 5 ready; 6 shipped after START; 7 and 8 another event's; 9 failed off the line.
 const TREES = [
   {
     id: 1,

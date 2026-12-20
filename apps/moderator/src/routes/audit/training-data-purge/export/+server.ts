@@ -11,9 +11,9 @@ const csvCell = (value: unknown) => {
 export const GET: RequestHandler = async () => {
   const rows = await exportDueTrainingFiles();
   const lines = [
-    ['fileId', 'modelVersionId', 'url', 'deletedAt', 'reason'].join(','),
+    ['fileId', 'modelVersionId', 'url', 'dueBy', 'dueSince', 'reason'].join(','),
     ...rows.map((r) =>
-      [r.id, r.modelVersionId, r.url, r.deletedAt, r.reason].map(csvCell).join(',')
+      [r.id, r.modelVersionId, r.url, r.dueBy, r.dueSince, r.reason].map(csvCell).join(',')
     ),
   ];
   return new Response(lines.join('\n'), {

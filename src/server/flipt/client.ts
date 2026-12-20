@@ -286,6 +286,8 @@ export enum FLIPT_FEATURE_FLAGS {
   // DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS because a two-flag order that nobody records is a
   // trap rather than a safeguard.
   TRAINING_DATA_PURGE_DRY_RUN = 'training-data-purge-dry-run',
+  // A variant flag whose key is the row count for one pass (e.g. "20"); unset, the full cap.
+  TRAINING_DATA_PURGE_CAP = 'training-data-purge-cap',
   // Both default off and must exist in Flipt (disabled) before deploy. Locate: the storage resolver's
   // `/locate` lookup, turned on once that route is live. Delete: deletes in purge-replaced-files'
   // deleted-files branch; off, that branch only reports what it would delete. A row a person confirmed
@@ -357,6 +359,9 @@ export enum FLIPT_FEATURE_FLAGS {
   RECIPE_RUNNER_LOOP = 'recipe-runner-loop',
   // The weekly missed-notification digest email (`missed-notification-digest` job), evaluated per user.
   MISSED_NOTIFICATION_DIGEST = 'missed-notification-digest',
+  // The `tree-farm-post-event` job; off, missing or unreadable: it does nothing. Leave it on until
+  // claims close: grants still write unlimited copies, and only a later run gives them their 100.
+  TREE_FARM_2026_POST_EVENT = 'tree-farm-2026-post-event',
   // The "see it on civitai.red" pointer for a training dataset .com refuses for its rating
   // (`trainingDataPublicView`). Off, missing or unreachable: no pointer, the dataset is absent as
   // before. BOOLEAN ONLY: evaluated with no entity and no context.

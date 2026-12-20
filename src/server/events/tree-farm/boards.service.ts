@@ -23,7 +23,7 @@ import {
   hoursSinceTreeFarmStart,
   paceWindowStart,
 } from './milestone-pace';
-import { stickerOrnamentSql } from './ornament-row';
+import { stickerOrnamentEverSql } from './ornament-row';
 import { getPaceKnobs } from './tuning';
 import { SHOWCASE_OFF, SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
@@ -267,7 +267,7 @@ export async function hiddenOrnamentIds(ids: number[]) {
 }
 
 const ornamentIdsSql = () => Prisma.sql`
-  SELECT c.id FROM "Cosmetic" c WHERE ${stickerOrnamentSql()}
+  SELECT c.id FROM "Cosmetic" c WHERE ${stickerOrnamentEverSql()}
 `;
 
 /**
@@ -457,14 +457,17 @@ async function getMilestoneTargets(db: typeof dbRead | typeof dbWrite) {
   );
 }
 
+/** A Tree Farm milestone reward, the Cosmetic row aliased `c`. */
+export const milestoneCosmeticSql = Prisma.sql`c.source = 'Claim'
+  AND c.data ->> ${TREE_FARM_2026_MILESTONE_KEY} = ${EVENT}`;
+
 /** A name matching 2+ cosmetics yields null; openReachedRungs logs it. */
 async function readRungCosmetics(db: typeof dbRead | typeof dbWrite) {
   const names = TREE_FARM_MILESTONES.map((rung) => rung.cosmeticName);
   const [rows, rawTargets] = await Promise.all([
     db.$queryRaw<RungCosmetic[]>`
-      SELECT id, name, type::text AS type, "availableStart", "availableEnd", "availableQuery", data FROM "Cosmetic"
-      WHERE name = ANY(${names}::text[]) AND source = 'Claim'
-        AND data->>${TREE_FARM_2026_MILESTONE_KEY} = ${EVENT}
+      SELECT c.id, c.name, c.type::text AS type, c."availableStart", c."availableEnd", c."availableQuery", c.data
+      FROM "Cosmetic" c WHERE c.name = ANY(${names}::text[]) AND ${milestoneCosmeticSql}
     `,
     getMilestoneTargets(db),
   ]);
@@ -544,8 +547,7 @@ export function revealedRungs(rungs: Rung[]) {
   return next === -1 ? rungs : rungs.slice(0, next + 1);
 }
 
-// An eventOnly cosmetic is meant to leave every holder at the event end; no job removes it yet, so
-// closing its claims then is all that is enforced today.
+// After ENDS_AT the end-of-event job removes an eventOnly cosmetic from every holder, so its claims close at ENDS_AT.
 const claimEnd = (cosmetic: RungCosmetic) =>
   (cosmetic.data as { eventOnly?: unknown } | null)?.eventOnly === true
     ? TREE_FARM_2026_ENDS_AT
@@ -1036,7 +1038,7 @@ export async function getOwnedOrnaments(userIds: number[]) {
     FROM "UserCosmetic" uc
     JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
     WHERE uc."userId" = ANY(${userIds}::int[])
-      AND ${stickerOrnamentSql()}
+      AND ${stickerOrnamentEverSql()}
     GROUP BY uc."userId", c.id
     ORDER BY uc."userId", min(uc."obtainedAt"), c.id
   `;
@@ -1060,7 +1062,7 @@ export const showcasePicksSql = (userIds: number[]) => {
     -- Guard the cast: one user's non-numeric or out-of-int-range pick would otherwise fail the whole query.
     LEFT JOIN "Cosmetic" c
       ON c.id = CASE WHEN ${pick} ~ '^[0-9]{1,9}$' THEN (${pick})::int END
-      AND ${stickerOrnamentSql()}
+      AND ${stickerOrnamentEverSql()}
       AND EXISTS (
         SELECT 1 FROM "UserCosmetic" uc WHERE uc."userId" = u.id AND uc."cosmeticId" = c.id
       )
@@ -1119,7 +1121,7 @@ export const mostHungOrnamentsSql = (userIds: number[]) => Prisma.sql`
         AND p.data ->> 'cosmeticId' ~ '^[0-9]{1,9}$'
       GROUP BY 1, 2
     ) h
-    JOIN "Cosmetic" c ON c.id = h."cosmeticId" AND ${stickerOrnamentSql()}
+    JOIN "Cosmetic" c ON c.id = h."cosmeticId" AND ${stickerOrnamentEverSql()}
     ORDER BY h."userId", h.hung DESC, h."lastHung" DESC
   `;
 

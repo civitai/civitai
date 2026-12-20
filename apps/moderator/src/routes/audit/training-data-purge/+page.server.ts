@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
 import { requireAccess } from '$lib/server/access';
 import { parseQueryKeys } from '$lib/server/query';
+import { DELETED_PURGE_DAYS } from '$lib/training-data-purge';
 import {
   confirmDeletedByHand,
   listDueTrainingFiles,
@@ -44,7 +45,10 @@ export const actions: Actions = {
     if (!parsed.success) return fail(400, { error: 'Enter the file id, store, bucket and key.' });
     const { fileId: id, ...place } = parsed.data;
     const saved = await confirmDeletedByHand(locals.user.id, id, place);
-    if (!saved) return fail(404, { error: `File ${id} is not a due Training Data file.` });
+    if (!saved)
+      return fail(404, {
+        error: `File ${id} is not a deleted Training Data file past its ${DELETED_PURGE_DAYS} days.`,
+      });
     return {
       message: `File ${id}: the next run checks that place and the recorded address, then drops the row.`,
     };

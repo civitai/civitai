@@ -15,10 +15,18 @@ import type { CoverGen } from '~/server/schema/challenge.schema';
 
 /** The cover job's tick end to end on an in-process Postgres: brakes, spend and the fallback path. */
 
-const orchestrator = vi.hoisted(() => ({ submitWorkflow: vi.fn(), getWorkflow: vi.fn() }));
+// paid: real submissions; quote: whatif dry runs; query: the day's cover workflows.
+const orchestrator = vi.hoisted(() => ({
+  paid: vi.fn(),
+  quote: vi.fn(),
+  query: vi.fn(),
+  getWorkflow: vi.fn(),
+}));
 vi.mock('@civitai/orchestration-client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  submitWorkflow: orchestrator.submitWorkflow,
+  submitWorkflow: (args: { query?: { whatif?: boolean } }) =>
+    args.query?.whatif ? orchestrator.quote(args) : orchestrator.paid(args),
+  queryWorkflows: orchestrator.query,
   getWorkflow: orchestrator.getWorkflow,
 }));
 // Storage upload, the vision pick (an LLM call) and createImage's own side effects, passed in;
@@ -78,7 +86,9 @@ beforeEach(async () => {
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation(raw.queryRaw as never);
   vi.mocked(dbMock.dbWrite.$executeRaw).mockImplementation(raw.executeRaw as never);
   installFakeCacheRedis();
-  orchestrator.submitWorkflow.mockReset();
+  orchestrator.paid.mockReset();
+  orchestrator.quote.mockReset().mockResolvedValue(quoted(264));
+  orchestrator.query.mockReset().mockResolvedValue(listed([]));
   orchestrator.getWorkflow.mockReset();
   vi.mocked(loggingMock.logToAxiom).mockClear();
   flag.on.mockReset().mockResolvedValue(true);
@@ -138,6 +148,11 @@ async function coverGenOf(id: number) {
 }
 
 const submitted = (id: string) => ({ data: { id }, error: undefined });
+const quoted = (total: number) => ({ data: { cost: { total } }, error: undefined });
+const listed = (totals: number[], next?: string) => ({
+  data: { items: totals.map((total) => ({ cost: { total } })), next },
+  error: undefined,
+});
 const alerts = (type: string) =>
   vi
     .mocked(loggingMock.logToAxiom)
@@ -153,17 +168,17 @@ describe('runDailyChallengeCoverTick', () => {
     await daily(1, {});
 
     expect(await runDailyChallengeCoverTick(NOW)).toEqual({ skipped: true });
-    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect(orchestrator.paid).not.toHaveBeenCalled();
     expect((await coverGenOf(1)).gen.status).toBe('pending');
   });
 
   it('submits a pending row once, even when two ticks overlap', async () => {
-    orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-1'));
+    orchestrator.paid.mockResolvedValue(submitted('wf-1'));
     await daily(1, {});
 
     await Promise.all([runDailyChallengeCoverTick(NOW), runDailyChallengeCoverTick(NOW)]);
 
-    expect(orchestrator.submitWorkflow).toHaveBeenCalledTimes(1);
+    expect(orchestrator.paid).toHaveBeenCalledTimes(1);
     expect(await coverGenOf(1)).toMatchObject({
       gen: { status: 'generating', workflowId: 'wf-1', model: 'nano-banana-3' },
     });
@@ -176,18 +191,18 @@ describe('runDailyChallengeCoverTick', () => {
     );
 
   it('allows the twelfth submission of the day', async () => {
-    orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-1'));
+    orchestrator.paid.mockResolvedValue(submitted('wf-1'));
     await takenToday(11);
     await daily(1, {});
 
     await runDailyChallengeCoverTick(NOW);
 
-    expect(orchestrator.submitWorkflow).toHaveBeenCalledTimes(1);
+    expect(orchestrator.paid).toHaveBeenCalledTimes(1);
     expect(alerts('ceiling')).toHaveLength(0);
   });
 
   it('submits nothing when the breaker cannot be read', async () => {
-    orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-1'));
+    orchestrator.paid.mockResolvedValue(submitted('wf-1'));
     await daily(1, {});
     const read = vi.mocked(redisMock.redis.get).getMockImplementation() as (
       key: string
@@ -199,12 +214,12 @@ describe('runDailyChallengeCoverTick', () => {
 
     await runDailyChallengeCoverTick(NOW);
 
-    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect(orchestrator.paid).not.toHaveBeenCalled();
     expect((await coverGenOf(1)).gen.status).toBe('pending');
   });
 
   it('submits nothing and alerts when the daily count cannot be taken', async () => {
-    orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-1'));
+    orchestrator.paid.mockResolvedValue(submitted('wf-1'));
     await daily(1, {});
     vi.mocked(redisMock.redis.multi).mockImplementation(() => {
       throw new Error('redis down');
@@ -212,19 +227,105 @@ describe('runDailyChallengeCoverTick', () => {
 
     await runDailyChallengeCoverTick(NOW);
 
-    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect(orchestrator.paid).not.toHaveBeenCalled();
+    expect((await coverGenOf(1)).gen.status).toBe('pending');
+    expect(alerts('brakeUnreadable')).toHaveLength(1);
+  });
+
+  // Pins DAILY_BUZZ_BUDGET (1,000, set in #12806): 736 listed + the 264 quote lands exactly on it.
+  it('submits up to the Buzz budget, the quote included', async () => {
+    orchestrator.paid.mockResolvedValue(submitted('wf-1'));
+    orchestrator.query.mockResolvedValue(listed([736]));
+    await daily(1, {});
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(orchestrator.paid).toHaveBeenCalledTimes(1);
+    expect(alerts('budget')).toHaveLength(0);
+    // Only today's cover workflows count: other tags, or yesterday's spend, must not.
+    expect(orchestrator.query).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: expect.objectContaining({
+          tags: ['daily-challenge-cover'],
+          fromDate: '2027-01-10T00:00:00.000Z',
+        }),
+      })
+    );
+  });
+
+  it('submits nothing and alerts when the quote would take the day past the budget', async () => {
+    orchestrator.paid.mockResolvedValue(submitted('wf-1'));
+    orchestrator.query.mockResolvedValue(listed([264, 473]));
+    await daily(1, {});
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(orchestrator.paid).not.toHaveBeenCalled();
+    expect((await coverGenOf(1)).gen.status).toBe('pending');
+    expect(alerts('budget')).toHaveLength(1);
+  });
+
+  it('counts its own submissions before the query lists them', async () => {
+    orchestrator.paid
+      .mockResolvedValueOnce(submitted('wf-1'))
+      .mockResolvedValueOnce(submitted('wf-2'));
+    orchestrator.quote.mockResolvedValue(quoted(600));
+    await daily(1, {});
+    await daily(2, {});
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(orchestrator.paid).toHaveBeenCalledTimes(1);
+    expect(alerts('budget')).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      'the day cannot be listed',
+      () => orchestrator.query.mockResolvedValue({ data: undefined, error: {} }),
+    ],
+    [
+      'the day spans more than a page',
+      () => orchestrator.query.mockResolvedValue(listed([1], 'more')),
+    ],
+    [
+      'a listed workflow has no cost',
+      () => orchestrator.query.mockResolvedValue({ data: { items: [{}] } }),
+    ],
+    [
+      'a listed workflow has a null cost',
+      () => orchestrator.query.mockResolvedValue({ data: { items: [{ cost: { total: null } }] } }),
+    ],
+    [
+      'the quote has a null cost',
+      () =>
+        orchestrator.quote.mockResolvedValue({ data: { cost: { total: null } }, error: undefined }),
+    ],
+    [
+      'the quote has no cost',
+      () => orchestrator.quote.mockResolvedValue({ data: {}, error: undefined }),
+    ],
+    ['the quote throws', () => orchestrator.quote.mockRejectedValue(new Error('down'))],
+  ])('submits nothing when %s', async (_, breakRead) => {
+    orchestrator.paid.mockResolvedValue(submitted('wf-1'));
+    breakRead();
+    await daily(1, {});
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(orchestrator.paid).not.toHaveBeenCalled();
     expect((await coverGenOf(1)).gen.status).toBe('pending');
     expect(alerts('brakeUnreadable')).toHaveLength(1);
   });
 
   it('falls back without submitting once a moderator has replaced the cover', async () => {
-    orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-1'));
+    orchestrator.paid.mockResolvedValue(submitted('wf-1'));
     await daily(1, {});
     await db.query(`UPDATE "Challenge" SET "coverImageId" = 300 WHERE id = 1`);
 
     await runDailyChallengeCoverTick(NOW);
 
-    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect(orchestrator.paid).not.toHaveBeenCalled();
     expect(await coverGenOf(1)).toMatchObject({
       cover: 300,
       gen: { status: 'fallback', reason: 'cover changed' },
@@ -237,7 +338,7 @@ describe('runDailyChallengeCoverTick', () => {
 
     await runDailyChallengeCoverTick(NOW);
 
-    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect(orchestrator.paid).not.toHaveBeenCalled();
     expect((await coverGenOf(1)).gen.status).toBe('pending');
     expect(alerts('ceiling')).toHaveLength(1);
   });
@@ -248,19 +349,19 @@ describe('runDailyChallengeCoverTick', () => {
 
     await runDailyChallengeCoverTick(NOW);
 
-    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect(orchestrator.paid).not.toHaveBeenCalled();
     expect((await coverGenOf(1)).gen.status).toBe('pending');
   });
 
   it('opens the breaker on the fifth failure in an hour, so the next row in the tick is not submitted', async () => {
     await redisMock.redis.set(REDIS_KEYS.DAILY_CHALLENGE_COVER.FAILURES, '4');
-    orchestrator.submitWorkflow.mockResolvedValue({ data: undefined, error: { detail: 'down' } });
+    orchestrator.paid.mockResolvedValue({ data: undefined, error: { detail: 'down' } });
     await daily(1, {});
     await daily(2, {});
 
     await runDailyChallengeCoverTick(NOW);
 
-    expect(orchestrator.submitWorkflow).toHaveBeenCalledTimes(1);
+    expect(orchestrator.paid).toHaveBeenCalledTimes(1);
     expect(await redisMock.redis.get(REDIS_KEYS.DAILY_CHALLENGE_COVER.BREAKER)).not.toBeNull();
     expect(alerts('breaker')).toHaveLength(1);
     expect((await coverGenOf(1)).gen).toMatchObject({
@@ -273,7 +374,7 @@ describe('runDailyChallengeCoverTick', () => {
   it('retries a failed workflow once on the outage model, then falls back to the showcase cover', async () => {
     await daily(1, { status: 'generating', workflowId: 'wf-1', model: 'nano-banana-3' });
     orchestrator.getWorkflow.mockResolvedValue({ data: { status: 'failed', steps: [] } });
-    orchestrator.submitWorkflow.mockResolvedValue(submitted('wf-2'));
+    orchestrator.paid.mockResolvedValue(submitted('wf-2'));
 
     await runDailyChallengeCoverTick(NOW);
     expect((await coverGenOf(1)).gen).toMatchObject({
@@ -282,13 +383,13 @@ describe('runDailyChallengeCoverTick', () => {
     });
 
     await runDailyChallengeCoverTick(new Date(NOW.getTime() + 60_000));
-    expect(orchestrator.submitWorkflow).toHaveBeenCalledTimes(1);
-    const [{ body }] = orchestrator.submitWorkflow.mock.calls[0];
+    expect(orchestrator.paid).toHaveBeenCalledTimes(1);
+    const [{ body }] = orchestrator.paid.mock.calls[0];
     expect(body.steps[0].input.model).toBe('nano-banana-pro');
     expect((await coverGenOf(1)).gen).toMatchObject({ status: 'generating', workflowId: 'wf-2' });
 
     await runDailyChallengeCoverTick(new Date(NOW.getTime() + 120_000));
-    expect(orchestrator.submitWorkflow).toHaveBeenCalledTimes(1);
+    expect(orchestrator.paid).toHaveBeenCalledTimes(1);
     expect(await coverGenOf(1)).toMatchObject({ cover: 100, gen: { status: 'fallback' } });
   });
 
@@ -357,7 +458,7 @@ describe('runDailyChallengeCoverTick', () => {
       gen: { status: 'fallback', reason: 'no output could be staged' },
     });
     expect(images.create).not.toHaveBeenCalled();
-    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect(orchestrator.paid).not.toHaveBeenCalled();
   });
 
   it('waits once more on a scan that timed out, then falls back without paying again', async () => {
@@ -380,7 +481,7 @@ describe('runDailyChallengeCoverTick', () => {
       cover: 100,
       gen: { status: 'fallback', reason: 'scan unfinished' },
     });
-    expect(orchestrator.submitWorkflow).not.toHaveBeenCalled();
+    expect(orchestrator.paid).not.toHaveBeenCalled();
   });
 });
 

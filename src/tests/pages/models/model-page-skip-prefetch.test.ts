@@ -119,6 +119,7 @@ async function run({
   id = String(F.MODEL_ID),
   pageData = false,
   hero = false,
+  bareInPlace = false,
   model,
 }: {
   flag: boolean;
@@ -136,6 +137,8 @@ async function run({
   pageData?: boolean;
   /** `ssrModelShellHero`. */
   hero?: boolean;
+  /** `modelBareUrlInPlace`. */
+  bareInPlace?: boolean;
   /** What `model.getById` returns (default `F.MODEL`). */
   model?: unknown;
 }) {
@@ -154,7 +157,11 @@ async function run({
       res: {},
     },
     session: viewer === 'signed-in' ? SIGNED_IN : null,
-    features: { ssrSignedInSkipPrefetch: flag, ...(hero ? { ssrModelShellHero: true } : {}) },
+    features: {
+      ssrSignedInSkipPrefetch: flag,
+      ...(hero ? { ssrModelShellHero: true } : {}),
+      ...(bareInPlace ? { modelBareUrlInPlace: true } : {}),
+    },
   });
   return {
     result,
@@ -410,6 +417,127 @@ describe.each(ARMS)('model page 404 and redirect outcomes — $name', ({ flag, v
         permanent: false,
       },
     });
+  });
+});
+
+/**
+ * `modelBareUrlInPlace`: a person's `/models/<id>` (no slug segment, any query) renders the page in
+ * place rather than redirecting to `/models/<id>/<slug>` — the same render as at the slug URL.
+ * Crawlers (verified, bot-cache candidates, automated User-Agents), a wrong slug and the static
+ * shell's page data keep the redirect. Flag OFF is the `ARMS` cases above: the redirect.
+ */
+describe('model page getServerSideProps — modelBareUrlInPlace', () => {
+  const BROWSER_UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
+  const BARE_URL = `/models/${F.MODEL_ID}`;
+  const REDIRECT = {
+    redirect: { destination: `/models/${F.MODEL_ID}/${SLUG}`, permanent: true },
+  };
+
+  it('ON + anonymous, bare id: renders in place with the full anonymous prefetch set', async () => {
+    const { result, procs } = await run({
+      flag: false,
+      viewer: 'anonymous',
+      slug: null,
+      url: BARE_URL,
+      headers: { 'user-agent': BROWSER_UA },
+      bareInPlace: true,
+    });
+
+    expect(result).toEqual(page(false));
+    expect(procs).toEqual(FULL_ANONYMOUS);
+  });
+
+  it('ON + signed in, bare id: renders in place, in whichever trial arm it falls', async () => {
+    const full = await run({
+      flag: false,
+      slug: null,
+      url: BARE_URL,
+      headers: { 'user-agent': BROWSER_UA },
+      bareInPlace: true,
+    });
+    expect(full.result).toEqual(page(false));
+    expect(full.procs).toEqual(FULL_SIGNED_IN);
+
+    const skip = await run({
+      flag: true,
+      slug: null,
+      url: BARE_URL,
+      headers: { 'user-agent': BROWSER_UA },
+      bareInPlace: true,
+    });
+    expect(skip.result).toEqual(page(true));
+    expect(skip.cohort).toBe('skip');
+  });
+
+  it('ON + anonymous, bare id with a query: renders in place (it was a 307)', async () => {
+    const { result, procs } = await run({
+      flag: false,
+      viewer: 'anonymous',
+      slug: null,
+      url: `${BARE_URL}?modelVersionId=${F.VERSION_IDS[1]}`,
+      query: { modelVersionId: String(F.VERSION_IDS[1]) },
+      headers: { 'user-agent': BROWSER_UA },
+      bareInPlace: true,
+    });
+
+    expect(result).toEqual(page(false));
+    expect(procs).toEqual(FULL_ANONYMOUS);
+  });
+
+  it('ON, a wrong slug: still redirects, keeping the query', async () => {
+    const { result } = await run({
+      flag: false,
+      viewer: 'anonymous',
+      slug: ['old-name'],
+      query: { modelVersionId: String(F.VERSION_IDS[0]) },
+      headers: { 'user-agent': BROWSER_UA },
+      bareInPlace: true,
+    });
+
+    expect(result).toEqual({
+      redirect: {
+        destination: `/models/${F.MODEL_ID}/${SLUG}?modelVersionId=${F.VERSION_IDS[0]}`,
+        permanent: false,
+      },
+    });
+  });
+
+  it.each<[string, Record<string, string>, Record<string, unknown>]>([
+    ['a verified bot', { 'user-agent': BROWSER_UA, 'x-civitai-verified-bot': 'googlebot' }, {}],
+    ['a bot-cache candidate', { 'user-agent': BROWSER_UA }, { [BOT_CACHE_REQ_KEY]: 'models' }],
+    [
+      'an unverified crawler User-Agent',
+      { 'user-agent': 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' },
+      {},
+    ],
+    ['a link-preview fetcher', { 'user-agent': 'Discordbot/2.0' }, {}],
+  ])('ON, but %s: the permanent redirect, as with the flag off', async (_, headers, reqMarks) => {
+    const { result, procs } = await run({
+      flag: false,
+      viewer: 'anonymous',
+      slug: null,
+      url: BARE_URL,
+      headers,
+      reqMarks,
+      bareInPlace: true,
+    });
+
+    expect(result).toEqual(REDIRECT);
+    expect(procs).toEqual(['fetch model.getById']);
+  });
+
+  it("ON, the static shell's page data: the redirect answer, unchanged", async () => {
+    const { result } = await run({
+      flag: false,
+      slug: null,
+      url: BARE_URL,
+      headers: { 'user-agent': BROWSER_UA },
+      pageData: true,
+      bareInPlace: true,
+    });
+
+    expect(result).toEqual(REDIRECT);
   });
 });
 

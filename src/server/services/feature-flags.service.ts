@@ -396,6 +396,16 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'ssr-model-shell-hero',
   },
+  // `/models/[id]` with no slug segment: ON renders the page in place for a person instead of
+  // redirecting to `/models/[id]/[slug]`, saving the redirect's extra round trip before the first
+  // byte. The page's `<link rel="canonical">` is the slug URL either way. Crawlers keep the
+  // redirect whatever the flag says (`~/server/page-data/model-detail`). Signed-out visitors
+  // evaluate as the one entity `anonymous`, so for them a percentage rollout is all-or-nothing.
+  // `[]`: dark and fails CLOSED when the key is absent or Flipt is down. OFF = the redirect.
+  modelBareUrlInPlace: {
+    availability: [],
+    fliptKey: 'model-bare-url-in-place',
+  },
   // Closed-overlay SSR fast path; behaviour: see ~/components/MantineOverlays. `[]` fails CLOSED when
   // the key is absent or Flipt is down, so the `ssr-closed-overlay-fast-path` rollout is the only
   // on-switch.
