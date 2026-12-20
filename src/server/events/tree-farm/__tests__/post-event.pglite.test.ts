@@ -160,7 +160,13 @@ describe('runTreeFarmPostEvent', () => {
       ornamentRetired: true,
       uses: RETIRED_ORNAMENT_USES,
     });
-    expect(refreshCaches).toHaveBeenCalledWith([ORNAMENT, OTHER_ORNAMENT].sort(), [1, 2]);
+    // RETURNING and SELECT DISTINCT promise no order.
+    expect(refreshCaches).toHaveBeenCalledTimes(1);
+    const [ids, users] = refreshCaches.mock.calls[0] as [number[], number[]];
+    expect([[...ids].sort(), [...users].sort()]).toEqual([
+      [ORNAMENT, OTHER_ORNAMENT].sort(),
+      [1, 2],
+    ]);
   });
 
   it('leaves another event, a plain sticker and a non-sticker alone', async () => {
@@ -196,7 +202,13 @@ describe('runTreeFarmPostEvent', () => {
     await runTreeFarmPostEvent({ now: AFTER_END, deps: deps() });
 
     expect(revoke).toHaveBeenCalledTimes(1);
-    expect(revoke).toHaveBeenCalledWith({ userIds: [1, 2], cosmeticIds: [NAMEPLATE] });
+    const [{ userIds, cosmeticIds }] = revoke.mock.calls[0] as [
+      { userIds: number[]; cosmeticIds: number[] }
+    ];
+    expect({ userIds: [...userIds].sort(), cosmeticIds }).toEqual({
+      userIds: [1, 2],
+      cosmeticIds: [NAMEPLATE],
+    });
     expect(await holdings(NAMEPLATE)).toEqual([]);
     expect(await holdings(NAMEPLATE_STRING_FLAG)).toEqual([[1, 'claimed', null]]);
     expect(await holdings(KEPT_MILESTONE)).toEqual([[1, 'claimed', null]]);

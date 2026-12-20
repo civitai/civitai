@@ -18,7 +18,7 @@ export const RETIRED_ORNAMENT_USES = 100;
 
 const HOLDER_BATCH = 1000;
 
-/** The event-only milestone cosmetic every holder loses at the end (prod: the Evergreen Nameplate). */
+/** The event-only milestone cosmetic every holder loses at the end. */
 const eventOnlyMilestoneSql = Prisma.sql`${milestoneCosmeticSql} AND c.data -> 'eventOnly' = 'true'::jsonb`;
 
 const retiredSticker = Prisma.sql`c.type = 'Sticker'::"CosmeticType" AND ${retiredOrnamentCosmeticSql()}`;
@@ -84,7 +84,7 @@ export async function retireOrnaments() {
   );
 }
 
-/** Takes the event-only milestone cosmetic from every holder: unequips, deletes, refreshes caches. */
+/** Takes the event-only milestone cosmetic from every holder. */
 export async function removeEventOnlyNameplates(
   revoke: typeof revokeCosmeticsFromUsers = revokeCosmeticsFromUsers
 ) {
@@ -120,7 +120,6 @@ async function refreshCaches(cosmeticIds: number[], userIds: number[]) {
 }
 
 export const defaultPostEventDeps: PostEventDeps = {
-  // Dark by default; off or unreadable reads as off.
   isOn: () => isFlipt(FLIPT_FEATURE_FLAGS.TREE_FARM_2026_POST_EVENT),
   revoke: revokeCosmeticsFromUsers,
   refreshCaches,
