@@ -982,3 +982,38 @@ func TestServeInfiniteModeratorLevels(t *testing.T) {
 		t.Fatalf("a sent level of 0 (Postgres path): page queries %d, want 1", len(f.sql))
 	}
 }
+
+// A model gallery's fetch of the rest of one of its posts leaves out the images the gallery hides on
+// the version (galleryHiddenImageIds in image.controller.ts); another version's hidden images, or a
+// post asked for without the gallery's model and version, are served.
+func TestServeInfinitePostTailDropsGalleryHiddenImages(t *testing.T) {
+	const tail = `{"modelId":50,"modelVersionId":60,"postId":700,"limit":10}`
+	cases := []struct {
+		name, input, settings string
+		want                  []float64
+	}{
+		{"the gallery's post tail", tail, `{"sfwHeld":false,"pinnedPosts":{},"hiddenImages":{"60":[22]}}`, []float64{21, 23}},
+		{"another version's hidden image", tail, `{"sfwHeld":false,"pinnedPosts":{},"hiddenImages":{"61":[22]}}`, []float64{21, 22, 23}},
+		{"the post on its own", `{"postId":700,"limit":10}`, `{"sfwHeld":false,"pinnedPosts":{},"hiddenImages":{"60":[22]}}`, []float64{21, 22, 23}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newInfFixture(t)
+			f.cache.SetString(hydrate.GallerySettingsKey("", 50), []byte(tc.settings))
+			f.rows = []RawImage{infRow(21, 700), infRow(22, 700), infRow(23, 700)}
+			var m map[string]any
+			dec := json.NewDecoder(strings.NewReader(tc.input))
+			dec.UseNumber()
+			if err := dec.Decode(&m); err != nil {
+				t.Fatal(err)
+			}
+			j, _, _, err := serveInf(t, f, m, InfiniteRequest{Cap: 1, Viewer: &Viewer{ID: 9}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := itemIDs(j); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("ids = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
