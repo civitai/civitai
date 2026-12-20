@@ -741,10 +741,7 @@ const featureFlags = createFeatureFlags({
   // swaps the current avatars in (~/components/Search/searchAvatarHydration), for /search LCP.
   // Dark: Flipt is its only switch.
   searchDeferAvatarHydration: { availability: [], fliptKey: 'search-defer-avatar-hydration' },
-  // The profile sidebar's "Joined <date>" (`ProfileJoinedDate`). ON: the server render and the
-  // hydrating render both format the date in UTC, and the browser's own day replaces it once
-  // mounted. OFF: both render the local day, so a viewer whose day differs from the server's
-  // mismatches, React discards the whole server render and paints the page again, cover included.
+  // The profile sidebar's "Joined <date>" hydrates in UTC first (see ProfileJoinedDate).
   // Dark: Flipt is its only switch.
   profileJoinedDateHydrationSafe: {
     availability: [],

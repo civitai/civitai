@@ -49,10 +49,7 @@ export function ProfileLayout2({
   children: React.ReactNode;
   /** The `ssrSignedInSkipPrefetchUser` `skip` arm, from `/user/[username]`'s page props. */
   deferredSsr?: boolean;
-  /**
-   * The request's device guess (`profileLayoutSeedProps`, under `profileUaLayoutSeed`), from the
-   * page props: the phone or wider layout until the container is measured. Undefined: wider.
-   */
+  /** Device guess from `profileLayoutSeedProps`; undefined means the wider layout. */
   initialMobile?: boolean;
 }) {
   const router = useRouter();

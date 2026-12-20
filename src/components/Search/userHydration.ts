@@ -18,7 +18,10 @@ import type { InstantSearchProps } from 'react-instantsearch';
  * 🔴 AND IT MUST STAY INSIDE `search`, not in a component after `useHits`. Resolving both
  * calls before returning is what makes the response atomic: the widgets are handed one
  * complete result set, never a half-hydrated one that renders authorless and then
- * re-renders. That is the whole reason this is not a React query.
+ * re-renders. That is the whole reason this is not a React query. The one exception is the
+ * flagged deferred path (`searchDeferAvatarHydration`, when `defer.deferred()` returns true):
+ * there the response is returned first, with the stored avatars, and the current ones are
+ * applied afterwards (`./searchAvatarHydration`).
  *
  * While the documents still carry the field, a hydration failure falls back to the stored
  * copy — stale, but exactly what users see today, so this can only improve on it. That

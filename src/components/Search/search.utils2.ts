@@ -196,7 +196,6 @@ export function useInfiniteHitsTransformed<T extends IndexName>() {
     transformItems,
   });
   // Avatars a deferred hydration fetched after the hits rendered (`searchDeferAvatarHydration`).
-  // With the flag off the store is empty, so this hands back `result` itself, unchanged.
   const pictures = useSearchProfilePictures((state) => state.pictures);
   const hits = useMemo(
     () => applySearchProfilePictures(result.hits, pictures),

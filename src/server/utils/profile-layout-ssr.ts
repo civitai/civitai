@@ -46,9 +46,7 @@ const PHONE_USER_AGENT = /Mobi/i;
 
 /**
  * The page props that seed the profile layout's phone-or-wider decision (`useProfileRedesignLayout`)
- * from the request's user agent, under `profileUaLayoutSeed`. The server cannot measure the
- * viewport, so without a seed it renders the wider layout and a phone switches to its own layout
- * after mount, moving the page. Flag off: no props, exactly as before.
+ * from the request's user agent, under `profileUaLayoutSeed`.
  *
  * Phones only: a UA naming "Mobi" (iPhone and Android phones; Android tablets omit it). Not the
  * shared `isMobileUserAgent`, which also matches Android tablets, whose window is usually wider

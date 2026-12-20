@@ -62,7 +62,6 @@ const searchClient: InstantSearchProps['searchClient'] = withUserHydration(
     }
   ),
   undefined,
-  // Flag-gated: the cards render without waiting for the avatar lookup (./searchAvatarHydration).
   {
     deferred: isSearchAvatarHydrationDeferred,
     onDeferredPictures: (pictures) => useSearchProfilePictures.getState().merge(pictures),

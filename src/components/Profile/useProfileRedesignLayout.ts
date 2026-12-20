@@ -14,10 +14,6 @@ export const ProfileInitialMobileProvider = ProfileInitialMobileContext.Provider
  * The one place the profile decides phone vs wider layout. On phones the redesign keeps the tabs in
  * the site sub-nav and renders the sidebar inline; header, sidebar and sub-nav must agree, or the tab
  * bar doubles or disappears.
- *
- * The server cannot measure the container, so until it is measured the answer is the request's
- * device guess when the page passed one: without it a phone gets the wider layout in the HTML and
- * switches to the phone layout after mount, moving the whole page.
  */
 export function useProfileRedesignLayout() {
   const initialMobile = useContext(ProfileInitialMobileContext);
