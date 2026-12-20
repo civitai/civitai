@@ -734,6 +734,9 @@ const featureFlags = createFeatureFlags({
   // The /generate prompt editor holds its height while focused on touch devices
   // (GenerationTextEditor). Dark: Flipt is its only switch.
   generateEditorTouchHold: { availability: [], fliptKey: 'generate-editor-touch-hold' },
+  // /generate's document starts the generator queue's first page from an inline script, before the
+  // app's bundles load (generatorQueueEarly.ts). Dark: Flipt is its only switch.
+  generatorQueueEarly: { availability: [], fliptKey: 'generator-queue-early' },
   // The search pages render their results without waiting for the avatar lookup, which then
   // swaps the current avatars in (~/components/Search/searchAvatarHydration), for /search LCP.
   // Dark: Flipt is its only switch.
