@@ -104,7 +104,7 @@ describe('_app → FaroProvider page attributes', () => {
     expect(frozen).toEqual({
       bootedShell: '() => shell === true',
       bootedSignedIn: '() => isHardLoadSignedIn({ session, hasAuthCookie: pageHasAuthCookie })',
-      bootedDeferredSsr: '() => hardLoadDeferredSsr(pageProps)',
+      bootedDeferredSsr: '() => hardLoadDeferredSsr(pageProps, props.router.pathname)',
     });
   });
 });

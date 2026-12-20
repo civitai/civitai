@@ -250,8 +250,8 @@ function MyApp(props: CustomAppProps) {
   const [bootedSignedIn] = useState(() =>
     isHardLoadSignedIn({ session, hasAuthCookie: pageHasAuthCookie })
   );
-  // The hard load's loading shell, if any, for the same page attributes.
-  const [bootedDeferredSsr] = useState(() => hardLoadDeferredSsr(pageProps));
+  // The hard load's loading shell and route, for the same page attributes.
+  const [bootedDeferredSsr] = useState(() => hardLoadDeferredSsr(pageProps, props.router.pathname));
   const {
     cookies,
     hasAuthCookie,

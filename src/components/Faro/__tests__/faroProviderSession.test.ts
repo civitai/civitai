@@ -195,25 +195,6 @@ describe('FaroProvider — session-attributes wiring', () => {
     expect(attrs?.timezone).toBe('unknown');
   });
 
-  it('carries the viewer’s `ssrModelShellHero` value as `exp_ssr_model_shell_hero`', async () => {
-    featuresValue.ssrModelShellHero = true;
-    try {
-      await renderProvider('US', { shell: false, signedIn: true, deferredSsr: 'hero' });
-      expect(initOptions().sessionTracking.session?.attributes?.exp_ssr_model_shell_hero).toBe(
-        'true'
-      );
-    } finally {
-      delete featuresValue.ssrModelShellHero;
-    }
-  });
-
-  it('carries `exp_ssr_model_shell_hero: "false"` when the viewer is outside the hero arm', async () => {
-    await renderProvider('US', { shell: false, signedIn: true, deferredSsr: 'loader' });
-    expect(initOptions().sessionTracking.session?.attributes?.exp_ssr_model_shell_hero).toBe(
-      'false'
-    );
-  });
-
   it('emits nothing when the faro flag is off', async () => {
     featuresValue.faro = false;
     await renderProvider('US');
@@ -254,18 +235,18 @@ describe('FaroProvider — page attributes wiring', () => {
   });
 
   // The model page's shell-hero A/B: the arm a signed-in full render landed in.
-  it('a signed-in full render that took the hero shell reaches initializeFaro as `hero`', async () => {
-    await renderProvider('US', { shell: false, signedIn: true, deferredSsr: 'hero' });
+  it('a signed-in model-page render in the hero shell reaches initializeFaro as `model-hero`', async () => {
+    await renderProvider('US', { shell: false, signedIn: true, deferredSsr: 'model-hero' });
     expect(initOptions().pageTracking?.page?.attributes).toEqual({
       render_mode: 'ssr',
       viewer: 'signed-in',
-      deferred_ssr: 'hero',
+      deferred_ssr: 'model-hero',
     });
   });
 
-  it('a signed-in full render that took the loader shell reaches initializeFaro as `loader`', async () => {
-    await renderProvider('US', { shell: false, signedIn: true, deferredSsr: 'loader' });
-    expect(initOptions().pageTracking?.page?.attributes?.deferred_ssr).toBe('loader');
+  it('a signed-in model-page render in the loader shell reaches initializeFaro as `model-loader`', async () => {
+    await renderProvider('US', { shell: false, signedIn: true, deferredSsr: 'model-loader' });
+    expect(initOptions().pageTracking?.page?.attributes?.deferred_ssr).toBe('model-loader');
   });
 
   it('they are PAGE attributes, never session ones (a session outlives the hard load)', async () => {

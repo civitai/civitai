@@ -4,7 +4,9 @@ import {
   buildRumPageAttributes,
   hardLoadDeferredSsr,
   isHardLoadSignedIn,
+  RUM_MODEL_PAGE_PATHNAME,
 } from '~/utils/faro/pageAttributes';
+import { SSR_SKIP_PREFETCH_FLAGS } from '~/server/utils/ssr-skip-prefetch';
 
 // Wire strings: RUM queries match `page_attr_render_mode` / `page_attr_viewer` /
 // `page_attr_deferred_ssr` on these values.
@@ -35,24 +37,28 @@ describe('buildRumPageAttributes', () => {
     });
   });
 
-  it('a signed-in full render in the hero shell is `ssr` + `signed-in` + `hero`', () => {
-    expect(buildRumPageAttributes({ shell: false, signedIn: true, deferredSsr: 'hero' })).toEqual({
+  it('a signed-in model-page render in the hero shell is `ssr` + `signed-in` + `model-hero`', () => {
+    expect(
+      buildRumPageAttributes({ shell: false, signedIn: true, deferredSsr: 'model-hero' })
+    ).toEqual({
       render_mode: 'ssr',
       viewer: 'signed-in',
-      deferred_ssr: 'hero',
+      deferred_ssr: 'model-hero',
     });
   });
 
-  it('a signed-in full render in the loader shell carries `loader`', () => {
-    expect(
-      buildRumPageAttributes({ shell: false, signedIn: true, deferredSsr: 'loader' }).deferred_ssr
-    ).toBe('loader');
+  it('carries `model-loader` and `loader` through unchanged', () => {
+    for (const deferredSsr of ['model-loader', 'loader'] as const) {
+      expect(
+        buildRumPageAttributes({ shell: false, signedIn: true, deferredSsr }).deferred_ssr
+      ).toBe(deferredSsr);
+    }
   });
 
   it('passes the beforeSend PII scrub unchanged, nested where Faro puts it', () => {
     for (const shell of [true, false]) {
       for (const signedIn of [true, false]) {
-        for (const deferredSsr of ['hero', 'loader', 'none'] as const) {
+        for (const deferredSsr of ['model-hero', 'model-loader', 'loader', 'none'] as const) {
           const attributes = buildRumPageAttributes({ shell, signedIn, deferredSsr });
           const meta = { page: { url: 'https://civitai.test/images/1', attributes } };
           expect(deepRedact(meta).page.attributes).toEqual(attributes);
@@ -82,27 +88,51 @@ describe('isHardLoadSignedIn', () => {
 });
 
 // Inputs are the pageProps shapes the trial pages' getServerSideProps return (model-detail's
-// `pageResult`, and the image / post / user pages), and a static shell's, which has neither key.
+// `pageResult`, and the image / post / user pages), and a static shell's, which has neither key,
+// with the page pattern `_app` reads from `router.pathname` on the hard load.
+const MODEL = '/models/[id]/[[...slug]]';
+const IMAGE = '/images/[imageId]';
+
 describe('hardLoadDeferredSsr', () => {
-  it('the model page in the skip arm with the hero shell is `hero`', () => {
-    expect(hardLoadDeferredSsr({ deferredSsr: true, shellHero: true })).toBe('hero');
+  it('a model-page hard load in the skip arm with the hero shell is `model-hero`', () => {
+    expect(hardLoadDeferredSsr({ deferredSsr: true, shellHero: true }, MODEL)).toBe('model-hero');
   });
 
-  it('the skip arm without the hero (the loader shell) is `loader`', () => {
-    expect(hardLoadDeferredSsr({ deferredSsr: true })).toBe('loader');
+  it('a model-page hard load in the skip arm without the hero is `model-loader`', () => {
+    expect(hardLoadDeferredSsr({ deferredSsr: true }, MODEL)).toBe('model-loader');
   });
 
-  it('a full render (`deferredSsr: false`) is `none`, whatever `shellHero` says', () => {
-    expect(hardLoadDeferredSsr({ deferredSsr: false })).toBe('none');
-    expect(hardLoadDeferredSsr({ deferredSsr: false, shellHero: true })).toBe('none');
+  // The bias this value exists to prevent: an image / post / user page's loading shell must never
+  // read as a model-page arm, whatever URL its later CLS/INP beacons carry.
+  it('another trial page in the skip arm is `loader`, never a model-page arm', () => {
+    expect(hardLoadDeferredSsr({ deferredSsr: true }, IMAGE)).toBe('loader');
+    expect(hardLoadDeferredSsr({ deferredSsr: true }, '/posts/[postId]/[[...postSlug]]')).toBe(
+      'loader'
+    );
+    expect(hardLoadDeferredSsr({ deferredSsr: true }, '/user/[username]')).toBe('loader');
+    expect(hardLoadDeferredSsr({ deferredSsr: true, shellHero: true }, IMAGE)).toBe('loader');
+  });
+
+  it('a full render (`deferredSsr: false`) is `none`, whatever `shellHero` or the route says', () => {
+    expect(hardLoadDeferredSsr({ deferredSsr: false }, MODEL)).toBe('none');
+    expect(hardLoadDeferredSsr({ deferredSsr: false, shellHero: true }, MODEL)).toBe('none');
+    expect(hardLoadDeferredSsr({ deferredSsr: false }, IMAGE)).toBe('none');
   });
 
   it('a page outside the trials, or a static shell (no keys), is `none`', () => {
-    expect(hardLoadDeferredSsr({})).toBe('none');
+    expect(hardLoadDeferredSsr({}, MODEL)).toBe('none');
+    expect(hardLoadDeferredSsr({}, '/')).toBe('none');
   });
 
   it('only the literal `true` counts (pageProps are JSON, never coerced)', () => {
-    expect(hardLoadDeferredSsr({ deferredSsr: 'true', shellHero: true })).toBe('none');
-    expect(hardLoadDeferredSsr({ deferredSsr: true, shellHero: 'true' })).toBe('loader');
+    expect(hardLoadDeferredSsr({ deferredSsr: 'true', shellHero: true }, MODEL)).toBe('none');
+    expect(hardLoadDeferredSsr({ deferredSsr: true, shellHero: 'true' }, MODEL)).toBe(
+      'model-loader'
+    );
+  });
+
+  it('names the model page by the same pattern the skip-prefetch trial maps to its flag', () => {
+    expect(RUM_MODEL_PAGE_PATHNAME).toBe(MODEL);
+    expect(SSR_SKIP_PREFETCH_FLAGS[RUM_MODEL_PAGE_PATHNAME]).toBe('ssrSignedInSkipPrefetch');
   });
 });
