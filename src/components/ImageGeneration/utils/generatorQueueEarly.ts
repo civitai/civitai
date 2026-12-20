@@ -21,8 +21,11 @@ import { trpcClientHeaders } from '~/utils/trpc-client-headers';
 /** Where the inline script leaves the request for the page. */
 export const GENERATOR_QUEUE_EARLY_GLOBAL = '__civGeneratorQueue';
 
-/** `FiltersProvider`'s storage key for the generation filters. */
-const GENERATION_FILTERS_STORAGE_KEY = 'generation-filters';
+/**
+ * `FiltersProvider`'s storage key for the generation filters, copied so the document's bundle does
+ * not import FiltersProvider. Pinned to it in `__tests__/generatorQueueEarly.test.ts`.
+ */
+export const GENERATION_FILTERS_STORAGE_KEY = 'generation-filters';
 const QUEUE_PATH = 'orchestrator.queryGeneratedImages';
 
 type EarlyQueueRequest = { key: string; response: Promise<unknown> };
@@ -52,7 +55,9 @@ function scriptJson(value: unknown) {
 /**
  * The URL the app's own tRPC client would request for the queue's first page with this input:
  * an unbatched GET whose input carries what the client adds to every first page (`direction`) and
- * every signed-in query (`authed`).
+ * every signed-in query (`authed`). The edge cache takes only that exact form
+ * (`isCanonicalTrpcGetUrl` in `~/server/middleware.trpc`); pinned to it in
+ * `__tests__/generatorQueueEarly.test.ts`.
  */
 export function generatorQueueEarlyUrl(input: Record<string, unknown>) {
   const wire = Object.fromEntries(

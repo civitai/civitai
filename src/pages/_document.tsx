@@ -73,7 +73,6 @@ export default class _Document extends Document {
           {pageProps.shell && (
             <script dangerouslySetInnerHTML={{ __html: shellPageDataPrefetchScript() }} />
           )}
-          {/* /generate starts its queue's first page here, before the bundles load. */}
           {pageProps.generatorQueueEarly === true && (
             <script dangerouslySetInnerHTML={{ __html: generatorQueueEarlyScript() }} />
           )}
