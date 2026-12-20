@@ -6,16 +6,10 @@ import { clientTransformer } from '~/shared/utils/trpc-union-transformer';
 import { trpcClientHeaders } from '~/utils/trpc-client-headers';
 
 /**
- * /generate's first queue page, requested by an inline `<head>` script (`generatorQueueEarlyScript`,
- * rendered by `_document` behind `generatorQueueEarly`) before the app's bundles load, and adopted
- * by `usePrefetchGeneratorQueue` once the page mounts. Without it the request starts only after the
- * bundles have downloaded and the page has hydrated, and the queue's top card (the page's LCP
- * element) waits for both.
- *
- * The script sends the request only for a viewer whose stored generation filters are the defaults:
- * the server cannot read the stored ones, so it builds the input for the defaults. The page adopts
- * the response only when its own input has the same key, so any other filters fall back to the
- * page's own request.
+ * /generate's first queue page, requested by an inline <head> script before the bundles load and
+ * adopted by usePrefetchGeneratorQueue. The script runs only for default stored filters, because
+ * the server cannot read them. The page adopts the response only when its own input has the same
+ * key.
  */
 
 /** Where the inline script leaves the request for the page. */
@@ -100,6 +94,26 @@ export function generatorQueueEarlyScript(): string {
 }
 
 /**
+ * The `<head>` script `_document` renders for these page props: the early request when /generate's
+ * `getServerSideProps` asked for it (`generatorQueueEarly: true`), otherwise none.
+ */
+export function generatorQueueEarlyHeadScript(
+  pageProps: { generatorQueueEarly?: unknown } | undefined
+): string | null {
+  return pageProps?.generatorQueueEarly === true ? generatorQueueEarlyScript() : null;
+}
+
+/** A first page the Queue can render: its `items` list, and a `nextCursor` if any. */
+function isQueuePage(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const { items, nextCursor } = data as { items?: unknown; nextCursor?: unknown };
+  return (
+    Array.isArray(items) &&
+    (nextCursor == null || typeof nextCursor === 'string' || typeof nextCursor === 'number')
+  );
+}
+
+/**
  * Takes the inline script's request for `input`, once: the first page's data, or `undefined` when
  * the request failed or its answer is not a page. Returns nothing (and leaves no request behind)
  * when the script sent none or sent it for another input.
@@ -116,7 +130,8 @@ export function takeGeneratorQueueEarly(
     (body) => {
       const data = (body as { result?: { data?: unknown } } | null)?.result?.data;
       if (data === undefined) return undefined;
-      return clientTransformer.output.deserialize(data) ?? undefined;
+      const page: unknown = clientTransformer.output.deserialize(data);
+      return isQueuePage(page) ? page : undefined;
     },
     () => undefined
   );

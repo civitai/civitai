@@ -6,7 +6,7 @@ import { sampleImageRender } from '~/server/logging/image-render-sample';
 import { recordPageRender } from '~/server/prom/route-traffic.metrics';
 import { measureRenderCpu, ssrPrefetchCohort, ssrRequestKind } from '~/server/prom/ssr-cpu.metrics';
 import { shellPageDataPrefetchScript } from '~/components/Shell/shell-page-data';
-import { generatorQueueEarlyScript } from '~/components/ImageGeneration/utils/generatorQueueEarly';
+import { generatorQueueEarlyHeadScript } from '~/components/ImageGeneration/utils/generatorQueueEarly';
 import type { ShellRouteName } from '~/server/shell/shell-mode';
 import { applyShellEdgeHeaders } from '~/server/shell/shell-response';
 import { SHELL_RENDERED_REQ_KEY, SHELL_REQ_KEY } from '~/shared/constants/shell.constants';
@@ -47,6 +47,7 @@ export default class _Document extends Document {
 
   render() {
     const pageProps = this.props?.__NEXT_DATA__?.props?.pageProps;
+    const generatorQueueScript = generatorQueueEarlyHeadScript(pageProps);
     return (
       <Html {...mantineHtmlProps}>
         {/* <InlineStylesHead /> */}
@@ -73,8 +74,8 @@ export default class _Document extends Document {
           {pageProps.shell && (
             <script dangerouslySetInnerHTML={{ __html: shellPageDataPrefetchScript() }} />
           )}
-          {pageProps.generatorQueueEarly === true && (
-            <script dangerouslySetInnerHTML={{ __html: generatorQueueEarlyScript() }} />
+          {generatorQueueScript && (
+            <script dangerouslySetInnerHTML={{ __html: generatorQueueScript }} />
           )}
         </Head>
         <body

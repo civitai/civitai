@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { defaultGeneratorQueueInput } from '~/components/ImageGeneration/utils/generatedImagesQueryInput';
 import {
   GENERATION_FILTERS_STORAGE_KEY,
+  generatorQueueEarlyHeadScript,
+  generatorQueueEarlyScript,
   generatorQueueEarlyUrl,
 } from '~/components/ImageGeneration/utils/generatorQueueEarly';
 import { getInitialLocalStorageValues } from '~/providers/FiltersProvider';
@@ -31,5 +33,16 @@ describe('/generate early queue request', () => {
   it('reads the generation filters under the key FiltersProvider stores them under', () => {
     localStorage.setItem(GENERATION_FILTERS_STORAGE_KEY, JSON.stringify({ sort: 'Oldest' }));
     expect(getInitialLocalStorageValues({ isRed: false }).generation.sort).toBe('Oldest');
+  });
+
+  // `_document` renders what this returns for the page's props; /generate's getServerSideProps
+  // sets `generatorQueueEarly: true` (generate-signed-out.test.ts).
+  it('gives the document the script only for page props asking for it', () => {
+    expect(generatorQueueEarlyHeadScript({ generatorQueueEarly: true })).toBe(
+      generatorQueueEarlyScript()
+    );
+    expect(generatorQueueEarlyHeadScript({ generatorQueueEarly: false })).toBeNull();
+    expect(generatorQueueEarlyHeadScript({})).toBeNull();
+    expect(generatorQueueEarlyHeadScript(undefined)).toBeNull();
   });
 });
