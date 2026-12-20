@@ -21,7 +21,11 @@ import {
   metricVisibilityMetaFromChoices,
 } from '~/server/utils/model-metric-privacy';
 import { getSanitizedStringSchema } from '~/server/schema/utils.schema';
-import { CSS_COLOR, DEFAULT_ALLOWED_ATTRIBUTES } from '~/utils/html-sanitize-helpers';
+import {
+  CSS_COLOR,
+  DEFAULT_ALLOWED_ATTRIBUTES,
+  type santizeHtmlOptions,
+} from '~/utils/html-sanitize-helpers';
 import {
   LicensingFeeSettlementCurrency,
   LicensingFeeType,
@@ -546,52 +550,55 @@ export const updateModelVersionPaidAccessSchema = z.object({
   rightsAffirmed: rightsAffirmedSchema,
 });
 
+/** A version description's sanitizer, shared by the save schema and anything else that writes one. */
+export const MODEL_VERSION_DESCRIPTION_SANITIZE: santizeHtmlOptions = {
+  allowTables: true,
+  // `div` is the blurb wrapper and is already in this narrowed list; `data-id` on it comes from
+  // the app-wide attribute defaults. `span` is here for what goes INSIDE a blurb — the colour
+  // span, and mentions. `allowBlurbs` is an attribute STRIP toggle, not a tag admission, so it
+  // cannot admit either tag on its own: drop one and the markup is stripped at save,
+  // `expandBlurbs` sees plain text, and the control renders and silently does nothing on this
+  // surface alone.
+  allowedTags: [
+    'div',
+    'strong',
+    'p',
+    'em',
+    'u',
+    's',
+    'a',
+    'br',
+    'ul',
+    'ol',
+    'li',
+    'code',
+    'pre',
+    'span',
+  ],
+  // Admitting `span` re-opens what this surface used to strip outright, so its attributes are
+  // narrowed to the three a blurb needs. That closes `class` and `data-label`.
+  // `data-type` + `data-id` are exactly what a mention carries, so a mention span survives here
+  // and gets a real hover card. Parity with every other rich-text surface, not a new exposure.
+  // `style` is admitted for a blurb's text colour and bounded by `allowedStyles` below to the
+  // `color` property alone, narrower than the app-wide SPAN_ALLOWED_STYLES. Without it a blurb's
+  // color is stripped here and nowhere else, which is the silent per-surface divergence this
+  // whole paragraph exists to prevent.
+  allowedAttributes: {
+    ...DEFAULT_ALLOWED_ATTRIBUTES,
+    span: ['data-type', 'data-id', 'style'],
+  },
+  allowedStyles: { span: { color: CSS_COLOR } },
+  stripEmpty: true,
+  allowBlurbs: true,
+};
+
 export const modelVersionUpsertSchema2 = z.object({
   modelId: z.number(),
   id: z.number().optional(),
   name: z.string().trim().min(1, 'Name cannot be empty.'),
   baseModel: baseModelSchema,
   baseModelType: z.enum(constants.baseModelTypes).nullish(),
-  description: getSanitizedStringSchema({
-    allowTables: true,
-    // `div` is the blurb wrapper and is already in this narrowed list; `data-id` on it comes from
-    // the app-wide attribute defaults. `span` is here for what goes INSIDE a blurb — the colour
-    // span, and mentions. `allowBlurbs` is an attribute STRIP toggle, not a tag admission, so it
-    // cannot admit either tag on its own: drop one and the markup is stripped at save,
-    // `expandBlurbs` sees plain text, and the control renders and silently does nothing on this
-    // surface alone.
-    allowedTags: [
-      'div',
-      'strong',
-      'p',
-      'em',
-      'u',
-      's',
-      'a',
-      'br',
-      'ul',
-      'ol',
-      'li',
-      'code',
-      'pre',
-      'span',
-    ],
-    // Admitting `span` re-opens what this surface used to strip outright, so its attributes are
-    // narrowed to the three a blurb needs. That closes `class` and `data-label`.
-    // `data-type` + `data-id` are exactly what a mention carries, so a mention span survives here
-    // and gets a real hover card. Parity with every other rich-text surface, not a new exposure.
-    // `style` is admitted for a blurb's text colour and bounded by `allowedStyles` below to the
-    // `color` property alone, narrower than the app-wide SPAN_ALLOWED_STYLES. Without it a blurb's
-    // color is stripped here and nowhere else, which is the silent per-surface divergence this
-    // whole paragraph exists to prevent.
-    allowedAttributes: {
-      ...DEFAULT_ALLOWED_ATTRIBUTES,
-      span: ['data-type', 'data-id', 'style'],
-    },
-    allowedStyles: { span: { color: CSS_COLOR } },
-    stripEmpty: true,
-    allowBlurbs: true,
-  }).nullish(),
+  description: getSanitizedStringSchema(MODEL_VERSION_DESCRIPTION_SANITIZE).nullish(),
   steps: z.number().min(0).nullish(),
   epochs: z.number().min(0).max(100000).nullish(),
   clipSkip: z.number().min(1).max(12).nullish(),
