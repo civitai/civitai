@@ -31,18 +31,19 @@ export const load: PageServerLoad = async ({ params, locals, setHeaders }) => {
     return {
       detail,
       verdicts,
-      removalLive: verdicts.takedown
+      removalLive: verdicts.removals
         ? await peekPendingTargets(params.ref).catch(() => null)
         : null,
     };
   });
   if (read.ok && !read.value.detail) error(404, 'Unknown case.');
   const detail = read.ok ? read.value.detail : null;
-  const takedown = read.ok && read.value.verdicts?.takedown ? read.value.verdicts : null;
+  const takedown = read.ok && read.value.verdicts?.removals ? read.value.verdicts : null;
 
-  const verdictView =
+  const takedownView =
     detail && takedown
       ? {
+          copyVerdicts: takedown.copyVerdicts,
           claimedWork: takedown.claimedWork,
           targets: await verdictTargetViews(detail.targets, takedown, {
             mainDb: dbRead,
@@ -55,7 +56,7 @@ export const load: PageServerLoad = async ({ params, locals, setHeaders }) => {
   return {
     ref: params.ref,
     detail,
-    verdictView,
+    takedownView,
     removalLive: read.ok ? read.value.removalLive : null,
     storeError: read.ok ? null : read.message,
   };

@@ -20,7 +20,8 @@ vi.mock('../../clickhouse', () => ({ getClickhouse: () => ({}) }));
 
 const { recordTargetRemoval, clearTargetRemoval } = await import('../case-target-removal');
 const { readTargetLive, peekPendingTargets } = await import('../case-target-live');
-const { recordVerdict } = await import('../case-verdict');
+const { recordVerdict, loadTargetVerdicts } = await import('../case-verdict');
+const { verdictTargetViews } = await import('../case-verdict-view');
 const { caseFeed } = await import('../case-feed');
 const { loadCaseDetail } = await import('../case-detail');
 const { recordValidity, clearValidity } = await import('../case-decide');
@@ -328,7 +329,7 @@ describe('recording a removal', () => {
 
   it('refuses a case that is not a takedown', async () => {
     const { ref, ids } = await seedCase([{ type: 'Model', id: 11 }], {
-      processKey: 'likeness-claim',
+      processKey: 'dmca-counter-notice',
     });
     await refused(recordTargetRemoval(ref, ids[0], removal(), deps), 409);
   });
@@ -435,7 +436,7 @@ describe('recording and clearing Valid', () => {
     );
     expect((await caseRow(ref)).valid_at).toBeNull();
     const other = await seedCase([], { processKey: 'dmca-counter-notice' });
-    await refused(recordValidity(other.ref, valid(), deps), 409, /Only takedown/);
+    await refused(recordValidity(other.ref, valid(), deps), 409, /ask for an item to come down/);
   });
 
   it('refuses a ruling later than a removal already recorded, which never gave its reason', async () => {
@@ -491,4 +492,49 @@ describe('recording and clearing Valid', () => {
     await recordValidity(ref, valid({ note: 'Re-entered from hub:decision:abc-123' }), deps);
     expect(new Date((await caseRow(ref)).valid_at!).toISOString()).toBe('2026-12-09T10:15:00.000Z');
   });
+});
+
+describe('intimate-image and likeness cases', () => {
+  it.each(['intimate-image-removal', 'likeness-claim'])(
+    'record a removal and Valid on %s, but take no copy verdict',
+    async (processKey) => {
+      const { ref, ids } = await seedCase([{ type: 'Image', id: 8 }], { processKey });
+      await recordValidity(
+        ref,
+        { validAt: '2026-12-09T10:15:00Z', note: 'Legal ruling mail 2026-12-09-101500-0a1b2c3d.' },
+        deps
+      );
+      await recordTargetRemoval(ref, ids[0], removal(), deps);
+      expect((await target(ids[0])).state).toBe('Removed');
+      await clearTargetRemoval(ref, ids[0], { reason: 'Wrong target.' }, deps);
+      await clearValidity(ref, { reason: 'Ruling withdrawn.' }, deps);
+      expect((await target(ids[0])).state).toBe('Pending');
+
+      const view = await loadTargetVerdicts(ref, { pii: false, db });
+      expect(view).toMatchObject({ removals: true, copyVerdicts: false, claimedWork: null });
+      if (!view.removals) throw new Error('expected a removal case');
+      const scanned = [{ id: 1, state: 'Pending', url: null, entityType: 'Image', entityId: 7 }];
+      const opts = {
+        mainDb: mainHandle.current as Kysely<DB>,
+        withheldIds: async () => new Set<number>(),
+      };
+      expect((await verdictTargetViews(scanned, view, opts))[1]).toMatchObject({
+        media: null,
+        open: false,
+      });
+      expect(
+        (await verdictTargetViews(scanned, { ...view, copyVerdicts: true }, opts))[1].media
+      ).not.toBeNull();
+      await refused(
+        recordVerdict(
+          ref,
+          ids[0],
+          { verdict: 'style_only', reason: 'style-only', note: null },
+          { actorId: MOD, origin: 'o', db, mainDb: mainHandle.current as Kysely<DB> }
+        ),
+        409,
+        /Only copyright cases/
+      );
+    }
+  );
 });
