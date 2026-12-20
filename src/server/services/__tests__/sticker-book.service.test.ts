@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as ImageService from '~/server/services/image.service';
 import type * as UserPreferences from '~/server/services/user-preferences.service';
+import { notOrnamentHangWhere } from '~/server/services/placement-count-predicates';
 import { STICKER_BOOK_TAB_LIMIT } from '~/shared/utils/sticker-book';
 
 const blockedPairIds = vi.fn(async () => [] as number[]);
@@ -396,6 +397,16 @@ describe('getStickerBook — what leaves the server', () => {
         surface: 'sticker',
         targetType: 'image',
       });
+  });
+
+  it('leaves Tree Farm ornament hangs out of both sections', async () => {
+    await getStickerBook({ username: 'creator', ...viewer(CREATOR), ...levels });
+
+    // A hang is a sticker-surface row too; the filter's behaviour is in
+    // placement-ornament-filter.pglite.test.ts, this pins that each section applies it.
+    expect(placementGroupBy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    for (const call of placementGroupBy.mock.calls)
+      expect(call[0].where).toMatchObject({ OR: notOrnamentHangWhere.OR });
   });
 
   it('excludes the other end of a block from both sections', async () => {

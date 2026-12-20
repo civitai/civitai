@@ -3,6 +3,7 @@ import type { PlacementSurface, PlacementTargetType } from '~/shared/utils/place
 import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import { FREE_SLOT_HOLDING_STATUSES, freePlacementDayStart } from '~/shared/utils/placement';
 
+// The placement predicates, once each: the free-tier counts, and the ornament-hang list filter.
 // The free-tier count predicates, once each. The claim's in-transaction Prisma counts and their
 // display-only Kysely counts (`countPlacements`) both take these
 // objects, so the two cannot drift. Plain data in their own module: free-placement.service.ts
