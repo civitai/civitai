@@ -51,6 +51,7 @@
     customOnlyOnKohya,
     kohyaSeedCard,
     runEngine,
+    kohyaWarning,
     runSupportsKohya,
     withEngine,
     runFromPrice,
@@ -150,6 +151,7 @@
     editSection ? [] : cardsForMedia(media, enabledFlags).filter(cardSupportsKohya)
   );
   const showEngine = $derived(kohyaEnabled && kohyaCards.length > 0);
+  const kohyaWarningText = $derived(kohyaWarning(runs, enabledFlags));
   const kohyaMode = $derived(showEngine && runEngine(focused) === 'kohya');
   const recommendedType = $derived(type.recommended[media]);
   // Undefined when the type has no recommendation for this media, when the recommended model is gated
@@ -644,6 +646,9 @@
             </span>
           </div>
         </div>
+        {#if kohyaWarningText}
+          <p role="status" class="m-0 font-mono text-xs text-buzz">{kohyaWarningText}</p>
+        {/if}
       {/if}
     </div>
 

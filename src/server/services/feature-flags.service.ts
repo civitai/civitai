@@ -592,6 +592,8 @@ const featureFlags = createFeatureFlags({
   trainingStudioKohya: { availability: ['mod'], fliptKey: 'training-studio-kohya' },
   // Training Studio's Civitai Elements redesign (the embed's answer for `training-studio-elements-ui`).
   trainingStudioElementsUi: { availability: ['mod'], fliptKey: 'training-studio-elements-ui' },
+  // Training Studio's Kohya failure warning. `[]` = dark: absent flag or Flipt down shows no warning to anyone.
+  trainingStudioKohyaWarning: { availability: [], fliptKey: 'training-studio-kohya-warning' },
   // Training Studio's Manage tags find-and-replace row.
   trainingStudioTagFindReplace: {
     availability: ['mod'],
