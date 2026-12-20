@@ -21,7 +21,10 @@ import { getEdgeUrl } from '~/client-utils/cf-images-utils';
 import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { prefetchProfileLayoutForSsr } from '~/server/utils/profile-layout-ssr';
+import {
+  prefetchProfileLayoutForSsr,
+  profileLayoutSeedProps,
+} from '~/server/utils/profile-layout-ssr';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { formatRelativeDate } from '~/utils/comic-helpers';
 import type { RouterOutput } from '~/types/router';
@@ -40,6 +43,7 @@ export const getServerSideProps = createServerSideProps({
       };
 
     await prefetchProfileLayoutForSsr({ ssg, username, req: ctx.req, session, features });
+    return { props: profileLayoutSeedProps({ req: ctx.req, features }) };
   },
 });
 

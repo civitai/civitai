@@ -325,6 +325,15 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_profile_joined_date_hydration_safe).toBe('false');
   });
 
+  it('carries the profile layout seed cohort under its exact Loki field name', () => {
+    // A wire string: the /user CLS A/B splits on `session_attr_exp_profile_ua_layout_seed`.
+    const on = buildRumExperimentAttributes({ profileUaLayoutSeed: true, genTabDeferView: false });
+    expect(on.exp_profile_ua_layout_seed).toBe('true');
+    expect(on.exp_gen_tab_defer_view).toBe('false');
+    const off = buildRumExperimentAttributes({ genTabDeferView: true });
+    expect(off.exp_profile_ua_layout_seed).toBe('false');
+  });
+
   it('treats a missing flag as off ("false"), never undefined/absent', () => {
     const attrs = buildRumExperimentAttributes({});
     expect(attrs.exp_gen_tab_defer_view).toBe('false');

@@ -28,6 +28,7 @@ import { AppLayout } from '~/components/AppLayout/AppLayout';
 import { SubnavProfileNavigation } from '~/components/Profile/ProfileNavigation';
 import { ProfileHeader } from '~/components/Profile/ProfileHeader';
 import { ProfilePageCustomization } from '~/components/Profile/ProfilePageCustomization';
+import { ProfileInitialMobileProvider } from '~/components/Profile/useProfileRedesignLayout';
 import { usePathname } from 'next/navigation';
 import { profileSchemaImageUrl } from '~/components/Meta/safe-schema-image';
 import { ogImageUrl } from '~/components/Meta/og-image-url';
@@ -43,10 +44,16 @@ import {
 export function ProfileLayout2({
   children,
   deferredSsr,
+  initialMobile,
 }: {
   children: React.ReactNode;
   /** The `ssrSignedInSkipPrefetchUser` `skip` arm, from `/user/[username]`'s page props. */
   deferredSsr?: boolean;
+  /**
+   * The request's device guess (`profileLayoutSeedProps`, under `profileUaLayoutSeed`), from the
+   * page props: the phone or wider layout until the container is measured. Undefined: wider.
+   */
+  initialMobile?: boolean;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -68,7 +75,8 @@ export function ProfileLayout2({
   // `ssrSignedInSkipPrefetchUser`: getServerSideProps prefetched what the `<head>`, the NotFound,
   // the blocked-by-them panel and the header cover read, but not the creator card, so the server
   // renders a skeleton in the sidebar's column and a loader in place of the sections. The header's
-  // phone layout is the only one that reads the creator card; the server takes the wider layout.
+  // phone layout is the only one that reads the creator card; the server takes the wider layout
+  // unless `initialMobile` seeds the phone one, whose creator card then loads on the client.
   const deferredShell = useSsrDeferredShell(deferredSsr);
 
   const stats = user?.stats;
@@ -167,7 +175,7 @@ export function ProfileLayout2({
       : undefined;
 
   return (
-    <>
+    <ProfileInitialMobileProvider value={initialMobile}>
       {user && user.username && stats && !blockedByThem ? (
         <Meta
           title={profileMeta?.title ?? `${user.username} | Civitai`}
@@ -228,7 +236,7 @@ export function ProfileLayout2({
           )}
         </div>
       </AppLayout>
-    </>
+    </ProfileInitialMobileProvider>
   );
 }
 
@@ -341,9 +349,13 @@ function BlockedByThemPanel({ user }: { user: Partial<UserWithCosmetics> & { id:
   );
 }
 
-// `page` is the page with its props; only `/user/[username]` ever sets `deferredSsr`.
-export const UserProfileLayout = (page: React.ReactElement) => (
-  <ProfileLayout2 deferredSsr={(page.props as { deferredSsr?: boolean }).deferredSsr}>
-    {page}
-  </ProfileLayout2>
-);
+// `page` is the page with its props; only `/user/[username]` ever sets `deferredSsr`, and only
+// `profileLayoutSeedProps` sets `initialMobile`.
+export const UserProfileLayout = (page: React.ReactElement) => {
+  const props = page.props as { deferredSsr?: boolean; initialMobile?: boolean };
+  return (
+    <ProfileLayout2 deferredSsr={props.deferredSsr} initialMobile={props.initialMobile}>
+      {page}
+    </ProfileLayout2>
+  );
+};
