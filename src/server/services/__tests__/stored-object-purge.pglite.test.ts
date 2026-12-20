@@ -322,7 +322,7 @@ describe('purgeStoredObject', () => {
     resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip', otherFileIds: [2] });
     b2.putVersion('abc.zip');
 
-    expect(await purge(1)).toMatchObject({ outcome: 'marked', reason: 'shared' });
+    expect(await purge(1)).toMatchObject({ outcome: 'marked', reason: 'shared', sharer: 2 });
     expect(b2.entriesFor('abc.zip')).toHaveLength(1);
   });
 
@@ -573,6 +573,47 @@ describe('processDeletedFiles', () => {
     expect((await run()).counts).toEqual({ purged: 1 });
     expect(await fileRow(1)).toBeUndefined();
     expect(resolver.deregistered).toEqual([1]);
+  });
+
+  it('keeps an object a live dataset shares and names it, while purging another row', async () => {
+    const urlOf = (name: string) => URL_WITHOUT_PLACE.replace('abc.zip', name);
+    await seedFile(2, null, 11, urlOf('partner.zip'));
+    await seedFile(3, 31, 12, urlOf('own.zip'));
+    await h.pg.exec(`UPDATE "ModelFile" SET type = 'Training Data'`);
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip', otherFileIds: [2] });
+    resolverHas(3, { backend: 'backblaze', bucket: B2(), key: 'own.zip' });
+    b2.putVersion('abc.zip');
+    b2.putVersion('own.zip');
+
+    expect((await run()).counts).toEqual({ purged: 1, 'marked:shared': 1 });
+    expect((await fileRow(1)).metadata).toMatchObject({
+      purgeSkipReason: 'shared',
+      purgeMarkSharer: 2,
+    });
+    expect(b2.entriesFor('abc.zip')).toHaveLength(1);
+    expect(await fileRow(3)).toBeUndefined();
+    expect(b2.entriesFor('own.zip')).toHaveLength(0);
+  });
+
+  it('names the sharer in the report while deletes are off', async () => {
+    await seedFile(2, null, 11);
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip', otherFileIds: [2] });
+    flags.delete = false;
+
+    expect((await run()).counts).toEqual({ 'report:shared': 1 });
+    expect((await fileRow(1)).metadata).toMatchObject({
+      lastPurgeReport: { outcome: 'marked', reason: 'shared', sharer: 2 },
+    });
+  });
+
+  it("clears an earlier mark's sharer when the main database knows none", async () => {
+    await setMetadata(1, { purgeMarkSharer: 5, purgeSkipSharer: 9 });
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip', otherFileIds: [999] });
+
+    expect((await run()).counts).toEqual({ 'marked:shared': 1 });
+    const { metadata } = await fileRow(1);
+    expect(metadata).toHaveProperty('purgeMarkSharer', null);
+    expect(metadata).toHaveProperty('purgeSkipSharer', 9);
   });
 
   it('keeps a row it could not purge, marked, and retries it outside the main queue', async () => {
@@ -1370,6 +1411,18 @@ describe('runTrainingPurge', () => {
       expect(b2.entriesFor('ds.zip')).toHaveLength(1);
       expect((await row(1)).metadata).not.toHaveProperty('purgeSkip');
       expect((await row(1)).dataPurged).toBe(false);
+    });
+
+    it('keeps the object when a sharer stops being due while the copy runs', async () => {
+      await dueDataset(1, 20, [2]);
+      await seedRow(2, 20);
+      resolverHas(2, { backend: 'backblaze', bucket: B2(), key: 'ds.zip', otherFileIds: [1] });
+      q.onCopy(() => h.pg.exec(`UPDATE "ModelFile" SET visibility = 'Public' WHERE id = 2`));
+
+      expect((await run()).counts).toEqual({ shared: 1, 'row-changed': 1 });
+      expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+      expect((await row(1)).dataPurged).toBe(false);
+      expect((await row(2)).dataPurged).toBe(false);
     });
 
     it('marks a dataset a live Model file shares, and draws it no more', async () => {

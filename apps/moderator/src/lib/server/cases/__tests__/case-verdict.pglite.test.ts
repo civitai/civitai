@@ -243,7 +243,7 @@ describe('recordVerdict', () => {
       'label_saved',
     ]);
     const view = await loadTargetVerdicts(ref, { pii: false, db });
-    expect(view.takedown && view.verdicts[ids[0]].legalMailFailed).toBe(true);
+    expect(view.removals && view.verdicts[ids[0]].legalMailFailed).toBe(true);
   });
 
   it('records the failed mail when the compliance address is not set', async () => {
@@ -258,7 +258,7 @@ describe('recordVerdict', () => {
     expect(out.legalMailed).toBe(false);
     expect(sendEmailStrict).not.toHaveBeenCalled();
     const view = await loadTargetVerdicts(ref, { pii: false, db });
-    expect(view.takedown && view.verdicts[ids[0]].legalMailFailed).toBe(true);
+    expect(view.removals && view.verdicts[ids[0]].legalMailFailed).toBe(true);
   });
 
   it('refuses a target intake has already kept', async () => {
@@ -526,13 +526,13 @@ describe('the case page verdict view', () => {
     );
 
     const view = await loadTargetVerdicts(ref, { pii: false, db });
-    if (!view.takedown) throw new Error('expected a takedown case');
+    if (!view.removals) throw new Error('expected a takedown case');
     expect(view.claimedWork).toEqual({ links: ['https://portfolio.example/art'] });
     expect(view.verdicts[ids[0]]).toMatchObject({ verdict: 'unsure', note: null, label: 'saved' });
     // Control: with pii the note is there.
     const full = await loadTargetVerdicts(ref, { pii: true, db });
-    expect(full.takedown && full.verdicts[ids[0]].note).toBe('my note');
-    expect(full.takedown && full.claimedWork).toBeNull();
+    expect(full.removals && full.verdicts[ids[0]].note).toBe('my note');
+    expect(full.removals && full.claimedWork).toBeNull();
   });
 
   it('says an imported case has no claimed-work answer, rather than no links', async () => {
@@ -541,10 +541,10 @@ describe('the case page verdict view', () => {
       caseId,
     ]);
     const view = await loadTargetVerdicts(ref, { pii: false, db });
-    expect(view.takedown && view.claimedWork).toEqual({ links: null });
+    expect(view.removals && view.claimedWork).toEqual({ links: null });
   });
 
-  it('keeps an Unsure target waiting, and a likeness claim out', async () => {
+  it('keeps an Unsure target waiting, and a counter-notice out', async () => {
     const { ref, ids } = await seedCase('dmca', [{ type: 'Image', id: 7 }]);
     await recordVerdict(
       ref,
@@ -553,8 +553,8 @@ describe('the case page verdict view', () => {
       deps()
     );
     expect(await targetState(ids[0])).toBe('Pending');
-    const likeness = await seedCase('likeness-claim', [{ type: 'Image', id: 8 }]);
-    expect((await loadTargetVerdicts(likeness.ref, { db, pii: true })).takedown).toBe(false);
+    const counter = await seedCase('dmca-counter-notice', [{ type: 'Image', id: 8 }]);
+    expect((await loadTargetVerdicts(counter.ref, { db, pii: true })).removals).toBe(false);
   });
 
   it('gives a withheld image no media, url or id, and its neighbour all three', async () => {
@@ -576,7 +576,7 @@ describe('the case page verdict view', () => {
     ];
     const views = await verdictTargetViews(
       targets,
-      { verdicts: {}, decided: false },
+      { verdicts: {}, decided: false, copyVerdicts: true },
       {
         mainDb,
         withheldIds: async () => new Set([7]),
@@ -600,7 +600,7 @@ describe('the case page verdict view', () => {
     ];
     const views = await verdictTargetViews(
       targets,
-      { verdicts: {}, decided: true },
+      { verdicts: {}, decided: true, copyVerdicts: true },
       {
         mainDb,
         withheldIds: async () => {

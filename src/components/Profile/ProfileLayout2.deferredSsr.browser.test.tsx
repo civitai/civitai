@@ -163,6 +163,7 @@ const roots: Root[] = [];
 const containers: HTMLElement[] = [];
 
 beforeEach(() => {
+  viewer = DESKTOP;
   m.user = user;
   m.shareable = undefined;
   m.router.query = { username: 'maker' };
@@ -196,11 +197,17 @@ const hydrationErrors = () => [
 ];
 
 /** The overview page's own content, as a probe. */
-function ProfileOverview(_: { deferredSsr?: boolean }) {
+function ProfileOverview(_: { deferredSsr?: boolean; initialMobile?: boolean }) {
   return <div data-testid="profile-sections" />;
 }
 
+/** The viewer: the app container's width, and the page props `profileLayoutSeedProps` added. */
+type Viewer = { width: number; initialMobile?: boolean };
+const DESKTOP: Viewer = { width: 1280 };
+let viewer: Viewer = DESKTOP;
+
 function Tree({ client, deferredSsr }: { client: QueryClient; deferredSsr: boolean }) {
+  const { width, initialMobile } = viewer;
   // As `_app` does: the layout gets the page element with the page's props.
   return (
     <SignedOutSessionProvider>
@@ -211,10 +218,13 @@ function Tree({ client, deferredSsr }: { client: QueryClient; deferredSsr: boole
             <BrowserSettingsProvider>
               <HiddenPreferencesProvider>
                 {/* The app's own container, which the header measures for its phone layout. */}
-                <div style={{ width: 1280 }}>
+                <div style={{ width }}>
                   <ContainerProvider containerName="main">
                     {UserProfileLayout(
-                      <ProfileOverview {...(deferredSsr ? { deferredSsr } : {})} />
+                      <ProfileOverview
+                        {...(deferredSsr ? { deferredSsr } : {})}
+                        {...(initialMobile !== undefined ? { initialMobile } : {})}
+                      />
                     )}
                   </ContainerProvider>
                 </div>
@@ -359,5 +369,85 @@ describe('profile — deferredSsr (ssrSignedInSkipPrefetchUser skip arm)', () =>
 
     expect(html).toContain('has blocked you');
     expect(has(html, 'page-loader')).toBe(false);
+  });
+});
+
+/**
+ * `profileUaLayoutSeed`: the profile's phone-or-wider layout on the server and in the hydrating
+ * render comes from the request's user agent (`initialMobile`, from `profileLayoutSeedProps`).
+ * The server cannot measure the container, so without it a phone gets the wider layout in the
+ * HTML and switches to the phone layout once measured, moving the whole page (the /user layout
+ * shift on phones). Here the phone layout is told apart by the header's inline sidebar: the wider
+ * layout draws the sidebar in its column only, the phone layout in the header as well.
+ */
+describe('profile — the layout seeded from the user agent (profileUaLayoutSeed)', () => {
+  const PHONE = 390;
+  /** The sidebar probes in a root: the column's, plus the header's on the phone layout. */
+  const sidebars = (root: ParentNode) => [
+    ...root.querySelectorAll('[data-testid="profile-sidebar"]'),
+  ];
+  /** Long enough for the container to be measured after mount (the INSTRUMENT CHECK proves it). */
+  async function settle() {
+    await flush();
+    for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(() => r(null)));
+    await flush();
+  }
+
+  test('INSTRUMENT CHECK: a phone with no seed (flag off) renders the wider layout, then switches once measured', async () => {
+    viewer = { width: PHONE };
+    const { html, container } = await serverThenHydrate(false);
+    await settle();
+
+    expect(count(html, 'profile-sidebar')).toBe(1);
+    expect(sidebars(container)).toHaveLength(2);
+  });
+
+  test.each([false, true])(
+    'a phone seeded from its user agent: the phone layout in the server HTML, hydrated with no mismatch, and kept once measured (redesign %s)',
+    async (redesign) => {
+      m.features = { profileRedesign: redesign };
+      viewer = { width: PHONE, initialMobile: true };
+      const { html, container } = await serverThenHydrate(false);
+      // The nodes hydration adopted from the server HTML.
+      const adopted = sidebars(container);
+      await settle();
+
+      expect(count(html, 'profile-sidebar')).toBe(2);
+      expect(hydrationErrors()).toEqual([]);
+      // Measured as a phone: nothing re-rendered in another place.
+      expect(sidebars(container)).toEqual(adopted);
+    }
+  );
+
+  test('a wrong guess (a phone user agent in a wide window) is corrected once measured', async () => {
+    viewer = { width: 1280, initialMobile: true };
+    const { html, container } = await serverThenHydrate(false);
+    await settle();
+
+    expect(count(html, 'profile-sidebar')).toBe(2);
+    expect(hydrationErrors()).toEqual([]);
+    expect(sidebars(container)).toHaveLength(1);
+  });
+
+  test('a desktop user agent renders exactly what an unseeded page does', async () => {
+    viewer = { width: 1280 };
+    const unseeded = serverRender(false).html;
+    viewer = { width: 1280, initialMobile: false };
+    const seeded = serverRender(false).html;
+
+    expect(count(seeded, 'profile-sidebar')).toBe(1);
+    expect(seeded).toEqual(unseeded);
+  });
+
+  test("the deferred shell on a seeded phone: the header's phone layout on the server, hydrated with no mismatch", async () => {
+    viewer = { width: PHONE, initialMobile: true };
+    const { html, container } = await serverThenHydrate(true);
+    await settle();
+
+    // The column holds the skeleton; the header's inline sidebar is the phone layout's.
+    expect(count(html, 'profile-sidebar')).toBe(1);
+    expect(has(html, 'page-loader')).toBe(true);
+    expect(hydrationErrors()).toEqual([]);
+    expect(sidebars(container)).toHaveLength(2);
   });
 });
