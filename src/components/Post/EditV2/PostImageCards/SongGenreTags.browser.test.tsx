@@ -42,6 +42,10 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     }),
   };
 });
+const openRating = vi.hoisted(() => vi.fn());
+vi.mock('~/components/Dialog/triggers/set-browsing-level', () => ({
+  openSetBrowsingLevelModal: openRating,
+}));
 vi.mock('~/components/Post/EditV2/PostEditProvider', async (orig) => ({
   ...(await orig<typeof PostEditProviderMod>()),
   usePostEditStore: (selector: (state: unknown) => unknown) =>
@@ -171,6 +175,18 @@ describe('the song card tags', () => {
     await expect.element(page.getByText('PG-13')).toBeVisible();
     await expect.element(page.getByRole('textbox', { name: 'Add a tag' })).not.toBeInTheDocument();
     await expect.element(await openTagField()).toHaveFocus();
+  });
+
+  test("opens the rating dialog from the song's rating", async () => {
+    renderWithProviders(<SongTags image={song({ genre: 'Pop' })} />);
+    await page.getByText('PG-13').click();
+    expect(openRating).toHaveBeenCalledWith({ imageId: 7, nsfwLevel: 2 });
+  });
+
+  test('leaves the rating alone on a blocked song', async () => {
+    renderWithProviders(<SongTags image={song({ genre: 'Pop' })} isBlocked />);
+    await page.getByText('PG-13').click({ force: true });
+    expect(openRating).not.toHaveBeenCalled();
   });
 
   test('shows each tag as a chip whose remove button removes it', async () => {
