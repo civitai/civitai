@@ -23,7 +23,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     trpc: makeTrpcProxy({
       'event.getMyShowcaseHat': { useQuery: () => ({ data: h.state }) },
       'event.getMyHats': { useQuery: () => ({ data: h.hats }) },
-      'treeFarm.getMine': { useQuery: () => ({ data: { ornaments: h.ornaments } }) },
+      'treeFarm.getMyShowcaseOrnaments': { useQuery: () => ({ data: h.ornaments }) },
       'event.setShowcaseHat': { useMutation: () => ({ isPending: false, mutate: h.set }) },
     }),
   };

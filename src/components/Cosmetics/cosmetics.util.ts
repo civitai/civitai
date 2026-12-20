@@ -20,12 +20,14 @@ export const refreshHeldCosmetics = (utils: {
   user: { getCosmetics: { invalidate: () => Promise<void> } };
   treeFarm: {
     getMine: { invalidate: () => Promise<void> };
+    getMyShowcaseOrnaments: { invalidate: () => Promise<void> };
     getReadyCount: { invalidate: () => Promise<void> };
   };
 }) =>
   Promise.all([
     utils.user.getCosmetics.invalidate(),
     utils.treeFarm.getMine.invalidate(),
+    utils.treeFarm.getMyShowcaseOrnaments.invalidate(),
     utils.treeFarm.getReadyCount.invalidate(),
   ]);
 
