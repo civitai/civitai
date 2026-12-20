@@ -37,7 +37,14 @@ async function armImage(columns: Columns, row: Columns = columns) {
   await holder.db.query(
     `INSERT INTO "Image" (id, url, ingestion, "userId", "blockedFor", "needsReview", "scannedAt", "createdAt")
      VALUES ($1, $2, 'Error', 99, $3, $4, $5, $6)`,
-    [IMAGE_ID, UNPROBEABLE_URL, primary.blockedFor, primary.needsReview, primary.scannedAt, UPLOADED]
+    [
+      IMAGE_ID,
+      UNPROBEABLE_URL,
+      primary.blockedFor,
+      primary.needsReview,
+      primary.scannedAt,
+      UPLOADED,
+    ]
   );
   await holder.db.query(`UPDATE "User" SET "bannedAt" = $1, "deletedAt" = $2 WHERE id = 99`, [
     row.user?.bannedAt ?? null,
@@ -64,9 +71,11 @@ const UPLOADED = new Date('2026-01-01T00:00:00Z');
 /** The DELETE of this image's pending blocked-image purge row, if one ran. */
 const purgeRowDrops = () =>
   vi
-    .mocked(dbMock.dbWrite.$executeRaw)
+    .mocked(dbMock.dbWrite.$queryRaw)
     .mock.calls.filter(([strings]) =>
-      (strings as TemplateStringsArray).join('?').includes('"JobQueue"')
+      /DELETE FROM "JobQueue"\s+WHERE type = 'BlockedImageDelete'/.test(
+        (strings as TemplateStringsArray).join('?')
+      )
     );
 
 /** The image row as the resolve left it. */

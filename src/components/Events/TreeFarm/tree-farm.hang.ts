@@ -58,6 +58,7 @@ export function useRefreshAfterHang(trees: TreeFarmTree[]) {
       if (!live.current) void utils.treeFarm.getLine.invalidate();
       void utils.treeFarm.getMine.invalidate();
       void utils.treeFarm.getMyPrivate.invalidate();
+      void utils.treeFarm.getProfileTree.invalidate();
       void utils.treeFarm.getReadyCount.invalidate();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps

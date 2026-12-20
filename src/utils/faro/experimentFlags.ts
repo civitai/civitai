@@ -80,8 +80,16 @@ export const RUM_EXPERIMENT_FLAGS = [
   },
   { flag: 'feedGoTransportEngagedModels', attr: 'exp_feed_go_transport_engaged_models' },
   { flag: 'feedGoTransportPlacementSpace', attr: 'exp_feed_go_transport_placement_space' },
+  { flag: 'feedGoTransportBatch', attr: 'exp_feed_go_transport_batch' },
   // Client shadow compare cohort, for `shadow_compare` (~/utils/faro/shadowCompare) and its cost.
   { flag: 'clientShadowCompare', attr: 'exp_client_shadow_compare' },
+  // /models landing seed cohort (server-rendered Featured + Hot shelves), for /models LCP.
+  { flag: 'modelsLandingSeed', attr: 'exp_models_landing_seed' },
+  // The shelves flag the seed also needs (it seeds only when modelsLanding is on too, and a user
+  // can switch the shelves off): read the seed cohort as both markers "true" on a bare /models load.
+  { flag: 'modelsLanding', attr: 'exp_models_landing' },
+  // The /generate prompt editor's touch height hold, for /generate CLS and tap retries.
+  { flag: 'generateEditorTouchHold', attr: 'exp_generate_editor_touch_hold' },
 ] as const satisfies ReadonlyArray<{ flag: FeatureFlagKey; attr: string }>;
 
 /**

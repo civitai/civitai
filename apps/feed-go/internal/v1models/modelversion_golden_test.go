@@ -11,8 +11,9 @@ import (
 
 // GET /api/v1/model-versions/[id] for every caller x version visibility state (DESIGN.md §37.5),
 // held to testdata/golden/v1-model-versions/visibility.json. Each case's `expect` is the REAL Node
-// handler's answer: src/tests/api/v1/model-versions/private-visibility.test.ts ("the feed-go visibility
-// golden") runs src/pages/api/v1/model-versions/[id].ts over the same file and requires it. Never derived from this
+// handler's answer: src/tests/api/v1/model-versions/private-visibility.test.ts ran
+// src/pages/api/v1/model-versions/[id].ts over the same file and required it, until that handler was
+// deleted (DESIGN.md §20.8). The file is now a frozen record of Node's answers. Never derived from this
 // port: when a case fails here, the port is wrong.
 
 type visibilityFixture struct {
@@ -122,7 +123,7 @@ func TestServeModelVersionVisibilityGolden(t *testing.T) {
 			if len(w.versionSQL) != 1 {
 				t.Fatalf("%d version statements, want 1", len(w.versionSQL))
 			}
-			if filtered := strings.Contains(w.versionSQL[0], `mv.status = 'Published'`); filtered != c.Expect.Filtered {
+			if filtered := strings.Contains(w.versionSQL[0], sqlPublishedFilter); filtered != c.Expect.Filtered {
 				t.Errorf("Published filter %v, want %v", filtered, c.Expect.Filtered)
 			}
 		})
@@ -147,7 +148,7 @@ func TestServeModelVersionViewerIgnoredWhenUndecided(t *testing.T) {
 	w = newVersionWorld()
 	w.unpublished = true
 	ans, _, err := serveVersion(t, w, VersionRequest{RedHost: true, Viewer: mod})
-	if err != nil || !ans.NotFound || !strings.Contains(w.versionSQL[0], `mv.status = 'Published'`) {
+	if err != nil || !ans.NotFound || !strings.Contains(w.versionSQL[0], sqlPublishedFilter) {
 		t.Fatalf("unpublished, undecided: %+v %v", ans, err)
 	}
 }
@@ -168,7 +169,7 @@ func TestServeModelVersionOwnerNeedsAPositiveID(t *testing.T) {
 
 // The moderator statement is the Published one minus exactly its status term (Prisma.empty).
 func TestModelVersionModeratorStatement(t *testing.T) {
-	if strings.Contains(sqlModelVersionModerator, "'Published'") || sqlModelVersionModerator == sqlModelVersion {
+	if strings.Contains(sqlModelVersionModerator, sqlPublishedFilter) || sqlModelVersionModerator == sqlModelVersion {
 		t.Fatal("the moderator statement still filters Published")
 	}
 	if strings.Replace(sqlModelVersion, sqlPublishedFilter, "", 1) != sqlModelVersionModerator ||

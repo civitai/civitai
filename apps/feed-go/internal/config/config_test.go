@@ -111,6 +111,96 @@ func TestAllowedOriginHosts(t *testing.T) {
 	}
 }
 
+// FEED_GO_PREVIEW_ORIGIN_SUFFIXES: a dot and two or more labels, lowercased; anything else, a public
+// suffix included, is refused.
+func TestParsePreviewOriginSuffixes(t *testing.T) {
+	for in, want := range map[string][]string{
+		"":                                    nil,
+		" , ":                                 nil,
+		".civitaic.com":                       {".civitaic.com"},
+		" .CivitaiC.com , .preview.site.test": {".civitaic.com", ".preview.site.test"},
+	} {
+		got, err := ParsePreviewOriginSuffixes(in)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("ParsePreviewOriginSuffixes(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{
+		"civitaic.com",          // no leading dot
+		".com",                  // one label
+		".co.uk",                // a public suffix (ICANN)
+		".github.io",            // a public suffix (private section)
+		".civitaic.com:443",     // a port
+		"https://.civitaic.com", // a scheme
+		"*.civitaic.com",        // a wildcard
+		".*.civitaic.com",       // a wildcard label
+		"..civitaic.com",        // an empty label
+		".civitaic.com.",        // a trailing dot
+		".civitaic.com/x",       // a path
+		".",                     // nothing after the dot
+		".civitaic.com,evil",    // one bad entry fails the whole value
+	} {
+		if got, err := ParsePreviewOriginSuffixes(in); err == nil {
+			t.Errorf("ParsePreviewOriginSuffixes(%q) = %q, want an error", in, got)
+		}
+	}
+}
+
+// The one allow-list check: an exact host, or a proper subdomain of a preview suffix, portless.
+func TestOriginHostAllowed(t *testing.T) {
+	hosts := map[string]bool{"site.example": true, "dev.example:8443": true}
+	sfx := []string{".civitaic.com"}
+	for _, c := range []struct {
+		host     string
+		suffixes []string
+		want     bool
+	}{
+		{"site.example", nil, true},
+		{"dev.example:8443", nil, true},
+		{"pr-123.civitaic.com", nil, false}, // no suffixes: the exact hosts alone
+		{"pr-123.civitaic.com", []string{}, false},
+		{"pr-123.civitaic.com", sfx, true},
+		{"a.pr-123.civitaic.com", sfx, true},
+		{"site.example", sfx, true},
+		{"civitaic.com", sfx, false},               // the apex itself
+		{"evilcivitaic.com", sfx, false},           // same letters, no dot boundary
+		{"pr-1.civitaic.com.evil.com", sfx, false}, // the suffix in the middle
+		{"pr-1.civitaic.com:8443", sfx, false},     // a port
+		{"PR-1.CIVITAIC.COM", sfx, false},          // hosts arrive lowercased (HostFromURL)
+		{".civitaic.com", sfx, false},              // nothing before the suffix
+		{"", sfx, false},
+		{"pr-1.other.example", []string{".civitaic.com", ".other.example"}, true},
+	} {
+		if got := OriginHostAllowed(c.host, hosts, c.suffixes); got != c.want {
+			t.Errorf("OriginHostAllowed(%q, %q) = %v, want %v", c.host, c.suffixes, got, c.want)
+		}
+	}
+}
+
+// Load reads FEED_GO_PREVIEW_ORIGIN_SUFFIXES: unset is none, a valid value is kept lowercased, and an
+// invalid one fails startup.
+func TestLoadPreviewOriginSuffixes(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_PREVIEW_ORIGIN_SUFFIXES", "")
+	c, err := Load()
+	if err != nil || c.PreviewOriginSuffixes != nil {
+		t.Fatalf("unset: %q, %v; want none", c.PreviewOriginSuffixes, err)
+	}
+	t.Setenv("FEED_GO_PREVIEW_ORIGIN_SUFFIXES", ".CivitaiC.com")
+	if c, err = Load(); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if !reflect.DeepEqual(c.PreviewOriginSuffixes, []string{".civitaic.com"}) {
+		t.Fatalf("set: %q, want [.civitaic.com]", c.PreviewOriginSuffixes)
+	}
+	t.Setenv("FEED_GO_PREVIEW_ORIGIN_SUFFIXES", ".com")
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_PREVIEW_ORIGIN_SUFFIXES") {
+		t.Fatalf("invalid: err = %v, want a FEED_GO_PREVIEW_ORIGIN_SUFFIXES error", err)
+	}
+}
+
 func TestLoadFeedServiceMirrors(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
 		t.Setenv(k, "x://"+k)
@@ -379,6 +469,37 @@ func TestLoadRemixGalleryServeVisibility(t *testing.T) {
 	t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", "true")
 	t.Setenv("DATABASE_URL", "")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY needs DATABASE_URL") {
+		t.Errorf("on without DATABASE_URL: %v, want the refusal", err)
+	}
+}
+
+// FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG is off unless set to a true value; on, it reads
+// DATABASE_URL (the primary the `etag` query's replication status is read on) and refuses to start
+// without it; off, DATABASE_URL is not read for it (DESIGN.md §37.2).
+func TestLoadV1ModelVersionsServeRegionEtag(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
+	t.Setenv("FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", "")
+	t.Setenv("FEED_GO_SERVE_PLACEMENT_SPACE", "")
+	t.Setenv("DATABASE_URL", "x://primary")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.V1ModelVersionsServeRegionEtag != want {
+			t.Errorf("FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG=%q -> %v, want %v", in, c.V1ModelVersionsServeRegionEtag, want)
+		}
+		if primary := c.PrimaryDatabaseURL == "x://primary"; primary != want {
+			t.Errorf("FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG=%q: primary URL %q read %v, want %v", in, c.PrimaryDatabaseURL, primary, want)
+		}
+	}
+	t.Setenv("FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG", "true")
+	t.Setenv("DATABASE_URL", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG needs DATABASE_URL") {
 		t.Errorf("on without DATABASE_URL: %v, want the refusal", err)
 	}
 }

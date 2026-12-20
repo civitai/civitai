@@ -16,30 +16,55 @@ import { trpc } from '~/utils/trpc';
 type Surface = 'Models' | 'Music';
 
 /** A landing page's Featured hero: its live cards, or nothing while they load, when none is live or when the read failed. */
-export function SpotlightCardsSection({ surface }: { surface: Surface }) {
+export function SpotlightCardsSection({
+  surface,
+  priority,
+}: {
+  surface: Surface;
+  /** The first card's cover loads at once and ahead of other images (a server-seeded page). */
+  priority?: boolean;
+}) {
   const { data } = trpc.landingSpotlight.getCards.useQuery({ surface });
-  return <SpotlightCardsView cards={data} />;
+  return <SpotlightCardsView cards={data} priority={priority} />;
 }
 
 export function SpotlightCardsView({
   cards,
   play,
+  priority,
 }: {
   cards: SpotlightCardItem[] | undefined;
   play?: PlayRender;
+  priority?: boolean;
 }) {
   if (!cards?.length) return null;
-  return <SpotlightCards items={cards} play={play} />;
+  return <SpotlightCards items={cards} play={play} priority={priority} />;
 }
 
 /** What sits over the active card's cover, e.g. a Music card's play button; nothing when it returns null. */
 type PlayRender = (card: SpotlightCardItem) => ReactNode;
 
-export function SpotlightCards({ items, play }: { items: SpotlightCardItem[]; play?: PlayRender }) {
+export function SpotlightCards({
+  items,
+  play,
+  priority,
+}: {
+  items: SpotlightCardItem[];
+  play?: PlayRender;
+  /** Give the first card's cover on stage `priority`; never the preloaded next cover. */
+  priority?: boolean;
+}) {
   return (
     <SpotlightLayout
       items={items}
-      cover={(card, size) => <StageCover card={card} preload={size === 'preload'} play={play} />}
+      cover={(card, size) => (
+        <StageCover
+          card={card}
+          preload={size === 'preload'}
+          play={play}
+          priority={priority && size === 'stage' && card === items[0]}
+        />
+      )}
       words={(card) => <StageWords card={card} />}
       actions={(card) => <StageActions card={card} />}
       tile={(card) => <StageTile card={card} />}
@@ -74,12 +99,16 @@ function StageCover({
   card,
   preload,
   play,
+  priority,
 }: {
   card: SpotlightCardItem;
   preload?: boolean;
   play?: PlayRender;
+  priority?: boolean;
 }) {
-  const cover = <SpotlightCover cover={card.cover} alt={card.title} width={450} />;
+  const cover = (
+    <SpotlightCover cover={card.cover} alt={card.title} width={450} priority={priority} />
+  );
   if (preload) return cover;
   const control = play?.(card);
   return (
@@ -132,7 +161,7 @@ function StageWords({ card }: { card: SpotlightCardItem }) {
         )}
       </h3>
       {card.hook && (
-        <p className="line-clamp-4 text-[17px] leading-[1.45] text-dark-0 max-md:line-clamp-3 max-md:text-sm max-md:leading-[1.4] min-[2200px]:text-lg">
+        <p className="line-clamp-3 text-[17px] leading-[1.45] text-dark-0 max-md:text-sm max-md:leading-[1.4] min-[2200px]:text-lg">
           {card.hook}
         </p>
       )}
@@ -167,8 +196,14 @@ function StageTile({ card }: { card: SpotlightCardItem }) {
     <>
       <SpotlightCover cover={card.cover} alt="" width={320} />
       {badge && (
-        <span className="absolute left-0 top-0 p-2.5">
-          <Badge color={badge.color} variant="filled" radius="xl" tt="none" size="sm">
+        <span className="absolute left-0 top-0 p-2">
+          <Badge
+            color={badge.color}
+            variant="filled"
+            radius="xl"
+            tt="none"
+            className="h-4 px-1.5 text-[10px] font-bold"
+          >
             {badge.label}
           </Badge>
         </span>

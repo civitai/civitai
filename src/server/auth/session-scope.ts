@@ -131,10 +131,9 @@ type ScopedSession = { session: Session | null; insufficient: boolean };
  * Holds a bearer credential to `scope`. Reads the credential `getServerAuthSession` recorded on
  * `req.context`; a request with none there (a browser session, or no session) is returned as is.
  * Under `report` a scope refusal is only logged, and under `off` it is not checked. In every mode,
- * as on tRPC, a moderator's rights are withheld unless `withholdsModerator` keeps them (a full-scope
- * personal key, the system account's own keys); `defer` skips it, so a caller passing `defer`
- * withholds itself (`withModeratorRightsFor`), refuses a non-full credential itself
- * (`requireFullScopeSession`), or reads no moderator flag. `query`, when given,
+ * a moderator's rights are withheld unless `withholdsModerator` keeps them; `defer` skips it, so a
+ * caller passing `defer` withholds itself (`withModeratorRightsFor` or `withTrpcModeratorView`),
+ * refuses a non-full credential itself (`requireFullScopeSession`), or reads no moderator flag. `query`, when given,
  * names the route params for the log in place of `req.query` (a page request's params are on its
  * context).
  */
@@ -161,18 +160,4 @@ export function applySessionScope(
     logScopeDecision(req, context, scope, enforcement, 'moderator-withheld', query);
   if (enforcement !== 'report' && !allowed) return { session: null, insufficient: true };
   return viewer;
-}
-
-/**
- * Whether the request's credential holds `scope`, with the same enforcement setting as
- * `applySessionScope`: true for a browser session, and always true unless enforcing.
- */
-export function requestHoldsScope(req: ScopeRequest, scope: SessionScope): boolean {
-  const context = req.context as ScopeContext | undefined;
-  if (context?.tokenScope == null) return true;
-  const enforcement = env.REST_SCOPE_ENFORCE;
-  if (enforcement === 'off' || credentialMeetsScope(heldScope(context.tokenScope), scope))
-    return true;
-  logScopeDecision(req, context, scope, enforcement, 'refused');
-  return enforcement !== 'enforce';
 }

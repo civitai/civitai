@@ -1,4 +1,5 @@
-export const SEED_AUDIO_MAX_PROMPT_LENGTH = 2000;
+/** Seed Audio's own prompt limit; a longer prompt is accepted, then fails without a reason. */
+export const SEED_AUDIO_MAX_PROMPT_LENGTH = 3000;
 
 /** Seed Audio takes lyrics inside its one prompt, after this header. */
 export const SEED_AUDIO_LYRICS_HEADER = 'Lyrics:\n';

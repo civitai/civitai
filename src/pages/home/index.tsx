@@ -15,6 +15,7 @@ import { FeaturedModelVersionHomeBlock } from '~/components/HomeBlocks/FeaturedM
 import { HomeBlocksSkeleton } from '~/components/HomeBlocks/HomeBlockSkeleton';
 import { homeBlockContentId } from '~/components/HomeBlocks/homeBlockContentId';
 import { firstCardBlockIndex } from '~/components/HomeBlocks/homeBlockPriority';
+import { HomeBlockShuffleSeedProvider } from '~/components/HomeBlocks/homeBlockShuffle';
 import { FeedHomeBlock } from '~/components/HomeBlocks/FeedHomeBlock';
 import { LeaderboardsHomeBlock } from '~/components/HomeBlocks/LeaderboardsHomeBlock';
 import { SocialHomeBlock } from '~/components/HomeBlocks/SocialHomeBlock';
@@ -36,7 +37,11 @@ import { HomeBlockType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 import classes from './index.module.css';
 
-export function Home() {
+/**
+ * `shuffleSeed`: from a server render that prefetched the first block of cards, so the blocks shuffle
+ * the same way on the server and in the browser (`homeBlockShuffle`).
+ */
+export function Home({ shuffleSeed }: { shuffleSeed?: number } = {}) {
   const { data: homeBlocks = [], isLoading: isLoadingHomeBlocks } =
     trpc.homeBlock.getHomeBlocks.useQuery({});
   const { data: homeExcludedTags = [], isLoading: isLoadingExcludedTags } =
@@ -55,7 +60,7 @@ export function Home() {
   }, [inView, displayModelsInfiniteFeed, setDisplayModelsInfiniteFeed]);
 
   return (
-    <>
+    <HomeBlockShuffleSeedProvider seed={shuffleSeed}>
       <Meta
         title="Civitai | Discover and Create AI Art"
         description="Explore thousands of free Stable Diffusion & Flux models, create and share AI-generated art, and join the world's largest community of generative AI creators."
@@ -262,7 +267,7 @@ export function Home() {
           </BrowsingLevelProvider>
         )}
       </div>
-    </>
+    </HomeBlockShuffleSeedProvider>
   );
 }
 

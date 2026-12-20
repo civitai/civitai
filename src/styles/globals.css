@@ -1167,3 +1167,25 @@ div[data-youtube-video] > iframe {
     overflow: visible !important;
   }
 }
+
+/* ShowFieldButton (FormFooter.tsx) rings the field it jumps to. */
+[data-field-highlight] {
+  animation: field-highlight 1.6s ease-out;
+}
+
+@keyframes field-highlight {
+  0%,
+  40% {
+    box-shadow: 0 0 0 3px var(--mantine-color-blue-5);
+  }
+
+  100% {
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-field-highlight] {
+    animation-timing-function: steps(1, end);
+  }
+}

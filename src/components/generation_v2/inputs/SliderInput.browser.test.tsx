@@ -54,23 +54,7 @@ describe('SliderInput', () => {
   // Regression: committing each keystroke to a clamping parent turned "25" into 10, then 105.
   test('keeps a typed number whose first digit is below min', async () => {
     const onChange = vi.fn();
-    function ClampingField() {
-      const [value, setValue] = useState(30);
-      return (
-        <SliderInput
-          label="Steps"
-          value={value}
-          min={10}
-          max={50}
-          step={1}
-          onChange={(next) => {
-            onChange(next);
-            setValue(Math.min(50, Math.max(10, next)));
-          }}
-        />
-      );
-    }
-    renderWithProviders(<ClampingField />);
+    renderWithProviders(<ClampingSteps onChange={onChange} />);
     const input = page.getByRole('textbox', { name: 'Steps' });
     await userEvent.tripleClick(input);
     await userEvent.keyboard('25');
@@ -79,4 +63,31 @@ describe('SliderInput', () => {
     expect(onChange).toHaveBeenLastCalledWith(25);
     expect(onChange).not.toHaveBeenCalledWith(2);
   });
+
+  test('snaps a value typed out of range into it on Enter', async () => {
+    const onChange = vi.fn();
+    renderWithProviders(<ClampingSteps onChange={onChange} />);
+    const input = page.getByRole('textbox', { name: 'Steps' });
+    await userEvent.tripleClick(input);
+    await userEvent.keyboard('5{Enter}');
+    await expect.element(input).toHaveValue('10');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(10);
+  });
 });
+
+function ClampingSteps({ onChange }: { onChange: (value: number) => void }) {
+  const [value, setValue] = useState(30);
+  return (
+    <SliderInput
+      label="Steps"
+      value={value}
+      min={10}
+      max={50}
+      step={1}
+      onChange={(next) => {
+        onChange(next);
+        setValue(Math.min(50, Math.max(10, next)));
+      }}
+    />
+  );
+}

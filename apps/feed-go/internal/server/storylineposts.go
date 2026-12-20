@@ -45,15 +45,7 @@ var errStorylinePostsOff = fallback.New("storyline-posts-off")
 // taken, the request is proxied to the Node app as it came. On, it runs the gates every public tRPC
 // route runs and then computeStorylinePosts.
 func (s *Server) ServeStorylinePostsHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeStorylinePosts {
-		off = errStorylinePostsOff
-	}
-	fn := s.computeStorylinePosts
-	if s.computeStorylinePostsFn != nil {
-		fn = s.computeStorylinePostsFn
-	}
-	s.serve(w, r, EndpointStorylinePosts, ProcedureStorylinePosts, off, fn)
+	s.serveProcedure(w, r, ProcedureStorylinePosts)
 }
 
 // computeStorylinePosts answers a `storyline.getForPosts` request (getStorylinesForPosts over the

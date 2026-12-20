@@ -1,7 +1,31 @@
 import { NotificationCategory } from '~/server/common/enums';
 import { createNotificationProcessor } from '~/server/notifications/base.notifications';
+import {
+  MINOR_FLAG_KEPT_NOTICE,
+  MINOR_FLAG_REMOVED_NOTICE,
+  minorReviewAnsweredMessage,
+} from '@civitai/shared/minor-review-activity';
 
 export const imageNotifications = createNotificationProcessor({
+  // Sent by the moderator app when a minor-queue ruling answers the owner's review request.
+  [MINOR_FLAG_KEPT_NOTICE]: {
+    displayName: 'Minor flag review: kept',
+    category: NotificationCategory.Moderation,
+    toggleable: false,
+    prepareMessage: ({ details }) => ({
+      message: minorReviewAnsweredMessage(true, details.ruledAt),
+      url: details.url ?? `/images/${details.imageId}`,
+    }),
+  },
+  [MINOR_FLAG_REMOVED_NOTICE]: {
+    displayName: 'Minor flag review: removed',
+    category: NotificationCategory.Moderation,
+    toggleable: false,
+    prepareMessage: ({ details }) => ({
+      message: minorReviewAnsweredMessage(false),
+      url: details.url ?? `/images/${details.imageId}`,
+    }),
+  },
   'profile-picture-blocked': {
     displayName: 'Avatar blocked',
     category: NotificationCategory.Moderation,

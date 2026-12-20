@@ -10,11 +10,14 @@ export function GeneratedOutput({
   isLightbox,
   isActiveSlide,
   onOpen,
+  priority,
 }: {
   image: ImageBlob | VideoBlob | AudioBlob;
   isLightbox?: boolean;
   isActiveSlide?: boolean;
   onOpen?: () => void;
+  /** On screen at first paint and likely the page's LCP: render and load it now (images only). */
+  priority?: boolean;
 }) {
   const step = image.step;
 
@@ -24,6 +27,7 @@ export function GeneratedOutput({
       isLightbox={isLightbox}
       isActiveSlide={isActiveSlide}
       onOpen={onOpen}
+      priority={priority}
     >
       {({ onClick, onLoaded, loaded }) => {
         // Discriminate on `image.type` (the blob container class), which maps 1:1 to the
@@ -56,6 +60,7 @@ export function GeneratedOutput({
                 onClick={onClick}
                 onLoaded={onLoaded}
                 loaded={loaded}
+                priority={priority}
               />
             );
         }

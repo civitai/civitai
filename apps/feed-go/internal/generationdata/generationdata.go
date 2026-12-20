@@ -701,10 +701,17 @@ var onSiteAudioEcosystems = map[string]bool{
 	"Ace": true, "MiniMaxMusic3": true, "YuE2": true, "Sonilo": true, "SeedAudio": true,
 }
 
-// onSite is isImageMetaOnSite: civitaiResources present, or a song's `txt2music` workflow with an
-// audio ecosystem (isOnSiteSongMeta); no Version key, and no Model key unless it is an AIR string.
+// onSiteSourceWorkflows is ON_SITE_SOURCE_WORKFLOWS (src/server/utils/image-onsite.ts).
+var onSiteSourceWorkflows = map[string]bool{
+	"vid2vid:upscale": true, "vid2vid:interpolate": true, "vid2vid:preprocess": true,
+	"img2img:preprocess": true, "img2img:remove-background": true,
+}
+
+// onSite is isImageMetaOnSite: civitaiResources present, a song's `txt2music` workflow with an
+// audio ecosystem (isOnSiteSongMeta), or a workflow in onSiteSourceWorkflows; no Version key, and
+// no Model key unless it is an AIR string.
 func onSite(m superjson.Object) bool {
-	if _, ok := m.Get("civitaiResources"); !ok && !onSiteSong(m) {
+	if _, ok := m.Get("civitaiResources"); !ok && !onSiteSong(m) && !onSiteSourceWorkflow(m) {
 		return false
 	}
 	if _, ok := m.Get("Version"); ok {
@@ -723,6 +730,13 @@ func onSiteSong(m superjson.Object) bool {
 	ecosystem, _ := m.Get("ecosystem")
 	e, isString := ecosystem.(string)
 	return workflow == "txt2music" && isString && onSiteAudioEcosystems[e]
+}
+
+// Mirrors isOnSiteSourceWorkflowMeta (src/server/utils/image-onsite.ts).
+func onSiteSourceWorkflow(m superjson.Object) bool {
+	workflow, _ := m.Get("workflow")
+	w, isString := workflow.(string)
+	return isString && onSiteSourceWorkflows[w]
 }
 
 // answer is getImageGenerationData's return value for image id.

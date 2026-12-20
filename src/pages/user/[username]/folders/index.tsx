@@ -1,33 +1,29 @@
-import { ActionIcon, Button, Center, Group, Loader, Stack, Text, Title } from '@mantine/core';
-import { IconChevronLeft, IconChevronRight, IconFolderPlus, IconPencil } from '@tabler/icons-react';
+import { Button, Center, Group, Loader, Stack, Text, Title } from '@mantine/core';
+import { IconFolderPlus, IconPencil } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
-import { useRef } from 'react';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
-import { FolderCard } from '~/components/Profile/Folders/FolderCard';
 import { openDialog } from '~/components/Dialog/openDialog';
+import { FolderRow } from '~/components/Profile/Folders/FolderRow';
 import { useFolderCardActions } from '~/components/Profile/Folders/useFolderCardActions';
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import type { ProfileFolderRow } from '~/server/services/profile-folders.service';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchProfileLayoutForSsr } from '~/server/utils/profile-layout-ssr';
 import { trpc } from '~/utils/trpc';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
-  resolver: async ({ ctx, features, ssg }) => {
+  resolver: async ({ ctx, features, ssg, session }) => {
     if (!features?.profileRedesign || !features?.profileFolders) return { notFound: true };
 
     const username = ctx.query.username as string;
     const user = await getUserBannedAtByUsername(username);
     if (user?.bannedAt) return { redirect: { destination: `/user/${username}`, permanent: false } };
 
-    await Promise.all([
-      ssg?.userProfile.get.prefetch({ username }),
-      ssg?.userProfile.overview.prefetch({ username }),
-    ]);
+    await prefetchProfileLayoutForSsr({ ssg, username, req: ctx.req, session, features });
   },
 });
 
@@ -119,71 +115,6 @@ function UserFoldersPage() {
           ) : null
         )
       )}
-    </Stack>
-  );
-}
-
-function FolderRow({
-  row,
-  user,
-  isOwner,
-  actions,
-}: {
-  row: ProfileFolderRow;
-  user: { id: number; username: string };
-  isOwner: boolean;
-  actions?: ReturnType<typeof useFolderCardActions>;
-}) {
-  const scroller = useRef<HTMLDivElement>(null);
-  const scroll = (direction: number) =>
-    scroller.current?.scrollBy({ left: direction * 336, behavior: 'smooth' });
-
-  return (
-    <Stack gap="xs">
-      {row.name && (
-        <Text fw={700} size="lg" c="var(--mantine-color-bright)">
-          {row.name}
-        </Text>
-      )}
-      <div className="relative">
-        <div ref={scroller} className="flex snap-x gap-4 overflow-x-auto pb-2">
-          {row.folders.map((folder) => (
-            <FolderCard
-              key={folder.id}
-              folder={folder}
-              user={user}
-              isOwner={isOwner}
-              actions={actions}
-            />
-          ))}
-        </div>
-        {row.folders.length > 2 && (
-          <>
-            <ActionIcon
-              className="absolute -left-3 top-1/2 z-30 -translate-y-1/2 @max-sm:hidden"
-              size="xl"
-              radius="xl"
-              variant="filled"
-              color="dark"
-              aria-label="Scroll folders left"
-              onClick={() => scroll(-1)}
-            >
-              <IconChevronLeft size={20} />
-            </ActionIcon>
-            <ActionIcon
-              className="absolute -right-3 top-1/2 z-30 -translate-y-1/2 @max-sm:hidden"
-              size="xl"
-              radius="xl"
-              variant="filled"
-              color="dark"
-              aria-label="Scroll folders right"
-              onClick={() => scroll(1)}
-            >
-              <IconChevronRight size={20} />
-            </ActionIcon>
-          </>
-        )}
-      </div>
     </Stack>
   );
 }

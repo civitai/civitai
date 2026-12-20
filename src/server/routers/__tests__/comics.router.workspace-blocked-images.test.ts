@@ -543,15 +543,19 @@ describe('the panel debug view, an update and a duplicate of a blocked panel', (
     expect(await debugUrl(othersImage)).toBe('panel-key');
   });
 
-  it.each(['csam', 'minor'])(
-    'debug info serves the uploader their own held image on a session, not on a scoped key (%s)',
-    async (hold) => {
+  it.each([
+    ['minor', 'panel-key'],
+    // Decision (civitai/civitai#12610): a csam hold stays hidden from its own uploader too.
+    ['csam', null],
+  ])(
+    'debug info serves the uploader their own %s-held image on a session as %s, never on a scoped key',
+    async (hold, onSession) => {
       dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue(
         panelRow({ ...cleanImage, needsReview: hold }) as never
       );
       const url = async (scopedKey: boolean) =>
         (await callerFor(UPLOADER, scopedKey).getPanelDebugInfo({ panelId: 7 })).panel.imageUrl;
-      expect(await url(false)).toBe('panel-key');
+      expect(await url(false)).toBe(onSession);
       expect(await url(true)).toBeNull();
     }
   );
@@ -1137,20 +1141,26 @@ describe("a held panel's url on the owner's other panel reads", () => {
     dbMock.dbRead.image.findMany.mockResolvedValue([] as never);
   });
 
-  it.each(['csam', 'minor'])(
-    'pollPanelStatus serves it on a session, not on an app token (%s)',
-    async (hold) => {
+  it.each([
+    ['minor', 'panel-key'],
+    ['csam', null],
+  ])(
+    'pollPanelStatus serves a %s-held image on a session as %s, never on an app token',
+    async (hold, onSession) => {
       dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue(panelRow(hold) as never);
       const url = async (appToken: boolean) =>
         (await callers(appToken).pollPanelStatus({ panelId: 7 })).imageUrl;
-      expect(await url(false)).toBe('panel-key');
+      expect(await url(false)).toBe(onSession);
       expect(await url(true)).toBeNull();
     }
   );
 
-  it.each(['csam', 'minor'])(
-    'duplicatePanel serves it on a session, not on an app token (%s)',
-    async (hold) => {
+  it.each([
+    ['minor', 'panel-key'],
+    ['csam', null],
+  ])(
+    'duplicatePanel serves a %s-held image on a session as %s, never on an app token',
+    async (hold, onSession) => {
       dbMock.dbRead.comicPanel.findUnique.mockResolvedValue(panelRow(hold) as never);
       dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue(panelRow(hold) as never);
       dbMock.dbWrite.comicPanel.create.mockImplementation((async ({ data }: { data: object }) => ({
@@ -1159,7 +1169,7 @@ describe("a held panel's url on the owner's other panel reads", () => {
       })) as never);
       const url = async (appToken: boolean) =>
         (await callers(appToken).duplicatePanel({ panelId: 7 } as never)).imageUrl;
-      expect(await url(false)).toBe('panel-key');
+      expect(await url(false)).toBe(onSession);
       expect(await url(true)).toBeNull();
     }
   );

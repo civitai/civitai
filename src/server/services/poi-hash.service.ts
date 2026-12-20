@@ -46,23 +46,30 @@ const poiSeedPredicate = Prisma.sql`
   ), true)
 `;
 
-/** A text-scan verdict no moderator has ruled on or set by hand since. COALESCE: with no text-scan
- *  entry `?` yields NULL, which would read as neither. Needs `m`. */
-const machineOnlySeedSql = Prisma.sql`
-  COALESCE(
-    m.meta->${TEXT_SCAN_FLAGS_KEY}->'poi' ? 'workflowId'
-    AND NOT (m.meta->${TEXT_SCAN_FLAGS_KEY}->'poi' ? 'appealUpheld')
-    AND NOT ${moderatorSetSince('setPoi', flagSetAtSql('poi'), { orAt: true })},
-    false
+/** A moderator stands behind the seed's flag: one set it by hand at or after the current text-scan
+ *  verdict (any time, with none), or kept that verdict on review. A lock with neither on record, or
+ *  one recorded by the system user or a non-moderator, is only a lead. Needs `m`. */
+const moderatorConfirmedSeedSql = Prisma.sql`(
+  EXISTS (
+    SELECT 1 FROM "ModActivity" ma
+    JOIN "User" u ON u.id = ma."userId" AND u."isModerator"
+    WHERE ma."entityType" = 'model' AND ma."entityId" = m.id AND ma.activity = 'setPoi'
+      AND ma."userId" > 0
+      AND ma."createdAt" >= ${flagSetAtSql('poi')}
   )
-`;
+  OR EXISTS (
+    SELECT 1 FROM "User" u
+    WHERE u.id = (m.meta->${TEXT_SCAN_FLAGS_KEY}->'poi'->'appealUpheld'->>'by')::int
+      AND u.id > 0 AND u."isModerator"
+  )
+)`;
 
 export type PoiHashSeed = { modelId: number; userId: number; human: boolean };
 
 export async function findPoiHashSeeds(sha256: string): Promise<PoiHashSeed[]> {
   if (!sha256) return [];
   return dbRead.$queryRaw<PoiHashSeed[]>`
-    SELECT DISTINCT m.id AS "modelId", m."userId", NOT ${machineOnlySeedSql} AS human
+    SELECT DISTINCT m.id AS "modelId", m."userId", ${moderatorConfirmedSeedSql} AS human
     FROM "ModelFileHash" mfh
     JOIN "ModelFile" mf ON mf.id = mfh."fileId" AND mf.type = ${MINOR_HASH_FILE_TYPE}
     JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"

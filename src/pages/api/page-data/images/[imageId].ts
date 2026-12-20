@@ -15,7 +15,7 @@ import {
   shellPageDataBody,
 } from '~/server/page-data/shell-page-data-body';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
-import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import { withTrpcModeratorView } from '~/server/auth/full-user-credential';
 import { getRequestCredential } from '~/server/auth/request-credential';
 import {
   bootstrapSession,
@@ -104,7 +104,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // The same evaluation as both `_app` (which passes the request's own host) and
     // `createServerSideProps`. Decided before the rest of the bootstrap is read.
     const flags = await getFeatureFlagsAsync({
-      user: withModeratorRightsFor(session?.user, getRequestCredential(sessionRequest)),
+      user: withTrpcModeratorView(session?.user, getRequestCredential(sessionRequest)),
       req,
     });
     // The route cookie follows the flag from here too: a viewer the flag went off for stops being

@@ -83,14 +83,23 @@ describe('the REST transport targets Flipt with the token subject, not an empty 
         appAccessRequests: { where: { status: 'approved' }, select: { id: true }, take: 1 },
       },
     });
+    // 🔴 Flipt reads the feature context, not `ctx.user`: a moderator's token must still match
+    // the `moderators` segment there, or flags it grants (`wildcards`) fall back to off.
+    const flagInput = (
+      captured.ctx?.features as { __input?: { user?: { id?: number; isModerator?: boolean } } }
+    )?.__input;
+    expect(flagInput?.user?.id).toBe(VIEWER);
+    expect(flagInput?.user?.isModerator).toBe(true);
+  });
+
+  it("gives a moderator's block token no moderator view on ctx.user", async () => {
+    getUserById.mockResolvedValue({ id: VIEWER, isModerator: true, appAccessRequests: [] });
+    const { blockWorkflowCaller } = await import('~/server/services/blocks/block-workflow-rest');
+    await blockWorkflowCaller(reqWith(`user:${VIEWER}`), res);
+
     const user = captured.ctx?.user as { id?: number; isModerator?: boolean } | undefined;
     expect(user?.id).toBe(VIEWER);
-    expect(user?.isModerator).toBe(true);
-    // 🔴 The load-bearing half: the SAME user reaches the feature builder. Asserting only
-    // `ctx.user` would pass while `getFeatureFlagsLazy({ req })` still got no user — which
-    // is precisely the defect, since Flipt reads the feature context and not `ctx.user`.
-    const flagInput = (captured.ctx?.features as { __input?: { user?: { id?: number } } })?.__input;
-    expect(flagInput?.user?.id).toBe(VIEWER);
+    expect(user?.isModerator).toBe(false);
   });
 
   it.each([

@@ -32,8 +32,8 @@ import { getServerSideProps } from '~/pages/robots.txt';
 
 type Group = { agents: string[]; lines: string[] };
 
-async function render() {
-  getRequestDomainColor.mockReturnValue('green');
+async function render(color: 'green' | 'blue' | 'red' = 'green') {
+  getRequestDomainColor.mockReturnValue(color);
   await getServerSideProps({ req: { headers: {} }, res: {} } as never);
   return respondWithText.mock.calls[0][1] as string;
 }
@@ -284,6 +284,44 @@ describe('robots.txt', () => {
       ])
         expect(isDisallowed(rules, path), `${group.agents.join(',')} ${path}`).toBe(false);
     }
+  });
+
+  it('on the red domain, adds Sogou to the AI-crawler group and changes nothing else', async () => {
+    const red = await render('red');
+    // The whole group as a crawler reads it, normalised by the parser above.
+    const groupsOf = (body: string) =>
+      parseGroups(body).map((g) => [...g.agents.map((a) => `User-agent: ${a}`), ...g.lines]);
+    const [aiGroup, ...rest] = groupsOf(red);
+    expect(aiGroup!.join('\n')).toBe(
+      [
+        'User-agent: GPTBot',
+        'User-agent: ClaudeBot',
+        'User-agent: Amazonbot',
+        'User-agent: meta-externalagent',
+        'User-agent: Sogou web spider',
+        'Crawl-delay: 30',
+        RULES,
+        LOGIN,
+        ADID,
+        QUERY,
+        PROFILE_TABS,
+        IMAGE_DETAIL,
+      ].join('\n')
+    );
+    // Byte for byte the green file, plus that one line.
+    expect(red).toBe(
+      EXPECTED_ROBOTS_TXT.replace(
+        'User-agent: meta-externalagent\n',
+        'User-agent: meta-externalagent\nUser-agent: Sogou web spider\n'
+      )
+    );
+    expect(rest.flat().some((line) => line.includes('Sogou'))).toBe(false);
+  });
+
+  it.each(['green', 'blue'] as const)('on the %s domain, does not name Sogou', async (color) => {
+    const body = await render(color);
+    expect(body).not.toContain('Sogou');
+    expect(body).toBe(EXPECTED_ROBOTS_TXT);
   });
 
   it('renders exactly this robots.txt', async () => {

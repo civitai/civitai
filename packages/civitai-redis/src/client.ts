@@ -2330,6 +2330,10 @@ export const REDIS_SYS_KEYS = {
   DEVICE: {
     // Per-browser account-switch set — hash `device:accounts:${deviceId}` of userId → lastSwitchedAt.
     ACCOUNTS: 'device:accounts',
+    // The account the hub last signed this browser in as — `auth:device-active:${deviceId}` =
+    // `${userId}:${writtenAtMs}`, written only while the browser has an account list. Signed-in apps read it on a
+    // page load to follow an account switch. TTL = the account list's.
+    ACTIVE: 'auth:device-active',
   },
   SWAP: {
     // Single-use marker for redeemed cross-domain swap tokens — `swap:used:${jti}` (TTL = swap max age).
@@ -3072,6 +3076,14 @@ export const REDIS_SYS_KEYS = {
 // `RedisKeyStringsCache` / `RedisKeyTemplateCache` are derived from these literals and are
 // unchanged by the prefixing.
 const REDIS_KEYS_UNPREFIXED = {
+  // The daily challenge cover job's brakes (challenge-cover-gen.ts): a per-day submission count,
+  // an hourly failure count, the breaker's pause and its alert throttle. All expire.
+  DAILY_CHALLENGE_COVER: {
+    SUBMISSIONS: 'daily-challenge-cover:submissions',
+    FAILURES: 'daily-challenge-cover:failures',
+    BREAKER: 'daily-challenge-cover:breaker',
+    ALERT: 'daily-challenge-cover:alert',
+  },
   POST_INTENT: {
     RATE_LIMIT: 'post-intent:rate-limit',
   },
@@ -3463,6 +3475,8 @@ const REDIS_KEYS_UNPREFIXED = {
   REMIX_APP: {
     // A choice ask's per-option prices, per run, segment and step, while that ask is open.
     OPTION_PRICES: 'remix-app:option-prices',
+    // One error log per workflow whose run details do not verify, so polling does not repeat it.
+    SEAL_LOGGED: 'remix-app:seal-logged',
     // A fresh random token after every mod write; the registry cache key carries it. Kept longer
     // than a registry cache entry lives, so when it expires no entry of the generation readers fall
     // back to is still alive.
@@ -3687,6 +3701,9 @@ const REDIS_KEYS_UNPREFIXED = {
     CONTEST_COMMUNITY_SCORE: 'packed:caches:contest-community-score',
     // Contest entries per image; see src/server/services/contest-collection-items.cache.ts.
     CONTEST_COLLECTION_ITEMS: 'packed:caches:contest-collection-items',
+    // Public collections holding each image, for the image page; see
+    // src/server/services/image-public-collections.service.ts.
+    IMAGE_PUBLIC_COLLECTIONS: 'packed:caches:image-public-collections',
     // Which host images have any remix-gallery placement, so the card and gallery reads skip
     // the database for the hosts that have none; see
     // src/server/services/remix-gallery-hosts.cache.ts.
@@ -3862,6 +3879,28 @@ const REDIS_KEYS_UNPREFIXED = {
   ARTICLE: {
     SCAN_UPDATE: 'article:scan-update',
     RESCAN: 'article:rescan',
+  },
+  SSR: {
+    /*
+      Use: full-page renders of one URL by one viewer in one fixed window, for the same-URL
+      reload-loop guard (src/server/utils/ssr-loop-guard.ts). Losing an entry only delays a trip.
+      Structure: integer, key = `ssr:same-url-loop:{<subject>|<urlHash>}:<windowIndex>`, INCR +
+      EXPIRE (SSR_LOOP_KEY_TTL_SECONDS) per render. The hash tag keeps one viewer's windows in one slot, so the MULTI
+      that reads the previous windows never spans slots.
+     */
+    SAME_URL_LOOP: 'ssr:same-url-loop',
+  },
+  CRAWLER_BUDGET: {
+    /*
+      Use: requests from one known crawler family on one surface (page renders, tRPC requests) in
+      one fixed window, counted across every server, for the crawler budget
+      (src/server/utils/crawler-budget.server.ts). Losing an entry only lets that family through
+      for the rest of the window.
+      Structure: integer, key = `crawler-budget:<surface>:<family>`, INCRBY + EXPIRE
+      (CRAWLER_BUDGET_WINDOW_SECONDS) through the shared fixed-window helper. One key per family and
+      surface, so at most eight keys exist at a time.
+     */
+    BASE: 'crawler-budget',
   },
   REACTION: {
     /*

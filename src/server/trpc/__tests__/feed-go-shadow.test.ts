@@ -7,17 +7,14 @@
  * pins one decision. The end-to-end path through the real route and transformer is
  * `src/server/__tests__/trpc-feed-go-shadow.test.ts`.
  */
-import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import superjson from 'superjson';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createFeedGoShadow,
-  FEED_GO_TRAINING_DATA_SQL_HEADER,
   FEED_GO_SHADOW_MODEL_ASSOCIATED_PATH,
   FEED_GO_COMPARED_RESPONSE_HEADERS,
-  FEED_GO_COMPARED_REST_RESPONSE_HEADERS,
   pickShadowHeaders,
   pickShadowResponseHeaders,
   readFeedGoShadowConfig,
@@ -34,21 +31,18 @@ import { FEED_GO_SHADOW_ENDPOINTS } from '~/server/prom/feed-go-shadow.metrics';
 const URL_ = 'http://feed-go.test:9090/internal/shadow/model.getAssociatedResourcesCardData';
 const INF_URL = 'http://feed-go.test:9090/internal/shadow/image.getInfinite';
 const ASSOC_URL = 'http://feed-go.test:9090/internal/shadow/model.getAssociatedResourcesCardData';
-const V1_MODELS_URL = 'http://feed-go.test:9090/internal/shadow/api/v1/models';
 const INPUT = '{"json":{"modelId":7,"limit":50},"meta":{"values":{"cursor":["undefined"]}}}';
 
 function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig {
   return {
     infiniteUrl: INF_URL,
     modelAssociatedUrl: URL_,
-    v1ModelsUrl: V1_MODELS_URL,
     rate: 1,
     timeoutMs: 500,
     maxInFlight: 4,
     maxPerSecond: 1000,
     probeInfiniteUrl: undefined,
     probeRate: 0,
-    v1ModelsQuery: false,
     ...overrides,
   };
 }
@@ -77,12 +71,9 @@ function harness(
      * ON.
      */
     associated?: boolean;
-    /** The `feed-go-shadow-v1-models` flag (default on here, as `enabled` is). */
-    v1Models?: boolean;
     random?: number;
     fetchImpl?: (url: string, init: RequestInit) => Promise<Response>;
     now?: () => number;
-    modelSampleHeaders?: () => Record<string, string>;
   } = {}
 ) {
   const outcomes: string[] = [];
@@ -96,7 +87,6 @@ function harness(
     config: config(opts.config),
     enabledInfinite: () => opts.infinite ?? false,
     enabledModelAssociated: () => opts.associated ?? true,
-    enabledV1Models: () => opts.v1Models ?? true,
     random: () => opts.random ?? 0,
     fetch: fetchMock as unknown as typeof fetch,
     record: (o, endpoint) => {
@@ -106,7 +96,6 @@ function harness(
     recordEncode: (seconds, bytes) => void encodes.push({ seconds, bytes }),
     now: opts.now ?? (() => 0),
     schedule: (fn) => void queued.push(fn),
-    modelSampleHeaders: opts.modelSampleHeaders,
   });
   const flush = async () => {
     while (queued.length) queued.shift()!();
@@ -144,14 +133,12 @@ describe('readFeedGoShadowConfig', () => {
     expect(readFeedGoShadowConfig({})).toEqual({
       infiniteUrl: undefined,
       modelAssociatedUrl: undefined,
-      v1ModelsUrl: undefined,
       rate: 0,
       timeoutMs: SHADOW_DEFAULT_TIMEOUT_MS,
       maxInFlight: SHADOW_DEFAULT_MAX_IN_FLIGHT,
       maxPerSecond: SHADOW_DEFAULT_MAX_PER_SECOND,
       probeInfiniteUrl: undefined,
       probeRate: 0,
-      v1ModelsQuery: false,
       corpusOnlyRate: 0,
     });
   });
@@ -169,32 +156,14 @@ describe('readFeedGoShadowConfig', () => {
       infiniteUrl: 'http://feed-go.internal.test:9090/internal/shadow/image.getInfinite',
       modelAssociatedUrl:
         'http://feed-go.internal.test:9090/internal/shadow/model.getAssociatedResourcesCardData',
-      v1ModelsUrl: 'http://feed-go.internal.test:9090/internal/shadow/api/v1/models',
       rate: 0.25,
       timeoutMs: 750,
       maxInFlight: 3,
       maxPerSecond: 2.5,
       probeInfiniteUrl: 'http://feed-go.internal.test:9090/internal/probe/image.getInfinite',
       probeRate: 0.5,
-      v1ModelsQuery: false,
       corpusOnlyRate: 0,
     });
-  });
-
-  it('reads FEED_GO_SHADOW_V1_MODELS_QUERY as on only for true or 1', () => {
-    for (const [value, want] of [
-      [undefined, false],
-      ['', false],
-      ['false', false],
-      ['on', false],
-      ['true', true],
-      [' True ', true],
-      ['1', true],
-    ] as const) {
-      expect(readFeedGoShadowConfig({ FEED_GO_SHADOW_V1_MODELS_QUERY: value }).v1ModelsQuery).toBe(
-        want
-      );
-    }
   });
 
   it('reads FEED_GO_SHADOW_CORPUS_ONLY_RATE: unset and junk are 0 (off), a number is clamped to [0, 1]', () => {
@@ -222,7 +191,6 @@ describe('readFeedGoShadowConfig', () => {
     });
     expect(c.infiniteUrl).toBeUndefined();
     expect(c.modelAssociatedUrl).toBeUndefined();
-    expect(c.v1ModelsUrl).toBeUndefined();
     expect(c.rate).toBe(1);
     expect(c.timeoutMs).toBe(10_000);
     expect(c.maxInFlight).toBe(1);
@@ -803,398 +771,52 @@ describe('createFeedGoShadow — never on the user path', () => {
   });
 });
 
-/**
- * A REST request as the Next route receives it: by default `GET /api/v1/models` (the mirrored REST
- * route the generic REST cases below run on; `GET /api/v1/images` was, until its Node implementation
- * was deleted).
- */
-function restRequest(overrides: Record<string, unknown> = {}) {
-  return {
-    method: 'GET',
-    url: '/api/v1/models?modelVersionId=9&limit=2',
-    headers: { host: 'civitai.com', cookie: '__Secure-civ-token=t; x=y', 'cf-ipcountry': 'GB' },
-    query: { modelVersionId: '9', limit: '2' },
-    ...overrides,
-  } as {
-    method?: string;
-    url?: string;
-    headers: Record<string, string | string[] | undefined>;
-    query: Partial<Record<string, string | string[]>>;
-  };
-}
-
-/**
- * Run one `GET /api/v1/models` request through begin → the handler's capture of its 200 body →
- * finish.
- */
-function serveRest(
-  h: ReturnType<typeof harness>,
-  req = restRequest(),
-  { status = 200, body = { items: [], metadata: {} } as unknown } = {}
-) {
-  const sample = h.shadow.beginRest('v1-models', req);
-  if (sample) {
-    if (status === 200) h.shadow.captureRest(sample, body);
-    h.shadow.finish(sample, status);
-  }
-  return sample;
-}
-
-describe('createFeedGoShadow — a REST route (GET /api/v1/models)', () => {
-  it('POSTs the raw query string, the path, the forwarded headers and the JSON body', async () => {
-    const h = harness();
-    const body = {
-      items: [{ id: 11, createdAt: new Date('2024-03-01T10:00:00.000Z'), tags: undefined }],
-      metadata: { nextCursor: 'feed:1:2' },
-    };
-    serveRest(h, restRequest(), { body });
-    // Nothing is sent on the request path: only once the scheduled send runs.
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    await h.flush();
-
-    expect(h.fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = h.fetchMock.mock.calls[0];
-    expect(url).toBe(V1_MODELS_URL);
-    expect(init.method).toBe('POST');
-    // The body as res.json writes it: a Date as its ISO string, an undefined member dropped.
-    expect(init.body).toBe(
-      '{"input":"modelVersionId=9&limit=2","path":"/api/v1/models",' +
-        '"headers":{"host":"civitai.com","cf-ipcountry":"GB","cookie":"__Secure-civ-token=t"},' +
-        '"node":{"items":[{"id":11,"createdAt":"2024-03-01T10:00:00.000Z"}],' +
-        '"metadata":{"nextCursor":"feed:1:2"}},"sampleRate":1}'
-    );
-    expect(h.outcomes).toEqual(['sent']);
-    expect(h.endpoints).toEqual(['v1-models']);
-    expect(h.shadow.inFlight()).toBe(0);
-  });
-
-  it('a request with no query string is mirrored with an empty input', async () => {
-    const h = harness();
-    serveRest(h, restRequest({ url: '/api/v1/models', query: {} }));
-    await h.flush();
-    expect(JSON.parse(h.fetchMock.mock.calls[0][1].body as string)).toMatchObject({
-      input: '',
-      path: '/api/v1/models',
-    });
-  });
-
-  it.each([
-    ['its flag off', { v1Models: false }, restRequest()],
-    ['no URL', { config: { v1ModelsUrl: undefined } }, restRequest()],
-    ['rate 0', { config: { rate: 0 } }, restRequest()],
-    ['not sampled (random >= rate)', { config: { rate: 0.3 }, random: 0.3 }, restRequest()],
-    ['a POST', {}, restRequest({ method: 'POST' })],
-  ])('does not sample: %s', async (_name, opts, req) => {
-    const h = harness(opts as Parameters<typeof harness>[0]);
-    expect(serveRest(h, req)).toBeUndefined();
-    await h.flush();
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.outcomes).toEqual([]);
-  });
-
-  it('each route has its own flag', () => {
-    // The default route's flag alone does not sample the REST route...
-    const gallery = harness({ associated: true, v1Models: false });
-    expect(gallery.shadow.beginRest('v1-models', restRequest())).toBeUndefined();
-    expect(gallery.shadow.begin(request())).toBeDefined();
-    // ...nor the REST flag the default procedure.
-    const rest = harness({ associated: false, v1Models: true });
-    expect(rest.shadow.begin(request())).toBeUndefined();
-    expect(rest.shadow.beginRest('v1-models', restRequest())).toBeDefined();
-  });
-
-  it.each([
-    [
-      'a bearer header',
-      restRequest({ headers: { host: 'civitai.com', authorization: 'Bearer KEY-1' } }),
-    ],
-    [
-      'a ?token= key',
-      restRequest({
-        url: '/api/v1/models?token=KEY-1&limit=2',
-        query: { token: 'KEY-1', limit: '2' },
-      }),
-    ],
-  ])('never mirrors an API credential (%s): counted as skipped_credential', async (_name, req) => {
-    const h = harness();
-    expect(serveRest(h, req)).toBeUndefined();
-    await h.flush();
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.outcomes).toEqual(['skipped_credential']);
-    expect(h.endpoints).toEqual(['v1-models']);
-    expect(h.shadow.inFlight()).toBe(0);
-  });
-
-  it('holds no in-flight slot while the handler runs, only once it answered 200', async () => {
-    const h = harness();
-    const sample = h.shadow.beginRest('v1-models', restRequest())!;
-    expect(sample).toBeDefined();
-    expect(h.shadow.inFlight()).toBe(0);
-    h.shadow.captureRest(sample, { items: [], metadata: {} });
-    h.shadow.finish(sample, 200);
-    expect(h.shadow.inFlight()).toBe(1); // the queued send
-    await h.flush();
-    expect(h.shadow.inFlight()).toBe(0);
-    expect(h.outcomes).toEqual(['sent']);
-  });
-
-  it('shares the in-flight cap with the default procedure', async () => {
-    const h = harness({ config: { maxInFlight: 1 } });
-    // A default-route sample holds the only slot (its POST has not settled).
-    expect(h.shadow.begin(request())).toBeDefined();
-    expect(serveRest(h)).toBeDefined();
-    await h.flush();
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.outcomes).toEqual(['dropped_overload']);
-    expect(h.endpoints).toEqual(['v1-models']);
-  });
-
-  it('has its own per-second bucket, so REST samples cannot starve the default route', async () => {
-    const h = harness({ config: { maxPerSecond: 1 }, now: () => 0 });
-    // The REST bucket's one token is spent...
-    serveRest(h);
-    await h.flush();
-    expect(h.outcomes).toEqual(['sent']);
-    serveRest(h);
-    await h.flush();
-    expect(h.outcomes).toEqual(['sent', 'dropped_rate_limit']);
-    // ...and the default procedure's bucket is untouched.
-    expect(h.shadow.begin(request())).toBeDefined();
-    expect(h.outcomes).toEqual(['sent', 'dropped_rate_limit']);
-  });
-
-  it('a non-200 answer is skipped and nothing is sent', async () => {
-    const h = harness();
-    serveRest(h, restRequest(), { status: 503 });
-    await h.flush();
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.outcomes).toEqual(['skipped_status']);
-  });
-
-  it('a capture after a non-200 finish is ignored', async () => {
-    const h = harness();
-    const sample = h.shadow.beginRest('v1-models', restRequest())!;
-    h.shadow.finish(sample, 503);
-    h.shadow.captureRest(sample, { items: [{ id: 1 }], metadata: {} });
-    expect(sample.captured).toBeUndefined();
-    // A second finish of the same sample does nothing either.
-    h.shadow.finish(sample, 200);
-    await h.flush();
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.outcomes).toEqual(['skipped_status']);
-  });
-
-  it('each route captures only its own response', async () => {
-    const h = harness();
-    // A default-route sample held open keeps inFlight > 0, so the transformer's capture gets past its
-    // "nothing in flight" shortcut and only the endpoint guard can refuse the REST sample.
-    const g = h.shadow.begin(request())!;
-    expect(h.shadow.inFlight()).toBe(1);
-    const sample = h.shadow.beginRest('v1-models', restRequest())!;
-    h.shadow.run(sample, () =>
-      h.shadow.capture({ items: [] }, superjson.serialize({ items: [] }), false)
-    );
-    expect(sample.captured).toBeUndefined();
-    h.shadow.finish(sample, 200);
-    await h.flush();
-    expect(h.outcomes).toEqual(['skipped_no_capture']);
-    // And the other way round: a default-route sample ignores the REST capture.
-    h.shadow.captureRest(g, { items: [] });
-    h.shadow.finish(g, 200);
-    await h.flush();
-    expect(h.outcomes).toEqual(['skipped_no_capture', 'skipped_no_capture']);
-    expect(h.fetchMock).not.toHaveBeenCalled();
-  });
-});
-
-/** A model-list request as the Next route receives it (`/api/v1/models`). */
-function modelsRequest(url: string, overrides: Record<string, unknown> = {}) {
-  return restRequest({ url, query: {}, ...overrides });
-}
-
-// `/api/v1/models/[id]` is no longer sampled: its Node implementation is deleted (the route forwards
-// to feed-go), so the sampler has no `v1-models-id` route, no compare URL for it, no credential
-// description and no REST corpus-only sample.
-describe('createFeedGoShadow — GET /api/v1/models', () => {
-  function serveModels(
-    h: ReturnType<typeof harness>,
-    endpoint: 'v1-models',
-    req: ReturnType<typeof restRequest>,
-    { status = 200, body = { items: [], metadata: {} } as unknown } = {}
-  ) {
-    const sample = h.shadow.beginRest(endpoint, req);
-    if (sample) {
-      if (status === 200) h.shadow.captureRest(sample, body);
-      h.shadow.finish(sample, status);
-    }
-    return sample;
-  }
-
-  it('the list: POSTs its query string, path, headers and JSON body to the models compare path', async () => {
-    const h = harness();
-    const body = {
-      items: [{ id: 5001, name: 'A', mode: undefined, stats: { downloadCount: null } }],
-      metadata: { nextCursor: '7|5001', nextPage: undefined },
-    };
-    serveModels(h, 'v1-models', modelsRequest('/api/v1/models?limit=1&sort=Newest'), { body });
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    await h.flush();
-    expect(h.fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = h.fetchMock.mock.calls[0];
-    expect(url).toBe(V1_MODELS_URL);
-    expect(init.body).toBe(
-      '{"input":"limit=1&sort=Newest","path":"/api/v1/models",' +
-        '"headers":{"host":"civitai.com","cf-ipcountry":"GB","cookie":"__Secure-civ-token=t"},' +
-        '"node":{"items":[{"id":5001,"name":"A","stats":{"downloadCount":null}}],' +
-        '"metadata":{"nextCursor":"7|5001"}},"sampleRate":1}'
-    );
-    expect(h.outcomes).toEqual(['sent']);
-    expect(h.endpoints).toEqual(['v1-models']);
-  });
-
-  it('[id] is no REST route of the sampler: no compare URL is built for it, whatever the env', () => {
+// No REST route is sampled any more. `GET /api/v1/images` and both `GET /api/v1/models` routes (the
+// list and `[id]`) were the REST samples, and the Node implementation of each is deleted (their routes
+// forward to feed-go), so the sampler has no REST entry at all: no compare URL, no flag, no text-search
+// switch, no Training Data header, no credential description and no metric label for any of them.
+describe('createFeedGoShadow — no REST route (GET /api/v1/models, [id], /api/v1/images) is sampled', () => {
+  it('no model route has a compare URL, whatever the env; the two old switches are inert', () => {
+    const base = 'http://feed-go.internal.test:9090';
     const c = readFeedGoShadowConfig({
-      FEED_GO_SHADOW_URL: 'http://feed-go.internal.test:9090',
+      FEED_GO_SHADOW_URL: base,
       FEED_GO_SHADOW_V1_MODELS_CREDENTIALS: 'true',
+      FEED_GO_SHADOW_V1_MODELS_QUERY: 'true',
     });
-    // Control: the list's compare URL is still built from the same base.
-    expect(c.v1ModelsUrl).toBe('http://feed-go.internal.test:9090/internal/shadow/api/v1/models');
-    expect(c).toEqual(
-      readFeedGoShadowConfig({ FEED_GO_SHADOW_URL: 'http://feed-go.internal.test:9090' })
-    );
-    expect(Object.values(c)).not.toContain(
-      'http://feed-go.internal.test:9090/internal/shadow/api/v1/models/id'
-    );
-    // `beginRest` takes no `v1-models-id`: it has no route entry, so it never samples one.
+    expect(c).toEqual(readFeedGoShadowConfig({ FEED_GO_SHADOW_URL: base }));
+    // Control: the tRPC compare URLs are built from the same base.
+    expect(c.infiniteUrl).toBe(`${base}/internal/shadow/image.getInfinite`);
+    expect(Object.values(c)).not.toContain(`${base}/internal/shadow/api/v1/models`);
+    expect(Object.values(c)).not.toContain(`${base}/internal/shadow/api/v1/models/id`);
+    expect(Object.values(c)).not.toContain(`${base}/internal/shadow/api/v1/images`);
+  });
+
+  it('the sampler has no REST entry or REST capture', () => {
     const h = harness();
-    expect(
-      h.shadow.beginRest('v1-models-id' as never, modelsRequest('/api/v1/models/42'))
-    ).toBeUndefined();
-    expect(h.shadow.beginRest('v1-models', modelsRequest('/api/v1/models'))).toBeDefined();
+    expect(h.shadow).not.toHaveProperty('beginRest');
+    expect(h.shadow).not.toHaveProperty('captureRest');
+    // Control: the tRPC entry points are there.
+    expect(typeof h.shadow.begin).toBe('function');
+    expect(typeof h.shadow.capture).toBe('function');
   });
 
-  // feed-go's serve-side parity replay of a model-route request it served (feed-go-parity-replay.ts):
-  // feed-go compares it itself, so the route does not sample it, and nothing is posted or counted.
-  // The same request without the marker is sampled (the positive control).
-  it.each([['v1-models', '/api/v1/models?limit=1']] as const)(
-    '%s: a feed-go parity replay is never sampled',
-    async (endpoint, url) => {
-      const h = harness();
-      const headers = { host: 'civitai.com', 'cf-ipcountry': 'GB' };
-      const replay = modelsRequest(url, {
-        headers: { ...headers, 'x-feed-go-parity-replay': '1' },
-      });
-      expect(serveModels(h, endpoint, replay)).toBeUndefined();
-      await h.flush();
-      expect(h.fetchMock).not.toHaveBeenCalled();
-      expect(h.outcomes).toEqual([]);
-      expect(serveModels(h, endpoint, modelsRequest(url, { headers }))).toBeDefined();
-      await h.flush();
-      expect(h.fetchMock).toHaveBeenCalledTimes(1);
-      expect(h.outcomes).toEqual(['sent']);
-    }
-  );
-
-  it("a model sample carries the Training Data statement hash; another route's does not", async () => {
-    const hash = { [FEED_GO_TRAINING_DATA_SQL_HEADER]: 'abc123' };
-    const h = harness({ modelSampleHeaders: () => hash });
-    serveModels(h, 'v1-models', modelsRequest('/api/v1/models?limit=1'));
-    serve(h);
-    await h.flush();
-    const headers = h.fetchMock.mock.calls.map(
-      ([url, init]) => [url, JSON.parse(init.body as string).headers] as const
-    );
-    expect(headers.filter(([url]) => url === V1_MODELS_URL)).toEqual([
-      [V1_MODELS_URL, expect.objectContaining(hash)],
-    ]);
-    const others = headers.filter(([url]) => url !== V1_MODELS_URL);
-    expect(others).toHaveLength(1);
-    expect(others[0][1]).not.toHaveProperty(FEED_GO_TRAINING_DATA_SQL_HEADER);
-    // A source that throws leaves the header off (feed-go then falls back on Training Data).
-    const broken = harness({
-      modelSampleHeaders: () => {
-        throw new Error('x');
-      },
-    });
-    const s = broken.shadow.beginRest('v1-models', modelsRequest('/api/v1/models'));
-    expect(s?.headers).not.toHaveProperty(FEED_GO_TRAINING_DATA_SQL_HEADER);
-  });
-
-  it('a list text query is sampled only with FEED_GO_SHADOW_V1_MODELS_QUERY; an empty one always', () => {
-    const text = (q: string | string[]) =>
-      modelsRequest(`/api/v1/models?query=${encodeURIComponent(String(q))}`, {
-        query: { query: q },
-      });
-    const off = harness();
-    expect(off.shadow.beginRest('v1-models', text('cat'))).toBeUndefined();
-    expect(off.shadow.beginRest('v1-models', text(' '))).toBeUndefined();
-    expect(off.shadow.beginRest('v1-models', text(['', '']))).toBeUndefined();
-    // The empty query is the database path: sampled as before.
-    expect(off.shadow.beginRest('v1-models', text(''))).toBeDefined();
-    const on = harness({ config: { v1ModelsQuery: true } });
-    const sample = on.shadow.beginRest('v1-models', text('cat'));
-    expect(sample).toBeDefined();
-    expect(sample?.input).toBe('query=cat');
-  });
-
-  it('its own flag covers the list, and the default-route flag does not', () => {
-    const off = harness({ v1Models: false });
-    expect(off.shadow.beginRest('v1-models', modelsRequest('/api/v1/models'))).toBeUndefined();
-    expect(off.shadow.begin(request())).toBeDefined();
-    const on = harness({ associated: false, v1Models: true });
-    expect(on.shadow.beginRest('v1-models', modelsRequest('/api/v1/models'))).toBeDefined();
-    expect(on.shadow.begin(request())).toBeUndefined();
-  });
-
-  it('the list is not sampled without its compare URL', () => {
-    const h = harness({ config: { v1ModelsUrl: undefined } });
-    expect(h.shadow.beginRest('v1-models', modelsRequest('/api/v1/models'))).toBeUndefined();
-  });
-
-  it.each([
-    ['a ?token=', modelsRequest('/api/v1/models?token=KEY-2', { query: { token: 'KEY-2' } })],
-    [
-      'an Authorization header, with a description offered',
-      modelsRequest('/api/v1/models', {
-        headers: { host: 'civitai.com', authorization: 'Bearer KEY-2' },
-      }),
-    ],
-  ] as const)(
-    'v1-models never mirrors an API credential (%s): counted skipped_credential',
-    async (_name, req) => {
-      // A corpus-only rate does not send a list request that carries one (the corpus-only samples
-      // are image.getInfinite's alone now), and no REST route describes a credential any more.
-      const h = harness({ config: { corpusOnlyRate: 1 } });
-      expect(serveModels(h, 'v1-models', req)).toBe(undefined);
-      await h.flush();
-      expect(h.fetchMock).not.toHaveBeenCalled();
-      expect(h.outcomes).toEqual(['skipped_credential']);
-      expect(h.endpoints).toEqual(['v1-models']);
-    }
-  );
-
-  it('the list has its own per-second bucket', async () => {
-    const h = harness({ config: { maxPerSecond: 1 }, now: () => 0 });
-    serveModels(h, 'v1-models', modelsRequest('/api/v1/models'));
-    await h.flush();
-    serveModels(h, 'v1-models', modelsRequest('/api/v1/models'));
-    await h.flush();
-    expect(h.outcomes).toEqual(['sent', 'dropped_rate_limit']);
-    // The default route's bucket is untouched.
-    serve(h);
-    await h.flush();
-    expect(h.outcomes).toEqual(['sent', 'dropped_rate_limit', 'sent']);
-    expect(h.endpoints).toEqual(['v1-models', 'v1-models', 'model-associated']);
-  });
-
-  it('a model sample ignores the tRPC capture, and a default-route sample the REST capture', async () => {
+  it('a model-list request reaching the tRPC entry is not sampled; the default route is (control)', async () => {
     const h = harness();
-    const g = h.shadow.begin(request())!;
-    const m = h.shadow.beginRest('v1-models', modelsRequest('/api/v1/models'))!;
-    h.shadow.run(m, () => h.shadow.capture({ a: 1 }, superjson.serialize({ a: 1 }), false));
-    expect(m.captured).toBeUndefined();
-    h.shadow.captureRest(g, { items: [] });
-    expect(g.captured).toBeUndefined();
+    const list = {
+      method: 'GET',
+      url: '/api/v1/models?limit=1',
+      headers: { host: 'civitai.com', cookie: '__Secure-civ-token=t' },
+      query: { limit: '1' },
+    };
+    expect(h.shadow.begin(list)).toBeUndefined();
+    expect(h.shadow.begin(request())?.endpoint).toBe('model-associated');
+  });
+
+  it('has no model or images metric label', () => {
+    expect([...FEED_GO_SHADOW_ENDPOINTS]).not.toContain('v1-models');
+    expect([...FEED_GO_SHADOW_ENDPOINTS]).not.toContain('v1-models-id');
+    expect([...FEED_GO_SHADOW_ENDPOINTS]).not.toContain('v1-images');
+    expect([...FEED_GO_SHADOW_ENDPOINTS]).toContain('infinite');
   });
 });
 
@@ -1267,16 +889,6 @@ describe('createFeedGoShadow — image.getInfinite', () => {
     expect(h.outcomes).toEqual(['skipped_status']);
     expect(h.endpoints).toEqual(['infinite']);
     expect(h.shadow.inFlight()).toBe(0);
-  });
-
-  it('ignores the REST capture (a tRPC sample is captured by the transformer)', async () => {
-    const h = harness({ infinite: true });
-    const sample = h.shadow.begin(infiniteRequest())!;
-    h.shadow.captureRest(sample, { items: [] });
-    h.shadow.finish(sample, 200);
-    await h.flush();
-    expect(h.outcomes).toEqual(['skipped_no_capture']);
-    expect(h.fetchMock).not.toHaveBeenCalled();
   });
 
   // feed-go DESIGN.md §19.6 T4: a credentialed image.getInfinite request is sent corpus-only in place
@@ -1474,10 +1086,10 @@ describe('createFeedGoShadow — model.getAll', () => {
   });
 });
 
-describe('createFeedGoShadow — REST response headers', () => {
-  // What a REST route's response holds after res.json: the wrapper's and handler's headers, Next's
-  // ETag and Content-Type, the router's config headers, the proxy's X-Handled-By.
-  const restResponse = () => ({
+describe('createFeedGoShadow — response headers against feed-go', () => {
+  // What a response holds after the handler: the wrapper's and handler's headers, Next's ETag and
+  // Content-Type, the router's config headers, the proxy's X-Handled-By.
+  const fullResponse = () => ({
     getHeaders: () => ({
       'x-frame-options': 'DENY',
       'x-handled-by': 'pod-a',
@@ -1492,10 +1104,11 @@ describe('createFeedGoShadow — REST response headers', () => {
     }),
   });
 
-  it('both lists are the ones feed-go compares (shadow.ComparedHeaders / RESTComparedHeaders)', () => {
+  it('the list is the one feed-go compares (shadow.ComparedHeaders)', () => {
     // Read from the Go source, so a header added on either side without the other fails here: one
     // Node forwards that Go never compares is dead weight, one Go compares that Node never sends
-    // reads as missing-in-node on every sample.
+    // reads as missing-in-node on every sample. (feed-go's RESTComparedHeaders, the REST samples'
+    // longer list, has no Node sender since the last REST sample went with the model list.)
     const src = readFileSync(
       join(process.cwd(), 'apps/feed-go/internal/shadow/response.go'),
       'utf8'
@@ -1503,45 +1116,16 @@ describe('createFeedGoShadow — REST response headers', () => {
     const names = (text: string | undefined) =>
       [...(text ?? '').matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     const base = names(/var ComparedHeaders = \[\]string\{([^}]*)\}/.exec(src)?.[1]);
-    const extras = names(
-      /var RESTComparedHeaders = append\(slices\.Clone\(ComparedHeaders\),([^)]*)\)/.exec(src)?.[1]
-    );
     expect(base.length).toBeGreaterThan(0);
-    expect(extras.length).toBeGreaterThan(0);
     expect([...FEED_GO_COMPARED_RESPONSE_HEADERS]).toEqual(base);
-    expect([...FEED_GO_COMPARED_REST_RESPONSE_HEADERS]).toEqual([...base, ...extras]);
   });
-
-  it.each([['v1-models', '/api/v1/models?limit=1', V1_MODELS_URL]] as const)(
-    '%s posts the REST header list, marked rest, and nothing transport or per-pod',
-    async (endpoint, url, compareUrl) => {
-      const h = harness();
-      const sample = h.shadow.beginRest(endpoint, modelsRequest(url))!;
-      h.shadow.captureRest(sample, { items: [{ id: 42 }], metadata: {} });
-      h.shadow.finish(sample, 200, restResponse());
-      await h.flush();
-      const [posted, init] = h.fetchMock.mock.calls[0];
-      expect(posted).toBe(compareUrl);
-      const body = JSON.parse(init.body as string);
-      expect(body.responseHeaderSet).toBe('rest');
-      expect(body.responseHeaders).toEqual({
-        'x-frame-options': 'DENY',
-        vary: 'Authorization',
-        'access-control-allow-origin': '*',
-        'access-control-allow-headers': 'Authorization, Content-Type, *',
-        'access-control-allow-methods': 'GET',
-        'cache-control': 'public, s-maxage=300, stale-while-revalidate=150',
-        etag: '"abc123"',
-      });
-    }
-  );
 
   it('a tRPC sample keeps the base list and no set marker', async () => {
     const h = harness();
     const sample = h.shadow.begin(request())!;
     const data = { items: [] };
     h.shadow.run(sample, () => h.shadow.capture(data, superjson.serialize(data), false));
-    h.shadow.finish(sample, 200, restResponse());
+    h.shadow.finish(sample, 200, fullResponse());
     await h.flush();
     const body = JSON.parse(h.fetchMock.mock.calls[0][1].body as string);
     expect(body).not.toHaveProperty('responseHeaderSet');
@@ -1551,130 +1135,21 @@ describe('createFeedGoShadow — REST response headers', () => {
     });
   });
 
-  /**
-   * A response that has not sent its headers when the route's `finally` calls `finish` (the endpoint
-   * wrappers' withAxiom runs Next's res.json later), emitting `finish` / `close` when told to.
-   */
-  function pendingResponse() {
-    const emitter = new EventEmitter();
-    const headers: Record<string, string> = { 'cache-control': 'private, no-store' };
-    const res = {
-      statusCode: 200,
-      headersSent: false,
-      getHeaders: () => ({ ...headers }),
-      once: (event: 'finish' | 'close', listener: () => void) => emitter.once(event, listener),
-    };
-    return { res, headers, emit: (event: 'finish' | 'close') => emitter.emit(event) };
-  }
-
-  it('a REST response not yet sent is read on finish: the ETag set after the handler is in the sample', async () => {
-    const h = harness();
-    const sample = h.shadow.beginRest('v1-models', modelsRequest('/api/v1/models?limit=1'))!;
-    h.shadow.captureRest(sample, { items: [{ id: 42 }], metadata: {} });
-    const p = pendingResponse();
-    h.shadow.finish(sample, 200, p.res);
-    // Nothing is read or queued before the response goes out, but the slot is already held.
-    expect(h.queued).toHaveLength(0);
-    expect(h.shadow.inFlight()).toBe(1);
-    // What Next's res.json sets when it finally runs.
-    p.headers.etag = '"later-etag"';
-    p.res.headersSent = true;
-    p.emit('finish');
-    p.emit('close');
-    await h.flush();
-    expect(h.fetchMock).toHaveBeenCalledTimes(1);
-    const body = JSON.parse(h.fetchMock.mock.calls[0][1].body as string);
-    expect(body.responseHeaders).toEqual({
-      'cache-control': 'private, no-store',
-      etag: '"later-etag"',
-    });
-    expect(h.outcomes).toEqual(['sent']);
-    expect(h.shadow.inFlight()).toBe(0);
-  });
-
-  it('a REST response that finishes with a 304 (Next answering If-None-Match) is skipped_status', async () => {
-    const h = harness();
-    const sample = h.shadow.beginRest('v1-models', modelsRequest('/api/v1/models?limit=1'))!;
-    h.shadow.captureRest(sample, { items: [], metadata: {} });
-    const p = pendingResponse();
-    h.shadow.finish(sample, 200, p.res);
-    p.res.statusCode = 304;
-    p.emit('finish');
-    await h.flush();
-    expect(h.outcomes).toEqual(['skipped_status']);
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.shadow.inFlight()).toBe(0);
-  });
-
-  it('a REST response that closes without finishing (a client abort) is skipped_status and frees the slot', async () => {
-    const h = harness();
-    const sample = h.shadow.beginRest('v1-models', modelsRequest('/api/v1/models?limit=1'))!;
-    h.shadow.captureRest(sample, { items: [{ id: 42 }], metadata: {} });
-    const p = pendingResponse();
-    h.shadow.finish(sample, 200, p.res);
-    expect(h.shadow.inFlight()).toBe(1);
-    p.emit('close');
-    p.emit('finish');
-    await h.flush();
-    expect(h.outcomes).toEqual(['skipped_status']);
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.shadow.inFlight()).toBe(0);
-  });
-
-  it('a REST response already closed when the handler returns (a client abort mid-handler) is skipped_status and holds no slot', async () => {
-    // A destroyed response emits neither `finish` nor `close` again, so waiting on them would hold
-    // the in-flight slot for good.
-    const h = harness();
-    const sample = h.shadow.beginRest('v1-models', modelsRequest('/api/v1/models?limit=1'))!;
-    h.shadow.captureRest(sample, { items: [{ id: 42 }], metadata: {} });
-    const p = pendingResponse();
-    h.shadow.finish(sample, 200, { ...p.res, destroyed: true });
-    await h.flush();
-    expect(h.outcomes).toEqual(['skipped_status']);
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.shadow.inFlight()).toBe(0);
-  });
-
-  // Invariant guard (green before the fix too): a later slot-take would let the second sample in.
-  it('a REST response waiting to be sent counts against the in-flight cap', async () => {
-    const h = harness({ config: { maxInFlight: 1 } });
-    const first = h.shadow.beginRest('v1-models', modelsRequest('/api/v1/models?limit=1'))!;
-    h.shadow.captureRest(first, { items: [{ id: 1 }], metadata: {} });
-    const p = pendingResponse();
-    h.shadow.finish(first, 200, p.res);
-    const second = h.shadow.beginRest('v1-models', modelsRequest('/api/v1/models?limit=2'))!;
-    h.shadow.captureRest(second, { items: [{ id: 2 }], metadata: {} });
-    h.shadow.finish(second, 200, pendingResponse().res);
-    expect(h.outcomes).toEqual(['dropped_overload']);
-    p.emit('finish');
-    await h.flush();
-    expect(h.outcomes).toEqual(['dropped_overload', 'sent']);
-    expect(h.fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  // Invariant guard (green before the fix too): the tRPC path is unchanged.
   it('a tRPC sample is read when finish is called, even on a response not yet sent', async () => {
     const h = harness();
     const sample = h.shadow.begin(request())!;
     const data = { items: [] };
     h.shadow.run(sample, () => h.shadow.capture(data, superjson.serialize(data), false));
-    const p = pendingResponse();
-    h.shadow.finish(sample, 200, p.res);
+    const res = {
+      statusCode: 200,
+      headersSent: false,
+      getHeaders: () => ({ 'cache-control': 'private, no-store' }),
+    };
+    h.shadow.finish(sample, 200, res);
     expect(h.queued).toHaveLength(1);
     await h.flush();
     const body = JSON.parse(h.fetchMock.mock.calls[0][1].body as string);
     expect(body.responseHeaders).toEqual({ 'cache-control': 'private, no-store' });
-  });
-
-  it('a REST sample without readable headers carries neither field', async () => {
-    const h = harness();
-    const sample = h.shadow.beginRest('v1-models', modelsRequest('/api/v1/models'))!;
-    h.shadow.captureRest(sample, { items: [], metadata: {} });
-    h.shadow.finish(sample, 200);
-    await h.flush();
-    const body = JSON.parse(h.fetchMock.mock.calls[0][1].body as string);
-    expect(body).not.toHaveProperty('responseHeaders');
-    expect(body).not.toHaveProperty('responseHeaderSet');
   });
 });
 
@@ -1688,21 +1163,7 @@ describe('createFeedGoShadow — POST /api/search/* is never sampled', () => {
     expect(
       readFeedGoShadowConfig({ FEED_GO_SHADOW_URL: 'http://feed-go.test:9090' })
     ).not.toHaveProperty('siteSearchUrl');
-    expect([...FEED_GO_SHADOW_ENDPOINTS]).toEqual(['infinite', 'v1-models', 'model-associated']);
-  });
-
-  it('a search request reaching the REST entry is not sampled; a v1-models request is (control)', async () => {
-    const h = harness();
-    const search = {
-      method: 'POST',
-      url: '/api/search/indexes/models_v9/search',
-      headers: { host: 'civitai.com', cookie: '__Secure-civ-token=t' },
-      query: { path: ['indexes', 'models_v9', 'search'] },
-    };
-    expect(h.shadow.beginRest('site-search' as never, search)).toBeUndefined();
-    expect(h.shadow.beginRest('v1-models', restRequest())?.endpoint).toBe('v1-models');
-    await h.flush();
-    expect(h.outcomes).toEqual([]);
+    expect([...FEED_GO_SHADOW_ENDPOINTS]).toEqual(['infinite', 'model-associated']);
   });
 });
 

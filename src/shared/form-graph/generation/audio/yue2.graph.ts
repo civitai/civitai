@@ -1,6 +1,6 @@
 import { branch, defineGraph } from 'form-graph';
 import { yue2Duration, yue2ModeOptions, yue2Steps } from '~/shared/constants/yue2.constants';
-import { SEED, boolDef, enumDef, sliderDef, textDef } from '../defs';
+import { INT32_SEED, boolDef, enumDef, sliderDef, textDef } from '../defs';
 import { checkpointDef } from '../checkpoint';
 import { familyScope, type FamilyExt } from '../shared';
 import {
@@ -35,7 +35,7 @@ const custom = defineGraph<YuE2Ext>()
 export const yue2 = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: [{ label: 'v2', value: yue2VersionIds.v2 }] },
@@ -43,7 +43,7 @@ export const yue2 = defineGraph<FamilyExt>({ scope: familyScope })
     })
   )
   .field('duration', sliderDef(yue2Duration))
-  .field('seed', SEED)
+  .field('seed', INT32_SEED)
   .field('instrumental', {
     ...boolDef(false),
     meta: {

@@ -65,6 +65,7 @@ async function me(session: Awaited<ReturnType<typeof getSessionFromBearerToken>>
       tokenScope: session?.tokenScope,
       buzzLimit: session?.buzzLimit ?? null,
       subject: session?.subject,
+      apiKeyType: session?.apiKeyType,
     },
   } as unknown as NextApiRequest;
   const res = {
@@ -180,5 +181,22 @@ describe('/api/v1/me spend limit', () => {
     } as never);
     expect(body?.buzzLimit).toEqual({ limit: 42 });
     expect(dbMock.dbWrite.apiKey.findUnique).not.toHaveBeenCalled();
+  });
+});
+
+describe('/api/v1/me tokenSource', () => {
+  it('tells the site generator’s System key apart from a personal key and an OAuth token', async () => {
+    rows.push({ ...rows[0], id: 72, key: 'hash-of-site', type: 'System', buzzLimit: null });
+    const site = await me(await getSessionFromBearerToken('site'));
+    expect(site.body?.tokenSource).toBe('generator');
+    const personal = await me(await getSessionFromBearerToken('personal'));
+    expect(personal.body?.tokenSource).toBe('apiKey');
+    const oauth = await me({
+      tokenScope: 1n,
+      buzzLimit: null,
+      subject: { type: 'oauth', id: 'client-1' },
+      apiKeyType: 'System',
+    } as never);
+    expect(oauth.body?.tokenSource).toBe('oauth');
   });
 });

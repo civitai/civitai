@@ -61,6 +61,22 @@ describe('priorReviewFromHistory', () => {
       requestedChanges,
     ]);
     expect(prior?.artworkSwaps).toBe(0);
+    expect(prior?.reviewedArtworkUrl).toBeUndefined();
+  });
+
+  // The Reviewed → Now thumbnails must show what the moderator judged, not an intermediate swap.
+  it('names the artwork the verdict judged, from the first swap after it', () => {
+    const swap = (at: string, from: string, to: string): CosmeticShopItemHistoryEntry => ({
+      ...artworkSwap(at),
+      changes: [{ field: 'artwork', from, to }],
+    });
+    const prior = priorReviewFromHistory([
+      submitted,
+      requestedChanges,
+      swap('2026-08-03T00:00:00.000Z', 'judged.png', 'second.png'),
+      swap('2026-08-04T00:00:00.000Z', 'second.png', 'third.png'),
+    ]);
+    expect(prior?.reviewedArtworkUrl).toBe('judged.png');
   });
 
   it('lists the other fields moved since, deduped and newest first', () => {

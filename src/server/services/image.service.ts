@@ -1,4 +1,5 @@
 import { modelFaceReader } from '~/server/utils/browsing-level';
+import { collectionItemAddedByIdForViewer } from '~/server/utils/collection-item-adder';
 import { generationDataGateActive } from '~/shared/utils/generation-data-access';
 import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
 import {
@@ -15,7 +16,6 @@ import {
   loosensImageLevelSql,
 } from '~/server/services/moderator-withheld.service';
 import { reviewOfImageSql } from '~/server/services/creator-service-review-image-sql';
-import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
 import { modelNotWithheldSql } from '~/server/utils/model-withheld';
 import { ilikeContains } from '~/server/utils/ilike';
 import {
@@ -51,9 +51,11 @@ import { chunk, countBy, isEqual, uniq, uniqBy } from 'lodash-es';
 import {
   MINOR_CLEARED_ACTIVITY,
   MINOR_KEPT_ACTIVITY,
+  MINOR_PLAIN_ACCEPT_CLEARS_AT,
   MINOR_QUEUE_REVIEW_DETAILS,
   MINOR_REVIEW_QUEUE,
   ownerSelfFlagUnruledSql,
+  unansweredMinorReviewRequestSql,
 } from '@civitai/shared/minor-review-activity';
 import {
   filterViewableModelVersions,
@@ -103,7 +105,9 @@ import {
   hasBlockMarkerSql,
   imageNotRestrictedSql,
   imageRestrictedSql,
+  imageHasMetaSql,
   imageReviewedSql,
+  ownerTabImageSql,
   isMinorMatureImage,
   keepPermanentScanFailureSql,
   notHeldForReviewSql,
@@ -128,7 +132,12 @@ import {
   unblockedMetadataSql,
   scanKeepsRowSql,
   blockedMediaListConditions,
+  RESCAN_OF_SCANNED_KEY,
+  RESTORED_SCAN_DROPPED_KEYS,
+  rescanOfScannedSql,
   ownerCsamMarkedColumnSql,
+  type ScanFailureKind,
+  type ScanFailureReason,
 } from '~/server/common/image-visibility';
 import {
   BLOCKED_IMAGE_DELETE_QUEUE,
@@ -272,6 +281,7 @@ import type {
   ImageReferenceInput,
   ImageSchema,
   IngestImageInput,
+  QueuedImageInput,
   RemoveImageResourceSchema,
   ReportCsamImagesInput,
   SetVideoThumbnailInput,
@@ -328,6 +338,7 @@ import {
 import type { ImageModActivity } from '~/server/services/moderator.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { createNotification } from '~/server/services/notification.service';
+import { notifyMinorReviewsAnswered } from '~/server/services/minor-review-notice';
 import { notifyImageAutoBlocked } from '~/server/services/image-rule-block-notice';
 import {
   queueComicsForPanelImages,
@@ -422,6 +433,8 @@ import {
 import {
   classifyImageScanFailure,
   ImageScanFailureClass,
+  rescanInFlightSql,
+  rescanRetriesSpentSql,
 } from '~/server/services/image-scan-failure';
 import { withRetries } from '~/utils/errorHandling';
 import { purgeObjectVersions } from '@civitai/storage/s3-purge-versions';
@@ -458,7 +471,6 @@ import {
   keptHidePrior,
   keptHideStands,
   notModeratorAsk,
-  releaseModeratorPendingDeletes,
 } from '@civitai/db-queries/pending-deletes';
 import { childSafetyImageFinding } from '@civitai/db-queries/child-safety-case';
 import { openReportStatusesSql } from '~/server/services/held-review.service';
@@ -468,6 +480,10 @@ import { readWithoutJit, servableImageContent } from '@civitai/db/knights';
 import { KNIGHTS_NSFW_LEVEL_QUESTION, NO_CONSENSUS_RERATE_REASON } from '@civitai/shared/new-order';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { kyselyOver } from '~/server/db/prisma-kysely';
+import {
+  dropBlockedImageDeleteQueue as dropBlockedImageDeleteQueueOn,
+  restartBlockedImageDeleteClock as restartBlockedImageDeleteClockOn,
+} from '@civitai/db-queries/blocked-image-queue';
 import { fromPrismaSql, isPgInt4 } from '~/server/db/prisma-sql-kysely';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import { revertRestrictedReviewLifts } from '~/server/services/knights/restricted-review';
@@ -1655,6 +1671,9 @@ export async function handleUnblockImages({
               ruleReason: string | null;
               ownReviewId: number | null;
               minor: boolean;
+              wasMinor: boolean;
+              answersRequest: boolean;
+              nsfwLevel: number;
             }[]
           >`
           WITH written AS (
@@ -1669,7 +1688,7 @@ export async function handleUnblockImages({
               needsReview === 'minor'
                 ? removeMinorFlag
                   ? Prisma.sql`"minor" = FALSE,`
-                  : Prisma.sql`"minor" = CASE WHEN "nsfwLevel" >= 4 THEN FALSE ELSE TRUE END,`
+                  : Prisma.sql`"minor" = CASE WHEN "nsfwLevel" >= ${MINOR_PLAIN_ACCEPT_CLEARS_AT} THEN FALSE ELSE TRUE END,`
                 : Prisma.sql``
             }
             "ingestion" = ${liftedIngestionSql}
@@ -1683,10 +1702,16 @@ export async function handleUnblockImages({
             }
           RETURNING id, ${liftKeptBlockedSql} AS "keptBlocked",
             ${liftAppliedRuleBlockSql} AS "ruleBlocked", "metadata"->>'ruleReason' AS "ruleReason",
-            minor,
+            minor, "nsfwLevel",
             -- A subquery in RETURNING reads the statement's snapshot: the value before this update,
             -- unless a write that committed while it waited on the row lock changed it.
-            (SELECT pre.minor FROM "Image" pre WHERE pre.id = "Image".id) AS "wasMinor"
+            (SELECT pre.minor FROM "Image" pre WHERE pre.id = "Image".id) AS "wasMinor",
+            -- Same snapshot: read before the ruling below is logged, which then answers the request.
+            ${
+              logsMinorRuling
+                ? Prisma.raw(unansweredMinorReviewRequestSql('"Image".id'))
+                : Prisma.sql`false`
+            } AS "answersRequest"
           )${
             logsMinorRuling
               ? Prisma.sql`, reviewed AS (
@@ -1744,6 +1769,24 @@ export async function handleUnblockImages({
       try {
         const postIds = uniq(lifted.map(({ postId }) => postId).filter(isDefined));
         await Promise.all([
+          // Never rejects, and sits in this batch so a sibling follow-up's failure cannot skip it: a
+          // retry no longer sees the request as open.
+          notifyMinorReviewsAnswered(
+            rows.flatMap((row) => {
+              const image = lifted.find(({ id }) => id === row.id);
+              const cleared = row.wasMinor && !row.minor;
+              return image && row.answersRequest && (cleared || row.minor)
+                ? [
+                    {
+                      imageId: row.id,
+                      ownerId: image.userId,
+                      kept: !cleared,
+                      nsfwLevel: row.nsfwLevel,
+                    },
+                  ]
+                : [];
+            })
+          ),
           // Drops its blocks' deferred effects unfired.
           liftedIds.length &&
             dbWrite.$executeRaw`DELETE FROM "ImageDeferredBlockEffect" WHERE "imageId" = ANY(${liftedIds}::int[])`,
@@ -2337,7 +2380,7 @@ export async function rerateLiftedSongs(ids: number[]) {
  */
 export async function rescanUnratedImages(ids: number[], ownReviewIds: number[] = []) {
   if (!ids.length) return;
-  const outOfRetries = Prisma.sql`COALESCE((i."scanJobs"->>'retryCount')::int, 0) >= ${IMAGE_RESCAN_RETRY_LIMIT}`;
+  const outOfRetries = rescanRetriesSpentSql('i');
   const rows = await dbWrite.$queryRaw<{ id: number; ingestion: ImageIngestionStatus }[]>`
     UPDATE "Image" i
     SET ingestion = CASE WHEN ${outOfRetries}
@@ -2372,41 +2415,11 @@ export async function rescanUnratedImages(ids: number[], ownReviewIds: number[] 
   `;
 }
 
-/**
- * Clears a pending blocked-image purge. `create_job_queue_record` is ON CONFLICT DO NOTHING and
- * `remove-blocked-images` counts its retention window from the queue row's `createdAt`, so a row
- * left behind by an unblock makes a later re-block inherit the *original* block's clock — the
- * image can then be deleted with no retention at all. Call this from anything that takes an image
- * out of `Blocked` or clears its `blockedFor`. A lift also releases the moderator's pending delete
- * its child-safety case kept.
- */
-export async function dropBlockedImageDeleteQueue(ids: number[]) {
-  if (!ids.length) return;
-  // ANY over an array rather than IN over a join: callers pass unbounded id lists, and one
-  // bind parameter can't hit Postgres' 65535 parameter ceiling.
-  await dbWrite.$executeRaw`
-    DELETE FROM "JobQueue"
-    WHERE type = ${JobQueueType.BlockedImageDelete}::"JobQueueType"
-      AND "entityType" = ${EntityType.Image}::"EntityType"
-      AND "entityId" = ANY(${ids})
-  `;
-  await releaseModeratorPendingDeletes(kyselyOver(dbWrite), ids);
-}
+export const dropBlockedImageDeleteQueue = (ids: number[]) =>
+  dropBlockedImageDeleteQueueOn(kyselyOver(dbWrite), ids);
 
-/**
- * Re-queues images that stay blocked with the clock starting now, as a fresh block would: a lift kept
- * blocked while the owner is deleted must not inherit the original block's time. One statement, so a
- * failure cannot leave the image with no queue row. Twin: apps/moderator/src/lib/server/blocked-image-queue.ts.
- */
-export async function restartBlockedImageDeleteClock(ids: number[]) {
-  if (!ids.length) return;
-  await dbWrite.$executeRaw`
-    INSERT INTO "JobQueue" ("entityId", "entityType", type)
-    SELECT id, ${BLOCKED_IMAGE_DELETE_QUEUE.entityType}::"EntityType", ${BLOCKED_IMAGE_DELETE_QUEUE.type}::"JobQueueType"
-    FROM unnest(${ids}::int[]) AS id
-    ON CONFLICT ("entityType", "entityId", type) DO UPDATE SET "createdAt" = now()
-  `;
-}
+export const restartBlockedImageDeleteClock = (ids: number[]) =>
+  restartBlockedImageDeleteClockOn(kyselyOver(dbWrite), ids);
 
 export const updateImageReportStatusByReason = ({
   id,
@@ -2584,14 +2597,16 @@ function extractSubmitErrorMessage(error: unknown): string | null {
 const PERMANENT_SUBMIT_STATUSES = [400, 415, 422];
 
 /**
- * 1 when a submit is going out for an Error row with no recorded `error`: its last scan went out
- * and never called back, which counts as a failed attempt, or the retry ceiling never applies.
- * Evaluated against the row as it was before the UPDATE that embeds it. A failed non-429 submit
- * adds it on top of its own attempt: two attempts lost, so 2.
+ * 1 when a submit is going out for a row whose last scan went out and never called back: an Error
+ * row with no recorded `error`, or a Rescan still in flight. That counts as a failed attempt, or
+ * the retry ceiling never applies. Evaluated against the row as it was before the UPDATE that
+ * embeds it. A failed non-429 submit adds it on top of its own attempt: two attempts lost, so 2.
  */
 const lostScanAttemptSql = () => Prisma.sql`(CASE
   WHEN "ingestion" = 'Error'::"ImageIngestionStatus" AND NOT COALESCE("scanJobs" ? 'error', FALSE)
-  THEN 1 ELSE 0
+  THEN 1
+  WHEN ${rescanInFlightSql('Image')} THEN 1
+  ELSE 0
 END)`;
 
 async function markImageScanSubmitFailure({
@@ -2628,16 +2643,17 @@ async function markImageScanSubmitFailure({
     at: new Date().toISOString(),
   });
 
-  await dbClient.$executeRaw`
+  const updated = await dbClient.$executeRaw`
     UPDATE "Image"
     SET
       -- Transient keeps its status; Error would demote a fresh upload to the hourly lane.
       "ingestion" = CASE
-        WHEN ${isPermanent}::boolean THEN ${ImageIngestionStatus.Error}::"ImageIngestionStatus"
-        ELSE "ingestion"
+        WHEN NOT ${isPermanent}::boolean THEN "ingestion"
+        WHEN ${rescanOfScannedSql()} THEN ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus"
+        ELSE ${ImageIngestionStatus.Error}::"ImageIngestionStatus"
       END,
       "scanRequestedAt" = ${scanRequestedAt},
-      "scanJobs" = jsonb_set(
+      "scanJobs" = (jsonb_set(
         jsonb_set(
           COALESCE("scanJobs", '{}'),
           '{retryCount}',
@@ -2657,11 +2673,21 @@ async function markImageScanSubmitFailure({
             to_jsonb(${new Date().toISOString()}::text)
           )
         ) ELSE '{}'::jsonb END
-      ) || ${keepPermanentScanFailureSql()}
+      ) || ${keepPermanentScanFailureSql()}) - 'rescanSent'
+        - CASE WHEN NOT ${isPermanent}::boolean THEN ARRAY[]::text[]
+          WHEN ${rescanOfScannedSql()} THEN ${RESTORED_SCAN_DROPPED_KEYS}::text[]
+          ELSE ARRAY[${RESCAN_OF_SCANNED_KEY}::text] END
     WHERE id = ${imageId}
       -- Submit retries can outlive the callback, so a late failure must not clobber a verdict.
       AND "ingestion" = ANY(ARRAY['Pending','Rescan','Error']::"ImageIngestionStatus"[])
   `;
+  // A permanent failure can put a rescan back to Scanned, which the index may have dropped while it
+  // waited; an update for a row left at Error only re-reads it.
+  if (isPermanent && updated)
+    await queueImageSearchIndexUpdate({
+      ids: [imageId],
+      action: SearchIndexUpdateQueueAction.Update,
+    });
 
   return failureClass;
 }
@@ -2784,7 +2810,11 @@ export const ingestImage = async ({
               THEN to_jsonb(COALESCE(("scanJobs"->>'retryCount')::int, 0) + 1)
             ELSE "scanJobs"->'retryCount'
           END,
-          'lastFailure', COALESCE("scanJobs"->'error', "scanJobs"->'lastFailure')
+          'lastFailure', COALESCE("scanJobs"->'error', "scanJobs"->'lastFailure'),
+          -- The cron holds a Rescan while this scan runs; any other row drops the mark here.
+          'rescanSent', CASE WHEN "ingestion" = 'Rescan'::"ImageIngestionStatus" THEN TRUE END,
+          ${RESCAN_OF_SCANNED_KEY}::text, CASE WHEN "ingestion" = 'Rescan'::"ImageIngestionStatus"
+            AND COALESCE(("scanJobs"->>${RESCAN_OF_SCANNED_KEY}::text)::boolean, FALSE) THEN TRUE END
         )) || ${keepPermanentScanFailureSql()}
       WHERE id = ${id}
     `;
@@ -2798,7 +2828,7 @@ export function enqueueImageIngestion({
   userId,
   lowPriority,
 }: {
-  images: IngestImageInput[];
+  images: QueuedImageInput[];
   name: string;
   userId?: number;
   lowPriority?: boolean;
@@ -2961,6 +2991,9 @@ type GetAllImagesInput = GetInfiniteImagesOutput & {
 export type ImagesInfiniteModel = AsyncReturnType<typeof getAllImages>['items'][0] & {
   /** Only in the Hat Turf feed of the viewer's own hats: when their hat on it was placed. */
   turfPlacedAt?: Date;
+  /** Only on `image.getOwnScanFailures` items. */
+  scanFailure?: ScanFailureKind;
+  scanReason?: ScanFailureReason;
 };
 
 // Per-call ceiling for the image-feed raw query. The `civitai` postgres role
@@ -3158,6 +3191,11 @@ const getAllImagesUncaptured = async (
      * ownership or MANAGE permission in the query.
      */
     reviewCollectionId?: number;
+    /**
+     * The owner's own media tab (`isOwnMediaTabRead`): their held, `acceptableMinor`, unrated and
+     * still-scanning images show. Server-set only, and lifts nothing without the owner's view.
+     */
+    ownerSeesHeld?: boolean;
   }
 ) => {
   // Fail loud rather than serve unfiltered. This path has no way to express a
@@ -3416,11 +3454,7 @@ const getAllImagesUncaptured = async (
   if (songsHidden) AND.push(songsHidden);
 
   // [x]
-  if (include.includes('meta')) {
-    AND.push(
-      Prisma.sql`NOT (i.meta IS NULL OR jsonb_typeof(i.meta) = 'null' OR i."hideMeta" = TRUE)`
-    );
-  }
+  if (include.includes('meta')) AND.push(imageHasMetaSql());
 
   // [x]
   if (fromPlatform) {
@@ -3888,6 +3922,9 @@ const getAllImagesUncaptured = async (
     } else if (ownerId) {
       AND.push(pendingViewerImageSql({ userId: ownerId, browsingLevel, reviewCollectionId }));
     }
+  } else if (input.ownerSeesHeld && ownerId && !collectionId && !requiringMeta) {
+    isPersonalized = true; // the owner's own held images
+    AND.push(ownerTabImageSql(ownerId, browsingLevel));
   } else {
     AND.push(Prisma.sql`i."needsReview" IS NULL`);
     if (!collectionId) AND.push(Prisma.sql`i."acceptableMinor" = FALSE`);
@@ -4031,6 +4068,7 @@ const getAllImagesUncaptured = async (
           tagCount: tags?.length,
           baseModelCount: baseModels?.length,
         },
+        payload: { ownerSeesHeld: input.ownerSeesHeld },
       });
       noteEmptyIdsPage(input, 'statement-timeout', { dbTarget });
       if (input.throwOnStatementTimeout || personalizedPage) throw e;
@@ -4180,8 +4218,8 @@ const getAllImagesUncaptured = async (
         // Model" chip on the feed-modal path. See the model3dId override below.
         model3dId?: number | null;
         collectionItemStatus?: CollectionItemStatus | null;
-        // Who put the item in the collection — the removal rule accepts them, so the card needs
-        // it to offer the action. Only present on a collection-filtered feed.
+        // Who put the item in the collection: for the owner and managers always, for anyone else
+        // only on their own items (Remove). Only present on a collection-filtered feed.
         collectionItemAddedById?: number | null;
       }
     > = filtered.map(({ userId: creatorId, cursorId, unpublishedAt, collectionItemNote, ...i }) => {
@@ -4193,6 +4231,16 @@ const getAllImagesUncaptured = async (
       return {
         // A pending feed lists the owner's held images; they learn only that one is held.
         ...imageForViewer(i, isModerator),
+        // The raw rows are cached across viewers, so the adder is gated here, per viewer.
+        ...(collectionId
+          ? {
+              collectionItemAddedById: collectionItemAddedByIdForViewer({
+                addedById: i.collectionItemAddedById,
+                permissions: prefetchedCollectionPermissions,
+                viewerId: userId,
+              }),
+            }
+          : {}),
         // Override the RAW `p."model3dId"` (spread in from `i` above) with the
         // visibility-gated value: keep the id only when the viewer may see the
         // linked Model3D, else null. Drives the feed-modal chip from a prop —
@@ -4802,8 +4850,8 @@ const shapeCachedMetricHash = (
     commentCount: count(hash.commentCount),
     Collection: count(hash.Collection),
     tippedAmount: count(hash.tippedAmount),
-    // Absent (not 0) when the hash was cached before `Play` was read; a `notFound` hash is a known 0.
-    Play: hash.Play === undefined && hash.notFound === undefined ? undefined : count(hash.Play),
+    // The populate writes only metrics above zero, so a hash without `Play` is 0 plays.
+    Play: count(hash.Play),
   });
 };
 
@@ -5754,7 +5802,7 @@ export function imagesForModelVersionStatement({
   if (excludePoi) imageWhere.push(Prisma.sql`i.poi IS NOT TRUE`);
   if (excludeMinor) imageWhere.push(Prisma.sql`i.minor IS NOT TRUE`);
   // With no user (the shared imagesForModelVersionsCache), this drops every blocked image.
-  imageWhere.push(...imageBlockedForConditions({ userId, isModerator }));
+  imageWhere.push(...blockedMediaListConditions({ userId, isModerator }));
 
   if (browsingLevel) browsingLevel = onlySelectableLevels(browsingLevel);
   if (pending && (isModerator || userId) && browsingLevel) {
@@ -6431,9 +6479,8 @@ export const getImagesByEntity = async ({
     seesReportListed,
     ownerSeesReportListed: ownerSeesHeld,
   });
-  AND.push(
-    notHeldForReviewSql(ownerSeesHeld ? userId : undefined, { moderatorHoldsVisible: asModerator })
-  );
+  // `entityImageVisibilityConditions` already applies the moderator's hold rule.
+  if (!asModerator) AND.push(notHeldForReviewSql(ownerSeesHeld ? userId : undefined));
 
   const images = await dbRead.$queryRaw<GetImageConnectionRaw[]>`
     WITH targets AS (
@@ -7793,6 +7840,7 @@ async function afterImageNsfwLevelSet({
   status,
   activity,
   skipActivity = false,
+  moderatorRated = false,
 }: {
   id: number;
   postId: number | null;
@@ -7801,6 +7849,8 @@ async function afterImageNsfwLevelSet({
   activity: ImageModActivity['activity'];
   /** The write logged its own activity row in the same statement (`writeKnightsLevel`). */
   skipActivity?: boolean;
+  /** A moderator's own rating, not a Knights vote: a song follows its cover down as well as up. */
+  moderatorRated?: boolean;
 }) {
   // Ahead of the cache work: a caller that sees the level landed does not retry when that throws.
   if (status) {
@@ -7819,7 +7869,7 @@ async function afterImageNsfwLevelSet({
   await queueDocumentsForImageMinorChanges({ levelImageIds: [id] });
   await updateModel3DNsfwLevelForThumbnailImage({ imageId: id, postId });
   // A song's own cover is a postless image, and its level counts toward the song's.
-  if (postId == null) await rerateSongOfRatedCover(id);
+  if (postId == null) await rerateSongOfRatedCover(id, { lower: moderatorRated });
   if (!skipActivity)
     await trackModActivity(userId, { entityType: 'image', entityId: id, activity });
 }
@@ -8161,6 +8211,8 @@ export async function updateImageNsfwLevel({
       status,
       activity: activity ?? 'setNsfwLevel',
       skipActivity: kono,
+      // A Blocked cover drops out of the song's inputs; the song keeps its level for that.
+      moderatorRated: !kono && nsfwLevel !== NsfwLevel.Blocked,
     });
     if (restrictionFlipped) await queueDocumentsForBlockedImages([id]);
     // Knights consensus locks through this branch too, but it is a vote, not a moderator's
@@ -8645,7 +8697,7 @@ async function authorizeImagesAction({
  */
 export async function requeueUnverifiedImages(ids: number[]) {
   if (!ids.length) return [];
-  return dbWrite.$queryRaw<IngestImageInput[]>`
+  return dbWrite.$queryRaw<QueuedImageInput[]>`
     UPDATE "Image" i SET ingestion = 'Pending'::"ImageIngestionStatus", "blockedFor" = NULL
     WHERE i.id IN (${Prisma.join(ids)})
       AND i."blockedFor" = ${BlockedReason.AiNotVerified}

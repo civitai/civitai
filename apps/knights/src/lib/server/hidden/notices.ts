@@ -31,6 +31,14 @@ export const closeNotice = (reference: string | null): Notice => ({
   }; you were one step off. No reward, no penalty.`,
 });
 
+/** `severeDistance` or more levels above the Order's answer on a check the players settled: neither failed nor rewarded. */
+export const highNotice = (reference: string | null, given: string): Notice => ({
+  title: '↑ Above the Order',
+  message: `The Order judged this image ${
+    reference ?? 'otherwise'
+  }; you judged ${given}. No reward, no penalty.`,
+});
+
 /**
  * Stored as the smite's reason. Smites issued before 2026-11-17 carry the earlier reason text (see the hidden checks doc);
  * anything that matches these smites by reason must match both.

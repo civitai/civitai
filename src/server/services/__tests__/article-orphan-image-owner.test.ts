@@ -613,11 +613,12 @@ describe('a save from the edit form with a body image listed on a report', () =>
 
   it('🔴 puts a listed edge-media back when the save names it only on a storage bucket', async () => {
     const media = `<edge-media url="${LISTED.url}" type="image"></edge-media>`;
+    const bucket = `<edge-media url="https://any.s3.wasabisys.com/a/${LISTED.url}/f" type="image"></edge-media>`;
+    // Stored already, as a save may not add a media url that is not a bare upload key.
     dbMock.dbWrite.article.findUnique.mockResolvedValue({
       ...storedArticle,
-      content: `${body}${media}`,
+      content: `${body}${media}${bucket}`,
     } as never);
-    const bucket = `<edge-media url="https://any.s3.wasabisys.com/a/${LISTED.url}/f" type="image"></edge-media>`;
     await upsert(`${stripped}${img(LISTED.url)}${bucket}`);
     expect(savedContent()).toContain(media);
   });
@@ -751,12 +752,22 @@ describe('a save that leaves out a stored site image', () => {
 
     it("🔴 is put back when the moderator's body names it only on a storage bucket", async () => {
       const bucket = edge(`https://any.s3.wasabisys.com/a/${UNLINKED}/f`);
+      // Stored already, as a save may not add a media url that is not a bare upload key.
+      dbMock.dbWrite.article.findUnique.mockResolvedValue({
+        ...storedArticle,
+        content: `<p>a</p>${img(LINKED.url)}${media}${bucket}`,
+      } as never);
       await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}${bucket}`);
       expect(savedContent()).toContain(media);
     });
 
     it("is not repeated when the moderator's body holds it at its CDN url (control)", async () => {
       const cdn = edge(`https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${UNLINKED}/w`);
+      // Stored already, as a save may not add a media url that is not a bare upload key.
+      dbMock.dbWrite.article.findUnique.mockResolvedValue({
+        ...storedArticle,
+        content: `<p>a</p>${img(LINKED.url)}${media}${cdn}`,
+      } as never);
       await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}${cdn}`);
       expect(savedContent()?.split(UNLINKED)).toHaveLength(2);
     });
@@ -774,6 +785,11 @@ describe('a save that leaves out a stored site image', () => {
 
   it("🔴 puts back a stored site image that the moderator's body names only as an edge-media", async () => {
     const asEdgeMedia = `<edge-media url="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${UNLINKED}/w" type="image"></edge-media>`;
+    // Stored already, as a save may not add a media url that is not a bare upload key.
+    dbMock.dbWrite.article.findUnique.mockResolvedValue({
+      ...storedArticle,
+      content: stored + asEdgeMedia,
+    } as never);
     await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}${asEdgeMedia}`);
     expect(savedContent()).toContain(img(UNLINKED));
   });

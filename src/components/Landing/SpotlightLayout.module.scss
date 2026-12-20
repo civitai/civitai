@@ -1,0 +1,64 @@
+.enter {
+  animation: spotlight-enter 450ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.enter[data-dir='prev'] {
+  animation-name: spotlight-enter-prev;
+}
+
+.shift {
+  animation: spotlight-shift 450ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.shift[data-dir='prev'] {
+  animation-name: spotlight-shift-prev;
+}
+
+.progress {
+  transform-origin: left;
+  animation-name: spotlight-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
+}
+
+@keyframes spotlight-enter {
+  from {
+    opacity: 0;
+    transform: translateX(32px);
+  }
+}
+
+@keyframes spotlight-enter-prev {
+  from {
+    opacity: 0;
+    transform: translateX(-32px);
+  }
+}
+
+@keyframes spotlight-shift {
+  from {
+    transform: translateX(var(--shift, 0px));
+  }
+}
+
+@keyframes spotlight-shift-prev {
+  from {
+    transform: translateX(calc(var(--shift, 0px) * -1));
+  }
+}
+
+@keyframes spotlight-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .enter,
+  .shift {
+    animation: none;
+  }
+}

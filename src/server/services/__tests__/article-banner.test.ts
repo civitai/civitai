@@ -332,6 +332,67 @@ describe('getArticleById banner visibility', () => {
   });
 });
 
+describe('getArticleById unpublish record', () => {
+  const MODERATOR = 77;
+  const readMetadata = async (
+    viewer: { userId?: number; isModerator?: boolean },
+    reason: string | undefined = 'made-up-reason'
+  ) => {
+    dbMock.dbRead.article.findFirst.mockResolvedValue({
+      id: ARTICLE_ID,
+      userId: OWNER,
+      nsfwLevel: NsfwLevel.PG,
+      content: '',
+      tags: [],
+      metadata: {
+        ...(reason && { unpublishedReason: reason }),
+        customMessage: 'note',
+        unpublishedBy: MODERATOR,
+      },
+      coverImage: null,
+      bannerImage: null,
+    } as never);
+    dbMock.dbRead.imageConnection.findMany.mockResolvedValue([] as never);
+    return (await getArticleById({ id: ARTICLE_ID, ...viewer })).metadata;
+  };
+
+  it('sends the author only what the banner renders', async () => {
+    expect(await readMetadata({ userId: OWNER })).toEqual({
+      unpublishedReason: 'terms-of-service',
+    });
+  });
+
+  it('sends the author the note only for "other"', async () => {
+    expect(await readMetadata({ userId: OWNER }, 'other')).toEqual({
+      unpublishedReason: 'other',
+      customMessage: 'note',
+    });
+    expect(await readMetadata({ userId: OWNER }, 'insufficient-description')).toEqual({
+      unpublishedReason: 'insufficient-description',
+    });
+  });
+
+  it('sends a moderator the note for every reason', async () => {
+    for (const reason of ['other', 'insufficient-description', 'made-up-reason', undefined])
+      expect(await readMetadata({ userId: MODERATOR, isModerator: true }, reason)).toMatchObject({
+        customMessage: 'note',
+      });
+  });
+
+  it('sends a reader none of it', async () => {
+    expect(await readMetadata({ userId: READER })).toEqual({});
+    expect(await readMetadata({})).toEqual({});
+  });
+
+  it('sends a moderator all of it', async () => {
+    expect(await readMetadata({ userId: MODERATOR, isModerator: true })).toEqual({
+      unpublishedReason: 'made-up-reason',
+      customMessage: 'note',
+      unpublishedBy: MODERATOR,
+    });
+  });
+});
+
 describe('getArticleById and a banner its model withholds', () => {
   const read = async (
     viewer: { userId?: number; isModerator?: boolean },

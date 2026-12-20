@@ -13,13 +13,13 @@ import type {
 } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 /** The orchestrator's `quantity` maximum for nano-banana-3. */
 const NANO_BANANA_3_MAX_IMAGES = 6;
 
 export const createNanoBananaInput = defineHandler<
-  EcosystemData<'NanoBanana'>,
+  SurfaceData<'NanoBanana'>,
   [ImageGenStepTemplate]
 >((data) => {
   const quantity = data.quantity ?? 1;

@@ -1419,10 +1419,12 @@ describe("a saved announcement's cover", () => {
   };
 
   it('reaches its author on a session only as the owner-visible state', async () => {
-    expect(await saved('csam', { userId: AUTHOR, asOwner: true })).toMatchObject({
+    expect(await saved('minor', { userId: AUTHOR, asOwner: true })).toMatchObject({
       url: 'c',
       needsReview: 'review',
     });
+    // Decision (civitai/civitai#12610): a csam hold is never handed back to its own author.
+    expect(await saved('csam', { userId: AUTHOR, asOwner: true })).toBeNull();
   });
 
   it('is withheld from its author on a scoped key or app token while held', async () => {

@@ -25,7 +25,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   const token = await requireToken(locals);
   const source = await requireSource(token, locals, modelVersionId);
   try {
-    return json(await submitQuant(token, source, format));
+    return json(await submitQuant(token, locals.user.id, source, format));
   } catch (err) {
     if (!(err instanceof OrchestratorError)) throw err;
     void logToAxiom({
@@ -37,6 +37,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       status: err.status,
       message: err.message,
     });
-    error(422, err.message);
+    // Only the orchestrator's own 4xx is known to have charged nothing; anything else may have started
+    // a paid workflow, so 502, which the main app treats as possibly charged.
+    const refused = err.status !== undefined && err.status >= 400 && err.status < 500;
+    error(refused ? 422 : 502, err.message);
   }
 };

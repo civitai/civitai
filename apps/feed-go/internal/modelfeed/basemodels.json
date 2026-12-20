@@ -35,8 +35,7 @@
       "Checkpoint",
       "DoRA",
       "LORA",
-      "LoCon",
-      "VAE"
+      "LoCon"
     ],
     "Boogu": [
       "Checkpoint",
@@ -213,15 +212,13 @@
       "Checkpoint",
       "DoRA",
       "LORA",
-      "LoCon",
-      "VAE"
+      "LoCon"
     ],
     "Krea 2 Turbo": [
       "Checkpoint",
       "DoRA",
       "LORA",
-      "LoCon",
-      "VAE"
+      "LoCon"
     ],
     "Krea 3": [
       "Checkpoint"
@@ -230,13 +227,9 @@
       "Checkpoint",
       "DoRA",
       "LORA",
-      "LoCon",
-      "VAE"
+      "LoCon"
     ],
     "Krea3": [
-      "Checkpoint"
-    ],
-    "LTXV": [
       "Checkpoint"
     ],
     "LTXV 2.3": [
@@ -312,7 +305,13 @@
     "Muse Image": [
       "Checkpoint"
     ],
+    "Muse Video": [
+      "Checkpoint"
+    ],
     "MuseImage": [
+      "Checkpoint"
+    ],
+    "MuseVideo": [
       "Checkpoint"
     ],
     "Nano Banana": [
@@ -746,6 +745,9 @@
     "Muse Image": [
       "MuseImage"
     ],
+    "Muse Video": [
+      "MuseVideo"
+    ],
     "Nano Banana": [
       "NanoBanana"
     ],
@@ -983,6 +985,7 @@
     "Ming Image Design 0.1",
     "MiniMax Music 3",
     "Muse Image",
+    "Muse Video",
     "Nano Banana",
     "OpenAI",
     "Pony V7",
@@ -1019,7 +1022,6 @@
     "Flux.3 Klein",
     "Flux.3 Klein-base",
     "Ideogram 4.0",
-    "Qwen 2.1",
     "Stable Cascade"
   ],
   "generationDisabled": [

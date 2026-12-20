@@ -75,6 +75,11 @@ through the event-engine, as compensation and song plays do via `kafka.manual_ev
 
 - `total = sum(metricValue)` over all events for `(entityType, entityId, metricType)`.
 - Read through `MetricService` (images), Redis-cached over ClickHouse.
+- feed-go fills the same `metrics:Image:<id>` cache from its own copy of `ENTITY_METRIC_TYPES.Image`
+  (`apps/feed-go/internal/hydrate/imagemetrics.go`), and each fill replaces the whole hash, so a
+  metric missing there is erased from the cache. A new image metric type goes in both lists
+  (`TestImageMetricTypesMatchNode` fails until it does); porting another entity's populate to Go
+  needs a copy and a test like these.
 - **Key property: NOT self-healing.** Nothing reconciles the running sum against
   a source of truth, so a dropped event under-counts forever. Totals are recomputed from the
   per-day rollups for entities in the dirty queue, which inserts into
@@ -116,7 +121,7 @@ of the song was considered and rejected: it makes long songs need minutes of lis
   the `sync-song-plays` job (`src/server/jobs/sync-song-plays.ts`) sends a `sync-song-plays` manual
   event; the event-engine handler (`apps/event-engine/src/handlers/manual/sync-song-plays.ts`)
   copies the Play rows `entityMetricEvents_month` does not have yet (logged-out plays, `userId 0`,
-  as `-1`), rewrites any sealed day in the last 31 whose total differs from
+  as `-1`) and adds them to the cached `metrics:Image:<id>` hashes, rewrites any sealed day in the last 31 whose total differs from
   `entityMetricDailyAgg_history_v2` (plays that landed after the 01:00 seal), and enqueues those
   songs for a new total. It derives its window from `entityMetricEvents_month`, so a failed or
   missed run is covered by the next one; errors are logged, never redelivered. The
@@ -124,7 +129,8 @@ of the song was considered and rejected: it makes long songs need minutes of lis
 - **Read** by `MetricService` (`Play` is in `ENTITY_METRIC_TYPES.Image`, `event-engine-common`) for
   the play count on Song Cards and Song Rows (`image.getSongPlays`), and from the day rows of
   `entityMetricDailyAgg_v2_prev` for "Rising this week" on `/music` (plays over today and the 6 days
-  before). Not part of `image.getInfinite`'s stats.
+  before). Not part of `image.getInfinite`'s stats. The populate caches only metrics above zero, so
+  a cached hash without a `Play` field reads as 0 plays.
 - `Play` is a value of the Postgres enum `EntityMetric_MetricType_Type` because the tracker is typed
   on it. Deploy the regenerated client before applying its migration
   (`20270106120000_entity_metric_play`); no code writes the value to Postgres.
@@ -182,9 +188,10 @@ many collections counts once; both count ACCEPTED rows only. The `CollectionItem
 ClickHouse sum. `apps/event-engine/scripts/backfill-collection-item-adder.mjs` gives old bookmark
 rows their missing adder and marks every affected entity for a recount.
 
-Image is the one that reads tips from ClickHouse on the hot feed, and ClickHouse
-image tips also feed **search ranking** (`stats.tippedAmountCountAllTime:desc`)
-and **user scoring** — so it can’t be casually moved back to Postgres.
+Image reads tips (`tippedAmount`) from ClickHouse, written by the event-engine from `BuzzTip` and from
+the `placement.counted` Outbox rows the paid-placement sweep writes. On images it is display-only: no
+sort, ranking, leaderboard or user score reads it. The images search index's tip stat
+(`stats.tippedAmountCountAllTime`) is filled from the separate Image `Buzz` metric, not this one.
 
 ---
 

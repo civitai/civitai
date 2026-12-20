@@ -3,22 +3,25 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
   Group,
   Loader,
   Modal,
+  SegmentedControl,
   Select,
   Stack,
+  Table,
   Text,
   Textarea,
   TextInput,
   Title,
 } from '@mantine/core';
-import { IconInfoCircle, IconPencil, IconPlus, IconTrash } from '@tabler/icons-react';
+import { IconInfoCircle, IconPencil, IconPlus, IconSearch, IconTrash } from '@tabler/icons-react';
 import { useState } from 'react';
+import { Tooltip } from '~/components/MantineOverlays';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
+import { legacyEcosystemsOf, targetBaseModels } from '~/shared/generation/gates';
 import type { GateAvailableTo, GatePresentation, GateRule } from '~/shared/generation/gates';
 import {
   showErrorNotification,
@@ -31,7 +34,10 @@ import {
   TargetInputs,
   normalizeKeys,
   parseIds,
+  targetSearchText,
+  useVersionDetails,
   type TargetValues,
+  type VersionDetails,
 } from './target-inputs';
 
 // The rule is saved either way; this says what the API (orchestrator) may not follow yet.
@@ -126,7 +132,7 @@ const toForm = (rule?: GateRule): RuleForm => ({
   availableTo: rule?.availableTo ?? 'members',
   presentation: rule?.presentation ?? 'disabled',
   message: rule?.message ?? '',
-  ecosystems: rule?.ecosystems ?? [],
+  baseModels: rule ? targetBaseModels(rule) : [],
   workflows: rule?.workflows ?? [],
   modelVersionIds: rule?.modelVersionIds.map(String) ?? [],
 });
@@ -181,7 +187,8 @@ function GateRuleModal({ rule }: { rule?: GateRule }) {
       availableTo: form.presentation === 'experimental' ? 'nobody' : form.availableTo,
       presentation: form.presentation,
       message: form.message.trim() || undefined,
-      ecosystems: normalizeKeys(form.ecosystems),
+      baseModels: normalizeKeys(form.baseModels),
+      ecosystems: legacyEcosystemsOf(normalizeKeys(form.baseModels)),
       workflows: normalizeKeys(form.workflows),
       modelVersionIds: ids,
     });
@@ -224,11 +231,11 @@ function GateRuleModal({ rule }: { rule?: GateRule }) {
           comboboxProps={comboboxProps}
           versionIdsDescription="Hidden and members-only versions leave the pickers; a disabled one stays selectable and refuses generation."
         />
-        {form.presentation !== 'experimental' && normalizeKeys(form.ecosystems).length > 0 && (
+        {form.presentation !== 'experimental' && normalizeKeys(form.baseModels).length > 0 && (
           <Alert icon={<IconInfoCircle size={16} />} color="yellow" variant="light">
-            Gating an ecosystem sends every resource in it, LoRAs included, through a per-user
+            Gating a base model sends every resource on it, LoRAs included, through a per-user
             access check, and turns off their early-access free trials. Check that this is intended
-            before gating a large ecosystem.
+            before gating a widely used base model.
           </Alert>
         )}
         <Group justify="flex-end" gap="xs" mt="xs">
@@ -247,48 +254,89 @@ function GateRuleModal({ rule }: { rule?: GateRule }) {
 const openGateRule = (rule?: GateRule) =>
   dialogStore.trigger({ component: GateRuleModal, props: { rule } });
 
-const RULE_KIND_LABEL = new Map(
-  RULE_KIND_OPTIONS.flatMap((group) => group.items).map((item) => [item.value, item.label])
-);
+const RULE_KINDS = RULE_KIND_OPTIONS.flatMap((group) => group.items);
+const RULE_KIND_LABEL = new Map(RULE_KINDS.map((item) => [item.value, item.label]));
+// Table order follows RULE_KIND_OPTIONS; reordering the picker reorders the table.
+const RULE_KIND_RANK = new Map(RULE_KINDS.map((item, i) => [item.value, i]));
 
-function GateRuleCard({ rule, onDelete }: { rule: GateRule; onDelete: () => void }) {
+const EXEMPT_LABEL: Record<GateAvailableTo, string> = {
+  nobody: 'mods included',
+  moderators: 'except mods',
+  testers: 'except testers + mods',
+  members: 'except members + mods',
+};
+
+const OUTCOME_FILTERS = [
+  { value: 'all', label: 'All' },
+  { value: 'hidden', label: 'Hidden' },
+  { value: 'disabled', label: 'Disabled' },
+  { value: 'experimental', label: 'Experimental' },
+];
+
+function GateRuleRow({
+  rule,
+  versionDetails,
+  onDelete,
+}: {
+  rule: GateRule;
+  versionDetails: VersionDetails;
+  onDelete: () => void;
+}) {
   const badge = PRESENTATION_BADGE[rule.presentation];
+  const kind = ruleKindValue(rule);
 
   return (
-    <Card withBorder padding="sm">
-      <Stack gap={6}>
-        <Group justify="space-between" wrap="nowrap" gap="xs">
-          <Group gap="xs" wrap="nowrap" className="min-w-0">
-            <Badge color={badge.color} variant="light" className="shrink-0">
+    <Table.Tr>
+      <Table.Td className="align-top">
+        <Tooltip label={RULE_KIND_LABEL.get(kind) ?? rule.presentation}>
+          <Stack gap={2} align="flex-start">
+            <Badge color={badge.color} variant="light">
               {badge.label}
             </Badge>
-            <Text size="sm" fw={600} truncate="end">
-              {rule.name || 'Unnamed rule'}
-            </Text>
-          </Group>
-          <Group gap={2} wrap="nowrap" className="shrink-0">
-            <ActionIcon
-              variant="subtle"
-              color="gray"
-              aria-label="Edit rule"
-              onClick={() => openGateRule(rule)}
-            >
-              <IconPencil size={16} />
-            </ActionIcon>
-            <ActionIcon variant="subtle" color="red" aria-label="Delete rule" onClick={onDelete}>
-              <IconTrash size={16} />
-            </ActionIcon>
-          </Group>
-        </Group>
-        <Text size="xs">{RULE_KIND_LABEL.get(ruleKindValue(rule)) ?? rule.presentation}</Text>
+            {rule.presentation !== 'experimental' && (
+              <Text size="xs" c="dimmed" className="whitespace-nowrap">
+                {EXEMPT_LABEL[rule.availableTo]}
+              </Text>
+            )}
+          </Stack>
+        </Tooltip>
+      </Table.Td>
+      <Table.Td className="align-top">
+        <Text size="sm" fw={600}>
+          {rule.name || 'Unnamed rule'}
+        </Text>
         {rule.message && (
-          <Text size="xs" c="dimmed">
-            Message: “{rule.message}”
-          </Text>
+          <Tooltip label={rule.message} multiline maw={400}>
+            <Text size="xs" c="dimmed" lineClamp={1}>
+              “{rule.message}”
+            </Text>
+          </Tooltip>
         )}
-        <TargetDetails {...rule} emptyText="No targets — this rule does nothing" />
-      </Stack>
-    </Card>
+      </Table.Td>
+      <Table.Td className="align-top">
+        <TargetDetails
+          {...rule}
+          baseModels={targetBaseModels(rule)}
+          versionDetails={versionDetails}
+          emptyText="No targets — this rule does nothing"
+        />
+      </Table.Td>
+      <Table.Td className="align-top">
+        <Group gap={2} wrap="nowrap" justify="flex-end">
+          <ActionIcon
+            variant="subtle"
+            color="gray"
+            aria-label="Edit rule"
+            onClick={() => openGateRule(rule)}
+          >
+            <IconPencil size={16} />
+          </ActionIcon>
+          <ActionIcon variant="subtle" color="red" aria-label="Delete rule" onClick={onDelete}>
+            <IconTrash size={16} />
+          </ActionIcon>
+        </Group>
+      </Table.Td>
+    </Table.Tr>
   );
 }
 
@@ -319,7 +367,32 @@ export function GateRulesSection() {
       onConfirm: () => deleteMutation.mutateAsync({ id: rule.id }).catch(() => undefined),
     });
 
-  const rules = [...(data ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  const [search, setSearch] = useState('');
+  const [outcome, setOutcome] = useState('all');
+  const allRules = data ?? [];
+  const versionDetails = useVersionDetails([
+    ...new Set(allRules.flatMap((rule) => rule.modelVersionIds)),
+  ]);
+  const query = search.trim().toLowerCase();
+  const rules = allRules
+    .filter((rule) => outcome === 'all' || rule.presentation === outcome)
+    .filter(
+      (rule) =>
+        !query ||
+        [
+          rule.name,
+          rule.message,
+          targetSearchText({ ...rule, baseModels: targetBaseModels(rule) }, versionDetails),
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(query)
+    )
+    .sort(
+      (a, b) =>
+        (RULE_KIND_RANK.get(ruleKindValue(a)) ?? Infinity) -
+          (RULE_KIND_RANK.get(ruleKindValue(b)) ?? Infinity) || a.name.localeCompare(b.name)
+    );
 
   return (
     <Stack gap="sm">
@@ -327,7 +400,7 @@ export function GateRulesSection() {
         <Stack gap={2}>
           <Title order={3}>Gate rules</Title>
           <Text c="dimmed" size="sm">
-            Each rule picks an outcome and attaches ecosystems, workflows, or model versions. When
+            Each rule picks an outcome and attaches base models, workflows, or model versions. When
             several rules hit one target the most restrictive wins (hidden &gt; disabled &gt;
             members-only).
           </Text>
@@ -347,16 +420,51 @@ export function GateRulesSection() {
         <Group justify="center" py="xl">
           <Loader />
         </Group>
-      ) : rules.length === 0 ? (
+      ) : allRules.length === 0 ? (
         <Alert icon={<IconInfoCircle size={16} />} color="blue" variant="light">
-          No gate rules yet. Add one to hide, disable, or flag ecosystems / workflows / versions.
+          No gate rules yet. Add one to hide, disable, or flag base models / workflows / versions.
         </Alert>
       ) : (
-        <Stack gap="xs">
-          {rules.map((rule) => (
-            <GateRuleCard key={rule.id} rule={rule} onDelete={() => confirmDelete(rule)} />
-          ))}
-        </Stack>
+        <>
+          <Group gap="sm" wrap="wrap">
+            <TextInput
+              className="min-w-64 flex-1"
+              leftSection={<IconSearch size={16} />}
+              placeholder="Search by name, message, base model, workflow, model or version ID…"
+              value={search}
+              onChange={(e) => setSearch(e.currentTarget.value)}
+            />
+            <SegmentedControl data={OUTCOME_FILTERS} value={outcome} onChange={setOutcome} />
+          </Group>
+          {rules.length === 0 ? (
+            <Text size="sm" c="dimmed" ta="center" py="md">
+              No rules match.
+            </Text>
+          ) : (
+            <Table.ScrollContainer minWidth={800}>
+              <Table verticalSpacing="xs" highlightOnHover>
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th w={140}>Outcome</Table.Th>
+                    <Table.Th w="30%">Rule</Table.Th>
+                    <Table.Th>Targets</Table.Th>
+                    <Table.Th w={80} />
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {rules.map((rule) => (
+                    <GateRuleRow
+                      key={rule.id}
+                      rule={rule}
+                      versionDetails={versionDetails}
+                      onDelete={() => confirmDelete(rule)}
+                    />
+                  ))}
+                </Table.Tbody>
+              </Table>
+            </Table.ScrollContainer>
+          )}
+        </>
       )}
     </Stack>
   );

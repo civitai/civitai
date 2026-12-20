@@ -1,7 +1,7 @@
 /**
  * ACE Audio handler for the form-graph lane — up to three steps: an optional
- * flux2-klein cover imageGen, the simple-mode drafting step (caption, lyrics,
- * bpm, key), and the aceStepAudio step that $refs them.
+ * flux2-klein cover imageGen, a drafting step (simple mode: caption, lyrics,
+ * bpm, key; custom mode with an Auto key: the key), and the aceStepAudio step that $refs them.
  */
 
 import type {
@@ -14,11 +14,12 @@ import {
   ACE_AUDIO_MIN_BPM,
 } from '~/shared/form-graph/generation/audio/ace.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import { conceptRef, createMusicConceptStep } from '../music-concept';
+import { ACE_KEY_AUTO, ACE_KEYS } from '~/shared/form-graph/generation/audio/ace-keys';
+import { conceptRef, createKeyDraftStep, createMusicConceptStep } from '../music-concept';
 import type { StepInput } from '../handlers';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-export const createAceAudioInput = defineHandler<EcosystemData<'Ace'>, StepInput[]>((data, ctx) => {
+export const createAceAudioInput = defineHandler<SurfaceData<'Ace'>, StepInput[]>((data, ctx) => {
   const diffusionModel = data.model ? ctx.airs.getOrThrow(data.model.id) : undefined;
 
   const steps: StepInput[] = [];
@@ -47,9 +48,12 @@ export const createAceAudioInput = defineHandler<EcosystemData<'Ace'>, StepInput
       createMusicConceptStep(data.prompt, data.duration, {
         caption: 'brief',
         bpm: { min: ACE_AUDIO_MIN_BPM, max: ACE_AUDIO_MAX_BPM },
+        keys: ACE_KEYS,
       })
     );
   }
+  const draftKey = data.musicMode === 'custom' && data.key === ACE_KEY_AUTO;
+  if (draftKey) steps.push(createKeyDraftStep(data.prompt, data.lyrics, ACE_KEYS));
 
   // With a `cover` input ACE muxes the song into an MP4 over the image. A `music` flag holder gets
   // no `cover`: the song stays an MP3 the song scan can read, and posting links the cover as its own
@@ -81,6 +85,7 @@ export const createAceAudioInput = defineHandler<EcosystemData<'Ace'>, StepInput
           prompt: data.prompt,
           lyrics: data.lyrics,
           bpm: data.bpm,
+          key: draftKey ? conceptRef(draft, 'key') : data.key,
           instrumentalWeight: data.instrumentalWeight,
           vocalWeight: data.vocalWeight,
           steps: data.steps,

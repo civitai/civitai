@@ -1,4 +1,5 @@
 import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
+import dynamic from 'next/dynamic';
 import type { MantineSize } from '@mantine/core';
 import {
   Anchor,
@@ -30,6 +31,7 @@ import { useElementSize } from '@mantine/hooks';
 import React, { useMemo, useState } from 'react';
 import { TipBuzzButton } from '~/components/Buzz/TipBuzzButton';
 import { ChatUserButton } from '~/components/Chat/ChatUserButton';
+import { useChatEnabled } from '~/components/Chat/useChatEnabled';
 import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
 import { DomainLinkIcons } from '~/components/DomainIcon/DomainLinkIcons';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
@@ -57,6 +59,7 @@ import { trpc } from '~/utils/trpc';
 import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { AlertWithIcon } from '../AlertWithIcon/AlertWithIcon';
 import type { PrivacySettingsSchema } from '~/server/schema/user-profile.schema';
+import { isProfileSectionEnabled } from '~/components/Profile/profile.utils';
 import type { SidebarBackgroundCosmetic } from '~/server/selectors/cosmetic.selector';
 import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
 import { openUserProfileEditModal } from '~/components/Dialog/triggers/user-profile-edit';
@@ -73,6 +76,11 @@ import {
   storefrontSectionId,
   storefrontShowsServices,
 } from '~/components/CreatorShop/section-meta';
+
+// Loaded only for a profile showing one: the tree card brings the sticker overlay with it.
+const ProfileHolidayTree = dynamic(() =>
+  import('~/components/Events/TreeFarm/ProfileHolidayTree').then((m) => m.ProfileHolidayTree)
+);
 
 const mapSize: Record<
   'mobile' | 'desktop',
@@ -126,6 +134,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const { ref: sizeRef, width: contentWidth } = useElementSize();
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
+  const chatEnabled = useChatEnabled();
   const showEventCosmetics = useShowEventCosmetics();
   const { data: user } = trpc.userProfile.get.useQuery({
     username,
@@ -176,6 +185,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   }
 
   const { profile, stats } = user;
+  const holidayOn = isProfileSectionEnabled(profile?.profileSectionsSettings, 'holiday');
   const shouldDisplayStats = stats && !!Object.values(stats).find((stat) => stat !== 0);
   const avatarUser = withEquippedCosmetics(user);
   const equippedCosmetics = avatarUser.cosmetics;
@@ -188,17 +198,25 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const privacy = profile.privacySettings as PrivacySettingsSchema | null | undefined;
   const { highlightedBadges, otherBadges } = splitProfileBadges(badges, privacy, getBadgeImageUrl);
 
-  const renderBadge = (award: (typeof badges)[number]) => {
+  // A phone shows the pressed badge enlarged in its popover: scaled in place, the sideways-scrolling
+  // badge row clips it.
+  const renderBadge = (award: (typeof badges)[number], highlighted = false) => {
     const url = getBadgeImageUrl(award);
     if (!url) return null;
-    const isEnlarged = enlargedBadge === award.id;
-    const style = {
+    const isEnlarged = !phoneRedesign && enlargedBadge === award.id;
+    const style: React.CSSProperties = {
       transition: 'transform 0.1s',
       cursor: 'pointer',
       width: badgeSize,
       transform: isEnlarged ? 'scale(2)' : undefined,
+      position: isEnlarged ? 'relative' : undefined,
       zIndex: isEnlarged ? 100 : undefined,
-      filter: isEnlarged ? 'drop-shadow(0px 0px 3px #000000)' : undefined,
+      // Drawn from the badge's own alpha, so the gold edge follows its hexagon.
+      filter: isEnlarged
+        ? 'drop-shadow(0px 0px 3px #000000)'
+        : highlighted
+        ? 'drop-shadow(0 0 1px var(--mantine-color-yellow-5)) drop-shadow(0 0 1px var(--mantine-color-yellow-5)) drop-shadow(0 0 1px var(--mantine-color-yellow-5))'
+        : undefined,
     };
     return (
       <Popover
@@ -213,12 +231,17 @@ export function ProfileSidebar({ username, className }: { username: string; clas
         }
       >
         <Popover.Target>
-          <Box style={style}>
+          <Box style={style} data-badge-highlighted={highlighted || undefined}>
             <EdgeMedia src={url} alt={award.name} optimized />
           </Box>
         </Popover.Target>
         <Popover.Dropdown>
-          <Stack gap={0}>
+          <Stack gap={0} align="center">
+            {phoneRedesign && (
+              <Box w={badgeSize * 2} mb={4}>
+                <EdgeMedia src={url} alt="" optimized />
+              </Box>
+            )}
             <Text size="sm" align="center" fw={500}>
               {award.name}
             </Text>
@@ -311,6 +334,13 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       {phoneRedesign ? 'Shop' : 'Visit shop'}
     </Button>
   );
+
+  // Only the buttons that render: `Group grow` gives every child, even an empty one, an equal share.
+  const visitorActions = [
+    !memorial && features.buzz && <TipBuzzBtn key="tip" />,
+    !memorial && chatEnabled && <ChatBtn key="chat" />,
+    phoneRedesign && shopBtn && <React.Fragment key="shop">{shopBtn}</React.Fragment>,
+  ].filter(Boolean);
 
   const ServicesIcon = sectionIcons.services;
   const servicesBtn = showServicesBtn && (
@@ -540,14 +570,10 @@ export function ProfileSidebar({ username, className }: { username: string; clas
           ) : (
             <>
               {followUserBtn}
-              {!memorial ? (
+              {visitorActions.length > 0 && (
                 <Group grow wrap="nowrap" gap="xs">
-                  <TipBuzzBtn />
-                  <ChatBtn />
-                  {phoneRedesign && shopBtn}
+                  {visitorActions}
                 </Group>
-              ) : (
-                phoneRedesign && shopBtn
               )}
             </>
           )}
@@ -586,6 +612,10 @@ export function ProfileSidebar({ username, className }: { username: string; clas
 
       {(!isCurrentUser || shouldDisplayStats) && <Divider my={sizeOpts.spacing} />}
 
+      {features.treeFarm2026Profile && holidayOn && (
+        <ProfileHolidayTree userId={user.id} username={user.username} isOwner={isCurrentUser} />
+      )}
+
       {phoneRedesign && badges.length > 0 && profile.privacySettings?.showBadges !== false && (
         <Stack gap={4}>
           <Group justify="space-between" wrap="nowrap">
@@ -609,8 +639,8 @@ export function ProfileSidebar({ username, className }: { username: string; clas
             )}
           >
             {highlightedBadges.map((award) => (
-              <div key={award.id} className="m-0.5 shrink-0 rounded-full ring-2 ring-yellow-5">
-                {renderBadge(award)}
+              <div key={award.id} className="shrink-0">
+                {renderBadge(award, true)}
               </div>
             ))}
             {highlightedBadges.length > 0 && otherBadges.length > 0 && (
@@ -631,7 +661,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
               <Text size={sizeOpts.text} c="dimmed" fw={590}>
                 Highlighted
               </Text>
-              <Group gap="xs">{highlightedBadges.map(renderBadge)}</Group>
+              <Group gap="xs">{highlightedBadges.map((award) => renderBadge(award))}</Group>
             </Stack>
           )}
           {otherBadges.length > 0 && (
@@ -641,7 +671,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
               </Text>
               <Group gap="xs">
                 {(showAllBadges ? otherBadges : otherBadges.slice(0, sizeOpts.badgeCount)).map(
-                  renderBadge
+                  (award) => renderBadge(award)
                 )}
                 {otherBadges.length > sizeOpts.badgeCount && (
                   <Button

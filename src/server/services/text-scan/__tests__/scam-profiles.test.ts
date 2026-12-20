@@ -193,13 +193,13 @@ describe('scam profiles', () => {
     expect((await load('CommentV3', [1])).size).toBe(0);
   });
 
-  it('CommentV3 drops a Feature Pages comment by an author outside the scam window, like any other', async () => {
+  it('CommentV3 scans a Feature Pages comment whatever its author, and still not a model comment by the same author', async () => {
     dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([
       { id: 1, entityType: 'featurePage', userId: 9, updatedAt: EDITED, content: 'x' },
-      { id: 2, entityType: 'featurePage', userId: 4, updatedAt: EDITED, content: 'y' },
+      { id: 2, entityType: 'model', userId: 9, updatedAt: EDITED, content: 'y' },
     ] as never);
-    eligible(4);
-    expect([...(await load('CommentV3', [1, 2])).keys()]).toEqual([2]);
+    eligible();
+    expect([...(await load('CommentV3', [1, 2])).keys()]).toEqual([1]);
   });
 
   it('ResourceReview scans details and skips short ones', async () => {

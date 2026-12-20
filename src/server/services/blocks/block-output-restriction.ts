@@ -36,7 +36,7 @@ import type {
  * checked against 1c first, then 1a, then 1b, then 1. Several rules take their shape from the
  * on-site generator's blob rules in `shared/orchestrator/workflow-data.ts`
  * (`holdUnrated` / `PENDING_RATING`, `NSFW_CAPPED`, `canUpgrade`,
- * `NEVER_RATED_VIDEO_ECOSYSTEMS`), but this is NOT a copy of them. It is judged against
+ * `NEVER_RATED_VIDEO_SURFACES`), but this is NOT a copy of them. It is judged against
  * the token's output ceiling ({@link blockOutputCeilingFromClaims}), not the site's
  * domain and viewer settings, an unknown rating fails closed, a non-GLB mesh needs EVERY
  * rating source rated, and a blocked source blocks every mesh (`propagateMeshRating`):
@@ -62,7 +62,7 @@ import type {
  *      `ratingPending`, refused like any restricted slot; otherwise `{ url }`. A hold
  *      would never release.
  *   1c. A NEVER-RATED VIDEO ENGINE's unrated output (`opts.unratedDelivered`):
- *      `{ url }` whatever the ceiling — the site's rule (`NEVER_RATED_VIDEO_ECOSYSTEMS`
+ *      `{ url }` whatever the ceiling — the site's rule (`NEVER_RATED_VIDEO_SURFACES`
  *      in `workflow-data.ts`): the provider moderates its own output. A rating that
  *      does arrive on one goes through rules 2-6 as usual. Every app-facing read then
  *      restricts the video anyway (`applyServingRules` / `applyServingOffRules`).

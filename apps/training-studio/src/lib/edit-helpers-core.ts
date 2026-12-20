@@ -154,8 +154,8 @@ async function readStep(client: OrchestratorClient, workflowId: string) {
 /** How many options one "create the after image" run produces. */
 export const EDIT_IMAGE_OPTIONS = 3;
 
-// Flux.2 Klein 9B distilled, at the generator's own fixed steps/CFG for it: the same model family
-// the LoRA trains on, run on Civitai's hardware.
+// Flux.2 Klein 9B distilled at the generator's own steps/CFG for it: the model the LoRA trains on.
+// Runs on fal: at most 8 steps, no sampler or scheduler.
 function editImageStep(imageUrl: string, prompt: string): WorkflowStepTemplate {
   return {
     $type: 'imageGen',
@@ -167,10 +167,8 @@ function editImageStep(imageUrl: string, prompt: string): WorkflowStepTemplate {
       prompt,
       images: [imageUrl],
       quantity: EDIT_IMAGE_OPTIONS,
-      steps: 12,
+      steps: 8,
       cfgScale: 1,
-      sampleMethod: 'euler',
-      schedule: 'simple',
     },
   } as unknown as WorkflowStepTemplate;
 }

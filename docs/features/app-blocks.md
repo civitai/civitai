@@ -68,6 +68,21 @@ response and `BLOCK_INIT.token` carry `kind: "block" | "oauth"` so
 Anonymous viewers and blocks without the field keep the JWT path exactly as
 described above.
 
+Every OAuth app token carries `user:read:self`, so an `auth: "oauth"` manifest
+must declare that scope. Manifest validation refuses one that does not. A
+manifest approved before that rule still loads: the mint falls back to the JWT
+(`manifestCanMintOauthToken`), which OAuth-only APIs such as the orchestrator
+reject with 401. Every later submission, web manifest edit or direct repo push
+(a source-only push included, since the push webhook re-validates the whole
+manifest) is refused until the manifest declares the scope or sets `auth` to
+`block-token`. A direct push's commit status shows only the first 140
+characters of the refusal; `civitai app submit` returns it in full. Add the
+scope by submitting a new version (`civitai app submit`): the
+submit path checks scopes against the new manifest. The web manifest editor and
+a direct repo push check against the app's stored OAuth client, whose ceiling
+was derived from the old scopes and normally lacks the `UserRead` bit, so they
+refuse the added scope.
+
 In the author's own dev tunnel the same token kind is minted at any app status.
 The CLI sends the local manifest's `auth` at tunnel start (`declaredAuth` on
 the session; an older CLI falls back to the stored or pending manifest). A

@@ -106,7 +106,7 @@ import {
   HELD_SONG_COVER_MESSAGE,
   NO_SONG_COVER_MESSAGE,
 } from '~/server/services/song-cover-removal.service';
-import { MediaType } from '~/shared/utils/prisma/enums';
+import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   actsAsModerator,
@@ -142,13 +142,19 @@ import type {
   GetEntitiesCoverImage,
   GetImageInput,
   GetInfiniteImagesOutput,
+  GetOwnScanFailuresInput,
   ImageModerationSchema,
   SetTosViolationSchema,
   SetVideoThumbnailInput,
   UpdateImageAcceptableMinorInput,
   UpdateImageNsfwLevelOutput,
 } from './../schema/image.schema';
-import { requiresImageDbPath } from './../schema/image.schema';
+import {
+  getInfiniteImagesSchema,
+  isOwnMediaTabRead,
+  requiresImageDbPath,
+} from './../schema/image.schema';
+import { getOwnScanFailurePage } from '~/server/services/image-scan-failures.service';
 import {
   getAllImages,
   getEntityCoverImage,
@@ -180,7 +186,7 @@ export const moderateImageHandler = async ({
     // We stay the thin authed proxy because the client callers (NeedsReviewBadge, UnblockImage)
     // can't hold the internal token. `violationType`/`violationDetails` aren't forwarded — no
     // live caller sets them, and the spoke derives the same values via mapToViolationType + report details.
-    await moderatorApp.imageModerate({
+    const { restored, kept } = await moderatorApp.imageModerate({
       ids: input.ids,
       reviewAction: input.reviewAction,
       userId: ctx.user.id,
@@ -194,6 +200,7 @@ export const moderateImageHandler = async ({
       await rerateLiftedSongs(input.ids).catch((e: Error) =>
         logToAxiom({ type: 'error', name: 'unblock-rerate', imageIds: input.ids, error: e.message })
       );
+    return { restored, kept };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     // A spoke 4xx is a refusal, not a server fault: surface it as the matching tRPC code with the
@@ -648,7 +655,11 @@ export const getInfiniteImagesHandler = async ({
   // A hub is only expressible on the feed service: the raw-SQL path has no
   // equivalent for its any-of sources. Routing one to the DB would drop the
   // filter rather than fail, so hubs pin the feed path regardless of the feature flag.
-  const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresDbPath);
+  const ownerSeesHeld = isOwnMediaTabRead(
+    scopedInput,
+    credentialViews(ctx).asOwner ? user?.id : undefined
+  );
+  const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresDbPath && !ownerSeesHeld);
 
   if (!useIndex) {
     imagesFeedWithoutIndexCounter.inc();
@@ -774,6 +785,7 @@ export const getInfiniteImagesHandler = async ({
         ...scopedInput,
         user,
         ...credentialViews(ctx),
+        ownerSeesHeld,
         domain: getRequestBoardDomainColor(ctx.req),
         headers: { src: 'getInfiniteImagesHandler' },
         include: [...scopedInput.include, 'tagIds'],
@@ -1214,4 +1226,45 @@ export async function handleUpdateImageNsfwLevel({
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
   }
+}
+
+/** Items match image.getInfinite's shape. */
+export async function getOwnScanFailuresHandler({
+  input,
+  ctx,
+}: {
+  input: GetOwnScanFailuresInput;
+  ctx: ProtectedContext;
+}) {
+  const views = credentialViews(ctx);
+  // Unrated media is only ever served with the owner's view, so a narrower key reads none.
+  if (!views.asOwner) return { items: [], nextCursor: undefined, count: 0 };
+
+  const page = await getOwnScanFailurePage(kyselyRead, { userId: ctx.user.id, ...input });
+  if (!page.items.length) return { ...page, items: [] };
+
+  const ids = page.items.map((item) => item.id);
+  const { items } = await getAllImages({
+    ...getInfiniteImagesSchema.parse({
+      ids,
+      limit: ids.length,
+      sort: ImageSort.Newest,
+      period: MetricTimeframe.AllTime,
+      types: [input.type],
+      pending: true,
+      include: ['cosmetics'],
+    }),
+    user: ctx.user,
+    ...views,
+    domain: getRequestBoardDomainColor(ctx.req),
+    headers: { src: 'getOwnScanFailuresHandler' },
+  });
+  const byId = new Map(items.map((item) => [item.id, item]));
+  return {
+    ...page,
+    items: page.items.flatMap(({ id, scanFailure, scanReason }) => {
+      const item = byId.get(id);
+      return item ? [{ ...item, scanFailure, scanReason }] : [];
+    }),
+  };
 }

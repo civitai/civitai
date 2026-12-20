@@ -70,6 +70,8 @@ const featureFlags = createFeatureFlags({
   oauthApps: { availability: ['mod'], fliptKey: 'oauth-apps' },
   // Landscape images cover two feed columns on /images (3+ columns). Mods only while it is reviewed.
   masonryLandscapeSpan: { availability: ['mod'], fliptKey: 'masonry-landscape-span' },
+  // Image detail sidebar rework (docs/image-sidebar-rework-plan.md), every card at once. Off: today's sidebar.
+  imageDetailSidebarV2: { availability: ['mod'], fliptKey: 'image-detail-sidebar-v2' },
   // App mode of /intent/post (manifest links from approved apps). Off: every intent is open mode.
   appPostIntent: { availability: ['mod'], fliptKey: 'app-post-intent' },
   // Faro RUM frontend observability. Default OFF (mods only); widen the cohort via
@@ -228,6 +230,17 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-placement-space',
   },
+  // Batches a signed-in browser's Go-transport calls (the procedures whose own `feedGoTransport*`
+  // flag is on) with each other, never with a `/api/trpc` call: one `/api/trpc-go/<p1>,<p2>?batch=1`
+  // request instead of one per call. The batch rules are the `/api/trpc` batch's (`trpcBatching` on;
+  // never the feeds or the edge-cacheable procedures). Off, each call is its own request, as before.
+  // Enable only once the edge routes the batch path to the Go feed service (or not at all: then this
+  // app answers it) and the Go service serves it or hands it back whole (FEED_GO_SERVE_TRPC_BATCH).
+  // `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportBatch: {
+    availability: [],
+    fliptKey: 'feed-go-transport-batch',
+  },
   // Client shadow compare (`~/utils/faro/shadowCompare`): a signed-in browser sends an allowlisted
   // feed query to both the `/api/trpc` route and the Go transport path and beacons whether the two
   // raw responses were byte-identical; the app uses the `/api/trpc` answer. Only for a procedure
@@ -376,6 +389,22 @@ const featureFlags = createFeatureFlags({
   ssrSignedInSkipPrefetchUser: {
     availability: [],
     fliptKey: 'ssr-signed-in-skip-prefetch-user',
+  },
+  // Needs `ssrSignedInSkipPrefetch`; does nothing without it. Dark and fails CLOSED, as above.
+  // OFF = the loader shell.
+  ssrModelShellHero: {
+    availability: [],
+    fliptKey: 'ssr-model-shell-hero',
+  },
+  // `/models/[id]` with no slug segment: ON renders the page in place for a person instead of
+  // redirecting to `/models/[id]/[slug]`, saving the redirect's extra round trip before the first
+  // byte. The page's `<link rel="canonical">` is the slug URL either way. Crawlers keep the
+  // redirect whatever the flag says (`~/server/page-data/model-detail`). Signed-out visitors
+  // evaluate as the one entity `anonymous`, so for them a percentage rollout is all-or-nothing.
+  // `[]`: dark and fails CLOSED when the key is absent or Flipt is down. OFF = the redirect.
+  modelBareUrlInPlace: {
+    availability: [],
+    fliptKey: 'model-bare-url-in-place',
   },
   // Closed-overlay SSR fast path; behaviour: see ~/components/MantineOverlays. `[]` fails CLOSED when
   // the key is absent or Flipt is down, so the `ssr-closed-overlay-fast-path` rollout is the only
@@ -694,6 +723,15 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'models-landing',
   },
+  // The /models landing seed; dark: Flipt is its only switch (docs/features/models-landing.md).
+  modelsLandingSeed: { availability: [], fliptKey: 'models-landing-seed' },
+  // The home page's server render also prefetches its first block of cards and the hidden
+  // preferences that block filters by, so its first cards are in the HTML (`prefetchHomePageForSsr`).
+  // Dark: Flipt is its only switch.
+  homeFirstBlockSsr: { availability: [], fliptKey: 'home-first-block-ssr' },
+  // The /generate prompt editor holds its height while focused on touch devices
+  // (GenerationTextEditor). Dark: Flipt is its only switch.
+  generateEditorTouchHold: { availability: [], fliptKey: 'generate-editor-touch-hold' },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
   // The semantic storyline search endpoint. Dark: Flipt is its only switch.
@@ -865,6 +903,9 @@ const featureFlags = createFeatureFlags({
   // Tree Farm private trees: planting (a Buzz charge) and joining by invite. Hanging on, and
   // shipping, a paid private tree are never gated.
   treeFarm2026Private: { availability: [], fliptKey: 'tree-farm-2026-private' },
+  // A player's personal tree on their profile, and visitors hanging on it. Read per user, so a Flipt
+  // segment (mods + testers) can try it first; with no Flipt key, mods only.
+  treeFarm2026Profile: { availability: ['mod'], fliptKey: 'tree-farm-2026-profile' },
   // Civchan auto-hang: the slice, the card toggle and turning it on. Turning it off is never gated.
   treeFarm2026AutoHang: { availability: ['mod'], fliptKey: 'tree-farm-2026-auto-hang' },
   // Civchan's job. Read with no user; `[]` = DARK. The brake: disabled with zero rollouts.

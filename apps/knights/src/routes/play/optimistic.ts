@@ -55,15 +55,18 @@ const NOT_COUNTED = 'That judgment was not counted.';
 
 export const HEART_CUE = '+1 toward your next heart';
 
+export const SHIELD_CUE = 'Shield used: it blocked a smite';
+
 /**
- * The cue a recorded vote earns: a right skill check while a smite weighed on the player when they answered (`smitesBefore`,
- * read at the press, since the page data may already be fresher).
+ * The cue a recorded vote earns: a failed skill check whose smite a shield blocked, or a right one while a smite weighed on
+ * the player when they answered (`smitesBefore`, read at the press, since the page data may already be fresher).
  */
 export function skillCheckCue(
   result: Record<string, unknown> | undefined,
   smitesBefore: number
 ): string | null {
-  const check = result?.check as { verdict?: unknown } | undefined;
+  const check = result?.check as { verdict?: unknown; consequence?: unknown } | undefined;
+  if (check?.consequence === 'shielded') return SHIELD_CUE;
   return check?.verdict === 'correct' && smitesBefore > 0 ? HEART_CUE : null;
 }
 

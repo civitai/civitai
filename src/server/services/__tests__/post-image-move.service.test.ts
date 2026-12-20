@@ -452,7 +452,14 @@ describe('moveImagesToPost', () => {
 
 describe('getImageMoveTargets', () => {
   it("lists nothing to the author's narrow-scope key, and the author's posts to their session", async () => {
-    const target = { id: 2, title: 'Other', publishedAt: new Date(), imageCount: 1, coverUrl: 'u' };
+    const target = {
+      id: 2,
+      title: 'Other',
+      publishedAt: new Date(),
+      imageCount: 1,
+      full: false,
+      coverUrl: 'u',
+    };
     vi.mocked(dbMock.dbRead.$queryRaw).mockResolvedValue([target] as never);
 
     expect(await getImageMoveTargets({ fromPostId: 1, userId: 5, asOwner: false })).toEqual([]);

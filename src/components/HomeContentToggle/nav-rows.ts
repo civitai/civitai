@@ -60,3 +60,15 @@ export function rowsToConfig(rows: NavRow[], showLabels: boolean, keepProfileLab
     ...(keepProfileLabels && { keepProfileLabels }),
   };
 }
+
+/** The `navigation` setting with only `keepProfileLabels` changed: the bar, groups and labels stay as they are. */
+export function navigationWithKeepProfileLabels(
+  settings: UserContentSettings | null | undefined,
+  keepProfileLabels: boolean
+) {
+  const rows = seedRows(settings);
+  const showLabels = settings?.navigation?.showLabels ?? true;
+  return matchesDefaults(rows, showLabels, keepProfileLabels)
+    ? undefined
+    : rowsToConfig(rows, showLabels, keepProfileLabels);
+}

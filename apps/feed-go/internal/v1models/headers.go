@@ -93,6 +93,10 @@ type HeaderInput struct {
 	// headers are otherwise the ones `[id]` gets, so that route's 200 is ResponseHeaders with Detail
 	// false, Nsfw false and this.
 	NoStore bool
+	// XExpires is MixedAuthEndpoint's X-Expires for a checked `etag` query whose replicas are not up
+	// to date (XExpires), set after its Cache-Control; "" sends none. Only the model-versions route sets
+	// it (FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG); the model routes hand an `etag` query back.
+	XExpires string
 }
 
 // ResponseHeaders are the headers Node sends with a 200 whose body is body (the bytes res.json
@@ -112,14 +116,17 @@ func ResponseHeaders(in HeaderInput, body []byte) []Header {
 	if in.Detail || in.Nsfw || in.NoStore {
 		cc = noStoreCacheControl
 	}
-	return append(out,
+	out = append(out,
 		Header{"Vary", vary},
 		Header{"Access-Control-Allow-Origin", corsAllowOrigin},
 		Header{"Access-Control-Allow-Headers", corsAllowHeaders},
 		Header{"Access-Control-Allow-Methods", corsAllowMethods},
 		Header{"Cache-Control", cc},
-		Header{"ETag", ETag(body)},
 	)
+	if in.XExpires != "" {
+		out = append(out, Header{"X-Expires", in.XExpires})
+	}
+	return append(out, Header{"ETag", ETag(body)})
 }
 
 // CORSMaxAge is CORS_MAX_AGE_SECONDS (endpoint-helpers.ts), which addCorsHeaders sets on a preflight

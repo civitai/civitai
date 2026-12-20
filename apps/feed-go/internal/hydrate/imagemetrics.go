@@ -96,8 +96,12 @@ var metricHeartbeatTicks = func() (<-chan time.Time, func()) {
 	return t.C, t.Stop
 }
 
-// imageMetricTypes is ENTITY_METRIC_TYPES.Image (event-engine-common/types/metric-types.ts), in order.
-var imageMetricTypes = []string{"Cry", "Heart", "Laugh", "Like", "Collection", "commentCount", "tippedAmount", "tippedCount"}
+// imageMetricTypes is ENTITY_METRIC_TYPES.Image (event-engine-common/types/metric-types.ts), in order;
+// TestImageMetricTypesMatchNode fails when they differ.
+var imageMetricTypes = []string{"Cry", "Heart", "Laugh", "Like", "Collection", "commentCount", "tippedAmount", "tippedCount", "Play"}
+
+// ImageMetricTypes returns a copy of imageMetricTypes, for the server golden's fake ClickHouse.
+func ImageMetricTypes() []string { return slices.Clone(imageMetricTypes) }
 
 // The per-query settings of a populate (POINT_LOOKUP_SETTINGS / RETRY_LOOKUP_SETTINGS), in the order
 // Node's object lists them.

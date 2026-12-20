@@ -1,3 +1,4 @@
+import { TREE_FARM_CLAIM_END } from '~/shared/constants/treefarm2026.constants';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -15,7 +16,6 @@ import {
   getMyTreeFarmRosterOptIn,
   setTreeFarmRosterOptIn,
   refreshTreeFarmBoards,
-  TREE_FARM_CLAIM_END,
   TREE_FARM_MILESTONES,
 } from '~/server/events/tree-farm/boards.service';
 import { SHOWCASE_OFF, SHOWCASE_SETTING } from '~/server/events/showcase-hat';
@@ -653,6 +653,31 @@ describe('the roster', () => {
       [O1, O2],
       [O4, O1, O2],
       undefined,
+    ]);
+  });
+
+  // The boards refresh until claims close, a week past the end-of-event job that retires ornaments.
+  it('still counts and shelves ornaments the end-of-event job retired', async () => {
+    const retired = (id: number) => ({
+      ...ornament(id),
+      data: { event: EVENT, ornamentRetired: true, uses: 100, url: `o${id}.png` },
+    });
+    await h.pg.query(
+      `UPDATE "Cosmetic" SET data = (data - 'ornament') || '{"ornamentRetired": true, "uses": 100}'`
+    );
+    dbMock.dbRead.cosmetic.findMany.mockResolvedValue([O1, O2, RATED, O4].map(retired) as never);
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+
+    expect((await roster('owned')).items.map((i) => [i.userId, i.stats[0]])).toEqual([
+      [2, 3],
+      [1, 2],
+      [3, 0],
+    ]);
+    await h.recover();
+    const shelves = await getOwnedOrnaments([1, 2]);
+    expect([1, 2].map((id) => shelves.get(id)?.map((o) => o.cosmeticId))).toEqual([
+      [O1, O2],
+      [O4, O1, O2],
     ]);
   });
 

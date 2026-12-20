@@ -1,3 +1,4 @@
+import * as z from 'zod';
 import { env } from '~/env/server';
 import { logToAxiom } from '~/server/logging/client';
 
@@ -308,4 +309,80 @@ export async function deregisterFileLocationsByFile(
   }
 
   return { deleted };
+}
+
+const locateResponse = z.object({
+  status: z.literal('found'),
+  fileId: z.number().int(),
+  backend: z.string(),
+  bucket: z.string().min(1).nullable(),
+  key: z.string().min(1),
+  altKey: z.string().min(1).nullable(),
+  otherFileIds: z.array(z.number().int()),
+  otherFileCount: z.number().int().nonnegative(),
+  /** Article and bounty attachments stored at that key, which are not model files. */
+  otherAttachmentCount: z.number().int().nonnegative(),
+});
+
+export type LocatedObject = {
+  backend: 'b2' | 'default';
+  /** Null when the resolver does not know it (a plain key on R2). */
+  bucket: string | null;
+  key: string;
+  /** The undecoded key, when decoding may have changed it. */
+  altKey: string | null;
+  otherFileIds: number[];
+  otherAttachmentCount: number;
+};
+export type LocateResult =
+  | { status: 'found'; object: LocatedObject }
+  | { status: 'none' }
+  | { status: 'failed'; timedOut?: boolean };
+
+const BACKENDS: Record<string, LocatedObject['backend']> = {
+  backblaze: 'b2',
+  cloudflare: 'default',
+};
+
+const locateNone = z.object({ status: z.literal('none'), fileId: z.number().int() });
+
+/**
+ * Where the resolver holds `fileId`'s object, and every other file id registered at that key. `none`
+ * only from a 404 whose body says `none` for this file id, since a missing route also answers 404;
+ * every other answer, including an unknown store or a partial sharer list, is `failed`.
+ */
+export async function locateStoredObject(fileId: number): Promise<LocateResult> {
+  if (!env.STORAGE_RESOLVER_INTERNAL_URL || !env.STORAGE_RESOLVER_INTERNAL_TOKEN)
+    return { status: 'failed' };
+  try {
+    const response = await fetch(`${env.STORAGE_RESOLVER_INTERNAL_URL}/locate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${env.STORAGE_RESOLVER_INTERNAL_TOKEN}`,
+      },
+      body: JSON.stringify({ fileId }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (response.status === 404) {
+      const none = locateNone.safeParse(await response.json().catch(() => null));
+      return none.success && none.data.fileId === fileId
+        ? { status: 'none' }
+        : { status: 'failed' };
+    }
+    if (response.status !== 200) return { status: 'failed' };
+    const parsed = locateResponse.safeParse(await response.json());
+    if (!parsed.success || parsed.data.fileId !== fileId) return { status: 'failed' };
+    const { backend, bucket, key, altKey, otherFileIds, otherFileCount, otherAttachmentCount } =
+      parsed.data;
+    const store = Object.hasOwn(BACKENDS, backend) ? BACKENDS[backend] : undefined;
+    if (!store || otherFileIds.length !== otherFileCount) return { status: 'failed' };
+    if (store === 'b2' && !bucket) return { status: 'failed' };
+    return {
+      status: 'found',
+      object: { backend: store, bucket, key, altKey, otherFileIds, otherAttachmentCount },
+    };
+  } catch (e) {
+    return { status: 'failed', timedOut: (e as Error)?.name === 'TimeoutError' };
+  }
 }

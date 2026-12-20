@@ -7,10 +7,11 @@ import { StickerBookView } from '~/components/StickerBook/StickerBookView';
 import { isStickerBookSide } from '~/components/StickerBook/sticker-book.util';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchProfileLayoutForSsr } from '~/server/utils/profile-layout-ssr';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
-  resolver: async ({ ctx, features, ssg }) => {
+  resolver: async ({ ctx, features, ssg, session }) => {
     const username = ctx.query.username as string;
 
     // The nav hides the tab; this closes the URL. A gate that only removes the
@@ -28,10 +29,7 @@ export const getServerSideProps = createServerSideProps({
     // The book itself is deliberately NOT prefetched: what it may contain
     // depends on the viewer's session and browsing level, and an SSG prefetch is
     // rendered without either.
-    await Promise.all([
-      ssg?.userProfile.get.prefetch({ username }),
-      ssg?.userProfile.overview.prefetch({ username }),
-    ]);
+    await prefetchProfileLayoutForSsr({ ssg, username, req: ctx.req, session, features });
   },
 });
 

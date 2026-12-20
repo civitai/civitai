@@ -1,6 +1,7 @@
 import { queueTensorSummaryReads } from '~/server/services/tensor-metadata.service';
 import { escape as escapeHtml } from 'he';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
+import { splitRepublishedPosts } from '@civitai/db-queries/post-takedown';
 import { Prisma } from '@prisma/client';
 import { onStorySparkPostsHidden, onStorySparkPostsRestored } from '~/server/events/points/hooks';
 import { keepTrainingDataPrivateOnStudioVersion } from '~/server/services/training-data-restricted.service';
@@ -235,12 +236,16 @@ import { purgeCache } from '~/server/cloudflare/client';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
 import {
-  getBaseModelConfig,
   getBaseModelsByGroup,
-  getEcosystemTurboSettings,
   isMatureRestricted,
   matureRestrictedBaseModels,
 } from '~/shared/constants/basemodel.constants';
+import { getAddonOptions, getSamplingModes } from '@civitai/shared/basemodel2';
+import {
+  samplingModeLoraLabel,
+  getLoraSamplingMode,
+  writeSamplingModeSettings,
+} from '~/shared/utils/lora-sampling-mode';
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { flagImagesOnRestrictedVersions } from '~/server/services/restricted-images.service';
@@ -710,20 +715,56 @@ function assertOwnerBaseModelChange(
     );
 }
 
-/** Turbo is an ecosystem opt-in: a turbo block or default turbo LoRA is refused where the ecosystem has no turbo defaults. */
+/** Refuses a sampling mode on a non-LoRA or on a base model with no row for it, and a band without a mode. */
 export function assertRecommendedSettingsForType(
   settings: ModelVersionUpsertInput['settings'],
   { modelType, baseModel }: { modelType: ModelType; baseModel?: string | null }
 ) {
-  if (settings?.turbo && !TURBO_VARIANT_MODEL_TYPES.includes(modelType))
-    throw throwBadRequestError('Only LoRA versions can be turbo variants');
-  if (settings?.generation && modelType !== 'Checkpoint')
-    throw throwBadRequestError('Only checkpoint versions carry recommended generation settings');
-  const namesTurbo = !!settings?.turbo || !!settings?.generation?.turboLora;
-  if (namesTurbo && !getEcosystemTurboSettings(getBaseModelConfig(baseModel ?? '').ecosystemId))
+  const samplingMode = getLoraSamplingMode(settings);
+  if (samplingMode && !TURBO_VARIANT_MODEL_TYPES.includes(modelType))
+    throw throwBadRequestError('Only LoRA versions can switch the sampling mode');
+  if (settings?.sampling && !samplingMode)
+    throw throwBadRequestError('Only sampling mode LoRAs carry their own sampling');
+  if (samplingMode && !getSamplingModes(baseModel ?? '').some((m) => m.mode === samplingMode.mode))
     throw throwBadRequestError(
-      `Turbo LoRAs are not supported for ${baseModel ?? 'this base model'}`
+      `${samplingModeLoraLabel(samplingMode.mode)}s are not supported for ${
+        baseModel ?? 'this base model'
+      }`
     );
+}
+
+type TurboLoraCandidate = { baseModel: string; type: ModelType; settings: unknown };
+
+/** Whether a checkpoint of this base model may keep this LoRA as its stored Turbo LoRA. */
+export function fitsAsTurboLora(checkpointBaseModel: string, lora: TurboLoraCandidate) {
+  if (!getSamplingModes(checkpointBaseModel).some((m) => m.mode === 'turbo')) return false;
+  if (getLoraSamplingMode(lora.settings)?.mode !== 'turbo') return false;
+  return getAddonOptions(checkpointBaseModel).some(
+    (o) =>
+      o.type === lora.type &&
+      TURBO_VARIANT_MODEL_TYPES.includes(o.type) &&
+      [...o.full, ...o.partial].includes(lora.baseModel)
+  );
+}
+
+/**
+ * The previous release serves a checkpoint's stored Turbo LoRA to every viewer as its toggle's
+ * default, so an unfit one is dropped, not refused: the editor has no control to clear it.
+ */
+export async function withCheckedTurboLora<T extends ModelVersionUpsertInput['settings']>(
+  settings: T,
+  { modelType, baseModel }: { modelType: ModelType; baseModel?: string | null }
+): Promise<T> {
+  if (!settings?.generation) return settings;
+  if (modelType !== 'Checkpoint') return { ...settings, generation: undefined };
+  const id = settings.generation.turboLora?.id;
+  if (!id) return settings;
+  const lora = await getVersionById({
+    id,
+    select: { baseModel: true, settings: true, model: { select: { type: true } } },
+  });
+  if (lora && fitsAsTurboLora(baseModel ?? '', { ...lora, type: lora.model.type })) return settings;
+  return { ...settings, generation: { ...settings.generation, turboLora: null } };
 }
 
 /**
@@ -736,30 +777,6 @@ export function withPairedStrength<T extends GenerationResource>(
 ): T & { strength: number } {
   const strength = (row as { strength?: number | null } | null | undefined)?.strength;
   return asResourceValue(resource, strength);
-}
-
-/**
- * Only a deleted version is dropped (an unpublished one is kept); the id becomes every viewer's
- * default, so the server re-checks it is a turbo LoRA of this ecosystem.
- */
-async function withExistingTurboLora<T extends ModelVersionUpsertInput['settings']>(
-  settings: T,
-  baseModel: string | undefined
-): Promise<T> {
-  const id = settings?.generation?.turboLora?.id;
-  if (!id) return settings;
-  const lora = await getVersionById({
-    id,
-    select: { id: true, baseModel: true, settings: true, model: { select: { type: true } } },
-  });
-  if (!lora) return { ...settings, generation: { ...settings?.generation, turboLora: null } };
-  const sameEcosystem =
-    getBaseModelConfig(lora.baseModel).ecosystemId ===
-    getBaseModelConfig(baseModel ?? '').ecosystemId;
-  const isTurbo = !!(lora.settings as { turbo?: unknown } | null)?.turbo;
-  if (!TURBO_VARIANT_MODEL_TYPES.includes(lora.model.type) || !sameEcosystem || !isTurbo)
-    throw throwBadRequestError('The default turbo LoRA must be a turbo LoRA of this ecosystem');
-  return settings;
 }
 
 type VersionText = { name: string; trainedWords: string[] };
@@ -889,8 +906,15 @@ export const upsertModelVersion = async ({
     where: { id: data.modelId },
     select: { nsfw: true, meta: true, userId: true, poi: true, availability: true, type: true },
   });
+  settings = writeSamplingModeSettings(
+    settings,
+    getSamplingModes(data.baseModel ?? '').find((m) => m.mode === 'turbo')?.sampling ?? undefined
+  );
   assertRecommendedSettingsForType(settings, { modelType: model.type, baseModel: data.baseModel });
-  settings = await withExistingTurboLora(settings, data.baseModel);
+  settings = await withCheckedTurboLora(settings, {
+    modelType: model.type,
+    baseModel: data.baseModel,
+  });
 
   // Model-level monetization policy, enforced here because the editors are only the explanation. A POI
   // model earns nothing; a private model can't be sold. STRIPPED rather than rejected: every edit
@@ -2220,6 +2244,7 @@ export const publishModelVersionById = async ({
   });
 
   let movedPostIds: number[] = [];
+  let keptDownPostIds: number[] = [];
   let leftPrivate = false;
   const version = await dbWrite.$transaction(
     async (tx) => {
@@ -2312,7 +2337,7 @@ export const publishModelVersionById = async ({
       // overwrite every attached post's publishedAt and let an owner repeatedly
       // bump old posts to the top of feeds. Mirrors the `WHERE "publishedAt" IS
       // NOT NULL` guard in the unpublish path below.
-      const movedPosts = await tx.$queryRaw<{ id: number }[]>`
+      const movedPosts = await tx.$queryRaw<{ id: number; publishedAt: Date | null }[]>`
         UPDATE "Post"
         SET
           "publishedAt" = CASE
@@ -2324,9 +2349,9 @@ export const publishModelVersionById = async ({
         WHERE "userId" = ${updatedVersion.model.userId}
         AND "modelVersionId" = ${updatedVersion.id}
         AND ("publishedAt" IS NULL OR "publishedAt" > NOW())
-        RETURNING id
+        RETURNING id, "publishedAt"
       `;
-      movedPostIds = movedPosts.map((post) => post.id);
+      ({ movedPostIds, keptDownPostIds } = splitRepublishedPosts(movedPosts));
 
       if (!currentVersion.model.publishedAt) {
         // Safeguard to ensure the model is marked as published if it wasn't
@@ -2362,7 +2387,11 @@ export const publishModelVersionById = async ({
   // publish flow), which would silently drop them from the search-index
   // update batch.
   const posts = await dbWrite.post.findMany({
-    where: { modelVersionId: version.id, userId: version.model.userId },
+    where: {
+      modelVersionId: version.id,
+      userId: version.model.userId,
+      id: { notIn: keptDownPostIds },
+    },
     select: { id: true },
   });
   const images = await dbWrite.image.findMany({

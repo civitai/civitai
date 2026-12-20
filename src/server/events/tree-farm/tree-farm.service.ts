@@ -10,7 +10,7 @@ import {
 } from '~/server/utils/cache-helpers';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { getEventAccess } from '~/server/events/event-access';
-import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
+import { treeFarmHangerSql } from '~/server/events/tree-farm/player';
 import { TREE_FARM_STARTER_CLAIM_KEY } from '~/server/events/tree-farm/starter.service';
 import {
   hangReadyAtSql,
@@ -19,6 +19,7 @@ import {
   ornamentOnImageSql,
   ornamentPlacementData,
   ornamentRefusal,
+  stickerOrnamentEverSql,
   stickerOrnamentSql,
 } from '~/server/events/tree-farm/ornament-row';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
@@ -46,6 +47,7 @@ import { isOrnamentData } from '~/shared/utils/ornament';
 import type { StickerPlacementInput } from '~/shared/utils/sticker-placement';
 import { normalizeStickerComment } from '~/shared/utils/sticker-placement';
 import { getOrnamentScale, ornamentMaxScaleFor } from './ornament-scale';
+import { profileTreeOnSql } from './profile-tree';
 import { getLoadInMs } from './tuning';
 
 const EVENT = TREE_FARM_2026_EVENT;
@@ -129,10 +131,16 @@ export async function assertCanPlayTreeFarm(userId: number, isModerator?: boolea
       cause: new HangRefusal('eventClosed'),
     });
 
+  if (!(await canHangTreeFarm(userId)))
+    refuse('notPlayer', "Your account can't hang ornaments in this event");
+}
+
+/** Whether the account passes treeFarmHangerSql. Not whether the event is open: see assertCanPlayTreeFarm. */
+export async function canHangTreeFarm(userId: number) {
   const [row] = await dbWrite.$queryRaw<{ eligible: boolean }[]>`
-    SELECT ${treeFarmPlayerSql()} AS eligible FROM "User" u WHERE u.id = ${userId}
+    SELECT ${treeFarmHangerSql()} AS eligible FROM "User" u WHERE u.id = ${userId}
   `;
-  if (!row?.eligible) refuse('notPlayer', "Your account can't hang ornaments in this event");
+  return !!row?.eligible;
 }
 
 export type PlaceOrnamentInput = {
@@ -146,6 +154,8 @@ export type PlaceOrnamentInput = {
   onHung?: (hang: OrnamentHang) => void;
   /** Civchan hanging for the placer: a line tree only, and the placement is marked `autoHung`. */
   botHang?: boolean;
+  /** The placer's profile-tree flag: they may hang on a tree its planter shows on their profile. */
+  profileTreeOn?: boolean;
 };
 
 export type OrnamentHang = {
@@ -172,6 +182,7 @@ export async function placeOrnament({
   hasTrack,
   onHung,
   botHang = false,
+  profileTreeOn = false,
 }: PlaceOrnamentInput) {
   if (hasTrack) throw throwBadRequestError('Ornaments hang still');
   await assertCanPlayTreeFarm(placerId, placerIsModerator);
@@ -250,8 +261,10 @@ export async function placeOrnament({
       if (civchan.optedOut) refuse('optedOut', 'This ornament is not for Civchan to hang');
     }
 
-    const [tree] = await tx.$queryRaw<{ id: number; status: EventTreeStatus; kind: string }[]>`
-      SELECT id, status, kind FROM "EventTree"
+    const [tree] = await tx.$queryRaw<
+      { id: number; status: EventTreeStatus; kind: string; sponsorId: number | null }[]
+    >`
+      SELECT id, status, kind, "sponsorId" FROM "EventTree"
       WHERE "imageId" = ${imageId} AND event = ${EVENT}
       FOR UPDATE
     `;
@@ -264,15 +277,17 @@ export async function placeOrnament({
     // Civchan never hangs on a private tree, whoever's it is.
     if (botHang && (isPrivate || tree.kind !== 'line'))
       refuse('notOnLine', 'That is not a tree on the line');
-    // The only gate on a private tree: tree images skip the placement visibility check.
+    // The only gate on a private tree: tree images skip the placement visibility check. Its members
+    // hang; so does anyone, on the tree its planter shows on their profile, except a removed friend.
     if (isPrivate) {
-      const [member] = await tx.$queryRaw<{ ok: boolean }[]>`
-        SELECT EXISTS (
-          SELECT 1 FROM "EventTreeMember"
-          WHERE "treeId" = ${tree.id} AND "userId" = ${placerId} AND "removedAt" IS NULL
-        ) AS ok
+      const [member] = await tx.$queryRaw<{ active: boolean }[]>`
+        SELECT "removedAt" IS NULL AS active FROM "EventTreeMember"
+        WHERE "treeId" = ${tree.id} AND "userId" = ${placerId}
       `;
-      if (!member?.ok)
+      if (
+        !member?.active &&
+        !(member === undefined && profileTreeOn && (await isOnProfile(tx, tree)))
+      )
         throw throwAuthorizationError('Only friends invited to this tree can hang on it');
     }
 
@@ -384,6 +399,17 @@ export async function placeOrnament({
   };
 }
 
+async function isOnProfile(
+  tx: Pick<typeof dbWrite, '$queryRaw'>,
+  tree: { sponsorId: number | null }
+) {
+  if (!tree.sponsorId) return false;
+  const [row] = await tx.$queryRaw<{ shown: boolean }[]>`
+    SELECT ${profileTreeOnSql(tree.sponsorId)} AS shown
+  `;
+  return !!row?.shown;
+}
+
 /** Approved sticker placements on one image. Inside a tree's row lock it is the slot count. */
 export async function countOrnaments(client: Pick<typeof dbWrite, '$queryRaw'>, imageId: number) {
   const [row] = await client.$queryRaw<{ n: number }[]>`
@@ -454,6 +480,24 @@ export async function getMyTreeFarm(userId: number) {
     readyToday: countReady(rows),
     nextReadyAt: nextReadyAt(rows),
   };
+}
+
+/**
+ * The showcase picker's tiles: every ornament the viewer holds, retired ones included, newest obtained
+ * first. readMyOrnaments feeds the hang tray too, so it stays live-only.
+ */
+export async function getMyShowcaseOrnaments(userId: number) {
+  const rows = await dbWrite.$queryRaw<
+    { cosmeticId: number; name: string; data: Record<string, unknown> | null }[]
+  >`
+    SELECT c.id AS "cosmeticId", c.name, c.data
+    FROM "UserCosmetic" uc
+    JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
+    WHERE uc."userId" = ${userId} AND ${stickerOrnamentEverSql()}
+    GROUP BY c.id
+    ORDER BY max(uc."obtainedAt") DESC, c.id DESC
+  `;
+  return rows.map(({ cosmeticId, name, data }) => ({ cosmeticId, name, url: str(data?.url) }));
 }
 
 // The site-wide event strip's count, so a replica read cached per user. The entry carries when the

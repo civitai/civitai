@@ -97,6 +97,9 @@ func publicRoutes(s *Server) []publicRoute {
 		{"/api/trpc/" + ProcedureCheckNotifications, s.countTRPCEntry(EndpointCheckNotifications, http.HandlerFunc(s.ServeCheckNotificationsHTTP))},
 		{"/api/trpc/" + ProcedureGenerationData, s.countTRPCEntry(EndpointGenerationData, http.HandlerFunc(s.ServeGenerationDataHTTP))},
 		{"/api/trpc/" + ProcedureAssociated, s.countTRPCEntry(EndpointAssociated, http.HandlerFunc(s.ServeAssociatedHTTP))},
+		// A tRPC batch of several procedures (`/api/trpc/<p1>,<p2>`, trpc_batch.go): every exact route
+		// above outranks it, and a path that is not a list of them is the mux's 404, as before.
+		{trpcBatchPattern, http.HandlerFunc(s.ServeTRPCBatchHTTP)},
 	}
 	// In eval mode every route is mounted, its upstream or not: the stub never dials one (handBack), and
 	// an unmounted route would answer the mux's 404, which a harness could read as Node's own 404.
@@ -120,8 +123,8 @@ func publicRoutes(s *Server) []publicRoute {
 }
 
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
-// mirrored route but image.getImagesAsPostsInfinite, model.getAll, site search, GET /api/v1/models/[id]
-// and GET /api/v1/images), the Go-first
+// mirrored route but image.getImagesAsPostsInfinite, model.getAll, site search, the two
+// GET /api/v1/models routes and GET /api/v1/images), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
 // (`/internal/serve/image.getInfinite`, `/internal/serve/user.getCreator`,
 // `/internal/serve/hiddenPreferences.getHidden` and `/internal/serve/image.getGenerationData`,
@@ -152,10 +155,10 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	// No shadow endpoint for GET /api/v1/images (V1ImagesPath) either: the Node app's implementation is
 	// deleted, so it has no answer to post here. ShadowV1Handler stays: the golden and port tests drive
 	// it with Node's recorded answers.
-	mux.HandleFunc("/internal/shadow"+V1ModelsPath, s.ShadowV1ModelsHandler)
-	// No shadow endpoint for GET /api/v1/models/[id] (V1ModelsPath + "/id"): the Node app's
-	// implementation of it is deleted, so it has no answer to post here. ShadowV1ModelsIDHandler stays:
-	// the golden and port tests drive it with Node's recorded answers.
+	// No shadow endpoint for either public model route, the list (V1ModelsPath) or GET
+	// /api/v1/models/[id] (V1ModelsPath + "/id"): the Node app's implementation of each is deleted, so
+	// it has no answer to post here. ShadowV1ModelsHandler and ShadowV1ModelsIDHandler stay: the golden
+	// and port tests drive them with Node's recorded answers.
 	mux.HandleFunc("/internal/shadow/"+ProcedureInfinite, s.ShadowInfiniteHandler)
 	// No shadow endpoint for model.getAll (ProcedureModelGetAll): the Node app's implementation is
 	// deleted, so it has no answer to post here. ShadowModelGetAllHandler stays: the golden and port
@@ -220,12 +223,21 @@ func TRPCEntryLabels(r *http.Request) (entry, session string) {
 // countTRPCEntry counts r on Metrics.TRPCEntry, then runs h.
 //
 // Every public tRPC route is also under the caller rate limit (withCallerLimit), inside the count.
+//
+// With ServeTRPCBatch on, a batched request (any `batch` query key) on a route a batch serves
+// (batchRoutes) is the batch route's instead (ServeTRPCBatchHTTP: a batch of that one procedure),
+// which counts each call under the caller limit itself.
 func (s *Server) countTRPCEntry(endpoint string, h http.Handler) http.Handler {
 	h = s.withCallerLimit(endpoint, h)
+	_, batchServed := batchRoutes[trpcProcedures[endpoint]]
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.Metrics != nil && s.Metrics.TRPCEntry != nil {
 			entry, session := TRPCEntryLabels(r)
 			s.Metrics.TRPCEntry.WithLabelValues(endpoint, entry, session).Inc()
+		}
+		if batchServed && s.ServeTRPCBatch && batched(r.URL) {
+			s.serveBatchPath(w, r, false)
+			return
 		}
 		h.ServeHTTP(w, r)
 	})

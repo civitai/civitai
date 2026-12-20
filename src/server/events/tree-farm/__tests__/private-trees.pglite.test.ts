@@ -185,7 +185,7 @@ const {
   plantPrivateTree,
   refundPrivatePlants,
 } = await import('~/server/events/tree-farm/private-tree.service');
-const { getMyPrivateTrees, getPrivateTree } = await import(
+const { getMyPrivateTrees, getPrivateTree, getProfileTree } = await import(
   '~/server/events/tree-farm/private-tree.read'
 );
 const {
@@ -215,14 +215,16 @@ const migration = (name: string) =>
 const PREREQUISITES = `
   CREATE TYPE "CosmeticType" AS ENUM ('Sticker');
   CREATE TYPE "CollectionItemStatus" AS ENUM ('ACCEPTED', 'REVIEW', 'REJECTED');
-  CREATE TABLE "Post" (id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL, "publishedAt" TIMESTAMP(3));
+  CREATE TABLE "Post" (id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL, "publishedAt" TIMESTAMP(3),
+    availability TEXT NOT NULL DEFAULT 'Public');
   CREATE TABLE "CollectionItem" (
     id SERIAL PRIMARY KEY, "collectionId" INTEGER NOT NULL, "imageId" INTEGER,
     "addedById" INTEGER, status "CollectionItemStatus" NOT NULL
   );
   CREATE TABLE "User" (
     id INTEGER PRIMARY KEY, "bannedAt" TIMESTAMP(3), "deletedAt" TIMESTAMP(3),
-    flags INTEGER NOT NULL DEFAULT 0, meta JSONB NOT NULL DEFAULT '{}', muted BOOLEAN DEFAULT false
+    flags INTEGER NOT NULL DEFAULT 0, meta JSONB NOT NULL DEFAULT '{}', muted BOOLEAN DEFAULT false,
+    settings JSONB NOT NULL DEFAULT '{}'
   );
   CREATE TABLE "Cosmetic" (
     id INTEGER PRIMARY KEY, "createdById" INTEGER, data JSONB, flags INTEGER NOT NULL DEFAULT 0,
@@ -259,6 +261,7 @@ const PREREQUISITES = `
     "metricAttempts" INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
+  CREATE TABLE "UserProfile" ("userId" INTEGER PRIMARY KEY, "profileSectionsSettings" JSONB NOT NULL DEFAULT '[]');
 `;
 
 const OFFICIAL = constants.system.officialUserId;
@@ -267,6 +270,10 @@ const FRIEND = 2;
 const STRANGER = 3;
 const ORNAMENT = 501;
 const pose = { x: 0.5, y: 0.5, scale: 0.1, rotation: 0 };
+
+// Plant, hang and join refuse once the wall clock passes ENDS_AT, so each test runs pinned inside
+// the event. PGlite's now() reads the same faked Date, so SQL and JS agree on the time.
+const DURING_EVENT = new Date('2026-12-20T12:00:00Z');
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 beforeAll(async () => {
@@ -287,10 +294,13 @@ beforeAll(async () => {
   `);
 });
 afterAll(async () => {
+  vi.useRealTimers();
   await h?.stop();
 });
 
 beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(DURING_EVENT);
   testerFlag.reset({ public: true });
   const w = dbMock.dbWrite;
   // dbRead too: placeOrnament refreshes the ready count from the replica after a hang.
@@ -308,7 +318,8 @@ beforeEach(async () => {
   ledger.reset();
   __clearTuningMemosForTests();
   await h.pg.exec(
-    `TRUNCATE "EventTree", "EventTreeMember", "Placement", "Image", "Post", "CollectionItem", "KeyValue"
+    `TRUNCATE "EventTree", "EventTreeMember", "Placement", "Image", "Post", "CollectionItem", "KeyValue",
+       "UserProfile"
      RESTART IDENTITY CASCADE`
   );
 });
@@ -351,8 +362,14 @@ const privateTree = (status: string, opts?: Parameters<typeof tree>[1]) =>
     opts
   );
 
-const hang = (placerId: number, imageId: number) =>
-  placeOrnament({ placerId, imageId, data: { ...pose, cosmeticId: ORNAMENT }, hasTrack: false });
+const hang = (placerId: number, imageId: number, profileTreeOn = true) =>
+  placeOrnament({
+    placerId,
+    imageId,
+    data: { ...pose, cosmeticId: ORNAMENT },
+    hasTrack: false,
+    profileTreeOn,
+  });
 
 async function readyTrees(n: number) {
   await h.pg.query(
@@ -403,6 +420,103 @@ describe('hanging on a private tree (check 1)', () => {
 
   it('refuses a removed member', async () => {
     const { id, imageId } = await privateTree('private_open');
+    await h.pg.exec(
+      `INSERT INTO "EventTreeMember" ("treeId", "userId", "removedAt") VALUES (${id}, ${FRIEND}, now())`
+    );
+    await expect(hang(FRIEND, imageId)).rejects.toThrow('Only friends invited');
+    await h.recover();
+  });
+});
+
+describe("hanging on a tree shown on its planter's profile", () => {
+  const showOnProfile = (on: boolean) =>
+    h.pg.exec(
+      `INSERT INTO "UserProfile" ("userId", "profileSectionsSettings")
+       VALUES (${SPONSOR}, '[{"key": "recent", "enabled": true}, {"key": "holiday", "enabled": ${on}}]')`
+    );
+  const planted = (imageId: number) => privateTree('private_open', { imageId });
+
+  it('lets anyone hang on the shown tree', async () => {
+    const { imageId } = await planted(1000);
+    await showOnProfile(true);
+    await expect(hang(STRANGER, imageId)).resolves.toMatchObject({ status: 'approved' });
+  });
+
+  it('refuses with the section off, or the flag off', async () => {
+    const { imageId } = await planted(1000);
+    await showOnProfile(false);
+    await expect(hang(STRANGER, imageId)).rejects.toThrow('Only friends invited');
+    await h.recover();
+
+    await h.pg.exec(`TRUNCATE "UserProfile"`);
+    await showOnProfile(true);
+    await expect(hang(STRANGER, imageId, false)).rejects.toThrow('Only friends invited');
+    await h.recover();
+  });
+
+  it('refuses on a banned planter’s tree', async () => {
+    const { imageId } = await planted(1000);
+    await showOnProfile(true);
+    await h.pg.exec(`UPDATE "User" SET "bannedAt" = now() WHERE id = ${SPONSOR}`);
+    try {
+      await expect(hang(STRANGER, imageId)).rejects.toThrow('Only friends invited');
+      await h.recover();
+    } finally {
+      await h.pg.exec(`UPDATE "User" SET "bannedAt" = NULL WHERE id = ${SPONSOR}`);
+    }
+  });
+
+  // Product decision: a participation ban only takes the leaderboard, so
+  // the planter's profile tree still takes strangers.
+  it('lets a stranger hang on a participation-banned planter’s tree', async () => {
+    const { imageId } = await planted(1000);
+    await showOnProfile(true);
+    await h.pg.exec(
+      `UPDATE "User" SET meta = '{"contestBanDetails": {"bannedAt": "2026-12-01T00:00:00Z"}}' WHERE id = ${SPONSOR}`
+    );
+    try {
+      await expect(hang(STRANGER, imageId)).resolves.toBeDefined();
+    } finally {
+      await h.pg.exec(`UPDATE "User" SET meta = '{}' WHERE id = ${SPONSOR}`);
+    }
+  });
+
+  it('shows the tree on the profile only while the section is on and the planter takes part', async () => {
+    const { id } = await planted(1000);
+    const shown = async () => (await getProfileTree(SPONSOR))?.tree?.treeId ?? null;
+    const asPlanter = async (set: string, reset: string) => {
+      await h.pg.exec(`UPDATE "User" SET ${set} WHERE id = ${SPONSOR}`);
+      try {
+        return await shown();
+      } finally {
+        await h.pg.exec(`UPDATE "User" SET ${reset} WHERE id = ${SPONSOR}`);
+      }
+    };
+
+    expect(await shown()).toBeNull();
+    await showOnProfile(false);
+    expect(await shown()).toBeNull();
+    await h.pg.exec(`TRUNCATE "UserProfile"`);
+    await showOnProfile(true);
+    expect(await shown()).toBe(id);
+
+    expect(await asPlanter(`"bannedAt" = now()`, `"bannedAt" = NULL`)).toBeNull();
+    expect(await asPlanter(`"deletedAt" = now()`, `"deletedAt" = NULL`)).toBeNull();
+    expect(await asPlanter(`muted = true`, `muted = false`)).toBeNull();
+    expect(
+      await asPlanter(
+        `meta = '{"contestBanDetails": {"bannedAt": "2026-12-01T00:00:00Z"}}'`,
+        `meta = '{}'`
+      )
+    ).toBe(id);
+
+    await h.pg.exec(`UPDATE "EventTree" SET status = 'ready' WHERE id = ${id}`);
+    expect(await shown()).toBeNull();
+  });
+
+  it('refuses a friend the planter removed', async () => {
+    const { id, imageId } = await planted(1000);
+    await showOnProfile(true);
     await h.pg.exec(
       `INSERT INTO "EventTreeMember" ("treeId", "userId", "removedAt") VALUES (${id}, ${FRIEND}, now())`
     );
@@ -807,6 +921,15 @@ describe('planting (checks 2 and 3)', () => {
       await expect(plant('k')).rejects.toThrow('The Tree Farm is closed');
       expect(owed()).toEqual([]);
     });
+
+    it('refunds a held charge once the clock reaches ENDS_AT, with the flag still on', async () => {
+      await readyTrees(PRIVATE_PLANT_RESERVE + 1);
+      holdCharge('k');
+      vi.setSystemTime(TREE_FARM_2026_ENDS_AT);
+
+      await expect(plant('k')).rejects.toThrow('The Tree Farm is closed');
+      expect(owed()).toEqual([]);
+    });
   });
 });
 
@@ -1105,6 +1228,26 @@ describe('the invite landing', () => {
       { members: [SPONSOR, FRIEND], isMember: true, isSponsor: false, tree: id },
       { members: [SPONSOR, FRIEND], isMember: false, isSponsor: false, tree: id },
     ]);
+  });
+
+  // The shipped tree's image page 404s until the ship's later step publishes its post.
+  it("links a shipped tree's image only once its post is published and public", async () => {
+    const { imageId } = await privateTree('shipped');
+    const linked = async () =>
+      (await getPrivateTree({ code: 'CODE1000', viewerId: STRANGER })).shippedImageId;
+    expect(await linked()).toBeNull();
+    await h.pg.exec(`UPDATE "Post" SET "publishedAt" = now() WHERE id = ${imageId}`);
+    expect(await linked()).toBe(imageId);
+    await h.pg.exec(`UPDATE "Post" SET availability = 'Private' WHERE id = ${imageId}`);
+    expect(await linked()).toBeNull();
+  });
+
+  it('links no image for a tree that has not shipped', async () => {
+    const { imageId } = await privateTree('private_open');
+    await h.pg.exec(`UPDATE "Post" SET "publishedAt" = now() WHERE id = ${imageId}`);
+    expect(
+      (await getPrivateTree({ code: 'CODE1000', viewerId: STRANGER })).shippedImageId
+    ).toBeNull();
   });
 
   it("refuses a line tree's code and another event's private tree", async () => {

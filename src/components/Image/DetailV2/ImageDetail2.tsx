@@ -79,7 +79,6 @@ import { PostingToModel3DCard } from '~/components/Model3D/Posting/PostingToMode
 import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
 import { ReportChapterMenuItem } from '~/components/Storyline/ReportChapterMenuItem';
 import { StorylineChapterRemoveItem } from '~/components/Storyline/StorylineChapterRemoveItem';
-import { ImageDetailComments } from '~/components/Image/Detail/ImageDetailComments';
 import { CommentSection } from '~/components/CommentsV3/CommentSection';
 import { useImageDetailContext } from '~/components/Image/Detail/ImageDetailProvider';
 import { anchorImageIndex } from '~/components/Image/Detail/detail-items';
@@ -97,6 +96,11 @@ import {
 import { isImageDetailPoiHidden } from '~/components/Image/DetailV2/image-detail-main-media';
 import { ImageExternalMeta } from '~/components/Image/DetailV2/ImageExternalMeta';
 import { ImageGenerationData } from '~/components/Image/DetailV2/ImageGenerationData';
+import { ImageDiscussionCard } from '~/components/Image/DetailV2/ImageDiscussionCard';
+import { ImageExploreCard } from '~/components/Image/DetailV2/ImageExploreCard';
+import { ImageHowMadeCard } from '~/components/Image/DetailV2/ImageHowMadeCard';
+import { ImageDetailPostSummary } from '~/components/Image/DetailV2/ImageDetailPostSummary';
+import { ImageSidebarEventsProvider } from '~/components/Image/DetailV2/ImageSidebarEvents';
 import { ImagePublishedWithApp } from '~/components/Image/DetailV2/ImagePublishedWithApp';
 import { RemixGalleryCard } from '~/components/RemixGallery/RemixGalleryCard';
 import { ImageProcess } from '~/components/Image/DetailV2/ImageProcess';
@@ -145,6 +149,7 @@ import { ClientOnlySection } from '~/components/ClientOnlySection/ClientOnlySect
 import { isSongDetail } from '~/components/Music/SongDetail/SongDetailStage';
 import { SongContextMenu } from '~/components/Music/SongContextMenu';
 import { songTitle } from '~/server/services/audio-scan/song-title';
+import { songPageMeta } from '~/components/Music/SongDetail/song-page-meta';
 import { SongMoreFromCard } from '~/components/Music/SongDetail/SongMoreFromCard';
 import { SongStageBackdrop } from '~/components/Music/SongDetail/SongStageBackdrop';
 import { SongUpNextButton } from '~/components/Music/SongDetail/SongUpNextButton';
@@ -598,6 +603,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     image.user.username ? `by ${image.user.username}` : 'to civitai'
   }`;
 
+  const songMeta = isSong ? songPageMeta(image) : undefined;
   const mediaSchema = buildImageMediaSchema({ image, title, baseUrl: env.NEXT_PUBLIC_BASE_URL });
 
   // One `<Gated>` (rating gate and `<head>`) for the full page and for the shell.
@@ -605,13 +611,18 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     contentNsfwLevel: imageDetailGateLevel(image, forcedBrowsingLevel),
     bypassRating: isOwner || !!currentUser?.isModerator,
     meta: {
-      title,
-      images: image,
-      ogEndpoint: `/api/og?type=image&id=${image.id}`,
+      // A song brings its own title; `title` in front of the spread would be dead code (TS2783).
+      ...(songMeta ?? {
+        title,
+        images: image,
+        ogEndpoint: `/api/og?type=image&id=${image.id}`,
+        schema: mediaSchema,
+      }),
       canonical: `/images/${image.id}`,
-      schema: mediaSchema,
       breadcrumb: buildBreadcrumbSchema(env.NEXT_PUBLIC_BASE_URL ?? '', [
-        { name: isVideo ? 'Videos' : 'Images', path: isVideo ? '/videos' : '/images' },
+        isSong
+          ? { name: 'Music', path: '/music' }
+          : { name: isVideo ? 'Videos' : 'Images', path: isVideo ? '/videos' : '/images' },
         { name: title },
       ]),
       // Deindexed on every domain, videos included. The only per-page text is the prompt, which
@@ -1141,34 +1152,56 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           </CollapsibleCard>
                         </>
                       ) : (
-                        <>
-                          <VotableTags
-                            entityType="image"
-                            entityId={image.id}
-                            canAdd
-                            collapsible
-                            nsfwLevel={image.nsfwLevel}
-                            mediaType={image.type}
-                          />
-                          <ImageDetailPostCard post={post} />
-                          <ImageProcess imageId={image.id} />
-                          <ImageRemixOfDetails imageId={image.id} />
+                        <ImageSidebarEventsProvider
+                          imageId={image.id}
+                          howMade={!!features.imageDetailSidebarV2}
+                        >
+                          {features.imageDetailSidebarV2 && image.postId && (
+                            <ImageDetailPostSummary imageId={image.id} postId={image.postId} />
+                          )}
+                          {!features.imageDetailSidebarV2 && (
+                            <VotableTags
+                              entityType="image"
+                              entityId={image.id}
+                              canAdd
+                              collapsible
+                              nsfwLevel={image.nsfwLevel}
+                              mediaType={image.type}
+                            />
+                          )}
+                          {!features.imageDetailSidebarV2 && <ImageDetailPostCard post={post} />}
+                          {features.imageDetailSidebarV2 ? (
+                            <ImageHowMadeCard imageId={image.id} />
+                          ) : (
+                            <>
+                              <ImageProcess imageId={image.id} />
+                              <ImageRemixOfDetails imageId={image.id} />
+                            </>
+                          )}
                           {/* Its copy and its entries are for images and videos. */}
-                          {!isSong && <RemixGalleryCard imageId={image.id} />}
-                          <ImageGenerationData imageId={image.id} collapsible />
+                          {!features.imageDetailSidebarV2 && !isSong && (
+                            <RemixGalleryCard imageId={image.id} />
+                          )}
+                          {!features.imageDetailSidebarV2 && (
+                            <ImageGenerationData imageId={image.id} collapsible />
+                          )}
+                          {features.imageDetailSidebarV2 && (
+                            <ImageExploreCard
+                              key={image.id}
+                              imageId={image.id}
+                              isSong={isSong}
+                              anchor={image}
+                            />
+                          )}
                           <div ref={comments ? setDiscussion : undefined}>
-                            <CollapsibleCard
-                              title="Discussion"
-                              icon={<IconBrandWechat />}
-                              storageKey="discussion"
-                              expandFor={linkedTo}
-                            >
-                              <ImageDetailComments
-                                imageId={image.id}
-                                userId={image.user.id}
-                                song={isSong ? image : undefined}
-                              />
-                            </CollapsibleCard>
+                            <ImageDiscussionCard
+                              key={image.id}
+                              imageId={image.id}
+                              userId={image.user.id}
+                              song={isSong ? image : undefined}
+                              linkedTo={linkedTo}
+                              likedBy={!!features.imageDetailSidebarV2 && isOwner}
+                            />
                           </div>
                           {isSong && <SongMoreFromCard song={image} />}
                           <ImageContestCollectionDetails
@@ -1179,7 +1212,17 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             userId={currentUser?.id}
                           />
                           <ImageExternalMeta imageId={image.id} />
-                        </>
+                          {features.imageDetailSidebarV2 && (
+                            <VotableTags
+                              entityType="image"
+                              entityId={image.id}
+                              canAdd
+                              variant="line"
+                              nsfwLevel={image.nsfwLevel}
+                              mediaType={image.type}
+                            />
+                          )}
+                        </ImageSidebarEventsProvider>
                       )}
                     </ClientOnlySection>
                   </div>

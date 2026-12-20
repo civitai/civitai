@@ -23,7 +23,7 @@ import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
 import { getRequestDomainColor } from '~/server/utils/server-domain';
 import { getRequestCredential } from '~/server/auth/request-credential';
 import { trpcViewer } from '~/server/auth/api-auth-session';
-import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import { withTrpcModeratorView } from '~/server/auth/full-user-credential';
 import { requestCarriesQueryToken } from '~/server/utils/request-query-token';
 import { isFullScopeSession } from '~/server/utils/require-full-scope-session';
 import type { ShellRouteName } from '~/server/shell/shell-mode';
@@ -43,6 +43,8 @@ import {
   BOT_CACHE_PREFETCH_FAILED_REQ_KEY,
   BOT_CACHE_REQ_KEY,
 } from '~/shared/constants/bot-cache.constants';
+import type { SsrLoopReqMark } from '~/shared/constants/ssr-loop-guard.constants';
+import { SSR_LOOP_REQ_KEY } from '~/shared/constants/ssr-loop-guard.constants';
 import { FLIPT_FEATURE_FLAGS, isFliptSync } from '~/server/flipt/client';
 import { ssrRolloutEntityId } from '~/server/utils/ssr-rollout-entity';
 import { freezeRenderState, shouldFreezeRenderState } from '~/server/utils/freeze-render-state';
@@ -112,7 +114,7 @@ export const getServerProxySSGHelpers = async (
   const ssg = createServerSideHelpers({
     router: appRouter,
     ctx: {
-      ...trpcViewer(withModeratorRightsFor(session?.user, getRequestCredential(ctx.req))),
+      ...trpcViewer(withTrpcModeratorView(session?.user, getRequestCredential(ctx.req))),
       acceptableOrigin: true,
       features,
       track: new Tracker(),
@@ -227,6 +229,12 @@ export function createServerSideProps<P>({
   return async function (
     context: GetServerSidePropsContext
   ): Promise<GetServerSidePropsResult<NonNullable<P>>> {
+    // `_app` already answered 429 for a same-URL reload loop (`~/server/utils/ssr-loop-guard.server`)
+    // or a crawler over its budget (`~/server/utils/crawler-budget.server`): no session, no flags,
+    // no prefetch. Next renders nothing for a response already sent.
+    if ((context.req as { [SSR_LOOP_REQ_KEY]?: SsrLoopReqMark })[SSR_LOOP_REQ_KEY] === 'tripped') {
+      return { props: {} as NonNullable<P> };
+    }
     // A static shell render (`_app` decided it and marked the request): nothing per viewer is read
     // or returned — no session, no flags, no prefetch. Ads stay gated until the page data's verdict.
     const shellReq = context.req as {
@@ -286,7 +294,7 @@ export function createServerSideProps<P>({
     const botCacheCandidate = !!(context.req as { [BOT_CACHE_REQ_KEY]?: string })[
       BOT_CACHE_REQ_KEY
     ];
-    const viewer = withModeratorRightsFor(session?.user, getRequestCredential(context.req));
+    const viewer = withTrpcModeratorView(session?.user, getRequestCredential(context.req));
     const features = await withSsrServiceSpan('getFeatureFlagsAsync', () =>
       getFeatureFlagsAsync(
         botCacheCandidate

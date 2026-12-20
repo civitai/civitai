@@ -908,6 +908,29 @@ func (in *InfiniteInput) dbPath() bool {
 		(in.PublishedOnly && in.UserID != 0)
 }
 
+// ReasonOwnMediaTab is the hand-back for the viewer's own media tab (ownMediaTab): the session's
+// viewer decides it, not the request alone.
+const ReasonOwnMediaTab = "infinite-own-media-tab"
+
+// ownMediaTab is isOwnMediaTabRead (src/server/schema/image.schema.ts): the viewer's own media tab in
+// Newest or Oldest order, which Node reads from Postgres with the owner's held and still-scanning
+// images. This port has no such read, so the shape falls back. viewerID is the session viewer's
+// (req.Viewer), never a key user's: a key has no owner view.
+func (in *InfiniteInput) ownMediaTab(viewerID int) bool {
+	return viewerID != 0 && in.UserID == viewerID && (in.Sort == SortNewest || in.Sort == SortOldest) &&
+		in.HubID == 0 && !in.NotPublished && !in.dbPath() && !in.ownMediaTabNarrowed()
+}
+
+// Twin of ownMediaTabNarrowed (src/server/schema/image.schema.ts); the two lists change together.
+// `reviewId` is absent: Parse falls back on it. `include` holding 'meta' arrives as WithMeta.
+// generation, followed and newCreators stay on the owner read: Node's feed mapper refuses them beside
+// a userId, which would answer an empty page.
+func (in *InfiniteInput) ownMediaTabNarrowed() bool {
+	return len(in.BaseModels) > 0 || len(in.Tools) > 0 || len(in.Techniques) > 0 || len(in.Tags) > 0 ||
+		in.FromPlatform || in.WithMeta || (in.Period != "" && in.Period != "AllTime") ||
+		in.ModelVersionID != 0 || in.Model3DID != 0
+}
+
 // withPublishedOnlyScoped is getInfiniteImagesHandler's `scopedInput`: `publishedOnly` beside a
 // `userId` that is not the viewer's own (`unhatted.userId !== user?.id`; signed out or banned, no
 // viewer, so any `userId`) is withdrawn, so it neither routes the request to Postgres nor reaches the
@@ -1361,6 +1384,8 @@ type InfiniteRequest struct {
 	// rather than feedViewer's owner id. Its IsModerator is always false (withModeratorRightsFor withholds a
 	// moderator's rights on such a key), and CanSeeSongs is canSeeSongs for that user. nil for every other request.
 	KeyUser *Viewer
+	// SignedOutCanSeeSongs is canSeeSongs(undefined); set only when the request has no user at all.
+	SignedOutCanSeeSongs bool
 	// Cap is the domain cap (browsing.DomainCap); 0 = uncapped.
 	Cap int
 	// BoardColor is getRequestBoardDomainColor of the request's host (browsing.HostColors.BoardColorOf):
@@ -1415,8 +1440,13 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		user = *req.Viewer
 	case req.KeyUser != nil:
 		user = Viewer{ID: req.KeyUser.ID, CanSeeSongs: req.KeyUser.CanSeeSongs}
+	default:
+		user.CanSeeSongs = req.SignedOutCanSeeSongs
 	}
 	in = in.withPublishedOnlyScoped(user.ID)
+	if req.Viewer != nil && in.ownMediaTab(req.Viewer.ID) {
+		return nil, fallback.New(ReasonOwnMediaTab)
+	}
 	now := clock.Now()
 	if d.Now != nil {
 		now = d.Now()
@@ -1933,6 +1963,7 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 				{Key: "nextCursor", Val: superjson.Undefined{}}, {Key: "items", Val: []any{}}, {Key: "source", Val: "db"},
 			}, Trivial: true}, nil
 		}
+		q.CollectionAddersVisible = collectionAddersVisible(perm, Viewer{ID: q.sessionUser(), IsModerator: viewer.IsModerator})
 	}
 	if in.Sort == SortRandom {
 		// The cursor's seed when it is truthy, else the stored one (getCollectionRandomSeed), read
@@ -2089,6 +2120,7 @@ func fetchInfiniteRows(ctx context.Context, d *InfiniteDeps, q ImagesQuery, view
 			return nil, nil, fallback.New("collection-judge-score")
 		}
 	}
+	gateCollectionAdders(rows, q.CollectionAddersVisible, q.sessionUser())
 	hy, err := hydrateRows(ctx, d.Hydrator, rows, viewer, q.sessionUser(), d.Config.VisibleDecorationEvents, inc)
 	if err != nil {
 		return nil, nil, err

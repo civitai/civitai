@@ -137,8 +137,11 @@ describe.each([
   it.each(Object.entries(ROWS))(
     'serves the owner an image %s only where the rule allows',
     async (_, row) => {
-      // The feed has no CsamReport exclusion of its own.
-      const expected = row.owner || (read === feedImages && !!row.reportListed);
+      // The bounty read withholds a csam review hold from its owner. `feedImages` is only the feed's
+      // block terms, which leave review holds to the feed's other conditions.
+      const csamHeldOnBounty = read === bountyImages && row.needsReview === 'csam';
+      const expected =
+        (row.owner && !csamHeldOnBounty) || (read === feedImages && !!row.reportListed);
       expect((await read(OWNER)).includes(row.id)).toBe(expected);
     }
   );
@@ -158,7 +161,8 @@ describe.each([
             ...entityImageVisibilityConditions({ isModerator: true, seesReportListed: false }),
           ])
         : await ids([...blockedMediaListConditions({ isModerator: true }), Prisma.sql`TRUE`]);
-    expect(served).toEqual(read === bountyImages ? all.filter((id) => id !== 9) : all);
+    // The bounty read withholds the CsamReport-listed image (9) and the csam review hold (7).
+    expect(served).toEqual(read === bountyImages ? all.filter((id) => id !== 9 && id !== 7) : all);
   });
 });
 

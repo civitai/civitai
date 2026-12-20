@@ -75,7 +75,7 @@ export function usePostImagesWithTail<T extends { id: number }>({
     }
   );
 
-  const { items: filteredTail } = useApplyHiddenPreferences({
+  const { items: filteredTail, loadingPreferences } = useApplyHiddenPreferences({
     type: 'images',
     data: data?.items,
     hiddenImages: hiddenImageIds,
@@ -96,5 +96,5 @@ export function usePostImagesWithTail<T extends { id: number }>({
     [fetched, seed, filteredTail]
   );
 
-  return { images, fetched, isError };
+  return { images, fetched, isError, hasMore: !!data?.nextCursor, loadingPreferences };
 }
