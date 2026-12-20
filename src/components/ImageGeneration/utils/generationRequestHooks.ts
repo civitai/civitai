@@ -127,12 +127,13 @@ export function usePrefetchGeneratorQueue({ enabled = true }: { enabled?: boolea
   const queryInputRef = useRef(queryInput);
   queryInputRef.current = queryInput;
   useEffect(() => {
-    if (!shouldPrefetch) return;
     const input = queryInputRef.current;
-    const queue = queryUtils.orchestrator.queryGeneratedImages;
     // The page's inline script may have started this page before the app loaded
     // (`generatorQueueEarly`): the Queue's cache entry waits on that request instead of sending its own.
+    // Taken on the first run whether or not it is adopted, so a later visit can never adopt it.
     const early = takeGeneratorQueueEarly(input);
+    if (!shouldPrefetch) return;
+    const queue = queryUtils.orchestrator.queryGeneratedImages;
     if (!early) {
       void queue.prefetchInfinite(input);
       return;
