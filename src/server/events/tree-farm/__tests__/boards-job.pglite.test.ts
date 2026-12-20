@@ -1,3 +1,4 @@
+import { TREE_FARM_CLAIM_END } from '~/shared/constants/treefarm2026.constants';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -15,7 +16,6 @@ import {
   getMyTreeFarmRosterOptIn,
   setTreeFarmRosterOptIn,
   refreshTreeFarmBoards,
-  TREE_FARM_CLAIM_END,
   TREE_FARM_MILESTONES,
 } from '~/server/events/tree-farm/boards.service';
 import { SHOWCASE_OFF, SHOWCASE_SETTING } from '~/server/events/showcase-hat';

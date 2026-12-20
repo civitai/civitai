@@ -11,6 +11,7 @@ import type {
   EventDecorationFit,
 } from '~/shared/constants/event-decoration.constants';
 import {
+  canPickShowcaseOrnament,
   isShowcaseLive,
   SHOWCASE_EVENT,
   SHOWCASE_ORNAMENT_EVENT,
@@ -25,7 +26,8 @@ import { trpc } from '~/utils/trpc';
  */
 export function ShowcaseHatButton({ event, color }: { event: string; color?: string }) {
   const isOrnament = event === SHOWCASE_ORNAMENT_EVENT;
-  if (!isOrnament && (event !== SHOWCASE_EVENT.name || !isShowcaseLive())) return null;
+  if (isOrnament ? !canPickShowcaseOrnament() : event !== SHOWCASE_EVENT.name || !isShowcaseLive())
+    return null;
   return (
     <Button
       variant="light"

@@ -1,3 +1,4 @@
+import { TREE_FARM_CLAIM_END } from '~/shared/constants/treefarm2026.constants';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
@@ -12,7 +13,6 @@ import {
   legacyParticipationAvailableQuery,
   participationAvailableQuery,
   setTreeFarmMilestoneTarget,
-  TREE_FARM_CLAIM_END,
   TREE_FARM_MILESTONES,
   validTargets,
 } from '~/server/events/tree-farm/boards.service';
