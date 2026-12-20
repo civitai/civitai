@@ -15,6 +15,7 @@
     target,
     live,
     validAt,
+    copyVerdicts,
     enhancer,
     busy,
     disabled,
@@ -23,6 +24,7 @@
     /** undefined: not read (the target is not Pending); null: the read failed. */
     live: TargetLive | null | undefined;
     validAt: string | null;
+    copyVerdicts: boolean;
     enhancer: SubmitFunction;
     busy: boolean;
     disabled: boolean;
@@ -91,8 +93,9 @@
     <input type="hidden" name="targetId" value={target.id} />
     <p class="text-dark-2">
       Clearing puts the target back to Pending in this record only; it does not restore anything on
-      the site. A copy verdict recorded before this removal keeps its label in the label store;
-      clearing does not withdraw it.
+      the site.{#if copyVerdicts}
+        A copy verdict recorded before this removal keeps its label in the label store; clearing
+        does not withdraw it.{/if}
     </p>
     <Label for="{id}-reason" class="sr-only">Reason</Label>
     <Textarea

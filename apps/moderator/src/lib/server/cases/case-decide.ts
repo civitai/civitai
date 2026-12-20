@@ -4,7 +4,7 @@ import { isTerminalState, processDefinitionSchema } from '@civitai/moderation/pr
 import { logToAxiom } from '../axiom';
 import { casesDb, type CasesDb } from './cases.db';
 import { readEnteredTime } from './case-time';
-import { isCopyClaimProcess } from './process-keys';
+import { isRemovalClaimProcess } from './process-keys';
 
 /** A refusal the page shows as is. */
 export class CaseDecideRefusedError extends Error {
@@ -133,12 +133,12 @@ const RULING_REF = /\b\d{4}-\d{2}-\d{2}-\d{6}-[0-9a-f]{8}\b|\bhub:(?:decision|re
 
 type Refusal = new (message: string, status: 404 | 409) => Error;
 
-export async function lockCopyClaim(
+export async function lockRemovalClaim(
   tx: CasesDb,
   publicRef: string,
   refuse: { Error: Refusal; process: string } = {
     Error: CaseValidityRefusedError,
-    process: 'Only takedown cases record Valid here.',
+    process: 'Only cases that ask for an item to come down record Valid here.',
   }
 ) {
   const c = await tx
@@ -148,7 +148,7 @@ export async function lockCopyClaim(
     .forUpdate()
     .executeTakeFirst();
   if (!c) throw new refuse.Error('No such case.', 404);
-  if (!isCopyClaimProcess(c.process_key)) throw new refuse.Error(refuse.process, 409);
+  if (!isRemovalClaimProcess(c.process_key)) throw new refuse.Error(refuse.process, 409);
   return c;
 }
 
@@ -165,7 +165,7 @@ export async function recordValidity(
   if (typeof validAt === 'string') throw new CaseValidityRefusedError(validAt, 400);
 
   const eventId = await db.transaction().execute(async (tx) => {
-    const c = await lockCopyClaim(tx, publicRef);
+    const c = await lockRemovalClaim(tx, publicRef);
     if (c.valid_at)
       throw new CaseValidityRefusedError(
         `Valid is already recorded (${new Date(c.valid_at).toISOString()}). Clear it first.`,
@@ -233,7 +233,7 @@ export async function clearValidity(
   const reason = input.reason.trim();
   if (!reason) throw new CaseValidityRefusedError('Say why Valid is being cleared.', 400);
   const eventId = await db.transaction().execute(async (tx) => {
-    const c = await lockCopyClaim(tx, publicRef);
+    const c = await lockRemovalClaim(tx, publicRef);
     if (!c.valid_at) throw new CaseValidityRefusedError('Valid is not recorded on this case.', 409);
     const setBy = await tx
       .selectFrom('case_event')
