@@ -1216,6 +1216,31 @@ export function labelTextAfterSwitch(
   return choice === 'relabel' && !source && canAutoLabelImage(img) ? '' : kept;
 }
 
+/** The label mode the Data step opens on after Select's Continue, with every image's label carried
+ *  into it. A model that can't take the dataset's current mode (tags into a captions-only model) used
+ *  to change the mode and leave the labels in the old field, where the new mode reads them as
+ *  empty: the dataset looked unlabeled and trained on nothing. They are converted here, the same
+ *  text the Data step's "convert" choice keeps, and a switch back converts them again. */
+export function labelModeOnContinue(
+  images: Img[],
+  previous: ModelCard | null,
+  runs: ModelCard[],
+  current: LabelType
+): LabelType {
+  const labeled = images.some(isLabeled);
+  const next =
+    sweepLabelMode(runs, previous, current, labeled) ??
+    labelModeForCard(previous, runs[0]!, current, labeled);
+  if (next !== current) {
+    for (const img of images) {
+      const parsed = parseLabel(labelTextAfterSwitch(img, current, 'convert'), next);
+      img.tags = parsed.tags;
+      img.caption = parsed.caption;
+    }
+  }
+  return next;
+}
+
 /** Tag-text splitting, shared by every tag-entry path (parseLabel, the label editor, the exclude
  *  list, mass rename) — one definition so a comma/newline paste can't split differently per path.
  *  Dedupe stays at the call sites; their policies genuinely differ. */
