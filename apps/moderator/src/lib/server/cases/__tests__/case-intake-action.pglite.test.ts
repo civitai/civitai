@@ -39,6 +39,7 @@ const definition = processDefinitionSchema.parse({
     },
   ],
 });
+const intimate = { ...definition, key: 'intimate-image-removal', title: 'Intimate image removal' };
 const values = {
   urls: ['https://civitai.com/images/7'],
   email: 'A@Example.com',
@@ -106,7 +107,12 @@ const deps = () => ({
             : Reflect.get(t, p),
       }) as Kysely<DB>)
     : mainDb,
-  definition: async (key: string) => (key === 'dmca-notice' ? { versionId, definition } : null),
+  definition: async (key: string) =>
+    key === 'dmca-notice'
+      ? { versionId, definition }
+      : key === intimate.key
+      ? { versionId, definition: intimate }
+      : null,
   verifyTurnstile: verify,
   rateLimit: () => undefined,
   sendDeps: () => ({
@@ -275,6 +281,15 @@ describe('caseIntake', () => {
     expect(alerts[0].join(' ')).not.toContain('example.com');
     // Case reference and request type only: no link to the content and nothing the submitter wrote.
     expect(alerts[0].join(' ')).not.toMatch(/https?:\/\/|civitai\.com\//);
+    for (const v of Object.values(values).flat())
+      if (typeof v === 'string') expect(alerts[0].join(' ')).not.toContain(v);
+  });
+
+  it('alerts on every intimate-image filing with the reference only', async () => {
+    const out = await caseIntake(input({ processKey: intimate.key }), deps());
+    await settled();
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].join(' ')).toContain(out.publicRef);
     for (const v of Object.values(values).flat())
       if (typeof v === 'string') expect(alerts[0].join(' ')).not.toContain(v);
   });

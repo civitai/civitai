@@ -735,6 +735,19 @@ const featureFlags = createFeatureFlags({
   // /generate's document starts the generator queue's first page from an inline script, before the
   // app's bundles load (generatorQueueEarly.ts). Dark: Flipt is its only switch.
   generatorQueueEarly: { availability: [], fliptKey: 'generator-queue-early' },
+  // The search pages render their results without waiting for the avatar lookup, which then
+  // swaps the current avatars in (~/components/Search/searchAvatarHydration), for /search LCP.
+  // Dark: Flipt is its only switch.
+  searchDeferAvatarHydration: { availability: [], fliptKey: 'search-defer-avatar-hydration' },
+  // The profile sidebar's "Joined <date>" (`ProfileJoinedDate`). ON: the server render and the
+  // hydrating render both format the date in UTC, and the browser's own day replaces it once
+  // mounted. OFF: both render the local day, so a viewer whose day differs from the server's
+  // mismatches, React discards the whole server render and paints the page again, cover included.
+  // Dark: Flipt is its only switch.
+  profileJoinedDateHydrationSafe: {
+    availability: [],
+    fliptKey: 'profile-joined-date-hydration-safe',
+  },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
   // The semantic storyline search endpoint. Dark: Flipt is its only switch.

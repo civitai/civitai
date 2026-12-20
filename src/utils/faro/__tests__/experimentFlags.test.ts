@@ -312,6 +312,31 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_generator_queue_early).toBe('false');
   });
 
+  it('carries the /search deferred avatar hydration cohort under its exact Loki field name', () => {
+    // A wire string: the /search LCP A/B splits on `session_attr_exp_search_defer_avatar_hydration`.
+    const on = buildRumExperimentAttributes({
+      searchDeferAvatarHydration: true,
+      genTabDeferView: false,
+    });
+    expect(on.exp_search_defer_avatar_hydration).toBe('true');
+    expect(on.exp_gen_tab_defer_view).toBe('false');
+    const off = buildRumExperimentAttributes({ genTabDeferView: true });
+    expect(off.exp_search_defer_avatar_hydration).toBe('false');
+  });
+
+  it('carries the profile Joined-date cohort under its exact Loki field name', () => {
+    // A wire string: the /user LCP A/B splits on
+    // `session_attr_exp_profile_joined_date_hydration_safe`.
+    const on = buildRumExperimentAttributes({
+      profileJoinedDateHydrationSafe: true,
+      genTabDeferView: false,
+    });
+    expect(on.exp_profile_joined_date_hydration_safe).toBe('true');
+    expect(on.exp_gen_tab_defer_view).toBe('false');
+    const off = buildRumExperimentAttributes({ genTabDeferView: true });
+    expect(off.exp_profile_joined_date_hydration_safe).toBe('false');
+  });
+
   it('treats a missing flag as off ("false"), never undefined/absent', () => {
     const attrs = buildRumExperimentAttributes({});
     expect(attrs.exp_gen_tab_defer_view).toBe('false');

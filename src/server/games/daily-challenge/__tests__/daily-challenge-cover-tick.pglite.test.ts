@@ -153,6 +153,12 @@ const listed = (totals: number[], next?: string) => ({
   data: { items: totals.map((total) => ({ cost: { total } })), next },
   error: undefined,
 });
+const tickLines = () =>
+  vi
+    .mocked(loggingMock.logToAxiom)
+    .mock.calls.map(([entry]) => entry as { name?: string; message?: string; payload?: unknown })
+    .filter((entry) => entry.name === 'daily-challenge-cover' && entry.message === 'tick')
+    .map((entry) => entry.payload);
 const alerts = (type: string) =>
   vi
     .mocked(loggingMock.logToAxiom)
@@ -170,6 +176,16 @@ describe('runDailyChallengeCoverTick', () => {
     expect(await runDailyChallengeCoverTick(NOW)).toEqual({ skipped: true });
     expect(orchestrator.paid).not.toHaveBeenCalled();
     expect((await coverGenOf(1)).gen.status).toBe('pending');
+    expect(tickLines()).toEqual([{ flagOn: false }]);
+  });
+
+  it('logs one tick line with its counts, so an idle tick is visible', async () => {
+    orchestrator.paid.mockResolvedValue(submitted('wf-1'));
+    await daily(1, {});
+
+    await runDailyChallengeCoverTick(NOW);
+
+    expect(tickLines()).toEqual([{ flagOn: true, adopted: 0, rows: 1, submitted: 1, staged: 0 }]);
   });
 
   it('submits a pending row once, even when two ticks overlap', async () => {

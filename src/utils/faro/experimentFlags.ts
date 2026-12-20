@@ -92,6 +92,13 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'generateEditorTouchHold', attr: 'exp_generate_editor_touch_hold' },
   // /generate's queue first page requested from the document's inline script, for /generate LCP.
   { flag: 'generatorQueueEarly', attr: 'exp_generator_queue_early' },
+  // The search pages' deferred avatar hydration, for /search LCP.
+  { flag: 'searchDeferAvatarHydration', attr: 'exp_search_defer_avatar_hydration' },
+  // The profile sidebar's hydration-safe "Joined" date, for /user LCP element render delay.
+  {
+    flag: 'profileJoinedDateHydrationSafe',
+    attr: 'exp_profile_joined_date_hydration_safe',
+  },
 ] as const satisfies ReadonlyArray<{ flag: FeatureFlagKey; attr: string }>;
 
 /**
