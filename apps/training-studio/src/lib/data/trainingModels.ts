@@ -1036,10 +1036,18 @@ export const TAG_FIND_REPLACE_FLAG_KEY = 'training-studio-tag-find-replace';
 /** Gates the Civitai Elements redesign of the flow (fail-closed, as KOHYA_FLAG_KEY). */
 export const ELEMENTS_UI_FLAG_KEY = 'training-studio-elements-ui';
 
+/** Shows the Kohya failure warning on Select. Unlike the gates above, it is off for everyone when the
+ *  flag is missing or Flipt is down: see `NO_MODERATOR_FALLBACK_FLAG_KEYS`. */
+export const KOHYA_WARNING_FLAG_KEY = 'training-studio-kohya-warning';
+
+/** Gates that stay closed to moderators too when Flipt can't answer, instead of falling back to them. */
+export const NO_MODERATOR_FALLBACK_FLAG_KEYS: readonly string[] = [KOHYA_WARNING_FLAG_KEY];
+
 /** Every gate a host evaluates for the flow. */
 export const hostFlagKeys = (): string[] => [
   ...catalogFlagKeys(),
   KOHYA_FLAG_KEY,
+  KOHYA_WARNING_FLAG_KEY,
   TAG_FIND_REPLACE_FLAG_KEY,
   ELEMENTS_UI_FLAG_KEY,
 ];

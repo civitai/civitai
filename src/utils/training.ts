@@ -28,6 +28,7 @@ export const studioModelFlagFeatures = {
   'training-studio-kohya': 'trainingStudioKohya',
   'training-studio-tag-find-replace': 'trainingStudioTagFindReplace',
   'training-studio-elements-ui': 'trainingStudioElementsUi',
+  'training-studio-kohya-warning': 'trainingStudioKohyaWarning',
   'ming-training': 'mingTraining',
   'qwen21-training': 'qwen21Training',
   'fibo2-training': 'fibo2Training',
