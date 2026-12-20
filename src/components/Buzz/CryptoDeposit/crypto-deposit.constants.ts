@@ -1,5 +1,14 @@
 import type React from 'react';
 
+/** The currency groups a depositor can pay in now: coins NowPayments has off removed, empty groups dropped. */
+export function payableCurrencies<G extends { networks: { availableForPayment?: boolean }[] }>(
+  groups: G[]
+): G[] {
+  return groups
+    .map((g) => ({ ...g, networks: g.networks.filter((n) => n.availableForPayment !== false) }))
+    .filter((g) => g.networks.length > 0);
+}
+
 /** Fiat currency option used across crypto deposit UI. */
 export type FiatOption = { value: string; label: string; symbol: string };
 

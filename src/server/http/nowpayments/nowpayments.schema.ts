@@ -180,6 +180,7 @@ export namespace NOWPayments {
     ticker: z.string().nullish(),
     logo_url: z.string().nullish(),
     is_stable: z.boolean().nullish(),
+    available_for_payment: z.boolean().nullish(),
   });
 
   export type FullCurrenciesResponse = z.infer<typeof fullCurrenciesResponseSchema>;

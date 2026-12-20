@@ -2,7 +2,10 @@ import { Badge, Group, Skeleton, Stack, Text, UnstyledButton } from '@mantine/co
 import { Menu } from '~/components/MantineOverlays';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import React, { useCallback, useMemo, useState } from 'react';
-import { getFiatDisplay } from '~/components/Buzz/CryptoDeposit/crypto-deposit.constants';
+import {
+  getFiatDisplay,
+  payableCurrencies,
+} from '~/components/Buzz/CryptoDeposit/crypto-deposit.constants';
 import { useSupportedCurrencies } from '~/components/Buzz/CryptoDeposit/crypto-deposit.hooks';
 import { FiatMenu } from '~/components/Buzz/CryptoDeposit/FiatMenu';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -26,14 +29,21 @@ export function useCurrencySelection({
   const [selectedTicker, setSelectedTicker] = useState<string>('usdc');
   const [selectedCode, setSelectedCode] = useState<string>('USDCBASE');
 
-  const { data: currencies, isLoading: loadingCurrencies } = useSupportedCurrencies();
+  const { data: allCurrencies, isLoading: loadingCurrencies } = useSupportedCurrencies();
+  const currencies = useMemo(
+    () => (allCurrencies ? payableCurrencies(allCurrencies) : undefined),
+    [allCurrencies]
+  );
 
-  // Sync selectedCode when currencies load (hardcoded default may not match API codes)
+  // Sync the selection when currencies load (the hardcoded default may not match API codes) and
+  // when the selected coin, or its whole ticker, is no longer payable.
   React.useEffect(() => {
     if (!currencies) return;
-    const group = currencies.find((g) => g.ticker === selectedTicker);
-    if (group && !group.networks.some((n) => n.code === selectedCode)) {
+    const group = currencies.find((g) => g.ticker === selectedTicker) ?? currencies[0];
+    if (!group) return;
+    if (group.ticker !== selectedTicker || !group.networks.some((n) => n.code === selectedCode)) {
       const network = group.networks[0];
+      setSelectedTicker(group.ticker);
       setSelectedCode(network.code);
       onSelect?.(network.code, network.chain ?? 'evm');
     }
