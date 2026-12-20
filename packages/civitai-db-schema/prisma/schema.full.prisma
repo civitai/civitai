@@ -1528,6 +1528,24 @@ model ModelFileHash {
   @@index([hash], type: Hash)
 }
 
+/// Model files marked to keep: no path deletes the stored object of a file listed here while the row is active
+/// (removedAt null). Matched on fileId, url or key, so it outlives the ModelFile row and a move between backends.
+/// No foreign key, so deleting the ModelFile row leaves the mark in place.
+model ModelFileKeep {
+  id        Int       @id @default(autoincrement())
+  fileId    Int
+  url       String
+  key       String
+  addedBy   Int
+  addedAt   DateTime  @default(now())
+  removedBy Int?
+  removedAt DateTime?
+
+  @@index([fileId])
+  @@index([url])
+  @@index([key])
+}
+
 enum ScanResultCode {
   Pending
   Success

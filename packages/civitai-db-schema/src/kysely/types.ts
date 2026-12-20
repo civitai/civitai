@@ -4764,6 +4764,16 @@ export type ModelFileHash = {
   hash: string;
   createdAt: Generated<Timestamp>;
 };
+export type ModelFileKeep = {
+  id: Generated<number>;
+  fileId: number;
+  url: string;
+  key: string;
+  addedBy: number;
+  addedAt: Generated<Timestamp>;
+  removedBy: number | null;
+  removedAt: Timestamp | null;
+};
 export type ModelFlag = {
   modelId: number;
   poi: Generated<boolean>;
@@ -7815,6 +7825,7 @@ export type DB = {
   ModelEngagement: ModelEngagement;
   ModelFile: ModelFile;
   ModelFileHash: ModelFileHash;
+  ModelFileKeep: ModelFileKeep;
   ModelFlag: ModelFlag;
   ModelHash: ModelHash;
   ModelInterest: ModelInterest;

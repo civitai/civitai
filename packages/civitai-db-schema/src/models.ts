@@ -1277,6 +1277,17 @@ export interface ModelFileHash {
   createdAt: Date;
 }
 
+export interface ModelFileKeep {
+  id: number;
+  fileId: number;
+  url: string;
+  key: string;
+  addedBy: number;
+  addedAt: Date;
+  removedBy: number | null;
+  removedAt: Date | null;
+}
+
 export interface ModelFile {
   id: number;
   name: string;
