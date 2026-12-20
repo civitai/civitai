@@ -1,7 +1,7 @@
 import { sql } from 'kysely';
 import { logToAxiom } from '../axiom';
 import { casesDb, type CasesDb } from './cases.db';
-import { lockCopyClaim } from './case-decide';
+import { lockRemovalClaim } from './case-decide';
 import { readEnteredTime } from './case-time';
 import { ownerStatusNote } from '$lib/cases/owner-status';
 import type { TargetLive, readTargetLive } from './case-target-live';
@@ -23,9 +23,9 @@ export type RemovalInput = {
 type Deps = { actorId: number; db?: CasesDb };
 
 async function lockTarget(tx: CasesDb, publicRef: string, targetId: number) {
-  const c = await lockCopyClaim(tx, publicRef, {
+  const c = await lockRemovalClaim(tx, publicRef, {
     Error: CaseTargetRefusedError,
-    process: 'Only takedown cases record a removal here.',
+    process: 'Only cases that ask for an item to come down record a removal here.',
   });
   const t = await tx
     .selectFrom('case_target')
@@ -153,8 +153,8 @@ export async function recordTargetRemoval(
 }
 
 /**
- * Puts a wrongly recorded removal back to Pending. It changes only the record, never the site, and
- * reopens the target to verdicts.
+ * Puts a wrongly recorded removal back to Pending. It changes only the record, never the site; on a
+ * copyright case the target takes copy verdicts again.
  */
 export async function clearTargetRemoval(
   publicRef: string,

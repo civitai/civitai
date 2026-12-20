@@ -65,7 +65,8 @@ export type PurgeResult =
   /** The row was restored, moved or is no longer due since the run read it. */
   | { outcome: 'row-changed' }
   | { outcome: 'report-only'; wouldDelete: StoredObject[] }
-  | { outcome: 'marked'; reason: PurgeMark; liveSharer?: number };
+  /** `sharer` is the lowest-id row that blocked a `shared` mark, of any type, if the main database has one. */
+  | { outcome: 'marked'; reason: PurgeMark; liveSharer?: number; sharer?: number };
 
 /** Where quarantine copies go, and the one client that heads and copies into it. */
 export type Quarantine = { client: S3Client; bucket: string };
@@ -293,13 +294,15 @@ type BlockingArgs = {
   due?: DueRule;
 };
 export type Blocking = 'clear' | 'held' | 'shared' | 'row-changed';
+type BlockingDetail = { status: Blocking; liveSharer?: number; sharer?: number };
 
 /**
  * Whether anything forbids deleting the object now: a sharer that `due` does not call done or that
  * has no row, or an open report on any version involved. Sharers are the resolver's other file ids
  * and every row whose url is one of `urls`. `row-changed` when the file's own row is gone, has
- * another url or is no longer due. A read error is `held`. When shared, `liveSharer` names a live
- * row of another type than Training Data, if any: it blocks for as long as it stays live.
+ * another url or is no longer due. A read error is `held`. When shared, `sharer` names the lowest-id
+ * blocking row of any type, and `liveSharer` a live row of another type than Training Data, if any:
+ * that one blocks for as long as it stays live.
  */
 export async function readBlockingDetail({
   fileId,
@@ -308,11 +311,18 @@ export async function readBlockingDetail({
   otherAttachments = 0,
   urls,
   due = DELETED_DUE,
-}: BlockingArgs): Promise<{ status: Blocking; liveSharer?: number }> {
+}: BlockingArgs): Promise<BlockingDetail> {
   const onOpenReport = trainingDataOnOpenReportSql(Prisma.raw('v."modelVersionId"'));
   try {
     const [row] = await dbWrite.$queryRaw<
-      { due: boolean; held: boolean; blocking: number; known: number; liveSharer: number | null }[]
+      {
+        due: boolean;
+        held: boolean;
+        blocking: number;
+        known: number;
+        liveSharer: number | null;
+        sharer: number | null;
+      }[]
     >(Prisma.sql`
       WITH involved AS (
         SELECT mf.id, mf."modelVersionId" FROM "ModelFile" mf
@@ -331,12 +341,17 @@ export async function readBlockingDetail({
         (SELECT count(*)::int FROM blockers) AS blocking,
         (SELECT min(b.id) FROM blockers b
           WHERE b."deletedAt" IS NULL AND b.type <> 'Training Data') AS "liveSharer",
+        (SELECT min(b.id) FROM blockers b) AS sharer,
         (SELECT count(*)::int FROM involved v WHERE v.id = ANY(${otherFileIds}::int[])) AS known
     `);
     if (!row || row.held) return { status: 'held' };
     if (!row.due) return { status: 'row-changed' };
     if (row.blocking > 0 || otherFileIds.length > row.known || otherAttachments > 0)
-      return { status: 'shared', liveSharer: row.liveSharer ?? undefined };
+      return {
+        status: 'shared',
+        liveSharer: row.liveSharer ?? undefined,
+        sharer: row.sharer ?? undefined,
+      };
     // Attachments the resolver has no record of still use the object. "File".url has no index, so
     // this scan runs last, only for an object nothing else blocks.
     const [attached] = await dbWrite.$queryRaw<{ any: boolean }[]>`
@@ -493,10 +508,15 @@ export async function purgeStoredObject({
     urls: urlsOf(url, places),
     due,
   };
-  const blocked = (read: { status: Blocking; liveSharer?: number }): PurgeResult | null => {
+  const blocked = (read: BlockingDetail): PurgeResult | null => {
     if (read.status === 'held' || read.status === 'row-changed') return { outcome: read.status };
     if (read.status === 'shared')
-      return { outcome: 'marked', reason: 'shared', liveSharer: read.liveSharer };
+      return {
+        outcome: 'marked',
+        reason: 'shared',
+        liveSharer: read.liveSharer,
+        sharer: read.sharer,
+      };
     return null;
   };
   const first = blocked(await readBlockingDetail(sharers));
