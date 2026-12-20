@@ -1,4 +1,4 @@
-import { TREE_FARM_CLAIM_END } from '~/server/events/tree-farm/boards.service';
+import { TREE_FARM_CLAIM_END } from '~/shared/constants/treefarm2026.constants';
 import { runTreeFarmPostEvent } from '~/server/events/tree-farm/post-event.service';
 import { createJob } from './job';
 

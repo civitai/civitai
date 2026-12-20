@@ -16,6 +16,8 @@ export const TREE_FARM_2026_MILESTONE_KEY = 'treeFarmMilestone';
 export const TREE_FARM_2026_STARTS_AT = new Date('2026-12-09T16:00:00.000Z');
 export const TREE_FARM_2026_ENDS_AT = new Date('2027-01-01T00:00:00.000Z');
 export const TREE_FARM_2026_PREVIEW_FROM = new Date('2026-11-30T00:00:00.000Z');
+/** Milestone cosmetics stay claimable until this (UTC), a week after the event ends. */
+export const TREE_FARM_CLAIM_END = new Date('2027-01-08T00:00:00.000Z');
 
 /** Ornaments a tree holds before it fills and ships. */
 export const TREE_CAPACITY = 20;
