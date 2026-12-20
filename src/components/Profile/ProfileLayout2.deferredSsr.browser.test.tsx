@@ -414,8 +414,11 @@ describe('profile — the layout seeded from the user agent (profileUaLayoutSeed
 
       expect(count(html, 'profile-sidebar')).toBe(2);
       expect(hydrationErrors()).toEqual([]);
-      // Measured as a phone: nothing re-rendered in another place.
-      expect(sidebars(container)).toEqual(adopted);
+      // Measured as a phone: the adopted nodes themselves, not a remount with the same markup
+      // (`toEqual` compares DOM nodes structurally, so it would pass a remount).
+      const after = sidebars(container);
+      expect(after).toHaveLength(adopted.length);
+      adopted.forEach((node, i) => expect(after[i]).toBe(node));
     }
   );
 
