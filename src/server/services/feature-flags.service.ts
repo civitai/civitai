@@ -390,6 +390,22 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'ssr-signed-in-skip-prefetch-user',
   },
+  // Needs `ssrSignedInSkipPrefetch`; does nothing without it. Dark and fails CLOSED, as above.
+  // OFF = the loader shell.
+  ssrModelShellHero: {
+    availability: [],
+    fliptKey: 'ssr-model-shell-hero',
+  },
+  // `/models/[id]` with no slug segment: ON renders the page in place for a person instead of
+  // redirecting to `/models/[id]/[slug]`, saving the redirect's extra round trip before the first
+  // byte. The page's `<link rel="canonical">` is the slug URL either way. Crawlers keep the
+  // redirect whatever the flag says (`~/server/page-data/model-detail`). Signed-out visitors
+  // evaluate as the one entity `anonymous`, so for them a percentage rollout is all-or-nothing.
+  // `[]`: dark and fails CLOSED when the key is absent or Flipt is down. OFF = the redirect.
+  modelBareUrlInPlace: {
+    availability: [],
+    fliptKey: 'model-bare-url-in-place',
+  },
   // Closed-overlay SSR fast path; behaviour: see ~/components/MantineOverlays. `[]` fails CLOSED when
   // the key is absent or Flipt is down, so the `ssr-closed-overlay-fast-path` rollout is the only
   // on-switch.
@@ -713,6 +729,9 @@ const featureFlags = createFeatureFlags({
   // preferences that block filters by, so its first cards are in the HTML (`prefetchHomePageForSsr`).
   // Dark: Flipt is its only switch.
   homeFirstBlockSsr: { availability: [], fliptKey: 'home-first-block-ssr' },
+  // The /generate prompt editor holds its height while focused on touch devices
+  // (GenerationTextEditor). Dark: Flipt is its only switch.
+  generateEditorTouchHold: { availability: [], fliptKey: 'generate-editor-touch-hold' },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
   // The semantic storyline search endpoint. Dark: Flipt is its only switch.
