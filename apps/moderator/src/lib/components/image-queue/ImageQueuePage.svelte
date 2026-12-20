@@ -389,9 +389,9 @@
 {/snippet}
 
 <!-- Accept / Remove for the review queues, Unaction / Remove for the reported one. A `reportId`
-     couples the report status (accept → Unactioned, block → Actioned). `minor` adds the "Accept +
-     clear minor" button; plain Accept keeps the flag for SFW and auto-clears it for R+ (server-side),
-     except on an R+ image its owner flagged, where only "Accept + clear minor" is offered. -->
+     couples the report status (accept → Unactioned, block → Actioned). `minor` adds the explicit
+     clear button; plain Accept keeps the flag for SFW and auto-clears it for R+ (server-side),
+     except on an R+ image its owner flagged, where only the explicit clear ("Accept, not a minor") is offered. -->
 <!-- When the image is a Model3D's @unique thumbnail: link the parent + one-click unpublish it. -->
 {#snippet model3dAffordance(item: { model3d: { id: number; name: string; status: string } | null })}
   {#if item.model3d}
@@ -460,7 +460,7 @@
           {#if !item.restricted}
             <div class="flex flex-wrap gap-1">
               <Badge variant="secondary">
-                Minor flag: {item.minor ? 'on' : 'off'}
+                Minor flag: <span class={item.minor ? 'text-rose-400' : 'text-emerald-400'}>{item.minor ? 'on' : 'off'}</span>
               </Badge>
               {#if item.acceptableMinor}
                 <Badge class="bg-pink-500/15 text-pink-400">Acceptable minor</Badge>

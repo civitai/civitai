@@ -151,7 +151,7 @@ describe.each(holds)('a minor-queue image withheld by %s', (_, hold) => {
 
   it.each([
     ['Accept', false],
-    ['Accept + clear minor', true],
+    ['Accept, not a minor (clears flag)', true],
   ])('stays withheld after %s by a moderator with the grant', async (_, removeMinorFlag) => {
     await acceptImage({ csamReview: true, imageId: IMAGE, userId: 2, removeMinorFlag });
     expect(

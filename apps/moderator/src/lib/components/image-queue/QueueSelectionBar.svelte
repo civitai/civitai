@@ -114,7 +114,7 @@
       {:else if verdictCount}
         {@render bulkButton('?/bulkAccept', verdictImageIds, plainAcceptLabel, acceptTip, minorQueue ? minorPlainAcceptClass(verdictLevels) : 'border-teal-600/40 text-teal-400 hover:bg-teal-500/10', { needsReviewByImage: verdictFlags })}
         {#if minorQueue && offersClearMinor(verdictLevels, verdictNeedsClear)}
-          {@render bulkButton('?/bulkAccept', verdictImageIds, `Accept ${verdictCount} + clear minor`, 'Approve the selected images and remove their minor flag.', MINOR_CLEARS_CLASS, { removeMinorFlag: 'true', needsReviewByImage: verdictFlags })}
+          {@render bulkButton('?/bulkAccept', verdictImageIds, `Accept ${verdictCount}, not a minor (clears flag)`, 'Approve the selected images and remove their minor flag.', MINOR_CLEARS_CLASS, { removeMinorFlag: 'true', needsReviewByImage: verdictFlags })}
         {/if}
         {#key verdictImageIds}
           <TosDeleteButton
