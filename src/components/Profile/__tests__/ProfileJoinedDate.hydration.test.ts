@@ -1,18 +1,32 @@
 // @vitest-environment happy-dom
+import { MantineProvider } from '@mantine/core';
 import { createElement } from 'react';
+import type { ReactElement } from 'react';
 import type { Root } from 'react-dom/client';
 import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type * as UsernameModule from '~/components/User/Username';
 import { ProfileJoinedDate } from '~/components/Profile/ProfileJoinedDate';
+import { FixedFeatureFlagsProvider } from '~/providers/FeatureFlagsContext';
+import { IsClientProvider } from '~/providers/IsClientProvider';
+
+// The name itself reads the session and cosmetics; the date beside it is what is under test.
+vi.mock('~/components/User/Username', async (importOriginal) => ({
+  ...(await importOriginal<typeof UsernameModule>()),
+  Username: () => null,
+}));
+
+const { ProfileSidebarName } = await import('~/components/Profile/ProfileSidebarHead');
 
 /**
  * The server renders in UTC; a viewer's browser renders in its own zone. The vitest config pins
  * `TZ=UTC` for the whole run, which hides exactly this bug, so each test renders the server HTML
  * under UTC and hydrates it under a zone where the account's creation instant falls on another day.
+ * Both renders sit under `IsClientProvider`, as `_app` mounts it.
  *
- * Mismatch detector: `hydrateRoot`'s `onRecoverableError`. The flag-off test is the control: it must
- * report the mismatch, or the zone switch did not take effect and the flag-on pass means nothing.
+ * Mismatch detector: `hydrateRoot`'s `onRecoverableError`. The flag-off tests are the control: they
+ * must report the mismatch, or the zone switch did not take effect and a flag-on pass means nothing.
  */
 
 // 03:00 UTC on Nov 13 is 21:00 on Nov 12 in Chicago.
@@ -33,9 +47,9 @@ async function settle() {
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-async function serverThenBrowser(hydrationSafe: boolean) {
+async function serverThenBrowser(tree: ReactElement) {
+  const element = createElement(IsClientProvider, null, tree);
   process.env.TZ = 'UTC';
-  const element = createElement(ProfileJoinedDate, { createdAt, hydrationSafe });
   const html = renderToString(element);
 
   process.env.TZ = VIEWER_TZ;
@@ -54,19 +68,38 @@ async function serverThenBrowser(hydrationSafe: boolean) {
     })
   );
   await settle();
-  return { html, recoverable, text: container.textContent };
+  // MantineProvider adds a <style>; the date is the Text's content.
+  const text = (container.querySelector('.mantine-Text-root') ?? container).textContent;
+  return { html, recoverable, text };
 }
+
+const joinedDate = (hydrationSafe: boolean) =>
+  createElement(ProfileJoinedDate, { createdAt, hydrationSafe });
+
+/** The real parent, reading `profileJoinedDateHydrationSafe` from the flags provider. */
+const sidebarName = (flag: boolean) =>
+  createElement(
+    MantineProvider,
+    null,
+    createElement(
+      FixedFeatureFlagsProvider,
+      { flags: { profileJoinedDateHydrationSafe: flag } },
+      createElement(ProfileSidebarName, {
+        user: { id: 1, username: 'tester', createdAt } as never,
+      })
+    )
+  );
 
 describe('the profile "Joined" date on a hard load', () => {
   it('flag on: the server and hydrating renders agree, then the viewer sees their own day', async () => {
-    const { html, recoverable, text } = await serverThenBrowser(true);
+    const { html, recoverable, text } = await serverThenBrowser(joinedDate(true));
     expect(html).toBe('Nov 13, 2022');
     expect(recoverable).toEqual([]);
     expect(text).toBe('Nov 12, 2022');
   });
 
   it('flag off: unchanged, so the server and browser days differ and hydration fails', async () => {
-    const { html, recoverable, text } = await serverThenBrowser(false);
+    const { html, recoverable, text } = await serverThenBrowser(joinedDate(false));
     expect(html).toBe('Nov 13, 2022');
     expect(recoverable.length).toBeGreaterThan(0);
     expect(text).toBe('Nov 12, 2022');
@@ -75,9 +108,22 @@ describe('the profile "Joined" date on a hard load', () => {
   it('a viewer in UTC sees the same day with the flag on or off', async () => {
     process.env.TZ = 'UTC';
     for (const hydrationSafe of [true, false]) {
-      expect(renderToString(createElement(ProfileJoinedDate, { createdAt, hydrationSafe }))).toBe(
-        'Nov 13, 2022'
-      );
+      expect(renderToString(joinedDate(hydrationSafe))).toBe('Nov 13, 2022');
     }
+  });
+});
+
+describe('the profile sidebar name, wired to profileJoinedDateHydrationSafe', () => {
+  it("flag on: hydrates without a mismatch and ends on the viewer's day", async () => {
+    const { html, recoverable, text } = await serverThenBrowser(sidebarName(true));
+    expect(html).toContain('Nov 13, 2022');
+    expect(recoverable).toEqual([]);
+    expect(text).toBe('Joined Nov 12, 2022');
+  });
+
+  it('flag off: the mismatch is still there (control)', async () => {
+    const { recoverable, text } = await serverThenBrowser(sidebarName(false));
+    expect(recoverable.length).toBeGreaterThan(0);
+    expect(text).toBe('Joined Nov 12, 2022');
   });
 });
