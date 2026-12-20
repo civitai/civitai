@@ -293,6 +293,22 @@ describe('/generate queue first page from the document script', () => {
     expect(queueRequests()).toHaveLength(1);
   });
 
+  test('the page clears the early request even when it does not adopt it', async () => {
+    fetchSpy = serverAnswer();
+    runDocumentScript();
+    expect(window[GENERATOR_QUEUE_EARLY_GLOBAL]).toBeDefined();
+
+    // No viewer: the hook adopts nothing, and must still leave no request for a later visit.
+    renderWithProviders(
+      <Shell>
+        <GeneratePage prefetch />
+      </Shell>
+    );
+    await expect.element(page.getByRole('button', { name: 'Mount queue' })).toBeVisible();
+    await expect.poll(() => window[GENERATOR_QUEUE_EARLY_GLOBAL]).toBeUndefined();
+    expect(queueRequests()).toHaveLength(0);
+  });
+
   test('when the early request fails, the app sends its own once and the Queue renders it', async () => {
     fetchSpy = serverAnswer(500);
     runDocumentScript();
