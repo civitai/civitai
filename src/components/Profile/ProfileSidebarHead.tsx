@@ -12,7 +12,8 @@ import {
   shownDecorationFrame,
 } from '~/components/UserAvatar/decoration-frame.util';
 import { constants } from '~/server/common/constants';
-import { formatDate } from '~/utils/date-helpers';
+import { ProfileJoinedDate } from '~/components/Profile/ProfileJoinedDate';
+import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
 // The top of the profile sidebar, shared by ProfileSidebar and the customizer's sidebar preview.
 
@@ -106,11 +107,12 @@ export function ProfileSidebarName({
 }: {
   user: ComponentProps<typeof Username> & { createdAt: Date };
 }) {
+  const hydrationSafe = !!useOptionalFeatureFlags()?.profileJoinedDateHydrationSafe;
   return (
     <>
       <Username {...user} size="xl" />
       <Text c="dimmed" size="sm">
-        Joined {formatDate(user.createdAt)}
+        Joined <ProfileJoinedDate createdAt={user.createdAt} hydrationSafe={hydrationSafe} />
       </Text>
     </>
   );

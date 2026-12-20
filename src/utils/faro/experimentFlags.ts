@@ -90,6 +90,11 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'modelsLanding', attr: 'exp_models_landing' },
   // The /generate prompt editor's touch height hold, for /generate CLS and tap retries.
   { flag: 'generateEditorTouchHold', attr: 'exp_generate_editor_touch_hold' },
+  // The profile sidebar's hydration-safe "Joined" date, for /user LCP element render delay.
+  {
+    flag: 'profileJoinedDateHydrationSafe',
+    attr: 'exp_profile_joined_date_hydration_safe',
+  },
 ] as const satisfies ReadonlyArray<{ flag: FeatureFlagKey; attr: string }>;
 
 /**
