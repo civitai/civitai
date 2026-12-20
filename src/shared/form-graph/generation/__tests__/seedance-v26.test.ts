@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { seedanceVersionIds } from '~/shared/form-graph/generation/video/seedance.graph';
 import type { GenerationCtx } from '~/shared/generation/context';
@@ -12,7 +13,7 @@ const EXT: GenerationCtx = {
 
 function v26Store() {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow: 'txt2vid', ecosystem: 'Seedance', prompt: 'x' });
+  store.set(normalizeSelection({ workflow: 'txt2vid', ecosystem: 'Seedance', prompt: 'x' }));
   store.set({ model: { id: seedanceVersionIds['v2.6'], model: { type: 'Checkpoint' } } });
   return store;
 }
