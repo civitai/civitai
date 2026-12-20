@@ -300,6 +300,18 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_generate_editor_touch_hold).toBe('false');
   });
 
+  it('carries the /generate early queue cohort under its exact Loki field name', () => {
+    // A wire string: the /generate LCP A/B splits on `session_attr_exp_generator_queue_early`.
+    const on = buildRumExperimentAttributes({
+      generatorQueueEarly: true,
+      generateEditorTouchHold: false,
+    });
+    expect(on.exp_generator_queue_early).toBe('true');
+    expect(on.exp_generate_editor_touch_hold).toBe('false');
+    const off = buildRumExperimentAttributes({ generateEditorTouchHold: true });
+    expect(off.exp_generator_queue_early).toBe('false');
+  });
+
   it('treats a missing flag as off ("false"), never undefined/absent', () => {
     const attrs = buildRumExperimentAttributes({});
     expect(attrs.exp_gen_tab_defer_view).toBe('false');

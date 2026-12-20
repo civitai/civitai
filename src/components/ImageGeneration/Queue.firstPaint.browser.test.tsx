@@ -1,10 +1,15 @@
 import { useState } from 'react';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import superjson from 'superjson';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../test/component-setup';
 import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
 import { GenerationResults } from '~/components/ImageGeneration/GenerationResults';
 import { usePrefetchGeneratorQueue } from '~/components/ImageGeneration/utils/generationRequestHooks';
+import {
+  GENERATOR_QUEUE_EARLY_GLOBAL,
+  generatorQueueEarlyScript,
+} from '~/components/ImageGeneration/utils/generatorQueueEarly';
 import { AppProvider } from '~/providers/AppProvider';
 import { FiltersProvider } from '~/providers/FiltersProvider';
 import type { UserContentSettings } from '~/server/schema/user.schema';
@@ -195,5 +200,112 @@ describe('/generate queue first page', () => {
       expect(img(id).getAttribute('fetchpriority'), id).toBeNull();
       expect(img(id).getAttribute('loading'), id).not.toBe('eager');
     }
+  });
+});
+
+/**
+ * Behind `generatorQueueEarly`, /generate's document starts the queue's first page from an inline
+ * script before the app's bundles load. These run the script the document renders, with only
+ * `fetch` (the network) scripted, then mount the page's real hook and Queue.
+ */
+describe('/generate queue first page from the document script', () => {
+  const QUEUE_URL = '/api/trpc/orchestrator.queryGeneratedImages?';
+  const earlyFetches = () =>
+    fetchSpy.mock.calls.filter(([url]) => String(url).startsWith(QUEUE_URL));
+  const earlyInput = (url: unknown) =>
+    superjson.deserialize(
+      JSON.parse(new URL(String(url), location.origin).searchParams.get('input') ?? 'null')
+    );
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+
+  /** Answers the script's request the way the server does: `{ result: { data } }`, superjson. */
+  const serverAnswer = (status = 200) =>
+    vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () =>
+        status === 200
+          ? Response.json({ result: { data: superjson.serialize(QUEUE_PAGE) } })
+          : new Response('{}', { status })
+      );
+  const runDocumentScript = () => new Function(generatorQueueEarlyScript())();
+
+  beforeEach(() => {
+    // A viewer who never changed the filters: the only case the script serves.
+    localStorage.removeItem(FILTERS_KEY);
+    delete window[GENERATOR_QUEUE_EARLY_GLOBAL];
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete window[GENERATOR_QUEUE_EARLY_GLOBAL];
+  });
+
+  test('the Queue renders the early answer and the app sends no queue request of its own', async () => {
+    fetchSpy = serverAnswer();
+    runDocumentScript();
+    expect(earlyFetches()).toHaveLength(1);
+
+    renderWithProviders(
+      <Shell>
+        <GeneratePage prefetch />
+      </Shell>,
+      { user: { id: 1 } }
+    );
+    await page.getByRole('button', { name: 'Mount queue' }).click();
+    await expect.element(page.getByText('top card prompt')).toBeVisible();
+    expect(queueRequests()).toHaveLength(0);
+    expect(earlyFetches()).toHaveLength(1);
+  });
+
+  test('sends the input the app would send for the same viewer', async () => {
+    fetchSpy = serverAnswer();
+    runDocumentScript();
+    // What the app's own client sends for this viewer's first page (the control path).
+    delete window[GENERATOR_QUEUE_EARLY_GLOBAL];
+    renderWithProviders(
+      <Shell>
+        <GeneratePage prefetch />
+      </Shell>,
+      { user: { id: 1 } }
+    );
+    await expect.poll(() => queueRequests().length).toBe(1);
+
+    // `authed` is added by the app's first link, which the scripted network replaces.
+    expect(earlyInput(earlyFetches()[0][0])).toEqual({
+      ...(queueRequests()[0].input as object),
+      authed: true,
+    });
+  });
+
+  test('with stored filters other than the defaults, sends nothing and the app sends its own', async () => {
+    localStorage.setItem(FILTERS_KEY, JSON.stringify({ sort: 'Newest', excludeFailed: true }));
+    fetchSpy = serverAnswer();
+    runDocumentScript();
+    expect(earlyFetches()).toHaveLength(0);
+
+    renderWithProviders(
+      <Shell>
+        <GeneratePage prefetch />
+      </Shell>,
+      { user: { id: 1 } }
+    );
+    await page.getByRole('button', { name: 'Mount queue' }).click();
+    await expect.element(page.getByText('top card prompt')).toBeVisible();
+    expect(queueRequests()).toHaveLength(1);
+  });
+
+  test('when the early request fails, the app sends its own once and the Queue renders it', async () => {
+    fetchSpy = serverAnswer(500);
+    runDocumentScript();
+
+    renderWithProviders(
+      <Shell>
+        <GeneratePage prefetch />
+      </Shell>,
+      { user: { id: 1 } }
+    );
+    await page.getByRole('button', { name: 'Mount queue' }).click();
+    await expect.element(page.getByText('top card prompt')).toBeVisible();
+    expect(earlyFetches()).toHaveLength(1);
+    expect(queueRequests()).toHaveLength(1);
   });
 });

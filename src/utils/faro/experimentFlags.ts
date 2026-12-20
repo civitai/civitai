@@ -90,6 +90,8 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'modelsLanding', attr: 'exp_models_landing' },
   // The /generate prompt editor's touch height hold, for /generate CLS and tap retries.
   { flag: 'generateEditorTouchHold', attr: 'exp_generate_editor_touch_hold' },
+  // /generate's queue first page requested from the document's inline script, for /generate LCP.
+  { flag: 'generatorQueueEarly', attr: 'exp_generator_queue_early' },
 ] as const satisfies ReadonlyArray<{ flag: FeatureFlagKey; attr: string }>;
 
 /**

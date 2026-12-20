@@ -732,6 +732,9 @@ const featureFlags = createFeatureFlags({
   // The /generate prompt editor holds its height while focused on touch devices
   // (GenerationTextEditor). Dark: Flipt is its only switch.
   generateEditorTouchHold: { availability: [], fliptKey: 'generate-editor-touch-hold' },
+  // /generate's document starts the generator queue's first page from an inline script, before the
+  // app's bundles load (generatorQueueEarly.ts). Dark: Flipt is its only switch.
+  generatorQueueEarly: { availability: [], fliptKey: 'generator-queue-early' },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
   // The semantic storyline search endpoint. Dark: Flipt is its only switch.
