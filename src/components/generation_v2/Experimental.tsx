@@ -1,7 +1,7 @@
 /**
  * Experimental presentation — the flask and its warning.
  *
- * One marker component serves every level a gate rule can target (ecosystem,
+ * One marker component serves every level a gate rule can target (base model,
  * workflow, model version). It resolves its own state, so a picker adds a flask
  * with a `target` and no new props to thread.
  *
@@ -23,7 +23,6 @@ import { useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
 
 import { useGenerationConfig } from '~/components/ImageGeneration/GenerationForm/generation.utils';
-import { ecosystemByKey } from '~/shared/constants/basemodel.constants';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
 import { experimentalTargets, gateMessage } from '~/shared/generation/gates';
 import { useDisabledGates } from '~/components/generation_v2/gate-block';
@@ -33,6 +32,7 @@ import {
   type ExperimentalMatch,
   type ExperimentalTarget,
 } from '~/shared/generation/experimental';
+import { getBaseModelName, getSurface } from '@civitai/shared/basemodel2';
 import { setExperimentalRules, useExperimentalRulesStore } from '~/store/experimental-rules.store';
 
 // =============================================================================
@@ -43,8 +43,10 @@ const TAIL = 'Some features may not work as expected. Please report any issues y
 
 function subjectOf(target: ExperimentalTarget): string {
   switch (target.kind) {
-    case 'ecosystem':
-      return `${ecosystemByKey.get(target.key)?.displayName ?? target.key} support`;
+    case 'baseModel':
+      return `${getBaseModelName(target.key)} support`;
+    case 'surface':
+      return `${getSurface(target.key)?.name ?? target.key} support`;
     case 'workflow': {
       const label = workflowConfigByKey.get(target.key)?.label;
       return label ? `The ${label} workflow` : 'This workflow';
@@ -117,7 +119,7 @@ export function useExperimentalMatches(
 // =============================================================================
 
 export type ExperimentalSelection = {
-  ecosystem?: string;
+  baseModel?: string;
   workflow?: string;
   model?: unknown;
   resources?: unknown;
@@ -131,7 +133,7 @@ export type ExperimentalSelection = {
  * checkpoint the graph selected itself.
  */
 export function experimentalSelectionTargets({
-  ecosystem,
+  baseModel,
   workflow,
   model,
   resources,
@@ -148,7 +150,7 @@ export function experimentalSelectionTargets({
     .map((r): ExperimentalTarget => ({ kind: 'modelVersion', key: r.id }));
 
   return [
-    ecosystem ? { kind: 'ecosystem', key: ecosystem } : undefined,
+    baseModel ? { kind: 'baseModel', key: baseModel } : undefined,
     workflow ? { kind: 'workflow', key: workflow } : undefined,
     ...resourceTargets,
   ];

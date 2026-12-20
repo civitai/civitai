@@ -840,19 +840,21 @@ function cacheFetch(prefix, ids, { appendFn, lookup, idKey, ttl, notFoundTtl, ne
 const DAY = 24 * 60 * 60;
 const HOUR = 60 * 60;
 
-/** getUserCollectionPermissionsById (src/server/services/collection.service.ts), its `read` flag only:
- *  Public or Unlisted, then (signed in) the owner, a moderator, a contributor row holding VIEW. A
+/** getUserCollectionPermissionsById (src/server/services/collection.service.ts), its `read` and
+ *  `manage` flags: read is Public or Unlisted, then (signed in) the owner, a moderator, a contributor
+ *  row holding VIEW; manage is the owner, a moderator, a contributor row holding MANAGE. A
  *  collection that does not exist reads for no one (createEmptyPermissions). */
 function getUserCollectionPermissionsById({ id, userId, isModerator }) {
   T.collectionIds.add(id);
   const collection = COLLECTIONS[id];
-  if (!collection) return { read: false };
-  const permissions = { read: collection.read === 'Public' || collection.read === 'Unlisted' };
+  if (!collection) return { read: false, manage: false };
+  const permissions = { read: collection.read === 'Public' || collection.read === 'Unlisted', manage: false };
   if (!userId) return permissions;
-  if (userId === collection.userId) permissions.read = true;
-  if (isModerator && userId !== collection.userId) permissions.read = true;
+  if (userId === collection.userId) permissions.read = permissions.manage = true;
+  if (isModerator && userId !== collection.userId) permissions.read = permissions.manage = true;
   const contributor = collection.contributors.find((c) => c.userId === userId);
   if (contributor && userId !== collection.userId && contributor.permissions.includes('VIEW')) permissions.read = true;
+  if (contributor && userId !== collection.userId && contributor.permissions.includes('MANAGE')) permissions.manage = true;
   return permissions;
 }
 
@@ -1542,8 +1544,10 @@ function getAllImagesUncaptured(input) {
   const userId = input.user?.id;
   const isModerator = input.user?.isModerator ?? false;
   // The prefetched collection permission: no read is an empty page.
-  if (input.collectionId && !getUserCollectionPermissionsById({ userId, isModerator, id: input.collectionId }).read)
-    return { nextCursor: undefined, items: [] };
+  const collectionPermissions = input.collectionId
+    ? getUserCollectionPermissionsById({ userId, isModerator, id: input.collectionId })
+    : undefined;
+  if (input.collectionId && !collectionPermissions.read) return { nextCursor: undefined, items: [] };
   const includeCosmetics = include.includes('cosmetics');
   const rawImages = imageSql(input);
   const imageIds = rawImages.map((i) => i.id);
@@ -1665,6 +1669,17 @@ function getAllImagesUncaptured(input) {
     const resources = imageResources?.[i.id]?.resources;
     return {
       ...i,
+      // collectionItemAddedByIdForViewer (src/server/utils/collection-item-adder.ts): every adder for
+      // the owner and managers, else only the viewer's own.
+      ...(input.collectionId
+        ? {
+            collectionItemAddedById:
+              i.collectionItemAddedById != null &&
+              (collectionPermissions.manage || i.collectionItemAddedById === userId)
+                ? i.collectionItemAddedById
+                : null,
+          }
+        : {}),
       model3dId: null,
       meta: imageMeta?.[i.id] ?? null,
       // ...feedThumbnailFields(...): `nsfwLevel` overrides in place, `thumbnailUrl` is added here. The

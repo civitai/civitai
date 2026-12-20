@@ -22,18 +22,11 @@ export type GenerationCtx = {
   /** Feature flags from FeatureFlagsProvider (client) / getFeatureFlags (server) */
   flags?: Partial<FeatureAccess>;
   /**
-   * Self-hosted ecosystem keys disabled for the current user (resolved from
-   * the `selfHostedMode` toggle + membership). The ecosystem node keeps these
-   * in `compatibleEcosystems` (shown-but-disabled) and rejects them on submit —
-   * so the same gate is enforced server-side via `buildGenerationContext` and
-   * surfaced as disabled options client-side.
+   * Self-hosted base models disabled for the current user (resolved from the `selfHostedMode`
+   * toggle + membership). Also enforced server-side via `buildGenerationContext`.
    */
-  selfHostedDisabledEcosystems?: string[];
-  /**
-   * Self-hosted toggle state for THIS user's request. Lets the ecosystem node
-   * resolve `selfHostedDisabledEcosystems` to the right state (`memberOnly` →
-   * upsell, otherwise `disabled`) within the unified gate-state map.
-   */
+  selfHostedDisabledBaseModels?: string[];
+  /** Self-hosted toggle state for this user's request: memberOnly shows an upsell, otherwise disabled. */
   selfHostedMode?: 'enabled' | 'disabled' | 'memberOnly';
   /**
    * Gate rules that apply to this user (already audience-filtered server side —

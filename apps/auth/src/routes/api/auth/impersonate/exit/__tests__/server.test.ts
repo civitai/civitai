@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   invalidateUserSessions: vi.fn(),
   invalidateImpersonationsBy: vi.fn<(moderatorId: number) => Promise<void>>(async () => undefined),
   logToAxiom: vi.fn(),
+  writeActivePointer: vi.fn(),
 }));
 
 vi.mock('$lib/server/auth/session', () => ({
@@ -27,6 +28,7 @@ vi.mock('$lib/server/auth/registry', () => ({
   },
 }));
 vi.mock('$lib/server/axiom', () => ({ logToAxiom: h.logToAxiom }));
+vi.mock('$lib/server/auth/device', () => ({ writeActivePointer: h.writeActivePointer }));
 
 import { POST } from '../+server';
 
@@ -102,5 +104,16 @@ describe('POST /api/auth/impersonate/exit', () => {
     expect(h.logToAxiom).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'error', name: 'impersonation-exit-cut-failed' })
     );
+  });
+
+  it('leaving view-as leaves the browser pointer alone', async () => {
+    h.writeActivePointer.mockClear();
+    const session = { sub: '200', jti: 'j', sid: 'family-m', impersonatedBy: 100 };
+    const res = await POST({
+      cookies: { get: (name: string) => (name === 'civ-device' ? 'device-1' : undefined) },
+      locals: { user: { id: 200 }, impersonatedBy: 100, session },
+    } as never);
+    expect(res.status).toBe(200);
+    expect(h.writeActivePointer).not.toHaveBeenCalled();
   });
 });

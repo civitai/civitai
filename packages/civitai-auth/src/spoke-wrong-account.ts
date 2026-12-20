@@ -4,6 +4,17 @@ import { isNavigationRequest, spokeSwitchAccountUrl } from './spoke-signin';
 export const isDocumentRequest = (request: Request): boolean =>
   isNavigationRequest(request) && !new URL(request.url).pathname.endsWith('/__data.json');
 
+/**
+ * A page load that may follow the hub to another account: a top-level document (not an iframe), and not a
+ * prefetch or prerender, which would spend the follow on a page nobody sees.
+ */
+export function isFollowableRequest(request: Request): boolean {
+  if (!isDocumentRequest(request)) return false;
+  const dest = request.headers.get('sec-fetch-dest');
+  if (dest && dest !== 'document') return false;
+  return !request.headers.has('sec-purpose') && !request.headers.has('purpose');
+}
+
 const escapeHtml = (s: string) =>
   s.replace(
     /[&<>"']/g,

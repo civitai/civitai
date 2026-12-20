@@ -3,6 +3,8 @@ import type { ModelVersionTerms, RightsAffirmation } from '@civitai/buzz';
 import type { BaseModelAttestation } from '~/shared/constants/base-model-attestation.constants';
 import { MAX_LICENSING_FEE, maxLicensingFeeCeiling } from '@civitai/buzz';
 import * as z from 'zod';
+// The catalogue-free path: the barrel builds the whole catalogue, and client bundles import this schema.
+import { samplingModes } from '@civitai/shared/basemodel2/model';
 import { MAX_DONATION_GOAL, MIN_DONATION_GOAL } from '~/shared/constants/donation-goal.constants';
 import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import {
@@ -354,32 +356,32 @@ export const recommendedRangeSchema = z
     path: ['default'],
   });
 
-/** A checkpoint's generation settings. */
-export const recommendedGenerationSettingsSchema = z.object({
-  /** The LoRA the generator's Turbo toggle starts on with this checkpoint, over the family's default. */
-  turboLora: z
-    .object({
-      id: z.number().int().positive(),
-      /** Over the LoRA's own default strength. */
-      strength: z.coerce
-        .number()
-        .min(LORA_STRENGTH_BOUNDS.min)
-        .max(LORA_STRENGTH_BOUNDS.max)
-        .nullish(),
-    })
-    .nullish(),
-});
-
 /**
- * A LoRA's turbo block. Its presence marks the version as a turbo variant, so both ranges are
- * required: the generator applies them whole when the LoRA is on.
+ * A turbo LoRA's band as the release before sampling modes reads it. A save of a turbo LoRA
+ * rewrites it beside `samplingMode` (`writeSamplingModeSettings`).
  */
 export const turboSettingsSchema = z.object({
   steps: recommendedRangeSchema,
   cfgScale: recommendedRangeSchema,
 });
 
-/** The model types a turbo block may be saved on. */
+const isBlankRange = (value: unknown) =>
+  !!value &&
+  typeof value === 'object' &&
+  Object.values(value).every((v) => blankToUndefined(v) === undefined);
+const optionalRangeSchema = z
+  .preprocess(
+    (value) => (isBlankRange(value) ? undefined : value),
+    recommendedRangeSchema.optional()
+  )
+  .optional();
+
+/** A sampling mode LoRA's own band; a band left empty is the mode's. */
+export const loraSamplingSchema = z.object({
+  steps: optionalRangeSchema,
+  cfgScale: optionalRangeSchema,
+});
+
 export { TURBO_VARIANT_MODEL_TYPES };
 
 export type RecommendedSettingsSchema = z.infer<typeof recommendedSettingsSchema>;
@@ -387,8 +389,28 @@ export const recommendedSettingsSchema = z.object({
   minStrength: z.coerce.number().nullish(),
   maxStrength: z.coerce.number().nullish(),
   strength: z.coerce.number().nullish(),
-  generation: recommendedGenerationSettingsSchema.nullish(),
+  /** The sampling mode this LoRA switches its checkpoint to; refused where the base model has none. */
+  samplingMode: z.enum(samplingModes).nullish(),
+  sampling: loraSamplingSchema.nullish(),
   turbo: turboSettingsSchema.nullish(),
+  /**
+   * A checkpoint's Turbo LoRA, which only the release before sampling modes reads. Accepted so a
+   * save keeps it for a rollback.
+   */
+  generation: z
+    .object({
+      turboLora: z
+        .object({
+          id: z.number().int().positive(),
+          strength: z.coerce
+            .number()
+            .min(LORA_STRENGTH_BOUNDS.min)
+            .max(LORA_STRENGTH_BOUNDS.max)
+            .nullish(),
+        })
+        .nullish(),
+    })
+    .nullish(),
 });
 
 export const linkedComponentSettingsSchema = z.object({

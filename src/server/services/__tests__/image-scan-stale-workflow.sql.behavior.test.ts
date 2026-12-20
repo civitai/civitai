@@ -31,7 +31,7 @@ beforeAll(async () => {
     CREATE TABLE "Image" (
       id int PRIMARY KEY, type text DEFAULT 'image', "userId" int,
       "scanRequestedAt" timestamp(3), ingestion "ImageIngestionStatus" NOT NULL,
-      "scanJobs" jsonb, "blockedFor" text
+      "scanJobs" jsonb, "blockedFor" text, "nsfwLevel" int NOT NULL DEFAULT 1, metadata jsonb, "scannedAt" timestamp(3)
     );
   `);
   const raw = pgliteRaw(pg);

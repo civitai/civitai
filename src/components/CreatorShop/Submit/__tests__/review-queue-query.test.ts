@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  itemIdFromQuery,
   statusFromQuery,
   typesFromQuery,
 } from '~/components/CreatorShop/Submit/review-queue-query';
@@ -56,5 +57,20 @@ describe('typesFromQuery', () => {
 
   it('dedupes, so a repeated type does not render two identical chips', () => {
     expect(typesFromQuery('sticker,sticker')).toEqual([CosmeticType.Sticker]);
+  });
+});
+
+describe('itemIdFromQuery', () => {
+  it('reads the id the products page and cosmetic editor link with', () => {
+    expect(itemIdFromQuery('2816')).toBe(2816);
+  });
+
+  it('returns null for anything that is not a positive id, so the queue opens as usual', () => {
+    expect(itemIdFromQuery(undefined)).toBeNull();
+    expect(itemIdFromQuery('0')).toBeNull();
+    expect(itemIdFromQuery('-4')).toBeNull();
+    expect(itemIdFromQuery('12abc')).toBeNull();
+    expect(itemIdFromQuery('1.5')).toBeNull();
+    expect(itemIdFromQuery(['2816'])).toBeNull();
   });
 });

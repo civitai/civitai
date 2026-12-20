@@ -1,7 +1,10 @@
 import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit';
 import { building } from '$app/environment';
 import {
+  isFollowableRequest,
   isNavigationRequest,
+  spokeFollowResponse,
+  spokeForbiddenResponse,
   spokeReauthResponse,
   spokeUnavailableResponse,
   withSetCookies,
@@ -84,30 +87,48 @@ export const handle: Handle = async ({ event, resolve }) => {
 
   const result = await guard.check(event.request.headers.get('cookie') ?? '', returnUrl, {
     navigation,
+    document: isFollowableRequest(event.request),
   });
 
-  if (result.status === 'unavailable') return spokeUnavailableResponse();
-  // A signed-in user must fall through to the checks below (ban, access); only signed-out visitors get the page.
-  if (onWelcome && (result.status === 'login' || result.status === 'reauth')) {
-    event.locals.signInUrl = result.status === 'login' ? result.redirect : result.authorize;
-    return resolve(event);
-  }
-
-  if (result.status === 'login') {
-    // A URL no route answers has nothing to protect: the 404 page, not a sign-in detour.
-    if (showsNotFound({ url: event.url, navigation, routeId: event.route.id })) {
-      return resolve(event);
+  switch (result.status) {
+    case 'ok':
+      break;
+    case 'follow':
+      return spokeFollowResponse(result);
+    case 'unavailable':
+      return spokeUnavailableResponse();
+    case 'login':
+    case 'reauth':
+      // A signed-in user falls through to the checks below (ban, access); only signed-out visitors get the page.
+      if (onWelcome) {
+        event.locals.signInUrl = result.status === 'login' ? result.redirect : result.authorize;
+        return resolve(event);
+      }
+      if (result.status === 'reauth') return spokeReauthResponse(result.authorize);
+      // A URL no route answers has nothing to protect: the 404 page, not a sign-in detour.
+      if (showsNotFound({ url: event.url, navigation, routeId: event.route.id })) {
+        return resolve(event);
+      }
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: signedOutLocation({
+            url: event.url,
+            navigation,
+            loginRedirect: result.redirect,
+          }),
+        },
+      });
+    case 'forbidden':
+      return spokeForbiddenResponse(event.request, {
+        appName: 'Knights of New Order',
+        username: result.user.username,
+        backUrl: FORBIDDEN_REDIRECT,
+      });
+    default: {
+      const unhandled: never = result;
+      return unhandled;
     }
-    const location = signedOutLocation({
-      url: event.url,
-      navigation,
-      loginRedirect: result.redirect,
-    });
-    return new Response(null, { status: 302, headers: { location } });
-  }
-  if (result.status === 'reauth') return spokeReauthResponse(result.authorize);
-  if (result.status === 'forbidden') {
-    return new Response(null, { status: 303, headers: { location: FORBIDDEN_REDIRECT } });
   }
 
   if ((await accessFor(result.user)) === 'closed') {

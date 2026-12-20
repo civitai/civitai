@@ -6,7 +6,8 @@ import clsx from 'clsx';
 
 import React, { useMemo } from 'react';
 
-import { Box, Text } from '@mantine/core';
+import { Box, Skeleton, Stack, Text } from '@mantine/core';
+import { constants } from '~/server/common/constants';
 import { Menu } from '~/components/MantineOverlays';
 import { IconBan, IconDotsVertical, IconFlag } from '@tabler/icons-react';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -65,11 +66,9 @@ export function ProfileLayout2({
   const { blockedUsers } = useHiddenPreferencesData();
   const isBlocked = blockedUsers.some((x) => x.id === user?.id);
   // `ssrSignedInSkipPrefetchUser`: getServerSideProps prefetched what the `<head>`, the NotFound,
-  // the blocked-by-them panel and the header (its cover) read, but not the creator card, so the
-  // server renders those and the header with a loader in place of the sidebar and sections. The
-  // header reads no creator card on the server: only its phone layout draws the sidebar, and the
-  // server and the hydrating render measure no width, so they take the wider layout. The hydrating
-  // render matches it; the rest then renders as it does after a client-side navigation.
+  // the blocked-by-them panel and the header cover read, but not the creator card, so the server
+  // renders a skeleton in the sidebar's column and a loader in place of the sections. The header's
+  // phone layout is the only one that reads the creator card; the server takes the wider layout.
   const deferredShell = useSsrDeferredShell(deferredSsr);
 
   const stats = user?.stats;
@@ -194,7 +193,9 @@ export function ProfileLayout2({
         loading={isInitialLoading}
         notFound={!user || !user.username}
         left={
-          blockedByThem || deferredShell ? null : (
+          // The shell keeps the sidebar's column (skeleton inside) so the main area's position and
+          // width match the full page.
+          blockedByThem ? null : (
             <div
               data-profile-sidebar
               className={clsx(
@@ -202,7 +203,7 @@ export function ProfileLayout2({
                 sidebarSurface.desktop
               )}
             >
-              <ProfileSidebar username={username} />
+              {deferredShell ? <ProfileSidebarSkeleton /> : <ProfileSidebar username={username} />}
             </div>
           )
         }
@@ -228,6 +229,20 @@ export function ProfileLayout2({
         </div>
       </AppLayout>
     </>
+  );
+}
+
+/** The sidebar's placeholder in the deferred shell. Reads no query, so it needs no prefetch. */
+function ProfileSidebarSkeleton() {
+  return (
+    <Stack gap="md" p="md" pt={constants.profile.sidebarAvatarTop} aria-busy="true">
+      <Skeleton circle height={88} />
+      <Skeleton height={20} width="60%" />
+      <Skeleton height={14} width="40%" />
+      <Skeleton height={36} radius="xl" />
+      <Skeleton height={14} />
+      <Skeleton height={14} width="80%" />
+    </Stack>
   );
 }
 

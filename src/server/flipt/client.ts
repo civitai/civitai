@@ -286,6 +286,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS because a two-flag order that nobody records is a
   // trap rather than a safeguard.
   TRAINING_DATA_PURGE_DRY_RUN = 'training-data-purge-dry-run',
+  // Both default off and must exist in Flipt (disabled) before deploy. Locate: the storage resolver's
+  // `/locate` lookup, turned on once that route is live. Delete: deletes in purge-replaced-files'
+  // deleted-files branch; off, that branch only reports what it would delete. A row a person confirmed
+  // deleting by hand is still dropped once the lookup finds every place empty.
+  STORAGE_RESOLVER_LOCATE = 'storage-resolver-locate',
+  DELETED_FILE_PURGE_DELETE = 'deleted-file-purge-delete',
   AI_TOOLKIT_SD15 = 'ai-toolkit-sd15',
   AI_TOOLKIT_SDXL = 'ai-toolkit-sdxl',
   AI_TOOLKIT_FLUX = 'ai-toolkit-flux',
@@ -307,6 +313,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // date for any day without an applied entry.
   DAILY_CHALLENGE_SCHEDULE = 'daily-challenge-schedule',
   DAILY_CHALLENGE_RUBRIC_ROTATION = 'daily-challenge-rubric-rotation',
+  // Generated covers for system dailies (challenge-cover-gen.ts). Default-off: off, unknown or
+  // unreachable leaves the showcase copy as the cover and the cover job idle.
+  DAILY_CHALLENGE_GENERATED_COVER = 'daily-challenge-generated-cover',
   // Streams the two large evidence archives straight to object storage instead of staging them
   // on the container's local scratch volume first. DEFAULT-OFF — `isFlipt` returns false for an
   // unknown flag or an unreachable Flipt, which leaves the long-standing disk-staging path in

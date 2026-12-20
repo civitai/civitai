@@ -34,16 +34,16 @@ promoted) or `inquisitor` (two agreeing moderators).
   votes; it leaves pending ones, which wait for a moderator spot-check, alone.
 - Probation (`trials/agreement-intake.service.ts`, `trials/probation.service.ts`, both run by the harvest job, both paused
   at a probation share of 0): agreed Knight-stage verdicts are taken in as `probation` checks (pool `hiddenCheck`, source
-  `agreement`), up to `AGREEMENT_INTAKE.probationPerLevel` (150) live agreement checks per level bucket (PG, PG-13 and R
-  only), counted across both pools and only on images players can be shown now. A probation check grades nobody. The
+  `agreement`), up to `AGREEMENT_INTAKE.probationPerLevel` (150) live agreement checks per level bucket (PG to
+  XXX), counted across both pools and only on images players can be shown now. A probation check grades nobody. The
   review (`PROMOTION`): once at least 20 independent players have answered it (weighted players only; anyone who also
   voted on the image outside the check, such as the verdict it came from, is left out), a check at least 80% of them
   answered exactly moves to pool `skillCheck`, `active`, and grades Knights and Acolytes from then on; under 80% it
   retires. One level off counts as a miss for the bar. The same pass re-reviews active agreement checks still in
   `hiddenCheck` (from before this bar): they move or retire the same way, and one with under 20 players goes back to
   `probation`. It runs in one transaction, one LATERAL tally per check (the source-voter probe rides
-  `KnightsVote_playerId_imageId_idx`), and logs each moved row to Axiom as `knights-agreement-promoted` or
-  `knights-agreement-retired` with its id, image, answer, players and exact rate. The bar is set high because a
+  `KnightsVote_playerId_imageId_idx`), and logs one Axiom event per run, `knights-agreement-review`, listing each promoted and retired
+  check with its id, image, answer, players and exact rate. The bar is set high because a
   crowd answer is a weaker source of truth than two moderators.
 - Mod-confirmed checks (`skill-check/pool.ts`, pool `skillCheck`, source `inquisitor`): an image two moderators gave the same
   level in the [in-game inquisitor queue](knights-inquisitor.md) becomes a check at that level, served to Acolytes and Knights
@@ -132,12 +132,13 @@ promoted) or `inquisitor` (two agreeing moderators).
 ## Smites (`src/lib/server/smites`)
 
 - Smites live in the shared `NewOrderSmite` table; `voteWeight` already reads them.
-- A skill-check smite has size 25 (`SMITES.size`; the original game used 100): each correct vote settled by `payOutVotes` works
-  every active smite down by one, counted per vote even when one settlement pays several (`workOffSmites(…, total.correct)`), and
-  a smite at 0 is cleansed. The tick lapses old ones (`expireSmites`) under the same player-row lock order, never for a player
+- A skill-check smite has size 75 (`SMITES.size`; the original game used 100): each correct vote settled by `payOutVotes` works
+  down by one every active smite written before the vote was cast, counted per vote even when one settlement pays several
+  (`workOffSmites(…, total.correctCastAt)`), and a smite at 0 is cleansed. A vote cast before the smite never counts, however late
+  it settles. The tick lapses old ones (`expireSmites`) under the same player-row lock order, never for a player
   whose reset is due.
 - Progress shows to the player: `PlayerStatus.heartBack` (`heartBackOf`, the active smite with the fewest left) feeds the hearts'
-  tooltip, the rail ("12/25 to the next"), the home page's smite card and the Codex; a right skill-check answer while a smite is
+  tooltip, the rail ("12/75 to the next"), the home page's smite card and the Codex; a right skill-check answer while a smite is
   active shows a "+1 toward your next heart" cue on `/play`.
 - Reset: the Knights app calls the main app's `POST /api/mod/knights/reset-player` (`x-webhook-token`), naming its smite limit.
   The endpoint reuses the single `resetPlayer` under a per-player lock and is safe to repeat. If the call fails the active smites

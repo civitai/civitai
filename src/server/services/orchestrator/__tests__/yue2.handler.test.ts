@@ -5,8 +5,9 @@ import {
   isSelfHostedEcosystem,
 } from '@civitai/shared/basemodel.constants';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
-import { getEcosystemStates } from '~/shared/form-graph/generation/ecosystem-gates';
+import { getSurfaceStates } from '~/shared/form-graph/generation/surface-gates';
 import { createFormGraphStepInput } from '../form-graph';
 import { formatStepOutputs, type GenerationHandlerCtx } from '../orchestration-new.service';
 import { mapDataToGraphInput } from '../legacy-metadata-mapper';
@@ -36,7 +37,8 @@ const base = {
   seed: 42,
 };
 
-const parse = (input: Record<string, unknown>) => generationHub.parse(input, ext);
+const parse = (input: Record<string, unknown>) =>
+  generationHub.parse(normalizeSelection(input), ext);
 const dispatch = createFormGraphStepInput;
 
 describe('YuE2', () => {
@@ -52,7 +54,7 @@ describe('YuE2', () => {
     expect(parsed.success).toBe(true);
     if (!parsed.success) return;
     expect(parsed.data).toMatchObject({
-      ecosystem: 'YuE2',
+      surface: 'YuE2',
       workflow: 'txt2music',
       model: { id: 3337846 },
       musicMode: 'simple',
@@ -68,8 +70,8 @@ describe('YuE2', () => {
   async function submit(overrides: Record<string, unknown> = {}) {
     const parsed = parse({ ...base, ...overrides });
     if (!parsed.success) throw new Error(JSON.stringify(parsed.errors));
-    if (!('ecosystem' in parsed.data)) throw new Error('Missing ecosystem');
-    expect(parsed.data.ecosystem).toBe('YuE2');
+    if (!('surface' in parsed.data)) throw new Error('Missing surface');
+    expect(parsed.data.surface).toBe('YuE2');
     return dispatch(parsed.data, ctx);
   }
 
@@ -77,7 +79,7 @@ describe('YuE2', () => {
   it('reads the draft by its place in the whole workflow', async () => {
     const parsed = parse({ ...base, musicMode: 'simple', prompt: 'a song about rain' });
     if (!parsed.success) throw new Error(JSON.stringify(parsed.errors));
-    if (!('ecosystem' in parsed.data)) throw new Error('Missing ecosystem');
+    if (!('surface' in parsed.data)) throw new Error('Missing surface');
     const [, music] = await dispatch(parsed.data, { ...ctx, baseStepIndex: 3 });
     expect((music.input as { style: unknown }).style).toEqual({
       $ref: '$3',
@@ -150,7 +152,7 @@ describe('YuE2', () => {
       duration: 60,
     });
     if (!minimax.success) throw new Error(JSON.stringify(minimax.errors));
-    if (!('ecosystem' in minimax.data)) throw new Error('Missing ecosystem');
+    if (!('surface' in minimax.data)) throw new Error('Missing surface');
     expect((await dispatch(minimax.data, ctx))[0]).toEqual(chat);
   });
 
@@ -231,34 +233,33 @@ describe('YuE2', () => {
 });
 
 describe('YuE2 visibility', () => {
-  const getStates = getEcosystemStates;
   it('is offered without a feature flag alongside the other music generators', () => {
-    const states = getStates('txt2music', { ...ext, flags: {} });
-    expect(states.hiddenEcosystems).not.toContain('YuE2');
-    expect(states.compatibleEcosystems).toEqual(
+    const states = getSurfaceStates('txt2music', { ...ext, flags: {} });
+    expect(states.hiddenSurfaces).not.toContain('YuE2');
+    expect(states.compatibleSurfaces).toEqual(
       expect.arrayContaining(['Ace', 'MiniMaxMusic3', 'YuE2'])
     );
   });
 
-  // Gate rules are the ONLY mechanism that hides an ecosystem now that the
-  // feature-flag gate is gone, and this is the only absolute assertion that the
-  // fold runs at all — deleting it otherwise breaks no test.
-  it('hides an ecosystem a gate rule targets, and leaves its siblings alone', () => {
+  // Gate rules are the only mechanism that hides a surface; this is the only absolute assertion
+  // that the fold runs at all, since deleting it otherwise breaks no test.
+  it('hides a surface a gate rule targets, and leaves its siblings alone', () => {
     const gateRules = [
       {
         id: 'hide-yue2',
         name: '',
         availableTo: 'nobody' as const,
         presentation: 'hidden' as const,
+        baseModels: [],
         ecosystems: ['YuE2'],
         workflows: [],
         modelVersionIds: [],
       },
     ];
-    const gated = getStates('txt2music', { ...ext, gateRules });
-    expect(gated.hiddenEcosystems).toContain('YuE2');
-    expect(gated.compatibleEcosystems).not.toContain('YuE2');
-    expect(gated.compatibleEcosystems).toEqual(expect.arrayContaining(['Ace', 'MiniMaxMusic3']));
+    const gated = getSurfaceStates('txt2music', { ...ext, gateRules });
+    expect(gated.hiddenSurfaces).toContain('YuE2');
+    expect(gated.compatibleSurfaces).not.toContain('YuE2');
+    expect(gated.compatibleSurfaces).toEqual(expect.arrayContaining(['Ace', 'MiniMaxMusic3']));
   });
 });
 

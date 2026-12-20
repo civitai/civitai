@@ -71,10 +71,9 @@ describe('which non-commercial base models stop creator earnings', () => {
         'Flux.3 Klein',
         'Flux.3 Klein-base',
         'Ideogram 4.0',
-        'Qwen 2.1',
       ])
     );
-    for (const commercial of ['Flux.2 Klein 4B', 'Flux.2 Klein 4B-base', 'SDXL 1.0'])
+    for (const commercial of ['Flux.2 Klein 4B', 'Flux.2 Klein 4B-base', 'Qwen 2.1', 'SDXL 1.0'])
       expect(stopsCreatorEarnings(commercial)).toBe(false);
   });
 });

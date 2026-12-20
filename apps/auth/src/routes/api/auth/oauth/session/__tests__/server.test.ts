@@ -235,6 +235,19 @@ describe('oauth/session +server — family', () => {
     expect(h.addDeviceFamily).toHaveBeenCalledWith('d', 'family-b', { proofFamily: 'family-a' });
   });
 
+  it('tells the app when the account was picked for it', async () => {
+    h.getAuthorizationCode.mockResolvedValue(validCode());
+    h.getOrProduceSessionUser.mockResolvedValue({ id: 7 });
+    h.mintSession.mockResolvedValue({ token: 'tok', family: 'family-b' });
+    h.readOidcContext.mockResolvedValue({ deviceId: 'd', picked: true });
+
+    expect(await (await POST(makeEvent())).json()).toEqual({
+      token: 'tok',
+      deviceId: 'd',
+      picked: true,
+    });
+  });
+
   it("still completes, recording nothing more, when the browser's record refuses the family", async () => {
     h.getAuthorizationCode.mockResolvedValue(validCode());
     h.getOrProduceSessionUser.mockResolvedValue({ id: 7 });

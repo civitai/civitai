@@ -232,9 +232,6 @@
     "Krea3": [
       "Checkpoint"
     ],
-    "LTXV": [
-      "Checkpoint"
-    ],
     "LTXV 2.3": [
       "Checkpoint",
       "LORA"
@@ -1025,7 +1022,6 @@
     "Flux.3 Klein",
     "Flux.3 Klein-base",
     "Ideogram 4.0",
-    "Qwen 2.1",
     "Stable Cascade"
   ],
   "generationDisabled": [

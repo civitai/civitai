@@ -12,7 +12,7 @@ import type { TrackedFile } from '~/components/FileUpload/FileUploadProvider';
 import { MIME_TYPES } from '~/shared/constants/mime-types';
 import type { BaseFileSchema } from '~/server/schema/file.schema';
 import { removeDuplicates } from '~/utils/array-helpers';
-import { bytesToKB, formatBytes, formatSeconds } from '~/utils/number-helpers';
+import { bytesToKB, formatByteLimit, formatBytes, formatSeconds } from '~/utils/number-helpers';
 import classes from './MultiFileInputUpload.module.scss';
 import clsx from 'clsx';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -196,7 +196,7 @@ export const MultiFileInputUpload = forwardRef<HTMLDivElement, Props>(
                 <Text size="xl">Drop your files or click to select</Text>
                 <Text c="dimmed" size="sm">
                   {maxFiles ? `Attach up to ${maxFiles} files` : 'Attach as many files as you like'}
-                  {maxSize && `. Each file should not exceed ${formatBytes(maxSize ?? 0)}`}
+                  {maxSize && `. Each file should not exceed ${formatByteLimit(maxSize ?? 0)}`}
                   {fileExtensions.length > 0 &&
                     `. Accepted file types: ${fileExtensions.join(', ')}`}
                 </Text>

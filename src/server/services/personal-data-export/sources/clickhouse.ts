@@ -183,6 +183,7 @@ export const USER_JOB_TYPES: ReadonlySet<string> = new Set(
     'kling',
     'kling-v3',
     'kling-v4',
+    'kling-v4.5-preview',
     'krea3Image',
     'minimax',
     'minimax-h3-video',
@@ -194,6 +195,7 @@ export const USER_JOB_TYPES: ReadonlySet<string> = new Set(
     'muse-v2',
     'openrouter-video',
     'runwareWanVideo',
+    'seedance-video',
     'vidu',
     // Training.
     'AIToolkitTrainingEpoch',

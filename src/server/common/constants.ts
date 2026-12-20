@@ -405,9 +405,6 @@ export const constants = {
   },
   profile: {
     coverImageAspectRatio: 1 / 4,
-    mobileCoverImageAspectRatio: 1 / 4,
-    // A phone-width 4:1 strip is under 100px tall; the redesign crops the cover's sides instead.
-    redesignMobileCoverImageAspectRatio: 1 / 2,
     coverImageHeight: 400,
     coverImageWidth: 1600,
     // The desktop profile sidebar (ProfileLayout2's w-[320px]).
@@ -912,6 +909,13 @@ const baseLicenses: Record<string, LicenseDetails> = {
     poweredBy: 'MiniMax-H3-Image',
     requiresSameLicense: true,
   },
+  'qwen civitai generation': {
+    // Civitai's terms for Qwen 2.1 on the platform, not the research licence of the public weights.
+    url: 'https://civitai.com/content/licenses/qwen-image-2-1-generation-license',
+    name: 'Qwen-Image-2.1 Civitai Generation License',
+    notice:
+      "Qwen-Image-2.1 is developed by Alibaba Cloud. Generating with it on Civitai, including training LoRAs on it, is licensed for commercial use: you may use the images you generate here commercially, subject to Civitai's Terms of Service. This does not license the model weights for use outside Civitai.",
+  },
   'bria fibo': {
     // Same as licence 56 in basemodel.constants.
     url: 'https://civitai.com/content/licenses/fibo-2-platform-license',
@@ -1096,7 +1100,7 @@ export const baseModelLicenses: Record<BaseModel, LicenseDetails | undefined> = 
   'Wan Video 2.5 T2V': baseLicenses['wan tos'],
   'Wan Video 2.5 I2V': baseLicenses['wan tos'],
   Qwen: baseLicenses['apache 2.0'],
-  'Qwen 2.1': baseLicenses['qwen research'],
+  'Qwen 2.1': baseLicenses['qwen civitai generation'],
   Seedream: baseLicenses['seedream'],
   'Sora 2': baseLicenses['openai'],
   ZImageTurbo: baseLicenses['apache 2.0'],

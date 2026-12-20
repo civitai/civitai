@@ -1,7 +1,7 @@
 /**
  * Workflow History Store
  *
- * Tracks workflow/ecosystem navigation history within a session.
+ * Tracks workflow/base model navigation history within a session.
  * Supports back/forward navigation similar to browser history.
  * Persisted to sessionStorage so it survives page refreshes but not new tabs.
  */
@@ -11,7 +11,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 
 interface WorkflowHistoryEntry {
   workflow: string;
-  ecosystem: string;
+  baseModel: string;
 }
 
 interface WorkflowHistoryState {
@@ -44,7 +44,7 @@ export const useWorkflowHistoryStore = create<WorkflowHistoryStore>()(
         if (
           current &&
           current.workflow === entry.workflow &&
-          current.ecosystem === entry.ecosystem
+          current.baseModel === entry.baseModel
         ) {
           return;
         }
@@ -90,7 +90,9 @@ export const useWorkflowHistoryStore = create<WorkflowHistoryStore>()(
     {
       name: 'workflow-history',
       storage: createJSONStorage(() => sessionStorage),
-      version: 1,
+      // v1 entries named an ecosystem; a session's history is dropped rather than read.
+      version: 2,
+      migrate: () => ({ entries: [], index: -1 }),
     }
   )
 );

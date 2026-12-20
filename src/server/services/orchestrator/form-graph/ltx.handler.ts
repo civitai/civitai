@@ -33,9 +33,9 @@ import { defineHandler } from '../handlers/handler-factory';
 import type { GenerationHandlerCtx, StepInput } from '../handlers';
 import { createChainedPromptEnhancementStep } from '~/server/services/orchestrator/promptEnhancement';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-type LtxData = EcosystemData<'LTXV2' | 'LTXV23' | 'LTXV25'>;
+type LtxData = SurfaceData<'LTXV'>;
 
 function buildLoras(data: LtxData, ctx: GenerationHandlerCtx) {
   const loras = resourcesToLoras(data.resources, ctx.airs);
@@ -63,7 +63,7 @@ export const createLTXInput = defineHandler<LtxData, StepInput[]>((data, ctx) =>
       negativePrompt: negativePromptRef,
     } = createChainedPromptEnhancementStep(
       {
-        ecosystem: data.ecosystem ?? '',
+        ecosystem: data.baseModel ?? '',
         prompt,
         negativePrompt,
         preserveTriggerWords: data.triggerWords,

@@ -1,7 +1,15 @@
 import { z } from 'zod';
 import { branch, defineGraph, type FieldDef } from 'form-graph';
 import { checkpointDef } from '../checkpoint';
-import { truncateCoerce, clampCoerce, SEED, boolDef, enumDef, imagesDef, sliderDef } from '../defs';
+import {
+  truncateCoerce,
+  clampCoerce,
+  INT32_SEED,
+  boolDef,
+  enumDef,
+  imagesDef,
+  sliderDef,
+} from '../defs';
 import { familyScope, modelIdOf, type FamilyExt } from '../shared';
 import { ACE_KEY_AUTO, ACE_KEYS } from './ace-keys';
 import {
@@ -145,7 +153,7 @@ const modes = branch('musicMode', [
 export const ace = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: aceAudioVersionOptions },
@@ -157,7 +165,7 @@ export const ace = defineGraph<FamilyExt>({ scope: familyScope })
   .field('images', ({ generateCover }) =>
     !generateCover ? imagesDef({ min: 0, max: 1, aspectRatios: ['1:1'] }) : null
   )
-  .field('seed', SEED)
+  .field('seed', INT32_SEED)
   .field('duration', {
     input: z.coerce.number().optional(),
     output: z.number().min(ACE_AUDIO_MIN_DURATION).max(ACE_AUDIO_MAX_DURATION),

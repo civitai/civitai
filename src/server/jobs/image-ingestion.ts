@@ -2,13 +2,23 @@ import { Prisma } from '@prisma/client';
 import { chunk } from 'lodash-es';
 import { isProd } from '~/env/other';
 import { env } from '~/env/server';
-import { hasBlockMarkerSql, keepPermanentScanFailureSql } from '~/server/common/image-visibility';
+import {
+  hasBlockMarkerSql,
+  keepPermanentScanFailureSql,
+  RESCAN_OF_SCANNED_KEY,
+  RESTORED_SCAN_DROPPED_KEYS,
+  rescanOfScannedSql,
+} from '~/server/common/image-visibility';
 import { MODERATOR_TAKEDOWN_ACTIVITIES } from '~/server/common/moderator-takedown-activities';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { createJob, type JobContext } from '~/server/jobs/job';
 import { logToAxiom } from '~/server/logging/client';
 import type { IngestImageInput } from '~/server/schema/image.schema';
-import { deleteImages, ingestImage } from '~/server/services/image.service';
+import {
+  deleteImages,
+  ingestImage,
+  queueImageSearchIndexUpdate,
+} from '~/server/services/image.service';
 import { unparkReleasedImageScans } from '~/server/services/job-queue.service';
 import {
   MAX_IN_FLIGHT_RETRACTIONS,
@@ -17,7 +27,7 @@ import {
 import { imageIngestCronCounter, imageIngestCronQueueDepth } from '~/server/prom/client';
 import { limitConcurrency, sleep } from '~/server/utils/concurrency-helpers';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
-import { ImageConnectionType } from '~/server/common/enums';
+import { ImageConnectionType, SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import {
   effectiveScanFailureClass,
   getImageScanRetryDelayMinutes,
@@ -546,23 +556,34 @@ export const ingestImages = createJob('ingest-images', '*/5 * * * *', async (ctx
   }
 
   // A still-`Rescan` image that's now stale has exhausted its retry cap without
-  // the scan ever returning. Terminalize it to `Error` so it stops reading as
-  // in-flight system-wide — otherwise article scan-status keeps it in the
-  // pending bucket and the panel polls a never-settling row forever.
+  // the scan ever returning. Terminalize it to `Error` (or back to `Scanned`, see
+  // `rescanOfScannedSql`) so it stops reading as in-flight system-wide — otherwise
+  // article scan-status keeps it in the pending bucket and the panel polls a
+  // never-settling row forever.
   const exhaustedRescanIds = images
     .filter((img) => img.ingestion === 'Rescan' && staleIdSet.has(img.id))
     .map((img) => img.id);
   if (exhaustedRescanIds.length > 0) {
-    // The flip to Error re-queues the row (the Image scan-queue trigger). Dropping lastFailure
-    // keeps an earlier episode's class from re-opening its retries: the row takes its class
-    // from `error` if it has one, else the unknown cap.
-    await dbWrite.$executeRaw`
+    // The flip to Error re-queues the row (the Image scan-queue trigger); a row put back to
+    // Scanned is requeued for the index instead. Dropping lastFailure keeps an earlier episode's
+    // class from re-opening its retries: the row takes its class from `error` if it has one,
+    // else the unknown cap.
+    const restored = await dbWrite.$queryRaw<{ id: number; scanned: boolean }[]>`
       UPDATE "Image"
-      SET ingestion = 'Error'::"ImageIngestionStatus",
-        "scanJobs" = ("scanJobs" - 'lastFailure') || ${keepPermanentScanFailureSql()}
+      SET ingestion = CASE WHEN ${rescanOfScannedSql()} THEN 'Scanned'::"ImageIngestionStatus"
+          ELSE 'Error'::"ImageIngestionStatus" END,
+        "scanJobs" = ("scanJobs" - 'lastFailure' - CASE WHEN ${rescanOfScannedSql()}
+            THEN ${RESTORED_SCAN_DROPPED_KEYS}::text[] ELSE ARRAY[${RESCAN_OF_SCANNED_KEY}::text] END)
+          || ${keepPermanentScanFailureSql()}
       WHERE id = ANY(${exhaustedRescanIds})
         AND ingestion = 'Rescan'::"ImageIngestionStatus"
-    `;
+      RETURNING id, ingestion = 'Scanned'::"ImageIngestionStatus" AS "scanned"
+    `.then((rows) => rows.filter((r) => r.scanned).map((r) => r.id));
+    if (restored.length)
+      await queueImageSearchIndexUpdate({
+        ids: restored,
+        action: SearchIndexUpdateQueueAction.Update,
+      });
   }
 
   // Terminalize never-returning Pending scans (see the age-out rationale above).

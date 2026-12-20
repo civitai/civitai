@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
 import { MasonryGrid } from '~/components/MasonryColumns/MasonryGrid';
 import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
@@ -8,12 +8,8 @@ import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
 import { AdsContext } from '~/components/Ads/AdsProvider';
 import { renderWithProviders } from '../../../test/component-setup';
 
-// Search results (/search/models) change in place when a filter, sort or query changes: the grid
-// keeps showing the old hits until the new ones arrive, then re-renders. A card whose id is in both
-// result sets kept its DOM node and moved to its new cell, which the browser scores as a layout
-// shift: the response lands well after the click, outside the 500ms input exemption. Real-user data
-// attributed most of the page's CLS to exactly those moving cards. These tests read the browser's
-// own layout-shift entries rather than inferring movement from the markup.
+// Replacing search results must not shift cards that appear in both sets (CLS); these tests read
+// the browser's layout-shift entries rather than inferring movement from the markup.
 
 const NO_ADS = { adsEnabled: false, adTagAllowed: false, useDirectAds: false };
 const COLUMN_WIDTH = 200;
@@ -90,10 +86,6 @@ async function renderGrid(data: Item[]) {
   await frames(4);
   return screen;
 }
-
-afterEach(() => {
-  document.body.innerHTML = '';
-});
 
 describe('MasonryGrid: replacing the results does not shift the cards', () => {
   // Three replacements of the same length, so a fix that only handles one shape, or tells a page

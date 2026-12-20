@@ -755,6 +755,44 @@ jobs:
       - name: Typecheck
         run: pnpm run typecheck
 
+  # `next build` type-checks with the root `typescript` (5.9), while `pnpm run typecheck` and
+  # `tekton / typecheck` use TypeScript 7 (tools/ts7). The two disagree: TS7 7.0.2 does not report
+  # TS2783 for `{ title, ...(x ?? {...}) }` when `x` carries `title`, and 5.9 does. #12778 merged
+  # that way and web 5.1.680 failed at build-image. This job runs the release build's compiler on
+  # every ready PR into `main`, so such an error fails here, before merge. `src/` only: in CI the
+  # wrapper leaves `apps/*` to apps.yml (scripts/typecheck-apps-gate.mjs).
+  typecheck-release-compiler:
+    name: Typecheck (TypeScript 5.9, as next build)
+    runs-on: ${{ github.repository == 'civitai/civitai' && (vars.CIVITAI_DC_OFF != 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner == 'dc')) && !endsWith(github.actor, '[bot]') && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))) && 'civitai-dc' || 'ubuntu-latest' }}
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.base.ref == 'main'
+      && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - uses: ./.github/actions/pnpm-store-restore
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # The wrapper, not a bare tsc: at too small a heap 5.9 dies with zero diagnostics, which the
+      # wrapper reports as a crash instead of a pass. 8192 MB ran out of memory on 2026-12-18.
+      - name: Typecheck with TypeScript 5.9
+        env:
+          TYPECHECK_COMPILER: '5'
+          TYPECHECK_HEAP_MB: '12288'
+        run: pnpm run typecheck
+
   typecheck-tests:
     name: Typecheck test files (ratchet)
     runs-on: ${{ github.repository == 'civitai/civitai' && (vars.CIVITAI_DC_OFF != 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner == 'dc')) && !endsWith(github.actor, '[bot]') && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))) && 'civitai-dc' || 'ubuntu-latest' }}

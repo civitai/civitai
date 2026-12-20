@@ -38,6 +38,7 @@ vi.mock('~/server/services/challenge-category.service', () => ({
 const {
   generateResourceConcept,
   generateArticle,
+  generateCollectionDetails,
   buildFallbackMessages,
   appendResourceFidelityClause,
 } = await import('~/server/games/daily-challenge/generative-content');
@@ -114,7 +115,7 @@ describe('generateArticle prompt framing', () => {
       .text!;
   }
 
-  async function run(resourceConcept?: string) {
+  async function run(resourceConcept?: string, articleImage = image) {
     getJsonCompletion.mockResolvedValue({
       title: 't',
       invitation: 'i',
@@ -125,7 +126,7 @@ describe('generateArticle prompt framing', () => {
     await generateArticle({
       resource,
       resourceConcept,
-      image,
+      image: articleImage,
       challengeDate: new Date(0),
       prizes: [],
       entryPrizeRequirement: 10,
@@ -135,6 +136,17 @@ describe('generateArticle prompt framing', () => {
     } as never);
     return articleUserText();
   }
+
+  it('sends the showcase image as an example, not as the cover', async () => {
+    await run(CONCEPT, { id: 1, url: 'c0ffee00-1111-2222-3333-444455556666' });
+    const messages = getJsonCompletion.mock.calls[0][0].messages;
+    const user = messages.find((m: { role: string }) => m.role === 'user');
+    const [url] = (user.content as { type: string; image_url?: { url: string } }[])
+      .filter((c) => c.type === 'image_url')
+      .map((c) => c.image_url?.url ?? '');
+    expect(url).toContain('/example.');
+    expect(url).not.toContain('cover');
+  });
 
   it('does not claim fields this step is never given', async () => {
     const text = await run(CONCEPT);
@@ -209,6 +221,23 @@ describe('generateResourceConcept', () => {
       'https://example.com/a.png',
       'https://example.com/b.png',
     ]);
+  });
+
+  it('sends the sampled images as examples, not as the cover', async () => {
+    getJsonCompletionWithUsage.mockResolvedValue({
+      content: { concept: CONCEPT },
+      usage: { promptTokens: 1, completionTokens: 1 },
+    });
+
+    await generateResourceConcept({
+      resource,
+      images: [{ url: 'c0ffee00-1111-2222-3333-444455556666' }],
+      config,
+    });
+
+    const [url] = conceptCallImageUrls();
+    expect(url).toContain('/example.');
+    expect(url).not.toContain('cover');
   });
 
   it('presents creator-authored fields as data and caps how much of them reaches the model', async () => {
@@ -390,5 +419,26 @@ describe('challenge metadata', () => {
     expect(parsed.resourceConcept).toHaveLength(200);
     expect(parsed.themeElements).toEqual(['tagine']);
     expect(parsed.resourceModelId).toBe(145271);
+  });
+});
+
+describe('generateCollectionDetails', () => {
+  it('sends the showcase image as an example, not as the cover', async () => {
+    getJsonCompletion.mockResolvedValue({ name: 'n', description: 'd' });
+
+    await generateCollectionDetails({
+      resource: { title: 'TagineXL', creator: 'alice' },
+      image: { id: 1, url: 'c0ffee00-1111-2222-3333-444455556666' },
+      config,
+    } as never);
+
+    const user = getJsonCompletion.mock.calls[0][0].messages.find(
+      (m: { role: string }) => m.role === 'user'
+    );
+    const [url] = (user.content as { type: string; image_url?: { url: string } }[])
+      .filter((c) => c.type === 'image_url')
+      .map((c) => c.image_url?.url ?? '');
+    expect(url).toContain('/example.');
+    expect(url).not.toContain('cover');
   });
 });

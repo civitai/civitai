@@ -4603,6 +4603,24 @@ describe('approveRequest', () => {
     expect(decisionWrites('approved')).toEqual([]);
   });
 
+  // The oauth baseline-scope rule is NOT relaxed at approve (unlike the sensitive-scope and
+  // `bugs` rules): a pending request with `auth: "oauth"` and no `user:read:self` is refused.
+  it('approve refuses a pending auth "oauth" request that lacks user:read:self', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pendingRequest({ manifest: manifest({ auth: 'oauth', scopes: ['models:read:self'] }) })
+    );
+    mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+
+    await expect(
+      approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+    ).rejects.toThrow(
+      /Invalid manifest — cannot approve\..*auth "oauth" requires the user:read:self scope/
+    );
+    expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
+    expect(decisionWrites('approved')).toEqual([]);
+  });
+
   // ---- W13: onsite AppListing auto-create-on-approve ----------------------
   //
   // approveRequest now mints the store-facing onsite `AppListing` (idempotent,
