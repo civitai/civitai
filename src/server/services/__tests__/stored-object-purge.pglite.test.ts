@@ -588,11 +588,32 @@ describe('processDeletedFiles', () => {
     expect((await run()).counts).toEqual({ purged: 1, 'marked:shared': 1 });
     expect((await fileRow(1)).metadata).toMatchObject({
       purgeSkipReason: 'shared',
-      purgeSkipSharer: 2,
+      purgeMarkSharer: 2,
     });
     expect(b2.entriesFor('abc.zip')).toHaveLength(1);
     expect(await fileRow(3)).toBeUndefined();
     expect(b2.entriesFor('own.zip')).toHaveLength(0);
+  });
+
+  it('names the sharer in the report while deletes are off', async () => {
+    await seedFile(2, null, 11);
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip', otherFileIds: [2] });
+    flags.delete = false;
+
+    expect((await run()).counts).toEqual({ 'report:shared': 1 });
+    expect((await fileRow(1)).metadata).toMatchObject({
+      lastPurgeReport: { outcome: 'marked', reason: 'shared', sharer: 2 },
+    });
+  });
+
+  it("clears an earlier mark's sharer when the main database knows none", async () => {
+    await setMetadata(1, { purgeMarkSharer: 5, purgeSkipSharer: 9 });
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip', otherFileIds: [999] });
+
+    expect((await run()).counts).toEqual({ 'marked:shared': 1 });
+    const { metadata } = await fileRow(1);
+    expect(metadata).toHaveProperty('purgeMarkSharer', null);
+    expect(metadata).toHaveProperty('purgeSkipSharer', 9);
   });
 
   it('keeps a row it could not purge, marked, and retries it outside the main queue', async () => {

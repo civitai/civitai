@@ -188,8 +188,9 @@ async function purgeDeletedRow(state: RunState, row: DeletedRow) {
       // While deletes are off the row is not marked: it stays in the main queue, reported.
       if (await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE)) {
         await markRow(state, row, result.reason);
-        // Null clears a sharer an earlier mark named.
-        return mergeMetadata(row.id, { purgeSkipSharer: result.sharer ?? null });
+        // Its own key: `purgeSkipSharer` belongs to the training purge's permanent mark. Null clears
+        // a sharer an earlier mark named.
+        return mergeMetadata(row.id, { purgeMarkSharer: result.sharer ?? null });
       }
       count(state, `report:${result.reason}`);
       return mergeMetadata(row.id, {
