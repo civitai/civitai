@@ -99,6 +99,15 @@ describe('the stop rule', () => {
     expect(stopReason({ ...rule, maxFlagged: 2 })).toContain('3 Danger, Error or Pending');
   });
 
+  it('counts the minor and real-person flags a result carries', () => {
+    expect(countResults(['written+minor+poi', 'danger+poi'])).toEqual({
+      written: 1,
+      danger: 1,
+      'minor-flagged': 1,
+      'poi-flagged': 2,
+    });
+  });
+
   it('counts a file with no recorded result as in flight', () => {
     expect(countResults([null, 'written', null])).toEqual({ 'in-flight': 2, written: 1 });
   });

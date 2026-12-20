@@ -3274,6 +3274,13 @@ describe('model-file-scan.service', () => {
       expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=danger']);
     });
 
+    it('records a minor flag the scan set, for the run summary', async () => {
+      mockCheckMinorHashOnScan.mockResolvedValueOnce('flagged');
+      await deliver([...clean, hashed(EXPECTED)]);
+
+      expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=written+minor']);
+    });
+
     it('records a written Pending verdict apart from a clean one', async () => {
       const unknown = { $type: 'modelClamScan', output: { status: 'somethingNew' } };
       await deliver([unknown, clean[1], hashed(EXPECTED)], marked, {

@@ -83,12 +83,15 @@ export function unpublishedIn(
   return [...out];
 }
 
-/** Counts the results the save path recorded, with files that have none counted as in flight. */
+/** Counts the results the save path recorded, with files that have none counted as in flight, and
+ *  the minor and real-person flags a result carries (`written+minor`) as `minor-flagged` / `poi-flagged`. */
 export function countResults(results: (string | null)[]) {
   const counts: Record<string, number> = {};
+  const add = (key: string) => (counts[key] = (counts[key] ?? 0) + 1);
   for (const result of results) {
-    const key = result ?? 'in-flight';
-    counts[key] = (counts[key] ?? 0) + 1;
+    const [base, ...flags] = (result ?? 'in-flight').split('+');
+    add(base);
+    for (const flag of flags) add(`${flag}-flagged`);
   }
   return counts;
 }

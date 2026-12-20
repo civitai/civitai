@@ -341,6 +341,10 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     }
   }
 
+  // Kept for a maintenance rescan's recorded result.
+  let minorCheck: string | undefined;
+  let poiCheck: string | undefined;
+
   // Capture pre-existing hashes BEFORE any hash deletion: AutoV2 for the hash-fix
   // notification (D3), SHA256 so the duplicate-hash check skips unchanged rescans.
   const existingHashes = outcome.hashes
@@ -496,7 +500,7 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
       // once the cheap local gates have already excluded the file.
       (await isFlipt(FLIPT_FEATURE_FLAGS.MINOR_HASH_AUTO_FLAG))
     ) {
-      await checkMinorHashOnScan({
+      minorCheck = await checkMinorHashOnScan({
         fileId,
         modelId: scannedModelId,
         userId: scannedUserId,
@@ -510,7 +514,7 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
       file.type === MINOR_HASH_FILE_TYPE &&
       (await isFlipt(FLIPT_FEATURE_FLAGS.POI_HASH_AUTO_FLAG))
     ) {
-      await checkPoiHashOnScan({
+      poiCheck = await checkPoiHashOnScan({
         fileId,
         modelId: scannedModelId,
         userId: scannedUserId,
@@ -649,9 +653,10 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
         },
         'webhooks'
       );
+    const flags = [minorCheck === 'flagged' && '+minor', poiCheck === 'flagged' && '+poi'];
     await recordMaintenanceResult(
       fileId,
-      failedScan
+      (failedScan
         ? 'danger'
         : errored
         ? 'error'
@@ -659,7 +664,7 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
         ? 'pending'
         : outcome.virusUnverified
         ? 'not-reverified'
-        : 'written'
+        : 'written') + flags.filter(Boolean).join('')
     );
   } else if (failedScan) {
     await unpublishForFailedScan(modelVersionId).catch((e) =>
@@ -878,7 +883,8 @@ export type MaintenanceRescanResult =
   | 'pending';
 
 /** Logged, not thrown: a lost entry only reads as still in flight to the rescan script. */
-async function recordMaintenanceResult(fileId: number, result: MaintenanceRescanResult) {
+/** A MaintenanceRescanResult, then `+minor` / `+poi` when the scan flagged the model. */
+async function recordMaintenanceResult(fileId: number, result: string) {
   await redis
     .set(`${REDIS_KEYS.WEBHOOKS.MODEL_FILE_MAINTENANCE_RESCAN_RESULT}:${fileId}`, result, {
       EX: MAINTENANCE_RESULT_TTL_SECONDS,
