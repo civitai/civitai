@@ -10,11 +10,14 @@ import {
   prefetchImageInfiniteForSsr,
   prefetchUserCreatorForSsr,
 } from '~/server/trpc/feed-go-ssr-prefetch';
+import { isAutomatedUserAgent } from '~/server/utils/bot-detection/automated-agent';
+import { parseVerifiedBotHeader, VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
 import { getServerBrowsingLevel, getServerImageQueryFilters } from '~/server/utils/browsing-level';
 import type { getServerProxySSGHelpers } from '~/server/utils/server-side-helpers';
 import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
 import { withSsrServiceSpan } from '~/server/utils/ssr-prefetch-spans';
 import { isNotFoundError, isPageId, nullIfNotFound } from '~/server/utils/ssr-not-found';
+import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
 import { forcedMinorModelBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
@@ -42,6 +45,27 @@ export type ModelDetailResolverArgs = {
    */
   pageData?: boolean;
 };
+
+/**
+ * `modelBareUrlInPlace`: does this bare-id request (`/models/<id>`, any query) render the page in
+ * place rather than redirect to `/models/<id>/<slug>`? Only for a person: a verified crawler, a
+ * bot-cache candidate and any automated User-Agent keep the redirect, so what search engines and
+ * the bot cache see does not change with the flag. The static shell's page data (`pageData`) keeps
+ * its redirect answer too; the full render it falls back to decides for itself. The page's
+ * `<link rel="canonical">` is built from the model alone, so it is the slug URL either way.
+ */
+function rendersBareUrlInPlace({
+  ctx,
+  features,
+  pageData,
+}: Pick<ModelDetailResolverArgs, 'ctx' | 'features'> & { pageData: boolean }) {
+  if (!features?.modelBareUrlInPlace || pageData) return false;
+  const req = ctx.req as typeof ctx.req & { [BOT_CACHE_REQ_KEY]?: string };
+  const headers = req.headers ?? {};
+  if (parseVerifiedBotHeader(headers[VERIFIED_BOT_HEADER])) return false;
+  if (req[BOT_CACHE_REQ_KEY]) return false;
+  return !isAutomatedUserAgent(headers['user-agent']);
+}
 
 /**
  * The server data for `/models/[id]/[[...slug]]`: its 404, access and slug-redirect decisions, what
@@ -242,11 +266,14 @@ export async function resolveModelDetailPageData({
       suppressAds = model.status !== ModelStatus.Published;
     }
 
-    // Redirect to canonical slug URL if slug is missing or incorrect
+    // Redirect to canonical slug URL if slug is missing or incorrect. Under
+    // `modelBareUrlInPlace` a person's missing slug renders in place instead (see
+    // `rendersBareUrlInPlace`); a wrong slug always redirects.
     if (model) {
       const correctSlug = slugit(model.name);
       const currentSlug = params.slug?.join('/');
-      if (correctSlug && currentSlug !== correctSlug) {
+      const inPlace = !currentSlug && rendersBareUrlInPlace({ ctx, features, pageData });
+      if (correctSlug && currentSlug !== correctSlug && !inPlace) {
         const queryString = buildPassthroughQuery(ctx.query);
         // 308 only for bare-id → slug canonical mapping with no query string.
         // Some browsers cache 308 by path alone and drop the query on
