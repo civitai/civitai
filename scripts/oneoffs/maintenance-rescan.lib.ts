@@ -115,9 +115,15 @@ export function stopReason({
     (counts.mismatch ?? 0) + (counts['url-changed'] ?? 0) + (counts.failed ?? 0) + submitFailures;
   if (bad > maxFailures)
     return `${bad} mismatches and failures, over --max-failures=${maxFailures}`;
-  // A run of Danger, Error or Pending verdicts on published files looks like a scanner fault.
-  const flagged = (counts.danger ?? 0) + (counts.error ?? 0) + (counts.pending ?? 0);
+  // A run of Danger, Error or Pending verdicts on published files looks like a scanner fault. Minor
+  // and POI flags count too: each flags a creator's model, so a bad hash list must stop for a human.
+  const flagged =
+    (counts.danger ?? 0) +
+    (counts.error ?? 0) +
+    (counts.pending ?? 0) +
+    (counts['minor-flagged'] ?? 0) +
+    (counts['poi-flagged'] ?? 0);
   if (flagged > maxFlagged)
-    return `${flagged} Danger, Error or Pending verdicts, over --max-flagged=${maxFlagged}`;
+    return `${flagged} Danger, Error, Pending, minor or POI flags, over --max-flagged=${maxFlagged}`;
   return undefined;
 }

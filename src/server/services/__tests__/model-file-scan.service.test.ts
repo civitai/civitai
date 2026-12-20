@@ -3146,8 +3146,6 @@ describe('model-file-scan.service', () => {
     });
   });
 
-  // A batch rescan of published files: its result replaces verdicts and hashes only when the bytes
-  // scanned are the ones expected, and never notifies or unpublishes.
   describe('a maintenance rescan', () => {
     const URL = 's3://bucket/lora.safetensors';
     const EXPECTED = 'b'.repeat(64);
@@ -3295,6 +3293,13 @@ describe('model-file-scan.service', () => {
       await deliver([...clean, hashed(EXPECTED)], marked, { virusWritten: ScanResultCode.Error });
 
       expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=error']);
+    });
+
+    it('records a virus scan that came back unverified apart from a clean write', async () => {
+      const limited = { $type: 'modelClamScan', output: { status: 'LimitsExceeded' } };
+      await deliver([limited, clean[1], hashed(EXPECTED)]);
+
+      expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=not-reverified']);
     });
 
     it('records a POI flag the scan set, for the run summary', async () => {

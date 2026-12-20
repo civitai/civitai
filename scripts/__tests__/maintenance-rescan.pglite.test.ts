@@ -44,13 +44,6 @@ it('holds nothing when no version is held', async () => {
   expect(rows.map((row) => row.id).sort()).toEqual(FILES);
 });
 
-// `<> ALL` with a NULL element is never true, so one NULL would silently drop every file.
-it('refuses a hold with a NULL or non-positive id before it can reach the query', () => {
-  expect(() => parseHold('{"versionIds": [null], "fileIds": []}')).toThrow('versionIds');
-  expect(() => parseHold('{"versionIds": [0], "fileIds": []}')).toThrow('versionIds');
-  expect(() => parseHold('{"versionIds": [], "fileIds": [-1]}')).toThrow('fileIds');
-});
-
 it('names a held id with no row in its table, such as a file id listed as a version', async () => {
   const hold = parseHold('{"versionIds": [10, 3], "fileIds": [2, 20]}');
   expect(await unmatchedHoldIds(h.prisma, hold)).toEqual({ versionIds: [3], fileIds: [20] });

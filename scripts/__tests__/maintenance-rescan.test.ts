@@ -24,6 +24,13 @@ describe('the hold file', () => {
       held: 1,
     });
   });
+
+  // The query excludes held versions with `<> ALL(ids)`, which is never true once ids holds a NULL.
+  it('refuses a NULL or non-positive id, which would otherwise drop every file of the run', () => {
+    expect(() => parseHold('{"versionIds": [null], "fileIds": []}')).toThrow('versionIds');
+    expect(() => parseHold('{"versionIds": [0], "fileIds": []}')).toThrow('versionIds');
+    expect(() => parseHold('{"versionIds": [], "fileIds": [-1]}')).toThrow('fileIds');
+  });
 });
 
 describe('the expected hashes', () => {
@@ -96,7 +103,17 @@ describe('the stop rule', () => {
     const counts = countResults(['danger', 'error', 'pending', 'written']);
     const rule = { unpublished: [], counts, submitFailures: 0, maxFailures: 10 };
     expect(stopReason({ ...rule, maxFlagged: 3 })).toBeUndefined();
-    expect(stopReason({ ...rule, maxFlagged: 2 })).toContain('3 Danger, Error or Pending');
+    expect(stopReason({ ...rule, maxFlagged: 2 })).toContain('3 Danger, Error, Pending');
+  });
+
+  // Each minor or POI match flags a creator's model, so a bad hash list must not run on unchecked.
+  it('counts minor and POI flags toward the same limit', () => {
+    const counts = countResults(['written+minor', 'written+poi', 'written']);
+    const rule = { unpublished: [], counts, submitFailures: 0, maxFailures: 10 };
+    expect(stopReason({ ...rule, maxFlagged: 2 })).toBeUndefined();
+    expect(stopReason({ ...rule, maxFlagged: 1 })).toContain(
+      '2 Danger, Error, Pending, minor or POI'
+    );
   });
 
   it('counts the minor and real-person flags a result carries', () => {

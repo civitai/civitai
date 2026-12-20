@@ -119,9 +119,7 @@ export type ScanOutcome = {
   trainingDataUrl?: string;
   /** An uploaded Training Data zip's rating, from the workflow's archiveExtraction step. */
   trainingDataRating?: { nsfwLevel: number | undefined; fullyRated: boolean };
-  /** A maintenance rescan (MAINTENANCE_RESCAN_OP): written only over the url it was submitted for and
-   *  only when the scanned SHA256 is the expected one, else dropped whole. Sends no hash-fix notice,
-   *  runs no duplicate-hash check and never unpublishes. */
+  /** Set for MAINTENANCE_RESCAN_OP: the url submitted and the SHA256 the scan must hash to. */
   maintenance?: { url?: string; sha256?: string };
 };
 
@@ -341,7 +339,6 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     }
   }
 
-  // Kept for a maintenance rescan's recorded result.
   let minorCheck: string | undefined;
   let poiCheck: string | undefined;
 
@@ -882,8 +879,8 @@ export type MaintenanceRescanResult =
   | 'failed'
   | 'pending';
 
-/** Logged, not thrown: a lost entry only reads as still in flight to the rescan script. */
-/** A MaintenanceRescanResult, then `+minor` / `+poi` when the scan flagged the model. */
+/** Stores a MaintenanceRescanResult, then `+minor` / `+poi` when the scan flagged the model. Logged,
+ *  not thrown: a lost entry only reads as still in flight to the rescan script. */
 async function recordMaintenanceResult(fileId: number, result: string) {
   await redis
     .set(`${REDIS_KEYS.WEBHOOKS.MODEL_FILE_MAINTENANCE_RESCAN_RESULT}:${fileId}`, result, {
