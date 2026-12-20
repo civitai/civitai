@@ -2,22 +2,22 @@
  * THE FOLDER SHELF'S ARROWS: ONLY WHEN IT SCROLLS, AND NEVER OVER A CARD.
  *
  * Geometry tier: overflow and positioning need the real Tailwind cascade (see
- * `test/geometry-setup.tsx`).
+ * `test/geometry-setup.tsx`). Real `FolderCard`s with no preview items; the network answers nothing.
  */
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import { cleanup } from 'vitest-browser-react';
 import { page } from 'vitest/browser';
+import { ScriptedTrpcNetwork } from '../../../../../test/scriptedTrpcNetwork';
 import { cascadeEvidence, nextLayout, renderAtViewport } from '../../../../../test/geometry-setup';
+import { AccountProvider } from '~/components/CivitaiWrapped/AccountProvider';
+import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
+import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
+import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { FolderRow } from '~/components/Profile/Folders/FolderRow';
+import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { ProfileFolder } from '~/server/services/profile-folders.service';
-
-// The real card needs the session, tRPC and observer providers, none of which the shelf's arrows
-// depend on; a fixed-size stand-in keeps the row's overflow what the real card gives it (320px).
-vi.mock('~/components/Profile/Folders/FolderCard', () => ({
-  FolderCard: ({ folder }: { folder: { name: string } }) => (
-    <div className="h-[200px] w-[320px] shrink-0">{folder.name}</div>
-  ),
-}));
 
 const folders = (count: number) =>
   Array.from(
@@ -35,13 +35,27 @@ const folders = (count: number) =>
   );
 
 const shelf = (count: number) => (
-  <div style={{ width: 1100 }}>
-    <FolderRow
-      row={{ name: '', folders: folders(count) }}
-      user={{ id: 1, username: 'tester' }}
-      isOwner={false}
-    />
-  </div>
+  <SignedOutSessionProvider>
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <FeatureFlagsProvider flags={{} as FeatureAccess}>
+        <AccountProvider>
+          <BrowserSettingsProvider>
+            <HiddenPreferencesProvider>
+              <IntersectionObserverProvider id="folder-row-test">
+                <div style={{ width: 1100 }}>
+                  <FolderRow
+                    row={{ name: '', folders: folders(count) }}
+                    user={{ id: 1, username: 'tester' }}
+                    isOwner={false}
+                  />
+                </div>
+              </IntersectionObserverProvider>
+            </HiddenPreferencesProvider>
+          </BrowserSettingsProvider>
+        </AccountProvider>
+      </FeatureFlagsProvider>
+    </ScriptedTrpcNetwork>
+  </SignedOutSessionProvider>
 );
 const desktop = { width: 1280, height: 900 };
 const scroller = () => document.querySelector<HTMLElement>('.snap-x')!;
