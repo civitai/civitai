@@ -83,17 +83,30 @@ describe('DepositCardContent Solana network warning', () => {
 });
 
 describe('DepositCardContent cbBTC notice', () => {
-  const cbBtc = /cbBTC \(wrapped Bitcoin\) is not supported\./;
+  const cbBtc =
+    /will not be credited as\s+Buzz, and only NowPayments, our payment processor, can refund it\./;
+
+  // It sits above the address, so it is read before the address is copied.
+  const isAboveAddress = () => {
+    const warning = document.querySelector('[data-testid="cbbtc-warning"]');
+    const address = page.getByText(/So1111/).element();
+    return (
+      warning != null &&
+      (warning.compareDocumentPosition(address) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    );
+  };
 
   it.each(['base', 'eth', 'BASE'])('is on the %s card', async (network) => {
     renderCard('evm', 'usdc', network);
     await expect.element(page.getByText(cbBtc)).toBeInTheDocument();
+    expect(isAboveAddress()).toBe(true);
   });
 
   it('is still on the Bitcoin card', async () => {
     renderCard('btc', 'btc');
     await expect.element(page.getByText(/Bitcoin network/)).toBeInTheDocument();
     expect(document.body.textContent).toMatch(cbBtc);
+    expect(isAboveAddress()).toBe(true);
   });
 
   it('is not on another EVM network card', async () => {
