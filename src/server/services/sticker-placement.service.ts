@@ -1,3 +1,4 @@
+import { notOrnamentHangWhere } from '~/server/services/placement-count-predicates';
 import { Prisma } from '@prisma/client';
 import { toQueueImage } from '~/server/utils/queue-image';
 import {
@@ -1455,7 +1456,12 @@ export async function getMyStickerPlacements({
   viewerLevels: number;
 }) {
   const rows = await dbRead.placement.findMany({
-    where: { surface: SURFACE, placerId, status: { in: ['pending', 'approved'] } },
+    where: {
+      surface: SURFACE,
+      placerId,
+      status: { in: ['pending', 'approved'] },
+      ...notOrnamentHangWhere,
+    },
     select: {
       id: true,
       targetId: true,
