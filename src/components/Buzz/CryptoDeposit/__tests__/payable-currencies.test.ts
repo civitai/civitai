@@ -29,8 +29,10 @@ describe('payableCurrencies', () => {
 });
 
 describe('correctedSelection', () => {
-  const coin = (code: string, chain: string) => ({ code, chain });
-  const payable = payableCurrencies([
+  type Coin = { code: string; chain: string; availableForPayment?: boolean };
+  type Group = { ticker: string; networks: Coin[] };
+  const coin = (code: string, chain: string): Coin => ({ code, chain });
+  const payable = payableCurrencies<Group>([
     {
       ticker: 'usdc',
       networks: [{ ...coin('usdcop', 'evm'), availableForPayment: false }, coin('usdcbase', 'evm')],
