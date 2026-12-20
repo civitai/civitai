@@ -3290,6 +3290,20 @@ describe('model-file-scan.service', () => {
       expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=pending']);
     });
 
+    // --max-flagged counts an error; recorded as written, it would never stop the run.
+    it('records a written Error verdict as an error', async () => {
+      await deliver([...clean, hashed(EXPECTED)], marked, { virusWritten: ScanResultCode.Error });
+
+      expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=error']);
+    });
+
+    it('records a POI flag the scan set, for the run summary', async () => {
+      mockCheckPoiHashOnScan.mockResolvedValueOnce('flagged');
+      await deliver([...clean, hashed(EXPECTED)]);
+
+      expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=written+poi']);
+    });
+
     it('keeps the failed-workflow retry stamp and records the failure', async () => {
       await deliver([], marked, { status: 'failed' });
 

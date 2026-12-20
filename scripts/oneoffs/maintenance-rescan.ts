@@ -32,7 +32,8 @@
  *   --max-failures=N   Stop once mismatches, url changes and failed scans or submits pass N (default 10).
  *   --max-flagged=N    Stop once Danger, Error and Pending verdicts written pass N (default 3).
  *
- * The run also stops when any version or model in it is no longer published.
+ * The run also stops when any version or model in it is no longer published. That check also runs
+ * before the first submit, so list only published files: one unpublished file stops the whole run.
  */
 import { appendFileSync, existsSync, readFileSync } from 'fs';
 import { dbRead } from '~/server/db/client';
