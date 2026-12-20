@@ -48,7 +48,7 @@ async function settle() {
 }
 
 async function serverThenBrowser(tree: ReactElement) {
-  const element = createElement(IsClientProvider, null, tree);
+  const element = createElement(IsClientProvider, { children: tree });
   process.env.TZ = 'UTC';
   const html = renderToString(element);
 
@@ -78,17 +78,14 @@ const joinedDate = (hydrationSafe: boolean) =>
 
 /** The real parent, reading `profileJoinedDateHydrationSafe` from the flags provider. */
 const sidebarName = (flag: boolean) =>
-  createElement(
-    MantineProvider,
-    null,
-    createElement(
-      FixedFeatureFlagsProvider,
-      { flags: { profileJoinedDateHydrationSafe: flag } },
-      createElement(ProfileSidebarName, {
+  createElement(MantineProvider, {
+    children: createElement(FixedFeatureFlagsProvider, {
+      flags: { profileJoinedDateHydrationSafe: flag },
+      children: createElement(ProfileSidebarName, {
         user: { id: 1, username: 'tester', createdAt } as never,
-      })
-    )
-  );
+      }),
+    }),
+  });
 
 describe('the profile "Joined" date on a hard load', () => {
   it('flag on: the server and hydrating renders agree, then the viewer sees their own day', async () => {
