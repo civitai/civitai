@@ -180,7 +180,8 @@ export namespace NOWPayments {
     ticker: z.string().nullish(),
     logo_url: z.string().nullish(),
     is_stable: z.boolean().nullish(),
-    available_for_payment: z.boolean().nullish(),
+    // .catch: this parse covers every NowPayments coin, and an odd value must not fail the whole list.
+    available_for_payment: z.boolean().nullish().catch(null),
   });
 
   export type FullCurrenciesResponse = z.infer<typeof fullCurrenciesResponseSchema>;
