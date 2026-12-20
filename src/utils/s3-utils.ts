@@ -570,6 +570,25 @@ export function getQuarantineS3Client(): S3Client | undefined {
 }
 
 /**
+ * The training-data purge's quarantine: its own bucket, copied into with the quarantine client.
+ * `undefined` when either is not configured, and then the purge must not delete.
+ */
+export function getTrainingQuarantine(): { client: S3Client; bucket: string } | undefined {
+  const bucket = env.S3_UPLOAD_B2_TRAINING_QUARANTINE_BUCKET;
+  const client = getQuarantineS3Client();
+  if (bucket && isAllowedModelFileBucket(bucket)) {
+    // A quarantine the purge may delete from is no quarantine.
+    logToAxiom({
+      type: 'error',
+      name: 'training-quarantine',
+      message: 'training quarantine bucket is a model-file bucket; refusing it',
+    });
+    return undefined;
+  }
+  return bucket && client ? { client, bucket } : undefined;
+}
+
+/**
  * Where an object lands in quarantine: its source bucket, then its original key.
  *
  * 🔴 THE SOURCE BUCKET PREFIX IS LOAD-BEARING, NOT DECORATION. Keys are only unique WITHIN a
@@ -600,7 +619,7 @@ export function quarantineKeyFor(sourceBucket: string, key: string): string {
  * is a SKIP that recurs every pass, so a persistent `copy-failed` on the same id means the
  * object needs a multipart copy this function does not implement.
  */
-async function copyToQuarantine(args: {
+export async function copyToQuarantine(args: {
   s3: S3Client;
   sourceBucket: string;
   key: string;
@@ -1398,7 +1417,7 @@ export function parseB2Url(rawUrl: string): { bucket: string; key: string } | nu
 /**
  * The urls a ModelFile row may record for an object: the virtual-host and path forms on its store's
  * endpoint, each of which `resolveModelFileDeleteTarget` parses back to the same place. Exact strings,
- * so a lookup on them can use an index on url (production has one; the schema does not declare it).
+ * so a lookup matches url by equality.
  */
 export function modelFileUrlsFor({
   backend,
