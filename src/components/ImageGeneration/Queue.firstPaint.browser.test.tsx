@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import superjson from 'superjson';
+import type { MockInstance } from 'vitest';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../test/component-setup';
@@ -216,7 +217,7 @@ describe('/generate queue first page from the document script', () => {
     superjson.deserialize(
       JSON.parse(new URL(String(url), location.origin).searchParams.get('input') ?? 'null')
     );
-  let fetchSpy: ReturnType<typeof vi.spyOn>;
+  let fetchSpy: MockInstance<typeof fetch>;
 
   /** Answers the script's request the way the server does: `{ result: { data } }`, superjson. */
   const serverAnswer = (status = 200) =>
