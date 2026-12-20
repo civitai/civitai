@@ -14,6 +14,7 @@ import { noticeTime, renderNotice } from './notice-render';
 import { defaultSendDeps, hashAddress, sendNotice, type SendDeps } from './send-notice';
 import { verifyTurnstile } from './turnstile';
 import { caseAlert } from './case-alert';
+import { INTIMATE_IMAGE_REMOVAL } from './process-keys';
 
 /** How long a party's link opens their case. */
 export const PARTY_LINK_DAYS = 365;
@@ -105,15 +106,25 @@ export async function caseIntake(
   };
   if (filed.duplicate) return done('duplicate');
   // The case reference only: nothing the submitter wrote goes in an alert.
-  if (isMinorFlagged(input.values))
+  const alert = isMinorFlagged(input.values)
+    ? {
+        subject: `Minor flagged on takedown case ${filed.publicRef}`,
+        text: `A ${def.title} request filed as ${filed.publicRef} says the person shown is or was under 18.`,
+        unsent: 'minor-alert-unsent',
+      }
+    : def.key === INTIMATE_IMAGE_REMOVAL
+    ? {
+        subject: `Intimate image request filed: ${filed.publicRef}`,
+        text: `A ${def.title} request was filed as ${filed.publicRef}.`,
+        unsent: 'filing-alert-unsent',
+      }
+    : null;
+  if (alert)
     deps.background(
       deps
-        .alert(
-          `Minor flagged on takedown case ${filed.publicRef}`,
-          `A ${def.title} request filed as ${filed.publicRef} says the person shown is or was under 18.`
-        )
+        .alert(alert.subject, alert.text)
         .catch((e) =>
-          recordEvent(deps.db, filed.caseId, 'minor-alert-unsent', (e as Error)?.name || 'Error')
+          recordEvent(deps.db, filed.caseId, alert.unsent, (e as Error)?.name || 'Error')
         )
     );
   if (!filed.address) return done('no-address');
@@ -222,7 +233,6 @@ export function defaultCaseIntakeDeps(
     rateLimit: limitPerIp,
     sendDeps: defaultSendDeps,
     receiptsPerAddressPerDay: receiptCapFromEnv(env.TAKEDOWN_RECEIPTS_PER_ADDRESS_PER_DAY),
-    // Intake alerts only for a minor flag, which Legal also receives.
     alert: (subject, text) =>
       caseAlert(subject, text, 'caseIntakeAlert', { cc: env.CASE_MINOR_ALERT_CC }),
     background: (work) =>
