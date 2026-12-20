@@ -20,7 +20,8 @@
  * Options:
  *   --input=PATH       Required. JSONL of {fileId, sha256}, as maintenance-rescan-hash.ts writes it.
  *   --hold=PATH        Required. JSON {versionIds, fileIds} never selected, read or submitted. Keep it
- *                      out of the repository.
+ *                      out of the repository. An id matching no row is a warning on a dry run
+ *                      and refuses --execute.
  *   --snapshot=PATH    Required with --execute. JSONL each file's row and hashes are appended to before
  *                      its submit.
  *   --execute          Submit scans. Without it nothing is written or sent.
@@ -55,6 +56,7 @@ import {
   countHeldVersionFiles,
   type RunFileRow,
   selectRunFiles,
+  unmatchedHoldIds,
 } from './maintenance-rescan.queries';
 import { scanSubmitRefusals } from './scan-submit-refusals';
 
@@ -161,6 +163,12 @@ async function main() {
   }
 
   const hold = parseHold(readFileSync(holdPath, 'utf8'));
+  const unmatched = await unmatchedHoldIds(dbRead, hold);
+  if (unmatched.versionIds.length || unmatched.fileIds.length) {
+    const message = `hold ids matching no row: ${JSON.stringify(unmatched)}`;
+    if (execute) throw new Error(`Refusing to submit: ${message}`);
+    console.warn(message);
+  }
   const { expected: all, unread } = parseExpected(readFileSync(inputPath, 'utf8'));
   const { kept: expected, held: heldFiles } = withoutHeldFiles(all, hold);
   const expectedBy = new Map(expected.map((e) => [e.fileId, e.sha256]));

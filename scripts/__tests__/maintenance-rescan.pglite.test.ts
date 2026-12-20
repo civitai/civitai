@@ -1,7 +1,11 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { parseHold, withoutHeldFiles } from '../oneoffs/maintenance-rescan.lib';
-import { countHeldVersionFiles, selectRunFiles } from '../oneoffs/maintenance-rescan.queries';
+import {
+  countHeldVersionFiles,
+  selectRunFiles,
+  unmatchedHoldIds,
+} from '../oneoffs/maintenance-rescan.queries';
 
 // Version 10 is held; file 2 is held by id; file 3 is the control.
 const SCHEMA = `
@@ -45,4 +49,13 @@ it('refuses a hold with a NULL or non-positive id before it can reach the query'
   expect(() => parseHold('{"versionIds": [null], "fileIds": []}')).toThrow('versionIds');
   expect(() => parseHold('{"versionIds": [0], "fileIds": []}')).toThrow('versionIds');
   expect(() => parseHold('{"versionIds": [], "fileIds": [-1]}')).toThrow('fileIds');
+});
+
+it('names a held id with no row in its table, such as a file id listed as a version', async () => {
+  const hold = parseHold('{"versionIds": [10, 3], "fileIds": [2, 20]}');
+  expect(await unmatchedHoldIds(h.prisma, hold)).toEqual({ versionIds: [3], fileIds: [20] });
+  expect(await unmatchedHoldIds(h.prisma, parseHold('{"versionIds": [], "fileIds": []}'))).toEqual({
+    versionIds: [],
+    fileIds: [],
+  });
 });
