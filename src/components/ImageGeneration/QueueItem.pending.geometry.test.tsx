@@ -29,11 +29,14 @@ function request({
   quantity,
   outputs,
   aspect,
+  params,
 }: {
   status: WorkflowStatus;
   quantity: number;
   outputs: Output[] | null;
   aspect: number;
+  /** More request params: the requested size. */
+  params?: Record<string, unknown>;
 }) {
   return new WorkflowData(
     {
@@ -42,7 +45,9 @@ function request({
       createdAt: '2026-12-08T20:47:51.663Z',
       transactions: [],
       tags: [],
-      metadata: { params: { workflow: 'txt2img', prompt: 'a lighthouse at dusk', quantity } },
+      metadata: {
+        params: { workflow: 'txt2img', prompt: 'a lighthouse at dusk', quantity, ...params },
+      },
       steps: [
         {
           $type: 'textToImage',
@@ -73,22 +78,26 @@ function landing({
   aspect = 0.75,
   before = ['processing'],
   after = [],
+  params,
 }: {
   quantity: number;
   listed: boolean;
   aspect?: number;
   before?: WorkflowStatus[];
   after?: WorkflowStatus[];
+  params?: Record<string, unknown>;
 }) {
   const waiting = listed ? Array<Output>(quantity).fill(null) : null;
   const all = Array.from({ length: quantity }, (): Output => ({ landed: true }));
-  const states = before.map((status) => request({ status, quantity, outputs: waiting, aspect }));
+  const states = before.map((status) =>
+    request({ status, quantity, outputs: waiting, aspect, params })
+  );
   for (let landed = 1; landed < quantity; landed++) {
     const outputs = all.map((output, i) => (i < landed ? output : null));
-    states.push(request({ status: 'processing', quantity, outputs, aspect }));
+    states.push(request({ status: 'processing', quantity, outputs, aspect, params }));
   }
   for (const status of ['processing' as const, ...after])
-    states.push(request({ status, quantity, outputs: all, aspect }));
+    states.push(request({ status, quantity, outputs: all, aspect, params }));
   return states;
 }
 
@@ -222,6 +231,57 @@ describe('a pending queue card on a phone', () => {
       largerGenerationImages: true,
     });
     expect(moved).toBeGreaterThan(0);
+    expect(score).toBeGreaterThan(0.05);
+    expect(gridHeights[1]).toBeGreaterThan(gridHeights[0]);
+  });
+});
+
+// Before the orchestrator lists a step's outputs, the card reserves the requested quantity of tiles.
+// A square tile changes height when a portrait output takes its place; sized from the request's
+// params (the size the server gives the listed outputs), it doesn't. Queued -> done, so the grid
+// is measured in every state, from the first one with nothing listed.
+describe('outputs not listed yet, with the size in the params (generatorPlaceholderAspect)', () => {
+  const portrait = (after: WorkflowStatus[] = ['succeeded']) =>
+    landing({
+      quantity: 4,
+      listed: false,
+      aspect: 832 / 1216,
+      params: { width: 832, height: 1216 },
+      before: ['scheduled', 'processing'],
+      after,
+    });
+  // Processing throughout, from nothing listed to every output landed: the status badge's progress
+  // bar (its own ~10 px change, not this one) is there in every state.
+  const processing = () => portrait([]).slice(1);
+
+  test('one column: the outputs grid is its final height from queued to done', async () => {
+    const states = portrait();
+    const { gridHeights } = await shiftScore(states, {
+      largerGenerationImages: true,
+      generatorPlaceholderAspect: true,
+    });
+    expect(gridHeights).toHaveLength(states.length);
+    expect(new Set(gridHeights).size).toBe(1);
+  });
+
+  test('two columns: the outputs grid is its final height from queued to done', async () => {
+    const states = portrait();
+    const { gridHeights } = await shiftScore(states, { generatorPlaceholderAspect: true });
+    expect(gridHeights).toHaveLength(states.length);
+    expect(new Set(gridHeights).size).toBe(1);
+  });
+
+  // The card below still moves by the status badge row, which appears once outputs are listed
+  // (measured 10 px at 390 px; its own change, not the tiles'). Without the params' size it moves
+  // by that plus the tiles' growth (measured 174 px).
+  test('two columns, the outputs being listed: the card below moves by the badge row only', async () => {
+    const { moved } = await shiftScore(processing(), { generatorPlaceholderAspect: true });
+    expect(moved).toBeLessThan(12);
+  });
+
+  test('CONTROL, flag off: the square tiles grow when the outputs are listed, and that shifts', async () => {
+    const { score, moved, gridHeights } = await shiftScore(processing(), {});
+    expect(moved).toBeGreaterThan(100);
     expect(score).toBeGreaterThan(0.05);
     expect(gridHeights[1]).toBeGreaterThan(gridHeights[0]);
   });

@@ -718,6 +718,10 @@ function StepOutputs({
   const awaitingOutputs = step ? step.awaitingOutputs : request.awaitingOutputs;
   const unlistedOutputs = step || request.outputCount ? 0 : request.expectedOutputCount;
   const placeholderCount = Math.max(1, awaitingOutputs.length + unlistedOutputs);
+  // With no output listed yet, the params' aspect ratio, the one the outputs will land with; a
+  // square tile would change height when they do, moving every card below it.
+  const unlistedAspect =
+    (features.generatorPlaceholderAspect ? (step ?? request).expectedOutputAspect : undefined) ?? 1;
 
   return (
     <>
@@ -780,7 +784,10 @@ function StepOutputs({
             >
               <div
                 className="flex flex-col items-center justify-center"
-                style={{ aspectRatio: awaitingOutputs[index]?.aspect ?? images[0]?.aspect ?? 1 }}
+                style={{
+                  aspectRatio:
+                    awaitingOutputs[index]?.aspect ?? images[0]?.aspect ?? unlistedAspect,
+                }}
               >
                 {processing && (
                   <>

@@ -1,6 +1,7 @@
 import type { NsfwLevel, WorkflowCost } from '@civitai/orchestration-client';
 import { normalizeSelection, surfaceOfParams } from '~/shared/form-graph/generation/base-model';
 import { isGlbFormat } from '~/shared/orchestrator/model3d-output';
+import { outputDimensionsFromParams } from '~/shared/orchestrator/output-dimensions';
 import type {
   NormalizedWorkflow,
   NormalizedWorkflowMetadata,
@@ -38,6 +39,11 @@ export const defaultWorkflowCost: WorkflowCost = {
   fixed: { additionalNetworks: 0, priority: 0, format: 0 },
   tips: { creators: 0, civitai: 0 },
 };
+
+function aspectOf(params: Record<string, unknown>): number | undefined {
+  const dims = outputDimensionsFromParams(params);
+  return dims ? dims.width / dims.height : undefined;
+}
 
 // =============================================================================
 // WorkflowDataOptions
@@ -267,6 +273,13 @@ export class WorkflowData {
   get expectedOutputCount(): number {
     return this.outputCount || ((this.params.quantity as number | undefined) ?? 1);
   }
+  /**
+   * The aspect ratio (width / height) the request's params give its outputs, by the rule that sizes
+   * listed outputs (`outputDimensionsFromParams`); undefined when they give none.
+   */
+  get expectedOutputAspect(): number | undefined {
+    return aspectOf(this.params as Record<string, unknown>);
+  }
   get completedCount() {
     return this.#shownSteps.reduce((n, s) => n + s.completedCount, 0);
   }
@@ -340,6 +353,10 @@ export class StepData {
 
   get params(): Partial<NormalizedWorkflowMetadata['params']> {
     return resolveStepParams(this.metadata, this.#workflow.metadata?.params);
+  }
+  /** See `WorkflowData.expectedOutputAspect`; the step's params over the workflow's, as the server reads them. */
+  get expectedOutputAspect(): number | undefined {
+    return aspectOf({ ...this.#workflow.params, ...this.params } as Record<string, unknown>);
   }
   get resources(): NormalizedWorkflowMetadata['resources'] {
     if (this.metadata.resources?.length) return this.metadata.resources;

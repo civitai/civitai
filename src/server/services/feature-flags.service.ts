@@ -737,6 +737,9 @@ const featureFlags = createFeatureFlags({
   // /generate's document starts the generator queue's first page from an inline script, before the
   // app's bundles load (generatorQueueEarly.ts). Dark: Flipt is its only switch.
   generatorQueueEarly: { availability: [], fliptKey: 'generator-queue-early' },
+  // /generate queue cards size the tiles they reserve for outputs not listed yet from the request's
+  // params instead of as squares (QueueItem), for /generate CLS. Dark: Flipt is its only switch.
+  generatorPlaceholderAspect: { availability: [], fliptKey: 'generator-placeholder-aspect' },
   // The search pages render their results without waiting for the avatar lookup, which then
   // swaps the current avatars in (~/components/Search/searchAvatarHydration), for /search LCP.
   // Dark: Flipt is its only switch.
