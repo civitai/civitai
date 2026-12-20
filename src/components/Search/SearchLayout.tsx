@@ -11,6 +11,10 @@ import { withSemanticImageSearch } from '~/components/Search/semanticImageSearch
 import { withSemanticArticleSearch } from '~/components/Search/semanticArticleSearchClient';
 import { withSemanticComicSearch } from '~/components/Search/semanticComicSearchClient';
 import { withUserHydration } from '~/components/Search/userHydration';
+import {
+  isSearchAvatarHydrationDeferred,
+  useSearchProfilePictures,
+} from '~/components/Search/searchAvatarHydration';
 import { createResilientSearchClient } from '~/components/Search/resilientSearchClient';
 import {
   searchAvailability,
@@ -56,7 +60,13 @@ const searchClient: InstantSearchProps['searchClient'] = withUserHydration(
       },
       onRefused: (query) => searchAvailability.setRefusedQuery(query ?? null),
     }
-  )
+  ),
+  undefined,
+  // Flag-gated: the cards render without waiting for the avatar lookup (./searchAvatarHydration).
+  {
+    deferred: isSearchAvatarHydrationDeferred,
+    onDeferredPictures: (pictures) => useSearchProfilePictures.getState().merge(pictures),
+  }
 );
 
 // #region [ImageGuardContext]
