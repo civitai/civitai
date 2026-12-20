@@ -1017,3 +1017,20 @@ func TestServeInfinitePostTailDropsGalleryHiddenImages(t *testing.T) {
 		})
 	}
 }
+
+// `hidden` on this endpoint is the viewer's own Hide list, which the gallery's show-hidden view sends:
+// the gallery's hidden images are what that view asks to see, so they stay.
+func TestServeInfinitePostTailKeepsGalleryHiddenImagesForTheHiddenList(t *testing.T) {
+	f := newInfFixture(t)
+	f.deps.Sources = &hiddenSources{fakeV1Sources: f.deps.Sources.(*fakeV1Sources), hidden: map[int][]int{9: {21, 22, 23}}}
+	f.cache.SetString(hydrate.GallerySettingsKey("", 50), []byte(`{"sfwHeld":false,"pinnedPosts":{},"hiddenImages":{"60":[22]}}`))
+	f.rows = []RawImage{infRow(21, 700), infRow(22, 700), infRow(23, 700)}
+	m := map[string]any{"modelId": num("50"), "modelVersionId": num("60"), "postId": num("700"), "hidden": true, "limit": num("10")}
+	j, _, err := serveInfWith(t, f, InfinitePorts{Hidden: true}, m, InfiniteRequest{Cap: 1, Viewer: &Viewer{ID: 9}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := itemIDs(j); !reflect.DeepEqual(got, []float64{21, 22, 23}) {
+		t.Fatalf("ids = %v, want [21 22 23]", got)
+	}
+}

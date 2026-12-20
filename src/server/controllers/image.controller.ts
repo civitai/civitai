@@ -442,8 +442,8 @@ const isGalleryWithheldFrom = (ctx: Context, input: Parameters<typeof isModelGal
  * posts (`postId` beside the model and version, `usePostImagesWithTail`): the gallery leaves them
  * out, so that fetch must too, for every viewer. A request with `hidden` (sent by the gallery's
  * show-hidden view; on this endpoint it reads the viewer's own Hide list) keeps them. feed-go's
- * ServeInfinite applies the same rule. If the settings cannot be read, the page is served unfiltered
- * rather than failed: the client filters the same ids (`usePostImagesWithTail`).
+ * ServeInfinite filters by the same rule. A settings read failure serves the page unfiltered rather
+ * than failing it.
  */
 async function galleryHiddenImageIds(input: {
   postId?: number;

@@ -2016,7 +2016,7 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 
 // withoutGalleryHidden is getInfiniteImagesHandler's galleryHiddenImageIds: a model gallery's fetch
 // of the rest of one of its posts (postId beside the model and version, the viewer's own Hide list not
-// asked) leaves out the images the gallery hides on the version, as the gallery does (Serve).
+// asked) leaves out the images the gallery hides on the version, as posts.go Serve does for the gallery.
 func withoutGalleryHidden(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, images []Image) ([]Image, error) {
 	if in.PostID == 0 || in.ModelID == 0 || in.ModelVersionID == 0 || in.Hidden {
 		return images, nil
