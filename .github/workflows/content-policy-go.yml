@@ -183,7 +183,7 @@ jobs:
         with:
           # Restores everywhere; saves only on a push / dispatch / schedule run on `main`.
           skip-save-cache: ${{ !(contains(fromJSON('["push", "workflow_dispatch", "schedule"]'), github.event_name) && github.ref == 'refs/heads/main') }}
-          version: v2.15.0
+          version: v2.16.0
           working-directory: apps/content-policy-go
 
       # Last, so the build cache holds what the steps above built. Saves only on `main`.
