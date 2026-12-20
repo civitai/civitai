@@ -19,6 +19,17 @@ export const ornamentCosmeticSql = (c: Prisma.Sql = Prisma.raw('c')) =>
 export const stickerOrnamentSql = () =>
   Prisma.sql`c.type = 'Sticker'::"CosmeticType" AND ${ornamentCosmeticSql()}`;
 
+/** A Cosmetic row `c` that was an ornament until the post-event job made it an ordinary sticker. */
+export const retiredOrnamentCosmeticSql = () =>
+  Prisma.sql`(c.data ->> 'event' = ${TREE_FARM_2026_EVENT} AND (c.data ->> 'ornamentRetired')::boolean IS TRUE)`;
+
+/**
+ * An ornament sticker, live or retired. For the boards' history (owned, showcase, most hung), which
+ * run until claims close, a week past the event; every gate on hanging or sending stays live-only.
+ */
+export const stickerOrnamentEverSql = () =>
+  Prisma.sql`c.type = 'Sticker'::"CosmeticType" AND (${ornamentCosmeticSql()} OR ${retiredOrnamentCosmeticSql()})`;
+
 /** How long an ornament recharges after it is hung. */
 export const ORNAMENT_RECHARGE_MS = 20 * 60 * 60 * 1000;
 const rechargeInterval = Prisma.raw(`interval '${ORNAMENT_RECHARGE_MS / 1000} seconds'`);
