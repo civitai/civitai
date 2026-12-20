@@ -112,7 +112,8 @@ export const notifyStuckCryptoDeposits = async (deps: StuckDepositDeps = default
     payCurrency: string;
     usdValue: number;
   }[] = [];
-  // Cat 2, collected for the support digest and stamped only once it sends.
+  // Rows for the support digest (Cat 2, and failed deposits whose owner has no email),
+  // stamped only once it sends.
   const digestItems: StuckCryptoDepositDigestItem[] = [];
   const digestPaymentIds: bigint[] = [];
 
@@ -130,10 +131,28 @@ export const notifyStuckCryptoDeposits = async (deps: StuckDepositDeps = default
     }
 
     const payAmount = payment.actually_paid != null ? Number(payment.actually_paid) : null;
+    const getUsdValue = async () => {
+      const unitPrice = await usdUnitPrice(deps.nowpayments, payment.pay_currency, priceCache);
+      return unitPrice != null && payAmount != null ? payAmount * unitPrice : null;
+    };
+    const addToDigest = (usdValue: number | null, note?: string) => {
+      digestItems.push({
+        paymentId,
+        username: deposit.user?.username ?? 'unknown',
+        userId: deposit.userId,
+        payCurrency: payment.pay_currency,
+        payAmount,
+        payAddress: payment.pay_address,
+        payinHash: payment.payin_hash,
+        network: payment.network,
+        usdValue,
+        note,
+      });
+      digestPaymentIds.push(deposit.paymentId);
+    };
 
     if (route(payment) === 'nowpayments') {
-      const unitPrice = await usdUnitPrice(deps.nowpayments, payment.pay_currency, priceCache);
-      const usdValue = unitPrice != null && payAmount != null ? payAmount * unitPrice : null;
+      const usdValue = await getUsdValue();
       // NP's own fiat value of what arrived (from the IPN) can only veto dust: a wrong-network
       // row whose actually_paid is not in pay_currency units must not be silenced.
       const npSaysDust = deposit.paidFiat == null || deposit.paidFiat < DUST_USD;
@@ -146,40 +165,19 @@ export const notifyStuckCryptoDeposits = async (deps: StuckDepositDeps = default
         });
         continue;
       }
-      digestItems.push({
-        paymentId,
-        username: deposit.user?.username ?? 'unknown',
-        userId: deposit.userId,
-        payCurrency: payment.pay_currency,
-        payAmount,
-        payAddress: payment.pay_address,
-        payinHash: payment.payin_hash,
-        network: payment.network,
-        usdValue,
-      });
-      digestPaymentIds.push(deposit.paymentId);
+      addToDigest(usdValue);
       continue;
     }
 
     // Cat 3 — auto-email the user their self-service refund packet.
     const userEmail = deposit.user?.email;
     if (!userEmail) {
-      // Nobody can be emailed, so Support gets it instead of it ageing out of the 14d window unseen.
+      // Nobody can be emailed, so Support gets it instead of it ageing out of the candidate window unseen.
       skippedNoEmail++;
-      const unitPrice = await usdUnitPrice(deps.nowpayments, payment.pay_currency, priceCache);
-      digestItems.push({
-        paymentId,
-        username: deposit.user?.username ?? 'unknown',
-        userId: deposit.userId,
-        payCurrency: payment.pay_currency,
-        payAmount,
-        payAddress: payment.pay_address,
-        payinHash: payment.payin_hash,
-        network: payment.network,
-        usdValue: unitPrice != null && payAmount != null ? payAmount * unitPrice : null,
-        note: 'no email on file, so the customer was not sent the refund steps',
-      });
-      digestPaymentIds.push(deposit.paymentId);
+      addToDigest(
+        await getUsdValue(),
+        'no email on file, so the customer was not sent the refund steps'
+      );
       continue;
     }
 
