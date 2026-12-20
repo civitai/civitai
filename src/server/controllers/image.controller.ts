@@ -438,12 +438,10 @@ const isGalleryWithheldFrom = (ctx: Context, input: Parameters<typeof isModelGal
   actsAsModerator(ctx) ? false : isModelGalleryWithheld(input, galleryOwnerId(ctx));
 
 /**
- * The images a model gallery hides on the version, when the gallery fetches the rest of one of its
- * posts (`postId` beside the model and version, `usePostImagesWithTail`): the gallery leaves them
- * out, so that fetch must too, for every viewer. A request with `hidden` (sent by the gallery's
- * show-hidden view; on this endpoint it reads the viewer's own Hide list) keeps them. feed-go's
- * ServeInfinite filters by the same rule. A settings read failure serves the page unfiltered rather
- * than failing it.
+ * The images the model gallery hides on the version, dropped when the gallery fetches the rest of one
+ * of its posts (`usePostImagesWithTail`). `hidden` here is the viewer's own Hide list, which the
+ * gallery's show-hidden view sends, so a request with it keeps them. feed-go applies the same rule
+ * (withoutGalleryHidden).
  */
 async function galleryHiddenImageIds(input: {
   postId?: number;
