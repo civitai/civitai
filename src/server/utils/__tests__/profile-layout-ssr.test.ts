@@ -92,4 +92,14 @@ describe('profileLayoutSeedProps', () => {
     });
     expect(profileLayoutSeedProps({ req: req(), features: ON })).toEqual({ initialMobile: false });
   });
+
+  // An Android tablet's UA names Android but not "Mobile", and its window is usually wider than the
+  // phone breakpoint: seeding it the phone layout would add a switch after mount that flag-off lacks.
+  it('flag on: an Android tablet is not seeded the phone layout', () => {
+    const ANDROID_TABLET =
+      'Mozilla/5.0 (Linux; Android 13; SM-X710) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    expect(profileLayoutSeedProps({ req: req(ANDROID_TABLET), features: ON })).toEqual({
+      initialMobile: false,
+    });
+  });
 });

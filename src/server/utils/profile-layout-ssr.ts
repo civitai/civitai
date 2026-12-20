@@ -3,7 +3,6 @@ import type {
   SsrHiddenPreferencesHelpers,
 } from '~/server/trpc/feed-go-ssr-prefetch';
 import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
-import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
 
 type UsernameQuery = { prefetch: (input: { username: string }) => Promise<unknown> };
 
@@ -42,11 +41,18 @@ export function prefetchProfileLayoutForSsr(
   ]);
 }
 
+/** A phone's user agent (see `profileLayoutSeedProps`). */
+const PHONE_USER_AGENT = /Mobi/i;
+
 /**
  * The page props that seed the profile layout's phone-or-wider decision (`useProfileRedesignLayout`)
  * from the request's user agent, under `profileUaLayoutSeed`. The server cannot measure the
  * viewport, so without a seed it renders the wider layout and a phone switches to its own layout
  * after mount, moving the page. Flag off: no props, exactly as before.
+ *
+ * Phones only: a UA naming "Mobi" (iPhone and Android phones; Android tablets omit it). Not the
+ * shared `isMobileUserAgent`, which also matches Android tablets, whose window is usually wider
+ * than the phone breakpoint: seeding them the phone layout would add a switch after mount.
  */
 export function profileLayoutSeedProps({
   req,
@@ -57,7 +63,5 @@ export function profileLayoutSeedProps({
 }): { initialMobile?: boolean } {
   if (!features?.profileUaLayoutSeed) return {};
   const userAgent = req.headers['user-agent'];
-  return {
-    initialMobile: isMobileUserAgent(typeof userAgent === 'string' ? userAgent : undefined),
-  };
+  return { initialMobile: typeof userAgent === 'string' && PHONE_USER_AGENT.test(userAgent) };
 }
