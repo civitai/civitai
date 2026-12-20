@@ -120,7 +120,8 @@ export type ScanOutcome = {
   /** An uploaded Training Data zip's rating, from the workflow's archiveExtraction step. */
   trainingDataRating?: { nsfwLevel: number | undefined; fullyRated: boolean };
   /** A maintenance rescan (MAINTENANCE_RESCAN_OP): written only over the url it was submitted for and
-   *  only when the scanned SHA256 is the expected one, else dropped whole. Sends no hash-fix notice. */
+   *  only when the scanned SHA256 is the expected one, else dropped whole. Sends no hash-fix notice,
+   *  runs no duplicate-hash check and never unpublishes. */
   maintenance?: { url?: string; sha256?: string };
 };
 
@@ -518,7 +519,8 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     }
 
     const scannedModel = file.modelVersion?.model;
-    if (scannedSha256 && scannedModelId && scannedModel) {
+    // The duplicate check can unpublish, which a maintenance rescan leaves to a moderator.
+    if (scannedSha256 && scannedModelId && scannedModel && !outcome.maintenance) {
       await checkDuplicateHashOnScan({
         fileId,
         fileType: file.type,
@@ -653,6 +655,8 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
         ? 'danger'
         : errored
         ? 'error'
+        : Object.values(verdicts).includes(ScanResultCode.Pending)
+        ? 'pending'
         : outcome.virusUnverified
         ? 'not-reverified'
         : 'written'
@@ -870,7 +874,8 @@ export type MaintenanceRescanResult =
   | 'error'
   | 'mismatch'
   | 'url-changed'
-  | 'failed';
+  | 'failed'
+  | 'pending';
 
 /** Logged, not thrown: a lost entry only reads as still in flight to the rescan script. */
 async function recordMaintenanceResult(fileId: number, result: MaintenanceRescanResult) {

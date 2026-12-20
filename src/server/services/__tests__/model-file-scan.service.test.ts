@@ -3218,6 +3218,8 @@ describe('model-file-scan.service', () => {
       );
       expect(mockDbWrite.modelFileHash.createMany).toHaveBeenCalled();
       expect(mockCreateNotification).not.toHaveBeenCalled();
+      // The duplicate check can unpublish; a maintenance rescan leaves that to a moderator.
+      expect(mockCheckDuplicateHashOnScan).not.toHaveBeenCalled();
       expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=written']);
     });
 
@@ -3227,6 +3229,7 @@ describe('model-file-scan.service', () => {
       expect(mockCreateNotification).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'model-hash-fix', userId: 42 })
       );
+      expect(mockCheckDuplicateHashOnScan).toHaveBeenCalled();
       expect(recorded()).toEqual([]);
     });
 
@@ -3269,6 +3272,15 @@ describe('model-file-scan.service', () => {
       expect(mockUnpublishModelById).not.toHaveBeenCalled();
       expect(mockUnpublishModelVersionById).not.toHaveBeenCalled();
       expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=danger']);
+    });
+
+    it('records a written Pending verdict apart from a clean one', async () => {
+      const unknown = { $type: 'modelClamScan', output: { status: 'somethingNew' } };
+      await deliver([unknown, clean[1], hashed(EXPECTED)], marked, {
+        virusWritten: ScanResultCode.Pending,
+      });
+
+      expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=pending']);
     });
 
     it('keeps the failed-workflow retry stamp and records the failure', async () => {

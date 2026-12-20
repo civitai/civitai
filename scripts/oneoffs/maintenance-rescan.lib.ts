@@ -99,16 +99,22 @@ export function stopReason({
   counts,
   submitFailures,
   maxFailures,
+  maxFlagged,
 }: {
   unpublished: string[];
   counts: Record<string, number>;
   submitFailures: number;
   maxFailures: number;
+  maxFlagged: number;
 }) {
   if (unpublished.length) return `unpublished during the run: ${unpublished.join('; ')}`;
   const bad =
     (counts.mismatch ?? 0) + (counts['url-changed'] ?? 0) + (counts.failed ?? 0) + submitFailures;
   if (bad > maxFailures)
     return `${bad} mismatches and failures, over --max-failures=${maxFailures}`;
+  // A run of Danger, Error or Pending verdicts on published files looks like a scanner fault.
+  const flagged = (counts.danger ?? 0) + (counts.error ?? 0) + (counts.pending ?? 0);
+  if (flagged > maxFlagged)
+    return `${flagged} Danger, Error or Pending verdicts, over --max-flagged=${maxFlagged}`;
   return undefined;
 }

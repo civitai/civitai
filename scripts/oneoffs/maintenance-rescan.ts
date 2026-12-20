@@ -3,11 +3,12 @@
  * is re-submitted to the orchestrator scan marked MAINTENANCE_RESCAN_OP with the SHA256 its served
  * bytes are expected to hash to (from maintenance-rescan-hash.ts). The result goes through
  * applyScanOutcome as any scan does, except that it is dropped whole when the file's url changed
- * since the submit or the scanned SHA256 is not the expected one, sends no hash-fix notice, and never
+ * since the submit or the scanned SHA256 is not the expected one, sends no hash-fix notice, runs no
+ * duplicate-hash check, and never
  * unpublishes: a Danger is written and logged for a moderator.
  *
- * This script writes nothing to the database: it never resets a verdict to Pending and never marks a
- * file missing. Before each submit it appends the file's current row and hashes to the --snapshot
+ * The script's only database write is the scanRequestedAt stamp every scan submit makes: it never
+ * resets a verdict to Pending and never marks a file missing. Before each submit it appends the file's current row and hashes to the --snapshot
  * file, then a submittedAt line once the submit succeeds; a later run skips a file with one. A file's
  * first snapshot line is its state before the run.
  *
@@ -28,6 +29,7 @@
  *   --concurrency=N    Parallel submissions (default 2).
  *   --rate=N           Submit at most N files a minute (default 2).
  *   --max-failures=N   Stop once mismatches, url changes and failed scans or submits pass N (default 10).
+ *   --max-flagged=N    Stop once Danger, Error and Pending verdicts written pass N (default 3).
  *
  * The run also stops when any version or model in it is no longer published.
  */
@@ -63,9 +65,13 @@ function positive(name: string, fallback: number) {
 const limit = flag('limit') ? positive('limit', 0) : Infinity;
 const concurrency = positive('concurrency', 2);
 const perMinute = positive('rate', 2);
-const maxFailures = Number(flag('max-failures') ?? 10);
-if (!Number.isInteger(maxFailures) || maxFailures < 0)
-  throw new Error('--max-failures must be a whole number');
+function wholeNumber(name: string, fallback: number) {
+  const value = Number(flag(name) ?? fallback);
+  if (!Number.isInteger(value) || value < 0) throw new Error(`--${name} must be a whole number`);
+  return value;
+}
+const maxFailures = wholeNumber('max-failures', 10);
+const maxFlagged = wholeNumber('max-flagged', 3);
 
 let nextStart = 0;
 function awaitStartSlot(): Promise<void> {
@@ -194,6 +200,9 @@ async function main() {
   const notFound = fileIds.length - heldByVersion - rows.length;
 
   const ledger = snapshotPath ? readLedger(snapshotPath) : new Set<number>();
+  // A recorded result also counts as submitted: a submit can throw after its workflow was created.
+  const recorded = await readResults(eligible.map((row) => row.id));
+  eligible.forEach((row, i) => recorded[i] && ledger.add(row.id));
   const pending = eligible.filter((row) => !ledger.has(row.id)).slice(0, limit);
 
   const submitted: number[] = [];
@@ -211,6 +220,7 @@ async function main() {
       counts,
       submitFailures: submitFailures.length,
       maxFailures,
+      maxFlagged,
     });
   };
 

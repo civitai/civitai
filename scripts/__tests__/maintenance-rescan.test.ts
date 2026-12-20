@@ -77,19 +77,26 @@ describe('the stop rule', () => {
 
   it('stops when a version or model of the run is unpublished', () => {
     const unpublished = unpublishedIn([published, { ...published, versionStatus: 'Unpublished' }]);
-    expect(stopReason({ unpublished, counts: {}, submitFailures: 0, maxFailures: 10 })).toContain(
-      'version 1 is Unpublished'
-    );
+    expect(
+      stopReason({ unpublished, counts: {}, submitFailures: 0, maxFailures: 10, maxFlagged: 3 })
+    ).toContain('version 1 is Unpublished');
   });
 
   it('stops once mismatches and failures pass the limit, and not before', () => {
     const counts = countResults(['mismatch', 'failed', 'url-changed', 'written', 'danger', null]);
     expect(
-      stopReason({ unpublished: [], counts, submitFailures: 1, maxFailures: 4 })
+      stopReason({ unpublished: [], counts, submitFailures: 1, maxFailures: 4, maxFlagged: 3 })
     ).toBeUndefined();
-    expect(stopReason({ unpublished: [], counts, submitFailures: 2, maxFailures: 4 })).toContain(
-      '5 mismatches and failures'
-    );
+    expect(
+      stopReason({ unpublished: [], counts, submitFailures: 2, maxFailures: 4, maxFlagged: 3 })
+    ).toContain('5 mismatches and failures');
+  });
+
+  it('stops once Danger, Error and Pending verdicts pass their own limit', () => {
+    const counts = countResults(['danger', 'error', 'pending', 'written']);
+    const rule = { unpublished: [], counts, submitFailures: 0, maxFailures: 10 };
+    expect(stopReason({ ...rule, maxFlagged: 3 })).toBeUndefined();
+    expect(stopReason({ ...rule, maxFlagged: 2 })).toContain('3 Danger, Error or Pending');
   });
 
   it('counts a file with no recorded result as in flight', () => {
