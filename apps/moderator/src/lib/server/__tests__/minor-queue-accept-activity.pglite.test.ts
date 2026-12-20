@@ -152,7 +152,7 @@ const minorOf = async (imageId: number) =>
     .rows[0].minor;
 
 describe('acceptImage: minor-queue activity', () => {
-  it('logs clearMinor when "Accept + clear minor" lifts the flag', async () => {
+  it('logs clearMinor when "Accept, not a minor (clears flag)" lifts the flag', async () => {
     await acceptImage({ csamReview: true, imageId: MINOR_PG, userId: MOD, removeMinorFlag: true });
 
     expect(await minorOf(MINOR_PG)).toBe(false);
@@ -379,7 +379,7 @@ describe("acceptImage: the owner's notice when it answers their review request",
     ]);
   });
 
-  it('tells the owner the flag was removed by "Accept + clear minor"', async () => {
+  it('tells the owner the flag was removed by "Accept, not a minor (clears flag)"', async () => {
     await requestReview(MINOR_PG);
     await acceptImage({ csamReview: true, imageId: MINOR_PG, userId: MOD, removeMinorFlag: true });
 

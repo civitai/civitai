@@ -10,6 +10,7 @@
   import { cardRemovals } from '$lib/music/song-tos';
   import { removedCovers } from '$lib/music/removed-covers';
   import {
+    CLEAR_MINOR_PLAIN_LABEL,
     MINOR_CLEARS_CLASS,
     offersClearMinor,
     minorPlainAcceptClass,
@@ -42,7 +43,7 @@
       needsReview?: string | null;
       /** A song's cover, while there is one to remove: "Remove cover" beside "Remove song". */
       songCoverId?: number | null;
-      /** The server refuses a plain Accept here, so only "Accept + clear minor" is offered. */
+      /** The server refuses a plain Accept here, so only the explicit clear is offered. */
       ownerSelfFlagged?: boolean;
     };
     /** Couples the report's status to the verdict: accept → Unactioned, block → Actioned. It is also
@@ -155,7 +156,7 @@
             type="submit"
             class="{button} {MINOR_CLEARS_CLASS}"
           >
-            Accept + clear minor
+            {CLEAR_MINOR_PLAIN_LABEL}
           </button>
         </form>
       {/if}
