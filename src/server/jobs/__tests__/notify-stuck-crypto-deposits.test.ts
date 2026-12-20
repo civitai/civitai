@@ -208,3 +208,25 @@ describe('notify-stuck-crypto-deposits digest valuation', () => {
     ]);
   });
 });
+
+describe('notify-stuck-crypto-deposits cbBTC routing', () => {
+  // NP can only refund cbBTC, so its quoted outcome must not divert the customer's
+  // refund email into the support digest.
+  const CBBTC = [
+    { id: 11, currency: 'cbbtcerc20', paid: 0.002, outcome: 50000, network: 'eth' },
+    { id: 12, currency: 'cbbtcbase', paid: 0.0000001, outcome: 3.5, network: 'base' },
+  ];
+
+  it('emails the customer for a failed cbBTC deposit whatever its outcome or value', async () => {
+    seed([...CBBTC, REAL_DIGEST[4]]);
+
+    const result = await notifyStuckCryptoDeposits(deps);
+
+    expect(
+      sendUserEmail.mock.calls.map((c) => (c as [{ paymentId: string }])[0].paymentId)
+    ).toEqual(CBBTC.map((r) => String(paymentId(r))));
+    expect(digestData().items.map((i) => i.paymentId)).toEqual([String(paymentId(REAL_DIGEST[4]))]);
+    expect(dbMock.dbWrite.cryptoDeposit.update).toHaveBeenCalledTimes(CBBTC.length);
+    expect(result).toMatchObject({ emailedUser: 2, digestSent: 1, skippedDust: 0 });
+  });
+});

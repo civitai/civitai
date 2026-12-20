@@ -18,7 +18,7 @@ type NpPayment = Awaited<ReturnType<typeof nowpaymentsCaller.getPaymentStatus>>;
 // A paid deposit that ended `failed` splits by outcome_amount — whether NP was
 // able to quote a USDC conversion. It is NOT compared to the order value: this
 // is a wallet-style deposit, so the amount sent is arbitrary.
-//   - null/0  => Category 3: unsupported/wrapped coin (cbBTC). NP can't convert,
+//   - null/0, or any cbBTC => Category 3: unsupported/wrapped coin. NP can't convert,
 //               only refunds, and requires the account holder to request it. We
 //               auto-email the USER a self-service packet.
 //   - present => Category 2: convertible wrong-network (USDT-BSC -> USDC-Base).
@@ -30,8 +30,13 @@ type NpPayment = Awaited<ReturnType<typeof nowpaymentsCaller.getPaymentStatus>>;
 const isFailedPaid = (p: NonNullable<NpPayment>) =>
   p.payment_status === 'failed' && Number(p.actually_paid) > 0;
 
+// NP can only refund cbBTC, never convert it, yet still quotes an outcome on some
+// failed cbBTC payments; that quote must not send the customer's refund packet to
+// the support digest instead.
 const route = (p: NonNullable<NpPayment>): 'user' | 'nowpayments' =>
-  (Number(p.outcome_amount) || 0) <= 0 ? 'user' : 'nowpayments';
+  p.pay_currency.toLowerCase().startsWith('cbbtc') || (Number(p.outcome_amount) || 0) <= 0
+    ? 'user'
+    : 'nowpayments';
 
 const DUST_USD = 1;
 
