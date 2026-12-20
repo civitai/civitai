@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Kysely } from 'kysely';
 import type { PGlite } from '@electric-sql/pglite';
 import type { DB } from '@civitai/db-schema/kysely';
@@ -57,6 +57,16 @@ const definition = processDefinitionSchema.parse({
 
 const MOD = 42;
 const RECEIVED = new Date('2026-11-20T10:00:00Z');
+
+// A decision and the party link read the real clock; the party link lives 30 days from RECEIVED, so
+// pin it inside that window and after the party's own actions (Nov 21-22).
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-25T00:00:00Z'));
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
 const OVERDUE = '2026-11-23T12:00:00Z';
 
 let pg: PGlite;
