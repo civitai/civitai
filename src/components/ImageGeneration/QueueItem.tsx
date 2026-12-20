@@ -1132,7 +1132,7 @@ function CanUpgradeBlock({
         loading={isLoading}
       />
       <Text align="center" size="xs" c="dimmed">
-        Your {refundedLabel} will be refunded.
+        Unlock with yellow Buzz and we&apos;ll return the {refundedLabel} you spent.
         {!isPaidMember && (
           <>
             {' '}
