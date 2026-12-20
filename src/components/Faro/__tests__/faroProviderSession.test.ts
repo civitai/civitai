@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ShellStatus } from '~/components/Shell/shell-bootstrap-context';
+import type { RumDeferredSsr } from '~/utils/faro/pageAttributes';
 
 /**
  * Wiring test for `FaroProvider`'s session-attributes seam: the `region` prop threaded in
@@ -98,12 +99,15 @@ const setWindow = (present: boolean) => {
  */
 const renderProvider = async (
   region: string | null | undefined,
-  hardLoad: { shell: boolean; signedIn: boolean } = { shell: false, signedIn: false },
+  hardLoad: { shell: boolean; signedIn: boolean; deferredSsr?: RumDeferredSsr } = {
+    shell: false,
+    signedIn: false,
+  },
   shellStatus?: ShellStatus
 ) => {
   vi.resetModules();
   const { render } = await freshModules();
-  return render({ region, ...hardLoad }, shellStatus);
+  return render({ region, deferredSsr: 'none', ...hardLoad }, shellStatus);
 };
 
 /**
@@ -115,7 +119,12 @@ async function freshModules() {
   const { FaroProvider } = await import('~/components/Faro/FaroProvider');
   const { ShellBootstrapProvider } = await import('~/components/Shell/shell-bootstrap-context');
   const render = (
-    props: { region: string | null | undefined; shell: boolean; signedIn: boolean },
+    props: {
+      region: string | null | undefined;
+      shell: boolean;
+      signedIn: boolean;
+      deferredSsr: RumDeferredSsr;
+    },
     shellStatus?: ShellStatus
   ) => {
     const provider = createElement(FaroProvider, props);
@@ -186,6 +195,25 @@ describe('FaroProvider — session-attributes wiring', () => {
     expect(attrs?.timezone).toBe('unknown');
   });
 
+  it('carries the viewer’s `ssrModelShellHero` value as `exp_ssr_model_shell_hero`', async () => {
+    featuresValue.ssrModelShellHero = true;
+    try {
+      await renderProvider('US', { shell: false, signedIn: true, deferredSsr: 'hero' });
+      expect(initOptions().sessionTracking.session?.attributes?.exp_ssr_model_shell_hero).toBe(
+        'true'
+      );
+    } finally {
+      delete featuresValue.ssrModelShellHero;
+    }
+  });
+
+  it('carries `exp_ssr_model_shell_hero: "false"` when the viewer is outside the hero arm', async () => {
+    await renderProvider('US', { shell: false, signedIn: true, deferredSsr: 'loader' });
+    expect(initOptions().sessionTracking.session?.attributes?.exp_ssr_model_shell_hero).toBe(
+      'false'
+    );
+  });
+
   it('emits nothing when the faro flag is off', async () => {
     featuresValue.faro = false;
     await renderProvider('US');
@@ -199,7 +227,7 @@ describe('FaroProvider — session-attributes wiring', () => {
     const { FaroProvider } = await import('~/components/Faro/FaroProvider');
     // TWO renders against the SAME module instance — StrictMode double-mount and
     // Fast-Refresh re-mounts must not re-initialize (module + window guards).
-    const props = { region: 'US', shell: false, signedIn: false };
+    const props = { region: 'US', shell: false, signedIn: false, deferredSsr: 'none' as const };
     renderToStaticMarkup(createElement(FaroProvider, props));
     renderToStaticMarkup(createElement(FaroProvider, props));
     expect(initializeFaro).toHaveBeenCalledTimes(1);
@@ -212,6 +240,7 @@ describe('FaroProvider — page attributes wiring', () => {
     expect(initOptions().pageTracking?.page?.attributes).toEqual({
       render_mode: 'shell',
       viewer: 'signed-in',
+      deferred_ssr: 'none',
     });
   });
 
@@ -220,7 +249,23 @@ describe('FaroProvider — page attributes wiring', () => {
     expect(initOptions().pageTracking?.page?.attributes).toEqual({
       render_mode: 'ssr',
       viewer: 'anon',
+      deferred_ssr: 'none',
     });
+  });
+
+  // The model page's shell-hero A/B: the arm a signed-in full render landed in.
+  it('a signed-in full render that took the hero shell reaches initializeFaro as `hero`', async () => {
+    await renderProvider('US', { shell: false, signedIn: true, deferredSsr: 'hero' });
+    expect(initOptions().pageTracking?.page?.attributes).toEqual({
+      render_mode: 'ssr',
+      viewer: 'signed-in',
+      deferred_ssr: 'hero',
+    });
+  });
+
+  it('a signed-in full render that took the loader shell reaches initializeFaro as `loader`', async () => {
+    await renderProvider('US', { shell: false, signedIn: true, deferredSsr: 'loader' });
+    expect(initOptions().pageTracking?.page?.attributes?.deferred_ssr).toBe('loader');
   });
 
   it('they are PAGE attributes, never session ones (a session outlives the hard load)', async () => {
@@ -228,6 +273,7 @@ describe('FaroProvider — page attributes wiring', () => {
     const sessionAttrs = initOptions().sessionTracking.session?.attributes;
     expect(sessionAttrs).not.toHaveProperty('render_mode');
     expect(sessionAttrs).not.toHaveProperty('viewer');
+    expect(sessionAttrs).not.toHaveProperty('deferred_ssr');
   });
 });
 
@@ -265,7 +311,7 @@ describe('FaroProvider — resource_timing cohort on a shell boot', () => {
   it('a shell viewer in the cohort gets it attached once the viewer’s flags arrive', async () => {
     vi.resetModules();
     const { render } = await freshModules();
-    const props = { region: 'US', shell: true, signedIn: true };
+    const props = { region: 'US', shell: true, signedIn: true, deferredSsr: 'none' as const };
     // Boot: user-less flags, not in the cohort.
     render(props, 'pending');
     expect(initializeFaro).toHaveBeenCalledTimes(1);
@@ -283,7 +329,7 @@ describe('FaroProvider — resource_timing cohort on a shell boot', () => {
   it('a shell viewer outside the cohort never gets it', async () => {
     vi.resetModules();
     const { render } = await freshModules();
-    const props = { region: 'US', shell: true, signedIn: true };
+    const props = { region: 'US', shell: true, signedIn: true, deferredSsr: 'none' as const };
     render(props, 'pending');
     render(props, 'ready');
     expect(resourceTimingAtInit()).toBe(0);

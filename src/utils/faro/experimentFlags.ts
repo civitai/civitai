@@ -90,6 +90,12 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'modelsLanding', attr: 'exp_models_landing' },
   // The /generate prompt editor's touch height hold, for /generate CLS and tap retries.
   { flag: 'generateEditorTouchHold', attr: 'exp_generate_editor_touch_hold' },
+  // The model page's above-the-fold shell (`ssrModelShellHero`). It only acts on a load in the
+  // `skip` arm of `ssrSignedInSkipPrefetch`; that per-load fact is `page_attr_deferred_ssr`
+  // (~/utils/faro/pageAttributes). Like every entry here this is the value the client saw when the
+  // Faro session was created: a session that began on a static shell carries the shell's user-less
+  // flags, so split the A/B on `page_attr_deferred_ssr` (`hero` vs `loader`) and use this to cross-check.
+  { flag: 'ssrModelShellHero', attr: 'exp_ssr_model_shell_hero' },
 ] as const satisfies ReadonlyArray<{ flag: FeatureFlagKey; attr: string }>;
 
 /**

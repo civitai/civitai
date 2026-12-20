@@ -300,6 +300,19 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_generate_editor_touch_hold).toBe('false');
   });
 
+  it('carries the model-page shell-hero cohort under its exact Loki field name', () => {
+    // A wire string: the /models/[id] shell-hero A/B splits on
+    // `session_attr_exp_ssr_model_shell_hero`. Its own flag, independent of the skip-prefetch trial.
+    const on = buildRumExperimentAttributes({
+      ssrModelShellHero: true,
+      modelPageDeferBelowFold: false,
+    });
+    expect(on.exp_ssr_model_shell_hero).toBe('true');
+    expect(on.exp_model_page_defer_below_fold).toBe('false');
+    const off = buildRumExperimentAttributes({ modelPageDeferBelowFold: true });
+    expect(off.exp_ssr_model_shell_hero).toBe('false');
+  });
+
   it('treats a missing flag as off ("false"), never undefined/absent', () => {
     const attrs = buildRumExperimentAttributes({});
     expect(attrs.exp_gen_tab_defer_view).toBe('false');
