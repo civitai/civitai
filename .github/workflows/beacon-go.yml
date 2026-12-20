@@ -179,10 +179,10 @@ jobs:
       - uses: actions/checkout@v7
 
       # The newest 1.26 patch, not go.mod's minimum: the standard library govulncheck checks is the
-      # toolchain's, and the image is built on the golang:1.26 line (apps/beacon-go/Dockerfile).
+      # toolchain's, and the image is built on the golang:1.27 line (apps/beacon-go/Dockerfile).
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           check-latest: true
           cache: false
 
