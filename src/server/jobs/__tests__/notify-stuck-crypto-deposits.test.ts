@@ -230,3 +230,28 @@ describe('notify-stuck-crypto-deposits cbBTC routing', () => {
     expect(result).toMatchObject({ emailedUser: 2, digestSent: 1, skippedDust: 0 });
   });
 });
+
+describe('notify-stuck-crypto-deposits owner with no email', () => {
+  it('lists the deposit in the support digest, marked, and stamps it', async () => {
+    const row = { id: 21, currency: 'cbbtcbase', paid: 0.002, outcome: 0, network: 'base' };
+    seed([row]);
+    dbMock.dbRead.cryptoDeposit.findMany.mockResolvedValue([
+      {
+        paymentId: BigInt(paymentId(row)),
+        userId: 121,
+        paidFiat: null,
+        user: { email: null, username: 'user21' },
+      },
+    ] as never);
+
+    const result = await notifyStuckCryptoDeposits(deps);
+
+    expect(sendUserEmail).not.toHaveBeenCalled();
+    expect(digestData().items.map((i) => i.paymentId)).toEqual([String(paymentId(row))]);
+    expect(stuckCryptoDepositDigestEmail.getText(digestData())).toContain(
+      'no email on file, so the customer was not sent the refund steps'
+    );
+    expect(stampedIds()).toEqual([paymentId(row)]);
+    expect(result).toMatchObject({ skippedNoEmail: 1, digestSent: 1 });
+  });
+});

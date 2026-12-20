@@ -16,6 +16,8 @@ export type StuckCryptoDepositDigestItem = {
   network?: string | null;
   /** actually_paid at market price; null when no price was available. */
   usdValue: number | null;
+  /** Why this row is here when it is not a wrong-network deposit. */
+  note?: string;
 };
 
 export type StuckCryptoDepositDigestData = {
@@ -49,7 +51,9 @@ export const stuckCryptoDepositDigestEmail = createEmail({
         (i) => `
         <tr>
           <td style="padding:6px; border-bottom:1px solid #eee;">${i.paymentId}</td>
-          <td style="padding:6px; border-bottom:1px solid #eee;">${i.username} (${i.userId})</td>
+          <td style="padding:6px; border-bottom:1px solid #eee;">${i.username} (${i.userId})${
+          i.note ? ` - ${i.note}` : ''
+        }</td>
           <td style="padding:6px; border-bottom:1px solid #eee;">${received(i)}</td>
           <td style="padding:6px; border-bottom:1px solid #eee;">${value(i)}</td>
           <td style="padding:6px; border-bottom:1px solid #eee; font-family:Menlo,Consolas,monospace; font-size:12px;">${
@@ -94,9 +98,11 @@ export const stuckCryptoDepositDigestEmail = createEmail({
   text({ npSupportEmail, items }: StuckCryptoDepositDigestData) {
     const lines = items.map(
       (i) =>
-        `- Payment ${i.paymentId} | ${i.username} (${i.userId}) | ${received(i)} | value ${value(
-          i
-        )} | address ${i.payAddress ?? '-'} | TXID ${i.payinHash ?? '-'}`
+        `- Payment ${i.paymentId} | ${i.username} (${i.userId})${
+          i.note ? ` - ${i.note}` : ''
+        } | ${received(i)} | value ${value(i)} | address ${i.payAddress ?? '-'} | TXID ${
+          i.payinHash ?? '-'
+        }`
     );
     return [
       `${items.length} crypto deposit(s) came in on the wrong network but may be convertible (the payment did not settle, so no Buzz was credited; value is what was actually received at market price). Review each and, if valid, forward to ${npSupportEmail} to convert to USDC or return the funds.`,
