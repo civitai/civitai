@@ -186,11 +186,19 @@ async function purgeDeletedRow(state: RunState, row: DeletedRow) {
       });
     case 'marked':
       // While deletes are off the row is not marked: it stays in the main queue, reported.
-      if (await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE))
-        return markRow(state, row, result.reason);
+      if (await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE)) {
+        await markRow(state, row, result.reason);
+        // Null clears a sharer an earlier mark named.
+        return mergeMetadata(row.id, { purgeSkipSharer: result.sharer ?? null });
+      }
       count(state, `report:${result.reason}`);
       return mergeMetadata(row.id, {
-        lastPurgeReport: { at: new Date().toISOString(), outcome: 'marked', reason: result.reason },
+        lastPurgeReport: {
+          at: new Date().toISOString(),
+          outcome: 'marked',
+          reason: result.reason,
+          sharer: result.sharer,
+        },
       });
   }
 }
