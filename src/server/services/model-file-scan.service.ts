@@ -31,7 +31,10 @@ import {
   createModelFileScanRequest,
   ModelFileScanSubmissionError,
 } from '~/server/services/orchestrator/orchestrator.service';
-import { SCAN_ONLY_RESCAN_OP } from '~/server/services/orchestrator/model-scan-ops';
+import {
+  MAINTENANCE_RESCAN_OP,
+  SCAN_ONLY_RESCAN_OP,
+} from '~/server/services/orchestrator/model-scan-ops';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { NotificationCategory, SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { constants } from '~/server/common/constants';
@@ -116,6 +119,9 @@ export type ScanOutcome = {
   trainingDataUrl?: string;
   /** An uploaded Training Data zip's rating, from the workflow's archiveExtraction step. */
   trainingDataRating?: { nsfwLevel: number | undefined; fullyRated: boolean };
+  /** A maintenance rescan (MAINTENANCE_RESCAN_OP): written only over the url it was submitted for and
+   *  only when the scanned SHA256 is the expected one, else dropped whole. Sends no hash-fix notice. */
+  maintenance?: { url?: string; sha256?: string };
 };
 
 const exitCodeToScanResult = (exitCode: number | null | undefined): ScanResultCode => {
@@ -281,7 +287,12 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   }
 
   // A Training Data write names the url checked above, so a zip swapped in meanwhile is untouched.
-  const sameBytes = file.type === 'Training Data' ? { url: file.url, type: 'Training Data' } : {};
+  const sameBytes =
+    file.type === 'Training Data'
+      ? { url: file.url, type: 'Training Data' }
+      : outcome.maintenance
+      ? { url: file.url }
+      : {};
 
   // D4: failed workflow — bump scanRequestedAt to now so the file qualifies for
   // the fallback job's 24h-stale retry path, NOT the immediate-retry path. This
@@ -297,6 +308,36 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     });
     await bustAfterFailedScan(outcome.modelVersionId ?? file.modelVersionId, file);
     return;
+  }
+
+  if (outcome.maintenance) {
+    const { url, sha256 } = outcome.maintenance;
+    const scanned = outcome.hashes?.SHA256;
+    const dropped =
+      url !== file.url
+        ? 'url changed since submit'
+        : !sha256 || !scanned || scanned.toLowerCase() !== sha256.toLowerCase()
+        ? 'sha256 mismatch'
+        : undefined;
+    if (dropped) {
+      logToAxiom(
+        {
+          type: 'warning',
+          name: 'maintenance-rescan',
+          message: `Dropped a maintenance rescan result for file ${fileId}: ${dropped}`,
+          fileId,
+          dropped,
+          expectedSha256: sha256 ?? null,
+          scannedSha256: scanned ?? null,
+        },
+        'webhooks'
+      );
+      await recordMaintenanceResult(
+        fileId,
+        dropped === 'sha256 mismatch' ? 'mismatch' : 'url-changed'
+      );
+      return;
+    }
   }
 
   // Capture pre-existing hashes BEFORE any hash deletion: AutoV2 for the hash-fix
@@ -560,7 +601,7 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
   // `fixed: ['sshs_hash']`. The orchestrator doesn't expose that signal, so we
   // synthesize from a change in AutoV2 (which is what scanners "fix").
   const newAutoV2 = outcome.hashes?.AutoV2;
-  if (newAutoV2 && existingAutoV2 && existingAutoV2 !== newAutoV2) {
+  if (newAutoV2 && existingAutoV2 && existingAutoV2 !== newAutoV2 && !outcome.maintenance) {
     await notifyHashFix(file.modelVersionId, fileId).catch((err) => {
       logToAxiom(
         {
@@ -589,7 +630,34 @@ export async function applyScanOutcome(outcome: ScanOutcome): Promise<void> {
     await dataForModelsCache.refresh(modelId);
   }
 
-  if (failedScan) {
+  if (outcome.maintenance) {
+    // A batch rescan never unpublishes: a Danger is written (downloads refuse it) and left for a
+    // moderator to decide.
+    const verdicts = { virus: written.virusScanResult, pickle: written.pickleScanResult };
+    const errored = Object.values(verdicts).includes(ScanResultCode.Error);
+    if (failedScan || errored)
+      logToAxiom(
+        {
+          type: 'warning',
+          name: 'maintenance-rescan',
+          message: `Maintenance rescan of file ${fileId} found ${failedScan ? 'Danger' : 'Error'}`,
+          fileId,
+          modelVersionId,
+          ...verdicts,
+        },
+        'webhooks'
+      );
+    await recordMaintenanceResult(
+      fileId,
+      failedScan
+        ? 'danger'
+        : errored
+        ? 'error'
+        : outcome.virusUnverified
+        ? 'not-reverified'
+        : 'written'
+    );
+  } else if (failedScan) {
     await unpublishForFailedScan(modelVersionId).catch((e) =>
       logToAxiom(
         {
@@ -792,6 +860,30 @@ async function bustAfterFailedScan(modelVersionId: number, file: FailedScanFile)
       'webhooks'
     );
   }
+}
+
+const MAINTENANCE_RESULT_TTL_SECONDS = 30 * 24 * 60 * 60;
+export type MaintenanceRescanResult =
+  | 'written'
+  | 'not-reverified'
+  | 'danger'
+  | 'error'
+  | 'mismatch'
+  | 'url-changed'
+  | 'failed';
+
+/** Logged, not thrown: a lost entry only reads as still in flight to the rescan script. */
+async function recordMaintenanceResult(fileId: number, result: MaintenanceRescanResult) {
+  await redis
+    .set(`${REDIS_KEYS.WEBHOOKS.MODEL_FILE_MAINTENANCE_RESCAN_RESULT}:${fileId}`, result, {
+      EX: MAINTENANCE_RESULT_TTL_SECONDS,
+    })
+    .catch((e) =>
+      logToAxiom(
+        { type: 'error', name: 'maintenance-rescan', message: String(e), fileId, result },
+        'webhooks'
+      )
+    );
 }
 
 async function notifyHashFix(modelVersionId: number, fileId: number) {
@@ -1263,6 +1355,8 @@ async function handleScanWorkflow(event: WorkflowEvent) {
     );
     if (!trainingDataUrl || !finished(clamScan)) {
       await applyScanOutcome({ fileId, modelVersionId, trainingDataUrl, failed: true });
+      if (data.metadata?.op === MAINTENANCE_RESCAN_OP)
+        await recordMaintenanceResult(fileId, 'failed');
       return;
     }
   }
@@ -1453,6 +1547,12 @@ async function handleScanWorkflow(event: WorkflowEvent) {
       // metadata wasn't valid JSON, skip
     }
   }
+
+  if (data.metadata?.op === MAINTENANCE_RESCAN_OP)
+    outcome.maintenance = {
+      url: data.metadata?.expectedUrl as string | undefined,
+      sha256: data.metadata?.expectedSha256 as string | undefined,
+    };
 
   await (data.metadata?.op === SCAN_ONLY_RESCAN_OP ? applyScanOnlyOutcome : applyScanOutcome)(
     outcome

@@ -1,0 +1,114 @@
+/** Pure parts of maintenance-rescan.ts and maintenance-rescan-hash.ts, kept apart so they test without a database. */
+
+export const LORA_FAMILY_MODEL_TYPES = ['LORA', 'LoCon', 'DoRA'];
+
+export type Hold = { versionIds: number[]; fileIds: number[] };
+export type Expected = { fileId: number; sha256: string };
+
+const positiveIds = (value: unknown, name: string) => {
+  if (!Array.isArray(value) || value.some((id) => !Number.isInteger(id) || id <= 0))
+    throw new Error(`hold file: ${name} must be an array of positive ids`);
+  return value as number[];
+};
+
+/** The hold file: {versionIds, fileIds}. Both keys are required, so a typo cannot read as "hold nothing". */
+export function parseHold(text: string): Hold {
+  const json = JSON.parse(text) as Record<string, unknown>;
+  return {
+    versionIds: positiveIds(json?.versionIds, 'versionIds'),
+    fileIds: positiveIds(json?.fileIds, 'fileIds'),
+  };
+}
+
+/**
+ * The hash step's JSONL output: one {fileId, sha256} per line, or {fileId, error} for a file it could
+ * not read, which is skipped. A file listed twice keeps its last line, so a re-read wins.
+ */
+export function parseExpected(text: string) {
+  const byFile = new Map<number, string>();
+  let unread = 0;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const row = JSON.parse(line) as { fileId?: unknown; sha256?: unknown; error?: unknown };
+    if (!Number.isInteger(row.fileId) || (row.fileId as number) <= 0)
+      throw new Error(`input: bad fileId in ${line}`);
+    const fileId = row.fileId as number;
+    if (row.error !== undefined) {
+      byFile.delete(fileId);
+      unread++;
+      continue;
+    }
+    if (typeof row.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(row.sha256))
+      throw new Error(`input: bad sha256 for file ${fileId}`);
+    byFile.set(fileId, row.sha256.toLowerCase());
+  }
+  const expected: Expected[] = [...byFile].map(([fileId, sha256]) => ({ fileId, sha256 }));
+  return { expected, unread };
+}
+
+/** Splits off the held file ids, by id alone. A held version's files are excluded in the query. */
+export function withoutHeldFiles<T extends { fileId: number }>(rows: T[], hold: Hold) {
+  const held = new Set(hold.fileIds);
+  const kept = rows.filter((row) => !held.has(row.fileId));
+  return { kept, held: rows.length - kept.length };
+}
+
+export type RunFile = {
+  id: number;
+  type: string;
+  exists: boolean | null;
+  modelType: string;
+  versionStatus: string;
+  modelStatus: string;
+};
+
+/** Why a file of the input is not rescanned, or undefined when it is. */
+export function ineligibleReason(file: RunFile) {
+  if (file.type !== 'Model') return 'not a Model file';
+  if (!LORA_FAMILY_MODEL_TYPES.includes(file.modelType)) return 'not a LoRA-family model';
+  if (file.exists === false) return 'marked missing';
+  return undefined;
+}
+
+/** The versions or models of the run that are no longer published. */
+export function unpublishedIn(
+  files: { modelVersionId: number; modelId: number; versionStatus: string; modelStatus: string }[]
+) {
+  const out = new Set<string>();
+  for (const f of files) {
+    if (f.versionStatus !== 'Published')
+      out.add(`version ${f.modelVersionId} is ${f.versionStatus}`);
+    if (f.modelStatus !== 'Published') out.add(`model ${f.modelId} is ${f.modelStatus}`);
+  }
+  return [...out];
+}
+
+/** Counts the results the save path recorded, with files that have none counted as in flight. */
+export function countResults(results: (string | null)[]) {
+  const counts: Record<string, number> = {};
+  for (const result of results) {
+    const key = result ?? 'in-flight';
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/** Why the run must stop submitting, or undefined to go on. */
+export function stopReason({
+  unpublished,
+  counts,
+  submitFailures,
+  maxFailures,
+}: {
+  unpublished: string[];
+  counts: Record<string, number>;
+  submitFailures: number;
+  maxFailures: number;
+}) {
+  if (unpublished.length) return `unpublished during the run: ${unpublished.join('; ')}`;
+  const bad =
+    (counts.mismatch ?? 0) + (counts['url-changed'] ?? 0) + (counts.failed ?? 0) + submitFailures;
+  if (bad > maxFailures)
+    return `${bad} mismatches and failures, over --max-failures=${maxFailures}`;
+  return undefined;
+}

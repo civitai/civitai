@@ -3146,6 +3146,142 @@ describe('model-file-scan.service', () => {
     });
   });
 
+  // A batch rescan of published files: its result replaces verdicts and hashes only when the bytes
+  // scanned are the ones expected, and never notifies or unpublishes.
+  describe('a maintenance rescan', () => {
+    const URL = 's3://bucket/lora.safetensors';
+    const EXPECTED = 'b'.repeat(64);
+    const stored = {
+      id: 1,
+      name: 'lora.safetensors',
+      type: 'Model',
+      url: URL,
+      modelVersionId: 100,
+      virusScanResult: ScanResultCode.Success,
+      pickleScanResult: ScanResultCode.Success,
+      modelVersion: { modelId: 200, baseModel: 'SDXL 1.0', model: { type: 'LORA', userId: 42 } },
+    };
+    const marked = { op: 'maintenance-rescan', expectedUrl: URL, expectedSha256: EXPECTED };
+    const clean = [
+      { $type: 'modelClamScan', output: { status: 'clean' } },
+      { $type: 'modelPickleScan', output: { status: 'skippedSafetensors' } },
+    ];
+    const hashed = (sha256?: string) => ({
+      $type: 'modelHash',
+      output: { ...(sha256 && { sha256 }), autoV2: 'new-auto-v2' },
+    });
+
+    async function deliver(
+      steps: unknown[],
+      metadata: Record<string, unknown> = marked,
+      { status = 'succeeded', virusWritten = ScanResultCode.Success as ScanResultCode } = {}
+    ) {
+      mockDbWrite.modelFile.findUnique.mockResolvedValue(stored);
+      mockDbWrite.modelFile.update.mockResolvedValue({
+        virusScanResult: virusWritten,
+        pickleScanResult: ScanResultCode.Success,
+      });
+      mockDbWrite.$transaction.mockResolvedValue([]);
+      mockDbWrite.modelFileHash.findMany.mockResolvedValue([
+        { type: ModelHashType.AutoV2, hash: 'old-auto-v2' },
+      ]);
+      mockDbWrite.modelVersion.findUnique.mockResolvedValue({
+        id: 100,
+        name: 'v1',
+        status: 'Published',
+        meta: {},
+        modelId: 200,
+        model: { id: 200, name: 'A LoRA', userId: 42 },
+      });
+      mockDbWrite.modelVersion.count.mockResolvedValue(0);
+      mockSetNxKeepTtlWithEx.mockResolvedValue(true);
+      mockGetWorkflow.mockResolvedValue({ data: { metadata: { fileId: 1, ...metadata }, steps } });
+      await processModelFileScanResult({
+        body: { workflowId: 'wf-maint', type: 'workflow', status },
+      } as unknown as Parameters<typeof processModelFileScanResult>[0]);
+    }
+    const recorded = () =>
+      redisMock.redis.set.mock.calls
+        .filter(([key]) => String(key).includes('maintenance-result'))
+        .map(([key, value]) => `${key}=${value}`);
+    const expectNothingWritten = () => {
+      expect(mockDbWrite.modelFile.update).not.toHaveBeenCalled();
+      expect(mockDbWrite.$transaction).not.toHaveBeenCalled();
+      expect(mockCreateNotification).not.toHaveBeenCalled();
+    };
+
+    it('writes verdicts and hashes over the expected bytes, and sends no hash-fix notice', async () => {
+      await deliver([...clean, hashed(EXPECTED)]);
+
+      expect(mockDbWrite.modelFile.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 1, url: URL } })
+      );
+      expect(mockDbWrite.modelFileHash.createMany).toHaveBeenCalled();
+      expect(mockCreateNotification).not.toHaveBeenCalled();
+      expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=written']);
+    });
+
+    it('an unmarked scan of the same result still sends the hash-fix notice', async () => {
+      await deliver([...clean, hashed(EXPECTED)], {});
+
+      expect(mockCreateNotification).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'model-hash-fix', userId: 42 })
+      );
+      expect(recorded()).toEqual([]);
+    });
+
+    it('drops the result whole when the file url changed since the submit', async () => {
+      await deliver([...clean, hashed(EXPECTED)], { ...marked, expectedUrl: 's3://bucket/old' });
+
+      expectNothingWritten();
+      expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=url-changed']);
+    });
+
+    it('drops the result whole when the scanned SHA256 is not the expected one', async () => {
+      await deliver([...clean, hashed('c'.repeat(64))]);
+
+      expectNothingWritten();
+      expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=mismatch']);
+    });
+
+    it('drops the result whole when the scan returned no SHA256', async () => {
+      await deliver([...clean, hashed()]);
+
+      expectNothingWritten();
+      expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=mismatch']);
+    });
+
+    it('compares the SHA256 without regard to case', async () => {
+      await deliver([...clean, hashed(EXPECTED.toUpperCase())]);
+
+      expect(mockDbWrite.modelFile.update).toHaveBeenCalled();
+    });
+
+    it('writes a Danger but leaves the version published for a moderator', async () => {
+      const infected = { $type: 'modelClamScan', output: { status: 'infected', infected: true } };
+      await deliver([infected, clean[1], hashed(EXPECTED)], marked, {
+        virusWritten: ScanResultCode.Danger,
+      });
+
+      expect(mockDbWrite.modelFile.update.mock.calls[0][0].data).toMatchObject({
+        virusScanResult: ScanResultCode.Danger,
+      });
+      expect(mockUnpublishModelById).not.toHaveBeenCalled();
+      expect(mockUnpublishModelVersionById).not.toHaveBeenCalled();
+      expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=danger']);
+    });
+
+    it('keeps the failed-workflow retry stamp and records the failure', async () => {
+      await deliver([], marked, { status: 'failed' });
+
+      expect(mockDbWrite.modelFile.update).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { scanRequestedAt: expect.any(Date) },
+      });
+      expect(recorded()).toEqual(['webhooks:model-file-scan:maintenance-result:1=failed']);
+    });
+  });
+
   describe('storedScanClearedPastSizeLimit', () => {
     // Stored steps in the shape the scan workflow writes.
     const clam = (output: Record<string, unknown> = {}) => ({

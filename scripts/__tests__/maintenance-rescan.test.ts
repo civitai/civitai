@@ -1,0 +1,98 @@
+import { describe, expect, it } from 'vitest';
+import {
+  countResults,
+  ineligibleReason,
+  parseExpected,
+  parseHold,
+  stopReason,
+  unpublishedIn,
+  withoutHeldFiles,
+} from '../oneoffs/maintenance-rescan.lib';
+
+const SHA = 'a'.repeat(64);
+
+describe('the hold file', () => {
+  it('needs both lists, so a misspelt key cannot read as holding nothing', () => {
+    expect(() => parseHold('{"versionIds": [1]}')).toThrow('fileIds');
+    expect(() => parseHold('{"versionids": [1], "fileIds": []}')).toThrow('versionIds');
+  });
+
+  it('drops a held file by id before anything reads it', () => {
+    const hold = parseHold('{"versionIds": [], "fileIds": [2]}');
+    expect(withoutHeldFiles([{ fileId: 1 }, { fileId: 2 }], hold)).toEqual({
+      kept: [{ fileId: 1 }],
+      held: 1,
+    });
+  });
+});
+
+describe('the expected hashes', () => {
+  it('skips a file the hash step could not read, and a re-read wins', () => {
+    const text = [
+      JSON.stringify({ fileId: 1, error: 'download answered 500' }),
+      JSON.stringify({ fileId: 2, sha256: SHA }),
+      JSON.stringify({ fileId: 1, sha256: SHA.toUpperCase() }),
+      JSON.stringify({ fileId: 2, error: 'timeout' }),
+    ].join('\n');
+
+    expect(parseExpected(text)).toEqual({ expected: [{ fileId: 1, sha256: SHA }], unread: 2 });
+  });
+
+  it('refuses a line that is not a SHA256', () => {
+    expect(() => parseExpected(JSON.stringify({ fileId: 1, sha256: 'abc' }))).toThrow('sha256');
+  });
+});
+
+describe('which files are rescanned', () => {
+  const lora = {
+    id: 1,
+    type: 'Model',
+    exists: true,
+    modelType: 'LORA',
+    versionStatus: 'Published',
+    modelStatus: 'Published',
+  };
+
+  it.each([
+    [{ type: 'Training Data' }, 'not a Model file'],
+    [{ modelType: 'Checkpoint' }, 'not a LoRA-family model'],
+    [{ exists: false }, 'marked missing'],
+  ])('leaves out %o', (change, reason) => {
+    expect(ineligibleReason({ ...lora, ...change })).toBe(reason);
+  });
+
+  it('takes a LoRA, LoCon or DoRA model file', () => {
+    for (const modelType of ['LORA', 'LoCon', 'DoRA'])
+      expect(ineligibleReason({ ...lora, modelType })).toBeUndefined();
+  });
+});
+
+describe('the stop rule', () => {
+  const published = {
+    modelVersionId: 1,
+    modelId: 2,
+    versionStatus: 'Published',
+    modelStatus: 'Published',
+  };
+
+  it('stops when a version or model of the run is unpublished', () => {
+    const unpublished = unpublishedIn([published, { ...published, versionStatus: 'Unpublished' }]);
+    expect(stopReason({ unpublished, counts: {}, submitFailures: 0, maxFailures: 10 })).toContain(
+      'version 1 is Unpublished'
+    );
+  });
+
+  it('stops once mismatches and failures pass the limit, and not before', () => {
+    const counts = countResults(['mismatch', 'failed', 'url-changed', 'written', 'danger', null]);
+    expect(
+      stopReason({ unpublished: [], counts, submitFailures: 1, maxFailures: 4 })
+    ).toBeUndefined();
+    expect(stopReason({ unpublished: [], counts, submitFailures: 2, maxFailures: 4 })).toContain(
+      '5 mismatches and failures'
+    );
+  });
+
+  it('counts a file with no recorded result as in flight', () => {
+    expect(countResults([null, 'written', null])).toEqual({ 'in-flight': 2, written: 1 });
+  });
+});
