@@ -216,6 +216,11 @@ function ModelCarouselContent({
                                     width: 800,
                                     hiDpi: features.hiDpiPreviews,
                                     sourceWidth: image.width,
+                                    // The first slide is on screen at first paint and is the
+                                    // model page's most common LCP element: fetch it eagerly
+                                    // and ahead of the page's other images. Only the first —
+                                    // every priority image competes for the same bandwidth.
+                                    priority: index === 0,
                                   }}
                                   aspectRatio={(image.width ?? 1) / (image.height ?? 1)}
                                   // radius="md"
