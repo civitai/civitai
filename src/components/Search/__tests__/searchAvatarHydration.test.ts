@@ -66,6 +66,15 @@ describe('applySearchProfilePictures', () => {
     expect(next[0].user.profilePicture).toEqual({ id: 999, url: 'new' });
   });
 
+  // nsfwLevel decides whether the avatar is blurred, so a re-rated avatar is a different one.
+  it('swaps an avatar whose nsfwLevel changed under the same id and url', () => {
+    const next = applySearchProfilePictures(
+      [hit(USER_A, { id: 999, url: 'same-url', nsfwLevel: 1 })],
+      { [USER_A]: { id: 999, url: 'same-url', nsfwLevel: 4 } }
+    );
+    expect(next[0].user.profilePicture).toEqual({ id: 999, url: 'same-url', nsfwLevel: 4 });
+  });
+
   // Only documents that carry a stored avatar are hydrated: a hit whose user has no
   // `profilePicture` key (e.g. an index that does not denormalize it) is left alone.
   it('leaves a hit whose user carries no profilePicture key', () => {
