@@ -877,6 +877,10 @@ const featureFlags = createFeatureFlags({
   profileRedesign: { availability: ['mod'], fliptKey: 'profile-redesign' },
   // Profile folders: creators file their own models, images and articles into folders.
   profileFolders: { availability: ['mod'], fliptKey: 'profile-folders' },
+  // /user/[username]: the profile layout's first render (server and hydration) takes the phone or
+  // wider layout from the request's user agent (`profileLayoutSeedProps`), so a phone is not
+  // re-laid-out after mount. Dark: Flipt is its only switch.
+  profileUaLayoutSeed: { availability: [], fliptKey: 'profile-ua-layout-seed' },
   // Creators curate a model version's showcase per site and feature community images in it.
   modelVersionShowcase: { availability: ['mod'], fliptKey: 'model-version-showcase' },
   // Kill switch for serving curated version showcases (the flag above gates curating). Read with no

@@ -83,6 +83,8 @@ export const RUM_EXPERIMENT_FLAGS = [
   { flag: 'feedGoTransportBatch', attr: 'exp_feed_go_transport_batch' },
   // Client shadow compare cohort, for `shadow_compare` (~/utils/faro/shadowCompare) and its cost.
   { flag: 'clientShadowCompare', attr: 'exp_client_shadow_compare' },
+  // The profile layout's user-agent seed, for /user CLS on phones.
+  { flag: 'profileUaLayoutSeed', attr: 'exp_profile_ua_layout_seed' },
   // /models landing seed cohort (server-rendered Featured + Hot shelves), for /models LCP.
   { flag: 'modelsLandingSeed', attr: 'exp_models_landing_seed' },
   // The shelves flag the seed also needs (it seeds only when modelsLanding is on too, and a user

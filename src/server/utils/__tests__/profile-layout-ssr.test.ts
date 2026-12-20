@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { PrefetchHiddenPreferencesArgs } from '~/server/trpc/feed-go-ssr-prefetch';
 import { recordingSsg, trialRequest } from '~/tests/pages/ssr-skip-prefetch.fixture';
-import { prefetchProfileLayoutForSsr } from '~/server/utils/profile-layout-ssr';
+import {
+  prefetchProfileLayoutForSsr,
+  profileLayoutSeedProps,
+} from '~/server/utils/profile-layout-ssr';
 
 /**
  * A `/user/[username]` tab's server render prefetches what the profile layout reads, the viewer's
@@ -54,5 +57,39 @@ describe('prefetchProfileLayoutForSsr', () => {
     expect(received[0].req).toBe(req);
     expect(received[0].session).toBe(SESSION);
     expect(received[0].features).toBe(FEATURES);
+  });
+});
+
+describe('profileLayoutSeedProps', () => {
+  const IPHONE =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
+  const ANDROID =
+    'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+  const DESKTOP =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const req = (userAgent?: string) => ({
+    headers: userAgent === undefined ? {} : { 'user-agent': userAgent },
+  });
+  const ON = { profileUaLayoutSeed: true };
+
+  it('flag off or missing: no props, whatever the device', () => {
+    expect(profileLayoutSeedProps({ req: req(IPHONE), features: {} })).toEqual({});
+    expect(
+      profileLayoutSeedProps({ req: req(IPHONE), features: { profileUaLayoutSeed: false } })
+    ).toEqual({});
+    expect(profileLayoutSeedProps({ req: req(IPHONE), features: null })).toEqual({});
+  });
+
+  it("flag on: the request's user agent decides phone or wider", () => {
+    expect(profileLayoutSeedProps({ req: req(IPHONE), features: ON })).toEqual({
+      initialMobile: true,
+    });
+    expect(profileLayoutSeedProps({ req: req(ANDROID), features: ON })).toEqual({
+      initialMobile: true,
+    });
+    expect(profileLayoutSeedProps({ req: req(DESKTOP), features: ON })).toEqual({
+      initialMobile: false,
+    });
+    expect(profileLayoutSeedProps({ req: req(), features: ON })).toEqual({ initialMobile: false });
   });
 });
