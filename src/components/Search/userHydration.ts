@@ -82,9 +82,22 @@ function applyProfilePictures(response: SearchResponse, pictures: ProfilePicture
   return response;
 }
 
+/**
+ * `deferred`: when it returns true for a search, the response is returned WITHOUT waiting for the
+ * avatars, and they go to `onDeferredPictures` when they arrive (the search pages, behind the
+ * `searchDeferAvatarHydration` flag; see `./searchAvatarHydration`). That gives up the atomic
+ * response described above, in exchange for the cards rendering one round trip earlier. Without
+ * it, or when it returns false, the response waits for the avatars exactly as before.
+ */
+type DeferOptions = {
+  deferred: () => boolean;
+  onDeferredPictures: (pictures: ProfilePictures) => void;
+};
+
 export function withUserHydration(
   client: SearchClient,
-  fetchPictures: (ids: number[]) => Promise<ProfilePictures> = fetchProfilePictures
+  fetchPictures: (ids: number[]) => Promise<ProfilePictures> = fetchProfilePictures,
+  defer?: DeferOptions
 ): SearchClient {
   return {
     ...client,
@@ -93,6 +106,12 @@ export function withUserHydration(
 
       const ids = collectUserIds(response);
       if (!ids.length) return response;
+
+      if (defer?.deferred()) {
+        // The same failure policy as the awaited path: a failed lookup leaves the stored copy.
+        fetchPictures(ids).then(defer.onDeferredPictures, () => undefined);
+        return response;
+      }
 
       try {
         return applyProfilePictures(response, await fetchPictures(ids));
