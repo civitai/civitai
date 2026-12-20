@@ -166,10 +166,14 @@ generated and judged with, resolved at creation by `resolveDailyPlan`:
     winner, and only while the challenge is Scheduled, before `visibleAt`, and its cover is still
     `coverGen.expectedCoverId`. Otherwise the row ends in `fallback`.
   - *Brakes:* the flag (off: creation writes no `coverGen` and the job does nothing), the site generation
-    kill switch, at most 12 submissions per UTC day and 3 per tick, and a breaker that pauses submissions for
-    30 minutes after 5 infrastructure failures in an hour. A row stuck mid-move for 30 minutes falls back and is
-    never resubmitted. Alerts (Axiom `daily-challenge-cover.alert`): breaker, ceiling, an unreadable brake, and a
-    high fallback share among recent dailies.
+    kill switch, a Buzz budget per UTC day (`DAILY_BUZZ_BUDGET`), at most 12 submissions per UTC day and 3 per
+    tick, and a breaker that pauses submissions for 30 minutes after 5 infrastructure failures in an hour. The
+    budget check adds the orchestrator's dry-run price of the next workflow to what the day's
+    `daily-challenge-cover` workflows have cost, read from the orchestrator, so a cache eviction cannot reset it
+    and a workflow whose submit reply was lost still counts; it submits nothing when either read fails. A row
+    stuck mid-move for 30 minutes falls back and is never resubmitted. Alerts (Axiom
+    `daily-challenge-cover.alert`): breaker, ceiling, budget, an unreadable brake, and a high fallback share
+    among recent dailies.
   - *A theme rewrite* by the reschedule route restarts a daily's `coverGen` at `pending`, unless its cover is no
     longer the one the job expects (a moderator's own) or the row was rolled back.
   - *Rollback:* turn the flag off, then by hand set `coverImageId` and `Collection.imageId` back to

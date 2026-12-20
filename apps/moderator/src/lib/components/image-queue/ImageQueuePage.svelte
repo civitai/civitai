@@ -37,6 +37,7 @@
   import StickerPlacementRemove from '$lib/components/report-queue/StickerPlacementRemove.svelte';
   import type { ImageQueueData } from '$lib/server/image-queue';
   import { denied } from '$lib/permissions';
+  import { offersClearMinor } from '$lib/minor-verdict';
 
   // Every image queue's page: the review queues under `/images/<view>` and the reported-image queue at
   // `/reports/image`. Which one is `data.kind`; the route only loads it and names it.
@@ -134,6 +135,12 @@
           ).values(),
         ]
       : []
+  );
+  // Judged by the loaded rating: `ownerSelfFlagged` is only true for an image already R+ at load, so
+  // an image re-rated up to R+ here still needs the explicit clear.
+  const verdictNeedsClear = $derived(
+    data.view === 'minor' &&
+      selectedItems.some((i) => offersClearMinor([i.nsfwLevel ?? 0], 'ownerSelfFlagged' in i && !!i.ownerSelfFlagged))
   );
   /** The selection bar rated every verdict image at once; `null` rolls back to what each had before. */
   let batchRollback: Map<number, number | undefined> | undefined;
@@ -452,12 +459,8 @@
         <div class="flex flex-col gap-1.5">
           {#if !item.restricted}
             <div class="flex flex-wrap gap-1">
-              <Badge
-                class={item.minor
-                  ? 'bg-rose-500/15 text-rose-500'
-                  : 'bg-emerald-500/15 text-emerald-500'}
-              >
-                {item.minor ? 'Minor' : 'Not minor'}
+              <Badge variant="secondary">
+                Minor flag: {item.minor ? 'on' : 'off'}
               </Badge>
               {#if item.acceptableMinor}
                 <Badge class="bg-pink-500/15 text-pink-400">Acceptable minor</Badge>
@@ -717,6 +720,7 @@
   {verdictImageIds}
   {verdictFlags}
   {verdictLevels}
+  {verdictNeedsClear}
   onrated={rateBatch}
   reportIds={selectedReportIds}
   submit={bulkSubmit}

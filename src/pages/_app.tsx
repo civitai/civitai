@@ -74,7 +74,7 @@ import { FiltersProvider } from '~/providers/FiltersProvider';
 import { ThirdPartyConsentProvider } from '~/components/Consent/ThirdPartyConsentProvider';
 import { GoogleAnalytics } from '~/providers/GoogleAnalytics';
 import { FaroProvider } from '~/components/Faro/FaroProvider';
-import { isHardLoadSignedIn } from '~/utils/faro/pageAttributes';
+import { hardLoadDeferredSsr, isHardLoadSignedIn } from '~/utils/faro/pageAttributes';
 import { appendSetCookie } from '~/server/utils/set-cookie';
 import { siteCookieJar } from '@civitai/auth/client';
 import { IsClientProvider } from '~/providers/IsClientProvider';
@@ -250,6 +250,8 @@ function MyApp(props: CustomAppProps) {
   const [bootedSignedIn] = useState(() =>
     isHardLoadSignedIn({ session, hasAuthCookie: pageHasAuthCookie })
   );
+  // The hard load's loading shell and route, for the same page attributes.
+  const [bootedDeferredSsr] = useState(() => hardLoadDeferredSsr(pageProps, props.router.pathname));
   const {
     cookies,
     hasAuthCookie,
@@ -402,6 +404,7 @@ function MyApp(props: CustomAppProps) {
                       region={region?.countryCode}
                       shell={bootedShell}
                       signedIn={bootedSignedIn}
+                      deferredSsr={bootedDeferredSsr}
                     />
                     <GoogleAnalytics />
                     <AccountProvider>

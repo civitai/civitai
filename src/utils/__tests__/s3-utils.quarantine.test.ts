@@ -111,7 +111,12 @@ vi.mock('@aws-sdk/client-s3', async (importOriginal) => {
   return { ...mocked, default: mocked };
 });
 
-import { deleteModelFileObject, getQuarantineBucket, quarantineKeyFor } from '~/utils/s3-utils';
+import {
+  deleteModelFileObject,
+  getQuarantineBucket,
+  getTrainingQuarantine,
+  quarantineKeyFor,
+} from '~/utils/s3-utils';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 const B2_URL = 'https://s3.us-west-004.backblazeb2.com/civitai-modelfiles-b2/training-images/a.zip';
@@ -160,6 +165,18 @@ describe('getQuarantineBucket', () => {
     // The R2 asymmetry is deliberate: no quarantine bucket means a quarantine caller is
     // REFUSED, never silently hard-deleted.
     expect(getQuarantineBucket('default')).toBeUndefined();
+  });
+});
+
+describe('getTrainingQuarantine', () => {
+  it('returns the configured training quarantine bucket', () => {
+    envState.S3_UPLOAD_B2_TRAINING_QUARANTINE_BUCKET = 'civitai-training-quarantine-b2';
+    expect(getTrainingQuarantine()?.bucket).toBe('civitai-training-quarantine-b2');
+  });
+
+  it('refuses a bucket the purge may delete from', () => {
+    envState.S3_UPLOAD_B2_TRAINING_QUARANTINE_BUCKET = 'civitai-modelfiles';
+    expect(getTrainingQuarantine()).toBeUndefined();
   });
 });
 
