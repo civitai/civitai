@@ -254,7 +254,12 @@ export function ModelDetailShellSkeleton() {
   );
 }
 
-export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsPageProps) {
+export function ModelDetailsV2({
+  id,
+  initialMobile,
+  deferredSsr,
+  shellHero,
+}: ModelDetailsPageProps & { shellHero?: boolean }) {
   const currentUser = useCurrentUser();
 
   const router = useRouter();
@@ -614,10 +619,20 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
   const basicView = view === 'basic' && isModerator;
   const canLoadBelowTheFold = isClient && !loadingModel && !loadingImages && !basicView;
 
-  // Pin the resolved version into the url so shares/refreshes land on what's displayed.
+  // A URL with no slug segment (`/models/<id>`, which `modelBareUrlInPlace` renders in place
+  // rather than redirecting). Only when the model's name has a slug: otherwise the URL below is
+  // the bare path again, and replacing it would repeat on every route change.
+  const rawSlug = router.query.slug;
+  const missingSlug =
+    !(Array.isArray(rawSlug) ? rawSlug.length : rawSlug) && !!slugit(storedModel?.name ?? '');
+
+  // Pin the resolved version (and, from a bare-id URL, the slug) into the url so shares,
+  // refreshes and page views land on what's displayed, under one URL. Shallow: the route is the
+  // same, so getServerSideProps does not run again.
   // One-way (state never drives this back): the url already decides the selection.
   useEffect(() => {
-    if (loadingModel || !selectedVersion || selectedVersion.id === modelVersionId) return;
+    if (loadingModel || !selectedVersion) return;
+    if (selectedVersion.id === modelVersionId && !missingSlug) return;
     router.replace(
       getModelUrl({
         modelId: id,
@@ -627,7 +642,7 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
       undefined,
       { shallow: true }
     );
-  }, [id, storedModel?.name, selectedVersion, modelVersionId, loadingModel, router]);
+  }, [id, storedModel?.name, selectedVersion, modelVersionId, loadingModel, missingSlug, router]);
 
   useEffect(() => {
     if (!canLoadBelowTheFold) return;
@@ -805,7 +820,9 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
   // gate and `<head>` with a loader in place of the content. The hydrating render must
   // match it, so it waits for the client mount too; the content then renders as it does after a
   // client-side navigation, with the queries the server skipped loading in place.
-  if (deferredShell) {
+  // shellHero: the carousel's image list is prefetched, so the shell renders it instead of a
+  // loader.
+  if (deferredShell && !shellHero) {
     return (
       <Gated {...gatedProps}>
         <PageLoader />
@@ -1504,6 +1521,7 @@ export function ModelDetailsV2({ id, initialMobile, deferredSsr }: ModelDetailsP
                   image={image}
                   onFavoriteClick={handleToggleFavorite}
                   initialMobile={initialMobile}
+                  shell={deferredShell}
                 />
               )}
             </PageStack>
