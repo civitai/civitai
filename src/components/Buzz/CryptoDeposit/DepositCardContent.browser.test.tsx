@@ -86,7 +86,6 @@ describe('DepositCardContent cbBTC notice', () => {
   const cbBtc =
     /will not be credited as\s+Buzz, and only NowPayments, our payment processor, can refund it\./;
 
-  // It sits above the address, so it is read before the address is copied.
   const isAboveAddress = () => {
     const warning = document.querySelector('[data-testid="cbbtc-warning"]');
     const address = page.getByText(/So1111/).element();

@@ -20,7 +20,9 @@ type NpPayment = Awaited<ReturnType<typeof nowpaymentsCaller.getPaymentStatus>>;
 // is a wallet-style deposit, so the amount sent is arbitrary.
 //   - null/0, or any cbBTC => Category 3: unsupported/wrapped coin. NP can't convert,
 //               only refunds, and requires the account holder to request it. We
-//               auto-email the USER a self-service packet.
+//               auto-email the USER a self-service packet; with no email on file,
+//               the row goes to the support digest instead. (NP still quotes an
+//               outcome on some failed cbBTC, hence the cbBTC match.)
 //   - present => Category 2: convertible wrong-network (USDT-BSC -> USDC-Base).
 //               NP quoted a conversion but didn't settle. The signal is fuzzier,
 //               so we collect these into one digest to the support team to review
@@ -30,9 +32,6 @@ type NpPayment = Awaited<ReturnType<typeof nowpaymentsCaller.getPaymentStatus>>;
 const isFailedPaid = (p: NonNullable<NpPayment>) =>
   p.payment_status === 'failed' && Number(p.actually_paid) > 0;
 
-// NP can only refund cbBTC, never convert it, yet still quotes an outcome on some
-// failed cbBTC payments; that quote must not send the customer's refund packet to
-// the support digest instead.
 const route = (p: NonNullable<NpPayment>): 'user' | 'nowpayments' =>
   p.pay_currency.toLowerCase().startsWith('cbbtc') || (Number(p.outcome_amount) || 0) <= 0
     ? 'user'
@@ -209,9 +208,9 @@ export const notifyStuckCryptoDeposits = async (deps: StuckDepositDeps = default
     }
   }
 
-  // Cat 2 — one digest to the support team to validate + forward to NP. Listed and
-  // dust rows are stamped after it sends (dust alone needs no send), so a send
-  // failure re-lists them next run.
+  // One digest to the support team: Cat 2 rows to validate + forward to NP, and Cat 3
+  // rows with no email on file. Listed and dust rows are stamped after it sends (dust
+  // alone needs no send), so a send failure re-lists them next run.
   let digestSent = 0;
   let skippedDust = 0;
   if ((digestItems.length || dust.length) && supportEmail) {
