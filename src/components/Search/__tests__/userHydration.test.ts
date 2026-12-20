@@ -125,3 +125,99 @@ describe('withUserHydration', () => {
     await expect(client.search([] as never)).rejects.toThrow('meili down');
   });
 });
+
+/**
+ * `searchDeferAvatarHydration`: the search pages hand the response to InstantSearch without
+ * waiting for the avatar lookup, because that wait sits between the search response and the
+ * first result image request. The lookup still runs and its answer goes to the callback.
+ */
+describe('withUserHydration, deferred', () => {
+  const PENDING = Symbol('still waiting on the avatar lookup');
+
+  // A lookup the test settles by hand, so "returned before it answered" is observable.
+  function heldLookup() {
+    let answer!: (pictures: Record<number, unknown>) => void;
+    const lookup = vi.fn(
+      () =>
+        new Promise<Record<number, unknown>>((resolve) => {
+          answer = resolve;
+        })
+    );
+    return { lookup, answer: (p: Record<number, unknown>) => answer(p) };
+  }
+
+  // Whether `search` settles while the lookup is still unanswered: a few macrotask turns, so a
+  // wait on the lookup (which never answers in this window) reads as PENDING.
+  const settledBeforeLookup = (promise: Promise<unknown>) =>
+    Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(PENDING), 20))]);
+
+  it('returns the search before the avatar lookup answers, then hands the avatars over', async () => {
+    const { lookup, answer } = heldLookup();
+    const onDeferredPictures = vi.fn();
+    const client = withUserHydration(
+      clientReturning(response('models_v9', hit(USER_A), hit(USER_B))),
+      lookup,
+      { deferred: () => true, onDeferredPictures }
+    );
+
+    const result = (await settledBeforeLookup(client.search([] as never))) as
+      | ReturnType<typeof response>
+      | typeof PENDING;
+
+    expect(result).not.toBe(PENDING);
+    // Rendered with the stored copy; the current one arrives through the callback.
+    expect(
+      (
+        (result as ReturnType<typeof response>).results[0].hits[0] as {
+          user: { profilePicture: unknown };
+        }
+      ).user.profilePicture
+    ).toEqual(STALE_PICTURE);
+    expect(lookup).toHaveBeenCalledWith([USER_A, USER_B]);
+    expect(onDeferredPictures).not.toHaveBeenCalled();
+
+    answer({ [USER_A]: CURRENT_PICTURE });
+    await vi.waitFor(() =>
+      expect(onDeferredPictures).toHaveBeenCalledWith({ [USER_A]: CURRENT_PICTURE })
+    );
+  });
+
+  it('waits for the avatars, as before, when the flag is off', async () => {
+    const { lookup, answer } = heldLookup();
+    const onDeferredPictures = vi.fn();
+    const client = withUserHydration(clientReturning(response('models_v9', hit(USER_A))), lookup, {
+      deferred: () => false,
+      onDeferredPictures,
+    });
+
+    const search = client.search([] as never);
+    expect(await settledBeforeLookup(search)).toBe(PENDING);
+
+    answer({ [USER_A]: CURRENT_PICTURE });
+    const result = (await search) as ReturnType<typeof response>;
+    expect(
+      (result.results[0].hits[0] as { user: { profilePicture: unknown } }).user.profilePicture
+    ).toEqual(CURRENT_PICTURE);
+    expect(onDeferredPictures).not.toHaveBeenCalled();
+  });
+
+  it('swallows a failed deferred lookup, leaving the stored copy', async () => {
+    const onDeferredPictures = vi.fn();
+    const failing = vi.fn(async () => {
+      throw new Error('network');
+    });
+    const client = withUserHydration(clientReturning(response('models_v9', hit(USER_A))), failing, {
+      deferred: () => true,
+      onDeferredPictures,
+    });
+
+    const result = (await client.search([] as never)) as ReturnType<typeof response>;
+    await vi.waitFor(() => expect(failing).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(onDeferredPictures).not.toHaveBeenCalled();
+    expect(
+      (result.results[0].hits[0] as { user: { profilePicture: unknown } }).user.profilePicture
+    ).toEqual(STALE_PICTURE);
+  });
+});

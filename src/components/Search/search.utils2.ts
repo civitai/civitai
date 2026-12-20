@@ -1,7 +1,11 @@
 import { flagifyBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import type { Hit, TransformItemsMetadata } from 'instantsearch.js';
 import { useHits, useInfiniteHits } from 'react-instantsearch';
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
+import {
+  applySearchProfilePictures,
+  useSearchProfilePictures,
+} from '~/components/Search/searchAvatarHydration';
 import type { ImpressionEntityType } from '~/server/schema/track.schema';
 import { recordSearchFeedHits } from '~/utils/feed-events';
 import type { ArticleSearchIndexRecord } from '~/server/search-index/articles.search-index';
@@ -188,7 +192,16 @@ export function useSearchFeedHits(
 }
 
 export function useInfiniteHitsTransformed<T extends IndexName>() {
-  return useInfiniteHits<SearchIndexDataMap[T][number]>({
+  const result = useInfiniteHits<SearchIndexDataMap[T][number]>({
     transformItems,
   });
+  // Avatars a deferred hydration fetched after the hits rendered (`searchDeferAvatarHydration`).
+  // With the flag off the store is empty, so this hands back `result` itself, unchanged.
+  const pictures = useSearchProfilePictures((state) => state.pictures);
+  const hits = useMemo(
+    () => applySearchProfilePictures(result.hits, pictures),
+    [result.hits, pictures]
+  );
+  // `hits` is the deprecated alias of `items` (the same array); both carry the override.
+  return hits === result.hits ? result : { ...result, hits, items: hits };
 }

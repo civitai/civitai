@@ -732,6 +732,10 @@ const featureFlags = createFeatureFlags({
   // The /generate prompt editor holds its height while focused on touch devices
   // (GenerationTextEditor). Dark: Flipt is its only switch.
   generateEditorTouchHold: { availability: [], fliptKey: 'generate-editor-touch-hold' },
+  // The search pages render their results without waiting for the avatar lookup, which then
+  // swaps the current avatars in (~/components/Search/searchAvatarHydration), for /search LCP.
+  // Dark: Flipt is its only switch.
+  searchDeferAvatarHydration: { availability: [], fliptKey: 'search-defer-avatar-hydration' },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
   // The semantic storyline search endpoint. Dark: Flipt is its only switch.
