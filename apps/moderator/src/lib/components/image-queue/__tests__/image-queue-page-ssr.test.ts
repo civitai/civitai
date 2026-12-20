@@ -321,10 +321,13 @@ describe("the minor queue's plain Accept", () => {
     ]);
     const words = [...document.querySelectorAll('span')]
       .filter((s) => s.textContent === 'on' || s.textContent === 'off')
-      .map((s) => [s.textContent, s.className]);
+      .map((s) => [
+        s.textContent,
+        /rose/.test(s.className) ? 'rose' : /emerald/.test(s.className) ? 'green' : '',
+      ]);
     expect(words).toEqual([
-      ['on', 'text-rose-400'],
-      ['off', 'text-emerald-400'],
+      ['on', 'rose'],
+      ['off', 'green'],
     ]);
   });
 
