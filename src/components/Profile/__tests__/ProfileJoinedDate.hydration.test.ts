@@ -1,23 +1,25 @@
 // @vitest-environment happy-dom
 import { MantineProvider } from '@mantine/core';
 import { createElement } from 'react';
-import type { ReactElement } from 'react';
+import type { ComponentType, ReactElement, ReactNode } from 'react';
 import type { Root } from 'react-dom/client';
 import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import type * as UsernameModule from '~/components/User/Username';
+import { afterEach, describe, expect, it } from 'vitest';
+import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { ProfileJoinedDate } from '~/components/Profile/ProfileJoinedDate';
+import { ProfileSidebarName } from '~/components/Profile/ProfileSidebarHead';
 import { FixedFeatureFlagsProvider } from '~/providers/FeatureFlagsContext';
 import { IsClientProvider } from '~/providers/IsClientProvider';
 
-// The name itself reads the session and cosmetics; the date beside it is what is under test.
-vi.mock('~/components/User/Username', async (importOriginal) => ({
-  ...(await importOriginal<typeof UsernameModule>()),
-  Username: () => null,
-}));
-
-const { ProfileSidebarName } = await import('~/components/Profile/ProfileSidebarHead');
+/** A provider around `child`, passed as createElement's children argument (not a prop). */
+function wrap<P extends { children?: ReactNode }>(
+  Provider: ComponentType<P>,
+  props: Omit<P, 'children'>,
+  child: ReactNode
+) {
+  return createElement(Provider, props as P, child);
+}
 
 /**
  * The server renders in UTC; a viewer's browser renders in its own zone. The vitest config pins
@@ -48,7 +50,7 @@ async function settle() {
 }
 
 async function serverThenBrowser(tree: ReactElement) {
-  const element = createElement(IsClientProvider, { children: tree });
+  const element = wrap(IsClientProvider, {}, tree);
   process.env.TZ = 'UTC';
   const html = renderToString(element);
 
@@ -68,24 +70,37 @@ async function serverThenBrowser(tree: ReactElement) {
     })
   );
   await settle();
-  // MantineProvider adds a <style>; the date is the Text's content.
-  const text = (container.querySelector('.mantine-Text-root') ?? container).textContent;
+  // MantineProvider adds a <style> and the name is a Text too: read the "Joined" line alone.
+  const joined = [...container.querySelectorAll('.mantine-Text-root')].find((el) =>
+    el.textContent?.startsWith('Joined')
+  );
+  const text = (joined ?? container).textContent;
   return { html, recoverable, text };
 }
 
 const joinedDate = (hydrationSafe: boolean) =>
   createElement(ProfileJoinedDate, { createdAt, hydrationSafe });
 
-/** The real parent, reading `profileJoinedDateHydrationSafe` from the flags provider. */
+/**
+ * The real parent (and the real `Username` beside the date), signed out as the slow arm is, reading
+ * `profileJoinedDateHydrationSafe` from the flags provider.
+ */
 const sidebarName = (flag: boolean) =>
-  createElement(MantineProvider, {
-    children: createElement(FixedFeatureFlagsProvider, {
-      flags: { profileJoinedDateHydrationSafe: flag },
-      children: createElement(ProfileSidebarName, {
-        user: { id: 1, username: 'tester', createdAt } as never,
-      }),
-    }),
-  });
+  wrap(
+    MantineProvider,
+    {},
+    wrap(
+      SignedOutSessionProvider,
+      {},
+      wrap(
+        FixedFeatureFlagsProvider,
+        { flags: { profileJoinedDateHydrationSafe: flag } },
+        createElement(ProfileSidebarName, {
+          user: { id: 1, username: 'tester', createdAt, cosmetics: [] },
+        })
+      )
+    )
+  );
 
 describe('the profile "Joined" date on a hard load', () => {
   it('flag on: the server and hydrating renders agree, then the viewer sees their own day', async () => {
@@ -114,6 +129,8 @@ describe('the profile sidebar name, wired to profileJoinedDateHydrationSafe', ()
   it("flag on: hydrates without a mismatch and ends on the viewer's day", async () => {
     const { html, recoverable, text } = await serverThenBrowser(sidebarName(true));
     expect(html).toContain('Nov 13, 2022');
+    // The real name rendered beside it, so the tree hydrated is the one the page ships.
+    expect(html).toContain('tester');
     expect(recoverable).toEqual([]);
     expect(text).toBe('Joined Nov 12, 2022');
   });
