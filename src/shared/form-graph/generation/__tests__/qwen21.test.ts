@@ -59,6 +59,14 @@ describe('Qwen Image 2.1 generator contract', () => {
     }
   );
 
+  it('sizes every 1K ratio to about one megapixel', () => {
+    for (const { width, height } of qwen21AspectRatios['1K']) {
+      const megapixels = (width * height) / 1_000_000;
+      expect(megapixels).toBeGreaterThanOrEqual(0.95);
+      expect(megapixels).toBeLessThanOrEqual(1.1);
+    }
+  });
+
   it.each([1, 3, 10])(
     'preserves all %i editing references and excludes stale aspect ratios',
     (count) => {

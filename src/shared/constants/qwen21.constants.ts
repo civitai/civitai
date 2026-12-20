@@ -4,13 +4,14 @@ import { ECO, getEcosystemDefaults } from '~/shared/constants/basemodel.constant
 export const qwen21ResolutionOptions = ['1K', '2K'] as const;
 export type Qwen21Resolution = (typeof qwen21ResolutionOptions)[number];
 
+/** 1K is sized by area (about 1MP), not by pinning the long edge: 2K stays capped by the 2048 side limit. */
 export const qwen21AspectRatios = {
   '1K': [
-    { label: '16:9', value: '16:9', width: 1024, height: 576 },
-    { label: '4:3', value: '4:3', width: 1024, height: 768 },
+    { label: '16:9', value: '16:9', width: 1344, height: 768 },
+    { label: '4:3', value: '4:3', width: 1152, height: 864 },
     { label: '1:1', value: '1:1', width: 1024, height: 1024 },
-    { label: '3:4', value: '3:4', width: 768, height: 1024 },
-    { label: '9:16', value: '9:16', width: 576, height: 1024 },
+    { label: '3:4', value: '3:4', width: 864, height: 1152 },
+    { label: '9:16', value: '9:16', width: 768, height: 1344 },
   ],
   '2K': [
     { label: '16:9', value: '16:9', width: 2048, height: 1152 },
