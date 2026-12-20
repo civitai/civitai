@@ -182,7 +182,7 @@ describe('the song card tags', () => {
   test("opens the rating dialog from the song's rating", async () => {
     renderWithProviders(<SongTags image={song({ genre: 'Pop' })} />);
     await page.getByText('PG-13').click();
-    expect(openRatingProps()).toEqual([{ imageId: 7, nsfwLevel: 2 }]);
+    expect(openRatingProps()).toEqual([{ imageId: 7, nsfwLevel: 2, isSong: true }]);
   });
 
   test('leaves the rating alone on a blocked song', async () => {
