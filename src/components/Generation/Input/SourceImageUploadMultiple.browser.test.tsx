@@ -935,11 +935,14 @@ describe('SourceImageUploadMultiple — a card that cannot start', () => {
       `https://orchestration.civitai.com/v2/consumer/blobs/SRC123.jpeg?sig=s&exp=${exp}`;
     const EXPIRED = blobUrl('2020-01-01T00:00:00Z');
     const CURRENT = blobUrl('2999-01-01T00:00:00Z');
-    const FRESH = blobUrl('2999-06-01T00:00:00Z');
+    // The refreshed link's preview <img> has to load, or the card removes itself; a signed
+    // orchestrator host is unreachable from the test browser, so the new link is a local blob.
+    let FRESH: string;
 
     let refreshRequests: unknown[] = [];
     let refreshResponse: () => Response | Promise<Response>;
-    beforeEach(() => {
+    beforeEach(async () => {
+      FRESH = await loadableImageUrl();
       refreshRequests = [];
       refreshResponse = () =>
         Response.json({ results: [{ blobId: 'SRC123.jpeg', status: 'refreshed', url: FRESH }] });

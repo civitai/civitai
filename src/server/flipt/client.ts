@@ -286,6 +286,8 @@ export enum FLIPT_FEATURE_FLAGS {
   // DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS because a two-flag order that nobody records is a
   // trap rather than a safeguard.
   TRAINING_DATA_PURGE_DRY_RUN = 'training-data-purge-dry-run',
+  // A variant flag whose key is the row count for one pass (e.g. "20"); unset, the full cap.
+  TRAINING_DATA_PURGE_CAP = 'training-data-purge-cap',
   // Both default off and must exist in Flipt (disabled) before deploy. Locate: the storage resolver's
   // `/locate` lookup, turned on once that route is live. Delete: deletes in purge-replaced-files'
   // deleted-files branch; off, that branch only reports what it would delete. A row a person confirmed
