@@ -42,7 +42,6 @@ import {
 } from '~/server/services/orchestrator/orchestrator.service';
 import { MAINTENANCE_RESCAN_OP } from '~/server/services/orchestrator/model-scan-ops';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
-import type { ModelType } from '~/shared/utils/prisma/enums';
 import {
   countResults,
   ineligibleReason,
@@ -52,6 +51,11 @@ import {
   unpublishedIn,
   withoutHeldFiles,
 } from './maintenance-rescan.lib';
+import {
+  countHeldVersionFiles,
+  type RunFileRow,
+  selectRunFiles,
+} from './maintenance-rescan.queries';
 import { scanSubmitRefusals } from './scan-submit-refusals';
 
 const args = process.argv.slice(2);
@@ -89,45 +93,18 @@ const chunks = <T>(items: T[]) =>
     items.slice(i * CHUNK, (i + 1) * CHUNK)
   );
 
-type Row = {
-  id: number;
-  type: string;
-  url: string;
-  exists: boolean | null;
-  modelVersionId: number;
-  baseModel: string;
-  versionStatus: string;
-  modelId: number;
-  modelType: ModelType;
-  modelStatus: string;
-};
-
-/** The files of the run, never a held version's: the version hold is applied in the query. */
+/** The files of the run, never a held version's. */
 async function loadFiles(fileIds: number[], heldVersionIds: number[]) {
-  const rows: Row[] = [];
+  const rows: RunFileRow[] = [];
   for (const ids of chunks(fileIds))
-    rows.push(
-      ...(await dbRead.$queryRaw<Row[]>`
-        SELECT mf.id, mf.type, mf.url, mf.exists, mv.id AS "modelVersionId", mv."baseModel",
-          mv.status AS "versionStatus", m.id AS "modelId", m.type AS "modelType",
-          m.status AS "modelStatus"
-        FROM "ModelFile" mf
-        JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
-        JOIN "Model" m ON m.id = mv."modelId"
-        WHERE mf.id = ANY(${ids}::int[])
-          AND mf."modelVersionId" <> ALL(${heldVersionIds}::int[])`)
-    );
+    rows.push(...(await selectRunFiles(dbRead, ids, heldVersionIds)));
   return rows;
 }
 
 async function countHeldByVersion(fileIds: number[], heldVersionIds: number[]) {
   let held = 0;
-  for (const ids of chunks(fileIds)) {
-    const [{ count }] = await dbRead.$queryRaw<{ count: number }[]>`
-      SELECT count(*)::int AS count FROM "ModelFile"
-      WHERE id = ANY(${ids}::int[]) AND "modelVersionId" = ANY(${heldVersionIds}::int[])`;
-    held += count;
-  }
+  for (const ids of chunks(fileIds))
+    held += await countHeldVersionFiles(dbRead, ids, heldVersionIds);
   return held;
 }
 

@@ -1,0 +1,36 @@
+import type { PrismaClient } from '@prisma/client';
+import type { ModelType } from '~/shared/utils/prisma/enums';
+
+type Db = Pick<PrismaClient, '$queryRaw'>;
+
+export type RunFileRow = {
+  id: number;
+  type: string;
+  url: string;
+  exists: boolean | null;
+  modelVersionId: number;
+  baseModel: string;
+  versionStatus: string;
+  modelId: number;
+  modelType: ModelType;
+  modelStatus: string;
+};
+
+/** The files of the run, never a held version's: the version hold is applied here, the file hold in JS. */
+export const selectRunFiles = (db: Db, fileIds: number[], heldVersionIds: number[]) =>
+  db.$queryRaw<RunFileRow[]>`
+    SELECT mf.id, mf.type, mf.url, mf.exists, mv.id AS "modelVersionId", mv."baseModel",
+      mv.status AS "versionStatus", m.id AS "modelId", m.type AS "modelType",
+      m.status AS "modelStatus"
+    FROM "ModelFile" mf
+    JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
+    JOIN "Model" m ON m.id = mv."modelId"
+    WHERE mf.id = ANY(${fileIds}::int[])
+      AND mf."modelVersionId" <> ALL(${heldVersionIds}::int[])`;
+
+export async function countHeldVersionFiles(db: Db, fileIds: number[], heldVersionIds: number[]) {
+  const [{ count }] = await db.$queryRaw<{ count: number }[]>`
+    SELECT count(*)::int AS count FROM "ModelFile"
+    WHERE id = ANY(${fileIds}::int[]) AND "modelVersionId" = ANY(${heldVersionIds}::int[])`;
+  return count;
+}
