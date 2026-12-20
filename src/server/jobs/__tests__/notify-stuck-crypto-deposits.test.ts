@@ -248,9 +248,9 @@ describe('notify-stuck-crypto-deposits owner with no email', () => {
 
     expect(sendUserEmail).not.toHaveBeenCalled();
     expect(digestData().items.map((i) => i.paymentId)).toEqual([String(paymentId(row))]);
-    expect(stuckCryptoDepositDigestEmail.getText(digestData())).toContain(
-      'no email on file, so the customer was not sent the refund steps'
-    );
+    const text = stuckCryptoDepositDigestEmail.getText(digestData());
+    expect(text).toContain('no email on file, so the customer was not sent the refund steps');
+    expect(text).toContain('please reach the customer another way');
     expect(stampedIds()).toEqual([paymentId(row)]);
     expect(result).toMatchObject({ skippedNoEmail: 1, digestSent: 1 });
   });
