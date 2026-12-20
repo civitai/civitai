@@ -36,6 +36,7 @@ const images = [
 describe('ModeratorContentImages', () => {
   it('lists each image for a moderator with its page link, lookup link and state', () => {
     const el = render({ images, isModerator: true });
+    act(() => ([...el.querySelectorAll('button')].find((b) => b.textContent?.includes('show all')) as HTMLButtonElement).click());
     expect(el.textContent).toContain('Content images (2)');
     expect(el.querySelector('a[href="/images/11"]')).not.toBeNull();
     expect(el.querySelector('a[href="/images/22"]')).not.toBeNull();
@@ -43,8 +44,31 @@ describe('ModeratorContentImages', () => {
     expect(el.textContent).toContain('Blocked');
   });
 
+  it('is one closed line while every image is scanned, and opens on a click', () => {
+    const el = render({ images: [images[0], { id: 33, url: 'b', ingestion: 'Scanned' }], isModerator: true });
+    expect(el.textContent).toContain('Content images (2)');
+    expect(el.textContent).toContain('all scanned');
+    expect(el.querySelector('a[href="/images/11"]')).toBeNull();
+    const toggle = el.querySelector('button[aria-expanded]') as HTMLButtonElement;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    act(() => toggle.click());
+    expect(el.querySelector('a[href="/images/11"]')).not.toBeNull();
+    expect(el.querySelector('a[href="/images/33"]')).not.toBeNull();
+  });
+
+  it('opens on its own with only the images that need review, scanned ones behind show all', () => {
+    const el = render({ images, isModerator: true });
+    expect(el.textContent).toContain('1 need review');
+    expect(el.querySelector('a[href="/images/22"]')).not.toBeNull();
+    expect(el.querySelector('a[href="/images/11"]')).toBeNull();
+    const more = [...el.querySelectorAll('button')].find((b) => b.textContent?.includes('show all'))!;
+    act(() => more.click());
+    expect(el.querySelector('a[href="/images/11"]')).not.toBeNull();
+  });
+
   it('draws a thumbnail for a normal image and none for an image sent without a url', () => {
     const el = render({ images, isModerator: true });
+    act(() => ([...el.querySelectorAll('button')].find((b) => b.textContent?.includes('show all')) as HTMLButtonElement).click());
     const thumbs = [...el.querySelectorAll('img')];
     expect(thumbs.map((t) => t.getAttribute('alt'))).toEqual(['Content image 11']);
   });
