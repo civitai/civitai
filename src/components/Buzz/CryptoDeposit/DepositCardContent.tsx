@@ -1,5 +1,6 @@
 import {
   ActionIcon,
+  Alert,
   Badge,
   Button,
   Divider,
@@ -52,7 +53,7 @@ const QRCodeSVG = dynamic(() => import('qrcode.react').then((mod) => mod.QRCodeS
   loading: () => <div style={{ height: 150, width: 150 }} />,
 });
 
-const CBBTC_UNSUPPORTED = 'cbBTC (wrapped Bitcoin) is not supported.';
+// Networks cbBTC (Coinbase Wrapped BTC) runs on that share a deposit address with a coin we accept.
 const CBBTC_NETWORKS = ['base', 'eth'];
 
 export function DepositCardContent({ depositAddress, error, loading, onRetry, chain, onCurrencySelect }: DepositCardProps) {
@@ -100,6 +101,10 @@ export function DepositCardContent({ depositAddress, error, loading, onRetry, ch
     );
 
   const isEmpty = !depositAddress;
+  const showCbBtcWarning =
+    chain === 'btc' ||
+    (chain === 'evm' &&
+      CBBTC_NETWORKS.includes(currencyState.selectedNetwork?.network?.toLowerCase() ?? ''));
   const { symbol: fiatSymbol } = getFiatDisplay(selectedFiat);
 
   // Build chain badge label: "Ethereum — Base" for multi-network chains, "Bitcoin" for single-network
@@ -289,6 +294,7 @@ export function DepositCardContent({ depositAddress, error, loading, onRetry, ch
                     network={currencyState.selectedNetwork?.network}
                   />
                 )}
+                {showCbBtcWarning && <CbBtcWarning />}
                 {isEmpty && loading ? (
                   <Skeleton height={38} radius="md" />
                 ) : (
@@ -342,19 +348,10 @@ export function DepositCardContent({ depositAddress, error, loading, onRetry, ch
                       Send BTC on the <Text span fw={600} c="yellow">Bitcoin network</Text>{' '}
                       only.
                       Coinbase users: select &quot;Bitcoin&quot; as the network, not Base or
-                      other networks. {CBBTC_UNSUPPORTED}
+                      other networks.
                     </Text>
                   </Group>
                 )}
-                {chain === 'evm' &&
-                  CBBTC_NETWORKS.includes(currencyState.selectedNetwork?.network?.toLowerCase() ?? '') && (
-                    <Group gap="xs" wrap="nowrap" align="flex-start">
-                      <IconAlertTriangle size={14} className="text-yellow-500" style={{ flexShrink: 0, marginTop: 2 }} />
-                      <Text size="xs" c="dimmed">
-                        {CBBTC_UNSUPPORTED}
-                      </Text>
-                    </Group>
-                  )}
                 {chain === 'ltc' && (
                   <Group gap="xs" wrap="nowrap" align="flex-start">
                     <IconAlertTriangle size={14} className="text-yellow-500" style={{ flexShrink: 0, marginTop: 2 }} />
@@ -394,6 +391,24 @@ export function DepositCardContent({ depositAddress, error, loading, onRetry, ch
         </Stack>
       </div>
     </Paper>
+  );
+}
+
+function CbBtcWarning() {
+  return (
+    <Alert
+      color="red"
+      variant="light"
+      radius="md"
+      icon={<IconAlertTriangle size={18} />}
+      title="Do not send cbBTC to this address"
+      data-testid="cbbtc-warning"
+    >
+      <Text size="sm">
+        cbBTC (Coinbase Wrapped BTC) is not supported. A cbBTC deposit will not be credited as
+        Buzz, and only NowPayments, our payment processor, can refund it.
+      </Text>
+    </Alert>
   );
 }
 
