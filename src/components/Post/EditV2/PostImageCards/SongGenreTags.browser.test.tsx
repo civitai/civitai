@@ -42,16 +42,14 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     }),
   };
 });
-const openRating = vi.hoisted(() => vi.fn());
-vi.mock('~/components/Dialog/triggers/set-browsing-level', () => ({
-  openSetBrowsingLevelModal: openRating,
-}));
 vi.mock('~/components/Post/EditV2/PostEditProvider', async (orig) => ({
   ...(await orig<typeof PostEditProviderMod>()),
   usePostEditStore: (selector: (state: unknown) => unknown) =>
     selector({ updateImage: mocks.updateImage, post: mocks.post }),
 }));
 
+// eslint-disable-next-line import/first
+import { useDialogStore } from '~/components/Dialog/dialogStore';
 // eslint-disable-next-line import/first
 import { SongGenreSelect, SongTags } from '~/components/Post/EditV2/PostImageCards/SongGenreTags';
 
@@ -168,7 +166,11 @@ describe('the song card genre select', () => {
   });
 });
 
+const openRatingProps = () => useDialogStore.getState().dialogs.map((d) => d.props);
+
 describe('the song card tags', () => {
+  beforeEach(() => useDialogStore.getState().closeAll());
+
   test("shows the song's rating, and the add field only once + Tag is clicked", async () => {
     renderWithProviders(<SongTags image={song({ genre: 'Pop' })} />);
 
@@ -180,13 +182,13 @@ describe('the song card tags', () => {
   test("opens the rating dialog from the song's rating", async () => {
     renderWithProviders(<SongTags image={song({ genre: 'Pop' })} />);
     await page.getByText('PG-13').click();
-    expect(openRating).toHaveBeenCalledWith({ imageId: 7, nsfwLevel: 2 });
+    expect(openRatingProps()).toEqual([{ imageId: 7, nsfwLevel: 2 }]);
   });
 
   test('leaves the rating alone on a blocked song', async () => {
     renderWithProviders(<SongTags image={song({ genre: 'Pop' })} isBlocked />);
     await page.getByText('PG-13').click({ force: true });
-    expect(openRating).not.toHaveBeenCalled();
+    expect(openRatingProps()).toEqual([]);
   });
 
   test('shows each tag as a chip whose remove button removes it', async () => {
