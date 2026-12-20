@@ -3,6 +3,7 @@ import { Menu } from '~/components/MantineOverlays';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import React, { useCallback, useMemo, useState } from 'react';
 import {
+  correctedSelection,
   getFiatDisplay,
   payableCurrencies,
 } from '~/components/Buzz/CryptoDeposit/crypto-deposit.constants';
@@ -39,14 +40,11 @@ export function useCurrencySelection({
   // when the selected coin, or its whole ticker, is no longer payable.
   React.useEffect(() => {
     if (!currencies) return;
-    const group = currencies.find((g) => g.ticker === selectedTicker) ?? currencies[0];
-    if (!group) return;
-    if (group.ticker !== selectedTicker || !group.networks.some((n) => n.code === selectedCode)) {
-      const network = group.networks[0];
-      setSelectedTicker(group.ticker);
-      setSelectedCode(network.code);
-      onSelect?.(network.code, network.chain ?? 'evm');
-    }
+    const next = correctedSelection(currencies, selectedTicker, selectedCode);
+    if (!next) return;
+    setSelectedTicker(next.ticker);
+    setSelectedCode(next.network.code);
+    onSelect?.(next.network.code, next.network.chain ?? 'evm');
   }, [currencies, selectedTicker, selectedCode, onSelect]);
 
   const selectedGroup = useMemo(
