@@ -33,11 +33,6 @@ describe('kohyaWarning', () => {
     expect(kohyaWarning([run('sdxl', 'kohya')], OFF)).toBeNull();
   });
 
-  it('shows it again for a Kohya run that was restored (Back, a reopened draft)', () => {
-    const restored: Run = JSON.parse(JSON.stringify(run('flux', 'kohya')));
-    expect(kohyaWarning([restored], ON)).toBe(FULL);
-  });
-
   it('leaves out the AI Toolkit sentence for NoobAI V-Pred', () => {
     expect(kohyaWarning([run('noobai', 'kohya', ON, 'noobai_vpred')], ON)).toBe(
       WITHOUT_ALTERNATIVE

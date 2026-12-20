@@ -53,7 +53,8 @@ const moderatorFallback = (user: SessionUser, key: string): boolean =>
 /** Which per-model catalog gates (`ModelCard.flagKey`) this user may see — the subset of `keys` that
  *  evaluates enabled. Same fail-closed policy as the app gate: a flag that doesn't exist yet, or a Flipt
  *  outage, falls back to moderators-only, so a newly-added model stays dark until its flag is created and
- *  opened. Pass `hostFlagKeys()`; returns [] when nothing is gated. */
+ *  opened. Keys in `NO_MODERATOR_FALLBACK_FLAG_KEYS` skip that fallback and stay off for everyone. Pass
+ *  `hostFlagKeys()`; returns [] when nothing is gated. */
 export async function allowedModelFlags(user: SessionUser, keys: string[]): Promise<string[]> {
   if (keys.length === 0) return [];
   try {
