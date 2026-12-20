@@ -38,6 +38,8 @@ const m = vi.hoisted(() => ({
    * `hiddenPreferences.getHidden` (pinned by `model-page-skip-prefetch.test.ts`).
    */
   skipArm: false,
+  /** The URL the router reports: the slug URL, or `/models/4201` (`modelBareUrlInPlace`). */
+  bareUrl: false,
 }));
 
 vi.mock('~/server/utils/server-side-helpers', () => ({
@@ -45,8 +47,12 @@ vi.mock('~/server/utils/server-side-helpers', () => ({
 }));
 vi.mock('next/router', () => ({
   useRouter: () => ({
-    query: { id: '4201', slug: ['lantern-glow-portrait-lora'], modelVersionId: '9301' },
-    asPath: '/models/4201/lantern-glow-portrait-lora?modelVersionId=9301',
+    ...(m.bareUrl
+      ? { query: { id: '4201' }, asPath: '/models/4201' }
+      : {
+          query: { id: '4201', slug: ['lantern-glow-portrait-lora'], modelVersionId: '9301' },
+          asPath: '/models/4201/lantern-glow-portrait-lora?modelVersionId=9301',
+        }),
     pathname: '/models/[id]/[[...slug]]',
     replace: vi.fn(),
     push: vi.fn(),
@@ -262,6 +268,24 @@ beforeEach(() => {
   m.user = null;
   m.downloaded = [];
   m.skipArm = false;
+  m.bareUrl = false;
+});
+
+// `modelBareUrlInPlace` serves this page at `/models/4201` with no slug segment. Search engines
+// must still see exactly one URL for it, so the canonical is the slug URL, not the URL requested.
+// An invariant guard: the canonical never read the URL, so this held before the flag too.
+describe('model page server render — served at the bare-id URL', () => {
+  it('the canonical is the slug URL, exactly as at the slug URL', () => {
+    const CANONICAL = /<link rel="canonical" href="[^"]*"\/>/g;
+    const atSlug = renderPage(ANON_FLAGS).head.match(CANONICAL);
+    m.bareUrl = true;
+    const atBare = renderPage(ANON_FLAGS).head.match(CANONICAL);
+
+    expect(atBare).toEqual([
+      '<link rel="canonical" href="/models/4201/lantern-glow-portrait-lora"/>',
+    ]);
+    expect(atBare).toEqual(atSlug);
+  });
 });
 
 describe('model page server render — modelPageDeferBelowFold OFF', () => {

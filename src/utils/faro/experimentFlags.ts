@@ -88,6 +88,8 @@ export const RUM_EXPERIMENT_FLAGS = [
   // The shelves flag the seed also needs (it seeds only when modelsLanding is on too, and a user
   // can switch the shelves off): read the seed cohort as both markers "true" on a bare /models load.
   { flag: 'modelsLanding', attr: 'exp_models_landing' },
+  // The /generate prompt editor's touch height hold, for /generate CLS and tap retries.
+  { flag: 'generateEditorTouchHold', attr: 'exp_generate_editor_touch_hold' },
 ] as const satisfies ReadonlyArray<{ flag: FeatureFlagKey; attr: string }>;
 
 /**
