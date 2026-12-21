@@ -108,6 +108,7 @@ export async function caseTick({
   const lateInfo = await filed
     .innerJoin('case_event as e', 'e.case_id', 'c.id')
     .select('e.at as sentAt')
+    .where('c.decision', 'is not', null)
     .where(sql<boolean>`e.id = ${lateInfoSql(sql.ref('c.id'), sql.ref('c.decision'))}`)
     .orderBy('c.id')
     .execute();

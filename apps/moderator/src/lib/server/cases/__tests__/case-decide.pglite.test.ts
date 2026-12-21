@@ -261,8 +261,8 @@ describe('decideCase', () => {
     expect(await record(c.publicRef)).toEqual(decided);
 
     const alerts: string[] = [];
-    expect(await tick(OVERDUE, alerts)).toMatchObject({ evaluated: 0, overdue: 0 });
-    expect(alerts.join()).not.toContain('deadline');
+    expect(await tick(OVERDUE, alerts)).toMatchObject({ evaluated: 0, overdue: 0, alerted: 1 });
+    expect(alerts).toEqual([expect.stringMatching(/^[^\n]*sent after its Decision[^\n]*$/)]);
   });
 });
 
