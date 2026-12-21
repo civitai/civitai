@@ -21,7 +21,6 @@ export const createAceAudioInput = defineHandler<SurfaceData<'Ace'>, StepInput[]
   const diffusionModel = data.model ? ctx.airs.getOrThrow(data.model.id) : undefined;
 
   const steps = songCoverSteps(data);
-  const coverRef = steps.length ? `$${ctx.baseStepIndex}` : undefined;
 
   const draft = ctx.baseStepIndex + steps.length;
   if (data.musicMode === 'simple') {
@@ -36,25 +35,10 @@ export const createAceAudioInput = defineHandler<SurfaceData<'Ace'>, StepInput[]
   const draftKey = data.musicMode === 'custom' && data.key === ACE_KEY_AUTO;
   if (draftKey) steps.push(createKeyDraftStep(data.prompt, data.lyrics, ACE_KEYS));
 
-  // With a `cover` input ACE muxes the song into an MP4 over the image. A `music` flag holder gets
-  // no `cover`: the song stays an MP3 the song scan can read, and posting links the cover as its own
-  // image (the generated one from the imageGen step, an uploaded one from this step's metadata).
-  // Anyone else can't post a song, so they get the MP4, which posts as a video.
-  const muxCover = !ctx.canUseMusic;
-  const uploadedCover = !coverRef ? data.images?.[0] : undefined;
-  const cover = !muxCover
-    ? undefined
-    : coverRef
-    ? { imageUrl: { $ref: coverRef, path: 'output.images[0].url' } as unknown as string }
-    : uploadedCover
-    ? { imageUrl: uploadedCover.url }
-    : undefined;
-
   const aceInput = removeEmpty({
     duration: data.duration,
     seed: data.seed,
     diffusionModel,
-    cover,
     ...(data.musicMode === 'simple'
       ? {
           prompt: conceptRef(draft, 'caption'),
@@ -77,7 +61,7 @@ export const createAceAudioInput = defineHandler<SurfaceData<'Ace'>, StepInput[]
   steps.push({
     $type: 'aceStepAudio',
     input: aceInput as AceStepAudioInputWritable,
-    ...(!muxCover && songCoverMetadata(data)),
+    ...songCoverMetadata(data),
   });
   return steps;
 });

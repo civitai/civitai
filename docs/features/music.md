@@ -175,10 +175,8 @@ Below the `sm` breakpoint the player is a mini bar with two sheets over it
 
 ## A generated song's cover
 
-For a requester with the `music` flag, an ACE-Step song's cover is never muxed into the song: the
-handler sends ACE no `cover`, so the song is an MP3 like every other generator's and the song scan can
-read it. A requester without the flag can't post a song, so the handler sends the cover (generated or
-uploaded) and ACE returns an MP4 over it, as before songs existed (`GenerationHandlerCtx.canUseMusic`). A cover the generator makes
+Every music generator (ACE-Step, MiniMax Music 3, YuE2, Sonilo, Seed Audio) returns the song as audio and the
+cover separately: no music step is sent a `cover` input, which the orchestrator has deprecated. A cover the generator makes
 (the suppressed `imageGen` step) or one the creator uploads (kept on the song step's metadata) is
 linked when the song is posted, copied into a scanned image row (`linkGeneratedSongCover`). The
 queue shows that image over the song. Songs posted before this, as an MP4 over their cover, fail the
