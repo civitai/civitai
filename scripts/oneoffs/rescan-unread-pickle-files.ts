@@ -77,6 +77,7 @@ import {
   submitPaced,
   submitRecorded,
   tally,
+  zipsByPriorResult,
   type FileState,
   type LedgerEntry,
 } from './rescan-unread-pickle-files.lib';
@@ -211,6 +212,8 @@ async function main() {
     limit,
     includeZip,
   });
+  // Printed before any submit, so whoever approves the run sees which zips it takes.
+  if (includeZip) console.log(JSON.stringify({ zipsByPriorResult: zipsByPriorResult(pending) }));
 
   const byType = new Map<string, { files: number; kb: number }>();
   for (const row of pending) {

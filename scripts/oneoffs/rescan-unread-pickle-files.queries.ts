@@ -16,6 +16,7 @@ export type Row = {
   baseModel: string;
   modelId: number;
   modelType: ModelType;
+  priorResult: 'parseError' | 'skipped' | 'clean' | 'scanned0';
 };
 
 /** One page of the files the run would rescan, by id after `afterId`. */
@@ -39,7 +40,11 @@ export function selectPage(
 ) {
   return db.$queryRaw<Row[]>`
     SELECT mf.id, mf.name, mf.type, mf.url, mf."sizeKB", mv.id AS "modelVersionId", mv."baseModel",
-      m.id AS "modelId", m.type AS "modelType"
+      m.id AS "modelId", m.type AS "modelType",
+      CASE WHEN mf."rawScanResult"->'steps'->1->>'$type' = 'modelPickleScan' THEN
+        CASE mf."rawScanResult"->'steps'->1->'output'->>'status'
+          WHEN 'parseError' THEN 'parseError' WHEN 'clean' THEN 'clean' ELSE 'skipped' END
+        ELSE 'scanned0' END AS "priorResult"
     FROM "ModelFile" mf
     JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
     JOIN "Model" m ON m.id = mv."modelId"

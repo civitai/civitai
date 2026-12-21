@@ -32,6 +32,13 @@ const PICKLE_NAME = /\.(pt|ckpt|bin|pth)$/i;
 const isPickleName = (name: string) => PICKLE_NAME.test(name);
 const ZIP_NAME = /\.zip$/i;
 
+/** The .zip files among `rows`, grouped by the pickle result they are being rescanned over. */
+export function zipsByPriorResult(rows: { id: number; name: string; priorResult: string }[]) {
+  const groups: Record<string, number[]> = {};
+  for (const r of rows) if (ZIP_NAME.test(r.name)) (groups[r.priorResult] ??= []).push(r.id);
+  return groups;
+}
+
 /** --include-zip, which only an explicit file id list may use. */
 export function includeZipOption(args: string[], fileIds: number[] | undefined) {
   if (!args.includes('--include-zip')) return false;

@@ -1,6 +1,10 @@
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
-import { includeZipOption } from '../oneoffs/rescan-unread-pickle-files.lib';
+import {
+  includeZipOption,
+  planRun,
+  zipsByPriorResult,
+} from '../oneoffs/rescan-unread-pickle-files.lib';
 import { selectPage } from '../oneoffs/rescan-unread-pickle-files.queries';
 
 const clean = (count: number) =>
@@ -29,7 +33,10 @@ const SCHEMA = `
       '{"format": "PickleTensor"}', null, null),
     (6, 'f.safetensors', 'Model', 'u', 1, 10, 'Success', '${status(
       'skippedSafetensors'
-    )}', null, null, null);
+    )}', null, null, null),
+    (7, 'g.zip', 'Model', 'u', 1, 10, 'Success', '${status('skippedUnknown')}', null, null, null),
+    (8, 'h.zip', 'Model', 'u', 1, 10, 'Success', '{"picklescanOutput": "Scanned files: 0"}',
+      null, null, null);
 `;
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
@@ -64,10 +71,29 @@ const EXECUTE_RUN = [
 
 it('leaves out a clean zip without --include-zip, with or without an id list', async () => {
   expect(await select(EXECUTE_RUN, LIST)).toEqual([2, 3, 5]);
-  expect(await select([])).toEqual([2, 3, 5]);
+  expect(await select([])).toEqual([2, 3, 5, 7, 8]);
 });
 
 it('adds a clean zip only with --include-zip and an id list', async () => {
   expect(await select([...EXECUTE_RUN, '--include-zip'], LIST)).toEqual([1, 2, 3, 5]);
   await expect(select(['--include-zip'])).rejects.toThrow('--include-zip needs');
+});
+
+it('groups the zips it takes by the result they are rescanned over', async () => {
+  const fileIds = [1, 2, 3, 7, 8];
+  const selected = await selectPage(h.prisma, {
+    afterId: 0,
+    fileTypes: ['Model'],
+    fileIds,
+    inFlightSince: new Date(),
+    includeZip: true,
+    page: 100,
+  });
+  const { pending } = planRun({ selected, ledger: new Map(), limit: 100, includeZip: true });
+  expect(zipsByPriorResult(pending)).toEqual({
+    clean: [1],
+    parseError: [3],
+    skipped: [7],
+    scanned0: [8],
+  });
 });
