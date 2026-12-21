@@ -27,6 +27,11 @@ describe.each(engines)('%s', (_name, audit) => {
     expect(audit(prompt)).toBe(false);
   });
 
+  // A key with no other youth word is a key, even beside a sexual term.
+  it('a key beside a sexual term, with no youth word, passes this layer', () => {
+    expect(audit('minor key, nude')).toBe(false);
+  });
+
   it.each([
     // another youth-list word beside the music phrase
     'minor key, nude girl',
