@@ -44,10 +44,9 @@ import {
 } from '~/server/utils/download-credential-gate';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-// `ModelVersion.id`, `ModelFile.id` and `QuantShare.id` are Postgres int4. Unbounded, an id
-// like `1198822118153232294273510146` passed `z.number()` and threw inside the file lookup — a
-// 500 for what is a bad request. Bounded here it is the schema's 400. The lower bound is 0, not
-// 1, so an empty or zero version id still reaches the 'Missing modelVersionId' answer below.
+// ModelVersion.id, ModelFile.id and QuantShare.id are Postgres int4; an id past that must be a
+// 400, not a lookup error. The lower bound is 0, not 1, so an empty or zero version id still
+// reaches the 'Missing modelVersionId' answer.
 const int4Id = z.number().int().min(0).max(PG_INT4_MAX);
 
 const schema = z.object({
