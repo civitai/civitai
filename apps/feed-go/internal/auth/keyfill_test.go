@@ -77,7 +77,7 @@ func TestKeyFillQueryIsNodesFindFirst(t *testing.T) {
 }
 
 // A cold full-scope personal key: the row is read once (the hash, and now as a JS Date: UTC
-// milliseconds), the entry written byte for byte as msgpackr packs `{apiKey: row}` with SET NX and an
+// milliseconds), the entry written byte for byte as msgpackr packs `{apiKey: row, keyHash}` with SET NX and an
 // absolute expiry 30 s after the lookup began, and the request answered as that user, as a hit would
 // be. The next request is a hit: no second read.
 func TestKeyFillAnswersAColdKeyAsAHit(t *testing.T) {
@@ -101,8 +101,9 @@ func TestKeyFillAnswersAColdKeyAsAHit(t *testing.T) {
 	}
 	// msgpackr's pack of {apiKey: {id: 7, userId: 42, tokenScope: 33554431, tokenScopeWide: 33554431,
 	// lastUsedAt: Date(2026-11-30T11:50:00.250Z), buzzLimit: {daily: 100}, clientId: null, type: 'User',
-	// expiresAt: null}}: every object a map16, a uint32 as 0xce, the Date as timestamp-64.
-	want := []byte{0xde, 0x00, 0x01, 0xa6, 'a', 'p', 'i', 'K', 'e', 'y', 0xde, 0x00, 0x09,
+	// expiresAt: null}, keyHash: <the key's hash>}: every object a map16, a uint32 as 0xce, the Date as
+	// timestamp-64, the 128-character hash as str8.
+	want := []byte{0xde, 0x00, 0x02, 0xa6, 'a', 'p', 'i', 'K', 'e', 'y', 0xde, 0x00, 0x09,
 		0xa2, 'i', 'd', 0x07,
 		0xa6, 'u', 's', 'e', 'r', 'I', 'd', 0x2a,
 		0xaa, 't', 'o', 'k', 'e', 'n', 'S', 'c', 'o', 'p', 'e', 0xce, 0x01, 0xff, 0xff, 0xff,
@@ -112,7 +113,9 @@ func TestKeyFillAnswersAColdKeyAsAHit(t *testing.T) {
 		0xa8, 'c', 'l', 'i', 'e', 'n', 't', 'I', 'd', 0xc0,
 		0xa4, 't', 'y', 'p', 'e', 0xa4, 'U', 's', 'e', 'r',
 		0xa9, 'e', 'x', 'p', 'i', 'r', 'e', 's', 'A', 't', 0xc0,
+		0xa7, 'k', 'e', 'y', 'H', 'a', 's', 'h', 0xd9, 0x80,
 	}
+	want = append(want, nodeHash("k-cold")...)
 	got, ok := f.cache.String(principalKey("k-cold"))
 	if !ok || !bytes.Equal(got, want) {
 		t.Fatalf("entry %x (held %v), want %x", got, ok, want)
