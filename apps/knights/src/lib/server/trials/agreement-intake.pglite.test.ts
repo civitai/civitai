@@ -267,7 +267,7 @@ const firstVoter = async (itemId: number) =>
   ).rows[0].playerId;
 
 describe('levels taken in', () => {
-  it('takes PG, PG-13 and R verdicts, never X or XXX', async () => {
+  it('takes verdicts at every level, PG to XXX', async () => {
     for (const [imageId, level] of [
       [1, 1],
       [2, 2],
@@ -278,7 +278,13 @@ describe('levels taken in', () => {
       await verdict(imageId, { level });
     }
     await takeAgreementIntake(db, { now: NOW });
-    expect((await references()).map((r) => r.imageId)).toEqual([1, 2, 3]);
+    expect((await references()).map((r) => [r.imageId, r.answer])).toEqual([
+      [1, '1'],
+      [2, '2'],
+      [3, '4'],
+      [4, '8'],
+      [5, '16'],
+    ]);
   });
 });
 

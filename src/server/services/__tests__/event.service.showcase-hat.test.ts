@@ -1,5 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
@@ -221,6 +221,13 @@ describe('getMyShowcaseHat', () => {
 // Only a Tree Farm ornament (a Sticker flagged `ornament`, ornamentCosmeticSql) can be the showcase
 // pick (civitai/civitai#11529).
 describe('the ornament event', () => {
+  // Picks close at claim close (2027-01-08); pinned so these do not start failing then.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T00:00:00.000Z'));
+  });
+  afterEach(() => vi.useRealTimers());
+
   it('saves a held ornament and reads it back', async () => {
     const res = await setShowcaseHat({ event: ORNAMENT_EVENT, cosmeticId: 10, user });
     expect(res).toEqual({ pick: 10, showing: 10, off: false });
@@ -296,5 +303,44 @@ describe('the ornament event', () => {
     engine.assertReadable.mockRejectedValueOnce(new Error('closed'));
     await expect(getMyShowcaseHat({ event: ORNAMENT_EVENT, user })).rejects.toThrow();
     expect(engine.assertReadable).toHaveBeenCalledWith(ORNAMENT_EVENT, user);
+  });
+});
+
+// Hanging closes at the event end, but the boards show the pick until milestone claims close, so
+// for the ornament event alone a pick needs read access and a time before TREE_FARM_CLAIM_END.
+describe('showcase picks after the event ends', () => {
+  const CLAIM_END = new Date('2027-01-08T00:00:00.000Z');
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    engine.assertPlayable.mockImplementation(async () => {
+      throw new Error('This event is not running');
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    engine.assertPlayable.mockReset();
+  });
+
+  it('accepts an ornament pick 1 ms before claims close, on read access', async () => {
+    vi.setSystemTime(CLAIM_END.getTime() - 1);
+    const res = await setShowcaseHat({ event: ORNAMENT_EVENT, cosmeticId: 10, user });
+    expect(res).toEqual({ pick: 10, showing: 10, off: false });
+    expect(engine.assertReadable).toHaveBeenCalledWith(ORNAMENT_EVENT, user);
+  });
+
+  it('refuses an ornament pick once claims close, and writes nothing', async () => {
+    vi.setSystemTime(CLAIM_END);
+    await expect(setShowcaseHat({ event: ORNAMENT_EVENT, cosmeticId: 10, user })).rejects.toThrow(
+      'Showcase picks have closed'
+    );
+    expect(store.settings).toEqual({});
+  });
+
+  it('still refuses every other event once it is not playable', async () => {
+    vi.setSystemTime(CLAIM_END.getTime() - 1);
+    await expect(setShowcaseHat({ event, cosmeticId: 3, user })).rejects.toThrow(
+      'This event is not running'
+    );
+    expect(settings.patchUserSettings).not.toHaveBeenCalled();
   });
 });

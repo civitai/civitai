@@ -1,5 +1,7 @@
 import type { NsfwLevel, WorkflowCost } from '@civitai/orchestration-client';
+import { normalizeSelection, surfaceOfParams } from '~/shared/form-graph/generation/base-model';
 import { isGlbFormat } from '~/shared/orchestrator/model3d-output';
+import { outputDimensionsFromParams } from '~/shared/orchestrator/output-dimensions';
 import type {
   NormalizedWorkflow,
   NormalizedWorkflowMetadata,
@@ -37,6 +39,14 @@ export const defaultWorkflowCost: WorkflowCost = {
   fixed: { additionalNetworks: 0, priority: 0, format: 0 },
   tips: { creators: 0, civitai: 0 },
 };
+
+/** Only a usable ratio: a size like "auto" or a negative one gives none (a square tile, as before). */
+function aspectOf(params: Record<string, unknown>, index: number): number | undefined {
+  const dims = outputDimensionsFromParams(params, { index });
+  if (!dims) return undefined;
+  const aspect = dims.width / dims.height;
+  return Number.isFinite(aspect) && aspect > 0 ? aspect : undefined;
+}
 
 // =============================================================================
 // WorkflowDataOptions
@@ -91,7 +101,7 @@ export const blockedReasonMessage = (blockedReason: string | undefined) =>
  * Video engines the orchestrator never rates (the provider moderates its own output), so a hold
  * on them never releases. Remove once it writes `nsfwLevel: 'na'` on unscanned outputs.
  */
-const NEVER_RATED_VIDEO_ECOSYSTEMS = new Set(['GeminiOmni', 'Grok', 'Kling', 'Veo3', 'Vidu']);
+const NEVER_RATED_VIDEO_SURFACES = new Set(['GeminiOmni', 'Grok', 'Kling', 'Veo3', 'Vidu']);
 
 type StepParamsSource = {
   $type?: string;
@@ -143,15 +153,16 @@ export function resolveStepParams(
 
 /**
  * Whether a step is one of those engines generating video. An upscale or interpolation step
- * carries its source's ecosystem in its params, but the orchestrator scans what it produces.
+ * carries its source's base model in its params, but the orchestrator scans what it produces.
  */
 export function isNeverRatedVideoStep(
   step: StepParamsSource,
   wfParams: NormalizedWorkflowMetadata['params'] | null | undefined
 ) {
   if (step.$type !== 'videoGen') return false;
-  const ecosystem = resolveStepParams(step.metadata, wfParams).ecosystem;
-  return typeof ecosystem === 'string' && NEVER_RATED_VIDEO_ECOSYSTEMS.has(ecosystem);
+  // Params record a base model, or an older release's ecosystem key.
+  const surface = surfaceOfParams(resolveStepParams(step.metadata, wfParams));
+  return !!surface && NEVER_RATED_VIDEO_SURFACES.has(surface);
 }
 
 /**
@@ -265,6 +276,13 @@ export class WorkflowData {
   get expectedOutputCount(): number {
     return this.outputCount || ((this.params.quantity as number | undefined) ?? 1);
   }
+  /**
+   * The aspect ratio (width / height) the request's params give output `index`, by the rule that
+   * sizes listed outputs (`outputDimensionsFromParams`); undefined when they give none.
+   */
+  expectedOutputAspectAt(index: number): number | undefined {
+    return aspectOf(this.params as Record<string, unknown>, index);
+  }
   get completedCount() {
     return this.#shownSteps.reduce((n, s) => n + s.completedCount, 0);
   }
@@ -338,6 +356,13 @@ export class StepData {
 
   get params(): Partial<NormalizedWorkflowMetadata['params']> {
     return resolveStepParams(this.metadata, this.#workflow.metadata?.params);
+  }
+  /**
+   * Step params over the workflow's, per field, as the server builds paramsForDimensions: a step
+   * without a size takes the workflow's.
+   */
+  expectedOutputAspectAt(index: number): number | undefined {
+    return aspectOf({ ...this.#workflow.params, ...this.params } as Record<string, unknown>, index);
   }
   get resources(): NormalizedWorkflowMetadata['resources'] {
     if (this.metadata.resources?.length) return this.metadata.resources;
@@ -682,9 +707,9 @@ export abstract class BlobData {
     return this.step.remixOfId;
   }
 
-  /** Ecosystem key from params (ecosystem or baseModel). */
-  get ecosystemKey(): string | undefined {
-    return (this.params as any)?.ecosystem ?? this.params?.baseModel;
+  /** The base model the params record, read from an older ecosystem key too. */
+  get baseModel(): string | undefined {
+    return normalizeSelection({ ...this.params }).baseModel as string | undefined;
   }
 }
 

@@ -8,7 +8,7 @@ import { logToAxiom } from '../axiom';
 import { casesDb, type CasesDb } from './cases.db';
 import { claimedWorkUrls } from './claimed-work';
 import { targetEntityType } from './cases-tables';
-import { isCopyClaimProcess } from './process-keys';
+import { isCopyClaimProcess, isRemovalClaimProcess } from './process-keys';
 
 export const VERDICTS = ['near_copy', 'style_only', 'unsure'] as const;
 export type Verdict = (typeof VERDICTS)[number];
@@ -88,7 +88,7 @@ export async function recordVerdict(
       .executeTakeFirst();
     if (!c) throw new CaseVerdictRefusedError('No such case.', 404);
     if (!isCopyClaimProcess(c.process_key))
-      throw new CaseVerdictRefusedError('Only takedown cases take a copy verdict.', 409);
+      throw new CaseVerdictRefusedError('Only copyright cases take a copy verdict.', 409);
     if (c.decision)
       throw new CaseVerdictRefusedError(
         'This case is decided; reopen it to record a verdict.',
@@ -415,8 +415,9 @@ export type TargetVerdict = {
 };
 
 /**
- * Whether the case takes copy verdicts, and each target's latest one, as the case page shows them. The
- * note is the moderator's free text beside the case: it is returned only with `cases.pii`.
+ * Whether the case records removals, whether it also takes copy verdicts, and each target's latest
+ * verdict (none when it takes none). The note is the moderator's free text beside the case: it is
+ * returned only with `cases.pii`.
  */
 export async function loadTargetVerdicts(
   publicRef: string,
@@ -427,34 +428,37 @@ export async function loadTargetVerdicts(
     .select(['id', 'process_key', 'decision', sql<unknown>`details->'work'`.as('work')])
     .where('public_ref', '=', publicRef)
     .executeTakeFirst();
-  if (!c || !isCopyClaimProcess(c.process_key)) return { takedown: false as const };
-  const rows = await db
-    .selectFrom('case_event as e')
-    .select([
-      'e.id',
-      'e.case_target_id',
-      'e.at',
-      'e.actor_id',
-      sql<Verdict>`e.data->>'verdict'`.as('verdict'),
-      sql<string>`e.data->>'reason'`.as('reason'),
-      sql<string | null>`e.data->>'note'`.as('note'),
-      sql<string | null>`(
+  if (!c || !isRemovalClaimProcess(c.process_key)) return { removals: false as const };
+  const copyVerdicts = isCopyClaimProcess(c.process_key);
+  const rows = copyVerdicts
+    ? await db
+        .selectFrom('case_event as e')
+        .select([
+          'e.id',
+          'e.case_target_id',
+          'e.at',
+          'e.actor_id',
+          sql<Verdict>`e.data->>'verdict'`.as('verdict'),
+          sql<string>`e.data->>'reason'`.as('reason'),
+          sql<string | null>`e.data->>'note'`.as('note'),
+          sql<string | null>`(
         SELECT l.type FROM case_event l
         WHERE ${answersVerdict}
         ORDER BY l.id DESC LIMIT 1
       )`.as('labelType'),
-      sql<boolean>`EXISTS (
+          sql<boolean>`EXISTS (
         SELECT 1 FROM case_event m
         WHERE m.case_target_id = e.case_target_id AND m.type = 'legal_mail_failed'
           AND (m.data->>'verdictEventId')::bigint = e.id
       )`.as('legalMailFailed'),
-    ])
-    .where('e.case_id', '=', c.id)
-    .where('e.type', '=', 'verdict_set')
-    .distinctOn('e.case_target_id')
-    .orderBy('e.case_target_id')
-    .orderBy('e.id', 'desc')
-    .execute();
+        ])
+        .where('e.case_id', '=', c.id)
+        .where('e.type', '=', 'verdict_set')
+        .distinctOn('e.case_target_id')
+        .orderBy('e.case_target_id')
+        .orderBy('e.id', 'desc')
+        .execute()
+    : [];
   const verdicts: Record<number, TargetVerdict> = {};
   for (const r of rows) {
     if (r.case_target_id == null) continue;
@@ -476,9 +480,10 @@ export async function loadTargetVerdicts(
   }
   // Without pii, only the web links in the claimed work (Legal, 2026-12-11); with it, the page shows details whole.
   return {
-    takedown: true as const,
+    removals: true as const,
+    copyVerdicts,
     decided: c.decision != null,
     verdicts,
-    claimedWork: pii ? null : { links: claimedWorkUrls(c.work) },
+    claimedWork: pii || !copyVerdicts ? null : { links: claimedWorkUrls(c.work) },
   };
 }

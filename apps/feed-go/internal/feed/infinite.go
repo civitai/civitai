@@ -1384,6 +1384,8 @@ type InfiniteRequest struct {
 	// rather than feedViewer's owner id. Its IsModerator is always false (withModeratorRightsFor withholds a
 	// moderator's rights on such a key), and CanSeeSongs is canSeeSongs for that user. nil for every other request.
 	KeyUser *Viewer
+	// SignedOutCanSeeSongs is canSeeSongs(undefined); set only when the request has no user at all.
+	SignedOutCanSeeSongs bool
 	// Cap is the domain cap (browsing.DomainCap); 0 = uncapped.
 	Cap int
 	// BoardColor is getRequestBoardDomainColor of the request's host (browsing.HostColors.BoardColorOf):
@@ -1438,6 +1440,8 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		user = *req.Viewer
 	case req.KeyUser != nil:
 		user = Viewer{ID: req.KeyUser.ID, CanSeeSongs: req.KeyUser.CanSeeSongs}
+	default:
+		user.CanSeeSongs = req.SignedOutCanSeeSongs
 	}
 	in = in.withPublishedOnlyScoped(user.ID)
 	if req.Viewer != nil && in.ownMediaTab(req.Viewer.ID) {
@@ -1998,6 +2002,9 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 			return nil, err
 		}
 	}
+	if images, err = withoutGalleryHidden(ctx, d, in, images); err != nil {
+		return nil, err
+	}
 	items := make([]any, len(images))
 	for i, img := range images {
 		items[i] = img.Wire
@@ -2005,6 +2012,24 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 	return &InfiniteAnswer{Value: superjson.Object{
 		{Key: "nextCursor", Val: next}, {Key: "items", Val: items}, {Key: "source", Val: "db"},
 	}, Trivial: len(images) == 0}, nil
+}
+
+// withoutGalleryHidden is getInfiniteImagesHandler's galleryHiddenImageIds: a model gallery's fetch
+// of the rest of one of its posts (postId beside the model and version, the viewer's own Hide list not
+// asked) leaves out the images the gallery hides on the version, as posts.go Serve does for the gallery.
+func withoutGalleryHidden(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, images []Image) ([]Image, error) {
+	if in.PostID == 0 || in.ModelID == 0 || in.ModelVersionID == 0 || in.Hidden {
+		return images, nil
+	}
+	settings, err := d.gallerySettings(ctx, in.ModelID)
+	if err != nil {
+		return nil, err
+	}
+	hidden := intSet(settings.HiddenFor(in.ModelVersionID))
+	if len(hidden) == 0 {
+		return images, nil
+	}
+	return slices.DeleteFunc(images, func(img Image) bool { return hidden[img.ID] }), nil
 }
 
 // HiddenImagesSource reads a viewer's Hide engagements (implemented by *hydrate.Sources).

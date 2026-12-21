@@ -6,7 +6,8 @@ import clsx from 'clsx';
 
 import React, { useMemo } from 'react';
 
-import { Box, Text } from '@mantine/core';
+import { Box, Skeleton, Stack, Text } from '@mantine/core';
+import { constants } from '~/server/common/constants';
 import { Menu } from '~/components/MantineOverlays';
 import { IconBan, IconDotsVertical, IconFlag } from '@tabler/icons-react';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -27,6 +28,7 @@ import { AppLayout } from '~/components/AppLayout/AppLayout';
 import { SubnavProfileNavigation } from '~/components/Profile/ProfileNavigation';
 import { ProfileHeader } from '~/components/Profile/ProfileHeader';
 import { ProfilePageCustomization } from '~/components/Profile/ProfilePageCustomization';
+import { ProfileInitialMobileProvider } from '~/components/Profile/useProfileRedesignLayout';
 import { usePathname } from 'next/navigation';
 import { profileSchemaImageUrl } from '~/components/Meta/safe-schema-image';
 import { ogImageUrl } from '~/components/Meta/og-image-url';
@@ -42,10 +44,13 @@ import {
 export function ProfileLayout2({
   children,
   deferredSsr,
+  initialMobile,
 }: {
   children: React.ReactNode;
   /** The `ssrSignedInSkipPrefetchUser` `skip` arm, from `/user/[username]`'s page props. */
   deferredSsr?: boolean;
+  /** Device guess from `profileLayoutSeedProps`; undefined means the wider layout. */
+  initialMobile?: boolean;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -66,8 +71,9 @@ export function ProfileLayout2({
   const isBlocked = blockedUsers.some((x) => x.id === user?.id);
   // `ssrSignedInSkipPrefetchUser`: getServerSideProps prefetched what the `<head>`, the NotFound,
   // the blocked-by-them panel and the header cover read, but not the creator card, so the server
-  // renders those with a loader in place of the sidebar and sections. The header's phone layout is
-  // the only one that reads the creator card; the server takes the wider layout.
+  // renders a skeleton in the sidebar's column and a loader in place of the sections. The header's
+  // phone layout is the only one that reads the creator card; the server takes the wider layout
+  // unless `initialMobile` seeds the phone one, whose creator card then loads on the client.
   const deferredShell = useSsrDeferredShell(deferredSsr);
 
   const stats = user?.stats;
@@ -166,7 +172,7 @@ export function ProfileLayout2({
       : undefined;
 
   return (
-    <>
+    <ProfileInitialMobileProvider value={initialMobile}>
       {user && user.username && stats && !blockedByThem ? (
         <Meta
           title={profileMeta?.title ?? `${user.username} | Civitai`}
@@ -192,7 +198,9 @@ export function ProfileLayout2({
         loading={isInitialLoading}
         notFound={!user || !user.username}
         left={
-          blockedByThem || deferredShell ? null : (
+          // The shell keeps the sidebar's column (skeleton inside) so the main area's position and
+          // width match the full page.
+          blockedByThem ? null : (
             <div
               data-profile-sidebar
               className={clsx(
@@ -200,7 +208,7 @@ export function ProfileLayout2({
                 sidebarSurface.desktop
               )}
             >
-              <ProfileSidebar username={username} />
+              {deferredShell ? <ProfileSidebarSkeleton /> : <ProfileSidebar username={username} />}
             </div>
           )
         }
@@ -225,7 +233,21 @@ export function ProfileLayout2({
           )}
         </div>
       </AppLayout>
-    </>
+    </ProfileInitialMobileProvider>
+  );
+}
+
+/** The sidebar's placeholder in the deferred shell. Reads no query, so it needs no prefetch. */
+function ProfileSidebarSkeleton() {
+  return (
+    <Stack gap="md" p="md" pt={constants.profile.sidebarAvatarTop} aria-busy="true">
+      <Skeleton circle height={88} />
+      <Skeleton height={20} width="60%" />
+      <Skeleton height={14} width="40%" />
+      <Skeleton height={36} radius="xl" />
+      <Skeleton height={14} />
+      <Skeleton height={14} width="80%" />
+    </Stack>
   );
 }
 
@@ -324,9 +346,13 @@ function BlockedByThemPanel({ user }: { user: Partial<UserWithCosmetics> & { id:
   );
 }
 
-// `page` is the page with its props; only `/user/[username]` ever sets `deferredSsr`.
-export const UserProfileLayout = (page: React.ReactElement) => (
-  <ProfileLayout2 deferredSsr={(page.props as { deferredSsr?: boolean }).deferredSsr}>
-    {page}
-  </ProfileLayout2>
-);
+// `page` is the page with its props; only `/user/[username]` ever sets `deferredSsr`, and only
+// `profileLayoutSeedProps` sets `initialMobile`.
+export const UserProfileLayout = (page: React.ReactElement) => {
+  const props = page.props as { deferredSsr?: boolean; initialMobile?: boolean };
+  return (
+    <ProfileLayout2 deferredSsr={props.deferredSsr} initialMobile={props.initialMobile}>
+      {page}
+    </ProfileLayout2>
+  );
+};

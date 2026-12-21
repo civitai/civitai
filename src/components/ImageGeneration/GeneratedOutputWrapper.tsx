@@ -174,9 +174,13 @@ export function GeneratedOutputWrapper({
     <TwCard
       ref={ref}
       className={clsx(
-        'max-w-full border',
-        isLightbox ? 'w-fit max-h-[calc(100vh-32px)]' : 'w-full self-start',
-        isLightbox && image.mediaType === 'audio' && 'w-full max-w-[512px]',
+        'border',
+        !isLightbox
+          ? 'w-full max-w-full self-start'
+          : image.mediaType === 'audio'
+          ? // a square that fits under the inner frame's max height
+            'w-[min(512px,100%,calc(100vh-76px))]'
+          : 'max-h-[calc(100vh-32px)] w-fit max-w-full',
         selected && 'ring-2 ring-blue-5/60'
       )}
     >

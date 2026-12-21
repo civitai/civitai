@@ -13,6 +13,7 @@ import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { profileLayoutSeedProps } from '~/server/utils/profile-layout-ssr';
 import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { formatDate } from '~/utils/date-helpers';
 import { getDomainLinkHost, sortDomainLinks } from '~/utils/domain-link';
@@ -35,6 +36,7 @@ export const getServerSideProps = createServerSideProps({
     ]);
     // The About text is keyed by id, which only the profile read knows.
     if (profile?.id) await ssg?.userProfile.about.prefetch({ userId: profile.id });
+    return { props: profileLayoutSeedProps({ req: ctx.req, features }) };
   },
 });
 

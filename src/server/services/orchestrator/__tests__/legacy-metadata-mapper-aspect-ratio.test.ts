@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { REMIX_RESET } from '~/components/form-graph/generation/remix-reset';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { mapDataToGraphInput } from '../legacy-metadata-mapper';
@@ -24,9 +25,10 @@ const EXT: GenerationCtx = {
 };
 
 /** Lands mapped params in a form the way a remix does, and reads the aspect ratio back. */
-function remixedAspectRatio(params: Record<string, unknown>) {
+function remixedAspectRatio(raw: Record<string, unknown>) {
+  const params = normalizeSelection(raw);
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ ecosystem: params.ecosystem, workflow: params.workflow });
+  store.set({ baseModel: params.baseModel, workflow: params.workflow });
   store.reset(REMIX_RESET);
   store.set(params);
   return (store.getSnapshot().state as { aspectRatio?: unknown }).aspectRatio;

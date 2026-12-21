@@ -4,10 +4,7 @@
  * bpm, key; custom mode with an Auto key: the key), and the aceStepAudio step that $refs them.
  */
 
-import type {
-  AceStepAudioInputWritable,
-  ImageGenStepTemplateWritable,
-} from '@civitai/orchestration-client';
+import type { AceStepAudioInputWritable } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import {
   ACE_AUDIO_MAX_BPM,
@@ -16,31 +13,15 @@ import {
 import { defineHandler } from '../handlers/handler-factory';
 import { ACE_KEY_AUTO, ACE_KEYS } from '~/shared/form-graph/generation/audio/ace-keys';
 import { conceptRef, createKeyDraftStep, createMusicConceptStep } from '../music-concept';
+import { songCoverMetadata, songCoverSteps } from '../music-cover';
 import type { StepInput } from '../handlers';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-export const createAceAudioInput = defineHandler<EcosystemData<'Ace'>, StepInput[]>((data, ctx) => {
+export const createAceAudioInput = defineHandler<SurfaceData<'Ace'>, StepInput[]>((data, ctx) => {
   const diffusionModel = data.model ? ctx.airs.getOrThrow(data.model.id) : undefined;
 
-  const steps: StepInput[] = [];
-
-  let coverRef: string | undefined;
-  if (data.generateCover) {
-    coverRef = `$${steps.length}`;
-    const coverStep: ImageGenStepTemplateWritable & { metadata: { suppressOutput: true } } = {
-      $type: 'imageGen',
-      input: {
-        engine: 'flux2',
-        model: 'klein',
-        operation: 'createImage',
-        modelVersion: '4b',
-        steps: 8,
-        prompt: `Generate an album cover for a song with the following description (dont include text): ${data.prompt}`,
-      },
-      metadata: { suppressOutput: true },
-    };
-    steps.push(coverStep);
-  }
+  const steps = songCoverSteps(data);
+  const coverRef = steps.length ? `$${ctx.baseStepIndex}` : undefined;
 
   const draft = ctx.baseStepIndex + steps.length;
   if (data.musicMode === 'simple') {
@@ -60,7 +41,7 @@ export const createAceAudioInput = defineHandler<EcosystemData<'Ace'>, StepInput
   // image (the generated one from the imageGen step, an uploaded one from this step's metadata).
   // Anyone else can't post a song, so they get the MP4, which posts as a video.
   const muxCover = !ctx.canUseMusic;
-  const uploadedCover = !coverRef && data.images?.length ? data.images[0] : undefined;
+  const uploadedCover = !coverRef ? data.images?.[0] : undefined;
   const cover = !muxCover
     ? undefined
     : coverRef
@@ -96,16 +77,7 @@ export const createAceAudioInput = defineHandler<EcosystemData<'Ace'>, StepInput
   steps.push({
     $type: 'aceStepAudio',
     input: aceInput as AceStepAudioInputWritable,
-    ...(uploadedCover &&
-      !muxCover && {
-        metadata: {
-          coverImage: {
-            url: uploadedCover.url,
-            width: uploadedCover.width,
-            height: uploadedCover.height,
-          },
-        },
-      }),
+    ...(!muxCover && songCoverMetadata(data)),
   });
   return steps;
 });

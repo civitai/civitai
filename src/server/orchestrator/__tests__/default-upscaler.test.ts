@@ -34,7 +34,7 @@ async function hiresUpscalerInput(
 ) {
   const steps = await createStableDiffusionInput(
     {
-      ecosystem: 'SDXL',
+      surface: 'SDXL',
       workflow: 'img2img:hires-fix',
       model: { id: 1 },
       upscaler: { id: upscalerId },
@@ -141,7 +141,7 @@ function parseUpscaler(
   const result = generationHub.parse(
     {
       workflow,
-      ecosystem: 'SDXL',
+      surface: 'SDXL',
       model: { id: 1 },
       prompt: 'a cat',
       images,

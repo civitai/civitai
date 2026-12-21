@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { createFormGraphStepInput } from '../form-graph';
 import type { GenerationHandlerCtx } from '../orchestration-new.service';
@@ -21,15 +22,16 @@ const ctx = {
 } as unknown as GenerationHandlerCtx;
 const base = { workflow: 'txt2music', ecosystem: 'Sonilo', prompt: 'warm lo-fi hip hop' };
 
-const parse = (input: Record<string, unknown>) => generationHub.parse(input, ext);
+const parse = (input: Record<string, unknown>) =>
+  generationHub.parse(normalizeSelection(input), ext);
 const dispatch = createFormGraphStepInput;
 
 describe('Sonilo', () => {
   async function submit(overrides: Record<string, unknown> = {}) {
     const parsed = parse({ ...base, ...overrides });
     if (!parsed.success) throw new Error(JSON.stringify(parsed.errors));
-    if (!('ecosystem' in parsed.data)) throw new Error('Missing ecosystem');
-    expect(parsed.data.ecosystem).toBe('Sonilo');
+    if (!('surface' in parsed.data)) throw new Error('Missing surface');
+    expect(parsed.data.surface).toBe('Sonilo');
     return dispatch(parsed.data, ctx);
   }
 

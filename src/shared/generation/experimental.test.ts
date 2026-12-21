@@ -13,17 +13,13 @@ const rule = (overrides: Partial<GateRule>): GateRule =>
 
 const targetsFor = (...rules: GateRule[]) => experimentalTargets(rules);
 
-// 'SD3' carries base-model `experimental` flags; 'Flux' does not.
-const STATIC_EXPERIMENTAL_ECOSYSTEM = 'SD3';
-const PLAIN_ECOSYSTEM = 'Flux';
+const PLAIN_SURFACE = 'Flux1';
 
 describe('resolveExperimental', () => {
   it('returns undefined for a target no rule mentions', () => {
     const targets = targetsFor(rule({ ecosystems: ['Wan'] }));
 
-    expect(
-      resolveExperimental(targets, { kind: 'ecosystem', key: PLAIN_ECOSYSTEM })
-    ).toBeUndefined();
+    expect(resolveExperimental(targets, { kind: 'surface', key: PLAIN_SURFACE })).toBeUndefined();
     expect(resolveExperimental(targets, { kind: 'workflow', key: 'txt2vid' })).toBeUndefined();
     expect(resolveExperimental(targets, { kind: 'modelVersion', key: 123 })).toBeUndefined();
   });
@@ -45,35 +41,25 @@ describe('resolveExperimental', () => {
     ).toBeDefined();
   });
 
-  it('matches an ecosystem on the base-model flag with no rule at all', () => {
-    const match = resolveExperimental(targetsFor(), {
-      kind: 'ecosystem',
-      key: STATIC_EXPERIMENTAL_ECOSYSTEM,
-    });
-
-    expect(match).toBeDefined();
-    expect(match?.message).toBeUndefined();
-  });
-
   it('ignores rules that are not experimental', () => {
     const targets = targetsFor(
       rule({ presentation: 'disabled', modelVersionIds: [999] }),
-      rule({ presentation: 'hidden', ecosystems: [PLAIN_ECOSYSTEM] })
+      rule({ presentation: 'hidden', ecosystems: [PLAIN_SURFACE] })
     );
 
     expect(resolveExperimental(targets, { kind: 'modelVersion', key: 999 })).toBeUndefined();
-    expect(
-      resolveExperimental(targets, { kind: 'ecosystem', key: PLAIN_ECOSYSTEM })
-    ).toBeUndefined();
+    expect(resolveExperimental(targets, { kind: 'surface', key: PLAIN_SURFACE })).toBeUndefined();
   });
 
-  it('keys an ecosystem and a version sharing a key apart', () => {
-    const targets = targetsFor(rule({ ecosystems: ['42'], modelVersionIds: [42] }));
+  it('keys a base model and a version sharing a key apart', () => {
+    const targets = targetsFor(rule({ baseModels: ['42'], modelVersionIds: [42] }));
 
-    const eco = resolveExperimental(targets, { kind: 'ecosystem', key: '42' });
+    const baseModel = resolveExperimental(targets, { kind: 'baseModel', key: '42' });
     const version = resolveExperimental(targets, { kind: 'modelVersion', key: 42 });
 
-    expect(eco?.key).not.toBe(version?.key);
+    expect(baseModel).toBeDefined();
+    expect(version).toBeDefined();
+    expect(baseModel?.key).not.toBe(version?.key);
   });
 });
 
@@ -85,7 +71,7 @@ describe('resolveExperimentalMatches', () => {
     );
 
     const matches = resolveExperimentalMatches(targets, [
-      { kind: 'ecosystem', key: 'MiniMaxH3' },
+      { kind: 'surface', key: 'MiniMaxH3' },
       undefined,
       { kind: 'workflow', key: 'txt2vid' },
       { kind: 'modelVersion', key: 3216500 },

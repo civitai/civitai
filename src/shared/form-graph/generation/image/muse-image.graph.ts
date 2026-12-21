@@ -70,7 +70,7 @@ const MUSE_IMAGE2_EDIT_IMAGES = imagesDef({ min: 1, max: 10 });
 export const museImage = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       modelLocked: true,

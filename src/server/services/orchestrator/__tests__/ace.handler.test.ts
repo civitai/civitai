@@ -140,3 +140,19 @@ it.each([
   )) as unknown as { $type: string; input: Record<string, unknown> }[];
   expect(all.at(-1)!.input.lyrics).toEqual({ $ref: draft, path: 'output.parsed.lyrics' });
 });
+
+it('muxes the cover step at its place in the workflow, not the first step', async () => {
+  const all = (await createAceAudioInput(
+    {
+      ecosystem: 'Ace',
+      musicMode: 'simple',
+      prompt: 'rain',
+      duration: 30,
+      generateCover: true,
+    } as never,
+    { ...ctx, baseStepIndex: 3, canUseMusic: false }
+  )) as unknown as { $type: string; input: Record<string, unknown> }[];
+  expect(all.at(-1)!.input.cover).toEqual({
+    imageUrl: { $ref: '$3', path: 'output.images[0].url' },
+  });
+});

@@ -19,14 +19,18 @@
   import { dateTime as when, LINK_CLASS } from '$lib/format';
   import { TAKEDOWN_RULING_CHOICES } from '$lib/ruling-choices';
   import type { ActionData, PageData } from './$types';
+  import TargetRemoval from './TargetRemoval.svelte';
+  import ValidityRuling from './ValidityRuling.svelte';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
-  const view = $derived(data.verdictView);
-  let busy = $state<number | null>(null);
+  const view = $derived(data.takedownView);
+  const showCopy = $derived(!!view?.copyVerdicts);
+  const columns = $derived(4 + (view ? 1 : 0) + (showCopy ? 1 : 0));
+  let busy = $state<number | 'case' | null>(null);
   const submitFor =
-    (targetId: number): SubmitFunction =>
+    (key: number | 'case'): SubmitFunction =>
     () => {
-      busy = targetId;
+      busy = key;
       return async ({ update }) => {
         await update();
         busy = null;
@@ -38,8 +42,15 @@
     unsure: 'Unsure. For Legal.',
   } as const;
   // A failure naming a target shows in its row; one that can't (an unreadable form) shows above the table.
-  const rowError = (targetId: number) =>
-    form && 'error' in form && 'targetId' in form && form.targetId === targetId
+  const VERDICT_SCOPES = ['verdict', 'retryLabel'];
+  const REMOVAL_SCOPES = ['recordRemoval', 'clearRemoval'];
+  const VALIDITY_SCOPES = ['recordValidity', 'clearValidity'];
+  const rowError = (targetId: number, scopes: string[]) =>
+    form &&
+    'error' in form &&
+    'targetId' in form &&
+    form.targetId === targetId &&
+    scopes.includes(String(form.scope))
       ? String(form.error)
       : null;
   const reasonLabel = (verdict: keyof typeof VERDICT_TEXT, reason: string) =>
@@ -49,6 +60,7 @@
   // An imported target's url is unchecked text: only http(s) becomes a link.
   const linkable = (url: string) => /^https?:\/\//i.test(url);
   const show = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
+  const isoUtc = (t: string | null) => (t ? new Date(t).toISOString() : null);
 </script>
 
 <svelte:head><title>Case {data.ref}</title></svelte:head>
@@ -69,7 +81,24 @@
       </div>
       <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-dark-0">
         <dt class="text-dark-2">Received</dt><dd>{when(c.receivedAt)}</dd>
-        <dt class="text-dark-2">Valid</dt><dd>{when(c.validAt)}</dd>
+        <dt class="text-dark-2">Valid</dt>
+        <dd>
+          {when(c.validAt)}
+          {#if c.validAt}<code class="ml-1 text-xs text-dark-2">{isoUtc(c.validAt)}</code>{/if}
+        </dd>
+        {#if view}
+          <dd class="col-start-2">
+            {#if form && 'error' in form && VALIDITY_SCOPES.includes(String(form.scope))}
+              <ErrorAlert message={String(form.error)} />
+            {/if}
+            <ValidityRuling
+              validAt={c.validAt}
+              enhancer={submitFor('case')}
+              busy={busy === 'case'}
+              disabled={busy !== null}
+            />
+          </dd>
+        {/if}
         <dt class="text-dark-2">Due</dt><dd>{when(c.dueAt)}</dd>
         {#if c.restoreWindow}
           <dt class="text-dark-2">Restore window</dt>
@@ -142,7 +171,7 @@
       </section>
     {/if}
 
-    {#if form && 'error' in form && !('targetId' in form) && (form.scope === 'verdict' || form.scope === 'retryLabel')}
+    {#if form && 'error' in form && !('targetId' in form) && [...VERDICT_SCOPES, ...REMOVAL_SCOPES].includes(String(form.scope))}
       <ErrorAlert message={String(form.error)} />
     {/if}
 
@@ -155,7 +184,8 @@
             <TableHead>State</TableHead>
             <TableHead>Acted</TableHead>
             <TableHead>Kept until</TableHead>
-            {#if view}<TableHead>Copy verdict</TableHead>{/if}
+            {#if showCopy}<TableHead>Copy verdict</TableHead>{/if}
+            {#if view}<TableHead>Removal</TableHead>{/if}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -182,9 +212,12 @@
                 {/if}
               </TableCell>
               <TableCell>{t.state}</TableCell>
-              <TableCell>{when(t.actedAt)}</TableCell>
+              <TableCell>
+                {when(t.actedAt)}
+                {#if t.actedAt}<code class="block text-xs text-dark-2">{isoUtc(t.actedAt)}</code>{/if}
+              </TableCell>
               <TableCell>{when(t.keptUntil)}</TableCell>
-              {#if view}
+              {#if showCopy}
                 <TableCell class="min-w-72 space-y-2 text-xs">
                   {#if tv?.verdict}
                     {@const v = tv.verdict}
@@ -215,8 +248,8 @@
                       </form>
                     {/if}
                   {/if}
-                  {#if rowError(t.id)}
-                    <ErrorAlert message={rowError(t.id) ?? ''} />
+                  {#if rowError(t.id, VERDICT_SCOPES)}
+                    <ErrorAlert message={rowError(t.id, VERDICT_SCOPES) ?? ''} />
                   {/if}
                   {#if tv?.open}
                     <!-- Remounted when a verdict lands, so the form starts empty for the next one. -->
@@ -240,10 +273,26 @@
                   {/if}
                 </TableCell>
               {/if}
+              {#if view}
+                <TableCell class="min-w-64 space-y-2 text-xs">
+                  {#if rowError(t.id, REMOVAL_SCOPES)}
+                    <ErrorAlert message={rowError(t.id, REMOVAL_SCOPES) ?? ''} />
+                  {/if}
+                  <TargetRemoval
+                    target={t}
+                    live={data.removalLive ? data.removalLive[t.id] : null}
+                    validAt={c.validAt}
+                    copyVerdicts={showCopy}
+                    enhancer={submitFor(t.id)}
+                    busy={busy === t.id}
+                    disabled={busy !== null}
+                  />
+                </TableCell>
+              {/if}
             </TableRow>
           {:else}
             <TableRow
-              ><TableCell colspan={view ? 5 : 4} class="text-dark-2">No targets.</TableCell></TableRow
+              ><TableCell colspan={columns} class="text-dark-2">No targets.</TableCell></TableRow
             >
           {/each}
         </TableBody>
@@ -292,6 +341,18 @@
           <li>
             <span class="text-dark-2">{when(e.at)}</span>
             {e.type}{e.actorId ? ` by ${e.actorId}` : ''}
+            {#if 'enteredAt' in e && e.enteredAt}
+              <span class="text-dark-2">
+                for <code>{e.enteredAt}</code>{e.backdated ? ' (backdated)' : ''}
+              </span>
+            {/if}
+            {#if 'clearedAt' in e && e.clearedAt}
+              <span class="text-dark-2"
+                >cleared <code>{e.clearedAt}</code>{'clearedEntryBy' in e && e.clearedEntryBy
+                  ? `, entered by ${e.clearedEntryBy}`
+                  : ''}</span
+              >
+            {/if}
             {#if 'data' in e && show(e.data) !== '{}'}
               <span class="break-all text-dark-2">{show(e.data)}</span>
             {/if}
