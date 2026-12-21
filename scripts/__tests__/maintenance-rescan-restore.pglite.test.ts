@@ -52,7 +52,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await h.pg.exec(`
     DELETE FROM "ModelFileHash"; DELETE FROM "ModelFile";
-    INSERT INTO "ModelFile" VALUES (1, 'u1', 10, 'Error', 'bad', 'Success', null,
+    INSERT INTO "ModelFile" VALUES (1, 'u1', 10, 'Error', 'bad', 'Danger', null,
       '2026-12-21 05:00:00', '2026-12-21 04:00:00', '{"c": 3}', '{"raw": true}');
     INSERT INTO "ModelFileHash" ("fileId", type, hash) VALUES (1, 'SHA256', 'cc'), (1, 'CRC32', 'dd');
   `);
@@ -74,6 +74,7 @@ it('puts the saved verdicts, scan fields and hashes back, and hands over the row
   expect(after).toMatchObject({
     virusScanResult: 'Success',
     virusScanMessage: null,
+    pickleScanResult: 'Success',
     pickleScanMessage: 'ok',
     scannedAt: '2026-01-02T03:04:05.678Z',
     // A request stamp, not a result: left as the rescan set it.
