@@ -6,6 +6,7 @@ import {
   IconDotsVertical,
   IconDownload,
   IconInfoCircle,
+  IconTrophy,
 } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
@@ -18,7 +19,7 @@ import {
   useIsSelected,
   useIsSelecting,
 } from '~/components/ImageGeneration/utils/generationImage.select';
-import { useIsOutputPosted } from '~/components/ImageGeneration/GeneratedRequestsProvider';
+import { useOutputPostState } from '~/components/ImageGeneration/GeneratedRequestsProvider';
 import { useUpdateImageStepMetadata } from '~/components/ImageGeneration/utils/generationRequestHooks';
 import { useInViewDynamic } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -81,7 +82,7 @@ export function GeneratedOutputWrapper({
   // current `metadata.output` data. Direct reads off `step.metadata.output` would
   // miss legacy workflows whose per-output state still lives under `images`.
   const outputMeta = image.outputMeta;
-  const posted = useIsOutputPosted(image.id);
+  const postState = useOutputPostState(image.id);
   const [state, setState] = useGeneratedItemStore({
     id: `${request.id}_${step.name}_${image.id}`,
     favorite: outputMeta?.favorite === true,
@@ -202,30 +203,37 @@ export function GeneratedOutputWrapper({
             })}
             {isLightbox && !loaded && <Loader className="absolute inset-0 m-auto" size="lg" />}
 
-            {!isLightbox && !image.blockedReason && (
-              <label className="absolute left-3 top-3" data-tour="gen:select">
-                <Checkbox
-                  className={classes.checkbox}
-                  checked={selected}
-                  onChange={(e) =>
-                    handleToggleSelect(
-                      e.target.checked,
-                      (e.nativeEvent as MouseEvent).shiftKey ?? false
-                    )
-                  }
-                />
-              </label>
-            )}
-            {posted && !image.blockedReason && (
-              <Badge
-                className="pointer-events-none absolute bottom-3 left-3"
-                color="green"
-                variant="filled"
-                size="sm"
-                leftSection={<IconCheck size={12} />}
-              >
-                Posted
-              </Badge>
+            {!image.blockedReason && (
+              // Top-left, beside the checkbox: a song's play button and a video's controls hold the bottom.
+              <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2">
+                {!isLightbox && (
+                  <label className="pointer-events-auto" data-tour="gen:select">
+                    <Checkbox
+                      className={classes.checkbox}
+                      checked={selected}
+                      onChange={(e) =>
+                        handleToggleSelect(
+                          e.target.checked,
+                          (e.nativeEvent as MouseEvent).shiftKey ?? false
+                        )
+                      }
+                    />
+                  </label>
+                )}
+                {postState && (
+                  <Badge
+                    color={postState === 'entered' ? 'yellow' : 'green'}
+                    variant="filled"
+                    size="sm"
+                    autoContrast
+                    leftSection={
+                      postState === 'entered' ? <IconTrophy size={12} /> : <IconCheck size={12} />
+                    }
+                  >
+                    {postState === 'entered' ? 'Entered' : 'Posted'}
+                  </Badge>
+                )}
+              </div>
             )}
             {!image.blockedReason && (
               <Menu zIndex={400} withinPortal {...menuSheet.menuProps}>

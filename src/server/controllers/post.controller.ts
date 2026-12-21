@@ -22,6 +22,7 @@ import type { VideoMetadata } from '~/server/schema/media.schema';
 import type {
   AddResourceToPostImageInput,
   CreatePostWithImagesInput,
+  GeneratedOutputRef,
   PostCreateInput,
   RemoveResourceFromPostImageInput,
   GetPostResourceCoversInput,
@@ -217,6 +218,7 @@ export const createPostHandler = async ({
  */
 type PostWithImagesImage = CreatePostWithImagesInput['images'][number] & {
   generationWorkflowId?: string;
+  generatedOutput?: GeneratedOutputRef;
   serverMintedUrl?: boolean;
   songSource?: 'radio-import';
 };
