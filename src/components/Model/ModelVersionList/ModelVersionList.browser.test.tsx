@@ -60,7 +60,7 @@ async function mountList(versions: Version[]) {
 }
 
 describe('ModelVersionList — loaded dot', () => {
-  // HQ model_page_shows_w3fq: a resident file on a version without on-site generation showed the dot.
+  // A resident file on a version without on-site generation used to show the dot.
   test('only a generatable version shows the "Recently loaded" dot', async () => {
     const [a, b] = F.MODEL.modelVersions;
     const dotOn = await mountList([
