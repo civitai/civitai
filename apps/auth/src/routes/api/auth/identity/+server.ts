@@ -8,6 +8,7 @@ import {
   invalidateSessionUser,
   produceSessionUser,
 } from '$lib/server/auth/session-producer';
+import { orUnavailable } from '$lib/server/auth/session-user-check';
 import { readHubSession } from '$lib/server/auth/session';
 import { acceptHubSession } from '$lib/server/auth/lineage';
 import { sessions } from '$lib/server/auth/registry';
@@ -36,7 +37,7 @@ export const GET: RequestHandler = async ({ request, url, cookies }) => {
     if (!isInternalRequest(request)) return json({ error: 'unauthorized' }, { status: 401 });
     const uid = Number(byId);
     if (!Number.isFinite(uid)) return json({ error: 'bad_request' }, { status: 400 });
-    const user = await getOrProduceSessionUser(uid);
+    const user = await orUnavailable(getOrProduceSessionUser(uid));
     return user ? json(user) : json({ error: 'not_found' }, { status: 404 });
   }
 
@@ -51,7 +52,7 @@ export const GET: RequestHandler = async ({ request, url, cookies }) => {
   if (bearer === undefined && !(await acceptHubSession(claims)))
     return json({ error: 'unauthorized' }, { status: 401 });
 
-  const user = await getOrProduceSessionUser(userId);
+  const user = await orUnavailable(getOrProduceSessionUser(userId));
   if (!user) return json({ error: 'not_found' }, { status: 404 });
   if (refusesMemorializedSession(user, claims))
     return json({ error: 'unauthorized' }, { status: 401 });
@@ -138,7 +139,7 @@ async function invalidateOrRefresh(internal: boolean, body: PostBody): Promise<R
 
   await invalidateSessionUser(userId); // bust
   if (body.refresh === true) {
-    const user = await produceSessionUser(userId); // eager re-produce
+    const user = await orUnavailable(produceSessionUser(userId)); // eager re-produce
     return json(user); // SessionUser, or null when there's no such user
   }
   return new Response(null, { status: 204 });

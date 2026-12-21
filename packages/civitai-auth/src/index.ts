@@ -32,6 +32,7 @@ export {
   isModerationAccountUser,
   parseModerationAccountId,
 } from './moderation-account';
+export { isSessionUserFor } from './session-user-check';
 export type {
   SpokeGuard,
   SpokeGuardCheckOptions,

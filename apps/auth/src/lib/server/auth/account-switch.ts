@@ -13,6 +13,7 @@ import {
 import { mintUserSession, setSessionCookie } from './session';
 import { clearPendingAuthz } from './pending-authz';
 import { getOrProduceSessionUser } from './session-producer';
+import { assertSessionUserFor, orUnavailable } from './session-user-check';
 import { sessions } from './registry';
 import { trackImpersonation } from './mod-activity';
 import { logToAxiom } from '../axiom';
@@ -53,7 +54,16 @@ export async function switchToLinkedAccount(
 ): Promise<SwitchResult> {
   const target = await resolveSwitchTarget(locals, deviceId, targetUserId);
   if (!target.ok) return target;
-  return completeSwitch({ cookies, locals }, target.user, locals.session, deviceId, writePointer);
+  return orUnavailable(
+    completeSwitch(
+      { cookies, locals },
+      target.user,
+      targetUserId,
+      locals.session,
+      deviceId,
+      writePointer
+    )
+  );
 }
 
 /**
@@ -61,15 +71,18 @@ export async function switchToLinkedAccount(
  * mints in `parent`'s family with impersonation cleared, sets the hub cookie and, given a device id, slides the
  * account's idle clock and rolls the device cookie. `writePointer` is false when the hub cookie this sets never
  * reaches the browser (a server-to-server call), so the browser's apps aren't sent after an account the hub
- * isn't signed in as.
+ * isn't signed in as. `userId` is the account the caller set out to switch to; a `user` with any other id
+ * is refused before anything changes.
  */
 export async function completeSwitch(
   { cookies, locals }: { cookies: Cookies; locals: SwitchLocals },
   user: SessionUser,
+  userId: number,
   parent: SessionClaims | null | undefined,
   deviceId: string | undefined,
   writePointer: boolean
 ): Promise<SwitchResult> {
+  assertSessionUserFor(user, userId, 'mint');
   // Cut what the view-as session minted first, and fail rather than leave those credentials live.
   const moderatorId = locals.impersonatedBy;
   if (moderatorId != null) {
@@ -86,15 +99,15 @@ export async function completeSwitch(
     }
   }
 
-  const token = await mintUserSession(user, { parent, clearImpersonation: true });
+  const token = await mintUserSession(user, userId, { parent, clearImpersonation: true });
   if (moderatorId != null) await trackImpersonation(moderatorId, locals.user!.id, 'off');
-  if (deviceId) await touchAccount(deviceId, user.id);
+  if (deviceId) await touchAccount(deviceId, userId);
   setSessionCookie(cookies, token);
   // As at sign-in: an unspent hand-off must not be spent for its own account after this switch.
   clearPendingAuthz(cookies);
   if (deviceId) rollDeviceCookie(cookies, deviceId);
-  if (deviceId && writePointer) await writeActivePointer(deviceId, user.id);
-  return { ok: true, token, userId: user.id };
+  if (deviceId && writePointer) await writeActivePointer(deviceId, userId);
+  return { ok: true, token, userId };
 }
 
 /**
@@ -163,7 +176,7 @@ export async function resolveSwitchTarget(
   if (!(await isSwitchTarget(deviceId, principal, targetUserId)))
     return { ok: false, status: 403, reason: 'not-linked' };
 
-  const user = await getOrProduceSessionUser(targetUserId);
+  const user = await orUnavailable(getOrProduceSessionUser(targetUserId));
   if (!user) return { ok: false, status: 404, reason: 'no-user' };
   if (user.bannedAt || user.deletedAt) return { ok: false, status: 403, reason: 'inactive' };
   return { ok: true, user };
