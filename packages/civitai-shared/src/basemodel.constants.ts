@@ -2594,6 +2594,7 @@ export const BM = {
   Fibo2Turbo: 121,
   Ideogram46: 122,
   MuseVideo: 125,
+  Qwen21Turbo: 126,
 } as const;
 
 // Guard against duplicate ids — `baseModelById` is keyed by id, so collisions
@@ -3787,6 +3788,14 @@ export const baseModelRecords: BaseModelRecord[] = [
     id: BM.Qwen21,
     name: 'Qwen 2.1',
     description: "Qwen's 7B model for text-to-image generation and multi-reference image editing",
+    type: 'image',
+    ecosystemId: ECO.Qwen21,
+    licenseId: 57,
+  },
+  {
+    id: BM.Qwen21Turbo,
+    name: 'Qwen 2.1 Turbo',
+    description: 'Qwen 2.1 with Turbo distillation for eight-step generation and editing',
     type: 'image',
     ecosystemId: ECO.Qwen21,
     licenseId: 57,

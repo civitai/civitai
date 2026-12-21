@@ -358,6 +358,10 @@
       "Checkpoint",
       "LORA"
     ],
+    "Qwen 2.1 Turbo": [
+      "Checkpoint",
+      "LORA"
+    ],
     "Qwen 3": [
       "Checkpoint"
     ],
@@ -793,6 +797,9 @@
     "Qwen 2.1": [
       "Qwen21"
     ],
+    "Qwen 2.1 Turbo": [
+      "Qwen21"
+    ],
     "Qwen 3": [
       "Qwen3"
     ],
@@ -992,6 +999,7 @@
     "Qwen",
     "Qwen 2",
     "Qwen 2.1",
+    "Qwen 2.1 Turbo",
     "Qwen 3",
     "Seedance",
     "Seedream",

@@ -1869,6 +1869,28 @@ describe('qwen 2.1', () => {
     const steps = await createFormGraphStepInput(data, ctx);
     expect(firstInput(steps)).toMatchObject({ diffusionModel: 'urn:air:test:424242' });
   });
+
+  it.each(['txt2img', 'img2img:edit'])(
+    'runs Qwen 2.1 Turbo as the hosted 2.1-turbo build for %s',
+    async (workflow) => {
+      const steps = await dispatch({
+        workflow,
+        baseModel: 'Qwen 2.1 Turbo',
+        prompt: 'a teapot',
+        seed: 42,
+        aspectRatio: '1:1',
+        images: [IMAGE],
+        cfgScale: 1.5,
+      });
+      expect(firstInput(steps)).toMatchObject({
+        engine: 'comfy',
+        ecosystem: 'qwen',
+        model: '2.1-turbo',
+        cfgScale: 1.5,
+      });
+      expect(firstInput(steps)).not.toHaveProperty('diffusionModel');
+    }
+  );
 });
 
 describe('wan v2.2', () => {
