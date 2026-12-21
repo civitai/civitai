@@ -1,0 +1,112 @@
+import { createHash } from 'crypto';
+
+/** A file's scan fields and hashes, as maintenance-rescan.ts writes them to its snapshot. */
+export type SavedRow = {
+  id: number;
+  url: string;
+  virusScanResult: string;
+  virusScanMessage: string | null;
+  pickleScanResult: string;
+  pickleScanMessage: string | null;
+  scannedAt: string | null;
+  scanRequestedAt: string | null;
+  headerData: unknown;
+  rawScanResult: unknown;
+  hashes: { type: string; hash: string }[];
+};
+export type SavedLine = { fileId: number; at: string; row: SavedRow | null };
+
+/**
+ * Each file's first line with a row (its state before the first run), and the files with a
+ * submittedAt line (a rescan was submitted for them).
+ */
+export function readSnapshot(text: string) {
+  const first = new Map<number, SavedLine>();
+  const submitted = new Set<number>();
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    const parsed = JSON.parse(line) as Partial<SavedLine> & { submittedAt?: string };
+    if (typeof parsed.fileId !== 'number') continue;
+    if (parsed.submittedAt) submitted.add(parsed.fileId);
+    if ('row' in parsed && !first.has(parsed.fileId)) first.set(parsed.fileId, parsed as SavedLine);
+  }
+  return { first, submitted };
+}
+
+const VERDICTS = ['Pending', 'Success', 'Danger', 'Error'];
+const isJsonColumn = (v: unknown) => v === null || (typeof v === 'object' && v !== undefined);
+const isTextOrNull = (v: unknown) => v === null || typeof v === 'string';
+
+/** Why a saved row can't be written back as it is: a missing key would otherwise write NULL. */
+export function savedRowProblem(row: Record<string, unknown>) {
+  if (typeof row.url !== 'string') return 'url';
+  for (const key of ['virusScanResult', 'pickleScanResult'])
+    if (!VERDICTS.includes(row[key] as string)) return key;
+  for (const key of ['virusScanMessage', 'pickleScanMessage', 'scannedAt'])
+    if (!isTextOrNull(row[key])) return key;
+  for (const key of ['headerData', 'rawScanResult']) if (!isJsonColumn(row[key])) return key;
+  const hashes = row.hashes;
+  if (
+    !Array.isArray(hashes) ||
+    hashes.some((h) => typeof h?.type !== 'string' || typeof h?.hash !== 'string')
+  )
+    return 'hashes';
+}
+
+/** A timestamp exported without a zone is UTC, as Prisma stores it. */
+export function utcIso(value: string | Date | null) {
+  if (value === null) return null;
+  if (value instanceof Date) return value.toISOString();
+  return new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : `${value}Z`).toISOString();
+}
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object')
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonical((value as Record<string, unknown>)[key])])
+    );
+  return value;
+}
+
+const normalized = (row: SavedRow) => ({
+  ...row,
+  scannedAt: utcIso(row.scannedAt),
+  scanRequestedAt: utcIso(row.scanRequestedAt),
+  hashes: [...row.hashes].sort((a, b) => a.type.localeCompare(b.type)),
+});
+
+/**
+ * Ties a restore to what its dry run showed: changes when any field of the file's current row
+ * changes, and when the row to be written back does.
+ */
+export function restoreFingerprint(current: SavedRow, saved: SavedRow) {
+  return createHash('sha256')
+    .update(JSON.stringify(canonical({ current: normalized(current), saved: normalized(saved) })))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+/** Why a file must not be restored from its saved line, before looking at what changed since. */
+export function restoreRefusal(saved: SavedLine | undefined, current: SavedRow | undefined) {
+  if (!saved) return 'no line for this file in the snapshot';
+  if (!saved.row) return 'the snapshot line has no row';
+  const problem = savedRowProblem(saved.row);
+  if (problem) return `the snapshot row's ${problem} is missing or not the stored type`;
+  if (!current) return 'file not found';
+  if (current.url !== saved.row.url) return 'url changed since the snapshot';
+}
+
+/** --expect=fileId:fingerprint,… as the dry run prints it. */
+export function parseExpect(value: string | undefined) {
+  const expected = new Map<number, string>();
+  for (const pair of (value ?? '').split(',').filter(Boolean)) {
+    const [id, fingerprint] = pair.split(':');
+    if (!/^\d+$/.test(id) || !/^[0-9a-f]{16}$/.test(fingerprint ?? ''))
+      throw new Error(`--expect entry "${pair}" is not fileId:fingerprint`);
+    expected.set(Number(id), fingerprint);
+  }
+  return expected;
+}
