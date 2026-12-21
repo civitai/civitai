@@ -153,8 +153,8 @@ export function pickleStopReasons(counts: ReturnType<typeof tally>, limits: Limi
 
 /**
  * Which selected files this run submits: in --files order, only pickle names (and .zip with
- * `includeZip`), never a held file or
- * a held version's, never a file the ledger names, then the first `limit`.
+ * `includeZip`), never a held file or a held version's, never a file the ledger names, then the
+ * first `limit`.
  */
 export function planRun<R extends { id: number; name: string; modelVersionId: number }>({
   selected,

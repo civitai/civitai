@@ -53,7 +53,6 @@ const select = async (args: string[], fileIds?: number[]) =>
     })
   ).map((r) => r.id);
 
-// A run's arguments without --include-zip select what they did before the option existed.
 const EXECUTE_RUN = [
   '--files=list.json',
   '--hold=hold.json',
