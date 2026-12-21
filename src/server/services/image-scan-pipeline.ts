@@ -1322,6 +1322,16 @@ type AuditTag = {
   source: TagSource;
 };
 
+/** POI names that are also common nouns: from a vision tagger they describe the picture, not the person. */
+const scannerCommonNounPoiWords = new Set(['usher']);
+
+/** Only `Computed` tags can come from the prompt; every other automated source reads the image. */
+function isPoiTag(tag: AuditTag) {
+  const name = tag.name.toLowerCase();
+  if (!poiWords.includes(name)) return false;
+  return tag.source === TagSource.Computed || !scannerCommonNounPoiWords.has(name);
+}
+
 async function withPromptKeywordTags(tags: AuditTag[], prompt?: string): Promise<AuditTag[]> {
   if (!prompt) return tags;
   const derived = await processTags({
@@ -1430,7 +1440,7 @@ async function auditScanResults(args: {
   const nsfwLevel = Math.max(...[...tags.map((x) => x.nsfwLevel), 0], args.floorLevel ?? 0);
   const nsfw = nsfwLevel > sfwBrowsingLevelsFlag;
   const minorTags = tags.filter((tag) => isMinorTagName(tag.name));
-  const poiTags = tags.filter((tag) => poiWords.includes(tag.name.toLowerCase()));
+  const poiTags = tags.filter(isPoiTag);
   const reviewTags = [
     ...tags.filter((tag) => tag.nsfwLevel === NsfwLevel.Blocked),
     ...getConditionalTagsForReview(tags, nsfwLevel),
