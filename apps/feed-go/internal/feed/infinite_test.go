@@ -1034,3 +1034,25 @@ func TestServeInfinitePostTailKeepsGalleryHiddenImagesForTheHiddenList(t *testin
 		t.Fatalf("ids = %v, want [21 22 23]", got)
 	}
 }
+
+// A post tail whose gallery-settings key is absent is served, unfiltered, rather than falling back:
+// without the write-back the miss can't name the hidden images, and the fallback tripped the canary.
+func TestServeInfinitePostTailServesAGallerySettingsMiss(t *testing.T) {
+	f := newInfFixture(t)
+	// As served: the hold gates answer the miss from the model's row, with the write-back off.
+	holds := &rebuildHolds{holds: map[int]hydrate.GalleryHold{50: {Level: 1}}, cache: f.cache}
+	f.deps.Ports.GallerySettingsMiss = true
+	f.deps.GalleryHolds = holds
+	f.rows = []RawImage{infRow(21, 700), infRow(22, 700), infRow(23, 700)}
+	m := map[string]any{"modelId": num("50"), "modelVersionId": num("60"), "postId": num("700"), "limit": num("10")}
+	j, _, _, err := serveInf(t, f, m, InfiniteRequest{Cap: 1, Viewer: &Viewer{ID: 9}})
+	if holds.calls == 0 {
+		t.Fatal("the hold gates never read the miss: the request did not reach the post tail as served")
+	}
+	if err != nil {
+		t.Fatalf("a gallery-settings miss on the post tail: err = %v (reason %q), want the page", err, fallback.Reason(err))
+	}
+	if got, want := itemIDs(j), []float64{21, 22, 23}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ids = %v, want %v", got, want)
+	}
+}

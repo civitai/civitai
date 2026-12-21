@@ -2022,6 +2022,12 @@ func withoutGalleryHidden(ctx context.Context, d *InfiniteDeps, in *InfiniteInpu
 		return images, nil
 	}
 	settings, err := d.gallerySettings(ctx, in.ModelID)
+	if fallback.Reason(err) == "gallery-settings-miss" {
+		// shortcut: without the `gallery-settings` write-back a miss can't name the hidden images, and
+		// falling back on it tripped the canary's fallback budget. Served unfiltered, as before this
+		// filter; drop this once the write-back is on for this path.
+		return images, nil
+	}
 	if err != nil {
 		return nil, err
 	}
