@@ -103,6 +103,13 @@ describe('expectedOutputAspectAt', () => {
     expect(wf.steps[0].expectedOutputAspectAt(0)).toBeCloseTo(832 / 1216, 10);
   });
 
+  it("a step whose own params carry no size takes the workflow's, as the server does", () => {
+    // The server sizes every step's outputs from { ...workflow params, ...step params }, so a
+    // non-partial step (img2img:upscale's copied source params) still reaches the workflow's size.
+    const wf = workflow({ width: 832, height: 1216 }, { prompt: 'a lighthouse' });
+    expect(wf.steps[0].expectedOutputAspectAt(0)).toBeCloseTo(832 / 1216, 10);
+  });
+
   it("reads a step's own size over the workflow's", () => {
     const wf = workflow({ width: 832, height: 1216 }, { width: 1024, height: 1024 });
     expect(wf.steps[0].expectedOutputAspectAt(0)).toBe(1);

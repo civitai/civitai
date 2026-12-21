@@ -397,6 +397,31 @@ describe('an output with no size of its own', () => {
     expect(await sizeOf({ images: [{ width: 640, height: 960 }] })).toEqual([640, 960]);
   });
 
+  it('gives each output its own per-image target size', async () => {
+    const { formatStepOutputs } = await import('../orchestration-new.service');
+    const { output } = formatStepOutputs({
+      $type: 'textToImage',
+      name: '$0',
+      metadata: {
+        params: {
+          targetDimensions: [
+            { width: 1024, height: 1024 },
+            { width: 832, height: 1216 },
+          ],
+        },
+      },
+      output: { images: [image('first', 'pg'), image('second', 'pg')] },
+    } as never);
+    const sizes = (output as unknown as { width: number; height: number }[]).map((o) => [
+      o.width,
+      o.height,
+    ]);
+    expect(sizes).toEqual([
+      [1024, 1024],
+      [832, 1216],
+    ]);
+  });
+
   it('is 512 square with no size anywhere', async () => {
     expect(await sizeOf({ prompt: 'a lighthouse' })).toEqual([512, 512]);
   });
