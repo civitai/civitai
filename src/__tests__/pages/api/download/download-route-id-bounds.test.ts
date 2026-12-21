@@ -1,11 +1,8 @@
 import type { NextApiRequest } from 'next';
 import { describe, expect, it, vi } from 'vitest';
 
-// `ModelVersion.id`, `ModelFile.id` and `QuantShare.id` are Postgres int4. An id the column
-// cannot hold must be refused by the route's schema (the handler answers that with a 400), never
-// handed to the file lookup — there it throws (Prisma's 32-bit check / "value out of range for
-// type integer") and comes back a 500. Production saw that 500 for
-// `/api/download/models/1198822118153232294273510146`.
+// ModelVersion.id, ModelFile.id and QuantShare.id are Postgres int4. An id past that must be
+// refused by the route schema (a 400), not reach the file lookup, where it comes back a 500.
 
 import '~/__tests__/mocks/db.mock';
 import { parseVersionRequest } from '~/pages/api/download/models/[modelVersionId]';
