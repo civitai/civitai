@@ -26,9 +26,6 @@
  */
 import { Prisma } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
-import { env } from '~/env/server';
-import { resolveDatabaseEnvironment } from '~/env/database-target';
-import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import {
   createModelFileScanRequest,
   ModelFileScanSubmissionError,
@@ -37,6 +34,7 @@ import { SCAN_ONLY_RESCAN_OP } from '~/server/services/orchestrator/model-scan-o
 import { PICKLE_LOADED_FILE_TYPES } from '~/server/services/model-file-scan.service';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { expandVersions, idFilter } from './rescan-unread-pickle-files.lib';
+import { scanSubmitRefusals } from './scan-submit-refusals';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 
 const args = process.argv.slice(2);
@@ -109,28 +107,9 @@ function selectPage(afterId: number) {
     LIMIT ${PAGE}`;
 }
 
-/** Every reason this run must not submit: results would be faked, or land in another environment. */
-function executeRefusals() {
-  const refusals: string[] = [];
-  const target = flag('target');
-  const database = resolveDatabaseEnvironment();
-  // Outside production without a credential, the scan request writes a fake Success instead of scanning.
-  if (!isSystemOrchestratorConfigured()) refusals.push('no system orchestrator credential is set');
-  if (target !== 'production' && target !== 'non-production')
-    refusals.push('--target must be production or non-production');
-  if (target !== database) refusals.push(`--target=${target} but the database is ${database}`);
-  const callback = new URL(env.NEXTAUTH_URL);
-  const localCallback =
-    ['localhost', '127.0.0.1', '[::1]', '0.0.0.0'].includes(callback.hostname) ||
-    callback.protocol !== 'https:';
-  if (target === 'production' && localCallback)
-    refusals.push(`results would be delivered to ${callback.origin}, not the production site`);
-  return refusals;
-}
-
 async function main() {
   if (execute) {
-    const refusals = executeRefusals();
+    const refusals = scanSubmitRefusals(flag('target'));
     if (refusals.length) throw new Error(`Refusing to submit:\n- ${refusals.join('\n- ')}`);
   }
 
