@@ -250,6 +250,7 @@ describe('robots.txt', () => {
         '/user/alice/folders',
         '/user/alice/about',
         '/user/alice/music?sort=Newest',
+        '/user/alice/folders/123',
       ])
         expect(isDisallowed(rules, path), `${group.agents.join(',')} ${path}`).toBe(true);
 

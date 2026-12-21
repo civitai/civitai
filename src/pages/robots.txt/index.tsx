@@ -58,7 +58,9 @@ const ruleSections: { comment?: string[]; rules: string[] }[] = [
     // Each of these tabs is a full server render of a listing that search engines send almost no
     // visitors to. Disallowing the tab does not block the items it lists, which keep their own
     // URLs. The profile page and its models, images, videos, posts and collections tabs stay
-    // crawlable: they carry most of the profile search traffic.
+    // crawlable: they carry most of the profile search traffic. Robots rules match by prefix, so
+    // the folders rule also blocks each folder's own page (/user/<name>/folders/<id>), which is a
+    // full server render too; the models, images and articles inside a folder keep their own URLs.
     comment: ['# Low-value profile tabs — the items they list stay crawlable at their own URLs'],
     rules: [
       'Disallow: /user/*/storylines',
