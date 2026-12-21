@@ -56,8 +56,7 @@ export function heldImageSql(image: string): string {
   // Keep in step with the main app's OWNER_MEDIA_EXEMPT_BLOCKS (image-block-marker.ts): an image
   // blocked for a reason added there and not here is still held here whenever its owner is held.
   return `(
-    ${image}."needsReview" = 'csam'
-    OR ${csamInBlockedForSql(`${image}."blockedFor"`)}
+    ${heldItemImageSql(image)}
     OR (${owner} <> ${PLACEHOLDER_OWNER_ID}
       AND ${image}."blockedFor" IS DISTINCT FROM 'AiNotVerified' AND ${heldUserSql(owner)})
   )`;
