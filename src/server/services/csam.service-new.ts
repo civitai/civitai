@@ -1427,6 +1427,8 @@ async function reportImages(claim: SendClaim) {
     );
 
   // Files that may count as viewed, decided at the read. The supplemental refusal above reads the records.
+  // A passthrough url is fetched from where it points, not from storage, so a view of it is not tied
+  // to the file sent.
   const viewedAsSent = new Map(
     [...viewed].filter(([id]) => {
       const image = images.find((i) => i.id === id);
