@@ -280,7 +280,7 @@ disputes left today. With the flag off, the orange flag keeps linking to today's
 
 **Revocation:** `User.meta.generationDisputes = { revokedUntil, revokedById, revokedAt }`, set for 30 days
 from the queue, merged in SQL in the update itself, never read-modify-write. It expires on its own at
-read time. Restore clears it. Each revoke and restore writes a ModActivity row. Disputes already Pending
+read time. Restore clears it. Each revoke and restore records a ModActivity row (best-effort: a failed write is logged, not retried). Disputes already Pending
 stay in the queue. It is not a `UserRestriction`, because that table is the mute queue.
 
 ## Slice (c): dispute queue and re-rating

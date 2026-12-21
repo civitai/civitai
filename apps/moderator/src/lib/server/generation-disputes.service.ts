@@ -18,6 +18,7 @@ import { BLOB_ACTIONS, isRerateLevel } from '$lib/blob-actions';
 import {
   customRefundAmountError,
   describeRefundRequest,
+  sameRefundRequest,
   type RefundChoice,
 } from '$lib/refund-amounts';
 import { WORKFLOW_REFUND } from '$lib/workflow-refund';
@@ -595,7 +596,7 @@ async function runOverturn(input: {
   const refundRequest = started ? started.request : asked;
   const choice: RefundChoice = refundRequest?.kind ?? 'none';
   const choiceKept =
-    started && JSON.stringify(started.request) !== JSON.stringify(asked)
+    started && !sameRefundRequest(started.request, asked)
       ? `This overturn's refund had already started as ${describeRefundRequest(
           started.request
         )}, so the resume kept to that, not to the choice sent.`

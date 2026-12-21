@@ -4,7 +4,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { appFileUrl, compileForSsr, type SsrComponent } from '../../../../../test/svelte-ssr';
 import { reasonRefusal } from '$lib/reason-refusal';
 import { overturnBlocker, revokeBlocker, upholdBlocker } from '../ruling-blockers';
-import { formatRefundAmounts, refundAmounts, refundChoiceBlocker } from '$lib/refund-amounts';
+import {
+  formatRefundAmounts,
+  refundAmounts,
+  refundChoiceBlocker,
+  sameRefundRequest,
+} from '$lib/refund-amounts';
 import { ratingChanges } from '../rating-change';
 import { draftReplaceWarning, overturnDraft, overturnProgress } from '../overturn-progress';
 
@@ -552,6 +557,17 @@ describe('the refund choice', () => {
     { accountType: 'blue', charged: 300, refunded: 0, refundedAt: null },
     { accountType: 'yellow', charged: 50, refunded: 0, refundedAt: null },
   ];
+
+  it('compares refund requests by their fields, whatever order a stored one keeps its keys in', () => {
+    const stored = JSON.parse('{"outputs":4,"kind":"share","released":2}');
+    expect(sameRefundRequest(stored, { kind: 'share', released: 2, outputs: 4 })).toBe(true);
+    expect(sameRefundRequest(stored, { kind: 'share', released: 3, outputs: 4 })).toBe(false);
+    expect(sameRefundRequest({ kind: 'custom', amount: 70 }, { kind: 'custom', amount: 50 })).toBe(
+      false
+    );
+    expect(sameRefundRequest({ kind: 'whole' }, null)).toBe(false);
+    expect(sameRefundRequest(null, null)).toBe(true);
+  });
 
   it('sizes each choice per account, rounded down, never past what is left', () => {
     expect(refundAmounts(accounts, { kind: 'whole' })).toEqual({ blue: 300, yellow: 50 });

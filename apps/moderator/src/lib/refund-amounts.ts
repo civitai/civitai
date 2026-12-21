@@ -9,6 +9,15 @@ export type RefundRequest =
   | { kind: 'share'; released: number; outputs: number }
   | { kind: 'custom'; amount: number };
 
+/** Whether two refund requests ask for the same thing, field by field (a stored one's key order may differ). */
+export const sameRefundRequest = (a: RefundRequest | null, b: RefundRequest | null) =>
+  !a || !b
+    ? a === b
+    : a.kind === b.kind &&
+      (a.kind !== 'custom' || a.amount === (b as typeof a).amount) &&
+      (a.kind !== 'share' ||
+        (a.released === (b as typeof a).released && a.outputs === (b as typeof a).outputs));
+
 /** "a set amount of 120 Buzz", for a message about a refund already started. */
 export const describeRefundRequest = (r: RefundRequest | undefined) =>
   !r

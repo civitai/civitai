@@ -239,6 +239,7 @@ const act = (
     status?: number;
     data?: { error?: string; field?: string };
     done?: string;
+    warning?: string;
   }>;
 };
 const overturnWith = (fields: Record<string, string>) =>
@@ -687,10 +688,10 @@ describe('overturning a generation dispute', () => {
     const fields = { resolvedReason: 'generation-misrated', refundChoice: 'share' };
     expect(await overturnWith(fields)).toMatchObject({ status: 502 });
     closeFails = false;
-    // The page renders no choice once the request is fully refunded: the form sends the default.
-    expect(await overturnWith({ resolvedReason: 'generation-misrated' })).toMatchObject({
-      done: 'Overturned',
-    });
+    // The page sends the started choice back as hidden fields: the resume finishes with no warning.
+    const resumed = await overturnWith(fields);
+    expect(resumed).toMatchObject({ done: 'Overturned' });
+    expect(resumed.warning).toBeUndefined();
     expect(refunds().filter(([, i]) => String(i?.body).includes('generation-refund'))).toHaveLength(
       1
     );

@@ -9,6 +9,7 @@ import {
   customRefundAmountError,
   decisionOwed,
   describeRefundRequest,
+  sameRefundRequest,
   type RefundRequest,
 } from '$lib/refund-amounts';
 import type { RefundAccount, RefundState } from '$lib/workflow-refund';
@@ -263,7 +264,7 @@ async function runRefund(
   for (const c of p.credits)
     if (c.details.idempotencyKey === input.idempotencyKey) {
       // One decision, one choice: a retry asking for something else would pay a mix of the two.
-      if (JSON.stringify(c.details.refundRequest) !== JSON.stringify(request))
+      if (!sameRefundRequest((c.details.refundRequest as RefundRequest) ?? null, request))
         return {
           ok: false,
           status: 409,
