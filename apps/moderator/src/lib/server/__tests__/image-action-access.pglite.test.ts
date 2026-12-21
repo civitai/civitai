@@ -363,18 +363,17 @@ describe("Bulk Image Manager's account-wide removal", () => {
     });
   });
 
-  // Read in id order, so the highest id is on the last page.
-  it('refuses an account whose withheld image is past the first page read', async () => {
+  it('names at most 50 withheld ids, and says there are more', async () => {
     await db.exec(`
-      INSERT INTO "User" (id, username) VALUES (11, 'paged');
-      INSERT INTO "Image" (id, url, ingestion, "userId")
-        SELECT 990100000 + n, 'paged-' || n, 'Scanned', 11 FROM generate_series(1, 250) n;
-      INSERT INTO "Image" (id, url, ingestion, "blockedFor", "userId") VALUES
-        (990100999, 'paged-withheld', 'Blocked', 'CSAM', 11);
+      INSERT INTO "User" (id, username) VALUES (11, 'many');
+      INSERT INTO "Image" (id, url, ingestion, "blockedFor", "userId")
+        SELECT 990100000 + n, 'many-' || n, 'Blocked', 'CSAM', 11 FROM generate_series(1, 51) n;
     `);
-    const result = await removeAll(WITHOUT_GRANT, 11, 'paged');
+    const result = await removeAll(WITHOUT_GRANT, 11, 'many');
     expect(result.status).toBe(403);
-    expect(result.data?.error).toContain('990100999');
+    const named = String(result.data?.error).match(/9901000\d\d/g) ?? [];
+    expect(named).toHaveLength(50);
+    expect(result.data?.error).toMatch(/ and more\.$/);
     expect(writes.removeAllImagesForUser).not.toHaveBeenCalled();
   });
 
