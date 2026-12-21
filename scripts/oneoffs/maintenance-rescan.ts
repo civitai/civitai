@@ -22,6 +22,8 @@
  *   --hold=PATH        Required. JSON {versionIds, fileIds} never selected, read or submitted. Keep it
  *                      out of the repository. An id matching no row is a warning on a dry run
  *                      and refuses --execute.
+ *   --any-type=PATH    JSON array of file ids accepted whatever their file or model type. Every other
+ *                      check still applies to them. Without it only Model files of LoRA-family models are taken.
  *   --snapshot=PATH    Required with --execute. JSONL each file's row and hashes are appended to before
  *                      its submit.
  *   --execute          Submit scans. Without it nothing is written or sent.
@@ -48,6 +50,7 @@ import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import {
   countResults,
   ineligibleReason,
+  parseAnyType,
   parseExpected,
   parseHold,
   stopReason,
@@ -164,6 +167,8 @@ async function main() {
     if (refusals.length) throw new Error(`Refusing to submit:\n- ${refusals.join('\n- ')}`);
   }
 
+  const anyTypePath = flag('any-type');
+  const anyType = anyTypePath ? parseAnyType(readFileSync(anyTypePath, 'utf8')) : undefined;
   const hold = parseHold(readFileSync(holdPath, 'utf8'));
   const unmatched = await unmatchedHoldIds(dbRead, hold);
   if (unmatched.versionIds.length || unmatched.fileIds.length) {
@@ -180,7 +185,7 @@ async function main() {
   const rows = await loadFiles(fileIds, hold.versionIds);
   const ineligible: Record<string, number> = {};
   const eligible = rows.filter((row) => {
-    const reason = ineligibleReason(row);
+    const reason = ineligibleReason(row, anyType);
     if (reason) ineligible[reason] = (ineligible[reason] ?? 0) + 1;
     return !reason;
   });
@@ -261,6 +266,7 @@ async function main() {
         held: heldFiles + heldByVersion,
         notFound,
         ineligible,
+        ...(anyType && { anyTypeListed: anyType.size }),
         eligible: eligible.length,
         alreadySubmitted: eligible.length - eligible.filter((r) => !ledger.has(r.id)).length,
         ...(execute && { submitted: submitted.length, submitFailures }),
