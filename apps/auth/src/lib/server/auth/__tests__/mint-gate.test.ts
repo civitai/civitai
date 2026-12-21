@@ -74,12 +74,12 @@ beforeEach(() => {
 
 describe('mintSession', () => {
   it('answers 503 for a parent accepted without reading the session store', async () => {
-    expect(await statusOf(mintSession({ id: 7 } as never, { parent: unconfirmed() }))).toBe(503);
+    expect(await statusOf(mintSession({ id: 7 } as never, 7, { parent: unconfirmed() }))).toBe(503);
     expect(h.minted).toHaveLength(0);
   });
 
   it('mints from the same parent once confirmed', async () => {
-    expect(await statusOf(mintSession({ id: 7 } as never, { parent: claims() }))).toBe(200);
+    expect(await statusOf(mintSession({ id: 7 } as never, 7, { parent: claims() }))).toBe(200);
     expect(h.minted).toHaveLength(1);
   });
 });
@@ -124,6 +124,27 @@ describe('upgradeHubSession (every page request)', () => {
   it('copies the same session once confirmed', async () => {
     h.live = claims();
     expect(await upgradeHubSession(cookies(), 'shared-token')).toBe('minted-token');
+    expect(h.minted).toHaveLength(1);
+  });
+});
+
+describe('mintSession for a record that is not the id asked for', () => {
+  it('signs nothing and throws', async () => {
+    await expect(mintSession({ id: 8 } as never, 7, { parent: claims() })).rejects.toMatchObject({
+      name: 'SessionUserMismatchError',
+    });
+    expect(h.minted).toEqual([]);
+  });
+
+  it('signs nothing for a record with no id', async () => {
+    await expect(mintSession({} as never, 7, { parent: claims() })).rejects.toMatchObject({
+      name: 'SessionUserMismatchError',
+    });
+    expect(h.minted).toEqual([]);
+  });
+
+  it('mints for a record whose id is the same number written as a string', async () => {
+    expect(await statusOf(mintSession({ id: '7' } as never, 7, { parent: claims() }))).toBe(200);
     expect(h.minted).toHaveLength(1);
   });
 });

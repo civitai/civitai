@@ -28,6 +28,7 @@ import {
   setSessionCookie,
 } from './session';
 import { getOrProduceSessionUser } from './session-producer';
+import { nullOrMismatch, SessionUserMismatchError } from './session-user-check';
 import { refusedAccountReason } from './account-refusal';
 import { signatureVerifier, verifier } from './verifier';
 import { isUnconfirmedSession } from './unconfirmed-session';
@@ -212,7 +213,8 @@ export async function upgradeHubSession(
   const j0 = await signatureVerifier.verifyToken(sharedToken).catch(() => null);
   if (!j0?.jti || !Number.isFinite(Number(j0.sub))) return null;
   if (j0.impersonatedBy != null) return null;
-  const user = await getOrProduceSessionUser(Number(j0.sub)).catch(() => null);
+  const user = await getOrProduceSessionUser(Number(j0.sub)).catch(nullOrMismatch);
+  if (user instanceof SessionUserMismatchError) throw user;
   if (!canHoldSession(user)) return null;
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
