@@ -4,6 +4,8 @@ import {
   formatReadout,
   METRICS,
   toExposedUsers,
+  toMembershipUsers,
+  MEMBERSHIP_WINDOW_MS,
   type ExposedUser,
   type ExposureRow,
   type MetricKey,
@@ -128,5 +130,48 @@ describe('an arm with no users', () => {
     const r = buildReadout('hatTurfFeedCard', users('control', 50));
     expect(r.comparisons.every((c) => c.result === null)).toBe(true);
     expect(formatReadout(r)).toContain('an arm has no users');
+  });
+});
+
+describe('trainingCheckoutMembershipOffer', () => {
+  const seen = 1_793_000_000;
+  const at = (ms: number) => seen * 1000 + ms;
+  const exposed = (userId: number) => ({ userId, variant: 'offer', firstSeen: seen, nVariants: 1 });
+
+  it('counts a membership bought within 30 days of first exposure, and only that', () => {
+    const starts = new Map([
+      [1, [{ atMs: at(60 * 60 * 1000), buzzType: 'yellow', gift: false }]],
+      [2, [{ atMs: at(MEMBERSHIP_WINDOW_MS + 1), buzzType: 'yellow', gift: false }]],
+      [3, [{ atMs: at(-2 * 24 * 60 * 60 * 1000), buzzType: 'yellow', gift: false }]],
+    ]);
+    const got = toMembershipUsers([exposed(1), exposed(2), exposed(3), exposed(4)], starts);
+    expect(got.map((u) => u.outcomes.membership30d)).toEqual([1, 0, 0, 0]);
+  });
+
+  it('leaves out gift and referral memberships, which the offer cannot cause', () => {
+    const starts = new Map([
+      [1, [{ atMs: at(1000), buzzType: 'yellow', gift: true }]],
+      [2, [{ atMs: at(1000), buzzType: 'referral', gift: false }]],
+    ]);
+    const got = toMembershipUsers([exposed(1), exposed(2)], starts);
+    expect(got.map((u) => u.outcomes.membership30d)).toEqual([0, 0]);
+  });
+
+  it('reads its primary metric per arm', () => {
+    const r = buildReadout(
+      'trainingCheckoutMembershipOffer',
+      [
+        ...users('control', 500, { membership30d: 10 }),
+        ...users('offer', 500, { membership30d: 40 }),
+      ],
+      AFTER_READ
+    );
+    const primary = r.comparisons.find((c) => c.role === 'primary');
+    expect(primary?.metric).toBe('membership30d');
+    expect(primary?.result?.p).toBeLessThan(0.05);
+    expect(r.arms.map((a) => Object.keys(a.metrics))).toEqual([
+      ['membership30d'],
+      ['membership30d'],
+    ]);
   });
 });
