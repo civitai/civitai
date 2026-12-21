@@ -6,7 +6,9 @@ import { familyScope, type FamilyExt } from '../shared';
 import {
   audioLyricsDef,
   audioPromptDef,
+  coverImageDef,
   customMusicPromptMeta,
+  generateCoverDef,
   instrumentalDef,
   musicModeDef,
 } from './audio-fields';
@@ -43,6 +45,8 @@ export const yue2 = defineGraph<FamilyExt>({ scope: familyScope })
       defaultModelId: yue2VersionIds.v2,
     })
   )
+  .field('generateCover', generateCoverDef)
+  .field('images', coverImageDef)
   .field('duration', sliderDef(yue2Duration))
   .field('seed', INT32_SEED)
   .field('instrumental', instrumentalDef('Compose without sung lyrics. Uses score planning.'))
