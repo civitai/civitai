@@ -1623,6 +1623,7 @@ async function reportImages(claim: SendClaim) {
       }),
     },
     {
+      // Every variant a file may be sent with is checked before the CyberTip opens.
       fileDetails: [...fileDetailsOf.values()].flatMap(({ fileDetails, notedDetails }) =>
         notedDetails ? [fileDetails, notedDetails] : [fileDetails]
       ),
