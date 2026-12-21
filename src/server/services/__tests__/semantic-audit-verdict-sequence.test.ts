@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type * as AuditService from '~/server/services/semantic-search-audit.service';
-import type { SemanticAuditRow } from '~/server/services/semantic-search-audit.service';
+import type {
+  SemanticAuditEntry,
+  SemanticAuditRow,
+} from '~/server/services/semantic-search-audit.service';
 import { beginSemanticAudit, type QueryRefusal } from '~/server/services/semantic-query-guard';
 import {
   buildSemanticAuditRow,
