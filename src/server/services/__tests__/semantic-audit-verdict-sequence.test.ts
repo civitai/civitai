@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type * as AuditService from '~/server/services/semantic-search-audit.service';
-import type {
-  SemanticAuditEntry,
-  SemanticAuditRow,
-} from '~/server/services/semantic-search-audit.service';
+import type { SemanticAuditRow } from '~/server/services/semantic-search-audit.service';
 import { beginSemanticAudit, type QueryRefusal } from '~/server/services/semantic-query-guard';
 import {
   buildSemanticAuditRow,
@@ -32,7 +29,9 @@ async function storedIds(sequence: QueryRefusal[]) {
   const guard = { outcome: 'pass' as const, rules: [], mode: 'shadow', version: 'v1' };
   const compute = vi.fn(async () => ({ ids: [5, 6, 7], guard }));
   audit.refused('refused_query', { items: [] }, 1, compute);
-  const [entry] = h.recordRefused.mock.calls[0] as [SemanticAuditEntry];
+  const [entry] = h.recordRefused.mock.calls[0] as Parameters<
+    typeof AuditService.recordRefusedSemanticAudit
+  >;
 
   const batches: SemanticAuditRow[][] = [];
   const store = createSemanticSearchAudit({
