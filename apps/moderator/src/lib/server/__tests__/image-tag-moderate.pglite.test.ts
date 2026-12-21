@@ -12,7 +12,7 @@ vi.setConfig({ hookTimeout: 60_000 });
 
 const { dbHandle, h } = vi.hoisted(() => ({
   dbHandle: { current: null as unknown },
-  h: { tagRules: '[]', reindexFails: false },
+  h: { tagRules: '[]', reindexFails: false, race: null as string | null },
 }));
 
 vi.mock('../db', () => ({
@@ -91,7 +91,21 @@ beforeAll(async () => {
   // The real tag-row functions and view, and the real rating recompute.
   await pg.exec(migration('20250303170613_tags_on_image_new'));
   await pg.exec(migration('20270105120000_update_nsfw_levels_new_judge_rating_floor'));
-  dbHandle.current = new Kysely<DB>({ dialect: pgliteDialect(pg) });
+  // `h.race` runs once, just before the tag write: the image changes after the guard's read.
+  const racing = new Proxy(pg, {
+    get(target, key, receiver) {
+      if (key !== 'query') return Reflect.get(target, key, receiver);
+      return async (text: string, params?: unknown[]) => {
+        if (h.race && /upsert_tag_on_image/.test(text)) {
+          const race = h.race;
+          h.race = null;
+          await target.exec(race);
+        }
+        return target.query(text, params);
+      };
+    },
+  });
+  dbHandle.current = new Kysely<DB>({ dialect: pgliteDialect(racing) });
 });
 
 afterAll(async () => {
@@ -101,6 +115,7 @@ afterAll(async () => {
 beforeEach(async () => {
   h.tagRules = '[]';
   h.reindexFails = false;
+  h.race = null;
   await pg.exec(`
     TRUNCATE "TagsOnImageNew", "Image", "Post", "Tag", "CsamReport", "CsamReportListedImage", "Report",
       "ImageReport", "ModActivity", "ImageTagForReview", "BlockedImage", "ScanLabelItem", "ScanLabelVote";
@@ -223,6 +238,25 @@ describe('moderateImageTags guarded (Knights write-back)', () => {
     expect(await level()).toBe(X);
     expect(await activities()).toEqual([]);
   });
+
+  it.each([
+    ['flagged as a real person', `UPDATE "Image" SET poi = true WHERE id = 100`],
+    [
+      'put under an open report',
+      `INSERT INTO "Report" (id, status) VALUES (1, 'Pending'); INSERT INTO "ImageReport" VALUES (100, 1)`,
+    ],
+    ['on the url of a copy blocked as CSAM', sibling('NULL', `'Other,CSAM'`)],
+  ])(
+    'is ineligible and changes nothing when the image is %s between the read and the write',
+    async (_, flagIt) => {
+      h.race = flagIt;
+      expect(await guarded(true)).toMatchObject({ outcome: 'ineligible' });
+      expect(h.race).toBeNull();
+      expect(await tagRow(100, 10)).toEqual({ disabled: false, needsReview: true });
+      expect(await level()).toBe(X);
+      expect(await activities()).toEqual([]);
+    }
+  );
 
   it('a report that is already actioned does not hold the image back', async () => {
     await pg.exec(
