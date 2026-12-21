@@ -1325,11 +1325,16 @@ type AuditTag = {
 /** POI names that are also common nouns: from a vision tagger they describe the picture, not the person. */
 const scannerCommonNounPoiWords = new Set(['usher']);
 
-/** Only `Computed` tags can come from the prompt; every other automated source reads the image. */
-function isPoiTag(tag: AuditTag) {
+/**
+ * Only `Computed` tags can come from the prompt; every other automated source reads the image.
+ * `promptPoiName` is the name the prompt itself gives: its `Computed` tag is dropped when a stored
+ * tag has the same id.
+ */
+function isPoiTag(tag: AuditTag, promptPoiName: string | undefined) {
   const name = tag.name.toLowerCase();
   if (!poiWords.includes(name)) return false;
-  return tag.source === TagSource.Computed || !scannerCommonNounPoiWords.has(name);
+  if (!scannerCommonNounPoiWords.has(name)) return true;
+  return tag.source === TagSource.Computed || name === promptPoiName;
 }
 
 async function withPromptKeywordTags(tags: AuditTag[], prompt?: string): Promise<AuditTag[]> {
@@ -1440,7 +1445,11 @@ async function auditScanResults(args: {
   const nsfwLevel = Math.max(...[...tags.map((x) => x.nsfwLevel), 0], args.floorLevel ?? 0);
   const nsfw = nsfwLevel > sfwBrowsingLevelsFlag;
   const minorTags = tags.filter((tag) => isMinorTagName(tag.name));
-  const poiTags = tags.filter(isPoiTag);
+  const promptPoi = !!prompt && includesPoi(prompt);
+  const promptPoiName = promptPoi
+    ? (typeof promptPoi === 'object' ? promptPoi.matchedText : promptPoi).toLowerCase()
+    : undefined;
+  const poiTags = tags.filter((tag) => isPoiTag(tag, promptPoiName));
   const reviewTags = [
     ...tags.filter((tag) => tag.nsfwLevel === NsfwLevel.Blocked),
     ...getConditionalTagsForReview(tags, nsfwLevel),
@@ -1502,7 +1511,7 @@ async function auditScanResults(args: {
   }
 
   const minor = minorDecision.minor || !!associatedEntities.minor;
-  const poi = poiTags.length > 0 || !!associatedEntities.poi || (!!prompt && !!includesPoi(prompt));
+  const poi = poiTags.length > 0 || !!associatedEntities.poi || !!promptPoi;
 
   let reviewKey: string | undefined;
   if (poiReview) reviewKey = 'poi';

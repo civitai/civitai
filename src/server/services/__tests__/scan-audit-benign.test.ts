@@ -125,6 +125,16 @@ describe('the scan audit POI check on a common noun that is also a name', () => 
     expect(await poi('usher on stage')).toBe(true);
   });
 
+  it('reviews the name in the prompt when a scanner tag has the same name', async () => {
+    imageTags = [tag('usher', TagSource.WD14)];
+    const { audit } = await resolveScanOutcome({
+      image,
+      workflowId: 'wf',
+      prompt: 'usher on stage',
+    });
+    expect(audit?.poiReview).toBe(true);
+  });
+
   it('flags a tag derived from the prompt', async () => {
     imageTags = [tag('usher', TagSource.Computed)];
     expect(await poi()).toBe(true);
