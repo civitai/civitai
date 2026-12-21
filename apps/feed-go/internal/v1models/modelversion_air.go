@@ -11,7 +11,7 @@ import (
 
 // air.json is generated from the Node functions by scripts/feed-go-air.ts, and
 // scripts/__tests__/feed-go-air.schema-drift.test.ts fails when the two differ: it holds
-// getAirEcosystem's answer for every base model name and ecosystem key, stringifyAIR's type segment
+// stringifyAIR's ecosystem segment for every base model key and older ecosystem key, its type segment
 // for every model type, and the file types whose generation file overrides that segment
 // (src/shared/utils/air.ts).
 //
@@ -30,8 +30,8 @@ var airTable = func() (t struct {
 }()
 
 // errVersionAir is the `v1-model-versions-air` fallback: a base model air.json does not hold.
-// getAirEcosystem passes an unresolvable name through lowercased, but whether getRootEcosystem
-// resolves a name the table does not list (an alias, another spelling) is not known here.
+// stringifyAIR passes an unresolvable name through lowercased, but whether resolveBaseModel
+// resolves a name the table does not list (another spelling) is not known here.
 var errVersionAir = fallback.New("v1-model-versions-air")
 
 // versionAir is modelVersionToAir (src/server/utils/resource-air.ts) for a version with its files:

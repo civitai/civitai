@@ -186,8 +186,8 @@ const blockTextToImageBodySchema = z.object({
   // Two scope limits are enforced downstream (NOT at the wire schema, which only
   // bounds shape): (1) blocks.router rejects `sourceImage` on a MODEL-bound token
   // — img2img is PAGE-only, mirroring `additionalResources`; (2)
-  // buildImageWorkflowInput rejects fail-closed a checkpoint whose ecosystem
-  // supports NEITHER img2img variant (deterministically via `isWorkflowAvailable`,
+  // buildImageWorkflowInput rejects fail-closed a checkpoint whose base model
+  // supports NEITHER img2img variant (deterministically via `isWorkflowAvailableFor`,
   // never relying on the graph's safeParse auto-correction).
   //
   // 🔴 DEPRECATED ALIAS — kept working indefinitely. The published developer

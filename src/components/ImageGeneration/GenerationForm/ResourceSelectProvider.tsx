@@ -14,7 +14,6 @@ import type {
 import { resourceSort } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 import { useCurrentUserSettings } from '~/components/UserSettings/hooks';
 import { useStorage } from '~/hooks/useStorage';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import type { GenerationResource } from '~/shared/types/generation.types';
 import { ModelType } from '~/shared/utils/prisma/enums';
 
@@ -140,7 +139,7 @@ export function ResourceSelectProvider({
     modelTypes.includes(type)
   );
   const setFilterTypes = persist ? setStoredTypes : setLocalTypes;
-  const [filterBaseModels, setFilterBaseModels] = useState<BaseModel[]>([]);
+  const [filterBaseModels, setFilterBaseModels] = useState<string[]>([]);
   const [loadedOnly, setLoadedOnly] = useState(false);
   const [samplingModeChip, setSamplingModeChip] = useState<SamplingMode>();
   const pinnedSamplingMode = props.options?.samplingModeOnly;

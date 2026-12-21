@@ -502,8 +502,7 @@ func assocBaseCanGenerate(it *feedItem, viewer *Viewer, next bool) bool {
 		// A model-locked checkpoint eligible on its live column alone.
 		return false
 	}
-	// isBaseModelGenerationDisabled: a disabled base model, or any disabled generation override on it
-	// (`.some`), which isGenerationEligible's first-override read does not always see.
+	// isGenerationSwitchedOff: a disabled base model, or one whose generation row is switched off.
 	if generationOff[bm] {
 		return false
 	}

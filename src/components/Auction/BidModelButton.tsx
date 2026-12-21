@@ -11,8 +11,8 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ModelMeta } from '~/server/schema/model.schema';
 import type { GetAuctionBySlugReturn } from '~/server/services/auction.service';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
-import { getCanAuctionForGeneration } from '~/shared/constants/basemodel.constants';
-import { getBaseModelSetType } from '~/shared/constants/generation.constants';
+import { canAuction } from '@civitai/shared/basemodel2';
+import { findModelAuction } from '~/components/Auction/auction.utils';
 import { AuctionType, Availability, ModelType } from '~/shared/utils/prisma/enums';
 import type { ModelById } from '~/types/router';
 import { trpc } from '~/utils/trpc';
@@ -39,14 +39,16 @@ export const BidModelButton = ({
   });
 
   const isCheckpoint = entityData.model.type === ModelType.Checkpoint;
-  const canAuctionForGeneration = getCanAuctionForGeneration(entityData.baseModel);
+  const canAuctionForGeneration = canAuction(entityData.baseModel);
 
-  const destAuction = useMemo(() => {
-    const modelSet = isCheckpoint ? null : getBaseModelSetType(entityData.baseModel);
-    return auctions.find(
-      (a) => a.auctionBase.type === AuctionType.Model && a.auctionBase.ecosystem === modelSet
-    );
-  }, [auctions, entityData.baseModel, isCheckpoint]);
+  const destAuction = useMemo(
+    () =>
+      findModelAuction(
+        auctions.filter((a) => a.auctionBase.type === AuctionType.Model),
+        { baseModel: entityData.baseModel, isCheckpoint }
+      ),
+    [auctions, entityData.baseModel, isCheckpoint]
+  );
 
   const handle = () => {
     if (isCheckpoint && !canAuctionForGeneration) {

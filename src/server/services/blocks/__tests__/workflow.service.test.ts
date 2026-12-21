@@ -68,8 +68,8 @@ import { nsfwLevelFromContentRating } from '~/shared/constants/browsingLevel.con
 // them for real in the integration-style test below.
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
-import { ECO, ecosystems } from '~/shared/constants/basemodel.constants';
-import { isWorkflowAvailable } from '~/shared/generation/config/workflows';
+import { allBaseModels } from '@civitai/shared/basemodel2';
+import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
 import { getImagesLimit } from '~/shared/generation/images-limit';
 import { toStepMetadata } from '~/shared/utils/resource.utils';
 import { removeEmpty } from '~/utils/object-helpers';
@@ -1033,24 +1033,24 @@ describe('buildImageWorkflowInput — an omitted sampler is the family default',
     ['Anima', 'Anima', 'euler_ancestral'],
     // Chroma's default happens to be 'Euler' (a control: unchanged by this fix).
     ['Chroma', 'Chroma', 'Euler'],
-  ])('%s → %s family default %s', (baseModel, ecosystem, sampler) => {
+  ])('%s → %s family default %s', (baseModel, _family, sampler) => {
     const out = buildImageWorkflowInput(body as never, resolvedFor(baseModel));
-    expect(out.ecosystem).toBe(ecosystem);
+    expect(out.baseModel).toBe(baseModel);
     expect(out.sampler).toBe(sampler);
   });
 
   it('a family with no sampler control (Flux1) gets no sampler key at all', () => {
     const out = buildImageWorkflowInput(body as never, resolvedFor('Flux.1 D', 691639));
-    expect(out.ecosystem).toBe('Flux1');
+    expect(out.baseModel).toBe('Flux.1 D');
     expect('sampler' in out).toBe(false);
   });
 
   it('HiDream resolves by VERSION: Full (1772448) gets UniPC, the default Dev version none', () => {
     const full = buildImageWorkflowInput(body as never, resolvedFor('HiDream', 1772448));
-    expect(full.ecosystem).toBe('HiDream');
+    expect(full.baseModel).toBe('HiDream');
     expect(full.sampler).toBe('UniPC');
     const dev = buildImageWorkflowInput(body as never, resolvedFor('HiDream', 1771369));
-    expect(dev.ecosystem).toBe('HiDream');
+    expect(dev.baseModel).toBe('HiDream');
     expect('sampler' in dev).toBe(false);
   });
 
@@ -1093,7 +1093,7 @@ describe('buildTextToImageInput', () => {
   // checkpointVersionId === body.modelVersionId for Checkpoint-bound installs
   // (resolveBlockCheckpoint returns the model as its own anchor). For LoRAs the
   // resolver returns a different versionId — represented here. `checkpointBaseModel`
-  // is the RESOLVED checkpoint's baseModel (drives the graph `ecosystem`).
+  // is the RESOLVED checkpoint's baseModel (drives the graph `baseModel`).
   const checkpointResolved = {
     baseModel: 'SDXL 1.0',
     modelType: 'Checkpoint',
@@ -1117,16 +1117,27 @@ describe('buildTextToImageInput', () => {
   };
 
   // New shape: the function now emits the flat generation-graph `input`
-  // (`{ workflow, ecosystem, model, resources, prompt, ...top-level params }`)
+  // (`{ workflow, baseModel, model, resources, prompt, ...top-level params }`)
   // rather than the legacy `{ params, resources }` GenerateImageSchema. The
   // checkpoint is the `model` anchor; `resources` holds ONLY additional networks
   // (LoRAs). Dimensions live on `aspectRatio` (raw here — the graph's
   // aspectRatio node snaps them to a canonical bucket at validation time).
 
-  it('derives the graph ecosystem from the resolved checkpoint baseModel', () => {
-    expect(buildTextToImageInput(baseBody as never, checkpointResolved).ecosystem).toBe('SDXL');
-    expect(buildTextToImageInput(baseBody as never, sd1CheckpointResolved).ecosystem).toBe('SD1');
-    expect(buildTextToImageInput(baseBody as never, fluxLoraResolved).ecosystem).toBe('Flux1');
+  it('anchors the graph on the resolved checkpoint baseModel', () => {
+    expect(buildTextToImageInput(baseBody as never, checkpointResolved).baseModel).toBe('SDXL 1.0');
+    expect(buildTextToImageInput(baseBody as never, sd1CheckpointResolved).baseModel).toBe(
+      'SD 1.5'
+    );
+    expect(buildTextToImageInput(baseBody as never, fluxLoraResolved).baseModel).toBe('Flux.1 D');
+  });
+
+  it('refuses an unknown checkpoint base model instead of running it as another family', () => {
+    expect(() =>
+      buildTextToImageInput(baseBody as never, {
+        ...checkpointResolved,
+        checkpointBaseModel: 'NotABaseModel',
+      })
+    ).toThrow(/unknown checkpoint base model/);
   });
 
   it('fills SDXL/Flux-class defaults (1024x1024) when the block omits dimensions', () => {
@@ -1671,7 +1682,7 @@ describe('block input yields populated workflow metadata params (real graph path
       const input = buildImageWorkflowInput(body as never, resolved);
       // The builder routes to img2img:edit deterministically.
       expect(input.workflow).toBe('img2img:edit');
-      expect(input.ecosystem).toBe(ecoKey);
+      expect(input.baseModel).toBe(baseModel);
 
       // The REAL graph accepts it AND keeps it routed to img2img:edit on the
       // asserted surface (no auto-correction to a supported-but-wrong route).
@@ -1721,37 +1732,37 @@ describe('buildImageWorkflowInput (generalized image-workflow bridge)', () => {
     expect([...BLOCK_IMAGE_WORKFLOW_TYPES]).toEqual(['txt2img', 'img2img', 'img2img:edit']);
   });
 
-  it('resolveBlockImageWorkflowType derives the variant from body + ecosystem', () => {
-    // No source image → txt2img regardless of ecosystem.
+  it('resolveBlockImageWorkflowType derives the variant from body + base model', () => {
+    // No source image → txt2img regardless of base model.
     expect(resolveBlockImageWorkflowType(baseBody as never)).toBe('txt2img');
-    expect(resolveBlockImageWorkflowType(baseBody as never, ECO.OpenAI)).toBe('txt2img');
-    // Source image + SD-family ecosystem → img2img.
+    expect(resolveBlockImageWorkflowType(baseBody as never, 'OpenAI')).toBe('txt2img');
+    // Source image + SD-family base model → img2img.
     expect(
       resolveBlockImageWorkflowType(
         { ...baseBody, sourceImage: validSourceImage } as never,
-        ECO.SDXL
+        'SDXL 1.0'
       )
     ).toBe('img2img');
-    // Source image + edit-capable ecosystem → img2img:edit.
-    for (const eco of [ECO.OpenAI, ECO.Qwen, ECO.Flux1Kontext]) {
+    // Source image + edit-capable base model → img2img:edit.
+    for (const eco of ['OpenAI', 'Qwen', 'Flux.1 Kontext']) {
       expect(
         resolveBlockImageWorkflowType({ ...baseBody, sourceImage: validSourceImage } as never, eco)
       ).toBe('img2img:edit');
     }
-    // Source image + ecosystem that supports neither img2img variant (Flux.1 →
-    // Flux1, txt2img-only) → BAD_REQUEST.
+    // Source image + base model that supports neither img2img variant (Flux.1 D,
+    // txt2img-only) → BAD_REQUEST.
     let caught: unknown;
     try {
       resolveBlockImageWorkflowType(
         { ...baseBody, sourceImage: validSourceImage } as never,
-        ECO.Flux1
+        'Flux.1 D'
       );
     } catch (e) {
       caught = e;
     }
     expect(caught).toBeInstanceOf(TRPCError);
     expect(caught).toMatchObject({ code: 'BAD_REQUEST' });
-    // Source image + unknown ecosystem (undefined) → BAD_REQUEST too.
+    // Source image + no base model (undefined) → BAD_REQUEST too.
     expect(() =>
       resolveBlockImageWorkflowType({ ...baseBody, sourceImage: validSourceImage } as never)
     ).toThrow(TRPCError);
@@ -1869,38 +1880,33 @@ describe('buildImageWorkflowInput img2img variant selection + ecosystem guard', 
     checkpointBaseModel,
   });
 
-  // baseModel → expected graph ecosystem key. These are the SD-family members
-  // configured for plain img2img (SD_FAMILY_IDS).
-  it.each([
-    ['SDXL 1.0', 'SDXL'],
-    ['SD 1.5', 'SD1'],
-    ['Pony', 'Pony'],
-    ['Illustrious', 'Illustrious'],
-    ['NoobAI', 'NoobAI'],
-  ])('builds img2img for SD-family checkpoint %s (ecosystem %s)', (baseModel, ecoKey) => {
-    const out = buildImageWorkflowInput(baseBody as never, resolved(baseModel));
-    expect(out.workflow).toBe('img2img');
-    expect(out.ecosystem).toBe(ecoKey);
-    expect(out.images).toHaveLength(1);
-  });
+  // The SD-family members configured for plain img2img (SD_FAMILY_IDS).
+  it.each(['SDXL 1.0', 'SD 1.5', 'Pony', 'Illustrious', 'NoobAI'])(
+    'builds img2img for SD-family checkpoint %s',
+    (baseModel) => {
+      const out = buildImageWorkflowInput(baseBody as never, resolved(baseModel));
+      expect(out.workflow).toBe('img2img');
+      expect(out.baseModel).toBe(baseModel);
+      expect(out.images).toHaveLength(1);
+    }
+  );
 
   // Edit-capable checkpoints (EDIT_IMG_IDS): plain img2img is NOT available but
   // img2img:edit IS — the builder must route them to `img2img:edit` (NOT reject,
   // NOT silently SD1-correct) and still carry the source image.
-  it.each([
-    ['Flux.1 Kontext', 'Flux1Kontext'],
-    ['Qwen', 'Qwen'],
-    ['OpenAI', 'OpenAI'],
-  ])('builds img2img:edit for edit-capable checkpoint %s (ecosystem %s)', (baseModel, ecoKey) => {
-    const out = buildImageWorkflowInput(baseBody as never, resolved(baseModel));
-    expect(out.workflow).toBe('img2img:edit');
-    expect(out.ecosystem).toBe(ecoKey);
-    expect(out.images).toHaveLength(1);
-    // aspectRatio is omitted for the edit variant (graph default applies).
-    expect(out.aspectRatio).toBeUndefined();
-  });
+  it.each(['Flux.1 Kontext', 'Qwen', 'OpenAI'])(
+    'builds img2img:edit for edit-capable checkpoint %s',
+    (baseModel) => {
+      const out = buildImageWorkflowInput(baseBody as never, resolved(baseModel));
+      expect(out.workflow).toBe('img2img:edit');
+      expect(out.baseModel).toBe(baseModel);
+      expect(out.images).toHaveLength(1);
+      // aspectRatio is omitted for the edit variant (graph default applies).
+      expect(out.aspectRatio).toBeUndefined();
+    }
+  );
 
-  // Checkpoints whose ecosystem supports NEITHER img2img variant: the builder
+  // Checkpoints whose base model supports NEITHER img2img variant: the builder
   // must throw BAD_REQUEST (not silently emit an auto-corrected graph). Flux.1 D
   // (Flux1) / Chroma are txt2img-only; SD 3.5 / SD 2.1 are in neither set.
   it.each(['Flux.1 D', 'SD 3.5', 'Chroma', 'SD 2.1'])(
@@ -1925,7 +1931,7 @@ describe('buildImageWorkflowInput img2img variant selection + ecosystem guard', 
     void sourceImage;
     const out = buildImageWorkflowInput(txtBody as never, resolved('Flux.1 D'));
     expect(out.workflow).toBe('txt2img');
-    expect(out.ecosystem).toBe('Flux1');
+    expect(out.baseModel).toBe('Flux.1 D');
   });
 });
 
@@ -2080,7 +2086,7 @@ describe('edit-only checkpoint version + no sourceImage', () => {
   it('still accepts an edit-only version WITH a sourceImage (img2img:edit)', () => {
     const out = buildImageWorkflowInput(body({ sourceImage }) as never, resolved(QWEN_EDIT_V2511));
     expect(out.workflow).toBe('img2img:edit');
-    expect(out.ecosystem).toBe('Qwen');
+    expect(out.baseModel).toBe('Qwen');
     // The version the caller asked for is the one that anchors the graph.
     expect(out.model).toEqual({ id: QWEN_EDIT_V2511 });
   });
@@ -2101,28 +2107,25 @@ describe('edit-only checkpoint version + no sourceImage', () => {
   // An ecosystem whose txt2img and img2img:edit offer the SAME version list is
   // not workflow-scoped at all — both modes must keep working on one version.
   it.each([
-    ['Flux.2 D', 'Flux2', 2439067],
-    ['OpenAI', 'OpenAI', 3311434],
-  ])(
-    'keeps BOTH modes working for the dual-capable ecosystem %s',
-    (baseModel, ecoKey, versionId) => {
-      const txt = buildImageWorkflowInput(
-        body({ modelVersionId: versionId }) as never,
-        resolved(versionId, baseModel)
-      );
-      expect(txt.workflow).toBe('txt2img');
-      expect(txt.ecosystem).toBe(ecoKey);
-      expect(txt.model).toEqual({ id: versionId });
+    ['Flux.2 D', 2439067],
+    ['OpenAI', 3311434],
+  ])('keeps BOTH modes working for the dual-capable base model %s', (baseModel, versionId) => {
+    const txt = buildImageWorkflowInput(
+      body({ modelVersionId: versionId }) as never,
+      resolved(versionId, baseModel)
+    );
+    expect(txt.workflow).toBe('txt2img');
+    expect(txt.baseModel).toBe(baseModel);
+    expect(txt.model).toEqual({ id: versionId });
 
-      const edit = buildImageWorkflowInput(
-        body({ modelVersionId: versionId, sourceImage }) as never,
-        resolved(versionId, baseModel)
-      );
-      expect(edit.workflow).toBe('img2img:edit');
-      expect(edit.ecosystem).toBe(ecoKey);
-      expect(edit.model).toEqual({ id: versionId });
-    }
-  );
+    const edit = buildImageWorkflowInput(
+      body({ modelVersionId: versionId, sourceImage }) as never,
+      resolved(versionId, baseModel)
+    );
+    expect(edit.workflow).toBe('img2img:edit');
+    expect(edit.baseModel).toBe(baseModel);
+    expect(edit.model).toEqual({ id: versionId });
+  });
 
   it('leaves an UNLISTED community checkpoint of a scoped ecosystem alone', () => {
     // Not in ANY of Qwen's workflow version lists → the graph would not have
@@ -2285,8 +2288,7 @@ describe('edit-only checkpoint version + no sourceImage', () => {
     // helper reports it even though the bridge only calls it for txt2img today.
     const caught = catchError(() =>
       assertCheckpointVersionSupportsWorkflow({
-        ecosystem: 'Qwen',
-        ecosystemId: ECO.Qwen,
+        baseModel: 'Qwen',
         workflow: 'img2img:edit',
         checkpointVersionId: QWEN_TXT_V2512,
       })
@@ -3168,10 +3170,10 @@ describe('sourceImages[] — normalization + per-ecosystem cap', () => {
     ) as TRPCError;
     expect(caught).toBeInstanceOf(TRPCError);
     expect(caught).toMatchObject({ code: 'BAD_REQUEST' });
-    // The error names the limit AND the ecosystem, not a generic "too many".
+    // The error names the limit AND the base model, not a generic "too many".
     expect(caught.message).toContain(String(cap));
     expect(caught.message).toContain(String(count));
-    expect(caught.message).toMatch(/ecosystem/);
+    expect(caught.message).toMatch(/base model/);
   });
 
   // The cap really is per-ecosystem: the SAME count is accepted on one and
@@ -3243,7 +3245,7 @@ describe('sourceImages[] — normalization + per-ecosystem cap', () => {
   it('REJECTS fail-closed when the (ecosystem, workflow) pair has no images node', () => {
     // Flux1 is txt2img-only — no img2img node, so no derivable limit.
     const caught = catchError(() =>
-      assertSourceImageCount({ ecosystem: 'Flux1', workflow: 'img2img', count: 1 })
+      assertSourceImageCount({ baseModel: 'Flux.1 D', workflow: 'img2img', count: 1 })
     ) as TRPCError;
     expect(caught).toBeInstanceOf(TRPCError);
     expect(caught).toMatchObject({ code: 'BAD_REQUEST' });
@@ -3253,7 +3255,7 @@ describe('sourceImages[] — normalization + per-ecosystem cap', () => {
   it('REJECTS fail-closed for a pair the graph would re-route (unknown ecosystem)', () => {
     expect(
       catchError(() =>
-        assertSourceImageCount({ ecosystem: 'NotAnEcosystem', workflow: 'img2img:edit', count: 1 })
+        assertSourceImageCount({ baseModel: 'NotABaseModel', workflow: 'img2img:edit', count: 1 })
       )
     ).toMatchObject({ code: 'BAD_REQUEST' });
   });
@@ -3265,16 +3267,16 @@ describe('sourceImages[] — normalization + per-ecosystem cap', () => {
   // read a cap for it. If a new ecosystem ships whose limit is not derivable,
   // this fails instead of that ecosystem silently falling into the fail-closed
   // "does not accept source images" branch.
-  it('derives a cap for EVERY ecosystem supporting an img2img variant', () => {
+  it('derives a cap for EVERY base model supporting an img2img variant', () => {
     const missing: string[] = [];
     let checked = 0;
     for (const workflow of ['img2img', 'img2img:edit'] as const) {
-      for (const eco of ecosystems) {
-        if (!isWorkflowAvailable(workflow, eco.id)) continue;
+      for (const { key } of allBaseModels) {
+        if (!isWorkflowAvailableFor(workflow, key)) continue;
         checked += 1;
-        const limit = getImagesLimit(eco.key, workflow);
+        const limit = getImagesLimit(key, workflow);
         if (!limit || !(limit.max >= 1) || !(limit.min >= 0)) {
-          missing.push(`${eco.key}/${workflow}`);
+          missing.push(`${key}/${workflow}`);
         }
       }
     }

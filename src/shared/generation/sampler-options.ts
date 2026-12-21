@@ -8,10 +8,10 @@
  * An UNDETERMINED probe must never be reported as "no sampler" (`null`) — that would tell an app
  * to hide a control the generator shows; such a family is left out instead.
  *
- * Families are keyed by the ecosystem key the block submit path uses
- * (`getEcosystem(checkpointBaseModel).key`); `baseModels` maps base model names onto it. In a
- * model-locked ecosystem a version can select a graph variant with a different sampler field;
- * those versions are in `byModelVersion`.
+ * Families are keyed by old ecosystem key (`getLegacyEcosystemKey`), the shape block authors
+ * already read; `baseModels` maps base model keys onto it. In a model-locked family a version
+ * can select a graph variant with a different sampler field; those versions are in
+ * `byModelVersion`.
  *
  * Probed under `PROBE_CTX` (free tier, no flags, no gate rules), so nothing per-user reaches the
  * memoized answer.
@@ -19,12 +19,12 @@
 
 import { getAllVersionIds, type VersionGroup } from '~/shared/form-graph/generation/checkpoint';
 import {
-  baseModelRecords,
-  ecosystemByKey,
-  getEcosystem,
-  getGenerationEcosystemsForMediaType,
-} from '~/shared/constants/basemodel.constants';
-import { isWorkflowAvailable } from '~/shared/generation/config/workflows';
+  allBaseModels,
+  getGeneratingBaseModels,
+  getLegacyEcosystemKey,
+  resolveBaseModel,
+} from '@civitai/shared/basemodel2';
+import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
 import { probeField, PROBE_CTX, type FieldProbe } from './field-probe';
 
 /** The workflow probed. A `textToImage` body with no source image routes here. */
@@ -47,9 +47,9 @@ export type FamilySamplers = {
 };
 
 export type SamplerCatalog = {
-  /** Ecosystem key → that family's sampler control, in the generator's ecosystem order. */
+  /** Old ecosystem key → that family's sampler control. */
   ecosystems: Record<string, FamilySamplers>;
-  /** Base model name → ecosystem key, for every base model whose family is in `ecosystems`. */
+  /** Base model key → old ecosystem key, for every base model whose family is in `ecosystems`. */
   baseModels: Record<string, string>;
 };
 
@@ -84,23 +84,27 @@ function sameChoice(a: SamplerChoice | null, b: SamplerChoice | null): boolean {
 }
 
 /**
- * The families the catalog covers: every image ecosystem the generator supports whose
- * `txt2img` route exists. An image ecosystem outside this set has no route a `textToImage`
- * body can reach (see the test that pins it), so there is no sampler to describe.
+ * The families the catalog covers: the old ecosystem keys of every image base model the
+ * generator supports whose `txt2img` route exists. An image base model outside this set has no
+ * route a `textToImage` body can reach (`sampler-options.test.ts` pins it), so there is no sampler to
+ * describe.
  */
 export function samplerCatalogEcosystems(): string[] {
-  return getGenerationEcosystemsForMediaType('image').filter((key) => {
-    const id = ecosystemByKey.get(key)?.id;
-    return id != null && isWorkflowAvailable(SAMPLER_PROBE_WORKFLOW, id);
-  });
+  const keys = getGeneratingBaseModels('image')
+    .filter((key) => isWorkflowAvailableFor(SAMPLER_PROBE_WORKFLOW, key))
+    .flatMap((key) => getLegacyEcosystemKey(key) ?? []);
+  return [...new Set(keys)];
 }
 
-/** The version ids the generator's model picker lists for `ecosystem` on `workflow`, or none. */
+/**
+ * The version ids the generator's model picker lists for `baseModel` (any spelling
+ * `resolveBaseModel` reads) on `workflow`, or none.
+ */
 export function listedVersionIds(
-  ecosystem: string,
+  baseModel: string,
   workflow: string = SAMPLER_PROBE_WORKFLOW
 ): number[] {
-  const probe = probeField('model', { workflow, baseModel: ecosystem }, PROBE_CTX);
+  const probe = probeField('model', { workflow, baseModel }, PROBE_CTX);
   if (probe.kind !== 'present') return [];
   const versions = (probe.meta as { versions?: VersionGroup } | undefined)?.versions;
   if (!versions || !Array.isArray(versions.options)) return [];
@@ -108,21 +112,24 @@ export function listedVersionIds(
 }
 
 /**
- * One family's sampler control, or `undefined` when the probe could not determine it. The
- * caller must treat `undefined` as unknown and leave the family out, never as "no sampler".
+ * One family's sampler control, or `undefined` when the probe could not determine it or the
+ * family is unknown. The caller must treat `undefined` as unknown and leave the family out,
+ * never as "no sampler".
  */
 export function getFamilySamplers(ecosystem: string): FamilySamplers | undefined {
+  const baseModel = resolveBaseModel(ecosystem);
+  if (!baseModel) return undefined;
   const base = toChoice(
-    probeField('sampler', { workflow: SAMPLER_PROBE_WORKFLOW, baseModel: ecosystem }, PROBE_CTX)
+    probeField('sampler', { workflow: SAMPLER_PROBE_WORKFLOW, baseModel }, PROBE_CTX)
   );
   if (base.kind === 'undetermined') return undefined;
 
   const byModelVersion: Record<string, SamplerChoice | null> = {};
-  for (const id of listedVersionIds(ecosystem)) {
+  for (const id of listedVersionIds(baseModel)) {
     const version = toChoice(
       probeField(
         'sampler',
-        { workflow: SAMPLER_PROBE_WORKFLOW, baseModel: ecosystem, model: { id } },
+        { workflow: SAMPLER_PROBE_WORKFLOW, baseModel, model: { id } },
         PROBE_CTX
       )
     );
@@ -145,18 +152,18 @@ export function getSamplerCatalog(): SamplerCatalog {
     if (family) ecosystems[key] = family;
   }
   const baseModels: Record<string, string> = {};
-  for (const record of baseModelRecords) {
-    const key = getEcosystem(record.name)?.key;
-    if (key && key in ecosystems) baseModels[record.name] = key;
+  for (const { key } of allBaseModels) {
+    const ecosystem = getLegacyEcosystemKey(key);
+    if (ecosystem && ecosystem in ecosystems) baseModels[key] = ecosystem;
   }
   catalog = { ecosystems, baseModels };
   return catalog;
 }
 
 /**
- * The sampler the generator preselects for `ecosystem`, as the catalog reports it: the
- * version's own answer when `modelVersionId` is one of the family's `byModelVersion` overrides
- * (HiDream Full), the family's otherwise.
+ * The sampler the generator preselects for a checkpoint of `baseModel`, as the catalog reports
+ * it: the version's own answer when `modelVersionId` is one of the family's `byModelVersion`
+ * overrides (HiDream Full), the family's otherwise.
  *
  * - a string: that default.
  * - `null`: the family (or version) has no sampler control, so no sampler should be sent.
@@ -164,10 +171,11 @@ export function getSamplerCatalog(): SamplerCatalog {
  *   the field out lets the graph apply the same default this would have reported.
  */
 export function resolveDefaultSampler(
-  ecosystem: string,
+  baseModel: string,
   modelVersionId?: number
 ): string | null | undefined {
-  const family = getSamplerCatalog().ecosystems[ecosystem];
+  const ecosystem = getLegacyEcosystemKey(baseModel);
+  const family = ecosystem ? getSamplerCatalog().ecosystems[ecosystem] : undefined;
   if (!family) return undefined;
   const key = modelVersionId != null ? String(modelVersionId) : undefined;
   const choice =

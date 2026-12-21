@@ -288,6 +288,14 @@ describe('raw-AIR resource ownership validation', () => {
     ).toMatch(/unknown ecosystem/);
   });
 
+  // A training name that is no base model's AIR, such as `flux2klein`.
+  it('accepts an AIR naming what some base model trains under', async () => {
+    const air = `urn:air:flux2klein:lora:orchestrator:blob@${BLOB_KEY}`;
+    expect(
+      await submit({ resource: rawAirResource({ air }), baseModel: 'Flux.2 Klein 9B' })
+    ).not.toMatch(/epoch resource/i);
+  });
+
   it('rejects a non-blob orchestrator AIR (an epoch jobId AIR is not a raw blob)', async () => {
     expect(
       await submit({

@@ -15,7 +15,7 @@ vi.mock('~/server/services/image.service', () => ({
 }));
 vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
 vi.mock('~/utils/signal-client', () => ({ signalClient: { send: vi.fn(), topicSend: vi.fn() } }));
-// Pins the type/ecosystem gate to a known shape instead of the real basemodel constants.
+// Pins the type/ecosystem gate to a known shape instead of the real catalogue.
 vi.mock('~/components/Auction/auction.utils', () => ({
   getModelTypesForAuction: vi.fn(() => [{ type: 'Checkpoint', baseModels: ['SDXL 1.0'] }]),
   miscAuctionName: 'Misc',

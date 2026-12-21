@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ECO, ecosystemSettings } from '~/shared/constants/basemodel.constants';
+import { getGenerationSettings, resolveBaseModel } from '@civitai/shared/basemodel2';
 import { ideogramVersionIds } from '~/shared/form-graph/generation/image/ideogram.graph';
 import { getWorkflowCapability } from '~/shared/generation/workflow-capability';
 
@@ -13,8 +13,8 @@ describe('Ideogram generator default', () => {
     expect(JSON.stringify(capability?.versions)).not.toContain(String(v40));
   });
 
-  it('the locked ecosystem default is 4.6', () => {
-    const settings = ecosystemSettings.find((s) => s.ecosystemId === ECO.Ideogram);
-    expect(settings?.defaults?.model?.id).toBe(ideogramVersionIds['v4.6']);
+  it('the Ideogram surface opens on 4.6', () => {
+    const baseModel = resolveBaseModel('Ideogram');
+    expect(getGenerationSettings(baseModel!)?.defaultVersionId).toBe(ideogramVersionIds['v4.6']);
   });
 });

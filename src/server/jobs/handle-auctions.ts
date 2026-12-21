@@ -37,10 +37,7 @@ import { stopsCreatorEarnings } from '~/server/common/constants';
 import { createLogger } from '~/utils/logging';
 import { isDefined } from '~/utils/type-guards';
 import { commaDelimitedStringArray } from '~/utils/zod-helpers';
-import {
-  getBaseModelGroup,
-  getCanAuctionForGeneration,
-} from '~/shared/constants/basemodel.constants';
+import { canAuction } from '@civitai/shared/basemodel2';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 
 const jobName = 'handle-auctions';
@@ -360,7 +357,7 @@ export const _handleWinnersForAuction = async (auctionRow: AuctionRow, winners: 
           },
         },
       })
-      .then((data) => data.filter((x) => getCanAuctionForGeneration(x.baseModel)));
+      .then((data) => data.filter((x) => canAuction(x.baseModel)));
 
     // update entity names for notifications later
     modelVersionData.forEach((md) => {

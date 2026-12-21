@@ -102,13 +102,13 @@ export function gateTarget(flags) {
     baseModels = baseModelsOfEcosystem(key);
     if (!baseModels.length)
       throw new Error(
-        `ecosystem ${key} names no base model in the catalogue (case-sensitive; re-render data.ts?)`
+        `ecosystem ${key} names no base model in the catalogue (case-sensitive; is it in data.ts?)`
       );
     ruleKey = `eco-${key}`;
   } else {
     const key = flags['base-model'];
     if (!getBaseModel(key))
-      throw new Error(`no base model "${key}" in the catalogue (re-render data.ts?)`);
+      throw new Error(`no base model "${key}" in the catalogue (is it in data.ts?)`);
     if (UNGATEABLE_BASE_MODELS.has(key))
       throw new Error(
         `${key}'s checkpoints are still filed under their source's label, so a rule on it matches nothing. Gate them with --version.`

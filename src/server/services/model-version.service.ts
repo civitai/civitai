@@ -28,7 +28,6 @@ import {
   allowsDifferentLicenseOnMerges,
   CacheTTL,
   constants,
-  isNonCommercialBaseModel,
   notCommerciallyAvailableMessage,
 } from '~/server/common/constants';
 import type { ModelFileType } from '~/server/common/constants';
@@ -234,13 +233,15 @@ import { deleteModelFileObjects } from '~/utils/s3-utils';
 import { deregisterFileLocations } from '~/utils/storage-resolver';
 import { purgeCache } from '~/server/cloudflare/client';
 import { getBaseUrl } from '~/server/utils/url-helpers';
-import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
 import {
-  getBaseModelsByGroup,
+  getAddonOptions,
+  getSamplingModes,
+  getSurfaceBaseModels,
+  getSurfaceKeyFor,
   isMatureRestricted,
   matureRestrictedBaseModels,
-} from '~/shared/constants/basemodel.constants';
-import { getAddonOptions, getSamplingModes } from '@civitai/shared/basemodel2';
+  isNonCommercialBaseModel,
+} from '@civitai/shared/basemodel2';
 import {
   samplingModeLoraLabel,
   getLoraSamplingMode,
@@ -2696,7 +2697,7 @@ export const getModelVersionsByModelType = async ({
 }: GetModelVersionByModelTypeProps) => {
   const sqlAnd = [Prisma.sql`mv.status = 'Published' AND m.type = ${type}::"ModelType"`];
   if (baseModel) {
-    const baseModels = getBaseModelsByGroup(baseModel as BaseModelGroup);
+    const baseModels = getSurfaceBaseModels(getSurfaceKeyFor(baseModel) ?? '');
     if (baseModels.length)
       sqlAnd.push(Prisma.sql`mv."baseModel" IN (${Prisma.join(baseModels, ',')})`);
   }

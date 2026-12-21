@@ -1,11 +1,14 @@
 import type { ResourceSelectOptions } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
 import type { GetAuctionBySlugReturn } from '~/server/services/auction.service';
-import type { BaseModel, BaseModelGroup } from '~/shared/constants/basemodel.constants';
 import {
-  activeBaseModels,
-  getCanAuctionForGeneration,
-  getGenerationBaseModelResourceOptions,
-} from '~/shared/constants/basemodel.constants';
+  canAuction,
+  getAddonAuctionKeys,
+  getBaseModel,
+  getMergedAddonOptions,
+  getSelectableBaseModels,
+  getSurfaceBaseModels,
+  getSurfaceGeneratingBaseModels,
+} from '@civitai/shared/basemodel2';
 import { miscModelTypes } from '~/shared/constants/generation.constants';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import { nsfwWordsSoft as nsfwWords } from '@civitai/mod-utils/prompt-audit/lists';
@@ -23,15 +26,50 @@ export const hasNSFWWords = (str: string | undefined) => {
 };
 
 type ResourceOptions = Exclude<ResourceSelectOptions['resources'], undefined>;
+
+/**
+ * The add-ons an add-on auction takes: those that generate on a checkpoint it covers. Its key
+ * is a surface key (the surface's generating base models) or else a base model key (that base
+ * model alone); see `getAddonAuctionKeys`. Many keys name both, and the stored keys were
+ * ecosystem keys, so the surface wins.
+ */
+function getAddonAuctionOptions(auctionKey: string): ResourceOptions {
+  const checkpoints = getSurfaceBaseModels(auctionKey).length
+    ? getSurfaceGeneratingBaseModels(auctionKey)
+    : getBaseModel(auctionKey)
+    ? [auctionKey]
+    : [];
+  return getMergedAddonOptions(checkpoints, { skipCheckpoint: true }).map(
+    ({ type, full, partial }) => ({
+      type,
+      baseModels: full,
+      partialSupport: partial.filter((b) => !full.includes(b)),
+    })
+  );
+}
+
+/**
+ * The auction a model bids into: a checkpoint into the featured-checkpoints auction (no key), an
+ * add-on into the one keyed by its base model, else its surface.
+ */
+export function findModelAuction<T extends { auctionBase: { ecosystem: string | null } }>(
+  auctions: T[],
+  { baseModel, isCheckpoint }: { baseModel: string; isCheckpoint: boolean }
+): T | undefined {
+  if (isCheckpoint) return auctions.find((a) => a.auctionBase.ecosystem === null);
+  for (const key of getAddonAuctionKeys(baseModel)) {
+    const auction = auctions.find((a) => a.auctionBase.ecosystem === key);
+    if (auction) return auction;
+  }
+}
+
 export const getModelTypesForAuction = (ab: GetAuctionBySlugReturn['auctionBase'] | undefined) => {
   if (!ab) return [] as ResourceOptions;
 
   if (ab.ecosystem === null) {
-    // For featured-checkpoints, allow active base models whose ecosystem supports auction
-    const allowedBaseModels = activeBaseModels.filter((baseModel) =>
-      getCanAuctionForGeneration(baseModel)
-    ) as BaseModel[];
-
+    const allowedBaseModels = getSelectableBaseModels(false)
+      .map((b) => b.key)
+      .filter((key) => canAuction(key));
     return [{ type: ModelType.Checkpoint, baseModels: allowedBaseModels }] as ResourceOptions;
   }
 
@@ -41,7 +79,5 @@ export const getModelTypesForAuction = (ab: GetAuctionBySlugReturn['auctionBase'
     })) as ResourceOptions;
   }
 
-  return (getGenerationBaseModelResourceOptions(ab.ecosystem as BaseModelGroup) ?? []).filter(
-    (t) => t.type !== 'Checkpoint'
-  ) as ResourceOptions;
+  return getAddonAuctionOptions(ab.ecosystem);
 };

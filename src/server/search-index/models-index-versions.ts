@@ -4,7 +4,6 @@ import type { RecommendedSettingsSchema } from '~/server/schema/model-version.sc
 import type { modelSearchIndexSelect } from '~/server/selectors/model.selector';
 import type { HiddenModelMetrics } from '~/server/utils/model-metric-privacy';
 import type { getModelVersionPaidAccessTerms } from '~/server/services/paid-access.service';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import { getPartnerDisclosure } from '~/shared/constants/model-version-flags.constants';
 import { indexedVersionEligibility } from '~/shared/generation/coverage-fields';
 import type { ModelType } from '~/shared/utils/prisma/enums';
@@ -52,7 +51,7 @@ export function toIndexedVersion(version: IndexedModelVersion, hidden: HiddenMod
     hashes: rest.hashes.map((hash) => hash.hash),
     hashData: rest.hashes.map((hash) => ({ hash: hash.hash, type: hash.hashType })),
     settings: rest.settings as RecommendedSettingsSchema,
-    baseModel: rest.baseModel as BaseModel,
+    baseModel: rest.baseModel,
   };
 }
 
@@ -109,7 +108,7 @@ export function toIndexedVersions(
         hashData: hashes.map((hash) => ({ hash: hash.hash, type: hash.hashType })),
         ...eligibility[i],
         settings: settings as RecommendedSettingsSchema,
-        baseModel: x.baseModel as BaseModel,
+        baseModel: x.baseModel,
       };
     }
   );

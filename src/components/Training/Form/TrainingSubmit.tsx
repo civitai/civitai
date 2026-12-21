@@ -61,7 +61,6 @@ import {
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useRedHref } from '~/hooks/useRedHref';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import type { ModelFileCreateInput } from '~/server/schema/model-file.schema';
 import type {
   ModelVersionUpsertInput,
@@ -921,8 +920,8 @@ export const TrainingFormSubmit = ({ model }: { model: NonNullable<TrainingModel
         };
       }
 
-      const baseModelConvert: BaseModel =
-        (customModel?.baseModel as BaseModel | undefined) ??
+      const baseModelConvert: string =
+        customModel?.baseModel ??
         trainingModelInfo[base as TrainingDetailsBaseModelList]?.baseModel ??
         'SD 1.5';
 

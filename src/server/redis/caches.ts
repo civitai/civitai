@@ -84,7 +84,6 @@ import {
 } from '~/server/redis/l1-switches';
 import type { UserMultiplierRow, UserMultipliers } from '~/server/redis/user-multipliers';
 import { foldUserMultipliers } from '~/server/redis/user-multipliers';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import {
   publicBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
@@ -823,7 +822,7 @@ type ModelVersionDetails = {
   id: number;
   name: string;
   earlyAccessTimeFrame: number;
-  baseModel: BaseModel;
+  baseModel: string;
   baseModelType: BaseModelType;
   createdAt: Date;
   trainingStatus: string;
@@ -2227,7 +2226,7 @@ export type ImageResourceCacheItem = {
   modelName: string;
   modelType: string;
   versionName: string;
-  baseModel: BaseModel;
+  baseModel: string;
   poi: boolean;
   minor: boolean;
 };
@@ -2300,7 +2299,7 @@ export const imageResourcesCache = createCachedObject<ImageResourcesCacheItem>({
 /** Helper to get the baseModel for an image (from checkpoint resources) */
 export function getBaseModelFromResources(
   resources: ImageResourceCacheItem[] | undefined
-): BaseModel | null {
+): string | null {
   if (!resources) return null;
   const checkpoint = resources.find((r) => r.modelType === 'Checkpoint');
   return checkpoint?.baseModel ?? null;

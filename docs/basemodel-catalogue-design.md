@@ -10,7 +10,7 @@
 
 Which add-ons may be offered on a checkpoint, and at what level; how a generation is sampled;
 whether a sampling mode (Turbo, Lightning) is offered and which LoRAs it lists; what a picker
-entry shows. Each answer must equal today's `basemodel.constants.ts` on day one; changes the
+entry shows. Each answer equalled the pre-catalogue constants on day one; changes the
 evidence supports (`docs/basemodel-weights-lineage-research.md`) are later, reviewed data
 edits.
 
@@ -67,17 +67,16 @@ edits.
      the 3D models generate. Support changes on its own schedule, often by someone other than
      whoever added the base model, and is queried by support type, so each change is one row.
    - **A generation row's settings hold `{ defaultVersionId, modelLocked?, apiOnly?,
-experimental?, defaultFor?, label? }`** (the three flags default to locked, self-hosted and not
+experimental?, defaultFor? }`** (the three flags default to locked, self-hosted and not
      experimental, so a row that omits the lock or `apiOnly` fails closed; decided 2026-12-11):
      the checkpoint the form starts on (null where there is none
      to pick, which is every sibling of the base model the default is filed under), whether
      only it may generate, whether it runs only through an external provider's API (replacing
      today's per-ecosystem self-hosted list, decided 2026-10-23), whether the generator warns
      it is experimental (today a base model flag), and the output types the generator opens
-     on it (`defaultFor`, one base model per type), and the generator's own name for it where a grouped
-     picker entry lists it under its old ecosystem's name (`label`: "LTX Video 2" for LTXV2). A default checkpoint is declared on the
+     on it (`defaultFor`, one base model per type). A default checkpoint is declared on the
      one base model it is filed under, and a surface opens on that base model. Data rows
-     declare their own defaults, and a re-render from the constants keeps them. Locking
+     declare their own defaults. Locking
      is its own flag, not inferred from the add-on types: nearly every locked ecosystem today
      still lists Checkpoint, and most that list no Checkpoint (the upscaler, the 3D models)
      are not locked.
@@ -103,12 +102,9 @@ experimental?, defaultFor?, label? }`** (the three flags default to locked, self
      LoRAs' AIRs carry, set only where they are not its `air`, and dropped once the orchestrator
      uses our AIRs. A list, because ACE Audio trains under two names; like `air`, one name can
      cover several base models (SDXL 1.0, Illustrious and Pony train as `sdxl`).
-   - **Auctions are managed here** (decided 2026-10-27). Auction rows are seeded from the rule
-     auctions apply today (`getCanAuctionForGeneration`): every base model but Other and the
-     locked ones. The constants' auction support, which lists only SDXL and ZImage, has no
-     reader outside the catalogue. A disabled base model supports nothing, so it takes no bids;
-     today's rule never looked at `disabled`. That change ships with the cut-over (integration
-     plan, step 6).
+   - **Auctions are managed here** (decided 2026-10-27). Auction rows were seeded from the rule
+     auctions applied before the cutover (`getCanAuctionForGeneration`): every base model but
+     Other and the locked ones. A disabled base model supports nothing, so it takes no bids.
 3. **`fit` is the whole truth about compatibility.** One row per direction and add-on type
    (decided 2026-10-27): `fromBaseModelId` (add-ons made for it), `toBaseModelId` (used on
    it), `modelType`, `level` (full, partial, none), `note`. The primary key is (from, to,
@@ -193,19 +189,13 @@ experimental?, defaultFor?, label? }`** (the three flags default to locked, self
 
 ## Evidence that each answer is preserved
 
-`packages/civitai-shared/src/__tests__/basemodel2.test.ts` holds each staged function to the
-`basemodel.constants.ts` export it replaces: compatibility for every checkpoint label and add-on
-type, support for every label, support type and add-on type, media types, locks, licences and
-the rest. `catalogue/explicit/__tests__/parity.test.ts` checks the rules the rows must keep
-(fit rows, families and `addLike`, few-step builds, each ecosystem's default on one base model,
-each picker entry's default checkpoint, every settings bucket still a surface, the problem
-checks). On the app side, `src/shared/utils/__tests__/catalogue-training-parity.test.ts` checks
-training rows against what the trainers offer, `catalogue-air-parity.test.ts` compares every
-label's AIR segment with `getAirEcosystem`, `catalogue-sampling-parity.test.ts` checks each
-base model's sampling against the sliders its form shows, and `catalogue-workflow-parity.test.ts`
-holds workflow availability to today's for every base model that generates.
-`catalogue/explicit/__tests__/rules.test.ts` holds the data rules that outlive the constants. Removing the root-fallback rows, the
-full rows or all rows makes the compatibility comparison fail, so it is not passing vacuously.
+`catalogue/explicit/__tests__/rules.test.ts` holds `data.ts` to the data
+rules (support, base model and table problems, family drift, few-step builds), and
+`authoring.test.ts` checks `familyOf` and `addLike`. On the app side,
+`src/shared/utils/__tests__/catalogue-training-parity.test.ts` checks training rows against what
+the trainers offer, `catalogue-sampling-parity.test.ts` checks each base model's sampling against
+the sliders its form shows, and `catalogue-workflow-parity.test.ts` checks that every base model
+that generates offers a workflow and every listed one generates.
 
 ## Open
 

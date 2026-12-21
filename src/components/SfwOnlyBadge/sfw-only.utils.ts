@@ -1,4 +1,4 @@
-import { isMatureRestricted } from '~/shared/constants/basemodel.constants';
+import { isMatureRestricted } from '@civitai/shared/basemodel2';
 
 export const SFW_ONLY_TOOLTIP = "Mature content can't be posted with this base model.";
 

@@ -64,13 +64,14 @@ export type ComparisonRow = {
 export type EcosystemSeoFaq = { q: string; a: string };
 
 export type EcosystemSeoConfig = {
-  /** Primary ecosystem key from basemodel.constants (must resolve via ecosystemByKey). */
+  /** The page's old ecosystem key: its config key, `{loras:Key}` token and default slug. */
   key: string;
   /**
-   * Extra ecosystem keys this page also represents (combined pages, e.g. Z-Image =
-   * ZImageTurbo + ZImageBase). Stats/browse union base models across key + these.
+   * Base model keys the page covers: its stats, LoRA lists and "Browse models" link. Listed by
+   * hand so a page never takes in a sibling that has its own page (Pony and Illustrious are not
+   * SDXL's); a combined page lists every member (Z-Image: ZImageTurbo + ZImageBase).
    */
-  additionalEcosystemKeys?: string[];
+  baseModels: string[];
   /** URL slug override. Defaults to `key.toLowerCase()`; set when the key isn't a nice slug (Wan, Z-Image). */
   slug?: string;
   /** Display name for the H1 / title. */
@@ -173,8 +174,8 @@ export type EcosystemSeoFactCheckFlag = {
 export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
   Flux1: {
     key: 'Flux1',
+    baseModels: ['Flux.1 S', 'Flux.1 D', 'Flux.1 Krea', 'Flux.1 Kontext'],
     updatedAt: '2026-07-23',
-    additionalEcosystemKeys: ['FluxKrea', 'Flux1Kontext'],
     name: 'FLUX.1',
     metaDescription:
       "Generate with FLUX.1 on Civitai — Black Forest Labs' open model with strong prompt adherence and legible in-image text. Browse top FLUX.1 checkpoints, LoRAs & prompts.",
@@ -331,6 +332,14 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
   },
   SDXL: {
     key: 'SDXL',
+    baseModels: [
+      'SDXL 0.9',
+      'SDXL 1.0',
+      'SDXL 1.0 LCM',
+      'SDXL Lightning',
+      'SDXL Hyper',
+      'SDXL Turbo',
+    ],
     updatedAt: '2026-09-16',
     name: 'SDXL',
     seoTitle: 'SDXL Models & {loras:SDXL} LoRAs, Download or Generate | Civitai',
@@ -484,6 +493,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   Illustrious: {
     key: 'Illustrious',
+    baseModels: ['Illustrious'],
     updatedAt: '2026-09-16',
     name: 'Illustrious',
     seoTitle: 'Illustrious XL Models & {loras:Illustrious} LoRAs | Civitai',
@@ -641,6 +651,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   NoobAI: {
     key: 'NoobAI',
+    baseModels: ['NoobAI'],
     updatedAt: '2026-09-16',
     name: 'NoobAI',
     seoTitle: 'NoobAI-XL Models & {loras:NoobAI} LoRAs, Online Generator | Civitai',
@@ -803,6 +814,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   Qwen: {
     key: 'Qwen',
+    baseModels: ['Qwen'],
     updatedAt: '2026-07-23',
     name: 'Qwen',
     metaDescription:
@@ -952,6 +964,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
   },
   Pony: {
     key: 'Pony',
+    baseModels: ['Pony'],
     updatedAt: '2026-09-16',
     name: 'Pony',
     seoTitle: 'Pony Diffusion V6 XL Models & {loras:Pony} LoRAs | Civitai',
@@ -1110,6 +1123,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   SD1: {
     key: 'SD1',
+    baseModels: ['SD 1.4', 'SD 1.5', 'SD 1.5 LCM', 'SD 1.5 Hyper'],
     updatedAt: '2026-09-16',
     slug: 'stable-diffusion',
     name: 'Stable Diffusion',
@@ -1260,6 +1274,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   HiDream: {
     key: 'HiDream',
+    baseModels: ['HiDream'],
     updatedAt: '2026-07-23',
     name: 'HiDream',
     metaDescription:
@@ -1422,13 +1437,14 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   Flux2: {
     key: 'Flux2',
-    updatedAt: '2026-07-23',
-    additionalEcosystemKeys: [
-      'Flux2Klein_9B',
-      'Flux2Klein_9B_base',
-      'Flux2Klein_4B',
-      'Flux2Klein_4B_base',
+    baseModels: [
+      'Flux.2 D',
+      'Flux.2 Klein 9B',
+      'Flux.2 Klein 9B-base',
+      'Flux.2 Klein 4B',
+      'Flux.2 Klein 4B-base',
     ],
+    updatedAt: '2026-07-23',
     name: 'FLUX.2',
     metaDescription:
       "Generate with FLUX.2 on Civitai — Black Forest Labs' latest, with sharper prompt adherence, cleaner in-image text, and stronger photorealism. Browse models & prompts.",
@@ -1590,6 +1606,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
   },
   Krea2: {
     key: 'Krea2',
+    baseModels: ['Krea 2', 'Krea 2 Turbo'],
     updatedAt: '2026-09-16',
     name: 'Krea 2',
     seoTitle: 'Krea 2 (Krea2) Models, LoRAs & Online Generator | Civitai',
@@ -1752,6 +1769,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   Krea3: {
     key: 'Krea3',
+    baseModels: ['Krea 3'],
     updatedAt: '2026-11-06',
     name: 'Krea 3',
     seoTitle: 'Krea 3 (Krea3) AI Image Generator & Editor Online | Civitai',
@@ -1887,6 +1905,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   MossImage: {
     key: 'MossImage',
+    baseModels: ['MOSS Image', 'MOSS Image Turbo'],
     updatedAt: '2026-11-06',
     slug: 'moss-image',
     name: 'MOSS Image',
@@ -2068,6 +2087,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   Anima: {
     key: 'Anima',
+    baseModels: ['Anima', 'Anima Turbo'],
     updatedAt: '2026-09-16',
     name: 'Anima',
     seoTitle: 'Anima Anime Model & {loras:Anima} LoRAs, Online Generator | Civitai',
@@ -2218,8 +2238,8 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   ZImageTurbo: {
     key: 'ZImageTurbo',
+    baseModels: ['ZImageTurbo', 'ZImageBase'],
     updatedAt: '2026-07-23',
-    additionalEcosystemKeys: ['ZImageBase'],
     slug: 'z-image',
     name: 'Z-Image',
     metaDescription:
@@ -2381,20 +2401,21 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
   },
   WanVideo: {
     key: 'WanVideo',
+    baseModels: [
+      'Wan Video',
+      'Wan Video 1.3B t2v',
+      'Wan Video 14B t2v',
+      'Wan Video 14B i2v 480p',
+      'Wan Video 14B i2v 720p',
+      'Wan Video 2.2 TI2V-5B',
+      'Wan Video 2.2 I2V-A14B',
+      'Wan Video 2.2 T2V-A14B',
+      'Wan Video 2.5 T2V',
+      'Wan Video 2.5 I2V',
+      'Wan Video 2.7',
+    ],
     updatedAt: '2026-07-23',
     slug: 'wan',
-    additionalEcosystemKeys: [
-      'WanVideo1_3B_T2V',
-      'WanVideo14B_T2V',
-      'WanVideo14B_I2V_480p',
-      'WanVideo14B_I2V_720p',
-      'WanVideo-22-TI2V-5B',
-      'WanVideo-22-I2V-A14B',
-      'WanVideo-22-T2V-A14B',
-      'WanVideo-25-T2V',
-      'WanVideo-25-I2V',
-      'WanVideo27',
-    ],
     name: 'Wan',
     metaDescription:
       "Generate Wan video on Civitai — Alibaba's open models turn text or a still image into short, cinematic clips with fluid motion. Browse Wan LoRAs & example clips.",
@@ -2552,8 +2573,8 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
   },
   LTXV: {
     key: 'LTXV',
+    baseModels: ['LTXV', 'LTXV2', 'LTXV 2.3', 'LTXV 2.5'],
     updatedAt: '2026-07-23',
-    additionalEcosystemKeys: ['LTXV2', 'LTXV23', 'LTXV25'],
     name: 'LTX Video',
     metaDescription:
       "Generate LTX Video on Civitai — Lightricks' fast open video model makes cinematic clips from text or an image at near real-time. Browse models & example clips.",
@@ -2711,6 +2732,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   Kling: {
     key: 'Kling',
+    baseModels: ['Kling'],
     updatedAt: '2026-07-22',
     name: 'Kling',
     metaDescription:
@@ -2873,6 +2895,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   Seedance: {
     key: 'Seedance',
+    baseModels: ['Seedance'],
     updatedAt: '2026-07-22',
     name: 'Seedance',
     metaDescription:
@@ -3022,6 +3045,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   Grok: {
     key: 'Grok',
+    baseModels: ['Grok'],
     updatedAt: '2026-07-22',
     name: 'Grok Imagine',
     metaDescription:
@@ -3172,6 +3196,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   HappyHorse: {
     key: 'HappyHorse',
+    baseModels: ['HappyHorse'],
     updatedAt: '2026-07-22',
     name: 'HappyHorse',
     metaDescription:
@@ -3312,6 +3337,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   NanoBanana: {
     key: 'NanoBanana',
+    baseModels: ['Nano Banana'],
     updatedAt: '2026-07-23',
     slug: 'nano-banana',
     name: 'Nano Banana',
@@ -3470,6 +3496,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   Seedream: {
     key: 'Seedream',
+    baseModels: ['Seedream'],
     updatedAt: '2026-07-27',
     name: 'Seedream',
     metaDescription:
@@ -3642,6 +3669,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   OpenAI: {
     key: 'OpenAI',
+    baseModels: ['OpenAI'],
     updatedAt: '2026-09-09',
     slug: 'gpt-image',
     name: 'GPT Image',
@@ -3816,6 +3844,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   Veo3: {
     key: 'Veo3',
+    baseModels: ['Veo 3'],
     updatedAt: '2026-08-27',
     slug: 'veo-3',
     name: 'Veo 3',
@@ -3974,6 +4003,7 @@ export const ECOSYSTEM_SEO: Record<string, EcosystemSeoConfig> = {
 
   Chroma: {
     key: 'Chroma',
+    baseModels: ['Chroma'],
     updatedAt: '2026-07-23',
     name: 'Chroma',
     metaDescription:
@@ -4146,12 +4176,6 @@ export const getLoraCountKeys = (config: EcosystemSeoConfig): string[] => [
   ),
 ];
 
-/** Every basemodel ecosystem key this page represents (primary + combined). */
-export const getConfigEcosystemKeys = (config: EcosystemSeoConfig): string[] => [
-  config.key,
-  ...(config.additionalEcosystemKeys ?? []),
-];
-
 const configBySlug = new Map(
   Object.values(ECOSYSTEM_SEO).map((config) => [getEcosystemSeoSlug(config), config])
 );
@@ -4225,7 +4249,7 @@ export const getLiveEcosystemSeoPages = (): EcosystemSeoPage[] =>
  * The live SEO landing page that represents a given basemodel ecosystem key (e.g. `'SD1'` →
  * the `stable-diffusion` page), or undefined if none is built. Handles combined pages, whose
  * `ecosystemKeys` list more than one key. Client-safe — used to link model pages to their
- * ecosystem hub. Pair with `getBaseModelGroup(baseModel)` to go from a `baseModel` string → key.
+ * ecosystem hub. Pair with `getLegacyEcosystemKey(baseModel)` to go from a `baseModel` string → key.
  */
 export const getEcosystemSeoPageForKey = (ecosystemKey: string): EcosystemSeoPage | undefined =>
   ECOSYSTEM_SEO_PAGES.find(

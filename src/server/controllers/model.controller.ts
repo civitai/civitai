@@ -28,7 +28,6 @@ import {
 } from '~/server/services/paid-access.service';
 import type { CommandResourcesAdd, ResourceType } from '~/components/CivitaiLink/shared-types';
 import type { BaseModelType, ModelFileType } from '~/server/common/constants';
-import { type BaseModel } from '~/shared/constants/basemodel.constants';
 import { constants } from '~/server/common/constants';
 import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
 import {
@@ -614,7 +613,7 @@ export const getModelHandler = async ({
         files: files.map((file) => (withSfwFace ? { ...file, overrideName: null } : file)) as Array<
           Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
         >,
-        baseModel: version.baseModel as BaseModel,
+        baseModel: version.baseModel,
         baseModelType: version.baseModelType as BaseModelType,
         meta: version.meta
           ? filterSensitiveProfanityData(version.meta as ModelVersionMeta, ctx?.user?.isModerator)
@@ -2625,7 +2624,7 @@ export async function getModelTemplateFieldsHandler({
       version: version
         ? {
             ...version,
-            baseModel: version.baseModel as BaseModel,
+            baseModel: version.baseModel,
             baseModelType: version.baseModelType as BaseModelType,
             settings: version.settings as RecommendedSettingsSchema | undefined,
           }
@@ -2678,7 +2677,7 @@ export async function getModelTemplateFromBountyHandler({
       type: bountyTypeModelTypeMap[bounty.type],
 
       version: {
-        baseModel: meta.baseModel as BaseModel,
+        baseModel: meta.baseModel,
       },
       files,
     };

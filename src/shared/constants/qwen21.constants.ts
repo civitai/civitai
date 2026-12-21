@@ -1,4 +1,4 @@
-import { ECO, getEcosystemDefaults } from '~/shared/constants/basemodel.constants';
+import { getGenerationSettings } from '@civitai/shared/basemodel2';
 
 /** Qwen 2.1 create dimensions must be multiples of 32 and at most 2048 per side. */
 export const qwen21ResolutionOptions = ['1K', '2K'] as const;
@@ -23,7 +23,7 @@ export const qwen21AspectRatios = {
 };
 
 /**
- * The AIR to submit as `diffusionModel`, or `undefined` for the ecosystem default.
+ * The AIR to submit as `diffusionModel`, or `undefined` for the base model's default.
  *
  * The orchestrator already holds the weights behind `model: '2.1'`; naming the default version
  * again would send it to fetch our copy of what it has. Both generation lanes derive this here
@@ -34,7 +34,7 @@ export function qwen21DiffusionModel(
   airs: { getOrThrow: (id: number) => string }
 ) {
   if (!model) return undefined;
-  return model.id === getEcosystemDefaults(ECO.Qwen21)?.model?.id
+  return model.id === getGenerationSettings('Qwen 2.1')?.defaultVersionId
     ? undefined
     : airs.getOrThrow(model.id);
 }

@@ -53,7 +53,13 @@ const modeByBaseModel: Record<string, Flux2KleinMode> = {
   'Flux.2 Klein 4B-base': '4b-base',
 };
 
-const isNineB = (baseModel: string) => modeByBaseModel[baseModel]?.startsWith('9b') ?? false;
+export function flux2KleinModeOf(baseModel: string): Flux2KleinMode {
+  const mode = modeByBaseModel[baseModel];
+  if (!mode) throw new Error(`Unknown Flux.2 Klein base model: ${baseModel}`);
+  return mode;
+}
+
+const isNineB = (baseModel: string) => flux2KleinModeOf(baseModel).startsWith('9b');
 
 const nineBResources = familyResourcesCapped(KLEIN_FAL_MAX_LORAS);
 
@@ -88,7 +94,7 @@ const base = defineGraph<FamilyExt>()
   .field('seed', SEED);
 
 /** Tagged: the picked key is stamped into state as `flux2KleinMode`. */
-const modes = branch('flux2KleinMode', (ext: FamilyExt) => modeByBaseModel[ext.baseModel] ?? '9b', {
+const modes = branch('flux2KleinMode', (ext: FamilyExt) => flux2KleinModeOf(ext.baseModel), {
   '9b': nineB,
   '4b': distilled,
   '9b-base': nineBBase,
@@ -110,7 +116,7 @@ export const flux2Klein = defineGraph<FamilyExt>({ scope: familyScope })
   .use(modes)
   .use(
     makeTextBlock({
-      negativePrompt: (ext) => modeByBaseModel[ext.baseModel] !== '9b',
+      negativePrompt: (ext) => flux2KleinModeOf(ext.baseModel) !== '9b',
       negativePromptRegistersTarget: false,
     })
   );

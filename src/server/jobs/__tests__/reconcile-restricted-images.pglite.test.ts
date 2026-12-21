@@ -1,4 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
+import { matureRestrictedBaseModels } from '@civitai/shared/basemodel2';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { logToAxiom } from '~/server/logging/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -16,13 +17,10 @@ vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   bustCachesForPosts: (postIds: number[]) => bustCachesForPosts(postIds),
 }));
-vi.mock('~/shared/constants/basemodel.constants', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  matureRestrictedBaseModels: () => ['Restricted'],
-}));
 
 const { reconcileRestrictedImages } = await import('~/server/jobs/reconcile-restricted-images');
 
+const RESTRICTED_BASE = matureRestrictedBaseModels('images')[0];
 const RESTRICTED_VERSION = 1;
 const OTHER_VERSION = 2;
 
@@ -35,7 +33,7 @@ beforeAll(async () => {
     CREATE TABLE "ImageResourceNew" ("imageId" int NOT NULL, "modelVersionId" int NOT NULL);
     CREATE TABLE "Image" (id int PRIMARY KEY, "postId" int, "modelRestricted" boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL DEFAULT 4);
 
-    INSERT INTO "ModelVersion" VALUES (${RESTRICTED_VERSION}, 'Restricted'), (${OTHER_VERSION}, 'Open');
+    INSERT INTO "ModelVersion" VALUES (${RESTRICTED_VERSION}, '${RESTRICTED_BASE}'), (${OTHER_VERSION}, 'Open');
     INSERT INTO "Image" VALUES
       (1, 7, false, 4), (2, 7, false, 1), -- two images of one post, one R and one PG
       (3, NULL, false, 4),                -- postless

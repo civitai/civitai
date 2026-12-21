@@ -18,20 +18,20 @@ var baseModelsJSON []byte
 type baseModelTable struct {
 	// ModelTypes is the ModelType enum (packages/civitai-db-schema/src/enums.ts).
 	ModelTypes []string `json:"modelTypes"`
-	// Generation is, per base model name and ecosystem key, the model types
-	// isBaseModelGenerationSupported answers true for.
+	// Generation is, per base model key and older ecosystem key, the model types
+	// isSupported(name, 'generation', type) answers true for.
 	Generation map[string][]string `json:"generation"`
 	// GateEcosystems is, per base model name, the ecosystem keys isTargetedBy
 	// (src/shared/generation/gates.ts) answers true for: the gate rule ecosystem targets that reach a
 	// version on that base model. A name it does not hold is reached by no ecosystem target.
 	GateEcosystems map[string][]string `json:"gateEcosystems"`
-	// ModelLocked is the names isModelLockedBaseModel answers true for.
+	// ModelLocked is the names isModelLocked answers true for.
 	ModelLocked []string `json:"modelLocked"`
 	// NonCommercial is nonCommercialBaseModels (src/server/common/constants): base models whose
 	// license forbids commercial use, which getEffectiveCommercialUse turns into [None].
 	NonCommercial []string `json:"nonCommercial"`
-	// GenerationDisabled is the names isBaseModelGenerationDisabled answers true for (a disabled base
-	// model, or any disabled generation override on it).
+	// GenerationDisabled is the names isGenerationSwitchedOff answers true for (a disabled base
+	// model, or one whose generation row is switched off).
 	GenerationDisabled []string `json:"generationDisabled"`
 	// MatureRestrictedModels is the lowercased names isMatureRestricted(name, 'models') is true for.
 	MatureRestrictedModels []string `json:"matureRestrictedModels"`

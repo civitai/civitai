@@ -22,7 +22,7 @@ import type { WorkflowStep } from '@civitai/orchestration-client';
 import type { GenerationResource } from '~/shared/types/generation.types';
 import type { GeneratedImageStepMetadata } from '~/server/schema/orchestrator/textToImage.schema';
 import type { ResourceData } from '~/shared/generation/values';
-import { DRAFT_WORKFLOW, getBaseModelFromResources } from '~/shared/constants/generation.constants';
+import { DRAFT_WORKFLOW } from '~/shared/constants/generation.constants';
 import { splitResourcesByType } from '~/shared/utils/resource.utils';
 import { parseAIRSafe } from '~/shared/utils/air';
 import type { LooseGenerationData } from './form-graph/types';
@@ -43,7 +43,11 @@ import {
   getWorkflowsFor,
   isWorkflowAvailableFor,
 } from '~/shared/generation/config/workflow-availability';
-import { getBaseModelMediaType, resolveBaseModel } from '@civitai/shared/basemodel2';
+import {
+  getBaseModelFromResources,
+  getBaseModelMediaType,
+  resolveBaseModel,
+} from '@civitai/shared/basemodel2';
 import { removeEmpty } from '~/utils/object-helpers';
 
 // =============================================================================
@@ -364,7 +368,7 @@ function resolveWorkflowFromParams(
  *    Params written since the base model selection carry both, and the ecosystem key is the
  *    previous release's, which several base models share.
  * 2. params.engine → ENGINE_TO_BASE_MODEL lookup
- * 3. Enriched resources → getBaseModelFromResources (checkpoint baseModel → group)
+ * 3. Enriched resources → getBaseModelFromResources (the checkpoint's base model, else the add-ons')
  */
 export function inferBaseModel(
   params: GeneratedImageStepMetadata['params'],

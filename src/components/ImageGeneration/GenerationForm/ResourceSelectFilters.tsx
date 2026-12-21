@@ -33,8 +33,7 @@ import { FilterButton } from '~/components/Buttons/FilterButton';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import { TURBO_VARIANT_MODEL_TYPES } from '~/server/schema/model-version.schema';
 import { mobileMenuSheetZIndex, remixMenuZIndex } from '~/shared/constants/app-layout.constants';
-import type { BaseModel } from '~/shared/constants/basemodel.constants';
-import { activeBaseModels } from '~/shared/constants/basemodel.constants';
+import { getSelectableBaseModels } from '@civitai/shared/basemodel2';
 import { ModelType } from '~/shared/utils/prisma/enums';
 import { sortByModelTypes } from '~/utils/array-helpers';
 import { getDisplayName } from '~/utils/string-helpers';
@@ -43,6 +42,7 @@ import clsx from 'clsx';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 
 const baseModelLimit = 4;
+const activeBaseModels = getSelectableBaseModels().map((b) => b.key);
 
 export function ResourceSelectFiltersDropdown() {
   const {
@@ -82,7 +82,7 @@ export function ResourceSelectFiltersDropdown() {
     )
   );
   let baseModelsList = resources?.length
-    ? uniq(resources.flatMap((r) => (r.baseModels ?? []) as BaseModel[]))
+    ? uniq(resources.flatMap((r) => r.baseModels ?? []))
     : activeBaseModels;
   if (!resourceTypesList.length)
     resourceTypesList = Object.values(ModelType).map((rt) => ({ modelType: rt as ModelType }));
@@ -181,7 +181,7 @@ export function ResourceSelectFiltersDropdown() {
         <Divider label="Base model" className="text-sm font-bold" />
         <Chip.Group
           value={selectFilters.baseModels}
-          onChange={(bms) => setSelectFilters((f) => ({ ...f, baseModels: bms as BaseModel[] }))}
+          onChange={(bms) => setSelectFilters((f) => ({ ...f, baseModels: bms }))}
           multiple
         >
           {' '}

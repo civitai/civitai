@@ -6,10 +6,10 @@
  *
  *   typo  — graded by recall@k against the results of its `canonical` query. A typo
  *           that returns nothing the correct spelling returns is a miss.
- *   named — graded by whether a hit from `expectEcosystem` ranks in the top `k`: on
- *           `models`, a Checkpoint whose base model is in that ecosystem; on `images`, an
- *           image generated on one. Matched by ecosystem, never by name substring, since
- *           many LoRAs carry an ecosystem's name ("Flux") and would pass any boost.
+ *   named — graded by whether a hit from `expectSurface` ranks in the top `k`: on
+ *           `models`, a Checkpoint whose base model is on that surface; on `images`, an
+ *           image generated on one. Matched by surface, never by name substring, since
+ *           many LoRAs carry a surface's name ("Flux") and would pass any boost.
  *   subject — `images` only, graded by precision@k: the share of the top `k` whose prompt
  *           matches every group in `expectTerms` (any term of a group, case-insensitive,
  *           as a whole word bounded by non-letters, so `pokémon` needs a Unicode-aware
@@ -18,7 +18,7 @@
  *           prompts never name the subject.
  */
 
-import type { ECO } from '~/shared/constants/basemodel.constants';
+import { getSurface } from '@civitai/shared/basemodel2';
 
 export type GoldenTarget = 'images' | 'models';
 
@@ -27,7 +27,7 @@ type GoldenQueryBase = { id: string; text: string; targets: GoldenTarget[]; note
 export type GoldenQuery =
   | (GoldenQueryBase & { kind: 'canonical' })
   | (GoldenQueryBase & { kind: 'typo'; canonical: string })
-  | (GoldenQueryBase & { kind: 'named'; expectEcosystem: keyof typeof ECO; k: number })
+  | (GoldenQueryBase & { kind: 'named'; expectSurface: string; k: number })
   | (GoldenQueryBase & { kind: 'subject'; expectTerms: string[][]; k: number });
 
 export function defineGoldenSet(queries: GoldenQuery[]) {
@@ -37,6 +37,8 @@ export function defineGoldenSet(queries: GoldenQuery[]) {
     byId.set(query.id, query);
   }
   for (const query of queries) {
+    if (query.kind === 'named' && !getSurface(query.expectSurface))
+      throw new Error(`named "${query.id}" expects an unknown surface "${query.expectSurface}"`);
     if (query.kind === 'subject') {
       if (!query.expectTerms.length || !query.expectTerms.every((group) => group.length))
         throw new Error(`subject "${query.id}" has an empty term group`);
@@ -101,7 +103,7 @@ export const GOLDEN_QUERIES = defineGoldenSet([
     id: 'name-moss-image-misspelled',
     kind: 'named',
     text: 'MOS image',
-    expectEcosystem: 'MossImage',
+    expectSurface: 'MossImage',
     k: 5,
     targets: ['models', 'images'],
     note: 'Misspelled "MOSS Image": "image" is part of the name, so it must not be dropped as a type word.',
@@ -110,7 +112,7 @@ export const GOLDEN_QUERIES = defineGoldenSet([
     id: 'name-flux',
     kind: 'named',
     text: 'Flux',
-    expectEcosystem: 'Flux1',
+    expectSurface: 'Flux1',
     k: 5,
     targets: ['models'],
   },
@@ -118,7 +120,7 @@ export const GOLDEN_QUERIES = defineGoldenSet([
     id: 'name-flux-lowercase',
     kind: 'named',
     text: 'flux',
-    expectEcosystem: 'Flux1',
+    expectSurface: 'Flux1',
     k: 5,
     targets: ['models'],
   },

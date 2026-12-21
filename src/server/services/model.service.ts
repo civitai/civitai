@@ -60,11 +60,11 @@ import {
   normalizeMergePermissions,
 } from '~/server/common/constants';
 import {
-  type BaseModel,
-  DEPRECATED_BASE_MODELS,
+  disabledBaseModelKeys,
+  isBaseModelDisabled,
   isMatureRestricted,
   matureRestrictedBaseModels,
-} from '~/shared/constants/basemodel.constants';
+} from '@civitai/shared/basemodel2';
 import {
   ImageConnectionType,
   ModelSort,
@@ -562,7 +562,7 @@ type ModelRaw = {
     id: number;
     name: string;
     earlyAccessTimeFrame: number;
-    baseModel: BaseModel;
+    baseModel: string;
     baseModelType: BaseModelType;
     createdAt: Date;
     trainingStatus: string;
@@ -5836,11 +5836,11 @@ export const publishModelById = async ({
           versionIds.includes(version.id)
         );
         const hasDeprecatedBaseModel = versionsToPublish.some((version) =>
-          DEPRECATED_BASE_MODELS.includes(version.baseModel as any)
+          isBaseModelDisabled(version.baseModel)
         );
         if (hasDeprecatedBaseModel) {
           throw throwBadRequestError(
-            `Cannot publish models with versions using deprecated base models: ${DEPRECATED_BASE_MODELS.join(
+            `Cannot publish models with versions using deprecated base models: ${disabledBaseModelKeys.join(
               ', '
             )}`
           );
@@ -8591,7 +8591,7 @@ async function loadFeaturedModels() {
         modelId: row.modelVersion.modelId,
         modelVersionId: row.modelVersion.id,
         position: row.position,
-        baseModel: row.modelVersion.baseModel as BaseModel,
+        baseModel: row.modelVersion.baseModel,
         type: row.modelVersion.model.type,
       }));
     }
@@ -8619,7 +8619,7 @@ async function loadFeaturedModels() {
     modelId: row.modelId,
     modelVersionId: row.modelVersionId,
     position: 0,
-    baseModel: row.baseModel as BaseModel,
+    baseModel: row.baseModel,
     type: row.type as ModelType,
   }));
 }

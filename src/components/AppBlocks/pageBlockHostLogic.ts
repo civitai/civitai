@@ -239,11 +239,9 @@ export function buildReviewConsentNotification(opts: {
 // Why LoCon + DoRA belong here and nothing else does — this CLOSES a gap rather
 // than opening one. The SPEND-time gate `PAGE_LORA_MODEL_TYPES`
 // (server/services/blocks/workflow.service, enforced by `resolvePageLoraGates`)
-// has always been {LORA, LoCon, DoRA} — the same set the platform's
-// compatibility model groups as the LoRA family (basemodel.constants'
-// `fullAddonTypes` / `sdxlCrossAddonTypes` / `sdxlSiblingAddonTypes` each list
-// all three side by side). So LoCon and DoRA were already spend-legal while
-// being unpickable: an author could only reach them by hard-coding a version id.
+// has always been {LORA, LoCon, DoRA}, the generator's LoRA family. So LoCon and
+// DoRA were already spend-legal while being unpickable: an author could only
+// reach them by hard-coding a version id.
 // Widening the picker to exactly that set adds no type the submit path would
 // then reject, and moves NO gate — the spend-time set is untouched by this
 // change. Adding a type OUTSIDE the LoRA family (VAE, TextualInversion,
