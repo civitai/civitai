@@ -332,8 +332,8 @@ describe("Bulk Image Manager's account-wide removal", () => {
     expect(writes.removeAllImagesForUser).toHaveBeenCalledOnce();
   });
 
-  // Past the cap the account is not read in full, so it is refused unless the grant skips the check.
-  describe('an account with more images than are checked', () => {
+  // The account is read in one statement, however many images it has.
+  describe('an account with more than a thousand images', () => {
     beforeEach(async () => {
       await db.exec(`
         INSERT INTO "User" (id, username) VALUES (10, 'large');
@@ -342,14 +342,18 @@ describe("Bulk Image Manager's account-wide removal", () => {
       `);
     });
 
-    it('checks an account of exactly the cap in full, and removes it when clean', async () => {
-      await db.exec(`DELETE FROM "Image" WHERE id = 990001001`);
+    it('is removed without the grant when none is withheld', async () => {
       await removeAll(WITHOUT_GRANT, 10, 'large');
       expect(writes.removeAllImagesForUser).toHaveBeenCalledOnce();
     });
 
-    it('is refused without the grant', async () => {
-      expect((await removeAll(WITHOUT_GRANT, 10, 'large')).status).toBe(403);
+    it('is refused without the grant when its last image is withheld', async () => {
+      await db.exec(
+        `UPDATE "Image" SET ingestion = 'Blocked', "blockedFor" = 'CSAM' WHERE id = 990001001`
+      );
+      const result = await removeAll(WITHOUT_GRANT, 10, 'large');
+      expect(result.status).toBe(403);
+      expect(result.data?.error).toContain('990001001');
       expect(writes.removeAllImagesForUser).not.toHaveBeenCalled();
     });
 
