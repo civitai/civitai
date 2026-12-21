@@ -352,3 +352,50 @@ describe('running the batches', () => {
     expect(s.waits()).toBeGreaterThan(0);
   });
 });
+
+describe('a restart on the same ledger', () => {
+  const lines = (...l: object[]) => l.map((x) => JSON.stringify(x)).join('\n');
+  // Three files sent before the crash; the third crashed mid-submit, so it has only its before line.
+  const text = lines(
+    { fileId: 1, at: SENT, before: state() },
+    { fileId: 1, acceptedAt: SENT },
+    { fileId: 2, at: SENT, before: state() },
+    { fileId: 2, acceptedAt: SENT },
+    { fileId: 3, at: SENT, before: state() }
+  );
+
+  it('never sends a file the ledger names again, even one that crashed mid-submit', () => {
+    const { pending, alreadyInLedger } = plan({
+      selected: [row(1), row(2), row(3), row(4)],
+      ledger: readLedgerText(text),
+    });
+    expect(alreadyInLedger).toBe(3);
+    expect(pending.map((r) => r.id)).toEqual([4]);
+  });
+
+  it('counts the results of files sent before the crash toward the limits, and sends nothing over them', async () => {
+    const ledger = readLedgerText(text);
+    const rows = new Map([
+      [1, state({ pickle: 'Danger' })],
+      [2, state({ pickle: 'Danger' })],
+      [3, state()],
+    ]);
+    const limits = { maxDanger: 1, maxError: 9, maxFailures: 9 };
+    const check = async () => {
+      const counts = tally([...ledger].map(([id, e]) => outcomeOf(e, rows.get(id), soon, HOUR)));
+      return { counts, stop: pickleStopReasons(counts, limits) };
+    };
+    const submitted: number[] = [];
+    const last = await runBatches({
+      pending: [4],
+      batchSize: 5,
+      maxInFlight: 6,
+      check,
+      submitBatch: async (b) => void submitted.push(...b),
+      wait: async () => void rows.set(3, state({ raw: 'r1' })),
+    });
+    expect(submitted).toEqual([]);
+    expect(last.counts.danger).toBe(2);
+    expect(last.stop[0]).toContain('--max-danger=1');
+  });
+});
