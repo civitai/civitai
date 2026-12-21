@@ -32,14 +32,27 @@ export function readSnapshot(text: string) {
 const VERDICTS = ['Pending', 'Success', 'Danger', 'Error'];
 const isJsonColumn = (v: unknown) => v === null || (typeof v === 'object' && v !== undefined);
 const isTextOrNull = (v: unknown) => v === null || typeof v === 'string';
+const isTimeOrNull = (v: unknown) => {
+  if (!isTextOrNull(v)) return false;
+  try {
+    utcIso(v as string | null);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 /** Why a saved row can't be written back as it is: a missing key would otherwise write NULL. */
 export function savedRowProblem(row: Record<string, unknown>) {
   if (typeof row.url !== 'string') return 'url';
   for (const key of ['virusScanResult', 'pickleScanResult'])
     if (!VERDICTS.includes(row[key] as string)) return key;
-  for (const key of ['virusScanMessage', 'pickleScanMessage', 'scannedAt'])
+  for (const key of ['virusScanMessage', 'pickleScanMessage'])
     if (!isTextOrNull(row[key])) return key;
+  // An unparseable time would throw in the fingerprint and stop the whole run, not refuse one file.
+  if (!isTimeOrNull(row.scannedAt)) return 'scannedAt';
+  if (row.scanRequestedAt !== undefined && !isTimeOrNull(row.scanRequestedAt))
+    return 'scanRequestedAt';
   for (const key of ['headerData', 'rawScanResult']) if (!isJsonColumn(row[key])) return key;
   const hashes = row.hashes;
   const types: string[] = Array.isArray(hashes) ? hashes.map((h) => h?.type) : [];
@@ -65,8 +78,8 @@ export function laterScanWarning(scannedAt: string | null, resultRecordedAt: Dat
 }
 
 /** A timestamp exported without a zone is UTC, as Prisma stores it. */
-export function utcIso(value: string | Date | null) {
-  if (value === null) return null;
+export function utcIso(value: string | Date | null | undefined) {
+  if (value == null) return null;
   if (value instanceof Date) return value.toISOString();
   return new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : `${value}Z`).toISOString();
 }

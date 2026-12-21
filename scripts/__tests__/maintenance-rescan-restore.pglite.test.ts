@@ -157,7 +157,8 @@ it('fingerprints a zone-less export time as UTC, and changes when only a hash ch
   try {
     expect(restoreFingerprint(SAVED, exported)).toBe(restoreFingerprint(SAVED, SAVED));
   } finally {
-    process.env.TZ = tz;
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
   }
   const rehashed = { ...SAVED, hashes: [{ type: 'SHA256', hash: 'ff' }, SAVED.hashes[1]] };
   expect(restoreFingerprint(rehashed, SAVED)).not.toBe(restoreFingerprint(SAVED, SAVED));
@@ -183,6 +184,15 @@ it('refuses a saved row missing a column, which would otherwise be written as NU
   const stringHeader = { ...line, row: { ...SAVED, headerData: '{"b":1}' } };
   expect(restoreRefusal(stringHeader, SAVED)).toMatch(/headerData/);
   expect(restoreRefusal({ ...line, row: SAVED }, SAVED)).toBeUndefined();
+});
+
+it('refuses a hand-exported row with an unparseable time instead of stopping the run', () => {
+  const line = (row: object) => ({ fileId: 1, at: 't', row: { ...SAVED, ...row } as SavedRow });
+  expect(restoreRefusal(line({ scannedAt: 'yesterday' }), SAVED)).toMatch(/scannedAt/);
+  expect(restoreRefusal(line({ scanRequestedAt: 'n/a' }), SAVED)).toMatch(/scanRequestedAt/);
+  const { scanRequestedAt: _, ...noRequested } = SAVED;
+  expect(restoreRefusal(line({}), SAVED)).toBeUndefined();
+  expect(() => restoreFingerprint(SAVED, noRequested as SavedRow)).not.toThrow();
 });
 
 it('refuses a saved row with an unknown or repeated hash type', () => {
