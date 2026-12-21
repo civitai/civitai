@@ -41,6 +41,7 @@ import {
 } from './cluster-deadline-hits';
 import { compressPacked, decompressPacked, type PackedCodecTimer } from './packed-compression';
 import { applyCacheKeyPrefix } from './cache-key-prefix';
+import { createRedisClientErrorRecorder, type RedisClientErrorLabels } from './client-errors';
 
 export { CACHE_KEY_NAMESPACE, CACHE_KEY_PREFIX, prefixCacheKey } from './cache-key-prefix';
 export type { RedisConfig } from './env';
@@ -1024,6 +1025,8 @@ export type RedisMetricsBridge = {
   redisRoutingRetryCounter?: { inc: (labels: { result: 'recovered' | 'exhausted' }) => void };
   // sys READONLY retry outcome counter (./sys-readonly-retry), same bridge and label shape.
   redisSysReadonlyRetryCounter?: { inc: (labels: { result: 'recovered' | 'exhausted' }) => void };
+  // Errors emitted by each node-level connection, by client, node and kind (./client-errors).
+  redisClientErrorCounter?: { inc: (labels: RedisClientErrorLabels) => void };
 };
 
 function getRedisMetrics(): RedisMetricsBridge | undefined {
@@ -1143,6 +1146,8 @@ export function attachSysSentinelListeners(
     log: (msg: string, ...rest: unknown[]) => void;
     topologyCounter: { labels: (labels: Record<string, string>) => { inc: () => void } };
     errorCounter: { labels: (labels: Record<string, string>) => { inc: () => void } };
+    /** Also handed each sub-client error, unwrapped, with its node address. Must not throw. */
+    onSubClientError?: (error: unknown, node: string) => void;
   }
 ) {
   // @redis/client emits SENTINE_LIST_CHANGE (sic) on every sentinel scan, carrying only the list
@@ -1177,6 +1182,11 @@ export function attachSysSentinelListeners(
   client.on('error', (err: unknown) => {
     const sub = sentinelSubClientError(err);
     if (!sub) return; // any other error is logged by getBaseClient's generic listener
+    try {
+      ctx.onSubClientError?.(sub.error, `${sub.host}:${sub.port}`);
+    } catch {
+      // Runs inside the sub-client's socket handler; a throw here would escape into it.
+    }
     ctx.log(
       `Redis sentinel sub-client error [type=${sub.type}, host=${sub.host}, port=${sub.port}]`,
       sub.error
@@ -1657,6 +1667,15 @@ function getBaseClient(type: 'cache' | 'system') {
         disableOfflineQueue: true,
       });
 
+  // Count and log every error a node-level connection emits (./client-errors). Not counted:
+  // errors on the cluster's topology-discovery connection, which node-redis emits as the cluster's
+  // own `error` (logged by the generic listener below).
+  const recordClientError = createRedisClientErrorRecorder({
+    client: type === 'cache' ? 'cluster' : 'sys',
+    log,
+    counter: () => getRedisMetrics()?.redisClientErrorCounter,
+  });
+
   // Sentinel observability — count topology changes + sub-client errors (PR #2331). Counters
   // come from the app's prom bridge (noop until it loads); deployment = pod HOSTNAME.
   // The counter is resolved from the bridge at EVENT time, like every other Redis metric: the
@@ -1679,8 +1698,21 @@ function getBaseClient(type: 'cache' | 'system') {
         log,
         topologyCounter: lateBound((m) => m?.sysredisSentinelTopologyChangesCounter),
         errorCounter: lateBound((m) => m?.sysredisSentinelClientErrorsCounter),
+        onSubClientError: recordClientError,
       }
     );
+  } else if (isCluster) {
+    // Each node connection's `error`, forwarded with its address. Registered on the cluster
+    // object, so it survives forceClusterReconnect, which reconnects that same object.
+    baseClient.on('node-error', (err: unknown, node?: { host?: string; port?: number }) => {
+      try {
+        recordClientError(err, `${node?.host ?? '?'}:${node?.port ?? '?'}`);
+      } catch {
+        // Runs inside the node connection's socket handler; nothing may escape into it.
+      }
+    });
+  } else {
+    baseClient.on('error', (err: unknown) => recordClientError(err, url.host));
   }
 
   // Common event handlers (note: cluster clients don't emit connect/ready events in node-redis v4.x)

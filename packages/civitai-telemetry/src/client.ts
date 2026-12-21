@@ -662,6 +662,14 @@ export const redisSysReadonlyRetryCounter = registerCounterWithLabels({
   labelNames: ['result'] as const,
 });
 
+// Errors emitted by node-redis node-level connections (see @civitai/redis client-errors), by
+// client (cluster|sys), node (host:port) and kind (decode|connection|unknown).
+export const redisClientErrorCounter = registerCounterWithLabels({
+  name: 'redis_client_error_total',
+  help: 'Errors emitted by node-redis node connections, by client, node (host:port) and kind (decode: the reply decoder rejected the bytes; connection: socket failure; unknown: anything else)',
+  labelNames: ['client', 'node', 'kind'] as const,
+});
+
 // sysRedis Sentinel observability. Uses the `civitai_sysredis_*` metric prefix (NOT civitai_app_*)
 // to match the dashboard naming, so it needs its own registrar.
 const SYSREDIS_PREFIX = 'civitai_sysredis_';

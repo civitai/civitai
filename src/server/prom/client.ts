@@ -17,6 +17,7 @@ import {
   redisSelfHealDeadlineHitsWindow,
   redisRoutingRetryCounter,
   redisSysReadonlyRetryCounter,
+  redisClientErrorCounter,
 } from '@civitai/telemetry/client';
 import {
   batchedDurationHistogram,
@@ -77,6 +78,7 @@ const redisMetricsBridge = {
   redisSelfHealDeadlineHitsWindow,
   redisRoutingRetryCounter,
   redisSysReadonlyRetryCounter,
+  redisClientErrorCounter,
 } satisfies RedisMetricsBridge & Record<keyof RedisMetricsBridge, unknown>;
 
 (globalThis as unknown as { __civitaiRedisMetrics?: unknown }).__civitaiRedisMetrics =
