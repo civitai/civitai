@@ -201,6 +201,35 @@ func (s *GallerySettings) HiddenFor(versionID int) []int {
 	return s.HiddenImages[strconv.Itoa(versionID)]
 }
 
+// HiddenImagesFromRow is a gallery-settings miss's hidden images for one version, read off the model
+// row on the replica as getGallerySettingsByModelId's rebuild carries them (`hiddenImages` as stored):
+// none for an absent model or settings. A failed read, or a stored value that is not a list of
+// integers, is `gallery-settings-miss-failed`.
+func (g *GalleryStore) HiddenImagesFromRow(ctx context.Context, modelID, versionID int) ([]int, error) {
+	rows, err := g.DB.Query(ctx, `SELECT "gallerySettings"->'hiddenImages'->($2::text) FROM "Model" WHERE id = $1`,
+		modelID, strconv.Itoa(versionID))
+	if err != nil {
+		return nil, fallback.Wrap("gallery-settings-miss-failed", err)
+	}
+	defer rows.Close()
+	var raw []byte
+	if rows.Next() {
+		if err := rows.Scan(&raw); err != nil {
+			return nil, fallback.Wrap("gallery-settings-miss-failed", err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fallback.Wrap("gallery-settings-miss-failed", err)
+	}
+	var ids []int
+	if raw != nil {
+		if err := json.Unmarshal(raw, &ids); err != nil {
+			return nil, fallback.Wrap("gallery-settings-miss-failed", err)
+		}
+	}
+	return ids, nil
+}
+
 // HiddenPostsFor returns the post ids a version hides from its gallery: none without settings or a
 // version.
 func (s *GallerySettings) HiddenPostsFor(versionID int) []int {

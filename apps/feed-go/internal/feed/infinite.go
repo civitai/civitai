@@ -2022,16 +2022,20 @@ func withoutGalleryHidden(ctx context.Context, d *InfiniteDeps, in *InfiniteInpu
 		return images, nil
 	}
 	settings, err := d.gallerySettings(ctx, in.ModelID)
-	if fallback.Reason(err) == "gallery-settings-miss" {
-		// shortcut: without the `gallery-settings` write-back a miss can't name the hidden images, and
-		// falling back on it tripped the canary's fallback budget. Served unfiltered, as before this
-		// filter; drop this once the write-back is on for this path.
-		return images, nil
-	}
-	if err != nil {
+	var ids []int
+	switch {
+	case fallback.Reason(err) == "gallery-settings-miss":
+		// Node's rebuild reads the hidden images off the model row; so does this, rather than falling
+		// back (the owner's hide save busts the key, so misses are routine here).
+		if ids, err = d.Gallery.HiddenImagesFromRow(ctx, in.ModelID, in.ModelVersionID); err != nil {
+			return nil, err
+		}
+	case err != nil:
 		return nil, err
+	default:
+		ids = settings.HiddenFor(in.ModelVersionID)
 	}
-	hidden := intSet(settings.HiddenFor(in.ModelVersionID))
+	hidden := intSet(ids)
 	if len(hidden) == 0 {
 		return images, nil
 	}

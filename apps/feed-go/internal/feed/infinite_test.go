@@ -1035,24 +1035,60 @@ func TestServeInfinitePostTailKeepsGalleryHiddenImagesForTheHiddenList(t *testin
 	}
 }
 
-// A post tail whose gallery-settings key is absent is served, unfiltered, rather than falling back:
-// without the write-back the miss can't name the hidden images, and the fallback tripped the canary.
-func TestServeInfinitePostTailServesAGallerySettingsMiss(t *testing.T) {
+// postTailMiss is a model-gallery post tail whose gallery-settings key the owner's hide save just
+// busted (bustModelGallerySettings), as served: the hold gates answer the miss from the model's row,
+// with the write-back off. row answers the hidden-images read off the model row.
+func postTailMiss(t *testing.T, row func(args []any) (*testkit.Rows, error)) (*infFixture, *rebuildHolds, *int) {
+	t.Helper()
 	f := newInfFixture(t)
-	// As served: the hold gates answer the miss from the model's row, with the write-back off.
+	key := hydrate.GallerySettingsKey("", 50)
+	f.cache.SetString(key, []byte(`{"none":true,"hiddenTags":[],"hiddenUsers":[],"hiddenImages":{},"pinnedPosts":{}}`))
+	f.cache.DelKey(key)
 	holds := &rebuildHolds{holds: map[int]hydrate.GalleryHold{50: {Level: 1}}, cache: f.cache}
 	f.deps.Ports.GallerySettingsMiss = true
 	f.deps.GalleryHolds = holds
+	reads := 0
+	db := f.deps.Gallery.DB.(*testkit.DB)
+	db.Routes = append([]testkit.Route{{Match: `"gallerySettings"->'hiddenImages'`, Rows: func(args []any) (*testkit.Rows, error) {
+		reads++
+		if args[0] != 50 || args[1] != "60" {
+			t.Fatalf("hidden images read for model %v version %v, want 50 and \"60\"", args[0], args[1])
+		}
+		return row(args)
+	}}}, db.Routes...)
 	f.rows = []RawImage{infRow(21, 700), infRow(22, 700), infRow(23, 700)}
-	m := map[string]any{"modelId": num("50"), "modelVersionId": num("60"), "postId": num("700"), "limit": num("10")}
-	j, _, _, err := serveInf(t, f, m, InfiniteRequest{Cap: 1, Viewer: &Viewer{ID: 9}})
+	return f, holds, &reads
+}
+
+var postTailMissInput = map[string]any{"modelId": num("50"), "modelVersionId": num("60"), "postId": num("700"), "limit": num("10")}
+
+// Node's galleryHiddenImageIds rebuilds a missing entry from the model row and still drops the
+// version's hidden images. Serving the miss unfiltered (the canary shortcut) showed the image an owner
+// had just hidden; falling back on it tripped the canary's fallback budget. Keep both out.
+func TestServeInfinitePostTailFiltersAGallerySettingsMissFromTheRow(t *testing.T) {
+	f, holds, reads := postTailMiss(t, func([]any) (*testkit.Rows, error) {
+		return testkit.NewRows([]string{"hiddenImages"}, []any{[]byte(`[22]`)}), nil
+	})
+	j, _, _, err := serveInf(t, f, postTailMissInput, InfiniteRequest{Cap: 1, Viewer: &Viewer{ID: 9}})
 	if holds.calls == 0 {
 		t.Fatal("the hold gates never read the miss: the request did not reach the post tail as served")
 	}
 	if err != nil {
 		t.Fatalf("a gallery-settings miss on the post tail: err = %v (reason %q), want the page", err, fallback.Reason(err))
 	}
-	if got, want := itemIDs(j), []float64{21, 22, 23}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("ids = %v, want %v", got, want)
+	if *reads != 1 {
+		t.Fatalf("hidden images read off the model row %d times, want 1", *reads)
+	}
+	if got, want := itemIDs(j), []float64{21, 23}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ids = %v, want %v: image 22 is hidden on version 60's gallery", got, want)
+	}
+}
+
+// A failed row read is a fallback, never an unfiltered page.
+func TestServeInfinitePostTailFallsBackWhenTheRowReadFails(t *testing.T) {
+	f, _, _ := postTailMiss(t, func([]any) (*testkit.Rows, error) { return nil, errors.New("replica down") })
+	_, _, _, err := serveInf(t, f, postTailMissInput, InfiniteRequest{Cap: 1, Viewer: &Viewer{ID: 9}})
+	if got := fallback.Reason(err); got != "gallery-settings-miss-failed" {
+		t.Fatalf("reason = %q (err %v), want gallery-settings-miss-failed", got, err)
 	}
 }
