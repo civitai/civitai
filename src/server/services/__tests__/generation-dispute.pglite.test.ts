@@ -84,7 +84,7 @@ describe('filing a dispute', () => {
   });
 
   it("records the orchestrator's id, not the caller's spelling of it", async () => {
-    const spelled = `${WORKFLOW}`.toUpperCase().replace(String(USER), String(USER));
+    const spelled = WORKFLOW.toUpperCase();
     await fileGenerationDispute(
       { user: { id: USER }, workflowId: spelled },
       { readRequest: async () => request([out('a', 'MatureContent')]), db }

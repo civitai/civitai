@@ -360,11 +360,9 @@ type DisputeEvent =
   | 'noticeFailed';
 
 /**
- * Overturn: re-rate each disputed output to the level the moderator picked, refund what the moderator
- * chose (the whole request by default), close it, and tell the user. The row is claimed first (Pending → Resolving, the moderator recorded),
- * so a concurrent Uphold cannot win it; every step up to the close is retry-safe, so a failure there is
- * resumed by running it again. The notice comes after the close and is best-effort: a failed one is
- * logged and reported to the moderator, and the user sees the ruling in the generator.
+ * An overturn claims the row first (Pending → Resolving), so a concurrent Uphold cannot win it. Every
+ * step up to the close is retry-safe, so a failure there is resumed by running it again. The notice is
+ * best-effort: a failed one is reported to the moderator, and the user still sees the ruling.
  */
 type OverturnInput = Parameters<typeof runOverturn>[0];
 

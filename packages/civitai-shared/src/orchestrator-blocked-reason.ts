@@ -2,7 +2,7 @@
 // derived ones (`nsfwCapped`, `privateGen`, `siteRestricted`, `canUpgrade`, `pendingRating`). The
 // generator's user-facing sentences for the same codes are `BLOCKED_REASONS` in the main app's
 // `src/shared/orchestrator/workflow-data.ts`; these are short labels for a reviewer, not messages to an
-// owner. A code missing here is shown as written.
+// owner.
 
 export const ORCHESTRATOR_BLOCKED_REASON_LABELS: Readonly<Record<string, string>> = {
   MatureContent: 'Mature content',

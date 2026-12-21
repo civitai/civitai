@@ -1,3 +1,4 @@
+import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClientModule from '~/server/flipt/client';
 
@@ -81,7 +82,9 @@ describe('generation disputes before they are widened', () => {
     const filing = await caller(true)
       .fileGenerationDispute({ workflowId: W })
       .catch((e: unknown) => e);
-    // Whatever stops a filing here (no database behind this test), it is not the flag.
-    expect(filing).not.toMatchObject({ code: 'FORBIDDEN', message: 'FORBIDDEN' });
+    // A step after the flag refuses it (the token read: no database behind this test), never the
+    // flag's bare FORBIDDEN; a filing that resolved or crashed would not be a tRPC refusal.
+    expect(filing).toBeInstanceOf(TRPCError);
+    expect((filing as TRPCError).message).not.toBe('FORBIDDEN');
   });
 });
