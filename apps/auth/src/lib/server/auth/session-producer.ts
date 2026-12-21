@@ -242,15 +242,21 @@ function replaceCachedEntry(userId: number): Promise<SessionUser | null> {
   const running = producing.get(userId);
   if (running) return running.catch(asMismatch);
   return produceOnce(userId, async () => {
-    await invalidateSessionUser(userId);
+    await deleteCachedEntry(userId);
     return produceSessionUser(userId).catch(asMismatch);
   });
 }
 
 // Bust a user's cached session (the write-side primitive behind `POST /api/auth/identity`). Deletes the
 // shared key so the next read re-produces. Best-effort: a redis blip leaves the (stale) entry to expire by
-// TTL rather than failing the caller.
+// TTL rather than failing the caller. A produce already running read the user before this change, so reads
+// after it start their own instead of joining that one.
 export async function invalidateSessionUser(userId: number): Promise<void> {
+  producing.delete(userId);
+  await deleteCachedEntry(userId);
+}
+
+async function deleteCachedEntry(userId: number): Promise<void> {
   const redis = getRedis();
   if (!redis) return;
   try {

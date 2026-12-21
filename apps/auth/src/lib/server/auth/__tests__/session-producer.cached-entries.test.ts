@@ -47,7 +47,11 @@ vi.mock('../../redis', () => ({
 }));
 
 import { REDIS_KEYS } from '@civitai/redis';
-import { getOrProduceSessionUser, produceSessionUser } from '../session-producer';
+import {
+  getOrProduceSessionUser,
+  invalidateSessionUser,
+  produceSessionUser,
+} from '../session-producer';
 import { SessionUserMismatchError } from '../session-user-check';
 import { register } from '../../metrics';
 
@@ -161,6 +165,22 @@ describe('getOrProduceSessionUser with a cached entry for another id', () => {
     h.cache.set(key(A), { id: B, isModerator: true });
     await getOrProduceSessionUser(A);
     expect(await mismatchCount('cache', 'true')).toBe((before ?? 0) + 1);
+  });
+});
+
+describe('getOrProduceSessionUser after an invalidation', () => {
+  it('starts its own database read instead of joining one that began before it', async () => {
+    let open!: () => void;
+    h.dbGate = new Promise((resolve) => (open = resolve));
+    const before = getOrProduceSessionUser(A);
+    await vi.waitFor(() => expect(h.dbReads).toBe(1));
+    h.rows.set(A, row(A, { username: 'changed' }));
+    await invalidateSessionUser(A);
+    const after = getOrProduceSessionUser(A);
+    await vi.waitFor(() => expect(h.dbReads).toBe(2));
+    open();
+    await before;
+    expect(await after).toMatchObject({ id: A, username: 'changed' });
   });
 });
 
