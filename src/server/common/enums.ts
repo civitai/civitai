@@ -50,16 +50,14 @@ export enum ImageSort {
   Oldest = 'Oldest',
   Random = 'Random',
   RecentlyAdded = 'Recently Added',
-}
-
-/** Sorts only the songs index can rank. Never send one to the image feed. */
-export enum MusicSort {
+  /** Songs only: the feed ranks plays for `types: ['audio']` alone. */
   MostPlayed = 'Most Played',
 }
 
 export const ImageSortHidden = {
   Random: ImageSort.Random,
   RecentlyAdded: ImageSort.RecentlyAdded,
+  MostPlayed: ImageSort.MostPlayed,
 };
 
 export enum PostSort {

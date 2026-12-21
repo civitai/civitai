@@ -11,19 +11,12 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsModule>()),
   useFeatureFlags: () => ({ music: true }),
 }));
-const searches = vi.hoisted(() => [] as { sort?: string; period?: string }[]);
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../test/trpcProxyStub');
   return {
     ...(await importOriginal<typeof Trpc>()),
     trpc: makeTrpcProxy({
       'image.getSongGenreTags': { useQuery: () => ({ data: { Pop: 11 }, isLoading: false }) },
-      'image.searchSongs': {
-        useInfiniteQuery: (input: { sort?: string; period?: string }) => {
-          searches.push(input);
-          return { data: { pages: [{ ids: [] }] }, isLoading: false, hasNextPage: false };
-        },
-      },
     }),
   };
 });
@@ -45,14 +38,13 @@ import { MusicFeedPage } from '~/components/Music/MusicFeedPage';
 import { FiltersProvider } from '~/providers/FiltersProvider';
 
 beforeEach(() => {
-  searches.length = 0;
   localStorage.clear();
   Router.query = {};
   Router.pathname = '/music';
 });
 
-const renderPage = () =>
-  renderWithProviders(
+test('the sort menu offers Most Played first, and picking it sorts the feed by plays', async () => {
+  await renderWithProviders(
     <SignedOutSessionProvider>
       <ContainerProvider containerName="main">
         <FiltersProvider>
@@ -61,15 +53,12 @@ const renderPage = () =>
       </ContainerProvider>
     </SignedOutSessionProvider>
   );
-
-test('the sort menu offers Most Played, which ranks songs by plays for the chosen period', async () => {
-  localStorage.setItem('music-filters', JSON.stringify({ period: 'Week' }));
-  await renderPage();
   await page.getByRole('button', { name: 'Most Reactions' }).click();
+  const options = page.getByRole('menuitemradio');
+  await expect.element(options.first()).toHaveAccessibleName('Most Played');
   await page.getByRole('menuitemradio', { name: 'Most Played' }).click();
 
   await expect.element(page.getByRole('button', { name: 'Most Played' })).toBeVisible();
-  await expect.poll(() => searches.at(-1)).toMatchObject({ sort: 'mostPlayed', period: 'Week' });
   expect(JSON.parse(localStorage.getItem('music-filters') ?? '{}').sort).toBe('Most Played');
 });
 

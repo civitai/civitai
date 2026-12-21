@@ -197,13 +197,7 @@ export function MediaFiltersDropdown({
 
   const setStoreFilters = useCallback(
     (next: Partial<typeof committedFilters>, keepInUrl: string[] = []) => {
-      // The sort is picked in the sort menu; this dropdown only carries it, and /music's Most Played
-      // is not an image-feed sort.
-      const {
-        tags,
-        sort: _sort,
-        ...staged
-      } = next as Partial<typeof filters> & { tags?: number[] };
+      const { tags, ...staged } = next as Partial<typeof filters> & { tags?: number[] };
       setFilters(omit(staged, keepInUrl));
       const overridden = Object.keys(urlOverrides).filter((key) => !keepInUrl.includes(key));
       // The raw router query, not the schema-parsed one: parsing drops dynamic route params
@@ -228,7 +222,7 @@ export function MediaFiltersDropdown({
 
   const handleApply = useCallback(
     (next: typeof committedFilters) => {
-      if (onChange) return onChange({ ...next, sort: query?.sort });
+      if (onChange) return onChange(next);
       // A URL param still at the value the link set belongs to the link, not the viewer: saving it
       // would make it their filter on every later visit.
       const unchanged = Object.keys(urlOverrides).filter((key) =>
@@ -236,7 +230,7 @@ export function MediaFiltersDropdown({
       );
       setStoreFilters(next, unchanged);
     },
-    [onChange, query?.sort, setStoreFilters, urlOverrides]
+    [onChange, setStoreFilters, urlOverrides]
   );
 
   const handleClear = useCallback(() => {

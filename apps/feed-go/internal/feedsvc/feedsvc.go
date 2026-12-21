@@ -47,6 +47,7 @@ var sorts = map[string]string{
 	"Most Reactions": "reactions",
 	"Most Collected": "collected",
 	"Most Comments":  "comments",
+	"Most Played":    "plays",
 	"Newest":         "newest",
 	"Oldest":         "oldest",
 }
@@ -512,6 +513,10 @@ func Map(q Query) (string, *Refusal) {
 		if t != "image" && t != "video" && t != "audio" {
 			return skip("types:" + strings.Join(q.Types, ","))
 		}
+	}
+	// The feed answers `plays` with a 400 unless the request is songs alone.
+	if sort == "plays" && !(len(q.Types) == 1 && q.Types[0] == "audio") {
+		return skip("sort:plays:types")
 	}
 	var versionIDs string
 	if q.ModelVersionID != 0 {

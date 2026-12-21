@@ -16,7 +16,6 @@ import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsPro
 import type { FilterKeys } from '~/providers/FiltersProvider';
 import { useFiltersContext } from '~/providers/FiltersProvider';
 import type { GetInfiniteImagesInput } from '~/server/schema/image.schema';
-import { ImageSort, MusicSort } from '~/server/common/enums';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { removeEmpty } from '~/utils/object-helpers';
@@ -97,11 +96,9 @@ export const useImageFilters = (
   // A sort the menu withholds is still a sort the query runs on, whether it came
   // from the store, a link or the schema default.
   const withoutHot = isFeedWithoutHot(filters);
-  // The image feed has no play order: /music lists Most Played from the songs index instead.
-  const sort = filters.sort === MusicSort.MostPlayed ? ImageSort.MostReactions : filters.sort;
   return {
     ...filters,
-    sort: resolveFeedSort({ type, value: sort }, { ...availability, withoutHot }),
+    sort: resolveFeedSort({ type, value: filters.sort }, { ...availability, withoutHot }),
   };
 };
 

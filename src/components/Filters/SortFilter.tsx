@@ -25,7 +25,6 @@ import {
   GenerationSort,
   ImageSort,
   ImageSortHidden,
-  MusicSort,
   PostSort,
   PostSortHidden,
   ThreadSort,
@@ -59,7 +58,7 @@ const sortOptions = {
   bounties: Object.values(BountySort),
   videos: Object.values(ImageSort).filter((x) => !Object.values(ImageSortHidden).includes(x)),
   music: [
-    MusicSort.MostPlayed,
+    ImageSort.MostPlayed,
     ...Object.values(ImageSort).filter((x) => !Object.values(ImageSortHidden).includes(x)),
   ],
   threads: Object.values(ThreadSort),
@@ -78,7 +77,6 @@ type SortOption =
   | ModelSort
   | PostSort
   | ImageSort
-  | MusicSort
   | ArticleSort
   | CollectionSort
   | BountySort
