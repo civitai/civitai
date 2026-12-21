@@ -13,6 +13,7 @@ const h = vi.hoisted(() => {
     minted: [] as Record<string, unknown>[],
     live: {} as unknown,
     shared: {} as unknown,
+    lookup: vi.fn(async (id: number): Promise<unknown> => ({ id })),
   };
 });
 
@@ -42,7 +43,7 @@ vi.mock('$lib/server/auth/verifier', () => ({
   signatureVerifier: { verifyToken: async () => h.shared },
 }));
 vi.mock('$lib/server/auth/session-producer', () => ({
-  getOrProduceSessionUser: async (id: number) => ({ id }),
+  getOrProduceSessionUser: h.lookup,
 }));
 
 import type * as CivitaiAuth from '@civitai/auth';
@@ -50,6 +51,7 @@ import type { SessionClaims } from '@civitai/auth';
 import { mintSession, reissueSession } from '../session';
 import { preUpgradeHubSession, upgradeHubSession } from '../legacy-upgrade';
 import { markUnconfirmedSession } from '../unconfirmed-session';
+import { SessionUserMismatchError } from '../session-user-check';
 
 const claims = (): SessionClaims =>
   ({ sub: '7', jti: 'j1', sid: 'family-a', iat0: Date.now(), signedAt: Date.now() } as never);
@@ -125,6 +127,15 @@ describe('upgradeHubSession (every page request)', () => {
     h.live = claims();
     expect(await upgradeHubSession(cookies(), 'shared-token')).toBe('minted-token');
     expect(h.minted).toHaveLength(1);
+  });
+
+  it('throws and copies nothing when the lookup refuses the record', async () => {
+    h.live = claims();
+    h.lookup.mockRejectedValueOnce(new SessionUserMismatchError());
+    await expect(upgradeHubSession(cookies(), 'shared-token')).rejects.toBeInstanceOf(
+      SessionUserMismatchError
+    );
+    expect(h.minted).toHaveLength(0);
   });
 });
 

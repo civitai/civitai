@@ -168,6 +168,15 @@ describe('oauth/session +server — the code subject cannot be confirmed', () =>
     expect(await res.json()).toMatchObject({ error: 'temporarily_unavailable' });
     expect(h.mintSession).not.toHaveBeenCalled();
   });
+
+  it('answers 503 when the mint refuses the record', async () => {
+    h.getAuthorizationCode.mockResolvedValue(validCode());
+    h.getOrProduceSessionUser.mockResolvedValueOnce({ id: 7 });
+    h.mintSession.mockRejectedValueOnce(new SessionUserMismatchError());
+    const res = await POST(makeEvent());
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'temporarily_unavailable' });
+  });
 });
 
 describe('oauth/session +server — family', () => {

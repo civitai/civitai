@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { isHttpError, json, type RequestEvent } from '@sveltejs/kit';
 
 // A 503 answered because a session-user record could not be confirmed carries `x-session-unconfirmed: 1` on the
@@ -32,11 +32,34 @@ vi.mock('$lib/server/auth/lineage', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   acceptHubSession: async () => true,
 }));
+vi.mock('$lib/server/oauth/rate-limit', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  checkOAuthRateLimit: async () => true,
+}));
+vi.mock('$lib/server/oauth/model', () => ({
+  oauthModel: {
+    getAuthorizationCode: async () => ({
+      client: { id: 'firstparty-civitai_com', isFirstParty: true },
+      expiresAt: new Date(Date.now() + 600_000),
+      codeChallengeMethod: 'S256',
+      // base64url(sha256('verif'))
+      codeChallenge: 'lXVVZbQxbYVAs06c2FGaOLhOzC_2I6LapZzDAaDXSDM',
+      user: { id: 5 },
+    }),
+    revokeAuthorizationCode: async () => true,
+  },
+}));
+vi.mock('$lib/server/oauth/oidc-nonce', () => ({
+  readOidcContext: async () => null,
+  deleteOidcContext: async () => undefined,
+}));
+vi.mock('$lib/server/oauth/audit-log', () => ({ logOAuthEvent: vi.fn() }));
 
-import { sessionCookieName } from '@civitai/auth';
+import { sessionCookieName, sessionCookieNameForSlot } from '@civitai/auth';
 import { handle } from '../hooks.server';
 import { GET as identityGET } from '../routes/api/auth/identity/+server';
 import { POST as refreshPOST } from '../routes/api/auth/refresh/+server';
+import { POST as oauthSessionPOST } from '../routes/api/auth/oauth/session/+server';
 import { SessionUserMismatchError } from '$lib/server/auth/session-user-check';
 import { markUnconfirmedSession } from '$lib/server/auth/unconfirmed-session';
 
@@ -47,15 +70,16 @@ async function send(
   path: string,
   routeId: string,
   init: RequestInit = {},
-  cookie = false
+  cookie: boolean | 'shared' = false
 ) {
   const url = new URL(`https://auth.civitai.com${path}`);
+  const cookieName = cookie === 'shared' ? sessionCookieNameForSlot('shared') : sessionCookieName();
   const event = {
     url,
     route: { id: routeId },
     request: new Request(url, init),
     cookies: {
-      get: (name: string) => (cookie && name === sessionCookieName() ? 'session-token' : undefined),
+      get: (name: string) => (cookie && name === cookieName ? 'session-token' : undefined),
       getAll: () => [],
       set: vi.fn(),
       delete: vi.fn(),
@@ -112,6 +136,50 @@ describe('x-session-unconfirmed', () => {
     const res = await send(null, '/login', '/login', {}, true);
     expect(res.status).toBe(503);
     expect(res.headers.get('x-session-unconfirmed')).toBe('1');
+  });
+
+  it('is set on the session exchange 503', async () => {
+    refuse();
+    const res = await send(
+      oauthSessionPOST as Route,
+      '/api/auth/oauth/session',
+      '/api/auth/oauth/session',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          code: 'auth-code',
+          code_verifier: 'verif',
+          client_id: 'firstparty-civitai_com',
+        }),
+      }
+    );
+    expect(res.status).toBe(503);
+    expect(res.headers.get('x-session-unconfirmed')).toBe('1');
+  });
+
+  describe('when moving a shared-slot session to the host-only slot', () => {
+    const page = { headers: { referer: 'https://auth.civitai.com/' } };
+    beforeEach(() => {
+      process.env.AUTH_SESSION_COOKIE_MODE = 'host';
+    });
+    afterEach(() => {
+      delete process.env.AUTH_SESSION_COOKIE_MODE;
+    });
+
+    it('is set on the page 503', async () => {
+      refuse();
+      const res = await send(null, '/login', '/login', page, 'shared');
+      expect(res.status).toBe(503);
+      expect(res.headers.get('x-session-unconfirmed')).toBe('1');
+    });
+
+    it('lets sign-out go ahead', async () => {
+      refuse();
+      const res = await send(null, '/logout', '/logout', page, 'shared');
+      expect(res.status).toBe(200);
+      expect(res.headers.get('x-session-unconfirmed')).toBeNull();
+    });
   });
 
   it('is absent on an ordinary refresh 503', async () => {
