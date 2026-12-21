@@ -184,10 +184,9 @@ describe('(1) disabled by default: no secondary client, primary unchanged', () =
       database: 'tee_db',
     });
     // The server profile owns insert_quorum: the client must not set it at construction either.
-    const built = vi.mocked(createClient).mock.calls[1][0] as {
-      clickhouse_settings?: Record<string, unknown>;
-    };
-    expect(built.clickhouse_settings?.insert_quorum).toBeUndefined();
+    expect(vi.mocked(createClient).mock.calls[1][0]).not.toHaveProperty(
+      'clickhouse_settings.insert_quorum'
+    );
     expect(p.metricBatcher.secondary).toBeInstanceOf(SecondaryMetricTee);
   });
 
