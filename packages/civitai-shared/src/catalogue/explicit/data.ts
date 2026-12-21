@@ -4108,15 +4108,8 @@ export const data: Tables = {
       baseModelId: BM.SeedAudio,
       support: 'generation',
       enabled: true,
-      modelTypes: [],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: true },
-    },
-    {
-      baseModelId: BM.SeedAudio,
-      support: 'auction',
-      enabled: true,
-      modelTypes: ['Checkpoint', 'LORA'],
-      settings: null,
+      modelTypes: ['Checkpoint'],
+      settings: { defaultVersionId: 3527294, apiOnly: true },
     },
     // ---- PolyGen (Meshy) ----
     {
