@@ -8,6 +8,7 @@ import {
 import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
 import { includesInappropriate, includesNsfw } from '~/utils/metadata/audit';
+import { TagSource } from '~/shared/utils/prisma/enums';
 
 const strip = vi.hoisted(() => ({ phrase: '' }));
 vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
@@ -44,10 +45,19 @@ const image = {
   ingestion: 'Pending',
 } as unknown as ScanImage;
 
+let imageTags: {
+  id: number;
+  name: string;
+  nsfwLevel: number;
+  confidence: number;
+  source: TagSource;
+}[] = [];
+
 beforeEach(() => {
+  imageTags = [];
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation((async (strings: TemplateStringsArray) => {
     const text = strings.join('');
-    if (text.includes('TagsOnImageDetails')) return [];
+    if (text.includes('TagsOnImageDetails')) return imageTags;
     if (text.includes('is_new_user')) return [{ isNewUser: false }];
     return [{ poi: false, minor: false, hasResource: false }];
   }) as never);
@@ -84,5 +94,39 @@ describe('the scan prompt audit with benign phrases', () => {
   it('does not review the second word alone', async () => {
     strip.phrase = '';
     expect(await minorReview(y)).toBe(false);
+  });
+});
+
+const tag = (name: string, source: TagSource) => ({
+  id: 10,
+  name,
+  nsfwLevel: 1,
+  confidence: 90,
+  source,
+});
+
+const poi = async (prompt?: string) =>
+  (await resolveScanOutcome({ image, workflowId: 'wf', prompt })).audit?.poi;
+
+describe('the scan audit POI check on a common noun that is also a name', () => {
+  it('does not flag a vision scanner tag for the common noun', async () => {
+    imageTags = [tag('usher', TagSource.WD14)];
+    expect(await poi()).toBe(false);
+    imageTags = [tag('usher', TagSource.Rekognition)];
+    expect(await poi()).toBe(false);
+  });
+
+  it('flags a vision scanner tag for an unambiguous name', async () => {
+    imageTags = [tag('taylor swift', TagSource.WD14)];
+    expect(await poi()).toBe(true);
+  });
+
+  it('flags the name in the prompt', async () => {
+    expect(await poi('usher on stage')).toBe(true);
+  });
+
+  it('flags a tag derived from the prompt', async () => {
+    imageTags = [tag('usher', TagSource.Computed)];
+    expect(await poi()).toBe(true);
   });
 });
