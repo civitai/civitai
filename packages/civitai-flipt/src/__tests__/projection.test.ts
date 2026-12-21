@@ -65,6 +65,22 @@ describe('readBooleanFlagInputs', () => {
         flag('unknown-constraint', [segmentRollout(constraint('SOMETHING_NEW_TYPE', 'p'))]),
         flag('constraint-without-property', [segmentRollout({ type: STRING, operator: 'eq' })]),
         flag('threshold-without-body', [{ type: 'THRESHOLD_ROLLOUT_TYPE' }]),
+        // A rollout carrying the other kind's object: the engine reads the threshold whatever the
+        // type says, so neither reading can be trusted.
+        flag('segment-typed-with-threshold', [
+          {
+            type: 'SEGMENT_ROLLOUT_TYPE',
+            segment: { segments: [] },
+            threshold: { percentage: 50, value: true },
+          },
+        ]),
+        flag('threshold-typed-with-segment', [
+          {
+            type: 'THRESHOLD_ROLLOUT_TYPE',
+            threshold: { percentage: 50, value: true },
+            segment: { segments: [] },
+          },
+        ]),
         flag('segments-not-a-list', [
           { type: 'SEGMENT_ROLLOUT_TYPE', segment: { segments: 'nope' } },
         ]),

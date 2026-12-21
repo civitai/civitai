@@ -446,20 +446,26 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
   }
 
   // Projected eval-cache keys (`projectEvalCacheKeys`). `projection` describes the snapshot the
-  // engine of `projection.client` holds right now: it is replaced inside the engine's own
+  // engine object `projection.engine` holds right now: it is replaced inside that engine's own
   // `snapshot` call, after the engine accepted the body, so no evaluation can run between the two.
+  // A client whose `engine` is no longer that object (the hook is on the old one) is keyed as before.
   // `generation` goes into every projected key, so an entry computed against an older snapshot is
   // never read again (it ages out of the cache like any other).
   type Projection = {
     client: FliptNodeClient;
+    engine: object;
     generation: number;
     /** Per projected flag: the key prefix, and the context properties its answer reads. */
-    flags: Map<string, { prefix: string; properties: readonly string[]; signature: string }>;
+    flags: Map<string, { prefix: string; properties: readonly string[] }>;
   };
   let projection: Projection | null = null;
   let projectionGeneration = 0;
 
-  function setProjection(client: FliptNodeClient, data: unknown) {
+  /** The SDK keeps a client's engine on `client.engine` (not in its declared type). */
+  const engineOf = (client: FliptNodeClient) =>
+    (client as unknown as { engine?: { snapshot?: (data: unknown) => unknown } }).engine;
+
+  function setProjection(client: FliptNodeClient, engine: object, data: unknown) {
     const generation = ++projectionGeneration;
     let inputs: ReturnType<typeof readBooleanFlagInputs> = null;
     try {
@@ -479,10 +485,9 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
         // key cannot alias one.
         prefix: `\u0000${generation}\u0000${flag}`,
         properties,
-        signature: properties.join('\u0000'),
       });
     }
-    projection = { client, generation, flags };
+    projection = { client, engine, generation, flags };
   }
 
   /**
@@ -491,8 +496,7 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
    * missing (an SDK change), nothing is projected and every key stays as before.
    */
   function trackEngineSnapshots(client: FliptNodeClient, initialBody: unknown) {
-    const engine = (client as unknown as { engine?: { snapshot?: (data: unknown) => unknown } })
-      .engine;
+    const engine = engineOf(client);
     const apply = engine?.snapshot;
     if (!engine || typeof apply !== 'function' || initialBody === undefined) {
       log('[flipt] engine snapshot hook unavailable; eval-cache keys not projected');
@@ -501,10 +505,10 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
     engine.snapshot = function (this: unknown, data: unknown) {
       const result = apply.call(this, data);
       // Reached only when the engine accepted the body (a rejected one throws above).
-      setProjection(client, data);
+      setProjection(client, engine, data);
       return result;
     };
-    setProjection(client, initialBody);
+    setProjection(client, engine, initialBody);
   }
 
   // The gate may itself evaluate a flag through this client (the monolith's does). That inner
@@ -522,9 +526,6 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
     }
   }
 
-  // Per frozen context, the projected context part per property list (many flags share one).
-  const projectedParts = new WeakMap<object, Map<string, string>>();
-
   /** The projected key for this evaluation, or `null` when it is keyed as before. */
   function projectedKey(
     client: FliptNodeClient,
@@ -532,20 +533,11 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
     context: Record<string, string>
   ): string | null {
     const p = projection;
-    if (!p || p.client !== client) return null;
+    if (!p || p.client !== client || engineOf(client) !== p.engine) return null;
     const entry = p.flags.get(flag);
     if (!entry) return null;
     if (entry.properties.length === 0) return entry.prefix;
-    if (!Object.isFrozen(context))
-      return entry.prefix + projectedContextPart(entry.properties, context);
-    let parts = projectedParts.get(context);
-    let part = parts?.get(entry.signature);
-    if (part === undefined) {
-      part = projectedContextPart(entry.properties, context);
-      if (!parts) projectedParts.set(context, (parts = new Map()));
-      parts.set(entry.signature, part);
-    }
-    return entry.prefix + part;
+    return entry.prefix + projectedContextPart(entry.properties, context);
   }
 
   async function getInstance(): Promise<FliptNodeClient | null> {

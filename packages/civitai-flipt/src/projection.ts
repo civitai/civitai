@@ -45,10 +45,13 @@ function readBooleanFlag(flag: Record<string, unknown>): BooleanFlagInputs | nul
   const properties = new Set<string>();
   for (const rollout of rollouts) {
     if (!isRecord(rollout)) return null;
+    // The engine evaluates whichever of `threshold` / `segment` a rollout carries, whatever its
+    // `type` says, so a rollout carrying the other kind's object is not recognised.
     if (rollout.type === 'THRESHOLD_ROLLOUT_TYPE') {
-      if (!isRecord(rollout.threshold)) return null;
+      if (!isRecord(rollout.threshold) || rollout.segment != null) return null;
       entity = true;
     } else if (rollout.type === 'SEGMENT_ROLLOUT_TYPE') {
+      if (rollout.threshold != null) return null;
       const segment = rollout.segment;
       if (!isRecord(segment) || !Array.isArray(segment.segments)) return null;
       for (const s of segment.segments) {

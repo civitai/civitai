@@ -71,6 +71,16 @@ const FLAGS = [
       ]),
     ]),
   ]),
+  // Typed as a segment rollout (with no segments) but carrying a threshold: the engine evaluates
+  // the threshold, so the answer is per entity.
+  flag('segment-typed-threshold', false, [
+    {
+      type: 'SEGMENT_ROLLOUT_TYPE',
+      rank: 1,
+      segment: { value: true, segmentOperator: 'OR_SEGMENT_OPERATOR', segments: [] },
+      threshold: { percentage: 50, value: true },
+    },
+  ]),
   flag('projection-gate', true),
 ];
 const state = (flags: unknown[] = FLAGS) => ({ namespace: { key: 'default' }, flags });
@@ -263,6 +273,20 @@ describe('projectEvalCacheKeys', () => {
 
     expect(flipt.isEnabledSync('everyone-on', '2', userContext(2))).toBe(true);
     expect(engineCalls).toHaveBeenCalledTimes(0);
+  });
+
+  it('on: a client whose engine object was replaced is keyed as before', async () => {
+    const { url } = await fliptServer(state());
+    const { flipt, engineCalls } = await client(url, { projectEvalCacheKeys: on });
+    const sdk = flipt.getClientSync() as unknown as { engine: object };
+    // A different engine object, answering as the old one (delegation through the prototype), but
+    // one the snapshot hook was never installed on.
+    sdk.engine = Object.create(sdk.engine);
+
+    for (let id = 1; id <= 5; id++) {
+      expect(flipt.isEnabledSync('everyone-on', String(id), userContext(id))).toBe(true);
+    }
+    expect(engineCalls).toHaveBeenCalledTimes(5);
   });
 
   it('on: a gate that evaluates its own flag through the same client does not recurse', async () => {
