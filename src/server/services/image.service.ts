@@ -79,7 +79,12 @@ import {
   feedRequestCapture,
   type CapturableSearchInput,
 } from '~/server/services/feed-request-capture.service';
-import { CURSOR_UNPARSED, DEEP_OFFSET, feedPageLimit } from '~/server/services/feed-shadow.service';
+import {
+  CURSOR_UNPARSED,
+  DEEP_OFFSET,
+  feedPageLimit,
+  unsupportedSortMessage,
+} from '~/server/services/feed-shadow.service';
 import { resolveJumpTo } from '~/shared/utils/jump-to-month';
 import { imageForViewer, ownerVisibleBlockedFor } from '~/shared/utils/image-blocked';
 import {
@@ -4516,7 +4521,7 @@ function answerWithoutFeed(
   }
   if (reason.startsWith('sort:')) {
     countUnservedAnswer('refused', reason, route);
-    throw throwBadRequestError(`Sort "${reason.slice('sort:'.length)}" is not supported`);
+    throw throwBadRequestError(unsupportedSortMessage(reason));
   }
   if (reason === DEEP_OFFSET) {
     countUnservedAnswer('refused', reason, route);

@@ -12,6 +12,13 @@ import type { CapturableSearchInput } from '~/server/services/feed-request-captu
 export const MAX_OFFSET = 20_000;
 export const DEEP_OFFSET = `offset>${MAX_OFFSET}`;
 export const CURSOR_UNPARSED = 'cursor:unparsed';
+export const PLAYS_NEEDS_SONGS = 'sort:plays:types';
+
+/** The 400 for a request the mapper refused on its sort. */
+export const unsupportedSortMessage = (reason: string) =>
+  reason === PLAYS_NEEDS_SONGS
+    ? `Sort "Most Played" is only for songs`
+    : `Sort "${reason.slice('sort:'.length)}" is not supported`;
 const SORTS: Record<string, string> = {
   'Most Reactions': 'reactions',
   Hot: HOT_FEED_SORT,
@@ -166,7 +173,7 @@ export function mapSearchInputToFeedQuery(
     return skip(`types:${types.join(',')}`);
   // The feed ranks plays for songs alone and answers 400 for any other types.
   if (sort === 'plays' && !(types.length === 1 && types[0] === 'audio'))
-    return skip('sort:plays:types');
+    return skip(PLAYS_NEEDS_SONGS);
 
   let versionIds: number[] | undefined;
   if (present(input.modelVersionId)) versionIds = [Number(input.modelVersionId)];

@@ -6,6 +6,7 @@ import {
   mapSearchInputToFeedQuery,
   parseFeedCursor,
   fetchFeedAnswer,
+  unsupportedSortMessage,
 } from '../feed-shadow.service';
 
 const base = { sort: 'Most Reactions', period: 'Week', browsingLevel: 31, limit: 100 };
@@ -144,6 +145,19 @@ describe('mapSearchInputToFeedQuery', () => {
         ok: false,
         reason: 'sort:plays:types',
       });
+  });
+
+  it('tells a caller Most Played is for songs, and names any other unsupported sort', () => {
+    const reason = (i: Record<string, unknown>) => {
+      const m = mapSearchInputToFeedQuery({ ...base, ...i });
+      return m.ok ? 'ok' : m.reason;
+    };
+    expect(unsupportedSortMessage(reason({ sort: 'Most Played', types: ['image'] }))).toBe(
+      'Sort "Most Played" is only for songs'
+    );
+    expect(unsupportedSortMessage(reason({ sort: 'Random' }))).toBe(
+      'Sort "Random" is not supported'
+    );
   });
 
   it('still maps the other count sorts for songs as before', () => {

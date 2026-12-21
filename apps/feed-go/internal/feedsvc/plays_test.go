@@ -2,8 +2,8 @@ package feedsvc
 
 import "testing"
 
-// The feed answers `sort=plays` only beside `types=audio` alone (a 400 otherwise), so the mapper skips
-// every other Most Played request, as feed-shadow's `sort:plays:types` does.
+// The feed answers `sort=plays` only beside `types=audio` alone (a 400 otherwise), so the mapper rejects
+// every other Most Played request, as feed-shadow's `sort:plays:types` does: Node's 400, not an empty page.
 func TestMapMostPlayed(t *testing.T) {
 	base := func(types []string) Query {
 		return Query{BrowsingLevel: 1, Types: types, Sort: "Most Played", Period: "Week", Limit: 50,
@@ -19,11 +19,11 @@ func TestMapMostPlayed(t *testing.T) {
 	for _, types := range [][]string{nil, {"image"}, {"video"}, {"image", "audio"}} {
 		got, ref := Map(base(types))
 		if ref == nil {
-			t.Errorf("types %v: mapped to %q, want a skip", types, got)
+			t.Errorf("types %v: mapped to %q, want a rejection", types, got)
 			continue
 		}
-		if ref.Reason != "sort:plays:types" || ref.Rejected {
-			t.Errorf("types %v: refusal %+v, want skip sort:plays:types", types, *ref)
+		if ref.Reason != "sort:plays:types" || !ref.Rejected {
+			t.Errorf("types %v: refusal %+v, want rejected sort:plays:types", types, *ref)
 		}
 	}
 }
