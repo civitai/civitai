@@ -56,17 +56,20 @@ async function requestedPaths(imageId: number) {
   await vi.waitFor(() => {
     if (!paths.includes('treeFarm.getTreeCards')) throw new Error('tree lookup not sent yet');
   });
-  // The placements request follows the lookup's answer within a render or two.
-  await new Promise((resolve) => setTimeout(resolve, 300));
   return paths;
 }
 
 describe('the image page draws a shipped tree’s ornaments whatever the sticker toggle says', () => {
   test('a shipped line tree loads its placements for a signed-out viewer', async () => {
-    expect(await requestedPaths(SHIPPED_TREE_ID)).toContain(PLACEMENTS);
+    const paths = await requestedPaths(SHIPPED_TREE_ID);
+    await vi.waitFor(() => expect(paths).toContain(PLACEMENTS));
   });
 
   test('another image by the official account is left to the toggle', async () => {
-    expect(await requestedPaths(4201)).not.toContain(PLACEMENTS);
+    const paths = await requestedPaths(4201);
+    // An absence needs a wait. The case above sends its request within a render or two of the
+    // lookup's answer, so this is many times that.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(paths).not.toContain(PLACEMENTS);
   });
 });
