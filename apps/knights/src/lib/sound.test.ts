@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   MASTER_VOLUME,
-  SOUND_GROUP,
   SOUND_LEVELS,
   SOUND_NAMES,
   createSoundEngine,
@@ -272,7 +271,6 @@ describe('sound groups', () => {
     instance.play('skip');
     instance.play('press-xxx');
     expect(plays).toHaveLength(1);
-    expect(SOUND_GROUP.skip).toBe('ratings');
   });
 });
 

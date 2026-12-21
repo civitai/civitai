@@ -1,7 +1,7 @@
 /**
- * The game's quiet sounds. Nothing plays until the player has interacted with the page, a muted player hears nothing,
- * a player who muted a group (Settings → Sound) hears nothing from it, and no failure (blocked autoplay, missing file, no storage) ever reaches the caller. Files live in static/sounds as
- * .ogg and .mp3; the browser's own support picks one.
+ * The game's quiet sounds. Nothing plays until the player has interacted with the page, a muted player hears
+ * nothing, nor does a muted group (Settings → Sound), and no failure (blocked autoplay, missing file, no storage)
+ * ever reaches the caller. Files live in static/sounds as .ogg and .mp3; the browser's own support picks one.
  */
 
 export const SOUND_NAMES = [

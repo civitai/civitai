@@ -23,8 +23,7 @@
     rank: { label: 'Rank ups', description: 'A fanfare when you rise in rank.' },
   };
 
-  // Sound choices live in this browser, not on the server, so the page draws the defaults (all on) and the header, which
-  // reads the player's saved choice on mount after this page's own onMount, fills them in a tick later.
+  // AppHeader's onMount (sound.setPlayer) runs after this one, so the saved choices are readable only a tick later.
   let soundsOn = $state(Object.fromEntries(SOUND_GROUPS.map((group) => [group, true])) as Record<SoundGroup, boolean>);
   let allOn = $state(true);
   onMount(() => {
@@ -34,7 +33,6 @@
     });
   });
 
-  // The same choice as the speaker button on /play.
   function toggleAllSounds() {
     allOn = !allOn;
     sound.setMuted(!allOn);
