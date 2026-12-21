@@ -49,6 +49,7 @@ describe.each([
 
     expect(withCover[0]).toMatchObject({
       $type: 'imageGen',
+      input: { width: 1024, height: 1024 },
       metadata: { suppressOutput: true },
     });
     expect(JSON.stringify(withCover[0].input)).toContain('a jazz song about rain');

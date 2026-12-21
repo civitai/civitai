@@ -19,6 +19,8 @@ export function songCoverSteps(data: CoverData): StepInput[] {
       operation: 'createImage',
       modelVersion: '4b',
       steps: 8,
+      width: 1024,
+      height: 1024,
       prompt: `Generate an album cover for a song with the following description (dont include text): ${
         data.prompt ?? ''
       }`,
