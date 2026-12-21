@@ -1,4 +1,6 @@
+import { createHash } from 'crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { makeSysRedis, type SysRedisFake } from '../../../../test/sys-redis.fake';
 
 // No session is minted, re-signed or copied to the host-only slot from claims the verifier accepted without
@@ -136,6 +138,38 @@ describe('upgradeHubSession (every page request)', () => {
       SessionUserMismatchError
     );
     expect(h.minted).toHaveLength(0);
+  });
+
+  describe('with a copy already stored for the shared token', () => {
+    const store = (claims: Record<string, unknown>) =>
+      h.sys.strings.set(
+        `${REDIS_SYS_KEYS.SESSION.HUB_UPGRADE}:${createHash('sha256')
+          .update('j1')
+          .digest('base64url')}`,
+        JSON.stringify({ jti: 'stored-copy', claims })
+      );
+    beforeEach(() => {
+      h.live = claims();
+    });
+
+    it('signs the stored copy made for the same id and family', async () => {
+      const stored = { sub: '7', signedAt: 123, iat0: 1, sid: 'family-a' };
+      store(stored);
+      expect(await upgradeHubSession(cookies(), 'shared-token')).toBe('minted-token');
+      expect(h.minted).toEqual([stored]);
+    });
+
+    it('does not sign a stored copy made for another id', async () => {
+      store({ sub: '8', signedAt: 123, iat0: 1, sid: 'family-a' });
+      await upgradeHubSession(cookies(), 'shared-token');
+      expect(h.minted).toEqual([expect.objectContaining({ sub: '7', sid: 'family-a' })]);
+    });
+
+    it('does not sign a stored copy made for another family of the same id', async () => {
+      store({ sub: '7', signedAt: 123, iat0: 1, sid: 'family-b' });
+      await upgradeHubSession(cookies(), 'shared-token');
+      expect(h.minted).toEqual([expect.objectContaining({ sub: '7', sid: 'family-a' })]);
+    });
   });
 });
 
