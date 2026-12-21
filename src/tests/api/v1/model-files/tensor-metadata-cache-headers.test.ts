@@ -15,7 +15,7 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const PUBLIC = 'public, max-age=3600, s-maxage=86400';
 const NO_STORE = 'private, no-store';
-const SIGNED_IN = 'private, no-cache';
+const SIGNED_IN = 'private, max-age=86400';
 
 const { mockGetFileForModelVersion, mockGetFullTensorAnalysisCached } = vi.hoisted(() => ({
   mockGetFileForModelVersion: vi.fn(),
@@ -129,7 +129,7 @@ describe('/api/v1/model-files/[id]/tensor-metadata cache headers', () => {
   it.each([
     ['full analysis', {}],
     ['summary', { summaryOnly: 'true' }],
-  ])("answers a signed-in caller's %s privately", async (_label, extra) => {
+  ])("caches a signed-in caller's %s per browser", async (_label, extra) => {
     sessionUser = { id: 42 };
     const res = await invoke({ id: '3057178', ...extra });
 
@@ -137,7 +137,7 @@ describe('/api/v1/model-files/[id]/tensor-metadata cache headers', () => {
     expect(res._getHeader('Cache-Control')).toBe(SIGNED_IN);
   });
 
-  it('answers an API key caller with no cookie session privately', async () => {
+  it("caches an API key caller's answer per browser, with no cookie session", async () => {
     sessionUser = { id: 42 };
     const res = await invoke(
       { id: '3057178' },

@@ -50,8 +50,8 @@ const schema = z.object({
   summaryOnly: z.preprocess((val) => val === 'true' || val === true, z.boolean().optional()),
 });
 const TENSOR_METADATA_CACHE_CONTROL = 'public, max-age=3600, s-maxage=86400';
-// Signed-in answers stay private to the caller.
-const SIGNED_IN_CACHE_CONTROL = 'private, no-cache';
+// Signed-in answers are cached per browser.
+const SIGNED_IN_CACHE_CONTROL = 'private, max-age=86400';
 const NO_STORE_CACHE_CONTROL = 'private, no-store';
 
 export default MixedAuthEndpoint(handler, ['GET'], { scope: MODEL_VIEW_SCOPE });
