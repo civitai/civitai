@@ -12,9 +12,10 @@ type SeedAudioData = SurfaceData<'SeedAudio'>;
 const SONG_OPENING = 'A song.';
 
 /** Seed Audio takes one prompt, so every field but the length is joined into it here. */
-function seedAudioPrompt({ workflow, prompt, lyrics, speechText }: SeedAudioData) {
+function seedAudioPrompt({ workflow, prompt, lyrics, speechText, instrumental }: SeedAudioData) {
   switch (workflow) {
     case 'txt2music':
+      if (instrumental) return `An instrumental piece with no vocals. ${prompt}`;
       return `${SONG_OPENING} ${prompt}${lyrics ? `\n\n${SEED_AUDIO_LYRICS_HEADER}${lyrics}` : ''}`;
     case 'txt2speech':
       // quoted: the orchestrator's input doc asks for spoken lines in quotes

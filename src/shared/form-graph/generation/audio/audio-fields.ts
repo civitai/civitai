@@ -1,4 +1,4 @@
-import { enumDef, textDef, workflowScoped } from '../defs';
+import { boolDef, enumDef, textDef, workflowScoped } from '../defs';
 import { nonBlank } from '../shared';
 
 /**
@@ -76,3 +76,8 @@ const musicModeOptions = [
 export const musicModeDef = workflowScoped(() =>
   enumDef<MusicMode>({ options: musicModeOptions, default: 'simple' })
 );
+
+export const instrumentalDef = (description: string) => ({
+  ...boolDef(false),
+  meta: { label: 'Instrumental', description },
+});
