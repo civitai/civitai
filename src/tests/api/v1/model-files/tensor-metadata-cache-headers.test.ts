@@ -14,6 +14,7 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 const IMMUTABLE = 'public, max-age=31536000, s-maxage=31536000, immutable';
 const NO_STORE = 'private, no-store';
+const SIGNED_IN = 'private, max-age=86400';
 
 const { mockGetFileForModelVersion, mockGetFullTensorAnalysisCached } = vi.hoisted(() => ({
   mockGetFileForModelVersion: vi.fn(),
@@ -21,8 +22,12 @@ const { mockGetFileForModelVersion, mockGetFullTensorAnalysisCached } = vi.hoist
 }));
 const mockFindUnique = dbMock.dbRead.modelFile.findUnique;
 
+let sessionUser: { id: number } | undefined;
+beforeEach(() => {
+  sessionUser = undefined;
+});
 vi.mock('~/server/utils/endpoint-helpers', () => ({
-  MixedAuthEndpoint: (handler: any) => (req: any, res: any) => handler(req, res, undefined),
+  MixedAuthEndpoint: (handler: any) => (req: any, res: any) => handler(req, res, sessionUser),
 }));
 
 vi.mock('~/server/services/file.service', () => ({
@@ -118,6 +123,17 @@ describe('/api/v1/model-files/[id]/tensor-metadata cache headers', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body).not.toHaveProperty('tensors');
     expect(res._getHeader('Cache-Control')).toBe(IMMUTABLE);
+  });
+
+  it.each([
+    ['full analysis', {}],
+    ['summary', { summaryOnly: 'true' }],
+  ])("keeps a signed-in caller's %s out of the shared cache", async (_label, extra) => {
+    sessionUser = { id: 42 };
+    const res = await invoke({ id: '3057178', ...extra });
+
+    expect(res.statusCode).toBe(200);
+    expect(res._getHeader('Cache-Control')).toBe(SIGNED_IN);
   });
 
   it('does NOT cache the 422 when the upstream byte-range fetch fails', async () => {
