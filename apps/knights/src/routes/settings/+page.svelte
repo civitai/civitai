@@ -23,7 +23,8 @@
     rank: { label: 'Rank ups', description: 'A fanfare when you rise in rank.' },
   };
 
-  // AppHeader's onMount (sound.setPlayer) runs after this one, so the saved choices are readable only a tick later.
+  // The saved choices are readable only once AppHeader's onMount has called sound.setPlayer; reading after a tick
+  // keeps this independent of the order the two mount in.
   let soundsOn = $state(Object.fromEntries(SOUND_GROUPS.map((group) => [group, true])) as Record<SoundGroup, boolean>);
   let allOn = $state(true);
   onMount(() => {
