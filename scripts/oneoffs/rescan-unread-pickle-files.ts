@@ -27,7 +27,7 @@
  *   --ledger=PATH   Required with --execute. JSONL; a line goes in before each submit, and no file it
  *                   names is submitted again, whatever came of it. Keep one ledger for every run of
  *                   one id list (its limits count every file in it); lists in separate ledgers must
- *                   not share ids.
+ *                   not share ids. Run one process per ledger at a time.
  *   --limit=N       Submit at most N files this run, the first in --files order (default: all).
  *   --priority=P    low (default), normal or high.
  *   --max-danger=N, --max-error=N, --max-failures=N
@@ -60,6 +60,7 @@ import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { parseHold } from './maintenance-rescan.lib';
 import { unmatchedHoldIds } from './maintenance-rescan.queries';
 import {
+  addLedgerLine,
   expandVersions,
   idFilter,
   outcomeOf,
@@ -102,6 +103,7 @@ const limits = {
 const timeoutMs = positive('result-timeout', 60) * 60_000;
 const priority = parsePriority(flag('priority'));
 const maxInFlight = positive('max-in-flight', 10);
+if (!Number.isInteger(maxInFlight)) throw new Error('--max-in-flight must be a whole number');
 
 // One schedule shared by every worker, so starts are spaced 60s/rate apart whatever the concurrency.
 let nextStart = 0;
@@ -266,6 +268,7 @@ async function main() {
   };
 
   let submitted = 0;
+  const skippedAtSubmit: number[] = [];
   const describeError = (e: unknown) =>
     e instanceof ModelFileScanSubmissionError ? e.code : (e as Error).message ?? String(e);
   const last = execute
@@ -279,16 +282,16 @@ async function main() {
           limitConcurrency(
             batch.map((row) => async () => {
               const before = (await readStates([row.id])).get(row.id);
-              if (!before) return;
+              // Another run or job may have sent it since the selection read it.
+              const requested = before && Date.parse(before.scanRequestedAt ?? '');
+              if (!before || (requested && requested > Date.now() - IN_FLIGHT_MS))
+                return void skippedAtSubmit.push(row.id);
               const sent = await submitRecorded(
                 row.id,
                 before,
                 (line) => {
                   appendFileSync(ledgerPath as string, JSON.stringify(line) + '\n');
-                  const known = ledger.get(line.fileId);
-                  if ('before' in line)
-                    ledger.set(line.fileId, { at: line.at, before: line.before });
-                  else if (known) Object.assign(known, line);
+                  addLedgerLine(ledger, line);
                 },
                 () =>
                   createModelFileScanRequest({
@@ -327,7 +330,7 @@ async function main() {
         toSubmit: pending.length,
         totalBytes: Math.round(totalKB * 1024),
         byType: Object.fromEntries(byType),
-        ...(execute && { submitted }),
+        ...(execute && { submitted, skippedAtSubmit }),
         ...(last && { results: last.counts, stopped: last.stop.length ? last.stop : null }),
       },
       null,

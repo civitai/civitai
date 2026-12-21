@@ -60,18 +60,18 @@ export type LedgerEntry = {
 /** Every file the ledger names, sent or not: a submit that threw may still have made a workflow. */
 export function readLedgerText(text: string) {
   const entries = new Map<number, LedgerEntry>();
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    const entry = JSON.parse(line) as LedgerLine;
-    if ('before' in entry) entries.set(entry.fileId, { at: entry.at, before: entry.before });
-    else {
-      const known = entries.get(entry.fileId);
-      if (!known)
-        throw new Error(`ledger: an outcome for file ${entry.fileId} with no before line`);
-      Object.assign(known, entry);
-    }
-  }
+  for (const line of text.split('\n'))
+    if (line.trim()) addLedgerLine(entries, JSON.parse(line) as LedgerLine);
   return entries;
+}
+
+/** Adds one line to the entries, as read from the file or as the running script writes it. */
+export function addLedgerLine(entries: Map<number, LedgerEntry>, line: LedgerLine) {
+  if ('before' in line) return void entries.set(line.fileId, { at: line.at, before: line.before });
+  const known = entries.get(line.fileId);
+  if (!known) throw new Error(`ledger: an outcome for file ${line.fileId} with no before line`);
+  const { fileId: _, ...outcome } = line;
+  Object.assign(known, outcome);
 }
 
 export type Outcome =
