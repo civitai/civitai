@@ -17,21 +17,16 @@ export type SavedRow = {
 };
 export type SavedLine = { fileId: number; at: string; row: SavedRow | null };
 
-/**
- * Each file's first line with a row (its state before the first run), and the files with a
- * submittedAt line (a rescan was submitted for them).
- */
+/** Each file's first line with a row: its state before the first run. */
 export function readSnapshot(text: string) {
   const first = new Map<number, SavedLine>();
-  const submitted = new Set<number>();
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
-    const parsed = JSON.parse(line) as Partial<SavedLine> & { submittedAt?: string };
+    const parsed = JSON.parse(line) as Partial<SavedLine>;
     if (typeof parsed.fileId !== 'number') continue;
-    if (parsed.submittedAt) submitted.add(parsed.fileId);
     if ('row' in parsed && !first.has(parsed.fileId)) first.set(parsed.fileId, parsed as SavedLine);
   }
-  return { first, submitted };
+  return first;
 }
 
 const VERDICTS = ['Pending', 'Success', 'Danger', 'Error'];
@@ -85,11 +80,13 @@ const normalized = (row: SavedRow) => ({
 
 /**
  * Ties a restore to what its dry run showed: changes when any field of the file's current row
- * changes, and when the row to be written back does.
+ * changes, and when the row to be written back does. `noResultOk` is bound in too, so --execute
+ * cannot add an override the dry run did not show.
  */
-export function restoreFingerprint(current: SavedRow, saved: SavedRow) {
+export function restoreFingerprint(current: SavedRow, saved: SavedRow, noResultOk = false) {
+  const input = { current: normalized(current), saved: normalized(saved) };
   return createHash('sha256')
-    .update(JSON.stringify(canonical({ current: normalized(current), saved: normalized(saved) })))
+    .update(JSON.stringify(canonical(noResultOk ? { ...input, noResultOk } : input)))
     .digest('hex')
     .slice(0, 16);
 }

@@ -40,14 +40,15 @@ export async function restoreFile(
   db: PrismaClient,
   saved: SavedRow,
   expectedFingerprint: string,
-  keep: (replaced: CurrentRow) => void
+  keep: (replaced: CurrentRow) => void,
+  noResultOk = false
 ): Promise<{ restored: CurrentRow } | { refused: string }> {
   return db.$transaction(async (tx: Prisma.TransactionClient) => {
     await tx.$queryRaw`SELECT 1 FROM "ModelFile" WHERE id = ${saved.id} FOR UPDATE`;
     const [current] = await readCurrent(tx, [saved.id]);
     if (!current) return { refused: 'file not found' };
     if (current.url !== saved.url) return { refused: 'url changed since the snapshot' };
-    if (restoreFingerprint(current, saved) !== expectedFingerprint)
+    if (restoreFingerprint(current, saved, noResultOk) !== expectedFingerprint)
       return { refused: 'the row or the saved line changed since the dry run' };
 
     keep(current);

@@ -6,8 +6,11 @@
  * The dry run (the default) prints, per file, its current and saved scan fields and a fingerprint
  * of both. --execute needs those fingerprints back as --expect, and in one transaction per file
  * refuses a file whose row or saved line changed since, so a newer scan or a moderator's change is
- * never overwritten and only the reviewed values are written. It refuses a file whose rescan was
- * submitted but has no recorded result: a late result would overwrite the restore. The row it
+ * never overwritten and only the reviewed values are written. It refuses a file with no recorded
+ * rescan result, since a rescan still in flight would overwrite the restore (a submit can create
+ * its workflow and then fail, so a missing submittedAt line proves nothing). --no-result-ok=<ids>
+ * lets named files through; first confirm the orchestrator has no unfinished workflow tagged
+ * `model-scan` whose metadata.fileId is that file. The override is part of the fingerprint. The row it
  * replaces goes to --undo (a new file each run) before the write, in the snapshot's shape, so a
  * restore can be undone the same way. Then the caches and search entry a scan result refreshes are
  * refreshed. A failed refresh exits 1; a new dry run and restore of that file finish it (the restore
@@ -17,6 +20,7 @@
  *   pnpm run tsscript scripts/oneoffs/maintenance-rescan-restore.ts --snapshot=snapshot.jsonl --file=1,2
  *   pnpm run tsscript scripts/oneoffs/maintenance-rescan-restore.ts --snapshot=snapshot.jsonl --file=1,2 \
  *     --undo=undo.jsonl --expect=1:<fingerprint>,2:<fingerprint> --execute --target=production
+ *   Add --no-result-ok=2 to both runs for a file with no recorded result (see above).
  */
 import { createHash } from 'crypto';
 import { appendFileSync, existsSync, readFileSync } from 'fs';
@@ -97,6 +101,9 @@ async function main() {
   if (fileIds.some((id) => !Number.isInteger(id) || id <= 0))
     throw new Error('--file must be a comma list of file ids');
   if (new Set(fileIds).size !== fileIds.length) throw new Error('--file lists an id twice');
+  const noResultOk = new Set((flag('no-result-ok') ?? '').split(',').filter(Boolean).map(Number));
+  const stray = [...noResultOk].filter((id) => !fileIds.includes(id));
+  if (stray.length) throw new Error(`--no-result-ok names ${stray.join(', ')}, not in --file`);
   const undoPath = flag('undo');
   const expected = parseExpect(flag('expect'));
   if (execute) {
@@ -114,7 +121,7 @@ async function main() {
     if (refusals.length) throw new Error(`Refusing to restore:\n- ${refusals.join('\n- ')}`);
   }
 
-  const { first: saved, submitted } = readSnapshot(readFileSync(snapshotPath, 'utf8'));
+  const saved = readSnapshot(readFileSync(snapshotPath, 'utf8'));
   const current = new Map((await readCurrent(dbRead, fileIds)).map((row) => [row.id, row]));
   const report: (Record<string, unknown> & { fileId: number; fingerprint: string | null })[] = [];
   let failed = false;
@@ -123,12 +130,14 @@ async function main() {
     const now = current.get(fileId);
     const refused =
       restoreRefusal(line, now) ??
-      (submitted.has(fileId) && !(await rescanResultRecorded(fileId))
-        ? 'its rescan was submitted and has no recorded result yet'
+      (!noResultOk.has(fileId) && !(await rescanResultRecorded(fileId))
+        ? 'no recorded rescan result; check no scan is in flight, then --no-result-ok'
         : undefined);
     const entry = {
       fileId,
-      fingerprint: now && line?.row ? restoreFingerprint(now, line.row) : null,
+      fingerprint:
+        now && line?.row ? restoreFingerprint(now, line.row, noResultOk.has(fileId)) : null,
+      ...(noResultOk.has(fileId) && { noResultOk: true }),
       current: now ? summary(now) : null,
       saved: line?.row ? { at: line.at, ...summary(line.row) } : null,
     };
@@ -137,11 +146,16 @@ async function main() {
       if (refused) failed = true;
       continue;
     }
-    const outcome = await restoreFile(dbWrite, line.row, expected.get(fileId) as string, (row) =>
-      appendFileSync(
-        undoPath as string,
-        JSON.stringify({ fileId, at: new Date().toISOString(), row }) + '\n'
-      )
+    const outcome = await restoreFile(
+      dbWrite,
+      line.row,
+      expected.get(fileId) as string,
+      (row) =>
+        appendFileSync(
+          undoPath as string,
+          JSON.stringify({ fileId, at: new Date().toISOString(), row }) + '\n'
+        ),
+      noResultOk.has(fileId)
     );
     if ('refused' in outcome) {
       report.push({ ...entry, result: `refused: ${outcome.refused}` });

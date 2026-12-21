@@ -115,10 +115,36 @@ it("reads each file's first line with a row, never a submittedAt line or a later
     JSON.stringify({ fileId: 1, at: 't3', row: { ...SAVED, pickleScanMessage: 'later' } }),
     JSON.stringify({ fileId: 2, submittedAt: 't4' }),
   ].join('\n');
-  const { first, submitted } = readSnapshot(text);
+  const first = readSnapshot(text);
   expect(first.get(1)?.at).toBe('t1');
   expect(first.has(2)).toBe(false);
-  expect([...submitted].sort()).toEqual([1, 2]);
+});
+
+it('writes nothing when keeping the replaced row fails', async () => {
+  const before = await current();
+  const restoring = restoreFile(h.prisma, SAVED, restoreFingerprint(before, SAVED), () => {
+    throw new Error('disk full');
+  });
+
+  await expect(restoring).rejects.toThrow('disk full');
+  expect(await current()).toEqual(before);
+});
+
+it('restores with a no-result override only when the dry run fingerprinted it', async () => {
+  const before = await current();
+  const plain = restoreFingerprint(before, SAVED);
+  const withOverride = restoreFingerprint(before, SAVED, true);
+  expect(withOverride).not.toBe(plain);
+
+  const added = await restoreFile(h.prisma, SAVED, plain, () => undefined, true);
+  expect(added).toEqual({ refused: 'the row or the saved line changed since the dry run' });
+  const dropped = await restoreFile(h.prisma, SAVED, withOverride, () => undefined);
+  expect(dropped).toEqual(added);
+  expect(await current()).toEqual(before);
+
+  expect(await restoreFile(h.prisma, SAVED, withOverride, () => undefined, true)).toEqual({
+    restored: before,
+  });
 });
 
 it('fingerprints a zone-less export time as UTC, and changes when only a hash changes', () => {
