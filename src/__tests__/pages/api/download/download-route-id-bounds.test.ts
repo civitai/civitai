@@ -1,76 +1,17 @@
-import type { NextApiRequest, NextApiResponse } from 'next';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NextApiRequest } from 'next';
+import { describe, expect, it, vi } from 'vitest';
 
 // `ModelVersion.id`, `ModelFile.id` and `QuantShare.id` are Postgres int4. An id the column
-// cannot hold must be a 400 from the route's schema, never handed to the file lookup — there it
-// throws ("value out of range for type integer" / Prisma's 32-bit check) and comes back a 500.
-// Production saw that 500 for `/api/download/models/1198822118153232294273510146`.
+// cannot hold must be refused by the route's schema (the handler answers that with a 400), never
+// handed to the file lookup — there it throws (Prisma's 32-bit check / "value out of range for
+// type integer") and comes back a 500. Production saw that 500 for
+// `/api/download/models/1198822118153232294273510146`.
 
-const { mockGetServerAuthSession, mockGetFileForModelVersion } = vi.hoisted(() => ({
-  mockGetServerAuthSession: vi.fn(),
-  mockGetFileForModelVersion: vi.fn(),
-}));
+import '~/__tests__/mocks/db.mock';
+import { parseVersionRequest } from '~/pages/api/download/models/[modelVersionId]';
 
-vi.mock('~/server/auth/get-server-auth-session', () => ({
-  getServerAuthSession: mockGetServerAuthSession,
-}));
-vi.mock('~/server/services/file.service', () => ({
-  getFileForModelVersion: mockGetFileForModelVersion,
-}));
-vi.mock('~/server/services/user.service', () => ({
-  bustUserDownloadsCache: vi.fn().mockResolvedValue(undefined),
-}));
-vi.mock('~/server/clickhouse/client', () => ({
-  clickhouse: undefined,
-  Tracker: class {
-    modelVersionEvent = vi.fn().mockResolvedValue(undefined);
-  },
-}));
-vi.mock('~/server/utils/rate-limiting', () => ({
-  createLimiter: () => ({
-    hasExceededLimit: vi.fn().mockResolvedValue(false),
-    increment: vi.fn().mockResolvedValue(undefined),
-    getCount: vi.fn(),
-  }),
-}));
-vi.mock('~/server/utils/endpoint-helpers', () => ({
-  PublicEndpoint: (handler: (req: NextApiRequest, res: NextApiResponse) => unknown) => handler,
-}));
-
-import { dbMock } from '~/__tests__/mocks/db.mock';
-import { resetEnv } from '~/__tests__/mocks/env.mock';
-import handler from '~/pages/api/download/models/[modelVersionId]';
-
-async function run(query: Record<string, string>) {
-  const search = new URLSearchParams(query);
-  search.delete('modelVersionId');
-  const qs = search.toString();
-  const req = {
-    method: 'GET',
-    url: `/api/download/models/${query.modelVersionId}${qs ? `?${qs}` : ''}`,
-    query,
-    headers: { 'user-agent': 'python-requests/2.31' },
-    socket: { remoteAddress: '203.0.113.7' },
-  } as unknown as NextApiRequest;
-  const res = {
-    status: vi.fn().mockReturnThis(),
-    json: vi.fn().mockReturnThis(),
-    send: vi.fn().mockReturnThis(),
-    redirect: vi.fn().mockReturnThis(),
-    setHeader: vi.fn().mockReturnThis(),
-    headersSent: false,
-  } as unknown as NextApiResponse;
-  await handler(req, res);
-  return res;
-}
-
-beforeEach(() => {
-  vi.clearAllMocks();
-  resetEnv();
-  dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null);
-  mockGetServerAuthSession.mockResolvedValue({ user: { id: 42 } });
-  mockGetFileForModelVersion.mockResolvedValue({ status: 'not-found' });
-});
+const parse = (query: Record<string, string>) =>
+  parseVersionRequest({ query } as unknown as NextApiRequest, false);
 
 describe('/api/download/models/[modelVersionId] — id bounds', () => {
   it.each([
@@ -80,34 +21,35 @@ describe('/api/download/models/[modelVersionId] — id bounds', () => {
     ['a fractional id', '12.5'],
     ['a negative id', '-5'],
     ['a non-numeric id', 'abc'],
-  ])('answers 400 for %s without looking the file up', async (_label, modelVersionId) => {
-    const res = await run({ modelVersionId });
-
-    expect(res.status).toHaveBeenCalledWith(400);
-    expect(res.status).not.toHaveBeenCalledWith(500);
-    expect(mockGetFileForModelVersion).not.toHaveBeenCalled();
+  ])('refuses %s as a schema error', (_label, modelVersionId) => {
+    expect(parse({ modelVersionId })).toMatchObject({ ok: false, reason: 'schema' });
   });
 
   it.each([
     ['fileId', '2147483648'],
     ['quantId', '2147483648'],
-  ])('answers 400 for an out-of-range %s', async (key, value) => {
-    const res = await run({ modelVersionId: '123', [key]: value });
+  ])('refuses an out-of-range %s as a schema error', (key, value) => {
+    expect(parse({ modelVersionId: '123', [key]: value })).toMatchObject({
+      ok: false,
+      reason: 'schema',
+    });
+  });
 
-    expect(res.status).toHaveBeenCalledWith(400);
-    expect(mockGetFileForModelVersion).not.toHaveBeenCalled();
+  it('still answers an empty id as a missing version, not a schema error', () => {
+    expect(parse({ modelVersionId: '' })).toEqual({ ok: false, reason: 'missing-version' });
   });
 
   it.each([
     ['the int4 maximum', '2147483647', 2147483647],
     ['an ordinary id', '123', 123],
   ])('passes %s through to the file lookup', async (_label, modelVersionId, expected) => {
-    const res = await run({ modelVersionId });
+    const request = parse({ modelVersionId });
+    if (!request.ok) throw new Error(`expected ok, got ${request.reason}`);
 
-    expect(mockGetFileForModelVersion).toHaveBeenCalledTimes(1);
-    expect(mockGetFileForModelVersion.mock.calls[0][0]).toMatchObject({
-      modelVersionId: expected,
-    });
-    expect(res.status).toHaveBeenCalledWith(404);
+    const gate = vi.fn().mockResolvedValue({ status: 'not-found' });
+    await request.pick(gate, undefined);
+
+    expect(gate).toHaveBeenCalledTimes(1);
+    expect(gate.mock.calls[0][0]).toMatchObject({ modelVersionId: expected });
   });
 });

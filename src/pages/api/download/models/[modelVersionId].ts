@@ -130,7 +130,7 @@ export type DownloadRequest =
   | { ok: false; reason: 'schema'; message: string }
   | { ok: false; reason: 'missing-version' | 'invalid-hash' };
 
-function parseVersionRequest(req: NextApiRequest, repaired: boolean): DownloadRequest {
+export function parseVersionRequest(req: NextApiRequest, repaired: boolean): DownloadRequest {
   const queryResults = schema.safeParse(req.query);
   if (!queryResults.success) {
     logSchemaRejection(queryResults.error, repaired);
