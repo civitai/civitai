@@ -459,6 +459,12 @@
       "TextualInversion",
       "VAE"
     ],
+    "Seed Audio": [
+      "Checkpoint"
+    ],
+    "SeedAudio": [
+      "Checkpoint"
+    ],
     "Seedance": [
       "Checkpoint"
     ],
@@ -993,6 +999,7 @@
     "Qwen 2",
     "Qwen 2.1",
     "Qwen 3",
+    "Seed Audio",
     "Seedance",
     "Seedream",
     "Sonilo",
