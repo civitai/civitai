@@ -11,6 +11,7 @@ import {
   audioLyricsDef,
   audioPromptDef,
   audioSpeechTextDef,
+  instrumentalDef,
   musicModeDef,
   type MusicMode,
 } from './audio-fields';
@@ -49,9 +50,24 @@ const soundPrompt = audioPromptDef({
     placeholder: 'A heavy wooden door creaks open slowly, then slams shut',
   },
 });
-const promptOf = (workflow: SeedAudioWorkflow, musicMode: MusicMode | undefined) =>
+const instrumentalPrompt = audioPromptDef({
+  maxLength: SEED_AUDIO_FIELD_BUDGET,
+  meta: {
+    info: 'Describe the music: genre, mood and instruments.',
+    placeholder: 'Mellow lo-fi hip hop with warm piano and a soft drum groove',
+  },
+});
+const promptOf = (
+  workflow: SeedAudioWorkflow,
+  musicMode: MusicMode | undefined,
+  instrumental: boolean | undefined
+) =>
   ({
-    txt2music: musicMode === 'custom' ? musicPrompt : songPrompt,
+    txt2music: instrumental
+      ? instrumentalPrompt
+      : musicMode === 'custom'
+      ? musicPrompt
+      : songPrompt,
     txt2speech: voicePrompt,
     txt2sfx: soundPrompt,
   }[workflow]);
@@ -70,8 +86,13 @@ export const seedAudio = defineGraph<FamilyExt>({ scope: familyScope })
     ...sliderDef(seedAudioDurations[workflowOf(_ext)]),
     scope: _ext.workflow,
   }))
-  .field('musicMode', (bag) => (bag._ext.workflow === 'txt2music' ? musicModeDef(bag) : null))
-  .field('prompt', (bag) => promptOf(workflowOf(bag._ext), bag.musicMode)(bag))
+  .field('instrumental', ({ _ext }) =>
+    _ext.workflow === 'txt2music' ? instrumentalDef('Music with no vocals.') : null
+  )
+  .field('musicMode', (bag) =>
+    bag._ext.workflow === 'txt2music' && !bag.instrumental ? musicModeDef(bag) : null
+  )
+  .field('prompt', (bag) => promptOf(workflowOf(bag._ext), bag.musicMode, bag.instrumental)(bag))
   .field('lyrics', (bag) =>
     bag._ext.workflow === 'txt2music' && bag.musicMode === 'custom' ? lyrics(bag) : null
   )

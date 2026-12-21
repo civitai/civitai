@@ -1,12 +1,13 @@
 import { branch, defineGraph } from 'form-graph';
 import { yue2Duration, yue2ModeOptions, yue2Steps } from '~/shared/constants/yue2.constants';
-import { INT32_SEED, boolDef, enumDef, sliderDef, textDef } from '../defs';
+import { INT32_SEED, enumDef, sliderDef, textDef } from '../defs';
 import { checkpointDef } from '../checkpoint';
 import { familyScope, type FamilyExt } from '../shared';
 import {
   audioLyricsDef,
   audioPromptDef,
   customMusicPromptMeta,
+  instrumentalDef,
   musicModeDef,
 } from './audio-fields';
 
@@ -44,13 +45,7 @@ export const yue2 = defineGraph<FamilyExt>({ scope: familyScope })
   )
   .field('duration', sliderDef(yue2Duration))
   .field('seed', INT32_SEED)
-  .field('instrumental', {
-    ...boolDef(false),
-    meta: {
-      label: 'Instrumental',
-      description: 'Compose without sung lyrics. Uses score planning.',
-    },
-  })
+  .field('instrumental', instrumentalDef('Compose without sung lyrics. Uses score planning.'))
   .field('musicMode', musicModeDef)
   .use(
     branch('musicMode', [

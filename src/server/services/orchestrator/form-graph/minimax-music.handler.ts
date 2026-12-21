@@ -18,7 +18,13 @@ export const createMiniMaxMusicInput = defineHandler<MiniMaxMusicData, StepInput
 
   const draft = ctx.baseStepIndex;
   if (data.musicMode === 'simple') {
-    steps.push(createMusicConceptStep(data.prompt, data.duration, { caption: 'structured' }));
+    steps.push(
+      createMusicConceptStep(data.prompt, data.duration, {
+        caption: 'structured',
+        // MiniMax stops hard at maxDuration, mid-phrase, so the default line budget is too long
+        secondsPerLine: 8,
+      })
+    );
   }
 
   const musicInput = removeEmpty({
