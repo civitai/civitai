@@ -1,53 +1,18 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import * as React from 'react';
-import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, test, vi } from 'vitest';
-import type * as FeatureFlagsProviderModule from '~/providers/FeatureFlagsProvider';
+import { describe, expect, test } from 'vitest';
+import { renderWithProviders } from '../../../../test/component-setup';
 import * as F from '~/tests/pages/models/model-page-fixture';
-
-const mocks = vi.hoisted(() => ({ flags: { imageGeneration: true } as Record<string, boolean> }));
-
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsProviderModule>()),
-  useFeatureFlags: () => mocks.flags,
-  useOptionalFeatureFlags: () => mocks.flags,
-  useFeatureFlagsReady: () => true,
-}));
-
-const { ModelVersionList } = await import('./ModelVersionList');
-const { ThemeProvider } = await import('~/providers/ThemeProvider');
-const { BrowserRouterProvider } = await import('~/components/BrowserRouter/BrowserRouterProvider');
-
-const roots: Array<{ unmount: () => void; container: HTMLElement }> = [];
-
-afterEach(() => {
-  for (const r of roots.splice(0)) {
-    r.unmount();
-    r.container.remove();
-  }
-});
+import { ModelVersionList } from './ModelVersionList';
 
 type Version = (typeof F.MODEL.modelVersions)[number];
 
 async function mountList(versions: Version[]) {
-  const container = document.createElement('div');
-  container.style.width = '1200px';
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  roots.push({ unmount: () => root.unmount(), container });
-  root.render(
-    <QueryClientProvider client={new QueryClient()}>
-      <ThemeProvider colorScheme="dark">
-        <BrowserRouterProvider>
-          <ModelVersionList
-            versions={versions}
-            selected={versions[0].id}
-            onVersionClick={() => undefined}
-          />
-        </BrowserRouterProvider>
-      </ThemeProvider>
-    </QueryClientProvider>
+  const { container } = await renderWithProviders(
+    <ModelVersionList
+      versions={versions}
+      selected={versions[0].id}
+      onVersionClick={() => undefined}
+    />,
+    { flags: { imageGeneration: true } }
   );
   await expect.poll(() => container.textContent).toContain(versions[versions.length - 1].name);
   return (name: string) => {
