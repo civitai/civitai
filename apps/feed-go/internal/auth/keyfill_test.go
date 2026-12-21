@@ -103,7 +103,7 @@ func TestKeyFillAnswersAColdKeyAsAHit(t *testing.T) {
 	// lastUsedAt: Date(2026-11-30T11:50:00.250Z), buzzLimit: {daily: 100}, clientId: null, type: 'User',
 	// expiresAt: null}, keyHash: <the key's hash>}: every object a map16, a uint32 as 0xce, the Date as
 	// timestamp-64, the 128-character hash as str8.
-	want := []byte{0xde, 0x00, 0x02, 0xa6, 'a', 'p', 'i', 'K', 'e', 'y', 0xde, 0x00, 0x09,
+	want := append([]byte{0xde, 0x00, 0x02, 0xa6, 'a', 'p', 'i', 'K', 'e', 'y', 0xde, 0x00, 0x09,
 		0xa2, 'i', 'd', 0x07,
 		0xa6, 'u', 's', 'e', 'r', 'I', 'd', 0x2a,
 		0xaa, 't', 'o', 'k', 'e', 'n', 'S', 'c', 'o', 'p', 'e', 0xce, 0x01, 0xff, 0xff, 0xff,
@@ -114,8 +114,7 @@ func TestKeyFillAnswersAColdKeyAsAHit(t *testing.T) {
 		0xa4, 't', 'y', 'p', 'e', 0xa4, 'U', 's', 'e', 'r',
 		0xa9, 'e', 'x', 'p', 'i', 'r', 'e', 's', 'A', 't', 0xc0,
 		0xa7, 'k', 'e', 'y', 'H', 'a', 's', 'h', 0xd9, 0x80,
-	}
-	want = append(want, nodeHash("k-cold")...)
+	}, nodeHash("k-cold")...)
 	got, ok := f.cache.String(principalKey("k-cold"))
 	if !ok || !bytes.Equal(got, want) {
 		t.Fatalf("entry %x (held %v), want %x", got, ok, want)
