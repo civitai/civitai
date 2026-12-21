@@ -60,6 +60,7 @@ const select = async (args: string[], fileIds?: number[]) =>
     })
   ).map((r) => r.id);
 
+// Representative of the zip run's flags, not the approved command (that is pinned at approval).
 const EXECUTE_RUN = [
   '--files=list.json',
   '--hold=hold.json',
