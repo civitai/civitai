@@ -1,6 +1,7 @@
 import type { NsfwLevel, WorkflowCost } from '@civitai/orchestration-client';
 import { normalizeSelection, surfaceOfParams } from '~/shared/form-graph/generation/base-model';
 import { isGlbFormat } from '~/shared/orchestrator/model3d-output';
+import { outputDimensionsFromParams } from '~/shared/orchestrator/output-dimensions';
 import type {
   NormalizedWorkflow,
   NormalizedWorkflowMetadata,
@@ -38,6 +39,14 @@ export const defaultWorkflowCost: WorkflowCost = {
   fixed: { additionalNetworks: 0, priority: 0, format: 0 },
   tips: { creators: 0, civitai: 0 },
 };
+
+/** Only a usable ratio: a size like "auto" or a negative one gives none (a square tile, as before). */
+function aspectOf(params: Record<string, unknown>, index: number): number | undefined {
+  const dims = outputDimensionsFromParams(params, { index });
+  if (!dims) return undefined;
+  const aspect = dims.width / dims.height;
+  return Number.isFinite(aspect) && aspect > 0 ? aspect : undefined;
+}
 
 // =============================================================================
 // WorkflowDataOptions
@@ -267,6 +276,13 @@ export class WorkflowData {
   get expectedOutputCount(): number {
     return this.outputCount || ((this.params.quantity as number | undefined) ?? 1);
   }
+  /**
+   * The aspect ratio (width / height) the request's params give output `index`, by the rule that
+   * sizes listed outputs (`outputDimensionsFromParams`); undefined when they give none.
+   */
+  expectedOutputAspectAt(index: number): number | undefined {
+    return aspectOf(this.params as Record<string, unknown>, index);
+  }
   get completedCount() {
     return this.#shownSteps.reduce((n, s) => n + s.completedCount, 0);
   }
@@ -340,6 +356,13 @@ export class StepData {
 
   get params(): Partial<NormalizedWorkflowMetadata['params']> {
     return resolveStepParams(this.metadata, this.#workflow.metadata?.params);
+  }
+  /**
+   * Step params over the workflow's, per field, as the server builds paramsForDimensions: a step
+   * without a size takes the workflow's.
+   */
+  expectedOutputAspectAt(index: number): number | undefined {
+    return aspectOf({ ...this.#workflow.params, ...this.params } as Record<string, unknown>, index);
   }
   get resources(): NormalizedWorkflowMetadata['resources'] {
     if (this.metadata.resources?.length) return this.metadata.resources;

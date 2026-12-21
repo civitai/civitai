@@ -312,6 +312,18 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_generator_queue_early).toBe('false');
   });
 
+  it('carries the /generate placeholder aspect cohort under its exact Loki field name', () => {
+    // A wire string: the /generate CLS A/B splits on `session_attr_exp_generator_placeholder_aspect`.
+    const on = buildRumExperimentAttributes({
+      generatorPlaceholderAspect: true,
+      generatorQueueEarly: false,
+    });
+    expect(on.exp_generator_placeholder_aspect).toBe('true');
+    expect(on.exp_generator_queue_early).toBe('false');
+    const off = buildRumExperimentAttributes({ generatorQueueEarly: true });
+    expect(off.exp_generator_placeholder_aspect).toBe('false');
+  });
+
   it('carries the /search deferred avatar hydration cohort under its exact Loki field name', () => {
     // A wire string: the /search LCP A/B splits on `session_attr_exp_search_defer_avatar_hydration`.
     const on = buildRumExperimentAttributes({
