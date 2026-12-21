@@ -6,13 +6,14 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freshPglite } from '../../../test/pglite';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { raceBeforeTagWrite } from './tag-write-race.harness';
 import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 vi.setConfig({ hookTimeout: 60_000 });
 
 const { dbHandle, h } = vi.hoisted(() => ({
   dbHandle: { current: null as unknown },
-  h: { tagRules: '[]', reindexFails: false, race: null as string | null },
+  h: { tagRules: '[]', reindexFails: false, race: { sql: null as string | null } },
 }));
 
 vi.mock('../db', () => ({
@@ -91,20 +92,7 @@ beforeAll(async () => {
   // The real tag-row functions and view, and the real rating recompute.
   await pg.exec(migration('20250303170613_tags_on_image_new'));
   await pg.exec(migration('20270105120000_update_nsfw_levels_new_judge_rating_floor'));
-  // `h.race` runs once, just before the tag write: the image changes after the guard's read.
-  const racing = new Proxy(pg, {
-    get(target, key, receiver) {
-      if (key !== 'query') return Reflect.get(target, key, receiver);
-      return async (text: string, params?: unknown[]) => {
-        if (h.race && /upsert_tag_on_image/.test(text)) {
-          const race = h.race;
-          h.race = null;
-          await target.exec(race);
-        }
-        return target.query(text, params);
-      };
-    },
-  });
+  const racing = raceBeforeTagWrite(pg, h.race);
   dbHandle.current = new Kysely<DB>({ dialect: pgliteDialect(racing) });
 });
 
@@ -115,7 +103,7 @@ afterAll(async () => {
 beforeEach(async () => {
   h.tagRules = '[]';
   h.reindexFails = false;
-  h.race = null;
+  h.race.sql = null;
   await pg.exec(`
     TRUNCATE "TagsOnImageNew", "Image", "Post", "Tag", "CsamReport", "CsamReportListedImage", "Report",
       "ImageReport", "ModActivity", "ImageTagForReview", "BlockedImage", "ScanLabelItem", "ScanLabelVote";
@@ -249,9 +237,9 @@ describe('moderateImageTags guarded (Knights write-back)', () => {
   ])(
     'is ineligible and changes nothing when the image is %s between the read and the write',
     async (_, flagIt) => {
-      h.race = flagIt;
+      h.race.sql = flagIt;
       expect(await guarded(true)).toMatchObject({ outcome: 'ineligible' });
-      expect(h.race).toBeNull();
+      expect(h.race.sql).toBeNull();
       expect(await tagRow(100, 10)).toEqual({ disabled: false, needsReview: true });
       expect(await level()).toBe(X);
       expect(await activities()).toEqual([]);

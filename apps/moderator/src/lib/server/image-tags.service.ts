@@ -233,7 +233,7 @@ async function writeFlaggedTag({
     if (!tag || tag.nsfwLevel >= NsfwLevel.Blocked) return { outcome: 'ineligible', reason: 'tag' };
     if (disable && settledAtMinimum && (await removalLowersLevel(trx, imageId, tagId)))
       return { outcome: 'ineligible', reason: 'lowers-level' };
-    if ((await writeTagRows(trx, items, { knightsEligible: true })) === 0)
+    if ((await writeTagRows(trx, items, { knightsEligible: true })) !== items.length)
       return { outcome: 'ineligible', reason: 'image' };
     await insertModActivity(activity, trx);
     return { outcome: 'applied' };
