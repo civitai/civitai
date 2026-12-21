@@ -96,13 +96,14 @@ export function outcomeOf(
   nowMs: number,
   timeoutMs: number
 ): Outcome {
-  if (entry.submitError) return 'submit-failed';
   if (!now) return 'changed';
   const virusDanger = now.virus === 'Danger' && entry.before.virus !== 'Danger';
   if (now.pickle === 'Danger' || virusDanger) return 'danger';
   if (now.pickle === 'Error') return 'error';
   if (now.pickle !== 'Success') return 'changed';
   if (now.raw !== entry.before.raw) return 'clean';
+  // Checked after the verdicts: a submit can throw after its workflow was made, and its result counts.
+  if (entry.submitError) return 'submit-failed';
   // A submit that threw after its workflow was made has no acceptedAt; time it from the before line.
   const sentAt = Date.parse(entry.acceptedAt ?? entry.at);
   if (entry.acceptedAt && now.scanRequestedAt && Date.parse(now.scanRequestedAt) > sentAt)
@@ -184,19 +185,97 @@ export function runRefusals({
   files,
   hold,
   ledger,
+  ledgerExists,
+  newLedger,
   unmatched,
 }: {
   execute: boolean;
   files?: string;
   hold?: string;
   ledger?: string;
+  /** Whether the --ledger file exists, and whether --new-ledger says to start one. */
+  ledgerExists?: boolean;
+  newLedger?: boolean;
   unmatched?: Hold;
 }) {
   const refusals: string[] = [];
   if (execute && !files) refusals.push('--files is required with --execute');
   if (execute && !hold) refusals.push('--hold is required with --execute');
   if (execute && !ledger) refusals.push('--ledger is required with --execute');
+  // A mistyped path must not read as an empty ledger, which would resubmit everything.
+  if (execute && ledger && !ledgerExists && !newLedger)
+    refusals.push('--ledger names no file; pass --new-ledger to start one');
+  if (ledger && ledgerExists && newLedger)
+    refusals.push('--new-ledger, but the --ledger file already exists');
   if (unmatched && (unmatched.versionIds.length || unmatched.fileIds.length))
     refusals.push(`hold ids with no row: ${JSON.stringify(unmatched)}`);
   return refusals;
+}
+
+const PRIORITIES = ['low', 'normal', 'high'] as const;
+export function parsePriority(value = 'low') {
+  if (!PRIORITIES.includes(value as (typeof PRIORITIES)[number]))
+    throw new Error('--priority must be low, normal or high');
+  return value as (typeof PRIORITIES)[number];
+}
+
+/** Writes the ledger's before line, then submits, then records how the submit ended. */
+export async function submitRecorded(
+  fileId: number,
+  before: FileState,
+  record: (line: LedgerLine) => void,
+  submit: () => Promise<unknown>,
+  describeError: (e: unknown) => string
+) {
+  record({ fileId, at: new Date().toISOString(), before });
+  try {
+    await submit();
+    record({ fileId, acceptedAt: new Date().toISOString() });
+    return true;
+  } catch (e) {
+    record({ fileId, submitError: describeError(e) });
+    return false;
+  }
+}
+
+type Check = { counts: ReturnType<typeof tally>; stop: string[] };
+
+/**
+ * Submits `pending` in batches. Before each batch it checks the limits, and waits while the batch
+ * would put more than `maxInFlight` files in flight, since a result arrives long after its submit
+ * and the limits can only count results. After the last batch it waits until nothing is in flight
+ * (a file with no result turns missing after the timeout), so the final counts are complete.
+ */
+export async function runBatches<R>({
+  pending,
+  batchSize,
+  maxInFlight,
+  check,
+  submitBatch,
+  wait,
+}: {
+  pending: R[];
+  batchSize: number;
+  maxInFlight: number;
+  check: () => Promise<Check>;
+  submitBatch: (batch: R[]) => Promise<void>;
+  wait: () => Promise<void>;
+}) {
+  let last = await check();
+  for (let i = 0; i < pending.length && !last.stop.length; ) {
+    const batch = pending.slice(i, i + Math.max(1, Math.min(batchSize, maxInFlight)));
+    if (last.counts.inFlight + batch.length > maxInFlight) {
+      await wait();
+      last = await check();
+      continue;
+    }
+    await submitBatch(batch);
+    i += batch.length;
+    last = await check();
+  }
+  while (last.counts.inFlight > 0) {
+    await wait();
+    last = await check();
+  }
+  return last;
 }

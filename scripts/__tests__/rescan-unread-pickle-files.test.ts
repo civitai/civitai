@@ -4,10 +4,13 @@ import {
   idFilter,
   outcomeOf,
   parseFileList,
+  parsePriority,
   pickleStopReasons,
   planRun,
   readLedgerText,
+  runBatches,
   runRefusals,
+  submitRecorded,
   tally,
   type FileState,
   type LedgerEntry,
@@ -142,10 +145,14 @@ describe('reading a submitted file back', () => {
     expect(outcomeOf(entry({ before }), before, soon, HOUR)).toBe('in-flight');
   });
 
-  it('reads a failed submit as a failure whatever the row says', () => {
-    expect(
-      outcomeOf(entry({ acceptedAt: undefined, submitError: 'transient' }), state(), soon, HOUR)
-    ).toBe('submit-failed');
+  it('reads a failed submit as a failure while the row is unchanged', () => {
+    const failed = entry({ acceptedAt: undefined, submitError: 'transient' });
+    expect(outcomeOf(failed, state(), soon, HOUR)).toBe('submit-failed');
+  });
+
+  it('counts the verdict of a submit that threw after its workflow was made', () => {
+    const failed = entry({ acceptedAt: undefined, submitError: 'transient' });
+    expect(outcomeOf(failed, state({ pickle: 'Danger' }), soon, HOUR)).toBe('danger');
   });
 });
 
@@ -205,7 +212,13 @@ describe('the stop limits', () => {
 });
 
 describe('refusing a run', () => {
-  const ready = { execute: true, files: 'l.json', hold: 'h.json', ledger: 'l.jsonl' };
+  const ready = {
+    execute: true,
+    files: 'l.json',
+    hold: 'h.json',
+    ledger: 'l.jsonl',
+    ledgerExists: true,
+  };
 
   it('starts with every path given and every hold id matched', () => {
     expect(runRefusals({ ...ready, unmatched: { versionIds: [], fileIds: [] } })).toEqual([]);
@@ -217,6 +230,15 @@ describe('refusing a run', () => {
     ]);
   });
 
+  it('refuses a --ledger path that names no file, so a typo cannot start an empty ledger', () => {
+    expect(runRefusals({ ...ready, ledgerExists: false })[0]).toContain('--new-ledger');
+    expect(runRefusals({ ...ready, ledgerExists: false, newLedger: true })).toEqual([]);
+  });
+
+  it('refuses --new-ledger over a ledger that exists', () => {
+    expect(runRefusals({ ...ready, newLedger: true })[0]).toContain('already exists');
+  });
+
   it('lets a dry run go without them', () => {
     expect(runRefusals({ execute: false })).toEqual([]);
   });
@@ -225,5 +247,108 @@ describe('refusing a run', () => {
     const unmatched = { versionIds: [], fileIds: [9] };
     expect(runRefusals({ execute: false, unmatched })).toHaveLength(1);
     expect(runRefusals({ ...ready, unmatched })[0]).toContain('no row');
+  });
+});
+
+describe('the priority', () => {
+  it('is low unless asked', () => {
+    expect(parsePriority()).toBe('low');
+    expect(parsePriority('normal')).toBe('normal');
+  });
+
+  it('refuses anything else', () => {
+    expect(() => parsePriority('urgent')).toThrow('low, normal or high');
+  });
+});
+
+describe('submitting a file', () => {
+  it('writes the before line before the submit starts', async () => {
+    const events: string[] = [];
+    await submitRecorded(
+      7,
+      state(),
+      (line) => events.push(Object.keys(line).join(',')),
+      async () => void events.push('submit'),
+      String
+    );
+    expect(events).toEqual(['fileId,at,before', 'submit', 'fileId,acceptedAt']);
+  });
+
+  it('records a submit that threw', async () => {
+    const lines: object[] = [];
+    const sent = await submitRecorded(
+      7,
+      state(),
+      (line) => lines.push(line),
+      () => Promise.reject(new Error('boom')),
+      (e) => (e as Error).message
+    );
+    expect(sent).toBe(false);
+    expect(lines[1]).toEqual({ fileId: 7, submitError: 'boom' });
+  });
+});
+
+describe('running the batches', () => {
+  const limits = { maxDanger: 0, maxError: 9, maxFailures: 9 };
+  // A fake scanner: each submitted file stays in flight for `lag` checks, then reads as `result`.
+  function scanner(results: Record<number, 'clean' | 'danger'>, lag: number) {
+    const age = new Map<number, number>();
+    const submitted: number[] = [];
+    let waits = 0;
+    const check = async () => {
+      for (const [id, a] of age) age.set(id, a + 1);
+      const outcomes = [...age].map(([id, a]) => (a > lag ? results[id] : 'in-flight'));
+      const counts = tally(outcomes);
+      return { counts, stop: pickleStopReasons(counts, limits) };
+    };
+    const submitBatch = async (batch: number[]) => {
+      for (const id of batch) {
+        submitted.push(id);
+        age.set(id, 0);
+      }
+    };
+    const wait = async () => void waits++;
+    return { check, submitBatch, wait, submitted, waits: () => waits };
+  }
+
+  it('never has more than --max-in-flight files waiting for a result', async () => {
+    const results = {
+      1: 'clean',
+      2: 'clean',
+      3: 'clean',
+      4: 'clean',
+      5: 'clean',
+      6: 'clean',
+    } as const;
+    const s = scanner(results, 4);
+    let peak = 0;
+    const check = async () => {
+      const last = await s.check();
+      peak = Math.max(peak, last.counts.inFlight);
+      return last;
+    };
+    await runBatches({
+      pending: [1, 2, 3, 4, 5, 6],
+      batchSize: 5,
+      maxInFlight: 2,
+      ...s,
+      check,
+    });
+    expect(s.submitted).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(peak).toBe(2);
+  });
+
+  it('stops submitting once a result goes over its limit', async () => {
+    const s = scanner({ 1: 'danger', 2: 'clean', 3: 'clean' }, 0);
+    const last = await runBatches({ pending: [1, 2, 3], batchSize: 1, maxInFlight: 1, ...s });
+    expect(s.submitted).toEqual([1]);
+    expect(last.stop[0]).toContain('--max-danger=0');
+  });
+
+  it('waits until nothing is in flight, so the final counts are complete', async () => {
+    const s = scanner({ 1: 'clean' }, 3);
+    const last = await runBatches({ pending: [1], batchSize: 5, maxInFlight: 5, ...s });
+    expect(last.counts).toMatchObject({ inFlight: 0, clean: 1 });
+    expect(s.waits()).toBeGreaterThan(0);
   });
 });

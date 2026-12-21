@@ -25,7 +25,9 @@
  *   --hold=PATH     Required with --execute. JSON {versionIds, fileIds}: files never submitted. An id
  *                   with no row refuses the run.
  *   --ledger=PATH   Required with --execute. JSONL; a line goes in before each submit, and no file it
- *                   names is submitted again, whatever came of it. Keep one ledger per id list.
+ *                   names is submitted again, whatever came of it. Keep one ledger for every run of
+ *                   one id list (its limits count every file in it); lists in separate ledgers must
+ *                   not share ids.
  *   --limit=N       Submit at most N files this run, the first in --files order (default: all).
  *   --priority=P    low (default), normal or high.
  *   --max-danger=N, --max-error=N, --max-failures=N
@@ -34,6 +36,10 @@
  *                   files with no result after --result-timeout, and rows changed by something else.
  *                   The counts are printed at every check, with the files still in flight.
  *   --result-timeout=MIN  Minutes before a file with no result counts as missing (default 60).
+ *   --max-in-flight=N  Submit only while at most N files are waiting for a result (default 10). After
+ *                   the last submit the run waits until none are, so its final counts are complete.
+ *   --new-ledger    Start the --ledger file. Without it a --ledger path that names no file refuses
+ *                   the run.
  *   --concurrency=N Parallel submissions (default 5).
  *   --rate=N        Submit at most N files a minute (default 2).
  *   --file-ids=a,b     Only these files (still subject to the selection). Dry run only.
@@ -43,7 +49,6 @@
  */
 import { appendFileSync, existsSync, readFileSync } from 'fs';
 import { Prisma } from '@prisma/client';
-import type { Priority } from '@civitai/orchestration-client';
 import { dbRead } from '~/server/db/client';
 import {
   createModelFileScanRequest,
@@ -59,14 +64,16 @@ import {
   idFilter,
   outcomeOf,
   parseFileList,
+  parsePriority,
   pickleStopReasons,
   planRun,
   readLedgerText,
+  runBatches,
   runRefusals,
+  submitRecorded,
   tally,
   type FileState,
   type LedgerEntry,
-  type LedgerLine,
 } from './rescan-unread-pickle-files.lib';
 import { scanSubmitRefusals } from './scan-submit-refusals';
 import type { ModelType } from '~/shared/utils/prisma/enums';
@@ -93,9 +100,8 @@ const limits = {
   maxFailures: atLeastZero('max-failures', 3),
 };
 const timeoutMs = positive('result-timeout', 60) * 60_000;
-const priority = (flag('priority') ?? 'low') as Priority;
-if (!['low', 'normal', 'high'].includes(priority))
-  throw new Error('--priority must be low, normal or high');
+const priority = parsePriority(flag('priority'));
+const maxInFlight = positive('max-in-flight', 10);
 
 // One schedule shared by every worker, so starts are spaced 60s/rate apart whatever the concurrency.
 let nextStart = 0;
@@ -119,6 +125,7 @@ const PAGE = 1000;
 const PICKLE_CAPABLE_FORMATS = ['PickleTensor', 'pt', 'Diffusers', 'Other', 'null'];
 /** Submits between two checks of the stop limits. */
 const CHECK_EVERY = 5;
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 type Row = {
   id: number;
@@ -193,6 +200,8 @@ async function main() {
       files: filesPath,
       hold: holdPath,
       ledger: ledgerPath,
+      ledgerExists: !!ledgerPath && existsSync(ledgerPath),
+      newLedger: args.includes('--new-ledger'),
       unmatched: hold && (await unmatchedHoldIds(dbRead, hold)),
     }),
   ];
@@ -201,8 +210,6 @@ async function main() {
     ledgerPath && existsSync(ledgerPath)
       ? readLedgerText(readFileSync(ledgerPath, 'utf8'))
       : new Map();
-  const record = (line: LedgerLine) =>
-    appendFileSync(ledgerPath as string, JSON.stringify(line) + '\n');
 
   let versionReport: Record<string, unknown> | undefined;
   if (ids.versionIds) {
@@ -258,48 +265,52 @@ async function main() {
     return { counts, stop };
   };
 
-  let last = ledger.size ? await check() : undefined;
   let submitted = 0;
-  if (execute && !last?.stop.length) {
-    for (let i = 0; i < pending.length; i += CHECK_EVERY) {
-      const batch = pending.slice(i, i + CHECK_EVERY);
-      await limitConcurrency(
-        batch.map((row) => async () => {
-          const before = (await readStates([row.id])).get(row.id);
-          if (!before) return;
-          const at = new Date().toISOString();
-          record({ fileId: row.id, at, before });
-          ledger.set(row.id, { at, before });
-          try {
-            await createModelFileScanRequest({
-              fileId: row.id,
-              modelVersionId: row.modelVersionId,
-              modelId: row.modelId,
-              modelType: row.modelType,
-              baseModel: row.baseModel,
-              url: row.url,
-              priority,
-              op: SCAN_ONLY_RESCAN_OP,
-            });
-            const acceptedAt = new Date().toISOString();
-            record({ fileId: row.id, acceptedAt });
-            Object.assign(ledger.get(row.id) as LedgerEntry, { acceptedAt });
-            submitted++;
-          } catch (e) {
-            const submitError =
-              e instanceof ModelFileScanSubmissionError
-                ? e.code
-                : (e as Error).message ?? String(e);
-            record({ fileId: row.id, submitError });
-            Object.assign(ledger.get(row.id) as LedgerEntry, { submitError });
-          }
-        }),
-        { limit: concurrency, betweenTasksFn: awaitStartSlot }
-      );
-      last = await check();
-      if (last.stop.length) break;
-    }
-  }
+  const describeError = (e: unknown) =>
+    e instanceof ModelFileScanSubmissionError ? e.code : (e as Error).message ?? String(e);
+  const last = execute
+    ? await runBatches({
+        pending,
+        batchSize: CHECK_EVERY,
+        maxInFlight,
+        check,
+        wait: () => sleep(60_000),
+        submitBatch: (batch) =>
+          limitConcurrency(
+            batch.map((row) => async () => {
+              const before = (await readStates([row.id])).get(row.id);
+              if (!before) return;
+              const sent = await submitRecorded(
+                row.id,
+                before,
+                (line) => {
+                  appendFileSync(ledgerPath as string, JSON.stringify(line) + '\n');
+                  const known = ledger.get(line.fileId);
+                  if ('before' in line)
+                    ledger.set(line.fileId, { at: line.at, before: line.before });
+                  else if (known) Object.assign(known, line);
+                },
+                () =>
+                  createModelFileScanRequest({
+                    fileId: row.id,
+                    modelVersionId: row.modelVersionId,
+                    modelId: row.modelId,
+                    modelType: row.modelType,
+                    baseModel: row.baseModel,
+                    url: row.url,
+                    priority,
+                    op: SCAN_ONLY_RESCAN_OP,
+                  }),
+                describeError
+              );
+              if (sent) submitted++;
+            }),
+            { limit: concurrency, betweenTasksFn: awaitStartSlot }
+          ),
+      })
+    : ledger.size
+    ? await check()
+    : undefined;
 
   const totalKB = [...byType.values()].reduce((sum, t) => sum + t.kb, 0);
   console.log(
