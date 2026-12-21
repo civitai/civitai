@@ -12,6 +12,9 @@ import {
   blockedNSFWOverridable,
   promptTags,
   youngComposedNouns,
+  youthContextWords,
+  withoutMusicMinor,
+  withoutNativityVirgin,
 } from '@civitai/mod-utils/prompt-audit/lists';
 import { prepareWordRegex, prepareWordRegexBody } from '@civitai/mod-utils/prompt-audit/word-regex';
 import {
@@ -893,6 +896,7 @@ const words = {
     negativeNouns: checkable(youngWords.negativeNouns, {
       pluralize: true,
     }),
+    context: checkable(youthContextWords, { pluralize: true }),
   },
   poi: checkable(poiWords, poiCheckOptions),
   tags: Object.entries(promptTags).map(([tag, words]) => ({ tag, words: checkable(words) })),
@@ -929,12 +933,16 @@ export function includesPoi(prompt: string | undefined, includeEdit = false) {
   return words.poi.inPrompt(prompt, matcher);
 }
 
+function youngNounText(prompt: string) {
+  return withoutMusicMinor(prompt, words.young.context.inPrompt);
+}
+
 export function includesMinor(prompt: string | undefined, negativePrompt?: string) {
   if (!prompt) return false;
 
   return (
     includesMinorAge(prompt).found ||
-    words.young.nouns.inPrompt(prompt) ||
+    words.young.nouns.inPrompt(youngNounText(prompt)) ||
     (negativePrompt && words.young.negativeNouns.inPrompt(negativePrompt))
   );
 }
@@ -981,7 +989,7 @@ export function includesInappropriate(
   const harmfulCombo = includesHarmfulCombinations(input.prompt);
   if (harmfulCombo) return harmfulCombo;
 
-  if (!nsfw && !includesNsfw(input.prompt)) return false;
+  if (!nsfw && !includesNsfw(withoutNativityVirgin(input.prompt))) return false;
 
   // Check for harmful combinations first
 
@@ -1059,7 +1067,7 @@ function findInappropriateEnriched(
   // list decides whether the POI and minor checks below run at all.
   let gateWord: string | undefined;
   if (!nsfw) {
-    const gate = words.nsfw.inPrompt(input.prompt);
+    const gate = words.nsfw.inPrompt(withoutNativityVirgin(input.prompt));
     if (!gate) return hits;
     gateWord = typeof gate === 'object' ? gate.matchedText : gate;
   }
@@ -1109,7 +1117,7 @@ function findInappropriateEnriched(
     if (done()) return hits;
   }
 
-  const youngNoun = words.young.nouns.inPrompt(input.prompt);
+  const youngNoun = words.young.nouns.inPrompt(youngNounText(input.prompt));
   if (youngNoun) {
     hits.push({
       type: 'minor',
