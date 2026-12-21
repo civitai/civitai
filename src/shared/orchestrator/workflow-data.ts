@@ -40,9 +40,12 @@ export const defaultWorkflowCost: WorkflowCost = {
   tips: { creators: 0, civitai: 0 },
 };
 
+/** Only a usable ratio: a size like "auto" or a negative one gives none (a square tile, as before). */
 function aspectOf(params: Record<string, unknown>): number | undefined {
   const dims = outputDimensionsFromParams(params);
-  return dims ? dims.width / dims.height : undefined;
+  if (!dims) return undefined;
+  const aspect = dims.width / dims.height;
+  return Number.isFinite(aspect) && aspect > 0 ? aspect : undefined;
 }
 
 // =============================================================================

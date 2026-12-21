@@ -108,6 +108,14 @@ describe('expectedOutputAspect', () => {
     expect(wf.steps[0].expectedOutputAspect).toBe(1);
   });
 
+  it('is undefined for a size that gives no usable ratio', () => {
+    expect(workflow({ width: 'auto', height: 1216 }).expectedOutputAspect).toBeUndefined();
+    expect(workflow({ width: -832, height: 1216 }).expectedOutputAspect).toBeUndefined();
+    expect(workflow({ width: 832, height: 0 }).expectedOutputAspect).toBeUndefined();
+    expect(workflow({ width: 832, height: 1216 }).steps[0].expectedOutputAspect).toBeGreaterThan(0);
+    expect(workflow({ width: 'auto', height: 1216 }).steps[0].expectedOutputAspect).toBeUndefined();
+  });
+
   it('is undefined when the params carry no size', () => {
     expect(workflow({ prompt: 'a lighthouse' }).expectedOutputAspect).toBeUndefined();
   });
