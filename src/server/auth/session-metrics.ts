@@ -74,6 +74,26 @@ export function observeRevocationDegraded(verdict: RevocationDegradedVerdict): v
   revocationDegradedCounter.inc({ verdict });
 }
 
+const idMismatchCounter = registerCounterWithLabels({
+  name: 'session_id_mismatch_total',
+  help:
+    'Session-user records read as a miss because their id is not the requested id, by source (cache) and ' +
+    'whether the record is a moderator.',
+  labelNames: ['source', 'moderator'] as const,
+});
+for (const moderator of ['true', 'false'] as const)
+  idMismatchCounter.inc({ source: 'cache', moderator }, 0);
+
+export function observeSessionIdMismatch({
+  source,
+  moderator,
+}: {
+  source: 'cache';
+  moderator: boolean;
+}): void {
+  idMismatchCounter.inc({ source, moderator: moderator ? 'true' : 'false' });
+}
+
 // --- Session-state fan-out (refreshSession / invalidateSession) -------------------------------------------
 // `updateSessionState` reads a user's whole token hash and writes one token-state field per token, so its
 // cost scales with the account's session count. SLOWLOG can't see this below its 10ms threshold, which is

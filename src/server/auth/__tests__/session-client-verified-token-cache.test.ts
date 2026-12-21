@@ -11,14 +11,16 @@ vi.mock('@civitai/auth', async (importOriginal) => {
 vi.mock('../session-verifier', () => ({ isRevoked: vi.fn(), confirmElevatedRevocation: vi.fn() }));
 
 describe('sessionClient construction', () => {
-  it('passes verifiedTokenCache alongside isRevoked', async () => {
+  it('passes verifiedTokenCache, isRevoked and the id-mismatch counter', async () => {
     await import('../session-client');
     const { isRevoked } = await import('../session-verifier');
+    const { observeSessionIdMismatch } = await import('../session-metrics');
     expect(h.createSessionClient).toHaveBeenCalledTimes(1);
     const [config] = h.createSessionClient.mock.calls[0] as unknown as [
       CivitaiAuth.SessionClientConfig
     ];
     expect(config.verifiedTokenCache).toEqual({ maxEntries: 10_000, maxTtlMs: 60_000 });
     expect(config.isRevoked).toBe(isRevoked);
+    expect(config.onIdMismatch).toBe(observeSessionIdMismatch);
   });
 });
