@@ -6,13 +6,16 @@ import {
   matchesMarkerTags,
   useGetTextToImageRequests,
 } from '~/components/ImageGeneration/utils/generationRequestHooks';
-import { usePostedOutputIds } from '~/components/ImageGeneration/utils/usePostedOutputIds';
+import {
+  type OutputPostState,
+  usePostedOutputs,
+} from '~/components/ImageGeneration/utils/usePostedOutputs';
 
 type GeneratedRequests = ReturnType<typeof useGetTextToImageRequests>;
 
 const GeneratedRequestsContext = createContext<GeneratedRequests | null>(null);
 // Its own context so output tiles re-render when the posted set changes, not on every queue poll.
-const PostedOutputIdsContext = createContext<Set<string> | null>(null);
+const PostedOutputsContext = createContext<Map<string, OutputPostState> | null>(null);
 
 /**
  * Owns the generation workflow query for the Queue/Feed views and passes it down, so
@@ -36,20 +39,20 @@ export function GeneratedRequestsProvider({ children }: { children: ReactNode })
     )
   );
 
-  const postedOutputIds = usePostedOutputIds(data);
+  const postedOutputs = usePostedOutputs(data);
 
   return (
     <GeneratedRequestsContext.Provider value={result}>
-      <PostedOutputIdsContext.Provider value={postedOutputIds}>
+      <PostedOutputsContext.Provider value={postedOutputs}>
         {children}
-      </PostedOutputIdsContext.Provider>
+      </PostedOutputsContext.Provider>
     </GeneratedRequestsContext.Provider>
   );
 }
 
-/** False outside the provider, so surfaces that don't mount it show no badge. */
-export function useIsOutputPosted(blobId: string) {
-  return useContext(PostedOutputIdsContext)?.has(blobId) ?? false;
+/** Undefined outside the provider, so surfaces that don't mount it show no badge. */
+export function useOutputPostState(blobId: string) {
+  return useContext(PostedOutputsContext)?.get(blobId);
 }
 
 export function useGeneratedRequestsContext() {
