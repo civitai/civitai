@@ -235,7 +235,7 @@ func TestPrincipalEntryGoFixture(t *testing.T) {
 
 func readHexFixture(t *testing.T, path string) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) //nolint:gosec // G304: a fixed testdata path
 	if err != nil {
 		t.Fatal(err)
 	}
