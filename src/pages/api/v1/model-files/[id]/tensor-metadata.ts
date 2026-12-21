@@ -49,9 +49,9 @@ const schema = z.object({
   id: z.preprocess((val) => Number(val), z.number().int().gt(0).lte(INT4_MAX)),
   summaryOnly: z.preprocess((val) => val === 'true' || val === true, z.boolean().optional()),
 });
-const TENSOR_METADATA_CACHE_CONTROL = 'public, max-age=86400, s-maxage=86400';
-// Signed-in answers are cached per browser.
-const SIGNED_IN_CACHE_CONTROL = 'private, max-age=86400';
+const TENSOR_METADATA_CACHE_CONTROL = 'public, max-age=3600, s-maxage=86400';
+// Signed-in answers stay private to the caller.
+const SIGNED_IN_CACHE_CONTROL = 'private, no-cache';
 const NO_STORE_CACHE_CONTROL = 'private, no-store';
 
 export default MixedAuthEndpoint(handler, ['GET'], { scope: MODEL_VIEW_SCOPE });

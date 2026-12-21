@@ -4,6 +4,7 @@ import type * as TensorMetadataService from '~/server/services/tensor-metadata.s
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
  * Regression test for CU 868khnkuc: the 1-year `immutable` Cache-Control was set BEFORE the
@@ -12,9 +13,9 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
  * Only 200 responses may carry the public header; every error path must stay no-store.
  */
 
-const PUBLIC = 'public, max-age=86400, s-maxage=86400';
+const PUBLIC = 'public, max-age=3600, s-maxage=86400';
 const NO_STORE = 'private, no-store';
-const SIGNED_IN = 'private, max-age=86400';
+const SIGNED_IN = 'private, no-cache';
 
 const { mockGetFileForModelVersion, mockGetFullTensorAnalysisCached } = vi.hoisted(() => ({
   mockGetFileForModelVersion: vi.fn(),
@@ -85,9 +86,9 @@ function fakeRes() {
   };
 }
 
-async function invoke(query: Record<string, unknown>) {
+async function invoke(query: Record<string, unknown>, req: Record<string, unknown> = {}) {
   const res = fakeRes();
-  await handler({ method: 'GET', query } as unknown as NextApiRequest, res);
+  await handler({ method: 'GET', query, ...req } as unknown as NextApiRequest, res);
   return res;
 }
 
@@ -128,9 +129,23 @@ describe('/api/v1/model-files/[id]/tensor-metadata cache headers', () => {
   it.each([
     ['full analysis', {}],
     ['summary', { summaryOnly: 'true' }],
-  ])("caches a signed-in caller's %s per browser", async (_label, extra) => {
+  ])("answers a signed-in caller's %s privately", async (_label, extra) => {
     sessionUser = { id: 42 };
     const res = await invoke({ id: '3057178', ...extra });
+
+    expect(res.statusCode).toBe(200);
+    expect(res._getHeader('Cache-Control')).toBe(SIGNED_IN);
+  });
+
+  it('answers an API key caller with no cookie session privately', async () => {
+    sessionUser = { id: 42 };
+    const res = await invoke(
+      { id: '3057178' },
+      {
+        headers: { authorization: 'Bearer key' },
+        context: { apiKeyId: 7, tokenScope: TokenScope.Full },
+      }
+    );
 
     expect(res.statusCode).toBe(200);
     expect(res._getHeader('Cache-Control')).toBe(SIGNED_IN);
