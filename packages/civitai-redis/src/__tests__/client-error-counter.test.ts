@@ -71,7 +71,7 @@ beforeAll(() => {
   process.env.REDIS_SYS_URL ??= 'redis://127.0.0.1:6379';
 });
 
-async function waitFor<T>(fn: () => T | undefined | false, what: string, ms = 5000): Promise<T> {
+async function waitFor<T>(fn: () => T | undefined | false, what: string, ms = 4000): Promise<T> {
   const deadline = Date.now() + ms;
   for (;;) {
     const v = fn();
@@ -86,10 +86,13 @@ const count = (kind: string) => recorded.filter((l) => l.kind === kind).length;
 async function startCluster(logs: string[] = []) {
   const discovery = new Set<FakeRespConnection>();
   let port = 0;
+  // Connections opened after the slot map was first served: the node connections.
+  let firstNodeConnIndex: number | undefined;
   const server = await startFakeRespServer((cmd, conn) => {
     const name = cmd.join(' ').toUpperCase();
     if (name === 'CLUSTER SLOTS') {
       discovery.add(conn);
+      firstNodeConnIndex ??= server.connections.length;
       return `*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n${bulk('127.0.0.1')}:${port}\r\n`;
     }
     if (name === 'PING') return '+PONG\r\n';
@@ -104,9 +107,14 @@ async function startCluster(logs: string[] = []) {
     log: (msg: string) => void logs.push(msg),
   });
   cleanups.push(() => (client as any).destroy?.());
-  // A node connection is one that did not ask for the slot map and has finished its handshake.
+  // A node connection opens after discovery has the slot map. Picking any connection that has
+  // not (yet) asked for it would race the discovery connection's own handshake.
   const nodeConn = await waitFor(
-    () => server.connections.find((c) => !discovery.has(c) && c.commands.length > 0),
+    () =>
+      firstNodeConnIndex !== undefined &&
+      server.connections
+        .slice(firstNodeConnIndex)
+        .find((c) => !discovery.has(c) && c.commands.length > 0),
     'a cluster node connection'
   );
   await new Promise((r) => setTimeout(r, 50));
