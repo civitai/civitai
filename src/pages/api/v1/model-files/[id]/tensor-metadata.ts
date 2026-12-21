@@ -49,8 +49,8 @@ const schema = z.object({
   id: z.preprocess((val) => Number(val), z.number().int().gt(0).lte(INT4_MAX)),
   summaryOnly: z.preprocess((val) => val === 'true' || val === true, z.boolean().optional()),
 });
-const TENSOR_METADATA_CACHE_CONTROL = 'public, max-age=31536000, s-maxage=31536000, immutable';
-// A signed-in caller's answer depends on their access, so only their own browser may keep it.
+const TENSOR_METADATA_CACHE_CONTROL = 'public, max-age=86400, s-maxage=86400';
+// Signed-in answers are cached per browser.
 const SIGNED_IN_CACHE_CONTROL = 'private, max-age=86400';
 const NO_STORE_CACHE_CONTROL = 'private, no-store';
 
@@ -178,8 +178,8 @@ async function handler(
     res.setHeader('Cache-Control', successCacheControl);
     res.status(200).json(analysis);
   } catch (error) {
-    // The upstream byte-range fetch fails transiently. If this 422 ever inherits the immutable
-    // header, Cloudflare freezes the error for a year and the file's panel never recovers.
+    // The upstream byte-range fetch fails transiently. If this 422 ever inherits the public
+    // header, Cloudflare serves the error at the edge and the file's panel stays broken.
     res.setHeader('Cache-Control', NO_STORE_CACHE_CONTROL);
 
     const err = error instanceof Error ? error : new Error(String(error));

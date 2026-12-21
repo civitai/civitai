@@ -9,10 +9,10 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
  * Regression test for CU 868khnkuc: the 1-year `immutable` Cache-Control was set BEFORE the
  * upstream byte-range fetch, so a transient 422 inherited it and Cloudflare froze the error at
  * the edge for a year (207K byte-range errors / 14d, each poisoning that file's Tensors panel).
- * Only 200 responses may carry the immutable header; every error path must stay no-store.
+ * Only 200 responses may carry the public header; every error path must stay no-store.
  */
 
-const IMMUTABLE = 'public, max-age=31536000, s-maxage=31536000, immutable';
+const PUBLIC = 'public, max-age=86400, s-maxage=86400';
 const NO_STORE = 'private, no-store';
 const SIGNED_IN = 'private, max-age=86400';
 
@@ -110,25 +110,25 @@ describe('/api/v1/model-files/[id]/tensor-metadata cache headers', () => {
     mockGetFullTensorAnalysisCached.mockResolvedValue(analysis);
   });
 
-  it('caches a successful full analysis for a year', async () => {
+  it('caches a successful full analysis at the edge', async () => {
     const res = await invoke({ id: '3057178' });
 
     expect(res.statusCode).toBe(200);
-    expect(res._getHeader('Cache-Control')).toBe(IMMUTABLE);
+    expect(res._getHeader('Cache-Control')).toBe(PUBLIC);
   });
 
-  it('caches a successful summary for a year', async () => {
+  it('caches a successful summary at the edge', async () => {
     const res = await invoke({ id: '3057178', summaryOnly: 'true' });
 
     expect(res.statusCode).toBe(200);
     expect(res.body).not.toHaveProperty('tensors');
-    expect(res._getHeader('Cache-Control')).toBe(IMMUTABLE);
+    expect(res._getHeader('Cache-Control')).toBe(PUBLIC);
   });
 
   it.each([
     ['full analysis', {}],
     ['summary', { summaryOnly: 'true' }],
-  ])("keeps a signed-in caller's %s out of the shared cache", async (_label, extra) => {
+  ])("caches a signed-in caller's %s per browser", async (_label, extra) => {
     sessionUser = { id: 42 };
     const res = await invoke({ id: '3057178', ...extra });
 
@@ -162,7 +162,7 @@ describe('/api/v1/model-files/[id]/tensor-metadata cache headers', () => {
     const res = await invoke({ id: '3057178', summaryOnly: 'true', v: '2' });
 
     expect(res.statusCode).toBe(200);
-    expect(res._getHeader('Cache-Control')).toBe(IMMUTABLE);
+    expect(res._getHeader('Cache-Control')).toBe(PUBLIC);
   });
 
   it('does not cache the access-denied response', async () => {
