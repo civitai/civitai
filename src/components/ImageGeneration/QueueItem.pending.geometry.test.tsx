@@ -251,7 +251,7 @@ describe('outputs not listed yet, with the size in the params (generatorPlacehol
       after,
     });
   // Processing throughout, from nothing listed to every output landed: the status badge's progress
-  // bar (its own ~10 px change, not this one) is there in every state.
+  // bar (its own change, not this one) is there in every state.
   const processing = () => portrait([]).slice(1);
 
   test('one column: the outputs grid is its final height from queued to done', async () => {
@@ -272,8 +272,8 @@ describe('outputs not listed yet, with the size in the params (generatorPlacehol
   });
 
   // The card below still moves by the status badge row, which appears once outputs are listed
-  // (measured 10 px at 390 px; its own change, not the tiles'). Without the params' size it moves
-  // by that plus the tiles' growth (measured 174 px).
+  // (its own change, not the tiles'). Without the params' size it moves by that plus the tiles'
+  // growth.
   test('two columns, the outputs being listed: the card below moves by the badge row only', async () => {
     const { moved } = await shiftScore(processing(), { generatorPlaceholderAspect: true });
     expect(moved).toBeLessThan(12);

@@ -96,27 +96,45 @@ function workflow(params: Record<string, unknown>, stepParams?: Record<string, u
   );
 }
 
-describe('expectedOutputAspect', () => {
+describe('expectedOutputAspectAt', () => {
   it("is the params' width over height, on the workflow and on its step", () => {
     const wf = workflow({ width: 832, height: 1216 });
-    expect(wf.expectedOutputAspect).toBeCloseTo(832 / 1216, 10);
-    expect(wf.steps[0].expectedOutputAspect).toBeCloseTo(832 / 1216, 10);
+    expect(wf.expectedOutputAspectAt(0)).toBeCloseTo(832 / 1216, 10);
+    expect(wf.steps[0].expectedOutputAspectAt(0)).toBeCloseTo(832 / 1216, 10);
   });
 
   it("reads a step's own size over the workflow's", () => {
     const wf = workflow({ width: 832, height: 1216 }, { width: 1024, height: 1024 });
-    expect(wf.steps[0].expectedOutputAspect).toBe(1);
+    expect(wf.steps[0].expectedOutputAspectAt(0)).toBe(1);
+  });
+
+  it("reads each output's own entry of a per-image target size", () => {
+    const wf = workflow({
+      targetDimensions: [
+        { width: 1024, height: 1024 },
+        { width: 832, height: 1216 },
+      ],
+    });
+    expect(wf.expectedOutputAspectAt(0)).toBe(1);
+    expect(wf.expectedOutputAspectAt(1)).toBeCloseTo(832 / 1216, 10);
+    expect(wf.steps[0].expectedOutputAspectAt(1)).toBeCloseTo(832 / 1216, 10);
+    // An index with no entry takes the first, as the server does.
+    expect(wf.expectedOutputAspectAt(2)).toBe(1);
   });
 
   it('is undefined for a size that gives no usable ratio', () => {
-    expect(workflow({ width: 'auto', height: 1216 }).expectedOutputAspect).toBeUndefined();
-    expect(workflow({ width: -832, height: 1216 }).expectedOutputAspect).toBeUndefined();
-    expect(workflow({ width: 832, height: 0 }).expectedOutputAspect).toBeUndefined();
-    expect(workflow({ width: 832, height: 1216 }).steps[0].expectedOutputAspect).toBeGreaterThan(0);
-    expect(workflow({ width: 'auto', height: 1216 }).steps[0].expectedOutputAspect).toBeUndefined();
+    expect(workflow({ width: 'auto', height: 1216 }).expectedOutputAspectAt(0)).toBeUndefined();
+    expect(workflow({ width: -832, height: 1216 }).expectedOutputAspectAt(0)).toBeUndefined();
+    expect(workflow({ width: 832, height: 0 }).expectedOutputAspectAt(0)).toBeUndefined();
+    expect(
+      workflow({ width: 832, height: 1216 }).steps[0].expectedOutputAspectAt(0)
+    ).toBeGreaterThan(0);
+    expect(
+      workflow({ width: 'auto', height: 1216 }).steps[0].expectedOutputAspectAt(0)
+    ).toBeUndefined();
   });
 
   it('is undefined when the params carry no size', () => {
-    expect(workflow({ prompt: 'a lighthouse' }).expectedOutputAspect).toBeUndefined();
+    expect(workflow({ prompt: 'a lighthouse' }).expectedOutputAspectAt(0)).toBeUndefined();
   });
 });

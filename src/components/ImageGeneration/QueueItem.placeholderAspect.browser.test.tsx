@@ -97,6 +97,23 @@ describe('a queued card with its outputs not listed yet (generatorPlaceholderAsp
     expectAspects(aspects, [512 / 288, 512 / 288]);
   });
 
+  test('per-image target sizes: each tile takes its own entry', async () => {
+    const aspects = await placeholderAspects(
+      request({
+        params: {
+          quantity: 2,
+          targetDimensions: [
+            { width: 1024, height: 1024 },
+            { width: 832, height: 1216 },
+          ],
+        },
+        outputs: null,
+      }),
+      { generatorPlaceholderAspect: true }
+    );
+    expectAspects(aspects, [1, PORTRAIT]);
+  });
+
   test('the same tile once the outputs are listed: the shape does not change', async () => {
     const listed = await placeholderAspects(
       request({

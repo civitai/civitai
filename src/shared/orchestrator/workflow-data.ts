@@ -41,8 +41,8 @@ export const defaultWorkflowCost: WorkflowCost = {
 };
 
 /** Only a usable ratio: a size like "auto" or a negative one gives none (a square tile, as before). */
-function aspectOf(params: Record<string, unknown>): number | undefined {
-  const dims = outputDimensionsFromParams(params);
+function aspectOf(params: Record<string, unknown>, index: number): number | undefined {
+  const dims = outputDimensionsFromParams(params, { index });
   if (!dims) return undefined;
   const aspect = dims.width / dims.height;
   return Number.isFinite(aspect) && aspect > 0 ? aspect : undefined;
@@ -277,11 +277,11 @@ export class WorkflowData {
     return this.outputCount || ((this.params.quantity as number | undefined) ?? 1);
   }
   /**
-   * The aspect ratio (width / height) the request's params give its outputs, by the rule that sizes
-   * listed outputs (`outputDimensionsFromParams`); undefined when they give none.
+   * The aspect ratio (width / height) the request's params give output `index`, by the rule that
+   * sizes listed outputs (`outputDimensionsFromParams`); undefined when they give none.
    */
-  get expectedOutputAspect(): number | undefined {
-    return aspectOf(this.params as Record<string, unknown>);
+  expectedOutputAspectAt(index: number): number | undefined {
+    return aspectOf(this.params as Record<string, unknown>, index);
   }
   get completedCount() {
     return this.#shownSteps.reduce((n, s) => n + s.completedCount, 0);
@@ -357,9 +357,9 @@ export class StepData {
   get params(): Partial<NormalizedWorkflowMetadata['params']> {
     return resolveStepParams(this.metadata, this.#workflow.metadata?.params);
   }
-  /** See `WorkflowData.expectedOutputAspect`; the step's params over the workflow's, as the server reads them. */
-  get expectedOutputAspect(): number | undefined {
-    return aspectOf({ ...this.#workflow.params, ...this.params } as Record<string, unknown>);
+  /** See `WorkflowData.expectedOutputAspectAt`; the step's params over the workflow's, as the server reads them. */
+  expectedOutputAspectAt(index: number): number | undefined {
+    return aspectOf({ ...this.#workflow.params, ...this.params } as Record<string, unknown>, index);
   }
   get resources(): NormalizedWorkflowMetadata['resources'] {
     if (this.metadata.resources?.length) return this.metadata.resources;
