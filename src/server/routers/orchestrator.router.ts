@@ -228,10 +228,10 @@ const orchestratorOwnWorkProcedure = protectedProcedure
   .use(enforceGenerationVersion)
   .use(regionProxyMiddleware);
 // Filing a generation dispute: the flag first, so a caller without it is refused before the token
-// read or anything else.
+// read or anything else. A restricted account gets no token here: filing sends moderators a note.
 const generationDisputeProcedure = protectedProcedure
   .use(isFlagProtected('generationBlockDisputes'))
-  .use(orchestratorMiddlewareFor({ allowRestricted: true }))
+  .use(orchestratorMiddleware)
   .use(enforceGenerationVersion)
   .use(regionProxyMiddleware);
 const orchestratorGuardedProcedure = guardedProcedure
