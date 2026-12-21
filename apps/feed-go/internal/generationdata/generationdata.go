@@ -12,10 +12,13 @@
 // Every shape it does not model is handed back by name, so Node answers it: the on-site generations
 // (their displayKeys run the generation graph), ComfyUI meta it does not read (Deps.Comfy off, or a
 // value parseComfy does not model), an external source, recorded source
-// images, songs, an image whose media Node withholds from this viewer, a resources-cache miss it does
-// not look up, and every meta value zod reads with a coercion, a default or a
-// failure. The on-site generations stay handed back for good: their displayKeys come from the
-// generation form graph (src/shared/form-graph, about 10.5k lines, and its engine), not a port.
+// images, songs, an image whose media a block withholds (and, with Deps.MediaCapped off, one rated
+// outside the domain cap), a resources-cache miss it does not look up, and every meta value zod reads
+// with a coercion, a default or a failure. With Deps.MediaCapped on, an image rated outside the cap is
+// answered as Node answers it: the post's collection managers keep the media, everyone else gets the
+// meta without its media references (withoutMediaReferences). The on-site generations stay handed
+// back for good: their displayKeys come from the generation form graph (src/shared/form-graph and
+// its engine), not a port.
 package generationdata
 
 import (
@@ -66,9 +69,13 @@ const (
 	// withholds its media references from the meta (withoutMediaReferences), or, for an exempt block,
 	// does not; neither is modelled.
 	ReasonMediaBlocked = "generation-data-media-blocked"
-	// ReasonMediaCapped: another user's image rated outside the request's domain cap. Node checks the
-	// post's collection managers and otherwise withholds the media references.
+	// ReasonMediaCapped: another user's image (or a KeyUser's own) rated outside the request's domain
+	// cap; returned only with Deps.MediaCapped off (FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED). With it
+	// on, Serve answers as Node does: collection managers keep the media, others get it withheld.
 	ReasonMediaCapped = "generation-data-media-capped"
+	// ReasonMediaCappedLookup: with Deps.MediaCapped on, the collection-manager read
+	// (ManagesPostCollectionSQL) of a capped image failed.
+	ReasonMediaCappedLookup = "generation-data-media-capped-lookup"
 	// ReasonImageGone: the generation fields statement found no row after the visibility statement
 	// did (Node: NOT_FOUND).
 	ReasonImageGone = "generation-data-image-gone"
@@ -93,8 +100,10 @@ const (
 	ReasonComfy = "generation-data-comfy"
 	// ReasonExternal: an external source (`external`), whose URLs zod validates.
 	ReasonExternal = "generation-data-external"
-	// ReasonSourceImages: recorded source images (`extra.sourceImageIds`). Node reads each source's
-	// visibility to decide the media references (viewerCanSeeSourceMedia).
+	// ReasonSourceImages: recorded source images (`extra.sourceImageIds`) on an image whose media the
+	// viewer may see. Node reads each source's visibility to decide the media references
+	// (viewerCanSeeSourceMedia). Where the image's own media is withheld Node never asks (its `&&`
+	// stops first), and neither does this port.
 	ReasonSourceImages = "generation-data-source-images"
 	// ReasonOnSite: an on-site generation (isImageMetaOnSite). Its displayKeys come from the
 	// generation graph (getGenerationDisplayKeys), which is not ported.
@@ -140,6 +149,11 @@ type Deps struct {
 	// Comfy answers ComfyUI meta (FEED_GO_GENERATION_DATA_COMFY): the parsed graph in the meta and the
 	// `comfy` process. Off, any `comfy` key is the ReasonComfy hand-back.
 	Comfy bool
+	// MediaCapped answers an image rated outside the domain cap (FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED):
+	// a session or a full-scope personal key that manages the post's collection keeps the media (one
+	// replica read, ManagesPostCollectionSQL), everyone else is served the meta without its media
+	// references. Off, it is the ReasonMediaCapped hand-back.
+	MediaCapped bool
 	// Observe, when set, is told how the image-resources cache answered each call that reached it:
 	// CacheHit, CacheNotFound, CacheLookup or CacheMiss (feed_go_generation_data_resources_cache_total).
 	// A miss handed back for another reason before its lookup (the generation fields, a song, the meta)
@@ -204,10 +218,21 @@ func number(v any) (float64, bool) {
 // Request is one call.
 type Request struct {
 	ImageID int
-	// ViewerID is the signed-in session's user: never a moderator, an API key's user or banned (the
-	// server hands those back), so ownerOrModeratorViewer(ctx) is this user, actsAsModerator is false
+	// ViewerID is the viewer's user: never a moderator (as the request reads it) or banned (the server
+	// hands those back). Unless KeyUser, it is a session or a full-scope personal API key
+	// (isSessionOrFullUserKey), so ownerOrModeratorViewer(ctx) is this user, actsAsModerator is false
 	// and ownerSeesHeld is true.
 	ViewerID int
+	// KeyUser marks a viewer whose credential carries neither the owner's nor the moderator's view: an
+	// API key that is not a full-scope personal key (a scoped or System key, an OAuth client's token),
+	// whose user createContext still sets as ctx.user (assertGenerationDataAccess passes it) with any
+	// moderator rights withheld. getImageGenerationData then reads ownerOrModeratorViewer(ctx) as
+	// undefined: the visibility statement with no viewer and ownerSeesHeld false
+	// (commentv3.ImageVisibleSignedOut, under the user's own music flag), no owner block check
+	// (amIBlockedByUser runs only with a userId, so the blocked-by list is not read), and
+	// viewerCanSeeImageMedia without the owner's exemption (canViewImageMedia and the collection-manager
+	// read both need isSessionOrFullUserKey): the domain cap alone, for the owner too.
+	KeyUser bool
 	// Music is the viewer's `music` flag (canSeeSongs(ctx.user) for a viewer who is not a moderator).
 	Music bool
 	// Cap is the request's domain cap (domainBrowsingLevelCap: browsing.DomainCap for a signed-in
@@ -236,13 +261,19 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 		g, gctx   = errgroup.WithContext(ctx)
 	)
 	g.Go(safe.Go(func() (err error) {
+		if req.KeyUser {
+			row, err = commentv3.ImageVisibleSignedOut(gctx, d.Replica, req.ImageID, req.Music)
+			return err
+		}
 		row, err = commentv3.ImageVisible(gctx, d.Replica, req.ImageID, req.ViewerID, req.Music)
 		return err
 	}))
-	g.Go(safe.Go(func() error {
-		blockedBy, prefsOK, prefsErr = d.Prefs.BlockedByUserIDs(gctx, req.ViewerID)
-		return nil
-	}))
+	if !req.KeyUser {
+		g.Go(safe.Go(func() error {
+			blockedBy, prefsOK, prefsErr = d.Prefs.BlockedByUserIDs(gctx, req.ViewerID)
+			return nil
+		}))
+	}
 	g.Go(safe.Go(func() error { b.Exec(gctx); return nil }))
 	if err := g.Wait(); err != nil {
 		return nil, err
@@ -250,8 +281,9 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	if row == nil {
 		return nil, fallback.New(ReasonImageNotVisible)
 	}
-	// amIBlockedByUser: the viewer's own image is never blocked, and its cache is not read.
-	if row.UserID != req.ViewerID {
+	// amIBlockedByUser: the viewer's own image is never blocked, and its cache is not read. A KeyUser
+	// viewer has no userId there, so Node runs no block check.
+	if !req.KeyUser && row.UserID != req.ViewerID {
 		switch {
 		case prefsErr != nil:
 			return nil, fallback.Wrap(ReasonPrefsUnread, prefsErr)
@@ -261,8 +293,15 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 			return nil, fallback.New(ReasonOwnerBlocked)
 		}
 	}
+	// viewerCanSeeImageMedia (image.service.ts:8795), before the generation fields as Node reads it.
+	showMedia := true
 	if err := mediaVisible(row, req); err != nil {
-		return nil, err
+		if fallback.Reason(err) != ReasonMediaCapped || !d.MediaCapped {
+			return nil, err
+		}
+		if showMedia, err = collectionManager(ctx, d.Replica, row, req); err != nil {
+			return nil, err
+		}
 	}
 	got := entry.Entries()
 	_, cached := got[req.ImageID]
@@ -284,7 +323,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	if f.typ == "audio" {
 		return nil, fallback.New(ReasonAudio)
 	}
-	m, err := readMeta(f, d.Comfy)
+	m, err := readMeta(f, d.Comfy, !showMedia)
 	if err != nil {
 		return nil, err
 	}
@@ -298,20 +337,22 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	if resources, err = servedNames(ctx, d.Replica, resources, req); err != nil {
 		return nil, err
 	}
-	return answer(f, m, resources)
+	return answer(req.ImageID, f, m, resources)
 }
 
 // mediaVisible is viewerCanSeeImageMedia for a viewer who is not a moderator, as far as this port
 // decides it: nil when the viewer may see the image's media (so the meta keeps its media references),
 // else a hand-back. A block marker refuses it to everyone but its owner on an exempt block
-// (ownerMediaAllowed), so any block is handed back (ReasonMediaBlocked). Otherwise the owner sees it,
-// and anyone else when the domain caps nothing or the image's rating is within the cap
-// (canViewImageMedia); outside it Node asks the post's collection managers (ReasonMediaCapped).
+// (ownerMediaAllowed), so any block is handed back (ReasonMediaBlocked). Otherwise the owner sees it
+// (on a session or a full-scope personal key only: never a KeyUser), and anyone else when the domain
+// caps nothing or the image's rating is within the cap (canViewImageMedia); outside it Node asks the
+// post's collection managers (ReasonMediaCapped; for a KeyUser it asks nobody and withholds the media
+// references). Serve decides ReasonMediaCapped with Deps.MediaCapped (collectionManager), or hands it back.
 func mediaVisible(row *commentv3.ImageVisibleRow, req Request) error {
 	if row.BlockedFor != nil || row.Ingestion == "Blocked" {
 		return fallback.New(ReasonMediaBlocked)
 	}
-	if row.UserID == req.ViewerID || req.Cap == 0 {
+	if (!req.KeyUser && row.UserID == req.ViewerID) || req.Cap == 0 {
 		return nil
 	}
 	// isRatingWithinCap: unrated and mixed ratings reaching above the cap fail closed.
@@ -550,20 +591,24 @@ func jsOrder(v any) any {
 	return v
 }
 
-// meta is what the answer takes from the image's meta: the `meta` it serves (nil for undefined) and
-// whether the parse kept `hideMeta` out.
+// meta is what the answer takes from the image's meta: the `meta` it serves (nil for undefined),
+// whether the parse kept `hideMeta` out, and isComfy (`!!data.comfy`, read before the media references
+// are withheld, which drops the graph: image.service.ts:8825).
 type meta struct {
 	value superjson.Object
 	set   bool
+	comfy bool
 }
 
-// readMeta is the meta half of getImageGenerationData: imageMetaOutput.safeParse(image.meta), then,
-// unless hideMeta, removeEmpty({ ...rest, clipSkip }) with `Clip skip` folded into clipSkip. A meta
-// that is not an object fails the parse, as SQL NULL does: no meta. Handed back before the parse:
-// ReasonComfy (unless comfy: the comfy port is on), ReasonExternal, ReasonSourceImages (on the raw
-// meta, as Node reads it); then ReasonMetaValue for a value the parse reads otherwise (and ReasonComfy
-// for a comfy value parseComfy does not model); then ReasonOnSite on the served meta.
-func readMeta(f *fields, comfy bool) (meta, error) {
+// readMeta is the meta half of getImageGenerationData: imageMetaOutput.safeParse(image.meta), then
+// (withheld: the viewer may not see the image's media) withoutMediaReferences, then, unless hideMeta,
+// removeEmpty({ ...rest, clipSkip }) with `Clip skip` folded into clipSkip (image.service.ts:8823-8837).
+// A meta that is not an object fails the parse, as SQL NULL does: no meta. Handed back before the
+// parse: ReasonComfy (unless comfy: the comfy port is on), ReasonExternal, ReasonSourceImages (on the
+// raw meta, as Node reads it, and only when not withheld: viewerCanSeeSourceMedia runs only after
+// showMedia); then ReasonMetaValue for a value the parse reads otherwise (and ReasonComfy for a comfy
+// value parseComfy does not model); then ReasonOnSite on the served meta.
+func readMeta(f *fields, comfy, withheld bool) (meta, error) {
 	if f.meta == nil {
 		return meta{}, nil
 	}
@@ -582,7 +627,7 @@ func readMeta(f *fields, comfy bool) (meta, error) {
 	if _, ok := raw.Get("external"); ok {
 		return meta{}, fallback.New(ReasonExternal)
 	}
-	if extra, ok := raw.Get("extra"); ok {
+	if extra, ok := raw.Get("extra"); ok && !withheld {
 		if eo, isObj := extra.(superjson.Object); isObj {
 			if _, ok := eo.Get("sourceImageIds"); ok {
 				return meta{}, fallback.New(ReasonSourceImages)
@@ -598,12 +643,16 @@ func readMeta(f *fields, comfy bool) (meta, error) {
 	if err != nil {
 		return meta{}, err
 	}
+	_, isComfy := data.Get("comfy")
+	if withheld {
+		data = withoutMediaReferences(data)
+	}
 	// The spread and removeEmpty build new objects, whose array-index keys JS puts first, ascending.
 	out := jskeys.Order(removeEmpty(withClipSkip(data)), func(f superjson.Field) string { return f.Key })
 	if onSite(out) {
 		return meta{}, fallback.New(ReasonOnSite)
 	}
-	return meta{value: out, set: true}, nil
+	return meta{value: out, set: true, comfy: isComfy}, nil
 }
 
 // withClipSkip is `const { 'Clip skip': legacyClipSkip, clipSkip = legacyClipSkip, external, ...rest }
@@ -652,10 +701,17 @@ var onSiteAudioEcosystems = map[string]bool{
 	"Ace": true, "MiniMaxMusic3": true, "YuE2": true, "Sonilo": true, "SeedAudio": true,
 }
 
-// onSite is isImageMetaOnSite: civitaiResources present, or a song's `txt2music` workflow with an
-// audio ecosystem (isOnSiteSongMeta); no Version key, and no Model key unless it is an AIR string.
+// onSiteSourceWorkflows is ON_SITE_SOURCE_WORKFLOWS (src/server/utils/image-onsite.ts).
+var onSiteSourceWorkflows = map[string]bool{
+	"vid2vid:upscale": true, "vid2vid:interpolate": true, "vid2vid:preprocess": true,
+	"img2img:preprocess": true, "img2img:remove-background": true,
+}
+
+// onSite is isImageMetaOnSite: civitaiResources present, a song's `txt2music` workflow with an
+// audio ecosystem (isOnSiteSongMeta), or a workflow in onSiteSourceWorkflows; no Version key, and
+// no Model key unless it is an AIR string.
 func onSite(m superjson.Object) bool {
-	if _, ok := m.Get("civitaiResources"); !ok && !onSiteSong(m) {
+	if _, ok := m.Get("civitaiResources"); !ok && !onSiteSong(m) && !onSiteSourceWorkflow(m) {
 		return false
 	}
 	if _, ok := m.Get("Version"); ok {
@@ -676,12 +732,19 @@ func onSiteSong(m superjson.Object) bool {
 	return workflow == "txt2music" && isString && onSiteAudioEcosystems[e]
 }
 
-// answer is getImageGenerationData's return value.
-func answer(f *fields, m meta, resources []resource) (superjson.Object, error) {
+// Mirrors isOnSiteSourceWorkflowMeta (src/server/utils/image-onsite.ts).
+func onSiteSourceWorkflow(m superjson.Object) bool {
+	workflow, _ := m.Get("workflow")
+	w, isString := workflow.(string)
+	return isString && onSiteSourceWorkflows[w]
+}
+
+// answer is getImageGenerationData's return value for image id.
+func answer(id int, f *fields, m meta, resources []resource) (superjson.Object, error) {
 	var metaVal, process any = superjson.Undefined{}, superjson.Undefined{}
 	if m.set {
 		metaVal = m.value
-		p, err := processOf(m.value, f.generationProcess)
+		p, err := processOf(m.value, m.comfy, f.generationProcess)
 		if err != nil {
 			return nil, err
 		}
@@ -739,8 +802,8 @@ func answer(f *fields, m meta, resources []resource) (superjson.Object, error) {
 		{Key: "external", Val: superjson.Undefined{}},
 		{Key: "canRemix", Val: !f.hideMeta && canRemix},
 		{Key: "remixOfId", Val: remixOfID},
-		// getRemixSourceIds: no sourceImageIds reach here (ReasonSourceImages).
-		{Key: "remixOfIds", Val: []any{}},
+		// getRemixSourceIds: ids reach here only in a withheld meta (else ReasonSourceImages).
+		{Key: "remixOfIds", Val: remixSourceIDs(id, m)},
 	}
 	if err := checkValue(out); err != nil {
 		return nil, err
@@ -754,12 +817,12 @@ var strengthTypes = []string{"TextualInversion", "LORA", "DoRA", "LoCon"}
 func strengthType(t string) bool { return slices.Contains(strengthTypes, t) }
 
 // processOf is the process rule over a served meta: `meta.process ?? meta.type` when it has `engine`;
-// then, when that is falsy, `comfy` for ComfyUI meta (the meta holds a parsed `comfy`: isComfy) with
-// ' + ControlNet' when its controlNets list is not empty, else the image's generationProcess
-// (txt2imgHiRes renamed), with ' + ControlNet' when a meta key starts with controlnet
-// (case-insensitively). A string or null. Outside ComfyUI meta, a key that is not ASCII is
+// then, when that is falsy, `comfy` for ComfyUI meta (isComfy: the parsed meta held a `comfy`, which a
+// withheld meta no longer does) with ' + ControlNet' when its controlNets list is not empty, else the
+// image's generationProcess (txt2imgHiRes renamed), with ' + ControlNet' when a meta key starts with
+// controlnet (case-insensitively). A string or null. Outside ComfyUI meta, a key that is not ASCII is
 // ReasonMetaValue (JS and Go lower-case other scripts differently).
-func processOf(m superjson.Object, generationProcess *string) (any, error) {
+func processOf(m superjson.Object, isComfy bool, generationProcess *string) (any, error) {
 	var process any = superjson.Undefined{}
 	if _, ok := m.Get("engine"); ok {
 		if p, ok := m.Get("process"); ok {
@@ -771,7 +834,7 @@ func processOf(m superjson.Object, generationProcess *string) (any, error) {
 	if truthy(process) {
 		return process, nil
 	}
-	if _, isComfy := m.Get("comfy"); isComfy {
+	if isComfy {
 		// removeEmpty dropped an empty controlNets list.
 		if cn, ok := m.Get("controlNets"); ok {
 			if list, ok := cn.([]any); ok && len(list) > 0 {

@@ -4,6 +4,7 @@ import { ArticleCard } from '~/components/Cards/ArticleCard';
 import { ImageCard } from '~/components/Cards/ImageCard';
 import { RemixFlyoutLayoutProvider } from '~/components/RemixGallery/remix-flyout-layout';
 import { ModelCard } from '~/components/Cards/ModelCard';
+import { isHomeBlockPriorityItem } from '~/components/HomeBlocks/homeBlockPriority';
 import { PostCard } from '~/components/Cards/PostCard';
 import { HomeBlockWrapper } from '~/components/HomeBlocks/HomeBlockWrapper';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
@@ -24,12 +25,18 @@ import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
 import type { PickedFeaturedCollection } from '~/server/services/home-block.service';
 import { CollectionMode } from '~/shared/utils/prisma/enums';
 import { collectionHidesHatTurf } from '~/components/HatTurf/hat-turf.utils';
-import { shuffle } from '~/utils/array-helpers';
+import { useHomeBlockShuffle } from '~/components/HomeBlocks/homeBlockShuffle';
 import { trpc } from '~/utils/trpc';
 
-type Props = { homeBlockId: number; metadata: HomeBlockMetaSchema; blockIndex: number };
+type Props = {
+  homeBlockId: number;
+  metadata: HomeBlockMetaSchema;
+  blockIndex: number;
+  /** The page's first block of cards; see `homeBlockPriority`. */
+  priority?: boolean;
+};
 
-export const FeaturedCollectionsHomeBlock = ({ homeBlockId, blockIndex }: Props) => {
+export const FeaturedCollectionsHomeBlock = ({ homeBlockId, blockIndex, priority }: Props) => {
   const { data: homeBlock, isLoading } = trpc.homeBlock.getHomeBlock.useQuery(
     { id: homeBlockId },
     { trpc: { context: { skipBatch: true } } }
@@ -56,7 +63,11 @@ export const FeaturedCollectionsHomeBlock = ({ homeBlockId, blockIndex }: Props)
       {picks.map((pick, subIndex) =>
         pick.collection ? (
           <HomeBlockWrapper key={pick.collection.id} py={32}>
-            <FeaturedCollectionSection pick={pick} order={dedupeOrder(blockIndex, subIndex)} />
+            <FeaturedCollectionSection
+              pick={pick}
+              order={dedupeOrder(blockIndex, subIndex)}
+              priority={priority && subIndex === 0}
+            />
           </HomeBlockWrapper>
         ) : null
       )}
@@ -64,7 +75,7 @@ export const FeaturedCollectionsHomeBlock = ({ homeBlockId, blockIndex }: Props)
   );
 };
 
-type SectionProps = { order: number } & (
+type SectionProps = { order: number; priority?: boolean } & (
   | { pick: PickedFeaturedCollection; isLoading?: false }
   | {
       pick: { collection: null; items: []; rows: number; limit: number; maxPerUser?: number };
@@ -72,12 +83,14 @@ type SectionProps = { order: number } & (
     }
 );
 
-function FeaturedCollectionSection({ pick, isLoading, order }: SectionProps) {
+const NO_ITEMS: never[] = [];
+
+function FeaturedCollectionSection({ pick, isLoading, order, priority }: SectionProps) {
   const { collection, items: rawItems } = pick;
   const rows = pick.rows;
   const maxPerUser = pick.maxPerUser;
 
-  const shuffled = useMemo(() => shuffle([...(rawItems ?? [])]), [rawItems]);
+  const shuffled = useHomeBlockShuffle(rawItems ?? NO_ITEMS, order);
   const shuffledData = useMemo(() => shuffled.map((x: { data: unknown }) => x.data), [shuffled]);
   const firstType = (shuffled[0] as { type?: string } | undefined)?.type ?? 'image';
   const type = firstType as 'image' | 'model' | 'post' | 'article';
@@ -144,14 +157,19 @@ function FeaturedCollectionSection({ pick, isLoading, order }: SectionProps) {
                   hideReactions: collection ? contestCollectionReactionsHidden(collection) : false,
                 }}
               >
-                {(items as any[]).map((item: any, idx: number) => (
-                  <div key={item.id ?? idx} className="p-2">
-                    {type === 'model' && <ModelCard data={item} forceInView />}
-                    {type === 'image' && <ImageCard data={item} />}
-                    {type === 'post' && <PostCard data={item} />}
-                    {type === 'article' && <ArticleCard data={item} />}
-                  </div>
-                ))}
+                {(items as any[]).map((item: any, idx: number) => {
+                  const itemPriority = isHomeBlockPriorityItem(priority, idx);
+                  return (
+                    <div key={item.id ?? idx} className="p-2">
+                      {type === 'model' && (
+                        <ModelCard data={item} forceInView priority={itemPriority} />
+                      )}
+                      {type === 'image' && <ImageCard data={item} priority={itemPriority} />}
+                      {type === 'post' && <PostCard data={item} priority={itemPriority} />}
+                      {type === 'article' && <ArticleCard data={item} priority={itemPriority} />}
+                    </div>
+                  );
+                })}
               </ReactionSettingsProvider>
             </ImagesProvider>
           </RemixFlyoutLayoutProvider>

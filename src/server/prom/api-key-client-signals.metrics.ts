@@ -47,3 +47,42 @@ export const apiKeyUsedByRejectedClientCounter = registerInstrumentationMetric(
       registers: [instrumentationRegistry],
     })
 );
+
+// The failed-API-key-authentication throttle (src/server/auth/api-key-auth-throttle.ts), behind the
+// `api-key-auth-throttle` Flipt flag. `bucket` is the source kind (ip | net), never the source itself.
+export const apiKeyAuthFailureCounter = registerInstrumentationMetric(
+  'civitai_app_api_key_auth_failures_total',
+  () =>
+    new client.Counter({
+      name: 'civitai_app_api_key_auth_failures_total',
+      help: 'Failed API-key authentications (a key presented that matched no live key) counted against a source, by bucket (ip | net). Counted while the api-key-auth-throttle flag is shadow or enforce, for requests with an edge-attested client address. UNSAMPLED.',
+      labelNames: ['bucket'] as const,
+      registers: [instrumentationRegistry],
+    })
+);
+
+export const apiKeyAuthThrottleDecisionCounter = registerInstrumentationMetric(
+  'civitai_app_api_key_auth_throttle_total',
+  () =>
+    new client.Counter({
+      name: 'civitai_app_api_key_auth_throttle_total',
+      help: 'API-key requests from a source in its failed-authentication cooldown, by mode (shadow: would have been refused; enforce: refused with 429) and bucket (ip | net, the more specific when both are throttled). UNSAMPLED.',
+      labelNames: ['mode', 'bucket'] as const,
+      registers: [instrumentationRegistry],
+    })
+);
+
+// feed-go's signed parity-replay proof, checked by src/server/auth/feed-go-parity-replay-auth.ts on a
+// request carrying the replay marker (never on any other request), by result: accepted, absent (the
+// marker without a proof), malformed, wrong_route (a proof anywhere but GET /api/v1/model-versions/<id>),
+// stale, bad_mac, no_secret. A soak reads `accepted` to see the app takes the replays' proofs.
+export const feedGoParityReplayVerifyCounter = registerInstrumentationMetric(
+  'civitai_app_feed_go_parity_replay_verify_total',
+  () =>
+    new client.Counter({
+      name: 'civitai_app_feed_go_parity_replay_verify_total',
+      help: 'feed-go parity-replay proofs checked on requests carrying the replay marker, by result (accepted, absent, malformed, wrong_route, stale, bad_mac, no_secret). UNSAMPLED.',
+      labelNames: ['result'] as const,
+      registers: [instrumentationRegistry],
+    })
+);

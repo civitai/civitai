@@ -75,7 +75,7 @@ export function getKrea3ThinkingModeOptions(
 export const krea3 = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       modelLocked: true,

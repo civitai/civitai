@@ -16,7 +16,6 @@ import {
 } from '@mantine/core';
 import { useState } from 'react';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
-import { useRouter } from 'next/router';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { useAvailableBuzz } from '~/components/Buzz/useAvailableBuzz';
 import type { PayWithOption } from '~/components/CosmeticShop/PayWithSelector';
@@ -30,8 +29,8 @@ import {
 } from '~/components/Cosmetics/cosmetics.util';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
-import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { CosmeticPreview } from '~/components/CosmeticShop/CosmeticPreview';
+import { heldCopy, openPlaceDecoration } from '~/components/Events/ScoredEvent/place-decoration';
 import type { CosmeticShopItemGetById } from '~/types/router';
 import {
   CIVITAI_SHOP_ATTRIBUTION,
@@ -48,6 +47,7 @@ import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import { stickerPurchaseTerms } from '~/components/Sticker/sticker.util';
 import { canPurchaseShopCosmetic } from '~/components/CosmeticShop/shop-item-purchasable';
 import { isOrnamentData } from '~/shared/utils/ornament';
+import { TreeFarmHangNotice } from '~/components/Events/TreeFarm/TreeFarmHangNotice';
 import { stickerSurfaceLabels } from '~/shared/utils/sticker-token';
 
 const { charged, free } = stickerSurfaceLabels();
@@ -64,15 +64,24 @@ export const CosmeticShopItemPurchaseCompleteModal = ({
   // why the assertion is safe rather than optimistic.
   const cosmetic = shopItem.cosmetic as NonNullable<CosmeticShopItemGetById['cosmetic']>;
   const theme = useMantineTheme();
-  const currentUser = useCurrentUser();
+  const { data: userCosmetics } = useQueryUserCosmetics();
   const { equip, isLoading } = useEquipProfileDecoration();
-  const router = useRouter();
 
   const handleApplyDecoration = async () => {
     if (cosmetic.type === CosmeticType.Sticker) {
       // Owned, not equipped — the button here just acknowledges the purchase.
-    } else if (cosmetic.type === CosmeticType.ContentDecoration && currentUser?.username) {
-      router.push(`/user/${currentUser.username}`);
+    } else if (cosmetic.type === CosmeticType.ContentDecoration) {
+      dialog.onClose();
+      openPlaceDecoration(
+        {
+          id: userCosmetic.cosmeticId,
+          claimKey: userCosmetic.claimKey,
+          name: cosmetic.name,
+          data: cosmetic.data,
+        },
+        userCosmetics?.contentDecorations ?? []
+      );
+      return;
     } else {
       // Apply now...
       await equip({
@@ -108,13 +117,12 @@ export const CosmeticShopItemPurchaseCompleteModal = ({
           )}
           {cosmetic.type === CosmeticType.ContentDecoration && (
             <Text size="xs" c="dimmed" align="center">
-              This decoration is now available to apply to your content. You can select which piece
-              to apply it on from your profile.
+              Pick which of your images, models or articles wears it. You can move it later.
             </Text>
           )}
           <Button radius="xl" mx="auto" onClick={handleApplyDecoration} loading={isLoading}>
             {cosmetic.type === CosmeticType.ContentDecoration
-              ? 'Go to my profile'
+              ? 'Choose where it goes'
               : cosmetic.type === CosmeticType.Sticker
               ? 'Done'
               : 'Apply now'}
@@ -150,8 +158,6 @@ export const CosmeticShopItemPreviewModal = ({ shopItem, viaShopUserId }: Props)
   const isTwoColumn = useMatches({ base: false, md: true });
   const { data: userCosmetics, isLoading } = useQueryUserCosmetics();
   const { equip, isLoading: isEquipping } = useEquipProfileDecoration();
-  const router = useRouter();
-  const currentUser = useCurrentUser();
   const isSticker = cosmetic.type === CosmeticType.Sticker;
   const { data: stickerBalances, isLoading: isLoadingBalances } = useQueryStickerBalances({
     enabled: isSticker,
@@ -300,6 +306,7 @@ export const CosmeticShopItemPreviewModal = ({ shopItem, viaShopUserId }: Props)
                   )}
                   {canPurchase ? (
                     <Stack gap={6}>
+                      {isOrnamentData(cosmetic.data) && <TreeFarmHangNotice />}
                       {ownedHatCopies > 0 && (
                         <Text size="sm" align="center" c="dimmed">
                           You own {ownedHatCopies} of these. Buying another lets you wear it on one
@@ -323,13 +330,15 @@ export const CosmeticShopItemPreviewModal = ({ shopItem, viaShopUserId }: Props)
                         accountTypes={accountTypes}
                         showTypePct={acceptsBlue && payWith === 'blue-first'}
                       />
-                      {ownedHatCopies > 0 && currentUser?.username && (
+                      {ownedHatCopies > 0 && (
                         <Button
                           variant="default"
                           radius="xl"
                           onClick={() => {
-                            router.push(`/user/${currentUser.username}`);
+                            const held = heldCopy(userCosmetics?.contentDecorations, cosmetic.id);
                             dialog.onClose();
+                            if (held)
+                              openPlaceDecoration(held, userCosmetics?.contentDecorations ?? []);
                           }}
                         >
                           Place on my content
@@ -339,7 +348,7 @@ export const CosmeticShopItemPreviewModal = ({ shopItem, viaShopUserId }: Props)
                   ) : cosmetic.type === CosmeticType.Sticker ? (
                     <Text size="sm" align="center" c="dimmed">
                       {isOrnamentData(cosmetic.data)
-                        ? 'You own this ornament: hang it on a tree once a day.'
+                        ? 'You own this ornament: hang it on a tree, then again 20 hours later.'
                         : 'You already own this sticker — it’s in your sticker picker.'}
                     </Text>
                   ) : (

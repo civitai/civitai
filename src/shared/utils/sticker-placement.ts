@@ -238,11 +238,16 @@ export const STICKER_COMMENT_MAX_LENGTH = 300;
  * schema still bounds it; this is what makes the stored value canonical however
  * it arrived — a hand-written API call, a paste with newlines in it, an
  * all-spaces string that would otherwise render as an empty comment bubble.
+ *
+ * Cut by code point, not UTF-16 unit: `.slice` can split an emoji, and Postgres
+ * refuses the lone surrogate in jsonb, failing the whole placement.
  */
 export const normalizeStickerComment = (comment?: string | null): string | undefined => {
   if (typeof comment !== 'string') return undefined;
   const collapsed = comment.replace(/\s+/g, ' ').trim();
-  return collapsed ? collapsed.slice(0, STICKER_COMMENT_MAX_LENGTH) : undefined;
+  return collapsed
+    ? Array.from(collapsed).slice(0, STICKER_COMMENT_MAX_LENGTH).join('')
+    : undefined;
 };
 
 /**

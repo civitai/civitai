@@ -61,7 +61,8 @@ describe('Manage Files: purged training data', () => {
 
     await expect.element(page.getByText('10_training_data.zip')).toBeInTheDocument();
     expect(page.getByText('Training data removed after 30 days').elements()).toHaveLength(0);
-    await expect.element(page.getByText(/2(\.0+)? MB/)).toBeInTheDocument();
+    // sizeKB 2048 is 2,097,152 bytes; file sizes display in decimal units, so 2.1 MB.
+    await expect.element(page.getByText(/2\.1 MB/)).toBeInTheDocument();
     expect(page.getByRole('textbox', { name: /type/i }).elements().length).toBeGreaterThan(0);
     expect(page.getByRole('switch', { name: 'Required' }).elements()).toHaveLength(1);
   });

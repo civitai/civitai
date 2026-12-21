@@ -176,13 +176,14 @@ export const LISTING_HISTORY_LIMIT = 50;
  * 🔴 THE FALLBACK IS `slug`, AND IT MUST BE OWNER-SCOPED. `slug` is the identity that
  * carries a first request across its whole lifecycle (it is NOT NULL on the request and
  * `app_listings_slug_key` is unconditionally UNIQUE), so it is the only join left when the
- * FK is null. But a slug can be RELEASED — a first version that is WITHDRAWN deletes its
- * draft listing, and a mod `purgeListing` on an orphan draft does the same — so the slug
- * can later belong to a DIFFERENT user. An unscoped slug match would hand that new owner
+ * FK is null. But a slug can be RELEASED — a mod `purgeListing` on an orphan draft, or a
+ * draft that expired and another user superseded (`draft-listing-reservation.ts`) — so the
+ * slug can later belong to a DIFFERENT user. An unscoped slug match would hand that new owner
  * the previous applicant's rejection reason.
  *
- * (A REJECT no longer releases the slug — clawgate #302 — but that shrinks the population
- * this guard protects, it does not retire the guard: withdraw and purge still do.)
+ * (A reject or a withdraw no longer releases the slug — clawgate #302, #12500 — but that
+ * shrinks the population this guard protects, it does not retire the guard: purge and the
+ * superseded expired draft still do.)
  * Scoping to the listing's CANONICAL OWNER (never to the viewer) closes that without
  * re-introducing the submitter-scoping bug: an accepted collaborator still sees the
  * owner's history, because the scope names the owner and not the caller.
@@ -522,20 +523,19 @@ export const ORPHAN_SCAN_LIMIT = ORPHANED_SUBMISSIONS_LIMIT * 4;
  * **3 of 3 rejected** and **27 of 33 withdrawn** block requests were in exactly this state.
  * Submitter-scoping is not a policy choice here; it is the only identity left on the record.
  *
- * 🔴 THE REJECTED HALF OF THAT POPULATION STOPS GROWING (clawgate #302). `rejectRequest` no
- * longer runs `deleteOnsiteDraftListingForSlug`, so a NEWLY rejected first version keeps its
- * draft — its slug then resolves to a listing the caller owns, the de-dup below EXCLUDES it,
+ * 🔴 THAT POPULATION STOPS GROWING FROM REJECTS AND WITHDRAWS (clawgate #302, #12500). Neither
+ * deletes the draft any more, so a NEWLY rejected or withdrawn first version keeps it — its slug then resolves to a listing the caller owns, the de-dup below EXCLUDES it,
  * and it renders on the app-keyed table instead via {@link blockRequestWhereForListing}'s
  * null-FK slug branch (which matches it: `kind:'onsite'`, owner === submitter). That is a
  * strictly better home — it hangs off the listing they can now fix and re-submit.
  *
- * This function is NOT dead as a result, and must not be deleted on that reasoning: the 3
- * historically-rejected rows above have no listing to come back to, WITHDRAWN first versions
- * still delete their draft (27 of 33, the larger half), and a mod `purgeListing` on an orphan
- * draft creates a fresh one every time it is used.
+ * This function is NOT dead as a result, and must not be deleted on that reasoning: the
+ * historically rejected and withdrawn rows above have no listing to come back to, and a first
+ * version loses its draft when a mod `purgeListing`s it or when it expires and another user
+ * supersedes it (`draft-listing-reservation.ts`). A reject or a withdraw keeps the draft.
  *
- * 🔴 THE DELETION IS DELIBERATELY LEFT ALONE. `app_listings_slug_key` is an UNCONDITIONAL
- * UNIQUE index, so deleting the draft is the cleanest slug release available; a partial
+ * 🔴 THE DELETION (purge, superseded expiry) IS DELIBERATELY LEFT ALONE. `app_listings_slug_key`
+ * is an UNCONDITIONAL UNIQUE index, so deleting the draft is the cleanest slug release available; a partial
  * unique index cannot back a Prisma `findUnique({ where: { slug } })`, which would mean
  * auditing every slug lookup in the repo and risking a discarded listing shadowing a live
  * one. Nothing is lost by the deletion — the record survives, it just had no reader. This

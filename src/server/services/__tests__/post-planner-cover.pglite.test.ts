@@ -64,26 +64,27 @@ async function calendar(user: SessionUser, servableLevels = allBrowsingLevelsFla
 }
 
 describe('getScheduledPosts cover', () => {
-  it.each(['csam', 'minor'])(
-    'shows the owner their own image held for %s review, as the cover and in the count',
-    async (hold) => {
-      await db.exec(`
+  // A csam hold is withheld from its own owner: neither the cover nor counted.
+  it.each([
+    ['minor', { cover: 'held', imageCount: 2 }],
+    ['csam', { cover: 'clean', imageCount: 1 }],
+  ])('shows the owner their own image held for %s review as %o', async (hold, expected) => {
+    await db.exec(`
         INSERT INTO "Image" (id, "postId", url, index, "needsReview") VALUES
           (1, ${POST}, 'held', 0, '${hold}'), (2, ${POST}, 'clean', 1, NULL);
       `);
-      expect(await calendar(owner)).toEqual({ cover: 'held', imageCount: 2 });
-      // A narrow-scope key gets no calendar at all.
-      expect(await calendar(owner, allBrowsingLevelsFlag, false)).toEqual({
-        cover: null,
-        imageCount: undefined,
-      });
-      // Another uploader's held image in the same post stays out of the cover and the count.
-      await db.exec(`
+    expect(await calendar(owner)).toEqual(expected);
+    // A narrow-scope key gets no calendar at all.
+    expect(await calendar(owner, allBrowsingLevelsFlag, false)).toEqual({
+      cover: null,
+      imageCount: undefined,
+    });
+    // Another uploader's held image in the same post stays out of the cover and the count.
+    await db.exec(`
         UPDATE "Image" SET "userId" = 99 WHERE id = 1;
       `);
-      expect(await calendar(owner)).toEqual({ cover: 'clean', imageCount: 1 });
-    }
-  );
+    expect(await calendar(owner)).toEqual({ cover: 'clean', imageCount: 1 });
+  });
 
   it('control: an image under another review state stays the cover and counts', async () => {
     await db.exec(`

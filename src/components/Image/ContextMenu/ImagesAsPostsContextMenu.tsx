@@ -11,7 +11,7 @@ import { IconLayoutGrid, IconPinned, IconPinnedOff } from '@tabler/icons-react';
 import { openVersionShowcaseEditor } from '~/components/Dialog/triggers/version-showcase-editor';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { trpc } from '~/utils/trpc';
-import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
+import { showSuccessNotification } from '~/utils/notifications';
 import { ImageContextMenuWrapper } from '~/components/Image/ContextMenu/ContextMenu';
 import { LazyImageMenuItems } from '~/components/Image/ContextMenu/LazyImageMenuItems';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
@@ -31,9 +31,12 @@ function ImagesAsPostsContextMenuItems({ image }: ImageContextMenuProps) {
   // image-id list (`useModel3DGallerySettings`) and skips pinning entirely.
   const model = source.kind === 'model' ? source.model : undefined;
   const model3dId = source.kind === 'model3d' ? source.id : undefined;
-  const { gallerySettings, toggle } = useGallerySettings({ modelId: model?.id });
-  const { gallerySettings: model3dGallerySettings, toggle: toggleModel3D } =
-    useModel3DGallerySettings({ model3dId });
+  const { gallerySettings, toggle, togglePostHidden } = useGallerySettings({ modelId: model?.id });
+  const {
+    gallerySettings: model3dGallerySettings,
+    toggle: toggleModel3D,
+    togglePostHidden: toggleModel3DPostHidden,
+  } = useModel3DGallerySettings({ model3dId });
   const queryUtils = trpc.useUtils();
 
   const currentModelVersionId = filters.modelVersionId as number;
@@ -43,6 +46,10 @@ function ImagesAsPostsContextMenuItems({ image }: ImageContextMenuProps) {
     (model
       ? gallerySettings?.hiddenImages?.[currentModelVersionId]
       : model3dGallerySettings?.hiddenImages) ?? [];
+  const hiddenPostIds =
+    (model
+      ? gallerySettings?.hiddenPosts?.[currentModelVersionId]
+      : model3dGallerySettings?.hiddenPosts) ?? [];
 
   const handleUpdateGallerySettings = async ({
     imageIds,
@@ -73,8 +80,6 @@ function ImagesAsPostsContextMenuItems({ image }: ImageContextMenuProps) {
     }
   };
 
-  // The toggle unhides every id it is given when ANY of them is already hidden, so hiding
-  // must send only the post's not-yet-hidden images and unhiding only its hidden ones.
   const handleTogglePostHidden = ({ postId, hide }: { postId: number; hide: boolean }) => {
     openConfirm({
       title: hide ? 'Hide post from gallery' : 'Unhide post from gallery',
@@ -83,14 +88,19 @@ function ImagesAsPostsContextMenuItems({ image }: ImageContextMenuProps) {
         : 'Every image in this post will be shown in this gallery again.',
       labels: { cancel: 'Cancel', confirm: hide ? 'Hide post' : 'Unhide post' },
       onConfirm: async () => {
-        const postImageIds = await queryUtils.post.getImageIds
-          .fetch({ id: postId })
-          .catch((error: Error) => {
-            showErrorNotification({ title: 'Unable to load post images', error });
-            return [];
-          });
-        const imageIds = postImageIds.filter((id) => hiddenImageIds.includes(id) !== hide);
-        if (imageIds.length) await handleUpdateGallerySettings({ imageIds });
+        if (!showModerationOptions) return;
+        if (model)
+          await togglePostHidden({
+            id: model.id,
+            modelVersionId: currentModelVersionId,
+            postId,
+            hidden: hide,
+          }).catch(() => null);
+        else if (model3dId)
+          await toggleModel3DPostHidden({ id: model3dId, postId, hidden: hide }).catch(() => null);
+        else return;
+        if (filters.hidden)
+          await queryUtils.image.getImagesAsPostsInfinite.invalidate({ ...filters });
       },
     });
   };
@@ -124,6 +134,8 @@ function ImagesAsPostsContextMenuItems({ image }: ImageContextMenuProps) {
   const moderationOptions = (image: ImageContextMenuProps['image']) => {
     if (!showModerationOptions) return null;
     const imageAlreadyHidden = hiddenImageIds.includes(image.id);
+    const postAlreadyHidden =
+      imageAlreadyHidden || (!!image.postId && hiddenPostIds.includes(image.postId));
     const hideImageItems = (
       <>
         <Menu.Item
@@ -136,10 +148,10 @@ function ImagesAsPostsContextMenuItems({ image }: ImageContextMenuProps) {
           <Menu.Item
             key="hide-post-gallery"
             onClick={() =>
-              handleTogglePostHidden({ postId: image.postId as number, hide: !imageAlreadyHidden })
+              handleTogglePostHidden({ postId: image.postId as number, hide: !postAlreadyHidden })
             }
           >
-            {imageAlreadyHidden ? 'Unhide post from gallery' : 'Hide post from gallery'}
+            {postAlreadyHidden ? 'Unhide post from gallery' : 'Hide post from gallery'}
           </Menu.Item>
         ) : null}
       </>

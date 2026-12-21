@@ -13,9 +13,11 @@ import { matchWebhookToken } from '~/server/utils/webhook-token';
  * The thin forwarder to the Go feed service (apps/feed-go DESIGN.md §20): what a route's handler
  * becomes once its Node implementation is deleted. Wired: `image.getImagesAsPostsInfinite`
  * (image.router.ts, tRPC), `model.getAll` (`callFeedGoForwardTrpc`, model.router.ts, tRPC), site
- * search (`src/pages/api/search/[...path].ts`, REST) and `GET /api/v1/models/[id]`
- * (`src/pages/api/v1/models/[id].ts`, REST). Each other route's deletion PR wires its own handler to
- * it.
+ * search (`src/pages/api/search/[...path].ts`, REST), the `GET /api/v1/models` list
+ * (`src/pages/api/v1/models/index.ts`, REST), `GET /api/v1/models/[id]`
+ * (`src/pages/api/v1/models/[id].ts`, REST), `GET /api/v1/images` (`src/pages/api/v1/images/index.ts`,
+ * REST) and `GET /api/v1/model-versions/[id]` (`src/pages/api/v1/model-versions/[id].ts`, REST). Each
+ * other route's deletion PR wires its own handler to it.
  *
  * Once a route's Node code is gone, the Go service answers that route's public requests itself and,
  * for that route, never hands one back (`FEED_GO_HANDBACK_OFF`): what it cannot answer is its own 503.
@@ -93,6 +95,8 @@ export const FEED_GO_FORWARD_REST_ROUTES = {
   'v1-images': FORWARD_PARITY_BUDGET_TIMEOUT_MS,
   'v1-models': FORWARD_PARITY_BUDGET_TIMEOUT_MS,
   'v1-models-id': FORWARD_REQUEST_BUDGET_TIMEOUT_MS,
+  // On the request budget: serveBudget puts only the list, images and two tRPC routes under the parity one.
+  'v1-model-versions': FORWARD_REQUEST_BUDGET_TIMEOUT_MS,
   'site-search': FORWARD_REQUEST_BUDGET_TIMEOUT_MS,
 } as const;
 export type FeedGoForwardRestRoute = keyof typeof FEED_GO_FORWARD_REST_ROUTES;
@@ -103,14 +107,25 @@ export type FeedGoForwardRestRoute = keyof typeof FEED_GO_FORWARD_REST_ROUTES;
  * reads `?token=` as the credential AND the Go route resolves the header through `bearerToken`
  * (apps/feed-go/internal/auth/bearer.go): `v1-models-id`'s Node handler reads only the header, and its
  * Go `DetailCredential` reads no query, so converting there would turn a token Node ignores into a Go
- * fallback (its deleted Node handler, too, read none: the Go route answers a `?token=` request as any
- * caller's while FEED_GO_V1_BEARER_AUTH is on, which must stay on).
+ * fallback (the Go route answers a `?token=` request as any caller's while FEED_GO_V1_BEARER_AUTH is
+ * on, which must stay on). `v1-images` is not listed either: its Go route reads `?token=` itself
+ * (FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN, which must stay on) and keeps it in `metadata.nextPage`, as
+ * Node's handler did, so converting it would drop the token from the next page's URL.
+ * Nor is `v1-models` (the list), for the same reason: its Go route reads the query token itself
+ * (FEED_GO_V1_MODELS_SERVE_CREDENTIAL) and keeps it in `metadata.nextPage`, which converting
+ * would drop.
  *
  * - `site-search`: its route is `MixedAuthEndpoint`, whose session read (getApiAuthSession →
  *   getServerAuthSession → readRequestBearerToken) takes `?token=` when there is no Authorization
  *   header and it is not the webhook token; the Go route resolves an Authorization header through
  *   `bearerToken` / `resolveBearer` with FEED_GO_SEARCH_SERVE_CREDENTIAL (sitesearch_credential.go),
  *   and hands a `?token=` alone back (`bearer-query-token`).
+ *
+ * Not `v1-model-versions`: its Node handler was `MixedAuthEndpoint` and read `?token=` as the
+ * credential, and its Go route reads it the same way itself (FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL,
+ * v1ModelVersionsCaller: readRequestBearerToken's order, the Authorization header else the first
+ * non-empty `?token=`, through the list's key reading). So the query is forwarded as received; a
+ * conversion would only move the token where the Go route already finds it.
  */
 export const FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES: ReadonlySet<FeedGoForwardRestRoute> = new Set(
   ['site-search']

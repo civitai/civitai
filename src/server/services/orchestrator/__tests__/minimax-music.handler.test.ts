@@ -12,7 +12,7 @@ const ctx = {
 } as unknown as GenerationHandlerCtx;
 
 const base = {
-  ecosystem: 'MiniMaxMusic3',
+  surface: 'MiniMaxMusic3',
   workflow: 'txt2music',
   model: { id: minimaxMusicVersionIds['v3.0'] },
   duration: 60,
@@ -20,14 +20,14 @@ const base = {
 
 // Routed through the dispatcher rather than the handler directly: the switch case
 // is the wiring most easily forgotten, and a missing one throws
-// `Unknown ecosystem: MiniMaxMusic3` here rather than at submit time.
+// `form-graph lane has no handler for surface "MiniMaxMusic3"` here rather than at submit time.
 const steps = (data: Record<string, unknown>) =>
   createFormGraphStepInput({ ...base, ...data } as any, ctx);
 
-const simple = { minimaxMusicMode: 'simple', prompt: 'a lullaby about the sea' };
+const simple = { musicMode: 'simple', prompt: 'a lullaby about the sea' };
 const custom = {
-  minimaxMusicMode: 'custom',
-  musicDescription: 'Global Metadata: dream pop, 96 BPM, A minor.',
+  musicMode: 'custom',
+  prompt: 'Global Metadata: dream pop, 96 BPM, A minor.',
   lyrics: '[Verse]\nsalt on the window',
 };
 
@@ -48,6 +48,15 @@ describe('minimax music simple mode', () => {
     expect(input.lyrics).toEqual({ $ref: '$0', path: 'output.parsed.lyrics' });
   });
 
+  // A snippet variant's steps follow earlier ones in the same workflow.
+  it('points at the drafting step by its place in the whole workflow', async () => {
+    const [, music] = await createFormGraphStepInput({ ...base, ...simple } as any, {
+      ...ctx,
+      baseStepIndex: 3,
+    });
+    expect((music.input as any).lyrics).toEqual({ $ref: '$3', path: 'output.parsed.lyrics' });
+  });
+
   it('asks the drafting model for exactly those two keys', async () => {
     const [chat] = await steps(simple);
     const schema = (chat.input as any).responseFormat.jsonSchema.schema;
@@ -61,7 +70,7 @@ describe('minimax music custom mode', () => {
     const result = await steps(custom);
     expect(result.map((s) => s.$type)).toEqual(['miniMaxMusic3']);
     const input = result[0].input as any;
-    expect(input.prompt).toBe(custom.musicDescription);
+    expect(input.prompt).toBe(custom.prompt);
     expect(input.lyrics).toBe(custom.lyrics);
   });
 });

@@ -2,7 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
 import type * as Caches from '~/server/redis/caches';
 import { TRPCError } from '@trpc/server';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { IMAGE_WRITE_TABLES_SQL, withholdImageSql } from '~/__tests__/pglite-image-writes';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
@@ -78,6 +78,7 @@ const { ownerFlagImageMinor, requestImageMinorReview, getOwnerMinorReviewState }
   '~/server/services/image-owner-minor.service'
 );
 const { handleUnblockImages, toggleImageFlag } = await import('~/server/services/image.service');
+const { notifications } = await import('~/server/notifications/client');
 
 const image = async () =>
   (
@@ -402,6 +403,7 @@ describe("an owner's daily minor-queue budget", () => {
     await ownerLogged(spent);
     expect(await getOwnerMinorReviewState({ imageId: IMAGE, userId: OWNER })).toEqual({
       canRequest: false,
+      freeLimitReached: LIMIT,
     });
     expect(await code(requestImageMinorReview({ imageId: IMAGE, userId: OWNER }))).toBe(
       'BAD_REQUEST'
@@ -615,6 +617,71 @@ describe('an unblock out of the minor queue, end to end', () => {
       },
     ] as never);
   };
+
+  describe("the owner's review request it answers", () => {
+    const requested = (minutesAgo: number) =>
+      holder.db
+        .exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details, "createdAt")
+        VALUES (${OWNER}, 'image', 'requestMinorReview', ${IMAGE}, '{"by":"owner"}', now() - interval '${minutesAgo} minutes')`);
+    // setup.ts's client stub, which fails any test that reaches it, answers sends here instead.
+    const sent: { userId: number; type: string; details: object }[] = [];
+    const send = vi.mocked(notifications.createNotification);
+    const stub = send.getMockImplementation();
+    const ownerNotices = () => sent;
+    beforeEach(() => {
+      sent.length = 0;
+      send.mockImplementation(async (input) => void sent.push(input as (typeof sent)[number]));
+    });
+    afterEach(() => send.mockImplementation(stub!));
+
+    it('tells the owner a kept flag was kept, as the moderator app does', async () => {
+      await unblockMinorQueue({ nsfwLevel: 1, minor: true });
+      await requested(60);
+      await unblock([IMAGE]);
+      expect(ownerNotices()).toEqual([
+        expect.objectContaining({
+          userId: OWNER,
+          type: 'image-minor-flag-kept',
+          details: expect.objectContaining({ imageId: IMAGE }),
+        }),
+      ]);
+      expect(ownerNotices()[0].details).not.toHaveProperty('url');
+    });
+
+    it('tells the owner a cleared flag was removed', async () => {
+      await unblockMinorQueue({ nsfwLevel: 4, minor: true });
+      await requested(60);
+      await unblock([IMAGE]);
+      expect(await image()).toEqual({ minor: false, needsReview: null });
+      // R: civitai.com will not show it, so the notice links to .red.
+      expect(ownerNotices()).toEqual([
+        expect.objectContaining({
+          type: 'image-minor-flag-removed',
+          details: expect.objectContaining({ url: expect.stringMatching(/\/images\/1$/) }),
+        }),
+      ]);
+    });
+
+    it('says nothing when no request is open: none, or one a ruling already answered', async () => {
+      await unblockMinorQueue({ nsfwLevel: 1, minor: true });
+      await unblock([IMAGE]);
+      await unblockMinorQueue({ nsfwLevel: 1, minor: true });
+      await requested(60);
+      await holder.db
+        .exec(`INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", details, "createdAt")
+        VALUES (5, 'image', 'minorQueueAccept', ${IMAGE}, '{"minor":true}', now() - interval '30 minutes')`);
+      await unblock([IMAGE]);
+      expect(ownerNotices()).toEqual([]);
+    });
+
+    it('says nothing when the flag was already off and stays off, even with a request open', async () => {
+      await unblockMinorQueue({ nsfwLevel: 1, minor: false });
+      await requested(60);
+      await unblock([IMAGE], true);
+      expect(await image()).toEqual({ minor: false, needsReview: null });
+      expect(ownerNotices()).toEqual([]);
+    });
+  });
 
   it('logs a kept ruling, not a clear, when the flag was off and the restore leaves it off', async () => {
     await unblockMinorQueue({ nsfwLevel: 1, minor: false });

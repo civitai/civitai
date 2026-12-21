@@ -193,7 +193,7 @@ export function snapshotFromWorkflow(
       const extracted = isRepeatStepType(step.$type)
         ? EMPTY_STEP_EXTRACT
         : extractSnapshotStep(step, true);
-      const stepOutputList = classifyOutputs(extracted.media, step, workflow, view);
+      const stepOutputList = classifyOutputsWithKind(extracted.media, step, workflow, view);
       const stepUrls = unrestrictedUrls(stepOutputList);
       if (!member.suppressOutput) {
         imageUrls.push(...stepUrls);
@@ -224,7 +224,7 @@ export function snapshotFromWorkflow(
       continue;
     }
     const extracted = extractSnapshotStep(step, step.name === BLOCK_STEP_NAME);
-    const stepOutputList = classifyOutputs(extracted.media, step, workflow, view);
+    const stepOutputList = classifyOutputsWithKind(extracted.media, step, workflow, view);
     const stepUrls = unrestrictedUrls(stepOutputList);
     imageUrls.push(...stepUrls);
     outputs.push(...stepOutputList);
@@ -358,7 +358,7 @@ function classifyOutputs(
   return propagateMeshRating(slots, step, workflow).map((m) => {
     const output = classifyBlockOutput(m, workflow as BlockOutputWorkflowFacts, view, {
       neverRated: m.neverRated === true,
-      // 🔴 MIRRORS THE SITE (`workflow-data.ts`, `NEVER_RATED_VIDEO_ECOSYSTEMS`): the
+      // 🔴 MIRRORS THE SITE (`workflow-data.ts`, `NEVER_RATED_VIDEO_SURFACES`): the
       // provider moderates a never-rated engine's own output, so an UNRATED video from
       // one is delivered — neither held nor locked — whatever the ceiling. A rating
       // that does arrive still meets every ceiling check.
@@ -384,11 +384,22 @@ function withOutputKind(output: BlockWorkflowOutput, type: string | null): Block
   return { ...output, kind: type };
 }
 
+function classifyOutputsWithKind(
+  slots: readonly StepOutputSlot[],
+  step: Parameters<typeof classifyOutputs>[1],
+  workflow: Workflow,
+  view: BlockOutputView
+): BlockWorkflowOutput[] {
+  return classifyOutputs(slots, step, workflow, view).map((output, i) =>
+    withOutputKind(output, slots[i].type)
+  );
+}
+
 /**
  * The orchestrator `videoGen` engines whose output is never rated, as App Blocks submits
  * them: `input.engine` is the value the block sent, echoed back unchanged. The SAME set
- * as the site's `NEVER_RATED_VIDEO_ECOSYSTEMS` (`GeminiOmni`, `Grok`, `Kling`, `Veo3`,
- * `Vidu`), spelled as engines — the site reads the ECOSYSTEM from
+ * as the site's `NEVER_RATED_VIDEO_SURFACES` (`GeminiOmni`, `Grok`, `Kling`, `Veo3`,
+ * `Vidu`), spelled as engines — the site reads the SURFACE from
  * `workflow.metadata.params`, which the App Blocks submit never writes. A versioned
  * engine (`kling-v3`, `vidu-q4`) matches by its family prefix.
  */
@@ -997,7 +1008,11 @@ function nativeStepOutputMedia(step: { $type: string; output?: unknown }): StepO
     | Partial<Record<'images' | 'blobs', OrchestratorBlobLike[] | null>>
     | null
     | undefined;
-  return mediaSlotsFromBlobs(output?.[key]);
+  const slots = mediaSlotsFromBlobs(output?.[key]);
+  if (key !== 'images') return slots;
+  // `output.images` is `ImageBlob[]`, but a workflow stored before the orchestrator sent
+  // `type` has untyped blobs there, which would leave the output's `kind` unknown.
+  return slots.map((slot) => (slot.type === null ? { ...slot, type: 'image' } : slot));
 }
 
 /** `step_type` label for a pass-through step: its `$type` is app-supplied, an open set. */
@@ -1266,11 +1281,7 @@ export function projectAppWorkflowWithPositions(
   const outputs: BlockWorkflowOutput[] = [];
   const add = (step: Parameters<typeof classifyOutputs>[1], slots: readonly StepOutputSlot[]) => {
     available.push(...slots);
-    outputs.push(
-      ...classifyOutputs(slots, step, workflow, view).map((output, i) =>
-        withOutputKind(output, slots[i].type)
-      )
-    );
+    outputs.push(...classifyOutputsWithKind(slots, step, workflow, view));
   };
   const trainedEpochs: TrainedEpoch[] = [];
   const model3dOutputs: BlockModel3dOutput[] = [];

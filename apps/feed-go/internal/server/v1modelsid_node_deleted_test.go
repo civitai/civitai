@@ -15,11 +15,13 @@ import (
 // The Node app's implementation of GET /api/v1/models/[id] (EndpointV1ModelsID) is deleted: it answers
 // the route by forwarding to this service (no hand-back), so nothing here may still treat the Node app
 // as an independent answer for it. The serve-side parity sampler does not replay it, and its shadow
-// endpoint is not mounted. The list (EndpointV1Models) keeps both.
+// endpoint is not mounted. The list (EndpointV1Models) and model-versions (EndpointV1ModelVersions)
+// have since been deleted the same way (modellist_ and modelversions_node_deleted_test.go), so no REST
+// route is replayed; the control below is image.getInfinite (replayed and shadowed).
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutTheModelID(t *testing.T) {
-	want := []string{"infinite", "v1-models", "v1-model-versions", "v1-images", "remix-gallery-visibility"}
+	want := []string{"infinite", "remix-gallery-visibility"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
@@ -28,8 +30,8 @@ func TestServeParityEndpointsWithoutTheModelID(t *testing.T) {
 	if p.on(EndpointV1ModelsID) {
 		t.Fatal("the sampler is on for v1-models-id, with its upstream set")
 	}
-	if !p.on(EndpointV1Models) { // control: the same sampler, the same upstream, replays the list
-		t.Fatal("the sampler is off for v1-models")
+	if !p.on(EndpointInfinite) { // control: the same sampler replays image.getInfinite
+		t.Fatal("the sampler is off for infinite")
 	}
 }
 
@@ -37,8 +39,8 @@ func TestServeParityEndpointsWithoutTheModelID(t *testing.T) {
 // two credential forms the sampler used to replay or count (a `?token=` with no Authorization line,
 // which it replayed with the token; a Bearer key, which it counted skipped_credential). Before the
 // deletion the first two were replayed once (compared) and the third counted. The served 200 is the
-// positive control that the request reached the compute and was answered; the list on the same server
-// is replayed once (the control that the sampler is on).
+// positive control that the request reached the compute and was answered; image.getInfinite on the
+// same server is replayed once (the control that the sampler is on).
 func TestServeParityNeverReplaysTheModelID(t *testing.T) {
 	for _, tc := range []struct {
 		name, target string
@@ -50,7 +52,7 @@ func TestServeParityNeverReplaysTheModelID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := prometheus.NewRegistry()
-			node := restAnswer(http.StatusOK, v1DetailBody, v1DetailCC, v1DetailETag)
+			node := restAnswer(v1DetailBody, v1DetailCC, v1DetailETag)
 			s, trpcNode := v1ParitySrv(t, reg, node)
 			s.Resolver, _ = v1BearerResolver(t)
 			s.V1BearerAuth = true
@@ -66,35 +68,30 @@ func TestServeParityNeverReplaysTheModelID(t *testing.T) {
 			if v := v1ParityTotal(t, reg, EndpointV1ModelsID); v != 0 {
 				t.Fatalf("serve_parity{v1-models-id} = %v, want 0 (not even skipped_credential)", v)
 			}
-			// Control: the list on the same server and sampler is replayed once.
-			s.ServeV1ModelsHTTP(httptest.NewRecorder(), v1Request("/api/v1/models?limit=2", nil))
-			s.shadows.Wait()
-			if node.callCount() != 1 || v1ParityTotal(t, reg, EndpointV1Models) != 1 {
-				t.Fatalf("control: list replays=%d outcomes=%v, want 1, 1", node.callCount(), v1ParityTotal(t, reg, EndpointV1Models))
-			}
+			replaysInfiniteOnce(t, s, reg, trpcNode)
 		})
 	}
 }
 
-// No serve-parity series is seeded for `[id]`; the list's are (the control).
+// No serve-parity series is seeded for `[id]`; image.getInfinite's are (the control).
 func TestServeParitySeriesWithoutTheModelID(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// 5 replayed routes x 11 outcomes, less node_not_found on the 4 that are not
-	// remix-gallery-visibility and skipped_training_data_omitted on the 3 that are not the model list or
-	// the model-versions route.
-	if n := testutil.CollectAndCount(m.ServeParity); n != 5*11-4-3 {
-		t.Fatalf("feed_go_serve_parity_total has %d series, want 48", n)
+	// 2 replayed routes x 11 outcomes, less node_not_found on the 1 that is not
+	// remix-gallery-visibility and skipped_training_data_omitted on both (the model list's and
+	// model-versions', neither replayed: modellist_ and modelversions_node_deleted_test.go).
+	if n := testutil.CollectAndCount(m.ServeParity); n != 2*11-1-2 {
+		t.Fatalf("feed_go_serve_parity_total has %d series, want 19", n)
 	}
 	for _, o := range ServeParityOutcomes {
 		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1ModelsID, "outcome": o}); found {
 			t.Errorf("serve_parity{v1-models-id,%s} is seeded", o)
 		}
-		if o == "node_not_found" {
-			continue // remix-gallery-visibility's alone (DESIGN.md §7.2)
+		if o == ParityNodeNotFound || o == ParitySkippedTrainingDataOmitted {
+			continue // remix-gallery-visibility's alone (DESIGN.md §7.2); the model routes' alone, neither replayed
 		}
-		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1Models, "outcome": o}); !found {
-			t.Errorf("control: serve_parity{v1-models,%s} is not seeded", o)
+		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointInfinite, "outcome": o}); !found {
+			t.Errorf("control: serve_parity{infinite,%s} is not seeded", o)
 		}
 	}
 	// Nor a serve-parity comparison or response series (source="serve-parity").
@@ -108,13 +105,13 @@ func TestServeParitySeriesWithoutTheModelID(t *testing.T) {
 			t.Errorf("shadow_response{v1-models-id,%s,serve-parity} is seeded, but v1-models-id is not replayed", r)
 		}
 	}
-	if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointV1Models, "result": "match", SourceLabel: SourceServeParity}); !found {
-		t.Error("control: shadow_compare{v1-models,match,serve-parity} is not seeded")
+	if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointInfinite, "result": "match", SourceLabel: SourceServeParity}); !found {
+		t.Error("control: shadow_compare{infinite,match,serve-parity} is not seeded")
 	}
 }
 
-// `[id]`'s shadow endpoint is not routed (the mux's 404, on POST as on GET); the list's is (a POST of a
-// body that is not JSON reaches its handler: not a 404).
+// `[id]`'s shadow endpoint is not routed (the mux's 404, on POST as on GET); image.getInfinite's is (a
+// POST of a body that is not JSON reaches its handler: not a 404).
 func TestModelIDShadowEndpointIsNotMounted(t *testing.T) {
 	internal := InternalMux(muxServer(), okHandler(), false)
 	post := func(path string) int {
@@ -125,7 +122,7 @@ func TestModelIDShadowEndpointIsNotMounted(t *testing.T) {
 	if code := post("/internal/shadow" + V1ModelsPath + "/id"); code != http.StatusNotFound {
 		t.Fatalf("POST /internal/shadow%s/id: %d, want 404", V1ModelsPath, code)
 	}
-	if code := post("/internal/shadow" + V1ModelsPath); code == http.StatusNotFound {
-		t.Fatalf("control: POST /internal/shadow%s: 404, want it routed", V1ModelsPath)
+	if code := post("/internal/shadow/" + ProcedureInfinite); code == http.StatusNotFound {
+		t.Fatalf("control: POST /internal/shadow/%s: 404, want it routed", ProcedureInfinite)
 	}
 }

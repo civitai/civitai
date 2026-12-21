@@ -5,8 +5,8 @@ import { OUTSIDE_TRIAL, recordingSsg, SIGNED_IN, trialRequest } from '../ssr-ski
  * `/user/[username]`'s `getServerSideProps` under `ssrSignedInSkipPrefetchUser`.
  *
  * - Flag ON + signed in: the profile, its overview and (on a `?milestone=` link) the milestone
- *   check — what the layout's NotFound, its blocked-by-them panel and every `<head>` tag read — and
- *   no `user.getCreator`; the page gets `deferredSsr: true`.
+ *   check — what the layout's NotFound, its blocked-by-them panel and every `<head>` tag read — plus
+ *   the hidden preferences, and no `user.getCreator`; the page gets `deferredSsr: true`.
  * - Flag OFF, the model page's flag, anonymous, a verified bot, a bot-cache candidate or a
  *   `/_next/data` request: the full prefetch set and the props exactly as before (no `deferredSsr`).
  */
@@ -54,7 +54,10 @@ async function run({
 const ON = { ssrSignedInSkipPrefetchUser: true };
 const OFF = { ssrSignedInSkipPrefetchUser: false };
 
+// The hidden preferences in both arms: the layout's blocked-user panel reads them, and its header
+// renders the cover only once they have filtered it.
 const FULL = [
+  'prefetch hiddenPreferences.getHidden',
   'prefetch user.getCreator',
   'prefetch userProfile.get',
   'prefetch userProfile.overview',
@@ -116,6 +119,7 @@ describe('profile page getServerSideProps — ssrSignedInSkipPrefetchUser', () =
   const MILESTONE_FULL = [
     'fetch userProfile.get',
     'prefetch creatorJourney.isMilestoneShareable',
+    'prefetch hiddenPreferences.getHidden',
     'prefetch user.getCreator',
     'prefetch userProfile.overview',
   ];

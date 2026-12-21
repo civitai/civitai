@@ -203,6 +203,9 @@
         placeholder="Tell your followers what is happening."
         required
       />
+      <p class="text-xs text-dark-2">
+        Pasted links become clickable. To link words instead, write [your text](link).
+      </p>
     </div>
 
     <CoverField bind:cover existingUrl={announcement?.coverUrl} />

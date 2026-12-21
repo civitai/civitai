@@ -1,10 +1,5 @@
 import { sql, type RawBuilder } from '@civitai/db/kysely';
 import { REDIS_KEYS } from '@civitai/redis';
-import {
-  scanHideReportIds,
-  unactionReportLiftingScanHide,
-} from '@civitai/db-queries/feature-page-comments';
-import { FP_LIFT_HELD } from './fp-lift-held';
 import { reportersWithoutReward } from '@civitai/shared/report-reward';
 import { LAST_ACTIONED_WINDOW_DAYS, URGENT_REPORT_COUNT } from '$lib/queue-thresholds';
 import { dbRead, dbWrite } from './db';
@@ -539,19 +534,6 @@ async function perReportType<V>(
   return rows.map((row) => [reportCountKey(row.type as ReportEntity), row.value]);
 }
 
-/** Why the scan's report was left open: the comment it hid cannot be shown again yet. */
-const SCAN_LIFT_HELD = {
-  ...FP_LIFT_HELD,
-  reported: 'Someone else has also reported this comment. Rule on that report first.',
-  version: 'The comment changed since the scan hid it, so it stays hidden.',
-} as const;
-
-/** Why the scan's report closed with nothing shown again: its hide was replaced since. */
-const SCAN_LIFT_SUPERSEDED = {
-  hidden: 'Closed, but the comment stays hidden: it was hidden by another action since.',
-  removed: 'Closed, but nothing was restored: the comment was removed.',
-} as const;
-
 export async function setReportStatus({
   id,
   status,
@@ -559,7 +541,6 @@ export async function setReportStatus({
   ip,
   noRewardFor = [],
   noReward = false,
-  liftScanHide = false,
   fromStatuses,
 }: {
   id: number;
@@ -570,12 +551,6 @@ export async function setReportStatus({
   noRewardFor?: readonly number[];
   /** Closes the report without paying any of its reporters. */
   noReward?: boolean;
-  /**
-   * This moderator's own ruling on this one report: set Unactioned, a Feature Pages scan report
-   * lifts the scan's hide (`unactionReportLiftingScanHide`). Only the per-report status action
-   * passes it.
-   */
-  liftScanHide?: boolean;
   /** Moves the report only from one of these statuses, in the write itself. */
   fromStatuses?: readonly ReportStatus[];
 }) {
@@ -589,28 +564,6 @@ export async function setReportStatus({
     .where('id', '=', id)
     .executeTakeFirst();
   if (!exists) return { ok: false as const, error: 'That report no longer exists. Reload.' };
-
-  if (liftScanHide && status === ReportStatus.Unactioned) {
-    const { changed, lifted, held, superseded } = await unactionReportLiftingScanHide(dbWrite, {
-      reportId: id,
-      actorId: userId,
-      systemUserId: SYSTEM_USER_ID,
-    });
-    if (held)
-      return {
-        ok: false as const,
-        held: true as const,
-        error: `${SCAN_LIFT_HELD[held]} This report is still open.`,
-      };
-    await recordModActivity({ userId, entityType: 'report', entityId: id, activity: 'review' });
-    await syncResolvedMarker(id, status);
-    return {
-      ok: true as const,
-      changed,
-      lifted: !!lifted,
-      ...(superseded ? { notice: SCAN_LIFT_SUPERSEDED[superseded] } : {}),
-    };
-  }
 
   let update = dbWrite
     .updateTable('Report')
@@ -668,32 +621,20 @@ export async function setReportStatuses(
 ): Promise<{
   changed: number;
   unchanged: number;
-  skipped: number;
   failed: { id: number; error: string }[];
 }> {
   let changed = 0;
   let unchanged = 0;
-  let skipped = 0;
   const failed: { id: number; error: string }[] = [];
-  // A batch lifts no scan hide, so the scan's report on its hide is left open for its own dismissal.
-  const scanHides = await scanHideReportIds(
-    dbWrite,
-    decisions.filter((d) => d.status === ReportStatus.Unactioned).map((d) => d.id)
-  );
 
   for (const { id, status } of decisions) {
-    if (status === ReportStatus.Unactioned && scanHides.has(id)) {
-      skipped += 1;
-      failed.push({ id, error: 'Scan-hidden reports must be dismissed one at a time.' });
-      continue;
-    }
     const result = await setReportStatus({ id, status, userId, ip });
     if (!result.ok) failed.push({ id, error: result.error });
     else if (result.changed) changed += 1;
     else unchanged += 1;
   }
 
-  return { changed, unchanged, skipped, failed };
+  return { changed, unchanged, failed };
 }
 
 /**
@@ -997,6 +938,18 @@ export async function getReportedEntityId(
   return rows[0]?.id ?? null;
 }
 
+/** Whether each reported comment is hidden now, by comment id. A deleted one has no entry. */
+export async function getReportedCommentHidden(ids: number[]): Promise<Map<number, boolean>> {
+  if (!ids.length) return new Map();
+  const rows = await dbRead
+    .selectFrom('CommentV3')
+    .select(['id', 'hidden'])
+    .where('id', 'in', ids)
+    .where('deletedAt', 'is', null)
+    .execute();
+  return new Map(rows.map((r) => [r.id, r.hidden]));
+}
+
 export async function getReportedModelId(reportId: number): Promise<number | null> {
   // The primary, not the replica: the moderator is acting on a row they just opened.
   const row = await dbWrite
@@ -1028,7 +981,7 @@ export type ReportedModelState = {
   takenDownAt: string | null;
 };
 
-const metaString = (meta: unknown, key: string): string | null => {
+export const metaString = (meta: unknown, key: string): string | null => {
   const v = meta && typeof meta === 'object' ? (meta as Record<string, unknown>)[key] : undefined;
   return typeof v === 'string' && v ? v : null;
 };

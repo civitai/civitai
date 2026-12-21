@@ -40,24 +40,37 @@ describe('selectableVersions', () => {
     ).toEqual([2]);
   });
 
-  it('keeps only turbo versions under the turbo filter', () => {
-    expect(
-      pick([version(1), version(2, { turbo: true }), version(3)], { turboOnly: true })
-    ).toEqual([2]);
+  it('keeps only versions of the filtered sampling mode', () => {
+    const versions = [
+      version(1),
+      version(2, { samplingMode: 'turbo' }),
+      version(3, { samplingMode: 'lightning' }),
+    ];
+    expect(pick(versions, { samplingMode: 'turbo' })).toEqual([2]);
   });
 
-  it('drops turbo versions where another control owns them', () => {
-    expect(
-      pick([version(1), version(2, { turbo: true }), version(3)], { excludeTurbo: true })
-    ).toEqual([1, 3]);
+  it('drops versions of the sampling modes another control owns', () => {
+    const versions = [
+      version(1),
+      version(2, { samplingMode: 'turbo' }),
+      version(3, { samplingMode: 'lightning' }),
+    ];
+    expect(pick(versions, { excludeSamplingModes: ['turbo'] })).toEqual([1, 3]);
+  });
+
+  // Until the reindex, a document carries `turbo` and no `samplingMode`.
+  it('reads a version indexed before samplingMode from its turbo flag', () => {
+    const versions = [version(1), version(2, { turbo: true })];
+    expect(pick(versions, { samplingMode: 'turbo' })).toEqual([2]);
+    expect(pick(versions, { excludeSamplingModes: ['turbo'] })).toEqual([1]);
   });
 
   // The hit list skips the per-version pass when no filter asks for it, so a filter missing
   // from this predicate is silently never applied.
   it('the exclusion alone is reason to re-check versions', () => {
-    const none = { resources: [], loadedOnly: false, turboOnly: false, excludeTurbo: false };
+    const none = { resources: [], loadedOnly: false };
     expect(needsVersionFilter(none)).toBe(false);
-    expect(needsVersionFilter({ ...none, excludeTurbo: true })).toBe(true);
+    expect(needsVersionFilter({ ...none, excludeSamplingModes: ['turbo'] })).toBe(true);
   });
 
   // Versions arrive in the model's own order, so the first survivor is what the card selects.

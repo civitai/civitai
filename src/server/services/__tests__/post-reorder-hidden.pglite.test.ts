@@ -221,7 +221,7 @@ describe('reorderPostImages around images the editor does not list', () => {
 
   it("with the owner's view, the owner moves their own held image it lists, as a moderator does", async () => {
     const pgIds = await seedPost();
-    await harness.pg.exec(`UPDATE "Image" SET "needsReview" = 'csam' WHERE id = 1`);
+    await harness.pg.exec(`UPDATE "Image" SET "needsReview" = 'minor' WHERE id = 1`);
     await reorderPostImages({
       ...OWNER_EDITOR,
       ownerSeesHeld: true,

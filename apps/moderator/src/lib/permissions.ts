@@ -147,6 +147,9 @@ export const PERMISSIONS = [
   // in `src/server/services/moderator-grants.ts`); the /csam/text-holds page load
   // refuses without it too, so rename them together.
   { id: 'csam.report.file', label: 'File a CSAM report' },
+  // Checked by the main app's `/api/mod/text-scan/csam-hold/reverse` by this literal; the route also
+  // refuses the moderator who confirmed the hold.
+  { id: 'csam.hold.reverse', label: 'Reverse a confirmed CSAM text hold' },
   // A removal that repeats the reason an approved appeal overturned is held until someone with this
   // confirms it on /images/re-removals; a holder's own such removals apply directly.
   { id: 'image.removal.confirm', label: 'Confirm re-removals of images approved on appeal' },

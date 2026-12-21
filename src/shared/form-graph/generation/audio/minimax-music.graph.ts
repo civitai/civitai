@@ -1,8 +1,13 @@
-import type { z } from 'zod';
 import { branch, defineGraph } from 'form-graph';
 import { checkpointDef } from '../checkpoint';
-import { SEED, enumDef, sliderDef, textDef } from '../defs';
+import { INT32_SEED, sliderDef } from '../defs';
 import { familyScope, type FamilyExt } from '../shared';
+import {
+  audioLyricsDef,
+  audioPromptDef,
+  customMusicPromptMeta,
+  musicModeDef,
+} from './audio-fields';
 
 /**
  * MiniMax Music 3. Simple mode is a
@@ -11,13 +16,6 @@ import { familyScope, type FamilyExt } from '../shared';
  * ACE the lyrics are required. cfg/steps/topK deliberately absent (the
  * orchestrator's defaults stand).
  */
-
-export type MinimaxMusicMode = 'simple' | 'custom';
-
-const minimaxMusicModeOptions = [
-  { label: 'Simple', value: 'simple' as const },
-  { label: 'Custom', value: 'custom' as const },
-];
 
 export const minimaxMusicVersionIds = {
   'v3.0': 3225593,
@@ -29,37 +27,14 @@ const MINIMAX_MUSIC_DEFAULT_DURATION = 60;
 
 const MAX_CAPTION_LENGTH = 2000;
 
-type MinimaxMusicExt = FamilyExt & { minimaxMusicMode?: MinimaxMusicMode };
+const simple = defineGraph<FamilyExt>().field('prompt', audioPromptDef());
 
-const editorMeta = (name: string, required: boolean) => ({
-  required,
-  targetKey: name,
-  snippets: undefined,
-  triggerWords: [] as string[],
-});
+const custom = defineGraph<FamilyExt>()
+  .field('prompt', audioPromptDef({ maxLength: MAX_CAPTION_LENGTH, meta: customMusicPromptMeta }))
+  .field('lyrics', audioLyricsDef({ required: true }));
 
-const requiredText = (name: string, message: string, maxLength?: number) => ({
-  ...textDef(name, maxLength),
-  refine: (output: z.ZodString) => output.refine((v) => v.trim().length > 0, { message }),
-});
-
-const simple = defineGraph<MinimaxMusicExt>().field('prompt', {
-  ...requiredText('prompt', 'Prompt is required'),
-  meta: editorMeta('prompt', true),
-});
-
-const custom = defineGraph<MinimaxMusicExt>()
-  .field('musicDescription', {
-    ...requiredText('musicDescription', 'Music description is required', MAX_CAPTION_LENGTH),
-    meta: editorMeta('musicDescription', true),
-  })
-  .field('lyrics', {
-    ...requiredText('lyrics', 'Lyrics are required'),
-    meta: editorMeta('lyrics', true),
-  });
-
-/** Keyed on the `minimaxMusicMode` field, declared before the dispatch. */
-const modes = branch('minimaxMusicMode', [
+/** Keyed on the `musicMode` field, declared before the dispatch. */
+const modes = branch('musicMode', [
   [['simple'], simple],
   [['custom'], custom],
 ] as const);
@@ -67,14 +42,14 @@ const modes = branch('minimaxMusicMode', [
 export const minimaxMusic = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: [{ label: 'v3.0', value: minimaxMusicVersionIds['v3.0'] }] },
       defaultModelId: minimaxMusicVersionIds['v3.0'],
     })
   )
-  .field('seed', SEED)
+  .field('seed', INT32_SEED)
   // a cap, not a target — clamps (sliderDef) so a duration carried over from a
   // video ecosystem can't fail validation with nothing on screen to say why
   .field(
@@ -86,12 +61,7 @@ export const minimaxMusic = defineGraph<FamilyExt>({ scope: familyScope })
       default: MINIMAX_MUSIC_DEFAULT_DURATION,
     })
   )
-  .field('minimaxMusicMode', enumDef({ options: minimaxMusicModeOptions, default: 'simple' }))
+  .field('musicMode', musicModeDef)
   .use(modes);
 
-export {
-  MINIMAX_MUSIC_MIN_DURATION,
-  MINIMAX_MUSIC_MAX_DURATION,
-  MINIMAX_MUSIC_DEFAULT_DURATION,
-  minimaxMusicModeOptions,
-};
+export { MINIMAX_MUSIC_MIN_DURATION, MINIMAX_MUSIC_MAX_DURATION, MINIMAX_MUSIC_DEFAULT_DURATION };

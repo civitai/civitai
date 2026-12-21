@@ -62,6 +62,7 @@ const state = vi.hoisted(() => ({
   late: false,
   lyrics: [] as { t: number | null; text: string }[],
   viewer: null as { id: number; isModerator?: boolean } | null,
+  meta: null as Record<string, unknown> | null,
 }));
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
@@ -219,7 +220,10 @@ vi.mock('~/components/LoginRedirect/LoginRedirect', async (o) => ({
   LoginRedirect: stub,
 }));
 vi.mock('~/components/Gated/Gated', () => ({
-  Gated: ({ children }: { children: ReactNode }) => <>{children}</>,
+  Gated: ({ children, meta }: { children: ReactNode; meta: Record<string, unknown> }) => {
+    state.meta = meta;
+    return <>{children}</>;
+  },
 }));
 vi.mock('~/components/ImageGuard/ImageGuard2', async (o) => {
   function ImageGuard2({ children }: { children: (safe: boolean) => ReactNode }) {
@@ -250,7 +254,9 @@ vi.mock('~/components/Reaction/Reactions', async (o) => ({
   Reactions: stub,
 }));
 vi.mock('~/components/TrackView/TrackView', () => ({ TrackView: () => null }));
-vi.mock('~/components/Sticker/StickerPlacementBar', () => ({ StickerPlacementBar: () => null }));
+vi.mock('~/components/Sticker/StickerPlacementBar', () => ({
+  StickerPlacementBar: () => <div data-testid="sticker-bar" />,
+}));
 vi.mock('~/components/CreatorCard/CreatorCard', async (o) => ({
   ...(await o<object>()),
   SmartCreatorCard: () => <div data-testid="creator-card" />,
@@ -426,6 +432,29 @@ describe('a song in the image detail view', () => {
     expect(document.querySelector('[data-testid="remix-menu"]')).toBeNull();
   });
 
+  test('names the song and its creator in the head, and previews its own card', async () => {
+    await renderDetail();
+    await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
+    expect(state.meta).toMatchObject({
+      title: 'Midnight Arcade by neonwave | Civitai Music',
+      linkPreview: { title: 'Midnight Arcade by neonwave' },
+      ogEndpoint: '/api/og?type=song&id=1',
+      canonical: '/images/1',
+    });
+    expect(state.meta?.images).toBeUndefined();
+    expect(state.meta?.schema).toBeUndefined();
+  });
+
+  test('keeps a mature song’s title off its link preview', async () => {
+    state.image = { ...song({}), nsfwLevel: 4 };
+    await renderDetail();
+    await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
+    expect(state.meta).toMatchObject({
+      title: 'Midnight Arcade by neonwave | Civitai Music',
+      linkPreview: { title: 'Song by neonwave' },
+    });
+  });
+
   test('downloads under the song’s title', async () => {
     state.image = song({ title: 'Midnight Arcade' });
     await renderDetail();
@@ -441,10 +470,30 @@ describe('a song in the image detail view', () => {
     expect(page.getByTestId('download').first().element().hasAttribute('data-title')).toBe(false);
   });
 
+  test('has no Stickers on a desktop: a sticker cannot be placed on a song yet', async () => {
+    await renderDetail();
+    await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
+    expect(document.querySelector('[data-testid="sticker-bar"]')).toBeNull();
+  });
+
+  test('has no Stickers on a phone either', async () => {
+    await page.viewport(390, 844);
+    await renderDetail({ width: 390, height: 844 });
+    await expect.element(page.getByTestId('reactions').first()).toBeInTheDocument();
+    expect(document.querySelector('[data-testid="sticker-bar"]')).toBeNull();
+  });
+
+  test('an image keeps its Stickers', async () => {
+    state.image = { ...song({}), type: 'image' };
+    await renderDetail();
+    await expect.element(page.getByTestId('sticker-bar')).toBeInTheDocument();
+  });
+
   test('is today’s image page while the music flag is off', async () => {
     state.music = false;
     await renderDetail();
     await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
+    await expect.element(page.getByTestId('sticker-bar')).toBeInTheDocument();
     expect(document.querySelector('[data-testid="song-backdrop"]')).toBeNull();
     expect(document.querySelector('[data-testid="song-up-next"]')).toBeNull();
     expect(document.querySelector('[data-testid="song-more-from"]')).toBeNull();

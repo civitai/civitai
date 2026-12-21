@@ -38,6 +38,20 @@ export type BearerTokenOptions = {
   allowRunnerMint?: boolean;
   /** Accept a delegate agent token. Only the delegate mint passes this (guard `no-delegate-mint-bearer-outside-mint`). */
   allowDelegateMint?: boolean;
+  /**
+   * Called when the key was looked up and matched no live key (unknown, expired, revoked, or not a
+   * bearer type). Not for a token refused before the lookup, nor for a key that matched and was
+   * refused afterwards (its scope, its user). The failed-key throttle passes this
+   * (`authenticateRequestBearer`, api-key-auth-throttle.ts).
+   */
+  onKeyMiss?: () => void;
+  /**
+   * Leave the key's `lastUsedAt` alone: no claim of the hourly marker, no write. Only an authenticated
+   * feed-go parity replay passes this (`authenticateRequestBearer`, feed-go-parity-replay-auth.ts): a
+   * copy of a request already answered, which either had no write due (feed-go hands a due one back,
+   * `bearer-last-used`) or had it written by feed-go (FEED_GO_BEARER_LAST_USED_WRITE).
+   */
+  skipLastUsedWrite?: boolean;
 };
 
 /**
@@ -93,6 +107,10 @@ export function bearerTokenFromHeader(header: unknown): string | null {
 /**
  * The session a bearer credential stands for, or null. A client-credentials token is
  * single-purpose: it resolves to no session unless the caller opts in.
+ *
+ * A caller holding the request calls `authenticateRequestBearer` (api-key-auth-throttle.ts) instead,
+ * which throttles repeated failed keys per client; api-key-auth-throttle.ledger.test.ts pins the
+ * callers of this one.
  */
 export async function getSessionFromBearerToken(key: string, options: BearerTokenOptions = {}) {
   // A per-provider download token (`<provider>:<secret>`) is accepted by the download route alone
@@ -138,7 +156,10 @@ export async function getSessionFromBearerToken(key: string, options: BearerToke
     };
     if (apiKey && cached.fill) await cacheApiKey(token, apiKey, lookup);
   }
-  if (!apiKey) return null;
+  if (!apiKey) {
+    options.onKeyMiss?.();
+    return null;
+  }
   const tokenScope = readApiKeyScope(apiKey);
   if (!options.allowClientCredentialsOnly && (tokenScope & CLIENT_CREDENTIALS_ONLY_SCOPES) !== 0n) {
     return null;
@@ -148,7 +169,7 @@ export async function getSessionFromBearerToken(key: string, options: BearerToke
   if ((tokenScope & SESSION_EXCHANGE_ONLY_SCOPES) !== 0n) return null;
 
   // Update lastUsedAt (debounced — at most once per hour per key, fire-and-forget)
-  if (await claimLastUsedWrite(apiKey, now)) {
+  if (!options.skipLastUsedWrite && (await claimLastUsedWrite(apiKey, now))) {
     const id = apiKey.id;
     dbWrite.apiKey
       .update({ where: { id }, data: { lastUsedAt: now } })

@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { samplingModes } from '@civitai/shared/basemodel2/model';
 import { constants } from '~/server/common/constants';
 import { ModelSort } from '~/server/common/enums';
 import type { UnpublishReason } from '~/server/common/moderation-helpers';
@@ -245,6 +246,7 @@ export type ModelGallerySettingsSchema = {
   level?: number | undefined;
   hiddenImages?: Record<string, number[]> | undefined;
   pinnedPosts?: Record<string, number[]> | undefined;
+  hiddenPosts?: Record<string, number[]> | undefined;
 };
 
 export type ModelGallerySettingsInput = z.infer<typeof modelGallerySettingsInput>;
@@ -256,6 +258,14 @@ export const modelGallerySettingsInput = z.object({
   pinnedPosts: z
     .record(z.string(), z.number().array().max(constants.modelGallery.maxPinnedPosts))
     .optional(),
+});
+
+export type ToggleGalleryPostHiddenInput = z.infer<typeof toggleGalleryPostHiddenSchema>;
+export const toggleGalleryPostHiddenSchema = z.object({
+  id: z.number().int().positive(),
+  modelVersionId: z.number().int().positive(),
+  postId: z.number().int().positive(),
+  hidden: z.boolean(),
 });
 
 export type ModelUpsertInput = z.infer<typeof modelUpsertSchema>;
@@ -635,7 +645,7 @@ export const setModelsCategorySchema = z.object({
 export type FindResourcesToAssociateSchema = z.infer<typeof findResourcesToAssociateSchema>;
 export const findResourcesToAssociateSchema = z.object({
   query: z.string(),
-  limit: z.number().default(5),
+  limit: z.number().max(100).default(5),
 });
 
 export type GetAssociatedResourcesInput = z.infer<typeof getAssociatedResourcesSchema>;
@@ -748,7 +758,9 @@ export const getResourceSelectSchema = z.object({
   filterTypes: z.enum(ModelType).array().default([]),
   filterBaseModels: z.string().array().default([]),
   filterLoaded: z.boolean().default(false),
+  // Sent by clients from before filterSamplingMode; the same as filterSamplingMode: 'turbo'.
   filterTurbo: z.boolean().default(false),
+  filterSamplingMode: z.enum(samplingModes).optional(),
   tagName: z.string().optional(),
   canGenerate: z.boolean().optional(),
   hidePaid: z.boolean().optional(),

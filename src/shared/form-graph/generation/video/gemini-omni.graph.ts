@@ -45,7 +45,7 @@ export const geminiOmniModelOf = versionModeOf(geminiOmniVersionIds, '1.2-flash'
 export const geminiOmni = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: geminiOmniVersionOptions },

@@ -912,7 +912,11 @@ export const createSubscribeSession = async ({
     priceId,
   });
 
-  if (activeSubscription && subscriptionItem) {
+  // A declined first payment leaves the subscription `incomplete`: nothing was ever collected, and
+  // its invoice cannot be paid from the portal. End it and start a fresh Checkout instead.
+  if (activeSubscription?.status === 'incomplete') {
+    await deleteSubscriptionForMember(stripe, activeSubscription.id, user.id);
+  } else if (activeSubscription && subscriptionItem) {
     if (subscriptionItem.price.id === price.id) {
       const { url } = await createManageSubscriptionSession({ customerId });
       await refreshSession(user.id, { caller: 'subscription' });
@@ -1170,7 +1174,7 @@ export const cancelSubscriptionWithFallback = async ({
       );
     }
 
-    await deleteStripeSubscription(stripe, subscription.id);
+    await deleteSubscriptionForMember(stripe, subscription.id, userId);
 
     // Optimistically delete the DB record so the UI reflects the cancellation
     // immediately rather than waiting for the webhook. The webhook handler
@@ -1226,6 +1230,18 @@ export const upsertSubscription = async (
     isCreatingSubscription && userHasSubscription && !isSameSubscriptionItem;
 
   log('Subscription event:', eventType);
+
+  // A late event for an ended subscription that is no longer the stored one (an incomplete
+  // subscription replaced by a fresh Checkout) must not delete or overwrite the current row.
+  if (
+    !isCreatingSubscription &&
+    userHasSubscription &&
+    !isSameSubscriptionItem &&
+    ['canceled', 'incomplete_expired'].includes(subscription.status)
+  ) {
+    log('Ignoring an event for an ended subscription that is not the stored one');
+    return;
+  }
 
   if (isCancelingSubscription && subscription.cancel_at === null) {
     // immediate cancel:
@@ -1753,11 +1769,11 @@ export const manageInvoicePaid = async (invoice: Stripe.Invoice) => {
 };
 
 /**
- * Stripe refuses to delete an `incomplete` subscription while its first-payment Checkout Session
- * is open (a declined first charge leaves it open for a retry). Only after that refusal, expire the
- * subscription's open sessions and delete once more. An open session means nothing was collected,
- * so a paid subscription is never touched: its del does not fail this way, and its sessions are
- * `complete`.
+ * Stripe refuses to delete an `incomplete` subscription "with an active checkout session", and the
+ * session it means may be one of the customer's linked to no subscription. Only after that refusal,
+ * and only for an `incomplete` subscription (nothing collected), expire the customer's open
+ * subscription-mode sessions that are this subscription's or none's, and delete once more. A paid
+ * subscription is never touched.
  */
 const deleteStripeSubscription = async (
   stripe: Stripe,
@@ -1772,14 +1788,21 @@ const deleteStripeSubscription = async (
   } catch (error) {
     // `rawType`, not `type`: `type` is the error's class name, which a minified bundle can mangle.
     if ((error as { rawType?: string })?.rawType !== 'invalid_request_error') throw error;
-    // The SDK's list params have no `status` filter. A failed lookup surfaces the original error,
-    // which callers classify (the GDPR scrub reads `resource_missing` as already cancelled).
+    // A failed lookup surfaces the original error, which callers classify (the GDPR scrub reads
+    // `resource_missing` as already cancelled).
+    const live = await stripe.subscriptions.retrieve(subscriptionId, {}, options).catch(() => null);
+    const customerId = typeof live?.customer === 'string' ? live.customer : live?.customer?.id;
+    if (live?.status !== 'incomplete' || !customerId) throw error;
+    // The SDK's list params have no `status` filter; open sessions are at most a day old, so recent.
     const sessions = await stripe.checkout.sessions
-      .list({ subscription: subscriptionId, limit: 10 }, options)
+      .list({ customer: customerId, limit: 100 }, options)
       .catch(() => null);
     const open =
       sessions?.data.filter(
-        (session) => session.status === 'open' && session.subscription === subscriptionId
+        (session) =>
+          session.status === 'open' &&
+          session.mode === 'subscription' &&
+          (!session.subscription || session.subscription === subscriptionId)
       ) ?? [];
     if (!open.length) throw error;
     for (const session of open) await stripe.checkout.sessions.expire(session.id, {}, options);
@@ -1792,6 +1815,35 @@ const deleteStripeSubscription = async (
     const live = await stripe.subscriptions.retrieve(subscriptionId, {}, options).catch(() => null);
     if (live && ['canceled', 'incomplete_expired'].includes(live.status)) return;
     throw error;
+  }
+};
+
+/**
+ * Delete for a member who is leaving or restarting. If Stripe keeps refusing the delete of an
+ * `incomplete` subscription, void its unpaid first invoice instead: that ends the subscription
+ * (`incomplete_expired`) and leaves nothing that could still be paid.
+ */
+const deleteSubscriptionForMember = async (
+  stripe: Stripe,
+  subscriptionId: string,
+  userId: number
+) => {
+  try {
+    await deleteStripeSubscription(stripe, subscriptionId);
+  } catch (error) {
+    if ((error as { rawType?: string })?.rawType !== 'invalid_request_error') throw error;
+    const live = await stripe.subscriptions.retrieve(subscriptionId).catch(() => null);
+    if (live?.status !== 'incomplete') throw error;
+    const invoiceId =
+      typeof live.latest_invoice === 'string' ? live.latest_invoice : live.latest_invoice?.id;
+    if (!invoiceId) throw error;
+    await stripe.invoices.voidInvoice(invoiceId);
+    logToAxiom({
+      type: 'warning',
+      name: 'stripe-incomplete-delete-refused',
+      userId,
+      payload: { subscriptionId, error: (error as Error)?.message },
+    });
   }
 };
 

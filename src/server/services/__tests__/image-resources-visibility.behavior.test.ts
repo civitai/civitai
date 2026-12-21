@@ -193,23 +193,22 @@ describe('image.getResources follows by-id image visibility', () => {
     it.each(['anonymous', 'stranger'] as const)('is not found for a %s viewer', async (who) => {
       await expect(call(id, who)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
-    // A csam hold is the CSAM review's, withheld from moderators too (`moderatorWithheldSql`).
-    it.each(id === 107 ? (['owner'] as const) : (['owner', 'moderator'] as const))(
-      'returns its resources to the %s, kept out of the edge cache',
-      async (who) => {
-        expect(await call(id, who)).toEqual({ versionIds: [11], skip: true });
-      }
-    );
+    // A csam hold is the CSAM review's, withheld from its owner and moderators too: see below.
+    if (id !== 107)
+      it.each(['owner', 'moderator'] as const)(
+        'returns its resources to the %s, kept out of the edge cache',
+        async (who) => {
+          expect(await call(id, who)).toEqual({ versionIds: [11], skip: true });
+        }
+      );
   });
 
-  it('withholds an image held for csam review from a moderator', async () => {
+  it('withholds an image held for csam review from a moderator and from its own owner', async () => {
     await expect(call(107, 'moderator')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(call(107, 'owner')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
-  it.each([
-    ['csam', 107],
-    ['minor', 108],
-  ])(
+  it.each([['minor', 108]])(
     'returns an image held for %s review to its owner on a session, not on a scoped key',
     async (_l, id) => {
       expect(await call(id, 'owner')).toEqual({ versionIds: [11], skip: true });

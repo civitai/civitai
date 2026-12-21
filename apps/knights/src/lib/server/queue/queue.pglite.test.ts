@@ -71,12 +71,17 @@ const depsAt = (now: Date): QueueDeps => ({ applyConsensus, now: () => now });
 const deps = () => depsAt(NOW);
 const afterMinutes = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
 
+/**
+ * When a player's career started. Pinned before every vote in this file: left to the column's `CURRENT_TIMESTAMP`
+ * default it follows the real clock, and once that passes `NOW` the votes predate the career and stop counting.
+ */
+const CAREER_START = '2026-10-01 00:00:00';
+
 async function player(userId: number, rankType: string, exp = 0) {
-  await pg.query(`INSERT INTO "NewOrderPlayer" ("userId","rankType","exp") VALUES ($1,$2,$3)`, [
-    userId,
-    rankType,
-    exp,
-  ]);
+  await pg.query(
+    `INSERT INTO "NewOrderPlayer" ("userId","rankType","exp","startAt") VALUES ($1,$2,$3,$4)`,
+    [userId, rankType, exp, CAREER_START]
+  );
 }
 
 /** A player who has voted recently, which is what makes a rank count as served. Any vote will do. */
@@ -891,6 +896,41 @@ describe('resolution', () => {
     });
     expect(applyConsensus).not.toHaveBeenCalled();
     expect((await verdicts(id)).every((v) => v.verdict === 'pending')).toBe(true);
+  });
+
+  it('applies a rating any number of levels below the current one when down-ratings are not restricted', async () => {
+    await fiveKnights();
+    await image(10, 16);
+    const id = await item(10);
+    const unrestricted = { ...deps(), restrictDownRating: () => false };
+    for (const u of [1, 2, 3, 4])
+      await castVote(db, { userId: u, itemId: id, answer: '1' }, unrestricted);
+
+    expect(await itemRow(id)).toMatchObject({
+      status: 'Resolved',
+      resolvedValue: '1',
+      escalationReason: null,
+    });
+    expect(applyConsensus).toHaveBeenCalledWith(
+      expect.objectContaining({ itemId: id, value: '1' })
+    );
+  });
+
+  it('still hands a Blocked consensus to the Inquisitors when down-ratings are not restricted', async () => {
+    await fiveKnights();
+    await image(10, 16);
+    const id = await item(10);
+    const unrestricted = { ...deps(), restrictDownRating: () => false };
+    for (const u of [1, 2, 3, 4]) {
+      await castVote(
+        db,
+        { userId: u, itemId: id, answer: '32', blockReason: 'Other' },
+        unrestricted
+      );
+    }
+
+    expect(await itemRow(id)).toMatchObject({ status: 'Inquisitor', escalationReason: 'blocked' });
+    expect(applyConsensus).not.toHaveBeenCalled();
   });
 
   it('allows a one-level down-rating', async () => {

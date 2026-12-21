@@ -126,7 +126,7 @@ import { ingestImages } from '~/server/jobs/image-ingestion';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 const mockDbRead = dbMock.dbRead;
 const mockDbWrite = dbMock.dbWrite;
-dbMock.dbRead.jobQueue.findMany.mockImplementation(async () =>
+dbMock.dbRead.$queryRaw.mockImplementation(async () =>
   [1, 2, 3, 4, 5].map((entityId) => ({ entityId }))
 );
 dbMock.dbWrite.$queryRaw.mockImplementation(async () => ROWS);
@@ -164,9 +164,7 @@ function pruneDelete() {
 }
 
 function runWith(rows: ReturnType<typeof mkRow>[]) {
-  mockDbRead.jobQueue.findMany.mockImplementationOnce(async () =>
-    rows.map(({ id }) => ({ entityId: id }))
-  );
+  mockDbRead.$queryRaw.mockImplementationOnce(async () => rows.map(({ id }) => ({ entityId: id })));
   mockDbWrite.$queryRaw.mockImplementationOnce(async () => rows);
   return runJob(ingestImages) as Promise<{ agedOutPending: number }>;
 }
@@ -177,7 +175,7 @@ function sentLowPriority() {
 
 beforeEach(() => {
   execLog.length = 0;
-  mockDbRead.jobQueue.findMany.mockClear();
+  mockDbRead.$queryRaw.mockClear();
   mockDbWrite.$queryRaw.mockClear();
   mockDbWrite.$executeRaw.mockClear();
   mockIngestImage.mockClear();

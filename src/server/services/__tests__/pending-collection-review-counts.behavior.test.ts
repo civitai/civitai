@@ -187,6 +187,7 @@ beforeAll(async () => {
       "publishedAt" timestamp,
       "nsfwLevel"   integer NOT NULL,
       "availability" "Availability" NOT NULL DEFAULT 'Public',
+      "tosViolation" boolean NOT NULL DEFAULT false,
       "metadata"    jsonb NOT NULL DEFAULT '{}'
     );
     CREATE TABLE "Image" (

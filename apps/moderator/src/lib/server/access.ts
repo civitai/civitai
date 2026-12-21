@@ -46,8 +46,9 @@ export const isAppRole = (value: string): boolean => value.startsWith(`${APP}:`)
 // Reachable by every authenticated moderator. The gate bounces a denied user here, so making it grantable
 // would let an admin build an infinite redirect.
 const UNRESTRICTED_PATHS = new Set(['/']);
-// Reachable only by SUPER_ROLE, so the page that repairs a bad grant can't be granted away.
-const SUPER_ONLY_PATHS = new Set(['/admin']);
+// Reachable only by SUPER_ROLE and never grantable: the page that repairs a bad grant, and the one that
+// confirms stored training data deleted.
+const SUPER_ONLY_PATHS = new Set(['/admin', '/audit/training-data-purge']);
 
 export type NavLink = {
   label: string;
@@ -244,6 +245,7 @@ export const NAVIGATION: NavLink[] = [
         label: 'Training Data Review',
         countKey: 'trainingDataReview',
       },
+      { path: '/audit/training-data-purge', label: 'Training Data Purge' },
       { path: '/audit/app-upload-batches', label: 'App Upload Batches' },
       { path: '/audit/relabel', label: 'Removal Label Relabel' },
       { path: '/audit/text-relabel', label: 'Automated Text Relabel' },

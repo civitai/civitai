@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as Hooks from '~/server/events/points/hooks';
-import { NsfwLevel } from '~/server/common/enums';
+import { NsfwLevel, SearchIndexUpdateQueueAction } from '~/server/common/enums';
 
 /**
  * `updateModelNsfwLevels` against real rows: a mature model reaches civitai.com only through a .com
@@ -26,6 +26,7 @@ vi.mock('~/server/search-index', () => ({
 }));
 
 const { updateModelNsfwLevels } = await import('~/server/services/nsfwLevels.service');
+const { modelsSearchIndex } = await import('~/server/search-index/models.search-index');
 
 const PG = 1;
 const SFW_LEVELS = 1 | 2;
@@ -94,6 +95,28 @@ describe('a mature model on civitai.com through its .com cover', () => {
 
   it('stays off .com when its cover is a ToS violation', async () => {
     expect(await comLevelsWithCover({ tosViolation: true })).toBe(0);
+  });
+
+  // Search filters .com hits by the indexed level, so the reindex is what drops a removed face.
+  it('leaves .com and is reindexed once its .com cover is removed', async () => {
+    expect(await comLevelsWithCover({})).toBe(PG);
+    await db.exec(`UPDATE "Model" SET "sfwCoverImageId" = NULL WHERE id = ${MODEL_ID}`);
+    const queueUpdate = vi.spyOn(modelsSearchIndex, 'queueUpdate').mockResolvedValue(undefined);
+
+    try {
+      await updateModelNsfwLevels([MODEL_ID]);
+      expect(queueUpdate).toHaveBeenCalledWith([
+        { id: MODEL_ID, action: SearchIndexUpdateQueueAction.Update },
+      ]);
+    } finally {
+      queueUpdate.mockRestore();
+    }
+
+    const { rows } = await db.query<{ nsfwLevel: number }>(
+      `SELECT "nsfwLevel" FROM "Model" WHERE id = $1`,
+      [MODEL_ID]
+    );
+    expect(rows[0].nsfwLevel & SFW_LEVELS).toBe(0);
   });
 });
 

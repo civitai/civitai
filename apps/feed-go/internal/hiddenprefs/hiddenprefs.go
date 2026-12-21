@@ -110,6 +110,8 @@ type Deps struct {
 	WriteTimeout time.Duration
 	// Expiry is the hash's EXPIRE NX in seconds (nil: NodeExpiry). Tests pin it.
 	Expiry func() time.Duration
+	// Now is the lease clock (nil: time.Now). Tests pin it.
+	Now func() time.Time
 	// Observe counts one field's fill outcome (FillOutcomes); ObserveFillLatency times one request's
 	// database reads by outcome (FillFilled or FillFailed). Either may be nil.
 	Observe            func(field, outcome string)
@@ -136,40 +138,9 @@ func HashKey(userID int) string {
 // `{ ...e, hidden: true }` keeps e's members in order and assigns `hidden` in place when e holds it,
 // else appends it, as JS spread and assignment do.
 func Serve(ctx context.Context, d *Deps, userID int, compact bool) (any, error) {
-	hash, err := d.Cache.HGetAll(ctx, d.Prefix+HashKey(userID)).Result()
+	lists, missing, err := d.readFields(ctx, userID, Fields)
 	if err != nil {
-		return nil, fallback.Wrap(ReasonHashFailed, err)
-	}
-	lists := make(map[string][]any, len(Fields))
-	var missing []string
-	for _, f := range Fields {
-		raw, ok := hash[f]
-		var v any
-		miss := ""
-		if !ok || raw == "" {
-			miss = f
-		} else {
-			var err error
-			// Node's packed hGetAll skips a field that does not unpack, and its `??` takes null as a
-			// miss: either way it reads the database.
-			if v, err = jspack.DecodeBigInt([]byte(raw)); err != nil {
-				miss = f + " does not unpack"
-			} else if v == nil {
-				miss = f + " is null"
-			}
-		}
-		if miss != "" {
-			if !d.canFill(f) {
-				return nil, fallback.Newf(ReasonFieldMiss, "%s", miss)
-			}
-			missing = append(missing, f)
-			continue
-		}
-		arr, isArr := v.([]any)
-		if !isArr {
-			return nil, fallback.Newf(ReasonShape, "%s is a %T", f, v)
-		}
-		lists[f] = arr
+		return nil, err
 	}
 	modRaw, err := d.Cache.Get(ctx, d.Prefix+KeyModeratedTags).Bytes()
 	if errors.Is(err, redis.Nil) {
@@ -232,6 +203,48 @@ func Serve(ctx context.Context, d *Deps, userID int, compact bool) (any, error) 
 		return nil, fallback.Newf(ReasonValue, "%s", err.Error())
 	}
 	return w.(superjson.Object), nil
+}
+
+// readFields reads userID's hash (one HGETALL) and each of fields from it: lists holds every field
+// that unpacks to an array, missing every field this service fills instead (canFill). A field that is
+// absent, empty, null or does not unpack (Node's packed hGet / hGetAll skips it, and its `??` / `!= null`
+// takes null as a miss: either way it reads the database) is missing, or ReasonFieldMiss when canFill
+// refuses it; a field that unpacks to anything but an array is ReasonShape.
+func (d *Deps) readFields(ctx context.Context, userID int, fields []string) (map[string][]any, []string, error) {
+	hash, err := d.Cache.HGetAll(ctx, d.Prefix+HashKey(userID)).Result()
+	if err != nil {
+		return nil, nil, fallback.Wrap(ReasonHashFailed, err)
+	}
+	lists := make(map[string][]any, len(fields))
+	var missing []string
+	for _, f := range fields {
+		raw, ok := hash[f]
+		var v any
+		miss := ""
+		if !ok || raw == "" {
+			miss = f
+		} else {
+			var err error
+			if v, err = jspack.DecodeBigInt([]byte(raw)); err != nil {
+				miss = f + " does not unpack"
+			} else if v == nil {
+				miss = f + " is null"
+			}
+		}
+		if miss != "" {
+			if !d.canFill(f) {
+				return nil, nil, fallback.Newf(ReasonFieldMiss, "%s", miss)
+			}
+			missing = append(missing, f)
+			continue
+		}
+		arr, isArr := v.([]any)
+		if !isArr {
+			return nil, nil, fallback.Newf(ReasonShape, "%s is a %T", f, v)
+		}
+		lists[f] = arr
+	}
+	return lists, missing, nil
 }
 
 // idEntries is `ids.map(id => ({ id, hidden: true }))`, whatever each element is.

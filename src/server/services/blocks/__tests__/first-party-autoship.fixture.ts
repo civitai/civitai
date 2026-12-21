@@ -47,6 +47,7 @@ export function autoshipTwin(): AutoshipInputs {
       },
     },
     actors: [ACTOR],
+    actAsStillAllowed: true,
     reviewTreeMatchesBundle: true,
     pendingListingRevision: false,
     signals: {

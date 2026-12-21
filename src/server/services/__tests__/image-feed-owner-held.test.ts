@@ -77,8 +77,8 @@ beforeEach(() => {
 
 describe("getAllImages: the owner's pending feed", () => {
   it.each([
-    ['a csam hold', 'csam', 'review'],
     ['a minor hold', 'minor', 'review'],
+    ['another review', 'poi', 'review'],
     ['their appeal', 'appeal', 'appeal'],
   ])('tells the owner only that %s is held, and no rule', async (_, needsReview, expected) => {
     expect(await pendingFeed(needsReview, false)).toEqual([

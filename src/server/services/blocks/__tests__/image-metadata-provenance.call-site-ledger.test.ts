@@ -85,10 +85,6 @@ const WRITE_SITE_LEDGER: Record<string, { decision: Decision; sites: number }> =
     decision: 'no-metadata',
     sites: 1,
   },
-  'src/server/api-routes/admin/temp/migrate-article-images.ts#processBatch': {
-    decision: 'no-metadata',
-    sites: 1,
-  },
   'src/server/services/blocks/app-listing-assets.service.ts#createStoredImage': {
     decision: 'server-literal',
     sites: 1,
@@ -961,6 +957,7 @@ describe('Image metadata provenance — write-site ledger', () => {
       'profilePicture',
       'sfwBackgroundImage',
       'sfwCoverImage',
+      'songImage',
       'sourceImage',
       'sparkImage',
       'thumbnailImage',

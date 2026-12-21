@@ -19,15 +19,15 @@ import { isRestrictedImage } from '~/shared/utils/restricted-image';
 import { ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
 import { IMAGE_REVIEW_PRECEDENCE, CSAM_REVIEW_FLAG } from '@civitai/shared/image-review-types';
-import { LIFT_WHILE_OWNER_DELETED } from '@civitai/shared/account-deletion-grace';
 import {
-  liftedRuleKeysSql,
-  reviewKeptWhenLiftedSql as reviewKeptWhenLiftedSharedSql,
-  RULE_BLOCK_APPEAL_REVIEW,
-  RULE_BLOCK_STATE,
-  ruleBlockAppliedSql,
-} from '@civitai/shared/rule-hold-review';
+  imageLiftSql,
+  LIFT_APPLIED_RULE_BLOCK_SQL,
+  LIFT_KEPT_BLOCKED_SQL,
+  MINUS_GRACE_KEYS_SQL,
+} from '@civitai/shared/owner-deleted-lift';
+import { liftedRuleKeysSql, RULE_BLOCK_STATE } from '@civitai/shared/rule-hold-review';
 import { isMinorContentRestricted } from '@civitai/shared/minor-content-gate';
+import { judgeRatingFloorSql } from '~/server/common/judge-rating';
 import { blockedForNamesCsam, csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
 import {
   minorContentNotRestrictedWhere,
@@ -40,14 +40,7 @@ import {
   hasBlockMarker,
 } from '~/server/common/image-block-marker';
 import { ownerCsamMarkedSql } from '@civitai/shared/retracted-media-tier';
-import {
-  PRIOR_BLOCKED_FOR_KEY,
-  PRIOR_INGESTION_KEY,
-  PRIOR_NEEDS_REVIEW_KEY,
-  PRIOR_NSFW_LEVEL_KEY,
-  PRIOR_NSFW_LOCKED_KEY,
-  minusPriorKeysSql,
-} from '~/server/utils/image-removal-mode';
+import { PRIOR_INGESTION_KEY, minusPriorKeysSql } from '~/server/utils/image-removal-mode';
 
 export { CSAM_REVIEW_FLAG, KNIGHTS_VOTE_NSFW_LEVEL_REASON, isHeldForReview, hasBlockMarker };
 const PERMANENT_SCAN_FAILURE = ImageScanFailureClass.Permanent;
@@ -91,6 +84,14 @@ export const hasPermanentScanFailure = (scanJobs: unknown) => {
     )
   );
 };
+
+/** What an owner is told about a failed scan: the raw `scanJobs` stays on the server. */
+export type ScanFailureKind = 'permanent' | 'retrying';
+/** Why an owner's scan failed, in the few causes they are told about. */
+export type ScanFailureReason = 'unreadable' | 'temporary' | 'no-result' | 'stalled' | 'unknown';
+
+export const scanFailureKind = (scanJobs: unknown): ScanFailureKind =>
+  hasPermanentScanFailure(scanJobs) ? 'permanent' : 'retrying';
 
 /** SQL twin of `hasBlockMarker`: the two encodings of one rule move together. */
 export const hasBlockMarkerSql = (alias = 'i') => {
@@ -272,8 +273,19 @@ export const imageReviewedSql = (alias = 'i') => {
 };
 
 /**
+ * Over `Image` aliased `i`: uploaded by `ownerId` and under any review state but `CSAM_REVIEW_FLAG`,
+ * which no owner is shown. The flag is a literal, not a parameter, so the statements feed-go mirrors
+ * keep their parameter numbering.
+ */
+export const ownerSeesOwnHoldSql = (ownerId: number) =>
+  Prisma.sql`(i."userId" = ${ownerId} AND i."needsReview" IS DISTINCT FROM ${Prisma.raw(
+    `'${CSAM_REVIEW_FLAG}'`
+  )})`;
+
+/**
  * Not under an owner-hidden review hold, or uploaded by `ownerId` (the session user: never an id
- * from input), or held for any review but `CSAM_REVIEW_FLAG` when `moderatorHoldsVisible`.
+ * from input) and not held under `CSAM_REVIEW_FLAG`, or held for any review but `CSAM_REVIEW_FLAG`
+ * when `moderatorHoldsVisible`.
  * `needsReview` is nullable: `notIn` alone would drop every unflagged image.
  */
 export const notHeldForReviewWhere = (
@@ -284,7 +296,7 @@ export const notHeldForReviewWhere = (
     { needsReview: null },
     { needsReview: { notIn: OWNER_HIDDEN_REVIEWS } },
     ...(moderatorHoldsVisible ? [{ needsReview: { not: CSAM_REVIEW_FLAG } }] : []),
-    ...(isUploaderId(ownerId) ? [{ userId: ownerId }] : []),
+    ...(isUploaderId(ownerId) ? [{ userId: ownerId, needsReview: { not: CSAM_REVIEW_FLAG } }] : []),
   ],
 });
 
@@ -297,7 +309,7 @@ export const notHeldForReviewSql = (
     OWNER_HIDDEN_REVIEWS
   )})${
     moderatorHoldsVisible ? Prisma.sql` OR i."needsReview" <> ${CSAM_REVIEW_FLAG}` : Prisma.empty
-  }${isUploaderId(ownerId) ? Prisma.sql` OR i."userId" = ${ownerId}` : Prisma.empty})`;
+  }${isUploaderId(ownerId) ? Prisma.sql` OR ${ownerSeesOwnHoldSql(ownerId)}` : Prisma.empty})`;
 
 /** `servableLevelWhere` as SQL over `Image` aliased `i`. */
 export const servableLevelSql = (levels: number) =>
@@ -485,7 +497,7 @@ export const isImageNotRestricted = (
 export type ServableOptions = {
   /**
    * The viewer acts as a moderator (`actsAsModerator`): keeps a row under any review hold but
-   * `CSAM_REVIEW_FLAG`, which only its uploader is shown.
+   * `CSAM_REVIEW_FLAG`.
    */
   moderatorHoldsVisible?: boolean;
   /**
@@ -495,8 +507,8 @@ export type ServableOptions = {
   everyReviewHolds?: boolean;
   /**
    * The request carries the owner's view (`isSessionOrFullUserKey`): the uploader keeps their own
-   * held row, as `notHeldForReviewSql(ownerSeesHeld ? userId : undefined)` does. Off, a scoped key
-   * or app token gets no owner exception for a hold.
+   * held row, except under `CSAM_REVIEW_FLAG`, the rule `notHeldForReviewSql` applies when given the
+   * owner's id. Off, a scoped key or app token gets no owner exception for a hold.
    */
   ownerSeesHeld?: boolean;
 };
@@ -516,7 +528,8 @@ export const servableView = ({
 /**
  * Whether `viewerId` may see `image` past its review hold: no hold (owner-hidden, or any with
  * `everyReviewHolds`), their own upload with `ownerSeesHeld` (as `notHeldForReviewWhere` decides), or
- * any hold but `CSAM_REVIEW_FLAG` with `moderatorHoldsVisible`.
+ * any hold but `CSAM_REVIEW_FLAG` with `moderatorHoldsVisible`. `CSAM_REVIEW_FLAG` passes only as
+ * no hold at all, never through an owner or moderator exception.
  */
 export const isClearOfReviewHold = (
   image: Pick<RestrictableImage, 'userId' | 'needsReview'>,
@@ -528,8 +541,9 @@ export const isClearOfReviewHold = (
   }: ServableOptions = {}
 ) =>
   !(everyReviewHolds ? image.needsReview != null : isHeldForReview(image.needsReview)) ||
-  (ownerSeesHeld && isUploaderId(viewerId) && image.userId === viewerId) ||
-  (moderatorHoldsVisible && image.needsReview !== CSAM_REVIEW_FLAG);
+  (image.needsReview !== CSAM_REVIEW_FLAG &&
+    ((ownerSeesHeld && isUploaderId(viewerId) && image.userId === viewerId) ||
+      moderatorHoldsVisible));
 
 /**
  * Whether `viewerId` may see `image`: not restricted, not rated Blocked unless they uploaded it, and
@@ -615,7 +629,7 @@ export function withServableImage<
 
 /**
  * A cover in a moderator-only editor read: kept under any review hold but `CSAM_REVIEW_FLAG`, which
- * only its uploader keeps (with the owner view). A dropped cover is `undefined`, not null, so saving
+ * no reader keeps, its uploader included. A dropped cover is `undefined`, not null, so saving
  * the editor leaves it set instead of clearing it.
  */
 export const moderatorEditorCover = <T extends Pick<RestrictableImage, 'userId' | 'needsReview'>>(
@@ -672,6 +686,31 @@ export const pendingOthersImageConditions = (
 export const pendingLevelImageSql = (userId: number, browsingLevel: number) =>
   Prisma.sql`((i."nsfwLevel" & ${browsingLevel}) != 0 OR (i."nsfwLevel" = 0 AND i."userId" = ${userId}))`;
 
+/** Images with a prompt or other generation data shown, over `Image` aliased `i`. */
+export const imageHasMetaSql = () =>
+  Prisma.sql`NOT (i.meta IS NULL OR jsonb_typeof(i.meta) = 'null' OR i."hideMeta" = TRUE)`;
+
+const OWNER_TAB_SCAN_STATES = [
+  ImageIngestionStatus.Pending,
+  ImageIngestionStatus.Rescan,
+  ImageIngestionStatus.Error,
+];
+
+/**
+ * `getAllImages`' review, level and `acceptableMinor` checks outside a collection, with the owner's
+ * own media tab (`ownerSeesHeld`) let through for `ownerId`'s images: under any review hold but
+ * `CSAM_REVIEW_FLAG`, `acceptableMinor`, unrated, or whose scan is Pending, Rescan or Error. NotFound and Blocked stay
+ * out, as does a level outside `browsingLevel`. Another user's image passes only today's checks.
+ */
+export const ownerTabImageSql = (ownerId: number, browsingLevel: number) =>
+  Prisma.sql`((i."needsReview" IS NULL AND i."acceptableMinor" = FALSE
+      AND (i."nsfwLevel" & ${browsingLevel}) != 0 AND i."nsfwLevel" != 0 AND ${imageReviewedSql()})
+    OR (${ownerSeesOwnHoldSql(ownerId)}
+      AND ((i."nsfwLevel" & ${browsingLevel}) != 0 OR i."nsfwLevel" = 0)
+      AND (${imageReviewedSql()} OR i."ingestion" IN (${Prisma.join(
+    OWNER_TAB_SCAN_STATES.map((s) => Prisma.sql`${s}::"ImageIngestionStatus"`)
+  )}))))`;
+
 /**
  * TS twin of `imageReviewedSql`, for rows already fetched. Kept next to it
  * deliberately: the rule is one decision with two encodings, and they have to
@@ -714,19 +753,6 @@ END)`;
  */
 export const graceBlockedSql = Prisma.sql`("ingestion" = 'Blocked'::"ImageIngestionStatus"
   AND ("metadata" -> ${PRIOR_INGESTION_KEY}::text) IS NOT NULL)`;
-
-/** The metadata keys a lift strips: the rule's, unless its Hold is kept. */
-const liftedRuleKeysOnLiftSql = Prisma.raw(liftedRuleKeysSql('"Image"'));
-const appealLiftedRuleKeysSql = Prisma.raw(liftedRuleKeysSql('"Image"', { settlesAppeal: true }));
-
-/**
- * `needsReview` for a row a moderator lifts (an unblock or an approved appeal), before the
- * owner-deleted case. Shared with `reviewKeptWhenLifted` in apps/moderator image-moderation.service.ts.
- */
-export const reviewKeptWhenLiftedSql = Prisma.raw(reviewKeptWhenLiftedSharedSql('"Image"'));
-const appealReviewKeptSql = Prisma.raw(
-  reviewKeptWhenLiftedSharedSql('"Image"', { settlesAppeal: true })
-);
 
 /** The row holds a CSAM block, anywhere in its comma list of block reasons. */
 export const csamBlockedSql = (alias?: 'i' | 'o') =>
@@ -803,132 +829,95 @@ export const withoutGraceMarkersSql = (metadata: Prisma.Sql = Prisma.sql`"metada
     THEN (${metadata})${minusPriorKeysSql}
     ELSE ${metadata} END)`;
 
-/** The image's owner has deleted their account (in its grace period, or not yet purged). */
-export const ownerDeletedSql = Prisma.sql`EXISTS (SELECT 1 FROM "User" u WHERE u.id = "Image"."userId" AND u."deletedAt" IS NOT NULL)`;
+const unblockLift = imageLiftSql();
+const appealLift = imageLiftSql({ settlesAppeal: true });
 
-// A lift (approved appeal, unblock) while the owner is deleted keeps the row blocked and records the
-// lifted state for an account restore: LIFT_WHILE_OWNER_DELETED. Twin: OWNER_DELETED and the LIFTED_*
-// fragments in apps/moderator/src/lib/server/image-moderation.service.ts.
-const { keeps: KEPT, records: RECORDED } = LIFT_WHILE_OWNER_DELETED;
-
-/** The lift applies the row's rule Block instead (`ruleBlockAppliedSql`). Twin: RULE_BLOCK_APPLIED in
- *  apps/moderator/src/lib/server/image-moderation.service.ts. */
-export const ruleBlockAppliedOnLiftSql = Prisma.raw(ruleBlockAppliedSql('"Image"'));
-/** The same for an approved appeal, which keeps a live row's review that ranks above the Hold. */
-const ruleBlockAppliedOnAppealSql = Prisma.raw(
-  ruleBlockAppliedSql('"Image"', { settlesAppeal: true })
-);
-/** A lift column: `blocked` where the lift applies the rule Block (`applied`), else `lifted`. */
-const unlessRuleBlock = (
-  blocked: Prisma.Sql,
-  lifted: Prisma.Sql,
-  applied: Prisma.Sql = ruleBlockAppliedOnLiftSql
-) => Prisma.sql`(CASE WHEN ${applied} THEN ${blocked} ELSE ${lifted} END)`;
-/** `needsReview` under a rule Block an approved appeal applies: the appeal goes back to Pending. */
-const RULE_BLOCK_NEEDS_REVIEW = Prisma.sql`${RULE_BLOCK_APPEAL_REVIEW}::text`;
-
-/** `needsReview` for a lifted row: under an applied rule Block, only an appeal still pending; else
- *  the review a lift keeps. */
-export const liftedNeedsReviewSql = unlessRuleBlock(
-  // As the scan's block writes it: an unblock leaves a pending appeal pending (handleUnblockImages).
-  reviewKeyAfterSql('block', RULE_BLOCK_STATE.needsReview),
-  Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN NULL ELSE ${reviewKeptWhenLiftedSql} END)`
-);
-/** `liftedNeedsReviewSql` for an approved appeal, which keeps a Hold under its own review too. Under
- *  an applied rule Block the appeal reopens, so its review stays. */
-export const appealLiftedNeedsReviewSql = unlessRuleBlock(
-  RULE_BLOCK_NEEDS_REVIEW,
-  Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN NULL ELSE ${appealReviewKeptSql} END)`,
-  ruleBlockAppliedOnAppealSql
-);
-/** `blockedFor` for a lifted row. */
-const liftedBlockedFor = (applied?: Prisma.Sql) =>
-  unlessRuleBlock(
-    Prisma.sql`${RULE_BLOCK_STATE.blockedFor}::text`,
-    Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN ${KEPT.blockedFor}::text END)`,
-    applied
-  );
-/** `ingestion` for a lifted row. */
-const liftedIngestion = (applied?: Prisma.Sql) =>
-  Prisma.sql`${unlessRuleBlock(
-    Prisma.sql`${RULE_BLOCK_STATE.ingestion}`,
-    Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN ${KEPT.ingestion} ELSE ${RECORDED.ingestion} END)`,
-    applied
-  )}::"ImageIngestionStatus"`;
-/** `nsfwLevel` for a lifted row: Blocked while it stays blocked, as the grace block sets it; a
- *  restored row comes off Blocked here, in the lift itself, for the recompute after it to rate. */
-const liftedNsfwLevel = (applied?: Prisma.Sql) =>
-  unlessRuleBlock(
-    Prisma.sql`${RULE_BLOCK_STATE.nsfwLevel}::int`,
-    Prisma.sql`(CASE WHEN ${ownerDeletedSql} THEN ${KEPT.nsfwLevel}::int WHEN "nsfwLevel" = ${NsfwLevel.Blocked} THEN 0 ELSE "nsfwLevel" END)`,
-    applied
-  );
-/** `nsfwLevelLocked` for a lifted row: a block can leave the lock on, which the recompute skips. */
-const liftedNsfwLevelLocked = (applied?: Prisma.Sql) =>
-  unlessRuleBlock(
-    Prisma.sql`"nsfwLevelLocked"`,
-    Prisma.sql`(CASE WHEN NOT ${ownerDeletedSql} AND "nsfwLevel" = ${NsfwLevel.Blocked} THEN FALSE ELSE "nsfwLevelLocked" END)`,
-    applied
-  );
-export const liftedBlockedForSql = liftedBlockedFor();
-export const liftedIngestionSql = liftedIngestion();
-export const liftedNsfwLevelSql = liftedNsfwLevel();
-export const liftedNsfwLevelLockedSql = liftedNsfwLevelLocked();
-/** The lift columns of an approved appeal (`ruleBlockAppliedOnAppealSql`). */
-export const appealLiftedBlockedForSql = liftedBlockedFor(ruleBlockAppliedOnAppealSql);
-export const appealLiftedIngestionSql = liftedIngestion(ruleBlockAppliedOnAppealSql);
-export const appealLiftedNsfwLevelSql = liftedNsfwLevel(ruleBlockAppliedOnAppealSql);
-export const appealLiftedNsfwLevelLockedSql = liftedNsfwLevelLocked(ruleBlockAppliedOnAppealSql);
-/** For RETURNING: the lifted row stayed blocked, because its owner is deleted or the lift applied its
- *  rule Block. */
-export const liftKeptBlockedSql = Prisma.sql`(ingestion = ${KEPT.ingestion}::"ImageIngestionStatus")`;
-/** For RETURNING: the lift applied the row's rule Block. A lift that keeps a row blocked for its
- *  deleted owner records the grace markers; the rule Block strips them. */
-export const liftAppliedRuleBlockSql = Prisma.sql`(${liftKeptBlockedSql}
-  AND ("metadata" -> ${PRIOR_INGESTION_KEY}::text) IS NULL)`;
-
-/** A recorded rating other than Blocked outlives a lift, so a restore still puts back a moderator's lock. */
-const ratingKeptWhenLiftedSql = Prisma.sql`(CASE
-  WHEN jsonb_typeof("metadata"->${PRIOR_NSFW_LEVEL_KEY}::text) = 'number'
-    AND "metadata"->>${PRIOR_NSFW_LEVEL_KEY}::text <> ${String(KEPT.nsfwLevel)}
-  THEN jsonb_build_object(${PRIOR_NSFW_LEVEL_KEY}::text, "metadata"->${PRIOR_NSFW_LEVEL_KEY}::text,
-    ${PRIOR_NSFW_LOCKED_KEY}::text, "metadata"->${PRIOR_NSFW_LOCKED_KEY}::text)
-  ELSE '{}'::jsonb END)`;
-
-/** `metadata` for a lifted row: the breadcrumbs off (the rule keys kept under an applied rule Block),
- *  or while the owner is deleted, recording the lift. */
-export function liftedUnderGraceSql(
-  stripped: Prisma.Sql,
-  keptReview = reviewKeptWhenLiftedSql,
-  applied = ruleBlockAppliedOnLiftSql
-) {
-  return Prisma.sql`(CASE WHEN ${applied} THEN ${withoutGraceMarkersSql()}
-  WHEN ${ownerDeletedSql}
-  THEN (CASE WHEN jsonb_typeof(${stripped}) = 'object' THEN ${stripped} ELSE '{}'::jsonb END) || jsonb_build_object(
-    ${PRIOR_INGESTION_KEY}::text, ${RECORDED.ingestion}::text, ${PRIOR_BLOCKED_FOR_KEY}::text, ${
-    RECORDED.blockedFor
-  }::text,
-    ${PRIOR_NEEDS_REVIEW_KEY}::text, ${keptReview}) || ${ratingKeptWhenLiftedSql}
-  ELSE ${stripped} END)`;
-}
+/** `needsReview` for an unblocked row: under an applied rule Block, only an appeal still pending
+ *  (handleUnblockImages leaves one pending); else the review a lift keeps. */
+export const liftedNeedsReviewSql = Prisma.sql`(CASE WHEN ${Prisma.raw(
+  unblockLift.ruleBlockApplied
+)} THEN ${reviewKeyAfterSql('block', RULE_BLOCK_STATE.needsReview)} ELSE ${Prisma.raw(
+  unblockLift.liftedReview
+)} END)`;
+export const liftedBlockedForSql = Prisma.raw(unblockLift.blockedFor);
+export const liftedIngestionSql = Prisma.raw(unblockLift.ingestion);
+export const liftedNsfwLevelSql = Prisma.raw(unblockLift.nsfwLevel);
+export const liftedNsfwLevelLockedSql = Prisma.raw(unblockLift.nsfwLevelLocked);
+/** The same columns for an approved appeal. */
+export const appealLiftedNeedsReviewSql = Prisma.raw(appealLift.appealNeedsReview);
+export const appealLiftedBlockedForSql = Prisma.raw(appealLift.blockedFor);
+export const appealLiftedIngestionSql = Prisma.raw(appealLift.ingestion);
+export const appealLiftedNsfwLevelSql = Prisma.raw(appealLift.nsfwLevel);
+export const appealLiftedNsfwLevelLockedSql = Prisma.raw(appealLift.nsfwLevelLocked);
+export const liftKeptBlockedSql = Prisma.raw(LIFT_KEPT_BLOCKED_SQL);
+export const liftAppliedRuleBlockSql = Prisma.raw(LIFT_APPLIED_RULE_BLOCK_SQL);
 
 /** `metadata` for an approved appeal: the grace markers and the rule keys off, unless its Hold is kept. */
-export const liftedMetadataSql = liftedUnderGraceSql(
-  Prisma.sql`(CASE WHEN jsonb_typeof("metadata") = 'object'
-    THEN "metadata" - ${appealLiftedRuleKeysSql}${minusPriorKeysSql}
-    ELSE "metadata" END)`,
-  appealReviewKeptSql,
-  ruleBlockAppliedOnAppealSql
+export const liftedMetadataSql = Prisma.raw(
+  appealLift.metadata(
+    `(CASE WHEN jsonb_typeof("metadata") = 'object'
+    THEN "metadata" - ${liftedRuleKeysSql('"Image"', {
+      settlesAppeal: true,
+    })} - ${MINUS_GRACE_KEYS_SQL}
+    ELSE "metadata" END)`
+  )
 );
 
 /** `metadata` for an unblock: the grace markers and rule keys off, unless its Hold is kept. */
-export const unblockedMetadataSql = liftedUnderGraceSql(
-  Prisma.sql`"metadata" - ${liftedRuleKeysOnLiftSql}${minusPriorKeysSql}`
+export const unblockedMetadataSql = Prisma.raw(
+  unblockLift.metadata(`"metadata" - ${liftedRuleKeysSql('"Image"')} - ${MINUS_GRACE_KEYS_SQL}`)
 );
 
-/** The `ingestion` a scan error writes. Reads the row before the error's retry count is added. */
-export const ingestionAfterScanErrorSql = () => Prisma.sql`(CASE
+/**
+ * `scanJobs` key a rescan sets when it moves a `Scanned` row to `Rescan`, so an attempt that ends
+ * without a verdict can put the row back. Every write that ends the attempt drops it.
+ */
+export const RESCAN_OF_SCANNED_KEY = 'rescanOfScanned';
+
+/**
+ * Over bare `Image` columns: rated by an earlier scan (`scannedAt`, a level above 0) and still fine
+ * to show at that level as `Scanned`: unblocked, and not below a judge's rating, which a rescan
+ * holds back until its checks have run at that level.
+ */
+export const earlierScanStandsSql = () => Prisma.sql`(
+  "scannedAt" IS NOT NULL
+  AND "blockedFor" IS NULL
+  AND "nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})
+  AND "nsfwLevel" >= ${judgeRatingFloorSql()}
+)`;
+
+/**
+ * A `Rescan` row, over bare `Image` columns, that was `Scanned` before the rescan and whose earlier
+ * scan stands (`earlierScanStandsSql`). A row marked `Scanned` without a rating is not put back:
+ * its rescan keeps retrying.
+ */
+export const rescanOfScannedSql = () => Prisma.sql`(
+  "ingestion" = 'Rescan'::"ImageIngestionStatus"
+  AND COALESCE(("scanJobs"->>${RESCAN_OF_SCANNED_KEY}::text)::boolean, FALSE)
+  AND ${earlierScanStandsSql()}
+)`;
+
+/**
+ * Keys a write putting a rescan back to `Scanned` drops: the mark, and the failed attempt's
+ * `workflowId`, so `hasScanWorkflowSql` reads the row as never scanned again, as it was before.
+ */
+export const RESTORED_SCAN_DROPPED_KEYS = [RESCAN_OF_SCANNED_KEY, 'workflowId'];
+
+/**
+ * The `ingestion` a scan error writes. Reads the row before the error's retry count is added. A
+ * rescan of a Scanned row goes back to Scanned once the failure is permanent or its retries are
+ * spent, and stays in Rescan for the cron to re-send otherwise.
+ */
+export const ingestionAfterScanErrorSql = ({
+  permanent,
+}: {
+  permanent: boolean;
+}) => Prisma.sql`(CASE
   WHEN "ingestion" = 'NotFound'::"ImageIngestionStatus" OR "ingestion" = 'Blocked'::"ImageIngestionStatus" THEN "ingestion"
+  WHEN ${rescanOfScannedSql()} AND (${permanent}::boolean
+    OR COALESCE(("scanJobs"->>'retryCount')::int, 0) + 1 >= ${IMAGE_RESCAN_RETRY_LIMIT})
+    THEN 'Scanned'::"ImageIngestionStatus"
+  WHEN ${rescanOfScannedSql()} THEN "ingestion"
   WHEN "ingestion" = 'Rescan'::"ImageIngestionStatus"
     AND "blockedFor" IS NOT NULL AND "blockedFor" NOT IN (${Prisma.join(OWNER_MEDIA_EXEMPT_BLOCKS)})
     AND COALESCE(("scanJobs"->>'retryCount')::int, 0) + 1 < ${IMAGE_RESCAN_RETRY_LIMIT}

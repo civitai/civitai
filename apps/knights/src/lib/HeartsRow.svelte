@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import { heartBackLine } from './chrome';
+  import { dropped } from './dropped.svelte';
 
   let {
     hearts,
@@ -10,23 +10,8 @@
     $props();
   let back = $derived(heartBackLine(heartBack));
 
-  // A smite drains the heart it takes and flashes the row. Ambient, and only for a change seen while the page is open.
-  let drained = $state<number | null>(null);
-  let seen = untrack(() => hearts);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  $effect(() => {
-    const now = hearts;
-    untrack(() => {
-      if (now < seen) {
-        drained = now;
-        clearTimeout(timer);
-        timer = setTimeout(() => (drained = null), 700);
-      }
-      seen = now;
-    });
-  });
-  $effect(() => () => clearTimeout(timer));
+  const drop = dropped(() => hearts, 700);
+  let drained = $derived(drop.to);
 </script>
 
 <span

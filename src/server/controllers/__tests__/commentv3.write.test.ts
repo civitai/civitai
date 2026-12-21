@@ -747,6 +747,17 @@ describe('commentv3 hide and pin', () => {
     expect(m.setCommentFlags).toHaveBeenCalledWith(expect.anything(), [101], { hidden: false });
   });
 
+  it('hide sets the state the caller asked for, so a stale page cannot undo a hide since', async () => {
+    // Shown when the page loaded, hidden by the time the owner clicks "Hide".
+    m.getStored.mockImplementation(async (_db: unknown, id: number, lock?: string) =>
+      lock === 'FOR UPDATE' ? { ...m.stored.get(id)!, hidden: true } : m.stored.get(id)
+    );
+    await expect(
+      toggleHideCommentV3Handler({ ctx: ctx(ARTICLE_OWNER), input: { id: 101, hidden: true } })
+    ).resolves.toEqual({ id: 101, hidden: true });
+    expect(m.setCommentFlags).toHaveBeenCalledWith(expect.anything(), [101], { hidden: true });
+  });
+
   it('hide answers not found when the comment is deleted before its lock', async () => {
     m.getStored.mockImplementation(async (_db: unknown, id: number, lock?: string) =>
       lock === 'FOR UPDATE' ? { ...m.stored.get(id)!, deletedAt: new Date() } : m.stored.get(id)
@@ -896,6 +907,56 @@ describe('commentv3 delete on an article', () => {
       'hidden'
     );
     expect(m.deleteComments3).not.toHaveBeenCalled();
+  });
+});
+
+describe('commentv3 delete on a post, or a post text, that became Private or ToS-removed', () => {
+  // The section is refused (the post's comment rule); the post row is read on the primary.
+  beforeEach(() => {
+    m.visible.mockRejectedValue(new Error('hidden'));
+    m.stored.set(110, row(110, { entityType: 'post', entityId: 31 }));
+    m.stored.set(111, row(111, { entityType: 'postText', entityId: 900 }));
+    dbMock.dbWrite.postText.findUnique.mockResolvedValue({ postId: 31 } as never);
+  });
+  afterEach(() => {
+    m.visible.mockImplementation(async () => undefined);
+    dbMock.dbWrite.post.findUnique.mockReset();
+    dbMock.dbWrite.postText.findUnique.mockReset();
+  });
+
+  it.each([
+    ['post, Private', 110, { availability: 'Private', tosViolation: false }],
+    ['post, ToS-removed', 110, { availability: 'Public', tosViolation: true }],
+    ['post text, Private', 111, { availability: 'Private', tosViolation: false }],
+    ['post text, ToS-removed', 111, { availability: 'Public', tosViolation: true }],
+  ])("lets the comment's author delete it (%s)", async (_, id, post) => {
+    dbMock.dbWrite.post.findUnique.mockResolvedValue(post as never);
+    await expect(deleteCommentV3Handler({ ctx: ctx(AUTHOR), input: { id } })).resolves.toEqual({
+      id,
+    });
+    expect(m.deleteOwn).toHaveBeenCalled();
+    expect(dbMock.dbWrite.post.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 31 } })
+    );
+  });
+
+  it('refuses anyone else, and the author on a public post the section refuses', async () => {
+    dbMock.dbWrite.post.findUnique.mockResolvedValue({
+      availability: 'Private',
+      tosViolation: true,
+    } as never);
+    await expect(
+      deleteCommentV3Handler({ ctx: ctx(STRANGER), input: { id: 110 } })
+    ).rejects.toThrow('hidden');
+    dbMock.dbWrite.post.findUnique.mockResolvedValue({
+      availability: 'Unsearchable',
+      tosViolation: false,
+    } as never);
+    await expect(deleteCommentV3Handler({ ctx: ctx(AUTHOR), input: { id: 110 } })).rejects.toThrow(
+      'hidden'
+    );
+    expect(m.deleteComments3).not.toHaveBeenCalled();
+    expect(m.deleteOwn).not.toHaveBeenCalled();
   });
 });
 

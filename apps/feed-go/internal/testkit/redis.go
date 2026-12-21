@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 )
 
 // Redis is an in-memory redis.UniversalClient for the commands this service sends: GET, HGET,
-// HGETALL, SET, SET NX, SET with SetArgs (NX and an absolute expiry), SADD and (pipelined) DEL,
+// HGETALL, SET, SET NX, INCR, SET with SetArgs (NX and an absolute expiry), SADD and (pipelined) DEL,
 // EXISTS, EXPIRE, HSETNX, HLEN, PFADD and EVAL of a registered script, directly or in a pipeline (MULTI
 // included: TxPipelined). Any other command panics (the embedded nil
 // interface), so a test never passes on a command the fake silently ignored.
@@ -27,8 +28,11 @@ import (
 type Redis struct {
 	redis.UniversalClient
 
-	mu      sync.Mutex
-	tx      sync.Mutex // held by TxPipelined
+	mu sync.Mutex
+	tx sync.Mutex // held by TxPipelined
+	// script is held while a script runs (Eval): Redis runs a Lua script atomically, so two concurrent
+	// EVALs of a read-modify-write script never interleave.
+	script  sync.Mutex
 	strings map[string][]byte
 	hashes  map[string]map[string]string
 	sets    map[string]map[string]bool
@@ -592,6 +596,49 @@ func (p *pipe) SetNX(ctx context.Context, key string, val any, ttl time.Duration
 	return cmd
 }
 
+// incr is INCR: the integer the key holds plus one (a missing key counts from 0 and keeps no expiry;
+// an existing key keeps its expiry); a value that is not a base-10 integer fails, as Redis refuses it.
+func (r *Redis) incr(key string) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var n int64
+	if v, ok := r.strings[key]; ok {
+		parsed, err := strconv.ParseInt(string(v), 10, 64)
+		if err != nil {
+			return 0, errors.New("ERR value is not an integer or out of range")
+		}
+		n = parsed
+	} else {
+		delete(r.ttls, key)
+		delete(r.at, key)
+	}
+	n++
+	r.strings[key] = []byte(strconv.FormatInt(n, 10))
+	return n, nil
+}
+
+// Incr is INCR, pipelined (TxPipelined included).
+func (p *pipe) Incr(ctx context.Context, key string) *redis.IntCmd {
+	cmd := redis.NewIntCmd(ctx, "incr", key)
+	p.cmds = append(p.cmds, cmd)
+	p.ops = append(p.ops, func(failErr error) {
+		if failErr == nil {
+			failErr = p.r.keyErr(key)
+		}
+		if failErr != nil {
+			cmd.SetErr(failErr)
+			return
+		}
+		n, err := p.r.incr(key)
+		if err != nil {
+			cmd.SetErr(err)
+			return
+		}
+		cmd.SetVal(n)
+	})
+	return cmd
+}
+
 // Del is DEL, pipelined: the number of the keys that held a value.
 func (p *pipe) Del(ctx context.Context, keys ...string) *redis.IntCmd {
 	cmd := redis.NewIntCmd(ctx, "del")
@@ -673,7 +720,9 @@ func (p *pipe) Eval(ctx context.Context, script string, keys []string, args ...a
 			cmd.SetErr(failErr)
 			return
 		}
+		p.r.script.Lock()
 		v, err := fn(p.r, keys, args)
+		p.r.script.Unlock()
 		cmd.SetVal(v)
 		cmd.SetErr(err)
 	})

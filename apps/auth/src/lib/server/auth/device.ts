@@ -38,6 +38,7 @@ const DEVICE_COOKIE = deviceCookieName(); // `__Secure-civ-device` in prod, `civ
 const DEVICE_TTL_S = 30 * 24 * 60 * 60;
 const ACCOUNT_IDLE_MS = DEVICE_TTL_S * 1000; // per-account: "hasn't switched to this account in 30 days → re-login"
 const key = (deviceId: string) => `${REDIS_SYS_KEYS.DEVICE.ACCOUNTS}:${deviceId}` as const;
+const activeKey = (deviceId: string) => `${REDIS_SYS_KEYS.DEVICE.ACTIVE}:${deviceId}` as const;
 
 const cookieOpts = {
   path: '/' as const,
@@ -272,14 +273,68 @@ export async function listAccounts(
 
 /** True iff the target is linked to this device AND fresh (<30d). The switch authorization check. */
 export async function isLinkedAndFresh(deviceId: string, userId: number): Promise<boolean> {
+  return (await linkedAt(deviceId, userId)) != null;
+}
+
+/** The account's `lastSwitchedAt` on this device when it is linked and fresh (<30d), else null. */
+export async function linkedAt(deviceId: string, userId: number): Promise<number | null> {
   const sys = getSysRedis();
-  if (!sys) return false;
+  if (!sys) return null;
   try {
     const ts = await sys.hGet<string>(key(deviceId), String(userId));
-    if (!ts) return false;
-    return Date.now() - Number(ts) <= ACCOUNT_IDLE_MS;
+    if (!ts) return null;
+    const at = Number(ts);
+    return Date.now() - at <= ACCOUNT_IDLE_MS ? at : null;
   } catch {
-    return false;
+    return null;
+  }
+}
+
+/**
+ * True when the user's sessions were all ended ("sign out everywhere", a ban) after `since` (ms). A browser's
+ * list keeps the account until it is removed or idles out, so a sign-out on another device leaves it listed;
+ * comparing the per-user cutoff with the account's `lastSwitchedAt` tells whether this browser has signed in as
+ * it since. A read that fails, or no store, counts as ended.
+ */
+export async function wasSignedOutSince(userId: number, since: number): Promise<boolean> {
+  const sys = getSysRedis();
+  if (!sys) return true;
+  try {
+    const cut = await sys.get<string>(`${REDIS_SYS_KEYS.SESSION.USER_CUT}:${userId}` as const);
+    return cut != null && Number(cut) > since;
+  } catch {
+    return true;
+  }
+}
+
+const HLEN_SCRIPT = `return redis.call('HLEN', KEYS[1])`;
+
+/**
+ * Record `principal` as the account the hub signed this browser in as, for its signed-in apps to follow. Only
+ * where the hub's own cookie reaches the browser, and only while the browser has an account list (a browser
+ * without one has no other account to follow). Best-effort.
+ */
+export async function writeActivePointer(deviceId: string, principal: number): Promise<void> {
+  try {
+    // Two single-key calls, not one script: on a cluster the two keys can sit in different slots. A list
+    // that changes between them only makes the pointer stale, and the hub's account check still decides
+    // who an app signs in as.
+    if (Number(await evalSys(HLEN_SCRIPT, [key(deviceId)], [])) < 2) return;
+    await getSysRedis()?.set(activeKey(deviceId), `${principal}:${Date.now()}`, {
+      EX: DEVICE_TTL_S,
+    });
+  } catch {
+    // best-effort, like touchAccount
+  }
+}
+
+const UNPOINT_SCRIPT = `redis.call('DEL', KEYS[1]) return 1`;
+
+export async function deleteActivePointer(deviceId: string): Promise<void> {
+  try {
+    await evalSys(UNPOINT_SCRIPT, [activeKey(deviceId)], []);
+  } catch {
+    // best-effort, like touchAccount
   }
 }
 

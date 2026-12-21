@@ -29,6 +29,7 @@ import {
   setModel3DNsfwLevelSchema,
   toggleModel3DFlagSchema,
   restoreModel3DSchema,
+  toggleModel3DGalleryPostHiddenSchema,
   updateModel3DGallerySettingsSchema,
 } from '~/server/schema/model3d.schema';
 import {
@@ -50,7 +51,9 @@ import {
   setModel3DNsfwLevel,
   toggleModel3DFlag,
   restoreModel3D,
+  toggleModel3DGalleryPostHidden,
   updateModel3DGallerySettings,
+  trackModel3DDownload,
 } from '~/server/services/model3d.service';
 import {
   upsertModel3DReview,
@@ -87,6 +90,7 @@ const reviewsRouter = router({
       })
     ),
   getSummary: publicProcedure
+    .use(isFlagProtected('model3dFeed'))
     .input(getModel3DReviewSummarySchema)
     .query(({ input, ctx }) =>
       getModel3DReviewSummary({ input, user: ctx.user, asModerator: actsAsModerator(ctx) })
@@ -232,7 +236,12 @@ export const model3dRouter = router({
     .use(isFlagProtected('model3dFeed'))
     .input(trackModel3DDownloadSchema)
     .mutation(({ input, ctx }) =>
-      ctx.track.file({ type: 'Download', entityType: 'Model3D', entityId: input.id })
+      trackModel3DDownload({
+        id: input.id,
+        userId: ctx.user?.id,
+        isModerator: actsAsModerator(ctx),
+        track: ctx.track,
+      })
     ),
   getRelatedPosts: publicProcedure
     .use(isFlagProtected('model3dFeed'))
@@ -264,6 +273,16 @@ export const model3dRouter = router({
     .input(updateModel3DGallerySettingsSchema)
     .mutation(({ input, ctx }) =>
       updateModel3DGallerySettings({
+        input,
+        userId: ctx.user.id,
+        isModerator: !!ctx.user.isModerator,
+      })
+    ),
+  toggleGalleryPostHidden: guardedProcedure
+    .use(isFlagProtected('model3dFeed'))
+    .input(toggleModel3DGalleryPostHiddenSchema)
+    .mutation(({ input, ctx }) =>
+      toggleModel3DGalleryPostHidden({
         input,
         userId: ctx.user.id,
         isModerator: !!ctx.user.isModerator,

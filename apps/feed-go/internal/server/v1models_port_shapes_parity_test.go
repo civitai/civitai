@@ -10,12 +10,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// Serve-parity on the list shapes ported behind FEED_GO_V1_MODELS_SERVE_PRICE and
-// FEED_GO_V1_MODELS_SERVE_DOWNLOADABLE: with its switch on, a request naming `priceMin`, `priceMax` or
-// `downloadable` is answered here and replayed to the /api/v1 Node app, its body and headers
-// compared (never skipped); off, it is handed back as before and nothing is replayed. The compute is
-// the stub (its body is v1ListBody); the shape is decided by the route's own parse of the query,
-// which runs after the compute (v1ModelsCompute).
+// The list shapes ported behind FEED_GO_V1_MODELS_SERVE_PRICE and FEED_GO_V1_MODELS_SERVE_DOWNLOADABLE:
+// with its switch on, a request naming `priceMin`, `priceMax` or `downloadable` is answered here; off,
+// it is handed back as before. Neither is replayed: the list's Node implementation is deleted
+// (DESIGN.md §20.6), so it is not in ParityEndpoints; image.getInfinite on the same server and
+// sampler is replayed once (replaysInfiniteOnce: the control that the sampler is on). The compute is the stub (its body is
+// v1ListBody); the shape is decided by the route's own parse of the query, which runs after the
+// compute (v1ModelsCompute).
 
 // withV1Switch turns on the v1models Config switch named name, when Config has it (read by name, so
 // this file compiles where it does not exist yet: the request is then handed back).
@@ -25,7 +26,7 @@ func withV1Switch(c *v1models.Config, name string) {
 	}
 }
 
-func TestServeParityV1ModelsReplaysPortedShapes(t *testing.T) {
+func TestServeV1ModelsPortedShapesWithoutReplay(t *testing.T) {
 	for _, c := range []struct {
 		target, sw, reason string
 	}{
@@ -35,7 +36,7 @@ func TestServeParityV1ModelsReplaysPortedShapes(t *testing.T) {
 	} {
 		t.Run(c.target+" on", func(t *testing.T) {
 			reg := prometheus.NewRegistry()
-			node := restAnswer(http.StatusOK, v1ListBody, v1PublicCC, v1ListETag)
+			node := restAnswer(v1ListBody, v1PublicCC, v1ListETag)
 			s, trpcNode := v1ParitySrv(t, reg, node)
 			cfg := v1models.Config{BaseURL: "https://s.example"}
 			withV1Switch(&cfg, c.sw)
@@ -47,20 +48,17 @@ func TestServeParityV1ModelsReplaysPortedShapes(t *testing.T) {
 				t.Fatalf("code=%d served-by=%q fallback=%v, want Go's 200", w.Code, w.Header().Get(ServedByHeader),
 					v1Count(t, reg, EndpointV1Models, "feed_go_fallback_total", map[string]string{"reason": c.reason}))
 			}
-			if node.callCount() != 1 || trpcNode.callCount() != 0 || node.urls[0] != c.target {
-				t.Fatalf("replays %d (v1, %v) %d (tRPC), want exactly one of %s to the /api/v1 app", node.callCount(), node.urls,
-					trpcNode.callCount(), c.target)
+			if n := node.callCount() + trpcNode.callCount(); n != 0 {
+				t.Fatalf("replays %d (v1, %v), want none: the list is not replayed", n, node.urls)
 			}
-			if v := v1ParityOutcome(t, reg, EndpointV1Models, ParityCompared); v != 1 {
-				t.Fatalf("serve_parity{compared} = %v, want 1", v)
+			if v := v1ParityTotal(t, reg, EndpointV1Models); v != 0 {
+				t.Fatalf("serve_parity{v1-models} = %v, want 0", v)
 			}
-			if v := compareCount(t, reg, EndpointV1Models, "match", SourceServeParity); v != 1 {
-				t.Fatalf("compare{match,serve-parity} = %v, want 1", v)
-			}
+			replaysInfiniteOnce(t, s, reg, trpcNode)
 		})
 		t.Run(c.target+" off", func(t *testing.T) {
 			reg := prometheus.NewRegistry()
-			node := restAnswer(http.StatusOK, v1ListBody, v1PublicCC, v1ListETag)
+			node := restAnswer(v1ListBody, v1PublicCC, v1ListETag)
 			s, _ := v1ParitySrv(t, reg, node)
 			s.V1Models = &V1ModelsDeps{Deps: &v1models.Deps{Config: v1models.Config{BaseURL: "https://s.example"}}}
 			up := s.V1Fallback.(*v1Upstream)

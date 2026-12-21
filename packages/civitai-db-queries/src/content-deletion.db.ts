@@ -3,6 +3,7 @@ import { sql, type Kysely, type RawBuilder } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { GRACE_PRIOR_KEYS } from '@civitai/shared/account-deletion-grace';
 import { csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
+import { csamReportListsImageSql } from '@civitai/shared/held-media';
 import { isSongsOwnCover, UPLOAD_KEY_PATTERN } from './profile-picture-clear.db';
 import {
   IMAGE_REVIEW_PRECEDENCE,
@@ -192,9 +193,8 @@ function deleteStatement(table: 'Image' | 'Post', options: DeleteOptions, ids: n
         ${skipBlocked ? sql`AND ingestion IS DISTINCT FROM 'Blocked'` : sql``}
       RETURNING id, "userId", "postId"
     )`);
-  // A post its delete keeps is unpublished with a copy of `unpublishPostAsModerator`'s stamp (this
-  // package can't import the service: change both together), with its own reason, so it stays visible
-  // to its owner and moderators.
+  // A post its delete keeps is unpublished with the stamps a takedown writes (post-takedown.db.ts),
+  // without its mark and with its own reason, so it stays visible to its owner and moderators.
   const hidesPost = table === 'Post' && queues;
   if (hidesPost)
     ctes.push(sql`hidden AS (
@@ -622,7 +622,8 @@ export const IMAGE_USES = {
   storylineSparks: ['Storyline', 'sparkImageId'],
   storylineCoverUploads: ['StorylineCoverUpload', 'imageId'],
   trackCover: ['Track', 'coverImageId'],
-  landingSpotlights: ['LandingSpotlight', 'coverImageId'],
+  landingSpotlightCards: ['LandingSpotlightCard', 'coverImageId'],
+  landingSpotlightCardSongs: ['LandingSpotlightCard', 'songImageId'],
 } as const satisfies Record<string, readonly [string, string]>;
 
 /**
@@ -694,12 +695,23 @@ export const storedKeySql = (column: string) =>
 
 const key = (column: string) => sql.raw(storedKeySql(column));
 
-/** In no post, used nowhere in `IMAGE_USES` (or without a relation) and its stored object not shop artwork. */
-export function imageNotUsed() {
+/**
+ * In no post, used nowhere in `IMAGE_USES` (or without a relation) and its stored object not shop
+ * artwork. A connection `exceptConnections` names (its entity types and ids) is not a use.
+ */
+export function imageNotUsed(exceptConnections?: {
+  entityTypes: readonly string[];
+  entityIds: number[];
+}) {
   const id = sql.ref('Image.id');
   const uses = [...Object.values(IMAGE_USES), ...Object.values(IMAGE_USES_WITHOUT_RELATION)].map(
     ([table, column]) =>
-      sql`NOT EXISTS (SELECT 1 FROM ${sql.table(table)} u WHERE u.${sql.id(column)} = ${id})`
+      sql`NOT EXISTS (SELECT 1 FROM ${sql.table(table)} u WHERE u.${sql.id(column)} = ${id}${
+        table === IMAGE_USES.connections[0] && exceptConnections
+          ? sql` AND NOT (u."entityType" = ANY(${[...exceptConnections.entityTypes]}::text[])
+              AND u."entityId" = ANY(${exceptConnections.entityIds}::int[]))`
+          : sql``
+      })`
   );
   // A stored "Image".url is the bare key, so its first key is the one.
   const imageKey = key('"Image".url');
@@ -716,6 +728,15 @@ export function imageNotUsed() {
     -- A taken-down listing's art, after the listing is gone: a label still points at it.
     AND NOT EXISTS (SELECT 1 FROM "ImageCdnShopTakedown" t WHERE t.url = ${imageKey})`;
 }
+
+/**
+ * The `"Image"` row is held: blocked, awaiting review, in a child-safety case or listed on a CSAM
+ * report. `Image.userId` is who answers for a held row, so an owner change leaves it where it is.
+ */
+export const imageHeld = () => sql<boolean>`("Image".ingestion::text = 'Blocked'
+  OR "Image"."needsReview" IS NOT NULL
+  OR ${childSafetyImageCase('Image')}
+  OR ${sql.raw(csamReportListsImageSql('"Image".id'))})`;
 
 /**
  * Of `imageIds`, records `ownerId`'s own that the parent no longer needs (`imageNotUsed`) as

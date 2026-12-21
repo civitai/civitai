@@ -65,7 +65,6 @@ const REPO_ROOT = path.resolve(__dirname, '../../../..');
 const CHIP_LABEL_MODULES = [
   'src/components/Filters/FilterChip.module.scss',
   'src/components/CosmeticShop/ShopFiltersDropdown.module.scss',
-  'src/components/CosmeticShop/CosmeticsFiltersDropdown.module.scss',
   'src/components/Cosmetics/CosmeticsFiltersDropdown.module.scss',
   'src/components/Buzz/WithdrawalRequest/BuzzWithdrawalRequestFiltersDropdown.module.scss',
 ];

@@ -19,7 +19,8 @@ registerTextScanProfile({
     const eligible = await scamEligibleAuthors(rows.map((row) => row.userId));
     return new Map(
       rows
-        // Feature Pages comments are scanned whoever wrote them (shown at once, hidden if flagged).
+        // Feature Pages comments are scanned whoever wrote them: their edit and retract wait on a
+        // verdict for the current text (fpEditUnderLock, deleteOwnCommentV3).
         .filter((row) => row.entityType === 'featurePage' || eligible.has(row.userId))
         .map((row) => [
           row.id,

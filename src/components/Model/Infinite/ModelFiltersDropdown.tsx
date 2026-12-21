@@ -1,4 +1,5 @@
 import type { ButtonProps, PopoverProps } from '@mantine/core';
+import { toPriceBound } from '~/shared/search/model-price-range-filter';
 import {
   Chip,
   Divider,
@@ -200,11 +201,9 @@ export function DumbModelFiltersDropdown({
 
   // A price range and Hide Paid select different sets, so setting one clears the other.
   const patchPrice = (next: { priceMin?: string | number; priceMax?: string | number }) => {
-    const toPrice = (value: string | number) =>
-      value === '' ? undefined : Math.max(0, Math.floor(Number(value)));
     patchPending({
-      ...('priceMin' in next && { priceMin: toPrice(next.priceMin ?? '') }),
-      ...('priceMax' in next && { priceMax: toPrice(next.priceMax ?? '') }),
+      ...('priceMin' in next && { priceMin: toPriceBound(next.priceMin ?? '') }),
+      ...('priceMax' in next && { priceMax: toPriceBound(next.priceMax ?? '') }),
       hidePaid: undefined,
     });
   };

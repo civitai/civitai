@@ -17,11 +17,15 @@ import { preUpgradeHubSession } from '$lib/server/auth/legacy-upgrade';
 import { isUnconfirmedSession } from '$lib/server/auth/unconfirmed-session';
 import { resolveAuthorizingUser } from '$lib/server/auth/pending-authz';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
+import { clientErrorUrl, redirectUriMatches } from '$lib/server/oauth/redirect-uri';
 import {
-  clientErrorUrl,
-  isSkipConsentRedirectUri,
-  redirectUriMatches,
-} from '$lib/server/oauth/redirect-uri';
+  choosesOnHub,
+  hubPath,
+  isChooserOn,
+  skipsConsentScreen,
+  withoutSelectAccount,
+} from '$lib/server/oauth/account-chooser';
+import { accountChooserTotal } from '$lib/server/metrics';
 import {
   carriesNonUserScope,
   hasScope,
@@ -70,13 +74,26 @@ import { offlineAllowedForClient } from '$lib/server/oauth/listing-offline';
 //   consent        — show the consent screen even when a remembered consent covers the request, or the app
 //                    skips consent.
 //   select_account — show the consent screen's account picker, even when a remembered consent covers it.
-// First-party clients have no consent screen, so `consent` and `select_account` don't apply to them.
+//                    With flag `hub-account-chooser` on for the signed-in account, a first-party client goes
+//                    to the hub's /choose instead (a pick, not a session switch); flag off, to the
+//                    add-account sign-in. A registered app always uses the consent picker.
+// First-party clients have no consent screen, so `consent` doesn't apply to them.
 //
 // OFFLINE ACCESS (flag `oauth-offline-grant`; offline-grant.ts). Off, `offline_access` changes nothing.
 // On, a request with `offline_access` needs the consent's offline grant: a remembered consent without
 // one goes back to the consent screen, whose "Stay connected while you're away" line (with the app's
 // proposed Buzz cap, `offline_buzz_limit` / `offline_buzz_period`) records it. The code carries
 // `offlineRequested` only when the grant is there, and /token issues a refresh token only then.
+
+// Fields the pick and Approve steps add to the authorize request; dropped when sending the user back to choose.
+const APPROVAL_FIELDS = new Set([
+  'approved',
+  'account',
+  'remember',
+  'offline',
+  'offline_cap_limit',
+  'offline_cap_period',
+]);
 
 const oauthError = (status: number, error: string, description?: string) =>
   json({ error, ...(description ? { error_description: description } : {}) }, { status });
@@ -162,13 +179,18 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
   // hub session — that cookie is civitai.com's session too, and re-pointing it is the cross-domain switch bug
   // (ClickUp 868kxch09). Such a login hands its identity over here instead, as a single-use record bound to
   // the spoke's registrable domain. resolveAuthorizingUser owns the precedence and the fail-closed rule.
-  const user = await resolveAuthorizingUser({
+  const authorizing = await resolveAuthorizingUser({
     cookies,
     redirectUri: typeof params.redirect_uri === 'string' ? params.redirect_uri : undefined,
     sessionUser: locals.user,
     resolveUser: getOrProduceSessionUser,
+    chooser: {
+      clientId: typeof params.client_id === 'string' ? params.client_id : undefined,
+      session: locals.session,
+      principal: locals.user ? locals.impersonatedBy ?? locals.user.id : undefined,
+    },
   });
-  if (!user) {
+  if (authorizing.status !== 'user') {
     if (prompt.has('none')) {
       // Answering needs the client looked up, which a signed-out request never did before: charge the
       // caller's IP first, as there's no user to charge.
@@ -183,8 +205,14 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
       if ('error' in verified) return verified.error;
       return clientError(verified, params.state, 'login_required', 'The user is not signed in');
     }
-    redirect(303, `/login?returnUrl=${encodeURIComponent(selfUrl)}`);
+    // A hand-off that yielded no account lands on the sign-in form itself. /login sends a signed-in browser
+    // straight back here, which would loop, or return as the session's account once the cookie is gone.
+    const showForm =
+      authorizing.status === 'refused' ? '&prompt=select_account&error=SignInIncomplete' : '';
+    redirect(303, `/login?returnUrl=${encodeURIComponent(selfUrl)}${showForm}`);
   }
+  const { user } = authorizing;
+  const lineage = authorizing.lineage;
 
   // Rate limit by user id.
   if (!(await checkOAuthRateLimit('authorize', String(user.id)))) {
@@ -207,6 +235,23 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
       'invalid_request',
       'prompt=none cannot be combined with other prompt values'
     );
+  }
+
+  // The consent page's Approve and the chooser's pick name the account chosen. A request that would issue for
+  // another (its pick expired or was lost, or the hub session was switched in another tab) goes back to where
+  // the choice was made. The field is only compared, never used as the account.
+  if (params.account !== undefined && params.account !== String(user.id)) {
+    accountChooserTotal.inc({ outcome: 'account_mismatch' });
+    if (prompt.has('none'))
+      return failToClient('login_required', 'The chosen account is not signed in');
+    const request = Object.fromEntries(
+      Object.entries(params).filter(([key]) => !APPROVAL_FIELDS.has(key))
+    );
+    if (isApproval) redirect(303, hubPath('/login/oauth/authorize', request));
+    // Only a first-party app picks on the chooser; a registered app chooses on its consent page.
+    if (await isChooserOn(locals))
+      redirect(303, hubPath(client.isFirstParty ? '/choose' : '/login/oauth/authorize', request));
+    return failToClient('account_selection_required', 'Choose the account to sign in with again');
   }
 
   // Login gating (admin-managed per client). "disabled" → nobody; "testers" → only users holding the
@@ -307,13 +352,29 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
     return failToClient('temporarily_unavailable', 'Try again in a minute', 503);
   }
 
-  const skipsConsent = isFirstParty
-    ? client.skipConsent
-    : client.skipConsent &&
-      client.redirectUris.includes(redirectUri) &&
-      isSkipConsentRedirectUri(redirectUri) &&
-      !prompt.has('consent') &&
-      !prompt.has('select_account');
+  const noConsentScreen = skipsConsentScreen(client, redirectUri);
+
+  // select_account from a first-party app goes to /choose, which returns here with a pick
+  // (`lineage`). A pick, or a hand-off identity that isn't the session's, has already chosen.
+  // Chooser off, it goes to the add-account sign-in, which returns here without select_account.
+  if (
+    prompt.has('select_account') &&
+    choosesOnHub(client, redirectUri) &&
+    !lineage &&
+    locals.user &&
+    user.id === locals.user.id
+  ) {
+    if (await isChooserOn(locals)) {
+      accountChooserTotal.inc({ outcome: 'sent_to_chooser' });
+      redirect(303, hubPath('/choose', params));
+    }
+    accountChooserTotal.inc({ outcome: 'sent_to_add_account' });
+    const back = hubPath('/api/auth/oauth/authorize', withoutSelectAccount(params));
+    redirect(303, `/login?reason=switch-accounts&returnUrl=${encodeURIComponent(back)}`);
+  }
+
+  const skipsConsent =
+    noConsentScreen && (isFirstParty || (!prompt.has('consent') && !prompt.has('select_account')));
   const existingConsent = skipsConsent
     ? undefined
     : offlineAsked
@@ -399,6 +460,7 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
   // library reads `scope` as the decimal bitmask, so it gets the parsed value, not the raw names.
   // A first-party code minted for the hub session's own user carries its impersonation.
   const impersonation =
+    !lineage &&
     isFirstParty &&
     locals.session?.impersonatedBy != null &&
     Number(locals.session.sub) === user.id;
@@ -450,12 +512,14 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
   // /session re-touches the same id; that's idempotent.
   const deviceId = isFirstParty ? getOrCreateDeviceId(cookies) : undefined;
   if (deviceId) await touchAccount(deviceId, user.id);
-  // The child session joins the hub session's family only when it is minted for the hub session's own user.
+  // The child session joins a family only when minted for the hub session's own user (that session's family) or
+  // for an account picked on the chooser (the picking session's family).
   const hubSession =
-    isFirstParty && locals.session && Number(locals.session.sub) === user.id
+    !lineage && isFirstParty && locals.session && Number(locals.session.sub) === user.id
       ? locals.session
       : undefined;
-  const family = hubSession ? familyId(hubSession) : undefined;
+  const pickLineage = isFirstParty ? lineage : undefined;
+  const family = pickLineage?.family ?? (hubSession ? familyId(hubSession) : undefined);
   await markFamilyLive(family);
   if (locals.session && locals.sessionSlot === 'shared') {
     await preUpgradeHubSession(cookies, locals.session, locals.user).catch(() => undefined);
@@ -466,13 +530,14 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
     authTime: Math.floor(Date.now() / 1000),
     deviceId,
     family,
-    iat0: hubSession?.iat0,
+    iat0: pickLineage ? pickLineage.iat0 : hubSession?.iat0,
     impersonatedBy: hubSession?.impersonatedBy,
     impExp: hubSession?.impExp,
     proofFamily:
       isFirstParty && locals.session && !isUnconfirmedSession(locals.session)
         ? familyId(locals.session)
         : undefined,
+    picked: (isFirstParty && !hubSession) || undefined,
   });
   // An impersonation code is redeemed only with its context, so none is sent without it.
   if (!stored && impersonation) {

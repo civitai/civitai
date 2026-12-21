@@ -25,6 +25,9 @@ type SessionUser struct {
 	// APIKey is set when the viewer came from an API key rather than a session cookie: the app then
 	// accepts the request whatever its Origin (createContext's isBearerAuth).
 	APIKey bool
+	// APIKeyID is the API key's row id when APIKey is set (createContext's `apiKeyId`; 0 when the
+	// principal entry holds none that reads as a positive integer): the caller rate limit's bucket.
+	APIKeyID int
 	// The Flipt targeting properties buildFliptContext reads off the session user (fliptuser.Target):
 	// Tier is `tier` (nil when absent or not a string), IsEarlyAdopter and AppBuilderApproved are
 	// `isEarlyAdopter` / `appBuilderApproved` (true only when the boolean true), Onboarding is
@@ -185,6 +188,9 @@ type ResolveOptions struct {
 // ResolveWith is Resolve with opts.
 func (r *Resolver) ResolveWith(ctx context.Context, req *http.Request, opts ResolveOptions) (*SessionUser, error) {
 	u, err := r.resolve(r.withSignalClient(ctx, req), req, opts)
+	if g, ok := ctx.Value(gateKey{}).(ResolveGate); ok {
+		u, err = g(ctx, u, err)
+	}
 	if f, ok := ctx.Value(observerKey{}).(func(*SessionUser, error)); ok {
 		f(u, err)
 	}

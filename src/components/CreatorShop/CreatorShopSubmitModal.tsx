@@ -175,7 +175,7 @@ export function CreatorShopSubmitModal({ item }: { item?: CreatorShopManageItem 
           </>
         ) : (
           <>
-            {/* The moderator "Copyright / IP" note (pages/moderator/creator-shop.tsx) quotes this rule. */}
+            {/* The moderator "Copyright / IP" note (Review/review-reasons.ts) quotes this rule. */}
             <Alert color="yellow" icon={<IconAlertTriangle size={18} />}>
               <Text size="xs">
                 All cosmetics must be <b>safe-for-work</b> and <b>your own original design</b>. No

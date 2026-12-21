@@ -28,7 +28,8 @@ import type {
   TreeFarmMyMilestone,
   TreeFarmMyRanks,
 } from './tree-farm.types';
-import { TREE_FARM_EVENT } from './tree-farm.types';
+import { TREE_FARM_ACCESS_INPUT } from './tree-farm.types';
+import { isLineTreeOwner } from './tree-farm.utils';
 import {
   goalPollMs,
   linePollMs,
@@ -44,10 +45,10 @@ import {
 
 /** Read/play access for the viewer; both false until the query resolves. */
 export function useTreeFarmAccess({ enabled = true } = {}) {
-  const { data: access, isLoading } = trpc.event.getAccess.useQuery(
-    { event: TREE_FARM_EVENT },
-    { enabled, staleTime: 5 * 60 * 1000 }
-  );
+  const { data: access, isLoading } = trpc.event.getAccess.useQuery(TREE_FARM_ACCESS_INPUT, {
+    enabled,
+    staleTime: 5 * 60 * 1000,
+  });
   return {
     isLoading: enabled && isLoading,
     canRead: !!access && canReadEvent(access),
@@ -155,11 +156,19 @@ const EMPTY_MINE: TreeFarmMine = {
   starterCosmeticId: null,
   ornaments: [],
   readyToday: 0,
-  nextResetAt: new Date(0),
+  nextReadyAt: null,
 };
 export function useTreeFarmMine(enabled = true) {
   const currentUser = useCurrentUser();
   const query = trpc.treeFarm.getMine.useQuery(undefined, { enabled: enabled && !!currentUser });
+  // Queries never go stale here, so re-read when the soonest recharging ornament is ready.
+  const nextReadyAt = query.data?.nextReadyAt?.getTime();
+  const { refetch } = query;
+  useEffect(() => {
+    if (!nextReadyAt) return;
+    const timer = setTimeout(() => void refetch(), Math.max(0, nextReadyAt - Date.now()) + 1000);
+    return () => clearTimeout(timer);
+  }, [nextReadyAt, refetch]);
   return { data: query.data ?? EMPTY_MINE, isLoading: query.isLoading };
 }
 export function useTreeFarmAutoHangToggles() {
@@ -197,7 +206,7 @@ export function useTreeFarmAutoHangToggles() {
     ...settle,
   });
   return {
-    setOn: (on: boolean) => master.mutate({ on }),
+    setOn: (on: boolean, onSuccess?: () => void) => master.mutate({ on }, { onSuccess }),
     setOrnament: (cosmeticId: number, on: boolean) => ornament.mutate({ cosmeticId, on }),
     pending: master.isPending,
     ornamentPending: ornament.isPending,
@@ -254,11 +263,16 @@ export function useTreeFarmShipped() {
   const { hiddenImages } = useHiddenPreferencesContext();
   return {
     data: [
-      ...pushedShippedToShow(pushed, { images, hiddenImages, browsingLevel }),
+      // Pushed trees come from the line, which never holds a private tree.
+      ...pushedShippedToShow(pushed, { images, hiddenImages, browsingLevel }).map((tree) => ({
+        ...tree,
+        sponsor: null,
+      })),
       ...images.map((image) => ({
         id: image.id,
         url: image.url,
         number: numbers?.[image.id] ?? null,
+        sponsor: isLineTreeOwner(image.user.id) ? null : image.user,
       })),
     ].map((tree) => ({
       ...tree,
@@ -276,10 +290,7 @@ export function useClaimStarter() {
   const utils = trpc.useUtils();
   const mutation = trpc.treeFarm.claimStarter.useMutation({
     // The hang draft draws the ornament's art from user.getCosmetics.
-    onSuccess: () => {
-      void utils.treeFarm.getReadyCount.invalidate();
-      return refreshHeldCosmetics(utils);
-    },
+    onSuccess: () => refreshHeldCosmetics(utils),
     onError: (error) =>
       showErrorNotification({
         title: 'Unable to keep that ornament',

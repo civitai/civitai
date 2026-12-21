@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { ViewerBrowsingLevelScope } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { Tooltip } from '~/components/MantineOverlays';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { SongCoverLevelBadge } from '~/components/Music/SongDetail/SongCoverLevelBadge';
 import { SongLyrics } from '~/components/Music/SongDetail/SongLyrics';
 import { hasSungLines } from '~/components/Music/SongDetail/song-lyrics';
 import { ACCENT_FILL, musicAccentVars } from '~/components/MusicPlayer/music-accent';
@@ -113,6 +114,7 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
               iconSize={72}
               className="size-full rounded-2xl @[728px]/song-stage:rounded-3xl"
             />
+            {revealed && cover && <SongCoverLevelBadge cover={cover} />}
             {isCurrent && (
               <span className="absolute bottom-3.5 left-3.5 flex items-center gap-2 rounded-[18px] bg-[#141517CC] px-3 py-[7px] text-xs font-semibold">
                 <Equalizer playing={playing} />
@@ -178,7 +180,7 @@ function SongDetailStageContent({ image, revealed }: { image: SongImage; reveale
                 <>
                   <NextLink
                     href={songCreatorHref(track.creator.username)}
-                    className="hover:text-white hover:underline"
+                    className="hover:text-white"
                   >
                     {track.creator.username}
                   </NextLink>

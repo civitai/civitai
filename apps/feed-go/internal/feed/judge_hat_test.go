@@ -106,7 +106,7 @@ func TestParseInfiniteHatTurf(t *testing.T) {
 		`{"hatTeams":["` + strings.Repeat("a", 32) + `"]}`:          false,
 		`{"hatTeams":["` + strings.Repeat("é", 32) + `"]}`:          false,
 		`{"hatTeams":["` + strings.Repeat("\U0001F600", 16) + `"]}`: false,
-		`{"limit":2}`: false,
+		`{"limit":2}`:                                               false,
 	} {
 		in, err := ParseInfiniteWith(parseObj(t, input), on)
 		if err != nil {
@@ -131,6 +131,7 @@ func TestServeInfiniteHatTurfIgnored(t *testing.T) {
 	serve := func(m map[string]any, req InfiniteRequest) ([]string, string) {
 		t.Helper()
 		f := newInfFixture(t)
+		f.hydrator.model3d = model3dGate{4: true}
 		in, err := ParseInfiniteWith(m, InfinitePorts{HatTurfIgnored: true})
 		if err != nil {
 			t.Fatalf("parse %v: %v", m, err)

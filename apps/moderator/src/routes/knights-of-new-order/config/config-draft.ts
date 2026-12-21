@@ -28,7 +28,7 @@ export const NUMBER_ROWS: Record<NumberKey, { description: string }> = {
   },
   hiddenCheckProbationShare: {
     description:
-      'Share of skill checks drawn from probation: candidates built from unanimous player verdicts. They grade no one until enough other players confirm them. 0% turns probation off.',
+      'Share of skill checks drawn from probation: candidates built from unanimous player verdicts. They grade no one until at least 20 other players answer them, 80% exactly, which makes them skill checks. 0% turns probation off: no new candidates, none served, none promoted. Checks already promoted keep serving.',
   },
   skillCheckRetireFailureRate: {
     description:
@@ -78,6 +78,10 @@ export const TOGGLE_ROWS: Record<ToggleKey, { description: string }> = {
   signalsDisabled: {
     description:
       'Judging pages drop settled items and update stats live. Off, they refresh after each judgment as before.',
+  },
+  restrictDownRating: {
+    description:
+      "A consensus more than one level below the image's rating, such as R to PG, goes to the Inquisitors instead of being applied. Off, players can lower an image to any level. A Blocked consensus always goes to the Inquisitors.",
   },
 };
 

@@ -24,7 +24,7 @@ import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { constants, isOrchestratorUrl } from '~/server/common/constants';
 import { IMAGE_MIME_TYPE } from '~/shared/constants/mime-types';
 import { fetchBlob } from '~/utils/file-utils';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { reportApplicationError } from '~/utils/application-error';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { isAndroidDevice } from '~/utils/device-helpers';
@@ -89,7 +89,7 @@ export function SimpleImageUpload({
 
   const handleDrop = async (droppedFiles: FileWithPath[]) => {
     const hasLargeFile = droppedFiles.some((file) => file.size > maxSize);
-    if (hasLargeFile) return setError(`Files should not exceed ${formatBytes(maxSize)}`);
+    if (hasLargeFile) return setError(`Files should not exceed ${formatByteLimit(maxSize)}`);
 
     // 🔴 Deliberately does NOT call `handleRemove()` here.
     //
@@ -282,7 +282,9 @@ export function SimpleImageUpload({
           <Dropzone.Idle>
             <Group justify="center" gap="xs">
               <IconPhoto size={32} stroke={1.5} />
-              <Text c="dimmed">{`Drop image here, should not exceed ${formatBytes(maxSize)}`}</Text>
+              <Text c="dimmed">{`Drop image here, should not exceed ${formatByteLimit(
+                maxSize
+              )}`}</Text>
             </Group>
           </Dropzone.Idle>
         </Dropzone>

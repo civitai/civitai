@@ -16,7 +16,7 @@ import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { env } from '$env/dynamic/private';
 import { evalSys } from '../redis';
 import { cookieDomain } from './cookie';
-import { setDeviceCookie } from './device';
+import { setDeviceCookie, writeActivePointer } from './device';
 import { clearLegacyCookies } from './legacy-cookies';
 import { acceptHubSession, markFamilyLive } from './lineage';
 import { sessions } from './registry';
@@ -116,9 +116,9 @@ function carryDeviceId(cookies: Cookies): string {
 async function markLiveAndCarryDeviceId(
   cookies: Cookies,
   family: string | undefined
-): Promise<void> {
+): Promise<string> {
   await markFamilyLive(family);
-  carryDeviceId(cookies);
+  return carryDeviceId(cookies);
 }
 
 /**
@@ -137,8 +137,12 @@ export async function preUpgradeHubSession(
   const token = await sign(upgrade);
   if (!token) return;
   await sessions.trackToken(upgrade.jti, Number(upgrade.claims.sub)).catch(() => undefined);
-  await markLiveAndCarryDeviceId(cookies, familyId({ ...upgrade.claims, jti: upgrade.jti }));
+  const deviceId = await markLiveAndCarryDeviceId(
+    cookies,
+    familyId({ ...upgrade.claims, jti: upgrade.jti })
+  );
   setSessionCookie(cookies, token, 'host');
+  await writeActivePointer(deviceId, Number(shared.sub));
 }
 
 const GET_SCRIPT = `return redis.call('GET', KEYS[1])`;

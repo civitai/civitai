@@ -110,6 +110,9 @@ export function PostImages({
     items.findIndex((item) => item.type === 'text' && item.text.id === linkedTextId) >=
       maxInitialImages;
   const _items = showMore || linkedPastFold ? items : items.slice(0, maxInitialImages);
+  // The post's first image heads the page and is usually its largest paint, so it alone loads at
+  // once and at high priority (see EdgeMedia's `priority`); a text block above it does not move it.
+  const firstImageId = items.find((item) => item.type === 'image')?.image.id;
 
   return (
     <StickerPlacementBatchProvider imageIds={imageIds}>
@@ -285,6 +288,7 @@ export function PostImages({
                                     alt={image.name ?? undefined}
                                     type={image.type}
                                     imageId={image.id}
+                                    priority={image.id === firstImageId}
                                     width={width < maxWidth ? width : maxWidth}
                                     hiDpi={features.hiDpiPreviews}
                                     sourceWidth={image.width}
@@ -317,11 +321,14 @@ export function PostImages({
                           </div>
                           <div
                             className={clsx(
-                              'flex items-center justify-between gap-2 p-2 empty:hidden',
+                              'flex items-start justify-between gap-2 p-2 empty:hidden',
                               isSong && 'border-t border-gray-3 dark:border-dark-4'
                             )}
                           >
+                            {/* Wraps: a tall image fitted to the screen makes a narrow card, and the
+                                card clips, so the Buzz tip at the end of the row would be cut off. */}
                             <Reactions
+                              className="flex-wrap !justify-start"
                               entityId={image.id}
                               entityType="image"
                               reactions={image.reactions}

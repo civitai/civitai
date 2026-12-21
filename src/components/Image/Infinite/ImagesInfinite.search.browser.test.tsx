@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   feedEnabled: [] as (boolean | undefined)[],
   features: {} as Record<string, boolean>,
   periodWrites: [] as unknown[],
+  feedIds: [1, 2, 3],
 }));
 
 // The saved feed filters: a store the fake `useFiltersContext` reads and writes, so a write lands
@@ -119,7 +120,7 @@ vi.mock('~/components/Image/image.utils', async (importOriginal) => ({
   }),
   useQueryImages: (_filters: unknown, options: { enabled?: boolean }) => {
     state.feedEnabled.push(options.enabled);
-    return { ...result([1, 2, 3]), debugRetryActive: false, debugDelayMs: 0 };
+    return { ...result(state.feedIds), debugRetryActive: false, debugDelayMs: 0 };
   },
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => ({
@@ -377,13 +378,13 @@ describe('ImagesInfinite with an image dropped to search', () => {
     };
   });
 
-  test('answers from the upload search alone, with the feed filters, and shows its chip', async () => {
+  test('answers from the upload search alone, with the feed filters, and shows the image', async () => {
     useRouter().query = { baseModels: ['SDXL 1.0'] };
     dropped(ready);
     renderFeed();
 
     await expect.element(page.getByText('image 201')).toBeVisible();
-    await expect.element(page.getByText('fox.png')).toBeVisible();
+    await expect.element(page.getByRole('img', { name: 'Your image' })).toBeVisible();
     expect(uploadSearches().at(-1)?.input).toEqual({
       uploadId: UPLOAD_ID,
       uploadUrl: UPLOAD_URL,
@@ -416,7 +417,7 @@ describe('ImagesInfinite with an image dropped to search', () => {
 
     await expect.element(page.getByText('image 1', { exact: true })).toBeVisible();
     expect(uploadSearches()).toEqual([]);
-    expect(page.getByText('fox.png').query()).toBeNull();
+    expect(page.getByRole('img', { name: 'Your image' }).query()).toBeNull();
   });
 
   test('an upload dropped by someone else signed in on this tab is ignored and cleared', async () => {
@@ -461,7 +462,7 @@ describe('ImagesInfinite with an image dropped to search', () => {
     expect(lastSearchInput()).toMatchObject({ imageId: 42 });
   });
 
-  test('removing the chip clears the upload', async () => {
+  test('removing the image clears the upload', async () => {
     dropped(ready);
     renderFeed();
     await page.getByRole('button', { name: 'Remove image' }).click();
@@ -502,5 +503,47 @@ describe('ImagesInfinite with an image dropped to search', () => {
     await expect.element(page.getByText("This image can't be used for search.")).toBeVisible();
     expect(document.body.textContent).not.toContain('flagged as X');
     expect(uploadSearches()).toEqual([]);
+  });
+});
+
+describe('ImagesInfinite with pinned images', () => {
+  const pinned = (ids: number[]) => ({
+    images: ids.map((id) => ({ id, width: 100, height: 100 })) as never,
+    header: <p>pinned header</p>,
+  });
+  const shown = () => [...document.querySelectorAll('li')].map((li) => li.textContent);
+
+  beforeEach(() => {
+    state.searchCalls = [];
+    state.feedEnabled = [];
+    state.features = {};
+    state.feedIds = [1, 2, 3];
+    savedFilters.reset();
+    useRouter().query = {};
+  });
+
+  test('puts them ahead of the feed, once each', async () => {
+    renderWithProviders(<ImagesInfiniteContent pinned={pinned([9, 2])} />);
+
+    await expect.element(page.getByText('image 9')).toBeVisible();
+    expect(shown()).toEqual(['image 9', 'image 2', 'image 1', 'image 3']);
+    await expect.element(page.getByText('pinned header')).toBeVisible();
+  });
+
+  test('shows them when the feed itself is empty', async () => {
+    state.feedIds = [];
+    renderWithProviders(<ImagesInfiniteContent pinned={pinned([9])} />);
+
+    await expect.element(page.getByText('image 9')).toBeVisible();
+    expect(shown()).toEqual(['image 9']);
+  });
+
+  test('leaves them out of a search', async () => {
+    useRouter().query = { query: 'red dragon' };
+    renderWithProviders(<ImagesInfiniteContent searchable pinned={pinned([9])} />);
+
+    await expect.element(page.getByText('image 101')).toBeVisible();
+    expect(page.getByText('image 9').query()).toBeNull();
+    expect(page.getByText('pinned header').query()).toBeNull();
   });
 });

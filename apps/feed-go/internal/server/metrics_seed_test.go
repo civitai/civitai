@@ -229,16 +229,15 @@ func TestShadowResultsAreSeeded(t *testing.T) {
 	// 10 results, less match_cached on the 6 without a cached answer, order on v1-models-id (one model:
 	// ClassifyV1ModelID has no order), and match_empty on as-posts. source="serve-parity" (the
 	// same family, seedServeParity): the 1 replayed tRPC feed endpoint (infinite: not as-posts or
-	// model-getall, whose Node implementations are deleted, so they are not replayed) x 6 results; the
-	// replayed model list x 6 (no match_cached), not v1-models-id (its Node implementation is deleted, so
-	// it is not replayed); the replayed images route x 6 (no match_cached); remix-gallery-visibility x 4
+	// model-getall, whose Node implementations are deleted, so they are not replayed) x 6 results; neither
+	// model route, the list or v1-models-id, nor the images route (the Node implementation of each is
+	// deleted, so none is replayed); remix-gallery-visibility x 4
 	// (match, fields, bad_request, node_not_found: one object, so no order, membership or match_empty;
 	// no cached answer); site search is not replayed (its Node implementation is deleted), so none of
 	// its serve-parity results. A curried vector collects the whole family.
-	// v1-model-versions is replayed too, x 5 (match, match_empty, fields, membership, bad_request: one
-	// object, so no order; no cached answer).
-	if n := testutil.CollectAndCount(m.ShadowResults); n != 7*10-6-1-1+1*6+6+6+4+5 {
-		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 62 + 6 + 6 + 6 + 4 + 5", n)
+	// v1-model-versions is not replayed either (its Node implementation is deleted, DESIGN.md §20.8).
+	if n := testutil.CollectAndCount(m.ShadowResults); n != 7*10-6-1-1+1*6+4 {
+		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 62 + 6 + 4", n)
 	}
 	common := []string{"match", "fields", "membership", "unsupported", "deadline", "go_error", "bad_request"}
 	for _, e := range []string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated"} {
@@ -279,8 +278,9 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// (TestViewerStateFallbackReasonsAreSeeded); and the flag-state serve series, generationDataRequiresLogin's
 	// and imageHotSort's (TestFlagStateFallbackReasonsAreSeeded).
 	// The last 3: model-associated's shadow hand-backs (AssociatedShadowReasons).
-	// The viewer-state 1 + 2: model.getAll's pending hold, model-associated's API key and session.
-	const want = 24*5 + 7*3 + 4*3 + 424 + 2 + 1 + 2 + 8 + 3
+	// The viewer-state 1 + 2 + 1: model.getAll's pending hold, model-associated's API key and session,
+	// image.getInfinite's own media tab.
+	const want = 24*5 + 7*3 + 4*3 + 425 + 2 + 1 + 2 + 1 + 8 + 3
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -392,6 +392,7 @@ var wantRequestFallbackReasons = map[string][]string{
 		"v1-models-input-bool", "v1-models-ids", "v1-models-page-limit", "v1-models-cursor",
 		"v1-models-input-enum-array", "v1-models-ids-number", "v1-models-query-cursor",
 		"v1-models-sort-recently-added-query", "v1-models-ids-db-error", "v1-models-query-utf8",
+		"v1-models-base-models-empty",
 		"v1-models-tagname", "v1-models-user", "v1-models-rating", "v1-models-checkpointType",
 		"v1-models-needsReview", "v1-models-paidAccess", "v1-models-hidePaid", "v1-models-onSale",
 		"v1-models-modelVersionIds", "v1-models-supportsGeneration", "v1-models-fromPlatform",
@@ -527,8 +528,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 424 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 424", total)
+	if total != 425 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 425", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -618,6 +619,7 @@ var wantKeyStateFallbackReasons = map[string][]string{
 var wantViewerStateFallbackReasons = map[string][]string{
 	EndpointModelGetAll: {"model-getall-pending-held"},
 	EndpointAssociated:  {"model-assoc-api-key", "model-associated-signed-in"},
+	EndpointInfinite:    {"infinite-own-media-tab"},
 }
 
 // The viewer-state reasons exist at 0 for mode serve on their own route only, are modelfeed's own
@@ -708,7 +710,7 @@ func TestKeyStateFallbackReasonsAreSeeded(t *testing.T) {
 // It mirrors the reason set an external consumer of feed_go_fallback_total subtracts as
 // request-determined (plus `bearer-token`, seeded here on the REST model routes): a change to either
 // list must be made to both, and to unservedRequestReasons below.
-var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|v1-model-versions-(?:session-cookie|etag|conditional|path|id|region)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|id-unread|ids|ids-number|ids-db-error|query|query-encoding|query-utf8|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|priceMin|priceMax|downloadable|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
+var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|v1-model-versions-(?:session-cookie|etag|conditional|path|id|region)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|id-unread|ids|ids-number|ids-db-error|base-models-empty|query|query-encoding|query-utf8|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|priceMin|priceMax|downloadable|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
 
 // unservedRequestReasons are the request-determined reasons no public route produces: `v1-path`
 // (feed.ServeV1's nextPage on a path other than the images route's, which a shadow sample can carry

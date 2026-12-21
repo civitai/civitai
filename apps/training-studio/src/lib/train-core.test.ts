@@ -2120,6 +2120,22 @@ describe('dataset maturity under the v2 rating', () => {
     });
   const lastBody = () => submitWorkflow.mock.calls.at(-1)![0].body;
 
+  it("hands the submit's log every file it counted, rated or not, for the dataset's log id", async () => {
+    uploadRatings({ 'rated-1': 'R', 'unrated-1': 'PG' });
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-log-airs' } });
+    const counted: string[][] = [];
+    await submitTrainingBatch(
+      client,
+      [{ ...baseRun(), currencies: ['blue', 'green'], items: items('unrated-1', 'rated-1') }],
+      {
+        checkText,
+        datasetRating: ratingAt(2, { 'rated-1': { mature: false } }),
+        onMatureCount: (_count, airs) => counted.push(airs),
+      }
+    );
+    expect(counted).toEqual([[air('rated-1'), air('unrated-1')]]);
+  });
+
   // The main app decides mature at the user's level (its service test covers levels); this counts its verdicts.
   describe('a stored verdict', () => {
     const level = 2;

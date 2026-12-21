@@ -38,6 +38,9 @@ import {
   nextImgId,
   numberInputValue,
   labelModeForCard,
+  labelModeOnContinue,
+  labelString,
+  isLabeled,
   sweepLabelMode,
   labelOptions,
   optimizerLrParams,
@@ -975,6 +978,16 @@ describe('Kohya engine selection and options', () => {
     });
   });
 
+  it.each([
+    ['flux', '32', '16'],
+    ['chroma', '2', '16'],
+    ['sdxl', '32', '16'],
+    ['pony', '32', '32'],
+  ])('defaults Kohya %s to the main trainer network dim/alpha', (cardType, dim, alpha) => {
+    const kohya = { ...run(cardType), engine: 'kohya' };
+    expect(defaultRunParams(kohya)).toMatchObject({ networkDim: dim, networkAlpha: alpha });
+  });
+
   it.each(['flux', 'chroma'])('offers custom %s checkpoints only for Kohya', (cardType) => {
     const card = cardByType(cardType)!;
     expect(versionOptions(card).some((v) => v.key === CUSTOM_VERSION_KEY)).toBe(false);
@@ -989,6 +1002,19 @@ describe('Kohya engine selection and options', () => {
     // Custom on both engines, and no Kohya at all.
     expect(customOnlyOnKohya(cardByType('sdxl')!)).toBe(false);
     expect(customOnlyOnKohya(cardByType('qwen')!)).toBe(false);
+  });
+
+  // Kohya Flux Dev mirrors the main trainer's Kohya override (`TrainingParams.tsx`: dim 2), so its
+  // dim differs from AI Toolkit's 32 on purpose. Its alpha matches AI Toolkit's 16, never the old 2.
+  it('gives Kohya Flux Dev the same network dim and alpha as AI Toolkit', () => {
+    const original = run('flux', 'flux_dev');
+    const kohya = { ...original, engine: 'kohya' };
+    expect(defaultRunParams(original)).toMatchObject({ networkDim: '32', networkAlpha: '16' });
+    expect(defaultRunParams(kohya)).toMatchObject({ networkDim: '32', networkAlpha: '16' });
+    expect(runTrainingParams(kohya, defaultRunParams(kohya), 'tag')).toMatchObject({
+      networkDim: 32,
+      networkAlpha: 16,
+    });
   });
 
   it('keeps Kohya resolution editable while AI Toolkit resolution is locked', () => {
@@ -1419,5 +1445,35 @@ describe('dataset batches', () => {
     const a = newBatch('zip', now);
     const b = newBatch('upload', now);
     expect(b.id).toBeGreaterThan(a.id);
+  });
+});
+
+describe('moving a labeled dataset to a model with another label mode', () => {
+  const anima = () => cardByType('anima')!;
+  const moss = () => cardByType('mossimage')!;
+
+  it('carries tags into a captions-only model instead of leaving the new mode empty', () => {
+    expect(labelOptions(moss())).toEqual(['caption']);
+    const images = [image(1, ['1girl', 'outdoors']), image(2, ['cat'])];
+
+    const mode = labelModeOnContinue(images, anima(), [moss()], 'tag');
+
+    expect(mode).toBe('caption');
+    expect(images.map((i) => labelString(i, mode))).toEqual(['1girl, outdoors', 'cat']);
+    expect(images.every(isLabeled)).toBe(true);
+  });
+
+  it('keeps the labels when the user goes back to the first model', () => {
+    const images = [image(1, ['1girl', 'outdoors'])];
+    const mode = labelModeOnContinue(images, anima(), [moss()], 'tag');
+    const back = labelModeOnContinue(images, moss(), [anima()], mode);
+    expect(labelString(images[0]!, back)).toBe('1girl, outdoors');
+  });
+
+  it('leaves labels alone when the mode does not change', () => {
+    const images = [image(1, ['a', 'b'])];
+    expect(labelModeOnContinue(images, anima(), [anima()], 'tag')).toBe('tag');
+    expect(images[0]!.tags).toEqual(['a', 'b']);
+    expect(images[0]!.caption).toBe('');
   });
 });

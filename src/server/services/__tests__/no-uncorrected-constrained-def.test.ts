@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
  * settings" naming the field (`getMissingFieldMessage`, added 2026-09-25) — so the failure is
  * not silent. What makes it unactionable is that only a few inputs render `error={error?.message}`
  * at the control itself (prompt, images, controlNets, styleReferences, controlVideo, lyrics,
- * musicDescription, yue2Abc). For every other field the user is told WHICH
+ * speechText, yue2Abc). For every other field the user is told WHICH
  * field is wrong and shown nothing at it — and when the stored value is not among the
  * control's options, there is no way to clear it. In prod this blocked
  * media-carrying remixes far more often than the lane that preceded it. Persisted state is NOT affected — storage rehydrates through `input` and falls back
@@ -29,7 +29,7 @@ import { describe, expect, it } from 'vitest';
  * behaviourally.
  *
  * 🔴 A `coerce` IS NOT ENOUGH ON ITS OWN. It is read from the resolution as it stands BEFORE
- * the patch lands, so a single `store.set({ workflow, ecosystem, prompt })` coerces against
+ * the patch lands, so a single `store.set({ workflow, baseModel, prompt })` coerces against
  * the OLD family's constraint. Ingestion therefore stages the discriminators first and the
  * values second — see `applyGenerationData` — and `ingestion.test.ts` pins it. `correct` has
  * no such asymmetry: it runs inside resolution, after the patch.
@@ -158,6 +158,9 @@ const GRAPH_SITE_EXEMPT: Record<string, string> = {
     'its output is `z.enum(...).transform(clamp)` — clamp maps anything unrunnable to H3.1, ' +
     'so the schema normalises instead of refusing and there is nothing for a hook to heal',
 
+  'video/muse-video.graph.ts sourceVideo':
+    "a video's length cannot be healed, only replaced: the refusal names the limit so the " +
+    'user picks another clip',
   'workflows/video-enhance.graph.ts scaleFactor':
     'deliberately scope-not-correct, stated at the site: the field is scoped per source ' +
     'dimension so a factor picked for a smaller video never becomes a trusted value on a ' +

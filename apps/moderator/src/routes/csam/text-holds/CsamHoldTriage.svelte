@@ -36,12 +36,15 @@
     canDecide,
     canStrike,
     canBan,
+    canReverse,
   }: {
     data: PageData;
     form: ActionData;
     canDecide: boolean;
     canStrike: boolean;
     canBan: boolean;
+    /** Holds `csam.hold.reverse`. */
+    canReverse: boolean;
   } = $props();
 
   const onkeydown = (e: KeyboardEvent) => {
@@ -247,7 +250,9 @@
           </HoldGroupChip>
         {/if}
         {#if row.status !== 'Pending'}
-          <MetaChip tone={row.status === 'Dismissed' ? 'neutral' : 'red'}>{decisionLabel(row)}</MetaChip>
+          <MetaChip tone={row.status === 'Confirmed' || row.status === 'Pending' ? 'red' : 'neutral'}
+            >{decisionLabel(row)}</MetaChip
+          >
         {/if}
         {#if row.status === 'Pending' && row.leadReviewAt}
           <MetaChip tone="violet">lead review</MetaChip>
@@ -265,6 +270,8 @@
       {canDecide}
       {canStrike}
       {canBan}
+      {canReverse}
+      viewerId={data.user?.id ?? null}
       verdict={state.verdict ?? alsoDecided.get(row.id)}
       error={state.error}
       submit={state.submit}

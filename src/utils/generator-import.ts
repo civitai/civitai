@@ -2,6 +2,7 @@ import pLimit from 'p-limit';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import type { SelectedImage } from '~/components/Training/Form/ImageSelectModal';
 import { IMAGE_MIME_TYPE, MIME_TYPES, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
+import { generatedMediaFile } from '~/store/post-image-transmitter.store';
 import { fetchMediaFiles } from '~/utils/fetch-media-files';
 import { showErrorNotification } from '~/utils/notifications';
 
@@ -11,7 +12,7 @@ type GeneratorImport = {
   file: File;
   meta?: Record<string, unknown>;
   generationWorkflowId?: string;
-};
+} & Pick<SelectedImage, 'mediaType' | 'audioMetadata' | 'generatedOutput'>;
 
 export function notifyGeneratorImportFailures(
   failedCount: number,
@@ -37,21 +38,31 @@ export async function downloadGeneratorImages(
   return fetchMediaFiles(assets, {
     limit: importLimit,
     getUrl: (asset) => getEdgeUrl(asset.url),
-    toFile: (asset, blob, idx) => ({
-      file: new File(
-        [blob],
-        `generator_import_${Date.now()}_${idx}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
-        {
-          type: [...IMAGE_MIME_TYPE, ...VIDEO_MIME_TYPE].includes(blob.type as never)
-            ? blob.type
-            : asset.type === 'video'
-            ? MIME_TYPES.mp4
-            : MIME_TYPES.jpeg,
-        }
-      ),
-      meta: asset.meta ?? { prompt: asset.label },
-      generationWorkflowId: asset.generationWorkflowId,
-    }),
+    toFile: (asset, blob, idx) =>
+      asset.mediaType === 'audio'
+        ? {
+            file: generatedMediaFile(asset.url, blob, 'audio'),
+            meta: asset.meta ?? { prompt: asset.label },
+            generationWorkflowId: asset.generationWorkflowId,
+            mediaType: 'audio',
+            audioMetadata: asset.audioMetadata,
+            generatedOutput: asset.generatedOutput,
+          }
+        : {
+            file: new File(
+              [blob],
+              `generator_import_${Date.now()}_${idx}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
+              {
+                type: [...IMAGE_MIME_TYPE, ...VIDEO_MIME_TYPE].includes(blob.type as never)
+                  ? blob.type
+                  : asset.type === 'video'
+                  ? MIME_TYPES.mp4
+                  : MIME_TYPES.jpeg,
+              }
+            ),
+            meta: asset.meta ?? { prompt: asset.label },
+            generationWorkflowId: asset.generationWorkflowId,
+          },
   });
 }
 

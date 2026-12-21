@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { selectDef } from '../../defs';
 import { generationHub } from '../hub.graph';
+import { normalizeSelection } from '../base-model';
 import { MAX_PROMPT_LENGTH, samplers } from '~/shared/constants/generation.constants';
 import { SONILO_MAX_PROMPT_LENGTH } from '~/shared/constants/sonilo.constants';
 import type { GenerationCtx } from '~/shared/generation/context';
@@ -26,7 +27,8 @@ type Store = ReturnType<typeof generationHub.createStore>;
 
 function makeStore(ecosystem: string) {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow: 'txt2img', ecosystem, prompt: 'a cat' });
+  // Through `normalizeSelection`, as every ingestion does: the rows name old ecosystem keys.
+  store.set(normalizeSelection({ workflow: 'txt2img', baseModel: ecosystem, prompt: 'a cat' }));
   return store;
 }
 
@@ -202,7 +204,7 @@ describe('def constraint correction', () => {
   describe('imagesDef', () => {
     const editStore = (ecosystem: string, workflow = 'img2img:edit') => {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({ workflow, ecosystem, prompt: 'a cat' });
+      store.set(normalizeSelection({ workflow, baseModel: ecosystem, prompt: 'a cat' }));
       return store;
     };
     const img = (i: number) => ({
@@ -236,9 +238,9 @@ describe('def constraint correction', () => {
       expectValid(store);
       // Identity, not length: `slice(-max)` keeps the right COUNT and the wrong images.
       expect(state(store).images).toEqual(sent.slice(0, max));
-      // The row must be about the family it names — ecosystem correction is live in this
+      // The row must be about the family it names — base-model correction is live in this
       // graph, and a coincidentally-equal cap would otherwise keep it green elsewhere.
-      expect(state(store).ecosystem).toBe(ecosystem);
+      expect(state(store).surface).toBe(ecosystem);
       expect(store.getNotes()).toContainEqual(
         expect.objectContaining({ key: 'images', kind: 'over_cap' })
       );
@@ -332,6 +334,26 @@ describe('def constraint correction', () => {
       expect(state(store).seed).toBe(42);
       expect(store.getNotes()).not.toContainEqual(expect.objectContaining({ key: 'seed' }));
     });
+
+    // The orchestrator takes these seeds as Int32 and 400s anything larger, creating no job.
+    it.each(['Ace', 'MiniMaxMusic3', 'YuE2'])(
+      '%s drops a seed past the int32 cap and keeps the cap itself',
+      (ecosystem) => {
+        const store = generationHub.createStore({ ext: EXT });
+        store.set({ workflow: 'txt2music', ecosystem, prompt: 'a tune' });
+
+        store.set({ seed: 2_147_483_648 });
+        expectValid(store);
+        expect(state(store).seed).toBeUndefined();
+        expect(store.getNotes()).toContainEqual(
+          expect.objectContaining({ key: 'seed', kind: 'seed_unreproducible' })
+        );
+
+        store.set({ seed: 2_147_483_647 });
+        expectValid(store);
+        expect(state(store).seed).toBe(2_147_483_647);
+      }
+    );
   });
 
   describe('textDef', () => {
@@ -342,7 +364,7 @@ describe('def constraint correction', () => {
       ['Sonilo', 'txt2music', 'prompt', SONILO_MAX_PROMPT_LENGTH],
     ])('%s truncates an over-length %s from the FRONT', (ecosystem, workflow, key, cap) => {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({ workflow, ecosystem });
+      store.set(normalizeSelection({ workflow, baseModel: ecosystem }));
       // Marked payload: a homogeneous 'x'.repeat() cannot tell truncation direction apart.
       store.set({ [key]: `HEAD${'x'.repeat(cap)}` });
 
@@ -382,7 +404,7 @@ describe('def constraint correction', () => {
   describe('refusingRangeDef', () => {
     it('clamps a duration from another family into range', () => {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({ workflow: 'txt2vid', ecosystem: 'Grok', prompt: 'a cat' });
+      store.set(normalizeSelection({ workflow: 'txt2vid', baseModel: 'Grok', prompt: 'a cat' }));
       const meta = store.getField('duration')?.meta as { min: number; max: number };
       store.set({ duration: meta.min - 1 });
 
@@ -392,7 +414,7 @@ describe('def constraint correction', () => {
 
     it('leaves an in-range duration alone', () => {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({ workflow: 'txt2vid', ecosystem: 'Grok', prompt: 'a cat' });
+      store.set(normalizeSelection({ workflow: 'txt2vid', baseModel: 'Grok', prompt: 'a cat' }));
       const meta = store.getField('duration')?.meta as { min: number; max: number };
       store.set({ duration: meta.min });
 
@@ -406,7 +428,7 @@ describe('def constraint correction', () => {
     // field to its family floor — Kling V3 duration to 5s, LTX `numFrames` to a single frame.
     it('leaves a value strictly inside the range alone', () => {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({ workflow: 'txt2vid', ecosystem: 'Grok', prompt: 'a cat' });
+      store.set(normalizeSelection({ workflow: 'txt2vid', baseModel: 'Grok', prompt: 'a cat' }));
       const meta = store.getField('duration')?.meta as { min: number; max: number };
       const inside = Math.floor((meta.min + meta.max) / 2);
       expect(inside).toBeGreaterThan(meta.min);
@@ -418,7 +440,7 @@ describe('def constraint correction', () => {
 
     it('clamps DOWN to max, not to min', () => {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({ workflow: 'txt2vid', ecosystem: 'Grok', prompt: 'a cat' });
+      store.set(normalizeSelection({ workflow: 'txt2vid', baseModel: 'Grok', prompt: 'a cat' }));
       const meta = store.getField('duration')?.meta as { min: number; max: number };
       store.set({ duration: meta.max + 1 });
 
@@ -439,7 +461,7 @@ describe('def constraint correction', () => {
 
     it("clamps a quantity above the user's own cap", () => {
       const store = generationHub.createStore({ ext: freeExt });
-      store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' });
+      store.set(normalizeSelection({ workflow: 'txt2img', baseModel: 'SDXL', prompt: 'a cat' }));
       store.set({ quantity: 4 });
 
       expectValid(store);
@@ -448,7 +470,7 @@ describe('def constraint correction', () => {
 
     it('still raises a quantity below the step floor', () => {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' });
+      store.set(normalizeSelection({ workflow: 'txt2img', baseModel: 'SDXL', prompt: 'a cat' }));
       const meta = store.getField('quantity')?.meta as { min: number };
       store.set({ quantity: 0 });
 
@@ -460,7 +482,7 @@ describe('def constraint correction', () => {
   // The video hub declares its OWN quantity field (`video/hub.graph.ts`), hand-written rather
   // than built from `quantityDef`, so the image hub's fix did not reach it. Same hole: a
   // quantity carried over by a remix from an image family fails the video output.
-  // Pinned to LTXV25 because the field mounts only for VID_QUANTITY_ECOSYSTEMS.
+  // Pinned to LTXV25 because the field mounts only for VID_QUANTITY_BASE_MODELS.
   describe("the video hub's own quantity", () => {
     const freeExt = {
       ...EXT,
@@ -470,7 +492,7 @@ describe('def constraint correction', () => {
 
     it("clamps a quantity above the user's own video cap", () => {
       const store = generationHub.createStore({ ext: freeExt });
-      store.set({ workflow: 'txt2vid', ecosystem: 'LTXV25', prompt: 'a cat' });
+      store.set(normalizeSelection({ workflow: 'txt2vid', baseModel: 'LTXV25', prompt: 'a cat' }));
       store.set({ quantity: 4 });
 
       expectValid(store);
@@ -479,7 +501,7 @@ describe('def constraint correction', () => {
 
     it('leaves an in-range video quantity alone', () => {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({ workflow: 'txt2vid', ecosystem: 'LTXV25', prompt: 'a cat' });
+      store.set(normalizeSelection({ workflow: 'txt2vid', baseModel: 'LTXV25', prompt: 'a cat' }));
       const meta = store.getField('quantity')?.meta as { max: number };
       expect(meta.max).toBeGreaterThan(1);
       store.set({ quantity: meta.max });
@@ -502,12 +524,14 @@ describe('def constraint correction', () => {
 
     it('truncates staged nets to the active family limit', () => {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({
-        workflow: 'txt2img',
-        ecosystem: 'Flux1',
-        prompt: 'a cat',
-        model: { id: 1, model: { type: 'Checkpoint' } },
-      });
+      store.set(
+        normalizeSelection({
+          workflow: 'txt2img',
+          baseModel: 'Flux1',
+          prompt: 'a cat',
+          model: { id: 1, model: { type: 'Checkpoint' } },
+        })
+      );
       const meta = store.getField('controlNets')?.meta as { limit?: number } | undefined;
       // Not `?? 1`: every live call site passes `limit: 1`, so a fallback is
       // indistinguishable from reading the declaration and the test would still pass
@@ -533,12 +557,13 @@ describe('def constraint correction', () => {
   //
   // Both directions are asserted because each alone is satisfiable by the wrong fix.
   describe('the parse boundary stays strict', () => {
-    const parse = (raw: Record<string, unknown>) => generationHub.parse(raw as never, EXT);
+    const parse = (raw: Record<string, unknown>) =>
+      generationHub.parse(normalizeSelection(raw) as never, EXT);
 
     it('REFUSES an over-length prompt rather than truncating it', () => {
       const result = parse({
         workflow: 'txt2img',
-        ecosystem: 'SDXL',
+        baseModel: 'SDXL',
         prompt: 'x'.repeat(MAX_PROMPT_LENGTH + 1000),
       });
 
@@ -552,7 +577,7 @@ describe('def constraint correction', () => {
     it('accepts an over-cap seed and images, already normalised by input', () => {
       const result = parse({
         workflow: 'img2img:edit',
-        ecosystem: 'Qwen',
+        baseModel: 'Qwen',
         prompt: 'a cat',
         seed: 9_999_999_999_999,
         images: Array.from({ length: 9 }, (_, i) => ({

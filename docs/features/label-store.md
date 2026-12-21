@@ -91,8 +91,8 @@ by the tick once graded, never for a held player. One `knight` label per vote: s
 the chosen option as the value, ref `KnightsVote:<itemId>:<labeller hash>`. Each choice question gets a `rule` row
 (`minHuman` = its `votesToResolve`, not unanimous). Yes/no answers are written by the same pass, as given rather than when
 graded, one `knight` label per answer: subject `image`, question `knights.yesno.<producer question id>`, value `yes` or `no`, ref
-`KnightsYesNoVote:<producer question id>:<labeller hash>`. Each answered question gets its own `rule` row (`minHuman` = the axis
-question's `votesToResolve`, not unanimous), so the store's `consensus` computes its majority.
+`KnightsYesNoVote:<producer question id>:<labeller hash>`. Each answered question gets its own `rule` row (`minHuman` =
+`YESNO_CONSENSUS_VOTES`, 4, the game's fewest answers to settle one; not unanimous), so the store's `consensus` computes its majority.
 
 Knights verdicts (`apps/knights/src/lib/server/conversion/verdict-labels.ts`), behind `KNIGHTS_VERDICT_LABELS`: one `knight`
 label per settled rating verdict once it is written back, question `image.rating` v1, value the settled level, labeller ref
@@ -104,6 +104,14 @@ moves the consensus of every label on that question. The backlog's first batch r
 that deletes the labels an apply wrote, by their ids; turn the switch off before running it). The undo is one transaction,
 so one role needs all of it: delete on the store's labels and consensus, insert on its changes, `refresh_consensus`, and
 update on `"KnightsQueueItem"`.
+
+Takedown copy verdicts (`apps/moderator/src/lib/server/cases/case-verdict.ts`), recorded by intake on /cases/[ref]:
+one `moderator` label per verdict on an Image target, family `takedown`, question `takedown.dmca.copy`, value
+`near_copy`, `style_only` or `unsure`, ref `CaseTarget:<id>:verdict:<event id>`. The reason is a fixed code, `reasonNote`
+is always NULL and the snapshot is empty, so nothing about the claimant reaches the store. Model targets and test cases
+get a `label_skipped` case event instead. No `rule` row exists for the question, so these labels are never trainable.
+A failure inside `record_label` is noted by the store, and one at the call through `note_failure`; either is retried from
+the case page.
 
 Pipelines submit predictions to `POST /api/mod/label-store/predictions` as a moderator holding the
 moderator-app permission `labelStore.submitPrediction`. Images only, up to 500 per call; each comes back

@@ -1,4 +1,5 @@
 import { BAN_REASONS_ALWAYS_REMOVING_MEDIA } from '@civitai/shared/held-url';
+import { MOD_PUBLISH_ONLY_STATUSES } from '@civitai/shared/model-status';
 import { env } from '~/env/client';
 import { BanReasonCode, ModelSort, NsfwLevel } from '~/server/common/enums';
 import { IMAGE_MIME_TYPE, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
@@ -250,7 +251,7 @@ export const constants = {
     articles: 320,
     bounty: 320,
   },
-  modPublishOnlyStatuses: [ModelStatus.UnpublishedViolation, ModelStatus.Deleted] as ModelStatus[],
+  modPublishOnlyStatuses: MOD_PUBLISH_ONLY_STATUSES.map((s) => ModelStatus[s]) as ModelStatus[],
   cacheTime: {
     postCategories: 60 * 60 * 1,
   },
@@ -405,9 +406,6 @@ export const constants = {
   },
   profile: {
     coverImageAspectRatio: 1 / 4,
-    mobileCoverImageAspectRatio: 1 / 4,
-    // A phone-width 4:1 strip is under 100px tall; the redesign crops the cover's sides instead.
-    redesignMobileCoverImageAspectRatio: 1 / 2,
     coverImageHeight: 400,
     coverImageWidth: 1600,
     // The desktop profile sidebar (ProfileLayout2's w-[320px]).
@@ -677,8 +675,8 @@ type LicenseDetails = {
   // permission override (-> [None]) and the per-version monetization block. The set
   // of affected base models is derived from this flag (see nonCommercialBaseModels).
   nonCommercial?: boolean;
-  // When true, the license requires derivatives to carry the same license, so the
-  // creator's `allowDifferentLicense` cannot apply (see getEffectiveDifferentLicense).
+  // When true, the license requires derivatives to carry the same license. The creator's own
+  // merge term is still shown as stored; the model page notes that this license applies to merges.
   requiresSameLicense?: boolean;
 };
 
@@ -912,6 +910,13 @@ const baseLicenses: Record<string, LicenseDetails> = {
     poweredBy: 'MiniMax-H3-Image',
     requiresSameLicense: true,
   },
+  'qwen civitai generation': {
+    // Civitai's terms for Qwen 2.1 on the platform, not the research licence of the public weights.
+    url: 'https://civitai.com/content/licenses/qwen-image-2-1-generation-license',
+    name: 'Qwen-Image-2.1 Civitai Generation License',
+    notice:
+      "Qwen-Image-2.1 is developed by Alibaba Cloud. Generating with it on Civitai, including training LoRAs on it, is licensed for commercial use: you may use the images you generate here commercially, subject to Civitai's Terms of Service. This does not license the model weights for use outside Civitai.",
+  },
   'bria fibo': {
     // Same as licence 56 in basemodel.constants.
     url: 'https://civitai.com/content/licenses/fibo-2-platform-license',
@@ -1096,7 +1101,7 @@ export const baseModelLicenses: Record<BaseModel, LicenseDetails | undefined> = 
   'Wan Video 2.5 T2V': baseLicenses['wan tos'],
   'Wan Video 2.5 I2V': baseLicenses['wan tos'],
   Qwen: baseLicenses['apache 2.0'],
-  'Qwen 2.1': baseLicenses['qwen research'],
+  'Qwen 2.1': baseLicenses['qwen civitai generation'],
   Seedream: baseLicenses['seedream'],
   'Sora 2': baseLicenses['openai'],
   ZImageTurbo: baseLicenses['apache 2.0'],
@@ -1132,6 +1137,7 @@ export const baseModelLicenses: Record<BaseModel, LicenseDetails | undefined> = 
   MAI: baseLicenses['microsoft product terms'],
   Reve: baseLicenses['reve tos'],
   'Muse Image': baseLicenses['meta model api'],
+  'Muse Video': baseLicenses['meta model api'],
   'Wan Image 2.7': baseLicenses['wan tos'],
   'Wan Video 2.7': baseLicenses['wan tos'],
   'Wan Video 3.0': baseLicenses['wan tos'],
@@ -1253,17 +1259,6 @@ export const sameLicenseBaseModels: BaseModel[] = Object.entries(baseModelLicens
 
 export function requiresSameLicenseBaseModel(baseModel?: string | null): boolean {
   return !!baseModel && !!baseModelLicenses[baseModel as BaseModel]?.requiresSameLicense;
-}
-
-// Effective "different permissions on merges" for a resource given its base model.
-// Mirrors getEffectiveCommercialUse: derived at read time so it tracks the license
-// config, and because the permission is stored per-model while the base model that
-// constrains it is per-version.
-export function getEffectiveDifferentLicense(
-  allowDifferentLicense: boolean,
-  baseModel?: string | null
-): boolean {
-  return requiresSameLicenseBaseModel(baseModel) ? false : allowDifferentLicense;
 }
 
 // "Different permissions on merges" means nothing while merges are not allowed. The upsert form

@@ -14,7 +14,8 @@ beforeAll(async () => {
     CREATE TYPE "ImageIngestionStatus" AS ENUM
       ('Pending','Scanned','Error','Blocked','NotFound','PendingManualAssignment','Rescan');
     CREATE TABLE "Image" (id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL, metadata jsonb,
-      "blockedFor" text, "scanJobs" jsonb);
+      "nsfwLevel" int NOT NULL DEFAULT 1,
+      "blockedFor" text, "scanJobs" jsonb, "scannedAt" timestamp(3));
   `);
 });
 
@@ -26,7 +27,8 @@ async function run(current: string, fragment: Prisma.Sql) {
   return (r.rows[0] as { ingestion: string }).ingestion;
 }
 const after = (current: string, verdict: string) => run(current, ingestionAfterVerdictSql(verdict));
-const afterError = (current: string) => run(current, ingestionAfterScanErrorSql());
+const afterError = (current: string) =>
+  run(current, ingestionAfterScanErrorSql({ permanent: false }));
 
 // Do not delete these to "simplify" the scan UPDATE: a stale clean result would republish a hidden
 // (NotFound) image.

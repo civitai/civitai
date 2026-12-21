@@ -8,7 +8,9 @@ import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-b
 export { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
 
 /**
- * The participation ban: no contests, challenges, crucibles, events or leaderboards. Stored as
+ * The participation ban: no contests, challenges, crucibles, events or leaderboards. Tree Farm is
+ * the exception: a banned account still plays there and is kept only off its leaderboard and roster
+ * (treeFarmCreditSql in events/tree-farm/player.ts). Stored as
  * `User.meta.contestBanDetails`, the key it had when it covered contests alone. Server-side decisions
  * go through this module, and it is set and lifted only through `setParticipationBan`. The client
  * hook and the moderator app read the same key and must change with it.
@@ -57,15 +59,31 @@ export const isParticipationBanned = async (
   return isParticipationBannedMeta(user?.meta);
 };
 
-/** Which of `userIds` are participation-banned. Read from the primary: a ban must hold on the next call. */
-export async function getParticipationBannedUserIds(
+async function bannedUserIds(
   userIds: number[],
-  db: Pick<typeof dbWrite, 'user'> = dbWrite
+  db: Pick<typeof dbWrite, 'user'>,
+  { siteBanToo }: { siteBanToo: boolean }
 ): Promise<Set<number>> {
   if (!userIds.length) return new Set();
   const users = await db.user.findMany({
     where: { id: { in: [...new Set(userIds)] } },
-    select: { id: true, meta: true },
+    select: { id: true, meta: true, bannedAt: true },
   });
-  return new Set(users.filter((user) => isParticipationBannedMeta(user.meta)).map((u) => u.id));
+  return new Set(
+    users
+      .filter((user) => (siteBanToo && user.bannedAt) || isParticipationBannedMeta(user.meta))
+      .map((u) => u.id)
+  );
 }
+
+/** Which of `userIds` are participation-banned. Read from the primary: a ban must hold on the next call. */
+export const getParticipationBannedUserIds = (
+  userIds: number[],
+  db: Pick<typeof dbWrite, 'user'> = dbWrite
+) => bannedUserIds(userIds, db, { siteBanToo: false });
+
+/** Which of `userIds` are site-banned (`bannedAt`) or participation-banned. Read from the primary: a ban must hold on the next call. */
+export const getSiteOrParticipationBannedUserIds = (
+  userIds: number[],
+  db: Pick<typeof dbWrite, 'user'> = dbWrite
+) => bannedUserIds(userIds, db, { siteBanToo: true });

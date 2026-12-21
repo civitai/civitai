@@ -178,6 +178,13 @@ export function ImagesAsPostsInfinite({
       : [];
   }, [source.kind, selectedVersionId, gallerySettings, model3dGallerySettings]);
 
+  const hiddenPostIds = useMemo(() => {
+    if (source.kind === 'model3d') return model3dGallerySettings?.hiddenPosts ?? [];
+    return selectedVersionId && gallerySettings
+      ? gallerySettings.hiddenPosts?.[selectedVersionId] ?? []
+      : [];
+  }, [source.kind, selectedVersionId, gallerySettings, model3dGallerySettings]);
+
   const flatData = useMemo(
     () => (data ? mergePostPages(data.pages.map((x) => x?.items)) : undefined),
     [data]
@@ -185,7 +192,13 @@ export function ImagesAsPostsInfinite({
   // A sponsored post was checked against this gallery's settings when the host
   // accepted it, and a host cannot end an accepted run, so only the viewer's own
   // preferences apply to it here.
-  const organicData = useMemo(() => flatData?.filter((post) => !post.sponsored), [flatData]);
+  const organicData = useMemo(
+    () =>
+      flatData?.filter(
+        (post) => !post.sponsored && (showHidden || !hiddenPostIds.includes(post.postId))
+      ),
+    [flatData, showHidden, hiddenPostIds]
+  );
   const sponsoredData = useMemo(() => flatData?.filter((post) => post.sponsored), [flatData]);
   const { items: sponsoredItems } = useApplyHiddenPreferences({
     type: 'posts',
@@ -224,17 +237,16 @@ export function ImagesAsPostsInfinite({
     router.push(`/posts/create?${queryString}`);
   };
 
+  const hasHidden = hiddenImageIds.length > 0 || hiddenPostIds.length > 0;
   useEffect(() => {
-    if (!hiddenImageIds.length) setShowHidden(false);
-  }, [hiddenImageIds]);
+    if (!hasHidden) setShowHidden(false);
+  }, [hasHidden]);
 
   const isMuted = currentUser?.muted ?? false;
   const hasModerationPreferences =
     source.kind === 'model3d'
-      ? !!hiddenImageIds.length ||
-        !!hiddenUsers.length ||
-        !!model3dGallerySettings?.hiddenTags.length
-      : !!hiddenImageIds.length || !!hiddenUsers.length || !!gallerySettings?.hiddenTags.length;
+      ? hasHidden || !!hiddenUsers.length || !!model3dGallerySettings?.hiddenTags.length
+      : hasHidden || !!hiddenUsers.length || !!gallerySettings?.hiddenTags.length;
 
   const providerValue = useMemo(
     () => ({
@@ -309,7 +321,7 @@ export function ImagesAsPostsInfinite({
                 {showModerationOptions &&
                   (source.kind === 'model' || source.kind === 'model3d') && (
                     <>
-                      {!!hiddenImageIds.length && (
+                      {hasHidden && (
                         <ButtonTooltip label={`${showHidden ? 'Hide' : 'Show'} hidden images`}>
                           <LegacyActionIcon
                             variant="light"

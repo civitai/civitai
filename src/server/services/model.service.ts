@@ -1,5 +1,7 @@
 import { getLockedVersionIds } from '~/server/services/weights-lock.service';
+import { splitRepublishedPosts } from '@civitai/db-queries/post-takedown';
 import { moveOwnerStatements } from '~/server/services/content-owner';
+import { imagesMovingWith, imagesMovingWithSql } from '~/server/services/model-transfer-images';
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
 import {
   MINOR_FLAG_SNAPSHOT_KEY,
@@ -384,6 +386,7 @@ import {
   paidAccessLiveSql,
   paidAccessPriceSql,
 } from '~/server/services/paid-access-sql';
+import { linkedTargetListableSql } from '~/server/services/linked-component-sql';
 import { prepareFile } from '~/utils/file-helpers';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { deleteModelFileObjects } from '~/utils/s3-utils';
@@ -1169,8 +1172,11 @@ export const getModelsRaw = async ({
 
   if (allowDerivatives !== undefined)
     AND.push(Prisma.sql`m."allowDerivatives" = ${allowDerivatives}`);
+  // Same rule as allowsDifferentLicenseOnMerges: the term means nothing while merges are off.
   if (allowDifferentLicense !== undefined)
-    AND.push(Prisma.sql`m."allowDifferentLicense" = ${allowDifferentLicense}`);
+    AND.push(
+      Prisma.sql`(m."allowDifferentLicense" AND m."allowDerivatives") = ${allowDifferentLicense}`
+    );
   if (allowNoCredit !== undefined) AND.push(Prisma.sql`m."allowNoCredit" = ${allowNoCredit}`);
 
   if (!!ids?.length) AND.push(Prisma.sql`mm."modelId" IN (${Prisma.join(ids, ',')})`);
@@ -1899,7 +1905,10 @@ export const getModels = async <TSelect extends Prisma.ModelSelect>({
     AND.push({ allowCommercialUse: { hasSome: allowCommercialUse } });
   }
   if (allowDerivatives !== undefined) AND.push({ allowDerivatives });
-  if (allowDifferentLicense !== undefined) AND.push({ allowDifferentLicense });
+  if (allowDifferentLicense !== undefined) {
+    const differentOnMerges = { allowDifferentLicense: true, allowDerivatives: true };
+    AND.push(allowDifferentLicense ? differentOnMerges : { NOT: differentOnMerges });
+  }
   if (allowNoCredit !== undefined) AND.push({ allowNoCredit });
 
   if (query) {
@@ -5762,6 +5771,7 @@ export const publishModelById = async ({
   else publishedAt = new Date();
 
   let movedPostIds: number[] = [];
+  let keptDownPostIds: number[] = [];
   let leftPrivateIds: number[] = [];
   const model = await dbWrite.$transaction(
     async (tx) => {
@@ -5898,7 +5908,7 @@ export const publishModelById = async ({
         // overwrite every attached post's publishedAt and let an owner repeatedly
         // bump old posts to the top of feeds. Mirrors the unpublish path's
         // `WHERE "publishedAt" IS NOT NULL`.
-        const movedPosts = await tx.$queryRaw<{ id: number }[]>`
+        const movedPosts = await tx.$queryRaw<{ id: number; publishedAt: Date | null }[]>`
           UPDATE "Post" p
           SET "publishedAt" = CASE
                                 WHEN p."metadata" ->> 'prevPublishedAt' IS NOT NULL
@@ -5912,9 +5922,9 @@ export const publishModelById = async ({
             AND p."userId" = ${model.userId}
             AND p."modelVersionId" IN (${Prisma.join(versionIds, ',')})
             AND (p."publishedAt" IS NULL OR p."publishedAt" > NOW())
-          RETURNING p.id
+          RETURNING p.id, p."publishedAt"
         `;
-        movedPostIds = movedPosts.map((post) => post.id);
+        ({ movedPostIds, keptDownPostIds } = splitRepublishedPosts(movedPosts));
       }
 
       // Never later than the earliest still-future scheduled version: a live version may have been
@@ -5960,7 +5970,11 @@ export const publishModelById = async ({
   // the same publish flow), which would silently drop them from the
   // search-index update batch.
   const posts = await dbWrite.post.findMany({
-    where: { modelVersionId: { in: allVersionIds }, userId: model.userId },
+    where: {
+      modelVersionId: { in: allVersionIds },
+      userId: model.userId,
+      id: { notIn: keptDownPostIds },
+    },
     select: { id: true, modelVersionId: true },
   });
   const images = await dbWrite.image.findMany({
@@ -6263,12 +6277,18 @@ export const unpublishModelById = async ({
 };
 
 export const getVaeFiles = async ({ vaeIds }: { vaeIds: number[] }) => {
+  if (!vaeIds.length) return [];
+  const listable = await dbRead.$queryRaw<{ id: number }[]>`
+    SELECT v.id FROM unnest(${vaeIds}::int[]) AS v(id)
+    WHERE ${linkedTargetListableSql(Prisma.sql`v.id`)}
+  `;
+  if (!listable.length) return [];
   const files = (
     await dbRead.modelFile.findMany({
       // No replacedAt/visibility filter needed: only primary `Model` files are read here,
       // and primary files are never quarantined (linked-component replace rejects them).
       where: {
-        modelVersionId: { in: vaeIds },
+        modelVersionId: { in: listable.map((v) => v.id) },
         type: 'Model',
       },
       select: { ...modelFileSelect, modelVersionId: true },
@@ -7759,7 +7779,7 @@ export const getGalleryHiddenPreferences = async ({
 }: {
   settings: ModelGallerySettingsSchema;
 }) => {
-  const { tags, users, level, pinnedPosts = {}, hiddenImages = {} } = settings;
+  const { tags, users, level, pinnedPosts = {}, hiddenImages = {}, hiddenPosts = {} } = settings;
   const hiddenTags =
     tags && tags.length
       ? await dbRead.tag.findMany({
@@ -7782,6 +7802,7 @@ export const getGalleryHiddenPreferences = async ({
     hiddenImages,
     level: level ?? allBrowsingLevelsFlag,
     pinnedPosts,
+    hiddenPosts,
   };
 };
 
@@ -9263,6 +9284,7 @@ export const publishPrivateModel = async (
   const heldVerdict = await import('~/server/services/text-scan/actions/model-nsfw');
   let heldVerdictApplied = false;
   let movedPostIds: number[] = [];
+  let keptDownPostIds: number[] = [];
   await dbWrite.$transaction(async (tx) => {
     // Everything above ran before this transaction, and a takedown can land in between. Re-read
     // under a lock that the writes below then hold: the model first, then its versions, the order
@@ -9311,7 +9333,7 @@ export const publishPrivateModel = async (
       // then the model went through a Private cycle). Strips the stash on
       // success. Mirrors the CASE pattern used by publishModelVersionById
       // and publishModelById.
-      const movedPosts = await tx.$queryRaw<{ id: number }[]>`
+      const movedPosts = await tx.$queryRaw<{ id: number; publishedAt: Date | null }[]>`
         UPDATE "Post"
         SET
           "publishedAt" = CASE
@@ -9323,9 +9345,9 @@ export const publishPrivateModel = async (
         WHERE "modelVersionId" IN (${Prisma.join(versionIds, ',')})
         AND "userId" = ${model.userId}
         AND ("publishedAt" IS NULL OR "publishedAt" > NOW())
-        RETURNING id
+        RETURNING id, "publishedAt"
       `;
-      movedPostIds = movedPosts.map((post) => post.id);
+      ({ movedPostIds, keptDownPostIds } = splitRepublishedPosts(movedPosts));
     }
 
     await tx.modelVersion.updateMany({
@@ -9387,6 +9409,7 @@ export const publishPrivateModel = async (
     where: {
       post: {
         modelVersionId: { in: versionIds },
+        id: { notIn: keptDownPostIds },
       },
     },
   });
@@ -9407,7 +9430,11 @@ export const publishPrivateModel = async (
     // Every post on the versions, not only the owner's: all of them left Private above.
     void queueLeftPrivateForKnights({ modelVersionIds: versionIds });
     const posts = await dbWrite.post.findMany({
-      where: { modelVersionId: { in: versionIds }, userId: model.userId },
+      where: {
+        modelVersionId: { in: versionIds },
+        userId: model.userId,
+        id: { notIn: keptDownPostIds },
+      },
       select: { id: true },
     });
     scanEntitiesInBackground(
@@ -9574,14 +9601,8 @@ export async function transferModelOwnership({
     AND p."userId" = ANY(${sourceUserIds}::int[])
   `;
   const affectedPostIds = affectedPosts.map((p) => p.id);
-  const affectedImages = affectedPostIds.length
-    ? await dbWrite.$queryRaw<{ id: number }[]>`
-        SELECT id FROM "Image"
-        WHERE "postId" = ANY(${affectedPostIds}::int[])
-        AND "userId" = ANY(${sourceUserIds}::int[])
-      `
-    : [];
-  const affectedImageIds = affectedImages.map((i) => i.id);
+  const transferImages = { modelIds, postIds: affectedPostIds, sourceUserIds };
+  const affectedImageIds = await imagesMovingWith(transferImages);
 
   // A model becomes official by arriving at the official account — which is how every mirrored
   // model gets there, since `model.upsert` makes the caller the owner and the transfer follows.
@@ -9648,6 +9669,7 @@ export async function transferModelOwnership({
       postIds: affectedPostIds,
       imageIds: affectedImageIds,
       userId: targetUserId,
+      imagesWhere: imagesMovingWithSql(transferImages),
     }),
     // DELETED, not moved: ownerId records who spent an allowance, so moving it charges the recipient
     // for a pricing they never made. Leaving it is worse — the key is the entity alone, so the row is

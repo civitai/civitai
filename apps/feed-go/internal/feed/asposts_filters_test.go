@@ -189,7 +189,7 @@ func TestServeGalleryTagsAndTechniques(t *testing.T) {
 	serve := func(blocked *BlockedTags, input string) (*Result, []string, error) {
 		t.Helper()
 		feed := &fakeFeed{answers: map[string]feedsvc.Answer{want: {Status: 200}}}
-		d := &Deps{Feed: feed, Blocked: blocked, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+		d := &Deps{Model3Ds: model3dServed5, Feed: feed, Blocked: blocked, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
 		in, err := Parse(parseObj(t, input))
 		if err != nil {
 			t.Fatalf("%s: parse: %v", input, err)
@@ -230,7 +230,7 @@ func TestServeGalleryTagsAndTechniques(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Serve(context.Background(), &Deps{Feed: feed, Config: Config{ImageIndexFeed: true}}, Request{Input: in, Cap: 1}); err != nil || !reflect.DeepEqual(feed.queries, []string{plain}) {
+	if _, err := Serve(context.Background(), &Deps{Model3Ds: model3dServed5, Feed: feed, Config: Config{ImageIndexFeed: true}}, Request{Input: in, Cap: 1}); err != nil || !reflect.DeepEqual(feed.queries, []string{plain}) {
 		t.Fatalf("no tags, no reader: err %v, feed queries %v", err, feed.queries)
 	}
 }
@@ -244,7 +244,7 @@ func TestServeGalleryLevelForViewer(t *testing.T) {
 		want   string
 	}{{&Viewer{ID: 9}, "levels=1&"}, {&Viewer{ID: 9, IsModerator: true}, "levels=1%2C32&"}} {
 		feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
-		d := &Deps{Feed: feed, Blocked: &BlockedTags{Cache: listed}, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+		d := &Deps{Model3Ds: model3dServed5, Feed: feed, Blocked: &BlockedTags{Cache: listed}, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
 		in, err := Parse(parseObj(t, `{"model3dId":5,"limit":10,"browsingLevel":33}`))
 		if err != nil {
 			t.Fatalf("parse: %v", err)
@@ -264,7 +264,7 @@ func TestServeGalleryLevelOfNoSelectableBits(t *testing.T) {
 	listed := testkit.NewRedis()
 	listed.SetString(BlockedTagsKey, []byte(`[{"id":5161,"name":"a"}]`))
 	feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
-	d := &Deps{Feed: feed, Blocked: &BlockedTags{Cache: listed}, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+	d := &Deps{Model3Ds: model3dServed5, Feed: feed, Blocked: &BlockedTags{Cache: listed}, Config: Config{ImageIndexFeed: true, LazyPostImages: true}, Now: func() time.Time { return time.Unix(0, 0) }}
 	in, err := Parse(parseObj(t, `{"model3dId":5,"limit":10,"browsingLevel":32}`))
 	if err != nil {
 		t.Fatalf("parse: %v", err)

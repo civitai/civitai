@@ -251,3 +251,4 @@ A new version can't be generated until it has coverage. Add that with the `gener
   - It reads the description back afterwards, and warns if the server's sanitizing or blurb expansion changed it.
   - A description identical to the live one, with no `--name` rename, is a no-op.
 - **`transfer --model-id <id>`** transfers the model to CivitaiOfficial. It's the retry path for a failed `create-model`.
+- **`partner --version <id> [--trains]`** marks the version a partner service, and partner trains with `--trains`, the same as the version menu's **Mark partner service** / **Mark partner trains**. It sets both bits, so leaving out `--trains` clears partner trains.

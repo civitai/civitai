@@ -3,6 +3,9 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math/rand/v2"
@@ -10,6 +13,7 @@ import (
 	"net/url"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
@@ -47,36 +51,25 @@ const (
 const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 
 // ParityEndpoints are the routes the sampler replays: the public tRPC routes whose answers the shadow
-// comparison describes, and the public model list and the images route (REST: Node's plain-JSON body
-// and the REST header list are compared, as their shadow samples are). The images route is replayed
-// only with its own upstream (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES).
+// comparison describes.
 //
-// Not model.getAll (EndpointModelGetAll): the Node app's implementation of it is deleted (DESIGN.md
-// §20.2), so a replay would only reach the app's forwarder back to this service and compare this
-// service with itself.
-//
-// Not image.getImagesAsPostsInfinite (EndpointAsPosts) or `GET /api/v1/models/[id]`
-// (EndpointV1ModelsID): the Node app's implementation of each is deleted, so a replay would only reach
-// the app's forwarder back to this service and compare this service with itself. The `[id]` replay
-// code (parityReplaysCredential's and parityReplaysQueryToken's `[id]` classes, the v1-models upstream
-// it shared with the list) stays for the list and the unit tests that drive it, and is never reached
-// for `[id]`.
-//
-// Not site search (EndpointSearch) either, for the same reason (DESIGN.md §20.3); a replay would also
-// charge the viewer's rate-limit window a second time. Its replay code (the replay, its rate-limit
-// refund, the churn check behind FEED_GO_SEARCH_PARITY_FACET_COUNTS) is deleted.
+// Not image.getImagesAsPostsInfinite, model.getAll, site search, nor any REST route (`/api/v1/images`,
+// the `/api/v1/models` list and `[id]`, `/api/v1/model-versions/[id]`): the Node implementation of each
+// is deleted (DESIGN.md §20.1-§20.3, §20.5-§20.8), so a replay would only reach the app's forwarder
+// back to this service and compare this service with itself, and a signed key replay
+// (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS) would have this service bookkeep the key a second time. The
+// REST routes' replay code (V1Upstream, V1ImagesUpstream, parityReplaysCredential, keyReplay,
+// signReplay, the signed series) is unreachable but kept for its unit tests; site search's is deleted.
+// A deployment whose FEED_GO_SERVE_PARITY_ENDPOINT_RATES names a route not in this list is refused at
+// startup (validateParityRates, cmd/feed-go), so that rate pair is removed before a release built from
+// this list rolls.
 //
 // placement.getRemixGalleryVisibility (EndpointRemixVisibility) has no Node shadow at all, so its
 // replays are the only evidence that a served answer is Node's; the one that matters most is a host
 // Node refuses (the router's host check, NOT_FOUND) that Go served, counted apart as ParityNodeNotFound.
-// If its Node implementation is ever deleted, take it out of this list as as-posts, model.getAll, `[id]`
-// and site search were: tRPC answers a procedure it does not have with a 404 NOT_FOUND too, which would
-// read as node_not_found.
-//
-// `GET /api/v1/model-versions/[id]` (EndpointV1ModelVersions) is replayed from the day its port ships
-// (DESIGN.md §37): its Node implementation stays, and the replay is how its serving ladder is judged
-// on parity. Its 404 is an answer, compared like a 200 (as `[id]`'s was).
-var ParityEndpoints = []string{EndpointInfinite, EndpointV1Models, EndpointV1ModelVersions, EndpointV1Images, EndpointRemixVisibility}
+// If its Node implementation is ever deleted, take it out of this list as the routes above were: tRPC
+// answers a procedure it does not have with a 404 NOT_FOUND too, which would read as node_not_found.
+var ParityEndpoints = []string{EndpointInfinite, EndpointRemixVisibility}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.
 const (
@@ -108,7 +101,7 @@ var ServeParityOutcomes = []string{ParityCompared, ParityDroppedQueue, ParitySki
 	ParitySkippedTrainingDataOmitted}
 
 // parityOutcomeReachable reports whether a replay of endpoint can end in outcome: node_not_found on
-// remix-gallery-visibility only, skipped_training_data_omitted on the model list and model-versions only.
+// remix-gallery-visibility only; skipped_training_data_omitted on no replayed route.
 func parityOutcomeReachable(endpoint, outcome string) bool {
 	switch outcome {
 	case ParityNodeNotFound:
@@ -176,9 +169,8 @@ type ServeParity struct {
 	// Upstream answers the replay: the fallback proxy to the Node app (FEED_GO_FALLBACK_URL), with
 	// its own error accounting (a replay's failure is not a fallback's).
 	Upstream http.Handler
-	// V1Upstream answers the replay of a public model route (`/api/v1/models`, `/api/v1/models/[id]`):
-	// its own proxy to the Node app those routes hand back to (FEED_GO_V1_FALLBACK_URL). nil: those
-	// routes are not replayed.
+	// V1Upstream is the proxy (FEED_GO_V1_FALLBACK_URL) a replay of a public model route would go to;
+	// unused while no REST route is replayed (ParityEndpoints).
 	V1Upstream http.Handler
 	// V1ImagesUpstream answers the replay of the public images route (`/api/v1/images`): its own proxy
 	// to the Node app that route hands back to (FEED_GO_V1_IMAGES_FALLBACK_URL), set only with
@@ -192,6 +184,77 @@ type ServeParity struct {
 	Timeout time.Duration
 	// Random picks the sample (nil = math/rand/v2's Float64).
 	Random func() float64
+	// V1ModelVersionsKeys is FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS (default off): a served
+	// `GET /api/v1/model-versions/[id]` answer to an API-key request (an Authorization line or a
+	// `?token=`) is replayed with that credential instead of skipped_credential, signed so the Node app
+	// does not bookkeep the copy as a request of its own (KeyReplaySecret, signReplay; DESIGN.md §37.6).
+	// Needs KeyReplaySecret. Never reached while the route is not in ParityEndpoints (on).
+	V1ModelVersionsKeys bool
+	// KeyReplaySecret is the key of the replay's proof (signReplay; config.ParityReplaySecret:
+	// FEED_GO_PARITY_REPLAY_SECRET, else AUTH_INTERNAL_TOKEN, both held by the Node app too). Only its MAC
+	// is ever sent; "" signs nothing, and then no key request is replayed.
+	KeyReplaySecret string
+	// Now is the signing clock (nil = time.Now).
+	Now func() time.Time
+}
+
+func (p *ServeParity) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+// ParityReplayAuthHeader carries a signed key replay's proof (the Node app's
+// src/server/auth/feed-go-parity-replay-auth.ts): `v2.<unix seconds>.<hex HMAC-SHA256>`. Only this
+// service's own replay sets it (replayProof, the fallback proxy's Rewrite); a client's is removed from
+// every request this service forwards to the Node app.
+const ParityReplayAuthHeader = "X-Feed-Go-Parity-Replay-Auth"
+
+// ReplayProofMaxSkew is how far either side of the Node app's clock a proof's time may be (the app's
+// REPLAY_AUTH_MAX_SKEW_SECONDS). The proof is made immediately before the replay is sent and checked when
+// the app receives it: the window only has to cover the clock difference between two NTP-synchronised
+// pods and one in-cluster hop, both well under a second.
+const ReplayProofMaxSkew = 5 * time.Second
+
+// signReplay is the proof of a key replay sent at now: HMAC-SHA256 under secret of
+// "feed-go-parity-replay:v2\n<seconds>\n<METHOD>\n<Host>\n<request URI>\n<hex SHA-256 of the
+// Authorization value>", over exactly what the Node app reads (req.method, the Host header, req.url, the
+// Authorization header, "" when absent; a `?token=` is in the request URI). So a proof stands for one
+// request: another key, host, path, query or method does not verify. If anything in between rewrote
+// one of them the proof would not verify either, and the replay would be bookkept as any request (the
+// fail-safe direction).
+func signReplay(secret string, now time.Time, method, host, requestURI, authorization string) string {
+	cred := sha256.Sum256([]byte(authorization))
+	mac := hmac.New(sha256.New, []byte(secret))
+	sec := strconv.FormatInt(now.Unix(), 10)
+	_, _ = mac.Write([]byte("feed-go-parity-replay:v2\n" + sec + "\n" + method + "\n" + host + "\n" + requestURI + "\n" +
+		hex.EncodeToString(cred[:])))
+	return "v2." + sec + "." + hex.EncodeToString(mac.Sum(nil))
+}
+
+type replayProofKey struct{}
+
+// WithReplayProof marks ctx as carrying this service's own key-replay proof (its replay, and tests).
+func WithReplayProof(ctx context.Context, proof string) context.Context {
+	return context.WithValue(ctx, replayProofKey{}, proof)
+}
+
+// ReplayProof is the proof a request's context carries ("" for every request but this service's own
+// signed replay). The fallback proxy sets ParityReplayAuthHeader to it, and removes the header
+// otherwise, so a client's own header never reaches the Node app through this service.
+func ReplayProof(ctx context.Context) string {
+	p, _ := ctx.Value(replayProofKey{}).(string)
+	return p
+}
+
+// keyReplay reports whether a served answer to an API-key request on endpoint is replayed signed, with
+// its credential (V1ModelVersionsKeys, model versions only). Only for a request carrying an
+// Authorization line or a `?token=`: a session cookie is no API credential, and its answers are
+// replayed as every cookie answer is.
+func (p *ServeParity) keyReplay(endpoint string, r *http.Request) bool {
+	return p != nil && p.V1ModelVersionsKeys && p.KeyReplaySecret != "" && endpoint == EndpointV1ModelVersions &&
+		(len(r.Header.Values("Authorization")) > 0 || auth.AnyQueryToken(r.URL.RawQuery))
 }
 
 // upstream is the Node app a replay of endpoint goes to: the one the route hands its fallbacks to
@@ -251,6 +314,13 @@ func (s *Server) parityQueueLen() int {
 // seedServeParity: every outcome, and every comparison result a replay can count, per replayed
 // endpoint, reads 0 rather than an absent series.
 func (m *Metrics) seedServeParity() {
+	for _, o := range ServeParityOutcomes {
+		// The signed key replays: model versions only (ServeParity.keyReplay); never skipped_credential.
+		if slices.Contains(ParityEndpoints, EndpointV1ModelVersions) && o != ParitySkippedCredential &&
+			parityOutcomeReachable(EndpointV1ModelVersions, o) {
+			m.ServeParitySigned.WithLabelValues(EndpointV1ModelVersions, o)
+		}
+	}
 	for _, e := range ParityEndpoints {
 		for _, o := range ServeParityOutcomes {
 			if parityOutcomeReachable(e, o) {
@@ -297,6 +367,11 @@ type parityReplay struct {
 	headers []v1models.Header
 	// viewer is the served request's viewer, for the eval capture (viewerKnown false: none observed,
 	// or the capture is off; viewerErr then the resolve's error, if one was observed).
+	// callerLimit is the served request's caller-limit state (nil: not counted here), whose count the
+	// replay takes back (callerRequest.replayed): the app counts the replay itself.
+	callerLimit *callerRequest
+	// signed: a key replay (ServeParity.keyReplay), sent with its proof (signReplay).
+	signed      bool
 	viewer      evalcorpus.Viewer
 	viewerKnown bool
 	viewerErr   error
@@ -317,21 +392,22 @@ func (s *Server) sampleParity(r *http.Request, endpoint string, c *computed, vie
 // each counted, and the replay's copy.
 func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, viewer *viewerObs) *parityReplay {
 	// An answer without its Training Data files (a rules drift) is not Node's by design: never compared.
+	signed := s.Parity.keyReplay(endpoint, r)
 	if c.trainingDataOmitted {
-		s.Metrics.ServeParity.WithLabelValues(endpoint, ParitySkippedTrainingDataOmitted).Inc()
+		s.countParity(endpoint, signed, ParitySkippedTrainingDataOmitted)
 		return nil
 	}
 	// A credential Node treats as its own viewer (an API key, a `?token=`) is never replayed: the
 	// replay would present it again, and its answer can depend on the key's scopes. The images route's
 	// API-key answers, the list's answered keys and `[id]`'s `?token=` answers are the exceptions
 	// (parityReplaysCredential).
-	if parityCredential(r) && !parityReplaysCredential(endpoint, r, c) {
+	if parityCredential(r) && !parityReplaysCredential(endpoint, r, c) && !signed {
 		s.Metrics.ServeParity.WithLabelValues(endpoint, ParitySkippedCredential).Inc()
 		return nil
 	}
 	// A pod whose serve slots are near full has no room for the extra comparison work.
 	if limit := s.maxInFlight(); s.inFlight.Load()*4 >= limit*3 {
-		s.Metrics.ServeParity.WithLabelValues(endpoint, ParitySkippedBulkhead).Inc()
+		s.countParity(endpoint, signed, ParitySkippedBulkhead)
 		return nil
 	}
 	rep := &parityReplay{
@@ -345,6 +421,9 @@ func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, vi
 		trivial:  c.trivial,
 		cached:   c.cached,
 		headers:  slices.Clone(c.headers),
+		// The served call's caller-limit count, taken back when the replay is sent.
+		callerLimit: callerRequestOf(r.Context()),
+		signed:      signed,
 	}
 	if r.URL.User != nil {
 		u := *r.URL.User
@@ -449,14 +528,14 @@ func (s *Server) startParity(rep *parityReplay) {
 	s.shadowMu.Lock()
 	if s.closing {
 		s.shadowMu.Unlock()
-		s.Metrics.ServeParity.WithLabelValues(rep.endpoint, ParitySkippedClosing).Inc()
+		s.countParity(rep.endpoint, rep.signed, ParitySkippedClosing)
 		return
 	}
 	select {
 	case s.Parity.Queue <- struct{}{}:
 	default:
 		s.shadowMu.Unlock()
-		s.Metrics.ServeParity.WithLabelValues(rep.endpoint, ParityDroppedQueue).Inc()
+		s.countParity(rep.endpoint, rep.signed, ParityDroppedQueue)
 		return
 	}
 	s.shadows.Add(1)
@@ -473,14 +552,29 @@ func (s *Server) startParity(rep *parityReplay) {
 		}()
 		ctx, cancel := context.WithTimeout(s.background(), s.Parity.timeout())
 		defer cancel()
-		s.Metrics.ServeParity.WithLabelValues(rep.endpoint, s.replay(ctx, rep)).Inc()
+		s.countParity(rep.endpoint, rep.signed, s.replay(ctx, rep))
 	}()
+}
+
+// countParity counts one replay's outcome (feed_go_serve_parity_total), and a signed key replay's in
+// its own series too (feed_go_serve_parity_signed_total).
+func (s *Server) countParity(endpoint string, signed bool, outcome string) {
+	s.Metrics.ServeParity.WithLabelValues(endpoint, outcome).Inc()
+	if signed {
+		s.Metrics.ServeParitySigned.WithLabelValues(endpoint, outcome).Inc()
+	}
 }
 
 // replay sends rep to the Node app and compares its answer; it returns the outcome.
 func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 	// The served request's own target, sent only to the fixed upstream (the fallback proxy rewrites
 	// scheme and host to FEED_GO_FALLBACK_URL), never to a host the request names.
+	proof := ""
+	if rep.signed {
+		u := rep.url
+		proof = signReplay(s.Parity.KeyReplaySecret, s.Parity.now(), rep.method, rep.host, u.RequestURI(), rep.header.Get("Authorization"))
+		ctx = WithReplayProof(ctx, proof)
+	}
 	req, err := http.NewRequestWithContext(ctx, rep.method, rep.url.String(), nil) //nolint:gosec // G704: see above; the upstream is fixed
 	if err != nil {
 		return ParityBadBody
@@ -508,6 +602,15 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 		req.Header.Del("If-Modified-Since")
 	}
 	req.Header.Set(ParityReplayHeader, "1")
+	// A proof only this service can make, and only for a key replay: never carried over from the
+	// client's own request, whatever it sent.
+	req.Header.Del(ParityReplayAuthHeader)
+	if proof != "" {
+		req.Header.Set(ParityReplayAuthHeader, proof)
+	}
+	// The app counts the replay against the caller rate limit: this service's count of the served call
+	// is taken back first (one count per call, and no 429 to an admitted call's replay).
+	rep.callerLimit.replayed(ctx)
 	rec := &replayRecorder{header: http.Header{}}
 	status := s.serveReplay(rec, s.Parity.upstream(rep.endpoint), req)
 	switch {

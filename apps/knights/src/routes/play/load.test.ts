@@ -163,12 +163,9 @@ beforeEach(() => {
 describe('play load', () => {
   const progress = { answered: 12, graded: 12, correct: 9, accuracy: 0.75 };
 
-  it.each([
-    [true, 0.5],
-    [false, 0],
-  ])(
-    'mixes skill checks into the apprenticeship at the hidden-check rate only with the inquisitor queue on (on: %s)',
-    async (enabled, skillCheckRate) => {
+  it.each([true, false])(
+    'mixes skill checks into the apprenticeship at the hidden-check rate, mod-confirmed ones only with the inquisitor queue on (on: %s)',
+    async (enabled) => {
       getPlayerStatus.mockResolvedValue({ rank: 'Acolyte', level: 1, xpIntoLevel: 0 });
       getApprentice.mockResolvedValue({ kind: 'exhausted', progress });
       inquisitorQueue.enabled = enabled;
@@ -177,7 +174,10 @@ describe('play load', () => {
       } finally {
         inquisitorQueue.enabled = true;
       }
-      expect(getApprentice).toHaveBeenCalledWith(expect.anything(), 7, { skillCheckRate });
+      expect(getApprentice).toHaveBeenCalledWith(expect.anything(), 7, {
+        skillCheckRate: 0.5,
+        modConfirmed: enabled,
+      });
     }
   );
 

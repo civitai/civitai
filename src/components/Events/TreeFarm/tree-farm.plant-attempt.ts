@@ -24,12 +24,17 @@ export function loadPlantAttemptId(
   userId: number,
   colours: readonly string[],
   store: KeyStore | null = localStore()
-): { attemptId: string; resumed: boolean; accountType?: string } {
+): { attemptId: string; resumed: boolean; accountType?: string; expectedPrice?: number } {
   try {
     const stored = store?.getItem(storageKey(userId, colours));
     if (stored) {
-      const [attemptId, accountType] = stored.split('|');
-      return { attemptId, resumed: true, ...(accountType ? { accountType } : {}) };
+      const [attemptId, accountType, price] = stored.split('|');
+      return {
+        attemptId,
+        resumed: true,
+        ...(accountType ? { accountType } : {}),
+        ...(price ? { expectedPrice: Number(price) } : {}),
+      };
     }
   } catch {}
   return { attemptId: crypto.randomUUID(), resumed: false };
@@ -38,19 +43,21 @@ export function loadPlantAttemptId(
 /**
  * Called as the plant is sent, so a reload or another tab continues from its charge. The colour
  * the player picked is kept with the key and sent again on every retry: a retry naming other
- * colours could charge a second leg under the same key while the first is still in flight.
+ * colours could charge a second leg under the same key while the first is still in flight. So is
+ * the price they were shown: a resume must not be charged a price the player never saw.
  */
 export function savePlantAttemptId(
   userId: number,
   colours: readonly string[],
   attemptId: string,
   store: KeyStore | null = localStore(),
-  accountType?: string
+  accountType?: string,
+  expectedPrice?: number
 ) {
   try {
     store?.setItem(
       storageKey(userId, colours),
-      accountType ? `${attemptId}|${accountType}` : attemptId
+      [attemptId, accountType ?? '', expectedPrice ?? ''].join('|').replace(/\|+$/, '')
     );
   } catch {}
 }
@@ -75,3 +82,10 @@ export function clearPlantAttemptId(
  * retry finds the charge instead of making a second one.
  */
 export const plantErrorSettled = (code: string | undefined) => code === 'BAD_REQUEST';
+
+/**
+ * Whether the plant dialog shows the farm full instead of a plant button. Never for a resumed
+ * plant: it may hold a charge, and its retry is what refunds it on a full day.
+ */
+export const showFarmFull = (farmFull: boolean | undefined, resumed: boolean) =>
+  !!farmFull && !resumed;

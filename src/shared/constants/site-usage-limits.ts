@@ -1,4 +1,8 @@
 import { FEEDBACK_RATE_LIMIT } from '~/shared/constants/feedback.constants';
+import {
+  QUANTS_SHARE_BUCKET,
+  QUANTS_SUBMIT_BUCKET,
+} from '~/shared/constants/quant-studio.constants';
 import type { UsageLimitDef, UsageLimitWindow } from '~/shared/constants/usage-limits';
 
 /**
@@ -22,6 +26,8 @@ const rolling = (seconds: number): UsageLimitWindow => ({ type: 'rolling', secon
 const BLOCK_USER_MESSAGE = "You're blocking users too quickly. Please try again later.";
 
 export const SEARCH_UPLOAD_CAPACITY_MESSAGE = 'Search by image is busy right now. Try again later.';
+export const SEARCH_UPLOAD_USER_DAILY_MESSAGE =
+  "You've reached today's search-by-image limit. Try again tomorrow.";
 
 /**
  * A listed entry: counted in `bucketKey`, a row on `/api/v1/me/limits`. On the Usage page it sits
@@ -198,6 +204,15 @@ export const siteUsageLimitDefs = [
     base: 30,
   },
   {
+    // Each call reads the upload stores for the article's body images.
+    id: 'articles.unshown-images',
+    area: 'articles',
+    kind: 'abuse',
+    label: 'Article unshown-image checks per minute',
+    window: rolling(60),
+    base: 30,
+  },
+  {
     id: 'articles.share-links',
     area: 'articles',
     kind: 'abuse',
@@ -305,6 +320,14 @@ export const siteUsageLimitDefs = [
     ...listed('model:draftSfwFace'),
   },
   {
+    id: 'landing.spotlight-cards',
+    area: 'models',
+    kind: 'abuse',
+    label: 'Spotlight card reads per minute',
+    window: rolling(60),
+    base: 120,
+  },
+  {
     // Covers, plays, peaks, rising songs and lyrics: each procedure keeps its own count.
     id: 'music.reads',
     area: 'music',
@@ -406,14 +429,15 @@ export const siteUsageLimitDefs = [
     ...listed('imageSearchUpload:search'),
   },
   {
-    // Counts moderators too, so it is not listed.
+    // Counts moderators too, so it is not listed. Everyone else reaches search.image-uploads-daily
+    // first, so in practice this is the moderators' cap.
     id: 'search.image-uploads-user-daily',
     area: 'search',
     kind: 'abuse',
-    label: 'Search by image uploads per day, moderators included',
+    label: "Moderators' search by image uploads per day",
     window: rolling(DAY),
     base: 100,
-    message: SEARCH_UPLOAD_CAPACITY_MESSAGE,
+    message: SEARCH_UPLOAD_USER_DAILY_MESSAGE,
   },
   {
     id: 'search.image-searches-user-daily',
@@ -422,6 +446,25 @@ export const siteUsageLimitDefs = [
     label: 'Search by image result pages per day, moderators included',
     window: rolling(DAY),
     base: 1000,
+    message: SEARCH_UPLOAD_USER_DAILY_MESSAGE,
+  },
+  {
+    // One bucket for every viewer, so it is not listed.
+    id: 'search.image-uploads-site-daily',
+    area: 'search',
+    kind: 'abuse',
+    label: 'Search by image uploads per day, whole site',
+    window: rolling(DAY),
+    base: 5000,
+    message: SEARCH_UPLOAD_CAPACITY_MESSAGE,
+  },
+  {
+    id: 'search.image-searches-site-daily',
+    area: 'search',
+    kind: 'abuse',
+    label: 'Search by image result pages per day, whole site',
+    window: rolling(DAY),
+    base: 10_000,
     message: SEARCH_UPLOAD_CAPACITY_MESSAGE,
   },
   {
@@ -1023,6 +1066,37 @@ export const siteUsageLimitDefs = [
     countedBy: 'owner',
     maxScale: 3,
     reportsCounts: true,
+  },
+  {
+    // Counted on the orchestrator's submit check (`permission=Quantize&submit=1`), not on reads.
+    id: 'quants.daily',
+    bucketKey: QUANTS_SUBMIT_BUCKET,
+    reportsCounts: true,
+    area: 'quant-studio',
+    kind: 'product',
+    label: 'Quantizations per day',
+    window: rolling(DAY),
+    base: 10,
+    byScore: [
+      { minScore: 1000, limit: 25 },
+      { minScore: 5000, limit: 50 },
+    ],
+    byTier: { member: { multiplier: 2 }, founder: { multiplier: 2 } },
+  },
+  {
+    id: 'quants.shared.daily',
+    bucketKey: QUANTS_SHARE_BUCKET,
+    reportsCounts: true,
+    area: 'quant-studio',
+    kind: 'product',
+    label: 'Quants shared per day',
+    window: rolling(DAY),
+    base: 5,
+    byScore: [
+      { minScore: 1000, limit: 10 },
+      { minScore: 5000, limit: 20 },
+    ],
+    byTier: { member: { multiplier: 2 }, founder: { multiplier: 2 } },
   },
 ] as const satisfies readonly UsageLimitDef[];
 

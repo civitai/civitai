@@ -17,12 +17,14 @@ import {
   claimTreeFarmStarter,
   getTreeFarmStarters,
 } from '~/server/events/tree-farm/starter.service';
+import { runTreeFarmPostEvent } from '~/server/events/tree-farm/post-event.service';
 import { resetTreeFarmPreview } from '~/server/events/tree-farm/preview-reset.service';
 import { refreshMyReadyCount } from '~/server/events/tree-farm/tree-farm.service';
 import { getTreesPerHour } from '~/server/events/tree-farm/trees-per-hour';
 import {
   autoHangKnobsSchema,
   paceKnobsSchema,
+  PRIVATE_PLANTS_PER_DAY_MAX,
   setTreeFarmTuning,
 } from '~/server/events/tree-farm/tuning';
 import {
@@ -172,6 +174,7 @@ export const treeFarmBoardProcedures = {
       z.object({
         lineSlots: z.number().int().min(1).max(TREE_LINE_SLOTS_MAX).optional(),
         loadInSeconds: z.number().int().min(1).max(TREE_LOAD_IN_SECONDS_MAX).optional(),
+        privatePlantsPerDay: z.number().int().min(1).max(PRIVATE_PLANTS_PER_DAY_MAX).optional(),
         pace: paceKnobsSchema.partial().optional(),
         autoHang: autoHangKnobsSchema.partial().optional(),
       })
@@ -182,4 +185,8 @@ export const treeFarmBoardProcedures = {
     .mutation(({ ctx, input }) =>
       resetTreeFarmPreview({ moderatorId: ctx.user.id, dryRun: input.dryRun })
     ),
+  /** The end-of-event job's fallback trigger. A real run still needs ENDS_AT and its switch on. */
+  runPostEvent: moderatorProcedure
+    .input(z.object({ dryRun: z.boolean().default(true) }))
+    .mutation(({ input }) => runTreeFarmPostEvent({ dryRun: input.dryRun })),
 };

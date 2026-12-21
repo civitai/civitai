@@ -328,6 +328,58 @@ export function manifestWantsOauthToken(manifest: unknown): boolean {
 }
 
 /**
+ * The block scope that maps to `TokenScope.UserRead`, which EVERY OAuth app token
+ * carries: `oauthScopeBitsFor` forces the bit, and so does the hub's `app-token`
+ * route. #5127 — because the bit cannot be dropped, the viewer must have consented
+ * to this scope before a token exists, and the app must have DECLARED it before a
+ * viewer can be asked.
+ *
+ * Named once, because several checks need the same fact in two spellings: the
+ * consent mirror tests the BIT (what the hub compares); `manifestCanMintOauthToken`
+ * (the runtime) and `BlockManifestValidator` (the submit gate, which refuses
+ * `auth: "oauth"` without it) test the SCOPE NAME (what a manifest declares).
+ * `block-oauth-scope.test.ts` pins
+ * `BLOCK_SCOPE_TO_OAUTH_BIT[OAUTH_BASELINE_BLOCK_SCOPE] === TokenScope.UserRead` so
+ * the two spellings cannot drift into disagreement.
+ *
+ * Lives HERE, in the client-safe shared module, for the same reason as
+ * `manifestWantsOauthToken` above; `~/server/services/blocks/block-oauth-scope`
+ * re-exports it.
+ */
+export const OAUTH_BASELINE_BLOCK_SCOPE = 'user:read:self';
+
+/**
+ * Whether an `auth: "oauth"` manifest can mint an OAuth token AT ALL.
+ *
+ * 🔴 #5127 (F1). A manifest that declares `auth: "oauth"` but NOT
+ * `user:read:self` is misdeclared: the token it asks for unavoidably carries
+ * `UserRead`, the consent mirror will not claim a bit the viewer never granted,
+ * and the hub then refuses — forever, because there is no declared scope for the
+ * host to prompt for. Left to run, the refusal is not a quiet degradation but a
+ * NON-TERMINATING loop: the fallback reports the viewer's ALREADY-GRANTED
+ * consent-gated scopes as `withheld`, the block loses them, the host renders its
+ * persistent "missing permissions" banner, and re-consent re-offers the same set.
+ *
+ * So the caller must not enter the OAuth branch for such a manifest — it gets a
+ * clean block JWT with an honest (empty) consent signal instead. The manifest
+ * validator's rule (`oauthMissingBaselineScopeError`) cannot substitute: it only runs
+ * when a manifest is submitted, edited or pushed, and an already-approved manifest
+ * nobody touches never reaches it.
+ *
+ * `declaredScopes` must be the manifest's declared set (post approved-snapshot
+ * intersection), NOT the viewer's granted subset — the question is what the app
+ * asked for, not what this viewer has agreed to.
+ */
+export function manifestCanMintOauthToken(
+  manifest: unknown,
+  declaredScopes: Iterable<string>
+): boolean {
+  if (!manifestWantsOauthToken(manifest)) return false;
+  for (const scope of declaredScopes) if (scope === OAUTH_BASELINE_BLOCK_SCOPE) return true;
+  return false;
+}
+
+/**
  * MOD REVIEW SANDBOX "run for real" (#2831) — the AGGREGATE (session) Buzz
  * ceiling a moderator's OWN account can spend across ALL run-for-real
  * generations of ONE pending publish request. This is the number surfaced in
@@ -1028,3 +1080,41 @@ export const PROMPT_POLICY_REFUSED_ERROR_CODE = 'prompt-policy-refused' as const
  * 30 seconds later, at most 3 times.
  */
 export const PROMPT_CHECK_UNAVAILABLE_ERROR_CODE = 'prompt-check-unavailable' as const;
+
+/**
+ * The scopes any impersonated session's block token may carry; a staff act-as token may also carry
+ * `STAFF_ACT_AS_SCOPES`. Anything else is stripped at mint and refused at runtime.
+ */
+export const IMPERSONATION_READ_SCOPES: ReadonlySet<string> = new Set([
+  'models:read:self',
+  'user:read:self',
+  'buzz:read:self',
+  'goods:read:self',
+  'apps:storage',
+  'apps:storage:read',
+  'apps:storage:shared:read',
+  'collections:read:self',
+  'collections:read:private',
+]);
+
+/**
+ * Scopes a staff act-as token may carry beyond the read set; anything else is stripped at mint and
+ * refused at runtime.
+ */
+export const STAFF_ACT_AS_SCOPES: ReadonlySet<string> = new Set([
+  'ai:write:budgeted',
+  'apps:storage',
+  'apps:storage:write',
+]);
+
+export const IMPERSONATION_DOC_READ_OPS: ReadonlySet<string> = new Set([
+  'info',
+  'list',
+  'get',
+  'getMany',
+  'getMine',
+]);
+
+export function impersonatedScopeAllowed(scope: string, staffActAs: boolean): boolean {
+  return IMPERSONATION_READ_SCOPES.has(scope) || (staffActAs && STAFF_ACT_AS_SCOPES.has(scope));
+}

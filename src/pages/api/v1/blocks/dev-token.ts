@@ -4,7 +4,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { isSystemAccountMeta } from '@civitai/auth';
 import type { SessionUser } from '~/types/session';
 import * as z from 'zod';
-import { getSessionFromBearerToken } from '~/server/auth/bearer-token';
+import { authenticateRequestBearer } from '~/server/auth/api-key-auth-throttle';
 import { recordPersonalApiKeyAuthentication } from '~/server/auth/api-key-client-signals';
 import {
   checkAppBlocksCliCredential,
@@ -388,7 +388,7 @@ export default withAxiom(async (req: AxiomAPIRequest, res: NextApiResponse) => {
     res.status(401).json({ message: 'Missing or malformed Bearer token' });
     return;
   }
-  const session = await getSessionFromBearerToken(apiKey);
+  const session = await authenticateRequestBearer(req, apiKey);
   recordPersonalApiKeyAuthentication(req, session, { token: apiKey, transport: 'header' });
   if (!session?.user) {
     res.status(401).json({ message: 'Invalid API key' });

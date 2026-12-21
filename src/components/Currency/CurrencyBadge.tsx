@@ -27,7 +27,8 @@ type Props = BadgeProps & {
   onClick?: () => void;
 } & ({ currency: 'BUZZ'; type?: BuzzSpendType } | { currency: 'USD' | 'USDC' });
 
-const iconSize: Record<MantineSize, number> = {
+/** Currency icon px per Mantine size — shared with `BuzzAmount` so the two never drift. */
+export const CURRENCY_ICON_SIZE: Record<MantineSize, number> = {
   xs: 12,
   sm: 14,
   md: 16,
@@ -95,7 +96,7 @@ export const CurrencyBadge = forwardRef<HTMLDivElement, Props>((props, ref) => {
       >
         <div className="flex items-center gap-1">
           <Icon
-            size={iconSize[(badgeProps.size as MantineSize) ?? 'sm']}
+            size={CURRENCY_ICON_SIZE[(badgeProps.size as MantineSize) ?? 'sm']}
             fill={currency === Currency.BUZZ ? 'currentColor' : undefined}
             {...iconProps}
           />

@@ -4,7 +4,8 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { isAccessTokenJwt } from '@civitai/auth';
-import { getBearerTokenUser, getSessionFromBearerToken } from '~/server/auth/bearer-token';
+import { authenticateRequestBearer } from '~/server/auth/api-key-auth-throttle';
+import { getBearerTokenUser } from '~/server/auth/bearer-token';
 import { refuseModerationAccountSession } from '~/server/auth/moderation-account';
 import { ACTION_UNAVAILABLE_WHILE_IMPERSONATING } from '~/server/auth/refuse-while-impersonating';
 import { isFullScopeUserKey, type BearerCredential } from '~/server/auth/full-user-credential';
@@ -187,7 +188,7 @@ async function resolveActor(
       if (!opts?.exchange) return { status: 401, error: 'Invalid API key' };
       return resolveExchangeActor(token, opts.exchange);
     }
-    const session = await getSessionFromBearerToken(token);
+    const session = await authenticateRequestBearer(req, token);
     if (!session?.user) return { status: 401, error: 'Invalid API key' };
     recordPersonalApiKeyAuthentication(req, session, { token, transport: 'header' });
     return {

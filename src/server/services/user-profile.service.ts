@@ -15,6 +15,7 @@ import type {
   GetUserProfileSchema,
   PrivacySettingsSchema,
   ProfileSectionSchema,
+  ProfileSectionType,
   SetPinnedItemSchema,
   SetShowcaseSectionsSchema,
   ShowcaseItemSchema,
@@ -69,6 +70,7 @@ import {
   getUserContentOverviewSfw as getUserContentOverviewSfwFromCache,
 } from '~/server/redis/caches';
 import { userUpdateCounter } from '~/server/prom/client';
+import { getAllAvailableProfileSections } from '~/components/Profile/profile.utils';
 import { usersSearchIndex } from '~/server/search-index';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
@@ -678,6 +680,12 @@ export const updateUserProfile = async ({
         }
       );
     }
+    // The holiday section opens a private tree to strangers' hangs. Only setProfileSectionEnabled
+    // (the Tree Farm toggle, flag-gated and compare-and-set) changes it; this save puts back the
+    // stored row, read under a lock in the transaction below.
+    profile.profileSectionsSettings = profile.profileSectionsSettings.filter(
+      (section) => section.key !== 'holiday'
+    );
     const sectionKeys = new Set(
       ((current.profile?.showcaseSections ?? []) as ShowcaseSectionSchema[]).map((s) =>
         customShowcaseKey(s.id)
@@ -876,6 +884,17 @@ export const updateUserProfile = async ({
         }
       }
 
+      if (profile.profileSectionsSettings) {
+        // Locked, so a Tree Farm toggle committed during this save is the row kept, and one made
+        // after it fails its compare-and-set instead of being overwritten.
+        const [locked] = await tx.$queryRaw<{ sections: ProfileSectionSchema[] | null }[]>`
+          SELECT "profileSectionsSettings" AS sections FROM "UserProfile"
+          WHERE "userId" = ${userId} FOR UPDATE
+        `;
+        const storedHoliday = locked?.sections?.find((section) => section.key === 'holiday');
+        if (storedHoliday) profile.profileSectionsSettings.push(storedHoliday);
+      }
+
       const updatedProfile = await tx.userProfile.update({
         select: {
           userId: true,
@@ -1029,6 +1048,39 @@ export async function setPinnedItem({
     data: { pinnedItems: next },
   });
   if (!count) throw throwConflictError('Your pinned items changed while saving. Try again.');
+  return next;
+}
+
+/**
+ * Turns one profile section on or off, leaving the rest as saved. A profile with no saved order is
+ * given the default one first, or the new row alone would end its "Most recent first" default.
+ */
+export async function setProfileSectionEnabled({
+  userId,
+  key,
+  enabled,
+}: {
+  userId: number;
+  key: ProfileSectionType;
+  enabled: boolean;
+}) {
+  const profile = await dbWrite.userProfile.upsert({
+    where: { userId },
+    create: { userId },
+    update: {},
+    select: { profileSectionsSettings: true },
+  });
+  const stored = (profile.profileSectionsSettings ?? []) as ProfileSectionSchema[];
+  const current = stored.length ? stored : getAllAvailableProfileSections();
+  const next = current.some((s) => s.key === key)
+    ? current.map((s) => (s.key === key ? { ...s, enabled } : s))
+    : [...current, { key, enabled }];
+  // Only over the list just read, so a Customize profile save in between is not overwritten.
+  const { count } = await dbWrite.userProfile.updateMany({
+    where: { userId, profileSectionsSettings: { equals: profile.profileSectionsSettings ?? [] } },
+    data: { profileSectionsSettings: next },
+  });
+  if (!count) throw throwConflictError('Your profile changed while saving. Try again.');
   return next;
 }
 

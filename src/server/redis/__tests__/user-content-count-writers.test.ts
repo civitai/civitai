@@ -81,7 +81,7 @@ const LEDGER: Record<string, { writes: number; refreshes: number; why: string }>
     why: `a moderator's rating of a bounty or entry; can move a sfw/public bounty count, ${TTL}`,
   },
   'src/server/services/model3d.service.ts': {
-    writes: 13,
+    writes: 14,
     refreshes: 7,
     why:
       'publish, unpublish, delete, restore, rating set, flag toggle and the ban unpublish ' +

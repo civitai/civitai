@@ -45,6 +45,10 @@ const dbMocks = vi.hoisted(() => ({
   // W13 draft-at-submit — the pre-approval draft AppListing pre-check (read) + create (write).
   appListingFindFirst: vi.fn(),
   appListingCreate: vi.fn(),
+  // An expired request-less draft of another user superseded at submit (#12500 R1).
+  appListingDeleteMany: vi.fn(async (..._a: unknown[]) => ({ count: 1 })),
+  appListingUpdateMany: vi.fn(async (..._a: unknown[]) => ({ count: 1 })),
+  appListingWriteFindFirst: vi.fn(async (..._a: unknown[]): Promise<unknown> => null),
   // The cross-queue submit guard: `one_pending_per_slug` is partial-unique on
   // AppBlockPublishRequest only, so submitVersion also asks whether a NON-SHADOW
   // listing review is open for the slug. Null = no listing review, the shape every
@@ -63,6 +67,8 @@ vi.mock('~/server/db/client', () => ({
     appBlock: { findFirst: dbMocks.appBlockFindFirst },
     appListing: { findFirst: dbMocks.appListingFindFirst, findUnique: async () => null },
     appListingPublishRequest: { findFirst: dbMocks.listingReqFindFirst },
+    // A draft's screenshot activity (`draft-listing-reservation`): none.
+    appListingScreenshot: { findMany: async () => [] },
     user: { findUnique: dbMocks.userFindUnique },
   },
   dbWrite: {
@@ -74,6 +80,10 @@ vi.mock('~/server/db/client', () => ({
     appListing: {
       create: dbMocks.appListingCreate,
       findUnique: dbMocks.appListingWriteFindUnique,
+      deleteMany: dbMocks.appListingDeleteMany,
+      // The reused draft's timestamp touch, and the slug's holder after a lost draft create.
+      updateMany: dbMocks.appListingUpdateMany,
+      findFirst: dbMocks.appListingWriteFindFirst,
     },
     $queryRaw: dbMocks.writeQueryRaw,
     $executeRaw: dbMocks.writeExecuteRaw,
@@ -662,6 +672,130 @@ describe('submitVersion — sensitive-scope justification gate (enforced AT SUBM
     expect(dbMocks.appListingCreate).not.toHaveBeenCalled();
   });
 
+  // 🔴 #12500 R1: store slugs are global, App Assistant app keys per user. Another user's draft
+  // that was never submitted (or only withdrawn) holds the name only until it expires.
+  describe('another user’s request-less draft on the slug', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    /** The supersede's DELETE statements (`deleteExpiredDraft`), among every raw write. */
+    const supersedes = () =>
+      dbMocks.writeExecuteRaw.mock.calls.filter((c) =>
+        String((c[0] as { sql?: string })?.sql ?? '').includes('DELETE FROM "app_listings"')
+      );
+    const foreignDraft = (daysOld: number) => ({
+      id: 'apl_abandoned',
+      kind: 'onsite',
+      status: 'draft',
+      appBlockId: null,
+      revisionOfId: null,
+      userId: 999,
+      updatedAt: new Date(Date.now() - daysOld * DAY),
+    });
+
+    it('expired: superseded, and the submit goes through with a draft of its own', async () => {
+      dbMocks.appListingFindFirst.mockResolvedValue(foreignDraft(15));
+      dbMocks.writeExecuteRaw.mockClear();
+      const buf = await makeBundle({ ...baseManifest, scopes: [] });
+      await submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false });
+      expect(supersedes()).toHaveLength(1);
+      expect((supersedes()[0]![0] as { values: unknown[] }).values.slice(0, 2)).toEqual([
+        'apl_abandoned',
+        999,
+      ]);
+      expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
+      expect(dbMocks.appListingCreate).toHaveBeenCalledTimes(1);
+    });
+
+    it('a submit refused by its own checks deletes nobody’s draft (#12500 Y2)', async () => {
+      dbMocks.appListingFindFirst.mockResolvedValue(foreignDraft(40));
+      dbMocks.writeExecuteRaw.mockClear();
+      // The review-repo push fails: a check that runs after the slug's dry run.
+      const { commitFiles } = await import('~/server/services/blocks/forgejo.service');
+      vi.mocked(commitFiles).mockRejectedValueOnce(new Error('review repo unavailable'));
+      const buf = await makeBundle({ ...baseManifest, scopes: [] });
+      await expect(
+        submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false })
+      ).rejects.toThrow();
+      expect(supersedes()).toHaveLength(0);
+      // Nor any other shape of listing delete.
+      expect(dbMocks.appListingDeleteMany).not.toHaveBeenCalled();
+      expect(dbMocks.createPublishRequest).not.toHaveBeenCalled();
+    });
+
+    it('the submitter’s own draft, however old, is reused and never superseded', async () => {
+      dbMocks.appListingFindFirst.mockResolvedValue({ ...foreignDraft(400), userId: 1 });
+      dbMocks.writeExecuteRaw.mockClear();
+      const buf = await makeBundle({ ...baseManifest, scopes: [] });
+      await submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false });
+      expect(supersedes()).toHaveLength(0);
+      expect(dbMocks.appListingCreate).not.toHaveBeenCalled();
+      expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('the submitter’s own reused draft is touched BEFORE the request exists, so no claim can take it mid-submit', async () => {
+      dbMocks.appListingFindFirst.mockResolvedValue({ ...foreignDraft(13), userId: 1 });
+      dbMocks.appListingUpdateMany.mockClear();
+      const buf = await makeBundle({ ...baseManifest, scopes: [] });
+      await submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false });
+      // The FIRST listing write is the touch (the reused draft's link sync follows it; see
+      // 'submitVersion — a REUSED draft takes the manifest links').
+      expect(dbMocks.appListingUpdateMany).toHaveBeenCalled();
+      const [args] = dbMocks.appListingUpdateMany.mock.calls[0]! as [
+        { where: Record<string, unknown>; data: Record<string, unknown> }
+      ];
+      expect(args.where).toEqual({
+        slug: 'my-app',
+        kind: 'onsite',
+        status: 'draft',
+        appBlockId: null,
+        revisionOfId: null,
+        userId: 1,
+      });
+      expect(Object.keys(args.data)).toEqual(['updatedAt']);
+      expect(dbMocks.appListingUpdateMany.mock.invocationCallOrder[0]!).toBeLessThan(
+        dbMocks.createPublishRequest.mock.invocationCallOrder[0]!
+      );
+      expect(dbMocks.appListingCreate).not.toHaveBeenCalled();
+    });
+
+    it('a draft create lost to ANOTHER user’s listing refuses the submit as a taken name', async () => {
+      dbMocks.appListingFindFirst.mockResolvedValue(null);
+      dbMocks.appListingCreate.mockRejectedValueOnce(
+        Object.assign(new Error('Unique constraint failed on slug'), { code: 'P2002' })
+      );
+      dbMocks.appListingWriteFindFirst.mockResolvedValueOnce({ userId: 999 });
+      const buf = await makeBundle({ ...baseManifest, scopes: [] });
+      await expect(
+        submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false })
+      ).rejects.toThrow(
+        'store slug "my-app" is already taken by another store listing; choose a different blockId'
+      );
+      expect(dbMocks.createPublishRequest).not.toHaveBeenCalled();
+    });
+
+    it('a draft create lost to the submitter’s OWN listing goes ahead', async () => {
+      dbMocks.appListingFindFirst.mockResolvedValue(null);
+      dbMocks.appListingCreate.mockRejectedValueOnce(
+        Object.assign(new Error('Unique constraint failed on slug'), { code: 'P2002' })
+      );
+      dbMocks.appListingWriteFindFirst.mockResolvedValueOnce({ userId: 1 });
+      const buf = await makeBundle({ ...baseManifest, scopes: [] });
+      await submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false });
+      expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('live: the name is taken, and nothing is deleted', async () => {
+      dbMocks.appListingFindFirst.mockResolvedValue(foreignDraft(13));
+      dbMocks.writeExecuteRaw.mockClear();
+      const buf = await makeBundle({ ...baseManifest, scopes: [] });
+      await expect(
+        submitVersion({ bundleBuffer: buf, submittedByUserId: 1, submitterIsModerator: false })
+      ).rejects.toThrow(
+        'store slug "my-app" is already taken by another store listing; choose a different blockId'
+      );
+      expect(supersedes()).toHaveLength(0);
+    });
+  });
+
   it('a slug already taken by a NON-reusable listing → friendly "slug taken" (before any insert)', async () => {
     dbMocks.appListingFindFirst.mockResolvedValue({
       id: 'apl_live',
@@ -962,6 +1096,206 @@ describe('submitVersion — draft links from the manifest', () => {
         expect(
           lines.filter((l) => l.includes('pre-approval draft AppListing create failed'))
         ).toEqual([]);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
+
+  /**
+   * The submitter's own pre-approval draft already holds the slug (kept after a withdraw or a
+   * reject, or made earlier by App Assistant), so the submit REUSES it instead of minting one. It
+   * used to only touch `updatedAt`, so a manifest that added, changed or dropped `repository` /
+   * `bugs` since the draft was made left the draft showing the old links until approve.
+   * The row-scoping of both writes against real SQL: `onsite-draft-listing.pglite.test.ts`.
+   */
+  describe('submitVersion — a REUSED draft takes the manifest links', () => {
+    const OWNER = 1;
+    const OWN_DRAFT_WHERE = {
+      slug: 'my-app',
+      kind: 'onsite',
+      status: 'draft',
+      appBlockId: null,
+      revisionOfId: null,
+      userId: OWNER,
+    };
+
+    beforeEach(() => {
+      dbMocks.appListingFindFirst.mockResolvedValue({
+        id: 'apl_mine',
+        kind: 'onsite',
+        status: 'draft',
+        appBlockId: null,
+        revisionOfId: null,
+        userId: OWNER,
+        updatedAt: new Date(),
+      });
+      dbMocks.appListingUpdateMany.mockResolvedValue({ count: 1 });
+    });
+
+    /** The `updateMany` calls that write the source link (not the `updatedAt` touch). */
+    function sourceRepoWrites(): { where: unknown; data: Record<string, unknown> }[] {
+      return (dbMocks.appListingUpdateMany.mock.calls as unknown[][])
+        .map((c) => c[0] as { where: unknown; data: Record<string, unknown> })
+        .filter((a) => 'sourceRepoUrl' in (a?.data ?? {}));
+    }
+
+    const submit = async (manifest: Record<string, unknown>) =>
+      submitVersion({
+        bundleBuffer: await bundle(manifest),
+        submittedByUserId: OWNER,
+        submitterIsModerator: false,
+      });
+
+    it('🔴 writes `repository` (normalised) and `bugs` onto the reused draft, scoped to it', async () => {
+      armColumns({ sourceRepo: 'present', issueTracker: 'present' });
+      await submit({ ...BASE, repository: RAW_REPO, bugs: BUGS });
+
+      expect(dbMocks.appListingCreate).not.toHaveBeenCalled();
+      expect(sourceRepoWrites()).toEqual([
+        { where: OWN_DRAFT_WHERE, data: { sourceRepoUrl: STORED_REPO } },
+      ]);
+      // [value, slug, userId]: the submitter's draft of this slug, not a row picked by id.
+      expect(issueTrackerWrites()).toEqual([[BUGS, 'my-app', OWNER]]);
+      const sql = sqlOf(
+        dbMocks.writeExecuteRaw.mock.calls.find((c: unknown[]) =>
+          sqlOf(c).includes('issue_tracker_url')
+        )!
+      );
+      for (const clause of [
+        `"kind" = 'onsite'`,
+        `"status" = 'draft'`,
+        `"app_block_id" IS NULL`,
+        `"revision_of_id" IS NULL`,
+      ])
+        expect(sql).toContain(clause);
+      expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('a manifest that dropped both links CLEARS them on the reused draft', async () => {
+      armColumns({ sourceRepo: 'present', issueTracker: 'present' });
+      await submit(BASE);
+
+      expect(sourceRepoWrites()).toEqual([
+        { where: OWN_DRAFT_WHERE, data: { sourceRepoUrl: null } },
+      ]);
+      expect(issueTrackerWrites()).toEqual([[null, 'my-app', OWNER]]);
+    });
+
+    it('columns MISSING (migration not applied): neither column is named, the submit goes ahead', async () => {
+      armColumns({ sourceRepo: 'missing', issueTracker: 'missing' });
+      await submit({ ...BASE, repository: RAW_REPO, bugs: BUGS });
+
+      expect(sourceRepoWrites()).toEqual([]);
+      expect(issueTrackerWrites()).toEqual([]);
+      expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('a failed link sync is logged and never fails the submit', async () => {
+      armColumns({ sourceRepo: 'present', issueTracker: 'present' });
+      dbMocks.appListingUpdateMany.mockImplementation(async (...a: unknown[]) => {
+        const data = (a[0] as { data?: Record<string, unknown> })?.data ?? {};
+        if ('sourceRepoUrl' in data) throw new Error('db blip');
+        return { count: 1 };
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const res = await submit({ ...BASE, repository: RAW_REPO, bugs: BUGS });
+        expect(res.slug).toBe('my-app');
+        expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
+        expect(
+          warn.mock.calls
+            .map((c) => String(c[0]))
+            .filter((l) =>
+              l.startsWith('[submitVersion] reused draft link sync failed (slug=my-app)')
+            )
+        ).toHaveLength(1);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    /** The slug claim's holder read (`claimDraftSlug`): `holders[i]` answers its i-th call. */
+    function claimReads(...holders: unknown[]) {
+      let n = 0;
+      dbMocks.appListingFindFirst.mockImplementation(async (...a: unknown[]) => {
+        const select = (a[0] as { select?: Record<string, unknown> })?.select ?? {};
+        if (!(select.revisionOfId && select.updatedAt)) return null;
+        return holders[Math.min(n++, holders.length - 1)];
+      });
+    }
+    const OWN_DRAFT = {
+      id: 'apl_mine',
+      kind: 'onsite',
+      status: 'draft',
+      appBlockId: null,
+      revisionOfId: null,
+      userId: OWNER,
+      updatedAt: new Date(),
+    };
+
+    it('a draft the touch did not find (gone by then) is never link-synced: a new one is minted', async () => {
+      armColumns({ sourceRepo: 'present', issueTracker: 'present' });
+      // The dry run sees the own draft; it is gone by the touch and the real claim.
+      claimReads(OWN_DRAFT, null);
+      dbMocks.appListingUpdateMany.mockResolvedValue({ count: 0 });
+      await submit({ ...BASE, repository: RAW_REPO, bugs: BUGS });
+
+      expect(sourceRepoWrites()).toEqual([]);
+      expect(issueTrackerWrites().filter((w) => w.length === 3)).toEqual([]);
+      expect(dbMocks.appListingCreate).toHaveBeenCalledTimes(1);
+    });
+
+    it('🔴 an own draft that appeared after the dry run (real claim says own) takes the links', async () => {
+      armColumns({ sourceRepo: 'present', issueTracker: 'present' });
+      // Dry run: free. Real claim, just before the request: the submitter's own draft.
+      claimReads(null, OWN_DRAFT);
+      await submit({ ...BASE, repository: RAW_REPO, bugs: BUGS });
+
+      expect(dbMocks.appListingCreate).not.toHaveBeenCalled();
+      expect(sourceRepoWrites()).toEqual([
+        { where: OWN_DRAFT_WHERE, data: { sourceRepoUrl: STORED_REPO } },
+      ]);
+      expect(issueTrackerWrites()).toEqual([[BUGS, 'my-app', OWNER]]);
+      expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('🔴 a draft create lost to the submitter’s OWN listing takes the links', async () => {
+      armColumns({ sourceRepo: 'present', issueTracker: 'present' });
+      claimReads(null);
+      dbMocks.appListingCreate.mockRejectedValueOnce(
+        Object.assign(new Error('Unique constraint failed on slug'), { code: 'P2002' })
+      );
+      dbMocks.appListingWriteFindFirst.mockResolvedValueOnce({ userId: OWNER });
+      await submit({ ...BASE, repository: RAW_REPO, bugs: BUGS });
+
+      expect(sourceRepoWrites()).toEqual([
+        { where: OWN_DRAFT_WHERE, data: { sourceRepoUrl: STORED_REPO } },
+      ]);
+      expect(issueTrackerWrites()).toEqual([[BUGS, 'my-app', OWNER]]);
+      expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('a failed link sync on a create lost to the own listing never fails the submit', async () => {
+      armColumns({ sourceRepo: 'present', issueTracker: 'present' });
+      claimReads(null);
+      dbMocks.appListingCreate.mockRejectedValueOnce(
+        Object.assign(new Error('Unique constraint failed on slug'), { code: 'P2002' })
+      );
+      dbMocks.appListingWriteFindFirst.mockResolvedValueOnce({ userId: OWNER });
+      dbMocks.appListingUpdateMany.mockRejectedValue(new Error('db blip'));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const res = await submit({ ...BASE, repository: RAW_REPO, bugs: BUGS });
+        expect(res.slug).toBe('my-app');
+        expect(dbMocks.createPublishRequest).toHaveBeenCalledTimes(1);
+        expect(
+          warn.mock.calls
+            .map((c) => String(c[0]))
+            .filter((l) =>
+              l.startsWith('[submitVersion] reused draft link sync failed (slug=my-app)')
+            )
+        ).toHaveLength(1);
       } finally {
         warn.mockRestore();
       }

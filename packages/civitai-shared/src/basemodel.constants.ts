@@ -164,12 +164,55 @@ export type MatureRestrictedSurface = 'generation' | 'models' | 'images';
 export const DEFAULT_UPSCALER = { modelId: 3022421, versionId: 3432055 } as const;
 export const DEFAULT_UPSCALER_AIR = `urn:air:other:upscaler:civitai:${DEFAULT_UPSCALER.modelId}@${DEFAULT_UPSCALER.versionId}`;
 
-/** RelayVSR x4 (CivitaiOfficial): the standalone image upscaler's default and Hi-res Fix's upscaler. */
-export const RELAYVSR_UPSCALER = { modelId: 3076433, versionId: 3506190 } as const;
-/** The orchestrator runs RelayVSR by this name, and only on its comfy engine. */
-export const RELAYVSR_UPSCALER_MODEL = 'relayvsr';
-/** The orchestrator refuses a RelayVSR source larger than this many pixels. */
-export const RELAYVSR_MAX_SOURCE_PIXELS = 2048 * 2048;
+/** What the orchestrator accepts for an upscaler. */
+export type UpscalerLimits = {
+  minSourceSide?: number;
+  maxSourcePixels?: number;
+  /** Long side over short side. */
+  maxAspectRatio?: number;
+  maxScale?: number;
+};
+
+/** An upscaler offered as a quick option on the upscaler card. */
+export type QuickUpscaler = {
+  modelId: number;
+  versionId: number;
+  label: string;
+  /** The orchestrator runs it by this name, on its comfy engine only; absent, by its AIR. */
+  model?: string;
+  limits?: UpscalerLimits;
+  /** Upscales an image past `limits` instead of leaving it out. */
+  fallback?: { air: string; label: string };
+  /** The upscaler a form starts on, and the one a pick its limits refuse goes back to. */
+  isDefault?: true;
+};
+
+const REMACRI_UPSCALER = { ...DEFAULT_UPSCALER, label: 'Remacri' } as const satisfies QuickUpscaler;
+
+/** RelayVSR (CivitaiOfficial). */
+const RELAYVSR_UPSCALER = {
+  modelId: 3076433,
+  versionId: 3506190,
+  label: 'RelayVSR',
+  model: 'relayvsr',
+  limits: { maxSourcePixels: 2048 * 2048 },
+  fallback: { air: DEFAULT_UPSCALER_AIR, label: REMACRI_UPSCALER.label },
+  isDefault: true,
+} as const satisfies QuickUpscaler;
+
+const BRIA_UPSCALER = {
+  modelId: 3084770,
+  versionId: 3518863,
+  label: 'Bria Upscale Exact',
+  model: 'bria-upscale-exact',
+  limits: { minSourceSide: 256, maxSourcePixels: 2048 * 2048, maxAspectRatio: 8, maxScale: 4 },
+} as const satisfies QuickUpscaler;
+
+export const QUICK_UPSCALERS: readonly QuickUpscaler[] = [
+  REMACRI_UPSCALER,
+  RELAYVSR_UPSCALER,
+  BRIA_UPSCALER,
+];
 
 export const ECO = {
   // Root ecosystems - Image models
@@ -249,6 +292,8 @@ export const ECO = {
   Grok: 61,
   HappyHorse: 52,
   HappyWan: 104,
+  // Separate weights from Muse Image.
+  MuseVideo: 105,
   // FLUX-3 ships as separate weight releases per modality (Video, Image, and
   // the open-weight Dev backbone later) off a shared multimodal architecture.
   // Shared architecture is not shared weights, so each gets its own ecosystem —
@@ -834,6 +879,13 @@ export const ecosystems: EcosystemRecord[] = [
     familyId: 25,
     sortOrder: 195,
   },
+  {
+    id: ECO.MuseVideo,
+    key: 'MuseVideo',
+    displayName: 'Muse Video',
+    familyId: 25,
+    sortOrder: 196,
+  },
 
   // HiDream Family (familyId: 19)
   {
@@ -1156,6 +1208,12 @@ export const SELF_HOSTED_ECOSYSTEM_KEYS = [
   // Trellis2ImageTo3dComfyPolyGenInput (3D; Pixal3D + Trellis.2 are modelVersions of trellis2)
   'Pixal3D',
   'Trellis2',
+  // ComfyBoogu*, ComfyMageFlow4b*, ComfyKrea2* (Krea 2's medium and large tiers are fal)
+  'Boogu',
+  'MageFlow',
+  'Krea2',
+  // HunyuanVdeoGenInput (engine hunyuan)
+  'HyV1',
 ] as const;
 
 const selfHostedEcosystemKeySet = new Set<string>(SELF_HOSTED_ECOSYSTEM_KEYS);
@@ -1328,13 +1386,7 @@ export const ecosystemSupport: EcosystemSupport[] = [
   {
     ecosystemId: ECO.Krea2,
     supportType: 'generation',
-    modelTypes: [
-      ModelType.Checkpoint,
-      ModelType.LORA,
-      ModelType.LoCon,
-      ModelType.DoRA,
-      ModelType.VAE,
-    ],
+    modelTypes: [ModelType.Checkpoint, ModelType.LORA, ModelType.LoCon, ModelType.DoRA],
   },
   { ecosystemId: ECO.Krea2, supportType: 'training', modelTypes: loraOnly },
 
@@ -1345,6 +1397,8 @@ export const ecosystemSupport: EcosystemSupport[] = [
 
   // Muse Image - checkpoint only (Meta Muse Image, locked, FAL engine, no LoRA support)
   { ecosystemId: ECO.MuseImage, supportType: 'generation', modelTypes: checkpointOnly },
+
+  { ecosystemId: ECO.MuseVideo, supportType: 'generation', modelTypes: checkpointOnly },
 
   // MageFlow - checkpoint only (Microsoft Mage Flow, six official builds, no community LoRAs yet)
   { ecosystemId: ECO.MageFlow, supportType: 'generation', modelTypes: checkpointOnly },
@@ -1390,17 +1444,11 @@ export const ecosystemSupport: EcosystemSupport[] = [
   // Flux 3 Video - checkpoint only (BFL via FAL, closed weights)
   { ecosystemId: ECO.Flux3Video, supportType: 'generation', modelTypes: checkpointOnly },
 
-  // Anima - checkpoint, LORA, LoCon, DoRA and VAE generation, LORA training
+  // Anima - checkpoint, LORA, LoCon and DoRA generation, LORA training
   {
     ecosystemId: ECO.Anima,
     supportType: 'generation',
-    modelTypes: [
-      ModelType.Checkpoint,
-      ModelType.LORA,
-      ModelType.LoCon,
-      ModelType.DoRA,
-      ModelType.VAE,
-    ],
+    modelTypes: [ModelType.Checkpoint, ModelType.LORA, ModelType.LoCon, ModelType.DoRA],
   },
   { ecosystemId: ECO.Anima, supportType: 'training', modelTypes: loraOnly },
 
@@ -1433,9 +1481,6 @@ export const ecosystemSupport: EcosystemSupport[] = [
 
   // Boogu - checkpoint and LORA (training upcoming per orchestrator)
   { ecosystemId: ECO.Boogu, supportType: 'generation', modelTypes: checkpointAndLora },
-
-  // LTXV - checkpoint only (parent ecosystem)
-  { ecosystemId: ECO.LTXV, supportType: 'generation', modelTypes: checkpointOnly },
 
   // LTXV2 - checkpoint and LORA
   { ecosystemId: ECO.LTXV2, supportType: 'generation', modelTypes: checkpointAndLora },
@@ -2013,6 +2058,13 @@ export const ecosystemSettings: EcosystemSettings[] = [
     },
   },
   {
+    ecosystemId: ECO.MuseVideo,
+    defaults: {
+      model: { id: 3521841 },
+      modelLocked: true,
+    },
+  },
+  {
     ecosystemId: ECO.MageFlow,
     defaults: {
       model: { id: 3172038 },
@@ -2541,6 +2593,7 @@ export const BM = {
   Fibo2: 120,
   Fibo2Turbo: 121,
   Ideogram46: 122,
+  MuseVideo: 125,
 } as const;
 
 // Guard against duplicate ids — `baseModelById` is keyed by id, so collisions
@@ -2877,7 +2930,7 @@ export const licenses: LicenseRecord[] = [
   },
   {
     id: 43,
-    // Muse Image ships API-only, through Meta’s Model API.
+    // Muse Image and Muse Video ship API-only, through Meta’s Model API.
     name: 'Meta Model API Terms of Service',
     url: 'https://dev.meta.ai/legal/terms-of-service',
   },
@@ -2986,6 +3039,14 @@ export const licenses: LicenseRecord[] = [
     poweredBy: 'Powered by Bria AI',
     usageTerms: fiboUsageTerms,
     requiresSameLicense: true,
+  },
+  {
+    id: 57,
+    // Civitai's own terms for Qwen 2.1 on the platform, not the research licence (id 45) of the public weights.
+    name: 'Qwen-Image-2.1 Civitai Generation License',
+    url: 'https://civitai.com/content/licenses/qwen-image-2-1-generation-license',
+    notice:
+      "Qwen-Image-2.1 is developed by Alibaba Cloud. Generating with it on Civitai, including training LoRAs on it, is licensed for commercial use: you may use the images you generate here commercially, subject to Civitai's Terms of Service. This does not license the model weights for use outside Civitai.",
   },
 ];
 
@@ -3119,7 +3180,7 @@ export const ecosystemFamilies: BaseModelFamilyRecord[] = [
   {
     id: 25,
     name: 'Meta',
-    description: "Meta Superintelligence Labs' agentic image generation and editing models",
+    description: "Meta Superintelligence Labs' image and video generation models",
   },
   {
     id: 26,
@@ -3728,7 +3789,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: "Qwen's 7B model for text-to-image generation and multi-reference image editing",
     type: 'image',
     ecosystemId: ECO.Qwen21,
-    licenseId: 45,
+    licenseId: 57,
   },
   {
     id: BM.Qwen3,
@@ -3973,6 +4034,15 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: "Meta's agentic image generation and editing model",
     type: 'image',
     ecosystemId: ECO.MuseImage,
+    licenseId: 43,
+  },
+
+  {
+    id: BM.MuseVideo,
+    name: 'Muse Video',
+    description: "Meta's video generation model, with sound",
+    type: 'video',
+    ecosystemId: ECO.MuseVideo,
     licenseId: 43,
   },
 

@@ -115,7 +115,7 @@ export const KNIGHTS_GAME_SETTINGS = {
     kind: 'number',
     default: 0,
     label: 'Probation share',
-    range: 'from 0 to 1 (0 serves no probation checks)',
+    range: 'from 0 to 1 (0 serves no probation checks and pauses their promotion)',
     valid: (n: number) => n >= 0 && n <= 1,
   },
   skillCheckRetireFailureRate: {
@@ -162,6 +162,11 @@ export const KNIGHTS_GAME_SETTINGS = {
     kind: 'toggle',
     default: false,
     label: 'In-game inquisitor queue',
+  },
+  restrictDownRating: {
+    kind: 'toggle',
+    default: true,
+    label: 'Restrict down-ratings',
   },
 } as const;
 

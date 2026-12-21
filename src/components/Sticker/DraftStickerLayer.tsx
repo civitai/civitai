@@ -56,7 +56,7 @@ export function DraftStickerLayer({ compactChrome = false }: { compactChrome?: b
   );
   const { sticker: shopArt } = useStickerCosmetics(unownedIds);
   const { space } = useImagePlacementSpace(targetImageId ?? undefined);
-  // Each ornament hangs once a day, so a tree offers no copy (button or alt-drag).
+  // An ornament recharges for 20 hours after a hang, so a tree offers no copy (button or alt-drag).
   const onTree = useIsTreeFarmImage(targetImageId ?? undefined);
   // Resolved once for the layer rather than per draft: `useStickerTreatment`
   // reads the user's settings and the router, so a subscription per sticker is
@@ -155,6 +155,7 @@ export function DraftStickerLayer({ compactChrome = false }: { compactChrome?: b
             // image — so the offer goes to that one rather than to all of them.
             freeOffer={entitlements.get(draft.id)?.free ? freeOffer : null}
             compactChrome={compactChrome}
+            chromeBeside={onTree}
           />
         );
       })}

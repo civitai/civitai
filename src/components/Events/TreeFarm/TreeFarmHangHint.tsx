@@ -5,8 +5,8 @@ import { useEffect } from 'react';
 import { useTreeFarmMine } from './tree-farm.data';
 
 /**
- * A nudge for a player with an ornament left to hang and none hung today. It only knows today's
- * hangs, so a returning player who hasn't hung yet today sees it until they hang or press Got it.
+ * A nudge for a player with an ornament ready to hang and none recharging. It only knows the hangs
+ * still recharging, so a returning player sees it until they hang or press Got it.
  */
 export function TreeFarmHangHint() {
   const { data: mine } = useTreeFarmMine();

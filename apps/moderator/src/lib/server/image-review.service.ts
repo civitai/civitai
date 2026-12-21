@@ -16,10 +16,7 @@ import {
 import { outOfCsamQueuePending as outOfPending } from '@civitai/db-queries/csam-queue';
 import { pendingDeleteQueued } from '@civitai/db-queries/pending-deletes';
 import {
-  minorRuledSql,
-  OWNER_ACTOR,
-  OWNER_MINOR_FLAG_ACTIVITY,
-  OWNER_MINOR_REVIEW_ACTIVITY,
+  ownerAskedMinorReviewSql,
   ownerSelfFlagUnruledSql,
 } from '@civitai/shared/minor-review-activity';
 import type { MediaType } from '$lib/media/edge-url';
@@ -153,18 +150,7 @@ export async function getImageReviewQueue({
       // A minor-queue accept always logs a ruling, so an owner's request or own flag newer than every
       // ruling is one no moderator has ruled on yet. Only the minor queue takes these.
       (needsReview === 'minor'
-        ? sql<boolean>`EXISTS (
-        SELECT 1 FROM "ModActivity" req
-        WHERE req."entityType" = 'image' AND req."entityId" = i.id
-          AND (req.activity = ${OWNER_MINOR_REVIEW_ACTIVITY}
-            OR (req.activity = ${OWNER_MINOR_FLAG_ACTIVITY} AND req.details->>'by' = ${OWNER_ACTOR}))
-          AND NOT EXISTS (
-            SELECT 1 FROM "ModActivity" ruled
-            WHERE ruled."entityType" = 'image' AND ruled."entityId" = i.id
-              AND ${sql.raw(minorRuledSql('ruled'))}
-              AND ruled."createdAt" >= req."createdAt"
-          )
-      )`
+        ? sql<boolean>`${sql.raw(ownerAskedMinorReviewSql('i.id'))}`
         : sql<boolean>`false`
       ).as('ownerAskedReview'),
       (needsReview === 'minor'

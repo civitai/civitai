@@ -75,6 +75,8 @@ func (s *stmt) allowedTo(v Viewer, alias string) {
 	s.w("(true\n    ")
 	if !v.IsModerator {
 		s.w("AND NOT ", alias, `."tosViolation"`)
+		s.w("\n    AND NOT (", alias, `."hidden" AND EXISTS (
+      SELECT 1 FROM "User" au WHERE au.id = `, alias, `."userId" AND au.muted))`)
 	}
 	s.w("\n    ")
 	if len(v.ExcludedUserIDs) > 0 {

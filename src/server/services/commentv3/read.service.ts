@@ -118,12 +118,22 @@ const COLUMNS = sql`c.id, c."parentId", c."replyToId", c.depth, c.content, c."cr
     fallbackUserImageColumn
   )} AS "userImage", ${TIMESTAMP_SEC} AS "timestampSec"`;
 
-/** Whether a row's ToS state and author let this viewer see it. `alias` names the CommentV3 row. */
+/**
+ * Whether a row's ToS state and author let this viewer see it. `alias` names the CommentV3 row.
+ * A muted author's hidden comment is withheld like a ToS removal, not offered behind "show hidden":
+ * the scam cleanup hides that way so an overturn can restore it, and the overturn also unmutes.
+ */
 const allowedTo = (v: CommentV3Viewer, alias: string) => {
   const col = (name: string) => sql.raw(`${alias}."${name}"`);
   // Parenthesised: it is negated.
   return sql`(true
-    ${v.isModerator ? sql`` : sql`AND NOT ${col('tosViolation')}`}
+    ${
+      v.isModerator
+        ? sql``
+        : sql`AND NOT ${col('tosViolation')}
+    AND NOT (${col('hidden')} AND EXISTS (
+      SELECT 1 FROM "User" au WHERE au.id = ${col('userId')} AND au.muted))`
+    }
     ${
       v.excludedUserIds.length
         ? sql`AND ${col('userId')} <> ALL(${intArray(v.excludedUserIds)})`

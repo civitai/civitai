@@ -204,7 +204,9 @@ export const actions: Actions = {
     if ('status' in decision) return decision;
     return acceptImagesWithReports(
       writerForm({ imageIds: decision.imageId, reportIds: decision.reportIds.join(',') }),
-      event.locals
+      event.locals,
+      undefined,
+      'audio-review'
     );
   }),
 
@@ -377,7 +379,8 @@ async function approveHeld(event: RequestEvent, kind: 'cover' | 'song') {
     event.locals,
     // The Held tab decides the flag the page showed, so a csam hold clears like the CSAM queue's
     // own view: only for a moderator who holds that review.
-    { slug: needsReview }
+    { slug: needsReview },
+    'audio-review'
   );
   if (!('status' in result))
     await recordHeldDecision({

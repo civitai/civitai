@@ -44,6 +44,23 @@ const loadInMemo = createTtlMemo(
 export const getLoadInMs = async () =>
   (await loadInMemo().catch(() => TREE_LOAD_IN_SECONDS)) * 1000;
 
+export const PRIVATE_PLANTS_PER_DAY_KEY = `${TREE_FARM_2026_EVENT}:private-plants-per-day`;
+/** Private plants a day across all players, so private trees never starve the public line. */
+export const PRIVATE_PLANTS_PER_DAY = 250;
+export const PRIVATE_PLANTS_PER_DAY_MAX = 1000;
+
+export const resolvePrivatePlantsPerDay = (value: unknown) =>
+  wholeInRange(value, PRIVATE_PLANTS_PER_DAY_MAX, PRIVATE_PLANTS_PER_DAY);
+
+const privatePlantsPerDayMemo = createTtlMemo(
+  async () => resolvePrivatePlantsPerDay(await dbKV.get<unknown>(PRIVATE_PLANTS_PER_DAY_KEY)),
+  60_000
+);
+
+/** A failed config read falls back to the default, so planting never stops on it. */
+export const getPrivatePlantsPerDay = () =>
+  privatePlantsPerDayMemo().catch(() => PRIVATE_PLANTS_PER_DAY);
+
 export const PACE_KNOBS_KEY = `${TREE_FARM_2026_EVENT}:pace-knobs`;
 
 export const paceKnobsSchema = z.object({
@@ -151,6 +168,7 @@ export function __clearTuningMemosForTests() {
   lineSlotsMemo.clear();
   paceKnobsMemo.clear();
   loadInMemo.clear();
+  privatePlantsPerDayMemo.clear();
 }
 
 /**
@@ -160,6 +178,7 @@ export function __clearTuningMemosForTests() {
 export async function setTreeFarmTuning({
   lineSlots,
   loadInSeconds,
+  privatePlantsPerDay,
   pace,
   autoHang,
   moderatorId,
@@ -167,6 +186,7 @@ export async function setTreeFarmTuning({
   lineSlots?: number;
   /** A tree already full ships on the new wait, counted from when it filled, once each pod's memo expires (≤60 s). */
   loadInSeconds?: number;
+  privatePlantsPerDay?: number;
   pace?: Partial<PaceKnobs>;
   autoHang?: Partial<AutoHangKnobs>;
   moderatorId: number;
@@ -189,6 +209,23 @@ export async function setTreeFarmTuning({
       type: 'info',
       name: 'tree-farm-tuning-set',
       payload: { key: TREE_LOAD_IN_SECONDS_KEY, value: loadInSeconds, previous, moderatorId },
+    });
+  }
+  if (privatePlantsPerDay !== undefined) {
+    const previous = resolvePrivatePlantsPerDay(
+      await dbKV.get<unknown>(PRIVATE_PLANTS_PER_DAY_KEY)
+    );
+    await dbKV.set(PRIVATE_PLANTS_PER_DAY_KEY, privatePlantsPerDay);
+    privatePlantsPerDayMemo.clear();
+    logToAxiom({
+      type: 'info',
+      name: 'tree-farm-tuning-set',
+      payload: {
+        key: PRIVATE_PLANTS_PER_DAY_KEY,
+        value: privatePlantsPerDay,
+        previous,
+        moderatorId,
+      },
     });
   }
   if (pace && Object.keys(pace).length > 0) {
@@ -220,6 +257,7 @@ export async function setTreeFarmTuning({
   return {
     lineSlots: await getLineSlots(),
     loadInSeconds: (await getLoadInMs()) / 1000,
+    privatePlantsPerDay: await getPrivatePlantsPerDay(),
     pace: await getPaceKnobs(),
     autoHang: await getAutoHangKnobs(),
   };

@@ -20,6 +20,7 @@ vi.mock('~/utils/delivery-worker', () => ({
 }));
 
 import {
+  extractionFailedTooOften,
   TRAINING_DATA_SCAN_GAVE_UP,
   TrainingDataSourceUnreadable,
   uncountUnconfirmedResubmit,
@@ -437,6 +438,58 @@ describe('requeuePendingTrainingDataScans', () => {
     expect([...(result.failed ?? [])].sort()).toEqual([1, 2, 3]);
   });
 
+  it('gives up at once on an unreadable zip, and leaves one too large or erroring Pending', async () => {
+    dbMock.dbWrite.modelFile.findMany.mockResolvedValue([
+      ...rows,
+      { id: 3, url: 'https://bucket/3.zip', modelVersionId: 30 },
+    ]);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    dbMock.dbWrite.modelFile.updateMany.mockReset().mockResolvedValue({ count: 1 });
+    h.resolveDownloadUrl.mockImplementation(async (fileId: number) => ({
+      url: `https://signed/${fileId}.zip`,
+    }));
+    h.fetch.mockImplementation(async (input: string) => {
+      if (input.endsWith('/1.zip')) return source({ status: 404 });
+      if (input.endsWith('/2.zip')) return source({ length: String(5 * 1024 ** 3) });
+      return source({ status: 503 });
+    });
+
+    const result = await requeuePendingTrainingDataScans({ limit: 50, dryRun: false });
+
+    expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledTimes(1);
+    expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledWith({
+      where: { id: 1, url: rows[0].url, type: 'Training Data', virusScanResult: 'Pending' },
+      data: expect.objectContaining({
+        virusScanResult: 'Error',
+        virusScanMessage: TRAINING_DATA_SCAN_GAVE_UP,
+      }),
+    });
+    expect(result).toMatchObject({ failedBy: { unreadable: [1], skipped: [2], error: [3] } });
+  });
+
+  it('still returns the page and its cursor when a give-up write fails', async () => {
+    dbMock.dbWrite.modelFile.findMany.mockResolvedValue(rows);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+    dbMock.dbWrite.modelFile.updateMany.mockReset().mockRejectedValue(new Error('db down'));
+    h.resolveDownloadUrl.mockImplementation(async (fileId: number) => ({
+      url: `https://signed/${fileId}.zip`,
+    }));
+    h.fetch.mockImplementation(async (input: string) =>
+      input.endsWith('/1.zip') ? source({ status: 404 }) : source({ status: 503 })
+    );
+
+    const result = await requeuePendingTrainingDataScans({ limit: 2, dryRun: false });
+
+    expect(result).toMatchObject({
+      page: 2,
+      nextAfterId: 2,
+      failedBy: { unreadable: [1], skipped: [], error: [2] },
+    });
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'training-data-scan-requeue-give-up-failed', fileId: 1 })
+    );
+  });
+
   it('skips a zip another request claimed first', async () => {
     dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 2 }]);
 
@@ -663,6 +716,7 @@ describe('healStalledTrainingDataScans', () => {
         await uncountUnconfirmedResubmit({
           fileId: stalled.id,
           url: stalled.url,
+          op: 'self-heal',
           workflowId: `wf-${run}`,
         });
       }
@@ -675,6 +729,7 @@ describe('healStalledTrainingDataScans', () => {
       await uncountUnconfirmedResubmit({
         fileId: stalled.id,
         url: stalled.url,
+        op: 'self-heal',
         workflowId: 'wf-x',
       });
       for (let run = 0; run < 3; run++) await healStalledTrainingDataScans();
@@ -689,6 +744,7 @@ describe('healStalledTrainingDataScans', () => {
       await uncountUnconfirmedResubmit({
         fileId: stalled.id,
         url: stalled.url,
+        op: 'self-heal',
         workflowId: 'wf-uncounted',
       });
 
@@ -707,6 +763,7 @@ describe('healStalledTrainingDataScans', () => {
       await uncountUnconfirmedResubmit({
         fileId: stalled.id,
         url: stalled.url,
+        op: 'self-heal',
         workflowId: 'wf-cluster',
       });
 
@@ -721,6 +778,7 @@ describe('healStalledTrainingDataScans', () => {
         await uncountUnconfirmedResubmit({
           fileId: stalled.id,
           url: stalled.url,
+          op: 'self-heal',
           workflowId: 'wf-0',
         });
       for (let run = 0; run < 2; run++) await healStalledTrainingDataScans();
@@ -737,6 +795,7 @@ describe('healStalledTrainingDataScans', () => {
         await uncountUnconfirmedResubmit({
           fileId: stalled.id,
           url: stalled.url,
+          op: 'self-heal',
           workflowId: `wf-${run}`,
         });
       }
@@ -752,6 +811,42 @@ describe('healStalledTrainingDataScans', () => {
       for (let run = 0; run < 25; run++) await healStalledTrainingDataScans();
 
       expect(gaveUp()).toBe(true);
+    });
+
+    // Every submit counts toward the one per-zip cap (#12426).
+    it('counts the Pending requeue toward the cap: after three requeues the heal gives up', async () => {
+      for (let run = 0; run < 3; run++)
+        await requeuePendingTrainingDataScans({ limit: 6, dryRun: false });
+      expect(h.submitWorkflow).toHaveBeenCalledTimes(3);
+      await healStalledTrainingDataScans();
+
+      expect(h.submitWorkflow).toHaveBeenCalledTimes(3);
+      expect(gaveUp()).toBe(true);
+    });
+
+    it.each([
+      ['takes back a requeue whose clean verdict was not confirmed', 'requeue', true],
+      [
+        'takes back a givenUp requeue whose clean verdict was not confirmed',
+        'requeue-given-up',
+        true,
+      ],
+      ['takes back a reverify whose clean verdict was not confirmed', 'reverify', true],
+      ['takes back nothing for an upload, which was never counted', 'createFileHandler', false],
+    ])('%s', async (_, op, takenBack) => {
+      await requeuePendingTrainingDataScans({ limit: 6, dryRun: false });
+      await uncountUnconfirmedResubmit({
+        fileId: stalled.id,
+        url: stalled.url,
+        workflowId: 'wf-requeue',
+        op,
+      });
+      for (let run = 0; run < 2; run++) await healStalledTrainingDataScans();
+      await healStalledTrainingDataScans();
+
+      // 1 requeue (taken back or not) and 2 heal resubmits: the third heal turn reaches the cap
+      // only if the requeue still counts.
+      expect(gaveUp()).toBe(!takenBack);
     });
   });
 
@@ -851,6 +946,65 @@ describe('healStalledTrainingDataScans', () => {
     expect(dbMock.dbWrite.modelFile.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ virusScanResult: 'Error' }) })
     );
+  });
+});
+
+describe('extractionFailedTooOften', () => {
+  const zip = { fileId: 9, url: 'https://bucket/9.zip' };
+  const counts = new Map<string, number>();
+  beforeEach(() => {
+    counts.clear();
+    redisMock.redis.get
+      .mockReset()
+      .mockImplementation(async (key: string) =>
+        counts.has(key) ? String(counts.get(key)) : null
+      );
+    redisMock.redis.incrBy.mockReset().mockImplementation(async (key: string, by: number) => {
+      counts.set(key, (counts.get(key) ?? 0) + by);
+      return counts.get(key);
+    });
+    const claimed = new Set<string>();
+    redisMock.redis.set
+      .mockReset()
+      .mockImplementation(async (key: string) =>
+        claimed.has(key) ? null : (claimed.add(key), 'OK')
+      );
+    redisMock.redis.multi.mockReset().mockImplementation(() => {
+      const queued: Array<() => unknown> = [];
+      const chain = {
+        set: vi.fn(() => (queued.push(() => 'OK'), chain)),
+        incr: vi.fn((key: string) => (queued.push(() => redisMock.redis.incrBy(key, 1)), chain)),
+        exec: vi.fn(async () => Promise.all(queued.map((op) => op()))),
+      };
+      return chain;
+    });
+  });
+
+  // The second failed listing gives the zip up (#12426).
+  it('gives up on the second failed listing, counting a callback delivered twice once', async () => {
+    expect(await extractionFailedTooOften({ ...zip, workflowId: 'wf-1' })).toBe(false);
+    expect(await extractionFailedTooOften({ ...zip, workflowId: 'wf-1' })).toBe(false);
+    expect(await extractionFailedTooOften({ ...zip, workflowId: 'wf-2' })).toBe(true);
+    // A redelivery of the give-up still gives up.
+    expect(await extractionFailedTooOften({ ...zip, workflowId: 'wf-2' })).toBe(true);
+  });
+
+  it('counts per zip: another zip on the same file starts again', async () => {
+    await extractionFailedTooOften({ ...zip, workflowId: 'wf-1' });
+    expect(
+      await extractionFailedTooOften({
+        ...zip,
+        url: 'https://bucket/9-new.zip',
+        workflowId: 'wf-2',
+      })
+    ).toBe(false);
+  });
+
+  it('leaves the zip Pending when the count cannot be kept', async () => {
+    redisMock.redis.set.mockRejectedValue(new Error('redis down'));
+    redisMock.redis.incrBy.mockRejectedValue(new Error('redis down'));
+    await extractionFailedTooOften({ ...zip, workflowId: 'wf-1' });
+    expect(await extractionFailedTooOften({ ...zip, workflowId: 'wf-2' })).toBe(false);
   });
 });
 
@@ -985,7 +1139,11 @@ describe('Training Data scan requeues', () => {
       expect(await row(1)).toEqual({ virusScanResult: 'Pending', virusScanMessage: null });
       expect(submittedIds()).toEqual([1]);
       expect(result).toMatchObject({ page: 1, submitted: 1, failed: [] });
-      expect(redisMock.redis.del).toHaveBeenCalledTimes(2);
+      const cleared = redisMock.redis.del.mock.calls.map(([key]) => String(key));
+      for (const count of ['heal-attempts', 'heal-unreadable', 'extraction-failures'])
+        expect(cleared).toContainEqual(
+          expect.stringMatching(new RegExp(`^system:training-data-scan:${count}:1:`))
+        );
     });
 
     it('leaves a Danger, another Error and a swapped zip alone, though the page read them', async () => {

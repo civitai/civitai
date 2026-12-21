@@ -24,11 +24,15 @@ import {
   entityImageVisibilityConditions,
 } from '~/server/services/image-visibility.service';
 import { getPostDetailVisibility } from '~/server/services/post-detail-visibility';
+import { restrictedPostWhere } from '~/server/services/post-detail-access';
 import {
   getReportListedHiddenImageIds,
   SIGNED_OUT_REPORT_LISTED,
 } from '~/server/services/report-listed-visibility';
 import { MediaType } from '~/shared/utils/prisma/enums';
+import { isPlayerSongCover } from '@civitai/db-queries/profile-picture-clear';
+import { getSongCovers } from '~/server/services/post.service';
+import { songPreviewName } from '~/components/Music/SongDetail/song-page-meta';
 import { treeImagePasses } from '~/server/events/tree-farm/line.service';
 import { getPrivateTreeInviteCard } from '~/server/events/tree-farm/private-tree.read';
 import { abbreviateNumber } from '~/utils/number-helpers';
@@ -82,6 +86,7 @@ const querySchema = z.object({
     'model',
     'post',
     'image',
+    'song',
     'article',
     'bounty',
     'challenge',
@@ -127,6 +132,7 @@ type EntityData = {
   creatorAvatarUrl?: string | null;
   imageUrl: string | null;
   imageAspectRatio: number;
+  art?: 'song';
   stats: StatItem[];
 };
 
@@ -482,11 +488,12 @@ async function fetchArticleData(id: number): Promise<EntityData | null> {
 }
 
 async function fetchPostData(id: number): Promise<EntityData | null> {
-  // The post page's anonymous rule: getPostDetail's visibility, and its SSR 404 on Private.
+  // The post page's anonymous rule: getPostDetail's row visibility, and its 404 on a Private or
+  // ToS-removed post (`restrictedPostWhere`, `canViewRestrictedPost` for a signed-out viewer).
   const post = await dbRead.post.findFirst({
     where: {
       id,
-      availability: { not: Availability.Private },
+      ...restrictedPostWhere(undefined),
       ...getPostDetailVisibility(undefined),
     },
     select: {
@@ -602,6 +609,57 @@ async function fetchImageData(id: number): Promise<EntityData | null> {
       { value: formatStat(commentCount), label: 'Comments' },
       { value: formatStat(collectedCount), label: 'Collected' },
       { value: formatStat(viewCount), label: 'Views' },
+    ],
+  };
+}
+
+const ogSongCoverSelect = {
+  ...ogImageSelect,
+  ingestion: true,
+  blockedFor: true,
+  needsReview: true,
+  acceptableMinor: true,
+} as const;
+
+async function fetchSongData(id: number, req: NextApiRequest): Promise<EntityData | null> {
+  const features = await getFeatureFlagsAsync({ req });
+  if (!features.music) return null;
+  const [visible, song] = await Promise.all([
+    // The song page's anonymous rule. Any failure hides the card rather than showing it.
+    assertImageVisibleToViewer({ id, music: true }).catch(() => null),
+    dbRead.image.findFirst({
+      where: { id, type: MediaType.audio },
+      select: {
+        id: true,
+        type: true,
+        nsfwLevel: true,
+        metadata: true,
+        user: { select: { username: true } },
+        track: { select: { coverImageId: true } },
+      },
+    }),
+  ]);
+  if (!visible || !song) return null;
+
+  const [covers, metrics] = await Promise.all([
+    getSongCovers([song], dbRead, ogSongCoverSelect),
+    getImageMetricsObject([{ id }]).catch(
+      () => ({} as Awaited<ReturnType<typeof getImageMetricsObject>>)
+    ),
+  ]);
+  const cover = covers.get(id);
+  const metric = metrics[id];
+  const creator = song.user.username ?? 'Unknown';
+  return {
+    title: songPreviewName(song) ?? `Song by ${creator}`,
+    description: '',
+    creator,
+    ...buildEntityImage(cover && isPlayerSongCover(cover) ? getSafeImage(cover) : null),
+    art: 'song',
+    stats: [
+      { value: formatStat(metric?.play ?? 0), label: 'Plays' },
+      { value: formatStat(metric?.reactionLike ?? 0), label: 'Likes' },
+      { value: formatStat(metric?.comment ?? 0), label: 'Comments' },
     ],
   };
 }
@@ -766,7 +824,7 @@ async function fetchTreeInviteData(code: string): Promise<EntityData | null> {
   const username = card.username ?? 'A tree farmer';
   return {
     title: `Decorate ${username}'s tree`,
-    description: 'A private tree in the Holiday Tree Farm. Join it and hang ornaments together.',
+    description: 'A personal tree in the Holiday Tree Farm. Join it and hang ornaments together.',
     creator: username,
     creatorLabel: 'invited by',
     creatorAvatarUrl: avatar
@@ -783,7 +841,7 @@ async function fetchTreeInviteData(code: string): Promise<EntityData | null> {
 // Entity types whose visibility the owner can withdraw after a link is shared. They
 // take the short cache below, so revocation is not deferred by the edge. A tree invite's
 // counts move with every hang, and its tree can be pulled by moderation.
-const REVOCABLE_TYPES = new Set(['hub', 'bounty', 'tree-invite']);
+const REVOCABLE_TYPES = new Set(['hub', 'bounty', 'tree-invite', 'song']);
 const SHORT_CACHE = 'public, max-age=300, s-maxage=300';
 
 const dataFetchers: Record<
@@ -793,6 +851,7 @@ const dataFetchers: Record<
   model: fetchModelData,
   post: fetchPostData,
   image: fetchImageData,
+  song: fetchSongData,
   article: fetchArticleData,
   bounty: fetchBountyData,
   challenge: fetchChallengeData,
@@ -821,6 +880,40 @@ function CoverImage({ url, aspectRatio }: { url: string; aspectRatio: number }) 
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={url} width={imgWidth} height={imgHeight} alt="" />
+    </div>
+  );
+}
+
+// Satori copy of MusicPlayerParts' SongArt; keep the gradient in sync.
+function SongArt() {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        width: IMAGE_HEIGHT,
+        height: IMAGE_HEIGHT,
+        flexShrink: 0,
+        borderRadius: 12,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundImage: 'linear-gradient(135deg, #5f3dc4, #4dabf7)',
+      }}
+    >
+      <svg
+        width="160"
+        height="160"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="white"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M3 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" />
+        <path d="M13 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" />
+        <path d="M9 17v-13h10v13" />
+        <path d="M9 8h10" />
+      </svg>
     </div>
   );
 }
@@ -938,6 +1031,8 @@ function OgCard({ data }: { data: EntityData }) {
 
         {data.imageUrl ? (
           <CoverImage url={data.imageUrl} aspectRatio={data.imageAspectRatio} />
+        ) : data.art === 'song' ? (
+          <SongArt />
         ) : (
           <LogoPlaceholder baseUrl={baseUrl} />
         )}

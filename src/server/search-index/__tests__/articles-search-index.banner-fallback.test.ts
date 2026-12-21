@@ -57,6 +57,25 @@ describe('articles search index', () => {
     });
   });
 
+  it('indexes no part of the unpublish record', async () => {
+    const [record] = await recordsOf({
+      articles: [
+        {
+          ...article({ coverImage: image(10, 1), bannerImage: null }),
+          metadata: {
+            theme: 'x',
+            unpublishedReason: 'made-up-reason',
+            customMessage: 'note',
+            unpublishedBy: 99,
+            unpublishedAt: '2026-01-01T00:00:00.000Z',
+          },
+        } as Input['articles'][number],
+      ],
+      cosmetics: {},
+    });
+    expect(record?.metadata).toEqual({ theme: 'x' });
+  });
+
   it('indexes a banner-only article with its banner as the card image', async () => {
     const [record] = await recordsOf({
       articles: [article({ coverImage: null, bannerImage: image(11, 1) })],

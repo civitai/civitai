@@ -20,7 +20,7 @@ import (
 
 // The replayed routes, as a literal: a route added or removed must be named here.
 func TestServeParityEndpointsWithoutSiteSearch(t *testing.T) {
-	want := []string{"infinite", "v1-models", "v1-model-versions", "v1-images", "remix-gallery-visibility"}
+	want := []string{"infinite", "remix-gallery-visibility"}
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
@@ -28,8 +28,8 @@ func TestServeParityEndpointsWithoutSiteSearch(t *testing.T) {
 	if p.on(EndpointSearch) || p.upstream(EndpointSearch) != nil {
 		t.Fatal("the sampler is on for site-search, or has an upstream for it")
 	}
-	if !p.on(EndpointV1Models) { // control: the same sampler, with its upstreams, replays /api/v1/models
-		t.Fatal("the sampler is off for v1-models")
+	if !p.on(EndpointInfinite) { // control: the same sampler replays image.getInfinite
+		t.Fatal("the sampler is off for infinite")
 	}
 }
 
@@ -62,8 +62,8 @@ func TestServeParityNeverReplaysSiteSearch(t *testing.T) {
 	}
 }
 
-// No serve-parity series is seeded for site search, nor its churn check's; /api/v1/models's are (the
-// control).
+// No serve-parity series is seeded for site search, nor its churn check's; image.getInfinite's are
+// (the control).
 func TestServeParitySeriesWithoutSiteSearch(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	NewMetrics(reg)
@@ -71,11 +71,11 @@ func TestServeParitySeriesWithoutSiteSearch(t *testing.T) {
 		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointSearch, "outcome": o}); found {
 			t.Errorf("serve_parity{site-search,%s} is seeded, but site-search is not replayed", o)
 		}
-		if o == "node_not_found" {
-			continue // remix-gallery-visibility's alone (DESIGN.md §7.2)
+		if o == ParityNodeNotFound || o == ParitySkippedTrainingDataOmitted {
+			continue // remix-gallery-visibility's alone (DESIGN.md §7.2); the model routes' alone, neither replayed
 		}
-		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointV1Models, "outcome": o}); !found {
-			t.Errorf("control: serve_parity{v1-models,%s} is not seeded", o)
+		if _, found := metricValue(t, reg, "feed_go_serve_parity_total", map[string]string{"feed_endpoint": EndpointInfinite, "outcome": o}); !found {
+			t.Errorf("control: serve_parity{infinite,%s} is not seeded", o)
 		}
 	}
 	for _, r := range []string{"match", "fields", "order", "membership", "facet_counts", "bad_request"} {
@@ -83,8 +83,8 @@ func TestServeParitySeriesWithoutSiteSearch(t *testing.T) {
 			t.Errorf("shadow_compare{site-search,%s,serve-parity} is seeded, but site-search is not replayed", r)
 		}
 	}
-	if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointV1Models, "result": "match", SourceLabel: SourceServeParity}); !found {
-		t.Error("control: shadow_compare{v1-models,match,serve-parity} is not seeded")
+	if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointInfinite, "result": "match", SourceLabel: SourceServeParity}); !found {
+		t.Error("control: shadow_compare{infinite,match,serve-parity} is not seeded")
 	}
 	// The churn check's and the shadow servable probe's families export no series.
 	mfs, err := reg.Gather()
@@ -99,7 +99,7 @@ func TestServeParitySeriesWithoutSiteSearch(t *testing.T) {
 	}
 }
 
-// Site search's shadow endpoint is not routed (the mux's 404); /api/v1/models's is (a POST of a body
+// Site search's shadow endpoint is not routed (the mux's 404); image.getInfinite's is (a POST of a body
 // that is not JSON reaches its handler: not a 404).
 func TestSiteSearchShadowEndpointIsNotMounted(t *testing.T) {
 	internal := InternalMux(muxServer(), okHandler(), false)
@@ -111,7 +111,7 @@ func TestSiteSearchShadowEndpointIsNotMounted(t *testing.T) {
 	if code := post("/internal/shadow" + SearchPath); code != http.StatusNotFound {
 		t.Fatalf("POST /internal/shadow%s: %d, want 404", SearchPath, code)
 	}
-	if code := post("/internal/shadow" + V1ModelsPath); code == http.StatusNotFound {
-		t.Fatalf("control: POST /internal/shadow%s: 404, want it routed", V1ModelsPath)
+	if code := post("/internal/shadow/" + ProcedureInfinite); code == http.StatusNotFound {
+		t.Fatalf("control: POST /internal/shadow/%s: 404, want it routed", ProcedureInfinite)
 	}
 }

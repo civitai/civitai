@@ -135,7 +135,8 @@ import 'mantine-react-table/styles.css';
 import '@civitai/components/styles.css';
 
 import React from 'react';
-import { afterEach, vi } from 'vitest';
+import { afterEach, beforeAll, vi } from 'vitest';
+import { ContentSettings, loadContentSettings } from './content-settings';
 import { cdp, page } from 'vitest/browser';
 import { render, cleanup } from 'vitest-browser-react';
 import { MantineProvider } from '@mantine/core';
@@ -215,6 +216,8 @@ afterEach(async () => {
   await cleanup();
 });
 
+beforeAll(loadContentSettings);
+
 function Providers({ children }: { children: React.ReactNode }) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -224,7 +227,9 @@ function Providers({ children }: { children: React.ReactNode }) {
   });
   return (
     <QueryClientProvider client={queryClient}>
-      <MantineProvider>{children}</MantineProvider>
+      <MantineProvider>
+        <ContentSettings>{children}</ContentSettings>
+      </MantineProvider>
     </QueryClientProvider>
   );
 }

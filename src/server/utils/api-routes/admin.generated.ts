@@ -93,8 +93,6 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/knights-v1-final-settle'),
   'temp/merge-moss-image-base': () =>
     import('~/server/api-routes/admin/temp/merge-moss-image-base'),
-  'temp/migrate-article-images': () =>
-    import('~/server/api-routes/admin/temp/migrate-article-images'),
   'temp/migrate-model-description-images': () =>
     import('~/server/api-routes/admin/temp/migrate-model-description-images'),
   'temp/minor-hash-sweep': () => import('~/server/api-routes/admin/temp/minor-hash-sweep'),
@@ -111,6 +109,8 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/queue-held-showcase-models-reindex'),
   'temp/queue-legacy-cover-collections-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-legacy-cover-collections-reindex'),
+  'temp/queue-license-restricted-models-reindex': () =>
+    import('~/server/api-routes/admin/temp/queue-license-restricted-models-reindex'),
   'temp/queue-paid-models-reindex': () =>
     import('~/server/api-routes/admin/temp/queue-paid-models-reindex'),
   'temp/queue-sampling-mode-models-reindex': () =>
@@ -138,6 +138,8 @@ export const routes: ApiRoutes = {
   'temp/rescan-judge-collection-images': () =>
     import('~/server/api-routes/admin/temp/rescan-judge-collection-images'),
   'temp/reset-training-model': () => import('~/server/api-routes/admin/temp/reset-training-model'),
+  'temp/restore-rescan-errored-images': () =>
+    import('~/server/api-routes/admin/temp/restore-rescan-errored-images'),
   'temp/text-scan-clavata-cutover': () =>
     import('~/server/api-routes/admin/temp/text-scan-clavata-cutover'),
   'temp/text-scan-rescan': () => import('~/server/api-routes/admin/temp/text-scan-rescan'),

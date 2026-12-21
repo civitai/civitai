@@ -39,7 +39,7 @@ import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
 const mockDbWrite = dbMock.dbWrite;
-dbMock.dbRead.jobQueue.findMany.mockImplementation(async () =>
+dbMock.dbRead.$queryRaw.mockImplementation(async () =>
   rows.map((row) => ({
     entityId: row.id as number,
     entityType: EntityType.Image,

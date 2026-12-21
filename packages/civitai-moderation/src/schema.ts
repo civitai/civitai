@@ -43,9 +43,8 @@ export const CASE_ACTIONS: ReadonlySet<ModActionName> = new Set([
 export type ModActionName = (typeof MOD_ACTION)[keyof typeof MOD_ACTION];
 
 /**
- * The actions whose `userId` is the moderator acting. Once the spoke holds MOD_ACTOR_SIGNING_KEY it takes
- * that moderator only from a request the main app signed (`ACTOR_SIGNATURE_HEADERS`); either way it
- * re-checks the moderator itself.
+ * The actions whose `userId` is the moderator acting. The spoke takes that moderator only from a request
+ * the main app signed with MOD_ACTOR_SIGNING_KEY (`ACTOR_SIGNATURE_HEADERS`), and re-checks them itself.
  */
 export const ACTOR_ACTIONS: ReadonlySet<ModActionName> = new Set([
   MOD_ACTION.imageModerate,
@@ -73,6 +72,20 @@ export const imageModerateInput = z.object({
   userAgent: z.string().optional(),
 });
 export type ImageModerateInput = z.infer<typeof imageModerateInput>;
+
+/**
+ * How many images an unblock restored, and how many it accepted but left blocked (`kept`). Both are
+ * absent for a block. The moderation has committed by the time this is read, so an answer it cannot
+ * read yields no counts rather than an error.
+ */
+export const imageModerateResult = z.object({
+  restored: z.number().int().nonnegative().optional(),
+  kept: z.number().int().nonnegative().optional(),
+});
+export type ImageModerateResult = z.infer<typeof imageModerateResult>;
+export const imageModerateResponse = z
+  .object({ result: imageModerateResult })
+  .catch({ result: {} });
 
 // abuse.report — one run of an automated abuse detector, with whatever it found.
 //

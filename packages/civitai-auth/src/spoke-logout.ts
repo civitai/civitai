@@ -9,6 +9,7 @@ import {
 } from './cookies';
 import { hubBaseUrl } from './hub';
 import { hubLogoutUrl } from './providers';
+import { clearFollowRetryCookie, pickedCookieName, ptrSeenCookieName } from './spoke-follow';
 import { createSessionTokenClient, type SessionTokenClient } from './session-token-client';
 
 export interface SpokeLogoutOptions {
@@ -21,7 +22,10 @@ export interface SpokeLogoutOptions {
 
 export { registrableDomain };
 
-/** Set-Cookie values that expire this spoke's session and device cookies under every name and scope. */
+/**
+ * Set-Cookie values that expire this spoke's session and device cookies under every name and scope, and its
+ * account pick and follow state.
+ */
 export function spokeLogoutCookies(hostname: string): string[] {
   const domain = registrableDomain(hostname);
   const out: string[] = [];
@@ -34,6 +38,11 @@ export function spokeLogoutCookies(hostname: string): string[] {
     out.push(base);
     if (domain && !name.startsWith(HOST_COOKIE_PREFIX)) out.push(`${base}; Domain=${domain}`);
   }
+  for (const secure of [true, false]) {
+    for (const name of [pickedCookieName(secure), ptrSeenCookieName(secure)])
+      out.push(`${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`);
+  }
+  out.push(clearFollowRetryCookie());
   return out;
 }
 

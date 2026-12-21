@@ -118,8 +118,8 @@ export type ModEndpoint =
   | 'version-showcase/remove'
   | 'comment/bulk-delete'
   | 'comment/remove-as-tos'
-  | 'comment/fp-visibility'
   | 'comment/restore-from-tos'
+  | 'comment/set-hidden'
   | 'cosmetic/holdings-removed'
   | 'feedback/ticket-bug'
   | 'cosmetic/refund-box-purchase'
@@ -164,6 +164,7 @@ export type ModEndpoint =
   | 'text-scan'
   | 'text-scan/csam-hold/refer'
   | 'text-scan/csam-hold/mark-reported'
+  | 'text-scan/csam-hold/reverse'
   | 'text-scan/csam-hold/set-report-choice'
   | 'text-scan/csam-hold/resolve'
   | 'text-scan/model-rules-hold/resolve'
@@ -353,19 +354,23 @@ const countOf = (body: Record<string, unknown>, keys: string[]) =>
 // The main app's bulk comment and review endpoints reject more than 500 ids in one call.
 const MOD_ENDPOINT_ID_BATCH = 500;
 
-// BULK COMMENT ACTIONS (Retool's DeleteComments / ToSComments), by CommentV3 id.
+export type CommentBulkAction = 'bulkDelete' | 'removeAsTos' | 'restoreFromTos' | 'hide' | 'unhide';
+
+// BULK COMMENT ACTIONS (Retool's DeleteComments / ToSComments, plus hide/unhide), by CommentV3 id.
 export async function bulkCommentAction(input: {
-  action: 'bulkDelete' | 'removeAsTos' | 'restoreFromTos';
+  action: CommentBulkAction;
   commentIds: number[];
   userId: number;
   moderatorId: number;
-}): Promise<ActionResult & { affected?: number; heldIds?: number[] }> {
+}): Promise<ActionResult & { affected?: number }> {
   if (!input.commentIds.length) return { ok: false, error: 'Select at least one comment.' };
 
   const ENDPOINTS = {
     bulkDelete: ['comment/bulk-delete', 'Comment delete'],
     removeAsTos: ['comment/remove-as-tos', 'Comment ToS'],
     restoreFromTos: ['comment/restore-from-tos', 'Comment ToS restore'],
+    hide: ['comment/set-hidden', 'Comment hide'],
+    unhide: ['comment/set-hidden', 'Comment unhide'],
   } as const;
   const [path, label] = ENDPOINTS[input.action];
 
@@ -384,49 +389,43 @@ export async function bulkCommentAction(input: {
 
   let affected = 0;
   let failed = 0;
-  const heldIds: number[] = [];
   for (let i = 0; i < input.commentIds.length; i += MOD_ENDPOINT_ID_BATCH) {
     const commentIds = input.commentIds.slice(i, i + MOD_ENDPOINT_ID_BATCH);
-    const result = await callModEndpoint(path, { commentIds }, label);
+    const hidden =
+      input.action === 'hide'
+        ? { hidden: true }
+        : input.action === 'unhide'
+        ? { hidden: false }
+        : {};
+    const result = await callModEndpoint(path, { commentIds, ...hidden }, label);
     if (!result.ok) {
       if (!affected) return result;
       await logAction(`comments:${input.action}:${affected}`, input.userId, input.moderatorId);
-      const hidden = failed ? ` ${failed} more could not be restored and stay hidden.` : '';
+      const stuck = failed ? ` ${failed} more could not be restored and stay hidden.` : '';
       return {
         ok: false,
-        error: `${affected} of ${input.commentIds.length} went through,${hidden} then: ${result.error} Reload.`,
+        error: `${affected} of ${input.commentIds.length} went through,${stuck} then: ${result.error} Reload.`,
       };
     }
-    // `bulkDelete` answers `{ deleted }`; the ToS pair answer `{ comments: { count, failed? } }`.
+    // `bulkDelete` answers `{ deleted }`; the others answer `{ comments: { count, failed? } }`.
     const section = result.body.comments;
     const tos = section && typeof section === 'object' ? (section as Record<string, unknown>) : {};
     affected +=
       input.action === 'bulkDelete' ? countOf(result.body, ['deleted']) : countOf(tos, ['count']);
     failed += input.action === 'restoreFromTos' ? countOf(tos, ['failed']) : 0;
-    // Feature Pages comments the restore never shows again: they stay removed. The endpoint counts
-    // them only, so their ids are read back.
-    if (input.action === 'restoreFromTos' && countOf(tos, ['held']))
-      heldIds.push(
-        ...(
-          await dbWrite
-            .selectFrom('CommentV3')
-            .select('id')
-            .where('id', 'in', commentIds)
-            .where(sql<boolean>`"entityType"::text = 'featurePage'`)
-            .where('tosViolation', '=', true)
-            .where('deletedAt', 'is', null)
-            .execute()
-        ).map((r) => r.id)
-      );
   }
 
   // Reporting success on zero would write a ModActivity row attributing a deletion that did not happen.
-  if (affected === 0 && failed === 0 && !heldIds.length)
+  if (affected === 0 && failed === 0)
     return {
       ok: false,
       error:
         input.action === 'restoreFromTos'
           ? 'Nothing changed — those comments may not be flagged. Reload.'
+          : input.action === 'hide' || input.action === 'unhide'
+          ? `Nothing changed — those comments may already be ${
+              input.action === 'hide' ? 'hidden' : 'shown'
+            }. Reload.`
           : 'Nothing changed — those comments may already be gone. Reload.',
     };
 
@@ -437,8 +436,7 @@ export async function bulkCommentAction(input: {
       ok: false,
       error: `${failed} could not be restored and stay hidden. Restored ${affected}.`,
     };
-  // Both endpoints count rows they actually wrote, so a short count is real.
-  return heldIds.length ? { ok: true, affected, heldIds } : { ok: true, affected };
+  return { ok: true, affected };
 }
 
 // BULK REVIEW ACTIONS (Retool's DeleteReview / ExcludeOrIncludeReview).

@@ -3,6 +3,7 @@
   import Icon from './Icon.svelte';
   import StatPopover from './StatPopover.svelte';
   import XpGauge from './XpGauge.svelte';
+  import { dropped } from './dropped.svelte';
   import { count, percent } from './format';
   import { nextRankRequirements, pendingSegment, xpLine } from './gauge';
   import { goldView } from './gold-view';
@@ -60,6 +61,8 @@
       floatTimer = setTimeout(() => (floater = null), 500);
     }
   });
+  const shieldDrop = dropped(() => shields?.held ?? 0, 1300);
+
   $effect(() => () => {
     cancelTick?.();
     clearTimeout(floatTimer);
@@ -105,7 +108,7 @@
         <XpGauge level={status.level} {fraction} pending={segment.pending} size={30} />
         <span class="rank-name">{status.rank}</span>
         {#if showShield}
-          <span class="shield" class:ready={shields!.held > 0} title={shieldLabel}><Icon name="shield" size={14} /></span>
+          <span class="shield" class:ready={shields!.held > 0} class:breaking={shieldDrop.to !== null} title={shieldLabel}><Icon name="shield" size={14} /></span>
         {/if}
         {#if floater && floater.xp > 0}
           {#key floater.id}<span class="floater" aria-hidden="true">+{count(floater.xp)} XP</span>{/key}
@@ -258,6 +261,9 @@
   }
   .shield.ready :global(svg) {
     fill: color-mix(in srgb, var(--io-gold) 35%, transparent);
+  }
+  .shield.breaking {
+    animation: mo-shield-break var(--motion-milestone-max) var(--ease-in-out);
   }
   .rank-head {
     display: flex;

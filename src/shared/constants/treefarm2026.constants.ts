@@ -16,14 +16,16 @@ export const TREE_FARM_2026_MILESTONE_KEY = 'treeFarmMilestone';
 export const TREE_FARM_2026_STARTS_AT = new Date('2026-12-09T16:00:00.000Z');
 export const TREE_FARM_2026_ENDS_AT = new Date('2027-01-01T00:00:00.000Z');
 export const TREE_FARM_2026_PREVIEW_FROM = new Date('2026-11-30T00:00:00.000Z');
+/** Milestone cosmetics stay claimable until this (UTC), a week after the event ends. */
+export const TREE_FARM_CLAIM_END = new Date('2027-01-08T00:00:00.000Z');
 
 /** Ornaments a tree holds before it fills and ships. */
 export const TREE_CAPACITY = 20;
 /** The line job alerts when fewer ready trees of the current band than this are left. */
 export const BUFFER_LOW_AT = 5;
 
-/** What planting a private tree costs, in Buzz of any colour. */
-export const PRIVATE_TREE_PRICE = 1000;
+/** What planting a private tree costs, in Buzz of any colour. A player's first one is free. */
+export const PRIVATE_TREE_PRICE = 100;
 /** Blue first, as the shop's 'blue-first'. */
 export const PRIVATE_TREE_ACCOUNT_TYPES: BuzzSpendType[] = ['blue', 'green', 'yellow'];
 /** The most shipped trees one getShippedNumbers read labels: the list stops numbering past this. */
@@ -57,8 +59,8 @@ export const TREE_LOAD_IN_SECONDS_KEY = 'tree-farm:load-in-seconds';
 export const TREE_LOAD_IN_SECONDS_MAX = 3600;
 
 /**
- * Whether accounts newer than the event start (below the score tier) may play. false gates on
- * eventPlayerEligibleSql, true on eventInGoodStandingSql alone. Read through treeFarmPlayerSql (tree-farm/player.ts).
+ * Whether accounts newer than the event start (below the score tier) may play. false adds
+ * eventAccountOldEnoughSql to the hanger rule. Read through treeFarmHangerSql (tree-farm/player.ts).
  */
 export const TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED = true;
 

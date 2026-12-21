@@ -8,6 +8,7 @@ import { bustCachedObject } from './cache';
 import { getClickhouse } from './clickhouse';
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
 import { articleImageLevelText } from '@civitai/db-queries/article-nsfw-level';
+import { keptHiddenSqlText } from '@civitai/db-queries/pending-deletes';
 import { syncSearchIndex } from './search-index';
 import { insertModActivity } from './mod-activity';
 import { getNotifications } from './notifications';
@@ -346,17 +347,25 @@ async function restoreArticle(id: number): Promise<void> {
     `.execute(trx);
 
     // Re-derive ingestion from image scan states + text moderation so a restored article whose cover/content
-    // image is Blocked or still unscanned stays hidden instead of silently going live.
+    // image is Blocked or still unscanned stays hidden instead of silently going live. An image a kept
+    // delete hid counts as deleted, as in the main app's recompute.
+    const notKeptHidden = sql<boolean>`NOT ${sql.raw(keptHiddenSqlText('i'))}`;
     const conn = await trx
       .selectFrom('ImageConnection as ic')
       .innerJoin('Image as i', 'i.id', 'ic.imageId')
       .select('i.ingestion')
       .where('ic.entityId', '=', id)
       .where('ic.entityType', '=', 'Article')
+      .where(notKeptHidden)
       .execute();
     const ownImageIds = [article.coverId, article.bannerId].filter((x): x is number => x != null);
     const own = ownImageIds.length
-      ? await trx.selectFrom('Image').select('ingestion').where('id', 'in', ownImageIds).execute()
+      ? await trx
+          .selectFrom('Image as i')
+          .select('i.ingestion')
+          .where('i.id', 'in', ownImageIds)
+          .where(notKeptHidden)
+          .execute()
       : [];
     const states = [...conn.map((c) => c.ingestion), ...own.map((o) => o.ingestion)];
     const total = states.length;

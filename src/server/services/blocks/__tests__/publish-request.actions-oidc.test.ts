@@ -55,7 +55,9 @@ vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOri
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
-const { submitVersion } = await import('~/server/services/blocks/publish-request.service');
+const { submitVersion, appOwnedByAnotherUser, OWNER_ONLY_NEW_APP } = await import(
+  '~/server/services/blocks/publish-request.service'
+);
 const { GithubActionsOidcRefusal } = await import(
   '~/server/services/blocks/github-actions-oidc.service'
 );
@@ -312,5 +314,76 @@ describe('submitVersion — a personal API key from GitHub Actions (actionsSubmi
       githubOidcToken: TOKEN,
     });
     expect(m.pin).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('submitVersion — ownerOnly (a staff account acted as by a moderator)', () => {
+  const OWNER_ID = 4410;
+  const editorOfExistingApp = () => {
+    dbMock.dbRead.appBlock.findFirst.mockResolvedValue({
+      ...EXISTING_APP,
+      app: { userId: OWNER_ID, allowedOrigins: [] },
+    });
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValue({
+      id: EXISTING_APP.id,
+      app: { userId: OWNER_ID },
+      appListing: { id: 'al_tide_chart_04' },
+    } as never);
+    dbMock.dbRead.appCollaborator.findFirst.mockResolvedValue({ userId: SUBMITTER_ID } as never);
+  };
+
+  it('an accepted editor is refused, and nothing is uploaded', async () => {
+    editorOfExistingApp();
+    await expect(
+      submitVersion({
+        bundleBuffer: await bundle(),
+        submittedByUserId: SUBMITTER_ID,
+        submitterIsModerator: false,
+        ownerOnly: true,
+      })
+    ).rejects.toThrow(appOwnedByAnotherUser(SLUG));
+    expect(m.putObject).not.toHaveBeenCalled();
+  });
+
+  it('the owner may submit under ownerOnly', async () => {
+    editorOfExistingApp();
+    const result = await submitVersion({
+      bundleBuffer: await bundle(),
+      submittedByUserId: OWNER_ID,
+      submitterIsModerator: false,
+      ownerOnly: true,
+    });
+    expect(result.publishRequestId).toMatch(/^pubreq_/);
+  });
+
+  it('a new slug is refused under ownerOnly, and nothing is uploaded', async () => {
+    await expect(
+      submitVersion({
+        bundleBuffer: await bundle(),
+        submittedByUserId: OWNER_ID,
+        submitterIsModerator: false,
+        ownerOnly: true,
+      })
+    ).rejects.toThrow(OWNER_ONLY_NEW_APP);
+    expect(m.putObject).not.toHaveBeenCalled();
+  });
+
+  it('control: the same new slug without ownerOnly is queued', async () => {
+    const result = await submitVersion({
+      bundleBuffer: await bundle(),
+      submittedByUserId: OWNER_ID,
+      submitterIsModerator: false,
+    });
+    expect(result.publishRequestId).toMatch(/^pubreq_/);
+  });
+
+  it('the same editor without ownerOnly may submit', async () => {
+    editorOfExistingApp();
+    const result = await submitVersion({
+      bundleBuffer: await bundle(),
+      submittedByUserId: SUBMITTER_ID,
+      submitterIsModerator: false,
+    });
+    expect(result.publishRequestId).toMatch(/^pubreq_/);
   });
 });

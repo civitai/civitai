@@ -40,6 +40,7 @@ export function GeneratedOutputWrapper({
   isLightbox,
   isActiveSlide,
   onOpen,
+  priority,
   children,
 }: {
   image: ImageBlob | VideoBlob | AudioBlob;
@@ -47,11 +48,13 @@ export function GeneratedOutputWrapper({
   isActiveSlide?: boolean;
   /** Opens the output full size; the lightbox, which renders these too, passes none. */
   onOpen?: () => void;
+  /** Render now instead of after the intersection observer's first report. */
+  priority?: boolean;
   children: (props: { onClick: () => void; onLoaded: () => void; loaded: boolean }) => ReactNode;
 }) {
   const step = image.step;
   const request = image.workflow;
-  const [ref, inView] = useInViewDynamic({ id: image.id });
+  const [ref, inView] = useInViewDynamic({ id: image.id, initialInView: priority || undefined });
   const selected = useIsSelected(image);
   const isSelecting = useIsSelecting();
   const [loaded, setLoaded] = useState(image.mediaType === 'audio');
