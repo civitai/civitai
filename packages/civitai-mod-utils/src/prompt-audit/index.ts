@@ -283,7 +283,9 @@ function includesMinor(prompt: string | undefined, negativePrompt?: string) {
   if (!prompt) return false;
   return (
     includesMinorAge(prompt).found ||
-    words.young.nouns.inPrompt(withoutMusicMinor(prompt, words.young.context.inPrompt)) ||
+    words.young.nouns.inPrompt(
+      withoutMusicMinor(prompt, (t) => words.nsfw.inPrompt(t) || words.young.context.inPrompt(t))
+    ) ||
     (!!negativePrompt && words.young.negativeNouns.inPrompt(negativePrompt))
   );
 }

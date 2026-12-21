@@ -934,7 +934,10 @@ export function includesPoi(prompt: string | undefined, includeEdit = false) {
 }
 
 function youngNounText(prompt: string) {
-  return withoutMusicMinor(prompt, words.young.context.inPrompt);
+  return withoutMusicMinor(
+    prompt,
+    (text) => words.nsfw.inPrompt(text) || words.young.context.inPrompt(text)
+  );
 }
 
 export function includesMinor(prompt: string | undefined, negativePrompt?: string) {

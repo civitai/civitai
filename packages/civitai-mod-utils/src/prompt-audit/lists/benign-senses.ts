@@ -34,14 +34,15 @@ const blank = (text: string, patterns: RegExp[]) =>
 export const youthContextWords = [...youngWords.adjectives, ...youngWords.partialNouns];
 
 /**
- * The text the youth-noun check reads: music senses of "minor" blanked, unless anything else in
- * the text comes from the youth lists ("minor key, nude girl"), in which case `text` is returned
- * unchanged. `hasYouthWord` is the engine's matcher for `youthContextWords`.
+ * The text the youth-noun check reads: music senses of "minor" blanked, unless what is left holds a
+ * sexual term or another youth word ("nude, in E minor", "minor key, girl"), in which case `text` is
+ * returned unchanged. `holdsRisk` is the engine's matcher for the nsfw words and
+ * `youthContextWords`.
  */
-export function withoutMusicMinor(text: string, hasYouthWord: (text: string) => unknown) {
+export function withoutMusicMinor(text: string, holdsRisk: (text: string) => unknown) {
   const stripped = blank(text, musicMinor);
   if (stripped === text) return text;
-  return hasYouthWord(blank(stripped, singer)) ? text : stripped;
+  return holdsRisk(blank(stripped, singer)) ? text : stripped;
 }
 
 /** The text the nsfw gate reads: "virgin" naming Mary is not a sexual term. */
