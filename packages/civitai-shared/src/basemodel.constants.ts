@@ -4361,7 +4361,6 @@ export const baseModelRecords: BaseModelRecord[] = [
     matureRestricted: ['generation'],
   },
 
-  // Seed Audio (BytePlus): hidden from the base-model picker, since nobody uploads resources for it.
   {
     id: BM.SeedAudio,
     name: 'Seed Audio',
