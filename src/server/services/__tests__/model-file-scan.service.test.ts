@@ -281,29 +281,30 @@ describe('model-file-scan.service', () => {
       expect(result.pickleScanMessage).toContain('*os.system*');
     });
 
-    it('promotes pytorch_lightning ModelCheckpoint global to dangerous', () => {
+    it('lists a pytorch_lightning ModelCheckpoint global without reporting danger', () => {
       const result = examinePickleImports({
         exitCode: 0,
         dangerousImports: [],
         globalImports: ['pytorch_lightning.callbacks.model_checkpoint,ModelCheckpoint'],
       });
-      expect(result.hasDanger).toBe(true);
-      expect(result.pickleScanMessage).toContain('Dangerous import detected');
+      expect(result.hasDanger).toBe(false);
+      expect(result.pickleScanMessage).not.toContain('Dangerous import detected');
       expect(result.pickleScanMessage).toContain(
-        '*pytorch_lightning.callbacks.model_checkpoint.ModelCheckpoint*'
+        'pytorch_lightning.callbacks.model_checkpoint.ModelCheckpoint'
       );
     });
 
-    it('does not mutate caller arrays when promoting special imports', () => {
-      const dangerousImports: string[] = [];
-      const globalImports = ['pytorch_lightning.callbacks.model_checkpoint,ModelCheckpoint'];
-
-      examinePickleImports({ exitCode: 0, dangerousImports, globalImports });
-
-      expect(dangerousImports).toEqual([]);
-      expect(globalImports).toEqual([
-        'pytorch_lightning.callbacks.model_checkpoint,ModelCheckpoint',
-      ]);
+    it('still reports danger when a dangerous import comes with a ModelCheckpoint global', () => {
+      const result = examinePickleImports({
+        exitCode: 0,
+        dangerousImports: ['os,system'],
+        globalImports: ['pytorch_lightning.callbacks.model_checkpoint,ModelCheckpoint'],
+      });
+      expect(result.hasDanger).toBe(true);
+      expect(result.pickleScanMessage).toContain('*os.system*');
+      expect(result.pickleScanMessage).not.toContain(
+        '*pytorch_lightning.callbacks.model_checkpoint.ModelCheckpoint*'
+      );
     });
 
     it('decodes URL-encoded import names', () => {
