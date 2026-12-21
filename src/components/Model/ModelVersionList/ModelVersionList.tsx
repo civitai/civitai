@@ -183,10 +183,12 @@ export function ModelVersionList({
             </ThemeIcon>
           );
 
+          // generatorLoaded tracks file residency, not generation support.
+          const readiness = version.canGenerate ? generatorReadiness(version) : 'cold';
           const versionLabel = (
             <>
-              {features.imageGeneration && generatorReadiness(version) !== 'cold' && (
-                <LoadedMark readiness={generatorReadiness(version)} />
+              {features.imageGeneration && readiness !== 'cold' && (
+                <LoadedMark readiness={readiness} />
               )}
               {version.name}
             </>

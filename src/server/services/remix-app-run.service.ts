@@ -26,6 +26,7 @@ import {
 import {
   createHeadlessPost,
   type HeadlessPostGallery,
+  type HeadlessPostMedia,
 } from '~/server/services/headless-post.service';
 import type { ProtectedContext } from '~/server/createContext';
 import type { PatchWorkflowParams } from '~/server/schema/orchestrator/workflows.schema';
@@ -276,7 +277,7 @@ function runSourceId(segments: Segment[]) {
   return claimed;
 }
 
-type RunImage = RemixImage & { nsfwLevel?: NsfwLevel };
+type RunImage = RemixImage & { nsfwLevel?: NsfwLevel; blobId: string };
 
 /** Read through the generator queue's normalizer: an upscale step returns one `blob`, not `images`. */
 export function outputImages(workflow: Workflow): RunImage[] {
@@ -287,6 +288,7 @@ export function outputImages(workflow: Workflow): RunImage[] {
         ? [
             {
               url: blob.url,
+              blobId: blob.id,
               width: blob.width ?? undefined,
               height: blob.height ?? undefined,
               nsfwLevel: blob.nsfwLevel,
@@ -1047,8 +1049,7 @@ async function loadRun(runId: string, caller: RemixAppCaller) {
 type PostableResult = {
   /** The run's latest workflow: where the tray reads `remix:done`. */
   workflowId: string;
-  /** Each output with the workflow that made it, which `addPostImage` verifies provenance from. */
-  media: { workflowId: string; url: string; width?: number; height?: number }[];
+  media: HeadlessPostMedia[];
   sourceId: unknown;
   idempotencyKey: string;
 };
@@ -1074,7 +1075,7 @@ async function workflowResult(workflowId: string, caller: RemixAppCaller): Promi
   if (!outputs) throw stillChecking();
   return {
     workflowId,
-    media: outputs.map(({ url, width, height }) => ({ workflowId, url, width, height })),
+    media: outputs.map((image) => ({ workflowId, ...image })),
     sourceId: (workflow.metadata as Record<string, unknown> | undefined)?.remixOfId,
     idempotencyKey: `remix:${workflowId}`,
   };
@@ -1099,13 +1100,16 @@ async function runResult(runId: string, caller: RemixAppCaller): Promise<Postabl
   }
   const madeBy = new Map(
     segments.flatMap(({ workflow }) =>
-      outputImages(workflow).map(({ url }) => [url, workflow.id as string] as const)
+      outputImages(workflow).map(
+        ({ url, blobId }) => [url, { workflowId: workflow.id as string, blobId }] as const
+      )
     )
   );
   return {
     workflowId: state.workflowId,
     media: state.outputs.map(({ url, width, height }) => ({
-      workflowId: madeBy.get(url) ?? state.workflowId,
+      workflowId: madeBy.get(url)?.workflowId ?? state.workflowId,
+      blobId: madeBy.get(url)?.blobId,
       url,
       width,
       height,
