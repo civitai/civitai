@@ -31,10 +31,12 @@ import { dataForModelsCache } from '~/server/redis/caches';
 import { resourceDataCache } from '~/server/redis/resource-data.redis';
 import { modelsSearchIndex } from '~/server/search-index';
 import { deleteFilesForModelVersionCache } from '~/server/services/model-file.service';
+import { MAINTENANCE_RESULT_TTL_SECONDS } from '~/server/services/model-file-scan.service';
 import { bustOrchestratorModelCache } from '~/server/services/orchestrator/models';
 import { bustVersionScannedFileAirs } from '~/server/services/orchestrator/scanned-file-airs';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import {
+  laterScanWarning,
   parseExpect,
   readSnapshot,
   restoreFingerprint,
@@ -62,8 +64,14 @@ const summary = (row: SavedRow) => ({
   rawScanResult: digest(row.rawScanResult),
 });
 
-const rescanResultRecorded = async (fileId: number) =>
-  !!(await redis.get(`${REDIS_KEYS.WEBHOOKS.MODEL_FILE_MAINTENANCE_RESCAN_RESULT}:${fileId}`));
+/** When the rescan's result was recorded, from its key's remaining TTL; null when there is none. */
+async function rescanResultRecordedAt(fileId: number) {
+  const ttl = await redis.ttl(
+    `${REDIS_KEYS.WEBHOOKS.MODEL_FILE_MAINTENANCE_RESCAN_RESULT}:${fileId}`
+  );
+  if (ttl < 0) return null;
+  return new Date(Date.now() - (MAINTENANCE_RESULT_TTL_SECONDS - ttl) * 1000);
+}
 
 /** The refreshes applyScanOutcome runs after a scan write. Returns what failed. */
 async function refresh(modelVersionId: number) {
@@ -128,9 +136,10 @@ async function main() {
   for (const fileId of fileIds) {
     const line = saved.get(fileId);
     const now = current.get(fileId);
+    const recordedAt = await rescanResultRecordedAt(fileId);
     const refused =
       restoreRefusal(line, now) ??
-      (!noResultOk.has(fileId) && !(await rescanResultRecorded(fileId))
+      (!noResultOk.has(fileId) && !recordedAt
         ? 'no recorded rescan result; check no scan is in flight, then --no-result-ok'
         : undefined);
     const entry = {
@@ -138,6 +147,7 @@ async function main() {
       fingerprint:
         now && line?.row ? restoreFingerprint(now, line.row, noResultOk.has(fileId)) : null,
       ...(noResultOk.has(fileId) && { noResultOk: true }),
+      warning: now ? laterScanWarning(now.scannedAt, recordedAt) : undefined,
       current: now ? summary(now) : null,
       saved: line?.row ? { at: line.at, ...summary(line.row) } : null,
     };

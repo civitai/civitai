@@ -856,7 +856,7 @@ async function bustAfterFailedScan(modelVersionId: number, file: FailedScanFile)
   }
 }
 
-const MAINTENANCE_RESULT_TTL_SECONDS = 30 * 24 * 60 * 60;
+export const MAINTENANCE_RESULT_TTL_SECONDS = 30 * 24 * 60 * 60;
 export type MaintenanceRescanResult =
   | 'written'
   | 'not-reverified'

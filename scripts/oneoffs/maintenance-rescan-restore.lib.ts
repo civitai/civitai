@@ -53,6 +53,17 @@ export function savedRowProblem(row: Record<string, unknown>) {
     return 'hashes';
 }
 
+/**
+ * A dry-run warning for a file scanned again after the rescan's result was recorded. A field
+ * edited by hand leaves no timestamp, so the dry run's current values are the only sign of that.
+ */
+export function laterScanWarning(scannedAt: string | null, resultRecordedAt: Date | null) {
+  if (!resultRecordedAt) return 'no recorded result time: compare the current fields by hand';
+  // The rescan's own write stamps scannedAt just before its result is recorded.
+  if (scannedAt && new Date(scannedAt).getTime() > resultRecordedAt.getTime() + 60_000)
+    return 'scanned again after the rescan recorded its result';
+}
+
 /** A timestamp exported without a zone is UTC, as Prisma stores it. */
 export function utcIso(value: string | Date | null) {
   if (value === null) return null;

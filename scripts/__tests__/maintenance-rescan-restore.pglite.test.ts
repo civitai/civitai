@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import {
+  laterScanWarning,
   readSnapshot,
   restoreFingerprint,
   restoreRefusal,
@@ -188,4 +189,11 @@ it('refuses a saved row with an unknown or repeated hash type', () => {
   expect(restoreRefusal(line([{ type: 'MD5', hash: 'aa' }]), SAVED)).toMatch(/hashes/);
   const twice = [SAVED.hashes[0], { ...SAVED.hashes[0], hash: 'ff' }];
   expect(restoreRefusal(line(twice), SAVED)).toMatch(/hashes/);
+});
+
+it('warns of a scan after the recorded result, and of a file with no result time', () => {
+  const recorded = new Date('2026-12-21T05:00:00Z');
+  expect(laterScanWarning('2026-12-21T05:00:30.000Z', recorded)).toBeUndefined();
+  expect(laterScanWarning('2026-12-21T06:00:00.000Z', recorded)).toMatch(/scanned again/);
+  expect(laterScanWarning(null, null)).toMatch(/no recorded result time/);
 });
