@@ -5,6 +5,7 @@ import {
   SEED_AUDIO_TEXT_MAX_LENGTH,
   seedAudioDurations,
 } from '~/shared/constants/seed-audio.constants';
+import { checkpointDef } from '../checkpoint';
 import { sliderDef } from '../defs';
 import { familyScope, type FamilyExt } from '../shared';
 import {
@@ -15,6 +16,8 @@ import {
   musicModeDef,
   type MusicMode,
 } from './audio-fields';
+
+const seedAudioVersionIds = { '1.5': 3527294 } as const;
 
 /** The workflow config offers Seed Audio on these three workflows only. */
 type SeedAudioWorkflow = keyof typeof seedAudioDurations;
@@ -77,10 +80,18 @@ const speechText = audioSpeechTextDef(SEED_AUDIO_TEXT_MAX_LENGTH);
 
 /**
  * One family for music, voice and sound effects: each workflow shows its own fields, as the image
- * families do for theirs. API-only, so no model field. No reference image: the API takes one, but
- * it doesn't fit these uses.
+ * families do for theirs. No reference image: the API takes one, but it doesn't fit these uses.
  */
 export const seedAudio = defineGraph<FamilyExt>({ scope: familyScope })
+  .field('model', ({ _ext }) =>
+    checkpointDef({
+      baseModel: _ext.baseModel,
+      workflow: _ext.workflow,
+      ext: _ext,
+      versions: { options: [{ label: '1.5', value: seedAudioVersionIds['1.5'] }] },
+      defaultModelId: seedAudioVersionIds['1.5'],
+    })
+  )
   // each workflow keeps its own length, since their ranges differ
   .field('duration', ({ _ext }) => ({
     ...sliderDef(seedAudioDurations[workflowOf(_ext)]),

@@ -1501,8 +1501,7 @@ export const ecosystemSupport: EcosystemSupport[] = [
   { ecosystemId: ECO.YuE2, supportType: 'generation', modelTypes: checkpointOnly },
   { ecosystemId: ECO.YuE2, supportType: 'training', modelTypes: loraOnly },
   { ecosystemId: ECO.Sonilo, supportType: 'generation', modelTypes: checkpointOnly },
-  // Seed Audio - remote (BytePlus API). No Civitai checkpoint, like the 3D providers.
-  { ecosystemId: ECO.SeedAudio, supportType: 'generation', modelTypes: [] },
+  { ecosystemId: ECO.SeedAudio, supportType: 'generation', modelTypes: checkpointOnly },
 
   // PolyGen - remote 3D generator (Meshy via Fal). No Civitai checkpoint/LoRA;
   // entry exists so the unified generator picker can route 3D-Models workflows
@@ -2033,6 +2032,13 @@ export const ecosystemSettings: EcosystemSettings[] = [
     ecosystemId: ECO.Sonilo,
     defaults: {
       model: { id: 3370181 },
+      modelLocked: true,
+    },
+  },
+  {
+    ecosystemId: ECO.SeedAudio,
+    defaults: {
+      model: { id: 3527294 },
       modelLocked: true,
     },
   },
@@ -4355,7 +4361,6 @@ export const baseModelRecords: BaseModelRecord[] = [
     matureRestricted: ['generation'],
   },
 
-  // Seed Audio (BytePlus) — resource-less, so hidden from the base-model picker like the 3D providers.
   {
     id: BM.SeedAudio,
     name: 'Seed Audio',
