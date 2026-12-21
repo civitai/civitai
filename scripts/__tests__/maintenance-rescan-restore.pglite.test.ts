@@ -156,3 +156,10 @@ it('refuses a saved row missing a column, which would otherwise be written as NU
   expect(restoreRefusal(stringHeader, SAVED)).toMatch(/headerData/);
   expect(restoreRefusal({ ...line, row: SAVED }, SAVED)).toBeUndefined();
 });
+
+it('refuses a saved row with an unknown or repeated hash type', () => {
+  const line = (hashes: SavedRow['hashes']) => ({ fileId: 1, at: 't', row: { ...SAVED, hashes } });
+  expect(restoreRefusal(line([{ type: 'MD5', hash: 'aa' }]), SAVED)).toMatch(/hashes/);
+  const twice = [SAVED.hashes[0], { ...SAVED.hashes[0], hash: 'ff' }];
+  expect(restoreRefusal(line(twice), SAVED)).toMatch(/hashes/);
+});

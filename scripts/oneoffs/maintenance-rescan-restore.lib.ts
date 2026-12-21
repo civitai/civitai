@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { ModelHashType } from '~/shared/utils/prisma/enums';
 
 /** A file's scan fields and hashes, as maintenance-rescan.ts writes them to its snapshot. */
 export type SavedRow = {
@@ -46,9 +47,13 @@ export function savedRowProblem(row: Record<string, unknown>) {
     if (!isTextOrNull(row[key])) return key;
   for (const key of ['headerData', 'rawScanResult']) if (!isJsonColumn(row[key])) return key;
   const hashes = row.hashes;
+  const types: string[] = Array.isArray(hashes) ? hashes.map((h) => h?.type) : [];
+  // An unknown or repeated type would fail the insert mid-run instead of refusing this one file.
   if (
     !Array.isArray(hashes) ||
-    hashes.some((h) => typeof h?.type !== 'string' || typeof h?.hash !== 'string')
+    hashes.some((h) => typeof h?.hash !== 'string') ||
+    types.some((t) => !(Object.values(ModelHashType) as string[]).includes(t)) ||
+    new Set(types).size !== types.length
   )
     return 'hashes';
 }
