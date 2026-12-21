@@ -6,6 +6,7 @@ import {
   constants,
   isNonCommercialBaseModel,
   notCommerciallyAvailableMessage,
+  PG_INT4_MAX,
 } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
 import { REDIS_KEYS } from '~/server/redis/client';
@@ -43,16 +44,22 @@ import {
 } from '~/server/utils/download-credential-gate';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
+// `ModelVersion.id`, `ModelFile.id` and `QuantShare.id` are Postgres int4. Unbounded, an id
+// like `1198822118153232294273510146` passed `z.number()` and threw inside the file lookup — a
+// 500 for what is a bad request. Bounded here it is the schema's 400. The lower bound is 0, not
+// 1, so an empty or zero version id still reaches the 'Missing modelVersionId' answer below.
+const int4Id = z.number().int().min(0).max(PG_INT4_MAX);
+
 const schema = z.object({
-  modelVersionId: z.preprocess((val) => Number(val), z.number()),
+  modelVersionId: z.preprocess((val) => Number(val), int4Id),
   type: z.enum(constants.modelFileTypes).optional(),
   format: z.enum(constants.modelFileFormats).optional(),
   size: z.enum(constants.modelFileSizes).optional(),
   fp: z.string().max(64).optional(),
   quantType: z.string().max(64).optional(),
-  fileId: z.preprocess((val) => (val ? Number(val) : undefined), z.number().optional()),
+  fileId: z.preprocess((val) => (val ? Number(val) : undefined), int4Id.optional()),
   // A shared quant of this version.
-  quantId: z.preprocess((val) => (val ? Number(val) : undefined), z.number().int().optional()),
+  quantId: z.preprocess((val) => (val ? Number(val) : undefined), int4Id.optional()),
 });
 
 const DOWNLOAD_WINDOW_SECONDS = 24 * 60 * 60;
