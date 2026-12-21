@@ -5,6 +5,7 @@ import {
 } from '@flipt-io/flipt-client-js';
 import { fliptCacheKeySuffix, TtlCache, type TtlCacheStats } from './cache';
 import { loadFliptConnection, loadFliptTuning, type FliptConfig, type FliptTuning } from './env';
+import { projectedContextPart, readBooleanFlagInputs } from './projection';
 import {
   createLiveFetcher,
   createSnapshotFetcher,
@@ -60,6 +61,21 @@ export type FliptOptions = Partial<FliptConfig> & {
    * does not turn every seeded process's flags off at once.
    */
   snapshotStore?: FliptSnapshotStore;
+  /**
+   * Whether a boolean evaluation's eval-cache entry is keyed on the inputs its flag reads instead
+   * of on (flag, entityId, whole context). Read on every boolean evaluation, so make it cheap (the
+   * monolith reads a Flipt flag at most once per 5s). Unset or `false`: keyed as before.
+   *
+   * The inputs come from the snapshot the live client's engine holds: they are recorded when the
+   * engine accepts a snapshot, in the same call, so the two cannot disagree. A flag answered the
+   * same for everyone (no rollouts) then has one entry per process, and a flag whose segments read
+   * only `isLoggedIn` has one per value of it. A flag that reads `entityId` (a percentage rollout,
+   * an entity-id constraint), a variant flag, a flag whose snapshot entry this package does not
+   * recognise, and every evaluation by a client seeded from a stored snapshot are keyed as before.
+   * Entries carry the snapshot they were computed from, so a new snapshot is never answered from
+   * an entry computed against an older one.
+   */
+  projectEvalCacheKeys?: () => boolean;
 };
 
 export type FliptVariantDetail = {
@@ -178,6 +194,7 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
     onEvalError = (error: unknown) => console.error('[flipt] evaluation error:', error),
     log = console.log,
     snapshotStore: initialSnapshotStore,
+    projectEvalCacheKeys,
     ...configOverrides
   } = options;
   let snapshotStore = initialSnapshotStore;
@@ -331,12 +348,15 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
             ? { url: config.url, clientToken: config.clientToken }
             : loadFliptConnection();
 
+        // The body this attempt's fetcher read last: what the engine `init` built holds.
+        let attemptBody: unknown;
         const fetcher = createLiveFetcher({
           url: connection.url,
           clientToken: connection.clientToken,
           environment: config.environment,
           timeoutMs: config.fetchTimeoutMs,
           onSnapshot: (data, etag) => {
+            attemptBody = data;
             liveData = data;
             liveEtag = etag;
             noteSnapshotBody(data, etag);
@@ -357,6 +377,11 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
             // the option is unset; set so an SDK upgrade cannot switch it to throwing.
             errorStrategy: FALLBACK,
           });
+          // `init` built the engine from the one body its fetcher read; every later body reaches
+          // the engine through the hook this installs.
+          // (A client that lost to the init timeout is closed unused: it must not take the
+          // projection from the one that serves.)
+          if (projectEvalCacheKeys && !abandoned) trackEngineSnapshots(client, attemptBody);
           await client.refresh();
           return client;
         })();
@@ -420,6 +445,109 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
     return flag + suffix;
   }
 
+  // Projected eval-cache keys (`projectEvalCacheKeys`). `projection` describes the snapshot the
+  // engine of `projection.client` holds right now: it is replaced inside the engine's own
+  // `snapshot` call, after the engine accepted the body, so no evaluation can run between the two.
+  // `generation` goes into every projected key, so an entry computed against an older snapshot is
+  // never read again (it ages out of the cache like any other).
+  type Projection = {
+    client: FliptNodeClient;
+    generation: number;
+    /** Per projected flag: the key prefix, and the context properties its answer reads. */
+    flags: Map<string, { prefix: string; properties: readonly string[]; signature: string }>;
+  };
+  let projection: Projection | null = null;
+  let projectionGeneration = 0;
+
+  function setProjection(client: FliptNodeClient, data: unknown) {
+    const generation = ++projectionGeneration;
+    let inputs: ReturnType<typeof readBooleanFlagInputs> = null;
+    try {
+      inputs = readBooleanFlagInputs(data);
+    } catch (e) {
+      log(
+        '[flipt] could not read flag inputs from the snapshot; eval-cache keys not projected:',
+        e
+      );
+    }
+    const flags: Projection['flags'] = new Map();
+    for (const [flag, { entity, properties }] of inputs ?? []) {
+      // A flag that reads `entityId` keeps the full key: its entries are per entity either way.
+      if (entity) continue;
+      flags.set(flag, {
+        // NUL never appears in a full key (URI-encoded parts after the flag key), so a projected
+        // key cannot alias one.
+        prefix: `\u0000${generation}\u0000${flag}`,
+        properties,
+        signature: properties.join('\u0000'),
+      });
+    }
+    projection = { client, generation, flags };
+  }
+
+  /**
+   * Route every snapshot this client's engine accepts through `setProjection`. The SDK keeps the
+   * engine on `client.engine` and applies each new body with `engine.snapshot(data)`; if either is
+   * missing (an SDK change), nothing is projected and every key stays as before.
+   */
+  function trackEngineSnapshots(client: FliptNodeClient, initialBody: unknown) {
+    const engine = (client as unknown as { engine?: { snapshot?: (data: unknown) => unknown } })
+      .engine;
+    const apply = engine?.snapshot;
+    if (!engine || typeof apply !== 'function' || initialBody === undefined) {
+      log('[flipt] engine snapshot hook unavailable; eval-cache keys not projected');
+      return;
+    }
+    engine.snapshot = function (this: unknown, data: unknown) {
+      const result = apply.call(this, data);
+      // Reached only when the engine accepted the body (a rejected one throws above).
+      setProjection(client, data);
+      return result;
+    };
+    setProjection(client, initialBody);
+  }
+
+  // The gate may itself evaluate a flag through this client (the monolith's does). That inner
+  // evaluation is keyed as before instead of asking the gate again.
+  let inProjectionGate = false;
+  function projectionOn(): boolean {
+    if (!projectEvalCacheKeys || inProjectionGate) return false;
+    inProjectionGate = true;
+    try {
+      return projectEvalCacheKeys() === true;
+    } catch {
+      return false;
+    } finally {
+      inProjectionGate = false;
+    }
+  }
+
+  // Per frozen context, the projected context part per property list (many flags share one).
+  const projectedParts = new WeakMap<object, Map<string, string>>();
+
+  /** The projected key for this evaluation, or `null` when it is keyed as before. */
+  function projectedKey(
+    client: FliptNodeClient,
+    flag: string,
+    context: Record<string, string>
+  ): string | null {
+    const p = projection;
+    if (!p || p.client !== client) return null;
+    const entry = p.flags.get(flag);
+    if (!entry) return null;
+    if (entry.properties.length === 0) return entry.prefix;
+    if (!Object.isFrozen(context))
+      return entry.prefix + projectedContextPart(entry.properties, context);
+    let parts = projectedParts.get(context);
+    let part = parts?.get(entry.signature);
+    if (part === undefined) {
+      part = projectedContextPart(entry.properties, context);
+      if (!parts) projectedParts.set(context, (parts = new Map()));
+      parts.set(entry.signature, part);
+    }
+    return entry.prefix + part;
+  }
+
   async function getInstance(): Promise<FliptNodeClient | null> {
     if (instance) return instance;
 
@@ -446,7 +574,9 @@ export function createFliptClient(options: FliptOptions = {}): FliptFeatureFlags
       return client.evaluateBoolean({ flagKey: flag, entityId, context }).enabled;
     }
     const now = Date.now();
-    const key = evalCacheKey(flag, entityId, context);
+    const key =
+      (projectionOn() ? projectedKey(client, flag, context) : null) ??
+      evalCacheKey(flag, entityId, context);
     const cached = boolCache.get(key, now);
     if (cached.hit) return cached.value as boolean;
     const { enabled } = client.evaluateBoolean({ flagKey: flag, entityId, context });
