@@ -202,9 +202,9 @@ func HasSessionCookie(h http.Header) bool {
 
 // NodeBody is body (superjson.Plain's bytes) as JSON.stringify writes the same value: the plain
 // writer escapes U+2028 and U+2029 where JSON.stringify writes them raw, so those escapes are written
-// raw here. ok is false when the body holds an escaped U+FFFD, which the writer emits only for an
-// invalid UTF-8 byte: JSON.stringify's text for that value is not known here. The bytes matter on a
-// served answer and to its ETag, which Next computes over the string res.json writes.
+// raw here. ok is false when the body holds an escaped U+FFFD, which JSON.stringify never writes (it
+// writes U+FFFD raw; Go 1.27's json/v2-backed writer does too). The bytes matter on a served answer
+// and to its ETag, which Next computes over the string res.json writes.
 func NodeBody(body []byte) (out []byte, ok bool) {
 	out = body
 	copied := false
