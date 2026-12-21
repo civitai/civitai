@@ -12,6 +12,8 @@ import {
   audioLyricsDef,
   audioPromptDef,
   audioSpeechTextDef,
+  coverImageDef,
+  generateCoverDef,
   instrumentalDef,
   musicModeDef,
   type MusicMode,
@@ -97,6 +99,8 @@ export const seedAudio = defineGraph<FamilyExt>({ scope: familyScope })
     ...sliderDef(seedAudioDurations[workflowOf(_ext)]),
     scope: _ext.workflow,
   }))
+  .field('generateCover', ({ _ext }) => (_ext.workflow === 'txt2music' ? generateCoverDef : null))
+  .field('images', (bag) => (bag._ext.workflow === 'txt2music' ? coverImageDef(bag) : null))
   .field('instrumental', ({ _ext }) =>
     _ext.workflow === 'txt2music' ? instrumentalDef('Music with no vocals.') : null
   )

@@ -4,6 +4,7 @@ import {
   SEED_AUDIO_MAX_PROMPT_LENGTH,
 } from '~/shared/constants/seed-audio.constants';
 import { conceptRef, createMusicConceptStep } from '../music-concept';
+import { songCoverMetadata, songCoverSteps } from '../music-cover';
 import { defineHandler } from '../handlers/handler-factory';
 import type { StepInput } from '../handlers';
 import type { SurfaceData } from './types';
@@ -28,8 +29,9 @@ function seedAudioPrompt({ workflow, prompt, lyrics, speechText, instrumental }:
 }
 
 export const createSeedAudioInput = defineHandler<SeedAudioData, StepInput[]>((data, ctx) => {
+  const cover = songCoverSteps(data);
   if (data.workflow !== 'txt2music' || data.musicMode !== 'simple')
-    return [seedAudioStep(seedAudioPrompt(data), data.duration)];
+    return [...cover, seedAudioStep(seedAudioPrompt(data), data.duration, songCoverMetadata(data))];
 
   // Simple mode: the drafting step writes the lyrics and joins the prompt the way seedAudioPrompt does.
   const draft = createMusicConceptStep(data.prompt, data.duration, {
@@ -40,7 +42,8 @@ export const createSeedAudioInput = defineHandler<SeedAudioData, StepInput[]>((d
       maxLength: SEED_AUDIO_MAX_PROMPT_LENGTH,
     },
   });
-  return [draft, seedAudioStep(conceptRef(ctx.baseStepIndex, 'prompt'), data.duration)];
+  const prompt = conceptRef(ctx.baseStepIndex + cover.length, 'prompt');
+  return [...cover, draft, seedAudioStep(prompt, data.duration, songCoverMetadata(data))];
 });
 
 /**
@@ -48,11 +51,15 @@ export const createSeedAudioInput = defineHandler<SeedAudioData, StepInput[]>((d
  * itself. Seed Audio treats it as a target, not a limit; the quote is for it and the charge never
  * exceeds it.
  */
-function seedAudioStep(prompt: string, suggestedDuration: number): StepInput {
+function seedAudioStep(
+  prompt: string,
+  suggestedDuration: number,
+  cover: ReturnType<typeof songCoverMetadata>
+): StepInput {
   const input: SeedAudioGenerateInputWritable = {
     operation: 'generate',
     prompt,
     suggestedDuration,
   };
-  return { $type: 'seedAudioGen', input };
+  return { $type: 'seedAudioGen', input, ...cover };
 }
