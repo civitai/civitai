@@ -5,7 +5,9 @@ import { Plugin, PluginKey } from '@tiptap/pm/state';
 
 import { constants } from '~/server/common/constants';
 import { useEffect, useRef } from 'react';
-import { useCFImageUpload } from '~/hooks/useCFImageUpload';
+import { getDataFromFile, useCFImageUpload } from '~/hooks/useCFImageUpload';
+import { useS3Upload } from '~/hooks/useS3Upload';
+import { UploadType } from '~/server/common/enums';
 import { fetchBlobAsFile } from '~/utils/file-utils';
 import { formatByteLimit } from '~/utils/number-helpers';
 import { Loader } from '@mantine/core';
@@ -13,6 +15,7 @@ import { hideNotification, showNotification } from '@mantine/notifications';
 import { MEDIA_TYPE } from '~/shared/constants/mime-types';
 import { useEdgeUrl } from '~/client-utils/cf-images-utils';
 import { EdgeMediaNode } from '~/shared/tiptap/edge-media.node';
+import { getRichTextMaxFileSize } from '~/components/RichTextEditor/rich-text-media-limits';
 import { parseImageAlign, parseImageWidth } from '~/shared/tiptap/image-width';
 import { showErrorNotification, showWarningNotification } from '~/utils/notifications';
 import {
@@ -22,7 +25,6 @@ import {
 
 type NodeOptions = {
   accepts: MediaType[];
-  maxFileSize: number;
   inline?: boolean;
   /** Drag handles on a selected image; only editors that show the image placement menu. */
   resizable?: boolean;
@@ -61,7 +63,6 @@ export const EdgeMediaEditNode = EdgeMediaNode.extend<NodeOptions>({
       inline: false,
       resizable: false,
       accepts: ['image'],
-      maxFileSize: constants.richTextEditor.maxFileSize,
     };
   },
   addNodeView() {
@@ -83,11 +84,10 @@ export const EdgeMediaEditNode = EdgeMediaNode.extend<NodeOptions>({
           }
 
           // Validate file size
-          if (file.size > this.options.maxFileSize) {
+          const maxFileSize = getRichTextMaxFileSize(type);
+          if (file.size > maxFileSize) {
             showWarningNotification({
-              message: `File is too big. Max file size is ${formatByteLimit(
-                this.options.maxFileSize
-              )}`,
+              message: `File is too big. Max file size is ${formatByteLimit(maxFileSize)}`,
             });
             return true;
           }
@@ -154,6 +154,16 @@ function EdgeMediaEditComponent({
 }: ReactNodeViewProps<HTMLDivElement>) {
   const { url, type, filename, size, align } = node.attrs as SetMediaOptions;
   const { uploadToCF } = useCFImageUpload();
+  // Videos go up in parts, as post media does: they may be up to the general video limit.
+  const { uploadToS3 } = useS3Upload({ endpoint: '/api/v1/image-upload/multipart' });
+  const uploadMedia = async (file: File) => {
+    if (type !== 'video') return (await uploadToCF(file)).id;
+    // Same duration and dimension checks the single-part upload applies.
+    if (!(await getDataFromFile(file))) throw new Error('Failed to process file before upload');
+    const { key, url: uploaded } = await uploadToS3(file, UploadType.Image);
+    if (!uploaded) throw new Error('Failed to upload video');
+    return key;
+  };
   const isObjectUrl = url?.startsWith('blob');
   const uploadingRef = useRef(false);
 
@@ -181,10 +191,10 @@ function EdgeMediaEditComponent({
       fetchBlobAsFile(url, filename)
         .then((file) => {
           if (!file) return handleUploadError();
-          uploadToCF(file)
-            .then((result) => {
+          uploadMedia(file)
+            .then((id) => {
               URL.revokeObjectURL(url);
-              updateAttributes({ url: result.id, type, filename });
+              updateAttributes({ url: id, type, filename });
               hideNotification(notificationId);
             })
             .catch(handleUploadError);

@@ -2,7 +2,9 @@ import type { RichTextEditorControlProps } from '@mantine/tiptap';
 import { RichTextEditor, useRichTextEditorContext } from '@mantine/tiptap';
 import { IconPhoto } from '@tabler/icons-react';
 import { useRef } from 'react';
+import { getRichTextMaxFileSize } from '~/components/RichTextEditor/rich-text-media-limits';
 import {
+  MEDIA_TYPE,
   getExtensionsFromMimeTypes,
   getMimeTypesFromMediaTypes,
 } from '~/shared/constants/mime-types';
@@ -15,7 +17,7 @@ type Props = Omit<RichTextEditorControlProps, 'icon' | 'onClick'> & {
   maxFileSize?: number;
 };
 
-export function InsertImageControl({ accepts = ['image'], maxFileSize, ...props }: Props) {
+export function InsertImageControl({ accepts = ['image'], ...props }: Omit<Props, 'maxFileSize'>) {
   const { editor } = useRichTextEditorContext();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const acceptedMimeTypes = getMimeTypesFromMediaTypes(accepts);
@@ -36,7 +38,8 @@ export function InsertImageControl({ accepts = ['image'], maxFileSize, ...props 
         });
         continue;
       }
-      if (maxFileSize && file.size > maxFileSize) {
+      const maxFileSize = getRichTextMaxFileSize(MEDIA_TYPE[file.type]);
+      if (file.size > maxFileSize) {
         showWarningNotification({
           message: `File is too big. Max file size is ${formatByteLimit(maxFileSize)}`,
         });
