@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   expandVersions,
   idFilter,
@@ -10,6 +10,8 @@ import {
   readLedgerText,
   runBatches,
   runRefusals,
+  startSlots,
+  submitPaced,
   submitRecorded,
   tally,
   type FileState,
@@ -397,5 +399,28 @@ describe('a restart on the same ledger', () => {
     expect(submitted).toEqual([]);
     expect(last.counts.danger).toBe(2);
     expect(last.stop[0]).toContain('--max-danger=1');
+  });
+});
+
+describe('the submit pace', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('starts files 60s/rate apart across batches, with no slot spent on an empty one', async () => {
+    vi.useFakeTimers();
+    const slot = startSlots(6);
+    const starts: number[] = [];
+    const run = (async () => {
+      for (const batch of [
+        [1, 2, 3, 4, 5],
+        [6, 7, 8, 9, 10],
+        [11, 12, 13, 14, 15],
+      ])
+        await submitPaced(batch, 5, slot, async () => void starts.push(Date.now()));
+    })();
+    await vi.runAllTimersAsync();
+    await run;
+    expect(starts).toHaveLength(15);
+    // 15 files at 6 a minute: 14 gaps of 10s.
+    expect(starts[14] - starts[0]).toBe(14 * 10_000);
   });
 });

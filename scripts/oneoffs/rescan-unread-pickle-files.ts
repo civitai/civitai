@@ -38,6 +38,8 @@
  *   --result-timeout=MIN  Minutes before a file with no result counts as missing (default 60).
  *   --max-in-flight=N  Submit only while at most N files are waiting for a result (default 10). After
  *                   the last submit the run waits until none are, so its final counts are complete.
+ *                   It caps the pace whatever --rate is: once N files wait, the run checks again
+ *                   only once a minute.
  *   --new-ledger    Start the --ledger file. Without it a --ledger path that names no file refuses
  *                   the run.
  *   --concurrency=N Parallel submissions (default 5).
@@ -56,7 +58,6 @@ import {
 } from '~/server/services/orchestrator/orchestrator.service';
 import { SCAN_ONLY_RESCAN_OP } from '~/server/services/orchestrator/model-scan-ops';
 import { PICKLE_LOADED_FILE_TYPES } from '~/server/services/model-file-scan.service';
-import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { parseHold } from './maintenance-rescan.lib';
 import { unmatchedHoldIds } from './maintenance-rescan.queries';
 import {
@@ -71,6 +72,8 @@ import {
   readLedgerText,
   runBatches,
   runRefusals,
+  startSlots,
+  submitPaced,
   submitRecorded,
   tally,
   type FileState,
@@ -105,14 +108,7 @@ const priority = parsePriority(flag('priority'));
 const maxInFlight = positive('max-in-flight', 10);
 if (!Number.isInteger(maxInFlight)) throw new Error('--max-in-flight must be a whole number');
 
-// One schedule shared by every worker, so starts are spaced 60s/rate apart whatever the concurrency.
-let nextStart = 0;
-function awaitStartSlot(): Promise<void> {
-  const now = Date.now();
-  const wait = Math.max(0, nextStart - now);
-  nextStart = Math.max(now, nextStart) + 60_000 / perMinute;
-  return new Promise<void>((resolve) => setTimeout(resolve, wait));
-}
+const awaitStartSlot = startSlots(perMinute);
 const filesPath = flag('files');
 const ids = idFilter(flag('file-ids'), flag('version-ids'));
 if (filesPath && (ids.fileIds || ids.versionIds))
@@ -279,37 +275,34 @@ async function main() {
         check,
         wait: () => sleep(60_000),
         submitBatch: (batch) =>
-          limitConcurrency(
-            batch.map((row) => async () => {
-              const before = (await readStates([row.id])).get(row.id);
-              // Another run or job may have sent it since the selection read it.
-              const requested = before && Date.parse(before.scanRequestedAt ?? '');
-              if (!before || (requested && requested > Date.now() - IN_FLIGHT_MS))
-                return void skippedAtSubmit.push(row.id);
-              const sent = await submitRecorded(
-                row.id,
-                before,
-                (line) => {
-                  appendFileSync(ledgerPath as string, JSON.stringify(line) + '\n');
-                  addLedgerLine(ledger, line);
-                },
-                () =>
-                  createModelFileScanRequest({
-                    fileId: row.id,
-                    modelVersionId: row.modelVersionId,
-                    modelId: row.modelId,
-                    modelType: row.modelType,
-                    baseModel: row.baseModel,
-                    url: row.url,
-                    priority,
-                    op: SCAN_ONLY_RESCAN_OP,
-                  }),
-                describeError
-              );
-              if (sent) submitted++;
-            }),
-            { limit: concurrency, betweenTasksFn: awaitStartSlot }
-          ),
+          submitPaced(batch, concurrency, awaitStartSlot, async (row) => {
+            const before = (await readStates([row.id])).get(row.id);
+            // Another run or job may have sent it since the selection read it.
+            const requested = before && Date.parse(before.scanRequestedAt ?? '');
+            if (!before || (requested && requested > Date.now() - IN_FLIGHT_MS))
+              return void skippedAtSubmit.push(row.id);
+            const sent = await submitRecorded(
+              row.id,
+              before,
+              (line) => {
+                appendFileSync(ledgerPath as string, JSON.stringify(line) + '\n');
+                addLedgerLine(ledger, line);
+              },
+              () =>
+                createModelFileScanRequest({
+                  fileId: row.id,
+                  modelVersionId: row.modelVersionId,
+                  modelId: row.modelId,
+                  modelType: row.modelType,
+                  baseModel: row.baseModel,
+                  url: row.url,
+                  priority,
+                  op: SCAN_ONLY_RESCAN_OP,
+                }),
+              describeError
+            );
+            if (sent) submitted++;
+          }),
       })
     : ledger.size
     ? await check()

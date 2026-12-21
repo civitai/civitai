@@ -1,4 +1,5 @@
 import type { Hold } from './maintenance-rescan.lib';
+import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 
 /** The ids a run is narrowed to: none, or files, or versions, never both. */
 export function idFilter(fileIdsArg?: string, versionIdsArg?: string) {
@@ -278,4 +279,34 @@ export async function runBatches<R>({
     last = await check();
   }
   return last;
+}
+
+/** A start schedule shared by every worker, so starts are spaced 60s/rate apart whatever the concurrency. */
+export function startSlots(perMinute: number) {
+  let nextStart = 0;
+  return () => {
+    const now = Date.now();
+    const wait = Math.max(0, nextStart - now);
+    nextStart = Math.max(now, nextStart) + 60_000 / perMinute;
+    return new Promise<void>((resolve) => setTimeout(resolve, wait));
+  };
+}
+
+/**
+ * Runs one batch, each task taking its start slot first. Not limitConcurrency's betweenTasksFn: that
+ * takes a slot before it knows whether a task is left, so each batch would spend empty slots.
+ */
+export function submitPaced<R>(
+  batch: R[],
+  concurrency: number,
+  slot: () => Promise<void>,
+  submit: (row: R) => Promise<void>
+) {
+  return limitConcurrency(
+    batch.map((row) => async () => {
+      await slot();
+      await submit(row);
+    }),
+    { limit: concurrency }
+  );
 }
