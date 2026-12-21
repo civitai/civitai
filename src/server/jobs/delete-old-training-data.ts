@@ -234,6 +234,7 @@ export async function runTrainingPurge({
 
   const counts: Record<string, number> = {};
   const count = (key: string) => (counts[key] = (counts[key] ?? 0) + 1);
+  const addBytes = (key: string, bytes: number) => (counts[key] = (counts[key] ?? 0) + bytes);
   if (pausedPastDue) counts['paused-past-due'] = Number(pausedPastDue);
 
   for (const row of oldTraining) {
@@ -251,14 +252,6 @@ export async function runTrainingPurge({
         case 'purged':
         case 'already-gone':
           count(result.outcome);
-          for (const place of result.oversize) {
-            count('deleted-no-copy-oversize');
-            logJob({
-              type: 'info',
-              message: 'deleted-no-copy-oversize',
-              data: { modelFileId: row.id, ...place },
-            });
-          }
           await markGroupPurged(row.id, result.involved, TRAINING_DUE);
           break;
         case 'held':
@@ -270,6 +263,10 @@ export async function runTrainingPurge({
           // R2 has no quarantine, so the real pass would mark these instead of deleting.
           if (result.wouldDelete.some((p) => p.backend === 'default'))
             count('report:r2-no-quarantine');
+          if (result.oversizeBytes) {
+            count('report:skipped-oversize-no-copy');
+            addBytes('report:oversize-bytes', result.oversizeBytes);
+          }
           logJob({
             type: 'info',
             message: 'training purge report-only',
@@ -298,6 +295,15 @@ export async function runTrainingPurge({
             count('shared');
           } else {
             count(`marked:${await writeMark(row, result.reason)}`);
+            if (result.bytes) {
+              addBytes('marked:oversize-bytes', result.bytes);
+              // One line per kept file, so a later erasure request can be matched against it.
+              logJob({
+                type: 'info',
+                message: 'skipped-oversize-no-copy',
+                data: { modelFileId: row.id, bytes: result.bytes },
+              });
+            }
           }
           break;
       }
