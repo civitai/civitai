@@ -211,8 +211,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllGlobals();
-  BLOB_ACTIONS.rerate.ready = false;
-  WORKFLOW_REFUND.ready = false;
+  BLOB_ACTIONS.rerate.ready = true;
+  WORKFLOW_REFUND.ready = true;
   dbHandle.current = null;
   await db.close();
 });

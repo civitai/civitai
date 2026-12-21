@@ -1,7 +1,8 @@
 # Generation review in Mods Studio, and disputing a block from the generator
 
-**Status:** (a), (b) and (c) built on the project's one PR: Mods Studio's writes are off behind their
-switches and filing is behind a moderators-only flag. The defaults below are one-line changes for the
+**Status:** (a), (b) and (c) built on the project's one PR: re-rating and refunds (so Overturn) are on
+after their live tests, release and review verdicts stay off behind their switches, and filing is
+behind a moderators-only flag. The defaults below are one-line changes for the
 product owner's open answers.
 
 Plan v5. v4 folded in two rounds of plan review. v5 rebuilds (b) and (c) on what (a) shipped (the
@@ -209,7 +210,7 @@ As built:
 - **Card link:** the per-account history card links each workflow id to this view, for moderators who
   can open it. It replaces the orchestration-dashboard link.
 
-**Not in (a):** the user's disputes and the queue. Re-rating, release and review verdicts are on the request view, each off behind its own switch.
+**Not in (a):** the user's disputes and the queue. Re-rating, release and review verdicts are on the request view, each behind its own switch: re-rating on, release and review off.
 
 **Closes when** a moderator sees the image of every output on prod, blocked ones included. Item 1 is
 live (the manager blob read), so this is now a check on prod after the merge. Blob records and originals
@@ -479,7 +480,7 @@ Studio page grants and permissions are given by the moderation lead.
   without it the orange flag opens the old external review form as before. It stays moderators-only
   until the queue's grants are held, the live checks above have passed, and the volume below is measured.
 - The queue page and its permissions are held only by `moderator:admin` until ticked on `/admin`.
-- Overturn refuses while (a)'s re-rate or refund switch is off.
+- Overturn refuses while (a)'s re-rate or refund switch is off; both are on, after their live tests.
 
 **Measured gate before the flag targets anyone beyond moderators:** disputable blocked requests per day
 and their peak hour (ClickHouse, or the orchestrator owner). The cap of 3 and the queue's depth rest on

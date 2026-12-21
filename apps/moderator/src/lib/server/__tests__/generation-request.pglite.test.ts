@@ -39,6 +39,7 @@ const { load, actions } = await import('../../../routes/generation/[workflowId]/
 const { BLOB_ACTIONS } = await import('$lib/blob-actions');
 const { WORKFLOW_REFUND } = await import('$lib/workflow-refund');
 const { signInPath } = await import('$lib/orchestrator-sign-in');
+const REFUND_ON_BY_DEFAULT = WORKFLOW_REFUND.ready;
 const setReady = (ready: boolean) => {
   BLOB_ACTIONS.release.ready = ready;
   BLOB_ACTIONS.review.ready = ready;
@@ -1110,7 +1111,7 @@ describe("refunding a request's Buzz", () => {
     });
   });
   afterEach(() => {
-    WORKFLOW_REFUND.ready = false;
+    WORKFLOW_REFUND.ready = REFUND_ON_BY_DEFAULT;
   });
 
   const refund = (
@@ -1299,6 +1300,7 @@ describe("refunding a request's Buzz", () => {
     expect(refundPosts()).toHaveLength(1);
   });
   it('refuses while off, without the permission, or without a reason, and moves no Buzz', async () => {
+    WORKFLOW_REFUND.ready = false;
     expect(await refund()).toMatchObject({ status: 409 });
     WORKFLOW_REFUND.ready = true;
     expect(await refund('x', { 'user.generations.view': true })).toMatchObject({ status: 403 });

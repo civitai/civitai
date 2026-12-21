@@ -2,9 +2,10 @@ import type { RefundRequest } from '$lib/refund-amounts';
 
 /**
  * Refunding all or part of a generation request's Buzz from Mods Studio, each account's part back to
- * that account. Off until its own `ready` is set, apart from the output actions' switches.
+ * that account. On since its first live test (an overturn's refund on prod); `ready: false` turns it
+ * off, apart from the output actions' switches.
  */
-export const WORKFLOW_REFUND = { ready: false, note: 'Waiting on a first live test' };
+export const WORKFLOW_REFUND = { ready: true, note: 'Refunds are off' };
 
 /** A refund's reason: required, and kept in the moderation history. */
 export const REFUND_REASON_MAX = 500;

@@ -18,23 +18,22 @@ import { logToAxiom } from './axiom';
 import { recordWorkflowRefund, refundAccountsRecorded } from './generation-output-history';
 import type { ChargeLeg } from './user-workflows.service';
 
-/**
- * Refunding all or part of a generation request's Buzz charge, each account's part back to that
- * account. Every refund made here is a ledger credit (a `Refund` from the central account, carrying
- * `details.workflowId` so the user's history pairs it with the charge), filed under
- * `generation-refund:<workflowId>:<account>:<n>`, where `n` counts that account's earlier credits.
- *
- * What is left per account is the charge less the orchestrator's own credits (a failed or canceled
- * step), any whole-leg reversal made before credits (`refund-<transactionId>`), and every credit
- * already filed. A refund never sends more than that. Two refunds at once pick the same `n`; the
- * Buzz service keeps one row per external id, so the second is refused and changes nothing: the sum
- * of all refunds on a request never passes its charge.
- *
- * Mirrors the main app's App Blocks refund (`app-workflow-refund.service.ts`) in what it will not
- * refund: a leg with no ledger id (a fund-paid one records `fund-<id>`), or an account the orchestrator
- * already part-credited (`settleOrchestratorCredits`). Which credit is this call's is read back from
- * its own `refundAttemptId`.
- */
+// Refunding all or part of a generation request's Buzz charge, each account's part back to that
+// account. Every refund made here is a ledger credit (a `Refund` from the central account, carrying
+// `details.workflowId` so the user's history pairs it with the charge), filed under
+// `generation-refund:<workflowId>:<account>:<n>`, where `n` counts that account's earlier credits.
+//
+// What is left per account is the charge less the orchestrator's own credits (a failed or canceled
+// step), any whole-leg reversal made before credits (`refund-<transactionId>`), and every credit
+// already filed. A refund never sends more than that. Two refunds at once pick the same `n`; the
+// Buzz service keeps one row per external id, so the second is refused and changes nothing: the sum
+// of all refunds on a request never passes its charge.
+//
+// Mirrors the main app's App Blocks refund (`app-workflow-refund.service.ts`) in what it will not
+// refund: a leg with no ledger id (a fund-paid one records `fund-<id>`), or an account the orchestrator
+// already part-credited (`settleOrchestratorCredits`). Which credit is this call's is read back from
+// its own `refundAttemptId`.
+
 const LEDGER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CENTRAL_ACCOUNT_ID = 0;
 const REFUND_TRANSACTION_TYPE = 7;

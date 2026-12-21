@@ -359,11 +359,6 @@ type DisputeEvent =
   | 'noticeSent'
   | 'noticeFailed';
 
-/**
- * An overturn claims the row first (Pending → Resolving), so a concurrent Uphold cannot win it. Every
- * step up to the close is retry-safe, so a failure there is resumed by running it again. The notice is
- * best-effort: a failed one is reported to the moderator, and the user still sees the ruling.
- */
 type OverturnInput = Parameters<typeof runOverturn>[0];
 
 /** An overturn's refund choice as a draft keeps it. */
@@ -453,6 +448,11 @@ export async function getLastOverturnFailure(
   return row && typeof error === 'string' ? { error, at: row.createdAt } : null;
 }
 
+/**
+ * An overturn claims the row first (Pending → Resolving), so a concurrent Uphold cannot win it. Every
+ * step up to the close is retry-safe, so a failure there is resumed by running it again. The notice is
+ * best-effort: a failed one is reported to the moderator, and the user still sees the ruling.
+ */
 async function runOverturn(input: {
   disputeId: number;
   moderatorId: number;

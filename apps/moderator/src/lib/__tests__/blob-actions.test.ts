@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { blockedByCeiling, isReviewVerdict } from '../blob-actions';
+import { BLOB_ACTIONS, blockedByCeiling, isReviewVerdict } from '../blob-actions';
+import { WORKFLOW_REFUND } from '../workflow-refund';
+
+// What ships on: re-rating and refunds (so Overturn) passed their live tests. Release has not had
+// one, and review verdicts wait on what each triggers in the orchestrator.
+describe('the switches as committed', () => {
+  it('turns on re-rating and refunds, and leaves release and review off', () => {
+    expect({
+      rerate: BLOB_ACTIONS.rerate.ready,
+      refund: WORKFLOW_REFUND.ready,
+      release: BLOB_ACTIONS.release.ready,
+      review: BLOB_ACTIONS.review.ready,
+    }).toEqual({ rerate: true, refund: true, release: false, review: false });
+  });
+});
 
 describe('blockedByCeiling', () => {
   it.each([

@@ -21,7 +21,8 @@ export const BLOB_ACTIONS: Record<
   { ready: boolean; note: string }
 > = {
   release: { ready: false, note: 'Waiting on a first live test' },
-  rerate: { ready: false, note: 'Waiting on a first live test' },
+  // On since its first live test (a moderator re-rate on prod).
+  rerate: { ready: true, note: 'Re-rating is off' },
   // `flagged` and `notCsam` are child-safety review verdicts: what each triggers downstream is the
   // orchestrator owner's to confirm before any of them is sent from here.
   review: { ready: false, note: 'Waiting on the orchestrator owner: what each verdict triggers' },

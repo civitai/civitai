@@ -79,22 +79,29 @@ const ready = (refunded: [number, number], at: string | null = null) => ({
 
 describe("a request's refund", () => {
   it('offers to refund what is still owed, per account, behind its switch', () => {
-    const section = show(ready([300, 0]));
+    WORKFLOW_REFUND.ready = false;
+    let section: Element;
+    try {
+      section = show(ready([300, 0]));
+    } finally {
+      WORKFLOW_REFUND.ready = true;
+    }
     const button = section.querySelector('button');
     expect(button?.textContent).toMatch(/Refund 50 yellow/);
     // All that is left, or a set amount up to it; the released share is an overturn's alone.
     const choice = section.querySelector('input[name="refundChoice"]');
     expect(choice?.getAttribute('data-choices')).toBe('whole,custom');
     expect(choice?.getAttribute('data-left')).toBe('50');
-    // Off by default: shown, disabled, with why.
+    // Switched off: shown, disabled, with why.
     expect(button?.hasAttribute('disabled')).toBe(true);
-    expect(section.textContent).toMatch(/Waiting on a first live test/);
+    expect(section.textContent).toMatch(/Refunds are off/);
     expect(section.querySelector('textarea[name="reason"][required]')).not.toBeNull();
   });
 
   it('enables the refund only with its switch on and the permission held', () => {
     grants({ 'generation.refund': true });
     try {
+      WORKFLOW_REFUND.ready = false;
       expect(
         show(ready([300, 0]))
           .querySelector('button')
@@ -113,7 +120,7 @@ describe("a request's refund", () => {
           ?.hasAttribute('disabled')
       ).toBe(true);
     } finally {
-      WORKFLOW_REFUND.ready = false;
+      WORKFLOW_REFUND.ready = true;
       grants({});
     }
   });
