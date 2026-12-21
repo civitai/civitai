@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { constants } from '~/server/common/constants';
 import { IMAGE_MIME_TYPE, MIME_TYPES, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
 import { fetchBlob } from '~/utils/file-utils';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import clsx from 'clsx';
 import { isOrchestratorUrl } from '~/server/common/constants';
 import { isAndroidDevice } from '~/utils/device-helpers';
@@ -47,7 +47,7 @@ export function ImageDropzone({
     const hasLargeImageFiles = files.some(
       (file) => IMAGE_MIME_TYPE.includes(file.type as IMAGE_MIME_TYPE) && file.size > maxSize
     );
-    if (hasLargeImageFiles) return setError(`Images should not exceed ${formatBytes(maxSize)}`);
+    if (hasLargeImageFiles) return setError(`Images should not exceed ${formatByteLimit(maxSize)}`);
 
     setError('');
 
@@ -121,11 +121,11 @@ export function ImageDropzone({
                 </Text>
               )}
               <Text size="sm" c="dimmed" inline>
-                {`Images cannot exceed ${formatBytes(maxSize)} `}
+                {`Images cannot exceed ${formatByteLimit(maxSize)} `}
               </Text>
               {allowsVideo && (
                 <Text size="sm" c="dimmed" inline>
-                  {`Videos cannot exceed ${formatBytes(
+                  {`Videos cannot exceed ${formatByteLimit(
                     constants.mediaUpload.maxVideoFileSize
                   )}, 4K resolution, or ${
                     constants.mediaUpload.maxVideoDurationSeconds

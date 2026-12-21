@@ -148,7 +148,7 @@ jobs:
         with:
           # Restores everywhere; saves only on a push / dispatch / schedule run on `main`.
           skip-save-cache: ${{ !(contains(fromJSON('["push", "workflow_dispatch", "schedule"]'), github.event_name) && github.ref == 'refs/heads/main') }}
-          version: v2.15.0
+          version: v2.16.0
           working-directory: apps/app-data-go
 
       # Last, so the build cache holds what the steps above built. Saves only on `main`.
@@ -166,10 +166,10 @@ jobs:
       - uses: actions/checkout@v7
 
       # The newest 1.26 patch, not go.mod's minimum: the standard library govulncheck checks is the
-      # toolchain's, and the image is built on the golang:1.26 line (apps/app-data-go/Dockerfile).
+      # toolchain's, and the image is built on the golang:1.27 line (apps/app-data-go/Dockerfile).
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           check-latest: true
           cache: false
 

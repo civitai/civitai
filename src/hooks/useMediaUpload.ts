@@ -12,7 +12,7 @@ import type { PreprocessFileReturnType } from '~/utils/media-preprocessors';
 import { preprocessFile } from '~/utils/media-preprocessors';
 import { auditPostImageMeta } from '~/utils/metadata/audit';
 import { showErrorNotification } from '~/utils/notifications';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { isDefined } from '~/utils/type-guards';
 import { isReadFailure, pickOriginal } from '~/utils/unreadable-pick';
 
@@ -260,7 +260,9 @@ export function useMediaUpload<TContext extends Record<string, unknown>>({
             : maxSize;
 
           if (_maxSize && file.size > _maxSize)
-            throw new Error(`${mediaType} files should not exceed ${formatBytes(_maxSize)}`.trim());
+            throw new Error(
+              `${mediaType} files should not exceed ${formatByteLimit(_maxSize)}`.trim()
+            );
         }
       }
 

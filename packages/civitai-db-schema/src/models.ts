@@ -90,7 +90,7 @@ export type BlockImageReason = "Ownership" | "CSAM" | "TOS";
 
 export type EntityModerationStatus = "Pending" | "Succeeded" | "Failed" | "Expired" | "Canceled";
 
-export type TextScanHoldStatus = "Pending" | "Dismissed" | "Confirmed";
+export type TextScanHoldStatus = "Pending" | "Dismissed" | "Confirmed" | "Reversed";
 
 export type ImageEngagementType = "Favorite" | "Hide";
 
@@ -6938,6 +6938,8 @@ export interface GenerationPreset {
   name: string;
   description: string | null;
   ecosystem: string;
+  surface: string | null;
+  baseModel: string | null;
   values: JsonValue;
   sortOrder: number;
   createdAt: Date;

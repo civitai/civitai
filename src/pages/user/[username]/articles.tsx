@@ -14,7 +14,10 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { constants } from '~/server/common/constants';
 import { ArticleSort } from '~/server/common/enums';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { prefetchProfileLayoutForSsr } from '~/server/utils/profile-layout-ssr';
+import {
+  prefetchProfileLayoutForSsr,
+  profileLayoutSeedProps,
+} from '~/server/utils/profile-layout-ssr';
 import { isViewer } from '~/utils/is-viewer';
 import { trpc } from '~/utils/trpc';
 import { FeedContentToggle } from '~/components/FeedContentToggle/FeedContentToggle';
@@ -43,6 +46,7 @@ export const getServerSideProps = createServerSideProps({
       };
 
     await prefetchProfileLayoutForSsr({ ssg, username, req: ctx.req, session, features });
+    return { props: profileLayoutSeedProps({ req: ctx.req, features }) };
   },
 });
 

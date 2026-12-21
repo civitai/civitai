@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from '~/server/createContext';
+import { redis } from '~/server/redis/client';
 import type * as ImageService from '~/server/services/image.service';
+import type * as ModelService from '~/server/services/model.service';
 import type * as PostService from '~/server/services/post.service';
 import {
   allBrowsingLevelsFlag,
@@ -28,7 +30,9 @@ vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<typeof PostService>()),
   getPostsInfinite,
 }));
-vi.mock('~/server/services/model.service', () => ({
+// The gallery gates are stubbed; getGallerySettingsByModelId stays real (the post-tail cases below).
+vi.mock('~/server/services/model.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof ModelService>()),
   getHeldGalleryLevel: heldLevel,
   getHeldLevelsByPost: heldByPost,
   isModelGalleryWithheld: async () => false,
@@ -446,5 +450,69 @@ describe('a narrow-scope key reads the feeds as a plain signed-in viewer', () =>
     expect(getAllImagesIndex).toHaveBeenCalledWith(
       expect.objectContaining({ asModerator: elevated, asOwner: elevated })
     );
+  });
+});
+
+// A model gallery loads the rest of a post with getInfinite({ postId, modelId, modelVersionId })
+// (usePostImagesWithTail). The gallery hides image 22 on version 10, so the tail must not serve it.
+// The settings are read for real from the cache entry, in the shape the model service writes it.
+describe("image.getInfinite for a gallery post's tail", () => {
+  const tail = { modelId: 1, modelVersionId: 10, postId: 100 };
+  const cached = (hiddenImages: Record<string, number[]>) =>
+    JSON.stringify({
+      hiddenTags: [],
+      hiddenUsers: [],
+      hiddenImages,
+      level: allBrowsingLevelsFlag,
+      pinnedPosts: {},
+      hiddenPosts: {},
+      creatorHiddenUserIds: [],
+      sfwHeld: false,
+    });
+  let redisGet: ReturnType<typeof vi.spyOn>;
+  const servedIds = async (selector: Record<string, unknown>) => {
+    getAllImages.mockResolvedValueOnce({
+      items: [{ id: 21 }, { id: 22 }, { id: 23 }],
+      nextCursor: undefined,
+    } as never);
+    const input = { limit: 200, include: [], browsingLevel: allBrowsingLevelsFlag, ...selector };
+    const result = await getInfiniteImagesHandler({ input: input as never, ctx: ctx(true) });
+    return result.items.map((item: { id: number }) => item.id);
+  };
+
+  beforeEach(() => {
+    redisGet = vi.spyOn(redis, 'get').mockResolvedValue(cached({ 10: [22] }) as never);
+  });
+  afterEach(() => redisGet.mockRestore());
+
+  it('drops the images the gallery hides on the version', async () => {
+    expect(await servedIds(tail)).toEqual([21, 23]);
+  });
+
+  it("serves another version's hidden images", async () => {
+    redisGet.mockResolvedValue(cached({ 11: [22] }) as never);
+    expect(await servedIds(tail)).toEqual([21, 22, 23]);
+  });
+
+  it('serves a model with no gallery settings in full', async () => {
+    redisGet.mockResolvedValue(
+      JSON.stringify({ none: true, hiddenTags: [], hiddenUsers: [], hiddenImages: {} }) as never
+    );
+    expect(await servedIds(tail)).toEqual([21, 22, 23]);
+  });
+
+  // `hidden` here is the viewer's own Hide list (the owner's show-hidden view sends it): the gallery's
+  // hidden images are what that view asks to see, so they must not be dropped from it.
+  it("leaves the gallery's hidden images in a request for the viewer's hidden list", async () => {
+    expect(await servedIds({ ...tail, hidden: true })).toEqual([21, 22, 23]);
+  });
+
+  it('serves the tail unfiltered, not failed, when the gallery settings cannot be read', async () => {
+    redisGet.mockRejectedValue(new Error('redis down'));
+    expect(await servedIds(tail)).toEqual([21, 22, 23]);
+  });
+
+  it('serves a post asked for without the gallery in full', async () => {
+    expect(await servedIds({ postId: 100 })).toEqual([21, 22, 23]);
   });
 });

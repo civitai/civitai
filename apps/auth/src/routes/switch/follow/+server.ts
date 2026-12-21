@@ -72,7 +72,7 @@ async function follow(event: RequestEvent, ticket: string | null): Promise<strin
   }
 
   try {
-    const result = await completeSwitch(event, user, parent, deviceId);
+    const result = await completeSwitch(event, user, parent, deviceId, true);
     return result.ok ? 'followed' : result.reason;
   } catch {
     return 'mint-refused';

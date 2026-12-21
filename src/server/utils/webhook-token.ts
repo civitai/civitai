@@ -1,3 +1,4 @@
+import { loadAuthEnv } from '@civitai/auth';
 import { env } from '~/env/server';
 import { isConfiguredSecret } from '~/server/utils/configured-secret';
 import { timingSafeEqualStrings } from '~/server/utils/timing-safe-equal';
@@ -20,10 +21,11 @@ export type WebhookTokenSlot = 'current' | 'previous';
  * `webhook-token-scopes.test.ts` fails when the routes that opt into a scope differ from it.
  *
  * A scoped token is read from `x-webhook-token` or `Authorization: Bearer`, never from `?token=`.
- * Unset or blank, it matches nothing. A value equal (trimmed) to `WEBHOOK_TOKEN`,
- * `WEBHOOK_TOKEN_PREVIOUS`, `PROBE_TOKEN`, `JOB_TOKEN` or another scope's token also matches nothing:
- * it would not be least-privilege, so it is ignored rather than accepted under a narrower name, and
- * one warning naming the env var (never the value) is logged per ignored value per process.
+ * Unset or blank, it matches nothing. A value equal (trimmed) to an unscoped shared token
+ * (`WEBHOOK_TOKEN`, `WEBHOOK_TOKEN_PREVIOUS`, `PROBE_TOKEN`, `JOB_TOKEN`, `AUTH_INTERNAL_TOKEN`) or
+ * another scope's token also matches nothing: it would not be least-privilege, so it is ignored
+ * rather than accepted under a narrower name, and one warning naming the env var (never the value)
+ * is logged per ignored value per process.
  */
 export const WEBHOOK_TOKEN_SCOPES = {
   // The chat integration resolves a signed-in user from an integration token.
@@ -79,10 +81,7 @@ function scopedTokenValue(scope: WebhookTokenScope): string | undefined {
   if (!isConfiguredSecret(value)) return undefined;
   const trimmed = value.trim();
   const others = [
-    env.WEBHOOK_TOKEN,
-    env.WEBHOOK_TOKEN_PREVIOUS,
-    env.PROBE_TOKEN,
-    env.JOB_TOKEN,
+    ...unscopedServiceTokenValues(),
     ...SCOPES.filter((other) => other !== scope).map(
       (other) => env[WEBHOOK_TOKEN_SCOPES[other].env]
     ),
@@ -116,6 +115,44 @@ export function matchScopedWebhookToken(
     if (value !== undefined && timingSafeEqualStrings(value, presented)) return `scoped:${scope}`;
   }
   return undefined;
+}
+
+/** Whether `presented` is exactly one of `serviceBearerTokenValues`, compared in constant time. */
+export function isServiceBearerToken(presented: unknown): boolean {
+  if (typeof presented !== 'string') return false;
+  let matched = false;
+  // Every value is compared, so the time taken does not say which one matched.
+  for (const value of serviceBearerTokenValues())
+    matched = timingSafeEqualStrings(value, presented) || matched;
+  return matched;
+}
+
+/**
+ * Every configured shared token some route accepts as `Authorization: Bearer` or `?token=`: the
+ * unscoped ones (`unscopedServiceTokenValues`) and the scoped tokens, ignored ones included.
+ */
+export function serviceBearerTokenValues(): string[] {
+  return [...unscopedServiceTokenValues(), ...scopedWebhookTokenValues()];
+}
+
+/**
+ * The shared tokens that are not scoped: the webhook tokens, `PROBE_TOKEN`, `JOB_TOKEN`
+ * (JobEndpoint) and `AUTH_INTERNAL_TOKEN` (the /api/internal/email-* routes). A scoped token equal to
+ * one of them is ignored. Unset or blank values are left out.
+ */
+function unscopedServiceTokenValues(): string[] {
+  return [...webhookTokenValues(), env.PROBE_TOKEN, env.JOB_TOKEN, authInternalToken()].filter(
+    isConfiguredSecret
+  );
+}
+
+/** `AUTH_INTERNAL_TOKEN` as the routes accepting it read it; an auth env that fails to load is unset. */
+function authInternalToken(): string | undefined {
+  try {
+    return loadAuthEnv().AUTH_INTERNAL_TOKEN;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Every configured scoped token value, ignored ones included, for redaction and distinctness. */

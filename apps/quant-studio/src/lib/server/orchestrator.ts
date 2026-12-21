@@ -13,6 +13,7 @@ import {
   QUANT_TAG,
   quantStep,
   quantWorkflowBody,
+  signalCallbacks,
   workflowToQuant,
   type QuantRow,
   type QuantSource,
@@ -76,12 +77,17 @@ export async function quoteQuant(
 
 export async function submitQuant(
   token: string,
+  userId: number,
   source: QuantSource,
   format: ModelQuantizationFormat
 ): Promise<QuantRow> {
   const { data, error, response } = await submitWorkflow({
     client: client(token),
-    body: { ...quantWorkflowBody(source, format), currencies: CURRENCIES },
+    body: {
+      ...quantWorkflowBody(source, format),
+      currencies: CURRENCIES,
+      callbacks: signalCallbacks(env.SIGNALS_ENDPOINT, userId),
+    },
   });
   const row = data && workflowToQuant(data);
   if (!row) throw new OrchestratorError(describeError(error, response?.status), response?.status);

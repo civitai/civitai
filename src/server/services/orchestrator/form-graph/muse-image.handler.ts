@@ -10,12 +10,12 @@ import type {
 import { isMuseImage2 } from '~/shared/form-graph/generation/image/muse-image.graph';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type MuseImageAspectRatio = NonNullable<MuseImageCreateFalImageGenInput['aspectRatio']>;
 
 export const createMuseImageInput = defineHandler<
-  EcosystemData<'MuseImage'>,
+  SurfaceData<'MuseImage'>,
   [ImageGenStepTemplate]
 >((data) => {
   const base = {

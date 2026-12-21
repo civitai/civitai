@@ -52,7 +52,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 vi.mock('~/server/services/generation/generation.service', () => ({
   resolveTestingAccess: vi.fn(async () => false),
   getGateRules: vi.fn(async () => []),
-  getSelfHostedDisabledEcosystems: vi.fn(() => [] as string[]),
+  getSelfHostedDisabledBaseModels: vi.fn(() => [] as string[]),
   getResourceData: vi.fn(async (refs: { id: number }[]) =>
     refs.map(({ id }) => ({
       id,
@@ -109,7 +109,7 @@ const submit = () =>
       limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
       user: { isMember: true, tier: 'bronze' },
       flags: {},
-      selfHostedDisabledEcosystems: [],
+      selfHostedDisabledBaseModels: [],
       selfHostedMode: 'enabled',
       gateRules: [],
     },

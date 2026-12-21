@@ -25,7 +25,6 @@ import {
 import {
   getCreatorShopReviewQueue,
   getCreatorShopReviewQueueCounts,
-  reviewQueueOrder,
   reviewQueueWhere,
 } from '../creator-shop.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -72,14 +71,10 @@ describe('getCreatorShopReviewQueue', () => {
     expect(findManyArg().orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
   });
 
-  // An item approved long after it was submitted (a re-review) belongs with this week's approvals.
-  it('orders reviewed items by when they were reviewed', async () => {
-    await getCreatorShopReviewQueue({ ...baseInput, status: 'Published', sort: 'newest' });
-    expect(findManyArg().orderBy).toEqual([
-      { reviewedAt: { sort: 'desc', nulls: 'last' } },
-      { createdAt: 'desc' },
-      { id: 'desc' },
-    ]);
+  // A reviewed tab sorts by the submission date its rows show, not by verdict date (#12673).
+  it('orders a reviewed tab by submission, like every other tab', async () => {
+    await getCreatorShopReviewQueue({ ...baseInput, status: 'Archived', sort: 'newest' });
+    expect(findManyArg().orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
   });
 
   it('pages by skip/take and reports the page count from the total', async () => {
@@ -303,19 +298,5 @@ describe('review queue search', () => {
     expect(arms).toHaveLength(3);
     for (const arm of arms) expect(JSON.stringify(arm)).toContain('"contains":"ann"');
     expect(findManyArg().where.AND).toBeUndefined();
-  });
-});
-
-describe('reviewQueueOrder', () => {
-  it('orders All by submission, so unreviewed items are not pushed behind reviewed ones', () => {
-    // The All tab sends no status.
-    expect(reviewQueueOrder('oldest', undefined)[0]).toEqual({ createdAt: 'asc' });
-    expect(reviewQueueOrder('oldest', 'PendingReview')[0]).toEqual({ createdAt: 'asc' });
-  });
-
-  it('orders a reviewed tab by when each item was reviewed', () => {
-    expect(reviewQueueOrder('oldest', 'Published')[0]).toEqual({
-      reviewedAt: { sort: 'asc', nulls: 'last' },
-    });
   });
 });

@@ -23,7 +23,7 @@ export const csamHoldLockKey = (entityType: string) => `csam-hold:${entityType}`
 export const CSAM_HOLD_POST_UNPUBLISH_REASON = 'csam-text-hold';
 /**
  * Whether a post (`metadata`: its `Post.metadata` column) was taken down by a csam hold, read from
- * the reason or from a `hold:<id>` takedown entry, which stays until the hold is dismissed. The entry
+ * the reason or from a `hold:<id>` takedown entry, which stays until the hold is dismissed or reversed. The entry
  * covers a post whose shown reason is another takedown's or an earlier unpublish's.
  */
 export function postCsamHoldRemovedText(metadata: string): string {
@@ -55,8 +55,9 @@ export function postTextCsamHeldText(text: string): string {
 }
 /**
  * Entity `entity` (a column reference or an integer literal) of `entityType` is held for the CSAM
- * queue: a live CSAM text hold, or a csam verdict no moderator dismissed for its text, since the
- * verdict is recorded before its hold is written. Like `csamHoldBars`, but a Confirmed hold bars here
+ * queue: a live CSAM text hold, or a csam verdict no moderator dismissed or reversed for its text,
+ * since the verdict is recorded before its hold is written. `::text` so the SQL runs before the
+ * `Reversed` enum value is applied. Like `csamHoldBars`, but a Confirmed hold bars here
  * too.
  */
 export function csamQueueHeldText(entityType: string, entity: string): string {
@@ -72,7 +73,7 @@ export function csamQueueHeldText(entityType: string, entity: string): string {
         AND qm."status" = 'Succeeded' AND 'csam' = ANY(qm."triggeredLabels")
         AND NOT EXISTS (SELECT 1 FROM "TextScanHold" qd
           WHERE qd."entityType" = '${entityType}' AND qd."entityId" = ${e}
-            AND qd."label" = 'csam' AND qd."status" = 'Dismissed'
+            AND qd."label" = 'csam' AND qd."status"::text IN ('Dismissed', 'Reversed')
             AND qd."textHash" = qm."result"->>'textHash'
             AND qd."meta"->>'decision' IS DISTINCT FROM 'superseded'))
   )`;

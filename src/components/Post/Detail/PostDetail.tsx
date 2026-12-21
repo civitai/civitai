@@ -81,6 +81,12 @@ import {
 import { openAddToCollectionModal } from '~/components/Dialog/triggers/add-to-collection';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 
+// The page's columns, shared by the full page and the `deferredSsr` shell.
+const layoutClass =
+  'flex justify-center gap-8 px-3 @max-lg:mx-auto @max-lg:w-full @max-lg:max-w-[752px] @max-lg:flex-col @max-lg:gap-3';
+const mainColumnClass = 'flex w-full max-w-[728px] flex-col gap-3 @lg:my-3 @max-lg:contents';
+const sideColumnClass = 'relative flex w-[336px] flex-col gap-3 @lg:my-3 @max-lg:contents';
+
 type Props = {
   postId: number;
   /** The `ssrSignedInSkipPrefetchPosts` `skip` arm (`~/hooks/useSsrDeferredShell`). */
@@ -204,15 +210,30 @@ export function PostDetailContent({ postId, deferredSsr }: Props) {
     },
   };
 
-  // `ssrSignedInSkipPrefetchPosts`: getServerSideProps prefetched the post, its contest details and
-  // the hidden preferences (so a missing post or a blocked creator is already NotFound above), so
-  // the server renders the gate and `<head>` with a loader in place of the content. `images` is
-  // still loading here, which leaves the head unchanged: `ogEndpoint` sets its image. The hydrating
-  // render matches it; the content then renders as it does after a client-side navigation.
+  // `ssrSignedInSkipPrefetchPosts`: getServerSideProps prefetched the post, contest details, hidden
+  // preferences and image list (so NotFound is already decided above); the shell renders the gate,
+  // the `<head>` and the first image, with a loader for the rest. The hydrating render must match it.
   if (deferredShell) {
     return (
       <Gated {...gatedProps}>
-        <PageLoader />
+        <div className={layoutClass}>
+          <div className={mainColumnClass}>
+            {images.length > 0 && (
+              <PostImages
+                postId={post.id}
+                postTitle={post.title}
+                images={images.slice(0, 1)}
+                authorId={post.user.id}
+                collectionItems={collectionItems}
+                isOwner={currentUser?.id === post.user.id}
+                isModerator={currentUser?.isModerator}
+              />
+            )}
+            <PageLoader />
+          </div>
+          {/* Holds the image column where the full page puts it. */}
+          <div className={sideColumnClass} />
+        </div>
       </Gated>
     );
   }
@@ -456,11 +477,11 @@ export function PostDetailContent({ postId, deferredSsr }: Props) {
           ),
         }}
       >
-        <div className="flex justify-center gap-8 px-3 @max-lg:mx-auto @max-lg:w-full @max-lg:max-w-[752px] @max-lg:flex-col @max-lg:gap-3">
+        <div className={layoutClass}>
           {/* On a phone the main column and the sidebar are `display: contents`, so their pieces
               sit in one column and `@max-lg:order-*` sets the screen order: title, where it was
               posted to and tags, then the images, description, creator, app card, comments. */}
-          <div className="flex w-full max-w-[728px] flex-col gap-3 @lg:my-3 @max-lg:contents">
+          <div className={mainColumnClass}>
             {isOwnerOrMod && post.unavailable && !post.publishedAt && (
               <Alert
                 color="yellow"
@@ -579,7 +600,7 @@ export function PostDetailContent({ postId, deferredSsr }: Props) {
               </ClientOnlySection>
             </Stack>
           </div>
-          <div className="relative flex w-[336px] flex-col gap-3 @lg:my-3 @max-lg:contents">
+          <div className={sideColumnClass}>
             <div className="sticky top-3 flex flex-col gap-3 @max-lg:contents">
               <div
                 className="flex min-w-0 flex-col gap-3 @max-lg:contents"

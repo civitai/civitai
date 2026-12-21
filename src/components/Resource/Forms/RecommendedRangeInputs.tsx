@@ -3,7 +3,7 @@ import { useFormContext, useWatch } from 'react-hook-form';
 import { InputNumber } from '~/libs/form/inputs/InputNumber';
 
 type Props = {
-  /** The form path of the range object, e.g. `settings.turbo.steps`. */
+  /** The form path of the range object, e.g. `settings.sampling.steps`. */
   name: string;
   label: string;
   required?: boolean;

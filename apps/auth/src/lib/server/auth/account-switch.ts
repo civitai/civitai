@@ -8,6 +8,7 @@ import {
   rollDeviceCookie,
   touchAccount,
   wasSignedOutSince,
+  writeActivePointer,
 } from './device';
 import { mintUserSession, setSessionCookie } from './session';
 import { clearPendingAuthz } from './pending-authz';
@@ -42,28 +43,32 @@ export type SwitchResult =
  * Switch the hub session to a linked account: checks membership, refuses banned or deleted accounts, mints a
  * session in the caller's family (impersonation cleared), sets the hub cookie and slides the account's idle clock.
  * Switching out of view-as ends it, as exit does.
- * The caller must already have an active session (`locals.user`).
+ * The caller must already have an active session (`locals.user`). `writePointer`: see `completeSwitch`.
  */
 export async function switchToLinkedAccount(
   { cookies, locals }: { cookies: Cookies; locals: SwitchLocals },
   deviceId: string,
-  targetUserId: number
+  targetUserId: number,
+  writePointer: boolean
 ): Promise<SwitchResult> {
   const target = await resolveSwitchTarget(locals, deviceId, targetUserId);
   if (!target.ok) return target;
-  return completeSwitch({ cookies, locals }, target.user, locals.session, deviceId);
+  return completeSwitch({ cookies, locals }, target.user, locals.session, deviceId, writePointer);
 }
 
 /**
  * Move the hub session to `user`, an account the caller has already been allowed to switch to: ends a view-as,
  * mints in `parent`'s family with impersonation cleared, sets the hub cookie and, given a device id, slides the
- * account's idle clock and rolls the device cookie.
+ * account's idle clock and rolls the device cookie. `writePointer` is false when the hub cookie this sets never
+ * reaches the browser (a server-to-server call), so the browser's apps aren't sent after an account the hub
+ * isn't signed in as.
  */
 export async function completeSwitch(
   { cookies, locals }: { cookies: Cookies; locals: SwitchLocals },
   user: SessionUser,
   parent: SessionClaims | null | undefined,
-  deviceId: string | undefined
+  deviceId: string | undefined,
+  writePointer: boolean
 ): Promise<SwitchResult> {
   // Cut what the view-as session minted first, and fail rather than leave those credentials live.
   const moderatorId = locals.impersonatedBy;
@@ -88,6 +93,7 @@ export async function completeSwitch(
   // As at sign-in: an unspent hand-off must not be spent for its own account after this switch.
   clearPendingAuthz(cookies);
   if (deviceId) rollDeviceCookie(cookies, deviceId);
+  if (deviceId && writePointer) await writeActivePointer(deviceId, user.id);
   return { ok: true, token, userId: user.id };
 }
 

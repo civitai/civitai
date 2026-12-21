@@ -9,7 +9,13 @@
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import { cardRemovals } from '$lib/music/song-tos';
   import { removedCovers } from '$lib/music/removed-covers';
-  import { minorPlainAcceptLabel } from '$lib/minor-verdict';
+  import {
+    CLEAR_MINOR_PLAIN_LABEL,
+    MINOR_CLEARS_CLASS,
+    offersClearMinor,
+    minorPlainAcceptClass,
+    minorPlainAcceptLabel,
+  } from '$lib/minor-verdict';
 
   let {
     item,
@@ -37,13 +43,13 @@
       needsReview?: string | null;
       /** A song's cover, while there is one to remove: "Remove cover" beside "Remove song". */
       songCoverId?: number | null;
-      /** The server refuses a plain Accept here, so only "Accept + clear minor" is offered. */
+      /** The server refuses a plain Accept here, so only the explicit clear is offered. */
       ownerSelfFlagged?: boolean;
     };
     /** Couples the report's status to the verdict: accept → Unactioned, block → Actioned. It is also
      *  the card's selection key on the reported queue, where cards key by report rather than image. */
     reportId?: number;
-    /** The minor queue's extra button. Plain Accept keeps the flag for SFW and auto-clears it for R+,
+    /** The minor queue's extra button. Plain Accept sets the flag below R and auto-clears it for R+,
      *  which is decided server-side, except on an owner's own flag (`ownerSelfFlagged`). */
     minorQueue?: boolean;
     /** The image's rating as this page last set it, when that may differ from `item.nsfwLevel`. */
@@ -66,7 +72,19 @@
 
   const acceptLabel = $derived(reported ? 'Unaction' : 'Accept');
   const plainAcceptLabel = $derived(
-    minorQueue ? minorPlainAcceptLabel(level ?? item.nsfwLevel) : acceptLabel
+    minorQueue ? minorPlainAcceptLabel(level ?? item.nsfwLevel, item.minor) : acceptLabel
+  );
+
+  const plainAcceptClass = $derived(
+    minorQueue
+      ? minorPlainAcceptClass([level ?? item.nsfwLevel])
+      : 'border-teal-600/40 text-teal-400 hover:bg-teal-500/10'
+  );
+
+  const showClearMinor = $derived(
+    // `ownerSelfFlagged` is only true for an R+ image at load, so a card re-rated up to R+ here
+    // is judged by its loaded rating too.
+    minorQueue && offersClearMinor([item.nsfwLevel, level ?? item.nsfwLevel], !!item.ownerSelfFlagged)
   );
 
   const removals = $derived(cardRemovals(item, reportId));
@@ -123,22 +141,22 @@
           {#if reportId}<input type="hidden" name="reportId" value={reportId} />{/if}
           <button
             type="submit"
-            class="{button} border-teal-600/40 text-teal-400 hover:bg-teal-500/10"
+            class="{button} {plainAcceptClass}"
           >
             {plainAcceptLabel}
           </button>
         </form>
       {/if}
-      {#if minorQueue}
+      {#if showClearMinor}
         <form method="POST" action="?/accept" use:enhance={submit}>
           <input type="hidden" name="imageId" value={item.id} />
           {#if item.needsReview !== undefined}<input type="hidden" name="needsReview" value={item.needsReview ?? ''} />{/if}
           <input type="hidden" name="removeMinorFlag" value="true" />
           <button
             type="submit"
-            class="{button} border-cyan-600/40 text-cyan-400 hover:bg-cyan-500/10"
+            class="{button} {MINOR_CLEARS_CLASS}"
           >
-            Accept + clear minor
+            {CLEAR_MINOR_PLAIN_LABEL}
           </button>
         </form>
       {/if}

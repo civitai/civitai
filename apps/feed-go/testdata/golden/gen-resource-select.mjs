@@ -60,7 +60,7 @@ const pricing = ({ hidePaid }) => (hidePaid ? or(eq('versions.pricing', 3), not(
 
 // buildFilter (resource-select.service.ts) for the tabs these fixtures use (no featured list).
 function buildFilter({ input, user, tabIds, excludeIds, coverageNext, member }) {
-  const { tab, selectSource, canGenerate, resources, filterTypes, filterBaseModels, filterLoaded, filterTurbo, tagName, hidePaid } = input;
+  const { tab, selectSource, canGenerate, resources, filterTypes, filterBaseModels, filterLoaded, filterTurbo, filterSamplingMode, tagName, hidePaid } = input;
   const skipBaseModel = (tab === 'mine' || tab === 'official') && selectSource === 'modelVersion';
   const typeClauses = resources.map(({ type, baseModels = [] }) => {
     const _type = filterTypes.length > 0 ? filterTypes.find((x) => x === type) : type;
@@ -80,7 +80,8 @@ function buildFilter({ input, user, tabIds, excludeIds, coverageNext, member }) 
     filterTypes.length > 0 && inArray('type', filterTypes),
     filterBaseModels.length > 0 && inArray('versions.baseModel', filterBaseModels),
     filterLoaded && eq('versions.generatorLoaded', true),
-    filterTurbo && eq('versions.turbo', true),
+    (filterTurbo || filterSamplingMode === 'turbo') && eq('versions.turbo', true),
+    filterSamplingMode && filterSamplingMode !== 'turbo' && eq('versions.samplingMode', filterSamplingMode),
     tagName ? eq('tags.name', tagName) : null,
     pricing({ hidePaid }),
     tabIds && inArray('id', tabIds),
@@ -306,7 +307,8 @@ const specs = [
     hits: [hit(301), hit(302, { type: 'VAE', nsfwLevel: [1, 3, 64, 1, 4294967296] })],
   },
   {
-    // A pasted version link from the auction picker: one hit, no next page, the filters dropped.
+    // A pasted version link from the auction picker: one hit, no next page, the filters (sampling mode
+    // included) dropped.
     name: 'signed-in-lookup-auction',
     input: {
       tab: 'liked',
@@ -315,6 +317,8 @@ const specs = [
       filterTypes: ['LORA'],
       hidePaid: true,
       tagName: 'x',
+      filterTurbo: true,
+      filterSamplingMode: 'lightning',
       lookup: { modelVersionId: 4010 },
     },
     viewerId: 1003,
@@ -330,6 +334,14 @@ const specs = [
     official: [],
     bookmarks: { collectionId: 77, modelIds: [501, 7, 502] },
     hits: [hit(501, { type: 'LORA' })],
+  },
+  {
+    // Signed in, the default browse filtered to one sampling mode's LoRAs: the official pin is off.
+    name: 'signed-in-all-sampling-mode',
+    input: { tab: 'all', selectSource: 'generation', limit: 20, resources: [{ type: 'LORA', baseModels: ['SDXL 1.0'] }], filterSamplingMode: 'lightning', canGenerate: true },
+    viewerId: 1006,
+    official: [{ id: 10, type: 'LORA' }],
+    hits: [hit(701, { type: 'LORA' })],
   },
   {
     // Signed in, the recent tab on the generator: the history ids the client sends.
@@ -403,7 +415,7 @@ for (const spec of specs) {
   if (input.lookup) {
     const filter = and(
       buildFilter({
-        input: { ...input, tab: 'all', tagName: undefined, resources: [], filterTypes: [], filterBaseModels: [], filterLoaded: false, filterTurbo: false, hidePaid: false },
+        input: { ...input, tab: 'all', tagName: undefined, resources: [], filterTypes: [], filterBaseModels: [], filterLoaded: false, filterTurbo: false, filterSamplingMode: undefined, hidePaid: false },
         user,
         tabIds: null,
         ...audience,
@@ -414,7 +426,7 @@ for (const spec of specs) {
     request = { q: '', filter: filter ?? undefined, limit: 1 };
   } else {
     const query = input.query ?? '';
-    const pin = input.tab === 'all' && !query && input.filterTypes.length === 0 && input.filterBaseModels.length === 0 && !input.filterLoaded && !input.filterTurbo && !input.tagName;
+    const pin = input.tab === 'all' && !query && input.filterTypes.length === 0 && input.filterBaseModels.length === 0 && !input.filterLoaded && !input.filterTurbo && !input.filterSamplingMode && !input.tagName;
     const exclude = pin ? spec.official.filter((m) => input.resources.some((r) => r.type === m.type)).map((m) => m.id) : [];
     if (pin && !input.cursor && exclude.length && !spec.pin) throw new Error(`${spec.name}: a pinned first page needs its \`pin\` records`);
     const offset = input.cursor ?? 0;

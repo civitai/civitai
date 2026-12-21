@@ -15,6 +15,7 @@ export function GeneratedImageOutput({
   onClick,
   onLoaded,
   loaded,
+  priority,
 }: {
   image: ImageBlob;
   step: StepData;
@@ -22,6 +23,7 @@ export function GeneratedImageOutput({
   onClick?: () => void;
   onLoaded?: () => void;
   loaded?: boolean;
+  priority?: boolean;
 }) {
   function handleDragImage(e: DragEvent<HTMLImageElement>) {
     const url = image.url;
@@ -71,6 +73,7 @@ export function GeneratedImageOutput({
       src={isLightbox ? image.url : image.previewUrl ?? image.url}
       type="image"
       alt=""
+      priority={priority}
       className={clsx(
         'max-h-full min-h-0 w-auto max-w-full',
         !isLightbox && 'cursor-pointer',

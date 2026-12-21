@@ -19,6 +19,7 @@
  */
 import { Prisma } from '@prisma/client';
 import { weightsLockedSql } from '~/server/utils/weights-locked-sql';
+import { linkedTargetListableSql } from '~/server/services/linked-component-sql';
 import type { BaseModelType } from '~/server/common/constants';
 import { CacheTTL } from '~/server/common/constants';
 import type { NsfwLevel } from '~/server/common/enums';
@@ -878,6 +879,7 @@ export const dataForModelsCache = createCachedObject<ModelDataCache>({
            AND rr.settings->>'isLinkedComponent' = 'true'
            AND rr.settings->>'componentType' = 'VAE'
            AND EXISTS (SELECT 1 FROM "ModelFile" mf WHERE mf.id = (rr.settings->>'fileId')::int)
+           AND ${linkedTargetListableSql(Prisma.sql`rr."resourceId"`)}
          LIMIT 1) AS "vaeId",
         COALESCE(gc.covered, false) AS covered,
         COALESCE(gc."coveredNext", false) AS "coveredNext"

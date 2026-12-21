@@ -365,7 +365,7 @@ export function parseResolutionReason(form: FormData, status: ResolutionVerdict<
 
 const IMAGE_CHANGED = 'This image changed since this page loaded. Reload and try again.';
 const OWNER_SELF_FLAGGED =
-  'Its owner flagged this image as showing a minor. Clear the flag explicitly ("Accept + clear minor" on the minor queue), or remove it.';
+  'Its owner flagged this image as showing a minor. Clear the flag explicitly ("Accept, not a minor (clears flag)" on the minor queue), or remove it.';
 
 /** The review flag a card showed, posted with its accept: '' is no flag; absent, nothing to check. */
 function shownFlag(value: FormDataEntryValue | null): string | null | undefined {

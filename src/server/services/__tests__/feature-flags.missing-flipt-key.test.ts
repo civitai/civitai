@@ -86,3 +86,20 @@ describe('a flag that requires its Flipt key is off while the key is missing', (
     expect(await isFliptDecisive(['storylineText'], moderator)).toBe(true);
   });
 });
+
+describe('the Training Studio Kohya warning flag, while its Flipt key is missing', () => {
+  const moderator = { id: 102, isModerator: true, tier: 'free' } as SessionUser;
+
+  it('is off for a moderator, though the Kohya engine gate beside it admits them', async () => {
+    const { ensureFliptInitialized, isFliptSync } = await import('~/server/flipt/client');
+    const { getFeatureFlagsAsync } = await import('~/server/services/feature-flags.service');
+    await ensureFliptInitialized();
+    expect(isFliptSync('training-studio-kohya-warning', String(moderator.id), {})).toBe(null);
+    expect(isFliptSync('training-studio-kohya', String(moderator.id), {})).toBe(null);
+
+    const features = await getFeatureFlagsAsync({ user: moderator });
+
+    expect(features.trainingStudioKohyaWarning).toBeFalsy();
+    expect(features.trainingStudioKohya).toBe(true);
+  });
+});

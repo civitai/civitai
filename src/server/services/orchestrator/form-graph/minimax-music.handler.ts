@@ -9,9 +9,9 @@ import { conceptRef, createMusicConceptStep } from '../music-concept';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import type { StepInput } from '../handlers';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-type MiniMaxMusicData = EcosystemData<'MiniMaxMusic3'>;
+type MiniMaxMusicData = SurfaceData<'MiniMaxMusic3'>;
 
 export const createMiniMaxMusicInput = defineHandler<MiniMaxMusicData, StepInput[]>((data, ctx) => {
   const steps: StepInput[] = [];

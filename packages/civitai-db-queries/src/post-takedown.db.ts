@@ -86,16 +86,16 @@ export async function takeDownPost(
 }
 
 /**
- * Whether the post carries the entry of a hold that stands, i.e. is not Dismissed. A confirm writes
- * the entry before the hold turns Confirmed, so a Pending hold's entry stands too; dismissing the
- * hold removes it. Neither a clear nor a moderator's republish lifts one.
+ * Whether the post carries the entry of a hold that stands, i.e. is Pending or Confirmed. A confirm
+ * writes the entry before the hold turns Confirmed, so a Pending hold's entry stands too; dismissing
+ * or reversing the hold removes it. Neither a clear nor a moderator's republish lifts one.
  */
 export async function hasStandingHoldTakedown(db: Kysely<DB>, postId: number) {
   const { rows } = await sql<{ id: number }>`
     SELECT h.id FROM "Post" p
     CROSS JOIN LATERAL jsonb_object_keys(COALESCE(p."metadata"->'takedown', '{}'::jsonb)) k(key)
     JOIN "TextScanHold" h ON k.key = 'hold:' || h.id
-    WHERE p.id = ${postId} AND h.status <> 'Dismissed'
+    WHERE p.id = ${postId} AND h.status::text IN ('Pending', 'Confirmed')
     LIMIT 1
   `.execute(db);
   return rows.length > 0;
@@ -122,7 +122,7 @@ export async function clearPostTakedown(
     return match ? [Number(match[1])] : [];
   });
   const { rows: standing } = await sql<{ id: number }>`
-    SELECT id FROM "TextScanHold" WHERE id = ANY(${holdIds}::int[]) AND status <> 'Dismissed'
+    SELECT id FROM "TextScanHold" WHERE id = ANY(${holdIds}::int[]) AND status::text IN ('Pending', 'Confirmed')
   `.execute(db);
   if (standing.length) return { cleared: false, refused: 'standing-hold' };
 
@@ -156,7 +156,7 @@ export async function clearPostTakedown(
     WHERE p.id = ${args.postId}
       AND p."metadata"->'takedown' ?| ${args.keys}::text[]
       AND NOT EXISTS (
-        SELECT 1 FROM "TextScanHold" h WHERE h.id = ANY(${holdIds}::int[]) AND h.status <> 'Dismissed'
+        SELECT 1 FROM "TextScanHold" h WHERE h.id = ANY(${holdIds}::int[]) AND h.status::text IN ('Pending', 'Confirmed')
       )
     RETURNING p.id, p."userId", p."metadata" ? 'takedown' AS "stillDown"
   `.execute(db);

@@ -15,12 +15,15 @@ import {
 import { ProfileSectionComponent } from '~/components/Profile/profile-section-components';
 import { CustomShowcaseSection } from '~/components/Profile/Sections/CustomShowcaseSection';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import { overviewFolders } from '~/components/Profile/Folders/folder-rows';
 import sectionClasses from '~/components/Profile/ProfileSection.module.css';
 import clsx from 'clsx';
 
 import type { ProfileSectionSchema, ProfileSectionType } from '~/server/schema/user-profile.schema';
 import { userPageQuerySchema } from '~/server/schema/user.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { profileLayoutSeedProps } from '~/server/utils/profile-layout-ssr';
 import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
 import { parseMilestoneShareToken } from '~/shared/constants/creator-journey.constants';
@@ -37,8 +40,9 @@ export const getServerSideProps = createServerSideProps({
       // check, which decide the layout's NotFound, its blocked-by-them panel and every tag of its
       // `<head>` (title, description, og:image, canonical, noindex), plus the hidden preferences
       // (the panel for a creator the viewer blocked), and leaves the creator card's
-      // `user.getCreator` to the client; the sidebar, header and sections render as a loading
-      // shell until the client has mounted (`ProfileLayout2`).
+      // `user.getCreator` to the client. The header renders in full from the profile (its cover is
+      // usually the page's largest paint); the sidebar and sections render as a loading shell until
+      // the client has mounted (`ProfileLayout2`).
       deferredSsr =
         resolveSsrPrefetchCohort({ ctx, session, features, route: '/user/[username]' }) === 'skip';
       // Prefetch under the route's own spelling, not the slugified `username`: the layout queries
@@ -65,7 +69,12 @@ export const getServerSideProps = createServerSideProps({
 
     return {
       // `deferredSsr` only on `skip`, so every other arm's props are exactly what they were.
-      props: removeEmpty({ id, username, ...(deferredSsr ? { deferredSsr } : {}) }),
+      props: removeEmpty({
+        id,
+        username,
+        ...(deferredSsr ? { deferredSsr } : {}),
+        ...profileLayoutSeedProps({ req: ctx.req, features }),
+      }),
     };
   },
 });
@@ -80,7 +89,8 @@ function ProfileOverview() {
   const { data: userOverview } = trpc.userProfile.overview.useQuery({ username });
 
   useMilestoneLanding(user);
-  const { profileShowcases, profileRedesign, music } = useFeatureFlags();
+  const { profileShowcases, profileRedesign, music, profileFolders } = useFeatureFlags();
+  const withFolders = !!profileRedesign && !!profileFolders;
   const showcaseSections = useMemo(
     () => (profileShowcases ? user?.profile?.showcaseSections ?? [] : []),
     [profileShowcases, user]
@@ -99,10 +109,22 @@ function ProfileOverview() {
               // The sidebar draws it.
               section.key !== 'holiday' &&
               (profileRedesign || section.key !== 'recent') &&
-              (music || section.key !== 'music')
+              (music || section.key !== 'music') &&
+              (withFolders || section.key !== 'folders')
           ),
-    [user, showcaseSections, profileRedesign, music]
+    [user, showcaseSections, profileRedesign, music, withFolders]
   );
+
+  // The same query as the Folders section, so the two share one request.
+  const foldersSection = sections.find((section) => section.key === 'folders');
+  const browsingLevel = useBrowsingLevelDebounced();
+  const { data: folderData } = trpc.profileFolders.getAll.useQuery(
+    { userId: user?.id ?? 0, browsingLevel },
+    { enabled: !!user && !!foldersSection }
+  );
+  const folderCount = folderData
+    ? overviewFolders(folderData.rows, foldersSection?.folderIds).length
+    : undefined;
 
   if (isLoading) {
     return (
@@ -122,6 +144,8 @@ function ProfileOverview() {
     showcaseSections,
     withRecentSection: profileRedesign,
     withMusicSection: !!music,
+    withFoldersSection: withFolders,
+    folderCount,
   });
 
   return (

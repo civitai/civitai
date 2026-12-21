@@ -76,4 +76,12 @@ describe('profile layout pages', () => {
     }
     expect(wrong).toEqual([]);
   });
+
+  // The seed is `profileLayoutSeedProps`, under `profileUaLayoutSeed`.
+  it('each hand the layout its user-agent seed', () => {
+    const missing = layoutPages()
+      .filter(({ source }) => !source.includes('profileLayoutSeedProps('))
+      .map(({ name }) => name);
+    expect(missing).toEqual([]);
+  });
 });

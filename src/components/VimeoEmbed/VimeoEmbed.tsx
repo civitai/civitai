@@ -1,11 +1,19 @@
 import type { BoxProps } from '@mantine/core';
 import { Box, Loader } from '@mantine/core';
 import clsx from 'clsx';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ConsentBlockedEmbed } from '~/components/Consent/ConsentBlockedEmbed';
 import { useThirdPartyConsent } from '~/components/Consent/consent.context';
 import { trpc } from '~/utils/trpc';
 import styles from './VimeoEmbed.module.scss';
+import { isVimeoOrigin, readVimeoPlayerMessage } from './vimeo-player-message';
+
+/**
+ * How long the player has to report it is ready before the fallback is shown. A video Vimeo will
+ * not play (disabled, removed, domain-restricted) usually posts an `error` at once; this covers one
+ * that posts nothing.
+ */
+export const VIMEO_READY_TIMEOUT_MS = 10_000;
 
 export const VimeoEmbed = ({
   videoId,
@@ -20,6 +28,9 @@ export const VimeoEmbed = ({
     { enabled: allowed }
   );
   const [useFallbackContent, setUseFallbackContent] = useState(false);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const readyRef = useRef(false);
+  const hasFallback = !!fallbackContent;
 
   useEffect(() => {
     // Don't latch fallback while the availability query is disabled (consent
@@ -33,6 +44,27 @@ export const VimeoEmbed = ({
       setUseFallbackContent(true);
     }
   }, [allowed, data, isLoading]);
+
+  // The API can report a video playable that the player then refuses: fall back unless the
+  // player itself says it is ready.
+  useEffect(() => {
+    if (!allowed || !data || !hasFallback) return;
+    readyRef.current = false;
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== iframeRef.current?.contentWindow || !isVimeoOrigin(event.origin)) return;
+      const kind = readVimeoPlayerMessage(event.data);
+      if (kind === 'ready') readyRef.current = true;
+      else if (kind === 'error' && !readyRef.current) setUseFallbackContent(true);
+    };
+    window.addEventListener('message', onMessage);
+    const timer = window.setTimeout(() => {
+      if (!readyRef.current) setUseFallbackContent(true);
+    }, VIMEO_READY_TIMEOUT_MS);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      window.clearTimeout(timer);
+    };
+  }, [allowed, data, hasFallback]);
 
   if (!allowed) {
     return (
@@ -63,6 +95,7 @@ export const VimeoEmbed = ({
     >
       {data && (
         <iframe
+          ref={iframeRef}
           src={`${data}&autoplay=1&transparent=0`}
           allowFullScreen
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"

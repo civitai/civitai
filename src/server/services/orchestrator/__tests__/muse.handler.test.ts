@@ -20,7 +20,7 @@ const ctx = {
 async function stepInput(input: Record<string, unknown>) {
   const parsed = generationHub.parse(input, ext);
   if (!parsed.success) throw new Error(JSON.stringify(parsed.errors));
-  if (!('ecosystem' in parsed.data)) throw new Error('Missing ecosystem');
+  if (!('surface' in parsed.data)) throw new Error('Missing surface');
   const [step] = (await createFormGraphStepInput(parsed.data, ctx)) as {
     input: Record<string, unknown>;
   }[];
@@ -32,7 +32,7 @@ const images = (n: number) =>
 
 describe('Muse Image', () => {
   const image = (model: number, extra: Record<string, unknown>) =>
-    stepInput({ ecosystem: 'MuseImage', model: { id: model }, prompt: 'a lighthouse', ...extra });
+    stepInput({ baseModel: 'Muse Image', model: { id: model }, prompt: 'a lighthouse', ...extra });
 
   it('runs v2 on museImage2 with the picked ratio', async () => {
     const input = await image(museImageVersionIds.v2, {
@@ -87,7 +87,7 @@ describe('Muse Image', () => {
 
 describe('Muse Video 2', () => {
   const video = (workflow: string, extra: Record<string, unknown> = {}) =>
-    stepInput({ ecosystem: 'MuseVideo', workflow, prompt: 'a red panda', duration: 6, ...extra });
+    stepInput({ baseModel: 'Muse Video', workflow, prompt: 'a red panda', duration: 6, ...extra });
 
   it('text to video sends the ratio and no inputs', async () => {
     const input = await video('txt2vid', { aspectRatio: { value: '9:16' } });

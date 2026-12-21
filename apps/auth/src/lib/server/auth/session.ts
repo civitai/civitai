@@ -24,7 +24,13 @@ import {
   type SessionUser,
 } from '@civitai/auth';
 import { sessions } from './registry';
-import { getOrCreateDeviceId, linkAccount, rotateDeviceId } from './device';
+import {
+  deleteActivePointer,
+  getOrCreateDeviceId,
+  linkAccount,
+  rotateDeviceId,
+  writeActivePointer,
+} from './device';
 import { clearOtherCookieNames, cookieDomain } from './cookie';
 import { cookieJar } from './cookie-jar';
 import { verifier } from './verifier';
@@ -337,9 +343,15 @@ export async function establishSession(
   const families = family || proofFamily ? { family, proofFamily } : undefined;
   const link = (id: string) =>
     linkAccount(id, user.id, priorPrincipal, families).catch(() => 'none' as const);
-  if ((await link(getOrCreateDeviceId(cookies))) === 'rotate') {
-    await link(rotateDeviceId(cookies));
+  let deviceId = getOrCreateDeviceId(cookies);
+  let linked = await link(deviceId);
+  if (linked === 'rotate') {
+    await deleteActivePointer(deviceId);
+    deviceId = rotateDeviceId(cookies);
+    linked = await link(deviceId);
   }
+  if (!handedOff && linked !== 'none' && linked !== 'rotate')
+    await writeActivePointer(deviceId, user.id);
 }
 
 /**

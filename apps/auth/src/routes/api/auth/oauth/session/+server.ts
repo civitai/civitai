@@ -143,5 +143,5 @@ export const POST: RequestHandler = async ({ request }) => {
 
   // The spoke sets `token` as its session cookie and `deviceId` as its civ-device (via setSessionCookie), so
   // its session + device set match the rest of the family. Same civ-token shape the swap exchange produced.
-  return json({ token, deviceId });
+  return json({ token, deviceId, ...(ctx?.picked && { picked: true }) });
 };

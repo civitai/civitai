@@ -42,6 +42,8 @@ vi.mock('../registry', () => ({
 }));
 vi.mock('../verifier', () => ({ verifier: { verifyToken: h.verifyToken } }));
 vi.mock('../device', () => ({
+  writeActivePointer: async () => undefined,
+  deleteActivePointer: async () => undefined,
   getOrCreateDeviceId: () => 'device-xyz',
   linkAccount: async () => undefined,
 }));

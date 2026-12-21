@@ -215,7 +215,7 @@ describe('addSkillCheck', () => {
     );
     expect(active.rows[0]).toEqual({ n: 3 });
     await pg2.close();
-  }, 30_000);
+  });
 
   it('refuses an image the public feeds would not show', async () => {
     await seedImage(pg, 1, { publishedAt: null });

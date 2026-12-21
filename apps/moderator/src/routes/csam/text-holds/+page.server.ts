@@ -19,6 +19,7 @@ import {
   markCsamHoldReported,
   setCsamHoldReportChoice,
   referCsamHold,
+  reverseCsamHold,
   type CsamHoldCovers,
 } from '$lib/server/csam-holds.service';
 import { CSAM_REPORT_CHOICES } from '$lib/csam-holds/report-choice';
@@ -159,6 +160,11 @@ const setReportChoiceSchema = z.object({
   reportChoice: z.enum(CSAM_REPORT_CHOICES),
 });
 
+const reverseSchema = z.object({
+  holdId: int4Id,
+  reason: z.string().trim().min(10, 'Give a reason of at least 10 characters.').max(500),
+});
+
 const referSchema = z.object({
   holdId: int4Id,
   textHash: z.string().min(1).max(200),
@@ -207,6 +213,18 @@ export const actions: Actions = {
     const result = await setCsamHoldReportChoice(input);
     if (!result.ok) return fail(400, { error: result.error, key: input.holdId });
     return { success: true, key: input.holdId, reportChoice: input.reportChoice };
+  }),
+  reverse: requiresGrant('csam.hold.reverse', async ({ request }) => {
+    const input = parseForm(reverseSchema, await request.formData());
+    if (typeof input === 'string') return fail(400, { error: input });
+    const result = await reverseCsamHold(input);
+    if (!result.ok) return fail(400, { error: result.error, key: input.holdId });
+    return {
+      success: true,
+      key: input.holdId,
+      restore: result.restore,
+      warnings: result.warnings,
+    };
   }),
   markReported: requiresGrant('csam.report.file', async ({ request }) => {
     const input = parseForm(markReportedSchema, await request.formData());

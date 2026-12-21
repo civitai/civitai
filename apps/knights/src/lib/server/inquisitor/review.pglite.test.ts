@@ -429,7 +429,7 @@ describe('voting', () => {
       (await pg2.query(`SELECT count(*)::int n FROM "KnightsInquisitorVote"`)).rows[0]
     ).toEqual({ n: 2 });
     await pg2.close();
-  }, 30_000);
+  });
 
   it('never writes a ledger vote, XP, gold or a player row for a moderator', async () => {
     const id = await reviewed(1);

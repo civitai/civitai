@@ -350,7 +350,8 @@ const loadModelVersion = async ({
           fileId: (r.settings as LinkedComponentSettings).fileId,
           modelVersionId: r.resource.id,
         }))
-        .filter((l) => !!l.fileId)
+        .filter((l) => !!l.fileId),
+      ctx.user
     );
 
     const linkedComponents = selectLiveLinkedComponents(

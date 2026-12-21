@@ -294,12 +294,41 @@ describe("the minor queue's plain Accept", () => {
     show('minor', 'review-highlight', [
       { ...card(NORMAL), nsfwLevel: 1, minor: true, ownerAskedReview: true },
     ]);
-    expect(buttons()).toEqual(['Uphold minor flag', 'Accept + clear minor']);
+    expect(buttons()).toEqual(['Uphold minor flag', 'Accept, not a minor (clears flag)']);
+  });
+
+  it('reads "Mark as minor" on an unflagged PG image: below R the plain Accept sets the flag', () => {
+    show('minor', 'review-highlight', [{ ...card(NORMAL), nsfwLevel: 1, minor: false }]);
+    expect(buttons()).toEqual(['Mark as minor', 'Accept, not a minor (clears flag)']);
   });
 
   it('reads as a clear on an R image', () => {
     show('minor', 'review-highlight', [{ ...card(NORMAL), nsfwLevel: 4, minor: true }]);
-    expect(buttons()).toEqual(['Accept, not a minor (clears flag)', 'Accept + clear minor']);
+    expect(buttons()).toEqual(['Accept, not a minor (clears flag)']);
+  });
+
+  it('offers only "Accept, not a minor (clears flag)" on an R image its owner flagged', () => {
+    show('minor', 'review-highlight', [
+      { ...card(NORMAL), nsfwLevel: 4, minor: true, ownerSelfFlagged: true },
+    ]);
+    expect(buttons()).toEqual(['Accept, not a minor (clears flag)']);
+  });
+
+  it('tints the flag word on the chip rose when on, green when off', () => {
+    show('minor', 'review-highlight', [
+      { ...card(NORMAL), nsfwLevel: 1, minor: true },
+      { ...card(NORMAL + 1), nsfwLevel: 1, minor: false },
+    ]);
+    const words = [...document.querySelectorAll('span')]
+      .filter((s) => s.textContent === 'on' || s.textContent === 'off')
+      .map((s) => [
+        s.textContent,
+        /rose/.test(s.className) ? 'rose' : /emerald/.test(s.className) ? 'green' : '',
+      ]);
+    expect(words).toEqual([
+      ['on', 'rose'],
+      ['off', 'green'],
+    ]);
   });
 
   it('stays "Accept" outside the minor queue', () => {

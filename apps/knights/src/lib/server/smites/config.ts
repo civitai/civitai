@@ -1,10 +1,10 @@
 /** The original game's base smite size (`newOrderConfig.smiteSize`), also the size of its wrong-answer smite for Acolytes. */
 export const BASE_SMITE_SIZE = 10;
 /**
- * Correct verdicts that work off a skill-check smite. The original game used 100 (10x the base); at a 30-image Watch that made a
- * lost heart last days, so v2 uses about one Watch.
+ * Correct verdicts, cast after the smite, that work off a skill-check smite. The original game used 100 (10x the base), which
+ * at a 30-image Watch made a lost heart last days.
  */
-const SKILL_CHECK_SMITE_SIZE = 25;
+const SKILL_CHECK_SMITE_SIZE = 75;
 
 /** Shared with the original game's `NewOrderSmite` table: the limit and expiry match it; the skill-check size is v2's own. */
 export const SMITES = {

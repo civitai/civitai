@@ -6,6 +6,7 @@ import { Client } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type { SessionUser } from '~/types/session';
+import { calendarWindow } from '~/server/utils/calendar-window';
 
 /**
  * The gift cap under real concurrency. A mock cannot race, so this runs the claim's own SQL
@@ -547,23 +548,31 @@ describe.skipIf(!URL_BASE)('gift claim on Postgres', () => {
   describe("monthly limit on claims of a creator's links", () => {
     const CREATOR = OWNER;
     const OTHER_CREATOR = USERS + 1;
-    // This UTC month: claims made by the test itself are recorded at now().
-    const today = new Date();
-    const START = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
-    const END = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1));
+    // A fixed clock, apart from the real one and the nightly shifted one.
+    const NOW = new Date('2030-06-15T12:00:00.000Z');
+    const { start: START, end: END } = calendarWindow('utc-month', NOW.getTime());
     /** `ms` after the start of this month, as a timestamp(3) literal. */
     const at = (ms: number) =>
       new Date(START.getTime() + ms).toISOString().replace('T', ' ').replace('Z', '');
     const DAY_MS = 24 * 60 * 60 * 1000;
-    const claimWithin = (giftLinkId: number, limit: number, userId: number, creatorId = CREATOR) =>
+    const claimAt = (
+      claimedAt: Date,
+      giftLinkId: number,
+      limit: number,
+      userId: number,
+      creatorId = CREATOR
+    ) =>
       redeemGiftLink(prisma, {
         giftLinkId,
         userId,
         modelVersionId: VERSION,
         permissions: 3,
         addedById: userId,
-        creatorLimit: { creatorId, limit, start: START, end: END },
+        claimedAt,
+        creatorLimit: { creatorId, limit, ...calendarWindow('utc-month', claimedAt.getTime()) },
       });
+    const claimWithin = (giftLinkId: number, limit: number, userId: number, creatorId = CREATOR) =>
+      claimAt(NOW, giftLinkId, limit, userId, creatorId);
     /** A claim of a new link by `creatorId`, recorded at `claimedAt` as if made then. */
     async function pastClaim(
       claimedAt: string,
@@ -643,6 +652,17 @@ describe.skipIf(!URL_BASE)('gift claim on Postgres', () => {
       expect(await counter(forUser(CREATOR))).toBeNull();
     });
 
+    it("counts a claim in the month's last millisecond, then starts the next month at zero", async () => {
+      const lastMs = new Date(END.getTime() - 1);
+      expect(await claimAt(lastMs, await newLink(null), 2, 2)).toBe('granted');
+      expect(await claimAt(lastMs, await newLink(null), 2, 3)).toBe('granted');
+      await expect(claimAt(lastMs, await newLink(null), 2, 4)).rejects.toMatchObject({ used: 2 });
+
+      expect(await claimAt(END, await newLink(null), 2, 4)).toBe('granted');
+      expect(await claimAt(END, await newLink(null), 2, 5)).toBe('granted');
+      await expect(claimAt(END, await newLink(null), 2, 6)).rejects.toMatchObject({ used: 2 });
+    });
+
     it('lets a repeat claim of the same link through, even past a since-lowered limit', async () => {
       await pastClaim(at(DAY_MS));
       const id = await newLink(null);
@@ -671,7 +691,8 @@ describe.skipIf(!URL_BASE)('gift claim on Postgres', () => {
       const other = await newLink(null);
       // Another new claim of this creator's links: holding the limit lock, recorded, not committed.
       const inFlight = await openTransaction([
-        `INSERT INTO "ModelVersionGiftRedemption" ("giftLinkId", "userId") VALUES (${other}, 3)`,
+        `INSERT INTO "ModelVersionGiftRedemption" ("giftLinkId", "userId", "claimedAt")
+         VALUES (${other}, 3, '${at(DAY_MS)}')`,
         `SELECT pg_advisory_xact_lock(${GIFT_CREATOR_LIMIT_LOCK_CLASS}, ${CREATOR})`,
       ]);
 

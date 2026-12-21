@@ -164,23 +164,55 @@ export type MatureRestrictedSurface = 'generation' | 'models' | 'images';
 export const DEFAULT_UPSCALER = { modelId: 3022421, versionId: 3432055 } as const;
 export const DEFAULT_UPSCALER_AIR = `urn:air:other:upscaler:civitai:${DEFAULT_UPSCALER.modelId}@${DEFAULT_UPSCALER.versionId}`;
 
-/** RelayVSR x4 (CivitaiOfficial): the standalone image upscaler's default and Hi-res Fix's upscaler. */
-export const RELAYVSR_UPSCALER = { modelId: 3076433, versionId: 3506190 } as const;
-/** The orchestrator runs RelayVSR by this name, and only on its comfy engine. */
-export const RELAYVSR_UPSCALER_MODEL = 'relayvsr';
-/** The orchestrator refuses a RelayVSR source larger than this many pixels. */
-export const RELAYVSR_MAX_SOURCE_PIXELS = 2048 * 2048;
+/** What the orchestrator accepts for an upscaler. */
+export type UpscalerLimits = {
+  minSourceSide?: number;
+  maxSourcePixels?: number;
+  /** Long side over short side. */
+  maxAspectRatio?: number;
+  maxScale?: number;
+};
 
-export const BRIA_UPSCALER = { modelId: 3084770, versionId: 3518863 } as const;
-/** The orchestrator runs Bria Upscale Exact by this name, and only on its comfy engine. */
-export const BRIA_UPSCALER_MODEL = 'bria-upscale-exact';
-/** What the orchestrator accepts for Bria Upscale Exact. */
-export const BRIA_UPSCALER_LIMITS = {
-  minSourceSide: 256,
-  maxSourcePixels: 2048 * 2048,
-  maxAspectRatio: 8,
-  maxScale: 4,
-} as const;
+/** An upscaler offered as a quick option on the upscaler card. */
+export type QuickUpscaler = {
+  modelId: number;
+  versionId: number;
+  label: string;
+  /** The orchestrator runs it by this name, on its comfy engine only; absent, by its AIR. */
+  model?: string;
+  limits?: UpscalerLimits;
+  /** Upscales an image past `limits` instead of leaving it out. */
+  fallback?: { air: string; label: string };
+  /** The upscaler a form starts on, and the one a pick its limits refuse goes back to. */
+  isDefault?: true;
+};
+
+const REMACRI_UPSCALER = { ...DEFAULT_UPSCALER, label: 'Remacri' } as const satisfies QuickUpscaler;
+
+/** RelayVSR (CivitaiOfficial). */
+const RELAYVSR_UPSCALER = {
+  modelId: 3076433,
+  versionId: 3506190,
+  label: 'RelayVSR',
+  model: 'relayvsr',
+  limits: { maxSourcePixels: 2048 * 2048 },
+  fallback: { air: DEFAULT_UPSCALER_AIR, label: REMACRI_UPSCALER.label },
+  isDefault: true,
+} as const satisfies QuickUpscaler;
+
+const BRIA_UPSCALER = {
+  modelId: 3084770,
+  versionId: 3518863,
+  label: 'Bria Upscale Exact',
+  model: 'bria-upscale-exact',
+  limits: { minSourceSide: 256, maxSourcePixels: 2048 * 2048, maxAspectRatio: 8, maxScale: 4 },
+} as const satisfies QuickUpscaler;
+
+export const QUICK_UPSCALERS: readonly QuickUpscaler[] = [
+  REMACRI_UPSCALER,
+  RELAYVSR_UPSCALER,
+  BRIA_UPSCALER,
+];
 
 export const ECO = {
   // Root ecosystems - Image models
@@ -1176,6 +1208,12 @@ export const SELF_HOSTED_ECOSYSTEM_KEYS = [
   // Trellis2ImageTo3dComfyPolyGenInput (3D; Pixal3D + Trellis.2 are modelVersions of trellis2)
   'Pixal3D',
   'Trellis2',
+  // ComfyBoogu*, ComfyMageFlow4b*, ComfyKrea2* (Krea 2's medium and large tiers are fal)
+  'Boogu',
+  'MageFlow',
+  'Krea2',
+  // HunyuanVdeoGenInput (engine hunyuan)
+  'HyV1',
 ] as const;
 
 const selfHostedEcosystemKeySet = new Set<string>(SELF_HOSTED_ECOSYSTEM_KEYS);
@@ -1443,9 +1481,6 @@ export const ecosystemSupport: EcosystemSupport[] = [
 
   // Boogu - checkpoint and LORA (training upcoming per orchestrator)
   { ecosystemId: ECO.Boogu, supportType: 'generation', modelTypes: checkpointAndLora },
-
-  // LTXV - checkpoint only (parent ecosystem)
-  { ecosystemId: ECO.LTXV, supportType: 'generation', modelTypes: checkpointOnly },
 
   // LTXV2 - checkpoint and LORA
   { ecosystemId: ECO.LTXV2, supportType: 'generation', modelTypes: checkpointAndLora },
@@ -3005,6 +3040,14 @@ export const licenses: LicenseRecord[] = [
     usageTerms: fiboUsageTerms,
     requiresSameLicense: true,
   },
+  {
+    id: 57,
+    // Civitai's own terms for Qwen 2.1 on the platform, not the research licence (id 45) of the public weights.
+    name: 'Qwen-Image-2.1 Civitai Generation License',
+    url: 'https://civitai.com/content/licenses/qwen-image-2-1-generation-license',
+    notice:
+      "Qwen-Image-2.1 is developed by Alibaba Cloud. Generating with it on Civitai, including training LoRAs on it, is licensed for commercial use: you may use the images you generate here commercially, subject to Civitai's Terms of Service. This does not license the model weights for use outside Civitai.",
+  },
 ];
 
 export const licenseById = new Map(licenses.map((l) => [l.id, l]));
@@ -3746,7 +3789,7 @@ export const baseModelRecords: BaseModelRecord[] = [
     description: "Qwen's 7B model for text-to-image generation and multi-reference image editing",
     type: 'image',
     ecosystemId: ECO.Qwen21,
-    licenseId: 45,
+    licenseId: 57,
   },
   {
     id: BM.Qwen3,

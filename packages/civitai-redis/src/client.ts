@@ -2330,6 +2330,10 @@ export const REDIS_SYS_KEYS = {
   DEVICE: {
     // Per-browser account-switch set — hash `device:accounts:${deviceId}` of userId → lastSwitchedAt.
     ACCOUNTS: 'device:accounts',
+    // The account the hub last signed this browser in as — `auth:device-active:${deviceId}` =
+    // `${userId}:${writtenAtMs}`, written only while the browser has an account list. Signed-in apps read it on a
+    // page load to follow an account switch. TTL = the account list's.
+    ACTIVE: 'auth:device-active',
   },
   SWAP: {
     // Single-use marker for redeemed cross-domain swap tokens — `swap:used:${jti}` (TTL = swap max age).
@@ -3072,6 +3076,14 @@ export const REDIS_SYS_KEYS = {
 // `RedisKeyStringsCache` / `RedisKeyTemplateCache` are derived from these literals and are
 // unchanged by the prefixing.
 const REDIS_KEYS_UNPREFIXED = {
+  // The daily challenge cover job's brakes (challenge-cover-gen.ts): a per-day submission count,
+  // an hourly failure count, the breaker's pause and its alert throttle. All expire.
+  DAILY_CHALLENGE_COVER: {
+    SUBMISSIONS: 'daily-challenge-cover:submissions',
+    FAILURES: 'daily-challenge-cover:failures',
+    BREAKER: 'daily-challenge-cover:breaker',
+    ALERT: 'daily-challenge-cover:alert',
+  },
   POST_INTENT: {
     RATE_LIMIT: 'post-intent:rate-limit',
   },
@@ -3459,6 +3471,9 @@ const REDIS_KEYS_UNPREFIXED = {
     // Once-an-hour marker per version and per file for the orchestrator cache bust after a failed
     // scan; a lost marker costs one more bust.
     MODEL_FILE_SCAN_FAILURE_BUST: 'webhooks:model-file-scan:failure-bust',
+    // Per file, what a maintenance rescan's result did, read back by the rescan script for its stop
+    // rule and summary. A lost entry reads as still in flight.
+    MODEL_FILE_MAINTENANCE_RESCAN_RESULT: 'webhooks:model-file-scan:maintenance-result',
   },
   REMIX_APP: {
     // A choice ask's per-option prices, per run, segment and step, while that ask is open.

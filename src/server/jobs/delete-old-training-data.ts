@@ -1,25 +1,28 @@
+import { Prisma } from '@prisma/client';
+import { notifyModAlert } from '~/server/common/mod-alert';
 import { dbWrite } from '~/server/db/client';
-import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import { FLIPT_FEATURE_FLAGS, getFliptVariant, isFlipt } from '~/server/flipt/client';
+import { alertText } from '~/server/jobs/purge-replaced-files';
 import { logToAxiom } from '~/server/logging/client';
 import {
-  deleteModelFileObject,
-  getQuarantineBucket,
-  resolveModelFileDeleteTarget,
-} from '~/utils/s3-utils';
+  markGroupPurged,
+  mergeMetadata,
+  purgeStoredObject,
+  type Quarantine,
+  TRAINING_DUE,
+  TRAINING_PURGE_DAYS,
+  trainingClockSql,
+  trainingDueSql,
+  writeMark,
+} from '~/server/services/stored-object-purge.service';
+import { getTrainingQuarantine } from '~/utils/s3-utils';
 import { createJob } from './job';
-import { Prisma } from '@prisma/client';
-import { trainingDataOnOpenReportSql } from '~/server/services/training-data-restricted.service';
-import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
 
 const logJob = (data: MixedObject) => {
   logToAxiom({ name: 'delete-old-training-data', type: 'error', ...data }, 'webhooks');
 };
 
-type OldTrainingRow = {
-  mf_id: number;
-  job_id: string | null;
-  url: string;
-};
+type OldTrainingRow = { id: number; url: string; purgeAttempts: number | null };
 
 /**
  * When the caller ABANDONS the trigger request — the client-side timeout itself.
@@ -131,31 +134,9 @@ export const DELETE_OLD_TRAINING_DATA_CALLER_CUT_SECONDS = 60 * 60;
  * to cover it would also block legitimate daily runs. The fix for that case is bounding the work
  * done per pass, not growing this number.
  *
- * 🔴 WHAT THIS CHANGE TAKES AWAY, WHICH IS EASY TO MISS BECAUSE THE DUPLICATE PASSES LOOK LIKE PURE
- * WASTE. They are not purely wasteful in general: each pass re-runs the query, which filters on
- * `dataPurged is not true`, so a later pass skips what an earlier one finished and can make
- * net-new progress. Going from four passes a day to one therefore removes throughput in principle.
- * Measured before shipping this, it removes NONE in practice — every row currently eligible fails
- * its delete and none is ever marked purged, so all four passes achieve nothing and one pass
- * achieves the same nothing.
- *
- * 🔴 HOW TO RE-TEST THAT, BECAUSE A CLAIM WITH NO INSTRUMENT IS THE ONE THAT ROTS SILENTLY: take
- * this job's own eligibility predicate — the `WHERE` clause below, minus its `dataPurged` term —
- * and group it by `dataPurged`. Compare the newest `completedAt` in each arm. If the purged arm's
- * newest is far older than the unpurged arm's newest, nothing has been purged since that date and
- * the paragraph above still holds; if the two track each other, purging is working again and this
- * whole caveat is spent. (At the time of writing the purged arm's newest trailed the unpurged
- * arm's by months.) 🔴 THAT IS A STATEMENT ABOUT TODAY AND IT EXPIRES. Whoever repairs
- * the delete path must re-ask it, because from that moment a single serial pass per day is the
- * whole throughput: the walk is one awaited delete plus one awaited update per row, and a row
- * whose delete throws is never marked purged and so returns every day forever. If one pass cannot
- * clear a day's inflow the backlog grows monotonically and files outlive the retention this job
- * exists to enforce. `deleteManyObjects` already exists in `~/utils/s3-utils` and is the obvious
- * lever.
- *
- * ⚠ An earlier draft of this paragraph said "the query takes no `LIMIT`". It does now — see
- * DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS, added in the same change that repaired the delete
- * path, 60-odd lines below the sentence that denied it.
+ * The lock stops a retry from starting a second pass only while a pass is still running; a capped
+ * pass (DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS) usually ends well before the caller's cut. A
+ * failed purge that writes a mark brings the dataset back only per RETRYABLE_MARKS.
  */
 export const DELETE_OLD_TRAINING_DATA_LOCK_SECONDS = 6 * 60 * 60;
 
@@ -178,7 +159,10 @@ export const DELETE_OLD_TRAINING_DATA_LOCK_SECONDS = 6 * 60 * 60;
  * 🔴 THE ARMING ORDER, WRITTEN DOWN BECAUSE TWO DEFAULT-OFF FLAGS THAT NOBODY RECORDS ARE A TRAP
  * RATHER THAN A SAFEGUARD. Both `training-data-purge` and `training-data-purge-dry-run` default
  * off, so turning ON only the purge goes straight to real deletes — the dry run cannot protect a
- * first pass unless it is turned on FIRST.
+ * first pass unless it is turned on FIRST. Deletes also need `deleted-file-purge-delete`; with it
+ * off, a pass is a dry run whatever the dry-run flag says, so that flag is the rollback for both
+ * purges. `training-data-purge-cap` (a variant whose key is a row count, at most this constant)
+ * lowers the cap for one batch without a deploy.
  *
  * 🔴 STEP ZERO, WHICH AN EARLIER DRAFT OF THIS PARAGRAPH OMITTED AND WHICH IS THE ONE THAT BITES:
  * BOTH flags must exist and be flippable before any of the steps below can be taken. `isFlipt`
@@ -188,12 +172,12 @@ export const DELETE_OLD_TRAINING_DATA_LOCK_SECONDS = 6 * 60 * 60;
  * the outcome this paragraph exists to prevent, so the paragraph has to name the step.
  *
  * Then: dry-run on, purge on, read one night's output, then dry-run off. What to read, named
- * because a runbook that says "read the output" is not one: the `Finished` line carries
- * `eligibleTotal` (the whole backlog, uncapped), `dryRunWouldDelete` and `dryRunWouldSkip` (the
- * capped sample, split — divide by the FIRST of those, not their sum, or you project a rate the
- * real pass cannot hit). Both per-row line kinds carry the identifiers behind those totals; only
- * the `Dry run, would skip` lines carry a `reason`, because a row that would be deleted has
- * none — it reports the backend instead. Skipping a step is a choice someone may make; not
+ * because a runbook that says "read the output" is not one: the `Finished` line (and the mod
+ * alert) carries `eligibleTotal` (the whole backlog, uncapped), `drawn` (the capped sample),
+ * `report-only` (drawn rows that would be deleted) and one `report:<reason>` count per reason a
+ * row would be marked instead. Project from `report-only`, not from `drawn`, or you project a
+ * rate the real pass cannot hit. Each `training purge report-only` line carries the row id and
+ * the places it would delete. Skipping a step is a choice someone may make; not
  * knowing there was a step is the failure this paragraph prevents.
  *
  * A consequence worth knowing rather than discovering: a capped pass finishes far inside the
@@ -201,6 +185,132 @@ export const DELETE_OLD_TRAINING_DATA_LOCK_SECONDS = 6 * 60 * 60;
  * mitigation — see DELETE_OLD_TRAINING_DATA_LOCK_SECONDS, which says so in those words.
  */
 export const DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS = 2000;
+
+/** The cap for tonight: `training-data-purge-cap`'s variant key when it is a smaller positive count. */
+export async function trainingPurgeCap() {
+  const n = Number(await getFliptVariant(FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_CAP));
+  return Number.isInteger(n) && n > 0 && n < DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS
+    ? n
+    : DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS;
+}
+
+/**
+ * One pass: draws up to the cap of due datasets at random and purges each through the stored-object
+ * purge, copying to `quarantine` first. A dry run deletes and marks nothing.
+ */
+export async function runTrainingPurge({
+  dryRun,
+  quarantine,
+  cap = DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS,
+}: {
+  dryRun: boolean;
+  quarantine?: Quarantine;
+  cap?: number;
+}) {
+  if (!dryRun && !quarantine) throw new Error('a training purge that deletes needs a quarantine');
+  // The uncapped total beside the capped draw, so the backlog stays readable.
+  const [{ total }] = await dbWrite.$queryRaw<{ total: bigint }[]>`
+    SELECT count(*) AS total FROM "ModelFile" f
+    WHERE f.type = 'Training Data' AND ${trainingDueSql}
+  `;
+  // Held runs the purge waits on; a forgotten hold shows here.
+  const [{ pausedPastDue }] = await dbWrite.$queryRaw<{ pausedPastDue: bigint }[]>`
+    SELECT count(DISTINCT mv.id) AS "pausedPastDue"
+    FROM "ModelFile" f JOIN "ModelVersion" mv ON mv.id = f."modelVersionId"
+    WHERE f.type = 'Training Data' AND f."dataPurged" IS NOT TRUE AND f.visibility != 'Public'
+      AND mv."uploadType" = 'Trained' AND mv."trainingStatus" = 'Paused'
+      AND ${trainingClockSql} < now() - make_interval(days => ${Prisma.raw(
+    String(TRAINING_PURGE_DAYS)
+  )})
+  `;
+  // Random, so rows that stay due by design (shared, held) cannot take every slot each night.
+  const oldTraining = await dbWrite.$queryRaw<OldTrainingRow[]>`
+    SELECT f.id, f.url, (f.metadata ->> 'purgeAttempts')::int AS "purgeAttempts"
+    FROM "ModelFile" f
+    WHERE f.type = 'Training Data' AND ${trainingDueSql}
+    ORDER BY random()
+    LIMIT ${cap}
+  `;
+
+  const counts: Record<string, number> = {};
+  const count = (key: string) => (counts[key] = (counts[key] ?? 0) + 1);
+  if (pausedPastDue) counts['paused-past-due'] = Number(pausedPastDue);
+
+  for (const row of oldTraining) {
+    try {
+      const result = await purgeStoredObject({
+        fileId: row.id,
+        url: row.url,
+        dataPurged: false,
+        due: TRAINING_DUE,
+        deleteEnabled: !dryRun,
+        quarantine,
+        log: (entry) => logJob({ type: 'info', message: 'deleting stored object', data: entry }),
+      });
+      switch (result.outcome) {
+        case 'purged':
+        case 'already-gone':
+          count(result.outcome);
+          for (const place of result.oversize) {
+            count('deleted-no-copy-oversize');
+            logJob({
+              type: 'info',
+              message: 'deleted-no-copy-oversize',
+              data: { modelFileId: row.id, ...place },
+            });
+          }
+          await markGroupPurged(row.id, result.involved, TRAINING_DUE);
+          break;
+        case 'held':
+        case 'row-changed':
+          count(result.outcome);
+          break;
+        case 'report-only':
+          count('report-only');
+          // R2 has no quarantine, so the real pass would mark these instead of deleting.
+          if (result.wouldDelete.some((p) => p.backend === 'default'))
+            count('report:r2-no-quarantine');
+          logJob({
+            type: 'info',
+            message: 'training purge report-only',
+            data: { modelFileId: row.id, wouldDelete: result.wouldDelete },
+          });
+          break;
+        case 'marked':
+          if (dryRun) {
+            count(`report:${result.reason}`);
+            break;
+          }
+          if (result.liveSharer) {
+            // A live file of another type uses the object. The mark is permanent: if that file is deleted
+            // later, the dataset comes back only through a moderator retry.
+            count('marked:shares-live-file');
+            await mergeMetadata(row.id, {
+              purgeSkip: 'shares-live-file',
+              purgeSkipSharer: result.liveSharer,
+            });
+          } else if (result.reason === 'needs-locate') {
+            // No mark: a needs-locate mark on a live dataset would never be cleared.
+            count('needs-locate');
+          } else if (result.reason === 'shared') {
+            // Something not done still uses the object (some never will be, such as a public dataset);
+            // unmarked, it may be drawn again on a later night.
+            count('shared');
+          } else {
+            count(`marked:${await writeMark(row, result.reason)}`);
+          }
+          break;
+      }
+    } catch (e) {
+      count('error');
+      logJob({
+        message: `training purge error`,
+        data: { modelFileId: row.id, error: (e as Error)?.message },
+      });
+    }
+  }
+  return { total: Number(total), drawn: oldTraining.length, counts };
+}
 
 export const deleteOldTrainingData = createJob(
   'delete-old-training-data',
@@ -225,253 +335,32 @@ export const deleteOldTrainingData = createJob(
       return { status: 'ok', skipped: 'disabled' };
     }
 
-    // 🔴 THE UNCAPPED TOTAL, AND IT IS NOT DECORATION — WITHOUT IT THE CAP MAKES THE BACKLOG
-    // INVISIBLE, which is the exact opposite of the reason the cap exists. With a backlog well
-    // above the cap, every night reports the cap and nothing else: the same number whether the
-    // set is a little over it or a thousand times over it, and the same number whether it is
-    // shrinking or growing. The drain is only "readable" if something reports the quantity that
-    // is actually draining. `minor-hash.service.ts` pairs its capped slice with a separate
-    // uncapped count for this reason; so does this.
     // Resolved once, beside the switch, so a pass cannot change mode halfway through.
-    const dryRun = await isFlipt(FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_DRY_RUN);
-    const onOpenReport = trainingDataOnOpenReportSql(Prisma.raw('mv.id'));
-    // A weights-locked version's training data is kept, like one on an open report.
-    const notWeightsLocked = Prisma.sql`(mv.flags & ${ModelVersionFlag.WeightsLocked}) = 0`;
-
-    const [{ total }] = await dbWrite.$queryRaw<{ total: bigint }[]>`
-      SELECT count(*) as total
-      FROM "ModelVersion" mv
-             JOIN "ModelFile" mf ON mf."modelVersionId" = mv.id AND mf.type = 'Training Data'
-      WHERE mv."uploadType" = 'Trained'
-        AND mv."trainingStatus" in ('InReview', 'Approved')
-        AND (timezone('utc', current_timestamp) -
-             (mf.metadata -> 'trainingResults' ->> 'completedAt')::timestamp) > '30 days'
-        AND mf."dataPurged" is not true
-        AND mf.visibility != 'Public'
-        AND NOT ${onOpenReport}
-        AND ${notWeightsLocked}
-    `;
-
-    const oldTraining = await dbWrite.$queryRaw<OldTrainingRow[]>`
-      WITH picked AS MATERIALIZED (
-      SELECT mf.id                                        as mf_id,
-             mf.metadata -> 'trainingResults' ->> 'jobId' as job_id,
-             mf.url
-      FROM "ModelVersion" mv
-             JOIN "ModelFile" mf ON mf."modelVersionId" = mv.id AND mf.type = 'Training Data'
-      WHERE mv."uploadType" = 'Trained'
-        AND mv."trainingStatus" in ('InReview', 'Approved')
-        AND (timezone('utc', current_timestamp) -
-             (mf.metadata -> 'trainingResults' ->> 'completedAt')::timestamp) > '30 days'
-        AND mf."dataPurged" is not true
-        AND mf.visibility != 'Public'
-        AND NOT ${onOpenReport}
-        AND ${notWeightsLocked}
-      -- 🔴 RANDOM, AND A DETERMINISTIC ORDER WOULD BE A BUG HERE. Several outcomes leave a row
-      -- eligible forever by design: a non-allowlisted bucket and an unparseable url can never
-      -- succeed, and a still-referenced object must not. Under any stable order those rows hold
-      -- the first LIMIT slots every single night, so the pass does the same futile work forever
-      -- and never reaches the rest of the set — a starvation the uncapped loop could not have,
-      -- because it walked everything. Sampling bounds the expected wait for every row instead.
-      -- 🔴 TWO COSTS, AND AN EARLIER DRAFT NAMED ONLY THE FIRST. (1) This must find the whole
-      -- eligible set to sort it, where an unordered LIMIT could stop early. (2) The count query
-      -- above evaluates the SAME predicate, so a pass now walks the eligible set TWICE per night
-      -- rather than once. Both are accepted for a job that then performs thousands of network
-      -- deletes, and against the pre-fix branch it is still a reduction, because the retry storm
-      -- ran the uncapped query up to four times a night. If it ever matters, a count(*) OVER ()
-      -- in this query returns the full total beside the capped rows and collapses the two to one.
-      -- (No backticks in here: this comment lives inside a tagged template literal, and a
-      -- backtick closes it. A working-tree draft of this comment had one and the file stopped
-      -- parsing; no such revision was committed, so do not go looking for it in the history.)
-      ORDER BY random()
-      LIMIT ${DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS}
-      )
-      SELECT p.mf_id, p.job_id, p.url
-      FROM picked p
-    `;
-
-    if (oldTraining.length === 0) {
-      logJob({
-        type: 'info',
-        message: `No job assets to delete`,
-      });
-      return { status: 'ok' };
+    const dryRun =
+      (await isFlipt(FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_DRY_RUN)) ||
+      !(await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE));
+    const cap = await trainingPurgeCap();
+    const quarantine = getTrainingQuarantine();
+    if (!dryRun && !quarantine) {
+      logJob({ type: 'info', message: `Skipped, quarantine-not-configured` });
+      return { status: 'ok', skipped: 'quarantine-not-configured' };
     }
 
-    logJob({
-      type: 'info',
-      message: `Found jobs`,
-      data: {
-        count: oldTraining.length,
-        eligibleTotal: Number(total),
-        cap: DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS,
-      },
-    });
-
-    let goodJobs = 0;
-    let errorJobs = 0;
-    let skippedJobs = 0;
-    let dryRunWouldDelete = 0;
-    let dryRunWouldSkip = 0;
-
-    for (const { mf_id, job_id, url } of oldTraining) {
-      try {
-        // 🔴 `deleteModelFileObject`, NOT a bare `deleteObject(bucket, key)` off `parseKey`.
-        // That is what this loop used to do, and it is why nothing was ever purged from the
-        // newer backend: `parseKey` resolves a path-style url's bucket correctly, but the bare
-        // call then sends it to the DEFAULT client, where that bucket does not exist. Measured
-        // in production before this change: every failure was one error, `The specified bucket
-        // does not exist.`, for a bucket that is real — on the other backend. The helper picks
-        // the client from the url, and also applies the bucket allowlist and the refcount guard
-        // that this loop never had.
-        //
-        // 🔴 `mf_id` as `excludeId` is REQUIRED and is not a refinement. This job KEEPS its row
-        // and only sets `dataPurged`, so the refcount guard would otherwise find the row as a
-        // live reference to its own url and veto every delete, forever and silently — trading a
-        // loud failure for a quiet one. `urlsSafeToDelete` documents this case by name.
-        // 🔴 THE DRY RUN STOPS SHORT OF THE DELETE, AND IT IS THE ONLY WAY TO SEE WHAT THIS PASS
-        // WOULD TOUCH BEFORE IT TOUCHES IT. An S3 delete is not reversible from here, and until
-        // the switch is first thrown this path has never been observed working in production —
-        // so "what would it have deleted" is not a question any amount of reading answers.
-        //
-        // 🔴 IT REPORTS would-skip SEPARATELY, AND AN EARLIER DRAFT DID NOT — IT LABELLED EVERY
-        // ROW "would delete". That was wrong in the direction that matters: several outcomes
-        // leave a row undeleted by design, this file says so further up, and an operator
-        // reading a night of "would delete" would have projected a drain rate the real pass
-        // cannot hit. The classification comes from the same function the real path uses, so the
-        // preview cannot drift from the behaviour it previews.
-        //
-        // ⚠ WHAT IT STILL CANNOT TELL YOU, stated because a silent gap here is the whole hazard:
-        // it does NOT run the refcount query, so a row shown as would-delete may still come back
-        // `still-referenced` on the real pass. That query is the expensive part per row and a dry
-        // run exists to be cheap enough to leave on for a night. And because the slice is sampled
-        // randomly, a dry-run night and a deleting night see DIFFERENT rows — the output is a
-        // sample of the eligible set, not a preview of the next pass. Finally, a clean dry-run
-        // night says nothing about the S3 path itself: not the client, not the credential, not
-        // whether that credential may delete. Only an armed night answers those.
-        if (dryRun) {
-          const resolved = resolveModelFileDeleteTarget(url);
-          // 🔴 THE PREVIEW HAS TO MODEL THE QUARANTINE REFUSAL TOO, OR IT REPEATS THE EXACT BUG
-          // THIS BLOCK WAS ALREADY FIXED FOR ONCE. `resolveModelFileDeleteTarget` answers
-          // "is this url deletable in principle" — it knows nothing about whether a quarantine
-          // destination exists. Reporting on it alone would label every row would-delete on a
-          // deployment where the quarantine bucket is unset and the real pass can delete
-          // NOTHING: a preview that is not merely optimistic but exactly inverted.
-          //
-          // ⚠ It still cannot model the refcount guard or a copy that fails at the wire, so
-          // would-delete remains an upper bound. This closes the one gap that is knowable
-          // without touching the database or the network.
-          //
-          // The verdict is its own local type rather than a `ModelFileDeleteTarget`: that type
-          // answers a narrower question and has no `quarantine-not-configured` member. Widening
-          // it to carry a reason the resolver cannot itself produce would make the shared type
-          // lie about what the resolver checks.
-          const target: { ok: true; backend: 'b2' | 'default' } | { ok: false; reason: string } =
-            resolved.ok
-              ? getQuarantineBucket(resolved.backend)
-                ? { ok: true, backend: resolved.backend }
-                : { ok: false, reason: 'quarantine-not-configured' }
-              : { ok: false, reason: resolved.reason };
-          // 🔴 COUNTED SEPARATELY, AND THE SEPARATION HAS TO REACH THE SUMMARY. An earlier version
-          // split would-delete from would-skip on the per-row lines and then reported ONE total,
-          // which is the same misreading one level up: an operator dividing the eligible total by
-          // that number projects a drain rate the real pass cannot hit. This file's own argument
-          // for reporting an uncapped total is that an aggregate must carry the quantity actually
-          // draining; a conflated dry-run total does not.
-          if (target.ok) dryRunWouldDelete += 1;
-          else dryRunWouldSkip += 1;
-          logJob({
-            type: 'info',
-            message: target.ok ? `Dry run, would delete` : `Dry run, would skip`,
-            data: {
-              jobId: job_id,
-              modelFileId: mf_id,
-              url,
-              ...(target.ok ? { backend: target.backend } : { reason: target.reason }),
-            },
-          });
-          continue;
-        }
-
-        // 🔴 `quarantine: true` IS THE DESTRUCTIVENESS OF THIS JOB, EXPRESSED IN ONE ARGUMENT.
-        // Without it the object is removed and the only recovery is a backup nobody has
-        // rehearsed. With it the object is copied to the quarantine bucket, verified, and only
-        // then removed from source — so the recovery window is that bucket's retention rule, and
-        // restoring is a copy back under the key the prefix names.
-        //
-        // 🔴 IT CAN REFUSE, AND A REFUSAL IS THE SAFE OUTCOME, NOT AN OUTAGE. If the quarantine
-        // bucket is unconfigured or the copy cannot be verified, nothing is deleted and the row
-        // stays eligible for the next pass. That is why this job may report a long run of skips
-        // rather than deletes after a configuration change — read the `reason`, which
-        // distinguishes an operator task (`quarantine-not-configured`) from a backend problem
-        // (`quarantine-copy-failed`) from the one that deserves attention
-        // (`quarantine-verify-failed`: the copy landed and did not match).
-        const outcome = await deleteModelFileObject(url, mf_id, { quarantine: true });
-
-        // 🔴 Only a real delete may set `dataPurged`. A skip means THE OBJECT IS STILL THERE, and
-        // marking it purged would drop the row out of this job's query permanently while the
-        // bytes remain — a durable lie, and worse than the error it replaces, because an error
-        // leaves the row to be retried. A skip is not a failure either: `still-referenced` is
-        // the guard doing its job, so it is counted and logged separately from both.
-        if (!outcome.deleted) {
-          skippedJobs += 1;
-          logJob({
-            type: 'info',
-            message: `Skipped, object left in place`,
-            data: { reason: outcome.reason, jobId: job_id, modelFileId: mf_id },
-          });
-          continue;
-        }
-
-        try {
-          await dbWrite.modelFile.update({
-            where: { id: mf_id },
-            data: {
-              dataPurged: true,
-            },
-          });
-          goodJobs += 1;
-        } catch (e) {
-          errorJobs += 1;
-          logJob({
-            message: `Update model file error`,
-            data: {
-              error: (e as Error)?.message,
-              cause: (e as Error)?.cause,
-              jobId: job_id,
-              modelFileId: mf_id,
-            },
-          });
-        }
-      } catch (e) {
-        logJob({
-          message: `Delete object error`,
-          data: {
-            error: (e as Error)?.message,
-            cause: (e as Error)?.cause,
-            jobId: job_id,
-            modelFileId: mf_id,
-            url,
-          },
-        });
-        errorJobs += 1;
-      }
-    }
-
+    const { total, drawn, counts } = await runTrainingPurge({ dryRun, quarantine, cap });
     logJob({
       type: 'info',
       message: `Finished`,
-      data: {
-        successes: goodJobs,
-        failures: errorJobs,
-        skipped: skippedJobs,
-        eligibleTotal: Number(total),
-        dryRunWouldDelete,
-        dryRunWouldSkip,
-      },
+      data: { dryRun, drawn, eligibleTotal: total, cap, ...counts },
     });
+    if (drawn || counts['paused-past-due']) {
+      const text = alertText({ counts, needsPerson: [], needsLocateOverdue: 0 });
+      const header = `${dryRun ? 'Dry run, ' : ''}${drawn} of ${total} due drawn`;
+      const outcome = await notifyModAlert('Training data: nightly purge', `${header}\n${text}`);
+      if (outcome !== 'delivered')
+        logJob({ message: 'training purge alert not delivered', data: { outcome } });
+    }
 
-    return { status: 'ok' };
+    return { status: 'ok', dryRun, drawn };
   },
   // Both of these, or neither: the lock has to be long enough to outlast the caller's retries AND
   // has to survive the disconnect that precedes them. See the two constants above for the sizing

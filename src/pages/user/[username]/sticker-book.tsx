@@ -7,7 +7,10 @@ import { StickerBookView } from '~/components/StickerBook/StickerBookView';
 import { isStickerBookSide } from '~/components/StickerBook/sticker-book.util';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { prefetchProfileLayoutForSsr } from '~/server/utils/profile-layout-ssr';
+import {
+  prefetchProfileLayoutForSsr,
+  profileLayoutSeedProps,
+} from '~/server/utils/profile-layout-ssr';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
@@ -30,6 +33,7 @@ export const getServerSideProps = createServerSideProps({
     // depends on the viewer's session and browsing level, and an SSG prefetch is
     // rendered without either.
     await prefetchProfileLayoutForSsr({ ssg, username, req: ctx.req, session, features });
+    return { props: profileLayoutSeedProps({ req: ctx.req, features }) };
   },
 });
 

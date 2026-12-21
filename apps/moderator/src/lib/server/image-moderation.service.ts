@@ -283,7 +283,7 @@ export class RemovedImageNotRestorableError extends Error {
 export class OwnerSelfFlaggedMinorError extends Error {
   constructor(readonly imageId: number) {
     super(
-      `Image ${imageId} was flagged minor by its owner: clear the flag explicitly ("Accept + clear minor" on the minor queue) or remove it`
+      `Image ${imageId} was flagged minor by its owner: clear the flag explicitly ("Accept, not a minor (clears flag)" on the minor queue) or remove it`
     );
   }
 }

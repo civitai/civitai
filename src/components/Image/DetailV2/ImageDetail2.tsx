@@ -149,6 +149,7 @@ import { ClientOnlySection } from '~/components/ClientOnlySection/ClientOnlySect
 import { isSongDetail } from '~/components/Music/SongDetail/SongDetailStage';
 import { SongContextMenu } from '~/components/Music/SongContextMenu';
 import { songTitle } from '~/server/services/audio-scan/song-title';
+import { songPageMeta } from '~/components/Music/SongDetail/song-page-meta';
 import { SongMoreFromCard } from '~/components/Music/SongDetail/SongMoreFromCard';
 import { SongStageBackdrop } from '~/components/Music/SongDetail/SongStageBackdrop';
 import { SongUpNextButton } from '~/components/Music/SongDetail/SongUpNextButton';
@@ -602,6 +603,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     image.user.username ? `by ${image.user.username}` : 'to civitai'
   }`;
 
+  const songMeta = isSong ? songPageMeta(image) : undefined;
   const mediaSchema = buildImageMediaSchema({ image, title, baseUrl: env.NEXT_PUBLIC_BASE_URL });
 
   // One `<Gated>` (rating gate and `<head>`) for the full page and for the shell.
@@ -609,13 +611,18 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     contentNsfwLevel: imageDetailGateLevel(image, forcedBrowsingLevel),
     bypassRating: isOwner || !!currentUser?.isModerator,
     meta: {
-      title,
-      images: image,
-      ogEndpoint: `/api/og?type=image&id=${image.id}`,
+      // A song brings its own title; `title` in front of the spread would be dead code (TS2783).
+      ...(songMeta ?? {
+        title,
+        images: image,
+        ogEndpoint: `/api/og?type=image&id=${image.id}`,
+        schema: mediaSchema,
+      }),
       canonical: `/images/${image.id}`,
-      schema: mediaSchema,
       breadcrumb: buildBreadcrumbSchema(env.NEXT_PUBLIC_BASE_URL ?? '', [
-        { name: isVideo ? 'Videos' : 'Images', path: isVideo ? '/videos' : '/images' },
+        isSong
+          ? { name: 'Music', path: '/music' }
+          : { name: isVideo ? 'Videos' : 'Images', path: isVideo ? '/videos' : '/images' },
         { name: title },
       ]),
       // Deindexed on every domain, videos included. The only per-page text is the prompt, which

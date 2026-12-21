@@ -153,7 +153,7 @@ describe("a plain Accept on the owner's own minor flag", () => {
     expect(await imageOf(SELF_FLAGGED_R)).toEqual({ minor: true, needsReview: 'minor' });
   });
 
-  it('gives way to "Accept + clear minor", logged as the clear ruling', async () => {
+  it('gives way to "Accept, not a minor (clears flag)", logged as the clear ruling', async () => {
     await accept(SELF_FLAGGED_R, true);
     expect(await imageOf(SELF_FLAGGED_R)).toEqual({ minor: false, needsReview: null });
     const { rows } = await db.query<{ activity: string }>(
