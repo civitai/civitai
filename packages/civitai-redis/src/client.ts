@@ -1671,7 +1671,8 @@ function getBaseClient(type: 'cache' | 'system') {
   // errors on the cluster's topology-discovery connection, which node-redis emits as the cluster's
   // own `error` (logged by the generic listener below).
   const recordClientError = createRedisClientErrorRecorder({
-    client: type === 'cache' ? 'cluster' : 'sys',
+    // A single-node cache client (local dev, or REDIS_CLUSTER off) is not a cluster.
+    client: isCluster ? 'cluster' : isSystem ? 'sys' : 'cache',
     log,
     counter: () => getRedisMetrics()?.redisClientErrorCounter,
   });

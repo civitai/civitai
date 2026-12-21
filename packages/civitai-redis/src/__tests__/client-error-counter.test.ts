@@ -151,6 +151,32 @@ describe('cluster client', () => {
   });
 });
 
+describe('single-node client', () => {
+  it('counts a malformed reply as decode, labelled as a cache client', async () => {
+    installMetrics();
+    const server = await startFakeRespServer((cmd) =>
+      cmd[0].toUpperCase() === 'PING' ? '+PONG\r\n' : '+OK\r\n'
+    );
+    cleanups.push(() => server.close());
+    const client = createCacheRedis({ url: `redis://127.0.0.1:${server.port}`, cluster: false });
+    cleanups.push(() => (client as any).destroy?.());
+
+    const conn = await waitFor(
+      () => server.connections.find((c) => c.commands.length > 0),
+      'a connection'
+    );
+    await new Promise((r) => setTimeout(r, 50));
+
+    conn.socket.write(MALFORMED_REPLY);
+    await waitFor(() => count('decode') > 0, 'a decode count');
+    expect(recorded).toContainEqual({
+      client: 'cache',
+      node: `127.0.0.1:${server.port}`,
+      kind: 'decode',
+    });
+  });
+});
+
 describe('sentinel client', () => {
   it('counts the master connection errors by their unwrapped cause', async () => {
     installMetrics();
