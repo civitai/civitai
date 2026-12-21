@@ -662,7 +662,7 @@ describe('overturning a generation dispute', () => {
     };
     expect(await overturnWith(fields)).toMatchObject({ status: 502 });
     yellowDown = false;
-    // A page left open from before chose 50: the 70 that started is finished, and the moderator told.
+    // Resumed with 50 instead of 70: the 70 that already started is finished, and the moderator is warned.
     expect(await overturnWith({ ...fields, refundAmount: '50' })).toMatchObject({
       done: 'Overturned',
       warning: expect.stringMatching(/a set amount of 70 Buzz/),

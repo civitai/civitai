@@ -656,7 +656,6 @@ describe('the refund choice', () => {
     expect(root.querySelector('[data-refund-started]')?.textContent).toMatch(
       /already started as a set amount of 70 Buzz:\s+60 blue Buzz sent\.\s+Resuming sends the rest: 10 yellow Buzz\./
     );
-    // Blocked since (say, the orchestrator part-credited an account): nothing more is promised.
     const blocked = show(
       decision.render({
         dispute: dispute(),
