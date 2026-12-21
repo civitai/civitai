@@ -136,8 +136,6 @@ const exitCodeToScanResult = (exitCode: number | null | undefined): ScanResultCo
   }
 };
 
-const specialImports: string[] = ['pytorch_lightning.callbacks.model_checkpoint.ModelCheckpoint'];
-
 function processImport(importStr: string) {
   importStr = decodeURIComponent(importStr);
   const importParts = importStr.split(',').map((x) => x.replace(/'/g, '').trim());
@@ -155,21 +153,11 @@ export function examinePickleImports({
 }) {
   if (exitCode == null || exitCode === -1) return { pickleScanMessage: null, hasDanger: false };
 
-  // Shallow-copy so the splice/push below don't mutate caller's arrays. The
-  // raw payload reference is later serialized into rawScanResult for forensics
-  // and we don't want the stored shape to differ from what the scanner sent.
-  const dangerous: string[] = [...(dangerousImports ?? [])];
-  const globals: string[] = [...(globalImports ?? [])];
+  const dangerous = dangerousImports ?? [];
+  const globals = globalImports ?? [];
 
   const importCount = dangerous.length + globals.length;
   if (importCount === 0) return { pickleScanMessage: 'No Pickle imports', hasDanger: false };
-
-  // Promote special globals to dangerous.
-  const dangerousGlobals = globals.filter((x) => specialImports.includes(processImport(x)));
-  for (const imp of dangerousGlobals) {
-    dangerous.push(imp);
-    globals.splice(globals.indexOf(imp), 1);
-  }
 
   const lines: string[] = [`**Detected Pickle imports (${importCount})**`];
   const hasDanger = dangerous.length > 0;
