@@ -3047,8 +3047,6 @@ export function formatStepOutputs(
         }
       }
 
-      // The request's params: the same rule sizes the tiles the queue reserves for outputs not
-      // listed yet (`outputDimensionsFromParams`).
       if (!width || !height) {
         const dims = outputDimensionsFromParams(params, { stepInput: step.input, index });
         width = dims?.width;

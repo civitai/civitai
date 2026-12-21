@@ -358,10 +358,8 @@ export class StepData {
     return resolveStepParams(this.metadata, this.#workflow.metadata?.params);
   }
   /**
-   * See `WorkflowData.expectedOutputAspectAt`. Sized from the step's params over the workflow's,
-   * field by field, as the server's `formatStepOutputs` callers build `paramsForDimensions`
-   * (`{ ...wfParams, ...stepParams }`, for every step, partial or not), so a step whose own params
-   * lack a size takes the workflow's.
+   * Step params over the workflow's, per field, as the server builds paramsForDimensions: a step
+   * without a size takes the workflow's.
    */
   expectedOutputAspectAt(index: number): number | undefined {
     return aspectOf({ ...this.#workflow.params, ...this.params } as Record<string, unknown>, index);
