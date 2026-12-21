@@ -132,7 +132,10 @@ Disallow: /user/*/comics
 Disallow: /user/*/3d-models
 Disallow: /user/*/articles
 Disallow: /user/*/followers
-Disallow: /user/*/following`;
+Disallow: /user/*/following
+Disallow: /user/*/music
+Disallow: /user/*/folders
+Disallow: /user/*/about`;
 const IMAGE_DETAIL = `Disallow: /images/0
 Disallow: /images/1
 Disallow: /images/2
@@ -243,12 +246,19 @@ describe('robots.txt', () => {
         '/user/alice/followers',
         '/user/alice/following',
         '/user/alice/comics?sort=Newest',
+        '/user/alice/music',
+        '/user/alice/folders',
+        '/user/alice/about',
+        '/user/alice/music?sort=Newest',
       ])
         expect(isDisallowed(rules, path), `${group.agents.join(',')} ${path}`).toBe(true);
 
       for (const path of [
         '/user/alice',
         '/user/articles',
+        '/user/music',
+        '/user/about',
+        '/user/folders',
         '/user/alice/models',
         '/user/alice/images',
         '/user/alice/videos',

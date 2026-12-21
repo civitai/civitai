@@ -68,6 +68,9 @@ const ruleSections: { comment?: string[]; rules: string[] }[] = [
       'Disallow: /user/*/articles',
       'Disallow: /user/*/followers',
       'Disallow: /user/*/following',
+      'Disallow: /user/*/music',
+      'Disallow: /user/*/folders',
+      'Disallow: /user/*/about',
     ],
   },
   {
