@@ -76,6 +76,13 @@ describe('planning a run', () => {
     }
   );
 
+  it('takes a .zip name only with includeZip', () => {
+    const selected = [row(1, 'weights.ZIP'), row(2, 'preview.png')];
+    const { pending, refusedByName } = plan({ selected, includeZip: true });
+    expect(pending.map((r) => r.id)).toEqual([1]);
+    expect(refusedByName).toEqual([2]);
+  });
+
   it.each(['a.pt', 'a.CKPT', 'a.bin', 'a.pth'])('takes %s', (name) => {
     expect(plan({ selected: [row(1, name)] }).pending).toHaveLength(1);
   });

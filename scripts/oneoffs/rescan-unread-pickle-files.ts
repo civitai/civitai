@@ -21,7 +21,7 @@
  *                   DATABASE_ENVIRONMENT this run is configured for.
  *   --files=PATH    Required with --execute. A JSON array of file ids, submitted in that order. A file
  *                   is still submitted only if the selection takes it and its name ends in .pt, .ckpt,
- *                   .bin or .pth; the others are counted and listed.
+ *                   .bin or .pth (or .zip with --include-zip); the others are counted and listed.
  *   --hold=PATH     Required with --execute. JSON {versionIds, fileIds}: files never submitted. An id
  *                   with no row refuses the run.
  *   --ledger=PATH   Required with --execute. JSONL; a line goes in before each submit, and no file it
@@ -47,10 +47,10 @@
  *   --file-ids=a,b     Only these files (still subject to the selection). Dry run only.
  *   --version-ids=a,b  Only these versions' files of the rescanned types (still subject to the
  *                      selection). Not with --file-ids. The dry run lists versions with no such file.
+ *   --include-zip   Also take files whose name ends in .zip. Needs --files or --file-ids.
  *                      Dry run only.
  */
 import { appendFileSync, existsSync, readFileSync } from 'fs';
-import { Prisma } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
 import {
   createModelFileScanRequest,
@@ -64,6 +64,7 @@ import {
   addLedgerLine,
   expandVersions,
   idFilter,
+  includeZipOption,
   outcomeOf,
   parseFileList,
   parsePriority,
@@ -79,8 +80,8 @@ import {
   type FileState,
   type LedgerEntry,
 } from './rescan-unread-pickle-files.lib';
+import { selectPage as selectFilePage, type Row } from './rescan-unread-pickle-files.queries';
 import { scanSubmitRefusals } from './scan-submit-refusals';
-import type { ModelType } from '~/shared/utils/prisma/enums';
 
 const args = process.argv.slice(2);
 const flag = (name: string) => args.find((a) => a.startsWith(`--${name}=`))?.split('=')[1];
@@ -115,57 +116,24 @@ if (filesPath && (ids.fileIds || ids.versionIds))
   throw new Error('Pass --files, or --file-ids / --version-ids, not both');
 const listed = filesPath ? parseFileList(readFileSync(filesPath, 'utf8')) : undefined;
 let fileIds = listed ?? ids.fileIds;
+const includeZip = includeZipOption(args, fileIds);
 
 // A submission inside this window is still in flight; submitting again would only double the work.
 const IN_FLIGHT_MS = 24 * 60 * 60 * 1000;
 const PAGE = 1000;
-// Safetensors and GGUF honestly read no pickle; 'null' is a file with no recorded format.
-const PICKLE_CAPABLE_FORMATS = ['PickleTensor', 'pt', 'Diffusers', 'Other', 'null'];
 /** Submits between two checks of the stop limits. */
 const CHECK_EVERY = 5;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-type Row = {
-  id: number;
-  name: string;
-  type: string;
-  url: string;
-  sizeKB: number;
-  modelVersionId: number;
-  baseModel: string;
-  modelId: number;
-  modelType: ModelType;
-};
-
-function selectPage(afterId: number) {
-  const inFlightSince = new Date(Date.now() - IN_FLIGHT_MS);
-  return dbRead.$queryRaw<Row[]>`
-    SELECT mf.id, mf.name, mf.type, mf.url, mf."sizeKB", mv.id AS "modelVersionId", mv."baseModel",
-      m.id AS "modelId", m.type AS "modelType"
-    FROM "ModelFile" mf
-    JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
-    JOIN "Model" m ON m.id = mv."modelId"
-    WHERE mf.id > ${afterId}
-      AND mf.type IN (${Prisma.join(PICKLE_LOADED_FILE_TYPES)})
-      AND mf."pickleScanResult" = 'Success'
-      AND (
-        (mf."rawScanResult"->>'picklescanOutput' LIKE '%Scanned files: 0%'
-          AND coalesce(mf.metadata->>'format', 'null') IN (${Prisma.join(PICKLE_CAPABLE_FORMATS)}))
-        OR (mf."rawScanResult"->'steps'->1->>'$type' = 'modelPickleScan'
-          AND (mf."rawScanResult"->'steps'->1->'output'->>'status' = 'parseError'
-            OR (mf."rawScanResult"->'steps'->1->'output'->>'status' LIKE 'skipped%'
-              AND mf."rawScanResult"->'steps'->1->'output'->>'status' NOT IN ('skippedSafetensors', 'skippedGguf'))
-            OR (mf."rawScanResult"->'steps'->1->'output'->>'status' = 'clean'
-              AND lower(mf.name) NOT LIKE '%.zip'
-              AND coalesce(mf."rawScanResult"->'steps'->1->'output'->>'scannedFileCount', '0') = '0'
-              AND coalesce(mf."rawScanResult"->'steps'->1->'output'->>'output', '') NOT SIMILAR TO '%Scanned files: [1-9]%')))
-      )
-      AND mf.exists IS NOT FALSE
-      AND (mf."scanRequestedAt" IS NULL OR mf."scanRequestedAt" < ${inFlightSince})
-      ${fileIds?.length ? Prisma.sql`AND mf.id IN (${Prisma.join(fileIds)})` : Prisma.empty}
-    ORDER BY mf.id
-    LIMIT ${PAGE}`;
-}
+const selectPage = (afterId: number) =>
+  selectFilePage(dbRead, {
+    afterId,
+    fileTypes: PICKLE_LOADED_FILE_TYPES,
+    fileIds,
+    inFlightSince: new Date(Date.now() - IN_FLIGHT_MS),
+    includeZip,
+    page: PAGE,
+  });
 
 async function readStates(fileIds: number[]) {
   const states = new Map<number, FileState>();
@@ -241,6 +209,7 @@ async function main() {
     hold,
     ledger,
     limit,
+    includeZip,
   });
 
   const byType = new Map<string, { files: number; kb: number }>();
