@@ -49,7 +49,12 @@ export function selectPage(
     JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
     JOIN "Model" m ON m.id = mv."modelId"
     WHERE mf.id > ${afterId}
-      AND mf.type IN (${Prisma.join(fileTypes)})
+      AND (mf.type IN (${Prisma.join(fileTypes)})
+        ${
+          includeZip
+            ? Prisma.sql`OR (mf.type = 'Archive' AND lower(mf.name) LIKE '%.zip')`
+            : Prisma.empty
+        })
       AND mf."pickleScanResult" = 'Success'
       AND (
         (mf."rawScanResult"->>'picklescanOutput' LIKE '%Scanned files: 0%'

@@ -36,7 +36,12 @@ const SCHEMA = `
     )}', null, null, null),
     (7, 'g.zip', 'Model', 'u', 1, 10, 'Success', '${status('skippedUnknown')}', null, null, null),
     (8, 'h.zip', 'Model', 'u', 1, 10, 'Success', '{"picklescanOutput": "Scanned files: 0"}',
-      null, null, null);
+      null, null, null),
+    (9, 'i.ZIP', 'Archive', 'u', 1, 10, 'Success', '{"picklescanOutput": "Scanned files: 0"}',
+      '{"format": "Other"}', null, null),
+    (10, 'j.zip', 'Archive', 'u', 1, 10, 'Success', '${clean(0)}', null, null, null),
+    (11, 'k.rar', 'Archive', 'u', 1, 10, 'Success', '${clean(0)}', null, null, null),
+    (12, 'l.zip', 'Training Data', 'u', 1, 10, 'Success', '${clean(0)}', null, null, null);
 `;
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
@@ -78,6 +83,12 @@ it('leaves out a clean zip without --include-zip, with or without an id list', a
 it('adds a clean zip only with --include-zip and an id list', async () => {
   expect(await select([...EXECUTE_RUN, '--include-zip'], LIST)).toEqual([1, 2, 3, 5]);
   await expect(select(['--include-zip'])).rejects.toThrow('--include-zip needs');
+});
+
+it('takes Archive files only with --include-zip, and only those named .zip', async () => {
+  const list = [2, 9, 10, 11, 12];
+  expect(await select(['--files=list.json', '--include-zip'], list)).toEqual([2, 9, 10]);
+  expect(await select(['--files=list.json'], list)).toEqual([2]);
 });
 
 it('groups the zips it takes by the result they are rescanned over', async () => {
