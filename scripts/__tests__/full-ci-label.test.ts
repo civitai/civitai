@@ -903,7 +903,9 @@ describe('the full-ci label', () => {
             `echo "$*" >> '${log}'`,
             'case "$*" in',
             `  *"repos/o/r/pulls/1/files"*) [ "$FILES_FAIL" = 1 ] && exit 1; cat '${files}' ;;`,
+            `  "workflow run apps.yml "*" -f pr="*) [ -n "$APPS_ERR" ] && { echo "$APPS_ERR" >&2; exit 1; } ;;`,
             'esac',
+            'exit 0',
             '',
           ].join('\n')
         );
@@ -926,7 +928,7 @@ describe('the full-ci label', () => {
         const script = path.join(tmp, 'step.sh');
         writeFileSync(script, run);
 
-        const dispatched = (draft: string, changed: string[] = [], filesFail = false) => {
+        const runStep = (draft: string, changed: string[], env: Record<string, string> = {}) => {
           writeFileSync(log, '');
           writeFileSync(files, changed.map((f) => `${f}\n`).join(''));
           execFileSync('bash', ['-e', script], {
@@ -940,10 +942,13 @@ describe('the full-ci label', () => {
               DRAFT: draft,
               PR: '1',
               REPO: 'o/r',
-              FILES_FAIL: filesFail ? '1' : '0',
+              ...env,
             },
             stdio: ['ignore', 'ignore', 'pipe'],
           });
+        };
+        const dispatched = (draft: string, changed: string[] = [], filesFail = false) => {
+          runStep(draft, changed, { FILES_FAIL: filesFail ? '1' : '0' });
           // Without `pr` the app run posts no `full-ci / apps`.
           for (const l of readFileSync(log, 'utf8').split('\n'))
             if (l.startsWith('workflow run apps.yml')) expect(l).toMatch(/ -f pr=1$/);
@@ -971,6 +976,19 @@ describe('the full-ci label', () => {
             'moderator-boot.yml',
             'windows-dev-env.yml',
           ]);
+        });
+
+        it('retries apps.yml without `pr` on the unknown-input rejection, and fails on any other', () => {
+          const app = ['apps/moderator/src/hooks.server.ts'];
+          const appRuns = () =>
+            readFileSync(log, 'utf8')
+              .split('\n')
+              .filter((l) => l.startsWith('workflow run apps.yml'));
+          const withPr = 'workflow run apps.yml -R o/r --ref some-branch -f pr=1';
+          runStep('false', app, { APPS_ERR: 'HTTP 422: Unexpected inputs provided: ["pr"]' });
+          expect(appRuns()).toEqual([withPr, 'workflow run apps.yml -R o/r --ref some-branch']);
+          expect(() => runStep('false', app, { APPS_ERR: 'HTTP 500' })).toThrow();
+          expect(appRuns()).toEqual([withPr]);
         });
 
         it('on a ready docs-only PR, dispatches Lint alone', () => {
