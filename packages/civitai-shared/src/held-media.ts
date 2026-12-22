@@ -55,8 +55,10 @@ export function heldImageSql(image: string): string {
   const owner = `${image}."userId"`;
   // Keep in step with the main app's OWNER_MEDIA_EXEMPT_BLOCKS (image-block-marker.ts): an image
   // blocked for a reason added there and not here is still held here whenever its owner is held.
+  // The first two legs repeat heldItemImageSql: applied migrations carry this text, and tests compare it exactly.
   return `(
-    ${heldItemImageSql(image)}
+    ${image}."needsReview" = 'csam'
+    OR ${csamInBlockedForSql(`${image}."blockedFor"`)}
     OR (${owner} <> ${PLACEHOLDER_OWNER_ID}
       AND ${image}."blockedFor" IS DISTINCT FROM 'AiNotVerified' AND ${heldUserSql(owner)})
   )`;
