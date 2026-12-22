@@ -6,32 +6,22 @@ import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
 import type * as RoutedDialogLinkModule from '~/components/Dialog/RoutedDialogLink';
 import type * as HiddenPreferences from '~/components/HiddenPreferences/useApplyHiddenPreferences';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import type * as Trpc from '~/utils/trpc';
 
 const server = vi.hoisted(() => ({
-  music: true,
   rising: [] as number[],
-  risingReads: [] as { enabled?: boolean }[],
   // What the image feed serves: a song left out stands for one the viewer may not see.
   catalog: [] as unknown[],
   imageReads: [] as { filters: { ids?: number[] }; enabled?: boolean }[],
 }));
 
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ music: server.music }),
-}));
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const actual = await importOriginal<typeof Trpc>();
   const { withSongCoversStub } = await import('../MusicPlayer/__tests__/song-covers-trpc-stub');
   const stubbed = withSongCoversStub(actual.trpc);
   const getRisingSongs = {
-    useQuery: (_input: unknown, options?: { enabled?: boolean }) => {
-      server.risingReads.push({ enabled: options?.enabled });
-      return { data: options?.enabled === false ? undefined : server.rising };
-    },
+    useQuery: () => ({ data: server.rising }),
   };
   // One answer per (catalog, filters), so a re-render gets the same page back as React Query would.
   const pages = new WeakMap<unknown[], Map<string, { items: unknown[] }>>();
@@ -130,9 +120,7 @@ const titles = () => [
 ];
 
 beforeEach(() => {
-  server.music = true;
   server.rising = [];
-  server.risingReads = [];
   server.catalog = catalog;
   server.imageReads = [];
   useMusicPlayerStore.getState().close();
@@ -257,26 +245,5 @@ describe('Recently played', () => {
     expect(useMusicPlayerStore.getState().recentlyPlayed).toEqual([2, 5, 7]);
     await new Promise((resolve) => requestAnimationFrame(resolve));
     expect(titles()).toEqual(['Song 5', 'Song 2', 'Song 7']);
-  });
-});
-
-describe('with the music flag off', () => {
-  test('neither section reads anything', async () => {
-    server.music = false;
-    server.rising = [1];
-    useMusicPlayerStore.setState({ recentlyPlayed: [1] });
-    await renderSections(
-      <>
-        <RecentlyPlayedSection />
-        <RisingSection />
-      </>
-    );
-
-    expect(page.getByRole('heading').elements()).toHaveLength(0);
-    // Both sections asked, so the checks below cannot pass on no reads at all.
-    expect(server.risingReads.length).toBeGreaterThan(0);
-    expect(server.imageReads.length).toBeGreaterThan(0);
-    expect(server.risingReads.every((read) => read.enabled === false)).toBe(true);
-    expect(server.imageReads.every((read) => read.enabled === false)).toBe(true);
   });
 });

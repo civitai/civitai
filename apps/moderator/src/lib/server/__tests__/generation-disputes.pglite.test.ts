@@ -48,8 +48,8 @@ const {
 } = await import('../generation-disputes.service');
 
 const MIGRATION = join(
-  process.cwd(),
-  '../../packages/civitai-db-schema/prisma/migrations/20280123120000_generation_dispute/migration.sql'
+  import.meta.dirname,
+  '../../../../../../packages/civitai-db-schema/prisma/migrations/20280123120000_generation_dispute/migration.sql'
 );
 const OWNER = 990004821;
 const MOD = 990000090;

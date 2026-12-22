@@ -112,12 +112,13 @@
           "Newest",
           "Oldest",
           "Random",
-          "Recently Added"
+          "Recently Added",
+          "Most Played"
         ],
         "path": [
           "sort"
         ],
-        "message": "Invalid option: expected one of \"Most Reactions\"|\"Hot\"|\"Most Comments\"|\"Most Collected\"|\"Newest\"|\"Oldest\"|\"Random\"|\"Recently Added\""
+        "message": "Invalid option: expected one of \"Most Reactions\"|\"Hot\"|\"Most Comments\"|\"Most Collected\"|\"Newest\"|\"Oldest\"|\"Random\"|\"Recently Added\"|\"Most Played\""
       },
       "nsfw": {
         "code": "invalid_union",
@@ -450,12 +451,13 @@
           "Newest",
           "Oldest",
           "Random",
-          "Recently Added"
+          "Recently Added",
+          "Most Played"
         ],
         "path": [
           "sort"
         ],
-        "message": "Invalid option: expected one of \"Most Reactions\"|\"Hot\"|\"Most Comments\"|\"Most Collected\"|\"Newest\"|\"Oldest\"|\"Random\"|\"Recently Added\""
+        "message": "Invalid option: expected one of \"Most Reactions\"|\"Hot\"|\"Most Comments\"|\"Most Collected\"|\"Newest\"|\"Oldest\"|\"Random\"|\"Recently Added\"|\"Most Played\""
       },
       "nsfw": {
         "code": "invalid_union",

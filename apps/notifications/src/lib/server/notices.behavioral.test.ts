@@ -424,15 +424,15 @@ describe('excludeSendIds', () => {
     expect(res.json().dropped.alreadySent).toEqual([4]);
   });
 
-  it('drops a user who turned event reminders off', async () => {
+  it.each(['event-reminder', 'membership-tip'])('drops a user who turned %s off', async (type) => {
     await h.main.exec(
-      `INSERT INTO "UserNotificationSettings" ("userId", type) VALUES (6, 'event-reminder')`
+      `INSERT INTO "UserNotificationSettings" ("userId", type) VALUES (6, '${type}')`
     );
     try {
-      const res = await post({ ...next, userIds: [6, 7] });
+      const res = await post({ ...next, type, userIds: [6, 7] });
       expect(res.json().counts).toMatchObject({ queued: 1, optedOut: 1 });
     } finally {
-      await h.main.exec(`DELETE FROM "UserNotificationSettings" WHERE type = 'event-reminder'`);
+      await h.main.exec(`DELETE FROM "UserNotificationSettings" WHERE type = '${type}'`);
     }
   });
 

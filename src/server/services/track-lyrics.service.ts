@@ -7,10 +7,9 @@ import type { LyricLine } from '~/server/schema/media.schema';
 import { lyricLineSchema } from '~/server/schema/media.schema';
 import { TRACK_LYRICS_ENTITY_TYPE } from '~/server/services/audio-scan/track-lyrics';
 import { getVisibleSongIds } from '~/server/services/image-visibility.service';
-import { throwAuthorizationError, throwBadRequestError } from '~/server/utils/errorHandling';
+import { throwBadRequestError } from '~/server/utils/errorHandling';
 import type { MediaCredentialViewer } from '~/server/utils/image-media-visibility';
 import { canViewImageMedia } from '~/server/utils/image-media-visibility';
-import { SONGS_UNAVAILABLE_MESSAGE } from '~/shared/form-graph/generation/audio/song-metadata';
 import { MediaType } from '~/shared/utils/prisma/enums';
 
 /**
@@ -40,9 +39,8 @@ export async function getSongLyrics({
 }): Promise<LyricLine[] | null> {
   const visible = await getVisibleSongIds({
     ids: [id],
-    viewer: { user: ctx.user, features: ctx.features, ownerView: credentialViews(ctx).asOwner },
+    viewer: { user: ctx.user, ownerView: credentialViews(ctx).asOwner },
   });
-  if (!visible) throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
   if (!visible.has(id)) return null;
 
   const ownerId = credentialViews(ctx).asOwner ? ctx.user?.id : undefined;

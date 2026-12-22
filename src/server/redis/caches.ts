@@ -1331,7 +1331,6 @@ const userCollectionCountAllCache = createUserContentCountCache<UserCollectionCo
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
-      AND "type" IS DISTINCT FROM 'Music'
       AND "mode" IS DISTINCT FROM 'Folder'
     GROUP BY "userId"
   `
@@ -1346,7 +1345,6 @@ export const userCollectionCountSfwCache = createUserContentCountCache<UserColle
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
-      AND "type" IS DISTINCT FROM 'Music'
       AND "mode" IS DISTINCT FROM 'Folder'
       AND ("nsfwLevel" & ${sfwBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
@@ -1362,7 +1360,6 @@ export const userCollectionCountPublicCache = createUserContentCountCache<UserCo
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
-      AND "type" IS DISTINCT FROM 'Music'
       AND "mode" IS DISTINCT FROM 'Folder'
       AND ("nsfwLevel" & ${publicBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
@@ -1382,6 +1379,35 @@ export const userCollectionCountCache = {
     ]);
   },
 };
+
+// Folders are collections, but the Collections tab lists none, so they get their own count. Keep
+// this in step with what getProfileFolders (profile-folders.service.ts) lists for a visitor: Public
+// and not hidden in a row. No cap needed: createFolder refuses past profileFolderLimits.folders.
+type UserFolderCount = { id: number; folderCount: number };
+export const userFolderCountCache = createUserContentCountCache<UserFolderCount>(
+  'folderCount',
+  (userIds) => Prisma.sql`
+    SELECT
+      c."userId" as id,
+      COUNT(*)::INT as "folderCount"
+    FROM "Collection" c
+    WHERE c."userId" IN (${Prisma.join(userIds)})
+      AND c."mode" = 'Folder'
+      AND c."read" = 'Public'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM "UserProfile" up,
+          jsonb_array_elements(COALESCE(up."folderRows", '[]'::jsonb)) r,
+          jsonb_array_elements(COALESCE(r->'folders', '[]'::jsonb)) f
+        WHERE up."userId" = c."userId"
+          AND (f->>'id')::INT = c.id
+          AND (f->>'hidden')::BOOLEAN
+      )
+    GROUP BY c."userId"
+  `,
+  // Most profiles have no folders; every folder write refreshes this.
+  { negative: true }
+);
 
 type UserComicCount = { id: number; comicCount: number };
 const userComicCountAllCache = createUserContentCountCache<UserComicCount>(
@@ -1525,6 +1551,7 @@ type UserContentOverview = {
   bountyEntryCount: number;
   hasReceivedReviews: boolean;
   collectionCount: number;
+  folderCount: number;
   comicCount: number;
   model3dCount: number;
 };
@@ -1538,6 +1565,7 @@ function mergeOverviewResults(
   bountyCounts: Record<string, UserBountyCount>,
   bountyEntryCounts: Record<string, UserBountyEntryCount>,
   collectionCounts: Record<string, UserCollectionCount>,
+  folderCounts: Record<string, UserFolderCount>,
   reviewFlags: Record<string, UserHasReceivedReviews>,
   comicCounts: Record<string, UserComicCount>,
   model3dCounts: Record<string, UserModel3DCount>
@@ -1556,6 +1584,7 @@ function mergeOverviewResults(
         bountyCount: bountyCounts[id]?.bountyCount ?? 0,
         bountyEntryCount: bountyEntryCounts[id]?.bountyEntryCount ?? 0,
         collectionCount: collectionCounts[id]?.collectionCount ?? 0,
+        folderCount: folderCounts[id]?.folderCount ?? 0,
         comicCount: comicCounts[id]?.comicCount ?? 0,
         hasReceivedReviews: reviewFlags[id]?.hasReceivedReviews ?? false,
         model3dCount: model3dCounts[id]?.model3dCount ?? 0,
@@ -1578,6 +1607,7 @@ export const getUserContentOverview = async (
     bountyCounts,
     bountyEntryCounts,
     collectionCounts,
+    folderCounts,
     reviewFlags,
     comicCounts,
     model3dCounts,
@@ -1589,6 +1619,7 @@ export const getUserContentOverview = async (
     userBountyCountCache.fetch(ids),
     userBountyEntryCountCache.fetch(ids),
     userCollectionCountCache.fetch(ids),
+    userFolderCountCache.fetch(ids), // not NSFW-filtered, as the Folders tab lists
     userHasReceivedReviewsCache.fetch(ids),
     userComicCountCache.fetch(ids),
     userModel3DCountCache.fetch(ids),
@@ -1603,6 +1634,7 @@ export const getUserContentOverview = async (
     bountyCounts,
     bountyEntryCounts,
     collectionCounts,
+    folderCounts,
     reviewFlags,
     comicCounts,
     model3dCounts
@@ -1623,6 +1655,7 @@ export const getUserContentOverviewSfw = async (
     bountyCounts,
     bountyEntryCounts,
     collectionCounts,
+    folderCounts,
     reviewFlags,
     comicCounts,
     model3dCounts,
@@ -1634,6 +1667,7 @@ export const getUserContentOverviewSfw = async (
     userBountyCountSfwCache.fetch(ids),
     userBountyEntryCountCache.fetch(ids), // no nsfwLevel on BountyEntry
     userCollectionCountSfwCache.fetch(ids),
+    userFolderCountCache.fetch(ids), // not NSFW-filtered, as the Folders tab lists
     userHasReceivedReviewsCache.fetch(ids), // not NSFW-filtered
     userComicCountSfwCache.fetch(ids),
     userModel3DCountSfwCache.fetch(ids),
@@ -1648,6 +1682,7 @@ export const getUserContentOverviewSfw = async (
     bountyCounts,
     bountyEntryCounts,
     collectionCounts,
+    folderCounts,
     reviewFlags,
     comicCounts,
     model3dCounts
@@ -1668,6 +1703,7 @@ export const getUserContentOverviewPublic = async (
     bountyCounts,
     bountyEntryCounts,
     collectionCounts,
+    folderCounts,
     reviewFlags,
     comicCounts,
     model3dCounts,
@@ -1679,6 +1715,7 @@ export const getUserContentOverviewPublic = async (
     userBountyCountPublicCache.fetch(ids),
     userBountyEntryCountCache.fetch(ids), // no nsfwLevel on BountyEntry
     userCollectionCountPublicCache.fetch(ids),
+    userFolderCountCache.fetch(ids), // not NSFW-filtered, as the Folders tab lists
     userHasReceivedReviewsCache.fetch(ids), // not NSFW-filtered
     userComicCountPublicCache.fetch(ids),
     userModel3DCountPublicCache.fetch(ids),
@@ -1693,6 +1730,7 @@ export const getUserContentOverviewPublic = async (
     bountyCounts,
     bountyEntryCounts,
     collectionCounts,
+    folderCounts,
     reviewFlags,
     comicCounts,
     model3dCounts
@@ -1719,6 +1757,7 @@ export const userContentOverviewCache = {
       userBountyCountCache.refresh(ids), // all three variants
       userBountyEntryCountCache.refresh(ids),
       userCollectionCountCache.refresh(ids), // all three variants
+      userFolderCountCache.refresh(ids),
       userHasReceivedReviewsCache.refresh(ids),
       userComicCountCache.refresh(ids), // all three variants
       userModel3DCountCache.refresh(ids),

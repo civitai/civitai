@@ -269,13 +269,12 @@ type routeGolden struct {
 		Viewer struct {
 			ID int `json:"id"`
 		} `json:"viewer"`
-		Music   bool          `json:"music"`
 		Queries []goldenQuery `json:"queries"`
 	} `json:"cases"`
 }
 
 // The image visibility statement and its arguments are the ones the real handler sent, for every image
-// case (the music flag on and off, two viewers): text whitespace aside, arguments exactly.
+// case (two viewers): text whitespace aside, arguments exactly.
 func TestImageVisibleStmtIsNodes(t *testing.T) {
 	raw, err := os.ReadFile("../../testdata/golden/comment-section-route/cases.json")
 	if err != nil {
@@ -285,7 +284,7 @@ func TestImageVisibleStmtIsNodes(t *testing.T) {
 	if err := json.Unmarshal(raw, &g); err != nil {
 		t.Fatal(err)
 	}
-	checked := map[bool]int{}
+	checked := 0
 	for _, c := range g.Cases {
 		var in struct {
 			JSON struct {
@@ -299,7 +298,7 @@ func TestImageVisibleStmtIsNodes(t *testing.T) {
 		if in.JSON.EntityType != "image" {
 			continue
 		}
-		sql, args := imageVisibleStmt(in.JSON.EntityID, c.Viewer.ID, c.Music)
+		sql, args := imageVisibleStmt(in.JSON.EntityID, c.Viewer.ID)
 		found := false
 		for _, q := range c.Queries {
 			text := g.Statements[q.Statement]
@@ -319,11 +318,11 @@ func TestImageVisibleStmtIsNodes(t *testing.T) {
 		if !found {
 			t.Errorf("%s: no image visibility statement recorded", c.Name)
 		}
-		checked[c.Music]++
+		checked++
 	}
-	// Positive control: both variants were compared.
-	if checked[true] < 2 || checked[false] < 2 {
-		t.Fatalf("image cases compared: music on %d, off %d; want at least 2 each", checked[true], checked[false])
+	// Positive control: the image cases were compared.
+	if checked < 2 {
+		t.Fatalf("image cases compared: %d; want at least 2", checked)
 	}
 }
 

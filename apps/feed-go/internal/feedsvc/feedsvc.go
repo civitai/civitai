@@ -43,10 +43,14 @@ const (
 	MaxFollowed = 10_000
 )
 
+// PlaysNeedsSongs is feed-shadow's PLAYS_NEEDS_SONGS: Most Played asked of anything but songs alone.
+const PlaysNeedsSongs = "sort:plays:types"
+
 var sorts = map[string]string{
 	"Most Reactions": "reactions",
 	"Most Collected": "collected",
 	"Most Comments":  "comments",
+	"Most Played":    "plays",
 	"Newest":         "newest",
 	"Oldest":         "oldest",
 }
@@ -512,6 +516,10 @@ func Map(q Query) (string, *Refusal) {
 		if t != "image" && t != "video" && t != "audio" {
 			return skip("types:" + strings.Join(q.Types, ","))
 		}
+	}
+	// The feed answers `plays` with a 400 unless the request is songs alone; Node answers it with its own.
+	if sort == "plays" && (len(q.Types) != 1 || q.Types[0] != "audio") {
+		return reject(PlaysNeedsSongs)
 	}
 	var versionIDs string
 	if q.ModelVersionID != 0 {

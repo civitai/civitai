@@ -8,7 +8,6 @@ import type * as Trpc from '~/utils/trpc';
 // Browser mode only: the song tile and its menu render real Mantine.
 
 const mocks = vi.hoisted(() => ({
-  features: { music: true } as Record<string, boolean>,
   menuProps: [] as { imageId: number; leading: unknown }[],
   menuOpened: false,
 }));
@@ -38,7 +37,7 @@ const picture = (id: number) => ({
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useFeatureFlags: () => mocks.features,
+  useFeatureFlags: () => ({}),
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const actual = await importOriginal<typeof Trpc>();
@@ -113,14 +112,13 @@ const ids = (tracks: { id: number }[]) => tracks.map((t) => t.id);
 const post = [audio(1, 'Midnight Arcade'), picture(2), audio(3), audio(4, 'Palm Static')];
 
 beforeEach(() => {
-  mocks.features = { music: true };
   mocks.menuProps = [];
   mocks.menuOpened = false;
   player().close();
 });
 
 describe('a song on the post page', () => {
-  test('with the music flag, plays in the global player with the post songs as the list', async () => {
+  test('plays in the global player with the post songs as the list', async () => {
     await renderWithProviders(
       <SignedOutSessionProvider>
         <PostImages postId={100} postTitle="Night Drive" images={post as any} />
@@ -255,19 +253,5 @@ describe('a song on the post page', () => {
     await expect.element(page.getByRole('menuitem', { name: 'Report' })).toBeInTheDocument();
     for (const name of ['Play now', 'Add to up next', 'Play next'])
       expect(size(name)).toBe(size('Report'));
-  });
-
-  test('with the flag off, a song renders the native element as before', async () => {
-    mocks.features = {};
-    await renderWithProviders(
-      <SignedOutSessionProvider>
-        <PostImages postId={100} postTitle="Night Drive" images={post as any} />
-      </SignedOutSessionProvider>
-    );
-    await expect.element(page.getByTestId('media-image')).toBeInTheDocument();
-    expect(page.getByTestId('media-audio').elements()).toHaveLength(3);
-    expect(page.getByRole('button', { name: /^Play / }).elements()).toHaveLength(0);
-    // Without the flag a song is an image: the image menu, not the song menu.
-    expect(mocks.menuProps).toHaveLength(0);
   });
 });

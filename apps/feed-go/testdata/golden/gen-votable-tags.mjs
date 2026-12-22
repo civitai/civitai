@@ -8,7 +8,7 @@
 //     response formats, devalue-body.mjs), and the image visibility statement's text, read from
 //     comment-section-route/cases.json (written from the real assertImageVisibleToViewer);
 //   - transcribed: the visibility statement's arguments for `{ id, userId, isModerator: false,
-//     ownerSeesHeld: true, music }`, amIBlockedByUser over the blocked-by list, imageTagsCache's read
+//     ownerSeesHeld: true }`, amIBlockedByUser over the blocked-by list, imageTagsCache's read
 //     (a notFound marker no tags, a debounce marker or no key a lookup), listImageTagsForImages' and
 //     listImageTagVotes' statements as Kysely compiles them, and getVotableTags' image branch (the
 //     slice, the Rekognition filter, the rename, the vote merge, the filter).
@@ -40,8 +40,7 @@ const ALWAYS_INCLUDE = ['anime', 'cartoon', 'comics', 'manga', 'man', 'woman', '
 
 // ---- the statements ----------------------------------------------------------------------------------
 
-// assertImageVisibleToViewer's statement, as the comment-section-route golden holds it (music on: no
-// songs clause; off: `AND (i."type" != 'audio' OR i."userId" = $31)`).
+// assertImageVisibleToViewer's statement, as the comment-section-route golden holds it.
 const routeGolden = JSON.parse(
   readFileSync(join(HERE, 'comment-section-route', 'cases.json'), 'utf8')
 );
@@ -50,15 +49,12 @@ const visibilityTexts = routeGolden.statements.filter((s) =>
     '\n    SELECT i.id, i."userId", i."nsfwLevel", i."postId", i.ingestion::text AS ingestion,'
   )
 );
-const visibilityText = (music) => {
-  const found = visibilityTexts.filter((s) => s.includes(`i."type" != 'audio'`) !== music);
-  if (found.length !== 1)
-    throw new Error(`${found.length} visibility statements for music=${music}`);
-  return found[0];
-};
+if (visibilityTexts.length !== 1)
+  throw new Error(`${visibilityTexts.length} visibility statements in comment-section-route`);
+const [visibilityText] = visibilityTexts;
 
 // imageVisibilityConditions' arguments for a session that is not a moderator (ownerSeesHeld true).
-function visibilityStatement(imageId, viewerId, music) {
+function visibilityStatement(imageId, viewerId) {
   const v = viewerId;
   const args = [
     imageId,
@@ -92,8 +88,7 @@ function visibilityStatement(imageId, viewerId, music) {
     60,
     v,
   ];
-  if (!music) args.push(v);
-  return { sql: visibilityText(music), args };
+  return { sql: visibilityText, args };
 }
 
 const LOOKUP_SQL =
@@ -141,7 +136,7 @@ const date = (iso) => ({ $date: iso });
 
 const fixtures = [
   {
-    // Cached, the image another user's (the blocked-by list read, the owner not on it), music on. WD14
+    // Cached, the image another user's (the blocked-by list read, the owner not on it). WD14
     // tagged it, so of the Rekognition tags only the Moderation one and `woman` are kept; a User tag
     // that is not concrete is kept for its upvote after now + 24 h; one neither concrete, upvoted nor
     // voted is dropped; the viewer upvoted a tag that is not concrete (kept, vote 1) and downvoted a
@@ -149,7 +144,6 @@ const fixtures = [
     name: 'cached-wd-filter',
     imageId: 4310001,
     owner: 9001,
-    music: true,
     blockedBy: [9002],
     cache: entry(4310001, [
       tag(101, 'portrait', 'UserGenerated', 'WD14', { score: 12.5, upVotes: 3 }),
@@ -176,12 +170,11 @@ const fixtures = [
   },
   {
     // No cache entry: the viewer's own image (the blocked-by list never read, though it is not
-    // cached), music off (the songs clause). The lookup's rows in its order: numeric scores, int8
+    // cached). The lookup's rows in its order: numeric scores, int8
     // counts, a lastUpvote, Rekognition kept (no WD14 tag).
     name: 'miss-looked-up-own-image',
     imageId: 4310002,
     owner: VIEWER,
-    music: false,
     blockedBy: null,
     cache: null,
     lookupRows: [
@@ -199,7 +192,6 @@ const fixtures = [
     name: 'debounce-no-rows',
     imageId: 4310003,
     owner: 9001,
-    music: true,
     blockedBy: [],
     cache: debounce(4310003),
     lookupRows: [],
@@ -210,7 +202,6 @@ const fixtures = [
     name: 'not-found-marker',
     imageId: 4310004,
     owner: 9001,
-    music: false,
     blockedBy: [9003],
     cache: notFound(4310004),
     votes: [{ tagId: 5, vote: 1 }],
@@ -221,7 +212,6 @@ const fixtures = [
     name: 'slice-before-wd-check',
     imageId: 4310005,
     owner: 9001,
-    music: true,
     blockedBy: [],
     cache: entry(4310005, [
       ...Array.from({ length: 100 }, (_, i) =>
@@ -236,7 +226,6 @@ const fixtures = [
     name: 'not-visible',
     imageId: 4310006,
     owner: null,
-    music: true,
     blockedBy: [],
     cache: entry(4310006, [tag(1, 'x', 'Label', 'WD14')]),
     votes: [],
@@ -247,7 +236,6 @@ const fixtures = [
     name: 'owner-blocked',
     imageId: 4310007,
     owner: 9004,
-    music: false,
     blockedBy: [9010, 9004],
     cache: entry(4310007, [tag(1, 'x', 'Label', 'WD14')]),
     votes: [],
@@ -311,7 +299,7 @@ for (const spec of fixtures) {
       spec.blockedBy.map((id) => ({ id, username: `user${id}` }))
     );
 
-  const vis = visibilityStatement(spec.imageId, VIEWER, spec.music);
+  const vis = visibilityStatement(spec.imageId, VIEWER);
   const statements = [
     {
       name: 'visibility',
@@ -360,7 +348,6 @@ for (const spec of fixtures) {
     name: spec.name,
     now: NOW,
     viewer: { id: VIEWER },
-    music: spec.music,
     request: { input: JSON.stringify({ json: input }) },
     redis: { packed: redis, hiddenPrefs },
     blockedBy: spec.blockedBy,

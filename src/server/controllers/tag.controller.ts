@@ -138,7 +138,6 @@ export const getVotableTagsHandler = async ({
       userId: ownerOrModeratorViewer(ctx)?.id,
       isModerator: actsAsModerator(ctx),
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
-      music: !!ctx.features?.music,
     });
 
     return results;

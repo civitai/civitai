@@ -1,6 +1,5 @@
 import { IconHeart, IconHeartFilled } from '@tabler/icons-react';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -20,7 +19,7 @@ export function SongHeartIcon({
   return saved ? <IconHeartFilled size={size} /> : <IconHeart size={size} stroke={stroke} />;
 }
 
-/** Renders nothing unless the viewer may save songs: signed in, with the `music` flag or a moderator. */
+/** Renders nothing for a signed-out viewer, who cannot save songs. */
 export function SaveSongToggle({
   songId,
   notify = false,
@@ -32,8 +31,7 @@ export function SaveSongToggle({
   children: (args: { saved: boolean; toggle: () => void; isLoading: boolean }) => React.ReactNode;
 }) {
   const currentUser = useCurrentUser();
-  const music = !!useOptionalFeatureFlags()?.music;
-  const canSave = !!currentUser && (music || !!currentUser.isModerator);
+  const canSave = !!currentUser;
   const queryUtils = trpc.useUtils();
   const { data: savedIds } = trpc.user.getBookmarkedSongs.useQuery(undefined, {
     enabled: canSave,

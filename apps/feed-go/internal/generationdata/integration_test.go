@@ -46,7 +46,7 @@ func TestIntegrationFieldsVisibilityAndFaces(t *testing.T) {
 	`)
 	ctx := integtest.Ctx(t)
 
-	row, err := commentv3.ImageVisible(ctx, pool, 5320901, 5320801, true)
+	row, err := commentv3.ImageVisible(ctx, pool, 5320901, 5320801)
 	if err != nil {
 		t.Fatal(err)
 	}

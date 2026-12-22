@@ -320,7 +320,6 @@ describe('/api/og?type=song', () => {
   }
 
   beforeEach(() => {
-    getFeatureFlagsAsync.mockResolvedValue({ music: true });
     assertImageVisibleToViewer.mockResolvedValue({ userId: 1, nsfwLevel: 1, postId: 2 });
     getImageMetricsObject.mockResolvedValue({
       [SONG_ID]: { play: 1234, reactionLike: 5, comment: 2 },
@@ -341,7 +340,7 @@ describe('/api/og?type=song', () => {
     expect(drawnCard?.imageUrl).toMatch(/^data:image\/jpeg;base64,/);
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain(COVER_URL);
     expect(drawnCard?.stats).toContainEqual({ value: '1.2k', label: 'Plays' });
-    expect(assertImageVisibleToViewer).toHaveBeenCalledWith({ id: SONG_ID, music: true });
+    expect(assertImageVisibleToViewer).toHaveBeenCalledWith({ id: SONG_ID });
     // The owner can delete or unpublish the song, so its card is not held at the edge for a week.
     expect(cache).toBe(SHORT_CACHE);
   });
@@ -371,13 +370,6 @@ describe('/api/og?type=song', () => {
     const { drawnCard } = await card(song({ nsfwLevel: 4 }));
     expect(drawnCard?.title).toBe('Song by singer');
     expect(drawnCard?.creator).toBe('singer');
-  });
-
-  it('falls back to the generic card when the music flag is off for a signed-out viewer', async () => {
-    getFeatureFlagsAsync.mockResolvedValue({ music: false });
-    const { drawnCard, cache } = await card(song());
-    expect(drawnCard).toBeUndefined();
-    expect(cache).toBe(FALLBACK_CACHE);
   });
 
   it('falls back to the generic card for a song the page would not show', async () => {

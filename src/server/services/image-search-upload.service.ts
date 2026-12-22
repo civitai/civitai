@@ -10,6 +10,7 @@ import type { SearchUploadSource } from '~/server/schema/semantic-image-search.s
 import { logToAxiom } from '~/server/logging/client';
 import { countSearchUpload } from '~/server/metrics/semantic-search.metrics';
 import { delIfValue } from '~/server/redis/atomic';
+import { withCommandDeadline } from '~/server/redis/command-deadline';
 import {
   redis,
   REDIS_KEYS,
@@ -191,31 +192,59 @@ const searchingKey = (userId: number) =>
   `${REDIS_KEYS.CACHES.SEARCH_UPLOAD_SEARCHING}:${userId}` as RedisKeyTemplateCache;
 const SEARCHING_HOLD_SECONDS = 60;
 
+/** As long as the fail-closed caps wait: a slow store must refuse soon, not hold the request. */
+export const SEARCH_UPLOAD_STORE_DEADLINE_MS = 2000;
+/** Shorter, as it only adds to an answer already decided; the release itself runs on. */
+const HOLD_RELEASE_DEADLINE_MS = 500;
+
+/** The command's reply, or a refusal once the store fails or stays silent past the deadline. */
+async function storeReplyOrRefuse<T>(command: Promise<T>) {
+  try {
+    return await withCommandDeadline(command, SEARCH_UPLOAD_STORE_DEADLINE_MS);
+  } catch (cause) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'This is temporarily unavailable. Please try again in a moment.',
+      cause,
+    });
+  }
+}
+
+/** Takes a viewer's hold: false when another request has it. */
+async function takeHold(key: RedisKeyTemplateCache, token: string, seconds: number) {
+  try {
+    return (await storeReplyOrRefuse(redis.set(key, token, { NX: true, EX: seconds }))) === 'OK';
+  } catch (error) {
+    // The late SET may still land, and would lock the viewer out until it expires.
+    void releaseHold(key, token);
+    throw error;
+  }
+}
+
+/** Never throws, and never outlasts the deadline: the caller's own result or refusal stands. */
+async function releaseHold(key: RedisKeyTemplateCache, token: string) {
+  try {
+    // Only while this request still owns it: one that outlived its hold must not free the next's.
+    await withCommandDeadline(delIfValue(redis, key, token), HOLD_RELEASE_DEADLINE_MS);
+  } catch (error) {
+    logToAxiom({
+      type: 'error',
+      name: 'search-upload-hold-release',
+      message: error instanceof Error ? error.message : String(error),
+      key,
+    });
+  }
+}
+
 /** Runs one of the viewer's upload searches at a time: the second is refused while the first runs. */
 export async function withSearchUploadSearch<T>(userId: number, run: () => Promise<T>) {
-  // Widened so the reply is read as SET's ('OK' | null), not as the token's template type.
-  const token: string = randomUUID();
-  const held = await redis.set(searchingKey(userId), token, {
-    NX: true,
-    EX: SEARCHING_HOLD_SECONDS,
-  });
-  if (held !== 'OK')
+  const token = randomUUID();
+  if (!(await takeHold(searchingKey(userId), token, SEARCHING_HOLD_SECONDS)))
     throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'A search is already running.' });
   try {
     return await run();
   } finally {
-    // A failed release must not replace the search's own result or refusal; the hold expires.
-    try {
-      // Only while this request still owns it: one that outlived its hold must not free the next's.
-      await delIfValue(redis, searchingKey(userId), token);
-    } catch (error) {
-      logToAxiom({
-        type: 'error',
-        name: 'search-upload-search-release',
-        userId,
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
+    await releaseHold(searchingKey(userId), token);
   }
 }
 
@@ -245,7 +274,7 @@ export async function prepareSearchUpload({
     source.kind === 'none'
       ? { kind: 'none', id: userId }
       : ({ kind: source.kind, id: source.id } as KeptSearchUploadSource);
-  const existing = await redis.packed.get<string>(refKey(userId, blobId, kept));
+  const existing = await storeReplyOrRefuse(redis.packed.get<string>(refKey(userId, blobId, kept)));
   const [reused, reusedRefusal] = existing
     ? await Promise.all([
         redis.packed.get<SearchUploadRecord>(recordKey(existing)),
@@ -264,11 +293,8 @@ export async function prepareSearchUpload({
   // The scan timeout runs from before the submit, so a slow submit cannot stretch it.
   const createdAt = Date.now();
   // Taken atomically before the slot and the scan, so two uploads at once cannot both pass.
-  const busy = await redis.set(pendingKey(userId), uploadId, {
-    NX: true,
-    EX: Math.ceil(SEARCH_UPLOAD_SCAN_TIMEOUT_MS / 1000),
-  });
-  if (busy === null)
+  const pendingSeconds = Math.ceil(SEARCH_UPLOAD_SCAN_TIMEOUT_MS / 1000);
+  if (!(await takeHold(pendingKey(userId), uploadId, pendingSeconds)))
     throw new TRPCError({ code: 'TOO_MANY_REQUESTS', message: SEARCH_UPLOAD_BUSY_MESSAGE });
 
   let workflowId: string | undefined;
@@ -277,7 +303,7 @@ export async function prepareSearchUpload({
     await claimSearchUploadSlot(req);
     workflowId = await submitSearchUploadScan({ blobUrl: url });
   } finally {
-    if (!workflowId) await redis.del(pendingKey(userId));
+    if (!workflowId) await releaseHold(pendingKey(userId), uploadId);
   }
   if (!workflowId)
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: SEARCH_UPLOAD_CAPACITY_MESSAGE });

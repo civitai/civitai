@@ -8,17 +8,22 @@ export const APP_DEVELOPER_TERMS_PATH = '/content/app-developer-terms';
 /** Where a developer who publishes from the CLI or by git push can accept on the web. */
 export const APP_DEVELOPER_TERMS_ACCEPT_PATH = '/apps/submit';
 
+// The CLI withholds any clone-info error containing `://`, in case it is a credentialed clone URL.
+const withoutScheme = (baseUrl: string) => baseUrl.replace(/^https?:\/\//, '');
+
 export function appOwnerTermsRefusalMessage(baseUrl: string) {
+  const site = withoutScheme(baseUrl);
   return (
     "The app's owner has not accepted the current App Developer Terms yet. They accept them " +
-    `(${baseUrl}${APP_DEVELOPER_TERMS_PATH}) on the web at ${baseUrl}${APP_DEVELOPER_TERMS_ACCEPT_PATH}.`
+    `(${site}${APP_DEVELOPER_TERMS_PATH}) on the web at ${site}${APP_DEVELOPER_TERMS_ACCEPT_PATH}.`
   );
 }
 
 export function appDeveloperTermsRefusalMessage(baseUrl: string) {
+  const site = withoutScheme(baseUrl);
   return (
-    `Accept the App Developer Terms (${baseUrl}${APP_DEVELOPER_TERMS_PATH}) on the web at ` +
-    `${baseUrl}${APP_DEVELOPER_TERMS_ACCEPT_PATH}, then publish again.`
+    `Accept the App Developer Terms (${site}${APP_DEVELOPER_TERMS_PATH}) on the web at ` +
+    `${site}${APP_DEVELOPER_TERMS_ACCEPT_PATH}, then publish again.`
   );
 }
 

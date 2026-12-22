@@ -9,7 +9,6 @@ import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type * as Trpc from '~/utils/trpc';
 
 const features = vi.hoisted(() => ({
-  music: true as boolean | undefined,
   stickerPlacement: false,
   imageCardInfoButton: false,
   imageGeneration: false,
@@ -116,18 +115,10 @@ const render = () =>
 
 describe('an audio item in an image feed', () => {
   test('renders as the Song Card, with its title, creator and length', async () => {
-    features.music = true;
     await render();
     await expect.element(page.getByRole('button', { name: 'Play Neon Rain' })).toBeInTheDocument();
     await expect.element(page.getByText('Neon Rain')).toBeInTheDocument();
     await expect.element(page.getByRole('link', { name: 'beatsmith' })).toBeInTheDocument();
     await expect.element(page.getByText('3:34')).toBeInTheDocument();
-  });
-
-  test('with the music flag off, stays the plain media card', async () => {
-    features.music = undefined;
-    await render();
-    await expect.element(page.getByTestId('edge-media')).toBeInTheDocument();
-    expect(page.getByRole('button', { name: 'Play Neon Rain' }).query()).toBeNull();
   });
 });

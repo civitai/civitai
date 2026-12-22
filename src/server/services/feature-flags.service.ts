@@ -587,7 +587,6 @@ const featureFlags = createFeatureFlags({
   ideogram4Training: { availability: ['mod'] },
   // Old trainer only — Training Studio gates ACE-Step on its own `training-studio-audio-training`.
   audioTraining: { availability: ['mod'] },
-  music: { availability: ['mod'], fliptKey: 'music' },
   trainingStudioAudioTraining: {
     availability: ['mod'],
     fliptKey: 'training-studio-audio-training',
@@ -1078,6 +1077,8 @@ const featureFlags = createFeatureFlags({
   // Dark until Flipt turns it on: docs/features/model-gift-links.md.
   modelGiftLinks: { availability: [], fliptKey: 'model-gift-links' },
   buzzMemberships: { availability: ['mod'], fliptKey: 'buzz-memberships' },
+  // Shows the "Membership tips" row in notification settings.
+  membershipTips: { availability: [], fliptKey: 'membership-tips' },
   coinbasePayments: [],
   emerchantpayPayments: [],
   nowpaymentPayments: [],

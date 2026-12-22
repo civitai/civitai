@@ -92,11 +92,6 @@ export default defineModeratorEndpoint('temp.importRadioSongs', {
         message: `user ${input.ownerId} is not a moderator account`,
       });
     const ctx = ownerContext(req, res, user);
-    if (!ctx.features.music)
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: `user ${input.ownerId} cannot post songs`,
-      });
 
     const results =
       input.action === 'import'

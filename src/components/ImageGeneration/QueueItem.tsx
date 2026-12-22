@@ -1036,7 +1036,7 @@ function BlockedBlocks(props: {
         return (
           <TwCard
             key={value}
-            className="flex aspect-square size-full flex-col items-center justify-center gap-2 border p-3"
+            className="flex aspect-square w-full min-w-0 flex-col items-center justify-center gap-2 overflow-visible border p-3"
           >
             <Text c="red" fw="bold" align="center" size="sm">
               {count} Items Hidden
@@ -1178,14 +1178,15 @@ function CanUpgradeBlock({
             {' '}
             {features.isGreen ? (
               <Anchor component={Link} href={pricingHref} size="xs">
-                Become a member
+                Members
               </Anchor>
             ) : (
               <Anchor href={pricingHref} target="_blank" rel="noreferrer nofollow" size="xs">
-                Become a member
+                Members
               </Anchor>
             )}{' '}
-            to use Blue Buzz for mature content.
+            can use Blue Buzz on future mature generations, but a membership won&apos;t unlock this
+            one.
           </>
         )}
       </Text>

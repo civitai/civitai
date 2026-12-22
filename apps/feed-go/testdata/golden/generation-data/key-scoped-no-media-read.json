@@ -17,7 +17,6 @@
   },
   "host": "blue.example",
   "canViewNsfw": true,
-  "music": false,
   "request": {
     "input": "{\"json\":{\"id\":5310026,\"authed\":true}}"
   },

@@ -2,7 +2,12 @@ import { chunk } from 'lodash-es';
 import { dbKV, templateHandler } from '~/server/db/db-helpers';
 import type { MetricProcessorRunContext } from '~/server/metrics/base.metrics';
 import { createMetricProcessor } from '~/server/metrics/base.metrics';
-import { executeRefresh } from '~/server/metrics/metric-helpers';
+import type { MergeLineage } from '~/server/metrics/metric-helpers';
+import {
+  executeRefresh,
+  getMergeLineage,
+  withMergedSources,
+} from '~/server/metrics/metric-helpers';
 import { visibleReviewSql } from '~/server/services/resourceReview.visibility';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { createLogger } from '~/utils/logging';
@@ -28,6 +33,7 @@ type BaseModelMetricUpdate = {
 
 type BaseModelMetricContext = MetricProcessorRunContext & {
   queuedModelVersions: number[];
+  mergeLineage: MergeLineage;
   baseModelUpdates: Record<string, BaseModelMetricUpdate>; // key is `${modelId}:${baseModel}`
 };
 
@@ -68,6 +74,7 @@ export const baseModelMetrics = createMetricProcessor({
 
     const aggExecStart = Date.now();
     await limitConcurrency(baseModelTasks, AGGREGATION_CONCURRENCY);
+    ctx.mergeLineage = await getMergeLineage(ctx);
     await addUniqueGeneratorCounts(ctx);
     const aggDuration = Date.now() - aggExecStart;
     log(
@@ -189,7 +196,7 @@ async function getBaseModelAggregationTasks(ctx: BaseModelMetricContext) {
 //
 // uniqMerge has to group by the (modelId, baseModel) pair, and transform() maps one integer
 // to one integer, so each pair gets an index and the versions map to that.
-async function addUniqueGeneratorCounts(ctx: BaseModelMetricContext) {
+export async function addUniqueGeneratorCounts(ctx: BaseModelMetricContext) {
   const keys = Object.keys(ctx.baseModelUpdates);
   if (!keys.length) return;
 
@@ -213,6 +220,13 @@ async function addUniqueGeneratorCounts(ctx: BaseModelMetricContext) {
       versionIds.push(v.id);
       pairIndexes.push(idx);
     }
+    // A merged-away version's row is deleted, so it counts toward its target's base-model slice.
+    const pairOf = new Map(versionIds.map((id, i) => [id, pairIndexes[i]]));
+    const { from, to } = withMergedSources([...versionIds], ctx.mergeLineage);
+    from.forEach((source, i) => {
+      versionIds.push(source);
+      pairIndexes.push(pairOf.get(to[i]) ?? -1);
+    });
 
     const rows = await ctx.ch.$query<{ grp: number; uniqueGenerators: number }>`
       SELECT

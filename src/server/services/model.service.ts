@@ -2194,7 +2194,6 @@ async function getOtherVersionImagesWithin(
   models: Parameters<typeof holdForViewer>[1],
   byVersion: Record<number, { images: ImagesForModelVersions[] }>,
   level: number,
-  viewer?: SessionUser,
   holdExempt?: SessionUser
 ) {
   const within = (image: { nsfwLevel: number }) =>
@@ -2220,7 +2219,7 @@ async function getOtherVersionImagesWithin(
   const versionIds = others.flatMap((model) => model.modelVersions.map((version) => version.id));
   if (!versionIds.length) return result;
 
-  let images = await getImagesForModelVersionCache(versionIds, viewer);
+  let images = await getImagesForModelVersionCache(versionIds);
   if (!holdExempt?.isModerator) images = await holdForViewer(images, others, holdExempt);
   for (const model of others) {
     const found = model.modelVersions.flatMap(
@@ -2361,7 +2360,7 @@ export const getModelsWithImagesAndModelVersions = async ({
         modelVersionImages[image.modelVersionId].images.push(image);
       }
     } else {
-      modelVersionImages = await getImagesForModelVersionCache(modelVersionIds, user);
+      modelVersionImages = await getImagesForModelVersionCache(modelVersionIds);
     }
     if (!holdExempt?.isModerator)
       modelVersionImages = await holdForViewer(modelVersionImages, items, holdExempt);
@@ -2370,7 +2369,6 @@ export const getModelsWithImagesAndModelVersions = async ({
         items.filter((model) => !isModelWithheld(model)),
         modelVersionImages,
         otherVersionImagesLevel,
-        user,
         holdExempt
       );
       for (const [modelId, images] of fallback) {
@@ -7930,8 +7928,7 @@ export async function getModelsWithVersions({
   curate ??= (await import('~/server/services/version-showcase.service')).withCuratedShowcases;
   const images = await holdShowcaseImages(
     await curate(
-      // The flag reads only the fields this session-shaped viewer carries.
-      await getImagesForModelVersionCache(modelVersionIds, user as SessionUser | undefined),
+      await getImagesForModelVersionCache(modelVersionIds),
       showcaseSiteForBrowsingLevel(input.browsingLevel ?? sfwBrowsingLevelsFlag)
     ),
     new Map(

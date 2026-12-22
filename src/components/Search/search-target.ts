@@ -39,7 +39,6 @@ type FeedSearchFlags = Partial<
     | 'semanticBountySearch'
     | 'videoFeedSearch'
     | 'semanticVideoSearch'
-    | 'music'
     | 'semanticModel3DSearch'
   >
 >;
@@ -51,8 +50,9 @@ type FeedSearchFlags = Partial<
 export const offersImageSearch = (features: ImageSearchFlags) =>
   !!features.imageSearch || !!features.feedSearch;
 
-// The feeds that answer `?query=` themselves, each behind its own flag. `profilePathname` is the
-// same feed on a creator's profile tab: filtered in place there, but never where a search lands.
+// The feeds that answer `?query=` themselves, each behind its own flag if it has one.
+// `profilePathname` is the same feed on a creator's profile tab: filtered in place there, but never
+// where a search lands.
 const FEED_SEARCH = {
   images: { flag: 'feedSearch', pathname: '/images', profilePathname: '/user/[username]/images' },
   models: {
@@ -66,19 +66,28 @@ const FEED_SEARCH = {
     profilePathname: '/user/[username]/articles',
   },
   bounties: { flag: 'semanticBountySearch', pathname: '/bounties', profilePathname: undefined },
-  songs: { flag: 'music', pathname: '/music', profilePathname: undefined },
+  songs: { flag: undefined, pathname: '/music', profilePathname: undefined },
   model3d: { flag: 'semanticModel3DSearch', pathname: '/3d-models', profilePathname: undefined },
 } as const satisfies Partial<
   Record<
     SearchIndexKey,
-    { flag: keyof FeedSearchFlags; pathname: string; profilePathname: string | undefined }
+    {
+      flag: keyof FeedSearchFlags | undefined;
+      pathname: string;
+      profilePathname: string | undefined;
+    }
   >
 >;
+
+const feedSearchOn = (
+  features: FeedSearchFlags,
+  feed: { flag: keyof FeedSearchFlags | undefined }
+) => !feed.flag || !!features[feed.flag];
 
 /** The feed a search on `index` lands on, when that feed answers `?query=` for this viewer. */
 export function feedSearchPathname(features: FeedSearchFlags, index: SearchIndexKey) {
   const feed = FEED_SEARCH[index as keyof typeof FEED_SEARCH];
-  return feed && features[feed.flag] ? feed.pathname : undefined;
+  return feed && feedSearchOn(features, feed) ? feed.pathname : undefined;
 }
 
 // The profile sections whose feed is the searchable one: published models and articles, the images
@@ -103,7 +112,7 @@ export function searchesFeedInPlace(
   if (pathname === '/services') return !!features.servicesFeedSearch && index === 'models';
   if (pathname === '/videos') return videoFeedSearchOn(features) && index === 'images';
   const feed = FEED_SEARCH[index as keyof typeof FEED_SEARCH];
-  if (!feed || !features[feed.flag]) return false;
+  if (!feed || !feedSearchOn(features, feed)) return false;
   if (pathname === feed.pathname) return true;
   return pathname === feed.profilePathname && SEARCHABLE_PROFILE_SECTIONS.includes(section);
 }
@@ -139,14 +148,33 @@ export function searchSectionFromPath(path: string) {
 
 /**
  * The section the header bar's target follows: on /videos, the Images target, whose search there
- * runs on the video index; on /music and /3d-models, the Music and 3D Models targets while the bar
- * offers them.
+ * runs on the video index; on /music, the Music target; on /3d-models, the 3D Models target while
+ * the bar offers it.
  */
 export function searchSectionFor(path: string, features: FeedSearchFlags) {
   const section = searchSectionFromPath(path);
-  if (section === 'music' && features.music) return 'songs';
+  if (section === 'music') return 'songs';
   if (section === '3d-models' && features.semanticModel3DSearch) return 'model3d';
   return section === 'videos' && videoFeedSearchOn(features) ? 'images' : section;
+}
+
+/**
+ * A section tab's href that keeps the feed's search: moving between two feeds the header bar
+ * searches with the same target (/images and /videos) carries `?query=`, since the bar would
+ * otherwise re-seed empty from the new URL. `pathname` is the route pattern of the current page.
+ */
+export function tabHrefKeepingSearch(
+  features: FeedSearchFlags,
+  pathname: string,
+  tabUrl: string,
+  query: unknown
+) {
+  if (typeof query !== 'string' || !query.trim() || isProfileFeedPathname(pathname)) return tabUrl;
+  const target = searchSectionFor(pathname, features) as SearchIndexKey;
+  const carries =
+    searchSectionFor(tabUrl, features) === target &&
+    searchesFeedInPlace(features, target, pathname);
+  return carries ? `${tabUrl}?${new URLSearchParams({ query })}` : tabUrl;
 }
 
 /** Where /search/images sends a viewer: the images feed, the models search, or nowhere (it stays). */
