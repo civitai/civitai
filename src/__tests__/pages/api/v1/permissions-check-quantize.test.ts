@@ -142,7 +142,7 @@ const claims = () =>
   ).length;
 
 const OFFICIAL = constants.system.officialUserId;
-const baseModelIs = (baseModel: string | null, userId = OFFICIAL) =>
+const baseModelIs = (baseModel: string | null, userId: number = OFFICIAL) =>
   dbMock.dbRead.modelVersion.findUnique.mockResolvedValue(
     (baseModel === null ? null : { baseModel, model: { userId } }) as never
   );
