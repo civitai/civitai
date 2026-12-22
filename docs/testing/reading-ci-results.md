@@ -41,7 +41,9 @@ check-runs and in the Actions tab, and that check's summary links them. Adding a
 skipped `Start full CI on label`. A PR that touches `apps/`, `packages/` or
 the root files the app suites read also gets `App typecheck`, and the app suites' checks
 (`App unit tests (1/3)` .. `(3/3)` and `App unit tests`, their merged verdict) skipped: the app
-suites are batched too, and run on a PR only with the label;
+suites are batched too, and run on a PR only with the label. The `full-ci / apps` commit status says
+which happened on this commit: `pending` "App tests not run" until the label's run starts, then that
+run's verdict (a draft or fork PR gets no "not run" status);
 any other PR gets none, and that is by design, not a missing run (the list is the `paths:` filter in
 `.github/workflows/apps.yml`). Expect `pr-review` on top, plus a check per job of any other workflow
 the PR's paths trigger. A count of

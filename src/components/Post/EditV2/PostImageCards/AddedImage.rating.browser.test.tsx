@@ -6,6 +6,7 @@ import type * as PostEditProviderMod from '~/components/Post/EditV2/PostEditProv
 import type * as TrpcModule from '~/utils/trpc';
 import { NsfwLevel } from '~/server/common/enums';
 import { imageStore } from '~/store/image.store';
+import { useDialogStore } from '~/components/Dialog/dialogStore';
 
 /**
  * The scan result reaches the editor as a signal that lands in the image store. The card must show
@@ -23,6 +24,7 @@ vi.mock('~/components/Post/EditV2/PostEditProvider', async (orig) => ({
       images: [],
       updateImage: vi.fn(),
       setImages: vi.fn(),
+      registerPendingSave: () => () => undefined,
       post: { id: 1, user: { id: 9 } },
     }),
   usePostPreviewContext: () => ({ showPreview: false }),
@@ -69,5 +71,26 @@ describe('the post editor image card rating', () => {
     });
 
     await expect.element(page.getByText('PG', { exact: true })).toBeVisible();
+  });
+});
+
+describe("the post editor card's rating badge", () => {
+  // The dialog asks an owner before applying a raise only when it is told who they are.
+  test.each([
+    ['an image', 601, 'image'],
+    ['a song', 602, 'audio'],
+  ])('opens the dialog for %s as its owner', async (_, id, type) => {
+    useDialogStore.getState().closeAll();
+    renderWithProviders(
+      <AddedImage
+        image={{ ...(uploaded as object), id, type, nsfwLevel: NsfwLevel.PG13 } as never}
+      />
+    );
+
+    await page.getByText('PG-13', { exact: true }).click();
+
+    expect(useDialogStore.getState().dialogs.map((dialog) => dialog.props)).toEqual([
+      expect.objectContaining({ imageId: id, isOwner: true }),
+    ]);
   });
 });

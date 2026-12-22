@@ -53,6 +53,10 @@ const SCHEMA = `
     id int PRIMARY KEY, "userId" int NOT NULL,
     "threadId" int NOT NULL REFERENCES "Thread"(id) ON DELETE CASCADE
   );
+  CREATE TABLE "ModelVersionMerge" (
+    "sourceVersionId" int PRIMARY KEY,
+    "targetVersionId" int NOT NULL REFERENCES "ModelVersion"(id) ON DELETE CASCADE
+  );
   -- Polymorphic, so no foreign key: the services remove these themselves.
   CREATE TABLE "EntityAccess" ("accessToId" int NOT NULL, "accessToType" text NOT NULL);
   CREATE TABLE "PaidAccess" ("entityType" text NOT NULL, "entityId" int NOT NULL);
