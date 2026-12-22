@@ -1,14 +1,6 @@
 import { decodeEntities, HTML_MAX_CHARS } from './html-to-text';
 
-/**
- * The files a customer put on a ticket: the ticket's uploads and the `<img>` inline in its description,
- * and the same two on each of the customer's replies. Pure, so the ticket and conversation reads share
- * one definition.
- *
- * ⚠️ Upload URLs are S3 links signed for 5 minutes, so they are read with the ticket at view time and
- * never stored. Inline `attachment.freshdesk.com` token URLs load without a session.
- */
-
+/** Upload URLs are S3 links signed for 5 minutes, so they are read with the ticket at view time and never stored. */
 export type TicketAttachment = {
   url: string;
   name: string;
@@ -65,7 +57,6 @@ export function inlineImageUrls(html: string | null | undefined): string[] {
   return urls;
 }
 
-/** One message's uploads, then its inline images. */
 export function attachmentsOf(
   message: { attachments?: unknown; html?: string | null },
   from: TicketAttachment['from'],

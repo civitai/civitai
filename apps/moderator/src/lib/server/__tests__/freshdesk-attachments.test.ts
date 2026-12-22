@@ -72,18 +72,17 @@ describe('attachmentsOf', () => {
 });
 
 describe('Freshdesk reads carry attachments', () => {
-  const saved = process.env.FRESHDESK_API_KEY;
   const fetchMock = vi.fn();
   const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
   beforeEach(() => {
-    process.env.FRESHDESK_API_KEY = 'test-key';
+    vi.stubEnv('FRESHDESK_API_KEY', 'test-key');
     fetchMock.mockReset();
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
   afterEach(() => {
     vi.unstubAllGlobals();
-    process.env.FRESHDESK_API_KEY = saved;
+    vi.unstubAllEnvs();
   });
 
   it("the ticket's uploads and inline description images", async () => {
