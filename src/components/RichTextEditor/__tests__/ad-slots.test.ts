@@ -18,7 +18,13 @@ const list = (items: number, wordsEach: number) => ({
   type: 'bulletList',
   content: Array.from({ length: items }, () => ({ type: 'listItem', content: [p(wordsEach)] })),
 });
-const doc = (...content: object[]) => ({ type: 'doc', content });
+type DocNode = {
+  type: string;
+  text?: string;
+  attrs?: Record<string, unknown>;
+  content?: DocNode[];
+};
+const doc = (...content: DocNode[]) => ({ type: 'doc', content });
 
 const layout = (d: { content?: { type?: string }[] }) =>
   insertAdSlots(d).content!.map((node) => (node.type === AD_SLOT ? 'AD' : node.type));
