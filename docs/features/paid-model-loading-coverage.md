@@ -47,7 +47,7 @@ one.
 
 ## The model, decided 2026-09-08
 
-Justin's framing, which the audit below tests and supports:
+The product framing, which the audit below tests and supports:
 
 - **`EcosystemCheckpoints`** is the list of models the orchestrator should support **by default** —
   the generator's default model for each ecosystem.
@@ -92,7 +92,7 @@ This is the thing an earlier reading of these docs got wrong, and it inverted a 
 | `EcosystemCheckpoints` | 125      | The generator's **default model per ecosystem**. **62 of the 63 checkpoint defaults are covered through it — and zero through `CoveredCheckpoint`.** Not a loophole; the registry that keeps the generator working.                            |
 
 ⚠️ **`CoveredCheckpoint` gates the LIVE rule and nothing else.** It is a conjunct of `covered` only;
-`coveredNext` ignores it (Justin's call, 2026-09-22: a checkpoint meeting none of the other
+`coveredNext` ignores it (product decision, 2026-09-22: a checkpoint meeting none of the other
 qualifications is not covered whether or not the auction made it resident). Measured against the
 replica that day, dropping it from the staged rule cost 5 versions (940,125 → 940,120 rows). It stops
 gating anything the moment `generation-coverage-next` goes on.
@@ -137,7 +137,7 @@ fail to add up.
 155 published, licensed, standard checkpoints on supported base models were blocked **only** by file
 format under `GenerationCoverage`: 132 Diffusers, 21 Core ML, 2 ONNX.
 
-⚠️ **Diffusers was ruled loadable (Justin, 2026-09-08) and then narrowed back out for CHECKPOINTS on
+⚠️ **Diffusers was ruled loadable (2026-09-08) and then narrowed back out for CHECKPOINTS on
 2026-09-09.** The loader serves SafeTensor only, so the checkpoint half of the **staged** rule
 (`coveredNext`) requires a SafeTensor weight file unconditionally, and `checkLoadable` in
 `resource-load.service.ts` refuses everything else with `unsupported-format`. Diffusers remains
@@ -223,7 +223,7 @@ This is a real inconsistency independent of paid loading. It has no owner —
 ## What stays out of scope
 
 **1,676 published checkpoints across 43 base models have no `GenerationBaseModel` row**, so they are
-not loadable under the rule above. Decided (Justin, 2026-09-08): loading supports only base models in
+not loadable under the rule above. Decided 2026-09-08: loading supports only base models in
 `GenerationBaseModel`. They fall into four groups that want different messages, not different rules:
 
 | Group                                                                                                                                                                                               | Versions | Why not                                   |
@@ -252,7 +252,7 @@ Wan 2.2 / 2.5 / 2.7 — several carrying "(API)" in the model name. **17 are eco
 All 36 are `Published`, none is POI, none is private, and **all 36 are covered and in use in the
 generator today**.
 
-**Decided (Justin, 2026-09-08): set their `usageControl` to `ExternalGeneration`,** which is what
+**Decided 2026-09-08: set their `usageControl` to `ExternalGeneration`,** which is what
 they are. The codebase already treats that value as "intentionally file-less, routed via external
 engines" — `ModelVersionList` stops reporting them as missing files, the upload step is skipped in
 the wizard, and `reset-to-draft-without-requirements` excludes them. A fourth consumer joined them
@@ -269,7 +269,7 @@ above is relabelled.
 `EcosystemCheckpoints` rows: `FLUX / Pro (Legacy)`, `Veo 3 / Veo 3`, `Veo 3 / Veo 3 Fast`,
 `Veo 3 / Veo 3 Image to Video` and `Grok Imagine / v2.0`. None is covered — no row, no weights, so no
 branch reaches them — so nothing offers them and nothing mislabels them either. **They stay
-`Generation`** (Briant, 2026-09-23): those models are not supported in the generator, and relabelling
+`Generation`** (decided 2026-09-23): those models are not supported in the generator, and relabelling
 would have _added_ coverage rather than corrected a display bug.
 
 The relabel is also **not self-maintaining**: a new version of an already-relabelled API model gets the
@@ -420,7 +420,7 @@ community LoRA on Wan or Qwen really does run.
 🔴 **Keyed on the live COLUMN, not on `EcosystemCheckpoints` directly, so the locked list lives only
 in the catalogue** (`modelLocked` on the generation rows in `data.ts`). The first attempt put a generated copy of the list in the view, which
 would have meant a `CREATE OR REPLACE VIEW` migration every time an ecosystem was added or
-`modelLocked` moved — Justin's objection, and the right one. It also leaves an auction slot somebody
+`modelLocked` moved — the objection raised in review, and the right one. It also leaves an auction slot somebody
 paid Buzz for alone. The cost is that this rests on `covered` continuing to exist; retiring the live
 rule has to revisit it. The population it withholds is identical to what the rejected view change
 would have removed.

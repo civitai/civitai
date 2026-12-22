@@ -41,6 +41,7 @@ vi.mock('~/server/services/home-block-cache.service', () => ({
   bustFeaturedModelsHomeBlockCache: vi.fn(),
 }));
 
+import { getModelTypesForAuction } from '~/components/Auction/auction.utils';
 import { createBid } from '~/server/services/auction.service';
 import { _createRecurringBids, _ineligibleModelVersionIds } from '~/server/jobs/handle-auctions';
 
@@ -176,7 +177,100 @@ describe('the daily recurring-bid charge', () => {
   );
 });
 
+// A disabled base model has no auction row, so the featured-checkpoints auction must refuse it on
+// the server too, not only in the bid button.
+describe('the featured-checkpoints auction', () => {
+  const checkpoint = (baseModel: string) => {
+    const v = version(baseModel);
+    return { ...v, model: { ...v.model, type: 'Checkpoint' } };
+  };
+
+  // The real list, built from the catalogue's auction rows.
+  beforeEach(async () => {
+    const actual = await vi.importActual<typeof import('~/components/Auction/auction.utils')>(
+      '~/components/Auction/auction.utils'
+    );
+    vi.mocked(getModelTypesForAuction).mockImplementation(actual.getModelTypesForAuction);
+  });
+
+  it('refuses a bid on a checkpoint whose base model it does not list', async () => {
+    dbMock.dbWrite.auction.findFirst.mockResolvedValue({
+      id: 21,
+      startAt: dayjs().subtract(1, 'hour').toDate(),
+      endAt: dayjs().add(1, 'hour').toDate(),
+      auctionBase: { id: 1, type: 'Model', ecosystem: null },
+      bids: [],
+    } as never);
+    dbMock.dbWrite.modelVersion.findFirst.mockResolvedValue(checkpoint('SDXL Turbo') as never);
+    await expect(
+      createBid({
+        userId: 1,
+        auctionId: 21,
+        entityId: VERSION_ID,
+        amount: 100,
+        accountTypes: ['yellow'],
+      } as Parameters<typeof createBid>[0])
+    ).rejects.toThrow('Invalid base model for this auction.');
+    expect(getUserBuzzAccount).not.toHaveBeenCalled();
+  });
+
+  it('takes a hidden base model that can be auctioned', async () => {
+    dbMock.dbWrite.auction.findFirst.mockResolvedValue({
+      id: 21,
+      startAt: dayjs().subtract(1, 'hour').toDate(),
+      endAt: dayjs().add(1, 'hour').toDate(),
+      auctionBase: { id: 1, type: 'Model', ecosystem: null },
+      bids: [],
+    } as never);
+    dbMock.dbWrite.modelVersion.findFirst.mockResolvedValue(checkpoint('SDXL 1.0 LCM') as never);
+    await expect(
+      createBid({
+        userId: 1,
+        auctionId: 21,
+        entityId: VERSION_ID,
+        amount: 100,
+        accountTypes: ['yellow'],
+      } as Parameters<typeof createBid>[0])
+    ).rejects.toThrow(/don't have/);
+    expect(getUserBuzzAccount).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['SDXL Turbo', 0],
+    ['SDXL 1.0', 1],
+  ])('charges a recurring bid on a %s checkpoint %i times', async (baseModel, charges) => {
+    dbMock.dbWrite.bidRecurring.findMany.mockResolvedValue([
+      {
+        id: 101,
+        userId: 1,
+        entityId: VERSION_ID,
+        amount: 100,
+        accountType: 'yellow',
+        auctionBase: { id: 1, type: 'Model', ecosystem: null },
+      },
+    ] as never);
+    dbMock.dbWrite.auction.findMany.mockResolvedValue([
+      { id: 21, auctionBase: { id: 1, name: 'Featured Checkpoints' } },
+    ] as never);
+    dbMock.dbWrite.bid.findFirst.mockResolvedValue(null as never);
+    dbMock.dbWrite.modelVersion.findFirst.mockResolvedValue(checkpoint(baseModel) as never);
+    await _createRecurringBids(dayjs());
+    expect(createMultiAccountBuzzTransaction).toHaveBeenCalledTimes(charges);
+  });
+});
+
 describe('which bids can win when an auction settles', () => {
+  it('in the featured-checkpoints auction, also disqualifies a base model that cannot be auctioned', async () => {
+    dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([
+      { id: 1, status: 'Published', baseModel: 'SDXL Turbo' },
+      { id: 2, status: 'Published', baseModel: 'SDXL 1.0' },
+    ] as never);
+    expect([...(await _ineligibleModelVersionIds([1, 2], { featuredCheckpoints: true }))]).toEqual([
+      1,
+    ]);
+    expect([...(await _ineligibleModelVersionIds([1, 2]))]).toEqual([]);
+  });
+
   it('disqualifies an unpublished version and any non-commercial version, so their bids are refunded', async () => {
     dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([
       { id: 1, status: 'Published', baseModel: 'Flux.2 Klein 4B' },

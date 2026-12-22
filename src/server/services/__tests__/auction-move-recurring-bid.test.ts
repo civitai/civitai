@@ -21,6 +21,7 @@ vi.mock('~/components/Auction/auction.utils', () => ({
   miscAuctionName: 'Misc',
 }));
 
+import { getModelTypesForAuction } from '~/components/Auction/auction.utils';
 import { getMyRecurringBids, moveRecurringBidToLatest } from '~/server/services/auction.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 const bidRecurringFindFirst = dbMock.dbWrite.bidRecurring.findFirst;
@@ -119,6 +120,24 @@ describe('moveRecurringBidToLatest', () => {
 
     const res = await moveRecurringBidToLatest({ userId: 1, bidId: 100 });
     expect(res.entityId).toBe(6);
+  });
+
+  it('skips a newer checkpoint whose base model the featured-checkpoints auction cannot take', async () => {
+    const actual = await vi.importActual<typeof import('~/components/Auction/auction.utils')>(
+      '~/components/Auction/auction.utils'
+    );
+    vi.mocked(getModelTypesForAuction).mockImplementationOnce(actual.getModelTypesForAuction);
+    bidRecurringFindFirst
+      .mockResolvedValueOnce(recurringBid({ auctionBase: { ...auctionBase, ecosystem: null } }))
+      .mockResolvedValueOnce(null);
+    modelVersionFindMany.mockResolvedValue([
+      version({ id: 9, baseModel: 'SDXL Turbo' }),
+      version({ id: 8, name: 'eligible' }),
+      version(),
+    ]);
+
+    const res = await moveRecurringBidToLatest({ userId: 1, bidId: 100 });
+    expect(res.entityId).toBe(8);
   });
 
   it('errors without writing when the bid is already on the latest eligible version', async () => {

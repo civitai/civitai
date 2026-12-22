@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import dayjs from '~/shared/utils/dayjs';
 import { uniq } from 'lodash-es';
+import { canAuction } from '@civitai/shared/basemodel2';
 import { getModelTypesForAuction, miscAuctionName } from '~/components/Auction/auction.utils';
 import { NotificationCategory, SignalMessages, SignalTopic } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
@@ -60,6 +61,21 @@ export const getAuctionTransactionPrefix = (auctionId: number, userId: number) =
 export const isAuctionTransactionPrefix = (prefix: string) => {
   return prefix.startsWith('auction-') && prefix.split('-').length >= 4;
 };
+
+/**
+ * Whether an auction takes a version on this base model. The featured-checkpoints auction (no key)
+ * takes any base model with an auction row, hidden ones included (the picker only lists the
+ * selectable ones); Misc takes any; an add-on auction, the base models it lists.
+ */
+function takesBaseModel(
+  auctionKey: string | null,
+  allowed: { baseModels?: string[] },
+  baseModel: string
+) {
+  if (auctionKey === null) return canAuction(baseModel);
+  if (auctionKey === miscAuctionName) return true;
+  return (allowed.baseModels ?? []).includes(baseModel);
+}
 
 export const auctionBaseSelect = Prisma.validator<Prisma.AuctionBaseSelect>()({
   id: true,
@@ -589,13 +605,11 @@ export const getMyRecurringBids = async ({ userId }: { userId: number }) => {
         const matchAllowed = getModelTypesForAuction(bid.auctionBase).find(
           (a) => a.type === model.type
         );
-        const checkEcosystem =
-          !!bid.auctionBase.ecosystem && bid.auctionBase.ecosystem !== miscAuctionName;
         const target = matchAllowed
           ? candidateVersions.find(
               (v) =>
                 v.modelId === model.id &&
-                (!checkEcosystem || (matchAllowed.baseModels ?? []).includes(v.baseModel))
+                takesBaseModel(bid.auctionBase.ecosystem, matchAllowed, v.baseModel)
             )
           : undefined;
         if (target && target.id !== bid.entityId) {
@@ -705,13 +719,8 @@ export const createBid = async ({
     const matchAllowed = allowedTypeData.find((a) => a.type === mv.model.type);
     if (!matchAllowed) throw throwBadRequestError('Invalid model type for this auction.');
 
-    if (
-      !!auctionData.auctionBase.ecosystem &&
-      auctionData.auctionBase.ecosystem !== miscAuctionName
-    ) {
-      if (!(matchAllowed.baseModels ?? []).includes(mv.baseModel))
-        throw throwBadRequestError('Invalid model ecosystem for this auction.');
-    }
+    if (!takesBaseModel(auctionData.auctionBase.ecosystem, matchAllowed, mv.baseModel))
+      throw throwBadRequestError('Invalid base model for this auction.');
 
     if (accountTypes.includes('green')) {
       if (mv.model.nsfw || mv.model.poi || mv.model.minor) {
@@ -1237,9 +1246,7 @@ export const moveRecurringBidToLatest = async ({
     if (stopsCreatorEarnings(mv.baseModel)) return false;
     const matchAllowed = allowedTypeData.find((a) => a.type === mv.model.type);
     if (!matchAllowed) return false;
-    if (!!bid.auctionBase.ecosystem && bid.auctionBase.ecosystem !== miscAuctionName) {
-      if (!(matchAllowed.baseModels ?? []).includes(mv.baseModel)) return false;
-    }
+    if (!takesBaseModel(bid.auctionBase.ecosystem, matchAllowed, mv.baseModel)) return false;
     if (bid.accountType === 'green' && (mv.model.nsfw || mv.model.poi || mv.model.minor))
       return false;
     return true;

@@ -1,7 +1,7 @@
 # SEO Ecosystem Landing Pages — feedback / task checklist (2026-07-22)
 
-From the Justin + Briant walkthrough (`Downloads/transcript (2).md`, §1 "SEO landing pages"). Refs
-like `T:48` cite transcript line numbers.
+From a team walkthrough of the SEO landing pages. Refs like `T:48` cite the walkthrough notes, which
+are not in this repo.
 
 Context: single TSX page + config/service files driving per-ecosystem SEO landing pages, plus an
 Ecosystems **index** page. Featured models are the ones tied to the generator defaults; some content
@@ -58,7 +58,7 @@ Tags: **[todo]** build · **[bug]** fix · **[content]** data/authoring · **[vN
       `sitemap-pages.xml`, each with a per-config `updatedAt` `<lastmod>`. (`T:224–231`)
 - [x] **[todo]** **Link from model pages → ecosystem landing page** — ✅ Done. The **Base Model** value
       in model version details now links to `/ecosystems/<slug>` when a live page exists (resolved via
-      `getLegacyEcosystemKey(baseModel)` → `getEcosystemSeoPageForKey`). Justin's preferred spot. (`T:244–335`)
+      `getLegacyEcosystemKey(baseModel)` → `getEcosystemSeoPageForKey`). The preferred spot from the review. (`T:244–335`)
 - [ ] **[todo]** **Marketing funnels** — add ways to funnel visitors from these pages into memberships
       or into generation; think about this pattern across the whole site, not just here. (`T:234–246`)
 
@@ -66,7 +66,7 @@ Tags: **[todo]** build · **[bug]** fix · **[content]** data/authoring · **[vN
 
 - [x] **[done? verify]** **Browse button sets base-model filters then purges the URL** — redirects to
       browse, sets the base-model filter, and cleans the URL after the initial load (passes the filter on
-      first load only). Works; Briant calls it "a little hacky" but acceptable. (`T:127–142`)
+      first load only). Works; judged "a little hacky" but acceptable. (`T:127–142`)
 
 ## Tracking
 
