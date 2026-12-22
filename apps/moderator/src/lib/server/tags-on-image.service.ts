@@ -1,5 +1,6 @@
 import { sql } from '@civitai/db/kysely';
 import type { Kysely, Transaction } from 'kysely';
+import { modReviewEligibleImage } from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import type { TagSource } from '@civitai/db-schema/enums';
@@ -143,12 +144,14 @@ export async function withTagRules(args: TagOnImageArgs[]): Promise<TagOnImageAr
 
 // Bind params are cast (::int / ::"TagSource" / …) so upsert_tag_on_image's overload resolves; NULLs
 // preserve existing bits. `db` may be a transaction; the side effects (`afterTagWrite`) run after it commits.
+// `knightsEligible` re-checks `modReviewEligibleImage` in the write itself, so an image that stops being eligible
+// after the caller's read is not written. Returns the rows written.
 export async function writeTagRows(
   db: Kysely<DB> | Transaction<DB>,
   items: TagOnImageArgs[],
-  { withheldFor }: { withheldFor?: WithheldFor } = {}
-): Promise<void> {
-  if (!items.length) return;
+  { withheldFor, knightsEligible }: { withheldFor?: WithheldFor; knightsEligible?: boolean } = {}
+): Promise<number> {
+  if (!items.length) return 0;
   const values = sql.join(
     items.map(
       (t) =>
@@ -159,13 +162,27 @@ export async function writeTagRows(
         }::boolean)`
     )
   );
-  await sql`
+  const guards = [
+    ...(withheldFor ? [sql`${notWithheldImage('t."imageId"', withheldFor.csamReview)}`] : []),
+    ...(knightsEligible
+      ? [
+          sql`EXISTS (${db
+            .selectFrom('Image as img')
+            .leftJoin('Post as p', 'p.id', 'img.postId')
+            .select(sql`1`.as('one'))
+            .where('img.id', '=', sql.ref<number>('t.imageId'))
+            .where((eb) => modReviewEligibleImage(eb))})`,
+        ]
+      : []),
+  ];
+  const { rows } = await sql`
     SELECT upsert_tag_on_image(
       t."imageId", t."tagId", t."source", t."confidence", t."automated", t."disabled", t."needsReview"
     )
     FROM (VALUES ${values}) AS t("imageId", "tagId", "source", "confidence", "automated", "disabled", "needsReview")
-    ${withheldFor ? sql`WHERE ${notWithheldImage('t."imageId"', withheldFor.csamReview)}` : sql``}
+    ${guards.length ? sql`WHERE ${sql.join(guards, sql` AND `)}` : sql``}
   `.execute(db);
+  return rows.length;
 }
 
 /** The rating recompute, cache busts, blocked-tag review and search update that follow a committed tag write. */
