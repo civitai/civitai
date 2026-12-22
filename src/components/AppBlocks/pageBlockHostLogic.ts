@@ -236,17 +236,8 @@ export function buildReviewConsentNotification(opts: {
 // REJECTED (the request is dropped, the modal never opens) so a block can't open
 // an embeddings/VAE/wildcards picker on a page.
 //
-// Why LoCon + DoRA belong here and nothing else does — this CLOSES a gap rather
-// than opening one. The SPEND-time gate `PAGE_LORA_MODEL_TYPES`
-// (server/services/blocks/workflow.service, enforced by `resolvePageLoraGates`)
-// has always been {LORA, LoCon, DoRA}, the generator's LoRA family. So LoCon and
-// DoRA were already spend-legal while being unpickable: an author could only
-// reach them by hard-coding a version id.
-// Widening the picker to exactly that set adds no type the submit path would
-// then reject, and moves NO gate — the spend-time set is untouched by this
-// change. Adding a type OUTSIDE the LoRA family (VAE, TextualInversion,
-// Wildcards, Upscaler, Hypernetwork, …) would be the opposite: a picker offering
-// resources `resolvePageLoraGates` refuses with BAD_REQUEST.
+// Keep this set within `PAGE_LORA_MODEL_TYPES` (enforced at spend by `resolvePageLoraGates`):
+// a type outside it would offer resources the submit refuses with BAD_REQUEST.
 
 /** Canonical model-type tokens the page resource picker accepts. */
 export const PAGE_RESOURCE_PICKER_TYPES = ['Checkpoint', 'LORA', 'LoCon', 'DoRA'] as const;

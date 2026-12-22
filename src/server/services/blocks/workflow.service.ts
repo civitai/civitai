@@ -1624,27 +1624,12 @@ export function normalizeBlockSourceImages(
 }
 
 /**
- * Resolve which image graph workflow a block body maps to when combined with the
- * checkpoint's base model:
- *   - no source image + txt2img-capable base model → `txt2img`
- *   - no source image + EDIT-ONLY base model       → BAD_REQUEST
- *   - source image + SD-family base model          → `img2img`      (Image Variations)
- *   - source image + edit-capable base model       → `img2img:edit` (OpenAI / Qwen /
- *                                                    Flux Kontext / …)
- *   - source image + neither variant available     → BAD_REQUEST
+ * The image workflow a block body maps to on the checkpoint's base model: txt2img with no source
+ * image, else img2img or img2img:edit; BAD_REQUEST when the base model offers neither, or is
+ * edit-only and the body has no source image, or a source-image body has no base model.
  *
- * The EDIT-ONLY rejection is the base-model-level half of the "silently produced
- * the wrong graph" guard (see `assertCheckpointVersionSupportsWorkflow` for the
- * VERSION-level half). An image base model that supports `img2img:edit` but not
- * `txt2img` cannot honour a bare body.
- *
- * Variant selection is DETERMINISTIC via `isWorkflowAvailableFor` (the same
- * availability check the generation graph uses) — it never leans on
- * `generationHub.parse` auto-correcting a mis-routed base model (the #3127 bug
- * class: `correct` policies rewrite the value during the resolve pass, silently
- * moving an unsupported base model to a supported one and returning a mis-routed
- * graph as success). `baseModel` is the checkpoint's base model key; when it is omitted a
- * source-image body is rejected fail-closed.
+ * The choice reads `isWorkflowAvailableFor`, never `generationHub.parse`: its `correct` policies
+ * rewrite an unsupported base model to a supported one and return the mis-routed graph as success.
  */
 export function resolveBlockImageWorkflowType(
   body: Extract<BlockWorkflowBody, { kind: 'textToImage' }>,
