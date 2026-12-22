@@ -23,7 +23,7 @@
   const key = (imageId: number, tagId: number) => `${imageId}:${tagId}`;
   const selectedImageIds = $derived([...selected].join(','));
 
-  /** Marks the image's flagged tags, or just `tagId`, and returns the marks it added. */
+  /** Marks the image's flagged tags, or just `tagId`, and returns each with the mark it had. */
   function markResolved(imageId: number, outcome: 'removed' | 'kept', tagId?: number) {
     const tagIds =
       tagId !== undefined
@@ -31,9 +31,12 @@
         : (data.items.find((i) => i.id === imageId)?.tags ?? [])
             .filter((t) => t.needsReview)
             .map((t) => t.tagId);
-    const added = tagIds.map((id) => key(imageId, id)).filter((k) => !resolved.has(k));
-    for (const id of tagIds) resolved.set(key(imageId, id), outcome);
-    return added.map((k) => ({ imageId, key: k }));
+    return tagIds.map((id) => {
+      const k = key(imageId, id);
+      const before = resolved.get(k);
+      resolved.set(k, outcome);
+      return { imageId, key: k, before };
+    });
   }
 
   /** The marks show before the server answers, so a refusal takes back those it did not write. */
@@ -43,8 +46,11 @@
       if (result.type !== 'success') {
         const refused: number[] | undefined =
           result.type === 'failure' ? result.data?.refused : undefined;
-        for (const mark of marks)
-          if (!refused || refused.includes(mark.imageId)) resolved.delete(mark.key);
+        for (const { imageId, key, before } of marks) {
+          if (refused && !refused.includes(imageId)) continue;
+          if (before) resolved.set(key, before);
+          else resolved.delete(key);
+        }
       }
       await update({ invalidateAll: false });
     };

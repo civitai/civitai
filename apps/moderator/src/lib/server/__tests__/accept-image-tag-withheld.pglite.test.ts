@@ -142,6 +142,17 @@ describe("acceptImage, disabling the image's tags held for review", () => {
     expect(await tagRow()).toEqual({ disabled: false, needsReview: true });
   });
 
+  it('puts the image back in review when the tag it keeps blocks it', async () => {
+    await pg.exec(`UPDATE "Tag" SET "nsfwLevel" = 32 WHERE id = ${TAG}`);
+    race.sql = WITHHOLD;
+    await accept(false);
+    expect(race.sql).toBeNull();
+    const { rows } = await pg.query(
+      `SELECT "nsfwLevel", "needsReview" FROM "Image" WHERE id = ${IMAGE}`
+    );
+    expect(rows).toEqual([{ nsfwLevel: 32, needsReview: 'tag' }]);
+  });
+
   it('disables it for a moderator with the grant, under the same race', async () => {
     race.sql = WITHHOLD;
     await accept(true);
