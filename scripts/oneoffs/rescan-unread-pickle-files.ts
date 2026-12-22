@@ -48,7 +48,8 @@
  *   --version-ids=a,b  Only these versions' files of the rescanned types (still subject to the
  *                      selection). Not with --file-ids. The dry run lists versions with no such file.
  *                      Dry run only.
- *   --include-zip   Also take files whose name ends in .zip. Needs --files or --file-ids.
+ *   --include-zip   Also take files whose name ends in .zip, of type Archive too. Needs --files or
+ *                   --file-ids.
  */
 import { appendFileSync, existsSync, readFileSync } from 'fs';
 import { dbRead } from '~/server/db/client';
