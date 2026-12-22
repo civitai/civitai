@@ -166,6 +166,35 @@ export const siteUsageLimitDefs = [
     ...listed('post:checkBatchDraftKeys'),
   },
   {
+    // Per call, not per image: the composer persists uploads in small chunks as they finish.
+    id: 'posts.batch-uploads',
+    area: 'posts',
+    kind: 'abuse',
+    label: 'Batch upload saves per hour',
+    window: rolling(HOUR),
+    base: 600,
+    ...listed('post:persistBatchMedia'),
+  },
+  {
+    // The composer polls this while its uploads are scanned.
+    id: 'posts.batch-scan-status',
+    area: 'posts',
+    kind: 'abuse',
+    label: 'Batch scan status checks per hour',
+    window: rolling(HOUR),
+    base: 1200,
+    ...listed('post:getBatchMediaStatus'),
+  },
+  {
+    id: 'posts.batch-upload-removals',
+    area: 'posts',
+    kind: 'abuse',
+    label: 'Batch upload removals per hour',
+    window: rolling(HOUR),
+    base: 600,
+    ...listed('post:removeBatchMedia'),
+  },
+  {
     id: 'posts.batch-schedules',
     area: 'posts',
     kind: 'abuse',

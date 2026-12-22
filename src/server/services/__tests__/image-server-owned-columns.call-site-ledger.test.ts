@@ -223,6 +223,14 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
     serverColumns: [],
     clientUrl: ['serverMintedUrl ? undefined : true'],
   },
+  // Batch composer drafts: rows with no post. `scheduleBatch` sets `postId`/`index` later by a
+  // raw UPDATE scoped to the owner's postless rows.
+  'src/server/services/post-batch.service.ts#persistBatchMedia': {
+    calls: 1,
+    spreads: ['image', 'metadata'],
+    serverColumns: [],
+    clientUrl: ['true'],
+  },
   // `productionCoverImageDeps.createImage`, a pass-through counted under the function above it.
   'src/server/services/cover-image.service.ts#logExistenceUnknown': {
     calls: 1,
@@ -804,8 +812,13 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     writes: ['imageId: partialResult.id'],
     decision: 'server-derived',
   },
-  // Reached from addResourceToPostImage behind the route guard, and from scheduleBatch with the
-  // images it just created.
+  // The generator-output link for the draft row this call just created.
+  'src/server/services/post-batch.service.ts#persistBatchMedia': {
+    writes: ['imageId: created.id'],
+    decision: 'server-derived',
+  },
+  // Reached from addResourceToPostImage: behind the route guard, and from scheduleBatch with the
+  // draft images it just adopted.
   'src/server/services/post.service.ts#creditResourcesToImages': {
     writes: ['imageId'],
     decision: 'route-guard',
