@@ -54,7 +54,12 @@ describe('attachmentsOf', () => {
   it('maps uploads by content type and inline images by host', () => {
     const got = attachmentsOf(
       {
-        attachments: [PDF, PNG, { name: 'no-url' }],
+        attachments: [
+          PDF,
+          PNG,
+          { name: 'no-url' },
+          { ...PDF, name: 'script.pdf', attachment_url: 'javascript:alert(1)' },
+        ],
         html: `<img src="${INLINE}"><img src="https://tracker.example.test/p.gif"><img src="https://anyone.freshdesk.com/p.gif">`,
       },
       'ticket',
