@@ -1,7 +1,8 @@
-import { describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { constants } from '~/server/common/constants';
 import { ImageDetailCarousel } from '~/components/Image/DetailV2/ImageDetailCarousel';
+import { useStickerRevealStore } from '~/store/sticker-reveal.store';
 import { renderWithProviders } from '../../../../test/component-setup';
 import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 
@@ -60,6 +61,9 @@ async function requestedPaths(imageId: number) {
 }
 
 describe('the image page draws a shipped tree’s ornaments whatever the sticker toggle says', () => {
+  // The toggle persists in localStorage, which test files in one browser session share.
+  beforeEach(() => useStickerRevealStore.getState().setRevealed(false));
+
   test('a shipped line tree loads its placements for a signed-out viewer', async () => {
     const paths = await requestedPaths(SHIPPED_TREE_ID);
     await vi.waitFor(() => expect(paths).toContain(PLACEMENTS));

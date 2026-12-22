@@ -22,6 +22,7 @@ export default function SetBrowsingLevelModal({
   imageId,
   nsfwLevel,
   isOwner,
+  isSong = false,
   hideLevelSelect = false,
   skipImageUpdate = false,
   onSubmit,
@@ -29,6 +30,8 @@ export default function SetBrowsingLevelModal({
   const currentUser = useCurrentUser();
   const dialog = useDialogContext();
   const isModerator = currentUser?.isModerator;
+  const noun = isSong ? 'song' : 'image';
+  const Noun = isSong ? 'Song' : 'Image';
 
   const [selectedNsfwLevel, setSelectedNsfwLevel] = useState<NsfwLevel>(nsfwLevel);
 
@@ -37,13 +40,16 @@ export default function SetBrowsingLevelModal({
       if (isModerator) return;
       if (applied) {
         imageStore.setImage(imageId, { nsfwLevel: level });
-        showSuccessNotification({ message: 'Image rating updated' });
-      } else showSuccessNotification({ message: 'Image rating vote received' });
+        showSuccessNotification({ message: `${Noun} rating updated` });
+      } else showSuccessNotification({ message: `${Noun} rating vote received` });
     },
     onError: (error) => {
       if (isModerator) {
         imageStore.setImage(imageId, { nsfwLevel });
-        showErrorNotification({ title: 'There was an error updating the image nsfwLevel', error });
+        showErrorNotification({
+          title: `There was an error updating the ${noun} nsfwLevel`,
+          error,
+        });
       } else {
         showErrorNotification({ title: 'There was an error making this request', error });
       }
@@ -92,7 +98,7 @@ export default function SetBrowsingLevelModal({
 
   return (
     <Modal
-      title={isModerator ? 'Image ratings' : 'Vote for image rating'}
+      title={isModerator ? `${Noun} ratings` : `Vote for ${noun} rating`}
       {...dialog}
       zIndex={zIndex}
     >
@@ -113,7 +119,7 @@ export default function SetBrowsingLevelModal({
                 width={280}
                 message={
                   <Text size="sm">
-                    Raise this image to {browsingLevelLabels[level]}? This applies right away, and
+                    Raise this {noun} to {browsingLevelLabels[level]}? This applies right away, and
                     lowering it again goes to review.
                   </Text>
                 }
@@ -185,6 +191,8 @@ export interface SetBrowsingLevelModalProps {
   nsfwLevel: NsfwLevel;
   /** The viewer owns the image: raising its rating applies immediately, so it asks first. */
   isOwner?: boolean;
+  /** The rated item is a song, so the dialog says "song" instead of "image". */
+  isSong?: boolean;
   hideLevelSelect?: boolean;
   /** When true, only calls onSubmit without updating the image nsfwLevel via the image mutation. */
   skipImageUpdate?: boolean;

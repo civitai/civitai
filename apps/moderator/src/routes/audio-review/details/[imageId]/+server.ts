@@ -2,9 +2,10 @@ import { error, isHttpError, json, type RequestHandler } from '@sveltejs/kit';
 import { z } from 'zod';
 import { AUDIO_TABS, DEFAULT_AUDIO_TAB } from '$lib/audio-review';
 import { RETRACTED_REFUSED } from '$lib/held-media';
+import { holdsCsamReview } from '$lib/server/held-media';
 import { canOpenCsamHolds, getSongDetails } from '$lib/server/audio-review.service';
 import { int4Id } from '$lib/server/query';
-import { withheldImageIds } from '$lib/server/retracted-media';
+import { restrictedImageAccess } from '$lib/server/retracted-media';
 
 const NO_STORE = { 'cache-control': 'private, no-store' };
 
@@ -17,10 +18,12 @@ export const GET: RequestHandler = async ({ params, url, locals }) => {
     if (!locals.user) error(403, 'Not signed in.');
     const id = int4Id.safeParse(params.imageId);
     if (!id.success) error(400, 'Bad image id.');
-    const withheld = await withheldImageIds(locals.user, [id.data]).catch(() => {
+    const { kept: withheld } = await restrictedImageAccess([id.data], {
+      csamReview: holdsCsamReview(locals.user),
+    }).catch(() => {
       error(503, 'Could not check this song; retry.');
     });
-    if (withheld.length) error(404, RETRACTED_REFUSED);
+    if (withheld.size) error(404, RETRACTED_REFUSED);
     const tab = z.enum(AUDIO_TABS).catch(DEFAULT_AUDIO_TAB).parse(url.searchParams.get('tab'));
     const details = await getSongDetails(id.data, locals.user, tab, canOpenCsamHolds(locals));
     if (!details) error(404, 'Not a song.');

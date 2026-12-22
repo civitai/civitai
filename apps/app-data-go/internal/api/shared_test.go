@@ -235,7 +235,7 @@ func TestTheViewersOwnDocumentIsFoundAmongTheirOwn(t *testing.T) {
 		"/@me/rec-3":    {"404", "not_found"},
 		"/@me/rec-9":    {"404", "not_found"},
 		"/@me":          {"400", "parent_required"},
-		"/@me/a:b":      {"400", "invalid_request"},
+		"/@me/a:b":      {"400", "invalid_parent"},
 		"/@me/...":      {"400", "invalid_request"},
 		"/@me/rec-1?x=": {"200", ""},
 	} {
@@ -262,6 +262,42 @@ func TestTheViewersOwnDocumentIsFoundAmongTheirOwn(t *testing.T) {
 	}
 	if g := s.shared(t, notesPath+"/@me", ""); g.status != 401 {
 		t.Fatalf("no token: %d", g.status)
+	}
+}
+
+// THE VIEWER'S OWN AUTHOR-KEYED DOCUMENT: the one stored at `<namespace>:<key>` for the whole key
+// named, `:` included, and never another author's document of the same key.
+func TestAnAuthorKeyedDocumentIsFoundByTheKeyItsAuthorNamed(t *testing.T) {
+	s, f := newSharedStack(t)
+	s.reg.notPrivate["civitai_shared-k"] = true
+	const theirs, own = "abcdefghijklmnopqrstuvwxyz:", "bcdefghijklmnopqrstuvwxyz2:"
+	longest := strings.Repeat("k", 101)
+	f.board = shared.Board{KeyedBy: "author", Docs: []shared.Doc{
+		sdoc(theirs+"clip-1", "THEIRS-1", false),
+		sdoc(theirs+"clip-2", "THEIRS-2", false),
+		sdoc(own+"a:b", "MINE-AB", true),
+		sdoc(own+"clip-1", "MINE-1", true),
+		sdoc(own+longest, "MINE-LONG", true),
+		sdoc("odd:clip-3", "MINE-ODD", true),
+	}}
+	_ = s.shared(t, notesPath, "civitai_shared-k")
+	for key, want := range map[string]string{"clip-1": "MINE-1", "a:b": "MINE-AB", longest: "MINE-LONG"} {
+		if g := s.shared(t, notesPath+"/@me/"+key, "civitai_shared-k"); g.status != 200 || string(g.one.Item.Data) != `{"t":"`+want+`"}` || !g.one.Item.Author.IsViewer {
+			t.Errorf("@me/%s: %d %s, want %s", key, g.status, g.body, want)
+		}
+	}
+	for _, key := range []string{"clip-2", "clip-3", "b", "clip-9"} {
+		if g := s.shared(t, notesPath+"/@me/"+key, "civitai_shared-k"); g.status != 404 || g.err.Error != "not_found" {
+			t.Errorf("@me/%s: %d %s, want 404", key, g.status, g.body)
+		}
+	}
+	for _, key := range []string{longest + "k", "..."} {
+		if g := s.shared(t, notesPath+"/@me/"+key, "civitai_shared-k"); g.status != 400 || g.err.Error != "invalid_request" {
+			t.Errorf("@me/%s: %d %s, want 400", key, g.status, g.body)
+		}
+	}
+	if g := s.shared(t, notesPath+"/@me", "civitai_shared-k"); g.status != 400 || g.err.Details["reason"] != "key_required" {
+		t.Errorf("@me without a key: %d %s", g.status, g.body)
 	}
 }
 

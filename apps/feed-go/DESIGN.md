@@ -678,6 +678,17 @@ falls back (`bearer-key-cache-miss`). Eval mode and a frozen clock never wire th
 (`computed`, `error`) and `feed_go_cache_writes_total{cache="api-key-principal"}` (`written`, `nx_lost`,
 `error`), seeded only with the switch on. Neither the key nor its hash is logged.
 
+**The entry names its key.** Every entry this service writes carries the key's hash beside `apiKey`,
+`{ apiKey, keyHash }` (`keyHash`: the SecretHash, lowercase hex, the same string the entry's cache key
+ends in). On every read, the cached entry and the one a miss just filled alike, a tombstone is decided
+first, then the field: an entry naming another key (or holding anything but a string there) is never
+used and is handed back (`bearer-key-hash-mismatch`), nothing filled or overwritten; an entry naming
+no key, as a build that does not write the field writes it, is used as before unless
+`FEED_GO_BEARER_KEY_HASH_REQUIRED` (default off) is on, then handed back (`bearer-key-hash-missing`).
+Counted on `feed_go_bearer_key_hash_total{result}` (mismatch, missing_accepted, missing_refused),
+seeded at 0 whatever the switches; an entry naming its own key is not counted. Turn the switch on only
+once every writer writes the field and `missing_accepted` has stayed flat.
+
 **What still falls back, and why.**
 
 - A key the principal cache does not hold, with `FEED_GO_BEARER_KEY_MISS_FILL` off: the app reads the

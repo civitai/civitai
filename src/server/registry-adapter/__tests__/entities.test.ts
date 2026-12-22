@@ -510,7 +510,8 @@ describe('buildEntities', () => {
         slug: 'Path: the app whose collection is read or written.',
         collection: "Path: a storage collection declared in the app's manifest.",
         key: 'Path: a record key, 1 to 128 of A-Z a-z 0-9 . _ : -',
-        parent: 'Path, @me/{parent} only: 1 to 96 of A-Z a-z 0-9 . _ -',
+        parent:
+          'Path, @me/{parent} only: 1 to 96 of A-Z a-z 0-9 . _ - (in a collection keyed by author, the record name its author chose: 1 to 101, : too)',
         major:
           "The collection schema major to read or write. The collection's current major unless given.",
         keyPrefix: 'List only the records whose key starts with this.',

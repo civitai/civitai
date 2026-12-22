@@ -1,4 +1,5 @@
-import { NsfwLevel, WorkflowStatus } from '@civitai/orchestration-client';
+import type { NsfwLevel } from '@civitai/orchestration-client';
+import { WorkflowStatus } from '@civitai/orchestration-client';
 import {
   isMatureOrchestratorNsfwLevel,
   ORCHESTRATOR_NSFW_LEVELS,
@@ -19,7 +20,6 @@ export const COMPLETE_STATUSES: WorkflowStatus[] = [
   WorkflowStatus.CANCELED,
 ];
 
-const privateGenNsfwLevels: NsfwLevel[] = [NsfwLevel.PG, NsfwLevel.PG13];
 const nsfwLevelSeverity: readonly NsfwLevel[] = ORCHESTRATOR_NSFW_LEVELS;
 
 /** Most severe rated level among the inputs (unrated / 'na' ignored). */
@@ -43,10 +43,4 @@ export function exceedsNsfwLevel(nsfwLevel: NsfwLevel | null | undefined, cap: N
 
 export function isMature(nsfwLevel?: NsfwLevel) {
   return isMatureOrchestratorNsfwLevel(nsfwLevel);
-}
-
-// The orchestrator writes 'na' only when the provider moderated the output itself, so no scan
-// was needed. If it ever means "scan failed", this lets unscanned private output through.
-export function isPrivateMature(nsfwLevel?: NsfwLevel) {
-  return nsfwLevel && nsfwLevel !== NsfwLevel.NA && !privateGenNsfwLevels.includes(nsfwLevel);
 }

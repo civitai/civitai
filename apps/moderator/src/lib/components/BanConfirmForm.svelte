@@ -127,13 +127,17 @@
       placeholder={noteRequired ? 'Internal notes (required)' : 'Internal notes (optional)'}
       bind:value={internalNote}
     />
-    <!-- Stored on the ban and read back by the appeal flow. Not emailed to the user. -->
+    <!-- PUBLIC: the main app renders `detailsExternal` on the banned profile to every visitor. -->
     <Textarea
       name="detailsExternal"
       rows={2}
-      placeholder="Rationale for the appeal record (optional)"
+      placeholder="Public reason (optional)"
+      aria-describedby="ban-public-note-{uid}"
       class="mt-2"
     />
+    <p id="ban-public-note-{uid}" class="mt-1 text-xs text-amber-300">
+      Anyone can read the public reason on their profile. Keep moderator notes in the internal box.
+    </p>
 
     <div class="mt-2 flex items-center gap-2" data-touch-target>
       <Checkbox

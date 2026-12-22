@@ -3,7 +3,7 @@ import { blockMarkerText, songsOwnCoverText } from '@civitai/db-queries/profile-
 import { logAxiomError } from './axiom';
 import { dbRead } from './db';
 import { holdsCsamReview } from './held-media';
-import { restrictedImageIds } from './retracted-media';
+import { restrictedImageAccess } from './retracted-media';
 
 export type SongLinks = {
   /** On a song: its cover, while there is one to remove. */
@@ -53,7 +53,9 @@ export async function visibleSongLinks(ids: number[], user?: App.Locals['user'])
       ...(l.coverOf ? [l.coverOf.songId] : []),
     ]);
     if (!linked.length) return links;
-    const withheld = await restrictedImageIds(linked, { csamReview: holdsCsamReview(user) });
+    const { kept: withheld } = await restrictedImageAccess(linked, {
+      csamReview: holdsCsamReview(user),
+    });
     for (const [id, l] of links)
       links.set(id, {
         songCoverId: l.songCoverId != null && withheld.has(l.songCoverId) ? null : l.songCoverId,
