@@ -10,22 +10,26 @@ export default function QuantLicenseModal({ notice }: { notice: QuantNotice }) {
       <Stack gap="sm">
         <Text size="sm">
           {notice.before}
-          <Anchor href={notice.license.url} target="_blank" rel="nofollow noreferrer" inherit>
+          <Anchor
+            href={notice.license.url}
+            target="_blank"
+            rel="nofollow noreferrer"
+            underline="always"
+            inherit
+          >
             {notice.license.name}
           </Anchor>
           {notice.after}
         </Text>
-        {notice.filePath && (
-          <Button
-            component="a"
-            href={notice.filePath}
-            download
-            variant="light"
-            leftSection={<IconDownload size={16} />}
-          >
-            Download license file
-          </Button>
-        )}
+        <Button
+          component="a"
+          href={notice.filePath}
+          download
+          variant="light"
+          leftSection={<IconDownload size={16} />}
+        >
+          Download license file
+        </Button>
       </Stack>
     </Modal>
   );

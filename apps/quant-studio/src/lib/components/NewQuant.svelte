@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { QUANT_LICENSE_REFUSAL } from '@civitai/shared/quant-license';
+  import { QUANT_LICENSE_REFUSAL, QUANT_MODEL_REFUSAL } from '@civitai/shared/quant-license';
   import { untrack } from 'svelte';
   import { Ban, PackageX, SearchX } from '@lucide/svelte';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
@@ -88,6 +88,11 @@
       icon: Ban,
       title: "This model can't be converted yet",
       message: QUANT_LICENSE_REFUSAL,
+    },
+    'not-available': {
+      icon: Ban,
+      title: "This model can't be converted yet",
+      message: QUANT_MODEL_REFUSAL,
     },
   } as const;
 </script>

@@ -153,13 +153,11 @@
           rel="nofollow noreferrer">{notice.license.name}</a
         >{notice.after}
       </p>
-      {#if notice.filePath}
-        <a
-          class="mt-1 inline-block text-sm text-blue-400 hover:underline"
-          href={new URL(notice.filePath, host.civitaiUrl).href}
-          download>Download license file</a
-        >
-      {/if}
+      <a
+        class="mt-1 inline-block text-sm text-blue-400 hover:underline"
+        href={new URL(notice.filePath, host.civitaiUrl).href}
+        download>Download license file</a
+      >
     {/if}
     {#if downloadError}
       <p class="mt-2 text-sm text-red-400" role="alert">{downloadError}</p>

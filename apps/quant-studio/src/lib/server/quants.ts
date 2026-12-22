@@ -1,4 +1,8 @@
-import { isQuantLicensed, QUANT_LICENSE_REFUSAL } from '@civitai/shared/quant-license';
+import {
+  isQuantBaseAllowed,
+  QUANT_LICENSE_REFUSAL,
+  QUANT_MODEL_REFUSAL,
+} from '@civitai/shared/quant-license';
 import { error } from '@sveltejs/kit';
 import { isFormat, toQuantSource, type QuantSource, type VersionResponse } from '$lib/quant-core';
 import type { SourceAnswer } from '$lib/backend';
@@ -31,10 +35,13 @@ export async function resolveSource(
     if (!version) return { ok: false, reason: 'not-found' };
     const parsed = toQuantSource(version);
     if (!parsed.ok) return parsed;
+    // Before the Quantize check, which refuses these too but can't say why.
+    if (!isQuantBaseAllowed(parsed.source.baseModel)) return { ok: false, reason: 'no-license' };
     // The dev-login stub is not the user the pinned token belongs to, so it can't be asked about.
-    if (!locals.devPreview && !(await mayQuantize(token, locals.user.id, modelVersionId)))
-      return { ok: false, reason: 'not-allowed' };
-    if (!isQuantLicensed(parsed.source.baseModel)) return { ok: false, reason: 'no-license' };
+    if (!locals.devPreview && !(await mayQuantize(token, locals.user.id, modelVersionId))) {
+      const downloadable = await mayDownload(token, locals.user.id, modelVersionId);
+      return { ok: false, reason: downloadable ? 'not-available' : 'not-allowed' };
+    }
     return { ok: true, source: parsed.source };
   } catch (err) {
     void logToAxiom({
@@ -93,4 +100,5 @@ export const REFUSAL_MESSAGE = {
     'Quant Studio takes full-precision (fp32, fp16 or bf16) safetensors checkpoints. LoRAs, GGUF files and files that are already quantized are not supported.',
   'not-allowed': "You can't download this model, so you can't make a quant of it.",
   'no-license': QUANT_LICENSE_REFUSAL,
+  'not-available': QUANT_MODEL_REFUSAL,
 } as const;

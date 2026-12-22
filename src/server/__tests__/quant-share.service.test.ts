@@ -98,6 +98,7 @@ import {
   shareQuant,
   sweepQuantShares,
 } from '~/server/services/quant-share.service';
+import { constants } from '~/server/common/constants';
 import { answerQuantize } from '~/server/services/quant-studio.service';
 import { getFileForModelVersion, mayDownloadModelVersion } from '~/server/services/file.service';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';
@@ -286,6 +287,11 @@ beforeEach(async () => {
   dbMock.dbWrite.user.findUnique.mockResolvedValue({ muted: false, bannedAt: null } as never);
 
   dbMock.dbRead.keyValue.findUnique.mockResolvedValue(null as never);
+  // Quantizable, so the refusals below come from the rule under test.
+  dbMock.dbRead.modelVersion.findUnique.mockResolvedValue({
+    baseModel: 'ZImageTurbo',
+    model: { userId: constants.system.officialUserId },
+  } as never);
   dbMock.dbRead.$queryRaw.mockImplementation((async () =>
     [DOWNLOADABLE, GENERATION_ONLY].map((entityId) => ({
       entityId,

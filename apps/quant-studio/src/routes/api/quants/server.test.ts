@@ -29,7 +29,7 @@ const version = {
   name: 'v2.0',
   modelId: 10,
   air: 'urn:air:sdxl:checkpoint:civitai:10@20',
-  baseModel: 'SDXL 1.0',
+  baseModel: 'ZImageTurbo',
   model: { name: 'Lanternfall XL', type: 'Checkpoint' },
   files: [
     { id: 2, sizeKB: 6_000_000, primary: true, metadata: { format: 'SafeTensor', fp: 'fp16' } },
@@ -83,9 +83,9 @@ async function submit() {
     const res = await POST(event as unknown as Parameters<typeof POST>[0]);
     return { status: res.status };
   } catch (err) {
-    const e = err as { status?: number };
+    const e = err as { status?: number; body?: { message: string } };
     if (typeof e.status !== 'number') throw err;
-    return { status: e.status };
+    return { status: e.status, message: e.body?.message };
   }
 }
 
@@ -105,20 +105,32 @@ describe('POST /api/quants', () => {
   // The main app keeps a paid submit disarmed after a 502, and offers it again after a 422.
   it('answers 422 to an orchestrator refusal, and 502 when the workflow may have been charged', async () => {
     serve({ permission: { Quantize: true }, orchestrator: 400 });
-    await expect(submit()).resolves.toEqual({ status: 422 });
+    await expect(submit()).resolves.toMatchObject({ status: 422 });
     serve({ permission: { Quantize: true }, orchestrator: 503 });
-    await expect(submit()).resolves.toEqual({ status: 502 });
+    await expect(submit()).resolves.toMatchObject({ status: 502 });
   });
 
   it('refuses, and spends nothing, when the main app says no', async () => {
-    const seen = serve({ permission: { Quantize: false } });
-    await expect(submit()).resolves.toEqual({ status: 403 });
+    const seen = serve({ permission: { Quantize: false, Download: false } });
+    await expect(submit()).resolves.toEqual({
+      status: 403,
+      message: expect.stringContaining("can't download"),
+    });
+    expect(seen.submitted).toBe(false);
+  });
+
+  it('refuses, and spends nothing, a downloadable model that conversion is not open for', async () => {
+    const seen = serve({ permission: { Quantize: false, Download: true } });
+    await expect(submit()).resolves.toEqual({
+      status: 403,
+      message: "Paid conversion isn't available for this model yet.",
+    });
     expect(seen.submitted).toBe(false);
   });
 
   it('refuses, and spends nothing, a version the user cannot see', async () => {
     const seen = serve({ version: 404, permission: { Quantize: true } });
-    await expect(submit()).resolves.toEqual({ status: 404 });
+    await expect(submit()).resolves.toMatchObject({ status: 404 });
     expect(seen.submitted).toBe(false);
   });
 
@@ -131,9 +143,13 @@ describe('POST /api/quants', () => {
     expect(seen.submitted).toBe(false);
   });
 
-  it('refuses, and spends nothing, a base model with no license to pass on', async () => {
-    const seen = serve({ version: { baseModel: 'Other' }, permission: { Quantize: true } });
-    await expect(submit()).resolves.toEqual({ status: 403 });
+  it.each([
+    ['off the list', 'SDXL 1.0'],
+    ['unknown', 'Not A Base Model'],
+    ['missing', undefined],
+  ])('refuses, and spends nothing, a base model that is %s', async (_, baseModel) => {
+    const seen = serve({ version: { baseModel }, permission: { Quantize: true } });
+    await expect(submit()).resolves.toMatchObject({ status: 403 });
     expect(seen.submitted).toBe(false);
   });
 
@@ -142,7 +158,7 @@ describe('POST /api/quants', () => {
       { id: 2, sizeKB: 1, primary: true, metadata: { format: 'SafeTensor', fp: 'fp8' } },
     ];
     const seen = serve({ version: { files: fp8 }, permission: { Quantize: true } });
-    await expect(submit()).resolves.toEqual({ status: 403 });
+    await expect(submit()).resolves.toMatchObject({ status: 403 });
     expect(seen.submitted).toBe(false);
   });
 });

@@ -5,7 +5,10 @@ import type { QuantRow, QuantSource } from './quant-core';
 
 export type SourceAnswer =
   | { ok: true; source: QuantSource }
-  | { ok: false; reason: 'not-found' | 'not-quantizable' | 'not-allowed' | 'no-license' };
+  | {
+      ok: false;
+      reason: 'not-found' | 'not-quantizable' | 'not-allowed' | 'no-license' | 'not-available';
+    };
 
 export type StudioFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
