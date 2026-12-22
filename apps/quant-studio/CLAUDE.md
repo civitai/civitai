@@ -35,6 +35,9 @@ inside civitai.com as the `<civitai-quant-studio>` web component.
   refresh route, which renews the file's lifetime (not its place in the list); only a 404 from it
   means Expired. A download re-runs the source check, so a version the user can no longer download
   (or one taken down) takes its quants' downloads with it.
+- **License.** `@civitai/shared/quant-license` decides which base models can be converted (a refused one
+  answers before any charge), the notice shown with each download, and the license copy the main site
+  serves at `/api/quant-studio/license/<file>`. A refusal is for new quants only; existing ones still download.
 - **Share** calls the main app's `POST /api/v1/quants/share { workflowId }` and shows only when the
   `quantStudioShare` flag is on. Quants are private to their owner: civitai.com
   lists only the viewer's own, so a shared quant is not shown anywhere.

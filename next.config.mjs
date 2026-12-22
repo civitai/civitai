@@ -250,6 +250,7 @@ export default defineNextConfig(
       '/region-blocked': ['./src/static-content/**/*'],
       '/content/[[...slug]]': ['./src/static-content/**/*'],
       '/api/trpc/[trpc]': ['./src/static-content/**/*', ...swcHelpersRuntimeFiles],
+      '/api/quant-studio/license/[file]': ['./src/static-content/licenses/**/*'],
       '/api/v1/content/[[...slug]]': ['./src/static-content/**/*', ...swcHelpersRuntimeFiles],
       // /api/og uses next/og's `ImageResponse`, which on the nodejs runtime
       // lazily require()s `next/dist/compiled/@vercel/og/index.node.js` (plus its

@@ -131,6 +131,12 @@ describe('POST /api/quants', () => {
     expect(seen.submitted).toBe(false);
   });
 
+  it('refuses, and spends nothing, a base model with no license to pass on', async () => {
+    const seen = serve({ version: { baseModel: 'Other' }, permission: { Quantize: true } });
+    await expect(submit()).resolves.toEqual({ status: 403 });
+    expect(seen.submitted).toBe(false);
+  });
+
   it('refuses, and spends nothing, a source that is not quantizable', async () => {
     const fp8 = [
       { id: 2, sizeKB: 1, primary: true, metadata: { format: 'SafeTensor', fp: 'fp8' } },

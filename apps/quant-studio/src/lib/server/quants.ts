@@ -1,5 +1,6 @@
+import { isQuantLicensed, QUANT_LICENSE_REFUSAL } from '@civitai/shared/quant-license';
 import { error } from '@sveltejs/kit';
-import { isFormat, toQuantSource, type QuantSource } from '$lib/quant-core';
+import { isFormat, toQuantSource, type QuantSource, type VersionResponse } from '$lib/quant-core';
 import type { SourceAnswer } from '$lib/backend';
 import type { ModelQuantizationFormat } from '@civitai/orchestration-client';
 import { logToAxiom, safeError } from './axiom';
@@ -33,6 +34,7 @@ export async function resolveSource(
     // The dev-login stub is not the user the pinned token belongs to, so it can't be asked about.
     if (!locals.devPreview && !(await mayQuantize(token, locals.user.id, modelVersionId)))
       return { ok: false, reason: 'not-allowed' };
+    if (!isQuantLicensed(parsed.source.baseModel)) return { ok: false, reason: 'no-license' };
     return { ok: true, source: parsed.source };
   } catch (err) {
     void logToAxiom({
@@ -48,18 +50,20 @@ export async function resolveSource(
 }
 
 /**
- * Whether the user may still have this version's files: it is visible to them and the main app grants
+ * The version if the user may still have its files, or null: it is visible to them and the main app grants
  * `Download`. Not whether it is still quantizable, so a creator swapping the primary file does not
  * take paid quants away.
  */
-export async function mayStillHave(
+export async function versionStillHeld(
   token: string,
   locals: App.Locals,
   modelVersionId: number
-): Promise<boolean> {
+): Promise<VersionResponse | null> {
   try {
-    if (!(await readVersion(token, modelVersionId))) return false;
-    return locals.devPreview || (await mayDownload(token, locals.user.id, modelVersionId));
+    const version = await readVersion(token, modelVersionId);
+    if (!version) return null;
+    const allowed = locals.devPreview || (await mayDownload(token, locals.user.id, modelVersionId));
+    return allowed ? version : null;
   } catch (err) {
     void logToAxiom({
       name: 'quant-source',
@@ -88,4 +92,5 @@ export const REFUSAL_MESSAGE = {
   'not-quantizable':
     'Quant Studio takes full-precision (fp32, fp16 or bf16) safetensors checkpoints. LoRAs, GGUF files and files that are already quantized are not supported.',
   'not-allowed': "You can't download this model, so you can't make a quant of it.",
+  'no-license': QUANT_LICENSE_REFUSAL,
 } as const;

@@ -111,9 +111,23 @@ const askedForBlob = (asked: string[]) => asked.some((p) => p.includes('blob'));
 describe('POST /api/quants/[id]/download', () => {
   it('returns a fresh url for a ready quant the user may still download', async () => {
     serve({ model: ready });
+    await expect(download()).resolves.toMatchObject({
+      status: 200,
+      body: {
+        url: 'https://files.test/q.safetensors',
+        notice: {
+          before: expect.stringContaining('converted from the original fp16 to fp8.'),
+          license: { name: 'CreativeML Open RAIL++-M' },
+        },
+      },
+    });
+  });
+
+  it('still serves a paid quant of a base model that new quants are refused for', async () => {
+    serve({ model: ready, version: { baseModel: 'Other' } });
     await expect(download()).resolves.toEqual({
       status: 200,
-      body: { url: 'https://files.test/q.safetensors' },
+      body: { url: 'https://files.test/q.safetensors', notice: null },
     });
   });
 
