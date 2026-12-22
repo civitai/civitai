@@ -66,6 +66,10 @@ export type RunFile = {
 export const parseAnyType = (text: string) =>
   new Set(positiveIds(JSON.parse(text), 'any-type file', 'the list'));
 
+/** The --unpublished file: a JSON array of the file ids that may be on an unpublished version. */
+export const parseUnpublished = (text: string) =>
+  new Set(positiveIds(JSON.parse(text), 'unpublished file', 'the list'));
+
 /**
  * Why a file of the input is not rescanned, or undefined when it is. An id in `anyType` skips the
  * type limits only. Training Data stays refused: it has its own scan, which this one cannot replace.
@@ -81,12 +85,20 @@ export function ineligibleReason(file: RunFile, anyType: ReadonlySet<number> = n
   return undefined;
 }
 
-/** The versions or models of the run that are no longer published. */
+/** The versions or models of the run that are no longer published, leaving out the files in `allowed`. */
 export function unpublishedIn(
-  files: { modelVersionId: number; modelId: number; versionStatus: string; modelStatus: string }[]
+  files: {
+    id: number;
+    modelVersionId: number;
+    modelId: number;
+    versionStatus: string;
+    modelStatus: string;
+  }[],
+  allowed: ReadonlySet<number> = new Set()
 ) {
   const out = new Set<string>();
   for (const f of files) {
+    if (allowed.has(f.id)) continue;
     if (f.versionStatus !== 'Published')
       out.add(`version ${f.modelVersionId} is ${f.versionStatus}`);
     if (f.modelStatus !== 'Published') out.add(`model ${f.modelId} is ${f.modelStatus}`);
@@ -107,6 +119,38 @@ export function countResults(results: (string | null)[]) {
   return counts;
 }
 
+const badResults = (counts: Record<string, number>, submitFailures: number) =>
+  (counts.mismatch ?? 0) + (counts['url-changed'] ?? 0) + (counts.failed ?? 0) + submitFailures;
+
+// A run of Danger, Error or Pending verdicts on published files looks like a scanner fault. Minor
+// and POI flags count too: each flags a creator's model, so a bad hash list must stop for a human.
+const flaggedResults = (counts: Record<string, number>) =>
+  (counts.danger ?? 0) +
+  (counts.error ?? 0) +
+  (counts.pending ?? 0) +
+  (counts['minor-flagged'] ?? 0) +
+  (counts['poi-flagged'] ?? 0);
+
+/** Whether one more scan may start. The scans still in flight count as if all came back bad, so the
+ *  run can never have more than one result over a limit, whatever is still running. */
+export function mayStart({
+  counts,
+  submitFailures,
+  maxFailures,
+  maxFlagged,
+}: {
+  counts: Record<string, number>;
+  submitFailures: number;
+  maxFailures: number;
+  maxFlagged: number;
+}) {
+  const open = counts['in-flight'] ?? 0;
+  return (
+    flaggedResults(counts) + open <= maxFlagged &&
+    badResults(counts, submitFailures) + open <= maxFailures
+  );
+}
+
 /** Why the run must stop submitting, or undefined to go on. */
 export function stopReason({
   unpublished,
@@ -122,18 +166,10 @@ export function stopReason({
   maxFlagged: number;
 }) {
   if (unpublished.length) return `unpublished during the run: ${unpublished.join('; ')}`;
-  const bad =
-    (counts.mismatch ?? 0) + (counts['url-changed'] ?? 0) + (counts.failed ?? 0) + submitFailures;
+  const bad = badResults(counts, submitFailures);
   if (bad > maxFailures)
     return `${bad} mismatches and failures, over --max-failures=${maxFailures}`;
-  // A run of Danger, Error or Pending verdicts on published files looks like a scanner fault. Minor
-  // and POI flags count too: each flags a creator's model, so a bad hash list must stop for a human.
-  const flagged =
-    (counts.danger ?? 0) +
-    (counts.error ?? 0) +
-    (counts.pending ?? 0) +
-    (counts['minor-flagged'] ?? 0) +
-    (counts['poi-flagged'] ?? 0);
+  const flagged = flaggedResults(counts);
   if (flagged > maxFlagged)
     return `${flagged} Danger, Error, Pending, minor or POI flags, over --max-flagged=${maxFlagged}`;
   return undefined;

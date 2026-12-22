@@ -29,14 +29,19 @@
  *   --execute          Submit scans. Without it nothing is written or sent.
  *   --target=T         Required with --execute: production or non-production, matching the database.
  *   --limit=N          Submit at most N files this run (default: all).
- *   --concurrency=N    Parallel submissions (default 2).
+ *   --unpublished=PATH JSON array of file ids that may be on an unpublished version or model.
+ *   --result-wait=N    Minutes to wait for a scan in flight before the run stops (default 30).
  *   --rate=N           Submit at most N files a minute (default 2).
  *   --max-failures=N   Stop once mismatches, url changes and failed scans or submits pass N (default 10).
  *   --max-flagged=N    Stop once Danger, Error and Pending verdicts written, plus minor and POI
  *                      flags, pass N (default 3).
  *
+ * Before each submit the scans still in flight are counted as if all came back bad, and the submit
+ * waits until that total is within both limits. A submit that failed may still have started a scan,
+ * so it stays in flight until a result is recorded.
+ *
  * The run also stops when any version or model in it is no longer published. That check also runs
- * before the first submit, so list only published files: one unpublished file stops the whole run.
+ * before the first submit, so an unpublished file not in --unpublished stops the whole run.
  */
 import { appendFileSync, existsSync, readFileSync } from 'fs';
 import { dbRead } from '~/server/db/client';
@@ -46,13 +51,14 @@ import {
   ModelFileScanSubmissionError,
 } from '~/server/services/orchestrator/orchestrator.service';
 import { MAINTENANCE_RESCAN_OP } from '~/server/services/orchestrator/model-scan-ops';
-import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import {
   countResults,
   ineligibleReason,
+  mayStart,
   parseAnyType,
   parseExpected,
   parseHold,
+  parseUnpublished,
   stopReason,
   unpublishedIn,
   withoutHeldFiles,
@@ -74,8 +80,8 @@ function positive(name: string, fallback: number) {
   return value;
 }
 const limit = flag('limit') ? positive('limit', 0) : Infinity;
-const concurrency = positive('concurrency', 2);
 const perMinute = positive('rate', 2);
+const resultWaitMs = positive('result-wait', 30) * 60_000;
 function wholeNumber(name: string, fallback: number) {
   const value = Number(flag(name) ?? fallback);
   if (!Number.isInteger(value) || value < 0) throw new Error(`--${name} must be a whole number`);
@@ -93,8 +99,7 @@ function awaitStartSlot(): Promise<void> {
 }
 
 const CHUNK = 1000;
-/** Submits between two checks of the stop rule. */
-const CHECK_EVERY = 20;
+const POLL_MS = 15_000;
 const chunks = <T>(items: T[]) =>
   Array.from({ length: Math.ceil(items.length / CHUNK) }, (_, i) =>
     items.slice(i * CHUNK, (i + 1) * CHUNK)
@@ -169,6 +174,10 @@ async function main() {
 
   const anyTypePath = flag('any-type');
   const anyType = anyTypePath ? parseAnyType(readFileSync(anyTypePath, 'utf8')) : undefined;
+  const unpublishedPath = flag('unpublished');
+  const unpublishedOk = unpublishedPath
+    ? parseUnpublished(readFileSync(unpublishedPath, 'utf8'))
+    : undefined;
   const hold = parseHold(readFileSync(holdPath, 'utf8'));
   const unmatched = await unmatchedHoldIds(dbRead, hold);
   if (unmatched.versionIds.length || unmatched.fileIds.length) {
@@ -201,62 +210,70 @@ async function main() {
   const submitFailures: { id: number; reason: string }[] = [];
   let stopped: string | undefined;
 
+  const sent = () => [...ledger, ...submitted, ...submitFailures.map((f) => f.id)];
   const check = async () => {
     const run = await loadFiles(
       eligible.map((row) => row.id),
       hold.versionIds
     );
-    const counts = countResults(await readResults([...ledger, ...submitted]));
-    return stopReason({
-      unpublished: unpublishedIn(run),
-      counts,
-      submitFailures: submitFailures.length,
-      maxFailures,
-      maxFlagged,
-    });
+    const counts = countResults(await readResults(sent()));
+    const rule = { counts, submitFailures: submitFailures.length, maxFailures, maxFlagged };
+    return {
+      stop: stopReason({ ...rule, unpublished: unpublishedIn(run, unpublishedOk) }),
+      ready: mayStart(rule),
+      inFlight: counts['in-flight'] ?? 0,
+    };
+  };
+  /** Waits until `done`, and returns why the run must stop instead, if it must. */
+  const waitFor = async (done: (state: Awaited<ReturnType<typeof check>>) => boolean) => {
+    const deadline = Date.now() + resultWaitMs;
+    for (;;) {
+      const state = await check();
+      if (state.stop || done(state)) return state.stop;
+      if (Date.now() >= deadline)
+        return `${state.inFlight} scans still have no result after ${
+          resultWaitMs / 60_000
+        } minutes`;
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
   };
 
-  stopped = await check();
+  stopped = (await check()).stop;
   if (execute && !stopped) {
-    for (let i = 0; i < pending.length; i += CHECK_EVERY) {
-      const batch = pending.slice(i, i + CHECK_EVERY);
-      await limitConcurrency(
-        batch.map((row) => async () => {
-          appendFileSync(snapshotPath as string, JSON.stringify(await snapshot(row.id)) + '\n');
-          try {
-            await createModelFileScanRequest({
-              fileId: row.id,
-              modelVersionId: row.modelVersionId,
-              modelId: row.modelId,
-              modelType: row.modelType,
-              baseModel: row.baseModel,
-              url: row.url,
-              priority: 'low',
-              op: MAINTENANCE_RESCAN_OP,
-              expectedSha256: expectedBy.get(row.id),
-            });
-            submitted.push(row.id);
-            appendFileSync(
-              snapshotPath as string,
-              JSON.stringify({ fileId: row.id, submittedAt: new Date().toISOString() }) + '\n'
-            );
-          } catch (e) {
-            const reason =
-              e instanceof ModelFileScanSubmissionError
-                ? e.code
-                : (e as Error).message ?? String(e);
-            submitFailures.push({ id: row.id, reason });
-          }
-        }),
-        { limit: concurrency, betweenTasksFn: awaitStartSlot }
-      );
-      console.log(`submitted ${submitted.length}, ${submitFailures.length} failed to submit`);
-      stopped = await check();
+    for (const row of pending) {
+      stopped = await waitFor((state) => state.ready);
       if (stopped) break;
+      await awaitStartSlot();
+      appendFileSync(snapshotPath as string, JSON.stringify(await snapshot(row.id)) + '\n');
+      try {
+        await createModelFileScanRequest({
+          fileId: row.id,
+          modelVersionId: row.modelVersionId,
+          modelId: row.modelId,
+          modelType: row.modelType,
+          baseModel: row.baseModel,
+          url: row.url,
+          priority: 'low',
+          op: MAINTENANCE_RESCAN_OP,
+          expectedSha256: expectedBy.get(row.id),
+        });
+        submitted.push(row.id);
+        appendFileSync(
+          snapshotPath as string,
+          JSON.stringify({ fileId: row.id, submittedAt: new Date().toISOString() }) + '\n'
+        );
+      } catch (e) {
+        const reason =
+          e instanceof ModelFileScanSubmissionError ? e.code : (e as Error).message ?? String(e);
+        submitFailures.push({ id: row.id, reason });
+      }
+      console.log(`submitted ${submitted.length}, ${submitFailures.length} failed to submit`);
     }
+    // The last scans are checked too, so the printed results are final unless the wait ran out.
+    stopped ??= await waitFor((state) => state.inFlight === 0);
   }
 
-  const results = countResults(await readResults([...ledger, ...submitted]));
+  const results = countResults(await readResults(sent()));
   console.log(
     JSON.stringify(
       {
