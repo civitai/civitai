@@ -1,9 +1,9 @@
 import { sql, type ExpressionBuilder, type Kysely, type Transaction } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import { PRE_CUTOFF_VOID_REASON } from '@civitai/shared/scan-label-void';
 import { dbRead, dbWrite } from './db';
 import { listWithheldIds, restrictedImageIds } from './retracted-media';
+import { notWithheldImage } from './withheld-write';
 import { logToAxiom } from './axiom';
 import { createCache } from './cache';
 import { imageIsBlocked } from './scan-label-void';
@@ -221,14 +221,6 @@ export type CardMedia = { url: string; type: string; name: string | null };
 /** Who claims or views a card, and whether they hold the CSAM review grant. */
 export type Claimer = { userId: number; csamReview: boolean };
 
-/** Items whose image is not withheld from this claimer (`moderatorWithheldSql`). */
-const notWithheld = (csamReview: boolean) =>
-  sql<boolean>`NOT EXISTS (
-    SELECT 1 FROM "Image" wi WHERE wi.id = i."imageId" AND ${sql.raw(
-      moderatorWithheldSql('wi', { csamReview })
-    )}
-  )`;
-
 /** Whether the item's image is withheld from this claimer, so their vote on it is refused: a tab
  *  that claimed it before it became withheld still holds its token. A failed read counts as withheld. */
 export async function itemWithheld(itemId: number, csamReview: boolean): Promise<boolean> {
@@ -444,7 +436,7 @@ export async function claimNext(
         .select('i.id')
         .where('i.id', '=', lease.itemId)
         .where(notVotedBy(userId))
-        .where(notWithheld(csamReview))
+        .where(notWithheldImage('i."imageId"', csamReview))
         .executeTakeFirst();
       if (open) return toCard(trx, lease.itemId, userId, lease.expiresAt);
     }
@@ -459,7 +451,7 @@ export async function claimNext(
           .select(['i.id', 'i.votes'])
           .where(notVotedBy(userId))
           .where(notReleasedBy(userId))
-          .where(notWithheld(csamReview))
+          .where(notWithheldImage('i."imageId"', csamReview))
           .where(
             (eb) =>
               eb(
