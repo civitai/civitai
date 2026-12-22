@@ -2,7 +2,7 @@ import { Box, Button, Group, Text, Title } from '@mantine/core';
 import { Announcements } from '~/components/Announcements/Announcements';
 import { Popover } from '~/components/MantineOverlays';
 import { IconArrowRight, IconInfoCircle } from '@tabler/icons-react';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { AdBanner } from '~/components/Ads/AdPlacements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
@@ -12,6 +12,7 @@ import { FeaturedCollectionsHomeBlock } from '~/components/HomeBlocks/FeaturedCo
 import { CosmeticShopSectionHomeBlock } from '~/components/HomeBlocks/CosmeticShopSectionHomeBlock';
 import { EventHomeBlock } from '~/components/HomeBlocks/EventHomeBlock';
 import { FeaturedModelVersionHomeBlock } from '~/components/HomeBlocks/FeaturedModelVersionHomeBlock';
+import { HomeBlockSentinel } from '~/components/HomeBlocks/HomeBlockSentinel';
 import { HomeBlocksSkeleton } from '~/components/HomeBlocks/HomeBlockSkeleton';
 import { homeBlockContentId } from '~/components/HomeBlocks/homeBlockContentId';
 import { firstCardBlockIndex } from '~/components/HomeBlocks/homeBlockPriority';
@@ -53,6 +54,17 @@ export function Home({ shuffleSeed }: { shuffleSeed?: number } = {}) {
   const isLoading = isLoadingHomeBlocks;
   const priorityBlockIndex = firstCardBlockIndex(homeBlocks);
 
+  // Blocks below the fold mount one at a time as the reader nears them: mounted at once, every
+  // block's cards and images load before the first scroll, which stalls a phone.
+  const eagerBlocks = Math.max(priorityBlockIndex + 1, 2);
+  const [nearBlocks, setNearBlocks] = useState(0);
+  const mountedBlocks = Math.max(nearBlocks, eagerBlocks);
+  const allBlocksMounted = mountedBlocks >= homeBlocks.length;
+  const mountNextBlock = useCallback(
+    () => setNearBlocks((n) => Math.max(n, eagerBlocks) + 1),
+    [eagerBlocks]
+  );
+
   useEffect(() => {
     if (inView && !displayModelsInfiniteFeed) {
       setDisplayModelsInfiniteFeed(true);
@@ -73,7 +85,7 @@ export function Home({ shuffleSeed }: { shuffleSeed?: number } = {}) {
           <HomeBlocksSkeleton />
         ) : (
           <BrowsingLevelProvider browsingLevel={sfwBrowsingLevelsFlag}>
-            {homeBlocks.map((homeBlock, i) => {
+            {homeBlocks.slice(0, mountedBlocks).map((homeBlock, i) => {
               const showAds = i % 2 === 1 && i > 0;
               // The first block of cards is on screen at first paint: its first cards load first.
               const priority = i === priorityBlockIndex;
@@ -136,13 +148,14 @@ export function Home({ shuffleSeed }: { shuffleSeed?: number } = {}) {
                 </React.Fragment>
               );
             })}
+            {!allBlocksMounted && <HomeBlockSentinel key={mountedBlocks} onNear={mountNextBlock} />}
           </BrowsingLevelProvider>
         )}
-        {/* Gated behind !isLoading so the lazy feed's useInView ref does not
-            mount during home-block load — otherwise it can fire inView early,
+        {/* Gated behind !isLoading, and until every block has mounted, so the lazy feed's
+            useInView ref does not mount during home-block load — otherwise it can fire inView early,
             start the infinite-feed queries concurrently, and shift when the
             skeleton swaps to real blocks. Restores main's load sequencing. */}
-        {!isLoading && (
+        {!isLoading && allBlocksMounted && (
           <BrowsingLevelProvider browsingLevel={publicBrowsingLevelsFlag}>
             {env.NEXT_PUBLIC_UI_HOMEPAGE_IMAGES ? (
               <Box ref={ref}>
