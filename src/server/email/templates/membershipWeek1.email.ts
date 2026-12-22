@@ -1,5 +1,5 @@
 import { escape as escapeHtml } from 'he';
-import { getEdgeUrl } from '~/client-utils/cf-images-utils';
+import { getEdgeUrl } from '~/client-utils/edge-url';
 import { createEmail, type EmailRenderContext } from '~/server/email/templates/base.email';
 import { notificationSettingsUrl } from '~/server/email/templates/notification.email';
 import { emailTheme, simpleEmailWithTemplate } from '~/server/email/templates/util';
@@ -32,13 +32,14 @@ const contentFor = (data: MembershipWeek1EmailData) => {
       images: [],
       ...generator,
     };
+  const line = 'Remix any image in one tap. Generating costs Buzz.';
+  if (!data.heartsPath) return { subject: 'Make something today', line, images: [], ...generator };
   return {
     subject: "Make something from what you've hearted",
-    line: 'Remix any image in one tap. Generating costs Buzz.',
+    line,
     images: data.images,
-    ...(data.heartsPath
-      ? { btnUrl: `${getBaseUrl()}${data.heartsPath}`, btnLabel: 'See your hearts' }
-      : generator),
+    btnUrl: `${getBaseUrl()}${data.heartsPath}`,
+    btnLabel: 'See your hearts',
   };
 };
 

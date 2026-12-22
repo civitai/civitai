@@ -40,6 +40,7 @@ beforeAll(async () => {
     CREATE TABLE "CustomerSubscriptionHistory" (id serial PRIMARY KEY, "userId" int, "buzzType" text,
       "startedAt" timestamp, "closedAt" timestamp);
     CREATE TABLE "UserEmailNotificationOptOut" ("userId" int, type text);
+    CREATE TABLE "UserNotificationSettings" ("userId" int, type text);
     CREATE TABLE "ImageReaction" (id serial PRIMARY KEY, "userId" int, "imageId" int, reaction text);
     INSERT INTO "Product" VALUES ('card', 'Stripe', '{}'), ('code', 'Civitai', '{}'),
       ('buzz', 'Civitai', '{"buzzPurchase": true}');
@@ -72,7 +73,7 @@ const rule = (variantKey: string): FliptVariantDetail => ({
 
 beforeEach(async () => {
   await pg.exec(`TRUNCATE "User", "CustomerSubscription", "CustomerSubscriptionHistory",
-    "UserEmailNotificationOptOut", "ImageReaction", "MembershipWeek1Enrollment"`);
+    "UserEmailNotificationOptOut", "UserNotificationSettings", "ImageReaction", "MembershipWeek1Enrollment"`);
   fake = {
     flag: rule('nudge'),
     earlier: [],
@@ -280,10 +281,10 @@ describe('week-1 membership nudge', () => {
     expect(fake.emails).toMatchObject([{ heartsPath: null, images: [] }]);
   });
 
-  it('leaves out a member who opted out of the email', async () => {
-    await member(1);
-    await member(2);
-    await pg.exec(`INSERT INTO "UserEmailNotificationOptOut" VALUES (1, 'membership-tip')`);
+  it('leaves out a member who opted out of the email, or turned the tips off', async () => {
+    for (const id of [1, 2, 3]) await member(id);
+    await pg.exec(`INSERT INTO "UserEmailNotificationOptOut" VALUES (1, 'membership-tip');
+      INSERT INTO "UserNotificationSettings" VALUES (3, 'membership-tip')`);
     await run(onDay(1));
     expect(fake.emails.map((e) => e.userId)).toEqual([2]);
   });

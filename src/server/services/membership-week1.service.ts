@@ -191,26 +191,40 @@ async function getActiveDays(
 
 /** The recipient, read on the primary: an opt-out, ban or address change since the grant must hold. */
 async function getEmailRecipient(db: Kysely<DB>, userId: number) {
-  return db
-    .selectFrom('User as u')
-    .select('u.email')
-    .where('u.id', '=', userId)
-    .where('u.email', 'is not', null)
-    .where('u.emailVerified', 'is not', null)
-    .where('u.deletedAt', 'is', null)
-    .where('u.bannedAt', 'is', null)
-    .where((eb) =>
-      eb.not(
-        eb.exists(
-          eb
-            .selectFrom('UserEmailNotificationOptOut as o')
-            .select('o.userId')
-            .whereRef('o.userId', '=', 'u.id')
-            .where('o.type', '=', MEMBERSHIP_TIP_EMAIL_TYPE)
+  return (
+    db
+      .selectFrom('User as u')
+      .select('u.email')
+      .where('u.id', '=', userId)
+      .where('u.email', 'is not', null)
+      .where('u.emailVerified', 'is not', null)
+      .where('u.deletedAt', 'is', null)
+      .where('u.bannedAt', 'is', null)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('UserEmailNotificationOptOut as o')
+              .select('o.userId')
+              .whereRef('o.userId', '=', 'u.id')
+              .where('o.type', '=', MEMBERSHIP_TIP_EMAIL_TYPE)
+          )
         )
       )
-    )
-    .executeTakeFirst();
+      // Tips turned off covers the email too: the settings row then shows its email switch as off.
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('UserNotificationSettings as s')
+              .select('s.userId')
+              .whereRef('s.userId', '=', 'u.id')
+              .where('s.type', '=', MEMBERSHIP_TIP_EMAIL_TYPE)
+          )
+        )
+      )
+      .executeTakeFirst()
+  );
 }
 
 /** Up to three images the member hearted, at the public level only: email has no blur. */
