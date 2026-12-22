@@ -5987,6 +5987,27 @@ model UserEmailNotificationOptOut {
 // (`notification-digest.service.ts`). Migration `20271117150000_user_notification_digest`, applied
 // by hand; the digest sends nothing while the table is missing.
 // @no-type
+/// One row per member in the week-1 membership nudge test: their arm, what was sent, and which of the
+/// seven days after the grant they were active. Written by the membership-week1-nudge job only.
+model MembershipWeek1Enrollment {
+  userId              Int       @id
+  /// 'new' (first card membership) | 'idle' (renewed, spent Buzz the month before, inactive days 0-2)
+  segment             String
+  variant             String
+  /// `currentPeriodStart` of the membership period that enrolled them.
+  grantAt             DateTime
+  /// Bit n is set when the member was active on day n (0-6) after `grantAt`.
+  activeDays          Int       @default(0)
+  /// Activity up to here is in `activeDays`; stops at `grantAt` + 7 days.
+  activityReadThrough DateTime
+  day1NoticeAt        DateTime?
+  day3NoticeAt        DateTime?
+  day5NoticeAt        DateTime?
+  /// Set before the send, so a crash loses the email instead of repeating it.
+  emailAt             DateTime?
+  createdAt           DateTime  @default(now())
+}
+
 model UserNotificationDigest {
   userId     Int      @id
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)

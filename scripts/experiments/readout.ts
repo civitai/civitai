@@ -6,7 +6,9 @@
 //   READOUT_DATABASE_URL=postgres://...replica... \
 //   pnpm exec tsx scripts/experiments/readout.ts --exp hatTurfFeedCard \
 //     [--event birthday2026] [--since 2026-11-06] [--until 2026-12-01] [--json]
-//   (--event is Hat Turf only; trainingCheckoutMembershipOffer reads memberships instead.)
+//   (--event is Hat Turf only; trainingCheckoutMembershipOffer reads memberships instead.
+//   membershipWeek1Nudge takes its arms from MembershipWeek1Enrollment, and --since/--until bound
+//   the enrolling grant.)
 //
 // Exit codes: 0 read, 2 sample-ratio mismatch (do not read the results), 1 error.
 // The ClickHouse account must be read-only and the Postgres URL should be a replica; the script
@@ -18,6 +20,8 @@ import {
   HAT_TURF_FEED_SOURCE,
   type ExperimentKey,
 } from '../../src/shared/constants/experiments.constants';
+import { clickhouseTransactionTypeExclusionPredicate } from '../../src/server/clickhouse/transaction-type';
+import { TransactionType } from '../../src/shared/constants/buzz.constants';
 import {
   moments,
   sampleRatio,
@@ -39,12 +43,17 @@ export const METRICS = {
   hatCountOpened: { kind: 'rate', label: 'opened the hat-count row' },
   hidAllHats: { kind: 'rate', label: 'turned on hide-all-hats' },
   membership30d: { kind: 'rate', label: 'started a membership within 30 days' },
+  renewed: { kind: 'rate', label: 'next grant 25-40 days after the enrolling one' },
+  buzzSpent0to6: { kind: 'mean', label: 'Buzz spent on days 0-6' },
+  activeDays0to6: { kind: 'mean', label: 'active days in days 0-6' },
+  canceled7d: { kind: 'rate', label: 'canceled within 7 days of the grant' },
+  emailUnsub: { kind: 'rate', label: 'unsubscribed through the nudge email' },
 } as const;
 export type MetricKey = keyof typeof METRICS;
 
 type ReadoutPlan = {
   /** Which outcome loader in `main` reads this experiment's metrics. */
-  loader: 'hatTurf' | 'membership';
+  loader: 'hatTurf' | 'membership' | 'week1Nudge';
   primary: MetricKey;
   secondary: MetricKey[];
   guardrail: MetricKey[];
@@ -73,6 +82,15 @@ export const READOUT_PLANS: Record<ExperimentKey, ReadoutPlan> = {
     guardrail: [],
     split: [0.5, 0.5],
     // Placeholder until the flag-on PR sets the date 30 days after the last exposure it will count.
+    readOn: '2099-01-01',
+  },
+  membershipWeek1Nudge: {
+    loader: 'week1Nudge',
+    primary: 'renewed',
+    secondary: ['activeDays0to6', 'buzzSpent0to6'],
+    guardrail: ['canceled7d', 'emailUnsub'],
+    split: [0.5, 0.5],
+    // Placeholder until the flag-on PR sets the date 40 days after the last grant it will enrol.
     readOn: '2099-01-01',
   },
 };
@@ -251,6 +269,57 @@ export function toMembershipUsers(
       outcomes: { membership30d: bought ? 1 : 0 },
     };
   });
+}
+
+const DAY_S = 24 * 60 * 60;
+
+export type Week1Member = {
+  userId: number;
+  variant: string;
+  /** Unix seconds. */
+  grantAt: number;
+  /** Bit n: active on day n after the grant. */
+  activeDays: number;
+  canceled7d: boolean;
+};
+
+/**
+ * One row per enrolled member whose first 7 days are over. `renewed` is not final until day 40, so
+ * it reads low in both arms before the plan's `readOn`.
+ */
+export function toWeek1Users(
+  members: readonly Week1Member[],
+  {
+    bonuses,
+    spent,
+    unsubscribed,
+  }: {
+    /** Unix seconds of each member's Membership bonus rows. */
+    bonuses: ReadonlyMap<number, readonly number[]>;
+    spent: ReadonlyMap<number, number>;
+    unsubscribed: ReadonlySet<number>;
+  },
+  now: Date
+): ExposedUser[] {
+  return members
+    .filter((m) => m.grantAt + 7 * DAY_S <= now.getTime() / 1000)
+    .map((m) => {
+      const renewed = (bonuses.get(m.userId) ?? []).some(
+        (at) => at >= m.grantAt + 25 * DAY_S && at <= m.grantAt + 40 * DAY_S
+      );
+      return {
+        userId: m.userId,
+        variant: m.variant,
+        nVariants: 1,
+        outcomes: {
+          renewed: renewed ? 1 : 0,
+          buzzSpent0to6: spent.get(m.userId) ?? 0,
+          activeDays0to6: m.activeDays.toString(2).split('1').length - 1,
+          canceled7d: m.canceled7d ? 1 : 0,
+          emailUnsub: unsubscribed.has(m.userId) ? 1 : 0,
+        },
+      };
+    });
 }
 
 const pct = (x: number) => `${(x * 100).toFixed(2)}%`;
@@ -464,6 +533,75 @@ async function loadMembershipUsers({
   return toMembershipUsers(rows, starts);
 }
 
+async function loadWeek1NudgeUsers({ ch, params, since, until }: LoaderContext) {
+  const members: Week1Member[] = [];
+  await withReadOnlyPg(async (pg) => {
+    const res = await pg.query<Omit<Week1Member, 'grantAt'> & { grantAt: string }>(
+      `SELECT m."userId", m.variant, extract(epoch from m."grantAt")::bigint AS "grantAt",
+              m."activeDays",
+              EXISTS (SELECT 1 FROM "CustomerSubscriptionHistory" h
+                      WHERE h."userId" = m."userId" AND h."canceledAt" >= m."grantAt"
+                        AND h."canceledAt" < m."grantAt" + interval '7 days') AS "canceled7d"
+       FROM "MembershipWeek1Enrollment" m
+       WHERE m."grantAt" >= $1::timestamp AND m."grantAt" <= $2::timestamp`,
+      [`${since} 00:00:00`, `${until} 23:59:59`]
+    );
+    members.push(...res.rows.map((r) => ({ ...r, grantAt: Number(r.grantAt) })));
+  });
+
+  const bonuses = new Map<number, number[]>();
+  const spent = new Map<number, number>();
+  const unsubscribed = new Set<number>();
+  for (let i = 0; i < members.length; i += 1_000) {
+    const batch = members.slice(i, i + 1_000);
+    const query_params = {
+      ...params,
+      ids: batch.map((m) => m.userId),
+      grants: batch.map((m) => m.grantAt),
+    };
+    const read = async <T>(query: string) =>
+      (await ch.query({ query, query_params, format: 'JSONEachRow' })).json<T>();
+    const grantAt = `transform(toInt64(fromAccountId), {ids:Array(Int64)}, {grants:Array(Int64)}, toInt64(0))`;
+
+    const bonusRows = await read<{ userId: number | string; at: number | string }>(
+      `SELECT toAccountId AS userId, toUnixTimestamp(date) AS at FROM buzzTransactions
+       WHERE toAccountId IN {ids:Array(Int64)} AND date >= toDateTime({since:String}, 'UTC')
+         AND startsWith(description, 'Membership bonus')`
+    );
+    for (const r of bonusRows) {
+      const userId = Number(r.userId);
+      bonuses.set(userId, [...(bonuses.get(userId) ?? []), Number(r.at)]);
+    }
+    // Spend as the job counts it (getPriorSpenders in membership-week1.service.ts).
+    const spendRows = await read<{ userId: number | string; spent: number | string }>(
+      `SELECT fromAccountId AS userId, sum(amount) AS spent FROM buzzTransactions
+       WHERE fromAccountId IN {ids:Array(Int64)} AND date >= toDateTime({since:String}, 'UTC')
+         AND toInt64(toUnixTimestamp(date)) >= ${grantAt}
+         AND toInt64(toUnixTimestamp(date)) < ${grantAt} + ${7 * DAY_S}
+         AND ${clickhouseTransactionTypeExclusionPredicate([
+           TransactionType.Bank,
+           TransactionType.Withdrawal,
+           TransactionType.Extract,
+         ])}
+       GROUP BY fromAccountId`
+    );
+    for (const r of spendRows) spent.set(Number(r.userId), Number(r.spent));
+    // A member gets at most one of these emails, so the template and user identify the send.
+    const unsubscribeRows = await read<{ userId: number | string }>(
+      `SELECT DISTINCT userId FROM emailEvents
+       WHERE event = 'unsubscribe' AND template = 'membershipWeek1' AND userId IN {ids:Array(Int64)}`
+    );
+    for (const r of unsubscribeRows) unsubscribed.add(Number(r.userId));
+  }
+  return toWeek1Users(members, { bonuses, spent, unsubscribed }, new Date());
+}
+
+const LOADERS: Record<ReadoutPlan['loader'], (ctx: LoaderContext) => Promise<ExposedUser[]>> = {
+  hatTurf: loadHatTurfUsers,
+  membership: loadMembershipUsers,
+  week1Nudge: loadWeek1NudgeUsers,
+};
+
 export async function main() {
   const exp = arg('exp') as ExperimentKey | undefined;
   if (!exp || !Object.hasOwn(experiments, exp)) {
@@ -501,10 +639,7 @@ export async function main() {
   const ctx: LoaderContext = { ch, params, exposedWhere, event, since, until };
   let users: ExposedUser[];
   try {
-    users =
-      READOUT_PLANS[exp].loader === 'hatTurf'
-        ? await loadHatTurfUsers(ctx)
-        : await loadMembershipUsers(ctx);
+    users = await LOADERS[READOUT_PLANS[exp].loader](ctx);
   } finally {
     await ch.close();
   }

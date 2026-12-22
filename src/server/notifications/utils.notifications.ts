@@ -226,12 +226,16 @@ export const emailNotificationTypeList = Object.entries(notificationProcessors)
 export const isEmailNotificationType = (type: string) => emailNotificationTypeList.includes(type);
 
 /**
- * Every type a user can turn email off for: the notification types that email, plus the weekly
- * digest, which is an email of its own and not a notification type. The opt-out table, the settings
- * toggle and the one-click unsubscribe accept exactly these; only the first group is ever sent by
- * the per-notification email path.
+ * Every type a user can turn email off for: the notification types that email, plus two whose email
+ * is sent on its own: the weekly digest, which is not a notification type, and membership tips. The
+ * opt-out table, the settings toggle and the one-click unsubscribe accept exactly these; only the
+ * first group is ever sent by the per-notification email path.
  */
-export const emailOptOutTypeList = [...emailNotificationTypeList, MISSED_DIGEST_EMAIL_TYPE];
+export const emailOptOutTypeList = [
+  ...emailNotificationTypeList,
+  MISSED_DIGEST_EMAIL_TYPE,
+  'membership-tip',
+];
 
 export const isEmailOptOutType = (type: string) => emailOptOutTypeList.includes(type);
 

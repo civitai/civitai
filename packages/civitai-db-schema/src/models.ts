@@ -588,6 +588,7 @@ export interface User {
   pushSubscriptions?: PushSubscription[];
   pushSettings?: UserPushSetting[];
   emailOptOuts?: UserEmailNotificationOptOut[];
+  notificationDigest?: UserNotificationDigest | null;
   webhooks?: Webhook[];
   interests?: ModelInterest[];
   engagingUsers?: UserEngagement[];
@@ -3223,6 +3224,26 @@ export interface UserEmailNotificationOptOut {
   user?: User;
   type: string;
   createdAt: Date;
+}
+
+export interface MembershipWeek1Enrollment {
+  userId: number;
+  segment: string;
+  variant: string;
+  grantAt: Date;
+  activeDays: number;
+  activityReadThrough: Date;
+  day1NoticeAt: Date | null;
+  day3NoticeAt: Date | null;
+  day5NoticeAt: Date | null;
+  emailAt: Date | null;
+  createdAt: Date;
+}
+
+export interface UserNotificationDigest {
+  userId: number;
+  user?: User;
+  lastSentAt: Date;
 }
 
 export interface Webhook {

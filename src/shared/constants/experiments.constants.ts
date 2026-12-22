@@ -22,6 +22,12 @@ export const experiments = {
     variants: ['control', 'offer'],
     defaultVariant: 'control',
   },
+  // Assigned by the membership-week1-nudge job, which keeps the arm in MembershipWeek1Enrollment.
+  membershipWeek1Nudge: {
+    fliptKey: 'exp-membership-week1-nudge',
+    variants: ['control', 'nudge'],
+    defaultVariant: 'control',
+  },
 } as const satisfies Record<string, ExperimentDef>;
 
 export type ExperimentKey = keyof typeof experiments;

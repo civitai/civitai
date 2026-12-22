@@ -9,6 +9,7 @@ import {
   type ExposedUser,
   type ExposureRow,
   type MetricKey,
+  toWeek1Users,
 } from '../readout';
 
 const zero = Object.fromEntries(Object.keys(METRICS).map((k) => [k, 0])) as Record<
@@ -173,5 +174,44 @@ describe('trainingCheckoutMembershipOffer', () => {
       ['membership30d'],
       ['membership30d'],
     ]);
+  });
+});
+
+describe('toWeek1Users', () => {
+  const DAY = 86_400;
+  const grantAt = 1_800_000_000;
+  const at = (day: number) => new Date((grantAt + day * DAY) * 1000);
+  const member = (userId: number, variant: string, over = {}) => ({
+    userId,
+    variant,
+    grantAt,
+    activeDays: 0b101,
+    canceled7d: false,
+    ...over,
+  });
+  const reads = {
+    bonuses: new Map([
+      [1, [grantAt, grantAt + 30 * DAY]],
+      [2, [grantAt, grantAt + 60 * DAY]],
+    ]),
+    spent: new Map([[1, 250]]),
+    unsubscribed: new Set([2]),
+  };
+
+  it('reads every metric per member; a grant outside days 25-40 is not a renewal', () => {
+    const users = toWeek1Users(
+      [member(1, 'nudge'), member(2, 'control', { activeDays: 0, canceled7d: true })],
+      reads,
+      at(70)
+    );
+    expect(users.map((u) => u.outcomes)).toEqual([
+      { renewed: 1, buzzSpent0to6: 250, activeDays0to6: 2, canceled7d: 0, emailUnsub: 0 },
+      { renewed: 0, buzzSpent0to6: 0, activeDays0to6: 0, canceled7d: 1, emailUnsub: 1 },
+    ]);
+  });
+
+  it('leaves out a member still in their first week', () => {
+    const members = [member(1, 'nudge'), member(2, 'control', { grantAt: grantAt + 5 * DAY })];
+    expect(toWeek1Users(members, reads, at(8)).map((u) => u.userId)).toEqual([1]);
   });
 });
