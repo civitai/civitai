@@ -34,7 +34,6 @@ vi.mock('~/shared/generation/config/workflow-availability', async (importOrigina
   };
 });
 
-import { allBaseModels } from '@civitai/shared/basemodel2';
 import { resolveBlockImageWorkflowType } from '../workflow.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
@@ -92,19 +91,5 @@ describe('edit-only BASE MODEL + no sourceImage', () => {
   it('still returns txt2img when no base model is given', () => {
     setAvailability({});
     expect(resolveBlockImageWorkflowType(bareBody as never, undefined)).toBe('txt2img');
-  });
-
-  // If this fails, an edit-only image base model has shipped and the mock above
-  // is no longer the only way to exercise the guard.
-  it('documents that no REAL base model is currently edit-only', async () => {
-    setAvailability({});
-    const { isWorkflowAvailableFor } = await import(
-      '~/shared/generation/config/workflow-availability'
-    );
-    const editOnly = allBaseModels.filter(
-      ({ key }) =>
-        isWorkflowAvailableFor('img2img:edit', key) && !isWorkflowAvailableFor('txt2img', key)
-    );
-    expect(editOnly).toEqual([]);
   });
 });

@@ -2532,11 +2532,12 @@ export function IframeHost({
       if (!raw || typeof raw.requestId !== 'string') return;
       const requestId = raw.requestId;
       // Any spelling `getSurfaceKeyFor` reads narrows to its whole surface. No hint means no narrowing
-      // (all checkpoints, still gated by canGenerate; the server re-checks fit at spend). An unknown hint is refused, not widened.
+      // (all checkpoints, still gated by canGenerate; the server re-checks fit at spend). An unknown hint is
+      // refused, not widened: the bare reply is the picker's only refusal, which the block reads as a dismiss.
       const hint = typeof raw.baseModelGroup === 'string' ? raw.baseModelGroup : '';
       const surfaceKey = hint ? getSurfaceKeyFor(hint) : undefined;
       if (hint && !surfaceKey) {
-        send('CHECKPOINT_PICKER_RESULT', { requestId, error: `Unknown baseModelGroup: ${hint}` });
+        send('CHECKPOINT_PICKER_RESULT', { requestId });
         return;
       }
       const baseModels = surfaceKey ? getSurfaceBaseModels(surfaceKey) : [];

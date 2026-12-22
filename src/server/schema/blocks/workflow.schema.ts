@@ -178,8 +178,8 @@ const blockTextToImageBodySchema = z.object({
   // When present, the block bridge emits an img2img graph workflow whose VARIANT
   // is chosen from the checkpoint's ecosystem (buildImageWorkflowInput /
   // resolveBlockImageWorkflowType): SD-family ecosystems → `img2img` ("Image
-  // Variations"); edit-capable ecosystems (OpenAI/Qwen/Flux Kontext/… —
-  // EDIT_IMG_IDS) → `img2img:edit`; when absent, behavior is byte-identical to
+  // Variations"); edit-capable ecosystems (OpenAI/Qwen/Flux Kontext/…)
+  // → `img2img:edit`; when absent, behavior is byte-identical to
   // before (txt2img). Bounded to a Civitai-hosted image (see
   // blockSourceImageSchema) — never an arbitrary remote URL.
   //

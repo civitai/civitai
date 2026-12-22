@@ -4811,10 +4811,7 @@ export function PageBlockHost({
       // Same hint handling as OPEN_RESOURCE_PICKER above.
       const surfaceKey = baseModelGroup ? getSurfaceKeyFor(baseModelGroup) : undefined;
       if (baseModelGroup && !surfaceKey) {
-        send('CHECKPOINT_PICKER_RESULT', {
-          requestId,
-          error: `Unknown baseModelGroup: ${baseModelGroup}`,
-        });
+        send('CHECKPOINT_PICKER_RESULT', { requestId });
         return;
       }
       const baseModels = surfaceKey ? getSurfaceBaseModels(surfaceKey) : [];

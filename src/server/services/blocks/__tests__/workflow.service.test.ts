@@ -1648,7 +1648,7 @@ describe('block input yields populated workflow metadata params (real graph path
     ]);
   });
 
-  // Edit-capable ecosystems (EDIT_IMG_IDS) route a source-image body to
+  // Edit-capable ecosystems route a source-image body to
   // `img2img:edit`, NOT plain `img2img`. Prove end-to-end that the emitted input
   // validates through the REAL generation graph AND routes to img2img:edit (i.e.
   // the ecosystem is NOT silently auto-corrected) for each edit ecosystem — the
@@ -1858,7 +1858,7 @@ describe('buildImageWorkflowInput (generalized image-workflow bridge)', () => {
 // App Blocks IMAGE bridge: img2img variant selection + fail-close guard
 //
 // Plain `img2img` ("Image Variations") is SD-family-only and `img2img:edit` is
-// EDIT_IMG_IDS-only (OpenAI/Qwen/Flux Kontext/…) in the generation graph.
+// edit-capable-only (OpenAI/Qwen/Flux Kontext/…) in the generation graph.
 // buildImageWorkflowInput must (a) route SD-family checkpoints to `img2img`, (b)
 // route edit-capable checkpoints to `img2img:edit`, and (c) reject a checkpoint
 // whose ecosystem supports NEITHER variant with BAD_REQUEST — deterministically,
@@ -1891,7 +1891,7 @@ describe('buildImageWorkflowInput img2img variant selection + ecosystem guard', 
     }
   );
 
-  // Edit-capable checkpoints (EDIT_IMG_IDS): plain img2img is NOT available but
+  // Edit-capable checkpoints: plain img2img is NOT available but
   // img2img:edit IS — the builder must route them to `img2img:edit` (NOT reject,
   // NOT silently SD1-correct) and still carry the source image.
   it.each(['Flux.1 Kontext', 'Qwen', 'OpenAI'])(

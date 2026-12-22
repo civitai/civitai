@@ -1,5 +1,6 @@
 import {
   baseModelsOfSpelling,
+  isEveryMatureRestricted,
   isMatureRestricted,
   resolveBaseModel,
 } from '@civitai/shared/basemodel2';
@@ -7,12 +8,6 @@ import { workflowConfigByKey } from '~/shared/generation/config/workflows';
 
 const restrictsGeneration = (baseModel: string | undefined) =>
   isMatureRestricted(baseModel, 'generation');
-
-// SDXL holds SDXL Turbo but is not restricted: an ecosystem restricts only when every base in it does.
-const ecosystemRestrictsGeneration = (ecosystem: string) => {
-  const bases = baseModelsOfSpelling(ecosystem);
-  return bases.length > 0 && bases.every(restrictsGeneration);
-};
 
 /**
  * Whether a submit's output is held to PG-13 with mature content refused: the caller flags a
@@ -39,7 +34,8 @@ export function capsGenerationOutput({
   if (isPrivateGeneration) return true;
   if (workflow && workflowConfigByKey.get(workflow)?.sfwOnly) return true;
   if (restrictsGeneration(resolveBaseModel(baseModel))) return true;
-  if (ecosystem && ecosystemRestrictsGeneration(ecosystem)) return true;
+  if (ecosystem && isEveryMatureRestricted(baseModelsOfSpelling(ecosystem), 'generation'))
+    return true;
   return baseModels.some(restrictsGeneration);
 }
 

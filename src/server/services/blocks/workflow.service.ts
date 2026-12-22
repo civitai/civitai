@@ -1630,15 +1630,13 @@ export function normalizeBlockSourceImages(
  *   - no source image + EDIT-ONLY base model       → BAD_REQUEST
  *   - source image + SD-family base model          → `img2img`      (Image Variations)
  *   - source image + edit-capable base model       → `img2img:edit` (OpenAI / Qwen /
- *                                                    Flux Kontext / … — EDIT_IMG_IDS)
+ *                                                    Flux Kontext / …)
  *   - source image + neither variant available     → BAD_REQUEST
  *
  * The EDIT-ONLY rejection is the base-model-level half of the "silently produced
  * the wrong graph" guard (see `assertCheckpointVersionSupportsWorkflow` for the
  * VERSION-level half). An image base model that supports `img2img:edit` but not
- * `txt2img` cannot honour a bare body. None exists today (every EDIT_IMG_IDS member
- * is also in TXT2IMG_IDS), so this guard is read from `isWorkflowAvailableFor`
- * rather than a list.
+ * `txt2img` cannot honour a bare body.
  *
  * Variant selection is DETERMINISTIC via `isWorkflowAvailableFor` (the same
  * availability check the generation graph uses) — it never leans on
@@ -1847,7 +1845,7 @@ export function assertSourceImageCount(opts: {
  * WORKFLOW TYPE: with no override, the variant is derived from the body + the
  * checkpoint's ecosystem (`resolveBlockImageWorkflowType`): no source image →
  * txt2img; source image + SD-family → img2img; source image + edit-capable
- * ecosystem (OpenAI/Qwen/Flux Kontext/… — EDIT_IMG_IDS) → img2img:edit; source
+ * ecosystem (OpenAI/Qwen/Flux Kontext/…) → img2img:edit; source
  * image + neither variant → BAD_REQUEST. Selection is DETERMINISTIC via
  * `isWorkflowAvailableFor`, never safeParse auto-correction (#3127). The resolved
  * type is VALIDATED against BLOCK_IMAGE_WORKFLOW_TYPES — a non-image type is
@@ -1914,7 +1912,7 @@ export function buildImageWorkflowInput(
 
   // Deterministic base model/variant guard (covers BOTH the derive- and
   // override-paths). Plain `img2img` ("Image Variations") is SD-family-only,
-  // `img2img:edit` is EDIT_IMG_IDS-only (OpenAI/Qwen/Flux Kontext/…), and a base
+  // `img2img:edit` is edit-capable base models only (OpenAI/Qwen/Flux Kontext/…), and a base
   // model that doesn't generate has no route at all. Reject a variant the
   // checkpoint's base model doesn't support HERE rather than lean on the graph: the
   // hub's `correct` policies rewrite during the resolve pass, BEFORE validation, so

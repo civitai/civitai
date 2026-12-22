@@ -38,6 +38,7 @@ import { createLogger } from '~/utils/logging';
 import { isDefined } from '~/utils/type-guards';
 import { commaDelimitedStringArray } from '~/utils/zod-helpers';
 import { canAuction } from '@civitai/shared/basemodel2';
+import { auctionTakesBaseModel } from '~/components/Auction/auction.utils';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 
 const jobName = 'handle-auctions';
@@ -160,22 +161,22 @@ const cleanOldCollectionItems = async (now: Dayjs) => {
 };
 
 // A version can't win once it's unpublished, or once it's on a base model that can't be promoted for
-// Buzz or, in the featured-checkpoints auction, auctioned; each can change after the bid was placed.
+// Buzz or that the auction no longer takes; each can change after the bid was placed.
 export const _ineligibleModelVersionIds = async (
   entityIds: number[],
-  { featuredCheckpoints = false }: { featuredCheckpoints?: boolean } = {}
+  auctionKey: string | null
 ) => {
   const ineligible = new Set<number>();
   if (!entityIds.length) return ineligible;
   const versions = await dbWrite.modelVersion.findMany({
     where: { id: { in: entityIds } },
-    select: { id: true, status: true, baseModel: true },
+    select: { id: true, status: true, baseModel: true, model: { select: { type: true } } },
   });
   for (const mv of versions) {
     if (
       mv.status !== ModelStatus.Published ||
       stopsCreatorEarnings(mv.baseModel) ||
-      (featuredCheckpoints && !canAuction(mv.baseModel))
+      !auctionTakesBaseModel(auctionKey, { modelType: mv.model.type, baseModel: mv.baseModel })
     )
       ineligible.add(mv.id);
   }
@@ -200,9 +201,10 @@ const handlePreviousAuctions = async (now: Dayjs, runWinners = true, runLosers =
       // Disqualified bids are refunded as losers.
       const ineligibleEntityIds =
         auctionRow.auctionBase.type === AuctionType.Model
-          ? await _ineligibleModelVersionIds([...new Set(sortedBids.map((b) => b.entityId))], {
-              featuredCheckpoints: auctionRow.auctionBase.ecosystem === null,
-            })
+          ? await _ineligibleModelVersionIds(
+              [...new Set(sortedBids.map((b) => b.entityId))],
+              auctionRow.auctionBase.ecosystem
+            )
           : new Set<number>();
       if (ineligibleEntityIds.size) {
         log('disqualified entity ids', [...ineligibleEntityIds].join(','));
@@ -673,15 +675,25 @@ export const _createRecurringBids = async (now: Dayjs) => {
         if (recurringBid.auctionBase.type === AuctionType.Model) {
           const mv = await dbWrite.modelVersion.findFirst({
             where: { id: recurringBid.entityId },
-            select: { baseModel: true, model: { select: { nsfw: true, poi: true, minor: true } } },
+            select: {
+              baseModel: true,
+              model: { select: { type: true, nsfw: true, poi: true, minor: true } },
+            },
           });
           if (mv && stopsCreatorEarnings(mv.baseModel)) {
             log(`Skipping recurring bid ${recurringBid.id}: not commercially available`);
             continue;
           }
-          // The featured-checkpoints auction takes only base models that can be auctioned.
-          if (recurringBid.auctionBase.ecosystem === null && mv && !canAuction(mv.baseModel)) {
-            log(`Skipping recurring bid ${recurringBid.id}: base model cannot be auctioned`);
+          if (
+            mv &&
+            !auctionTakesBaseModel(recurringBid.auctionBase.ecosystem, {
+              modelType: mv.model.type,
+              baseModel: mv.baseModel,
+            })
+          ) {
+            log(
+              `Skipping recurring bid ${recurringBid.id}: the auction does not take its base model`
+            );
             continue;
           }
           // If green accountType, re-validate safety before charging

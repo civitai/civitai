@@ -81,3 +81,19 @@ export const getModelTypesForAuction = (ab: GetAuctionBySlugReturn['auctionBase'
 
   return getAddonAuctionOptions(ab.ecosystem);
 };
+
+/**
+ * Whether an auction takes a version on this base model. The featured-checkpoints auction (no key)
+ * takes any base model with an auction row, hidden ones included (its picker lists only the
+ * selectable ones); Misc takes any; an add-on auction, the base models it lists for the type.
+ */
+export function auctionTakesBaseModel(
+  auctionKey: string | null,
+  { modelType, baseModel }: { modelType: ModelType; baseModel: string }
+): boolean {
+  if (auctionKey === null) return canAuction(baseModel);
+  if (auctionKey === miscAuctionName) return true;
+  return getAddonAuctionOptions(auctionKey).some(
+    (o) => o.type === modelType && (o.baseModels ?? []).includes(baseModel)
+  );
+}

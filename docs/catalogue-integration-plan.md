@@ -407,7 +407,9 @@ be fixed in today's constants first:
   model takes no bids (the old `getCanAuctionForGeneration` never looked at `disabled`). Callers
   (`BidModelButton.tsx`, `auction.utils.ts`, the `handle-auctions` job) use `canAuction`. An
   add-on bids into the auction keyed by its base model, else its surface (`getAddonAuctionKeys`;
-  `ZImageTurbo` keeps its own); a key that is both is read as the surface.
+  `ZImageTurbo` keeps its own); a key that is both is read as the surface. The server applies the
+  same rule (`auctionTakesBaseModel`) to a new bid, a moved recurring bid, the daily recurring
+  charge (an ineligible bid is skipped) and settling (an ineligible bid is refunded as a loser).
 - **Other has no media type or preset settings:** it stands for an unknown architecture.
   Today's resolver already answers no media type for it.
 - **No lock on base models that do not generate** (LTXV, Mochi, the original Wan Video ones, and
@@ -453,7 +455,9 @@ be fixed in today's constants first:
 - **Daily-challenge compatibility reads fit alone** (`getFitLevel`, ignoring on-site support), so
   the catalogue keeps fit rows the generator never acts on, and `addonLevel` checks generation
   support itself. Identical to the old rule over every pair; the Turbo builds now get real answers.
-- **App Blocks:** an unknown `baseModelGroup` hint is answered with an error result to the block, an empty one does not narrow, and a
+- **App Blocks:** an unknown `baseModelGroup` hint is refused, not widened: the resource picker
+  replies with an `error`, and the checkpoint picker with its bare reply (it has no error reply, so
+  the block reads it as a dismiss); an empty one does not narrow, and a
   known one narrows to its whole surface. An unknown checkpoint is refused (no SDXL fallback), as is
   one whose base model does not generate. Block graphs run on the checkpoint's own base model
   (Flux.1 S runs as itself, not as Flux.1 D); a pinned checkpoint pairs only within its surface; the

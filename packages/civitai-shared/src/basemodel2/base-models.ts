@@ -127,6 +127,17 @@ export function isMatureRestricted(
   return !!key && !!baseModelByLowerKey.get(key.toLowerCase())?.matureRestricted?.includes(surface);
 }
 
+/**
+ * Whether a group of base models (a surface, an ecosystem) is restricted: only when every one in
+ * it is, since SDXL holds SDXL Turbo but is not restricted. An empty group is not.
+ */
+export function isEveryMatureRestricted(
+  keys: readonly string[],
+  surface: MatureRestrictedSurface
+): boolean {
+  return keys.length > 0 && keys.every((key) => isMatureRestricted(key, surface));
+}
+
 export function matureRestrictedBaseModels(surface: MatureRestrictedSurface): string[] {
   return data.baseModel.filter((b) => b.matureRestricted?.includes(surface)).map((b) => b.key);
 }
