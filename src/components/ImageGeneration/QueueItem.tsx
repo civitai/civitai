@@ -1005,7 +1005,7 @@ function BlockedBlocks(props: {
         return (
           <TwCard
             key={value}
-            className="flex aspect-square size-full flex-col items-center justify-center gap-2 border p-3"
+            className="flex aspect-square w-full min-w-0 flex-col items-center justify-center gap-2 overflow-visible border p-3"
           >
             <Text c="red" fw="bold" align="center" size="sm">
               {count} Items Hidden
