@@ -14,7 +14,7 @@ export default function QuantLicenseModal({ notice }: { notice: QuantNotice }) {
             href={notice.license.url}
             target="_blank"
             rel="nofollow noreferrer"
-            underline="always"
+            td="underline"
             inherit
           >
             {notice.license.name}
