@@ -124,7 +124,7 @@ function TrainingStudioEmbed({
       userId: currentUser?.id,
       isPaidMember,
       features,
-      // Same query keys as useExperiment and the pricing page, so these hit the cache after first load.
+      // Same query keys as useExperiment and InlineMembershipUpsell, so these hit the cache after first load.
       fetchAssignments: () =>
         utilsRef.current.experiments.getAssignments.fetch(undefined, { staleTime: Infinity }),
       fetchPlans: () => utilsRef.current.subscriptions.getPlans.fetch({ paymentProvider }),
