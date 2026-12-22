@@ -10,6 +10,7 @@ import {
   type ExperimentAssignment,
   type ExperimentAssignments,
   type ExperimentKey,
+  unavailableAssignment,
 } from '~/shared/constants/experiments.constants';
 import type { SessionUser } from '~/types/session';
 
@@ -20,7 +21,7 @@ export function resolveExperimentAssignment(
   detail: FliptVariantDetail | null
 ): ExperimentAssignment {
   const { defaultVariant, fliptKey } = experiments[key];
-  if (!detail) return { variant: defaultVariant, assignment: 'unavailable' };
+  if (!detail) return unavailableAssignment(key);
   if (!detail.match) return { variant: defaultVariant, assignment: 'off' };
   if (!isExperimentVariant(key, detail.variantKey)) {
     if (!warnedInvalid.has(fliptKey)) {

@@ -1,6 +1,7 @@
 import { useVideoControlStrip } from '~/components/EdgeMedia/video-control-strip';
 import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
 import { useLocalStorage } from '@mantine/hooks';
+import type { ComponentProps } from 'react';
 import { useState, useEffect, useRef, createContext, useContext } from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { WithheldMedia } from '~/components/EdgeMedia/WithheldMedia';
@@ -11,6 +12,8 @@ import { setMediaDragData } from '~/components/EdgeMedia/media-drag-data';
 import { HatTurfDetailLayer } from '~/components/HatTurf/detail/HatTurfDetailLayer';
 import { takesHats } from '~/components/HatTurf/detail/HatTurfDetailProvider';
 import { ImageStickerOverlay } from '~/components/Sticker/ImageStickerOverlay';
+import { useIsShippedLineTree } from '~/components/Events/TreeFarm/TreeCardBatchProvider';
+import { isLineTreeOwner } from '~/components/Events/TreeFarm/tree-farm.utils';
 import {
   STICKER_TIMELINE_SPACE,
   useStickerTimelineOpen,
@@ -554,7 +557,8 @@ function ImageContent({
             embla={embla}
           />
           {safe && (
-            <ImageStickerOverlay
+            <DetailStickerOverlay
+              ownerId={image.user?.id}
               imageId={image.id}
               wearsHat={showEventCosmetics && !!image.eventDecoration}
               isVideo={image.type === 'video'}
@@ -565,6 +569,22 @@ function ImageContent({
       )}
     </ImageGuardContent>
   );
+}
+
+type StickerOverlayProps = ComponentProps<typeof ImageStickerOverlay>;
+
+// Only the official account's images can be line trees, so no other image pays for the lookup.
+function DetailStickerOverlay({ ownerId, ...props }: StickerOverlayProps & { ownerId?: number }) {
+  return isLineTreeOwner(ownerId) ? (
+    <LineTreeStickerOverlay {...props} />
+  ) : (
+    <ImageStickerOverlay {...props} />
+  );
+}
+
+function LineTreeStickerOverlay(props: StickerOverlayProps) {
+  const shipped = useIsShippedLineTree(props.imageId);
+  return <ImageStickerOverlay {...props} alwaysShow={shipped} />;
 }
 
 export function ImageDetailCarouselIndicators() {

@@ -169,6 +169,7 @@ const NON_DEFAULT_LIMITS: Array<[string, string, number, number]> = [
   ['MiniMaxH3', 'img2vid', 1, 2],
   ['MiniMaxH3', 'img2vid:first-last', 1, 2],
   ['MiniMaxH3', 'img2vid:ref2vid', 1, 9],
+  ['MiniMaxMusic3', 'txt2music', 0, 1],
   ['MuseImage', 'img2img:edit', 1, 4],
   ['MuseVideo', 'img2vid:ref2vid', 1, 20],
   ['MuseVideo', 'vid2vid:edit', 0, 20],
@@ -179,8 +180,10 @@ const NON_DEFAULT_LIMITS: Array<[string, string, number, number]> = [
   ['Qwen2', 'img2img:edit', 1, 3],
   ['Qwen21', 'img2img:edit', 1, 10],
   ['Qwen3', 'img2img:edit', 1, 3],
+  ['SeedAudio', 'txt2music', 0, 1],
   ['Seedance', 'img2vid:ref2vid', 1, 9],
   ['Seedream', 'img2img:edit', 1, 7],
+  ['Sonilo', 'txt2music', 0, 1],
   ['Tripo', 'img2model3d', 1, 4],
   ['Upscaler', 'img2img:upscale', 1, 10],
   ['Veo3', 'img2vid:ref2vid', 1, 3],
@@ -193,6 +196,7 @@ const NON_DEFAULT_LIMITS: Array<[string, string, number, number]> = [
   ['WanVideo27', 'img2vid:ref2vid', 1, 5],
   ['WanVideo30', 'img2vid', 1, 2],
   ['WanVideo30', 'img2vid:first-last', 1, 2],
+  ['YuE2', 'txt2music', 0, 1],
 ];
 
 describe('getImagesLimit', () => {
