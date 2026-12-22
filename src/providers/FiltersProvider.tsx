@@ -22,7 +22,7 @@ import {
   ToolSort,
 } from '~/server/common/enums';
 import { periodModeSchema } from '~/server/schema/base.schema';
-import { getChangelogsInput } from '~/server/schema/changelog.schema';
+import { getChangelogsInput } from '~/server/schema/changelog-query.schema';
 import {
   Availability,
   BountyType,
