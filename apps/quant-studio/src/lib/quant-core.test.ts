@@ -94,7 +94,16 @@ describe('workflowToQuant', () => {
   it('reads a running step with its progress', () => {
     expect(
       workflowToQuant(workflow({ status: 'processing', estimatedProgressRate: 0.62 }))
-    ).toMatchObject({ state: 'running', progress: 0.62, blobId: null });
+    ).toMatchObject({ state: 'running', queued: false, progress: 0.62, blobId: null });
+  });
+
+  it('reads a step no worker has picked up as queued, ignoring any estimate it already carries', () => {
+    for (const status of ['unassigned', 'preparing', 'scheduled'])
+      expect(workflowToQuant(workflow({ status, estimatedProgressRate: 1.4 }))).toMatchObject({
+        state: 'running',
+        queued: true,
+        progress: null,
+      });
   });
 
   it('reads a finished step as ready with its blob and estimated size', () => {

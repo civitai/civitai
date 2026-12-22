@@ -18,6 +18,7 @@ vi.mock('~/server/flipt/client', () => ({
 }));
 
 import { getExperimentAssignments } from '../experiments.service';
+import { experiments } from '~/shared/constants/experiments.constants';
 
 const user = {
   id: 4242,
@@ -44,7 +45,11 @@ describe('getExperimentAssignments', () => {
 
   it('buckets on the user id and passes the user context, so pin and tester segments can match', async () => {
     await getExperimentAssignments({ user });
-    expect(evals.map((e) => e.flag).sort()).toEqual([FEED]);
+    expect(evals.map((e) => e.flag).sort()).toEqual(
+      Object.values(experiments)
+        .map((x) => x.fliptKey)
+        .sort()
+    );
     for (const e of evals) {
       expect(e.entityId).toBe('4242');
       expect(e.context).toMatchObject({ userId: '4242', isModerator: 'false' });
@@ -80,7 +85,7 @@ describe('getExperimentAssignments', () => {
       overrideCookie: 'hatTurfFeedCard:badge-popover,retiredExperiment:bogus',
     });
     expect(out.hatTurfFeedCard).toEqual({ variant: 'badge-popover', assignment: 'override' });
-    expect(evals).toEqual([]);
+    expect(evals.map((e) => e.flag)).not.toContain(FEED);
   });
 
   it('drops cookie pairs naming inherited properties instead of throwing', async () => {

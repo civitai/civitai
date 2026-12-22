@@ -5,6 +5,11 @@ import { db } from '$lib/server/db/db';
 import { isMemorializedFlags } from '@civitai/shared/memorial';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
 import {
+  markSessionUnconfirmed,
+  nullOrMismatch,
+  SessionUserMismatchError,
+} from '$lib/server/auth/session-user-check';
+import {
   apiKeyRowScope,
   carriesClientCredentialsOnlyScope,
   hasScope,
@@ -71,7 +76,14 @@ const userinfo: RequestHandler = async ({ request }) => {
     );
   }
 
-  const user = await getOrProduceSessionUser(apiKey.userId).catch(() => null);
+  const user = await getOrProduceSessionUser(apiKey.userId).catch(nullOrMismatch);
+  if (user instanceof SessionUserMismatchError) {
+    markSessionUnconfirmed();
+    return json(
+      { error: 'temporarily_unavailable', error_description: 'Try again' },
+      { status: 503, headers }
+    );
+  }
   if (!user) {
     return json(
       { error: 'invalid_token', error_description: 'Invalid or expired token' },

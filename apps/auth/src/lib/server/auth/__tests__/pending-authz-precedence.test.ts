@@ -28,6 +28,7 @@ vi.mock('../../redis', () => ({
 }));
 
 import { issuePendingAuthz, resolveAuthorizingUser } from '../pending-authz';
+import { SessionUserMismatchError } from '../session-user-check';
 import type { Cookies } from '@sveltejs/kit';
 
 const RED_CALLBACK = 'https://civitai.red/api/auth/callback';
@@ -59,10 +60,13 @@ async function resolveAuthorizingUser_(
   const r = await resolveAuthorizingUser({
     cookies,
     redirectUri,
-    sessionUser: localsUserId,
-    resolveUser,
+    sessionUser: localsUserId === undefined ? undefined : { id: localsUserId },
+    resolveUser: async (id) => {
+      const resolved = await resolveUser(id);
+      return resolved === null ? null : { id: resolved };
+    },
   });
-  return r.status === 'user' ? r.user : r.status;
+  return r.status === 'user' ? r.user.id : r.status;
 }
 
 beforeEach(() => {
@@ -174,5 +178,30 @@ describe('fail closed', () => {
     );
 
     expect(resolved).toBe(100);
+  });
+});
+
+describe('a pending sign-in whose record resolves to a different id', () => {
+  const statusOf = (p: Promise<unknown>) =>
+    p.then(
+      (v) => v,
+      (e: { status?: number }) => e.status
+    );
+
+  it('answers 503 instead of authorizing the record it got', async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 200, 'civitai.red');
+    expect(
+      await statusOf(resolveAuthorizingUser_(cookies, RED_CALLBACK, 100, async () => 300))
+    ).toBe(503);
+  });
+
+  it('answers 503 when the lookup refuses the record, rather than reading it as signed out', async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 200, 'civitai.red');
+    const refused = async (): Promise<number> => {
+      throw new SessionUserMismatchError();
+    };
+    expect(await statusOf(resolveAuthorizingUser_(cookies, RED_CALLBACK, 100, refused))).toBe(503);
   });
 });

@@ -6,6 +6,7 @@
 //   READOUT_DATABASE_URL=postgres://...replica... \
 //   pnpm exec tsx scripts/experiments/readout.ts --exp hatTurfFeedCard \
 //     [--event birthday2026] [--since 2026-11-06] [--until 2026-12-01] [--json]
+//   (--event is Hat Turf only; trainingCheckoutMembershipOffer reads memberships instead.)
 //
 // Exit codes: 0 read, 2 sample-ratio mismatch (do not read the results), 1 error.
 // The ClickHouse account must be read-only and the Postgres URL should be a replica; the script
@@ -37,10 +38,13 @@ export const METRICS = {
   feedSaved: { kind: 'rate', label: 'saved a placement from the feed' },
   hatCountOpened: { kind: 'rate', label: 'opened the hat-count row' },
   hidAllHats: { kind: 'rate', label: 'turned on hide-all-hats' },
+  membership30d: { kind: 'rate', label: 'started a membership within 30 days' },
 } as const;
 export type MetricKey = keyof typeof METRICS;
 
 type ReadoutPlan = {
+  /** Which outcome loader in `main` reads this experiment's metrics. */
+  loader: 'hatTurf' | 'membership';
   primary: MetricKey;
   secondary: MetricKey[];
   guardrail: MetricKey[];
@@ -53,11 +57,23 @@ type ReadoutPlan = {
 // starts; a primary metric chosen after looking is not a test.
 export const READOUT_PLANS: Record<ExperimentKey, ReadoutPlan> = {
   hatTurfFeedCard: {
+    loader: 'hatTurf',
     primary: 'placedFromFeed',
     secondary: ['returned2Days', 'placements', 'feedSaved', 'hatCountOpened'],
     guardrail: ['hidAllHats'],
     split: [0.5, 0.5],
     readOn: '2026-11-24',
+  },
+  // One primary, no secondaries. A training-start guardrail can't be read here (runs live in the
+  // orchestrator), and the offer opens in a new tab, leaving Review in place.
+  trainingCheckoutMembershipOffer: {
+    loader: 'membership',
+    primary: 'membership30d',
+    secondary: [],
+    guardrail: [],
+    split: [0.5, 0.5],
+    // Placeholder until the flag-on PR sets the date 30 days after the last exposure it will count.
+    readOn: '2099-01-01',
   },
 };
 
@@ -67,7 +83,8 @@ export type ExposedUser = {
   userId: number;
   variant: string;
   nVariants: number;
-  outcomes: Record<MetricKey, number>;
+  /** Only the metrics this experiment's loader reads; a missing one reads as 0. */
+  outcomes: Partial<Record<MetricKey, number>>;
 };
 
 type ArmMetric =
@@ -104,7 +121,7 @@ export function buildReadout(
   const metricKeys = [plan.primary, ...plan.secondary, ...plan.guardrail];
 
   const armMetric = (arm: readonly ExposedUser[], metric: MetricKey): ArmMetric => {
-    const values = arm.map((u) => u.outcomes[metric]);
+    const values = arm.map((u) => u.outcomes[metric] ?? 0);
     if (METRICS[metric].kind === 'mean') {
       const m = moments(values);
       const half = 1.96 * Math.sqrt(m.variance / Math.max(m.n, 1));
@@ -144,7 +161,7 @@ export function buildReadout(
       return metricKeys.map((metric) => {
         const r = role(metric);
         const alpha = r === 'secondary' ? 0.05 / plan.secondary.length : 0.05;
-        const pick = (xs: readonly ExposedUser[]) => xs.map((u) => u.outcomes[metric]);
+        const pick = (xs: readonly ExposedUser[]) => xs.map((u) => u.outcomes[metric] ?? 0);
         if (!arm.length || !controlArm.length) {
           return { variant, metric, role: r, alpha, result: null };
         }
@@ -207,6 +224,35 @@ export function toExposedUsers(
   });
 }
 
+export const MEMBERSHIP_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+export type SubscriptionStart = { atMs: number; buzzType: string; gift: boolean };
+
+/** `membership30d`: a membership started within 30 days of first exposure. Gift and referral
+ *  memberships are left out: the offer can't cause them. */
+export function toMembershipUsers(
+  rows: readonly BaseExposureRow[],
+  starts: ReadonlyMap<number, readonly SubscriptionStart[]>
+): ExposedUser[] {
+  return rows.map((r) => {
+    const userId = Number(r.userId);
+    const seen = Number(r.firstSeen) * 1000;
+    const bought = (starts.get(userId) ?? []).some(
+      (s) =>
+        !s.gift &&
+        s.buzzType !== 'referral' &&
+        s.atMs >= seen - ATTRIBUTION_SLACK_MS &&
+        s.atMs <= seen + MEMBERSHIP_WINDOW_MS
+    );
+    return {
+      userId,
+      variant: r.variant,
+      nVariants: Number(r.nVariants),
+      outcomes: { membership30d: bought ? 1 : 0 },
+    };
+  });
+}
+
 const pct = (x: number) => `${(x * 100).toFixed(2)}%`;
 const num = (x: number) => x.toFixed(3);
 
@@ -264,17 +310,159 @@ function arg(name: string): string | undefined {
   return i >= 0 ? process.argv[i + 1] : undefined;
 }
 
-export type ExposureRow = {
+export type BaseExposureRow = {
   userId: number;
   variant: string;
   firstSeen: number;
   nVariants: number;
+};
+
+export type ExposureRow = BaseExposureRow & {
   joined: number;
   inviteDismissed: number;
   feedSaved: number;
   hatCountOpened: number;
   hidAllHats: number;
 };
+
+type LoaderContext = {
+  ch: ReturnType<typeof createClient>;
+  params: Record<string, string>;
+  exposedWhere: string;
+  event: string;
+  since: string;
+  until: string;
+};
+
+// One row per randomised user: their first arm, first exposure, and how many arms they were seen in.
+const firstExposureCte = (exposedWhere: string) => `e AS (
+          SELECT userId,
+                 argMin(JSONExtractString(details, 'variant'), time) AS variant,
+                 min(time) AS firstSeen,
+                 uniqExact(JSONExtractString(details, 'variant')) AS nVariants
+          FROM actions
+          WHERE ${exposedWhere} AND JSONExtractString(details, 'assignment') = 'rule'
+          GROUP BY userId)`;
+
+async function withReadOnlyPg(fn: (pg: PgClient) => Promise<void>) {
+  const pg = new PgClient({ connectionString: process.env.READOUT_DATABASE_URL });
+  await pg.connect();
+  try {
+    // Not a session SET: behind a transaction pooler that outlives this client and makes the
+    // pooled backend read-only for whoever gets it next.
+    await pg.query('BEGIN READ ONLY');
+    await fn(pg);
+    await pg.query('COMMIT');
+  } finally {
+    await pg.end();
+  }
+}
+
+async function loadHatTurfUsers({
+  ch,
+  params,
+  exposedWhere,
+  event,
+  since,
+  until,
+}: LoaderContext): Promise<ExposedUser[]> {
+  const ui = (action: string) =>
+    `countIf(a.userId != 0 AND a.time >= e.firstSeen - ${
+      ATTRIBUTION_SLACK_MS / 1000
+    } AND JSONExtractString(a.details, 'action') = '${action}')`;
+  const rows = await (
+    await ch.query({
+      query: `WITH ${firstExposureCte(exposedWhere)}
+        SELECT e.userId AS userId, e.variant AS variant, toUnixTimestamp(e.firstSeen) AS firstSeen,
+               e.nVariants AS nVariants,
+               ${ui('opt_in')} AS joined, ${ui('invite_dismiss')} AS inviteDismissed,
+               ${ui('feed_place_save')} AS feedSaved, ${ui('hat_count_open')} AS hatCountOpened,
+               ${ui('hide_all_hats_on')} AS hidAllHats
+        FROM e LEFT JOIN (
+          SELECT userId, time, details FROM actions
+          WHERE type = 'HatTurf_Action' AND JSONExtractString(details, 'event') = {event:String}
+            AND time >= toDateTime({since:String}, 'UTC') AND time <= toDateTime({until:String}, 'UTC')) AS a ON a.userId = e.userId
+        GROUP BY e.userId, e.variant, e.firstSeen, e.nVariants`,
+      query_params: params,
+      format: 'JSONEachRow',
+    })
+  ).json<ExposureRow>();
+  const hatTurfRows = await (
+    await ch.query({
+      query: `SELECT count() AS n FROM actions WHERE type = 'HatTurf_Action'
+        AND JSONExtractString(details, 'event') = {event:String}
+        AND time >= toDateTime({since:String}, 'UTC') AND time <= toDateTime({until:String}, 'UTC')`,
+      query_params: params,
+      format: 'JSONEachRow',
+    })
+  ).json<{ n: number | string }>();
+  // Zero rows means the emitters or the tracker restart are missing, not that nobody acted: the
+  // HatTurf metrics would read 0 in every arm with nothing failing.
+  if (
+    Number(hatTurfRows[0]?.n ?? 0) === 0 &&
+    !process.argv.includes('--allow-no-hat-turf-actions')
+  ) {
+    throw new Error(
+      `No HatTurf_Action rows for ${event} in the window. Check the emitters and the tracker restart, or pass --allow-no-hat-turf-actions.`
+    );
+  }
+
+  const placements = new Map<number, Placement[]>();
+  const ids = rows.map((r) => Number(r.userId));
+  await withReadOnlyPg(async (pg) => {
+    for (let i = 0; i < ids.length; i += 10_000) {
+      // Removed stickers still count: a moderator's removal says nothing about how the arm worked.
+      const res = await pg.query<{ userId: number; atMs: string; source: string | null }>(
+        `SELECT "userId", (extract(epoch from "createdAt") * 1000)::bigint AS "atMs",
+              data->>'source' AS source FROM "EventTurfSticker"
+       WHERE event = $1 AND "userId" = ANY($2::int[])
+         AND "createdAt" >= $3::timestamptz AND "createdAt" <= $4::timestamptz`,
+        [event, ids.slice(i, i + 10_000), `${since}T00:00:00Z`, `${until}T23:59:59Z`]
+      );
+      for (const p of res.rows) {
+        const list = placements.get(p.userId) ?? [];
+        list.push({ atMs: Number(p.atMs), source: p.source });
+        placements.set(p.userId, list);
+      }
+    }
+  });
+  return toExposedUsers(rows, placements);
+}
+
+async function loadMembershipUsers({
+  ch,
+  params,
+  exposedWhere,
+  since,
+}: LoaderContext): Promise<ExposedUser[]> {
+  const rows = await (
+    await ch.query({
+      query: `WITH ${firstExposureCte(exposedWhere)}
+        SELECT userId, variant, toUnixTimestamp(firstSeen) AS firstSeen, nVariants FROM e`,
+      query_params: params,
+      format: 'JSONEachRow',
+    })
+  ).json<BaseExposureRow>();
+
+  const starts = new Map<number, SubscriptionStart[]>();
+  const ids = rows.map((r) => Number(r.userId));
+  await withReadOnlyPg(async (pg) => {
+    for (let i = 0; i < ids.length; i += 10_000) {
+      const res = await pg.query<{ userId: number; atMs: string; buzzType: string; gift: boolean }>(
+        `SELECT "userId", (extract(epoch from "startedAt") * 1000)::bigint AS "atMs", "buzzType",
+              (metadata ? 'membershipGiftId') AS gift FROM "CustomerSubscriptionHistory"
+       WHERE "userId" = ANY($1::int[]) AND "startedAt" >= $2::timestamptz`,
+        [ids.slice(i, i + 10_000), `${since}T00:00:00Z`]
+      );
+      for (const r of res.rows) {
+        const list = starts.get(r.userId) ?? [];
+        list.push({ atMs: Number(r.atMs), buzzType: r.buzzType, gift: r.gift });
+        starts.set(r.userId, list);
+      }
+    }
+  });
+  return toMembershipUsers(rows, starts);
+}
 
 export async function main() {
   const exp = arg('exp') as ExperimentKey | undefined;
@@ -310,84 +498,16 @@ export async function main() {
     })
   ).json<{ assignment: string; users: number | string }>();
 
-  const ui = (action: string) =>
-    `countIf(a.userId != 0 AND a.time >= e.firstSeen - ${
-      ATTRIBUTION_SLACK_MS / 1000
-    } AND JSONExtractString(a.details, 'action') = '${action}')`;
-  const rows = await (
-    await ch.query({
-      query: `WITH e AS (
-          SELECT userId,
-                 argMin(JSONExtractString(details, 'variant'), time) AS variant,
-                 min(time) AS firstSeen,
-                 uniqExact(JSONExtractString(details, 'variant')) AS nVariants
-          FROM actions
-          WHERE ${exposedWhere} AND JSONExtractString(details, 'assignment') = 'rule'
-          GROUP BY userId)
-        SELECT e.userId AS userId, e.variant AS variant, toUnixTimestamp(e.firstSeen) AS firstSeen,
-               e.nVariants AS nVariants,
-               ${ui('opt_in')} AS joined, ${ui('invite_dismiss')} AS inviteDismissed,
-               ${ui('feed_place_save')} AS feedSaved, ${ui('hat_count_open')} AS hatCountOpened,
-               ${ui('hide_all_hats_on')} AS hidAllHats
-        FROM e LEFT JOIN (
-          SELECT userId, time, details FROM actions
-          WHERE type = 'HatTurf_Action' AND JSONExtractString(details, 'event') = {event:String}
-            AND time >= toDateTime({since:String}, 'UTC') AND time <= toDateTime({until:String}, 'UTC')) AS a ON a.userId = e.userId
-        GROUP BY e.userId, e.variant, e.firstSeen, e.nVariants`,
-      query_params: params,
-      format: 'JSONEachRow',
-    })
-  ).json<ExposureRow>();
-  const hatTurfRows = await (
-    await ch.query({
-      query: `SELECT count() AS n FROM actions WHERE type = 'HatTurf_Action'
-        AND JSONExtractString(details, 'event') = {event:String}
-        AND time >= toDateTime({since:String}, 'UTC') AND time <= toDateTime({until:String}, 'UTC')`,
-      query_params: params,
-      format: 'JSONEachRow',
-    })
-  ).json<{ n: number | string }>();
-  await ch.close();
-  // Zero rows means the emitters or the tracker restart are missing, not that nobody acted: the
-  // HatTurf metrics would read 0 in every arm with nothing failing.
-  if (
-    Number(hatTurfRows[0]?.n ?? 0) === 0 &&
-    !process.argv.includes('--allow-no-hat-turf-actions')
-  ) {
-    throw new Error(
-      `No HatTurf_Action rows for ${event} in the window. Check the emitters and the tracker restart, or pass --allow-no-hat-turf-actions.`
-    );
-  }
-
-  const placements = new Map<number, Placement[]>();
-  const ids = rows.map((r) => Number(r.userId));
-  const pg = new PgClient({ connectionString: process.env.READOUT_DATABASE_URL });
-  await pg.connect();
+  const ctx: LoaderContext = { ch, params, exposedWhere, event, since, until };
+  let users: ExposedUser[];
   try {
-    // Not a session SET: behind a transaction pooler that outlives this client and makes the
-    // pooled backend read-only for whoever gets it next.
-    await pg.query('BEGIN READ ONLY');
-    for (let i = 0; i < ids.length; i += 10_000) {
-      // Removed stickers still count: a moderator's removal says nothing about how the arm worked.
-      const res = await pg.query<{ userId: number; atMs: string; source: string | null }>(
-        `SELECT "userId", (extract(epoch from "createdAt") * 1000)::bigint AS "atMs",
-              data->>'source' AS source FROM "EventTurfSticker"
-       WHERE event = $1 AND "userId" = ANY($2::int[])
-         AND "createdAt" >= $3::timestamptz AND "createdAt" <= $4::timestamptz`,
-        [event, ids.slice(i, i + 10_000), `${since}T00:00:00Z`, `${until}T23:59:59Z`]
-      );
-      for (const p of res.rows) {
-        const list = placements.get(p.userId) ?? [];
-        list.push({ atMs: Number(p.atMs), source: p.source });
-        placements.set(p.userId, list);
-      }
-    }
-    await pg.query('COMMIT');
+    users =
+      READOUT_PLANS[exp].loader === 'hatTurf'
+        ? await loadHatTurfUsers(ctx)
+        : await loadMembershipUsers(ctx);
   } finally {
-    await pg.end();
+    await ch.close();
   }
-
-  const users = toExposedUsers(rows, placements);
   const readout = buildReadout(exp, users);
   const dropped = Object.fromEntries(droppedRows.map((d) => [d.assignment, Number(d.users)]));
   if (process.argv.includes('--json')) {

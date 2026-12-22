@@ -312,6 +312,7 @@ export function toBatchImage(media: UploadedMedia) {
     type: media.type,
     metadata: media.metadata,
     generationWorkflowId: media.generationWorkflowId,
+    generatedOutput: media.generatedOutput,
   };
 }
 
