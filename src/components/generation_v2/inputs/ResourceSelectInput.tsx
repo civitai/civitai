@@ -136,7 +136,6 @@ function ResourceCard({
   const status = getResourceStatus(resource, options);
   const statusClasses = getStatusClasses(status);
   const resourceIsDisabled = isResourceDisabled(status);
-  // The File picker shows only once the quote says the generation uses this resource.
   const filePickApplies = useQuotedResourceUse(value.id);
   // Flush in the model card, its buttons sit on the card without a fill of their own.
   const buttonVariant = flush ? 'subtle' : 'light';

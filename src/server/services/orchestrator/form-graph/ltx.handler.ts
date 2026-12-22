@@ -148,8 +148,8 @@ export const createLTXInput = defineHandler<LtxData, StepInput[]>((data, ctx) =>
       ltxv23AspectRatiosByResolution[resolution] ?? ltxv23AspectRatiosByResolution['720p'];
     const cfgScale = distilled ? 1 : data.cfgScale;
     const stepCount = distilled ? 8 : data.steps;
-    // The checkpoint rides `diffusionModel`, overriding only the transformer (Sulphur 2 is a
-    // community fine-tune); the build's CLIPs, VAEs and upscale LoRA stay.
+    // The checkpoint rides `diffusionModel`, overriding only the transformer; the build's CLIPs,
+    // VAEs and upscale LoRA stay.
     const diffusionModel = data.model ? ctx.airs.getOrThrow(data.model.id) : undefined;
 
     let videoStep: VideoGenStepTemplate;

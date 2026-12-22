@@ -215,7 +215,6 @@ export function useWhatIfFromStore({
     setPreBoost,
     download,
     boostRequired,
-    /** Each resource the last settled quote covered, and whether the generation uses it. */
     quotedResourceUse,
   };
 }

@@ -157,7 +157,7 @@ import { parsePromptSnippetReferences } from '~/utils/prompt-helpers';
 
 // Ecosystem handlers - unified router
 import { createFormGraphStepInput } from './form-graph';
-import { versionIdsInStepInputs } from './step-input-versions';
+import { resourceUse } from './step-input-versions';
 import { createAvatarSteps, expandAvatarData } from './form-graph/avatar.handler';
 import { substitutionsFromNotes } from '~/shared/generation/model-substitution';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
@@ -2373,7 +2373,6 @@ export async function whatIfFromGraph({
   // the only carrier; there is no metadata round-trip to fall back on.
   const modelSubstitutions = projectModelSubstitutions(externalCtx.modelSubstitutions);
   const warnings = collectStepWarnings(workflow.steps);
-  const usedVersionIds = versionIdsInStepInputs(workflow.steps ?? []);
 
   return {
     allowMatureContent: workflow.allowMatureContent,
@@ -2383,9 +2382,8 @@ export async function whatIfFromGraph({
     preparation,
     // Omitted unless set: the submit is refused without `downloadPriority: 'high'`.
     ...(boostRequired ? { boostRequired: true as const } : {}),
-    // Each requested resource, and whether the generation uses it.
     ...(requestedVersionIds.length
-      ? { resources: requestedVersionIds.map((id) => ({ id, used: usedVersionIds.has(id) })) }
+      ? { resources: resourceUse(requestedVersionIds, workflow.steps ?? []) }
       : {}),
     // Both additive and OMITTED when empty, matching the App Blocks snapshot contract.
     // 🔴 Consequence a client must know: an absent `modelSubstitutions` means "no

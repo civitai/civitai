@@ -49,7 +49,6 @@ export function versionIdFromAir(air: string) {
   return Number.isSafeInteger(version) && version > 0 ? version : undefined;
 }
 
-/** Whether an AIR names one file of its version (`…@<version>+<fileId>`) rather than the version. */
 function isPinnedAir(air: string | undefined) {
   return !!parseAIRSafe(air)?.modelFileId;
 }

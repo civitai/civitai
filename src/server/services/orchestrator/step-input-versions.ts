@@ -2,8 +2,7 @@ import { versionIdFromAir } from '~/shared/utils/air';
 
 /**
  * The Civitai model versions the step inputs name. The orchestrator uses every AIR a step input
- * names, so these are the versions the generation uses; a requested version absent here (a
- * checkpoint an engine's own build stands in for) is not.
+ * names, so a requested version absent here (one an engine's own build stands in for) goes unused.
  */
 export function versionIdsInStepInputs(steps: readonly { input?: unknown }[]) {
   const ids = new Set<number>();
@@ -20,4 +19,10 @@ export function versionIdsInStepInputs(steps: readonly { input?: unknown }[]) {
   };
   for (const step of steps) visit(step.input);
   return ids;
+}
+
+/** Each requested version, and whether the generation uses it. */
+export function resourceUse(requestedIds: number[], steps: readonly { input?: unknown }[]) {
+  const used = versionIdsInStepInputs(steps);
+  return requestedIds.map((id) => ({ id, used: used.has(id) }));
 }

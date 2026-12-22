@@ -303,13 +303,19 @@ describe('ResourceSelectInput (required-context-backed)', () => {
       await expect
         .element(page.getByTestId('resource-item'))
         .toHaveAttribute('data-file-pick', 'off');
+      // No pick to drop, so an unused resource writes nothing back.
+      expect(onChange).not.toHaveBeenCalled();
     });
 
-    test('drops a pick the generation would not use, and keeps one while no quote has answered', async () => {
+    test('drops a pick the generation would not use, and keeps one it uses or no quote has answered', async () => {
       const onChange = vi.fn();
       const input = (used?: boolean) =>
         quoted(used, <ResourceSelectInput value={{ id: 555, fileId: 2 }} onChange={onChange} />);
       const { rerender } = await renderWithProviders(input());
+      await expect.element(page.getByTestId('resource-item')).toHaveAttribute('data-file-id', '2');
+      expect(onChange).not.toHaveBeenCalled();
+
+      await rerender(input(true));
       await expect.element(page.getByTestId('resource-item')).toHaveAttribute('data-file-id', '2');
       expect(onChange).not.toHaveBeenCalled();
 

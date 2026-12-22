@@ -1937,8 +1937,8 @@ describe('wan v2.2', () => {
   });
 });
 
-// A picked file (a pinned `+<fileId>` AIR) goes out as diffusionModel on handlers that otherwise
-// name a hosted build; with no pick they send none (docs/features/paid-model-loading.md, "The user's pick").
+// These handlers name a hosted build in `model` and send the checkpoint's AIR as diffusionModel;
+// a picked file is the `+<fileId>` form of it (docs/features/paid-model-loading.md, "The user's pick").
 describe('a picked file on a build-naming handler', () => {
   const pinned = airMap((id) => `urn:air:test:checkpoint:civitai:1@${id}+77`);
   const unpinned = airMap((id) => `urn:air:test:checkpoint:civitai:1@${id}`);
