@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, test } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-// The line's cut is measured layout: both sheets must load or links have no real width.
+// The header's cut is measured layout: both sheets must load or pills have no real width.
 import '~/styles/globals.css';
 import '@mantine/core/styles.layer.css';
-import { renderWithProviders } from '../../../test/component-setup';
-import { ScriptedTrpcNetwork, type ScriptedAnswer } from '../../../test/scriptedTrpcNetwork';
+import { renderWithProviders } from '../../../../test/component-setup';
+import { ScriptedTrpcNetwork, type ScriptedAnswer } from '../../../../test/scriptedTrpcNetwork';
 import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
+import { ImageTagsCard } from '~/components/Image/DetailV2/ImageTagsCard';
 import { BrowserSettingsProvider } from '~/providers/BrowserSettingsProvider';
 import { VotableTags } from '~/components/VotableTags/VotableTags';
 import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
@@ -69,61 +70,57 @@ function render(
   );
 }
 
-const line = () => (
-  <VotableTags entityType="image" entityId={IMAGE_ID} nsfwLevel={PG} canAdd variant="line" />
-);
+const card = () => <ImageTagsCard imageId={IMAGE_ID} nsfwLevel={PG} />;
 
-/** The links a reader can see (computed visibility, not markup), and how many rows they take. */
-const sidebarLinks = () => [...document.querySelectorAll<HTMLElement>('[data-testid="sidebar"] a')];
+/** The header's pills a reader can see (computed visibility, not markup), and how many rows. */
+const headerLinks = () => [
+  ...document.querySelectorAll<HTMLElement>('[data-testid="image-tags-line"] a'),
+];
 const isShown = (link: HTMLElement) => getComputedStyle(link).visibility !== 'hidden';
 function visibleLinks() {
-  const links = sidebarLinks().filter(isShown);
+  const links = headerLinks().filter(isShown);
   return {
     count: links.length,
     rows: new Set(links.map((link) => Math.round(link.getBoundingClientRect().top))).size,
   };
 }
-const hiddenLinks = () => sidebarLinks().filter((link) => !isShown(link)).length;
-const more = () => page.getByRole('button', { name: /^\+\d+$/ });
-const editButton = () => page.getByRole('button', { name: 'Edit tags' });
+const hiddenLinks = () => headerLinks().filter((link) => !isShown(link)).length;
+const more = () => page.getByText(/^\+\d+$/);
+const header = () => page.getByRole('button', { name: /^(Expand|Collapse) Tags$/ });
+/** A click on the header away from its links: the chevron. */
+const clickChevron = () =>
+  header()
+    .element()
+    .querySelector('svg:last-child')!
+    .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+const voteArrows = () => document.querySelectorAll('.tabler-icon-arrow-big-up').length;
 
 beforeEach(() => {
   tags = manyTags;
   calls = [];
+  localStorage.removeItem('image-detail-section:tags');
   localStorage.removeItem('showAllTags');
   dialogStore.closeAll();
   // `requireLogin` (the vote buttons' gate) reads the page's signed-in marker.
   window.isAuthed = true;
 });
 
-describe('the tag line', () => {
-  test.each([450, 375])('is one row at %ipx, and +N counts the rest', async (width) => {
-    render(line(), { width });
+describe('the tags card, folded', () => {
+  test.each([450, 375])('is one row of pills at %ipx, and +N counts the rest', async (width) => {
+    render(card(), { width });
     await expect.element(more()).toBeVisible();
+    await expect.element(header()).toHaveAttribute('aria-expanded', 'false');
 
     const { count, rows } = visibleLinks();
     expect(rows).toBe(1);
     expect(count).toBeGreaterThan(0);
     expect(count + hiddenLinks()).toBe(30);
     await expect.element(more()).toHaveTextContent(`+${hiddenLinks()}`);
+    expect(voteArrows()).toBe(0);
   });
 
-  test('+N expands the line in place, and Show less folds it back', async () => {
-    render(line());
-    await more().click();
-    await expect.element(page.getByRole('button', { name: 'Show less' })).toBeVisible();
-    expect(hiddenLinks()).toBe(0);
-    expect(visibleLinks().count).toBe(30);
-    expect(visibleLinks().rows).toBeGreaterThan(1);
-
-    await page.getByRole('button', { name: 'Show less' }).click();
-    await expect.element(more()).toBeVisible();
-    expect(visibleLinks().rows).toBe(1);
-    expect(hiddenLinks()).toBeGreaterThan(0);
-  });
-
-  test('a wider sidebar shows more links', async () => {
-    render(line(), { width: 300 });
+  test('a wider sidebar shows more pills', async () => {
+    render(card(), { width: 300 });
     await expect.element(more()).toBeVisible();
     const narrow = visibleLinks().count;
 
@@ -132,20 +129,14 @@ describe('the tag line', () => {
     expect(visibleLinks().rows).toBe(1);
   });
 
-  test('reads as comma-separated names, each linking to its feed, under its display name', async () => {
+  test('each tag is its own pill linking to its feed, under its display name', async () => {
     tags = [tag(1, 'castle'), tag(2, '1girl'), tag(3, 'river')];
-    render(line());
+    render(card());
     await expect.element(page.getByRole('link', { name: 'river' })).toBeVisible();
-    expect(sidebarLinks().map((link) => link.textContent)).toEqual([
-      'castle, ',
-      'woman, ',
-      'river',
-    ]);
-    expect(sidebarLinks()[0].getAttribute('href')).toContain('tags=1');
-    // Everything fits: no +N.
-    expect(
-      (document.querySelector('[data-testid="sidebar"]') as HTMLElement).innerText
-    ).not.toMatch(/\+\d/);
+    expect(headerLinks().map((link) => link.textContent)).toEqual(['castle', 'woman', 'river']);
+    expect(headerLinks().every((link) => link.closest('.mantine-Badge-root'))).toBe(true);
+    expect(headerLinks()[0].getAttribute('href')).toContain('tags=1');
+    expect(isShown(more().element() as HTMLElement)).toBe(false);
   });
 
   test('+N never counts tags this viewer may not see', async () => {
@@ -153,61 +144,82 @@ describe('the tag line', () => {
       ...Array.from({ length: 20 }, (_, i) => tag(i + 1, `public ${i + 1}`)),
       ...Array.from({ length: 10 }, (_, i) => tag(100 + i, `restricted ${i + 1}`, R)),
     ];
-    render(line(), { flags: { canViewNsfw: false } });
+    render(card(), { flags: { canViewNsfw: false } });
     await expect.element(more()).toBeVisible();
 
     expect(visibleLinks().count + hiddenLinks()).toBe(20);
     expect(document.body.textContent).not.toContain('restricted');
   });
 
-  // Decision (hq:new_image_sidebar_cb9p): any signed-in viewer votes on tags, as on the V1 page.
-  // Community votes are how a wrong tag gets corrected; do not narrow this back to owner and mods.
-  test('a signed-in viewer who is not the owner gets the ⋯ editor; the line itself has no vote arrows', async () => {
+  test('a tag click does not fold or unfold the card', async () => {
     tags = manyTags.slice(0, 3);
-    render(line());
-    await expect.element(page.getByRole('link', { name: /tag number 1/ })).toBeVisible();
-    const sidebar = document.querySelector('[data-testid="sidebar"]')!;
-    expect(editButton().query(), 'the ⋯ tag editor').not.toBeNull();
-    expect(sidebar.querySelectorAll('.tabler-icon-arrow-big-up').length).toBe(0);
-    expect(sidebar.querySelectorAll('.tabler-icon-plus').length).toBe(0);
+    render(card());
+    const link = page.getByRole('link', { name: 'tag number 1' });
+    await expect.element(link).toBeVisible();
+    const element = link.element() as HTMLElement;
+    // Keep the test page in place: the link would otherwise navigate the frame.
+    element.addEventListener('click', (event) => event.preventDefault(), { once: true });
+    element.click();
+    await expect.element(header()).toHaveAttribute('aria-expanded', 'false');
   });
 
-  test('a signed-out viewer gets the links and no ⋯', async () => {
+  // A rating vote, not a tag vote: the badge keeps its click, and it does not fold the card.
+  test('the rating badge opens the rating vote and leaves the card folded', async () => {
     tags = manyTags.slice(0, 3);
-    render(line(), { viewer: null });
-    await expect.element(page.getByRole('link', { name: /tag number 1/ })).toBeVisible();
-    expect(editButton().query()).toBeNull();
-  });
-
-  // A rating vote, not a tag vote: the spec (v8, Task 2) keeps its click.
-  test("the rating badge keeps today's rating vote", async () => {
-    tags = manyTags.slice(0, 3);
-    render(line());
+    render(card());
     await expect.element(page.getByText('PG', { exact: true })).toBeVisible();
     await page.getByText('PG', { exact: true }).click();
     await expect.element(page.getByRole('dialog', { name: 'Vote for image rating' })).toBeVisible();
+    await expect.element(header()).toHaveAttribute('aria-expanded', 'false');
   });
 });
 
-describe('the editor behind ⋯ (any signed-in viewer)', () => {
-  const modal = () => page.getByRole('dialog', { name: 'Tags' });
-  const modalChip = (name: string) =>
-    [...document.querySelectorAll<HTMLElement>('[role="dialog"] a')]
+// Decision (#12686): any signed-in viewer votes on tags, as on the V1 page. Community votes are how
+// a wrong tag gets corrected; do not narrow this back to owner and mods.
+describe('the tags card, open (any signed-in viewer)', () => {
+  const chip = (name: string) =>
+    [...document.querySelectorAll<HTMLElement>('.mantine-Card-root a')]
+      .filter((link) => !link.closest('[data-testid="image-tags-line"]'))
       .find((link) => link.textContent === name)!
       .closest('.mantine-Badge-root') as HTMLElement;
-  const modalAdders = () =>
-    [...document.querySelectorAll<HTMLElement>('[role="dialog"] .mantine-Badge-root')].filter(
+  const adders = () =>
+    [...document.querySelectorAll<HTMLElement>('.mantine-Card-root .mantine-Badge-root')].filter(
       (badge) => badge.querySelector('.tabler-icon-plus')
     );
   const settleDebounce = () => new Promise((resolve) => setTimeout(resolve, 600));
 
+  async function openCard() {
+    clickChevron();
+    await expect.element(header()).toHaveAttribute('aria-expanded', 'true');
+    await expect.poll(voteArrows).toBeGreaterThan(0);
+  }
+
+  test('opening shows every tag with its votes, and the choice is remembered', async () => {
+    render(card());
+    await expect.element(more()).toBeVisible();
+    await openCard();
+    await expect.element(page.getByRole('link', { name: 'tag number 30' })).toBeVisible();
+    expect(voteArrows()).toBe(30);
+    expect(localStorage.getItem('image-detail-section:tags')).toBe('true');
+  });
+
+  test('signed out, the card still opens to every tag as a link', async () => {
+    window.isAuthed = false;
+    render(card(), { viewer: null });
+    await expect.element(more()).toBeVisible();
+    clickChevron();
+    await expect.element(header()).toHaveAttribute('aria-expanded', 'true');
+    await expect.element(page.getByRole('link', { name: 'tag number 30' })).toBeVisible();
+    expect(chip('tag number 1').querySelector('a')?.getAttribute('href')).toContain('tags=1');
+  });
+
   test('a viewer upvotes, downvotes and un-votes; each reaches the server', async () => {
     tags = manyTags.slice(0, 3);
-    render(line());
-    await editButton().click();
-    await expect.element(modal()).toBeVisible();
+    render(card());
+    await expect.element(page.getByRole('link', { name: 'tag number 1' })).toBeVisible();
+    await openCard();
 
-    const [up, down] = modalChip('tag number 1').querySelectorAll('button');
+    const [up, down] = chip('tag number 1').querySelectorAll('button');
     (up as HTMLElement).click();
     await expect.poll(() => sent('tag.addTagVotes').length).toBe(1);
     await settleDebounce();
@@ -228,11 +240,11 @@ describe('the editor behind ⋯ (any signed-in viewer)', () => {
 
   test('a viewer adds a tag', async () => {
     tags = manyTags.slice(0, 3);
-    render(line());
-    await editButton().click();
-    await expect.element(modal()).toBeVisible();
-    expect(modalAdders()).toHaveLength(1);
-    modalAdders()[0].click();
+    render(card());
+    await expect.element(page.getByRole('link', { name: 'tag number 1' })).toBeVisible();
+    await openCard();
+    expect(adders()).toHaveLength(1);
+    adders()[0].click();
     const input = page.getByPlaceholder('Type your tag');
     await expect.element(input).toBeVisible();
     await userEvent.type(input, 'castle{Enter}');
@@ -242,45 +254,14 @@ describe('the editor behind ⋯ (any signed-in viewer)', () => {
       .toEqual([{ tags: ['castle'], vote: 1, type: 'image', id: IMAGE_ID }]);
   });
 
-  test("a tag's hide menu opens above the dialog and takes the click", async () => {
-    tags = manyTags.slice(0, 3);
-    render(line());
-    await editButton().click();
-    await expect.element(modal()).toBeVisible();
-    const dots = modalChip('tag number 1').querySelector('.tabler-icon-dots-vertical')!;
-    (dots.closest('button') as HTMLElement).click();
-    const item = page.getByRole('menuitem', { name: /Hide content with this tag/ });
-    await expect.element(item).toBeVisible();
-
-    const rect = item.element().getBoundingClientRect();
-    const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-    // Behind the dialog, the topmost element here is the dialog's own layer, not the item.
-    expect(top?.closest('[role="menuitem"]'), `topmost is ${top?.className}`).toBe(item.element());
-  });
-
-  test('a tag up for vote shows its hover card above the dialog', async () => {
-    const voting = { ...tag(1, 'tag number 1'), concrete: false, lastUpvote: new Date() };
-    tags = [voting as unknown as ReturnType<typeof tag>, tag(2, 'tag number 2')];
-    render(line());
-    await editButton().click();
-    await expect.element(modal()).toBeVisible();
-    await userEvent.hover(modal().getByRole('link', { name: 'tag number 1' }));
-    const card = page.getByText('Up for consideration');
-    await expect.element(card).toBeVisible();
-
-    const rect = card.element().getBoundingClientRect();
-    const top = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-    expect(top, `topmost is ${top?.className}`).toBe(card.element());
-  });
-
   test('a moderator adds a moderation tag', async () => {
     tags = manyTags.slice(0, 3);
-    render(line(), { viewer: moderator });
-    await editButton().click();
-    await expect.element(modal()).toBeVisible();
+    render(card(), { viewer: moderator });
+    await expect.element(page.getByRole('link', { name: 'tag number 1' })).toBeVisible();
+    await openCard();
     // The moderation adder is the second add control, beside today's.
-    expect(modalAdders()).toHaveLength(2);
-    modalAdders()[1].click();
+    expect(adders()).toHaveLength(2);
+    adders()[1].click();
     await expect.element(page.getByRole('checkbox').first()).toBeInTheDocument();
     (page.getByRole('checkbox').first().element() as HTMLElement).click();
 
@@ -289,7 +270,7 @@ describe('the editor behind ⋯ (any signed-in viewer)', () => {
   });
 });
 
-describe('with the flag off (variant "full")', () => {
+describe('with the flag off (the old sidebar)', () => {
   test('chips keep their vote arrows, and an upvote reaches the server', async () => {
     tags = manyTags.slice(0, 3);
     render(<VotableTags entityType="image" entityId={IMAGE_ID} canAdd collapsible />);
