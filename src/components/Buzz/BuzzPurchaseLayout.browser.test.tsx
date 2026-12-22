@@ -72,7 +72,7 @@ function openModal(initialBuzzType?: BuzzSpendType) {
   dialogStore.trigger({ component: BuyBuzzModal, props: { initialBuzzType } });
 }
 
-// hq:civitai_red_unlock_z306: a card membership grants Green Buzz, which can't unlock the
+// A card membership grants Green Buzz, which can't unlock the
 // mature result a Yellow purchase on .red is for.
 describe('BuzzPurchaseLayout on civitai.red', () => {
   test('a Yellow purchase offers no membership checkout, and says why', async () => {

@@ -41,7 +41,7 @@ export function NoCryptoUpsell({ yellowPurchase = false }: { yellowPurchase?: bo
   const greenPricingUrl = syncAccount(`//${greenDomain}/pricing`);
 
   // A card buys Green Buzz or a membership, and neither unlocks the mature result a Yellow
-  // purchase is for: no membership checkout here (hq:civitai_red_unlock_z306).
+  // purchase is for: no membership checkout here.
   if (yellowPurchase) {
     return (
       <Card padding="md" radius="md" withBorder>
