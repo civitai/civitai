@@ -116,37 +116,24 @@ async function guarded(
   }
 }
 
-const LINK_DENIED = 'Linking cases needs cases.act.';
+const linkAction = (scope: string, run: typeof linkCase) => async (event: RequestEvent) => {
+  const input = parseForm(linkSchema, await event.request.formData());
+  if (typeof input === 'string') return fail(400, { scope, error: input });
+  return guarded(
+    scope,
+    null,
+    event,
+    async () => {
+      await run(event.params.ref, input.otherRef, { actorId: event.locals.user.id });
+      return {};
+    },
+    'Linking cases needs cases.act.'
+  );
+};
 
 export const actions: Actions = {
-  linkCase: async (event) => {
-    const input = parseForm(linkSchema, await event.request.formData());
-    if (typeof input === 'string') return fail(400, { scope: 'linkCase', error: input });
-    return guarded(
-      'linkCase',
-      null,
-      event,
-      async () => {
-        await linkCase(event.params.ref, input.otherRef, { actorId: event.locals.user.id });
-        return {};
-      },
-      LINK_DENIED
-    );
-  },
-  unlinkCase: async (event) => {
-    const input = parseForm(linkSchema, await event.request.formData());
-    if (typeof input === 'string') return fail(400, { scope: 'unlinkCase', error: input });
-    return guarded(
-      'unlinkCase',
-      null,
-      event,
-      async () => {
-        await unlinkCase(event.params.ref, input.otherRef, { actorId: event.locals.user.id });
-        return {};
-      },
-      LINK_DENIED
-    );
-  },
+  linkCase: linkAction('linkCase', linkCase),
+  unlinkCase: linkAction('unlinkCase', unlinkCase),
   verdict: async (event) => {
     const input = parseForm(verdictSchema, await event.request.formData());
     if (typeof input === 'string') return fail(400, { scope: 'verdict', error: input });

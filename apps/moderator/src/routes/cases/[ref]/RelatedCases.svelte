@@ -10,13 +10,11 @@
     linked,
     canAct,
     enhancer,
-    busy,
     disabled,
   }: {
     linked: { ref: string; at: string; actorId: number | null }[];
     canAct: boolean;
     enhancer: SubmitFunction;
-    busy: boolean;
     disabled: boolean;
   } = $props();
 </script>
@@ -33,8 +31,12 @@
       {#if canAct}
         <form method="POST" action="?/unlinkCase" use:enhance={enhancer}>
           <input type="hidden" name="otherRef" value={l.ref} />
-          <Button type="submit" size="xs" variant="outline" {disabled}
-            >{busy ? 'Saving…' : 'Remove link'}</Button
+          <Button
+            type="submit"
+            size="xs"
+            variant="outline"
+            aria-label="Remove link to {l.ref}"
+            {disabled}>Remove link</Button
           >
         </form>
       {/if}
@@ -56,8 +58,6 @@
       placeholder="TD-26-XXXXXX"
       class="w-40 font-mono text-xs"
     />
-    <Button type="submit" size="xs" variant="outline" {disabled}
-      >{busy ? 'Saving…' : 'Link case'}</Button
-    >
+    <Button type="submit" size="xs" variant="outline" {disabled}>Link case</Button>
   </form>
 {/if}

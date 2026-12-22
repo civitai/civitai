@@ -1,13 +1,15 @@
 import { sql } from 'kysely';
 import { logToAxiom } from '../axiom';
 import { CaseDecideRefusedError } from './case-decide';
+import { UNDONE_STATE } from './backlog-import';
 import { casesDb, type CasesDb } from './cases.db';
 
 type Deps = { actorId: number; db?: CasesDb };
 
 /**
  * The cases a moderator linked to this one, by hand. Kept apart from `related_case_id`, which filing
- * sets for a possible duplicate. The newest event per case says whether it is linked now.
+ * sets for a possible duplicate. The newest event per case says whether it is linked now. An undone
+ * import is left out: it was emptied, and the corrected file gives the case a new reference.
  */
 export async function linkedCases(caseId: number, db: CasesDb) {
   const { rows } = await sql<{ ref: string; at: string; actor_id: number | null }>`
@@ -17,6 +19,7 @@ export async function linkedCases(caseId: number, db: CasesDb) {
       WHERE e.case_id = ${caseId} AND e.type IN ('case_linked', 'case_unlinked')
       ORDER BY e.data->>'ref', e.id DESC
     ) l
+    JOIN case_record r ON r.public_ref = l.ref AND r.state <> ${UNDONE_STATE}
     WHERE l.type = 'case_linked'
     ORDER BY l.ref`.execute(db);
   return rows.map((l) => ({
@@ -37,13 +40,15 @@ async function setLink(
     throw new CaseDecideRefusedError('That is this case. Enter the other case.', 409);
   const type = link ? 'case_linked' : 'case_unlinked';
   await db.transaction().execute(async (tx) => {
-    // Locked in id order, so linking A to B and B to A at once cannot deadlock.
+    // In id order, so linking A to B and B to A at once cannot deadlock. NO KEY, so it does not block
+    // the event inserts of the clock tick, which visits cases in its own order.
     const pair = await tx
       .selectFrom('case_record')
       .select(['id', 'public_ref'])
       .where('public_ref', 'in', [publicRef, otherRef])
+      .where('state', '<>', UNDONE_STATE)
       .orderBy('id')
-      .forUpdate()
+      .forNoKeyUpdate()
       .execute();
     const self = pair.find((c) => c.public_ref === publicRef);
     const other = pair.find((c) => c.public_ref === otherRef);

@@ -13,6 +13,7 @@ import { pgliteDialect } from '../../__tests__/abuse-detection-pglite.harness';
 vi.mock('../../db', () => ({ dbRead: {}, dbWrite: {} }));
 vi.mock('../../redis', () => ({ getSysRedis: () => ({}) }));
 const { decideCase, reopenCase, reviewLateInfo } = await import('../case-decide');
+const { UNDONE_STATE } = await import('../backlog-import');
 const { linkCase, unlinkCase } = await import('../case-link');
 const { caseTick } = await import('../case-tick');
 const { casePartyAction, casePartyView } = await import('../case-party');
@@ -460,6 +461,18 @@ describe('linking two cases', () => {
     expect(await links(b.publicRef)).toEqual([]);
     await linkCase(b.publicRef, a.publicRef, deps());
     expect(await links(b.publicRef)).toMatchObject([{ ref: a.publicRef }]);
+  });
+
+  it('drops a link to a case whose import was undone, and refuses a new one', async () => {
+    const [a, b] = [await fileCase(), await fileCase()];
+    await linkCase(a.publicRef, b.publicRef, deps());
+    expect(await links(a.publicRef)).toHaveLength(1);
+    await pg.query('UPDATE case_record SET state = $1 WHERE public_ref = $2', [
+      UNDONE_STATE,
+      b.publicRef,
+    ]);
+    expect(await links(a.publicRef)).toEqual([]);
+    await expect(linkCase(a.publicRef, b.publicRef, deps())).rejects.toMatchObject({ status: 404 });
   });
 
   it('refuses itself, an unknown case, a repeat, and removing a link that is not there', async () => {
