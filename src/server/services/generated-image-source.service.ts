@@ -1,9 +1,10 @@
 import type { Kysely } from 'kysely';
+import { ORCHESTRATOR_RETENTION_DAYS } from '@civitai/shared/orchestrator-retention';
 import type { DB } from '@civitai/db-schema/kysely';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 
-/** Orchestrator workflows leave the queue after 30 days, so an older row can never be shown. */
-export const GENERATED_IMAGE_SOURCE_TTL_DAYS = 30;
+/** Orchestrator workflows leave the queue after their retention, so an older row can never be shown. */
+export const GENERATED_IMAGE_SOURCE_TTL_DAYS = ORCHESTRATOR_RETENTION_DAYS;
 
 export type PostedOutput = { blobId: string; entered: boolean };
 
