@@ -123,6 +123,7 @@ export type ModEndpoint =
   | 'cosmetic/holdings-removed'
   | 'feedback/ticket-bug'
   | 'cosmetic/refund-box-purchase'
+  | 'cosmetic/refund-purchase'
   | 'messages/claim'
   | 'messages/release'
   | 'creator-services/resolve-dispute'
@@ -1094,18 +1095,21 @@ export async function setRewardsEligibility(input: {
 // anything not bought from the shop, so that statement was one mistyped key away from deleting every
 // claimed cosmetic on the site. Scoped by userId here, and to the specific purchase.
 //
-// The Buzz is NOT returned automatically — Retool did not do it either, and a refund whose amount is
-// decided here rather than by the moderator is the wrong default for a money path. Use the Buzz panel.
+// A single cosmetic and a creator's box are refunded by the main app, which returns the Buzz from the
+// purchase's own ledger. A creator's box always reverses the creator's payout; a single cosmetic only
+// with `clawback`, otherwise Civitai pays. A pack and a platform box are taken back here, and their
+// Buzz is returned by hand in the Buzz panel.
 export async function refundShopPurchase(input: {
   userId: number;
   buzzTransactionId: string;
+  clawback: boolean;
   moderatorId: number;
 }): Promise<ActionResult> {
   const purchase = await dbWrite
     .selectFrom('UserCosmeticShopPurchases as p')
     .innerJoin('CosmeticShopItem as csi', 'csi.id', 'p.shopItemId')
     .leftJoin('ItemDefinition as d', 'd.id', 'csi.itemDefinitionId')
-    .select(['p.refunded', 'p.meta', 'csi.itemDefinitionId', 'd.sellerId'])
+    .select(['p.refunded', 'p.meta', 'csi.cosmeticId', 'csi.itemDefinitionId', 'd.sellerId'])
     .where('p.buzzTransactionId', '=', input.buzzTransactionId)
     .where('p.userId', '=', input.userId)
     .executeTakeFirst();
@@ -1119,6 +1123,26 @@ export async function refundShopPurchase(input: {
       'cosmetic/refund-box-purchase',
       { userId: input.userId, buzzTransactionId: input.buzzTransactionId },
       'Mystery box refund'
+    );
+    if (!result.ok) return result;
+    await logAction('shopRefund', input.userId, input.moderatorId);
+    return result.body.payoutFailures
+      ? {
+          ok: true,
+          warning:
+            "The buyer's Buzz is back, but the creator's payout was not reversed. Reverse it in the Buzz panel.",
+        }
+      : { ok: true };
+  }
+  if (purchase.cosmeticId != null) {
+    const result = await callModEndpoint(
+      'cosmetic/refund-purchase',
+      {
+        userId: input.userId,
+        buzzTransactionId: input.buzzTransactionId,
+        clawback: input.clawback,
+      },
+      'Cosmetic refund'
     );
     if (!result.ok) return result;
     await logAction('shopRefund', input.userId, input.moderatorId);
@@ -1282,8 +1306,8 @@ async function refreshRemovedHoldings(removed: RemovedHolding[], done: string) {
 }
 
 /**
- * The cosmetics a shelf purchase granted, all under its transaction id as `claimKey`: its one cosmetic,
- * or a pack's components. A pack member the buyer already owned was never granted, so has no such row.
+ * The cosmetics a pack purchase granted, all under its transaction id as `claimKey`. A pack member the
+ * buyer already owned was never granted, so has no such row.
  * Correct only while nothing else grants under a purchase's id.
  */
 function takeBackCosmetics(trx: Transaction<DB>, { userId, buzzTransactionId }: RefundTarget) {
