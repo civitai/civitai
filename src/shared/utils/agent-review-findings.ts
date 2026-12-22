@@ -204,6 +204,11 @@ const FLAGGING_SEVERITIES: ReadonlySet<AgentFindingSeverity> = new Set([
   'unrated',
 ]);
 
+/** How many findings need a person's judgement: medium or worse, or with no known severity. */
+export function countFlaggingFindings(severities: (string | null)[] | null | undefined): number {
+  return (severities ?? []).filter((s) => FLAGGING_SEVERITIES.has(bucket(s ?? ''))).length;
+}
+
 export function agentReviewLane(
   summary: AgentReviewSummary | null | undefined
 ): AgentReviewLaneResult {

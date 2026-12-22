@@ -7,6 +7,7 @@ import {
 } from '~/server/services/blocks/app-review-report.service';
 import { checkAgentReviewBeforeApprove } from '~/server/services/blocks/publish-request-holds.service';
 import {
+  AGENT_REVIEW_FINDINGS_REFUSAL,
   AGENT_REVIEW_OVERRIDE_REFUSAL,
   AGENT_REVIEW_RUNNING_REFUSAL,
 } from '~/shared/utils/agent-review-approve-gate';
@@ -58,6 +59,16 @@ beforeAll(async () => {
   await row('r7', 'error-null', 'complete', '2026-01-01', [NULL_ERROR, NULL_ERROR, NULL_ERROR]);
   await row('r8', 'sql-null', 'complete', '2026-01-01', [undefined, undefined, undefined]);
   await row('r9', 'not-object', 'complete', '2026-01-01', [OK, ['x'], OK]);
+  const found = (...severities: unknown[]) => ({
+    findings: severities.map((severity) => ({ severity })),
+  });
+  await row('f1', 'code-medium', 'complete', '2026-01-01', [found('low', 'medium'), OK, OK]);
+  await row('f2', 'audit-high', 'complete', '2026-01-01', [OK, found('HIGH'), OK]);
+  await row('f3', 'moderate', 'complete', '2026-01-01', [found('moderate'), OK, OK]);
+  await row('f4', 'unrated', 'complete', '2026-01-01', [found(null), OK, OK]);
+  await row('f5', 'low-only', 'complete', '2026-01-01', [found('low'), found('info'), OK]);
+  await row('f6', 'fixed', 'complete', '2026-01-01', [found('high'), OK, OK]);
+  await row('f7', 'fixed', 'complete', '2026-01-02', [OK, OK, OK]);
   // listAgentReports: three runs out of start order, beside another request's newer run.
   await row('l2', 'listed', 'complete', '2026-02-02', [OK, OK, OK], '0.012500');
   await row('l1', 'listed', 'complete', '2026-02-01', [OK, { error: 'timeout' }, OK]);
@@ -86,6 +97,8 @@ describe('checkAgentReviewBeforeApprove against real SQL', () => {
   it.each([
     ['every analysis produced a result', 'clean'],
     ['each analysis carries error: null', 'error-null'],
+    ['every finding is low or info', 'low-only'],
+    ['only an older report had a high finding', 'fixed'],
   ])('a complete report where %s clears with no reason', async (_l, id) => {
     await expect(check(id)).resolves.toEqual({ overrideReason: null });
   });
@@ -99,6 +112,17 @@ describe('checkAgentReviewBeforeApprove against real SQL', () => {
     ['no report exists', 'none'],
   ])('🔴 %s: refused without a reason', async (_l, id) => {
     await expect(check(id)).rejects.toThrow(AGENT_REVIEW_OVERRIDE_REFUSAL);
+  });
+
+  it.each([
+    ['a medium code-review finding', 'code-medium'],
+    ['a high security-audit finding, whatever its case', 'audit-high'],
+    ['a moderate finding', 'moderate'],
+    ['a finding with no severity', 'unrated'],
+  ])('🔴 a complete report with %s: refused without a reason, passes with one', async (_l, id) => {
+    await expect(check(id)).rejects.toThrow(AGENT_REVIEW_FINDINGS_REFUSAL);
+    await expect(check(id, '   too short   ')).rejects.toThrow(AGENT_REVIEW_FINDINGS_REFUSAL);
+    await expect(check(id, REASON)).resolves.toEqual({ overrideReason: REASON });
   });
 
   it('a complete report with an errored analysis passes with a reason', async () => {
@@ -118,6 +142,11 @@ describe('listAgentReports against real SQL', () => {
       ['l2', 'complete', true, 0.0125],
       ['l1', 'complete', false, null],
     ]);
+  });
+
+  it("lists each run's finding severities", async () => {
+    const [run] = await listAgentReports('low-only');
+    expect(run.severities).toEqual(['low', 'info']);
   });
 
   it('caps the list at AGENT_REPORT_LIST_LIMIT, keeping the newest', async () => {
