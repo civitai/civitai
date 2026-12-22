@@ -167,6 +167,7 @@ export async function loadTicketPayload(
       updatedAt: ticket.updatedAt,
       freshdeskUrl: freshdeskTicketUrl(ticket.id),
       description: ticket.description,
+      attachments: ticket.attachments,
       tags: ticket.tags,
       requesterName: ticket.requesterName,
       ...(canSeeEmail ? { requesterEmail: ticket.requesterEmail } : {}),

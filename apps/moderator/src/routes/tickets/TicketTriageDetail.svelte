@@ -18,6 +18,7 @@
   import { splitTags } from '$lib/tickets/tags';
   import TicketAccount from './TicketAccount.svelte';
   import TicketAppeals from './TicketAppeals.svelte';
+  import TicketAttachments from './TicketAttachments.svelte';
   import TicketBounties from './TicketBounties.svelte';
   import TicketContentReports from './TicketContentReports.svelte';
   import TicketHandOff from './TicketHandOff.svelte';
@@ -195,6 +196,15 @@
     {/if}
   </section>
 
+  <TicketAttachments
+    attachments={[
+      ...p.ticket.attachments,
+      ...(p.conversation.status === 'found' ? p.conversation.attachments : []),
+    ]}
+    repliesUnavailable={p.conversation.status === 'found' ? null : p.conversation.reason}
+    onreload={() => (version += 1)}
+  />
+
   <section>
     <h3 class="m-0 mb-1 text-[11px] font-semibold tracking-[0.5px] text-dark-2 uppercase">
       Conversation
@@ -218,7 +228,7 @@
       </ol>
       {#if p.conversation.truncated}
         <p class="m-0 mt-2 text-xs text-dark-2">
-          Only the earliest messages are shown — the rest is in Freshdesk.
+          Only the earliest messages are shown — the rest, and their files, are in Freshdesk.
         </p>
       {/if}
     {:else}
