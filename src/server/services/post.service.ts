@@ -2121,6 +2121,7 @@ export const addPostImage = async ({
   serverMintedUrl,
   asModerator = false,
   songSource,
+  hideMeta,
   ...props
 }: ImageSchema & {
   user: SessionUser;
@@ -2138,6 +2139,8 @@ export const addPostImage = async ({
    * workflow. Honoured only with `serverMintedUrl`.
    */
   songSource?: 'radio-import';
+  /** Create the image with Hide Prompt on. Not applied to an image the idempotency guard returns. */
+  hideMeta?: boolean;
 }) => {
   // Checked first: nothing below may run for a user who can't post a song.
   let allowAudio = false;
@@ -2291,6 +2294,7 @@ export const addPostImage = async ({
     metadata: song?.metadata ?? imageProps.metadata,
     allowAudio,
     meta,
+    hideMeta,
     verifiedSourceImageIds,
     assertPostOwnedBy,
     userId: user.id,
