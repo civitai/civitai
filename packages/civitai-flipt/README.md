@@ -99,7 +99,12 @@ app that gates on them (the monolith's list is `FLIPT_FEATURE_FLAGS` in
     inert change that reads as a fix. Raise the ceiling instead.
 
   Note the cache key is `(flag, entityId, context)`, so a per-user `entityId` multiplies the key
-  space by your active-user count; capacity-bound is the likelier of the two on hot paths. The
+  space by your active-user count; capacity-bound is the likelier of the two on hot paths. With
+  `projectEvalCacheKeys` on, a boolean flag that reads no `entityId` (no percentage rollout, no
+  entity-id constraint) is keyed on the flag, the snapshot the engine holds, and only the context
+  properties its segments name: a flag with no rollouts is one entry per process. The inputs are
+  read from each snapshot inside the engine's own `snapshot` call (`src/projection.ts`), and
+  anything that file does not recognise keeps the full key. The
   monolith exports these as `civitai_app_flipt_eval_cache_*` (see
   `src/server/metrics/flipt-eval-cache.metrics.ts`); `misses - expiredMisses` is an upper bound on
   cold traffic, not a measurement of it.

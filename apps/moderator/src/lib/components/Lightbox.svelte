@@ -1,8 +1,10 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import * as Dialog from '@civitai/ui/components/ui/dialog/index.js';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import EdgeMedia from './EdgeMedia.svelte';
   import { stepLightboxIndex, type LightboxItem } from '$lib/lightbox';
+  import { isTypingTarget } from '$lib/triage/keys';
 
   /**
    * A large view of one image out of a set, with arrow-key paging.
@@ -23,6 +25,8 @@
     onIndex,
     onClose,
     label = 'Attachment',
+    frame,
+    aside,
   }: {
     items: LightboxItem[];
     /** `null` when closed. Out-of-range is treated as closed rather than throwing. */
@@ -31,6 +35,11 @@
     onClose: () => void;
     /** Names the dialog for screen readers, e.g. "Attachment". */
     label?: string;
+    /** Draws the frame at an index in place of `EdgeMedia`, for media that is not a Cloudflare-images
+     *  key (and then `id` is only the item's identity). */
+    frame?: Snippet<[number]>;
+    /** Beside the frame at an index: the item's details and actions. */
+    aside?: Snippet<[number]>;
   } = $props();
 
   const open = $derived(index !== null && index >= 0 && index < items.length);
@@ -46,6 +55,8 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
+    // Arrow keys in a field or control of the aside are theirs, not the frame's.
+    if (isTypingTarget(event.target as Element | null)) return;
     if (event.key === 'ArrowRight') {
       event.preventDefault();
       page(1);
@@ -113,7 +124,14 @@
       </Dialog.Description>
     </Dialog.Header>
 
-    {#if current}
+    {#if current && frame && index !== null}
+      {#key index}
+        <div class={aside ? 'grid gap-4 lg:grid-cols-[1fr_18rem]' : ''}>
+          <div class="min-w-0">{@render frame(index)}</div>
+          {#if aside}<div class="min-w-0">{@render aside(index)}</div>{/if}
+        </div>
+      {/key}
+    {:else if current}
       <!-- Keyed on the INDEX, not on `current.id`, so paging swaps the element rather than mutating
            one <img>'s src — which would leave the previous frame painted until the next decodes.
            Index rather than id because ids are NOT unique here: `splitContext` deduplicates `images`

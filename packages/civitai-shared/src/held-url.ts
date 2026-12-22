@@ -22,6 +22,17 @@ export const csamHoldLockKey = (entityType: string) => `csam-hold:${entityType}`
 /** `Post.metadata.unpublishedReason` written by a csam-hold removal of a post. */
 export const CSAM_HOLD_POST_UNPUBLISH_REASON = 'csam-text-hold';
 /**
+ * Whether a post (`metadata`: its `Post.metadata` column) was taken down by a csam hold, read from
+ * the reason or from a `hold:<id>` takedown entry, which stays until the hold is dismissed or reversed. The entry
+ * covers a post whose shown reason is another takedown's or an earlier unpublish's.
+ */
+export function postCsamHoldRemovedText(metadata: string): string {
+  return `(COALESCE(${metadata} ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}', false)
+    OR EXISTS (SELECT 1 FROM jsonb_object_keys(CASE WHEN jsonb_typeof(${metadata} -> 'takedown') = 'object'
+      THEN ${metadata} -> 'takedown' ELSE '{}'::jsonb END) hk
+      WHERE hk LIKE 'hold:%'))`;
+}
+/**
  * Written by a csam-hold removal of a model and by ordinary moderation alike; both are held until a
  * verified report covers the image.
  */
@@ -44,8 +55,9 @@ export function postTextCsamHeldText(text: string): string {
 }
 /**
  * Entity `entity` (a column reference or an integer literal) of `entityType` is held for the CSAM
- * queue: a live CSAM text hold, or a csam verdict no moderator dismissed for its text, since the
- * verdict is recorded before its hold is written. Like `csamHoldBars`, but a Confirmed hold bars here
+ * queue: a live CSAM text hold, or a csam verdict no moderator dismissed or reversed for its text,
+ * since the verdict is recorded before its hold is written. `::text` so the SQL runs before the
+ * `Reversed` enum value is applied. Like `csamHoldBars`, but a Confirmed hold bars here
  * too.
  */
 export function csamQueueHeldText(entityType: string, entity: string): string {
@@ -61,7 +73,7 @@ export function csamQueueHeldText(entityType: string, entity: string): string {
         AND qm."status" = 'Succeeded' AND 'csam' = ANY(qm."triggeredLabels")
         AND NOT EXISTS (SELECT 1 FROM "TextScanHold" qd
           WHERE qd."entityType" = '${entityType}' AND qd."entityId" = ${e}
-            AND qd."label" = 'csam' AND qd."status" = 'Dismissed'
+            AND qd."label" = 'csam' AND qd."status"::text IN ('Dismissed', 'Reversed')
             AND qd."textHash" = qm."result"->>'textHash'
             AND qd."meta"->>'decision' IS DISTINCT FROM 'superseded'))
   )`;
@@ -86,7 +98,7 @@ export function postHeldImageSql(image: string): string {
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
     WHERE ph_p.id = ${image}."postId" AND (
-      ph_p.metadata ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}'
+      ${postCsamHoldRemovedText('ph_p.metadata')}
       OR ph_mv.meta ->> 'unpublishedReason' IN (${minorReasons})
       OR ph_mo.meta ->> 'unpublishedReason' IN (${minorReasons})
       OR EXISTS (SELECT 1 FROM "PostText" ph_t
@@ -211,7 +223,7 @@ export function heldUrlSql(
         OR ${ownerHeldText('hx."userId"')}
         OR (NOT ${imageCoveredText('hx."id"', 'hx."userId"')} AND (
           ${ownerReportedText('hx."userId"')}
-          OR COALESCE(hp.metadata ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}', false)${minorRemoval}
+          OR ${postCsamHoldRemovedText('hp.metadata')}${minorRemoval}
         ))
       )
     )

@@ -27,7 +27,7 @@ export type HoldContext = {
   profile: HoldProfile | null;
   parent: HoldParent | null;
   song: HoldSong | null;
-  /** The song exists but is withheld from this moderator (`withheldImageIds`). */
+  /** The song exists but is withheld from this moderator (`restrictedImageAccess`). */
   songWithheld: boolean;
   /** Reading the song or its withheld check failed: no url, and not the same as a song that is gone. */
   songUnavailable: boolean;

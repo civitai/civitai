@@ -832,15 +832,18 @@ func keyMissFillOn(cfg *config.Config) bool {
 }
 
 // apiKeys is the resolver's API-key reader: nil with FEED_GO_BEARER_AUTH off (every API credential
-// falls back). With keyMissFillOn it answers a principal-cache miss from primary (Load refuses the
+// falls back). Its key-hash check (FEED_GO_BEARER_KEY_HASH_REQUIRED) is counted, seeded at 0 whatever
+// the switches. With keyMissFillOn it answers a principal-cache miss from primary (Load refuses the
 // switch unless the primary is open), at most cfg.BearerKeyMissFillConcurrency at once, counted under
 // auth.APIKeyPrincipalCache on the cache miss and write families, whose series are seeded only then,
 // so a fill that has read or written nothing reads 0 and a process with the switch off shows none.
 func apiKeys(cfg *config.Config, packed *hydrate.PackedReader, primary hydrate.Querier, metrics *server.Metrics) *auth.APIKeys {
+	metrics.SeedBearerKeyHash()
 	if !cfg.BearerAuth {
 		return nil
 	}
-	k := &auth.APIKeys{Cache: packed, Secret: cfg.APIKeySecret, OrchestratorToken: cfg.OrchestratorServiceToken}
+	k := &auth.APIKeys{Cache: packed, Secret: cfg.APIKeySecret, OrchestratorToken: cfg.OrchestratorServiceToken,
+		RequireKeyHash: cfg.BearerKeyHashRequired, OnKeyHash: metrics.ObserveBearerKeyHash}
 	if keyMissFillOn(cfg) && primary != nil {
 		k.Primary = primary
 		k.MaxFills = cfg.BearerKeyMissFillConcurrency
@@ -1159,7 +1162,8 @@ func run(log *slog.Logger) error {
 	log.Info("api keys", "FEED_GO_BEARER_AUTH", cfg.BearerAuth, "NEXTAUTH_SECRET_set", strings.TrimSpace(cfg.APIKeySecret) != "",
 		"ORCHESTRATOR_SERVICE_TOKEN_set", strings.TrimSpace(cfg.OrchestratorServiceToken) != "",
 		"FEED_GO_BEARER_KEY_MISS_FILL", cfg.BearerKeyMissFill, "key_miss_fill_active", resolver.APIKeys != nil && resolver.APIKeys.Primary != nil,
-		"FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", cfg.BearerKeyMissFillConcurrency, "eval_mode", cfg.Eval.Mode)
+		"FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", cfg.BearerKeyMissFillConcurrency,
+		"FEED_GO_BEARER_KEY_HASH_REQUIRED", cfg.BearerKeyHashRequired, "eval_mode", cfg.Eval.Mode)
 	deps := &feed.Deps{
 		DB:       pool,
 		Cache:    &feed.QueryCache{Redis: cache, Prefix: cfg.CacheKeyPrefix, Enabled: cfg.ImageQueryCache},
@@ -2150,11 +2154,8 @@ func run(log *slog.Logger) error {
 	// code, but their own instances: a replay's failure is counted as its outcome
 	// (feed_go_serve_parity_total), never as a fallback proxy error. Site search is not replayed (its
 	// Node implementation is deleted, DESIGN.md §20.3).
-	for endpoint := range cfg.ServeParityRates {
-		if !slices.Contains(server.ParityEndpoints, endpoint) {
-			return fmt.Errorf("FEED_GO_SERVE_PARITY_ENDPOINT_RATES names %q, which the serve-side parity sampler does not replay (%s)",
-				endpoint, strings.Join(server.ParityEndpoints, ", "))
-		}
+	if err := validateParityRates(cfg.ServeParityRates); err != nil {
+		return err
 	}
 	// FEED_GO_INFINITE_OAUTH_AUDIT_WRITE: the external-OAuth scope-usage audit row, through a write pool of
 	// its own (wireOAuthAudit), opened only with the lastUsedAt write (not in eval mode, nor with a frozen clock).
@@ -2180,12 +2181,12 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("serve-side parity, /api/v1/images", "FEED_GO_SERVE_PARITY_V1_IMAGES", mc.ParityImages,
 		"on", srv.Parity != nil && srv.Parity.V1ImagesUpstream != nil)
-	// The model-versions route's API-key answers, replayed signed (never the secret itself in a log).
-	if srv.Parity != nil && mc.ModelVersionsParityKeys {
-		srv.Parity.V1ModelVersionsKeys, srv.Parity.KeyReplaySecret = true, cfg.ParityReplaySecret
-	}
+	// The replay secret itself is never logged, only where it came from (secret_from).
+	srv.Parity = withModelVersionsKeys(srv.Parity, mc.ModelVersionsParityKeys, cfg.ParityReplaySecret)
 	log.Info("serve-side parity, model-versions API keys", "FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS", mc.ModelVersionsParityKeys,
-		"on", srv.Parity != nil && srv.Parity.V1ModelVersionsKeys, "secret_from", cfg.ParityReplaySecretSource)
+		"on", srv.Parity != nil && srv.Parity.V1ModelVersionsKeys,
+		"route_replayed", slices.Contains(server.ParityEndpoints, server.EndpointV1ModelVersions),
+		"secret_from", cfg.ParityReplaySecretSource)
 
 	// The failed-API-key-authentication throttle, behind the app's Flipt flag (before PublicMux, which
 	// puts it in front of every public route).

@@ -35,8 +35,7 @@
       "Checkpoint",
       "DoRA",
       "LORA",
-      "LoCon",
-      "VAE"
+      "LoCon"
     ],
     "Boogu": [
       "Checkpoint",
@@ -213,15 +212,13 @@
       "Checkpoint",
       "DoRA",
       "LORA",
-      "LoCon",
-      "VAE"
+      "LoCon"
     ],
     "Krea 2 Turbo": [
       "Checkpoint",
       "DoRA",
       "LORA",
-      "LoCon",
-      "VAE"
+      "LoCon"
     ],
     "Krea 3": [
       "Checkpoint"
@@ -230,13 +227,9 @@
       "Checkpoint",
       "DoRA",
       "LORA",
-      "LoCon",
-      "VAE"
+      "LoCon"
     ],
     "Krea3": [
-      "Checkpoint"
-    ],
-    "LTXV": [
       "Checkpoint"
     ],
     "LTXV 2.3": [
@@ -312,7 +305,13 @@
     "Muse Image": [
       "Checkpoint"
     ],
+    "Muse Video": [
+      "Checkpoint"
+    ],
     "MuseImage": [
+      "Checkpoint"
+    ],
+    "MuseVideo": [
       "Checkpoint"
     ],
     "Nano Banana": [
@@ -356,6 +355,10 @@
       "Checkpoint"
     ],
     "Qwen 2.1": [
+      "Checkpoint",
+      "LORA"
+    ],
+    "Qwen 2.1 Turbo": [
       "Checkpoint",
       "LORA"
     ],
@@ -459,6 +462,12 @@
       "LoCon",
       "TextualInversion",
       "VAE"
+    ],
+    "Seed Audio": [
+      "Checkpoint"
+    ],
+    "SeedAudio": [
+      "Checkpoint"
     ],
     "Seedance": [
       "Checkpoint"
@@ -746,6 +755,9 @@
     "Muse Image": [
       "MuseImage"
     ],
+    "Muse Video": [
+      "MuseVideo"
+    ],
     "Nano Banana": [
       "NanoBanana"
     ],
@@ -789,6 +801,9 @@
       "Qwen2"
     ],
     "Qwen 2.1": [
+      "Qwen21"
+    ],
+    "Qwen 2.1 Turbo": [
       "Qwen21"
     ],
     "Qwen 3": [
@@ -983,13 +998,16 @@
     "Ming Image Design 0.1",
     "MiniMax Music 3",
     "Muse Image",
+    "Muse Video",
     "Nano Banana",
     "OpenAI",
     "Pony V7",
     "Qwen",
     "Qwen 2",
     "Qwen 2.1",
+    "Qwen 2.1 Turbo",
     "Qwen 3",
+    "Seed Audio",
     "Seedance",
     "Seedream",
     "Sonilo",
@@ -1019,7 +1037,6 @@
     "Flux.3 Klein",
     "Flux.3 Klein-base",
     "Ideogram 4.0",
-    "Qwen 2.1",
     "Stable Cascade"
   ],
   "generationDisabled": [

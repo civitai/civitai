@@ -49,6 +49,14 @@ describe('WorkflowData: an output withheld as MatureContent', () => {
     expect(out.blockedReason).toBe(NSFW_CAPPED);
   });
 
+  it('hides a served mature output on green, whatever the request allowed', () => {
+    const out = outputOf(
+      { ...withheld, available: true, nsfwLevel: 'r', blockedReason: null },
+      { green: true }
+    );
+    expect(out.blockedReason).toBe('siteRestricted');
+  });
+
   it('keeps MatureContent when the output carries no rating the rules can read', () => {
     const out = outputOf({ ...withheld, blockedReason: 'MatureContent' });
     expect(out.blockedReason).toBe('MatureContent');

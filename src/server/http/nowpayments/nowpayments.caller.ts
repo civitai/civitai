@@ -17,10 +17,39 @@ type NOWPaymentsAccessToken = {
   createdAt: number;
 };
 
+const AUTH_PAUSE_MS = 11 * 60 * 1000;
+const AUTH_ERROR_DETAIL_MAX = 200;
+
+/** Status plus NowPayments' own error code and message; never the request or a token. */
+async function describeAuthFailure(response: Response) {
+  let detail = '';
+  try {
+    const body = JSON.parse(await response.text());
+    const parts = [body?.code, body?.message].filter(
+      (part): part is string => typeof part === 'string' && part.length > 0
+    );
+    detail = parts.join(' ');
+  } catch {
+    // not JSON; the status alone is what we report
+  }
+  for (const secret of [
+    env.NOW_PAYMENTS_EMAIL,
+    env.NOW_PAYMENTS_PASSWORD,
+    env.NOW_PAYMENTS_API_KEY,
+  ]) {
+    if (secret) detail = detail.split(secret).join('[redacted]');
+  }
+  detail = detail.slice(0, AUTH_ERROR_DETAIL_MAX);
+  return `Failed to authenticate with NowPayments: HTTP ${response.status}${
+    detail ? ` ${detail}` : ''
+  }`;
+}
+
 class NOWPaymentsCaller extends HttpCaller {
   private static instance: NOWPaymentsCaller;
   private static acessToken: NOWPaymentsAccessToken;
   private static pendingAuth: Promise<string> | null = null;
+  private static authPausedUntil = 0;
 
   protected constructor(baseUrl?: string) {
     baseUrl ??= env.NOW_PAYMENTS_API_URL;
@@ -101,7 +130,7 @@ class NOWPaymentsCaller extends HttpCaller {
   /**
    * null when NowPayments answers that it cannot price this pair or amount (a 4xx such as 400 or
    * 404). Throws when it is unreachable, failing or refusing us (5xx, 408, 429, 401, 403), so a
-   * caller retries instead of reading an outage as "no rate".
+   * caller retries instead of reading an outage as "no rate"; an HTTP answer's error carries `status`.
    */
   async getPriceEstimate(
     input: NOWPayments.EstimatePriceInput
@@ -118,7 +147,10 @@ class NOWPaymentsCaller extends HttpCaller {
         status: response.status,
       });
       if (unavailable)
-        throw new Error(`NowPayments /estimate unavailable (HTTP ${response.status})`);
+        throw Object.assign(
+          new Error(`NowPayments /estimate unavailable (HTTP ${response.status})`),
+          { status: response.status }
+        );
       return null;
     }
     return NOWPayments.estimatePriceResponseSchema.parse(await response.json());
@@ -280,6 +312,14 @@ class NOWPaymentsCaller extends HttpCaller {
       return NOWPaymentsCaller.acessToken.accessToken;
     }
 
+    if (Date.now() < NOWPaymentsCaller.authPausedUntil) {
+      throw new Error(
+        `NowPayments sign-in paused until ${new Date(
+          NOWPaymentsCaller.authPausedUntil
+        ).toISOString()}`
+      );
+    }
+
     // Prevent concurrent auth calls — reuse in-flight request
     if (NOWPaymentsCaller.pendingAuth) {
       return NOWPaymentsCaller.pendingAuth;
@@ -300,7 +340,13 @@ class NOWPaymentsCaller extends HttpCaller {
         password: env.NOW_PAYMENTS_PASSWORD,
       }),
     });
-    if (!response.ok) throw new Error('Failed to authenticate with NowPayments');
+    if (!response.ok) {
+      // Too many sign-in attempts are refused for a while, and trying again only prolongs it.
+      if (response.status === 429) {
+        NOWPaymentsCaller.authPausedUntil = Date.now() + AUTH_PAUSE_MS;
+      }
+      throw new Error(await describeAuthFailure(response));
+    }
     const data = await response.json();
     const parsed = NOWPayments.authResponseSchema.parse(data);
 

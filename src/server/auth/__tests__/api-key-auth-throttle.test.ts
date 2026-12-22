@@ -4,6 +4,7 @@ import { setEnv } from '~/__tests__/mocks/env.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import type * as CivitaiAuth from '@civitai/auth';
 import type * as CivitaiRedis from '@civitai/redis';
 import type * as FliptClient from '~/server/flipt/client';
 
@@ -28,6 +29,16 @@ vi.mock('@civitai/redis', async (importOriginal) => ({
     packed: { get: async (key: string) => (key.endsWith(`:${KEY_HOLDER.id}`) ? KEY_HOLDER : null) },
   }),
 }));
+// AUTH_INTERNAL_TOKEN comes from the auth package's env, which memoizes: it is answered from here so a
+// test can set, blank and unset it.
+const authEnv = vi.hoisted(() => ({ internalToken: undefined as string | undefined }));
+vi.mock('@civitai/auth', async (importOriginal) => {
+  const actual = await importOriginal<typeof CivitaiAuth>();
+  return {
+    ...actual,
+    loadAuthEnv: () => ({ ...actual.loadAuthEnv(), AUTH_INTERNAL_TOKEN: authEnv.internalToken }),
+  };
+});
 vi.mock('~/server/flipt/client', async (importOriginal) => {
   const actual = await importOriginal<typeof FliptClient>();
   return {
@@ -108,6 +119,7 @@ beforeEach(() => {
     API_KEY_AUTH_FAILURE_WINDOW_SECONDS: WINDOW_SECONDS,
     API_KEY_AUTH_FAILURE_COOLDOWN_SECONDS: COOLDOWN_SECONDS,
   });
+  authEnv.internalToken = undefined;
   store = installFakeCacheRedis();
   dbMock.dbWrite.apiKey.findFirst.mockClear();
 });
@@ -385,5 +397,154 @@ describe('requests without an API key are never throttled', () => {
         from(CLIENT, {}, `/api/download/models/1?token=${'c'.repeat(32)}`)
       )
     ).toMatchObject({ bucket: 'ip' });
+  });
+});
+
+// A health probe, webhook, job or internal service caller authenticates with a configured token sent
+// as a bearer (or `?token=`). When it shares an egress address with a client that keeps presenting
+// dead API keys, the throttle must neither refuse it nor count it: its token is not an API key.
+// Anything that is not EXACTLY one of those tokens still is, so the exemption cannot be reached by
+// sending something close to one.
+describe('configured probe, webhook, job and internal service tokens are not API keys', () => {
+  // API-key shaped (no `:` or `.`), pairwise distinct, and distinct from every key used above.
+  const PROBE = `probe7${'p'.repeat(34)}`;
+  const WEBHOOK = `hook7${'w'.repeat(35)}`;
+  const WEBHOOK_PREVIOUS = `prevhook7${'v'.repeat(31)}`;
+  const SCOPED = `scoped7${'s'.repeat(33)}`;
+  const JOB = `job7${'j'.repeat(36)}`;
+  const INTERNAL = `internal7${'n'.repeat(31)}`;
+  const TOKENS = [
+    ['PROBE_TOKEN', PROBE],
+    ['WEBHOOK_TOKEN', WEBHOOK],
+    ['WEBHOOK_TOKEN_PREVIOUS', WEBHOOK_PREVIOUS],
+    ['a scoped webhook token', SCOPED],
+    ['JOB_TOKEN', JOB],
+    ['AUTH_INTERNAL_TOKEN', INTERNAL],
+  ] as const;
+  /** Unsets or blanks one token, leaving the others configured. */
+  const UNSETTERS = [
+    ['PROBE_TOKEN', PROBE, (value?: string): void => setEnv({ PROBE_TOKEN: value })],
+    ['JOB_TOKEN', JOB, (value?: string): void => setEnv({ JOB_TOKEN: value })],
+    [
+      'AUTH_INTERNAL_TOKEN',
+      INTERNAL,
+      (value?: string): void => void (authEnv.internalToken = value),
+    ],
+  ] as const;
+  /** Values one edit away from `token`: a prefix, a suffix, one character longer, one changed. */
+  const nearMisses = (token: string) => [
+    token.slice(0, -1),
+    token.slice(1),
+    `${token}x`,
+    `x${token}`,
+    `${token.slice(0, 20)}${token[20] === 'Q' ? 'R' : 'Q'}${token.slice(21)}`,
+  ];
+
+  beforeEach(() => {
+    setEnv({
+      PROBE_TOKEN: PROBE,
+      WEBHOOK_TOKEN: WEBHOOK,
+      WEBHOOK_TOKEN_PREVIOUS: WEBHOOK_PREVIOUS,
+      WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: SCOPED,
+      JOB_TOKEN: JOB,
+    });
+    authEnv.internalToken = INTERNAL;
+  });
+
+  it('every fixture token is distinct', () => {
+    expect(new Set(TOKENS.map(([, token]) => token)).size).toBe(TOKENS.length);
+  });
+
+  describe('from a source in cooldown', () => {
+    beforeEach(async () => {
+      await fail(CLIENT, IP_THRESHOLD);
+      // Positive control: the source IS throttled for an API key.
+      expect(await requestApiKeyAuthRefusal(withKey(CLIENT))).toMatchObject({ bucket: 'ip' });
+    });
+
+    it.each(TOKENS)('%s as a Bearer is not refused', async (_name, token) => {
+      expect(await requestApiKeyAuthRefusal(withKey(CLIENT, token))).toBeNull();
+    });
+
+    it('PROBE_TOKEN in ?token= is not refused', async () => {
+      expect(await requestApiKeyAuthRefusal(from(CLIENT, {}, `/api/health?token=${PROBE}`))).toBe(
+        null
+      );
+    });
+
+    it('JOB_TOKEN in ?token= is not refused', async () => {
+      expect(
+        await requestApiKeyAuthRefusal(from(CLIENT, {}, `/api/internal/get-jobs?token=${JOB}`))
+      ).toBeNull();
+    });
+
+    it.each(TOKENS)(
+      'a value one edit away from %s is an API key: refused',
+      async (_name, token) => {
+        for (const value of nearMisses(token))
+          expect(await requestApiKeyAuthRefusal(withKey(CLIENT, value)), value).toMatchObject({
+            bucket: 'ip',
+          });
+      }
+    );
+
+    it.each(UNSETTERS)(
+      'the %s value is an API key while that token is unset or blank',
+      async (_name, token, unset) => {
+        for (const blank of [undefined, '', '   ']) {
+          unset(blank);
+          expect(
+            await requestApiKeyAuthRefusal(withKey(CLIENT, token)),
+            String(blank)
+          ).toMatchObject({ bucket: 'ip' });
+        }
+      }
+    );
+  });
+
+  describe('counting', () => {
+    beforeEach(() => {
+      // Shadow counts every miss and never refuses, so a later request is still looked up after the
+      // source crosses its threshold; enforce is restored to read the result.
+      mode.variant = 'shadow';
+      // Whatever is looked up matches no live key.
+      dbMock.dbWrite.apiKey.findFirst.mockResolvedValue(null);
+    });
+
+    it.each(TOKENS)('%s is never counted as a failed key', async (_name, token) => {
+      const before = await sum(apiKeyAuthFailureCounter, { bucket: 'ip' });
+      for (let i = 0; i < IP_THRESHOLD; i++)
+        expect(await authenticateRequestBearer(withKey(CLIENT, token), token)).toBeNull();
+      await new Promise((r) => setImmediate(r));
+      expect((await sum(apiKeyAuthFailureCounter, { bucket: 'ip' })) - before).toBe(0);
+      mode.variant = 'enforce';
+      expect(await refusal(CLIENT)).toBeNull();
+    });
+
+    it.each(UNSETTERS)(
+      'the %s value is counted while that token is blank',
+      async (_n, token, unset) => {
+        unset('   ');
+        const before = await sum(apiKeyAuthFailureCounter, { bucket: 'ip' });
+        for (let i = 0; i < IP_THRESHOLD; i++)
+          await authenticateRequestBearer(withKey(CLIENT, token), token);
+        await vi.waitFor(async () =>
+          expect((await sum(apiKeyAuthFailureCounter, { bucket: 'ip' })) - before).toBe(
+            IP_THRESHOLD
+          )
+        );
+      }
+    );
+
+    it.each(TOKENS)('a value one edit away from %s is counted', async (_name, token) => {
+      const before = await sum(apiKeyAuthFailureCounter, { bucket: 'ip' });
+      const values = nearMisses(token);
+      for (const value of values) await authenticateRequestBearer(withKey(CLIENT, value), value);
+      await vi.waitFor(async () =>
+        expect((await sum(apiKeyAuthFailureCounter, { bucket: 'ip' })) - before).toBe(values.length)
+      );
+      mode.variant = 'enforce';
+      expect(await refusal(CLIENT)).toMatchObject({ bucket: 'ip' });
+    });
   });
 });

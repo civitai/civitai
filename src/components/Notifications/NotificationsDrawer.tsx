@@ -1,10 +1,11 @@
 import { Drawer, FocusTrap } from '@mantine/core';
 import { useClickOutside } from '@mantine/hooks';
 
-import type { KeyboardEvent, ReactNode } from 'react';
+import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { useState } from 'react';
 import { flushSync } from 'react-dom';
 import { NotificationsComposed } from '~/components/Notifications/NotificationsComposed';
+import { useMusicPlayerBarHeight } from '~/components/MusicPlayer/useMusicPlayerBarHeight';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import classes from './NotificationsDrawer.module.scss';
@@ -28,6 +29,7 @@ export function NotificationsDrawerFrame({
   children: ReactNode;
 }) {
   const mobile = useIsMobile();
+  const playerBarHeight = useMusicPlayerBarHeight();
   const [drawer, setDrawer] = useState<HTMLDivElement | null>(null);
   // A click elsewhere has just focused what was clicked; handing focus back to the bell would take
   // it from a comment box mid-type, and a typed Space on the bell reopens the drawer.
@@ -52,6 +54,9 @@ export function NotificationsDrawerFrame({
       withCloseButton={false}
       withOverlay={mobile}
       returnFocus={returnFocus}
+      style={{ '--music-player-bar-height': `${playerBarHeight}px` } as CSSProperties}
+      // The phone sheet is full height, so the player bar would cover its bottom.
+      styles={mobile ? { body: { paddingBottom: playerBarHeight } } : undefined}
       {...dialog}
     >
       <div ref={setDrawer} className="flex size-full flex-col">

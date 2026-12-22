@@ -1,5 +1,5 @@
 {
-  "about": "GET /api/v1/model-versions/[id]: the shapes feed-go answers with FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG. Each expect is the REAL Node app's answer, measured by src/tests/api/v1/model-versions/region-etag-golden.test.ts (the handler and its MixedAuthEndpoint; Node's http parser and Next's fresh), which requires it; feed-go is held to the same file (internal/v1models/modelversion_region_golden_test.go, internal/server/v1modelversions_region_etag_test.go). Never derived from the Go port.",
+  "about": "GET /api/v1/model-versions/[id]: the shapes feed-go answers with FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG. Each expect is the REAL Node app's answer, measured by src/tests/api/v1/model-versions/region-etag-golden.test.ts (the handler and its MixedAuthEndpoint; Node's http parser and Next's fresh), which required it until the handler's deletion (DESIGN.md §20.8: a frozen record since); feed-go is held to the same file (internal/v1models/modelversion_region_golden_test.go, internal/server/v1modelversions_region_etag_test.go). Never derived from the Go port.",
   "now": "2026-06-15T12:00:00.000Z",
   "region": {
     "versionId": 6001,

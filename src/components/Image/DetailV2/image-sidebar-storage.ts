@@ -20,3 +20,6 @@ export function howMadeDefaultOpen() {
     defaultValue: true,
   });
 }
+
+/** The tags card's `CollapsibleCard` storage key. */
+export const TAGS_CARD_KEY = 'tags';

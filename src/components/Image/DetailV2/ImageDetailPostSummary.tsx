@@ -46,12 +46,14 @@ function PostSummary({ imageId, postId }: { imageId: number; postId: number }) {
 
   const siblings = isContest ? [] : images.filter((image) => image.id !== imageId);
   const total = siblings.length + 1;
+  // "items": a post holds songs and videos as well as images.
+  const plural = total === 1 && !hasMore ? 'item' : 'items';
   return (
     <ImageDetailPostCard
       post={post}
       postId={postId}
       siblings={siblings as Parameters<typeof ImageDetailPostCard>[0]['siblings']}
-      totalLabel={isContest ? undefined : `${total}${hasMore ? '+' : ''} images`}
+      totalLabel={isContest ? undefined : `${total}${hasMore ? '+' : ''} ${plural}`}
     />
   );
 }

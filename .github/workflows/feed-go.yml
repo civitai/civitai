@@ -4,9 +4,10 @@ name: feed-go
 # shadow only of `image.getInfinite`, `model.getAll` and `GET /api/v1/images`; see apps/feed-go/DESIGN.md). It is not a pnpm workspace member (no package.json), so none of the
 # Node suites see it: apps.yml's typecheck and suite ledgers enumerate apps by package.json.
 # This workflow is its only gate: gofmt, vet, the unit tests with coverage floors, the integration
-# tests and a build of the image's two binaries, feed-go and feed-eval (job `test`); golangci-lint (`lint`); govulncheck (`vuln`); go.mod
-# tidiness and module checksums (`mod`); a run of every fuzz target for a fixed number of
-# executions (`fuzz`); and an allocs/op regression gate on the benchmarks against the merge-base
+# tests and a build of the image's two binaries, feed-go and feed-eval (job `test`); golangci-lint
+# (folded into job `flipt-parity`); govulncheck (`vuln`); go.mod tidiness and module checksums
+# (`mod`); a run of every fuzz target for a fixed number of executions (`fuzz`); and an allocs/op
+# regression gate on the benchmarks against the merge-base
 # (`bench`). The gate scripts live in apps/feed-go/ci.
 #
 # The integration tier (`-tags integration`, files under that build tag only) runs against a real
@@ -15,7 +16,9 @@ name: feed-go
 #
 # Job `flipt-parity` gates a second, test-only Go module, packages/civitai-flipt/parity/go: the Go
 # half of the Node <-> Go Flipt parity check (packages/civitai-flipt/parity/README.md), here because
-# feed-go is the Go service that will adopt go.flipt.io/flipt-client. The Node half runs in lint.yml
+# feed-go is the Go service that will adopt go.flipt.io/flipt-client. It also runs apps/feed-go's
+# golangci-lint, folded in from its own job (parity ~70s + lint ~103s < ~730s test critical path).
+# The Node half runs in lint.yml
 # (`Package unit tests`). The workflow also triggers on packages/civitai-flipt/parity/** for it.
 # It triggers on apps/beacon-go/internal/authhub/** and apps/beacon-go/internal/fliptuser/** too:
 # those are the byte-identical copies of internal/authhub and internal/fliptuser here, and a test in
@@ -37,7 +40,7 @@ name: feed-go
 # runs on PRs and `main` they caught nothing the PR's own `test` and `lint` did not. They run on a
 # dispatch: the 2-hour batch on `main` (lint.yml's `batch-suites` job dispatches this workflow with
 # `batch: true` when a path below changed since the last green batch), a hand dispatch, or the
-# `full-ci` label's dispatch on a draft. A batch dispatch runs ONLY those jobs (`test`, `lint`, `flipt-parity`
+# `full-ci` label's dispatch on a draft. A batch dispatch runs ONLY those jobs (`test`, `flipt-parity`
 # already ran on the push), and a red one turns the `Batch suites (main batch)` commit status red,
 # which opens a CI-watch item naming the commit range; nothing bisects it automatically.
 on:
@@ -119,18 +122,28 @@ permissions:
 
 concurrency:
   group: feed-go-${{ github.event_name == 'workflow_dispatch' && inputs.batch && format('batch-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.ref) || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   test:
     name: feed-go vet + test + build
     runs-on: ubuntu-latest
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch
+    # Trusted runs only (the ghcr-mirror trust clause of lint.yml's unit job); test-public runs the rest.
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch && (github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))))
     timeout-minutes: 20
+    # packages: read lets the job token pull the private ghcr mirror (mirror-ci-images.yml).
+    permissions:
+      contents: read
+      packages: read
     services:
       postgres:
-        # postgres:16 (16.16), pinned by its multi-arch index digest.
-        image: postgres:16@sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9
+        # postgres:16 (16.16), pinned by its multi-arch index digest, from the private ghcr mirror
+        # (Docker Hub rate-limits anonymous pulls). The job-level `if` admits only trusted runs, so
+        # the token below never reaches a fork, a bot or an outside collaborator.
+        image: ghcr.io/civitai/ci-postgres:16@sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
         env:
           POSTGRES_USER: feedgo
           POSTGRES_PASSWORD: feedgo-integ
@@ -142,10 +155,10 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 30
-    defaults:
+    defaults: &feed-go-test-defaults
       run:
         working-directory: apps/feed-go
-    steps:
+    steps: &feed-go-test-steps
       - uses: actions/checkout@v7
         with:
           submodules: true # TestImageMetricTypesMatchNode reads event-engine-common
@@ -354,6 +367,34 @@ jobs:
       # Last, so the build cache holds what the steps above built. Saves only on `main`.
       - uses: ./.github/actions/go-cache-save
 
+  # The same job for every run the trust clause above leaves out (a fork PR, a bot, an outside
+  # collaborator): postgres from Docker Hub at the same digest, no login, no packages: read. Exactly
+  # one of test and test-public runs whenever the event gate passes.
+  test-public:
+    name: feed-go vet + test + build (Docker Hub postgres)
+    runs-on: ubuntu-latest
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch && !(github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))))
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        # postgres:16 (16.16), the digest test pulls from the ghcr mirror.
+        image: postgres:16@sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9
+        env:
+          POSTGRES_USER: feedgo
+          POSTGRES_PASSWORD: feedgo-integ
+          POSTGRES_DB: feedgo_integ
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U feedgo -d feedgo_integ"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    defaults: *feed-go-test-defaults
+    steps: *feed-go-test-steps
+
   # Node <-> Go Flipt parity (packages/civitai-flipt/parity/README.md). Offline: every client reads
   # parity/snapshot.json through an in-process fetcher or transport; the network is used only to
   # download the clients.
@@ -467,36 +508,19 @@ jobs:
           done
           exit $status
 
-      # Last, so the build cache holds what the steps above built. Saves only on `main`.
-      - uses: ./.github/actions/go-cache-save
-
-  lint:
-    name: feed-go golangci-lint
-    runs-on: ubuntu-latest
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: apps/feed-go/go.mod
-          cache: false
-
-      # setup-go's cache is off: it saves on every ref. Restore-only here, same key.
-      - uses: ./.github/actions/go-cache-restore
-        with:
-          dependency-path: apps/feed-go/go.sum
-
+      # Folded in from its own job (2026-12-17): parity (med ~70s) + lint (med ~103s) stays far
+      # under the ~730s test critical path, so one job replaces two without lengthening the PR
+      # critical path. Runs even if an earlier parity step failed, like the old job.
       # Configuration: apps/feed-go/.golangci.yml (v2 format; it also lints the integration tier). Any
       # finding fails the step.
       - name: golangci-lint
+        if: ${{ !cancelled() }}
         # golangci/golangci-lint-action v9.3.0
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
         with:
           # Restores everywhere; saves only on a push / dispatch / schedule run on `main`.
           skip-save-cache: ${{ !(contains(fromJSON('["push", "workflow_dispatch", "schedule"]'), github.event_name) && github.ref == 'refs/heads/main') }}
-          version: v2.15.0
+          version: v2.16.0
           working-directory: apps/feed-go
 
       # Last, so the build cache holds what the steps above built. Saves only on `main`.
@@ -514,11 +538,11 @@ jobs:
       - uses: actions/checkout@v7
 
       # The newest 1.26 patch, not go.mod's minimum: the standard library govulncheck checks is the
-      # toolchain's, and the image is built on the golang:1.26 line (apps/feed-go/Dockerfile), so a
+      # toolchain's, and the image is built on the golang:1.27 line (apps/feed-go/Dockerfile), so a
       # stdlib advisory fixed in a later 1.26 patch is the Dockerfile digest's to bump, not this scan's.
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           check-latest: true
           cache: false
 

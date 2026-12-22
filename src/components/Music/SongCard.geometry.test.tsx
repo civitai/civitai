@@ -1,12 +1,11 @@
-import type { ReactNode } from 'react';
 import { useRef } from 'react';
+import { page } from 'vitest/browser';
 import { describe, expect, test, vi } from 'vitest';
 import { PHONE_VIEWPORT, renderAtViewport } from '../../../test/geometry-setup';
 import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
 import type * as AdsProvider from '~/components/Ads/AdsProvider';
 import type * as AdsUtils from '~/components/Ads/ads.utils';
 import type * as BrowsingLevelProvider from '~/components/BrowsingLevel/BrowsingLevelProvider';
-import type * as RoutedDialogLinkModule from '~/components/Dialog/RoutedDialogLink';
 
 vi.mock('~/components/Ads/AdsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof AdsProvider>()),
@@ -43,14 +42,6 @@ vi.mock('~/components/Music/SongContextMenu', async () => {
     }: Record<string, unknown>) => <ActionIconDotsVertical aria-label="Song options" {...props} />,
   };
 });
-vi.mock('~/components/Dialog/RoutedDialogLink', async (importOriginal) => ({
-  ...(await importOriginal<typeof RoutedDialogLinkModule>()),
-  RoutedDialogLink: ({ children, className }: { children: ReactNode; className?: string }) => (
-    <a href="#song" className={className}>
-      {children}
-    </a>
-  ),
-}));
 
 import { MasonryColumnsVirtual } from '~/components/MasonryColumns/MasonryColumnsVirtual';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
@@ -63,15 +54,22 @@ import {
   SONG_COVER_RATIO,
 } from '~/components/Music/song-card.constants';
 import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
+import {
+  FixedSessionProvider,
+  SignedOutSessionProvider,
+} from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 
-/** A song's cover read asks the feature flags whether music is on; no read is answered here. */
+/** A song's cover read asks the feature flags whether music is on; no read is answered here. The
+ *  byline's avatar reads the session, which the app always has. */
 const renderSongs = (ui: React.ReactElement, viewport?: Parameters<typeof renderAtViewport>[1]) =>
   renderAtViewport(
     <ScriptedTrpcNetwork answer={() => undefined}>
-      <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>{ui}</FeatureFlagsProvider>
+      <SignedOutSessionProvider>
+        <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>{ui}</FeatureFlagsProvider>
+      </SignedOutSessionProvider>
     </ScriptedTrpcNetwork>,
     viewport
   );
@@ -136,10 +134,22 @@ describe('the Song Card at phone width', () => {
     const { height } = card.getBoundingClientRect();
     expect(card.getBoundingClientRect().width).toBe(PHONE_VIEWPORT.width - 32);
     expect(card.textContent).toContain('Synthwave');
-    // Title 20, creator 16, style line 15, stats 15 (Pencil `AECSM`).
-    expect(rows).toEqual([20, 16, 15, 15]);
+    // Title 20, creator 24, stats and genre 15.
+    expect(rows).toEqual([20, 24, 15]);
     expect(cover).toBe(height - SONG_CARD_TEXT_HEIGHT);
   });
+});
+
+test('a hovered title stays plain, as every link in the music feed does', async () => {
+  await renderSongs(
+    <div style={{ width: MUSIC_FEED_COLUMN_WIDTH }}>
+      <SongCard data={songs[0]} height={360} />
+    </div>,
+    { width: 1440, height: 900 }
+  );
+  await vi.waitFor(() => expect(title('Midnight Arcade')).toBeTruthy());
+  await page.elementLocator(title('Midnight Arcade')).hover();
+  expect(getComputedStyle(title('Midnight Arcade')).textDecorationLine).toBe('none');
 });
 
 test('a song with no genre and no creator keeps every row and the cover its size', async () => {
@@ -158,7 +168,7 @@ test('a song with no genre and no creator keeps every row and the cover its size
   await vi.waitFor(() => expect(title('No Name')).toBeTruthy());
   const card = cardOf(title('No Name'));
   const { cover, rows } = parts(card);
-  expect(rows.length).toBe(4);
+  expect(rows.length).toBe(3);
   expect(cover).toBe(height - SONG_CARD_TEXT_HEIGHT);
 });
 
@@ -187,7 +197,7 @@ test('the music feed lays Song Cards six across at 1440 (Pencil `xNZ0Z`)', async
   expect(cover.height).toBe(cover.width);
 });
 
-test("the menu's ⋯ is small, and the menu and the duration badge share the cover's right edge", async () => {
+test("the menu's ⋯ is small, and the menu and the duration badge sit in the cover's corners", async () => {
   const height = Math.floor(MUSIC_FEED_COLUMN_WIDTH * SONG_COVER_RATIO + SONG_CARD_TEXT_HEIGHT);
   await renderSongs(
     <div style={{ width: MUSIC_FEED_COLUMN_WIDTH }}>
@@ -203,9 +213,12 @@ test("the menu's ⋯ is small, and the menu and the duration badge share the cov
   const icon = menu.querySelector('svg')!.getBoundingClientRect();
   expect([box.width, box.height]).toEqual([26, 26]);
   expect([icon.width, icon.height]).toEqual([16, 16]);
-  expect(cover.right - box.right).toBe(12);
-  expect(cover.right - badge.getBoundingClientRect().right).toBe(12);
-  expect(box.top - cover.top).toBe(12);
+  // The cover's overlays sit 8px into its corners, as a feed card's badges do.
+  const badgeBox = badge.getBoundingClientRect();
+  expect(cover.right - box.right).toBe(8);
+  expect(cover.right - badgeBox.right).toBe(8);
+  expect(cover.bottom - badgeBox.bottom).toBe(8);
+  expect(box.top - cover.top).toBe(8);
 });
 
 test('a song with no cover shows the gradient tile, not a flat grey one', async () => {
@@ -237,4 +250,47 @@ test('the text sits on the card surface, padded 12px under the cover', async () 
   const first = title('Midnight Arcade').getBoundingClientRect();
   expect(first.top - body.top).toBe(12);
   expect(first.left - card.getBoundingClientRect().left).toBe(12);
+});
+
+describe('a song whose scan failed', () => {
+  const OWNER = 101;
+  const failed = {
+    ...song(1, 'Midnight Arcade'),
+    ingestion: 'Error',
+    nsfwLevel: 0,
+    postId: 77,
+    scanFailure: 'permanent',
+  } as unknown as ImagesInfiniteModel;
+  const scanFailedChip = () =>
+    [...document.querySelectorAll('button')].find((b) => b.textContent === 'Scan failed');
+  const renderFor = (viewerId: number) =>
+    renderSongs(
+      <FixedSessionProvider user={{ id: viewerId }}>
+        <div style={{ width: 320 }}>
+          <SongCard data={failed} height={420} />
+        </div>
+      </FixedSessionProvider>
+    );
+
+  test('tells its owner, with a way to find out what happened', async () => {
+    await renderFor(OWNER);
+    await vi.waitFor(() => expect(scanFailedChip()).toBeDefined());
+    // Anchored to the top, so the play button and the duration along the bottom stay clear.
+    const notice = scanFailedChip()!.getBoundingClientRect();
+    const play = document
+      .querySelector('button[aria-label="Play Midnight Arcade"]')!
+      .getBoundingClientRect();
+    const duration = [...document.querySelectorAll('span')]
+      .find((el) => el.textContent === '3:05')!
+      .getBoundingClientRect();
+    expect(notice.bottom).toBeLessThanOrEqual(play.top);
+    expect(notice.bottom).toBeLessThanOrEqual(duration.top);
+  });
+
+  test('says nothing to anyone else', async () => {
+    await renderFor(OWNER + 1);
+    await vi.waitFor(() => expect(title('Midnight Arcade')).toBeTruthy());
+    expect(document.body.textContent).not.toContain('Scan failed');
+    expect(scanFailedChip()).toBeUndefined();
+  });
 });

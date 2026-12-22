@@ -216,7 +216,8 @@ function primeOneModelWithALinkedVae() {
       settings: { isLinkedComponent: true, componentType: 'VAE' },
     },
   ]);
-  // getVaeFiles' own read.
+  // getVaeFiles' own reads: the linked version is publicly listable, then its file.
+  mockDbRead.$queryRaw.mockResolvedValue([{ id: VAE_VERSION_ID }]);
   mockDbRead.modelFile.findMany.mockResolvedValue([vaeFileRow()]);
 
   mockGetFilesForModelVersionCache.mockResolvedValue({

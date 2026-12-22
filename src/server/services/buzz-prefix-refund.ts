@@ -1,4 +1,9 @@
-import type { BuzzReadOptions, BuzzWriteOptions } from '@civitai/buzz';
+import {
+  isConflictWithRefundOnLedger as isConflictOnLedger,
+  refundTransactionOnce as refundTransactionOnceWith,
+  type BuzzReadOptions,
+  type BuzzWriteOptions,
+} from '@civitai/buzz';
 import type { RefundMultiAccountTransactionInput } from '~/server/schema/buzz.schema';
 import {
   getMultiAccountTransactionsByPrefix,
@@ -52,46 +57,34 @@ export async function refundAllLegsByPrefix(
 export type PrefixRefundOptions = { refund?: BuzzWriteOptions; read?: BuzzReadOptions };
 
 /**
- * Refunds one transaction, treating "already refunded" as done. Buzz may answer a repeat refund 200
- * or 409, and the client's own retry after a lost response gets the same 409. A 409 counts as done
- * only when `refund-<transactionId>` is on the ledger, so any other conflict still throws.
- *
- * `created` says whether THIS call made the refund. A 409 with the refund on the ledger is `false`.
- * Because a repeat can also answer 200, a caller that must not count someone else's refund passes
- * `readLedgerFirst`: the ledger is read before the call, and a refund already there is returned as
- * `created: false` without calling Buzz.
+ * Refunds one transaction, treating "already refunded" as done: `refundTransactionOnce` in
+ * `@civitai/buzz`, on this app's Buzz client.
  */
-export async function refundTransactionOnce(
+export const refundTransactionOnce = (
   transactionId: string,
   description?: string,
   details?: MixedObject,
   opts?: { readLedgerFirst?: boolean }
-): Promise<{ transactionId: string; created: boolean }> {
-  if (
-    opts?.readLedgerFirst &&
-    (await getTransactionByExternalId(refundExternalTransactionId(transactionId)))
-  )
-    return { transactionId, created: false };
-  try {
-    const result = await refundTransaction(transactionId, description, details);
-    return { ...result, created: true };
-  } catch (error) {
-    if (!(await isConflictWithRefundOnLedger(error, transactionId))) throw error;
-    return { transactionId, created: false };
-  }
-}
+) =>
+  refundTransactionOnceWith(
+    {
+      refund: (id, desc, d) => refundTransaction(id, desc, d),
+      readByExternalId: (externalId) => getTransactionByExternalId(externalId),
+    },
+    transactionId,
+    description,
+    details,
+    opts
+  );
 
-async function isConflictWithRefundOnLedger(
+const isConflictWithRefundOnLedger = (
   error: unknown,
   transactionId: string,
   read?: BuzzReadOptions
-) {
-  if (getBuzzApiStatus(error) !== 409) return false;
-  const refundId = refundExternalTransactionId(transactionId);
-  return !!(await (read
-    ? getTransactionByExternalId(refundId, read)
-    : getTransactionByExternalId(refundId)));
-}
+) =>
+  isConflictOnLedger(error, transactionId, (externalId) =>
+    read ? getTransactionByExternalId(externalId, read) : getTransactionByExternalId(externalId)
+  );
 
 type PrefixLeg = Awaited<ReturnType<typeof getMultiAccountTransactionsByPrefix>>[number];
 

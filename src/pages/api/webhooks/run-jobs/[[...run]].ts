@@ -20,6 +20,7 @@ import { auditRemixSourcesJob } from '~/server/jobs/audit-remix-sources';
 import { blurbFanoutJob } from '~/server/jobs/blurb-fanout';
 import { botAccountDetection } from '~/server/jobs/bot-account-detection';
 import { linkedAccountReview } from '~/server/jobs/linked-account-review';
+import { crucibleAbuseCheckJob } from '~/server/jobs/crucible-abuse-check';
 import { relabelBuildBatchJob } from '~/server/jobs/relabel-build-batch';
 import { caseTickJob } from '~/server/jobs/case-tick';
 import { v3LabHashPurgeJob } from '~/server/jobs/v3-lab-hash-purge';
@@ -83,6 +84,7 @@ import { countReviewImages } from '~/server/jobs/count-review-images';
 import { creatorProgramJobs } from '~/server/jobs/creators-program-jobs';
 import { challengeActivationJob } from '~/server/jobs/challenge-activation';
 import { challengeAutoQueueJob } from '~/server/jobs/challenge-auto-queue';
+import { dailyChallengeCoverJob } from '~/server/jobs/daily-challenge-cover';
 import { challengeCompletionJob } from '~/server/jobs/challenge-completion';
 import { challengeHealthCheckJob } from '~/server/jobs/challenge-health-check';
 import { revokeUserTokensJob } from '~/server/jobs/revoke-user-tokens';
@@ -122,6 +124,7 @@ import {
   eventTurfReconcile,
 } from '~/server/jobs/event-engine-work';
 import { treeFarmBoardsJob } from '~/server/jobs/tree-farm-boards';
+import { treeFarmPostEventJob } from '~/server/jobs/tree-farm-post-event';
 import { handleAuctions } from '~/server/jobs/handle-auctions';
 // import { refreshImageGenerationCoverage } from '~/server/jobs/refresh-image-generation-coverage';
 import { cdnAccessReconcile, cdnAccessSync } from '~/server/jobs/cdn-access-sync';
@@ -314,6 +317,7 @@ export const jobs: Job[] = [
   eventRosterReconcile,
   eventTurfReconcile,
   treeFarmBoardsJob,
+  treeFarmPostEventJob,
   ...csamJobs,
   buildPersonalDataExportsJob,
   resourceGenerationAvailability,
@@ -362,6 +366,7 @@ export const jobs: Job[] = [
   confirmMutes,
   botAccountDetection,
   linkedAccountReview,
+  crucibleAbuseCheckJob,
   relabelBuildBatchJob,
   caseTickJob,
   v3LabHashPurgeJob,
@@ -399,6 +404,7 @@ export const jobs: Job[] = [
   challengeActivationJob,
   challengeCompletionJob,
   challengeAutoQueueJob,
+  dailyChallengeCoverJob,
   challengeHealthCheckJob,
   revokeUserTokensJob,
   contestCollectionYoutubeUpload,

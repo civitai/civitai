@@ -20,6 +20,7 @@ import {
   SignalMessages,
 } from '~/server/common/enums';
 import { getBlocklistData, stripBenignPhrases } from '~/server/services/blocklist.service';
+import type { SongRateOptions } from '~/server/services/audio-scan/song-rating';
 import { rateSong, songOfCover } from '~/server/services/audio-scan/song-rating';
 import {
   auditPostImageMeta,
@@ -68,7 +69,10 @@ import {
 import type { RedisKeyTemplateSys } from '~/server/redis/client';
 import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
 import { queueScanSampleForKnights } from '~/server/services/knights/sources';
-import { classifyImageScanFailure } from '~/server/services/image-scan-failure';
+import {
+  classifyImageScanFailure,
+  ImageScanFailureClass,
+} from '~/server/services/image-scan-failure';
 import type { MediaMetadata } from '~/server/schema/media.schema';
 import {
   refreshProfilePicturesForImages,
@@ -89,6 +93,8 @@ import {
   ingestionAfterScanErrorSql,
   keepPermanentScanFailureSql,
   ingestionAfterVerdictSql,
+  RESCAN_OF_SCANNED_KEY,
+  RESTORED_SCAN_DROPPED_KEYS,
   scanKeepsRowSql,
   ingestionKeptAfterVerdict,
   reviewKeyAfterSql,
@@ -288,16 +294,22 @@ export function extractFailedSteps(steps: unknown[]): string[] {
 }
 
 /**
- * Flip an image to `Error` (a NotFound, Blocked or held Rescan row keeps its state, see
- * `ingestionAfterScanErrorSql`), increment its scan `retryCount`, and stamp a small
- * `scanJobs.error = { status, failureType, failedSteps, reason, failureClass, at }`
- * so a plain Postgres query can tell WHY a scan errored (and which step) without an
- * orchestrator lookup — and so the `ingest-images` cron can pick a retry ceiling
- * from `failureClass`. retryCount ALWAYS increments: it's the absolute attempt
- * count the per-class ceilings are applied against. Returns the new retryCount, mediaType,
- * userId, failureClass, and the stored ingestion and blockedFor, which the owner signal
- * reports; all but failureClass are `null` when no row matched (e.g. the image was deleted
- * between scan request and callback).
+ * Flip an image to `Error`, or keep the state `ingestionAfterScanErrorSql` keeps (a NotFound,
+ * Blocked or held Rescan row; a rescan of a Scanned row still retrying, or put back to Scanned
+ * once it fails for good). Increment its scan `retryCount`, and stamp a small `scanJobs.error =
+ * { status, failureType, failedSteps, reason, failureClass, at }` so a plain Postgres query can
+ * tell WHY a scan errored (and which step) without an orchestrator lookup — and so the
+ * `ingest-images` cron can pick a retry ceiling from `failureClass`. retryCount increments on
+ * every recorded failure: it's the absolute attempt count the per-class ceilings are applied
+ * against. Returns the new retryCount, mediaType, userId, failureClass, and the stored ingestion
+ * and blockedFor, which the owner signal reports; all but failureClass are `null` when no row
+ * matched (e.g. the image was deleted between scan request and callback) or the failure was
+ * `ignored`.
+ *
+ * A failure from a workflow other than the one stored on the row changes nothing and returns
+ * `ignored`: it comes from an earlier send of the same image, whose successor is still running or
+ * already decided. `recordsAnyWorkflow` failures are recorded regardless: a result we failed to
+ * store may hold a block.
  */
 export async function markImageScanError({
   workflowId,
@@ -318,6 +330,7 @@ export async function markImageScanError({
   /** Orchestrator middleware locus, if known. Not exposed on the v2 job event today. */
   middleware?: string | null;
 }): Promise<{
+  ignored: boolean;
   retryCount: number | null;
   mediaType: string | null;
   userId: number | null;
@@ -326,6 +339,9 @@ export async function markImageScanError({
   failureClass: string;
 }> {
   const failureClass = classifyImageScanFailure({ reason, failureType, middleware, failedSteps });
+  const ingestionAfter = ingestionAfterScanErrorSql({
+    permanent: failureClass === ImageScanFailureClass.Permanent,
+  });
   // undefined keys are dropped by JSON.stringify, so an absent middleware
   // simply doesn't appear in the stored blob.
   const errorJson = JSON.stringify({
@@ -350,8 +366,8 @@ export async function markImageScanError({
   >`
     UPDATE "Image"
     SET
-      "ingestion" = ${ingestionAfterScanErrorSql()},
-      "scanJobs" = jsonb_set(
+      "ingestion" = ${ingestionAfter},
+      "scanJobs" = (jsonb_set(
         jsonb_set(
           jsonb_set(
             COALESCE("scanJobs", '{}'),
@@ -363,11 +379,51 @@ export async function markImageScanError({
         ),
         '{error}',
         ${errorJson}::jsonb
-      ) || ${keepPermanentScanFailureSql()}
+      ) || ${keepPermanentScanFailureSql()}) - 'rescanSent'
+        -- A rescan still retrying keeps its mark.
+        - CASE WHEN ${ingestionAfter} = 'Rescan'::"ImageIngestionStatus" THEN ARRAY[]::text[]
+          WHEN ${ingestionAfter} = 'Scanned'::"ImageIngestionStatus"
+            THEN ${RESTORED_SCAN_DROPPED_KEYS}::text[]
+          ELSE ARRAY[${RESCAN_OF_SCANNED_KEY}::text] END
     WHERE id = ${imageId}
+      AND (${recordsAnyWorkflow({ failureType, reason })}::boolean
+        OR "scanJobs"->>'workflowId' IS NULL
+        OR "scanJobs"->>'workflowId' = ${workflowId})
+      -- Scanned with no workflow: never scanned, or a failed rescan put back. No scan of it is
+      -- running, so a failure is a late one from an earlier send and must not demote it.
+      AND NOT ("ingestion" = 'Scanned'::"ImageIngestionStatus" AND "scanJobs"->>'workflowId' IS NULL)
     RETURNING ("scanJobs"->>'retryCount')::int as "retryCount", type as "mediaType",
       "userId", "ingestion", "blockedFor"
   `;
+  if (!rows?.length) {
+    const [exists] =
+      (await dbWrite.$queryRaw<{ id: number }[]>`SELECT id FROM "Image" WHERE id = ${imageId}`) ??
+      [];
+    if (exists) {
+      logToAxiom(
+        {
+          name: 'image-scan-result',
+          type: 'info',
+          message: 'failure from a workflow that is not the current one',
+          ignoredCallback: true,
+          imageId,
+          workflowId,
+          failureType,
+          failureClass,
+        },
+        'webhooks'
+      );
+      return {
+        ignored: true,
+        retryCount: null,
+        mediaType: null,
+        userId: null,
+        ingestion: null,
+        blockedFor: null,
+        failureClass,
+      };
+    }
+  }
   await queueCdnAccessSyncWhen(
     imageId,
     Prisma.sql`"ingestion" = ${
@@ -375,7 +431,14 @@ export async function markImageScanError({
     }::"ImageIngestionStatus" AND ${scanKeepsRowSql('Image')}`,
     'scan-error-cdn-sync'
   );
+  // A failed rescan put the row back to Scanned: the index may have dropped it while it waited.
+  if (rows[0]?.ingestion === ImageIngestionStatus.Scanned)
+    await queueImageSearchIndexUpdate({
+      ids: [imageId],
+      action: SearchIndexUpdateQueueAction.Update,
+    });
   return {
+    ignored: false,
     retryCount: rows[0]?.retryCount ?? null,
     mediaType: rows[0]?.mediaType ?? null,
     userId: rows[0]?.userId ?? null,
@@ -383,6 +446,21 @@ export async function markImageScanError({
     blockedFor: rows[0]?.blockedFor ?? null,
     failureClass,
   };
+}
+
+/**
+ * A failure that is recorded whichever workflow sent it: a result we failed to store, which may
+ * hold a block. Not a video that returned no frames, which holds no rating.
+ */
+function recordsAnyWorkflow({
+  failureType,
+  reason,
+}: {
+  failureType: string;
+  reason?: string | null;
+}) {
+  if (failureType === 'processing-failed') return true;
+  return failureType === 'unusable-result' && !reason?.startsWith('Unscannable video');
 }
 
 // Image loading
@@ -595,7 +673,7 @@ export const reviewKeyAfterSkipSql = (
  * Queues a CDN access sync for the image when `condition` holds on its row. A failure is logged and
  * never thrown: the caller's write has landed, and a retried callback would count twice.
  */
-async function queueCdnAccessSyncWhen(imageId: number, condition: Prisma.Sql, name: string) {
+export async function queueCdnAccessSyncWhen(imageId: number, condition: Prisma.Sql, name: string) {
   await dbWrite.$queryRaw`
     SELECT queue_cdn_access_sync(id, 'Image', NULL)::text AS queued
     FROM "Image" WHERE id = ${imageId} AND ${condition}
@@ -768,7 +846,7 @@ export async function resolveScanOutcome({
         "pHash" = COALESCE(${pHash ?? null}, "pHash"),
         "scanJobs" = jsonb_set(COALESCE("scanJobs", '{}'), '{workflowId}', ${JSON.stringify(
           workflowId
-        )}::jsonb)${axesTerm}
+        )}::jsonb) - 'rescanSent' - ${RESCAN_OF_SCANNED_KEY}::text${axesTerm}
       WHERE id = ${image.id}
     `,
       axesSet,
@@ -971,7 +1049,7 @@ export async function resolveScanOutcome({
       "metadata" = ${withoutGraceMarkersSql(metadataSet)},
       "scanJobs" = jsonb_set(COALESCE("scanJobs", '{}'), '{workflowId}', ${JSON.stringify(
         workflowId
-      )}::jsonb)${axesTerm}
+      )}::jsonb) - 'rescanSent' - ${RESCAN_OF_SCANNED_KEY}::text${axesTerm}
     WHERE id = ${image.id}${blocking ? Prisma.empty : Prisma.sql` AND NOT ${graceBlockedSql}`}${
         lifting
           ? Prisma.sql` AND NOT ${blockKeptByBanSql(
@@ -1593,24 +1671,28 @@ const SONG_RATING_LOG: ScanLog = { name: 'song-rating', source: 'image-scan-pipe
  * Re-rates a decided song after one of its inputs changed (its cover, a lyrics verdict), with the
  * effects a scan verdict's level has.
  */
-export async function rerateSong(songId: number) {
-  await rateSong(songId, async (nsfwLevel) => {
-    const image = await loadImageForScan(songId);
-    const outcome: ScanOutcome = {
-      ingestion: ImageIngestionStatus.Scanned,
-      nsfwLevel,
-      blockedFor: null,
-      reviewKey: image.needsReview,
-    };
-    await sendIngestionSignal({
-      imageId: songId,
-      userId: image.userId,
-      ingestion: outcome.ingestion,
-      nsfwLevel,
-      log: SONG_RATING_LOG,
-    });
-    await applyIngestionSideEffects({ image, outcome });
-  });
+export async function rerateSong(songId: number, options?: SongRateOptions) {
+  await rateSong(
+    songId,
+    async (nsfwLevel) => {
+      const image = await loadImageForScan(songId);
+      const outcome: ScanOutcome = {
+        ingestion: ImageIngestionStatus.Scanned,
+        nsfwLevel,
+        blockedFor: null,
+        reviewKey: image.needsReview,
+      };
+      await sendIngestionSignal({
+        imageId: songId,
+        userId: image.userId,
+        ingestion: outcome.ingestion,
+        nsfwLevel,
+        log: SONG_RATING_LOG,
+      });
+      await applyIngestionSideEffects({ image, outcome });
+    },
+    options
+  );
 }
 
 /** Never throws: the cover's own verdict has landed. */

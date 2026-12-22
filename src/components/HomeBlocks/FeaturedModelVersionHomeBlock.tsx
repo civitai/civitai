@@ -12,7 +12,6 @@ import {
 } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
 import { IconArrowRight, IconCategory, IconInfoCircle } from '@tabler/icons-react';
-import { useMemo } from 'react';
 import { ModelCard } from '~/components/Cards/ModelCard';
 import { isHomeBlockPriorityItem } from '~/components/HomeBlocks/homeBlockPriority';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
@@ -32,7 +31,7 @@ import { ReactionSettingsProvider } from '~/components/Reaction/ReactionSettings
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
-import { shuffle } from '~/utils/array-helpers';
+import { useHomeBlockShuffle } from '~/components/HomeBlocks/homeBlockShuffle';
 import { trpc } from '~/utils/trpc';
 import classes from '~/components/HomeBlocks/HomeBlock.module.scss';
 import clsx from 'clsx';
@@ -55,6 +54,8 @@ export const FeaturedModelVersionHomeBlock = ({ ...props }: Props) => {
 
 const ROWS = 2;
 
+const NO_MODELS: never[] = [];
+
 const FeaturedModelVersionHomeBlockContent = ({
   homeBlockId,
   metadata,
@@ -71,10 +72,7 @@ const FeaturedModelVersionHomeBlockContent = ({
 
   const { featuredModels } = homeBlock ?? {};
 
-  const shuffled = useMemo(() => {
-    if (!featuredModels) return [];
-    return shuffle([...featuredModels]);
-  }, [featuredModels]);
+  const shuffled = useHomeBlockShuffle(featuredModels ?? NO_MODELS, dedupeOrder(blockIndex));
 
   const { loadingPreferences, items: filtered } = useApplyHiddenPreferences({
     type: `models`,

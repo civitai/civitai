@@ -8,12 +8,14 @@ import { FeedSongPlayButton, SongListProviders } from '~/components/Music/FeedSo
 import { SongCard } from '~/components/Music/SongCard';
 import { useSongList } from '~/components/Music/useSongList';
 import { useMasonryContext } from '~/components/MasonryColumns/MasonryProvider';
+import { ShelfRow } from '~/components/Model/Landing/LandingShelf';
 import { songCardHeightForWidth, UNTITLED_SONG } from '~/components/Music/song-card.constants';
-import { songTextBright } from '~/components/Music/song-styles';
+import { songBylineFit, songTextBright } from '~/components/Music/song-styles';
 import { SongCardArt } from '~/components/Cards/SongCardArt';
 import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { ImageSort } from '~/server/common/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
@@ -90,20 +92,31 @@ export function RecentlyPlayedSection() {
   const [ids, setIds] = useState(live);
   if (!ids.length && live.length) setIds(live);
   const { songs } = useSongsInOrder({ ids, max: ids.length, enabled: !!features.music });
-  // The feed's column width, so the row lines up with the columns below it.
-  const { columnWidth } = useMasonryContext();
   if (!songs.length) return null;
   return (
     <SongSection title="Recently played" songs={songs}>
       {/* Pencil `sOs9H` */}
-      <div className="-mx-1 flex gap-4 overflow-x-auto px-1 pb-1">
+      <SongCardRow songs={songs} />
+    </SongSection>
+  );
+}
+
+/**
+ * Song cards in one scrolling row, as a /models shelf, each as wide as a feed column so it lines up
+ * with the feed.
+ */
+function SongCardRow({ songs, className }: { songs: ImagesInfiniteModel[]; className?: string }) {
+  const { columnWidth } = useMasonryContext();
+  return (
+    <div className={className}>
+      <ShelfRow>
         {songs.map((song) => (
-          <div key={song.id} className="shrink-0" style={{ width: columnWidth }}>
+          <div key={song.id} className="shrink-0" style={{ width: columnWidth }} role="listitem">
             <SongCard data={song} height={songCardHeightForWidth(columnWidth)} />
           </div>
         ))}
-      </div>
-    </SongSection>
+      </ShelfRow>
+    </div>
   );
 }
 
@@ -118,33 +131,29 @@ const RISING_DESKTOP_COLUMNS: Record<number, string> = {
   5: '440fr 210fr 150fr 210fr 270fr',
   6: '440fr 210fr 150fr 210fr 270fr',
 };
+/**
+ * The desktop row height for `small` small tiles: the design's 210px, and past the design width
+ * half the large column less a gap, so the large tile stays square and a wide screen scales the
+ * mosaic up instead of stretching each cover across a 210px-tall row.
+ */
+export function risingDesktopRow(small: number): string {
+  const fractions = RISING_DESKTOP_COLUMNS[small].split(' ').map((column) => parseFloat(column));
+  if (fractions.length < 2) return '210px';
+  const share = fractions[0] / fractions.reduce((sum, fraction) => sum + fraction, 0);
+  const gaps = (fractions.length - 1) * 20;
+  return `max(210px, calc((100cqw - ${gaps}px) * ${share / 2} - 10px))`;
+}
 // By small-tile count, the wide (two-column) small tiles at desktop width.
 const RISING_DESKTOP_WIDE: Record<number, number[]> = { 3: [2], 5: [0, 3, 4], 6: [0, 4] };
-// Pencil `P5rvz` (390): the large tile, two square small tiles and a wide one under them.
-const RISING_PHONE_TILES = 4;
-
-/**
- * Each tile's grid placement (phone, then `md:`) for `count` songs, filling every cell. Phone: four
- * square columns, the large tile on two of them; past the fourth, tiles show from `md` only.
- */
+/** Each tile's grid placement for `count` songs, filling every cell. */
 export function risingTilePlacement(count: number): string[] {
   const small = count - 1;
-  const phoneSmall = Math.min(small, RISING_PHONE_TILES - 1);
   return Array.from({ length: count }, (_, index) => {
-    if (index === 0)
-      return small === 0
-        ? 'row-span-2 w-[calc(50cqw-4px)] md:w-[440px]'
-        : 'col-span-2 row-span-2 md:col-span-1';
+    if (index === 0) return small === 0 ? 'row-span-2 w-[440px]' : 'row-span-2';
     const i = index - 1;
-    const desktopWide = RISING_DESKTOP_WIDE[small]?.includes(i) ?? false;
-    // One small tile takes the right half; two stack as wide tiles; three put the wide one last.
-    const phoneWide = phoneSmall < 3 || i === 2;
     return clsx(
-      i >= phoneSmall && 'max-md:hidden',
       small === 1 && 'row-span-2',
-      phoneWide && 'col-span-2',
-      desktopWide && 'md:col-span-2',
-      phoneWide && !desktopWide && 'md:col-span-1'
+      RISING_DESKTOP_WIDE[small]?.includes(i) && 'col-span-2'
     );
   });
 }
@@ -162,14 +171,21 @@ export function RisingSection() {
   const lone = songs.length === 1;
   return (
     <SongSection title="Rising this week" songs={songs}>
-      {/* The phone rows are as tall as a column is wide (`cqw` reads this wrapper's width). */}
-      <div className="[container-type:inline-size]">
+      {/* A phone has no room for a mosaic that names its songs: it scrolls their cards instead. */}
+      <SongCardRow songs={songs} className="md:hidden" />
+      {/* `cqw` in the row height reads this wrapper's width. */}
+      <div className="[container-type:inline-size] max-md:hidden">
         <div
           className={clsx(
-            'grid auto-rows-[calc(25cqw-6px)] gap-2 md:grid-rows-[210px_210px] md:gap-5 md:[grid-template-columns:var(--rising-columns)]',
-            lone ? 'w-fit grid-cols-1' : 'grid-cols-4'
+            'grid gap-5 [grid-template-columns:var(--rising-columns)] [grid-template-rows:repeat(2,var(--rising-row))]',
+            lone && 'w-fit'
           )}
-          style={{ '--rising-columns': RISING_DESKTOP_COLUMNS[songs.length - 1] } as CSSProperties}
+          style={
+            {
+              '--rising-columns': RISING_DESKTOP_COLUMNS[songs.length - 1],
+              '--rising-row': risingDesktopRow(songs.length - 1),
+            } as CSSProperties
+          }
         >
           {songs.map((song, index) => (
             <RisingTile
@@ -200,12 +216,13 @@ function RisingTile({
   return (
     <div
       className={clsx(
-        'group relative min-w-0 overflow-hidden rounded-[14px] md:rounded-2xl',
-        large && 'md:rounded-[20px]',
+        'group relative min-w-0 overflow-hidden',
+        large ? 'rounded-[20px]' : 'rounded-2xl',
         className
       )}
     >
       <RoutedDialogLink
+        underline="never"
         name="imageDetail"
         state={{ imageId: song.id }}
         className="absolute inset-0"
@@ -223,54 +240,52 @@ function RisingTile({
       <div
         className={clsx(
           'pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-b from-transparent to-black/75',
-          large ? 'h-1/2' : 'h-[46%]'
+          large ? 'h-1/2' : 'h-3/4'
         )}
       />
+      {/* The play button over the title, as on a Song Card's cover. */}
       <div
         className={clsx(
-          'pointer-events-none absolute flex min-w-0 flex-col',
-          // Pencil `P5rvz`: small phone tiles are cover only.
-          !large && 'max-md:hidden',
-          large
-            ? 'inset-x-2.5 bottom-2.5 md:inset-x-6 md:bottom-7 md:gap-2'
-            : 'inset-x-2.5 bottom-2.5 gap-0.5 md:inset-x-3.5 md:bottom-[21px]'
+          'pointer-events-none absolute inset-x-2 bottom-2 flex min-w-0 flex-col items-start',
+          large ? 'bottom-4 gap-3' : 'gap-2'
         )}
       >
-        <span
+        <FeedSongPlayButton
+          song={song}
+          title={title}
+          size={large ? 56 : 40}
+          iconSize={large ? 22 : 18}
+          variant="disc"
           className={clsx(
-            'truncate font-bold text-white',
-            large
-              ? 'text-[15px] leading-[18px] md:text-4xl md:leading-[43px]'
-              : 'text-[17px] leading-5'
+            'pointer-events-auto focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100',
+            playing ? 'opacity-100' : 'opacity-0'
           )}
-        >
-          {title}
-        </span>
-        {song.user.username && (
-          <NextLink
-            href={songCreatorHref(song.user.username)}
+        />
+        <div className={clsx('flex w-full min-w-0 flex-col', large ? 'gap-2' : 'gap-1')}>
+          <span
             className={clsx(
-              'pointer-events-auto truncate text-white/85 hover:underline',
-              large ? 'text-xs md:text-sm' : 'text-xs'
+              'truncate font-bold text-white',
+              large ? 'text-4xl leading-[43px]' : 'text-[17px] leading-5'
             )}
           >
-            {song.user.username}
-          </NextLink>
-        )}
+            {title}
+          </span>
+          {song.user.username && (
+            <NextLink
+              href={songCreatorHref(song.user.username)}
+              className={clsx(songBylineFit, 'pointer-events-auto w-fit text-white')}
+            >
+              <UserAvatar
+                user={song.user}
+                size={large ? 'sm' : 'xs'}
+                avatarSize={large ? 28 : 20}
+                withUsername
+                badgeSize={large ? 18 : 14}
+              />
+            </NextLink>
+          )}
+        </div>
       </div>
-      <FeedSongPlayButton
-        song={song}
-        title={title}
-        size={56}
-        iconSize={22}
-        variant="disc"
-        className={clsx(
-          'absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 hover:scale-105 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100',
-          // Always shown on touch, so smaller on a phone's small tiles (inline size: `!`).
-          !large && 'max-md:!size-10 max-md:[&_svg]:size-4',
-          playing ? 'opacity-100' : 'opacity-0'
-        )}
-      />
     </div>
   );
 }

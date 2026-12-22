@@ -1,11 +1,14 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as PromClient from '~/server/prom/client';
 
 // Which image reads the shared query cache keeps, and that a signed-in collection read is keyed per
 // viewer. Mock recipe follows collection-review-image-read.test.ts.
 
-const { cached } = vi.hoisted(() => ({
+const { cached, permissions, rows } = vi.hoisted(() => ({
   cached: [] as { ttl: number; query: { text: string; values: unknown[] } }[],
+  permissions: { current: { read: true } as Record<string, boolean> },
+  // Set: the cache answers these raw rows instead of stopping the read.
+  rows: { current: null as Record<string, unknown>[] | null },
 }));
 
 vi.mock('~/server/prom/client', async (importOriginal) => {
@@ -26,7 +29,7 @@ vi.mock('~/server/services/blocked-browsing-tags.service', () => ({
 
 vi.mock('~/server/services/collection.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  getUserCollectionPermissionsById: vi.fn().mockResolvedValue({ read: true }),
+  getUserCollectionPermissionsById: vi.fn(async () => permissions.current),
 }));
 
 vi.mock('~/server/utils/cache-helpers', async (importOriginal) => ({
@@ -34,6 +37,7 @@ vi.mock('~/server/utils/cache-helpers', async (importOriginal) => ({
   queryCacheRaw:
     () =>
     async (query: { text: string; values: unknown[] }, { ttl }: { ttl: number }) => {
+      if (rows.current) return rows.current.map((r) => ({ ...r }));
       cached.push({ ttl, query });
       throw new Error('stop here');
     },
@@ -41,7 +45,7 @@ vi.mock('~/server/utils/cache-helpers', async (importOriginal) => ({
 
 import { env } from '~/env/server';
 import { getAllImages } from '../image.service';
-import { imageHasMetaSql, ownerTabImageSql } from '~/server/common/image-visibility';
+import { ownerTabImageSql } from '~/server/common/image-visibility';
 
 const VIEWER = { id: 10, isModerator: false };
 const OTHER_VIEWER = { id: 11, isModerator: false };
@@ -168,17 +172,95 @@ describe("the owner's own media tab and the query cache", () => {
   });
 });
 
-describe('the metadata filter on a creator-scoped read', () => {
-  const filters = { ...profile, withMeta: true };
-  const hasMeta = (query: { text: string }) =>
-    squash(query.text).includes(squash(imageHasMetaSql().text));
+// Who added a collection item is answered per viewer, after the shared raw-row cache: the owner and
+// managers see every adder, anyone else only their own.
+const ADDER_VIEWER = { id: 3, isModerator: false };
+const ANYONE = { id: 2, isModerator: false };
+const OTHER_ADDER = 4;
 
-  it("applies on the owner's own media tab", async () => {
-    expect(hasMeta((await readTab({ ...filters, ownerSeesHeld: true }, OWNER)).query)).toBe(true);
+const raw = (id: number, addedById: number) => ({
+  id,
+  name: null,
+  url: `00000000-0000-4000-8000-00000000000${id}`,
+  nsfwLevel: 1,
+  width: 1,
+  height: 1,
+  hash: null,
+  hasMeta: false,
+  hasPositivePrompt: false,
+  onSite: false,
+  remixOfId: null,
+  createdAt: new Date('2026-01-01'),
+  sortAt: new Date('2026-01-01'),
+  mimeType: 'image/png',
+  type: 'image',
+  metadata: null,
+  ingestion: 'Scanned',
+  blockedFor: null,
+  scannedAt: new Date('2026-01-01'),
+  needsReview: null,
+  userId: 99,
+  postId: 50,
+  postTitle: null,
+  index: 0,
+  publishedAt: new Date('2026-01-01'),
+  unpublishedAt: null,
+  modelVersionId: null,
+  model3dId: null,
+  availability: 'Public',
+  minor: false,
+  poi: false,
+  acceptableMinor: false,
+  restricted: false,
+  cursorId: id,
+  collectionItemNote: null,
+  collectionItemStatus: 'ACCEPTED',
+  collectionItemAddedById: addedById,
+});
+
+async function adders(user: object, perms: Record<string, boolean>) {
+  permissions.current = { read: true, ...perms };
+  rows.current = [raw(1, ADDER_VIEWER.id), raw(2, OTHER_ADDER)];
+  const { items } = await getAllImages({
+    collectionId: 7,
+    limit: 20,
+    period: 'AllTime',
+    periodMode: 'stats',
+    sort: 'Newest',
+    browsingLevel: 31,
+    include: [],
+    user,
+  } as unknown as Parameters<typeof getAllImages>[0]);
+  return Object.fromEntries(
+    items.map((i) => [
+      i.id,
+      (i as { collectionItemAddedById?: number | null }).collectionItemAddedById,
+    ])
+  );
+}
+
+afterEach(() => {
+  rows.current = null;
+  permissions.current = { read: true };
+});
+
+describe('a collection image feed answers who added each item', () => {
+  it('to the owner, for every item', async () => {
+    expect(await adders({ id: 1, isModerator: false }, { isOwner: true, manage: true })).toEqual({
+      1: ADDER_VIEWER.id,
+      2: OTHER_ADDER,
+    });
   });
 
-  it('never appears off the owner read: every other caller is unchanged', async () => {
-    for (const viewer of [OWNER, STRANGER, MODERATOR, undefined])
-      expect(hasMeta((await readTab(filters, viewer)).query)).toBe(false);
+  it('to a manager, for every item', async () => {
+    expect(await adders(ANYONE, { manage: true })).toEqual({ 1: ADDER_VIEWER.id, 2: OTHER_ADDER });
+  });
+
+  it('to a contributor, only for their own item', async () => {
+    expect(await adders(ADDER_VIEWER, {})).toEqual({ 1: ADDER_VIEWER.id, 2: null });
+  });
+
+  it('to anyone else, for no item', async () => {
+    expect(await adders(ANYONE, {})).toEqual({ 1: null, 2: null });
   });
 });

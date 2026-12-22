@@ -1,5 +1,5 @@
 import type { FileRejection } from '@mantine/dropzone';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { showErrorNotification } from '~/utils/notifications';
 
 /**
@@ -20,7 +20,9 @@ export function notifyUploadRejection(rejections: FileRejection[], maxSize: numb
   const wrongType = rejection.errors.some((error) => error.code === 'file-invalid-type');
 
   const reason = tooBig
-    ? `That file is ${formatBytes(rejection.file.size)}. The limit is ${formatBytes(maxSize)}.`
+    ? `That file is ${formatByteLimit(rejection.file.size)}. The limit is ${formatByteLimit(
+        maxSize
+      )}.`
     : wrongType
     ? 'That file type is not accepted here.'
     : rejection.errors.map((error) => error.message).join('\n');

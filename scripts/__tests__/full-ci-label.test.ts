@@ -282,6 +282,7 @@ describe('the full-ci label', () => {
         'related-ledger',
         'related-tests',
         'typecheck',
+        'typecheck-release-compiler',
         'typecheck-tests',
         'unit',
         'unit-verify',

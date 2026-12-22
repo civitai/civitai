@@ -46,6 +46,7 @@ export const routes: ApiRoutes = {
   'cosmetic/holdings-removed': () => import('~/server/api-routes/mod/cosmetic/holdings-removed'),
   'cosmetic/refund-box-purchase': () =>
     import('~/server/api-routes/mod/cosmetic/refund-box-purchase'),
+  'cosmetic/refund-purchase': () => import('~/server/api-routes/mod/cosmetic/refund-purchase'),
   'cosmetic/unassign': () => import('~/server/api-routes/mod/cosmetic/unassign'),
   'cosmetic/update': () => import('~/server/api-routes/mod/cosmetic/update'),
   'creator-services/deal-file-url': () =>
@@ -185,6 +186,8 @@ export const routes: ApiRoutes = {
   'text-scan/csam-hold/refer': () => import('~/server/api-routes/mod/text-scan/csam-hold/refer'),
   'text-scan/csam-hold/resolve': () =>
     import('~/server/api-routes/mod/text-scan/csam-hold/resolve'),
+  'text-scan/csam-hold/reverse': () =>
+    import('~/server/api-routes/mod/text-scan/csam-hold/reverse'),
   'text-scan/csam-hold/set-report-choice': () =>
     import('~/server/api-routes/mod/text-scan/csam-hold/set-report-choice'),
   'text-scan/model-rules-hold/resolve': () =>

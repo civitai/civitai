@@ -11,6 +11,7 @@ import { wasSignedOutSince } from '$lib/server/auth/device';
 import { sessions } from '$lib/server/auth/registry';
 import { canHoldSession } from '$lib/server/auth/session';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
+import { nullOrMismatch, SessionUserMismatchError } from '$lib/server/auth/session-user-check';
 import {
   consumeFollowTicket,
   followReturnUrl,
@@ -55,7 +56,8 @@ async function follow(event: RequestEvent, ticket: string | null): Promise<strin
   if (!bound) return 'not-bound';
   if (locals.user.id === record.userId && !viewingAs) return 'same-account';
 
-  const user = await getOrProduceSessionUser(record.userId).catch(() => null);
+  const user = await getOrProduceSessionUser(record.userId).catch(nullOrMismatch);
+  if (user instanceof SessionUserMismatchError) return 'lookup-failed';
   if (!canHoldSession(user)) return 'inactive';
   if (await wasSignedOutSince(record.userId, record.issuedAt)) return 'signed-out';
   const parent = {
@@ -72,7 +74,7 @@ async function follow(event: RequestEvent, ticket: string | null): Promise<strin
   }
 
   try {
-    const result = await completeSwitch(event, user, parent, deviceId);
+    const result = await completeSwitch(event, user, record.userId, parent, deviceId, true);
     return result.ok ? 'followed' : result.reason;
   } catch {
     return 'mint-refused';

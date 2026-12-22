@@ -2,6 +2,7 @@ import { error } from '@sveltejs/kit';
 import {
   createDeviceAccountClient,
   parseCookieHeader,
+  pickedCookie,
   readDeviceId,
   sessionCookieMode,
   spokeSessionCookies,
@@ -36,5 +37,7 @@ export const POST: RequestHandler = async ({ request, url, locals }) => {
   })) {
     headers.append('set-cookie', c);
   }
+  // A switch here is a pick for this app, so it doesn't follow the hub back.
+  headers.append('set-cookie', pickedCookie(userId));
   return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
 };

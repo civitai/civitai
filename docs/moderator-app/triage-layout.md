@@ -16,7 +16,9 @@ restrictions (`RestrictionTriage`), CSAM text holds, the Knights of New Order In
 (`TicketTriage`; `docs/features/moderator-tickets.md`). Still on the single-column `TriageDetailFrame`: site
 appeals. Scam restrictions is deliberately not a triage page: nearly every row is banned,
 so it is a bulk review — a reading column of each account's scanned text, all ticked, one submit that bans
-the ticked as spam and lifts the rest (`$lib/server/scam-review.ts`).
+the ticked as spam and lifts the rest (`$lib/server/scam-review.ts`). Generation disputes
+(`/generation/disputes`) uses the header, tabs, chips and pager but not the shell, columns or decision
+bar: a full-page list, each row opening its own detail route.
 
 Moving a page over: give its detail a `TriageColumns`, sort what it shows into `evidence` (what the
 moderator looks at to decide) and `info` (context about the case), pass its bar `compact`, and check it at

@@ -26,6 +26,7 @@ vi.mock('../image-moderation-effects', () => ({
   applyVisibilitySideEffects: vi.fn(async () => undefined),
   refundAppealFee: vi.fn(async () => undefined),
   notifyAppealResolved: vi.fn(async () => undefined),
+  notifyMinorReviewAnswered: vi.fn(async () => undefined),
   emailAppealResolution: vi.fn(async () => undefined),
   trackImageRestore: vi.fn(async () => undefined),
 }));
@@ -152,7 +153,7 @@ describe("a plain Accept on the owner's own minor flag", () => {
     expect(await imageOf(SELF_FLAGGED_R)).toEqual({ minor: true, needsReview: 'minor' });
   });
 
-  it('gives way to "Accept + clear minor", logged as the clear ruling', async () => {
+  it('gives way to "Accept, not a minor (clears flag)", logged as the clear ruling', async () => {
     await accept(SELF_FLAGGED_R, true);
     expect(await imageOf(SELF_FLAGGED_R)).toEqual({ minor: false, needsReview: null });
     const { rows } = await db.query<{ activity: string }>(

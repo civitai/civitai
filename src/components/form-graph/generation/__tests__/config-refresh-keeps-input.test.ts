@@ -20,8 +20,8 @@ const ctx = (gateRules: GateRuleView[]): GenerationCtx => ({
 });
 
 describe('generator config refresh', () => {
-  it('keeps the picked ecosystem and entered values as its gate comes and goes', () => {
-    const userInput = { ecosystem: 'SDXL', prompt: 'a red fox in the snow', quantity: 3 };
+  it('keeps the picked base model and entered values as its gate comes and goes', () => {
+    const userInput = { baseModel: 'SDXL 1.0', prompt: 'a red fox in the snow', quantity: 3 };
     const store = generationHub.createStore({ ext: ctx([]) });
     store.set(userInput);
     const state = () => store.getSnapshot().state as Record<string, unknown>;

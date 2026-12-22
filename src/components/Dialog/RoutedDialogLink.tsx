@@ -41,6 +41,7 @@ export function RoutedDialogLink<T extends DialogKey, TPassHref extends boolean 
   style,
   onClick,
   variant = 'text',
+  underline,
   rel,
   draggable,
   'aria-label': ariaLabel,
@@ -54,6 +55,7 @@ export function RoutedDialogLink<T extends DialogKey, TPassHref extends boolean 
   style?: React.CSSProperties;
   onClick?: (e: React.MouseEvent<HTMLAnchorElement, MouseEvent>) => void;
   variant?: AnchorProps['variant'];
+  underline?: AnchorProps['underline'];
   rel?: string;
   draggable?: boolean;
   'aria-label'?: string;
@@ -92,6 +94,7 @@ export function RoutedDialogLink<T extends DialogKey, TPassHref extends boolean 
       className={className}
       style={style}
       variant={variant}
+      underline={underline}
       rel={rel}
       draggable={draggable}
       aria-label={ariaLabel}

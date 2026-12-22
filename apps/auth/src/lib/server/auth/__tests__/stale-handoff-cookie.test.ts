@@ -42,6 +42,8 @@ vi.mock('../registry', () => ({
 }));
 vi.mock('../verifier', () => ({ verifier: { verifyToken: h.verifyToken } }));
 vi.mock('../device', () => ({
+  writeActivePointer: async () => undefined,
+  deleteActivePointer: async () => undefined,
   getOrCreateDeviceId: () => 'device-xyz',
   linkAccount: async () => undefined,
 }));
@@ -76,10 +78,10 @@ async function authorizingFor(cookies: Cookies, sessionUser: number) {
   const r = await resolveAuthorizingUser({
     cookies,
     redirectUri: RED_CALLBACK,
-    sessionUser,
-    resolveUser: async (id: number) => id,
+    sessionUser: { id: sessionUser },
+    resolveUser: async (id: number) => ({ id }),
   });
-  return r.status === 'user' ? r.user : r.status;
+  return r.status === 'user' ? r.user.id : r.status;
 }
 
 beforeEach(() => {

@@ -3932,11 +3932,22 @@ const rescanArticleImageWhere = (articleUserId: number): Prisma.ImageWhereInput 
   AND: [{ ingestion: { not: ImageIngestionStatus.Pending } }, noBlockMarkerWhere()],
 });
 
-/** Flips the images still eligible on the primary to Rescan; returns the ids it flipped. */
-async function markArticleImagesForRescan(imageIds: number[], articleUserId: number) {
+/**
+ * Flips the images still eligible on the primary (and still at `onlyIngestion`, when given) to
+ * Rescan; returns the ids it flipped.
+ */
+async function markArticleImagesForRescan(
+  imageIds: number[],
+  articleUserId: number,
+  onlyIngestion?: ImageIngestionStatus
+) {
   if (!imageIds.length) return new Set<number>();
   const flipped = await dbWrite.image.updateManyAndReturn({
-    where: { id: { in: imageIds }, ...rescanArticleImageWhere(articleUserId) },
+    where: {
+      id: { in: imageIds },
+      ...rescanArticleImageWhere(articleUserId),
+      ...(onlyIngestion && { ingestion: onlyIngestion }),
+    },
     data: { ingestion: ImageIngestionStatus.Rescan },
     select: { id: true },
   });
@@ -4219,6 +4230,95 @@ export async function rescanArticle({
 }
 
 /**
+ * A rescan of one image `ownerId` owns, by its owner (at most `RESCAN_LIMIT` a day per image) or a
+ * moderator. Refused with `refusedMessage` for an image a clean result must not clear (see
+ * `canRescanArticleImage`), and for one not at `onlyIngestion` when given. Resolves whether it sent
+ * the image to scan (false when it was already scanning). `ownerId` must come from the session or
+ * the owning entity, never from request input.
+ */
+export async function rescanOwnImage({
+  imageId,
+  ownerId,
+  isModerator,
+  csamReview = false,
+  onlyIngestion,
+  refusedMessage,
+  name,
+  refuseAbsent,
+}: {
+  imageId: number;
+  ownerId: number;
+  isModerator?: boolean;
+  csamReview?: boolean;
+  onlyIngestion?: ImageIngestionStatus;
+  refusedMessage: string;
+  name: string;
+  /** A scan of an image whose file is confirmed gone can only fail again, so refuse it up front. */
+  refuseAbsent?: {
+    message: string;
+    absentImages: (images: { id: number; url: string }[]) => Promise<Set<number>>;
+  };
+}) {
+  // --- Rate limit (owners only, mods bypass) ---
+  const cacheKey = `${REDIS_KEYS.ARTICLE.RESCAN}:image:${imageId}` as const;
+  if (!isModerator) {
+    const attempts = (await redis.packed.get<number[]>(cacheKey)) ?? [];
+    const cutoff = Date.now() - RESCAN_WINDOW_SECONDS * 1000;
+    const recentAttempts = attempts.filter((t) => t > cutoff);
+    if (recentAttempts.length >= RESCAN_LIMIT)
+      throwRateLimited(
+        rateLimitMetaUntil(rescanFreesAt(recentAttempts)),
+        `This image can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`
+      );
+  }
+
+  const image = await dbWrite.image.findUnique({
+    where: { id: imageId },
+    select: rescanImageSelect,
+  });
+  if (!image) throw throwNotFoundError(`No image with id ${imageId}`);
+
+  // An image already scanning needs nothing; any other refusal is the caller's to hear, and costs
+  // no attempt.
+  const refused = () => throwBadRequestError(refusedMessage);
+  // The owner is refused a withheld image exactly as any other image they cannot rescan.
+  const withheldFromOwner =
+    !isModerator && (await withheldImageIds([imageId], { csamReview })).has(imageId);
+  if (
+    !canRescanArticleImage(image, ownerId) ||
+    (onlyIngestion && image.ingestion !== onlyIngestion) ||
+    withheldFromOwner
+  ) {
+    if (image.ingestion === ImageIngestionStatus.Pending) return false;
+    throw refused();
+  }
+  if (refuseAbsent && (await refuseAbsent.absentImages([image])).has(image.id))
+    throw throwBadRequestError(refuseAbsent.message);
+
+  // Flip to Rescan so the image is no longer terminal (an article's getArticleScanStatus then
+  // resumes its poll, and the profile card shows it analyzing).
+  // `onlyIngestion` again in the write, so of concurrent rescans only one flips and submits.
+  const flipped = await markArticleImagesForRescan([image.id], ownerId, onlyIngestion);
+  if (!flipped.has(image.id)) throw refused();
+  enqueueImageIngestion({
+    images: [image],
+    name,
+    userId: ownerId,
+    lowPriority: true,
+  });
+
+  const attempts = (await redis.packed.get<number[]>(cacheKey)) ?? [];
+  attempts.push(Date.now());
+  const cutoff = Date.now() - RESCAN_WINDOW_SECONDS * 1000;
+  await redis.packed.set(
+    cacheKey,
+    attempts.filter((t) => t > cutoff)
+  );
+  await redis.expire(cacheKey, RESCAN_WINDOW_SECONDS);
+  return true;
+}
+
+/**
  * Retry scanning a single article image (owner or moderator). Re-queuing an
  * image runs it back through `ingestImage`, which re-fetches the blob — so a
  * transient `NotFound` (or `Error`) cover/content image can recover without
@@ -4259,59 +4359,16 @@ export async function rescanArticleImage({
     throw throwBadRequestError(`Image ${imageId} does not belong to article ${articleId}`);
   if (isModerator) await assertMayLoosenImages([imageId], { csamReview });
 
-  // --- Rate limit (owners only, mods bypass) ---
-  const cacheKey = `${REDIS_KEYS.ARTICLE.RESCAN}:image:${imageId}` as const;
-  if (!isModerator) {
-    const attempts = (await redis.packed.get<number[]>(cacheKey)) ?? [];
-    const cutoff = Date.now() - RESCAN_WINDOW_SECONDS * 1000;
-    const recentAttempts = attempts.filter((t) => t > cutoff);
-    if (recentAttempts.length >= RESCAN_LIMIT)
-      throwRateLimited(
-        rateLimitMetaUntil(rescanFreesAt(recentAttempts)),
-        `This image can only be rescanned ${RESCAN_LIMIT} times per day. Please try again later.`
-      );
-  }
-
-  const image = await dbWrite.image.findUnique({
-    where: { id: imageId },
-    select: rescanImageSelect,
-  });
-  if (!image) throw throwNotFoundError(`No image with id ${imageId}`);
-
-  // An image already scanning needs nothing; any other refusal is the caller's to hear, and costs
-  // no attempt.
-  const refused = () =>
-    throwBadRequestError(
-      'This image cannot be rescanned from the article. Remove it from the article if it is not needed.'
-    );
-  // The owner is refused a withheld image exactly as any other image the article cannot rescan.
-  const withheldFromOwner =
-    !isModerator && (await withheldImageIds([imageId], { csamReview })).has(imageId);
-  if (!canRescanArticleImage(image, article.userId) || withheldFromOwner) {
-    if (image.ingestion === ImageIngestionStatus.Pending) return;
-    throw refused();
-  }
-
-  // Flip to Rescan so the image is no longer terminal: getArticleScanStatus
-  // then reports the article as in-progress (allComplete=false), which resumes
-  // the 15s status poll so the eventual result loads without a manual refresh.
-  const flipped = await markArticleImagesForRescan([image.id], article.userId);
-  if (!flipped.has(image.id)) throw refused();
-  enqueueImageIngestion({
-    images: [image],
+  const sent = await rescanOwnImage({
+    imageId,
+    ownerId: article.userId,
+    isModerator,
+    csamReview,
+    refusedMessage:
+      'This image cannot be rescanned from the article. Remove it from the article if it is not needed.',
     name: 'article-rescan-image',
-    userId: article.userId,
-    lowPriority: true,
   });
-
-  const attempts = (await redis.packed.get<number[]>(cacheKey)) ?? [];
-  attempts.push(Date.now());
-  const cutoff = Date.now() - RESCAN_WINDOW_SECONDS * 1000;
-  await redis.packed.set(
-    cacheKey,
-    attempts.filter((t) => t > cutoff)
-  );
-  await redis.expire(cacheKey, RESCAN_WINDOW_SECONDS);
+  if (!sent) return;
 
   logToAxiom({
     type: 'info',

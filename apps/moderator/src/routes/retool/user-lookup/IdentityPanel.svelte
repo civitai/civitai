@@ -293,11 +293,14 @@
     {/snippet}
   </ProfileContent>
 
-  {#if identity.banReason || identity.banDetails}
+  {#if identity.banReason || identity.banDetails || identity.banDetailsPublic}
     <div class="mt-4 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-sm">
       <div class="font-medium text-red-300">Ban reason: {identity.banReason ?? '—'}</div>
       {#if identity.banDetails}
         <p class="mt-1 text-red-200/80">{identity.banDetails}</p>
+      {/if}
+      {#if identity.banDetailsPublic}
+        <p class="mt-1 text-amber-300">Public on their profile: {identity.banDetailsPublic}</p>
       {/if}
     </div>
   {/if}

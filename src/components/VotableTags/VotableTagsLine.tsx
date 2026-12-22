@@ -1,5 +1,4 @@
-import { ActionIcon, UnstyledButton } from '@mantine/core';
-import { IconDots } from '@tabler/icons-react';
+import { Badge, Text } from '@mantine/core';
 import clsx from 'clsx';
 import type { ReactNode } from 'react';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
@@ -9,38 +8,28 @@ import { useResizeObserver } from '~/hooks/useResizeObserver';
 import type { VotableTagModel } from '~/libs/tags';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 
-// Between every item, links included; a link's own trailing ", " is its separator.
-const GAP = 2;
+const GAP = 4;
 
 /**
- * The tags as one line of links: the rating badge, then the names, cut to the width with "+N"
- * (which expands the line in place), then "⋯" for whoever may edit them. `tags` are the ones this
- * viewer may see, so "+N" never counts a hidden one.
+ * The tags as one row of pills linking to their feeds: the rating badge, then the tags, cut to the
+ * width with "+N". `tags` are the ones this viewer may see, so "+N" never counts a hidden one.
  *
- * Every link stays mounted: the ones past the width are taken out of the flow but keep their width,
+ * Every pill stays mounted: the ones past the width are taken out of the flow but keep their width,
  * so a wider sidebar can measure them and show more.
  */
 export function VotableTagsLine({
   tags,
   ratingBadge,
-  expanded,
-  onToggleExpanded,
   mediaType,
-  onEdit,
 }: {
   tags: VotableTagModel[];
   ratingBadge: ReactNode;
-  expanded: boolean;
-  onToggleExpanded: () => void;
   mediaType?: MediaType;
-  /** Opens the tag editor; only passed to the image's owner and mods. */
-  onEdit?: () => void;
 }) {
   const [fitCount, setFitCount] = useState(tags.length);
   const badgeRef = useRef<HTMLDivElement>(null);
-  const linkRefs = useRef<(HTMLSpanElement | null)[]>([]);
-  const moreRef = useRef<HTMLButtonElement>(null);
-  const editRef = useRef<HTMLButtonElement>(null);
+  const pillRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const moreRef = useRef<HTMLSpanElement>(null);
 
   const measure = useCallback(() => {
     const container = containerRef.current;
@@ -51,69 +40,58 @@ export function VotableTagsLine({
     setFitCount(
       countFittingItems({
         leadingWidths: badge ? [width(badge)] : [],
-        itemWidths: tags.map((_, index) => width(linkRefs.current[index])),
-        tailWidths: [width(moreRef.current), ...(onEdit ? [width(editRef.current)] : [])],
+        itemWidths: tags.map((_, index) => width(pillRefs.current[index])),
+        tailWidths: [width(moreRef.current)],
         containerWidth: container.clientWidth,
         gap: GAP,
       })
     );
-  }, [tags, onEdit]);
+  }, [tags]);
 
   const containerRef = useResizeObserver<HTMLDivElement>(measure);
   useLayoutEffect(measure, [measure]);
 
-  const hidden = (index: number) => !expanded && index >= fitCount;
-  const hiddenCount = expanded ? 0 : tags.length - fitCount;
+  const hiddenCount = tags.length - fitCount;
 
   return (
     <div
       ref={containerRef}
       data-testid="image-tags-line"
-      className="relative flex flex-wrap items-center text-sm"
+      className="relative flex flex-wrap items-center"
       style={{ gap: GAP }}
     >
       <div ref={badgeRef} className="contents empty:hidden">
         {ratingBadge}
       </div>
       {tags.map((tag, index) => (
-        <span
+        <Badge
           key={tag.name}
           ref={(element) => {
-            linkRefs.current[index] = element;
+            pillRefs.current[index] = element;
           }}
-          className={clsx('shrink-0 whitespace-pre', hidden(index) && 'invisible absolute')}
-          aria-hidden={hidden(index) ? true : undefined}
-        >
-          <TagFeedLink tagId={tag.id} name={tag.name} mediaType={mediaType} className="text-dimmed">
-            {/* Inside the link's own box, so the flex gap cannot swallow the space, and fixed so
-                a link's width does not depend on where the line is cut. */}
-            {index < tags.length - 1 && ', '}
-          </TagFeedLink>
-        </span>
-      ))}
-      <UnstyledButton
-        ref={moreRef}
-        className={clsx(
-          'shrink-0 whitespace-nowrap text-sm font-semibold text-blue-6 dark:text-blue-4',
-          !expanded && hiddenCount === 0 && 'invisible absolute'
-        )}
-        onClick={onToggleExpanded}
-      >
-        {expanded ? 'Show less' : `+${hiddenCount}`}
-      </UnstyledButton>
-      {onEdit && (
-        <ActionIcon
-          ref={editRef}
-          variant="subtle"
+          radius="sm"
           color="gray"
-          size="sm"
-          aria-label="Edit tags"
-          className="shrink-0"
-          onClick={onEdit}
+          variant="light"
+          tt="none"
+          fw={500}
+          className={clsx('shrink-0', index >= fitCount && 'invisible absolute')}
+          aria-hidden={index >= fitCount ? true : undefined}
         >
-          <IconDots size={16} />
-        </ActionIcon>
-      )}
+          <TagFeedLink tagId={tag.id} name={tag.name} mediaType={mediaType} />
+        </Badge>
+      ))}
+      <Text
+        ref={moreRef}
+        component="span"
+        size="sm"
+        fw={600}
+        className={clsx(
+          'shrink-0 whitespace-nowrap text-blue-6 dark:text-blue-4',
+          hiddenCount === 0 && 'invisible absolute'
+        )}
+      >
+        +{hiddenCount}
+      </Text>
     </div>
   );
 }

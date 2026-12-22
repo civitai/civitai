@@ -97,19 +97,24 @@ const DEPOSIT_NO_RATE_HELD_MESSAGE =
   'Deposit held: NowPayments has no USD rate for the currency paid';
 
 /**
- * Currencies NowPayments takes but /estimate cannot price, keyed by the pay_currency code it sends.
- * Consulted only when /estimate answers with no rate, never over a rate it gives.
+ * Currencies NowPayments takes but /estimate cannot always price, keyed by the pay_currency code it
+ * sends. Consulted only when /estimate gives no rate (or refuses short of a 5xx), never over a rate
+ * it gives. Adding a currency does not release deposits already held as paid_rate_unknown: nothing
+ * automatic moves a held row. A moderator credits each through the nowpayments/credit-deposit route.
  */
 const UNPRICED_CURRENCY_RATES: Record<string, { usd: number } | { priceAs: string }> = {
   arcusdc: { usd: 1 }, // USDC on Arc
   btcb: { priceAs: 'btc' }, // Bitcoin on BNB Chain
+  ethop: { priceAs: 'eth' }, // Ether on Optimism
+  pyusd: { usd: 1 }, // PayPal USD on Ethereum
+  pyusdsol: { usd: 1 }, // PayPal USD on Solana
 };
 
 /**
  * Values what was paid in USD at NowPayments' rate and holds an outcome far above it, or a payment
  * with nothing to value or no rate to value it at. Outcomes settle in USDC, which
- * outcomeAmountToBuzz already counts as USD. Throws when NowPayments is unavailable, so the credit
- * fails and the retry sweep tries again.
+ * outcomeAmountToBuzz already counts as USD. Throws when NowPayments is unavailable (on a listed
+ * currency's own lookup, only a 5xx or no answer), so the credit fails and the retry sweep tries again.
  */
 export const checkDepositOutcome = async (
   event: NOWPayments.WebhookEvent
@@ -137,11 +142,16 @@ export const checkDepositOutcome = async (
   // of a low-value coin. One of the two clears it.
   const estimateUnitUsd = async (currency: string) =>
     (await usdPerUnit(currency, paid)) ?? (paid !== 1 ? await usdPerUnit(currency, 1) : null);
-  let unitUsd = await estimateUnitUsd(event.pay_currency);
-  if (!unitUsd) {
-    const listed = UNPRICED_CURRENCY_RATES[event.pay_currency.toLowerCase()];
-    if (listed) unitUsd = 'usd' in listed ? listed.usd : await estimateUnitUsd(listed.priceAs);
-  }
+  const listed = UNPRICED_CURRENCY_RATES[event.pay_currency.toLowerCase()];
+  // For a listed currency, an HTTP refusal short of a 5xx (429, 401, 403, 408) reads as no rate:
+  // /estimate 429s arcusdc under the reconcile job's burst of lookups.
+  let unitUsd = await estimateUnitUsd(event.pay_currency).catch((e: unknown) => {
+    const status = (e as { status?: unknown } | null)?.status;
+    if (listed && typeof status === 'number' && status < 500) return null;
+    throw e;
+  });
+  if (!unitUsd && listed)
+    unitUsd = 'usd' in listed ? listed.usd : await estimateUnitUsd(listed.priceAs);
   if (!unitUsd) return { ok: false, reason: 'paid_rate_unknown', paidUsd: null };
   const paidUsd = paid * unitUsd;
   if ((event.outcome_amount ?? 0) > paidUsd * OUTCOME_MAX_RATIO_TO_PAID + OUTCOME_SLACK_USD)
@@ -1446,6 +1456,11 @@ export type SupportedCurrencyNetwork = {
   minAmount: number | null;
   minAmountUsd: number | null;
   chain: string | null;
+  /**
+   * False while NowPayments has the coin off. The selector hides it; DepositHistory and the
+   * deposit signal still read it to name past deposits. Missing in a list cached before it existed.
+   */
+  availableForPayment?: boolean;
 };
 
 export type SupportedCurrencyGroup = {
@@ -1546,6 +1561,8 @@ const getSupportedCurrenciesMemo = createTtlMemo<SupportedCurrencyGroup[]>(async
         chain: currency.network
           ? getChainForNetworkWithFallback(currency.network).chain
           : null,
+        // Only an explicit false hides a coin, so a change to NowPayments' response can't empty the page.
+        availableForPayment: currency.available_for_payment !== false,
       };
     }
   );

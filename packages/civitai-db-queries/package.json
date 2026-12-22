@@ -31,6 +31,7 @@
     "./csam-queue": "./src/csam-queue.db.ts",
     "./evidence-archive-queue": "./src/evidence-archive-queue.db.ts",
     "./content-deletion": "./src/content-deletion.db.ts",
+    "./post-takedown": "./src/post-takedown.db.ts",
     "./child-safety-case": "./src/child-safety-case.db.ts",
     "./pending-deletes": "./src/pending-deletes.db.ts",
     "./blocked-image-queue": "./src/blocked-image-queue.db.ts",

@@ -2,13 +2,23 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import type * as ClickhouseClient from '@clickhouse/client';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const clickhouse = vi.hoisted(() => ({ createClient: vi.fn() }));
 vi.mock('@clickhouse/client', async (importOriginal) => ({
   ...(await importOriginal<typeof ClickhouseClient>()),
   createClient: clickhouse.createClient,
 }));
+
+const tempDirs: string[] = [];
+function tempDir(prefix: string) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 import { NODES } from '../decision-eval/nodes';
 import {
@@ -458,7 +468,7 @@ describe('support.topic bar and gold policy', () => {
   });
 
   it('makes the configured primary labeller gold, and refuses to score without one', () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'support-topic-'));
+    const dataDir = tempDir('support-topic-');
     const dir = join(dataDir, NODE_ID);
     mkdirSync(dir);
     const write = (cfg: object) => writeFileSync(join(dir, 'config.json'), JSON.stringify(cfg));
@@ -505,7 +515,7 @@ describe('support.topic source and gold against a fake ClickHouse', () => {
   });
 
   function setup(labels: object[], tickets: object[]) {
-    const dataDir = mkdtempSync(join(tmpdir(), 'support-topic-src-'));
+    const dataDir = tempDir('support-topic-src-');
     const dir = join(dataDir, NODE_ID);
     mkdirSync(dir);
     writeFileSync(
@@ -674,7 +684,7 @@ describe('support.topic source and gold against a fake ClickHouse', () => {
     ['no testStrataFiles', { classifierVersion: 'v1' }],
     ['no classifierVersion', { testStrataFiles: ['s.csv'] }],
   ])('refuses a config with %s', (_, cfg) => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'support-topic-cfg-'));
+    const dataDir = tempDir('support-topic-cfg-');
     mkdirSync(join(dataDir, NODE_ID));
     writeFileSync(join(dataDir, NODE_ID, 'config.json'), JSON.stringify(cfg));
     expect(() => readConfig({ dataDir })).toThrow(
@@ -683,7 +693,7 @@ describe('support.topic source and gold against a fake ClickHouse', () => {
   });
 
   it('fails loudly without a config rather than quietly using majority', () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'support-topic-nocfg-'));
+    const dataDir = tempDir('support-topic-nocfg-');
     expect(() => supportTopicNode.goldPolicy?.({ dataDir })).toThrow(/config.json is missing/);
   });
 });
@@ -691,7 +701,7 @@ describe('support.topic source and gold against a fake ClickHouse', () => {
 describe('support.topic stored-row check', () => {
   it('refuses a duplicated ticket even when every wanted ticket is present', async () => {
     vi.stubEnv('CLICKHOUSE_HOST', 'http://127.0.0.1:1');
-    const dataDir = mkdtempSync(join(tmpdir(), 'support-topic-dup-'));
+    const dataDir = tempDir('support-topic-dup-');
     mkdirSync(join(dataDir, NODE_ID));
     writeFileSync(
       join(dataDir, NODE_ID, 'config.json'),
@@ -725,7 +735,7 @@ describe('support.topic source guards', () => {
     requester_email: '',
   });
   function fresh(tickets: object[]) {
-    const dataDir = mkdtempSync(join(tmpdir(), 'support-topic-guard-'));
+    const dataDir = tempDir('support-topic-guard-');
     mkdirSync(join(dataDir, NODE_ID));
     writeFileSync(
       join(dataDir, NODE_ID, 'config.json'),
@@ -1101,7 +1111,7 @@ describe('support.topic placeholder stability', () => {
 describe('support.topic weighted report', () => {
   const key = 'run1';
   function dataDirWith(overrides: { thresholds?: object | null } = {}) {
-    const dataDir = mkdtempSync(join(tmpdir(), 'support-topic-weighted-'));
+    const dataDir = tempDir('support-topic-weighted-');
     const dir = join(dataDir, NODE_ID);
     mkdirSync(join(dir, 'runs', key), { recursive: true });
     const jsonl = (rows: object[]) => rows.map((r) => JSON.stringify(r)).join('\n') + '\n';

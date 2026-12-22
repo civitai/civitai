@@ -1,3 +1,4 @@
+import { collectionItemAddedByIdForViewer } from '~/server/utils/collection-item-adder';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
@@ -45,6 +46,8 @@ import {
 } from '~/server/common/enums';
 import { hasBlockMarker } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
+import { hotReads14OnForId } from '~/server/services/hot-reads-14.reads';
 import { kyselyWrite } from '~/server/db/kyselyDb';
 import { deleteUnpaidContestEntries } from '@civitai/db-queries/challenge-entry-fee';
 import { sql, type Kysely } from 'kysely';
@@ -78,6 +81,7 @@ import {
   refreshHasReceivedReviews,
   tagIdsForImagesCache,
   userCollectionCountCache,
+  userFolderCountCache,
 } from '~/server/redis/caches';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
 import { REDIS_SYS_KEYS, sysRedis, withSysReadDeadline } from '~/server/redis/client';
@@ -360,6 +364,51 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
   return collections;
 };
 
+/**
+ * `getUserCollectionPermissionsByIds`' read. `kysely`: the statement runs on the pg pools, which
+ * parse a user-defined enum array only once `registerEnumArrayTypeParsers` has run, so it reads
+ * `contributorPermissions` as `text[]` (the same strings Prisma returns) rather than depend on that.
+ */
+export function collectionPermissionsStatement({
+  ids,
+  userId,
+  kysely = false,
+}: {
+  ids: number[];
+  userId?: number;
+  kysely?: boolean;
+}) {
+  return Prisma.sql`
+    SELECT
+      c.id,
+      c.read::"CollectionReadConfiguration" as "read",
+      c.write::"CollectionWriteConfiguration" as "write",
+      c."userId",
+      c.type::"CollectionType" as "type",
+      c.mode::"CollectionMode" as "mode",
+      c."collaborationDisabledAt",
+      c."archivedAt",
+      ${
+        userId
+          ? Prisma.sql`cc.permissions${
+              kysely ? Prisma.raw('::text[]') : Prisma.empty
+            } as "contributorPermissions", ci.id IS NOT NULL as "hasAcceptedSeat"`
+          : Prisma.sql`NULL as "contributorPermissions", false as "hasAcceptedSeat"`
+      }
+    FROM "Collection" c
+    ${
+      userId
+        ? Prisma.sql`
+          LEFT JOIN "CollectionContributor" cc ON cc."collectionId" = c.id AND cc."userId" = ${userId}
+          LEFT JOIN "CollectionInvite" ci ON ci."collectionId" = c.id AND ci."userId" = ${userId}
+            AND ci.status = ${CollectionInviteStatus.Accepted}::"CollectionInviteStatus"
+        `
+        : Prisma.empty
+    }
+    WHERE c.id IN (${Prisma.join(ids)})
+  `;
+}
+
 export async function getUserCollectionPermissionsByIds({
   ids,
   userId,
@@ -384,33 +433,19 @@ export async function getUserCollectionPermissionsByIds({
     hasAcceptedSeat: boolean;
   };
 
-  const collections = await dbRead.$queryRaw<CollectionPermissionRow[]>`
-    SELECT
-      c.id,
-      c.read::"CollectionReadConfiguration" as "read",
-      c.write::"CollectionWriteConfiguration" as "write",
-      c."userId",
-      c.type::"CollectionType" as "type",
-      c.mode::"CollectionMode" as "mode",
-      c."collaborationDisabledAt",
-      c."archivedAt",
-      ${
-        userId
-          ? Prisma.sql`cc.permissions as "contributorPermissions", ci.id IS NOT NULL as "hasAcceptedSeat"`
-          : Prisma.sql`NULL as "contributorPermissions", false as "hasAcceptedSeat"`
-      }
-    FROM "Collection" c
-    ${
-      userId
-        ? Prisma.sql`
-          LEFT JOIN "CollectionContributor" cc ON cc."collectionId" = c.id AND cc."userId" = ${userId}
-          LEFT JOIN "CollectionInvite" ci ON ci."collectionId" = c.id AND ci."userId" = ${userId}
-            AND ci.status = ${CollectionInviteStatus.Accepted}::"CollectionInviteStatus"
-        `
-        : Prisma.empty
-    }
-    WHERE c.id IN (${Prisma.join(ids)})
-  `;
+  // On the Kysely path, collection ids past int4 are left out (Prisma matched no row for them), and
+  // a viewer id past int4 keeps the read on Prisma, which matches no contributor or invite row for
+  // it where the pg pools would raise "out of range".
+  const kyselyOn = hotReads14OnForId(userId);
+  const askedIds = kyselyOn ? int4Only(ids) : ids;
+  const collections = askedIds.length
+    ? await runHotRead13<CollectionPermissionRow>(
+        dbRead,
+        collectionPermissionsStatement({ ids: askedIds, userId, kysely: kyselyOn }),
+        kyselyOn,
+        'tag'
+      )
+    : [];
 
   const collectionMap = new Map(collections.map((c) => [c.id, c]));
 
@@ -2270,6 +2305,7 @@ export const upsertCollection = async ({
     // Count-cache refresh hits Redis — run it after the txn commits so it can't
     // add network latency to the interactive transaction's timeout budget.
     await userCollectionCountCache.refresh(updated.userId);
+    if (isFolder) await userFolderCountCache.refresh(updated.userId);
 
     if (nextRead === CollectionReadConfiguration.Public && currentCollection.read !== nextRead) {
       // Only restores posts the collection itself hid: the `unpublishedByCollection` marker, or a
@@ -2296,7 +2332,8 @@ export const upsertCollection = async ({
             p."metadata"->>'unpublishedByCollection' = ${String(updated.id)}
             OR NOT p."metadata" ? 'unpublishedByCollection'
           )
-          AND NOT p."metadata" ?| array['unpublishedAt', 'unpublishedBy', 'unpublishedReason', 'repairStampAt']
+          AND NOT p."metadata" ?| array['unpublishedAt', 'unpublishedBy', 'unpublishedReason', 'repairStampAt',
+            'takedown', 'takedownClearedAt']
           AND NOT EXISTS (
             SELECT 1 FROM "User" u WHERE u.id = p."userId" AND u."bannedAt" IS NOT NULL
           )
@@ -2593,6 +2630,7 @@ export const upsertCollection = async ({
   });
 
   await userCollectionCountCache.refresh(userId);
+  if (asFolder) await userFolderCountCache.refresh(userId);
   await bustContestCollectionItemsCache([imageId]);
 
   if (collection.image && collection.image.ingestion === ImageIngestionStatus.Pending) {
@@ -3433,6 +3471,11 @@ export const getUserCollectionItemsByItem = async ({
 
       return {
         ...collectionItem,
+        addedById: collectionItemAddedByIdForViewer({
+          addedById: collectionItem.addedById,
+          permissions: permission,
+          viewerId: userId,
+        }),
         canRemoveItem:
           collectionItem.addedById === userId || ownsEntity || permission.manage || !!isModerator,
       };
@@ -3487,6 +3530,8 @@ export const deleteCollectionById = async ({
     preventReplicationLag('collection', id),
     preventReplicationLag('userCollections', userId),
   ]);
+  if (collection.mode === CollectionMode.Folder)
+    await userFolderCountCache.refresh(collection.userId);
 
   return res;
 };
@@ -3794,7 +3839,7 @@ export const updateCollectionItemsStatus = async ({
       `;
 
       if (unrated.length) {
-        const { failed } = await queueNeverScannedRescan(
+        const { failed, spent } = await queueNeverScannedRescan(
           unrated.filter((r) => r.state === 'scanning').map((r) => r.imageId),
           Prisma.sql`p."collectionId" = ${collectionId}`
         );
@@ -3802,7 +3847,7 @@ export const updateCollectionItemsStatus = async ({
           throw throwBadRequestError(
             'Some of the items selected are waiting for moderator review.'
           );
-        if (failed.length || unrated.some((r) => r.state === 'failed'))
+        if (failed.length || spent.length || unrated.some((r) => r.state === 'failed'))
           throw throwBadRequestError(
             'The scan failed for some of the items selected; ask a moderator.'
           );
@@ -5459,11 +5504,11 @@ export const setCollectionItemNsfwLevel = async ({
   // Both branches can send the image back through the scan.
   await assertMayLoosenImagesAs([imageId], { isModerator, csamReview });
   if (image.ingestion !== ImageIngestionStatus.Scanned || !image.scanned) {
-    const { failed } = await queueNeverScannedRescan(
+    const { failed, spent } = await queueNeverScannedRescan(
       [imageId],
       Prisma.sql`p."collectionId" = ${collectionItem.collectionId}`
     );
-    if (failed.length) throw throwBadRequestError(SCAN_FAILED_ERROR);
+    if (failed.length || spent.length) throw throwBadRequestError(SCAN_FAILED_ERROR);
     throw throwBadRequestError('This image is still being scanned. Try again shortly.');
   }
 

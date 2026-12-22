@@ -16,11 +16,11 @@ import { familyScope, makeTextBlock, type FamilyExt } from '../shared';
 // id the picker shows and the AIR the handler bills against cannot drift apart.
 export const ming = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
-    checkpointDef({ ecosystem: _ext.ecosystem, workflow: _ext.workflow, ext: _ext })
+    checkpointDef({ baseModel: _ext.baseModel, workflow: _ext.workflow, ext: _ext })
   )
   .field('resources', ({ _ext }) =>
     resourcesDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       resourceTypes: ['LORA'],
       limit: _ext.limits.maxResources,
     })

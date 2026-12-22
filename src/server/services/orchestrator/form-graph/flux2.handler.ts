@@ -13,7 +13,7 @@ import type {
 import { removeEmpty } from '~/utils/object-helpers';
 import { flux2ModeOf, type Flux2Mode } from '~/shared/form-graph/generation/image/flux2.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type Flux2Input =
   | Flux2DevImageGenInput
@@ -21,7 +21,7 @@ type Flux2Input =
   | Flux2ProImageGenInput
   | Flux2MaxImageGenInput;
 
-export const createFlux2Input = defineHandler<EcosystemData<'Flux2'>, [ImageGenStepTemplate]>(
+export const createFlux2Input = defineHandler<SurfaceData<'Flux2'>, [ImageGenStepTemplate]>(
   (data, ctx) => {
     const model: Flux2Mode = flux2ModeOf(data.model);
 

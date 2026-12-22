@@ -101,6 +101,7 @@ import { ImageExploreCard } from '~/components/Image/DetailV2/ImageExploreCard';
 import { ImageHowMadeCard } from '~/components/Image/DetailV2/ImageHowMadeCard';
 import { ImageDetailPostSummary } from '~/components/Image/DetailV2/ImageDetailPostSummary';
 import { ImageSidebarEventsProvider } from '~/components/Image/DetailV2/ImageSidebarEvents';
+import { ImageTagsCard } from '~/components/Image/DetailV2/ImageTagsCard';
 import { ImagePublishedWithApp } from '~/components/Image/DetailV2/ImagePublishedWithApp';
 import { RemixGalleryCard } from '~/components/RemixGallery/RemixGalleryCard';
 import { ImageProcess } from '~/components/Image/DetailV2/ImageProcess';
@@ -149,6 +150,7 @@ import { ClientOnlySection } from '~/components/ClientOnlySection/ClientOnlySect
 import { isSongDetail } from '~/components/Music/SongDetail/SongDetailStage';
 import { SongContextMenu } from '~/components/Music/SongContextMenu';
 import { songTitle } from '~/server/services/audio-scan/song-title';
+import { songPageMeta } from '~/components/Music/SongDetail/song-page-meta';
 import { SongMoreFromCard } from '~/components/Music/SongDetail/SongMoreFromCard';
 import { SongStageBackdrop } from '~/components/Music/SongDetail/SongStageBackdrop';
 import { SongUpNextButton } from '~/components/Music/SongDetail/SongUpNextButton';
@@ -602,6 +604,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     image.user.username ? `by ${image.user.username}` : 'to civitai'
   }`;
 
+  const songMeta = isSong ? songPageMeta(image) : undefined;
   const mediaSchema = buildImageMediaSchema({ image, title, baseUrl: env.NEXT_PUBLIC_BASE_URL });
 
   // One `<Gated>` (rating gate and `<head>`) for the full page and for the shell.
@@ -609,13 +612,18 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     contentNsfwLevel: imageDetailGateLevel(image, forcedBrowsingLevel),
     bypassRating: isOwner || !!currentUser?.isModerator,
     meta: {
-      title,
-      images: image,
-      ogEndpoint: `/api/og?type=image&id=${image.id}`,
+      // A song brings its own title; `title` in front of the spread would be dead code (TS2783).
+      ...(songMeta ?? {
+        title,
+        images: image,
+        ogEndpoint: `/api/og?type=image&id=${image.id}`,
+        schema: mediaSchema,
+      }),
       canonical: `/images/${image.id}`,
-      schema: mediaSchema,
       breadcrumb: buildBreadcrumbSchema(env.NEXT_PUBLIC_BASE_URL ?? '', [
-        { name: isVideo ? 'Videos' : 'Images', path: isVideo ? '/videos' : '/images' },
+        isSong
+          ? { name: 'Music', path: '/music' }
+          : { name: isVideo ? 'Videos' : 'Images', path: isVideo ? '/videos' : '/images' },
         { name: title },
       ]),
       // Deindexed on every domain, videos included. The only per-page text is the prompt, which
@@ -1152,6 +1160,13 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           {features.imageDetailSidebarV2 && image.postId && (
                             <ImageDetailPostSummary imageId={image.id} postId={image.postId} />
                           )}
+                          {features.imageDetailSidebarV2 && (
+                            <ImageTagsCard
+                              imageId={image.id}
+                              nsfwLevel={image.nsfwLevel}
+                              mediaType={image.type}
+                            />
+                          )}
                           {!features.imageDetailSidebarV2 && (
                             <VotableTags
                               entityType="image"
@@ -1193,7 +1208,6 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                               userId={image.user.id}
                               song={isSong ? image : undefined}
                               linkedTo={linkedTo}
-                              likedBy={!!features.imageDetailSidebarV2 && isOwner}
                             />
                           </div>
                           {isSong && <SongMoreFromCard song={image} />}
@@ -1205,17 +1219,6 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             userId={currentUser?.id}
                           />
                           <ImageExternalMeta imageId={image.id} />
-                          {features.imageDetailSidebarV2 && (
-                            <VotableTags
-                              entityType="image"
-                              entityId={image.id}
-                              canAdd
-                              variant="line"
-                              canEdit={isOwner || !!currentUser?.isModerator}
-                              nsfwLevel={image.nsfwLevel}
-                              mediaType={image.type}
-                            />
-                          )}
                         </ImageSidebarEventsProvider>
                       )}
                     </ClientOnlySection>

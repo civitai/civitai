@@ -645,11 +645,14 @@ describe('manifest storage — scope rules', () => {
     [[STORAGE], { collections: { prefs: PREFS } }],
     [[STORAGE, PUBLISH], { collections: { requests: REQUESTS } }],
   ])('auth "oauth" is refused alongside %j', (scopes, storage) => {
-    const result = validate(
-      manifest(storage, scopes, {
+    // `user:read:self` (and the UserRead bit it needs) declared so the separate
+    // oauth-baseline-scope rule stays silent and this case is red only for storage.
+    const result = BlockManifestValidator.validate(
+      manifest(storage, [...scopes, 'user:read:self'], {
         auth: 'oauth',
         ...(scopes.includes(PUBLISH) ? { scopeJustifications: JUSTIFIED } : {}),
-      })
+      }),
+      { ...APP_CTX, allowedScopes: APP_CTX.allowedScopes | TokenScope.UserRead }
     );
     expect(result.valid).toBe(false);
     if (!result.valid) {

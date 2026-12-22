@@ -31,9 +31,9 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 - **Not behind the sticker flags.** `stickers` and `stickerPlacement` stay mod-only. The event shelf
   lists ornaments, the shop sells them, and a tree on the line takes them for anyone who can play
   the event; every other sticker stays behind the flags.
-- **24-hour recharge per ornament.** Owning an ornament lets a player hang it again 24 hours after
-  they last hung it (`Placement.data.readyAt`; a hang written before that field recharges at 00:00
-  UTC). Nothing is consumed. Several different ornaments from one player may go on one tree.
+- **20-hour recharge per ornament.** Owning an ornament lets a player hang it again 20 hours after
+  they last hung it (`Placement.data.readyAt`, capped at the hang plus 20 hours so hangs from the
+  24-hour days count 20; a hang written before that field recharges at 00:00 UTC). Nothing is consumed. Several different ornaments from one player may go on one tree.
 - **20 per tree**, decided under the tree's row lock; a full tree is frozen while it loads.
 - **Notes** on ornaments go through the same text checks as sticker notes, are limited per player
   per hour, and can be switched off at runtime (`treeFarm2026Notes`).

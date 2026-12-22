@@ -37,15 +37,17 @@ vi.mock('~/components/MasonryColumns/MasonryGrid', () => ({
   MasonryGrid: ({
     data,
     render: Render,
+    firstRowPriority,
   }: {
     data: { id: number }[];
     render: (p: { data: unknown }) => JSX.Element;
+    firstRowPriority?: boolean;
   }) => (
-    <>
+    <div data-testid="grid" data-first-row-priority={String(!!firstRowPriority)}>
       {data.map((d) => (
         <Render key={d.id} data={d} />
       ))}
-    </>
+    </div>
   ),
 }));
 vi.mock('~/components/Cards/ModelCardContext', async (importOriginal) => ({
@@ -113,5 +115,18 @@ describe('model search card Create', () => {
   test('stays on the live rule until the audience has loaded', async () => {
     h.audience.current = undefined;
     expect(await canGenerateShown()).toBe('false');
+  });
+});
+
+// /search/models opens on its results, so the grid marks their first row `priority`. The grid's
+// side is `MasonryColumns/firstRowPriority.browser.test.tsx`; the card's is #12543's tests.
+describe('model search results', () => {
+  test('ask the grid to mark their first row priority', async () => {
+    h.audience.current = undefined;
+    renderWithProviders(<ModelsHitList />);
+    await vi.waitFor(() => expect(document.querySelector('[data-card="7"]')).not.toBeNull());
+    expect(
+      document.querySelector('[data-testid="grid"]')?.getAttribute('data-first-row-priority')
+    ).toBe('true');
   });
 });

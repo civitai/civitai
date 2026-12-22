@@ -154,8 +154,7 @@ describe('song play counting', () => {
 
     expect(track.entityMetric).toHaveBeenCalledTimes(1);
     expect(track.entityMetric).toHaveBeenCalledWith(
-      { entityType: 'Image', entityId: SONG_ID, metricType: 'Play', metricValue: 1 },
-      { awaitDelivery: false }
+      { entityType: 'Image', entityId: SONG_ID, metricType: 'Play', metricValue: 1 }
     );
   });
 

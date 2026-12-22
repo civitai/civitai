@@ -90,7 +90,7 @@ export type BlockImageReason = "Ownership" | "CSAM" | "TOS";
 
 export type EntityModerationStatus = "Pending" | "Succeeded" | "Failed" | "Expired" | "Canceled";
 
-export type TextScanHoldStatus = "Pending" | "Dismissed" | "Confirmed";
+export type TextScanHoldStatus = "Pending" | "Dismissed" | "Confirmed" | "Reversed";
 
 export type ImageEngagementType = "Favorite" | "Hide";
 
@@ -2002,6 +2002,25 @@ export interface RatingReview {
   resolver?: User | null;
   resolvedAt: Date | null;
   resolvedTextHash: string | null;
+  createdAt: Date;
+}
+
+export interface GenerationDispute {
+  id: number;
+  userId: number;
+  workflowId: string;
+  outputs: JsonValue;
+  userNote: string | null;
+  status: string;
+  resolvingById: number | null;
+  resolvingAt: Date | null;
+  resolvedById: number | null;
+  resolvedAt: Date | null;
+  resolvedReason: string | null;
+  resolvedMessage: string | null;
+  internalNote: string | null;
+  refunded: JsonValue | null;
+  refundNote: string | null;
   createdAt: Date;
 }
 
@@ -6938,6 +6957,8 @@ export interface GenerationPreset {
   name: string;
   description: string | null;
   ecosystem: string;
+  surface: string | null;
+  baseModel: string | null;
   values: JsonValue;
   sortOrder: number;
   createdAt: Date;

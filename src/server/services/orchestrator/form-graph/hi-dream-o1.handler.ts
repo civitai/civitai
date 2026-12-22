@@ -11,10 +11,10 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { hiDreamO1VersionIds } from '~/shared/form-graph/generation/image/hi-dream-o1.graph';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 export const createHiDreamO1Input = defineHandler<
-  EcosystemData<'HiDream-O1'>,
+  SurfaceData<'HiDream-O1'>,
   [ImageGenStepTemplate]
 >((data, ctx) => {
   if (!data.aspectRatio) throw new Error('Aspect ratio is required for HiDream-O1 workflows');

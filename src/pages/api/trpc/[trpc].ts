@@ -31,6 +31,8 @@ import { SITE_ALERTS_VERSION_HEADER } from '~/shared/constants/site-alert.consta
 import { PRIVATE_CACHE_CONTROL } from '~/server/middleware/middleware-utils';
 import { applyApiRequestPolicy } from '~/server/middleware/api-request-policy';
 import { refusePreviewApiRequest } from '~/server/auth/preview-api-gate';
+import { refuseCrawlerTrpcRequest } from '~/server/utils/crawler-budget.server';
+import { matchCrawlerFamily } from '~/shared/constants/crawler-budget.constants';
 import {
   pinResponseWriteToSuperjson,
   responseWritesDevalue,
@@ -294,6 +296,11 @@ export default withAxiom(async (req: NextApiRequest, res: NextApiResponse) => {
   if (applyApiRequestPolicy(req, res)) return;
   // Preview deploys: the page access gate, applied to the whole batch before any procedure runs.
   if (await refusePreviewApiRequest(req, res)) return;
+  // Crawler budget: a known crawler family's tRPC requests are counted site-wide, one per HTTP
+  // request whatever its batch width, and answered 429 past the budget before any procedure runs.
+  // Any other request pays only the User-Agent match. See `~/server/utils/crawler-budget.server`.
+  const crawlerFamily = matchCrawlerFamily(req.headers['user-agent']);
+  if (crawlerFamily && (await refuseCrawlerTrpcRequest(res, crawlerFamily))) return;
 
   // Observe batch width BEFORE delegating, so the histogram sees widths that tRPC is about to
   // reject — those requests resolve zero procedures and would otherwise leave no trace at all.

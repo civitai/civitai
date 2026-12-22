@@ -1,7 +1,7 @@
 {
   "name": "signed-in-lookup-auction",
   "request": {
-    "input": "{\"json\":{\"tab\":\"liked\",\"selectSource\":\"auction\",\"resources\":[{\"type\":\"LORA\",\"baseModels\":[\"Pony\"]}],\"filterTypes\":[\"LORA\"],\"hidePaid\":true,\"tagName\":\"x\",\"lookup\":{\"modelVersionId\":4010}}}",
+    "input": "{\"json\":{\"tab\":\"liked\",\"selectSource\":\"auction\",\"resources\":[{\"type\":\"LORA\",\"baseModels\":[\"Pony\"]}],\"filterTypes\":[\"LORA\"],\"hidePaid\":true,\"tagName\":\"x\",\"filterTurbo\":true,\"filterSamplingMode\":\"lightning\",\"lookup\":{\"modelVersionId\":4010}}}",
     "viewerId": 1003
   },
   "official": [],

@@ -1,13 +1,13 @@
 import { applyPatch, JsonPatchFactory } from '@civitai/orchestration-client';
 import type { InfiniteData } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { getQueryKey } from '@trpc/react-query';
 import produce from 'immer';
 import { cloneDeep } from 'lodash-es';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type * as z from 'zod';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFiltersContext } from '~/providers/FiltersProvider';
-import { GenerationReactType, GenerationSort } from '~/server/common/enums';
 import type {
   GeneratedImageStepMetadata,
   TextToImageStepImageMetadata,
@@ -40,6 +40,15 @@ import type {
   IWorkflowsInfinite,
 } from '~/server/services/orchestrator/orchestrator.schema';
 import { WORKFLOW_TAGS } from '~/shared/constants/generation.constants';
+import type { GeneratedImagesQueryOptions } from '~/components/ImageGeneration/utils/generatedImagesQueryInput';
+import { takeGeneratorQueueEarly } from '~/components/ImageGeneration/utils/generatorQueueEarly';
+import {
+  DEFAULT_GENERATION_FILTERS,
+  GENERATOR_QUEUE_INPUT,
+  markerTagsFor,
+  queryInputFor,
+  queryTagsFor,
+} from '~/components/ImageGeneration/utils/generatedImagesQueryInput';
 import { showErrorNotification } from '~/utils/notifications';
 import { removeEmpty } from '~/utils/object-helpers';
 import { queryClient, trpc } from '~/utils/trpc';
@@ -69,75 +78,93 @@ export function useInvalidateWhatIf() {
   };
 }
 
-/** The generator Queue's own input: Queue, Feed, their lightbox and the queue counter share it. */
-export const GENERATOR_QUEUE_INPUT = {
-  excludeAppWorkflows: true,
-} satisfies GeneratedImagesQuerySchema;
+export { GENERATOR_QUEUE_INPUT };
+
+/**
+ * The `queryGeneratedImages` input for `input` under the viewer's stored generation filters, and the
+ * marker tags it filters on. The query hook and `usePrefetchGeneratorQueue` both build their input
+ * here, so a prefetch lands on the exact cache entry the queue reads.
+ */
+function useGeneratedImagesQueryInput(
+  input?: GeneratedImagesQuerySchema,
+  options?: GeneratedImagesQueryOptions
+) {
+  const globalFilters = useFiltersContext((state) => state.generation);
+  const filters = options?.ignoreFilters ? DEFAULT_GENERATION_FILTERS : globalFilters;
+
+  const markerTags = useMemo(() => markerTagsFor(filters.marker), [filters.marker]);
+  const queryTags = useMemo(
+    () => queryTagsFor(filters, markerTags, input, options),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the fields queryTagsFor reads
+    [
+      markerTags,
+      filters.tags,
+      filters.baseModel,
+      filters.processType,
+      options?.includeTags,
+      input?.tags,
+    ]
+  );
+  const queryInput = queryInputFor(filters, queryTags, input);
+
+  return { queryInput, markerTags };
+}
+
+/**
+ * Starts the generator Queue's first page now, under the viewer's own filters, so it is in flight
+ * before the Queue mounts. /generate renders nothing until it has measured the viewport, and on a
+ * narrow one the Queue mounts inside the generator panel, whose code is a separate chunk; this lets
+ * the request overlap both. The Queue then reads the same cache entry (the app's staleTime is
+ * Infinity) and sends nothing.
+ */
+export function usePrefetchGeneratorQueue({ enabled = true }: { enabled?: boolean } = {}) {
+  const currentUser = useCurrentUser();
+  const { queryInput } = useGeneratedImagesQueryInput(GENERATOR_QUEUE_INPUT);
+  const queryUtils = trpc.useUtils();
+  const cache = useQueryClient();
+  const shouldPrefetch = enabled && !!currentUser;
+  // Not a dependency: a filter change after the start is the Queue's own query to fetch.
+  const queryInputRef = useRef(queryInput);
+  queryInputRef.current = queryInput;
+  useEffect(() => {
+    const input = queryInputRef.current;
+    // The page's inline script may have started this page before the app loaded
+    // (`generatorQueueEarly`): the Queue's cache entry waits on that request instead of sending its own.
+    // Taken on the first run whether or not it is adopted, so a later visit can never adopt it.
+    const early = takeGeneratorQueueEarly(input);
+    if (!shouldPrefetch) return;
+    const queue = queryUtils.orchestrator.queryGeneratedImages;
+    if (!early) {
+      void queue.prefetchInfinite(input);
+      return;
+    }
+    void cache.prefetchInfiniteQuery({
+      queryKey: getQueryKey(trpc.orchestrator.queryGeneratedImages, input, 'infinite'),
+      initialPageParam: null,
+      // A failed early request falls back to the request the app would have sent.
+      queryFn: async () =>
+        ((await early) as InfiniteTextToImageRequests['pages'][number] | undefined) ??
+        queryUtils.client.orchestrator.queryGeneratedImages.query({
+          ...input,
+          direction: 'forward',
+        } as typeof input),
+    });
+  }, [shouldPrefetch, queryUtils, cache]);
+}
 
 export function useGetTextToImageRequests(
   input?: GeneratedImagesQuerySchema,
-  options?: { enabled?: boolean; includeTags?: boolean; ignoreFilters?: boolean }
+  options?: { enabled?: boolean } & GeneratedImagesQueryOptions
 ) {
   registerSignalGroup('generation');
   const { domain } = useAppContext();
   const currentUser = useCurrentUser();
+  const { queryInput, markerTags } = useGeneratedImagesQueryInput(input, options);
 
-  const globalFilters = useFiltersContext((state) => state.generation);
-  const filters = options?.ignoreFilters
-    ? ({ sort: GenerationSort.Newest } as typeof globalFilters)
-    : globalFilters;
-
-  // Convert marker filter to tags
-  const markerTags = useMemo(() => {
-    switch (filters.marker) {
-      case GenerationReactType.Favorited:
-        return [WORKFLOW_TAGS.FAVORITE];
-      case GenerationReactType.Liked:
-        return [WORKFLOW_TAGS.FEEDBACK.LIKED];
-      case GenerationReactType.Disliked:
-        return [WORKFLOW_TAGS.FEEDBACK.DISLIKED];
-      default:
-        return [];
-    }
-  }, [filters.marker]);
-
-  // Build complete query tags including new filters
-  const queryTags = useMemo(() => {
-    const baseTags = [
-      WORKFLOW_TAGS.GENERATION,
-      ...(options?.includeTags === false ? [] : [...markerTags, ...(filters.tags ?? [])]),
-      ...(input?.tags ?? []),
-    ];
-
-    if (filters.baseModel) baseTags.push(filters.baseModel);
-    if (filters.processType) baseTags.push(filters.processType);
-
-    return baseTags;
-  }, [
-    markerTags,
-    filters.tags,
-    filters.baseModel,
-    filters.processType,
-    options?.includeTags,
-    input?.tags,
-  ]);
-
-  const { data, ...rest } = trpc.orchestrator.queryGeneratedImages.useInfiniteQuery(
-    {
-      ...input,
-      ascending: filters.sort === GenerationSort.Oldest,
-      tags: queryTags,
-      fromDate: filters.fromDate,
-      // The queue's date filter wins; otherwise the caller's own bound (the picker's, which ignores
-      // the queue's filters).
-      toDate: filters.toDate ?? input?.toDate,
-      excludeFailed: filters.excludeFailed,
-    },
-    {
-      getNextPageParam: (lastPage) => (!!lastPage ? lastPage.nextCursor : undefined),
-      enabled: !!currentUser && options?.enabled,
-    }
-  );
+  const { data, ...rest } = trpc.orchestrator.queryGeneratedImages.useInfiniteQuery(queryInput, {
+    getNextPageParam: (lastPage) => (!!lastPage ? lastPage.nextCursor : undefined),
+    enabled: !!currentUser && options?.enabled,
+  });
 
   const flatData = useMemo(
     () =>

@@ -9,6 +9,7 @@ import {
 import { redis, REDIS_KEYS, type RedisKeyTemplateCache } from '~/server/redis/client';
 import { boundedClusterCall, takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { getEdgeAttestedClientIp } from '~/server/utils/client-ip';
+import { isServiceBearerToken } from '~/server/utils/webhook-token';
 import { getSessionFromBearerToken, type BearerTokenOptions } from './bearer-token';
 import { reportClientSignalError } from './client-address-window';
 import { readRequestBearerCredential } from './request-bearer-token';
@@ -19,8 +20,10 @@ import { isAuthenticatedParityReplay } from './feed-go-parity-replay-auth';
  *
  * A FAILURE is a request presenting an API key that the bearer lookup matched to no live key
  * (`BearerTokenOptions.onKeyMiss`). A session cookie, a request with no credential, a key that
- * matched and was refused for another reason (scope, a banned user), and tokens that are not API
- * keys (`isApiKeyCredential`) are never failures.
+ * matched and was refused for another reason (scope, a banned user), and tokens the throttle does not
+ * treat as API keys (those failing `isThrottledApiKeyCredential`: a JWT, a per-provider token, or
+ * exactly a configured shared service token) are never failures, and are never refused by the
+ * throttle either.
  *
  * Failures are counted per SOURCE, two of them per request: the client address (`ip`) and its
  * network (`net`: IPv4 /24, IPv6 /48), each in a fixed window of API_KEY_AUTH_FAILURE_WINDOW_SECONDS.
@@ -90,6 +93,17 @@ function readLimits() {
  */
 export function isApiKeyCredential(token: string | null | undefined): token is string {
   return !!token && !token.includes(':') && !token.includes('.');
+}
+
+/**
+ * Whether the throttle refuses and counts `token` as an API key: `isApiKeyCredential`, and not
+ * exactly a configured shared service token (`isServiceBearerToken`). A probe, webhook, job or
+ * internal service caller sharing an address with a throttled client is otherwise refused before its
+ * wrapper reads its token. The one predicate both throttle entry points read
+ * (`requestApiKeyAuthRefusal`, `authenticateRequestBearer`).
+ */
+export function isThrottledApiKeyCredential(token: string | null | undefined): token is string {
+  return isApiKeyCredential(token) && !isServiceBearerToken(token);
 }
 
 /** The eight 16-bit groups of a canonical (hex-only) IPv6 address, or null. */
@@ -285,7 +299,7 @@ export async function authenticateRequestBearer(
     // `lastUsedAt` claim or write, and (decide: OFF) no throttle and no failure count.
     return getSessionFromBearerToken(token, { ...options, skipLastUsedWrite: true });
   }
-  if (!isApiKeyCredential(token)) return lookup(token, options);
+  if (!isThrottledApiKeyCredential(token)) return lookup(token, options);
   const { mode, refusal } = await decision(req);
   if (refusal) return null;
   if (mode === 'off') return lookup(token, options);
@@ -321,6 +335,6 @@ export async function requestApiKeyAuthRefusal(req: {
   } catch {
     return null;
   }
-  if (!isApiKeyCredential(token)) return null;
+  if (!isThrottledApiKeyCredential(token)) return null;
   return apiKeyAuthRefusal(req);
 }

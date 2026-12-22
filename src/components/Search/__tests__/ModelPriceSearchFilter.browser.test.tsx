@@ -55,9 +55,15 @@ describe('ModelPriceSearchFilter', () => {
   it('drops a pending price when the parent clears the range first', async () => {
     const onChange = vi.fn();
     renderWithProviders(<Harness onChange={onChange} />);
-    await userEvent.type(page.getByLabelText('Maximum price'), '7');
-    await userEvent.click(page.getByRole('button', { name: 'Hide paid' }));
-    await new Promise((r) => setTimeout(r, 600));
+    // Frozen so the price is still pending at the click, however slow the runner is.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldClearNativeTimers: true });
+    try {
+      await userEvent.type(page.getByLabelText('Maximum price'), '7');
+      await userEvent.click(page.getByRole('button', { name: 'Hide paid' }));
+      vi.advanceTimersByTime(600);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(onChange).not.toHaveBeenCalled();
     await expect.element(page.getByLabelText('Maximum price')).toHaveValue('');
   });
