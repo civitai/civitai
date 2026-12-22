@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { sessionClient } from '~/server/auth/session-client';
+import { SessionUnconfirmedError } from '~/server/auth/session-unconfirmed';
 import { isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import type { SessionUser } from '~/types/session';
 
@@ -124,7 +125,11 @@ export async function assertAppBlocksEnabledForTokenUser(userId: number): Promis
   // user. This is the LAST identity-shaped belt on most runtime procs now that the
   // author gate is off them, so its fail-closed posture is not backed up by a
   // second one — do not weaken it.
-  const user = (await sessionClient.getSessionUserById(userId)) as SessionUser | null;
+  const resolved = await sessionClient.resolveSessionUserById(userId);
+  // Not a TRPCError: `data-read-grant.ts` and `doc-store-access.ts` read a TRPCError from this gate as a
+  // refusal, and a feed then sends deletes. The tRPC boundary turns this into a 503.
+  if (!resolved.user && resolved.reason !== 'none') throw new SessionUnconfirmedError();
+  const user = resolved.user as SessionUser | null;
   // 🔴 REFUSE AN UNHYDRATABLE SUBJECT OUTRIGHT, before the flag is consulted.
   // This used to pass `{ user: user ?? undefined }`, and the comment derived the
   // denial from "global eval → flag false → blocked". The premise holds (a no-user

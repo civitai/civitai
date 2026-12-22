@@ -382,11 +382,16 @@ async function sessionUser(session: { userId: number; web: WebSession }) {
   // A copy, passed to both calls: confirmElevated answers for the claims object the check read.
   const web = { ...session.web };
   if (await isRevoked(web)) return null;
-  // Every sheet user is a moderator. Unconfirmed throws, so the route answers 503 and keeps the sheet cookie.
+  // Every sheet user is a moderator. Unconfirmed (here and below) throws, so the route answers 503 and keeps the sheet cookie.
   if ((await isRevoked.confirmElevated(web)) === 'unavailable') {
     throw new Error('sheet session revocation read unavailable');
   }
-  const user = await (sessions ??= createSessionClient()).getSessionUserById(session.userId);
+  const { user, ...failed } = await (sessions ??= createSessionClient()).resolveSessionUserById(
+    session.userId
+  );
+  if ('reason' in failed && failed.reason !== 'none') {
+    throw new Error('sheet session user could not be confirmed');
+  }
   return admitsSheetUser(user) && user.id === session.userId ? user : null;
 }
 

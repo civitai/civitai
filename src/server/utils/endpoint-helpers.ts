@@ -26,6 +26,7 @@ import {
   type SessionScope,
 } from '~/server/auth/session-scope';
 import { credentialLogFields, getRequestCredential } from '~/server/auth/request-credential';
+import { toSessionUnconfirmedTrpcError } from '~/server/auth/session-unconfirmed';
 import { hasScope, TokenScope } from '~/shared/constants/token-scope.constants';
 import { generateSecretHash } from '~/server/utils/key-generator';
 import { getAllServerHosts } from '~/server/utils/server-domain';
@@ -326,14 +327,19 @@ function withApiMetrics(
     // `await` without returning so this closure is Promise<void> — withAxiom's
     // AxiomApiHandler overload requires that, and withAxiom already discards a
     // handler's return value (same shape the 6 wrappers below rely on).
-    if (pyroscopeArmed) {
-      await withProfileRoute(
-        () => apiProfileRoute(reconstructApiRoute(req)),
-        () => handler(req, res)
-      );
-      return;
+    try {
+      if (pyroscopeArmed) {
+        await withProfileRoute(
+          () => apiProfileRoute(reconstructApiRoute(req)),
+          () => handler(req, res)
+        );
+        return;
+      }
+      await handler(req, res);
+    } catch (err) {
+      if (res.headersSent || !toSessionUnconfirmedTrpcError(err)) throw err;
+      handleEndpointError(res, err);
     }
-    await handler(req, res);
   });
 }
 
@@ -1015,6 +1021,7 @@ export function handleEndpointError(res: NextApiResponse, e: unknown) {
     if (!res.headersSent) noStore(res).status(499).end();
     return;
   }
+  e = toSessionUnconfirmedTrpcError(e) ?? e;
   // An unreachable database answers the same retryable 503 (generic message, re-map logged) as the
   // tRPC path's `mapDbUnavailable`, whether or not the handler wrapped the driver error.
   const dbUnavailable = toDbUnavailableError(

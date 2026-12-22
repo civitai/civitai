@@ -1,5 +1,6 @@
 import type { Session } from '~/types/session';
 import { sessionClient } from './session-client';
+import { SessionUnconfirmedError } from './session-unconfirmed';
 import { generateSecretHash } from '~/server/utils/key-generator';
 import { dbRead, dbWrite } from '~/server/db/client';
 import type { Subject } from '~/server/http/orchestrator/api-key-spend';
@@ -59,16 +60,19 @@ export type BearerTokenOptions = {
  * the user may not use one: unknown or deleted, banned, a refused moderation account, or a system
  * account with moderator access holding a write scope it has not been allowed, or, on a dev-database
  * preview, a user the preview gate refuses. Every bearer path
- * reads its user through this, so they refuse the same users.
+ * reads its user through this, so they refuse the same users. Throws {@link SessionUnconfirmedError}
+ * when the user could not be read, which is not a refusal.
  */
 export async function getBearerTokenUser(
   userId: number,
   tokenScope: bigint
 ): Promise<NonNullable<Session['user']> | null> {
-  const user = (await sessionClient.getSessionUserById(userId)) as NonNullable<
-    Session['user']
-  > | null;
-  if (!user) return null;
+  const resolved = await sessionClient.resolveSessionUserById(userId);
+  if (!resolved.user) {
+    if (resolved.reason !== 'none') throw new SessionUnconfirmedError();
+    return null;
+  }
+  const user = resolved.user as NonNullable<Session['user']>;
 
   // A ban leaves the user row intact (so the cookie session can still show the banned page); every
   // bearer path must refuse it here, as tRPC's isAuthed does.

@@ -1,3 +1,5 @@
+import { sessionIdCheckEnforced } from '@civitai/auth';
+import { observeApiKeyHashMismatch } from '~/server/auth/session-metrics';
 import { logToAxiom } from '~/server/logging/client';
 import { cacheHitCounter, cacheMissCounter } from '~/server/prom/client';
 import type { RedisKeyTemplateCache } from '~/server/redis/client';
@@ -18,6 +20,7 @@ import { ApiKeyType } from '~/shared/utils/prisma/enums';
  *     `createCachedObject` (non-SWR) does drop the entry on bust, but it is keyed by numeric id, its
  *     refill overwrites unconditionally, and its bust marker lives shorter than an entry — this cache
  *     is keyed by the credential hash and needs the two properties below.
+ *   - EVERY ENTRY NAMES THE KEY HASH IT WAS CACHED FOR, and is a miss for any other.
  *   - EXPIRY IS RE-CHECKED ON EVERY HIT against the clock, and an entry never outlives `expiresAt`.
  *   - EVERY ENTRY EXPIRES WITHIN `API_KEY_PRINCIPAL_TTL_SECONDS` OF THE LOOKUP THAT READ THE ROW. It
  *     is written with an ABSOLUTE expiry (`PXAT` = lookup start + TTL), not a relative `EX`, which
@@ -76,7 +79,8 @@ export type CachedApiKey = {
   expiresAt: Date | null;
 };
 
-type Entry = { apiKey: CachedApiKey } | { revoked: true };
+/** `keyHash` names the key the row was cached for. feed-go writes and reads the same field. */
+type Entry = { apiKey: CachedApiKey; keyHash?: string } | { revoked: true };
 
 const entryKey = (hash: string) =>
   `${REDIS_KEYS.CACHES.API_KEY_PRINCIPAL}:${hash}` as RedisKeyTemplateCache;
@@ -128,7 +132,12 @@ export async function readCachedApiKey(hash: string, now: Date): Promise<ApiKeyC
   // A tombstone: this credential was revoked moments ago. Ask the database, and cache nothing.
   if (!('apiKey' in entry) || !entry.apiKey) return { apiKey: null, fill: false };
 
-  const { apiKey } = entry;
+  const { apiKey, keyHash } = entry;
+  if (keyHash !== hash) {
+    // An entry with no hash comes from a writer that does not add one yet: read the database, but don't count it.
+    if (keyHash !== undefined) observeApiKeyHashMismatch();
+    if (sessionIdCheckEnforced()) return { apiKey: null, fill: false };
+  }
   // Defence in depth: never trust an entry outside the cacheable set, nor one past its expiry.
   if (!isCacheableApiKey(apiKey) || !isLive(apiKey, now)) return { apiKey: null, fill: false };
 
@@ -158,7 +167,11 @@ export async function cacheApiKey(hash: string, apiKey: CachedApiKey, lookup: Lo
   if (expireAtMs <= Date.now()) return;
   try {
     // NX: a standing tombstone refuses a refill that read the row before the revoke.
-    await redis.packed.set<Entry>(entryKey(hash), { apiKey }, { PXAT: expireAtMs, NX: true });
+    await redis.packed.set<Entry>(
+      entryKey(hash),
+      { apiKey, keyHash: hash },
+      { PXAT: expireAtMs, NX: true }
+    );
   } catch (error) {
     report(error, 'write');
   }
