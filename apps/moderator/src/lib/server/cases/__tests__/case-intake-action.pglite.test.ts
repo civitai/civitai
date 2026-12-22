@@ -13,6 +13,7 @@ vi.mock('../../redis', () => ({ getSysRedis: () => ({}) }));
 const { caseIntake, RECEIPTS_PER_ADDRESS_PER_DAY, receiptCapFromEnv } = await import(
   '../case-intake-action'
 );
+const { caseTick } = await import('../case-tick');
 const { IntakeRefusedError } = await import('../intake');
 const { TurnstileRefusedError } = await import('../turnstile');
 const { hashAddress } = await import('../send-notice');
@@ -294,6 +295,48 @@ describe('caseIntake', () => {
       if (typeof v === 'string') expect(alerts[0].join(' ')).not.toContain(v);
   });
 
+  // Intake and the tick together, over one database: what a claimant's filing really goes through.
+  const tickAt = (at: string) => {
+    const retried: string[] = [];
+    return caseTick({
+      db,
+      now: () => new Date(at),
+      alert: async () => undefined,
+      filingAlert: async (_subject, text) => void retried.push(text),
+      heartbeat: { read: async () => null, write: async () => undefined },
+    }).then(() => retried);
+  };
+
+  it.each([
+    ['minor-flagged', { values: { ...values, minor: true } }, 'minor-alert-unsent'],
+    ['intimate-image', { processKey: intimate.key }, 'filing-alert-unsent'],
+  ])(
+    'a %s alert whose first send fails goes out on the next clock check, once',
+    async (_, more, unsent) => {
+      const out = await caseIntake(input(more), {
+        ...deps(),
+        alert: async () => Promise.reject(new Error('SES down')),
+      });
+      await settled();
+      const events = await pg.query('SELECT 1 FROM case_event WHERE type = $1', [unsent]);
+      expect(events.rows).toHaveLength(1);
+      const retried = await tickAt('2026-11-20T16:15:00Z');
+      expect(retried).toHaveLength(1);
+      expect(retried[0]).toContain(out.publicRef);
+      expect(await tickAt('2026-11-20T16:30:00Z')).toEqual([]);
+    }
+  );
+
+  it.each([
+    ['minor-flagged', { values: { ...values, minor: true } }],
+    ['intimate-image', { processKey: intimate.key }],
+  ])('a %s alert that went out at filing is not sent again', async (_, more) => {
+    await caseIntake(input(more), deps());
+    await settled();
+    expect(alerts).toHaveLength(1);
+    expect(await tickAt('2026-11-20T16:15:00Z')).toEqual([]);
+  });
+
   it('raises no alert for an ordinary request', async () => {
     await caseIntake(input(), deps());
     await settled();
@@ -301,5 +344,6 @@ describe('caseIntake', () => {
       { minor_flag: false },
     ]);
     expect(alerts).toEqual([]);
+    expect(await tickAt('2026-11-20T16:15:00Z')).toEqual([]);
   });
 });

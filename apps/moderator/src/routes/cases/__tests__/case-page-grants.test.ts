@@ -9,6 +9,7 @@ const forms = {
   clearRemoval: { targetId: '1', reason: 'r' },
   recordValidity: { validAt: '2026-12-01T10:00Z', note: 'n' },
   clearValidity: { reason: 'r' },
+  reviewLateInfo: { seen: '1' },
 } as const;
 
 const run = (name: keyof typeof forms, grants: Record<string, boolean>, ref: string) =>
@@ -22,10 +23,18 @@ const run = (name: keyof typeof forms, grants: Record<string, boolean>, ref: str
 
 describe('/cases/[ref] removal and Valid grants', () => {
   it.each(Object.keys(forms) as (keyof typeof forms)[])('%s needs cases.act', async (name) => {
-    const refused = await run(name, {}, 'TD-26-AAAAAA');
+    const refused = await run(name, { 'cases.pii': true }, 'TD-26-AAAAAA');
     expect(refused.status).toBe(403);
     expect(refused.data.error).toMatch(/needs cases\.act/);
     // With the grant, the same request gets past the gate and stops at the ref check.
-    expect((await run(name, { 'cases.act': true }, 'not-a-ref')).status).toBe(404);
+    expect((await run(name, { 'cases.act': true, 'cases.pii': true }, 'not-a-ref')).status).toBe(
+      404
+    );
+  });
+
+  it('reviewing new information also needs cases.pii', async () => {
+    const refused = await run('reviewLateInfo', { 'cases.act': true }, 'TD-26-AAAAAA');
+    expect(refused.status).toBe(403);
+    expect(refused.data.error).toMatch(/needs cases\.pii/);
   });
 });

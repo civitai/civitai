@@ -2,6 +2,8 @@ import { ActionIcon, Badge, Group, Progress, Text } from '@mantine/core';
 import { IconDownload } from '@tabler/icons-react';
 import { useState } from 'react';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
+import { CopyButton } from '~/components/CopyButton/CopyButton';
+import { Tooltip } from '~/components/MantineOverlays';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import type { MyQuant } from '~/components/QuantStudio/my-quants';
 import {
@@ -22,6 +24,27 @@ const STATE_BADGE: Partial<Record<MyQuant['state'], { label: string; color: stri
   blocked: { label: 'Blocked', color: 'red' },
   expired: { label: 'Expired', color: 'gray' },
 };
+
+/** The workflow id, for a support report or for debugging a quant. */
+function CopyWorkflowIdButton({ workflowId }: { workflowId: string }) {
+  return (
+    <CopyButton value={workflowId}>
+      {({ copied, copy, Icon, color }) => (
+        <Tooltip label={copied ? 'Copied' : 'Copy workflow id'} withArrow>
+          <ActionIcon
+            size="md"
+            variant="subtle"
+            color={color ?? 'gray'}
+            aria-label="Copy workflow id"
+            onClick={copy}
+          >
+            <Icon size={16} />
+          </ActionIcon>
+        </Tooltip>
+      )}
+    </CopyButton>
+  );
+}
 
 export function DownloadQuantButton({ quant }: { quant: MyQuant }) {
   const [busy, setBusy] = useState(false);
@@ -107,23 +130,31 @@ export function MyQuantRow({ quant, showModel = false }: { quant: MyQuant; showM
     );
 
   let detail: React.ReactNode = null;
-  if (quant.state === 'running')
+  if (quant.state === 'running' && quant.queued)
+    detail = (
+      <Text size="xs" c="dimmed">
+        Queued
+      </Text>
+    );
+  else if (quant.state === 'running') {
+    // The estimate runs out before the step does; a full bar that never moves reads as stuck.
+    const indeterminate = percent === null || percent >= 100;
     detail = (
       <>
         <Progress
-          value={percent ?? 0}
-          animated={percent === null}
-          striped={percent === null}
+          value={indeterminate ? 100 : percent}
+          animated={indeterminate}
+          striped={indeterminate}
           size="sm"
           color="violet"
           mt={4}
         />
         <Text size="xs" c="dimmed">
-          {percent === null ? 'Starting…' : `${percent}%`}
+          {percent === null ? 'Starting…' : percent >= 100 ? 'Finishing…' : `${percent}%`}
         </Text>
       </>
     );
-  else if (quant.state === 'ready')
+  } else if (quant.state === 'ready')
     detail = (
       <Text size="xs" c="dimmed">
         Available until {formatDate(quantExpiresAt(quant), 'MMM D')}
@@ -174,6 +205,7 @@ export function MyQuantRow({ quant, showModel = false }: { quant: MyQuant; showM
         </Group>
         {detail}
       </div>
+      <CopyWorkflowIdButton workflowId={quant.workflowId} />
       {quant.state === 'ready' && <DownloadQuantButton quant={quant} />}
       {quant.state === 'failed' && quant.modelVersionId && !superseded ? (
         <RetryButton quant={quant} versionId={quant.modelVersionId} />

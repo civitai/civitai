@@ -3,6 +3,12 @@ import { createHash, timingSafeEqual } from 'crypto';
 import { oauthModel } from '$lib/server/oauth/model';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
 import { mintSession } from '$lib/server/auth/session';
+import {
+  markSessionUnconfirmed,
+  mismatchOr,
+  nullOrMismatch,
+  SessionUserMismatchError,
+} from '$lib/server/auth/session-user-check';
 import { touchAccount } from '$lib/server/auth/device';
 import { addDeviceFamily, markFamilyLive } from '$lib/server/auth/lineage';
 import { deleteOidcContext, readOidcContext } from '$lib/server/oauth/oidc-nonce';
@@ -32,6 +38,10 @@ import { parseBody } from '$lib/server/oauth/http';
 
 const bad = (error: string, description?: string, status = 400) =>
   json({ error, ...(description ? { error_description: description } : {}) }, { status });
+const unavailable = () => {
+  markSessionUnconfirmed();
+  return bad('temporarily_unavailable', 'Try again', 503);
+};
 
 export const POST: RequestHandler = async ({ request }) => {
   const body = await parseBody(request);
@@ -114,7 +124,8 @@ export const POST: RequestHandler = async ({ request }) => {
 
   // Resolve the rich user (confirms existence) and mint the thin session token. mintSession only uses
   // user.id (sub + jti + revocation tracking); the spoke re-derives the rich user per request.
-  const user = await getOrProduceSessionUser(userId).catch(() => null);
+  const user = await getOrProduceSessionUser(userId).catch(nullOrMismatch);
+  if (user instanceof SessionUserMismatchError) return unavailable();
   if (!user) return bad('invalid_grant', 'Unknown user');
 
   // Device set (account switcher): the hub stashed its shared `.civitai.com` device id with the code at
@@ -128,7 +139,9 @@ export const POST: RequestHandler = async ({ request }) => {
   const parent = ctx?.family
     ? { sid: ctx.family, iat0: ctx.iat0, impersonatedBy: ctx.impersonatedBy, impExp: ctx.impExp }
     : null;
-  const { token, family } = await mintSession(user, { parent });
+  const minted = await mismatchOr(mintSession(user, userId, { parent }));
+  if (minted instanceof SessionUserMismatchError) return unavailable();
+  const { token, family } = minted;
   await markFamilyLive(family);
   if (!parent) await addDeviceFamily(deviceId, family, { proofFamily: ctx?.proofFamily });
   if (deviceId) await touchAccount(deviceId, userId);

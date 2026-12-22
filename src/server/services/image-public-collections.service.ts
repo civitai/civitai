@@ -5,10 +5,7 @@ import { filterCollectionCovers } from '~/server/services/collection-cover-filte
 import type { Context } from '~/server/createContext';
 import { dbRead } from '~/server/db/client';
 import { REDIS_KEYS } from '~/server/redis/client';
-import {
-  assertImageVisibleToViewer,
-  canSeeSongs,
-} from '~/server/services/image-visibility.service';
+import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { isSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
 import { collectionSemanticEligibleText } from '~/server/services/semantic-collection-eligibility';
 import { viewerExcludedUserIds } from '~/server/services/semantic-search-client';
@@ -159,7 +156,6 @@ export async function getPublicCollectionsByImage({
     id: imageId,
     userId: ownerOrModeratorViewer(ctx)?.id,
     isModerator: actsAsModerator(ctx),
-    music: canSeeSongs(ctx.user ?? undefined),
     ownerSeesHeld: isSessionOrFullUserKey(ctx),
   }).catch((error) => {
     if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;
@@ -178,11 +174,8 @@ export async function getPublicCollectionsByImage({
     getAllHiddenForUser({ userId: ctx.user?.id }),
   ]);
   const excludedUsers = new Set(viewerExcludedUserIds(hidden));
-  const songsVisible = canSeeSongs(ctx.user ?? undefined);
   const kept = candidates
-    .filter(
-      (c) => live.has(c.id) && !excludedUsers.has(c.userId) && (songsVisible || c.type !== 'Music')
-    )
+    .filter((c) => live.has(c.id) && !excludedUsers.has(c.userId))
     .slice(0, PUBLIC_COLLECTIONS_LIMIT);
   if (!kept.length) return [];
 

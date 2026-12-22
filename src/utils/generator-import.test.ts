@@ -99,16 +99,20 @@ describe('downloadGeneratorImages', () => {
     });
   });
 
-  it('still names an image as a jpg import', async () => {
+  it('still names an image as a jpg import, and keeps its generator output', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response(new Blob(['i'], { type: 'image/png' })))
     );
-    const { files } = await downloadGeneratorImages([asset('pic', 'image')]);
+    const generatedOutput = { workflowId: 'wf-1', blobId: 'blob-1' };
+    const { files } = await downloadGeneratorImages([
+      { ...(asset('pic', 'image') as object), generatedOutput } as never,
+    ]);
 
     expect(files[0].file.name).toMatch(/^generator_import_\d+_0\.jpg$/);
     expect(files[0].file.type).toBe('image/png');
     expect(files[0].mediaType).toBeUndefined();
+    expect(files[0].generatedOutput).toEqual(generatedOutput);
   });
 });
 

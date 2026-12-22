@@ -8,10 +8,6 @@ const act = (React as unknown as { act: (callback: () => Promise<void> | void) =
   .act;
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const flags = vi.hoisted(() => ({ music: false }));
-vi.mock('~/providers/FeatureFlagsProvider', () => ({
-  useOptionalFeatureFlags: () => ({ music: flags.music }),
-}));
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 vi.mock('~/utils/notifications', async (importOriginal) => ({
   ...(await importOriginal<typeof Notifications>()),
@@ -39,7 +35,6 @@ vi.mock('~/utils/metadata/audit', () => ({ auditPostImageMeta: vi.fn() }));
 import { useMediaUpload } from '~/hooks/useMediaUpload';
 import type { MediaUploadOnCompleteProps } from '~/hooks/useMediaUpload';
 import { preprocessFile } from '~/utils/media-preprocessors';
-import { showErrorNotification } from '~/utils/notifications';
 
 const processedSong = {
   type: 'audio',
@@ -73,8 +68,7 @@ describe('useMediaUpload with a generated song', () => {
     vi.mocked(preprocessFile).mockResolvedValue(processedSong as never);
   });
 
-  it('uploads the song with its details merged into the audio metadata for a music user', async () => {
-    flags.music = true;
+  it('uploads the song with its details merged into the audio metadata', async () => {
     const onComplete = await dropSong({
       mediaType: 'audio',
       audioMetadata,
@@ -96,21 +90,7 @@ describe('useMediaUpload with a generated song', () => {
     });
   });
 
-  it('refuses a song for a user without the music flag, without uploading it', async () => {
-    flags.music = false;
-    vi.mocked(preprocessFile).mockRejectedValue(new Error('Audio uploads are not supported yet.'));
-    const onComplete = await dropSong({ mediaType: 'audio', audioMetadata });
-    expect(preprocessFile).toHaveBeenCalledWith(
-      expect.any(File),
-      expect.not.objectContaining({ asAudio: true })
-    );
-    expect(showErrorNotification).toHaveBeenCalled();
-    expect(onComplete).not.toHaveBeenCalled();
-    expect(uploadToS3).not.toHaveBeenCalled();
-  });
-
-  it('refuses a picked audio file for a music user: only the generator posts songs', async () => {
-    flags.music = true;
+  it('refuses a picked audio file: only the generator posts songs', async () => {
     vi.mocked(preprocessFile).mockRejectedValue(new Error('Audio uploads are not supported yet.'));
     const onComplete = await dropSong({});
     expect(preprocessFile).toHaveBeenCalledWith(

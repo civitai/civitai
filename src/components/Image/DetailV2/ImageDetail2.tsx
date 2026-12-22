@@ -101,6 +101,7 @@ import { ImageExploreCard } from '~/components/Image/DetailV2/ImageExploreCard';
 import { ImageHowMadeCard } from '~/components/Image/DetailV2/ImageHowMadeCard';
 import { ImageDetailPostSummary } from '~/components/Image/DetailV2/ImageDetailPostSummary';
 import { ImageSidebarEventsProvider } from '~/components/Image/DetailV2/ImageSidebarEvents';
+import { ImageTagsCard } from '~/components/Image/DetailV2/ImageTagsCard';
 import { ImagePublishedWithApp } from '~/components/Image/DetailV2/ImagePublishedWithApp';
 import { RemixGalleryCard } from '~/components/RemixGallery/RemixGalleryCard';
 import { ImageProcess } from '~/components/Image/DetailV2/ImageProcess';
@@ -146,7 +147,6 @@ import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMen
 import { useRemixTrayClearanceRef } from '~/store/remix-tray-clearance.store';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { ClientOnlySection } from '~/components/ClientOnlySection/ClientOnlySection';
-import { isSongDetail } from '~/components/Music/SongDetail/SongDetailStage';
 import { SongContextMenu } from '~/components/Music/SongContextMenu';
 import { songTitle } from '~/server/services/audio-scan/song-title';
 import { songPageMeta } from '~/components/Music/SongDetail/song-page-meta';
@@ -460,7 +460,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   // Only `image.get` carries it; a feed item never does.
   const deleteAfterReview = 'deleteAfterReview' in image && !!image.deleteAfterReview;
   const canRemix = isRemixMenuVisible(image);
-  const isSong = isSongDetail(image, features);
+  const isSong = image.type === 'audio';
   const downloadTitle = isSong ? songTitle(image.metadata) : undefined;
 
   const IconChevron = !active ? IconChevronUp : IconChevronDown;
@@ -1159,6 +1159,13 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           {features.imageDetailSidebarV2 && image.postId && (
                             <ImageDetailPostSummary imageId={image.id} postId={image.postId} />
                           )}
+                          {features.imageDetailSidebarV2 && (
+                            <ImageTagsCard
+                              imageId={image.id}
+                              nsfwLevel={image.nsfwLevel}
+                              mediaType={image.type}
+                            />
+                          )}
                           {!features.imageDetailSidebarV2 && (
                             <VotableTags
                               entityType="image"
@@ -1200,7 +1207,6 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                               userId={image.user.id}
                               song={isSong ? image : undefined}
                               linkedTo={linkedTo}
-                              likedBy={!!features.imageDetailSidebarV2 && isOwner}
                             />
                           </div>
                           {isSong && <SongMoreFromCard song={image} />}
@@ -1212,16 +1218,6 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                             userId={currentUser?.id}
                           />
                           <ImageExternalMeta imageId={image.id} />
-                          {features.imageDetailSidebarV2 && (
-                            <VotableTags
-                              entityType="image"
-                              entityId={image.id}
-                              canAdd
-                              variant="line"
-                              nsfwLevel={image.nsfwLevel}
-                              mediaType={image.type}
-                            />
-                          )}
                         </ImageSidebarEventsProvider>
                       )}
                     </ClientOnlySection>

@@ -30,7 +30,11 @@ import {
 } from '@civitai/shared/minor-review-activity';
 import { syncSearchIndex } from './search-index';
 import { logToAxiom } from './axiom';
-import { disableMinorTagsAfterRuling, upsertTagsOnImageNew } from './tags-on-image.service';
+import {
+  afterTagWrite,
+  disableMinorTagsAfterRuling,
+  upsertTagsOnImageNew,
+} from './tags-on-image.service';
 import {
   applyBlockSideEffects,
   applyAcceptSideEffects,
@@ -587,17 +591,18 @@ async function acceptImageUnder(
     .where('imageId', '=', imageId)
     .execute();
   if (reviewTags.length) {
-    await upsertTagsOnImageNew(
-      reviewTags.map((t) => ({
-        imageId,
-        tagId: t.tagId,
-        automated: false,
-        disabled: true,
-        needsReview: false,
-      })),
-      { withheldFor: { csamReview } }
-    );
-    await dbWrite.deleteFrom('ImageTagForReview').where('imageId', '=', imageId).execute();
+    const items = reviewTags.map((t) => ({
+      imageId,
+      tagId: t.tagId,
+      automated: false,
+      disabled: true,
+      needsReview: false,
+    }));
+    const written = await upsertTagsOnImageNew(items, { withheldFor: { csamReview } });
+    if (written.has(imageId))
+      await dbWrite.deleteFrom('ImageTagForReview').where('imageId', '=', imageId).execute();
+    // The tags stay live, and one that blocks the image must put it back in review.
+    else await afterTagWrite(items);
   } else if (restored) {
     await recompute(imageId);
     syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'update' });

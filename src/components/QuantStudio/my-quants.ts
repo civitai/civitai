@@ -12,7 +12,9 @@ export type MyQuant = {
   createdAt: string;
   state: 'running' | 'ready' | 'expired' | 'blocked' | 'failed';
   format: string;
-  /** 0..1 while running, when the orchestrator has an estimate. */
+  /** Running but not yet picked up by a worker. Optional: absent from a Studio deployed before it. */
+  queued?: boolean;
+  /** 0..1 while processing, when the orchestrator has an estimate. */
   progress: number | null;
   modelVersionId: number | null;
   modelId: number | null;
@@ -22,7 +24,7 @@ export type MyQuant = {
   refunded: number | null;
 };
 
-/** The formats the window offers, in order. int8 is ticked by default. */
+/** The formats the window offers, in order. int8 is picked by default. */
 export const WINDOW_FORMATS = [
   {
     format: 'int8_convrot',

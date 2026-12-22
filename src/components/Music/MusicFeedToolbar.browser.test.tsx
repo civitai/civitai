@@ -4,13 +4,8 @@ import Router from 'next/router';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type * as Trpc from '~/utils/trpc';
 
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ music: true }),
-}));
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../test/trpcProxyStub');
   return {
@@ -38,8 +33,28 @@ import { MusicFeedPage } from '~/components/Music/MusicFeedPage';
 import { FiltersProvider } from '~/providers/FiltersProvider';
 
 beforeEach(() => {
+  localStorage.clear();
   Router.query = {};
   Router.pathname = '/music';
+});
+
+test('the sort menu offers Most Played first, and picking it sorts the feed by plays', async () => {
+  await renderWithProviders(
+    <SignedOutSessionProvider>
+      <ContainerProvider containerName="main">
+        <FiltersProvider>
+          <MusicFeedPage />
+        </FiltersProvider>
+      </ContainerProvider>
+    </SignedOutSessionProvider>
+  );
+  await page.getByRole('button', { name: 'Most Reactions' }).click();
+  const options = page.getByRole('menuitemradio');
+  await expect.element(options.first()).toHaveAccessibleName('Most Played');
+  await page.getByRole('menuitemradio', { name: 'Most Played' }).click();
+
+  await expect.element(page.getByRole('button', { name: 'Most Played' })).toBeVisible();
+  expect(JSON.parse(localStorage.getItem('music-filters') ?? '{}').sort).toBe('Most Played');
 });
 
 // Pencil `ZYWeT`: view toggle, sort and Filters on one row, a phone included.

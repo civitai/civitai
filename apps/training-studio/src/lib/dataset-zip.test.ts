@@ -19,6 +19,24 @@ describe('uniqueBaseNames', () => {
 });
 
 describe('buildDatasetZip', () => {
+  it('writes the extra files beside the items, even when no item loads', async () => {
+    const { blob, included } = await buildDatasetZip(
+      [
+        {
+          base: 'samples/a',
+          ext: 'png',
+          caption: 'p',
+          load: () => Promise.reject(new Error('404')),
+        },
+      ],
+      '',
+      { 'run-settings.json': '{}' }
+    );
+    expect(included).toBe(0);
+    const zip = await JSZip.loadAsync(await blob!.arrayBuffer());
+    expect(Object.keys(zip.files)).toEqual(['run-settings.json']);
+  });
+
   it('pairs each file with a same-named caption, skipping empty captions and failed loads', async () => {
     const { blob, included, failed } = await buildDatasetZip([
       { base: 'a', ext: 'jpg', caption: ' a cat ', load: async () => new Blob(['A']) },

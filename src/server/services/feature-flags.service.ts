@@ -528,6 +528,10 @@ const featureFlags = createFeatureFlags({
   takedownRequests: { availability: ['mod'], fliptKey: 'takedown-requests' },
   // Every entity except Article, which keeps `articleRatingDispute`. Flipt-down falls back to off.
   ratingDispute: { availability: [], fliptKey: 'rating-dispute' },
+  // Disputing a blocked generation from the generator (filing, the dispute-state read, the UI, the
+  // daily cap's usage row). Moderators first: they have it from deploy, and with Flipt down or the
+  // key missing; widening it to users is a Flipt change.
+  generationBlockDisputes: { availability: ['mod'], fliptKey: 'generation-block-disputes' },
   // The on-site appeal form (`/appeal`) and the appeal box on the banned screen.
   siteAppealForm: { availability: ['mod'], fliptKey: 'site-appeal-form' },
   adminTags: ['mod', 'granted'],
@@ -583,7 +587,6 @@ const featureFlags = createFeatureFlags({
   ideogram4Training: { availability: ['mod'] },
   // Old trainer only — Training Studio gates ACE-Step on its own `training-studio-audio-training`.
   audioTraining: { availability: ['mod'] },
-  music: { availability: ['mod'], fliptKey: 'music' },
   trainingStudioAudioTraining: {
     availability: ['mod'],
     fliptKey: 'training-studio-audio-training',
@@ -1074,6 +1077,8 @@ const featureFlags = createFeatureFlags({
   // Dark until Flipt turns it on: docs/features/model-gift-links.md.
   modelGiftLinks: { availability: [], fliptKey: 'model-gift-links' },
   buzzMemberships: { availability: ['mod'], fliptKey: 'buzz-memberships' },
+  // Shows the "Membership tips" row in notification settings.
+  membershipTips: { availability: [], fliptKey: 'membership-tips' },
   coinbasePayments: [],
   emerchantpayPayments: [],
   nowpaymentPayments: [],

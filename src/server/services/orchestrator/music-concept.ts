@@ -12,24 +12,26 @@ const STRUCTURED_CAPTION =
   'a structured description with three labelled sections: Global Metadata (genre, subgenre, BPM, key, scale, emotional progression, production profile), Vocal Details (vocal gender, timbre, performance style, harmony, effects) and Arrangement (primary and secondary instruments, section-level evolution, groove, bass, percussion, textures)';
 const BRIEF_CAPTION = "one or two sentences on genre, mood, instruments and the singer's voice";
 /**
- * About one sung line per four seconds, for every model. Seed Audio refuses lyrics too long for the
- * length ("speech content … not fully specified"), and asked only to fit, the drafting model wrote
- * far more.
+ * A line count, not "fit the length": asked only to fit, the drafting model overshoots, and
+ * Seed Audio refuses lyrics too long for the length ("speech content … not fully specified").
  */
-const lyricsRule = (duration: number) =>
+const lyricsRule = (duration: number, secondsPerLine = 4) =>
   `The lyrics use section markers such as [Intro], [Verse], [Pre-Chorus], [Chorus], [Bridge] and [Outro], and have at most ${Math.max(
     2,
-    Math.floor(duration / 4)
+    Math.floor(duration / secondsPerLine)
   )} sung lines, so they fit the length asked for.`;
 const KEY_RULE =
   'key is the musical key that fits the mood: a minor key for a dark, sad or tense song, a major key for a bright or happy one.';
 const INSTRUMENTAL =
   'This request is instrumental. Return an empty lyrics string. Describe instruments, not singers, and specify no vocals in the caption.';
+const TEXT_INSTRUMENTAL =
+  'If the request asks for an instrumental, or for no vocals or no lyrics, lyrics is an empty string, and prompt describes instruments, not a singer, says there are no vocals, and ends with that description: no blank line and no lyrics header after it.';
 
 type MusicConcept = {
   /** How the music model reads its description. */
   caption: 'structured' | 'brief';
   instrumental?: boolean;
+  secondsPerLine?: number;
   /** Also draft `bpm`, in this range. */
   bpm?: { min: number; max: number };
   /** Also draft `key`, one of these. */
@@ -63,12 +65,15 @@ export function createMusicConceptStep(
     : { caption: text, lyrics: text };
   const rules = [
     'You write song concepts for a music generation model.',
-    concept.instrumental ? INSTRUMENTAL : lyricsRule(duration),
+    concept.instrumental ? INSTRUMENTAL : lyricsRule(duration, concept.secondsPerLine),
   ];
   if (concept.singlePrompt) {
     rules.push(
-      `Then write prompt, the model's whole input: begin with "${concept.singlePrompt.opening}", follow with ${description}, then a blank line, "${concept.singlePrompt.lyricsHeader}" on its own line, and the lyrics exactly as you wrote them. Keep prompt under ${concept.singlePrompt.maxLength} characters.`
+      `Then write prompt, the model's whole input: begin with "${concept.singlePrompt.opening}", follow with ${description}, then, if there are lyrics, a blank line, "${concept.singlePrompt.lyricsHeader}" on its own line, and the lyrics exactly as you wrote them. Keep prompt under ${concept.singlePrompt.maxLength} characters.`
     );
+    // a $ref replaces the whole prompt, so a typed no-vocals request survives only if the
+    // draft says it
+    rules.push(TEXT_INSTRUMENTAL);
   } else rules.push(`The caption is ${description}.`);
   if (concept.bpm) {
     fields.bpm = { type: 'integer', minimum: concept.bpm.min, maximum: concept.bpm.max };

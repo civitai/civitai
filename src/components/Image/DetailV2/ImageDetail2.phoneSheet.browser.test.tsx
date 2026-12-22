@@ -214,7 +214,7 @@ import { renderWithProviders } from '../../../../test/component-setup';
 
 const PHONE = { width: 390, height: 844 };
 
-function renderDetail(inset: number, viewer?: { id: number; username: string }) {
+function renderDetail(inset: number) {
   document.documentElement.style.setProperty('--safe-area-inset-bottom', `${inset}px`);
   renderWithProviders(
     // The app theme adds an `accent` palette the tip badge reads.
@@ -227,8 +227,7 @@ function renderDetail(inset: number, viewer?: { id: number; username: string }) 
           </HiddenPreferencesProvider>
         </ContainerProvider>
       </div>
-    </MantineProvider>,
-    viewer ? { user: viewer as never } : {}
+    </MantineProvider>
   );
 }
 
@@ -280,24 +279,17 @@ describe('image detail on a phone', () => {
     }
   );
 
-  test.each([
-    ['the owner', image.user, true],
-    ['another viewer', { id: 77, username: 'other' }, false],
-  ])('Discussion in the sheet, for %s', async (_, viewer, tabs) => {
+  // The post card renders nothing here (its reads are inert), so the tags card leads.
+  test('the tags card is above the other cards in the sheet', async () => {
     ctx.active = true;
     ctx.flags = { imageDetailSidebarV2: true };
-    renderDetail(0, viewer);
-    await vi.waitFor(() => expect(sheet()).not.toBeNull());
-    const discussion = await vi.waitFor(() => {
-      const header = sheet()!.querySelector('[aria-label$=" Discussion"]');
-      expect(header).not.toBeNull();
-      return header!.closest('.mantine-Card-root')!;
+    renderDetail(0);
+    const headers = await vi.waitFor(() => {
+      const found = [...sheet()!.querySelectorAll('[role="button"][aria-expanded]')];
+      expect(found.length).toBeGreaterThan(1);
+      return found;
     });
-    expect(!!discussion.querySelector('[role="tab"]')).toBe(tabs);
-    if (tabs)
-      expect([...discussion.querySelectorAll('[role="tab"]')].map((t) => t.textContent)).toEqual([
-        'Comments',
-        'Liked by',
-      ]);
+    expect(headers[0].getAttribute('aria-label')).toBe('Expand Tags');
+    expect(headers[0].checkVisibility()).toBe(true);
   });
 });

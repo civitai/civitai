@@ -262,7 +262,7 @@ describe('POST /api/auth/dev/login (dev-gated)', () => {
     const res = await DEV_LOGIN(ev({ auth: 'Bearer secret-123', body: { userId: 5 } }));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ token: 'civ.minted.jwt', userId: 5 });
-    expect(h.mintUserSession).toHaveBeenCalledWith({ id: 5 });
+    expect(h.mintUserSession).toHaveBeenCalledWith({ id: 5 }, 5);
   });
 
   it('404 (throws) without a valid internal token', async () => {

@@ -31,6 +31,7 @@ call. Instrumented now, exactly the four surfaces the spec names:
 | `generationData` | `open` / `close`               | the card's collapse toggle        |
 | `generationData` | `copyAll`                      | the Copy all button               |
 | `tags`           | `expandTags` / `close`         | the tags chevron                  |
+| `tags`           | `open` / `close`               | the new sidebar's tags card fold  |
 | `tags`           | `click`, `targetId` = tag id   | a tag chip's link to the tag feed |
 | `remixGallery`   | `click`, `targetId` = image id | a gallery entry                   |
 

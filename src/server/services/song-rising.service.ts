@@ -12,15 +12,12 @@ import { fetchThroughCache } from '~/server/utils/cache-helpers';
  * applies the viewer's hidden users and tags.
  */
 export async function getRisingSongIds({
-  features,
   user,
   ownerView,
 }: {
-  features: { music?: boolean };
   user?: { id: number; isModerator?: boolean | null };
   ownerView: boolean;
 }): Promise<number[]> {
-  if (!features.music) return [];
   const ids = await fetchThroughCache(
     REDIS_KEYS.CACHES.RISING_SONGS as RedisKeyTemplateCache,
     async () => {
@@ -41,6 +38,6 @@ export async function getRisingSongIds({
     { ttl: CacheTTL.md }
   );
   if (!ids.length) return [];
-  const visible = await getVisibleSongIds({ ids, viewer: { features, user, ownerView } });
-  return visible ? ids.filter((id) => visible.has(id)) : [];
+  const visible = await getVisibleSongIds({ ids, viewer: { user, ownerView } });
+  return ids.filter((id) => visible.has(id));
 }

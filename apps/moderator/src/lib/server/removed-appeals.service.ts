@@ -82,14 +82,14 @@ export async function countRemovedAppeals(): Promise<number> {
 
 /**
  * `withheld` answers which of the listed songs this moderator may not be shown
- * (`withheldImageIds(locals.user, ids)`): those rows carry no song, only `songWithheld`.
+ * (`restrictedImageAccess`): those rows carry no song, only `songWithheld`.
  */
 export async function getRemovedAppeals({
   limit,
   withheld,
 }: {
   limit: number;
-  withheld: (imageIds: number[]) => Promise<number[]>;
+  withheld: (imageIds: number[]) => Promise<Iterable<number>>;
 }) {
   const rows = await pendingRemoved()
     .leftJoin('User as u', 'u.id', 'a.userId')

@@ -1102,6 +1102,7 @@ export const baseModelLicenses: Record<BaseModel, LicenseDetails | undefined> = 
   'Wan Video 2.5 I2V': baseLicenses['wan tos'],
   Qwen: baseLicenses['apache 2.0'],
   'Qwen 2.1': baseLicenses['qwen civitai generation'],
+  'Qwen 2.1 Turbo': baseLicenses['qwen civitai generation'],
   Seedream: baseLicenses['seedream'],
   'Sora 2': baseLicenses['openai'],
   ZImageTurbo: baseLicenses['apache 2.0'],
@@ -1468,6 +1469,11 @@ export const banReasonDetails: Record<
     code: BanReasonCode.BotAccount,
     publicBanReasonLabel: 'Community Abuse',
     privateBanReasonLabel: 'Automated / bot account',
+  },
+  [BanReasonCode.BanEvasion]: {
+    code: BanReasonCode.BanEvasion,
+    publicBanReasonLabel: 'Ban evasion',
+    privateBanReasonLabel: 'Using another account to get around a ban',
   },
   [BanReasonCode.LeaderboardCheating]: {
     code: BanReasonCode.LeaderboardCheating,

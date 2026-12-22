@@ -25,8 +25,7 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
  * What is faked: the process boundaries only. Both pools, Kysely and Prisma alike (each statement
  * answered from the fixture's rows, after its text, its arguments and its pool are checked), and the
  * cache cluster (the shared mock): the hosts cache's entry is the fixture's (a host with none is a
- * miss, which runs the real lookup statement), and the viewer's blocked-by list is the fixture's. The
- * viewer's `music` flag is the test environment's: off for every viewer but a moderator. A blocked-by
+ * miss, which runs the real lookup statement), and the viewer's blocked-by list is the fixture's. A blocked-by
  * list the fixture's hash does not hold (a `fills` entry) is filled by BlockedByUsers' real
  * createUserCache callback: the primary's rows are the fill's (after its text, arguments and pool are
  * checked), and the field it writes back (packed hSet) must be the fill's `written` value, which

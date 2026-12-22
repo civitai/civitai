@@ -41,7 +41,7 @@ requireApiKey();
 const BAN_REASONS = [
   'SexualMinor', 'SexualMinorGenerator', 'SexualMinorTraining',
   'SexualPOI', 'Bestiality', 'Scat', 'Nudify', 'Harassment', 'SpamBot',
-  'LeaderboardCheating', 'BuzzCheating', 'RRDViolation', 'Other'
+  'BotAccount', 'BanEvasion', 'LeaderboardCheating', 'BuzzCheating', 'RRDViolation', 'Other'
 ];
 
 // Parse arguments

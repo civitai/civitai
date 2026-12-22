@@ -13,6 +13,8 @@ import type {
   ImageGenStepTemplateWritable,
   ComfyQwen21CreateImageGenInput,
   ComfyQwen21EditImageGenInputWritable,
+  ComfyQwen21TurboCreateImageGenInput,
+  ComfyQwen21TurboEditImageGenInputWritable,
   ComfyQwen20bCreateImageGenInput,
   ComfyQwen20bEditImageGenInput,
 } from '@civitai/orchestration-client';
@@ -56,21 +58,46 @@ export const createQwenInput = defineHandler<
     for (const resource of data.resources ?? []) {
       loras[ctx.airs.getOrThrow(resource.id)] = resource.strength ?? 1;
     }
-    const baseInput = {
+    const shared = {
       engine: 'comfy' as const,
       ecosystem: 'qwen' as const,
-      model: '2.1' as const,
       diffusionModel: qwen21DiffusionModel(data.model, ctx.airs),
       prompt: data.prompt,
       negativePrompt: data.negativePrompt,
-      steps: data.steps,
       cfgScale: data.cfgScale,
       sampler: 'euler' as const,
-      scheduler: 'simple' as const,
       quantity,
       seed: data.seed,
       loras: Object.keys(loras).length ? loras : undefined,
       outputFormat: data.outputFormat,
+    };
+    const images = data.images?.map((image) => image.url) ?? [];
+    const resolution = data.resolution === '2K' ? 2048 : 1024;
+    if (data.qwen21Mode === 'turbo') {
+      const turbo = { ...shared, model: '2.1-turbo' as const };
+      if (isTxt2Img) {
+        if (!data.aspectRatio) throw new Error('Aspect ratio is required');
+        const input = {
+          ...turbo,
+          operation: 'createImage',
+          width: data.aspectRatio.width,
+          height: data.aspectRatio.height,
+        } satisfies ComfyQwen21TurboCreateImageGenInput;
+        return [{ $type: 'imageGen', input: removeEmpty(input) }];
+      }
+      const input = {
+        ...turbo,
+        operation: 'editImage',
+        resolution,
+        images,
+      } satisfies ComfyQwen21TurboEditImageGenInputWritable;
+      return [{ $type: 'imageGen', input: removeEmpty(input) }];
+    }
+    const baseInput = {
+      ...shared,
+      model: '2.1' as const,
+      steps: data.steps,
+      scheduler: 'simple' as const,
     };
     if (isTxt2Img) {
       if (!data.aspectRatio) throw new Error('Aspect ratio is required');
@@ -85,8 +112,8 @@ export const createQwenInput = defineHandler<
     const input = {
       ...baseInput,
       operation: 'editImage',
-      resolution: data.resolution === '2K' ? 2048 : 1024,
-      images: data.images?.map((image) => image.url) ?? [],
+      resolution,
+      images,
     } satisfies ComfyQwen21EditImageGenInputWritable;
     return [{ $type: 'imageGen', input: removeEmpty(input) }];
   }

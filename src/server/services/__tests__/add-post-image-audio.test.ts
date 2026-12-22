@@ -4,11 +4,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as Metadata from '~/utils/metadata';
 import type * as S3Utils from '~/utils/s3-utils';
-import type * as FeatureFlags from '~/server/services/feature-flags.service';
 
 /**
- * Songs enter a post only through `addPostImage`, and only for users with the `music` flag. The
- * post.service import scaffold mirrors add-post-image-upload-metadata.test.ts.
+ * Songs enter a post only through `addPostImage`. The post.service import scaffold mirrors
+ * add-post-image-upload-metadata.test.ts.
  */
 
 const KEY = '6f1c2b9e-3a4d-4e5f-8a7b-9c0d1e2f3a4b';
@@ -28,12 +27,6 @@ const mocks = vi.hoisted(() => ({
   throwOnBlockedUserContent: vi.fn(),
   stageGenerationOutputImage: vi.fn(),
   deleteImages: vi.fn(async () => undefined),
-  music: false,
-}));
-
-vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlags>()),
-  getFeatureFlagsLazy: () => ({ music: mocks.music }),
 }));
 
 vi.mock('~/server/services/orchestrator/workflows', async (importOriginal) => ({
@@ -167,7 +160,6 @@ const song = { duration: 200, size: 3, title: 'Night Drive' };
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.music = false;
   mocks.throwOnBlockedUserContent.mockResolvedValue(undefined);
   mocks.getWorkflow.mockResolvedValue({ steps: [] });
   dbMock.dbWrite.post.findFirst.mockResolvedValue({ userId: 5, collection: null });
@@ -189,12 +181,6 @@ const addSong = (extra: Record<string, unknown> = {}) =>
   } as never);
 
 describe('addPostImage — audio', () => {
-  it('refuses a song from a user without the music flag, before touching the post or storage', async () => {
-    await expect(addSong()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-    expect(dbMock.dbWrite.post.findFirst).not.toHaveBeenCalled();
-    expect(mocks.createImage).not.toHaveBeenCalled();
-  });
-
   // The batch scheduler adds images to a post it created a moment ago on the primary.
   it('finds a post the replica has not caught up with yet', async () => {
     dbMock.dbRead.post.findFirst.mockResolvedValue(null);
@@ -204,15 +190,7 @@ describe('addPostImage — audio', () => {
     expect(mocks.createImage).toHaveBeenCalledTimes(1);
   });
 
-  it('does not apply the flag to images', async () => {
-    await expect(
-      addPostImage({ url: KEY, type: 'image', postId: 1, user } as never)
-    ).rejects.toThrow('stop after create');
-    expect(mocks.createImage).toHaveBeenCalledTimes(1);
-  });
-
-  it('creates the song for a music user, vouching for audio and never reading its bytes for EXIF', async () => {
-    mocks.music = true;
+  it('creates the song, vouching for audio and never reading its bytes for EXIF', async () => {
     await expect(addSong()).rejects.toThrow('stop after create');
     expect(mocks.readImageUploadObjectHead).not.toHaveBeenCalled();
     expect(mocks.createImage).toHaveBeenCalledWith(
@@ -221,10 +199,6 @@ describe('addPostImage — audio', () => {
   });
 
   describe('provenance', () => {
-    beforeEach(() => {
-      mocks.music = true;
-    });
-
     it('refuses a song with no generation workflow, creating nothing', async () => {
       await expect(addSong({ generationWorkflowId: undefined })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
@@ -296,7 +270,6 @@ describe('addPostImage — audio', () => {
       dbMock.dbWrite.post.findFirst.mockResolvedValue({ userId: 5, publishedAt });
 
     it('refuses a song, creating nothing', async () => {
-      mocks.music = true;
       scheduled(new Date(Date.now() + 86_400_000));
       await expect(addSong()).rejects.toMatchObject({
         code: 'BAD_REQUEST',
@@ -317,7 +290,6 @@ describe('addPostImage — audio', () => {
       ['a draft', null],
       ['a published post', new Date(Date.now() - 86_400_000)],
     ])('takes a song on %s', async (_, publishedAt) => {
-      mocks.music = true;
       scheduled(publishedAt);
       await expect(addSong()).rejects.toThrow('stop after create');
       expect(mocks.createImage).toHaveBeenCalledTimes(1);
@@ -325,7 +297,6 @@ describe('addPostImage — audio', () => {
   });
 
   it('refuses a song whose title the blocked-content check rejects, creating nothing', async () => {
-    mocks.music = true;
     mocks.throwOnBlockedUserContent.mockRejectedValue(new Error('blocked'));
 
     await expect(
@@ -337,15 +308,12 @@ describe('addPostImage — audio', () => {
   });
 
   it('checks a clean title and posts the song', async () => {
-    mocks.music = true;
-
     await expect(addSong()).rejects.toThrow('stop after create');
     expect(mocks.throwOnBlockedUserContent).toHaveBeenCalledWith('Night Drive', expect.anything());
     expect(mocks.createImage).toHaveBeenCalledTimes(1);
   });
 
   it('keeps only the audio metadata fields and rejects metadata that is not a song', async () => {
-    mocks.music = true;
     await expect(addSong({ metadata: { ...song, youtubeVideoId: 'x' } })).rejects.toThrow(
       'stop after create'
     );
@@ -362,7 +330,6 @@ describe('addPostImage — audio', () => {
     ['a title longer than a post title', { title: 'x'.repeat(256) }],
     ['a key longer than 16 characters', { key: 'x'.repeat(17) }],
   ])('rejects a song with %s', async (_, extra) => {
-    mocks.music = true;
     await expect(addSong({ metadata: { ...song, ...extra } })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
@@ -370,7 +337,6 @@ describe('addPostImage — audio', () => {
   });
 
   it('stores a title and key at their caps', async () => {
-    mocks.music = true;
     const metadata = { ...song, title: 'x'.repeat(255), key: 'x'.repeat(16) };
     await expect(addSong({ metadata })).rejects.toThrow('stop after create');
     expect(mocks.createImage.mock.calls[0][0].metadata).toEqual(metadata);
@@ -385,7 +351,6 @@ describe('addPostImage — audio', () => {
     dbMock.dbWrite.trackLyrics.upsert.mock.calls.map(([args]) => args.create.lines);
 
   it("fills a simple-mode song's bpm and key from its drafting step, and saves its lyrics apart", async () => {
-    mocks.music = true;
     createThenStop();
     mocks.getWorkflow.mockResolvedValue({
       steps: [
@@ -426,7 +391,6 @@ describe('addPostImage — audio', () => {
   });
 
   it('sends the saved lyrics for their verdict and language level, and to be timed against the song', async () => {
-    mocks.music = true;
     createThenStop();
     // The alignment reads back the row the save just wrote.
     dbMock.dbWrite.trackLyrics.findUnique.mockResolvedValue({
@@ -453,7 +417,6 @@ describe('addPostImage — audio', () => {
   });
 
   it('reaches the read after the create when the lyrics send rejects', async () => {
-    mocks.music = true;
     createThenStop();
     mocks.getWorkflow.mockResolvedValue({ steps: [{ $type: 'yuE2', input: { lyrics: 'sun' } }] });
     mocks.submitTrackLyricsScan.mockRejectedValueOnce(new Error('orchestrator down'));
@@ -464,7 +427,6 @@ describe('addPostImage — audio', () => {
   });
 
   it('keeps the song when its lyrics fail to save, and sends nothing to scan', async () => {
-    mocks.music = true;
     createThenStop();
     mocks.getWorkflow.mockResolvedValue({ steps: [{ $type: 'yuE2', input: { lyrics: 'sun' } }] });
     dbMock.dbWrite.trackLyrics.upsert.mockRejectedValueOnce(new Error('db down'));
@@ -486,7 +448,6 @@ describe('addPostImage — audio', () => {
   });
 
   it('ignores the lyrics the client sent when the workflow has lyrics', async () => {
-    mocks.music = true;
     createThenStop();
     mocks.getWorkflow.mockResolvedValue({
       steps: [
@@ -507,7 +468,6 @@ describe('addPostImage — audio', () => {
   it.each(['aceStepAudio', 'miniMaxMusic3', 'yuE2'])(
     "takes a custom-mode song's lyrics from its %s step input, never the client's",
     async ($type) => {
-      mocks.music = true;
       createThenStop();
       mocks.getWorkflow.mockResolvedValue({
         steps: [{ $type, input: { lyrics: '[Verse]\nsun' }, output: {} }],
@@ -528,7 +488,6 @@ describe('addPostImage — audio', () => {
   );
 
   it('prefers the lyrics the audio step was given over the drafting step', async () => {
-    mocks.music = true;
     createThenStop();
     mocks.getWorkflow.mockResolvedValue({
       steps: [
@@ -541,7 +500,6 @@ describe('addPostImage — audio', () => {
   });
 
   it("saves no lyrics for a workflow without any, rather than the client's", async () => {
-    mocks.music = true;
     createThenStop();
     await expect(
       addSong({ metadata: { ...song, lyrics: [{ t: null, text: 'mine' }] } })
@@ -552,7 +510,6 @@ describe('addPostImage — audio', () => {
   });
 
   it('accepts client lyrics timed in fractional seconds, and discards them', async () => {
-    mocks.music = true;
     await expect(
       addSong({ metadata: { ...song, lyrics: [{ t: 1.5, text: 'mine' }] } })
     ).rejects.toThrow('stop after create');
@@ -560,7 +517,6 @@ describe('addPostImage — audio', () => {
   });
 
   it('returns the new song with its lyrics read from the primary, which has the row just saved', async () => {
-    mocks.music = true;
     const lines = [{ t: null, text: 'sun' }];
     mocks.createImage.mockResolvedValue({ id: 11 });
     dbMock.dbWrite.image.findUnique.mockResolvedValue({
@@ -583,7 +539,6 @@ describe('addPostImage — audio', () => {
   });
 
   it('reads the workflow once for both the song details and the provenance', async () => {
-    mocks.music = true;
     await expect(addSong({ generationWorkflowId: 'wf-1' })).rejects.toThrow('stop after create');
     expect(mocks.getWorkflow).toHaveBeenCalledTimes(1);
   });
@@ -591,7 +546,6 @@ describe('addPostImage — audio', () => {
   it('does not let a slow orchestrator hold the post: it refuses it as retryable, creating nothing', async () => {
     vi.useFakeTimers();
     try {
-      mocks.music = true;
       mocks.getWorkflow.mockReturnValue(new Promise(() => undefined));
       const pending = expect(addSong()).rejects.toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
@@ -628,7 +582,6 @@ describe('addPostImage — generated song cover', () => {
   };
 
   beforeEach(() => {
-    mocks.music = true;
     mocks.createImage.mockReset();
     mocks.createImage.mockResolvedValueOnce({ id: 11 }).mockResolvedValueOnce({ id: 12 });
     mocks.stageGenerationOutputImage.mockResolvedValue(staged);
@@ -727,23 +680,42 @@ describe('addPostImage — generated song cover', () => {
     });
   });
 
-  it('links a cover the creator uploaded with the song, the same scanned way', async () => {
+  it.each(['aceStepAudio', 'miniMaxMusic3', 'yuE2', 'soniloAudioGen', 'seedAudioGen'])(
+    'links a cover the creator uploaded with a %s song, the same scanned way',
+    async ($type) => {
+      const UPLOADED = 'https://orchestration.civitai.com/v2/consumer/blobs/mine.png';
+      mocks.getWorkflow.mockResolvedValue({
+        steps: [
+          {
+            ...songStep,
+            $type,
+            metadata: { coverImage: { url: UPLOADED, width: 768, height: 768 } },
+          },
+        ],
+      });
+      await postFromGenerator();
+
+      expect(mocks.stageGenerationOutputImage).toHaveBeenCalledWith(
+        expect.objectContaining({ imageUrl: UPLOADED, width: 768, height: 768 })
+      );
+      expect(mocks.createImage.mock.calls[1][0]).not.toHaveProperty('skipIngestion');
+      expect(linkValues()).toEqual([[11, 12]]);
+    }
+  );
+
+  it('takes the uploaded cover from the song step, past steps that carry none', async () => {
     const UPLOADED = 'https://orchestration.civitai.com/v2/consumer/blobs/mine.png';
     mocks.getWorkflow.mockResolvedValue({
       steps: [
-        {
-          ...songStep,
-          metadata: { coverImage: { url: UPLOADED, width: 768, height: 768 } },
-        },
+        { $type: 'chatCompletion', metadata: { suppressOutput: true }, output: {} },
+        { ...songStep, metadata: { coverImage: { url: UPLOADED, width: 768, height: 768 } } },
       ],
     });
     await postFromGenerator();
 
     expect(mocks.stageGenerationOutputImage).toHaveBeenCalledWith(
-      expect.objectContaining({ imageUrl: UPLOADED, width: 768, height: 768 })
+      expect.objectContaining({ imageUrl: UPLOADED })
     );
-    expect(mocks.createImage.mock.calls[1][0]).not.toHaveProperty('skipIngestion');
-    expect(linkValues()).toEqual([[11, 12]]);
   });
 
   it("reads the workflow with the caller's own orchestrator token", async () => {

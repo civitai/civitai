@@ -92,7 +92,7 @@ describe('toGeneratedSelection', () => {
     });
   });
 
-  it('selects an image with no song fields', () => {
+  it('selects an image with its generator output and no song fields', () => {
     const selected = toGeneratedSelection(
       output({ type: 'image', step: { params: { prompt: 'a cat' } } })
     );
@@ -102,6 +102,7 @@ describe('toGeneratedSelection', () => {
       type: 'image',
       meta: { prompt: 'a cat' },
       generationWorkflowId: 'wf-1',
+      generatedOutput: { workflowId: 'wf-1', blobId: 'blob-1' },
     });
   });
 });

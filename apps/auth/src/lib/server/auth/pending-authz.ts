@@ -11,6 +11,7 @@ import {
 } from '../metrics';
 import { sessions } from './registry';
 import { isUnconfirmedSession } from './unconfirmed-session';
+import { nullUnlessMismatch, requireSessionUserFor } from './session-user-check';
 
 // PENDING AUTHORIZATION IDENTITY — the hub's answer to "who is this login for?" when writing the hub's own
 // session cookie would be wrong.
@@ -394,7 +395,9 @@ async function pickerStillSignedIn(
  * one more hop. Signing in on that form writes the hub session for the account the user picks (the
  * returnUrl is hub-relative, so no hand-off), which is the pre-fix behaviour for this one flow.
  */
-export async function resolveAuthorizingUser<User>(opts: {
+export async function resolveAuthorizingUser<
+  User extends { id: number | string; isModerator?: boolean | null }
+>(opts: {
   cookies: Cookies;
   redirectUri: string | undefined;
   sessionUser: User | undefined;
@@ -408,8 +411,9 @@ export async function resolveAuthorizingUser<User>(opts: {
     return sessionUser ? { status: 'user', user: sessionUser } : { status: 'signed_out' };
   }
   if (pending.status === 'refused') return { status: 'refused' };
-  const user = await resolveUser(pending.userId).catch(() => null);
+  const user = await resolveUser(pending.userId).catch(nullUnlessMismatch);
   if (!user) return { status: 'refused' };
+  requireSessionUserFor(user, pending.userId, 'mint');
   return pending.lineage
     ? { status: 'user', user, lineage: pending.lineage }
     : { status: 'user', user };

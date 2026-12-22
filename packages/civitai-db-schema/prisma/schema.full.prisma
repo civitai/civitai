@@ -1394,6 +1394,7 @@ model ModelVersion {
 
   monetization            ModelVersionMonetization?
   metrics                 ModelVersionMetric[]
+  mergedSources           ModelVersionMerge[]
   files                   ModelFile[]
   quantShares             QuantShare[]
   runStrategies           RunStrategy[]
@@ -1681,6 +1682,17 @@ model ModelVersionMetric {
   updatedAt         DateTime     @default(now())
 
   @@id(modelVersionId)
+}
+
+/// A version merged away by Merge Versions, and the version it now counts toward. The metrics
+/// jobs fold the source's ClickHouse history (keyed by its deleted id) into the target.
+model ModelVersionMerge {
+  sourceVersionId Int          @id
+  targetVersionId Int
+  target          ModelVersion @relation(fields: [targetVersionId], references: [id], onDelete: Cascade)
+  createdAt       DateTime     @default(now())
+
+  @@index([targetVersionId])
 }
 
 /// Images a model's owner generated with it, which the Creator Score's `models` category leaves out.
@@ -2368,6 +2380,7 @@ model Image {
   @@index([userId, postId])
   @@index([userId, id], map: "image_userid_id_idx")
   @@index([sortAt])
+  @@index([userId, sortAt, id])
   // Also INCLUDE (id, "hideMeta"), which Prisma cannot express: it lives in migration
   // 20271119051500 and will not round-trip here. The auth session producer relies on it.
   @@index([url], map: "Image_url_covered_idx")
@@ -2612,6 +2625,35 @@ model RatingReview {
   @@index([status, createdAt])
   @@index([userId])
   @@index([entityType, entityId, createdAt(sort: Desc)])
+}
+
+/// A user's dispute of a generation request's blocked outputs, and the moderators' ruling on it.
+/// One per request, ever. `status` is text checked in the migration (Pending, Resolving, Upheld,
+/// Overturned, Expired), not an enum, so a later value needs no enum-ordering deploy.
+model GenerationDispute {
+  id              Int       @id @default(autoincrement())
+  userId          Int
+  workflowId      String    @unique
+  /// The disputed outputs as they stood at filing: `[{ id, blockedReason, nsfwLevel }]`, for display.
+  outputs         Json
+  userNote        String?
+  status          String    @default("Pending")
+  /// Who claimed it for an overturn in progress, and when.
+  resolvingById   Int?
+  resolvingAt     DateTime?
+  resolvedById    Int?
+  resolvedAt      DateTime?
+  resolvedReason  String?
+  resolvedMessage String?
+  internalNote    String?
+  /// Per account, the request's refund as the ledger showed it after the overturn.
+  refunded        Json?
+  /// Why an overturn refunded nothing, when it refunded nothing.
+  refundNote      String?
+  createdAt       DateTime  @default(now())
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
 }
 
 model CollectionMetric {
@@ -9041,7 +9083,7 @@ model TrackLyrics {
 }
 
 /// The generator output a posted image was made from, so the generator queue can mark outputs the user
-/// has posted. Rows past `GENERATED_IMAGE_SOURCE_TTL_DAYS` are deleted daily: orchestrator workflows expire by then.
+/// has posted. Rows expire after `GENERATED_IMAGE_SOURCE_TTL_DAYS`.
 model GeneratedImageSource {
   imageId    Int      @id
   image      Image    @relation(fields: [imageId], references: [id], onDelete: Cascade)
@@ -13189,7 +13231,7 @@ model CrucibleEntry {
   position          Int?
   buzzTransactionId String?
   createdAt         DateTime @default(now())
-  // Starting-image check: 'pass' | 'fail' | 'unscored' (CHECK in the migration); null until checked.
+  // Starting-image check: 'pass' | 'fail' | 'unscored' | 'disputed' (CHECK in the migration); null until checked.
   referenceVerdict   String?
   referenceAttempts  Int       @default(0)
   referenceCheckedAt DateTime?

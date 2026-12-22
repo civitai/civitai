@@ -30,6 +30,21 @@ export function expandVersions(
 /** The only names a run submits: formats a pickle loader opens. */
 const PICKLE_NAME = /\.(pt|ckpt|bin|pth)$/i;
 const isPickleName = (name: string) => PICKLE_NAME.test(name);
+const ZIP_NAME = /\.zip$/i;
+
+/** The .zip files among `rows`, grouped by the pickle result they are being rescanned over. */
+export function zipsByPriorResult(rows: { id: number; name: string; priorResult: string }[]) {
+  const groups: Record<string, number[]> = {};
+  for (const r of rows) if (ZIP_NAME.test(r.name)) (groups[r.priorResult] ??= []).push(r.id);
+  return groups;
+}
+
+/** --include-zip, which only an explicit file id list may use. */
+export function includeZipOption(args: string[], fileIds: number[] | undefined) {
+  if (!args.includes('--include-zip')) return false;
+  if (!fileIds?.length) throw new Error('--include-zip needs --files or --file-ids');
+  return true;
+}
 
 /** The --files list: a JSON array of positive ids, in the order the run submits them. */
 export function parseFileList(text: string) {
@@ -144,8 +159,9 @@ export function pickleStopReasons(counts: ReturnType<typeof tally>, limits: Limi
 }
 
 /**
- * Which selected files this run submits: in --files order, only pickle names, never a held file or
- * a held version's, never a file the ledger names, then the first `limit`.
+ * Which selected files this run submits: in --files order, only pickle names (and .zip with
+ * `includeZip`), never a held file or a held version's, never a file the ledger names, then the
+ * first `limit`.
  */
 export function planRun<R extends { id: number; name: string; modelVersionId: number }>({
   selected,
@@ -153,13 +169,16 @@ export function planRun<R extends { id: number; name: string; modelVersionId: nu
   hold,
   ledger,
   limit,
+  includeZip = false,
 }: {
   selected: R[];
   listed?: number[];
   hold?: Hold;
   ledger: Map<number, unknown>;
   limit: number;
+  includeZip?: boolean;
 }) {
+  const takes = (name: string) => isPickleName(name) || (includeZip && ZIP_NAME.test(name));
   const rows = [...selected];
   if (listed) {
     const order = new Map(listed.map((id, i) => [id, i]));
@@ -167,9 +186,9 @@ export function planRun<R extends { id: number; name: string; modelVersionId: nu
   }
   const isHeld = (r: R) =>
     !!hold && (hold.fileIds.includes(r.id) || hold.versionIds.includes(r.modelVersionId));
-  const refusedByName = rows.filter((r) => !isPickleName(r.name)).map((r) => r.id);
-  const held = rows.filter((r) => isPickleName(r.name) && isHeld(r)).map((r) => r.id);
-  const eligible = rows.filter((r) => isPickleName(r.name) && !isHeld(r));
+  const refusedByName = rows.filter((r) => !takes(r.name)).map((r) => r.id);
+  const held = rows.filter((r) => takes(r.name) && isHeld(r)).map((r) => r.id);
+  const eligible = rows.filter((r) => takes(r.name) && !isHeld(r));
   const selectedIds = new Set(rows.map((r) => r.id));
   return {
     refusedByName,

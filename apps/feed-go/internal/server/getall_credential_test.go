@@ -41,12 +41,12 @@ var getAllOriginBody = trpcErrorBody(originMessage, -32001, "UNAUTHORIZED", 401,
 
 var getAllRoute = malformedRoute{EndpointModelGetAll, ProcedureModelGetAll, func(s *Server, w http.ResponseWriter, r *http.Request) { s.ServeModelGetAllHTTP(w, r) }}
 
-// The viewers a key's request is computed for (credentialResolver's users; the music flag is on).
+// The viewers a key's request is computed for (credentialResolver's users).
 var (
-	getAllSession42 = &modelfeed.Viewer{ID: 42, Username: "viewer-a", IsModerator: false, CanSeeSongs: true}
-	getAllKey42     = &modelfeed.Viewer{ID: 42, Username: "viewer-a", IsModerator: false, CanSeeSongs: true, KeyUser: true}
-	getAllKeyMod77  = &modelfeed.Viewer{ID: 77, Username: "mod-b", IsModerator: false, CanSeeSongs: true, KeyUser: true}
-	getAllMod77     = &modelfeed.Viewer{ID: 77, Username: "mod-b", IsModerator: true, CanSeeSongs: true}
+	getAllSession42 = &modelfeed.Viewer{ID: 42, Username: "viewer-a", IsModerator: false}
+	getAllKey42     = &modelfeed.Viewer{ID: 42, Username: "viewer-a", IsModerator: false, KeyUser: true}
+	getAllKeyMod77  = &modelfeed.Viewer{ID: 77, Username: "mod-b", IsModerator: false, KeyUser: true}
+	getAllMod77     = &modelfeed.Viewer{ID: 77, Username: "mod-b", IsModerator: true}
 )
 
 func getAllKeyRequest(authorization string) *http.Request {
@@ -85,7 +85,7 @@ func TestGetAllServeCredentialViewer(t *testing.T) {
 		{"switch off: full-scope personal key", "k-full-user", false, getAllSession42, "", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s := &Server{Resolver: credentialResolver(t), Models: &modelfeed.Deps{}, Music: &stubUserFlag{on: true},
+			s := &Server{Resolver: credentialResolver(t), Models: &modelfeed.Deps{},
 				GetAllServeCredential: c.on}
 			req, user, err := s.prepareModelGetAllViewer(context.Background(), getAllKeyRequest("Bearer "+c.key))
 			if got := fallback.Reason(err); got != c.reason {
@@ -127,7 +127,6 @@ func getAllCredServer(t *testing.T, reg *prometheus.Registry, on bool, up http.H
 	s := malformedServer(reg, true, up)
 	s.Resolver = credentialResolver(t)
 	s.Resolver.APIKeys.OrchestratorToken = orchestratorTestToken
-	s.Music = &stubUserFlag{on: true}
 	s.GetAllServeCredential = on
 	s.InfiniteServeCredential, s.InfiniteServeCredentialPaths = true, true
 	s.Models = &modelfeed.Deps{Config: modelfeed.Config{Ports: modelfeed.Ports{Page: true, NullParity: true}}}
@@ -475,7 +474,7 @@ func TestGetAllServeCredentialNoPersonalLead(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			flag := &stubUserFlag{on: true}
-			s := &Server{Resolver: credentialResolver(t), Models: &modelfeed.Deps{}, Music: &stubUserFlag{on: true},
+			s := &Server{Resolver: credentialResolver(t), Models: &modelfeed.Deps{},
 				PersonalHotLead: flag, GetAllServeCredential: true}
 			r := httptest.NewRequestWithContext(context.Background(), http.MethodGet,
 				"/api/trpc/"+ProcedureModelGetAll+"?input="+url.QueryEscape(c.input), nil)

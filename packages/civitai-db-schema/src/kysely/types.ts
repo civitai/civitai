@@ -3636,6 +3636,36 @@ export type GenerationCoverage = {
    */
   coveredNext: boolean;
 };
+export type GenerationDispute = {
+  id: Generated<number>;
+  userId: number;
+  workflowId: string;
+  /**
+   * The disputed outputs as they stood at filing: `[{ id, blockedReason, nsfwLevel }]`, for display.
+   */
+  outputs: unknown;
+  userNote: string | null;
+  status: Generated<string>;
+  /**
+   * Who claimed it for an overturn in progress, and when.
+   */
+  resolvingById: number | null;
+  resolvingAt: Timestamp | null;
+  resolvedById: number | null;
+  resolvedAt: Timestamp | null;
+  resolvedReason: string | null;
+  resolvedMessage: string | null;
+  internalNote: string | null;
+  /**
+   * Per account, the request's refund as the ledger showed it after the overturn.
+   */
+  refunded: unknown | null;
+  /**
+   * Why an overturn refunded nothing, when it refunded nothing.
+   */
+  refundNote: string | null;
+  createdAt: Generated<Timestamp>;
+};
 export type GenerationPreset = {
   id: Generated<number>;
   userId: number;
@@ -4973,6 +5003,11 @@ export type ModelVersionGiftRedemption = {
    */
   revokedAt: Timestamp | null;
   revokedById: number | null;
+};
+export type ModelVersionMerge = {
+  sourceVersionId: number;
+  targetVersionId: number;
+  createdAt: Generated<Timestamp>;
 };
 export type ModelVersionMetric = {
   modelVersionId: number;
@@ -7737,6 +7772,7 @@ export type DB = {
   GeneratedImageSource: GeneratedImageSource;
   GenerationBaseModel: GenerationBaseModel;
   GenerationCoverage: GenerationCoverage;
+  GenerationDispute: GenerationDispute;
   GenerationPreset: GenerationPreset;
   GenerationServiceProvider: GenerationServiceProvider;
   GenerationSizePreset: GenerationSizePreset;
@@ -7831,6 +7867,7 @@ export type DB = {
   ModelVersionExploration: ModelVersionExploration;
   ModelVersionGiftLink: ModelVersionGiftLink;
   ModelVersionGiftRedemption: ModelVersionGiftRedemption;
+  ModelVersionMerge: ModelVersionMerge;
   ModelVersionMetric: ModelVersionMetric;
   ModelVersionMonetization: ModelVersionMonetization;
   ModelVersionSale: ModelVersionSale;

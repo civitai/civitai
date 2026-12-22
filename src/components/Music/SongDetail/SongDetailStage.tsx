@@ -35,11 +35,6 @@ const FACES = [
 // Pencil `VKZHS` scaled up for the instrumental stage (variant c).
 const BIG_EQ_HEIGHTS = [48, 80, 36, 64, 96, 52, 72, 40];
 
-/** True when the detail view shows `image` as a song: an audio image, with the `music` flag on. */
-export function isSongDetail(image: { type: string }, features: { music?: boolean }) {
-  return !!features.music && image.type === 'audio';
-}
-
 /**
  * A song in the image detail view (Pencil `03 Song detail` `bgZ7u`, phone `dVjl0`): the cover with a
  * play button, title and creator, and the lyrics beside it, or an instrumental card when it has none.
