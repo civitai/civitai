@@ -76,6 +76,8 @@ const NETWORK_DISPLAY_NAMES: Record<string, string> = {
   doge: 'Dogecoin',
   ltc: 'Litecoin',
   xmr: 'Monero',
+  nano: 'Nano',
+  xno: 'Nano',
 };
 
 /** Get a human-friendly display name for a chain (e.g., 'evm' -> 'Ethereum'). */
