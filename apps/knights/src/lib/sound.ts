@@ -1,11 +1,18 @@
 /**
- * The game's quiet sounds. Nothing plays until the player has interacted with the page, a muted player hears nothing,
- * and no failure (blocked autoplay, missing file, no storage) ever reaches the caller. Files live in static/sounds as
- * .ogg and .mp3; the browser's own support picks one.
+ * The game's quiet sounds. Nothing plays until the player has interacted with the page, a muted player hears
+ * nothing, nor does a muted group (Settings → Sound), and no failure (blocked autoplay, missing file, no storage)
+ * ever reaches the caller. Files live in static/sounds as .ogg and .mp3; the browser's own support picks one.
  */
 
 export const SOUND_NAMES = [
   'press',
+  'press-pg',
+  'press-pg13',
+  'press-r',
+  'press-x',
+  'press-xxx',
+  'press-blocked',
+  'skip',
   'trial-correct',
   'trial-wrong',
   'gold',
@@ -16,10 +23,46 @@ export const SOUND_NAMES = [
 export type SoundName = (typeof SOUND_NAMES)[number];
 export type SoundFormat = 'ogg' | 'mp3';
 
+export const SOUND_GROUPS = ['ratings', 'gold', 'bells', 'trials', 'rank'] as const;
+export type SoundGroup = (typeof SOUND_GROUPS)[number];
+
+export const SOUND_GROUP: Record<SoundName, SoundGroup> = {
+  press: 'ratings',
+  'press-pg': 'ratings',
+  'press-pg13': 'ratings',
+  'press-r': 'ratings',
+  'press-x': 'ratings',
+  'press-xxx': 'ratings',
+  'press-blocked': 'ratings',
+  skip: 'ratings',
+  'trial-correct': 'trials',
+  'trial-wrong': 'trials',
+  gold: 'gold',
+  bell: 'bells',
+  rankup: 'rank',
+  'knighting-ring': 'rank',
+};
+
+/** What a group sounds like, played when the player turns it back on. */
+export const GROUP_SAMPLE: Record<SoundGroup, SoundName> = {
+  ratings: 'press-r',
+  gold: 'gold',
+  bells: 'bell',
+  trials: 'trial-correct',
+  rank: 'rankup',
+};
+
 export const MASTER_VOLUME = 0.5;
-/** Each sound's level before the master volume; the answer press is the quietest by far (about 0.18 once mastered). */
+/** Each sound's level before the master volume; the answer presses are the quietest by far (about 0.18 once mastered). */
 export const SOUND_LEVELS: Record<SoundName, number> = {
   press: 0.36,
+  'press-pg': 0.36,
+  'press-pg13': 0.36,
+  'press-r': 0.36,
+  'press-x': 0.36,
+  'press-xxx': 0.36,
+  'press-blocked': 0.36,
+  skip: 0.36,
   'trial-correct': 0.8,
   'trial-wrong': 0.8,
   gold: 0.7,
@@ -28,6 +71,30 @@ export const SOUND_LEVELS: Record<SoundName, number> = {
   'knighting-ring': 0.8,
 };
 export const PRESS_DEBOUNCE_MS = 60;
+
+// Rating answers are NsfwLevel values.
+const RATING_PRESS: Record<string, SoundName> = {
+  '1': 'press-pg',
+  '2': 'press-pg13',
+  '4': 'press-r',
+  '8': 'press-x',
+  '16': 'press-xxx',
+  '32': 'press-blocked',
+};
+
+/**
+ * The sound of a judgment press: any skip (Skip, Space, Not sure, a report) its own, a rating its level's, any other
+ * answer the plain press. The continue after a settled item and a vote without an answer make none.
+ */
+export function judgmentSound(press: {
+  skip: boolean;
+  answer: string | null;
+  submitterName: string | null;
+}): SoundName | null {
+  if (press.skip) return press.submitterName === 'settled' ? null : 'skip';
+  if (press.answer === null) return null;
+  return RATING_PRESS[press.answer] ?? 'press';
+}
 
 const MIME: Record<SoundFormat, string> = { ogg: 'audio/ogg; codecs="vorbis"', mp3: 'audio/mpeg' };
 
@@ -62,6 +129,37 @@ export function writeMuted(
   }
 }
 
+export const mutedGroupsKey = (playerId: number | string | null) =>
+  `knights:sound-muted-groups:${playerId ?? 'anon'}`;
+
+export function readMutedGroups(
+  storage: Store | null,
+  playerId: number | string | null
+): Set<SoundGroup> {
+  try {
+    const stored: unknown = JSON.parse(storage?.getItem(mutedGroupsKey(playerId)) ?? '[]');
+    if (!Array.isArray(stored)) return new Set();
+    return new Set(SOUND_GROUPS.filter((group) => stored.includes(group)));
+  } catch {
+    return new Set();
+  }
+}
+
+export function writeMutedGroups(
+  storage: WritableStore | null,
+  playerId: number | string | null,
+  groups: ReadonlySet<SoundGroup>
+) {
+  try {
+    storage?.setItem(
+      mutedGroupsKey(playerId),
+      JSON.stringify(SOUND_GROUPS.filter((group) => groups.has(group)))
+    );
+  } catch {
+    // Private mode or blocked storage: the choice just lasts until the page closes.
+  }
+}
+
 export type AudioLike = {
   volume: number;
   currentTime: number;
@@ -85,6 +183,7 @@ export function createSoundEngine(deps: Deps) {
   let unlocked = false;
   let playerId: number | string | null = null;
   let muted = false;
+  let mutedGroups = new Set<SoundGroup>();
   let lastPress = Number.NEGATIVE_INFINITY;
 
   const guard = <T>(work: () => T, fallback: T): T => {
@@ -130,10 +229,20 @@ export function createSoundEngine(deps: Deps) {
     setPlayer(id: number | string | null) {
       playerId = id;
       muted = guard(() => readMuted(deps.storage(), id), false);
+      mutedGroups = guard(() => readMutedGroups(deps.storage(), id), new Set<SoundGroup>());
     },
     setMuted(next: boolean) {
       muted = next;
       guard(() => writeMuted(deps.storage(), playerId, next), undefined);
+    },
+    groupMuted(group: SoundGroup) {
+      return mutedGroups.has(group);
+    },
+    setGroupMuted(group: SoundGroup, next: boolean) {
+      mutedGroups = new Set(mutedGroups);
+      if (next) mutedGroups.add(group);
+      else mutedGroups.delete(group);
+      guard(() => writeMutedGroups(deps.storage(), playerId, mutedGroups), undefined);
     },
     unlock,
     /** The first pointer, key or touch on the target opens the gate. */
@@ -147,8 +256,10 @@ export function createSoundEngine(deps: Deps) {
     },
     play(name: SoundName) {
       guard(() => {
-        if (!unlocked || muted) return;
-        if (name === 'press') {
+        const group = SOUND_GROUP[name];
+        if (!unlocked || muted || mutedGroups.has(group)) return;
+        // One press, one sound: a rating and a skip landing together play once.
+        if (group === 'ratings') {
           const now = deps.now();
           if (now - lastPress < PRESS_DEBOUNCE_MS) return;
           lastPress = now;

@@ -355,8 +355,6 @@ export type GenerationHandlerCtx = {
    * what-if cost estimation, where refs aren't resolved).
    */
   baseStepIndex: number;
-  /** The requester holds the `music` flag, so a song may stay audio instead of becoming a video. */
-  canUseMusic: boolean;
 };
 
 // =============================================================================
@@ -1333,7 +1331,6 @@ export async function createWorkflowStepsFromGraph({
   orchestratorToken,
   acceptBoostRequired = false,
   gateRules = [],
-  canUseMusic = false,
 }: {
   data: GenerationData;
   /**
@@ -1371,8 +1368,6 @@ export async function createWorkflowStepsFromGraph({
   acceptBoostRequired?: boolean;
   /** The rules applicable to this user (`GenerationCtx.gateRules`), checked against each checkpoint. */
   gateRules?: GateRuleView[];
-  /** The requester's `music` flag (`GenerationHandlerCtx.canUseMusic`). */
-  canUseMusic?: boolean;
 }): Promise<{
   steps: WorkflowStepTemplateWritable[];
   workflowMetadata?: Record<string, unknown>;
@@ -1455,7 +1450,6 @@ export async function createWorkflowStepsFromGraph({
     },
     // Updated per variant inside the snippets-overlay loop below.
     baseStepIndex: 0,
-    canUseMusic,
   };
 
   // Resolve seed before creating step input and metadata so both use the same value.
@@ -1727,7 +1721,6 @@ export async function createWorkflowStepsFromGraphInput({
     sourceImageIds,
     isGreen,
     gateRules: externalCtx.gateRules,
-    canUseMusic: !!externalCtx.flags?.music,
   });
   return { steps, workflowMetadata, capOutput };
 }
@@ -2103,7 +2096,6 @@ export async function generateFromGraph({
     orchestratorToken: token,
     acceptBoostRequired,
     gateRules: externalCtx.gateRules,
-    canUseMusic: !!externalCtx.flags?.music,
   });
   if (boostRequired && downloadPriority !== 'high')
     throw throwBadRequestError(BOOST_REQUIRED_MESSAGE);
@@ -2318,7 +2310,6 @@ export async function whatIfFromGraph({
     orchestratorToken: token,
     acceptBoostRequired,
     gateRules: externalCtx.gateRules,
-    canUseMusic: !!externalCtx.flags?.music,
   });
 
   // Submit what-if request to orchestrator

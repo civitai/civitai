@@ -36,16 +36,20 @@ export const itemKey = (questionKey: string, src: string) => `${questionKey}:${s
 export const MAX_EXCLUDED = 24;
 
 /**
- * Items kept downloaded ahead of the one on screen (the first READY_TARGET of them decoded). Kept short: under load an item
- * resolves within seconds, and one held longer is often closed by the time it is judged (11-18: about 1 in 4 votes).
+ * Items kept downloaded ahead of the one on screen (the first READY_TARGET of them decoded). Deep enough that a fast player
+ * does not run it dry while a refill is on its way; an item that settles while it waits is dropped by the live updates, and
+ * a judgment that still lands on one counts toward the Watch. Raise it only while the share of stale judgments stays low.
  */
-export const BUFFER_TARGET = 3;
+export const BUFFER_TARGET = 6;
 
 /** How many of the buffered items, from the front, are decoded and ready to be shown at once. */
 export const READY_TARGET = 3;
 
 /** More are asked for whenever this many or fewer are buffered. */
-export const REFILL_AT = 2;
+export const REFILL_AT = 3;
+
+/** How long a judgment waits for the next item to be ready before it posts the form and reloads the page instead. */
+export const HEAD_WAIT_MS = 4000;
 
 export const NETWORK_NOTICE =
   'Your last judgment may not have been recorded: check your connection.';
@@ -209,6 +213,43 @@ export function createItemBuffer({
     /** How many to ask for to fill the buffer. */
     missing(): number {
       return Math.max(0, total - items.length);
+    },
+  };
+}
+
+/**
+ * Waits for the buffer's head to be decoded, so a judgment pressed while the buffer is still filling moves on in place
+ * instead of reloading the page. `notify` makes the waiters look again; call it whenever the buffer or the refill changes.
+ * Resolves with the head, or null once nothing is buffered or on its way, or when the time runs out.
+ */
+export function createHeadWaiter({
+  peek,
+  pending,
+}: {
+  peek: () => PickedItem | null;
+  pending: () => boolean;
+}) {
+  let wake: (() => void)[] = [];
+  return {
+    notify() {
+      const woken = wake;
+      wake = [];
+      for (const resume of woken) resume();
+    },
+    async wait(timeoutMs: number): Promise<PickedItem | null> {
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        const head = peek();
+        if (head || !pending()) return head;
+        const left = deadline - Date.now();
+        if (left <= 0) return null;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await new Promise<void>((resume) => {
+          wake.push(resume);
+          timer = setTimeout(resume, left);
+        });
+        clearTimeout(timer);
+      }
     },
   };
 }

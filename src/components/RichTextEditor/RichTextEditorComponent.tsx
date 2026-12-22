@@ -538,10 +538,7 @@ export function RichTextEditor({
               {addMedia && (
                 <RTE.ControlsGroup>
                   {addVideo && addImages ? (
-                    <InsertImageControl
-                      accepts={accepts}
-                      maxFileSize={constants.richTextEditor.maxFileSize}
-                    />
+                    <InsertImageControl accepts={accepts} />
                   ) : addImages ? (
                     <InsertImageControlLegacy maxFileSize={constants.richTextEditor.maxFileSize} />
                   ) : null}

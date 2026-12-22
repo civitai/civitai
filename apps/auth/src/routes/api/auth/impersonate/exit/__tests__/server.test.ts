@@ -31,6 +31,7 @@ vi.mock('$lib/server/axiom', () => ({ logToAxiom: h.logToAxiom }));
 vi.mock('$lib/server/auth/device', () => ({ writeActivePointer: h.writeActivePointer }));
 
 import { POST } from '../+server';
+import { SessionUserMismatchError } from '$lib/server/auth/session-user-check';
 
 describe('POST /api/auth/impersonate/exit', () => {
   it("returns the moderator's own session in the same family without setting the hub cookie", async () => {
@@ -41,10 +42,10 @@ describe('POST /api/auth/impersonate/exit', () => {
     } as never);
 
     expect(await res.json()).toEqual({ token: 'mod-token', userId: 100 });
-    expect(h.mintUserSession).toHaveBeenCalledWith(
-      { id: 100 },
-      { parent: session, clearImpersonation: true }
-    );
+    expect(h.mintUserSession).toHaveBeenCalledWith({ id: 100 }, 100, {
+      parent: session,
+      clearImpersonation: true,
+    });
     expect(h.setSessionCookie).not.toHaveBeenCalled();
     expect(h.trackImpersonation).toHaveBeenCalledWith(100, 200, 'off');
     expect(h.invalidateUserSessions).not.toHaveBeenCalled();
@@ -115,5 +116,39 @@ describe('POST /api/auth/impersonate/exit', () => {
     } as never);
     expect(res.status).toBe(200);
     expect(h.writeActivePointer).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/auth/impersonate/exit when the record found is not the moderator', () => {
+  const session = { sub: '200', jti: 'j', sid: 'family-m', impersonatedBy: 100 };
+  const statusOf = () =>
+    Promise.resolve(
+      POST({
+        cookies: {},
+        locals: { user: { id: 200 }, impersonatedBy: 100, session, tokenId: 'j' },
+      } as never)
+    ).then(
+      (r) => r.status,
+      (e: { status: number }) => e.status
+    );
+
+  it.each([
+    [
+      'a record with a different id is returned',
+      () => h.getOrProduceSessionUser.mockResolvedValueOnce({ id: 300 }),
+    ],
+    [
+      'the lookup refuses it',
+      () => h.getOrProduceSessionUser.mockRejectedValueOnce(new SessionUserMismatchError()),
+    ],
+  ])('answers 503 and ends no session when %s', async (_, arrange) => {
+    h.mintUserSession.mockClear();
+    h.invalidateUserSessions.mockClear();
+    h.invalidateImpersonationsBy.mockClear();
+    arrange();
+    expect(await statusOf()).toBe(503);
+    expect(h.mintUserSession).not.toHaveBeenCalled();
+    expect(h.invalidateUserSessions).not.toHaveBeenCalled();
+    expect(h.invalidateImpersonationsBy).not.toHaveBeenCalled();
   });
 });

@@ -2121,6 +2121,7 @@ export const addPostImage = async ({
   serverMintedUrl,
   asModerator = false,
   songSource,
+  hideMeta,
   ...props
 }: ImageSchema & {
   user: SessionUser;
@@ -2138,6 +2139,8 @@ export const addPostImage = async ({
    * workflow. Honoured only with `serverMintedUrl`.
    */
   songSource?: 'radio-import';
+  /** Create the image with Hide Prompt on. Not applied to an image the idempotency guard returns. */
+  hideMeta?: boolean;
 }) => {
   // Checked first: nothing below may run for a user who can't post a song.
   let allowAudio = false;
@@ -2291,6 +2294,7 @@ export const addPostImage = async ({
     metadata: song?.metadata ?? imageProps.metadata,
     allowAudio,
     meta,
+    hideMeta,
     verifiedSourceImageIds,
     assertPostOwnedBy,
     userId: user.id,
@@ -2727,14 +2731,15 @@ function readWorkflowCover(steps: UserWorkflow['steps']) {
 }
 
 /**
- * The cover the creator uploaded for an ACE song, which the handler keeps on the song step's
- * metadata. It is copied like a generated one; `createImage` scans it like any upload.
+ * The cover the creator uploaded for a song, which the handler keeps on the song step's metadata
+ * (`songCoverMetadata`). It is copied like a generated one; `createImage` scans it like any upload.
  */
 function readUploadedCover(steps: UserWorkflow['steps']) {
-  const step = steps?.find((s) => s.$type === 'aceStepAudio') as
-    | { metadata?: { coverImage?: { url?: unknown; width?: unknown; height?: unknown } } }
-    | undefined;
-  const cover = step?.metadata?.coverImage;
+  const cover = (
+    steps as
+      | { metadata?: { coverImage?: { url?: unknown; width?: unknown; height?: unknown } } }[]
+      | undefined
+  )?.find((s) => s.metadata?.coverImage)?.metadata?.coverImage;
   if (typeof cover?.url !== 'string') return undefined;
   return {
     url: cover.url,

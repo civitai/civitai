@@ -915,6 +915,11 @@ type Config struct {
 	// one process runs at once (auth.APIKeys.MaxFills; 0, unset or negative = auth.DefaultMaxKeyFills,
 	// 2). A miss past it is not read and falls back (`bearer-key-cache-miss`).
 	BearerKeyMissFillConcurrency int
+	// BearerKeyHashRequired is FEED_GO_BEARER_KEY_HASH_REQUIRED (default off): hand back an API-key
+	// principal-cache entry that names no key (auth.APIKeys.RequireKeyHash, `bearer-key-hash-missing`)
+	// instead of using it. Off, such an entry is used and counted (feed_go_bearer_key_hash_total
+	// missing_accepted). An entry naming another key is handed back either way.
+	BearerKeyHashRequired bool
 
 	// SessionHubFetch is FEED_GO_SESSION_HUB_FETCH (default off): on a session-cache miss for a session
 	// cookie, fetch the session user from the auth hub as the Node app does (auth.Resolver.HubFetch)
@@ -1480,6 +1485,7 @@ func Load() (*Config, error) {
 	}
 	c.BearerKeyMissFill = boolEnv("FEED_GO_BEARER_KEY_MISS_FILL", false)
 	c.BearerKeyMissFillConcurrency = max(intEnv("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", 0), 0)
+	c.BearerKeyHashRequired = boolEnv("FEED_GO_BEARER_KEY_HASH_REQUIRED", false)
 	c.Hosts = browsing.HostColors{}
 	c.HostPrimaries = map[string]string{}
 	for _, color := range []string{"green", "blue", "red"} {

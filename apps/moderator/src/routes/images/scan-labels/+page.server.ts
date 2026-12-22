@@ -167,6 +167,8 @@ export const actions: Actions = {
       (!holds || holds.failed.some((f) => f.itemId === itemId));
     // Retry pending majority blocks so a failed one is not stranded. Must not fail the vote, which
     // has already landed.
+    // Not refused for a withheld image: a block only protects, and the registry leaves block-only
+    // actions ungated (mod-actions/registry.ts, `image.moderate`).
     await applyMajorityBlocks(
       { requester: locals.user.id, ...getActorMeta(event) },
       {

@@ -132,11 +132,9 @@ export const useCanUpgrade = () => {
   });
   const features = useFeatureFlags();
 
-  if (!features.prepaidMemberships && features.disablePayments) {
-    return false;
-  }
+  if (!canSellMemberships(features)) return false;
 
-  if (!currentUser || subscriptionLoading || productsLoading || !features.membershipsV2) {
+  if (!currentUser || subscriptionLoading || productsLoading) {
     return false;
   }
 
@@ -157,6 +155,15 @@ export const useCanUpgrade = () => {
     constants.memberships.tierOrder.length
   );
 };
+
+/** Whether this site sells memberships at all (payments on, or prepaid memberships), on V2 plans. */
+export function canSellMemberships(features: {
+  disablePayments: boolean;
+  prepaidMemberships: boolean;
+  membershipsV2: boolean;
+}): boolean {
+  return (!features.disablePayments || features.prepaidMemberships) && features.membershipsV2;
+}
 
 type PlanWithPrice = {
   price: { unitAmount: number | null };

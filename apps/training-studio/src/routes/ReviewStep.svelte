@@ -29,6 +29,8 @@
   import BlueFirstNote from '$lib/components/BlueFirstNote.svelte';
   import BlueFirstToggle from '$lib/components/BlueFirstToggle.svelte';
   import StickySummary from '$lib/components/StickySummary.svelte';
+  import MembershipOffer from '$lib/components/MembershipOffer.svelte';
+  import type { MembershipOffer as Offer } from '$lib/backend';
   import HelpTip, { TAP_TARGET } from '$lib/components/HelpTip.svelte';
   import { etaRangeLabel, trainingEtaRange } from '$lib/eta';
   import { backend, hostConfig, hostLink, portalProps } from '$lib/host';
@@ -178,6 +180,22 @@
       : mediaCount(imageCount, selection.media)
   );
 
+  // Asked once per Review mount: the host logs the A/B exposure on this call.
+  let membershipOffer = $state<Offer | null>(null);
+  $effect(() => {
+    let live = true;
+    backend()
+      .getMembershipOffer()
+      .then(
+        (offer) => {
+          if (live) membershipOffer = offer;
+        },
+        () => undefined
+      );
+    return () => {
+      live = false;
+    };
+  });
   let starting = $state(false);
   let startError = $state('');
   let filesProcessing = $state(false);
@@ -1350,6 +1368,7 @@
     <p class="mt-3 text-center font-mono text-xs text-dark-2">
       Refunded automatically if training fails
     </p>
+    <MembershipOffer offer={membershipOffer} pricingUrl={hostConfig().pricingUrl} />
   </StickySummary>
 </div>
 

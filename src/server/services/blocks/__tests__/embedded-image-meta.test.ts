@@ -118,6 +118,17 @@ describe('readEmbeddedImageMeta', () => {
     );
   });
 
+  it('audits and returns the meta without U+0000, as createImage stores it', async () => {
+    h.getMetadataOverride = async () => ({ prompt: 'a light\u0000house', 'Seed\u0000': '1' });
+    const meta = await readEmbeddedImageMeta(
+      await pngWithTextChunks({ parameters: A1111_PARAMETERS })
+    );
+    const audited = vi.mocked(auditMetaData).mock.calls[0][0];
+    expect(JSON.stringify(audited)).not.toContain('\\u0000');
+    expect(audited).toMatchObject({ prompt: 'a lighthouse', Seed: '1' });
+    expect(meta).toEqual(audited);
+  });
+
   it('returns undefined when the parsed meta is over the 1 MB ceiling', async () => {
     const longPrompt = `a lighthouse ${'very '.repeat(220_000)}detailed`;
     const bytes = await pngWithTextChunks({

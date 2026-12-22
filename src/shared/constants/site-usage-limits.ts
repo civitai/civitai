@@ -801,6 +801,30 @@ export const siteUsageLimitDefs = [
     ...listed('featurePages:report', 'shown'),
   },
   {
+    // Disputes of a blocked generation request, filed from the generator. Counted only when the
+    // dispute is filed, so a refused one costs nothing; the slot is held while the filing runs.
+    id: 'generation-disputes.daily',
+    area: 'reports',
+    kind: 'abuse',
+    label: 'Generation disputes per day',
+    window: rolling(DAY),
+    base: 3,
+    featureFlag: 'generationBlockDisputes',
+    ...listed('generationDispute:create', 'shown'),
+  },
+  {
+    // Every filing attempt, refused or not: the daily cap above counts only filed disputes, so a
+    // refused one would otherwise cost nothing.
+    id: 'generation-disputes.attempts-hourly',
+    area: 'reports',
+    kind: 'abuse',
+    label: 'Generation dispute attempts per hour',
+    window: rolling(HOUR),
+    base: 30,
+    featureFlag: 'generationBlockDisputes',
+    ...listed('generationDispute:attempt'),
+  },
+  {
     id: 'reports.site-appeals',
     area: 'reports',
     kind: 'abuse',

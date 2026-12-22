@@ -397,7 +397,6 @@ describe('image report: fileViewedByEsp per file', () => {
   });
 });
 
-// The report is filed an hour before the send, by user 10.
 describe('image report: file view flags', () => {
   const aligned = (id: number) => ({
     ...imageRow(id),
@@ -587,6 +586,7 @@ describe('image report: file view flags', () => {
   });
 });
 
+// The report is filed an hour before the send, by user 10.
 describe('image report: a view of the CDN copy', () => {
   const cdn = 'reportMedia:select:cdn-450';
 

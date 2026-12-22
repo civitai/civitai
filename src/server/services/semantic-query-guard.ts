@@ -449,7 +449,11 @@ export function beginSemanticAudit({
       browsingLevel: number,
       compute: () => Promise<RefusedCandidates>
     ): R & SearchRefusalMark {
-      if (firstPage) recordRefusedSemanticAudit(entry(browsingLevel, [], searchPath), compute);
+      if (firstPage)
+        recordRefusedSemanticAudit(
+          { ...entry(browsingLevel, [], searchPath), searchPath },
+          compute
+        );
       return withRefusal(result, viewer, refusedByWord(wordVerdict) ?? 'error');
     },
   };

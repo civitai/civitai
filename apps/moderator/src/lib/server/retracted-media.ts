@@ -258,34 +258,31 @@ export async function withheldHashDetail(
   };
 }
 
-/** `restrictedImageAccess`'s kept ids. */
-export async function restrictedImageIds(imageIds: number[], opts: { csamReview: boolean }) {
-  return (await restrictedImageAccess(imageIds, opts)).kept;
-}
-
 /** The SQLSTATE of a failed read, when it carries one (`57014` is a statement timeout). */
 const readErrorCode = (e: unknown) =>
   e && typeof e === 'object' && 'code' in e && typeof e.code === 'string' ? e.code : undefined;
 
-/** `restrictedImageIds` for a list a page draws: a failed read withholds every id rather than
- *  failing the page. */
+/** `restrictedImageAccess`'s kept ids for a list a page draws: a failed read withholds every id
+ *  rather than failing the page. */
 export async function listWithheldIds(
   imageIds: number[],
   opts: { csamReview: boolean },
   list: string
 ) {
-  return restrictedImageIds(imageIds, opts).catch((e) => {
-    void logToAxiom({
-      name: 'image-queue-withheld-read-failed',
-      type: 'error',
-      payload: {
-        list,
-        count: imageIds.length,
-        error: e instanceof Error ? e.name : typeof e,
-      },
+  return restrictedImageAccess(imageIds, opts)
+    .then(({ kept }) => kept)
+    .catch((e) => {
+      void logToAxiom({
+        name: 'image-queue-withheld-read-failed',
+        type: 'error',
+        payload: {
+          list,
+          count: imageIds.length,
+          error: e instanceof Error ? e.name : typeof e,
+        },
+      });
+      return new Set(imageIds);
     });
-    return new Set(imageIds);
-  });
 }
 
 const MEDIA_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -347,11 +344,6 @@ export async function withheldRows<T, B>(
   });
 }
 
-/** The images among these withheld from `user` (`restrictedImageIds`). */
-export async function withheldImageIds(user: App.Locals['user'] | undefined, imageIds: number[]) {
-  return [...(await restrictedImageIds(imageIds, { csamReview: holdsCsamReview(user) }))];
-}
-
 /** The refusal for a batch with an image withheld from `user`, which acts on none of it; `null`
  *  when nothing in it is withheld. An id the primary lacks is left to the write, which reports it
  *  not found. A read that fails refuses the whole batch. */
@@ -377,27 +369,45 @@ export async function withheldRefusal(user: RoleUser, imageIds: number[]) {
   return `${WITHHELD_REFUSED} Nothing was changed: ${withheld.join(', ')}.`;
 }
 
-/** The most images of one account `withheldAccountRefusal` reads; an account with more is refused
- *  to a moderator without the grant rather than read in full. */
-export const ACCOUNT_CHECK_CAP = 1000;
+/** The most withheld ids `withheldAccountRefusal` names. */
+const ACCOUNT_WITHHELD_NAMED = 50;
 
-/** The refusal for an action on every image `userId` owns when any of them is withheld from `user`,
- *  or there are more than `ACCOUNT_CHECK_CAP` to check; `null` otherwise. */
+/** The refusal for an action on every image `userId` owns when any of them is withheld from `user`
+ *  (`moderatorWithheldSql`, read in one statement on the primary); `null` otherwise. A read that
+ *  fails refuses. */
 export async function withheldAccountRefusal(user: App.Locals['user'] | undefined, userId: number) {
   if (holdsCsamReview(user)) return null;
-  const rows = await dbWrite
-    .selectFrom('Image')
-    .select('id')
-    .where('userId', '=', userId)
-    .orderBy('id')
-    .limit(ACCOUNT_CHECK_CAP + 1)
-    .execute();
-  if (rows.length > ACCOUNT_CHECK_CAP)
-    return `${WITHHELD_REFUSED} This account has too many images to check — nothing was changed.`;
-  return withheldRefusal(
-    user,
-    rows.map((r) => r.id)
-  );
+  const withheld = moderatorWithheldSql('i', { csamReview: false });
+  let held;
+  try {
+    held = await dbWrite.transaction().execute(async (trx) => {
+      await sql
+        .raw(`SET LOCAL statement_timeout = ${RETRACTED_MEDIA_READ_TIMEOUT_MS}`)
+        .execute(trx);
+      return trx
+        .selectFrom('Image as i')
+        .select('i.id')
+        .where('i.userId', '=', userId)
+        .where(sql<boolean>`${sql.raw(withheld)}`)
+        .limit(ACCOUNT_WITHHELD_NAMED + 1)
+        .execute();
+    });
+  } catch (e) {
+    void logToAxiom({
+      name: 'withheld-refusal-read-failed',
+      type: 'error',
+      payload: {
+        account: true,
+        error: e instanceof Error ? e.name : typeof e,
+        code: readErrorCode(e),
+      },
+    });
+    return `${WITHHELD_REFUSED} Nothing was changed.`;
+  }
+  if (!held.length) return null;
+  const named = held.slice(0, ACCOUNT_WITHHELD_NAMED).map((r) => r.id);
+  const more = held.length > ACCOUNT_WITHHELD_NAMED ? ' and more' : '';
+  return `${WITHHELD_REFUSED} Nothing was changed: ${named.join(', ')}${more}.`;
 }
 
 /** What `/api/retracted-media` serves this moderator, held media included. */
