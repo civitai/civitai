@@ -40,7 +40,10 @@ describe('NotificationList row layout', () => {
       </IsClientProvider>
     );
     await vi.waitFor(() => {
-      expect(document.body.querySelector('time'), `body: ${document.body.textContent}`).toBeTruthy();
+      expect(
+        document.body.querySelector('time'),
+        `body: ${document.body.textContent}`
+      ).toBeTruthy();
     });
 
     const row = document.body.querySelector('[data-unread]') as HTMLElement;
