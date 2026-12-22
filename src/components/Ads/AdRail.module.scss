@@ -1,0 +1,43 @@
+
+.region {
+  position: relative;
+
+  --rail-width: 300px;
+  --rail-content-max: 1320px; // Mantine Container size="xl"
+  --rail-pad: var(--mantine-spacing-md);
+  // keep <= the rail's natural top offset, else it shoves down at rest
+  --rail-top: var(--mantine-spacing-md);
+}
+
+.rail {
+  display: none;
+}
+
+// The page area, not the viewport: the generation panel shares the window with it.
+@container main (min-width: theme('screens.xl')) {
+  // .withRail is only set when the rail is mounted, so a page without it keeps its content centred.
+  // Grid, not flex: the rail's track is reserved before the streamed HTML reaches the rail, so the
+  // content column doesn't render wide and then shrink (desktop CLS).
+  .withRail {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--rail-width);
+    align-items: start;
+    column-gap: var(--rail-pad);
+    max-width: calc(var(--rail-content-max) + var(--rail-width) + var(--rail-pad) * 3);
+    margin-inline: auto;
+  }
+
+  .withRail > :first-child {
+    margin-inline: 0; // beat Container's auto margins so the column fills its track
+  }
+
+  .rail {
+    display: block;
+    position: sticky;
+    top: var(--rail-top);
+    width: var(--rail-width);
+    flex-shrink: 0;
+    min-height: 600px;
+    overflow: hidden;
+  }
+}
