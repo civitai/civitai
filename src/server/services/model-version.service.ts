@@ -3796,6 +3796,29 @@ export async function updateModelVersionTrainingStatus({
   return updatedVersion;
 }
 
+/**
+ * The appended text brings its blurb spans, and the fan-out only rewrites entities it has rows for.
+ * Always pending: the text was read before the transaction, so a blurb edited since may be stale in it.
+ */
+const carryBlurbReferences = ({
+  sourceVersionIds,
+  targetVersionId,
+  tx,
+}: {
+  sourceVersionIds: number[];
+  targetVersionId: number;
+  tx: Prisma.TransactionClient;
+}) => tx.$executeRaw`
+  INSERT INTO "BlurbReference" ("blurbId", "entityType", "entityId", "materializedHash", "materializedAt", "pendingSince")
+  SELECT DISTINCT ON (r."blurbId")
+    r."blurbId", r."entityType", ${targetVersionId}::int, r."materializedHash", r."materializedAt", ${new Date()}::timestamp
+  FROM "BlurbReference" r
+  WHERE r."entityType" = 'ModelVersion' AND r."entityId" = ANY(${sourceVersionIds}::int[])
+  ORDER BY r."blurbId", r."materializedAt"
+  ON CONFLICT ("blurbId", "entityType", "entityId") DO UPDATE
+    SET "pendingSince" = COALESCE("BlurbReference"."pendingSince", EXCLUDED."pendingSince")
+`;
+
 export const mergeVersions = async ({
   modelId,
   targetVersionId,
@@ -4220,6 +4243,7 @@ export const mergeVersions = async ({
             where: { id: targetVersionId },
             data: { description: combined },
           });
+          await carryBlurbReferences({ sourceVersionIds, targetVersionId, tx });
         }
       }
 
