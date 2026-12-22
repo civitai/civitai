@@ -134,8 +134,8 @@ async function assertViewerIsAppDeveloper(userId: number, op: StorageOp): Promis
  * helper. It also takes `op` and increments `appStorageOpsCounter` on both of its
  * refusals, where blocks.router's `assertAppBlocksEnabledForTokenUser` takes only
  * a userId and counts nothing. Keep all three when reconciling the two. A subject
- * that does not exist is refused
- * BEFORE any flag evaluation, rather than being passed to `isAppBlocksEnabled` as
+ * with no user (one that could not be read counts as none, unless `throwIfUnconfirmed`
+ * throws) is refused BEFORE any flag evaluation, rather than being passed to `isAppBlocksEnabled` as
  * `undefined`. That overload takes the no-user branch — a GLOBAL eval
  * (entityId `'global'`, empty context; see `isAppBlocksEnabled` in
  * app-blocks-flag.ts) — which refuses today only because `app-blocks-enabled` is

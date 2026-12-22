@@ -174,7 +174,8 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
   //   construction — anything with a string `.code` thrown inside the gate (a Redis
   //   `ECONNREFUSED`, a Prisma `P2xxx`) renders as this refusal. That is fail-closed
   //   (`getHTTPStatusCodeFromError` maps an unknown code to 500, never to a 2xx) but it
-  //   is NOT observable here. A hub outage is not one of these: the gate then throws
+  //   is NOT observable here. Nor is a user who could not be read, who is refused like one
+  //   who does not exist, unless AUTH_SESSION_OUTAGE_503 is on: the gate then throws
   //   `SessionUnconfirmedError`, which has no `code`, so it is rethrown as a server fault.
   try {
     await assertAppBlocksEnabledForTokenUser(userId);

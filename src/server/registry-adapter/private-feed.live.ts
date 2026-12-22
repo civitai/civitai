@@ -47,7 +47,7 @@ export const liveDecideCollectionRead: DecideCollectionRead = (reader, target) =
   decideCollectionRead(reader, target);
 
 /**
- * Whether the run gate's flag can be read for `userId` (`readAppBlocksEnabled`). A user who no
+ * Whether the run gate's flag can be read for `userId` (`readAppBlocksEnabled`). A user who
  * no longer exists is a real refusal, so it counts as readable; one that could not be confirmed does not.
  */
 export const liveRunGateReadable: PrivateFeedOptions['runGateReadable'] = async (userId) => {

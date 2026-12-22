@@ -211,6 +211,34 @@ describe('bearer lookup cache: expiry', () => {
   });
 });
 
+describe('bearer lookup cache: an entry stored for another key', () => {
+  const planted = { ...personal(), id: 35, userId: 305 };
+  const plant = (entry: object) => store.plant(cacheKey('hash-of-personal'), entry, 3600);
+
+  it.each([
+    ['names another key', { apiKey: planted, keyHash: 'hash-of-other' }],
+    ['names no key', { apiKey: planted }],
+  ])('is not used when it %s: the primary answers', async (_name, entry) => {
+    plant(entry);
+    expect((await getSessionFromBearerToken('personal'))?.apiKeyId).toBe(31);
+    expect(dbReads()).toBe(1);
+  });
+
+  it('is still used while AUTH_SESSION_ID_CHECK is count', async () => {
+    vi.resetModules();
+    vi.stubEnv('AUTH_SESSION_ID_CHECK', 'count');
+    try {
+      const counting = await import('~/server/auth/bearer-token');
+      plant({ apiKey: planted, keyHash: 'hash-of-other' });
+      expect((await counting.getSessionFromBearerToken('personal'))?.apiKeyId).toBe(35);
+      expect(dbReads()).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+});
+
 describe('bearer lookup cache: revocation', () => {
   it('stops accepting an evicted key on the very next request', async () => {
     await getSessionFromBearerToken('personal');
