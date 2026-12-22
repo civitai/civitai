@@ -11,7 +11,8 @@
 //	DELETE /v1/apps/{slug}/collections/{collection}/records/@me[/{parent}]   delete it  [?ifVersion=N]
 //
 // The `@me` routes are a viewer-keyed collection's (docs/app-storage-generic-core.md, "Viewer-keyed
-// documents"): the key is derived by the site from the verified viewer, never named here.
+// documents"): the key is derived by the site from the verified viewer, never named here. Under
+// `keyedBy: author` `{parent}` is the key the client names within the viewer's namespace.
 //
 // Each goes to `<site>/api/internal/blocks/storage[/<collection>[/<key>]]?from=<slug>[&ifVersion=N][&major=N]`.
 // Registered only with APP_DATA_WRITES on: off, every one of these paths is the mux's own 404.
@@ -76,9 +77,10 @@ const (
 var (
 	// keyRE is a document key's grammar (the store's, doc-store.types.ts).
 	keyRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
-	// parentRE is a viewer-keyed parent: the key grammar without `:`, at most 96 characters
-	// (doc-store-viewer-keyed.ts); dotsRE one of only dots, which the store refuses as a key.
-	parentRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,96}$`)
+	// parentRE is what may follow `@me/`: a parent, or the wider key named under `keyedBy: author`
+	// (doc-store.types.ts isAuthorKeySuffix). Which of the two the collection takes is the site's to
+	// check; dotsRE is one of only dots, which the store refuses as a key.
+	parentRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,101}$`)
 	dotsRE   = regexp.MustCompile(`^\.+$`)
 	// ifVersionRE is a non-negative integer of at most 15 digits (below 2^53, so the site's number
 	// parse is exact).

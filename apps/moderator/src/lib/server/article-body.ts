@@ -1,4 +1,5 @@
 import { HTML_MAX_CHARS, convertHtml, decodeEntities } from './html-to-text';
+import { webUrl } from '$lib/web-url';
 
 /**
  * An article body as the article queue shows it: the text, with each image and embed back where the
@@ -41,17 +42,6 @@ function attr(attrs: string, name: string): string | null {
   const raw = m ? m[1] ?? m[2] ?? m[3] ?? '' : null;
   return raw == null ? null : decodeEntities(raw).trim() || null;
 }
-
-/** Only a web address is linked or loaded — never `javascript:`, `data:` or a relative path. */
-const webUrl = (v: string | null) => {
-  if (!v) return null;
-  try {
-    const u = new URL(v);
-    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
-  } catch {
-    return null;
-  }
-};
 
 function mediaSegment(tag: string, attrs: string): ArticleSegment | null {
   switch (tag.toLowerCase()) {

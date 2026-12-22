@@ -16,7 +16,6 @@ import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { ImageSort } from '~/server/common/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
@@ -29,15 +28,7 @@ const RISING_TILES = 7;
 const RISING_READ = 25;
 
 /** `ids` read through the image feed, which drops songs the viewer may not see; the rest keep the order of `ids`, at most `max`. */
-export function useSongsInOrder({
-  ids,
-  max,
-  enabled,
-}: {
-  ids: number[];
-  max: number;
-  enabled: boolean;
-}) {
+export function useSongsInOrder({ ids, max }: { ids: number[]; max: number }) {
   const browsingLevel = useBrowsingLevelDebounced();
   const {
     songs: images,
@@ -52,7 +43,7 @@ export function useSongsInOrder({
       withMeta: false,
       browsingLevel,
     },
-    { enabled: enabled && ids.length > 0 }
+    { enabled: ids.length > 0 }
   );
   const songs = useMemo(() => {
     const byId = new Map(images.map((image) => [image.id, image]));
@@ -85,13 +76,12 @@ function SongSection({
 
 /** The viewer's last songs started in this browser, newest first. */
 export function RecentlyPlayedSection() {
-  const features = useFeatureFlags();
   const live = useMusicPlayerStore((s) => s.recentlyPlayed);
   // The order as the section first had it: a song played from here moves to the front of the
   // live list, which would reorder the row under the pointer. New plays show on the next visit.
   const [ids, setIds] = useState(live);
   if (!ids.length && live.length) setIds(live);
-  const { songs } = useSongsInOrder({ ids, max: ids.length, enabled: !!features.music });
+  const { songs } = useSongsInOrder({ ids, max: ids.length });
   if (!songs.length) return null;
   return (
     <SongSection title="Recently played" songs={songs}>
@@ -131,6 +121,18 @@ const RISING_DESKTOP_COLUMNS: Record<number, string> = {
   5: '440fr 210fr 150fr 210fr 270fr',
   6: '440fr 210fr 150fr 210fr 270fr',
 };
+/**
+ * The desktop row height for `small` small tiles: the design's 210px, and past the design width
+ * half the large column less a gap, so the large tile stays square and a wide screen scales the
+ * mosaic up instead of stretching each cover across a 210px-tall row.
+ */
+export function risingDesktopRow(small: number): string {
+  const fractions = RISING_DESKTOP_COLUMNS[small].split(' ').map((column) => parseFloat(column));
+  if (fractions.length < 2) return '210px';
+  const share = fractions[0] / fractions.reduce((sum, fraction) => sum + fraction, 0);
+  const gaps = (fractions.length - 1) * 20;
+  return `max(210px, calc((100cqw - ${gaps}px) * ${share / 2} - 10px))`;
+}
 // By small-tile count, the wide (two-column) small tiles at desktop width.
 const RISING_DESKTOP_WIDE: Record<number, number[]> = { 3: [2], 5: [0, 3, 4], 6: [0, 4] };
 /** Each tile's grid placement for `count` songs, filling every cell. */
@@ -148,12 +150,9 @@ export function risingTilePlacement(count: number): string[] {
 
 /** The songs with the most plays this week. */
 export function RisingSection() {
-  const features = useFeatureFlags();
-  const { data: rising = [] } = trpc.image.getRisingSongs.useQuery(undefined, {
-    enabled: !!features.music,
-  });
+  const { data: rising = [] } = trpc.image.getRisingSongs.useQuery();
   const ids = useMemo(() => rising.slice(0, RISING_READ), [rising]);
-  const { songs } = useSongsInOrder({ ids, max: RISING_TILES, enabled: !!features.music });
+  const { songs } = useSongsInOrder({ ids, max: RISING_TILES });
   const placement = risingTilePlacement(songs.length);
   if (!songs.length) return null;
   const lone = songs.length === 1;
@@ -161,16 +160,29 @@ export function RisingSection() {
     <SongSection title="Rising this week" songs={songs}>
       {/* A phone has no room for a mosaic that names its songs: it scrolls their cards instead. */}
       <SongCardRow songs={songs} className="md:hidden" />
-      <div
-        className={clsx(
-          'grid grid-rows-[210px_210px] gap-5 [grid-template-columns:var(--rising-columns)] max-md:hidden',
-          lone && 'w-fit'
-        )}
-        style={{ '--rising-columns': RISING_DESKTOP_COLUMNS[songs.length - 1] } as CSSProperties}
-      >
-        {songs.map((song, index) => (
-          <RisingTile key={song.id} song={song} large={index === 0} className={placement[index]} />
-        ))}
+      {/* `cqw` in the row height reads this wrapper's width. */}
+      <div className="[container-type:inline-size] max-md:hidden">
+        <div
+          className={clsx(
+            'grid gap-5 [grid-template-columns:var(--rising-columns)] [grid-template-rows:repeat(2,var(--rising-row))]',
+            lone && 'w-fit'
+          )}
+          style={
+            {
+              '--rising-columns': RISING_DESKTOP_COLUMNS[songs.length - 1],
+              '--rising-row': risingDesktopRow(songs.length - 1),
+            } as CSSProperties
+          }
+        >
+          {songs.map((song, index) => (
+            <RisingTile
+              key={song.id}
+              song={song}
+              large={index === 0}
+              className={placement[index]}
+            />
+          ))}
+        </div>
       </div>
     </SongSection>
   );

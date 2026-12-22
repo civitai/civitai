@@ -4,7 +4,6 @@
   "viewer": {
     "id": 7001
   },
-  "music": true,
   "request": {
     "input": "{\"json\":{\"id\":4310006,\"type\":\"image\",\"authed\":true}}"
   },

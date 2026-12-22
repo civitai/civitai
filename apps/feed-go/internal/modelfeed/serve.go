@@ -194,8 +194,6 @@ type Viewer struct {
 	ID          int
 	Username    string
 	IsModerator bool
-	// CanSeeSongs is Node's canSeeSongs: a moderator, or the `music` flag is on for the viewer.
-	CanSeeSongs bool
 	// KeyUser: the viewer is an API key's user read without the owner's view (credentialViews: any key
 	// but a full-scope personal one; withModeratorRightsFor has already cleared IsModerator). As
 	// getModelsFeed reads such a key (modelFeedQueryOptions' `heldViewer: isSessionOrFullUserKey(ctx)`,
@@ -1101,9 +1099,9 @@ func hidden(p metaPrivacy, defaults hydrate.PrivacyDefaults, ownerOrMod, member 
 // finishItems is the rest of getModelsWithImagesAndModelVersions: the showcase images (held for
 // the viewer), the covers, the per-viewer image filters, metric privacy, canGenerate and the wire.
 func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInput, items []*feedItem, hy *hydrate.ModelPage, viewer *Viewer, showSfwFace bool) ([]any, error) {
-	viewerID, isMod, canSeeSongs := 0, false, false
+	viewerID, isMod := 0, false
 	if viewer != nil {
-		viewerID, isMod, canSeeSongs = viewer.ID, viewer.IsModerator, viewer.CanSeeSongs
+		viewerID, isMod = viewer.ID, viewer.IsModerator
 	}
 	// holdExempt (`heldViewer ? user : undefined`): the owner whose own showcase is not held; nobody for
 	// a key user.
@@ -1138,8 +1136,6 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 		if err != nil {
 			return nil, err
 		}
-		// getImagesForModelVersionCache(ids, user): the cache holds songs; this viewer's are dropped.
-		images = hydrate.WithoutHiddenSongs(images, viewerID, canSeeSongs)
 		if !isMod {
 			if levels, err = showcaseHeldLevels(ctx, d.holdGallery(), items); err != nil {
 				return nil, err
@@ -1489,8 +1485,6 @@ func ownerCovers(ctx context.Context, d *Deps, items []*feedItem, byVersion map[
 	if err != nil {
 		return nil, nil, err
 	}
-	// Covers are shown to everyone (model-cover.service.ts): no song is one.
-	others = hydrate.WithoutHiddenSongs(others, 0, false)
 	for _, h := range hits {
 		for _, img := range others[h.versionID] {
 			if n, _ := hydrate.Int(recField(img, "id")); n == h.coverID {

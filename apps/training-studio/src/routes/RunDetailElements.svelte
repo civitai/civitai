@@ -36,6 +36,8 @@
     IconPackages,
     IconPhoto,
     IconArchive,
+    IconChartLine,
+    IconFileText,
     IconRepeat,
     IconArrowLeft,
     IconBoltFilled,
@@ -55,7 +57,7 @@
   import SampleImage from '$lib/components/SampleImage.svelte';
   import EpochDownloadLinks from '$lib/components/EpochDownloadLinks.svelte';
   import { epochWeightSizes, formatBytes } from '$lib/epoch-sizes';
-  import { provideSignedUrls, samplesZip } from '$lib/run-media.svelte';
+  import { provideSignedUrls, runExtras, samplesZip } from '$lib/run-media.svelte';
   import SampleViewer from '$lib/components/SampleViewer.svelte';
   import {
     editPairCount,
@@ -364,6 +366,7 @@
   const weightSizes = epochWeightSizes(signed.fresh);
   const archiveBytes = $derived(weightSizes.total(archivable));
   const samples = samplesZip(() => d);
+  const extras = runExtras(() => d);
   async function downloadArchive(kind: ArchiveKind) {
     if (archiving) return;
     archiving = kind;
@@ -842,11 +845,37 @@
       <civitai-button size="sm" variant="subtle" onclick={downloadSettings} title="The run's effective training configuration as JSON">
         <span slot="left"><IconFileDownload size={14} stroke={2} /></span>Settings (.json)
       </civitai-button>
+      {#if extras.available}
+        <civitai-button size="sm" variant="subtle" disabled={extras.working !== null}
+          loading={extras.working === 'log'}
+          onclick={() => extras.run('log')}
+          title="The run's full training log as plain text">
+          <span slot="left"><IconFileText size={14} stroke={2} /></span>
+          {extras.working === 'log' ? 'Reading log…' : 'Log (.txt)'}
+        </civitai-button>
+        <civitai-button size="sm" variant="subtle" disabled={extras.working !== null}
+          loading={extras.working === 'loss'}
+          onclick={() => extras.run('loss')}
+          title="Every logged step's loss and learning rate, the loss graph's data, as CSV">
+          <span slot="left"><IconChartLine size={14} stroke={2} /></span>
+          {extras.working === 'loss' ? 'Reading log…' : 'Loss (.csv)'}
+        </civitai-button>
+        <civitai-button size="sm" variant="subtle" disabled={extras.working !== null}
+          loading={extras.working === 'all'}
+          onclick={() => extras.run('all')}
+          title="One zip with the samples, settings, training log and loss CSV">
+          <span slot="left"><IconArchive size={14} stroke={2} /></span>
+          {extras.working === 'all' ? 'Zipping…' : 'Extras (.zip)'}
+        </civitai-button>
+      {/if}
       {#if archiveError}
         <span class="font-mono text-xs text-red-400">{archiveError}</span>
       {/if}
       {#if samples.error}
         <span class="font-mono text-xs text-red-400">{samples.error}</span>
+      {/if}
+      {#if extras.error}
+        <span class="font-mono text-xs text-red-400">{extras.error}</span>
       {/if}
       {#if archiveParts.length}
         <span class="basis-full font-mono text-xs text-dark-2">
@@ -901,7 +930,7 @@
 
   {#if d.state !== 'training' && d.traces.length}
     {#key d.workflowId}
-      <RunLog traces={d.traces} name={d.name} />
+      <RunLog traces={d.traces} name={d.name} base={d.base} />
     {/key}
   {/if}
 

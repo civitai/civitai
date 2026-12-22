@@ -175,6 +175,30 @@ describe('personal-data-export column policy, over every planned read', () => {
     expect(planFor('Appeal').noteColumns.map((c) => c.field)).toContain('internalNotes');
   });
 
+  it("exports a generation dispute's own text and the answer sent, never the staff notes", () => {
+    const row = {
+      id: 7,
+      userId: SUBJECT,
+      userNote: 'this was not what I asked for',
+      resolvedMessage: 'We looked again and agree.',
+      resolvedReason: 'staff-reason',
+      internalNote: 'staff-note',
+      refundNote: 'staff-refund-note',
+      outputs: [{ id: 'a', blockedReason: 'internal-reason' }],
+    };
+    const { out, notes } = transformRow(planFor('GenerationDispute'), row, SUBJECT);
+    expect(out).toMatchObject({
+      userNote: row.userNote,
+      resolvedMessage: row.resolvedMessage,
+    });
+    expect(JSON.stringify(out)).not.toMatch(/staff-|internal-reason/);
+    expect(notes.map((n) => n.text).sort()).toEqual([
+      'staff-note',
+      'staff-reason',
+      'staff-refund-note',
+    ]);
+  });
+
   it('writes every staff-id column as [staff] unless it is the user, on every table', () => {
     const missed: string[] = [];
     let checked = 0;
@@ -208,6 +232,8 @@ describe('personal-data-export column policy, over every planned read', () => {
     // low staff id: both are staff, never a number in the file.
     for (const [table, col] of [
       ['Appeal', 'resolvedBy'],
+      ['GenerationDispute', 'resolvingById'],
+      ['GenerationDispute', 'resolvedById'],
       ['Report', 'statusSetBy'],
     ])
       for (const by of [-1, 1, OTHER]) {

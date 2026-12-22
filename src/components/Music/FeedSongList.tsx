@@ -8,7 +8,6 @@ import type { SongImage, SongList } from '~/components/MusicPlayer/PostSong';
 import { playSongFromList, SongMenuItems } from '~/components/MusicPlayer/PostSong';
 import { useLooseSongCover, useSongListCovers } from '~/components/MusicPlayer/useMusicPlayerCover';
 import { useSongListPlays } from '~/components/Music/useSongPlays';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import type { SongGenreTagIds } from '~/server/services/song-genre.service';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
@@ -62,13 +61,11 @@ export function FeedSongsProvider({
   images: { id: number; type: string }[];
   children: ReactNode;
 }) {
-  const features = useFeatureFlags();
   const songIds = images.filter((image) => image.type === MediaType.audio).map((image) => image.id);
   const covers = useSongListCovers(songIds);
   const plays = useSongListPlays(songIds);
-  // `!!`: an off flag is absent from FeatureAccess, and `enabled: undefined` reads as enabled.
   const { data: genreTagIds } = trpc.image.getSongGenreTags.useQuery(undefined, {
-    enabled: !!features.music && songIds.length > 0,
+    enabled: songIds.length > 0,
   });
   return (
     <SongCoversContext.Provider value={covers}>
@@ -100,9 +97,7 @@ export function FeedSongGenresProvider({
  */
 export function useFeedSongCoverState(songId: number) {
   const feedCovers = useContext(SongCoversContext);
-  const features = useFeatureFlags();
-  // Without the music flag the server refuses the read; the song shows the default art.
-  const own = useLooseSongCover(songId, { enabled: !feedCovers && !!features.music });
+  const own = useLooseSongCover(songId, { enabled: !feedCovers });
   return feedCovers
     ? { cover: feedCovers.covers.get(songId), loading: feedCovers.pending.has(songId) }
     : own;

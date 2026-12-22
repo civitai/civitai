@@ -383,6 +383,77 @@ describe('mergeVersions', () => {
     });
   });
 
+  describe('merge lineage', () => {
+    // The lineage writes go through Prisma, which this stand-in does not run, so they are sent to
+    // the database as the statements Prisma issues for them.
+    beforeEach(() => {
+      vi.mocked(dbMock.dbWrite.modelVersionMerge.updateMany).mockImplementation((async ({
+        where,
+        data,
+      }: {
+        where: { targetVersionId: { in: number[] } };
+        data: { targetVersionId: number };
+      }) => {
+        const { affectedRows } = await db.query(
+          `UPDATE "ModelVersionMerge" SET "targetVersionId" = $1 WHERE "targetVersionId" = ANY($2)`,
+          [data.targetVersionId, where.targetVersionId.in]
+        );
+        return { count: affectedRows ?? 0 };
+      }) as never);
+      vi.mocked(dbMock.dbWrite.modelVersionMerge.createMany).mockImplementation((async ({
+        data,
+      }: {
+        data: { sourceVersionId: number; targetVersionId: number }[];
+      }) => {
+        for (const row of data)
+          await db.query(
+            `INSERT INTO "ModelVersionMerge" VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+            [row.sourceVersionId, row.targetVersionId]
+          );
+        return { count: data.length };
+      }) as never);
+    });
+
+    const lineage = async () =>
+      (
+        await db.query<{ sourceVersionId: number; targetVersionId: number }>(
+          `SELECT * FROM "ModelVersionMerge" ORDER BY "sourceVersionId"`
+        )
+      ).rows;
+
+    it('records which version each merged-away version now counts toward', async () => {
+      const { targetVersionId, sourceVersionIds } = stubModel(OWNER);
+
+      await merge(OWNER);
+
+      expect(await lineage()).toEqual(
+        sourceVersionIds.map((sourceVersionId) => ({ sourceVersionId, targetVersionId }))
+      );
+    });
+
+    it('resolves a chained merge to the final target (A into B, then B into C: A counts for C)', async () => {
+      const [c, a, b] = [1, 2, 3].map((n) => versionOf(OWNER, n));
+      const mergeInto = (target: number, source: number) =>
+        mergeVersions({
+          modelId: modelOf(OWNER),
+          targetVersionId: target,
+          sourceVersionIds: [source],
+          fileTypeMappings: [],
+          appendDescriptions: false,
+          userId: OWNER,
+        });
+      stubModel(OWNER);
+
+      await mergeInto(b, a);
+      await mergeInto(c, b);
+
+      expect(await lineage()).toEqual([
+        { sourceVersionId: a, targetVersionId: c },
+        { sourceVersionId: b, targetVersionId: c },
+      ]);
+    });
+  });
+
   it('merges a source listed twice, as once', async () => {
     const { sourceVersionIds, ...rest } = stubModel(OWNER);
     const twice = [sourceVersionIds[0], sourceVersionIds[0]];

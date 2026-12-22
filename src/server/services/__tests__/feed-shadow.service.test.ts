@@ -6,6 +6,7 @@ import {
   mapSearchInputToFeedQuery,
   parseFeedCursor,
   fetchFeedAnswer,
+  unsupportedSortMessage,
 } from '../feed-shadow.service';
 
 const base = { sort: 'Most Reactions', period: 'Week', browsingLevel: 31, limit: 100 };
@@ -115,6 +116,55 @@ describe('mapSearchInputToFeedQuery', () => {
     expect(q.get('periodDays')).toBe('7');
     expect(q.get('offset')).toBe('400');
     expect(q.get('before')).toBeNull();
+  });
+
+  it('ranks songs by plays for Most Played, bounded by the period like the other count sorts', () => {
+    const m = mapSearchInputToFeedQuery(
+      {
+        ...base,
+        sort: 'Most Played',
+        types: ['audio'],
+        period: 'Month',
+        tags: [29],
+        cursor: 'feed:510:77',
+      },
+      'primary'
+    );
+    expect(m.ok).toBe(true);
+    const q = new URLSearchParams(m.ok ? m.query : '');
+    expect(q.get('sort')).toBe('plays');
+    expect(q.get('types')).toBe('audio');
+    expect(q.get('periodDays')).toBe('30');
+    expect(q.get('tags')).toBe('29');
+    expect(q.get('cursor')).toBe('510|77');
+  });
+
+  it('never sends Most Played without types=audio alone, which the feed refuses', () => {
+    for (const types of [undefined, [], ['image'], ['video'], ['image', 'audio']])
+      expect(mapSearchInputToFeedQuery({ ...base, sort: 'Most Played', types })).toEqual({
+        ok: false,
+        reason: 'sort:plays:types',
+      });
+  });
+
+  it('tells a caller Most Played is for songs, and names any other unsupported sort', () => {
+    const reason = (i: Record<string, unknown>) => {
+      const m = mapSearchInputToFeedQuery({ ...base, ...i });
+      return m.ok ? 'ok' : m.reason;
+    };
+    expect(unsupportedSortMessage(reason({ sort: 'Most Played', types: ['image'] }))).toBe(
+      'Sort "Most Played" is only for songs'
+    );
+    expect(unsupportedSortMessage(reason({ sort: 'Random' }))).toBe(
+      'Sort "Random" is not supported'
+    );
+  });
+
+  it('still maps the other count sorts for songs as before', () => {
+    const m = mapSearchInputToFeedQuery({ ...base, sort: 'Most Comments', types: ['audio'] });
+    const q = new URLSearchParams(m.ok ? m.query : '');
+    expect(q.get('sort')).toBe('comments');
+    expect(q.get('types')).toBe('audio');
   });
 
   it('freezes a paged set at the cursor minute only for Newest, as the site does', () => {

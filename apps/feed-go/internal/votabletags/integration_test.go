@@ -73,7 +73,7 @@ func TestIntegrationLookupAndVotes(t *testing.T) {
 	// keeps the Moderation tag and drops `Woman` (alwaysIncludeTags is case-sensitive); the viewer's
 	// upvote is merged.
 	d := &Deps{Cache: &hydrate.PackedReader{}, Replica: pool, Prefs: &stubPrefs{}}
-	out, err := Serve(ctx, d, Request{ImageID: 4310901, ViewerID: 4310801, Music: true, Now: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)})
+	out, err := Serve(ctx, d, Request{ImageID: 4310901, ViewerID: 4310801, Now: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatal(err)
 	}

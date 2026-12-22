@@ -79,6 +79,8 @@ const COS_STICKER_A = 14603;
 const COS_STICKER_B = 14604;
 const C_PUBLIC = 14701;
 const C_PRIVATE = 14702;
+const C_FOLDER = 14703;
+const C_FOLDER_HIDDEN = 14704;
 const C_BIG = 2147450101;
 const C_NONE = 14799; // no row
 const PAST_INT4 = 3_000_000_000;
@@ -227,7 +229,14 @@ describe.skipIf(!parityUrl)('hot reads 14: Kysely returns exactly what Prisma re
         (${C_PRIVATE}, 'private', ${U_A}, 'Private', 'Private', NULL, NULL, 'Private', 1, ${ts(
       PAST
     )}, ${ts(ARCHIVED_AT)}),
-        (${C_BIG}, 'big', ${U_BIG}, 'Public', 'Public', 'Model', NULL, 'Public', 16, NULL, NULL)
+        (${C_BIG}, 'big', ${U_BIG}, 'Public', 'Public', 'Model', NULL, 'Public', 16, NULL, NULL),
+        (${C_FOLDER}, 'folder', ${U_A}, 'Public', 'Private', NULL, 'Folder', 'Unsearchable', 1, NULL, NULL),
+        (${C_FOLDER_HIDDEN}, 'hidden folder', ${U_A}, 'Public', 'Private', NULL, 'Folder', 'Unsearchable', 1, NULL, NULL)
+    `);
+    // The folder count leaves out a folder its owner hid in a row.
+    await exec(`
+      INSERT INTO ${t('UserProfile')} ("userId", "folderRows") VALUES
+        (${U_A}, '[{"id": "r1", "name": "row", "folders": [{"id": ${C_FOLDER}}, {"id": ${C_FOLDER_HIDDEN}, "hidden": true}]}]')
     `);
     await exec(`
       INSERT INTO ${t('CollectionContributor')} ("collectionId", "userId", permissions) VALUES
@@ -418,6 +427,7 @@ describe.skipIf(!parityUrl)('hot reads 14: Kysely returns exactly what Prisma re
           ['collectionCount', 'tag', false],
           ['collectionCount:sfw', 'tag', false],
           ['collectionCount:public', 'tag', true],
+          ['folderCount', 'tag', false],
           ['comicCount', 'tag', false],
           ['comicCount:sfw', 'tag', false],
           ['comicCount:public', 'tag', false],

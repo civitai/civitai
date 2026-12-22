@@ -105,6 +105,7 @@ const batchOf = (
   tools: [],
   techniques: [],
   resourceIds: [],
+  hideMeta: false,
   posts: dates.map((publishedAt, index) => ({
     title: `Post ${index + 1}`,
     publishedAt,
@@ -428,7 +429,14 @@ describe('scheduleBatch', () => {
     expect(findVersion).not.toHaveBeenCalled();
     expect(creditResources).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.modelVersion.findUnique).not.toHaveBeenCalled();
+    expect(addImage.mock.calls.map(([args]) => args.hideMeta)).toEqual([false, false]);
     expect(updatePost).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates every image with its prompt hidden', async () => {
+    await scheduleBatch({ input: batchOf([at(2), at(4)], { hideMeta: true }), ctx: ctxFor() });
+
+    expect(addImage.mock.calls.map(([args]) => args.hideMeta)).toEqual([true, true, true, true]);
   });
 
   it('checks the shared resources once per call and credits each post once, meta untouched', async () => {

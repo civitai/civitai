@@ -14,7 +14,6 @@ import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type * as Trpc from '~/utils/trpc';
 
 const feed = vi.hoisted(() => ({
-  features: { music: true } as Record<string, boolean>,
   /** Draw the real masonry instead of a plain list of its items. */
   realMasonry: false,
   /** Off for image cards, which need providers these tests leave out. */
@@ -36,7 +35,7 @@ const feed = vi.hoisted(() => ({
 
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => feed.features,
+  useFeatureFlags: () => ({}),
 }));
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const actual = await importOriginal<typeof Trpc>();
@@ -184,7 +183,6 @@ function ScrollArea({ children }: { children: ReactNode }) {
 
 beforeEach(async () => {
   await page.viewport(1440, 900);
-  feed.features = { music: true };
   feed.realMasonry = false;
   feed.drawItems = true;
   feed.masonry = undefined;
@@ -227,15 +225,10 @@ describe('songs in an image feed', () => {
     expect(page.getByText('Nothing in this genre').query()).toBeNull();
   });
 
-  test("a feed with no type filter asks for its songs' creator pictures, and not with music off", async () => {
+  test("a feed with no type filter asks for its songs' creator pictures", async () => {
     await renderWithProviders(<ImagesInfiniteContent disableStoreFilters />);
     await expect.element(page.getByRole('button', { name: 'Play Palm Static' })).toBeVisible();
     expect(feed.input?.include).toEqual(['cosmetics', 'profilePictures']);
-
-    feed.features = { music: false };
-    feed.images = [];
-    await renderWithProviders(<ImagesInfiniteContent disableStoreFilters />);
-    expect(feed.input?.include).toEqual(['cosmetics']);
   });
 
   test("a collection's songs play as a list named after the collection", async () => {
@@ -377,7 +370,7 @@ describe('the list view, scrolled', () => {
   });
 });
 
-describe('an image feed with the music flag', () => {
+describe('an image feed', () => {
   test('draws its grid on the first render, even in a container with no width yet', async () => {
     feed.images = [picture];
     feed.drawItems = false;
@@ -387,20 +380,5 @@ describe('an image feed with the music flag', () => {
       </div>
     );
     expect(page.getByTestId('masonry').query()).not.toBeNull();
-  });
-});
-
-describe('an image feed without the music flag', () => {
-  test('sizes a song as any other item and draws the grid straight in the feed', async () => {
-    feed.features = {};
-    feed.images = [songs[0], picture];
-    feed.drawItems = false;
-    await renderWithProviders(<ImagesInfiniteContent />);
-    const masonry = page.getByTestId('masonry').element();
-    expect(masonry.parentElement!.style.position).toBe('relative');
-    const { width, height } = feed.masonry!.imageDimensions(songs[0]);
-    expect({ width, height }).toEqual({ width: 450, height: 450 });
-    const args = { imageRatio: 1, width: 300, height: 300 };
-    expect(feed.masonry!.adjustHeight(args, songs[0])).toBe(adjustImagesCardHeight(args));
   });
 });

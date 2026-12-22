@@ -15,7 +15,7 @@ import { isCountablePlay, SONG_PLAY_MIN_LISTEN_SEC } from '~/shared/utils/song-p
  * every Redis step fails closed: an outage under-counts, it never inflates.
  */
 
-type SongPlayContext = Pick<Context, 'user' | 'features' | 'req' | 'track'>;
+type SongPlayContext = Pick<Context, 'user' | 'req' | 'track'>;
 
 // The visibility rule and the excluded-users list are imported where they are used: both load
 // cache modules at import time that the track router's other procedures do not need.
@@ -54,7 +54,6 @@ export async function recordSongPlayStart({
   ctx: SongPlayContext;
   imageId: number;
 }): Promise<{ started: boolean }> {
-  if (!ctx.features.music) return { started: false };
   const actor = songPlayActor(ctx);
   if (!actor) return { started: false };
   if (!(await checkSongPlayRateLimit(actor, 'start')).allowed) return { started: false };
@@ -80,7 +79,6 @@ export async function countSongPlay({
   ctx: SongPlayContext;
   imageId: number;
 }): Promise<{ counted: boolean }> {
-  if (!ctx.features.music) return NOT_COUNTED;
   const actor = songPlayActor(ctx);
   if (!actor) return NOT_COUNTED;
   if (!(await checkSongPlayRateLimit(actor, 'play')).allowed) return NOT_COUNTED;
