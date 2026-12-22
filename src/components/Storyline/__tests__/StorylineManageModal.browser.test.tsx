@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn(),
   chapterCount: 0,
   tosViolation: false,
+  limitedByTitle: undefined as boolean | undefined,
   currentUser: { id: 10, username: 'owner' } as {
     id: number;
     username: string;
@@ -39,8 +40,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
             userId: 10,
             title: 'A story with no story',
             status: 'Ongoing',
-            maxNsfwLevel: 4,
+            maxNsfwLevel: mocks.limitedByTitle ? 2 : 4,
             ownerMaxNsfwLevel: 4,
+            limitedByTitle: mocks.limitedByTitle,
             whoCanContinue: 'Anyone',
             chapterCount: mocks.chapterCount,
             tosViolation: mocks.tosViolation,
@@ -84,10 +86,28 @@ beforeEach(() => {
   vi.mocked(useRouter().push).mockClear();
   mocks.chapterCount = 0;
   mocks.tosViolation = false;
+  mocks.limitedByTitle = undefined;
   mocks.currentUser = { id: 10, username: 'owner' };
 });
 
+const TITLE_LIMIT_LINE =
+  "Chapters are limited to PG-13 because of this storyline's title. Edit the title to have it checked again.";
+
 describe('managing a storyline', () => {
+  test('says when the title limits the rating, beside the rating the owner chose', async () => {
+    mocks.limitedByTitle = true;
+    renderWithProviders(<StorylineManageModal storylineId={2} />);
+    await expect.element(page.getByText(TITLE_LIMIT_LINE)).toBeVisible();
+    await expect.element(page.getByRole('radio', { name: 'R', exact: true })).toBeChecked();
+  });
+
+  test('says nothing about the title while it sets no limit', async () => {
+    mocks.limitedByTitle = false;
+    renderWithProviders(<StorylineManageModal storylineId={2} />);
+    await expect.element(page.getByRole('textbox', { name: 'Title' })).toBeVisible();
+    expect(page.getByText(TITLE_LIMIT_LINE).query()).toBeNull();
+  });
+
   test('saves an edited title, trimmed, and not an unchanged or blank one', async () => {
     renderWithProviders(<StorylineManageModal storylineId={2} />);
     const input = page.getByRole('textbox', { name: 'Title' });
@@ -128,10 +148,12 @@ describe('managing a storyline', () => {
 
   test('refuses anyone else who is not the owner', async () => {
     mocks.currentUser = { id: 99, username: 'reader' };
+    mocks.limitedByTitle = true;
     renderWithProviders(<StorylineManageModal storylineId={2} />);
     await expect
       .element(page.getByText("Only the storyline's creator can manage it."))
       .toBeVisible();
     expect(page.getByRole('textbox', { name: 'Title' }).query()).toBeNull();
+    expect(page.getByText(TITLE_LIMIT_LINE).query()).toBeNull();
   });
 });

@@ -28,7 +28,14 @@ export default function StorylineManageModal({ storylineId }: { storylineId: num
     data: storyline,
     isLoading,
     isError,
-  } = trpc.storyline.getById.useQuery({ id: storylineId }, { enabled: !!features.storylines });
+  } = trpc.storyline.getById.useQuery(
+    { id: storylineId },
+    {
+      enabled: !!features.storylines,
+      // An edited title is checked after the save returns, so the limit can lift while this is open.
+      refetchInterval: (query) => (query.state.data?.limitedByTitle ? 10_000 : false),
+    }
+  );
   const isOwner = !!currentUser && storyline?.userId === currentUser.id;
   const canManage = isOwner || (!!storyline && !!currentUser?.isModerator);
   const space = useStorylineSpace(storylineId, { enabled: canManage });
@@ -102,6 +109,7 @@ export default function StorylineManageModal({ storylineId }: { storylineId: num
               coverRow={<StorylineCoversRow storylineId={storylineId} />}
               status={storyline.status}
               maxNsfwLevel={storyline.ownerMaxNsfwLevel ?? storyline.maxNsfwLevel}
+              limitedByTitle={storyline.limitedByTitle}
               whoCanContinue={storyline.whoCanContinue}
               space={space.data}
               chapterLevels={chapterLevels}
