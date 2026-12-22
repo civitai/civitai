@@ -25,6 +25,8 @@ const schema = z.object({
   // Shared service secret for trusted server-to-server calls — the session-invalidator presents it to the
   // hub's `POST /api/auth/identity` (cache bust/refresh). Set on the hub AND any app that invalidates.
   AUTH_INTERNAL_TOKEN: z.string().optional(),
+  // `count`: a session record stored for another id is counted and still used. Anything else, or unset, refuses it.
+  AUTH_SESSION_ID_CHECK: z.string().optional(),
 
   // --- hub: sign side (all optional; only the hub sets them) ---
   AUTH_JWT_PRIVATE_KEY: z.string().optional(), // PKCS8 PEM (or a KMS handle — see open questions)

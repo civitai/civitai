@@ -5,6 +5,7 @@ import { getCacheRedis, sessionCacheKey } from './redis';
 import { now, elapsed, isTimeoutError, safeInvoke } from './timing';
 import type { SessionUser, SessionClaims } from './types';
 import { refusesMemorializedSession } from './memorialized';
+import { isSessionUserFor } from './session-user-check';
 import type { ElevatedRevocationVerdict } from './revocation-check';
 
 // SESSION CLIENT — the consumer-side interface to the auth hub's session-user data (thin-session model;
@@ -20,13 +21,30 @@ import type { ElevatedRevocationVerdict } from './revocation-check';
 /**
  * Why a token did not resolve to a user. `unavailable`: the hub identity fetch failed (timeout, network,
  * non-ok other than 401/404, unparseable body) — the session may be fine. `unconfirmed`: a moderator or
- * impersonation session whose revocation read failed — the session is kept, this request is refused.
+ * impersonation session whose revocation read failed, or a user record that is not the requested user's —
+ * the session is kept, this request is refused.
  * `invalid`: everything else,
  * including a token the verifier rejects because the hub's signing keys could not be fetched.
  */
 export type SessionResolution =
   | { user: SessionUser }
   | { user: null; reason: 'invalid' | 'unavailable' | 'unconfirmed' };
+
+/**
+ * Why a user id did not resolve to a user. `none`: the hub answered 404, the id is not a number, or no
+ * AUTH_INTERNAL_TOKEN is set. `unconfirmed`: the record the hub returned is not this user's. `unavailable`:
+ * any other failure to get an answer. Only `none` says there is no such user.
+ */
+export type SessionUserByIdResolution =
+  | { user: SessionUser }
+  | { user: null; reason: 'none' | 'unconfirmed' | 'unavailable' };
+
+export interface SessionIdMismatch {
+  /** Where the record came from: the shared cache or a hub response. */
+  source: 'cache' | 'hub';
+  /** Whether the record that came back is a moderator's. */
+  moderator: boolean;
+}
 
 export interface SessionClient {
   /**
@@ -47,6 +65,8 @@ export interface SessionClient {
    * (getOrProduce) — use refresh(userId) to force a recompute/bust.
    */
   getSessionUserById(userId: number): Promise<SessionUser | null>;
+  /** getSessionUserById, plus whether a null means "no such user" or "could not tell". */
+  resolveSessionUserById(userId: number): Promise<SessionUserByIdResolution>;
   /** Bust the user's cached session — the next read re-produces (lazy). */
   invalidate(userId: number): Promise<void>;
   /** Bust AND re-produce now (eager); returns the fresh user, or null if there's no such user. */
@@ -103,6 +123,11 @@ export interface SessionClientConfig {
    * (the write still throws, per its contract — the callback is fire-and-forget observability only).
    */
   onHubWriteLeg?: (outcome: 'hit' | 'timeout' | 'error', durationSeconds: number) => void;
+  /**
+   * Called when a record's id is not the requested id. Without it, one log line is written instead.
+   * Best-effort, like the leg callbacks.
+   */
+  onIdMismatch?: (info: SessionIdMismatch) => void;
   /** See AuthVerifierConfig.verifiedTokenCache. */
   verifiedTokenCache?: AuthVerifierConfig['verifiedTokenCache'];
 }
@@ -122,13 +147,25 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
   // bust / cold cache doesn't fan out into N identical HTTP hops to the hub (stampede protection). One map per
   // read path (token vs userId) — they hit the same shared cache key but are keyed/fetched differently.
   const inflight = new Map<number, Promise<SessionResolution>>();
-  const inflightById = new Map<number, Promise<SessionUser | null>>();
+  const inflightById = new Map<number, Promise<SessionUserByIdResolution>>();
+
+  const onIdMismatch = config.onIdMismatch ?? logIdMismatch;
+
+  /** Whether `user` may be used for `userId`; counts it when its id is another one. */
+  function acceptUser(user: SessionUser, userId: number, source: SessionIdMismatch['source']) {
+    if (isSessionUserFor(user, userId)) return true;
+    safeInvoke(onIdMismatch, { source, moderator: user.isModerator === true });
+    return !sessionIdCheckEnforced();
+  }
 
   // Shared-cache read for `session:data2:{userId}`, fail-open (a blip falls through to the hub fetch). The
-  // `clearedAt` tombstone + non-object guard mirror the token path. Returns undefined on miss/blip/timeout.
+  // `clearedAt` tombstone + non-object guard mirror the token path. `user` is undefined on miss/blip/timeout, and
+  // for a record that is not `userId`'s (`mismatch`): the hub replaces such an entry when it is asked for that user.
   // Bounded because a disconnected redis client queues the command instead of rejecting, so a dead cache would
   // otherwise hang every authenticated request.
-  async function readCachedUser(userId: number): Promise<SessionUser | null | undefined> {
+  async function readCachedUser(
+    userId: number
+  ): Promise<{ user?: SessionUser; mismatch: boolean }> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const read = getCacheRedis().packed.get<SessionUser>(sessionCacheKey(userId));
@@ -136,9 +173,13 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
         timer = setTimeout(resolve, CACHE_READ_TIMEOUT_MS, undefined);
       });
       const cached = await Promise.race([read, deadline]);
-      return cached && typeof cached === 'object' && !('clearedAt' in cached) ? cached : undefined;
+      if (!cached || typeof cached !== 'object' || 'clearedAt' in cached)
+        return { mismatch: false };
+      return acceptUser(cached, userId, 'cache')
+        ? { user: cached, mismatch: false }
+        : { mismatch: true };
     } catch {
-      return undefined;
+      return { mismatch: false };
     } finally {
       clearTimeout(timer);
     }
@@ -158,7 +199,13 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
 
     // 1. Shared-cache read — fail-open: a cache blip falls through to the hub fetch rather than throwing.
     const cached = await readCachedUser(userId);
-    if (cached) return refuseForCaller({ user: cached }, claims);
+    if (cached.user) return refuseForCaller({ user: cached.user }, claims);
+    // Per caller, not in the shared fetch: only a caller that read another user's record knows its own answer
+    // is in doubt when the hub then fails.
+    const finish = (res: SessionResolution) =>
+      cached.mismatch && !res.user && res.reason === 'unavailable'
+        ? UNCONFIRMED
+        : refuseForCaller(res, claims);
 
     // 2. Single-flight the miss → hub identity fetch. The fetch target is the token's issuer, but ONLY after
     // it's validated against a CONFIGURED trusted hub origin (AUTH_JWT_ISSUER / the AUTH_JWKS_URI origin) — see
@@ -166,7 +213,7 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
     // that doesn't pin `issuer` in its verifier (jose only checks `iss` when issuer is set) wouldn't catch a
     // mismatched issuer. Mismatch / unconfigured → `invalid` (fail closed), no fetch.
     const existing = inflight.get(userId);
-    if (existing) return refuseForCaller(await existing, claims);
+    if (existing) return finish(await existing);
     // VALIDATE the token's issuer against the configured trusted origin(s) — unchanged. This is the anti-spoof
     // guard: the bearer only leaves for an origin the operator configured, never one an attacker's `iss` names.
     const baseUrl = trustedHubBase(claims.iss);
@@ -183,8 +230,14 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
       try {
         const user = await fetchIdentity(fetchBase, token);
         // safeInvoke: a throwing metric callback here must NOT flip a valid session to null via the catch.
-        safeInvoke(config.onIdentityLeg, user ? 'hit' : 'miss', elapsed(start));
-        return user ? { user } : INVALID;
+        safeInvoke(
+          config.onIdentityLeg,
+          user === 'unconfirmed' ? 'error' : user ? 'hit' : 'miss',
+          elapsed(start)
+        );
+        if (user === 'unconfirmed') return UNCONFIRMED;
+        if (!user) return INVALID;
+        return acceptUser(user, userId, 'hub') ? { user } : UNCONFIRMED;
       } catch (err) {
         // hub unreachable / aborted — no user, but the session itself may be valid. A fetch aborted by the
         // AbortSignal.timeout throws a TimeoutError (name === 'TimeoutError').
@@ -193,7 +246,7 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
       }
     })().finally(() => inflight.delete(userId));
     inflight.set(userId, p);
-    return refuseForCaller(await p, claims);
+    return finish(await p);
   }
 
   // Applied per caller, after the single-flight: callers sharing one fetch may differ in impersonation.
@@ -216,29 +269,29 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
   // Shared-cache read → single-flight the miss to the INTERNAL-authed GET identity?userId= (read-through, NOT
   // a bust — refresh() is the bust path). Routed in-cluster + bounded by hubFetch (AUTH_HUB_INTERNAL_URL) —
   // this is the hot read for EVERY API-key / OAuth request, so it's the same hairpin SPOF as the token path.
-  async function getSessionUserById(userId: number): Promise<SessionUser | null> {
-    if (!Number.isFinite(userId)) return null;
+  async function resolveSessionUserById(userId: number): Promise<SessionUserByIdResolution> {
+    if (!Number.isFinite(userId)) return { user: null, reason: 'none' };
     const cached = await readCachedUser(userId);
-    if (cached) return cached;
+    if (cached.user) return { user: cached.user };
 
     const existing = inflightById.get(userId);
     if (existing) return existing;
-    const p = (async () => {
+    const p = (async (): Promise<SessionUserByIdResolution> => {
       const internal = loadAuthEnv().AUTH_INTERNAL_TOKEN; // by-userId read is service-authed (no user token)
-      if (!internal) return null;
+      if (!internal) return { user: null, reason: 'none' };
       const start = now();
       try {
         const res = await hubFetch(`/api/auth/identity?userId=${userId}`, {
           headers: { authorization: `Bearer ${internal}` },
         });
         if (!res.ok) {
-          // 401 (bad secret) / 404 (no such user) / 5xx → treat as unauthenticated
           safeInvoke(config.onIdentityByIdLeg, 'miss', elapsed(start));
-          return null;
+          return { user: null, reason: res.status === 404 ? 'none' : 'unavailable' };
         }
-        const user = (await res.json()) as SessionUser;
+        const user = (await res.json()) as SessionUser | null;
         safeInvoke(config.onIdentityByIdLeg, 'hit', elapsed(start));
-        return user;
+        if (!user || typeof user !== 'object') return { user: null, reason: 'unavailable' };
+        return acceptUser(user, userId, 'hub') ? { user } : { user: null, reason: 'unconfirmed' };
       } catch (err) {
         // hub unreachable / aborted (bounded by hubFetch's AbortSignal.timeout) / not configured
         safeInvoke(
@@ -246,11 +299,15 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
           isTimeoutError(err) ? 'timeout' : 'error',
           elapsed(start)
         );
-        return null;
+        return { user: null, reason: 'unavailable' };
       }
     })().finally(() => inflightById.delete(userId));
     inflightById.set(userId, p);
     return p;
+  }
+
+  async function getSessionUserById(userId: number): Promise<SessionUser | null> {
+    return (await resolveSessionUserById(userId)).user;
   }
 
   // WRITE: POST the hub's /api/auth/identity (service-authed) to bust (and optionally re-produce). Targets
@@ -278,7 +335,10 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
     }
     safeInvoke(config.onHubWriteLeg, 'hit', elapsed(start));
     if (!reproduce) return null;
-    return ((await res.json()) ?? null) as SessionUser | null;
+    const user = ((await res.json()) ?? null) as SessionUser | null;
+    if (user && !acceptUser(user, userId, 'hub'))
+      throw new Error('[@civitai/auth] session refresh returned a record for another id');
+    return user;
   }
 
   // WRITE: mass invalidation. POST the hub with `scope: 'all'` — the hub sets the global token-revocation
@@ -310,10 +370,23 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
     getSessionUser,
     resolveSessionUser,
     getSessionUserById,
+    resolveSessionUserById,
     invalidate: (userId) => postInvalidate(userId, false).then(() => undefined),
     refresh: (userId) => postInvalidate(userId, true),
     invalidateAll,
   };
+}
+
+/**
+ * False while AUTH_SESSION_ID_CHECK is `count`: a record or cache entry stored for another id is then only
+ * counted, and used as if it matched.
+ */
+export function sessionIdCheckEnforced(): boolean {
+  return loadAuthEnv().AUTH_SESSION_ID_CHECK !== 'count';
+}
+
+function logIdMismatch({ source, moderator }: SessionIdMismatch): void {
+  console.warn(JSON.stringify({ type: 'warning', name: 'session-id-mismatch', source, moderator }));
 }
 
 /**
@@ -352,8 +425,14 @@ const IDENTITY_FETCH_TIMEOUT_MS = 1500;
 // Session-cache read deadline: a hit is sub-millisecond, so this only trips when the cache is unreachable.
 const CACHE_READ_TIMEOUT_MS = 400;
 
+/** Sent by the hub with a 503 when it could not confirm the user (apps/auth session-user-check.ts). */
+const SESSION_UNCONFIRMED_HEADER = 'x-session-unconfirmed';
+
 /** Read source: GET `{base}/api/auth/identity` with the session token as a Bearer, bounded by a timeout. */
-async function fetchIdentity(baseUrl: string, token: string): Promise<SessionUser | null> {
+async function fetchIdentity(
+  baseUrl: string,
+  token: string
+): Promise<SessionUser | 'unconfirmed' | null> {
   const url = `${baseUrl.replace(/\/+$/, '')}/api/auth/identity`;
   // AbortSignal.timeout throws a DOMException `TimeoutError` on expiry — surfaced to the caller's catch, which
   // records the 'timeout' outcome and resolves `unavailable` (we never throw a new error shape upward). No
@@ -364,6 +443,8 @@ async function fetchIdentity(baseUrl: string, token: string): Promise<SessionUse
     signal: AbortSignal.timeout(IDENTITY_FETCH_TIMEOUT_MS),
   });
   if (res.status === 401 || res.status === 404) return null; // not authenticated / no such user
+  if (res.status === 503 && res.headers.get(SESSION_UNCONFIRMED_HEADER) === '1')
+    return 'unconfirmed';
   if (!res.ok) throw new Error(`[@civitai/auth] identity fetch failed: ${res.status}`);
   return (await res.json()) as SessionUser;
 }
