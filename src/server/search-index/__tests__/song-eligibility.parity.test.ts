@@ -7,7 +7,7 @@ import { NsfwLevel } from '~/server/common/enums';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
 /**
- * The songs index holds exactly the songs the site serves a signed-out `music` viewer by id
+ * The songs index holds exactly the songs the site serves a signed-out viewer by id
  * (`getImageIdsVisibleToViewer`, the rule Rising and the song readers apply), less those of banned
  * or deleted owners. Both rules run against one in-process Postgres seeded with a song per clause.
  */

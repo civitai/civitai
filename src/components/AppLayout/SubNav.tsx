@@ -51,7 +51,7 @@ export function SubNav2({
       ? 'home'
       : router.pathname === '/models' && features?.modelsLanding
       ? 'models'
-      : router.pathname === '/music' && features?.music
+      : router.pathname === '/music'
       ? 'music'
       : undefined;
 

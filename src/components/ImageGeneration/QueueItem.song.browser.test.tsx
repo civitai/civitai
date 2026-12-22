@@ -35,7 +35,7 @@ function songRequest(params: Record<string, unknown>) {
 const renderQueueItem = (request: WorkflowData) =>
   renderWithProviders(
     <ScriptedTrpcNetwork answer={() => undefined}>
-      <FeatureFlagsProvider flags={{ music: true } as FeatureAccess}>
+      <FeatureFlagsProvider flags={{} as FeatureAccess}>
         <IntersectionObserverProvider id="generation-queue">
           <QueueItem id="wf-song" request={request} />
         </IntersectionObserverProvider>

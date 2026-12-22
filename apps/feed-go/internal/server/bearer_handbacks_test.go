@@ -145,7 +145,7 @@ func oauthRowDB(row []any) *testkit.DB {
 // `bearer-key-uncacheable` in every case.
 func TestInfiniteServeOAuthKeyRoute(t *testing.T) {
 	fresh := time.Now().Add(-10 * time.Minute)
-	key42 := &feed.Viewer{ID: 42, IsModerator: false, CanSeeSongs: true}
+	key42 := &feed.Viewer{ID: 42, IsModerator: false}
 	forbidden := pathsWant{status: 403, body: infiniteForbiddenBody}
 	audit := pathsWant{status: 418, reason: ReasonInfiniteOAuthAudit}
 	uncacheable := pathsWant{status: 418, reason: "bearer-key-uncacheable"}
@@ -167,8 +167,8 @@ func TestInfiniteServeOAuthKeyRoute(t *testing.T) {
 		{"Access token, no client, MediaRead", []any{96, 42, auth.ScopeMediaRead, nil, fresh, nil, nil, "Access", nil},
 			pathsWant{status: 200, keyUser: key42}, pathsWant{status: 200, keyUser: key42}, uncacheable},
 		{"Access token of a moderator, no client, MediaRead: no moderator rights", []any{97, 77, auth.ScopeMediaRead, nil, fresh, nil, nil, "Access", nil},
-			pathsWant{status: 200, keyUser: &feed.Viewer{ID: 77, IsModerator: false, CanSeeSongs: true}},
-			pathsWant{status: 200, keyUser: &feed.Viewer{ID: 77, IsModerator: false, CanSeeSongs: true}}, uncacheable},
+			pathsWant{status: 200, keyUser: &feed.Viewer{ID: 77, IsModerator: false}},
+			pathsWant{status: 200, keyUser: &feed.Viewer{ID: 77, IsModerator: false}}, uncacheable},
 		{"OAuth client of a banned user, ModelsRead: no session", []any{98, 66, int64(4), nil, fresh, nil, "client-1", "Access", nil},
 			pathsWant{status: 200}, pathsWant{status: 401, body: infiniteOriginBody}, uncacheable},
 		{"OAuth client-credentials token: no session", []any{99, 42, auth.ScopeClientCredentialsOnly | auth.ScopeMediaRead, nil, fresh, nil, "client-1", "Access", nil},
