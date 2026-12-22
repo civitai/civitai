@@ -65,15 +65,33 @@ beforeEach(() => {
 });
 
 describe('loadTicketPayload', () => {
-  it('returns the ticket and its conversation for a ticket of the view', async () => {
+  it('returns the ticket and its conversation, with both their attachments, for a ticket of the view', async () => {
+    const upload = { url: 'https://fd.test/a.pdf', name: 'a.pdf', from: 'ticket' };
+    const replyFile = { url: 'https://fd.test/b.png', name: 'b.png', from: 'customer reply' };
+    getTicketDetail.mockResolvedValue({
+      status: 'found',
+      ticket: ticket({ attachments: [upload] }),
+    });
+    getTicketConversation.mockResolvedValue({
+      status: 'found',
+      messages: [],
+      attachments: [replyFile],
+      truncated: false,
+    });
     const res = await loadTicketPayload('moderation', '5', {
       canSeeEmail: false,
       canRead: none,
     });
     expect(res).toMatchObject({
       status: 'ok',
-      ticket: { id: '5', statusLabel: 'Open', civitaiUserId: 99, requesterName: 'Ann' },
-      conversation: { status: 'found' },
+      ticket: {
+        id: '5',
+        statusLabel: 'Open',
+        civitaiUserId: 99,
+        requesterName: 'Ann',
+        attachments: [upload],
+      },
+      conversation: { status: 'found', attachments: [replyFile] },
     });
   });
 

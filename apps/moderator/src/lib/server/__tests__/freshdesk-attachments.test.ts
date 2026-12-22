@@ -27,6 +27,30 @@ describe('inlineImageUrls', () => {
 });
 
 describe('attachmentsOf', () => {
+  it('loads inline images only from Freshdesk hosts', () => {
+    const s3 =
+      'https://s3.amazonaws.com/cdn.freshdesk.com/data/helpdesk/attachments/production/9/original/a.png';
+    const otherBucket = 'https://s3.amazonaws.com/someone-else/a.png';
+    const got = attachmentsOf(
+      { html: `<img src="${s3}"><img src="${otherBucket}">` },
+      'ticket',
+      null
+    );
+    expect(got.map((a) => a.kind)).toEqual(['image', 'external']);
+  });
+
+  it('lists a URL repeated in one message once', () => {
+    const got = attachmentsOf(
+      {
+        attachments: [PNG],
+        html: `<img src="${INLINE}"><img src="${INLINE}"><img src="${PNG.attachment_url}">`,
+      },
+      'ticket',
+      null
+    );
+    expect(got.map((a) => a.url)).toEqual([PNG.attachment_url, INLINE]);
+  });
+
   it('maps uploads by content type and inline images by host', () => {
     const got = attachmentsOf(
       {

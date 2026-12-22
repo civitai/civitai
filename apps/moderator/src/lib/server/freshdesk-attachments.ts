@@ -16,7 +16,7 @@ export type TicketAttachment = {
   size: number | null;
   /** `external`: an inline image on a host other than Freshdesk's, linked but never loaded, since loading it tells that host a moderator opened the ticket. */
   kind: 'image' | 'file' | 'external';
-  /** An upload, whose link is signed for 5 minutes, rather than an inline image, whose link does not expire. */
+  /** True for an upload, whose signed link expires; false for an inline image. */
   upload: boolean;
   from: 'ticket' | 'customer reply';
   at: string | null;

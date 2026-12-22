@@ -19,7 +19,6 @@
   const unique = $derived(attachments.filter((a, i) => attachments.findIndex((b) => b.url === a.url) === i));
   const images = $derived(unique.filter((a) => a.kind === 'image'));
   const files = $derived(unique.filter((a) => a.kind === 'file'));
-  // Mostly email signatures and tracking pixels, so they sit folded away rather than in the list.
   const external = $derived(unique.filter((a) => a.kind === 'external'));
   const shown = $derived(images.length + files.length);
   const broken = new SvelteSet<string>();
