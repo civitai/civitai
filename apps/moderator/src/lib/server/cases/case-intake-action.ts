@@ -124,7 +124,6 @@ export async function caseIntake(
           unsent: 'filing-alert-unsent',
         }
       : null;
-  // The tick retries one that fails here, or that a stopped process never sent.
   if (alert)
     deps.background(
       deps.alert(alert.subject, alert.text).then(

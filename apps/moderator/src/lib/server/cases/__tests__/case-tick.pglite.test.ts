@@ -325,6 +325,35 @@ describe('caseTick filing alerts', () => {
     expect(filingAlerts).toEqual([]);
   });
 
+  it('records why a retry failed on the case, once', async () => {
+    const { pg, file, deps } = await setup();
+    await file('2026-11-23T10:00:00Z', false, 'filing');
+    await caseTick({ ...deps('2026-11-23T10:15:00Z'), filingAlert: down });
+    await caseTick({ ...deps('2026-11-23T10:30:00Z'), filingAlert: down });
+    const events = await pg.query("SELECT data FROM case_event WHERE type = 'filing-alert-unsent'");
+    expect(events.rows).toEqual([{ data: { reason: 'Error' } }]);
+  });
+
+  it('still sends the filing alert when the clock step fails', async () => {
+    const { pg, file, filingAlerts, deps } = await setup();
+    await file('2026-11-20T10:00:00Z', false, 'filing');
+    await pg.query(
+      "ALTER TABLE case_event ADD CONSTRAINT no_clock CHECK (type <> 'clock') NOT VALID"
+    );
+    await expect(caseTick(deps('2026-11-23T12:00:00Z'))).rejects.toThrow('no_clock');
+    expect(filingAlerts).toHaveLength(1);
+  });
+
+  it('still sends clock alerts when the filing retry hits a database error, then reports it', async () => {
+    const { pg, file, alerts, deps } = await setup();
+    await file('2026-11-20T10:00:00Z', false, 'filing');
+    await pg.query(
+      "ALTER TABLE case_event ADD CONSTRAINT no_mark CHECK (type <> 'filing-alerted') NOT VALID"
+    );
+    await expect(caseTick(deps('2026-11-23T12:00:00Z'))).rejects.toThrow('no_mark');
+    expect(alerts).toHaveLength(1);
+  });
+
   it('still sends a late clock alert when the filing alert fails', async () => {
     const { file, alerts, deps } = await setup();
     await file('2026-11-20T10:00:00Z', false, 'filing');

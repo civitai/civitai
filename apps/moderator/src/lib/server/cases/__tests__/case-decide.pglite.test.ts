@@ -140,6 +140,7 @@ const tick = (now: string, alerts: string[], fail = false) =>
       if (fail) throw new Error('webhook down');
       alerts.push(text);
     },
+    filingAlert: async () => undefined,
     heartbeat: { read: async () => null, write: async () => undefined },
   });
 

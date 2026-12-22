@@ -1,11 +1,11 @@
 import { sql } from 'kysely';
 import type { ProcessDefinition } from '@civitai/moderation/process-definition';
-import type { CasesDb } from './cases.db';
+import { caseLabel } from './case-alert';
+import { onThreshold, type CasesDb } from './cases.db';
 import { isMinorFlagged } from './intake';
 import type { IntakeValues } from './intake-values';
 import { INTIMATE_IMAGE_REMOVAL } from './process-keys';
 
-/** The filings Moderation is told about at once: a minor flag on any form, or any intimate-image request. */
 export type FilingAlertKind = 'minor' | 'filing';
 
 export const filingAlertKind = (
@@ -15,20 +15,17 @@ export const filingAlertKind = (
   isMinorFlagged(values) ? 'minor' : def.key === INTIMATE_IMAGE_REMOVAL ? 'filing' : null;
 
 /**
- * Intake sends its own alert just after filing. The tick leaves an owed alert alone for this long, well
- * past the mail client's timeouts, so it never sends one that intake is still sending.
+ * Counted from receipt: long enough that intake's own send, bounded by the mail client's default
+ * timeouts, has normally finished.
  */
-export const FILING_ALERT_GRACE_MS = 5 * 60 * 1000;
+const FILING_ALERT_GRACE_MS = 5 * 60 * 1000;
 
-export async function markFilingAlerted(db: CasesDb, owed: { caseId: number; kind: string }[]) {
-  await db
+export const markFilingAlerted = (db: CasesDb, sent: { caseId: number; kind: FilingAlertKind }[]) =>
+  db
     .insertInto('case_event')
-    .values(owed.map((o) => ({ case_id: o.caseId, type: 'filing-alerted', threshold: o.kind })))
-    .onConflict((oc) =>
-      oc.columns(['case_id', 'type', 'threshold']).where('threshold', 'is not', null).doNothing()
-    )
+    .values(sent.map((o) => ({ case_id: o.caseId, type: 'filing-alerted', threshold: o.kind })))
+    .onConflict(onThreshold)
     .execute();
-}
 
 /**
  * Sends the filing alerts intake could not, in one email. A decided case is included: Legal is copied on
@@ -49,7 +46,7 @@ export async function retryFilingAlerts(
         'c.public_ref as publicRef',
         'c.process_key as processKey',
         'c.received_at as receivedAt',
-        'e.threshold as kind',
+        sql<FilingAlertKind>`e.threshold`.as('kind'),
       ])
       .where('e.type', '=', 'filing-alert')
       .where('c.is_test', '=', false)
@@ -82,18 +79,32 @@ export async function retryFilingAlerts(
           'The first alert for these was not confirmed sent.',
           ...rows.map(
             (r) =>
-              `${r.kind === 'minor' ? '[MINOR, escalate to Legal] ' : ''}${r.publicRef} (${
-                r.processKey
-              }) was filed ${new Date(r.receivedAt as unknown as string).toISOString()}`
+              `${caseLabel({ ...r, minor: r.kind === 'minor' })} was filed ${new Date(
+                r.receivedAt as unknown as string
+              ).toISOString()}`
           ),
         ].join('\n')
       );
-    } catch {
+    } catch (e) {
+      const code = (e as Error)?.name || 'Error';
+      // Once per case and error code, not once per run.
+      await trx
+        .insertInto('case_event')
+        .values(
+          rows.map((r) => ({
+            case_id: r.caseId,
+            type: `${r.kind}-alert-unsent`,
+            threshold: `${code}:retry`,
+            data: JSON.stringify({ reason: code }),
+          }))
+        )
+        .onConflict(onThreshold)
+        .execute();
       return { alerted: 0, unsent: rows.length };
     }
     await markFilingAlerted(
       trx as unknown as CasesDb,
-      rows.map((r) => ({ caseId: Number(r.caseId), kind: r.kind! }))
+      rows.map((r) => ({ caseId: Number(r.caseId), kind: r.kind }))
     );
     return { alerted: rows.length, unsent: 0 };
   });

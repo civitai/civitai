@@ -22,6 +22,9 @@ export async function caseAlert(
   });
 }
 
+export const caseLabel = (c: { minor: boolean; publicRef: string; processKey: string }) =>
+  `${c.minor ? '[MINOR, escalate to Legal] ' : ''}${c.publicRef} (${c.processKey})`;
+
 /** A new filing's alert, first attempt or retry: Legal is copied. */
 export const filingAlert = (subject: string, text: string) =>
   caseAlert(subject, text, 'caseIntakeAlert', { cc: env.CASE_MINOR_ALERT_CC });

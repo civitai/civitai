@@ -106,7 +106,7 @@ export async function fileIntakeCase(
     receivedAt?: Date;
     /** The site the form was filed on (Turnstile's hostname), so the case shows which platform it is for. */
     originHost?: string;
-    /** Recorded with the case, so an alert that never goes is retried by the tick. */
+    /** Written with the case so the tick can retry an unsent alert; test cases are not retried. */
     owedAlert?: FilingAlertKind | null;
   },
   { db = casesDb() }: { db?: CasesDb } = {}

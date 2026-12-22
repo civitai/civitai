@@ -1,10 +1,9 @@
-import { sql, type Kysely, type OnConflictBuilder } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { caseAlert, filingAlert } from './case-alert';
+import { caseAlert, caseLabel, filingAlert } from './case-alert';
 import { lateInfoSql } from './case-decide';
-import { casesDb, type CasesDb } from './cases.db';
+import { casesDb, onThreshold, type CasesDb } from './cases.db';
 import { retryFilingAlerts } from './filing-alert';
-import type { CasesTables } from './cases-tables';
 
 /** The clocks a case can carry, in the order a moderator should read them. */
 const CLOCKS = [
@@ -39,14 +38,9 @@ export const CASE_TICK_MAX_GAP_MS = 2 * 60 * 60 * 1000;
 
 export type CaseTickHeartbeat = { at: string } & CaseTickResult;
 
-/** Each threshold event is written once per case: a rerun, or an overlapping run, is a no-op. */
-const onThreshold = (oc: OnConflictBuilder<CasesTables, 'case_event'>) =>
-  oc.columns(['case_id', 'type', 'threshold']).where('threshold', 'is not', null).doNothing();
-
 export type CaseTickDeps = {
   db: CasesDb;
   alert: (subject: string, text: string) => Promise<unknown>;
-  /** Late filing alerts, which copy Legal as the first attempt does. */
   filingAlert: (subject: string, text: string) => Promise<unknown>;
   heartbeat: {
     read: () => Promise<CaseTickHeartbeat | null>;
@@ -60,7 +54,6 @@ export type CaseTickDeps = {
  * (the unique case_event threshold key makes a rerun a no-op). Alerts on every recorded threshold not
  * yet alerted, plus a note when the schedule has a gap. Thresholds whose alert failed are retried on the
  * next run; the gap note is not, though a failed one counts in `unsent`.
- * Filing alerts that intake could not send are retried here too, in their own email.
  * A decided case has no clocks, so it is read only for information a party sent since its Decision.
  * `evaluated` counts the open cases read, so a run that saw nothing reports 0 instead of looking healthy.
  */
@@ -72,6 +65,12 @@ export async function caseTick({
   now = () => new Date(),
 }: CaseTickDeps): Promise<CaseTickResult> {
   const at = now();
+  // A database error on either side must not hold back the other's alerts, so this one is thrown last.
+  const filings = await retryFilingAlerts(db, filingAlert, at).catch((error: unknown) => ({
+    alerted: 0,
+    unsent: 0,
+    error,
+  }));
   // The heartbeat is only for the gap note; a failed read must not stop the clocks.
   const last = await heartbeat.read().catch(() => null);
   const filed = db
@@ -186,8 +185,8 @@ export async function caseTick({
   // skew decides it. The rows are claimed for the send, so an overlapping run skips them.
   const cases = new Map([...open, ...lateInfo].map((c) => [Number(c.id), c]));
   const holdsLateInfo = new Set(lateInfo.map((c) => Number(c.id)));
-  let alerted = 0;
-  let unsent = 0;
+  let alerted = filings.alerted;
+  let unsent = filings.unsent;
   // Written on every path, so a failure while recording an alert never makes the clocks look stopped.
   try {
     const failed = await db.transaction().execute(async (trx) => {
@@ -228,9 +227,7 @@ export async function caseTick({
         return {
           minor: c.minor,
           kind,
-          text: `${c.minor ? '[MINOR, escalate to Legal] ' : ''}${c.publicRef} (${
-            c.processKey
-          }) is ${clock?.label ?? kind}: ${iso} (${hours}h ago)`,
+          text: `${caseLabel(c)} is ${clock?.label ?? kind}: ${iso} (${hours}h ago)`,
         };
       });
       const rank = (kind: AlertKind) => ALERT_KINDS.findIndex((k) => k.kind === kind);
@@ -251,10 +248,10 @@ export async function caseTick({
           [...gapNote, ...lines.map((l) => l.text)].join('\n')
         );
       } catch (e) {
-        unsent = lines.length + gapNote.length;
+        unsent += lines.length + gapNote.length;
         return { code: (e as Error)?.name || 'Error', pending };
       }
-      alerted = lines.length;
+      alerted += lines.length;
       // If this insert fails after the send, the next run sends the same lines again: a duplicate
       // alert is acceptable, a missed one is not.
       if (pending.length)
@@ -293,10 +290,6 @@ export async function caseTick({
           .onConflict(onThreshold)
           .execute();
     }
-
-    const filings = await retryFilingAlerts(db, filingAlert, at);
-    alerted += filings.alerted;
-    unsent += filings.unsent;
   } finally {
     await heartbeat.write({
       at: at.toISOString(),
@@ -306,6 +299,7 @@ export async function caseTick({
       unsent,
     });
   }
+  if ('error' in filings) throw filings.error;
   return { evaluated: open.length, alerted, overdue, unsent };
 }
 
