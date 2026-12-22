@@ -13,6 +13,8 @@ import { pgliteDialect } from '../../__tests__/abuse-detection-pglite.harness';
 vi.mock('../../db', () => ({ dbRead: {}, dbWrite: {} }));
 vi.mock('../../redis', () => ({ getSysRedis: () => ({}) }));
 const { decideCase, reopenCase, reviewLateInfo } = await import('../case-decide');
+const { UNDONE_STATE } = await import('../backlog-import');
+const { linkCase, unlinkCase } = await import('../case-link');
 const { caseTick } = await import('../case-tick');
 const { casePartyAction, casePartyView } = await import('../case-party');
 const { fileIntakeCase } = await import('../intake');
@@ -424,5 +426,64 @@ describe('information sent after the Decision', () => {
     expect(await flag(c.publicRef)).toBeNull();
     await decideCase(c.publicRef, 'removed', actor());
     expect(await flag(c.publicRef)).toBeNull();
+  });
+});
+
+describe('linking two cases', () => {
+  const links = async (ref: string) =>
+    (await loadCaseDetail(ref, { pii: false, actorId: MOD, via: 'page', db }))!.linkedCases;
+  const deps = () => ({ actorId: MOD, db });
+
+  it('shows on both cases with who linked them, and on neither party page', async () => {
+    const [a, b] = [await fileCase(), await fileCase()];
+    await linkCase(a.publicRef, b.publicRef, deps());
+    expect(await links(a.publicRef)).toMatchObject([{ ref: b.publicRef, actorId: MOD }]);
+    expect(await links(b.publicRef)).toMatchObject([{ ref: a.publicRef, actorId: MOD }]);
+    for (const [mine, other] of [
+      [a, b],
+      [b, a],
+    ]) {
+      const view = await casePartyView(
+        { publicRef: mine.publicRef, token: mine.token, ip: '203.0.113.9' },
+        { db, mainDb, rateLimit: () => undefined }
+      );
+      expect(JSON.stringify(view)).toContain(mine.publicRef);
+      expect(JSON.stringify(view)).not.toContain(other.publicRef);
+    }
+  });
+
+  it('removes a link from either side, and lets it be made again', async () => {
+    const [a, b, c] = [await fileCase(), await fileCase(), await fileCase()];
+    await linkCase(a.publicRef, b.publicRef, deps());
+    await linkCase(a.publicRef, c.publicRef, deps());
+    await unlinkCase(b.publicRef, a.publicRef, deps());
+    expect(await links(a.publicRef)).toMatchObject([{ ref: c.publicRef }]);
+    expect(await links(b.publicRef)).toEqual([]);
+    await linkCase(b.publicRef, a.publicRef, deps());
+    expect(await links(b.publicRef)).toMatchObject([{ ref: a.publicRef }]);
+  });
+
+  it('drops a link to a case whose import was undone, and refuses a new one', async () => {
+    const [a, b] = [await fileCase(), await fileCase()];
+    await linkCase(a.publicRef, b.publicRef, deps());
+    expect(await links(a.publicRef)).toHaveLength(1);
+    await pg.query('UPDATE case_record SET state = $1 WHERE public_ref = $2', [
+      UNDONE_STATE,
+      b.publicRef,
+    ]);
+    expect(await links(a.publicRef)).toEqual([]);
+    await expect(linkCase(a.publicRef, b.publicRef, deps())).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('refuses itself, an unknown case, a repeat, and removing a link that is not there', async () => {
+    const [a, b] = [await fileCase(), await fileCase()];
+    const refused = (run: Promise<void>, status: number) =>
+      expect(run).rejects.toMatchObject({ status });
+    await refused(linkCase(a.publicRef, a.publicRef, deps()), 409);
+    await refused(linkCase(a.publicRef, 'TD-26-000000', deps()), 404);
+    await refused(unlinkCase(a.publicRef, b.publicRef, deps()), 409);
+    await linkCase(a.publicRef, b.publicRef, deps());
+    await refused(linkCase(b.publicRef, a.publicRef, deps()), 409);
+    expect(await links(a.publicRef)).toHaveLength(1);
   });
 });
