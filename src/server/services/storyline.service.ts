@@ -46,8 +46,7 @@ import {
   storyLevelText,
   storylineRootVisibleText,
 } from '~/server/services/storyline-visibility.sql';
-import { storylineTextScanSubject } from '~/server/services/text-scan/profiles/storyline.profile';
-import { textScanTextHash } from '~/server/services/text-scan/prompt';
+import { storylineTitleHash } from '~/server/services/text-scan/profiles/storyline.profile';
 import {
   approveAppealOfLift,
   liftScanTakedown as liftScanTakedownWrite,
@@ -1739,12 +1738,10 @@ export async function moderateStorylineTitle({
         where: { title: liftScanTakedown.reviewedTitle },
         data: {
           moderatorNsfwLevel,
-          scanFlagLiftedTextHash: textScanTextHash(
-            storylineTextScanSubject({
-              userId: storyline.userId,
-              title: liftScanTakedown.reviewedTitle,
-            })
-          ),
+          scanFlagLiftedTextHash: storylineTitleHash({
+            userId: storyline.userId,
+            title: liftScanTakedown.reviewedTitle,
+          }),
         },
       })
     : (await dbWrite.storyline.updateMany({ where: { id }, data: { moderatorNsfwLevel } })).count;
@@ -1753,9 +1750,7 @@ export async function moderateStorylineTitle({
   // title can end it. Not for text a moderator has cleared (the scan's own rule), which includes a
   // lift in this same call.
   if (moderatorNsfwLevel != null && moderatorNsfwLevel >= NsfwLevel.R) {
-    const currentText = textScanTextHash(
-      storylineTextScanSubject({ userId: storyline.userId, title: storyline.title })
-    );
+    const currentText = storylineTitleHash({ userId: storyline.userId, title: storyline.title });
     const { count: takenDown } = await dbWrite.storyline.updateMany({
       where: {
         id,
@@ -1814,9 +1809,10 @@ export async function clearStorylineTitleLimit({
     where: { id, title: reviewedTitle, minorByScan: true },
     data: {
       minorByScan: false,
-      titleLimitClearedTextHash: textScanTextHash(
-        storylineTextScanSubject({ userId: storyline.userId, title: reviewedTitle })
-      ),
+      titleLimitClearedTextHash: storylineTitleHash({
+        userId: storyline.userId,
+        title: reviewedTitle,
+      }),
     },
   });
   if (!count) throw throwBadRequestError('The title does not limit this storyline');

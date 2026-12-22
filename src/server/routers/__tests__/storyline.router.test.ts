@@ -456,6 +456,14 @@ describe('storyline router: moderating a title', () => {
     });
   });
 
+  it('records the moderator who cleared a title limit', async () => {
+    dbMock.dbWrite.storyline.findUnique.mockResolvedValue({ userId: OWNER, title: 'A' } as never);
+    dbMock.dbWrite.storyline.updateMany.mockResolvedValue({ count: 1 } as never);
+    await moderator().clearTitleLimit({ id: 10, reviewedTitle: 'A' });
+    const [, ...logged] = dbMock.dbWrite.$executeRaw.mock.calls[0];
+    expect(logged).toEqual([99, 'storyline', 'clearTitleLimit', [10], '{"title":"A"}']);
+  });
+
   it.each([
     ['nothing to change', { id: 10 }],
     ['a lift without the reviewed title', { id: 10, liftScanTakedown: {} }],
