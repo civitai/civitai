@@ -227,6 +227,7 @@ import { userScoreHealthCheckJob } from '~/server/jobs/user-score-health-check';
 import { userDeletedCleanup } from '~/server/jobs/user-deleted-cleanup';
 import { removeDeletedUserImages } from '~/server/jobs/remove-deleted-user-images';
 import { removeReplacedImages } from '~/server/jobs/remove-replaced-images';
+import { batchDraftImagesCleanup } from '~/server/jobs/batch-draft-images';
 import { purgeFeedbackCaptures } from '~/server/jobs/purge-feedback-captures';
 import { imageStorageDeletes } from '~/server/jobs/image-storage-deletes';
 import { pendingDeletes } from '~/server/jobs/pending-deletes';
@@ -283,6 +284,7 @@ export const jobs: Job[] = [
   searchUploadAlertPurge,
   searchUploadNoSourceSweep,
   removeReplacedImages,
+  batchDraftImagesCleanup,
   purgeFeedbackCaptures,
   imageStorageDeletes,
   pendingDeletes,

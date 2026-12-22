@@ -55,6 +55,9 @@ import {
   removeResourceFromPostImageInput,
   reorderPostImagesSchema,
   scheduleBatchSchema,
+  persistBatchMediaSchema,
+  batchMediaStatusSchema,
+  removeBatchMediaSchema,
   checkBatchDraftKeysSchema,
   updatePostCollectionTagIdInput,
   updatePostImageSchema,
@@ -82,7 +85,13 @@ import {
   shiftPlannerPosts,
   unschedulePlannerPosts,
 } from './../services/post-planner.service';
-import { scheduleBatch, validateBatchSchedule } from './../services/post-batch.service';
+import {
+  getBatchMediaStatus,
+  persistBatchMedia,
+  removeBatchMedia,
+  scheduleBatch,
+  validateBatchSchedule,
+} from './../services/post-batch.service';
 import { clientKeysToReupload } from '~/server/services/image-url-ownership';
 import { guardedProcedure, isFlagProtected, publicProcedure, verifiedProcedure } from './../trpc';
 import { enqueueJobs } from '~/server/services/job-queue.service';
@@ -411,6 +420,24 @@ export const postRouter = router({
           : 'This post has no such takedown.'
       );
     }),
+  persistBatchMedia: guardedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(persistBatchMediaSchema)
+    .use(isFlagProtected('batchPostScheduling'))
+    .use(rateLimit(usageLimits('posts.batch-uploads')))
+    .mutation(({ ctx, input }) => persistBatchMedia({ input, user: ctx.user })),
+  getBatchMediaStatus: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(batchMediaStatusSchema)
+    .use(isFlagProtected('batchPostScheduling'))
+    .use(rateLimit(usageLimits('posts.batch-scan-status')))
+    .query(({ ctx, input }) => getBatchMediaStatus({ input, user: ctx.user })),
+  removeBatchMedia: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaDelete })
+    .input(removeBatchMediaSchema)
+    .use(isFlagProtected('batchPostScheduling'))
+    .use(rateLimit(usageLimits('posts.batch-upload-removals')))
+    .mutation(({ ctx, input }) => removeBatchMedia({ input, user: ctx.user })),
   enqueueNsfwLevelUpdate: moderatorProcedure.input(getByIdSchema).mutation(({ input }) =>
     enqueueJobs([
       {
