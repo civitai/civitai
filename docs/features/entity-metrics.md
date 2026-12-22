@@ -49,6 +49,16 @@ reactions, comments… ──┘       (createMetricProcessor.update)           
   cron itself stops running.
 - Reads are a single PK lookup of a denormalized row — no aggregation on the hot
   path, and the columns are sortable/filterable (feed “sort by most-tipped”).
+- **Merged versions.** Merge Versions deletes the merged-away versions, but their
+  ClickHouse history (downloads, generations, earned Buzz, unique generators) stays
+  under their deleted ids. `mergeVersions` records each one in `ModelVersionMerge`
+  (source → target, chained merges resolved to the final target) and queues the
+  model after commit. The model and base-model processors read that table once per
+  run (`getMergeLineage`) and fold each target's sources into its ClickHouse queries
+  with `transform(modelVersionId, sources, targets, modelVersionId)`, so a unique
+  user who used both versions counts once. The download, generation and earned
+  tasks recompute a queued model's versions on the next run; earned Buzz otherwise
+  runs only on the first run of the day, so off-day it reads queued versions only.
 
 ## Subsystem B — ClickHouse event pipeline
 

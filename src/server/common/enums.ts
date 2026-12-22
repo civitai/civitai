@@ -381,6 +381,7 @@ export enum BanReasonCode {
   Harassment = 'Harassment',
   SpamBot = 'SpamBot',
   BotAccount = 'BotAccount',
+  BanEvasion = 'BanEvasion',
   LeaderboardCheating = 'LeaderboardCheating',
   BuzzCheating = 'BuzzCheating',
   RRDViolation = 'RRDViolation',

@@ -957,6 +957,11 @@ export const banReasonDetails: Record<
     publicBanReasonLabel: 'Community Abuse',
     privateBanReasonLabel: 'Automated / bot account',
   },
+  [BanReasonCode.BanEvasion]: {
+    code: BanReasonCode.BanEvasion,
+    publicBanReasonLabel: 'Ban evasion',
+    privateBanReasonLabel: 'Using another account to get around a ban',
+  },
   [BanReasonCode.LeaderboardCheating]: {
     code: BanReasonCode.LeaderboardCheating,
     publicBanReasonLabel: 'Leaderboard manipulation',

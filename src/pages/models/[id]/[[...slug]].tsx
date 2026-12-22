@@ -11,7 +11,7 @@ import {
   useComputedColorScheme,
 } from '@mantine/core';
 import { Menu, Tooltip } from '~/components/MantineOverlays';
-import { useDisclosure, useMediaQuery } from '@mantine/hooks';
+import { useDisclosure } from '@mantine/hooks';
 import {
   IconArchive,
   IconArrowsLeftRight,
@@ -190,14 +190,12 @@ import { ModelDiscussion } from '~/components/Model/Discussion/ModelDiscussion';
 import { ModelVersionWrittenReviews } from '~/components/Model/ModelVersions/ModelVersionWrittenReviews';
 import { ModelGallery } from '~/components/Model/Gallery/ModelGallery';
 import { getBaseModelSeoName } from '@civitai/shared/basemodel2';
-import { AdBanner, AdSideTall } from '~/components/Ads/AdPlacements';
+import { AdBanner } from '~/components/Ads/AdPlacements';
+import { AdRail } from '~/components/Ads/AdRail';
 import { Meta } from '~/components/Meta/Meta';
 import { ModeratorLookupMenuItem } from '~/components/Moderation/ModeratorLookupMenuItem';
 import { TrainingAuditMenuItem } from '~/components/Moderation/TrainingAuditMenuItem';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
-
-// Keep in sync with $rail-activate in [[...slug]].module.scss.
-const RAIL_ACTIVATE_WIDTH = 1440;
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
@@ -272,7 +270,6 @@ export function ModelDetailsV2({
   const { activeTour, running, runTour } = useTourContext();
 
   const [opened, { toggle }] = useDisclosure();
-  const canShowRail = useMediaQuery(`(min-width: ${RAIL_ACTIVATE_WIDTH}px)`, false);
   const allowAds = useBrowsingSettings((x) => x.allowAds);
 
   const { blockedUsers } = useHiddenPreferencesData();
@@ -835,9 +832,7 @@ export function ModelDetailsV2({
       <ComCardPreviewScope previewing={previewingComCard}>
         <TrackView entityId={model.id} entityType="Model" type="ModelView" />
         <TrackRecentModel modelId={model.id} />
-        <div
-          className={showRail ? `${classes.mainRegion} ${classes.withRail}` : classes.mainRegion}
-        >
+        <AdRail show={showRail} className={classes.mainRegion}>
           <Container size="xl" px={0} className={classes.contentCol} data-tour="model:start">
             <PageStack ds={ds} gap="xl">
               <PageStack ds={ds} gap="xs">
@@ -1529,8 +1524,7 @@ export function ModelDetailsV2({
               <ReorderVersionsModal modelId={model.id} opened={opened} onClose={toggle} />
             ) : null}
           </Container>
-          {showRail && <div className={classes.rail}>{canShowRail && <AdSideTall />}</div>}
-        </div>
+        </AdRail>
         {canLoadBelowTheFold && (
           <div className="flex flex-col gap-8">
             {/* A sponsored card can run on a page with no suggestions of its own. */}

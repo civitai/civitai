@@ -1394,6 +1394,7 @@ model ModelVersion {
 
   monetization            ModelVersionMonetization?
   metrics                 ModelVersionMetric[]
+  mergedSources           ModelVersionMerge[]
   files                   ModelFile[]
   quantShares             QuantShare[]
   runStrategies           RunStrategy[]
@@ -1681,6 +1682,17 @@ model ModelVersionMetric {
   updatedAt         DateTime     @default(now())
 
   @@id(modelVersionId)
+}
+
+/// A version merged away by Merge Versions, and the version it now counts toward. The metrics
+/// jobs fold the source's ClickHouse history (keyed by its deleted id) into the target.
+model ModelVersionMerge {
+  sourceVersionId Int          @id
+  targetVersionId Int
+  target          ModelVersion @relation(fields: [targetVersionId], references: [id], onDelete: Cascade)
+  createdAt       DateTime     @default(now())
+
+  @@index([targetVersionId])
 }
 
 /// Images a model's owner generated with it, which the Creator Score's `models` category leaves out.

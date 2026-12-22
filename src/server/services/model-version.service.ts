@@ -60,6 +60,7 @@ import {
 } from '~/server/services/hot-reads-8.reads';
 import { dbReadFallbackCounter } from '~/server/prom/client';
 import { logToAxiom } from '~/server/logging/client';
+import { modelMetrics } from '~/server/metrics/model.metrics';
 import {
   dataForModelsCache,
   modelVersionAccessCache,
@@ -4223,6 +4224,21 @@ export const mergeVersions = async ({
         }
       }
 
+      // 11b. A source's ClickHouse history stays keyed by its deleted id; the metrics jobs fold it
+      // into the target through these rows. Re-point rows that target a source (A→B, B→C is A→C),
+      // or the targetVersionId FK cascade drops them when step 12 deletes it.
+      await tx.modelVersionMerge.updateMany({
+        where: { targetVersionId: { in: sourceVersionIds } },
+        data: { targetVersionId },
+      });
+      await tx.modelVersionMerge.createMany({
+        data: [...new Set(sourceVersionIds)].map((sourceVersionId) => ({
+          sourceVersionId,
+          targetVersionId,
+        })),
+        skipDuplicates: true,
+      });
+
       // 12. Delete source versions (cascade handles remaining child records).
       // PaidAccess is polymorphic (no FK) so the cascade misses it — a permanent-gated source
       // passes the merge guard above, so remove its gate row explicitly or it orphans.
@@ -4241,6 +4257,7 @@ export const mergeVersions = async ({
     { timeout: 60000 }
   );
 
+  await modelMetrics.queueUpdate(modelId).catch(handleLogError);
   const restricted = await flagImagesOnRestrictedVersions({ modelVersionIds: [targetVersionId] });
   if (restricted.postIds.length) await bustCachesForPosts(restricted.postIds).catch(handleLogError);
 
