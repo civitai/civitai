@@ -30,6 +30,7 @@ import {
   includesNsfw,
   includesPoi,
 } from '~/utils/metadata/audit';
+import { readUsherInPrompt } from '~/server/utils/usher-prompt';
 import { decideAgeRegexHit } from '~/server/services/age-prompt-shadow.service';
 import {
   decideMinor,
@@ -552,7 +553,9 @@ async function processTags({
       // Normalized first, as both audit paths do. Stripping the raw text while the audit that
       // runs next reads the normalized copy means two different alphabets decide what counts
       // as whitelisted for the same prompt.
-      await stripBenignPhrases(normalizeText(prompt), BlocklistType.PromptBenignPhrase)
+      readUsherInPrompt(
+        await stripBenignPhrases(normalizeText(prompt), BlocklistType.PromptBenignPhrase)
+      ).prompt
     );
     if (realPersonName) {
       const tagName =
@@ -1430,7 +1433,14 @@ async function auditScanResults(args: {
   const nsfwLevel = Math.max(...[...tags.map((x) => x.nsfwLevel), 0], args.floorLevel ?? 0);
   const nsfw = nsfwLevel > sfwBrowsingLevelsFlag;
   const minorTags = tags.filter((tag) => isMinorTagName(tag.name));
-  const poiTags = tags.filter((tag) => poiWords.includes(tag.name.toLowerCase()));
+  const usher = prompt ? readUsherInPrompt(prompt) : undefined;
+  const promptPoi = includesPoi(usher?.prompt);
+  const poiTags = tags.filter((tag) => {
+    const name = tag.name.toLowerCase();
+    // The prompt's own tag may be stored from a scan that read the word differently.
+    if (name === 'usher' && tag.source === TagSource.Computed && usher) return promptPoi === name;
+    return poiWords.includes(name);
+  });
   const reviewTags = [
     ...tags.filter((tag) => tag.nsfwLevel === NsfwLevel.Blocked),
     ...getConditionalTagsForReview(tags, nsfwLevel),
@@ -1438,7 +1448,7 @@ async function auditScanResults(args: {
   const minorRestrictedScan = isMinorRestrictedScanLevel(nsfwLevel);
 
   const tagReview = reviewTags.length > 0;
-  let poiReview = poiTags.length > 0;
+  let poiReview = poiTags.length > 0 || !!usher?.review;
   const imageTagIds = new Set(imageTags.map((tag) => tag.id));
   const tagRule = {
     minor: minorTags.length > 0,
@@ -1492,7 +1502,7 @@ async function auditScanResults(args: {
   }
 
   const minor = minorDecision.minor || !!associatedEntities.minor;
-  const poi = poiTags.length > 0 || !!associatedEntities.poi || (!!prompt && !!includesPoi(prompt));
+  const poi = poiTags.length > 0 || !!associatedEntities.poi || !!promptPoi;
 
   let reviewKey: string | undefined;
   if (poiReview) reviewKey = 'poi';
