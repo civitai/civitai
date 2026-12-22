@@ -5,6 +5,7 @@ import {
   type ExperimentAssignmentSource,
   type ExperimentKey,
   type ExperimentVariant,
+  unavailableAssignment,
 } from '~/shared/constants/experiments.constants';
 import { trpc } from '~/utils/trpc';
 
@@ -52,10 +53,7 @@ export function useExperiment<K extends ExperimentKey>(
     // A missing key is deploy skew: a newer client listing an experiment the server does not know.
     if (data?.[key]) frozen.set(frozenKey, data[key]);
     else if (data || isError) {
-      frozen.set(frozenKey, {
-        variant: experiments[key].defaultVariant,
-        assignment: 'unavailable',
-      });
+      frozen.set(frozenKey, unavailableAssignment(key));
     }
   }
   const assigned = frozen.get(frozenKey);

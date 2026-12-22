@@ -84,7 +84,6 @@ describe('a refused scan url', () => {
     expect(await ingest(REFUSED, REFUSED_URL)).toBe(false);
     expect(await ingest(ACCEPTED, ACCEPTED_URL)).toBe(true);
 
-    // Only the accepted row reached the scanner.
     expect(submitWorkflow).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(vi.mocked(submitWorkflow).mock.calls[0])).toContain(ACCEPTED_URL);
 

@@ -9,7 +9,7 @@ import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harn
 /**
  * What Image Lookup's server load sends for an image the media access rule (`restrictedImageIds`)
  * withholds from this moderator, by image id and in a post's grid: no url, and none of the fields
- * the bytes could be found by.
+ * the bytes could be found by. civitai/civitai#10170.
  */
 
 vi.setConfig({ hookTimeout: 60_000 });
@@ -224,6 +224,25 @@ describe("a post report's recent images of the owner", () => {
       url: 'owner-other-key',
       restricted: false,
     });
+  });
+
+  it('withholds every image, rather than failing the page, when the withheld read fails', async () => {
+    const real = dbHandle.current as Record<string | symbol, unknown>;
+    dbHandle.current = new Proxy(real, {
+      get: (target, key) => {
+        if (key === 'transaction')
+          return () => ({ execute: async () => Promise.reject(new Error('down')) });
+        const value = target[key];
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    try {
+      const images = await recent(7, POST, false);
+      expect(images.length).toBeGreaterThan(0);
+      expect(images.every((i) => i.restricted && i.url === '')).toBe(true);
+    } finally {
+      dbHandle.current = real;
+    }
   });
 });
 

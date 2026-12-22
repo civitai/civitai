@@ -1,0 +1,12 @@
+-- One user's videos, newest first, for the owner's Videos tab:
+--   ... FROM "Image" WHERE "userId" = $1 AND type = 'video' ORDER BY id DESC LIMIT $2
+-- Without it the read walks "image_userid_id_idx" backward and filters on type, so a large gallery
+-- with few or no videos reads every one of its images and times out. Partial, so it holds only
+-- videos; it lives only in this migration (Prisma cannot declare a partial index).
+--
+-- MANUAL APPLY, per environment. CONCURRENTLY cannot run inside a transaction, so run this ONE
+-- statement on its own, outside BEGIN/COMMIT (the BEGIN; ... ROLLBACK; dry run does not apply to
+-- it). It does not block writes to "Image". IF NOT EXISTS also skips an INVALID index left by an
+-- interrupted build; after applying, check pg_index.indisvalid, and if false run
+-- `DROP INDEX CONCURRENTLY IF EXISTS "Image_userId_video_id_idx"` and re-run.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "Image_userId_video_id_idx" ON "Image" ("userId", id) WHERE type = 'video';
