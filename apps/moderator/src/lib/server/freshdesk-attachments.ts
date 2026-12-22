@@ -1,3 +1,4 @@
+import { isWebUrl } from '$lib/web-url';
 import { decodeEntities, HTML_MAX_CHARS } from './html-to-text';
 
 /** Upload URLs are S3 links signed for 5 minutes, so they are read with the ticket at view time and never stored. */
@@ -22,15 +23,6 @@ type RawUpload = {
   attachment_url?: unknown;
 };
 
-const isHttpUrl = (s: string): boolean => {
-  try {
-    const { protocol } = new URL(s);
-    return protocol === 'https:' || protocol === 'http:';
-  } catch {
-    return false;
-  }
-};
-
 /** Freshdesk's inline-image host, or the S3 bucket it serves uploads from. Not any `*.freshdesk.com`: a customer can create a tenant there. */
 export const isFreshdeskHosted = (url: string): boolean => {
   const { hostname, pathname } = new URL(url);
@@ -52,7 +44,7 @@ export function inlineImageUrls(html: string | null | undefined): string[] {
   for (const [tag] of html.slice(0, HTML_MAX_CHARS).matchAll(IMG_TAG_RE)) {
     const m = SRC_ATTR_RE.exec(tag);
     const url = decodeEntities((m?.[1] ?? m?.[2] ?? '').trim());
-    if (isHttpUrl(url)) urls.push(url);
+    if (isWebUrl(url)) urls.push(url);
   }
   return urls;
 }
@@ -64,7 +56,7 @@ export function attachmentsOf(
 ): TicketAttachment[] {
   const uploads = (Array.isArray(message.attachments) ? (message.attachments as RawUpload[]) : [])
     .filter((a): a is RawUpload & { attachment_url: string } => {
-      return typeof a?.attachment_url === 'string' && isHttpUrl(a.attachment_url);
+      return typeof a?.attachment_url === 'string' && isWebUrl(a.attachment_url);
     })
     .map((a) => {
       const type = typeof a.content_type === 'string' ? a.content_type.toLowerCase() : '';
