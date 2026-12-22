@@ -3,6 +3,7 @@ import {
   countResults,
   ineligibleReason,
   parseAnyType,
+  mayStart,
   parseExpected,
   parseHold,
   stopReason,
@@ -114,6 +115,7 @@ describe('which files are rescanned', () => {
 
 describe('the stop rule', () => {
   const published = {
+    id: 5,
     modelVersionId: 1,
     modelId: 2,
     versionStatus: 'Published',
@@ -161,6 +163,45 @@ describe('the stop rule', () => {
       'minor-flagged': 1,
       'poi-flagged': 2,
     });
+  });
+
+  it('lets an unpublished version through only for the files listed', () => {
+    const unpublished = { ...published, id: 5, versionStatus: 'Unpublished' };
+    expect(unpublishedIn([unpublished], new Set([5]))).toEqual([]);
+    expect(unpublishedIn([unpublished], new Set([6]))).toEqual(['version 1 is Unpublished']);
+  });
+
+  it('counts scans in flight as bad before another may start', () => {
+    const rule = { submitFailures: 0, maxFailures: 10, maxFlagged: 3 };
+    const start = (results: (string | null)[]) =>
+      mayStart({ ...rule, counts: countResults(results) });
+    expect(start([null, null, null])).toBe(true);
+    expect(start([null, null, null, null])).toBe(false);
+    expect(start(['danger', 'error', null, 'written'])).toBe(true);
+    expect(start(['danger', 'error', null, null])).toBe(false);
+  });
+
+  it('counts failures and scans in flight toward the failure limit too', () => {
+    const counts = countResults(['failed', 'mismatch', null]);
+    const rule = { counts, maxFailures: 4, maxFlagged: 3 };
+    expect(mayStart({ ...rule, submitFailures: 1 })).toBe(true);
+    expect(mayStart({ ...rule, submitFailures: 2 })).toBe(false);
+  });
+
+  // Every scan comes back bad, as late as it can: only when nothing else may start.
+  it('never lets more than one flagged result past the limit', () => {
+    for (const maxFlagged of [0, 3]) {
+      const results: (string | null)[] = [];
+      const rule = { submitFailures: 0, maxFailures: 10, maxFlagged };
+      for (let turn = 0; turn < 50; turn++) {
+        const counts = countResults(results);
+        if (stopReason({ ...rule, counts, unpublished: [] })) break;
+        if (mayStart({ ...rule, counts })) results.push(null);
+        else results[results.indexOf(null)] = 'danger';
+      }
+      expect(results.filter((r) => r === 'danger')).toHaveLength(maxFlagged + 1);
+      expect(results).toHaveLength(maxFlagged + 1);
+    }
   });
 
   it('counts a file with no recorded result as in flight', () => {
