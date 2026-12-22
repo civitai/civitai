@@ -27,6 +27,7 @@ import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesig
 import { canOpenProfileApps, canShowProfileAppsTab } from '~/components/Profile/profile-apps-tab';
 import {
   applyHiddenProfileTabs,
+  hideEmptyProfileTabs,
   isProfileHideableTab,
 } from '~/components/Profile/profile-hidden-tabs';
 import type { ProfileHiddenTabsModalProps } from '~/components/Profile/ProfileHiddenTabsModal';
@@ -204,7 +205,11 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
     | PrivacySettingsSchema
     | null
     | undefined;
-  const tabs = applyHiddenProfileTabs(opts, {
+  const withoutEmpty = hideEmptyProfileTabs(opts, {
+    viewerSeesAll: !!isProfileOwner || !!isModerator,
+    enabled: !!features.profileRedesign && !!userOverview,
+  });
+  const tabs = applyHiddenProfileTabs(withoutEmpty, {
     hiddenTabs: privacySettings?.hiddenTabs,
     // The owner sees their tabs as visitors do, and unhides them from the gear.
     viewerSeesAll: !!isModerator,

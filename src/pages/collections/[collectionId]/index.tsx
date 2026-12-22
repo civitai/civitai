@@ -3,6 +3,7 @@ import { Collection } from '~/components/Collections/Collection';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { CollectionsLayout } from '~/components/Collections/CollectionsLayout';
+import { CollectionMode } from '~/shared/utils/prisma/enums';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
@@ -39,6 +40,19 @@ export const getServerSideProps = createServerSideProps({
       ]);
 
       const collection = data?.collection;
+      if (
+        collection?.mode === CollectionMode.Folder &&
+        collection.user?.username &&
+        features.profileRedesign &&
+        features.profileFolders
+      ) {
+        return {
+          redirect: {
+            destination: `/user/${collection.user.username}/folders/${collection.id}`,
+            permanent: false,
+          },
+        };
+      }
       if (collection) {
         gating = {
           contentNsfwLevel: collection.metadata?.forcedBrowsingLevel || collection.nsfwLevel,
