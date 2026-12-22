@@ -15,6 +15,7 @@ export type RunFileRow = {
   modelId: number;
   modelType: ModelType;
   modelStatus: string;
+  ownerId: number;
 };
 
 /** The files of the run, never a held version's: the version hold is applied here, the file hold in JS. */
@@ -22,7 +23,7 @@ export const selectRunFiles = (db: Db, fileIds: number[], heldVersionIds: number
   db.$queryRaw<RunFileRow[]>`
     SELECT mf.id, mf.type, mf.url, mf.exists, mv.id AS "modelVersionId", mv."baseModel",
       mv.status AS "versionStatus", m.id AS "modelId", m.type AS "modelType",
-      m.status AS "modelStatus"
+      m.status AS "modelStatus", m."userId" AS "ownerId"
     FROM "ModelFile" mf
     JOIN "ModelVersion" mv ON mv.id = mf."modelVersionId"
     JOIN "Model" m ON m.id = mv."modelId"

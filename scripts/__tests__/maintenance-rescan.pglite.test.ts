@@ -9,10 +9,10 @@ import {
 
 // Version 10 is held; file 2 is held by id; file 3 is the control.
 const SCHEMA = `
-  CREATE TABLE "Model" (id int PRIMARY KEY, type text, status text);
+  CREATE TABLE "Model" (id int PRIMARY KEY, type text, status text, "userId" int);
   CREATE TABLE "ModelVersion" (id int PRIMARY KEY, "modelId" int, "baseModel" text, status text);
   CREATE TABLE "ModelFile" (id int PRIMARY KEY, type text, url text, exists boolean, "modelVersionId" int);
-  INSERT INTO "Model" VALUES (1, 'LORA', 'Published');
+  INSERT INTO "Model" VALUES (1, 'LORA', 'Published', 5);
   INSERT INTO "ModelVersion" VALUES (10, 1, 'SDXL 1.0', 'Published'), (20, 1, 'SDXL 1.0', 'Published');
   INSERT INTO "ModelFile" VALUES
     (1, 'Model', 'u1', true, 10), (2, 'Model', 'u2', true, 20), (3, 'Model', 'u3', true, 20);
