@@ -262,7 +262,10 @@ describe('applyStorylineTextScan', () => {
       where: {
         id: ID,
         minorByScan: false,
-        OR: [{ titleLimitClearedTextHash: null }, { titleLimitClearedTextHash: { not: HASH } }],
+        OR: [
+          { titleLimitClearedTextHash: null },
+          { titleLimitClearedTextHash: { notIn: [HASH, HASH] } },
+        ],
       },
       data: { minorByScan: true },
     };

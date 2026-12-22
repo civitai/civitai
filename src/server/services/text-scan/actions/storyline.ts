@@ -107,9 +107,10 @@ export async function applyStorylineTextScan({
   // A verdict on text the title no longer has (it was edited after the scan was sent) may only
   // restrict: take down, mark a minor, raise the rating. It never lifts, clears or lowers; the
   // scan of the current title, which the edit started, settles those.
-  const current =
-    textHash ===
-    textScanTextHash(storylineTextScanSubject({ userId: before.userId, title: before.title }));
+  const currentHash = textScanTextHash(
+    storylineTextScanSubject({ userId: before.userId, title: before.title })
+  );
+  const current = textHash === currentHash;
 
   if (outcome.nsfw && (current || outcome.nsfw.detectedLevel > before.nsfwLevel)) {
     const level = outcome.nsfw.detectedLevel;
@@ -146,11 +147,12 @@ export async function applyStorylineTextScan({
         id: entityId,
         minorByScan: !minor,
         ...(minor
-          ? // Not for text a moderator has cleared, read here so a clear landing mid-apply wins.
+          ? // Not for text a moderator has cleared, the current title's included. Read here so a
+            // clear landing mid-apply wins.
             {
               OR: [
                 { titleLimitClearedTextHash: null },
-                { titleLimitClearedTextHash: { not: textHash } },
+                { titleLimitClearedTextHash: { notIn: [textHash, currentHash] } },
               ],
             }
           : // Clearing is permissive: only while the title is still the one this verdict judged.

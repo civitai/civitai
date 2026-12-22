@@ -52,6 +52,8 @@ const matches = (row: Row, where: Where): boolean =>
     if (key === 'OR') return (value as Where[]).some((w) => matches(row, w));
     if (value && typeof value === 'object' && 'lt' in value)
       return (row[key] as number) < (value as { lt: number }).lt;
+    if (value && typeof value === 'object' && 'notIn' in value)
+      return !(value as { notIn: unknown[] }).notIn.includes(row[key]);
     if (value && typeof value === 'object' && 'not' in value)
       return row[key] !== (value as { not: unknown }).not;
     return row[key] === value;
@@ -268,7 +270,7 @@ describe('a moderator takedown and the title scan', () => {
       await limitingScan();
       await clearStorylineTitleLimit({ id: ID, reviewedTitle: TITLE, moderatorId });
       expect(w.$executeRaw.mock.calls.map(([, ...values]) => values)).toEqual([
-        [moderatorId, 'storyline', 'clearTitleLimit', [ID]],
+        [moderatorId, 'storyline', 'clearTitleLimit', [ID], JSON.stringify({ title: TITLE })],
       ]);
     });
 
@@ -278,6 +280,25 @@ describe('a moderator takedown and the title scan', () => {
       row.title = 'A new title';
       await limitingScan('A new title');
       expect(row.minorByScan).toBe(true);
+    });
+
+    describe('a late verdict on an older title', () => {
+      beforeEach(async () => {
+        row.title = 'A cleared title';
+        await limitingScan('A cleared title');
+        await clear('A cleared title');
+      });
+
+      it('leaves a cleared title cleared', async () => {
+        await limitingScan(TITLE);
+        expect(row.minorByScan).toBe(false);
+      });
+
+      it('still limits a title nobody cleared', async () => {
+        row.title = 'A third title';
+        await limitingScan(TITLE);
+        expect(row.minorByScan).toBe(true);
+      });
     });
 
     it('refuses once the title has changed, and leaves the limit on', async () => {

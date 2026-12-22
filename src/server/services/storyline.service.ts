@@ -239,16 +239,23 @@ async function trackStorylineModEdit({
   ownerId,
   userId,
   activity,
+  details,
 }: {
   storylineId: number;
   /** Left out for a moderator-only action, which is recorded on their own storyline too. */
   ownerId?: number;
   userId: number;
   activity: StorylineModActivity['activity'];
+  details?: Record<string, string>;
 }) {
   if (userId === ownerId) return;
   try {
-    await trackModActivity(userId, { entityType: 'storyline', entityId: storylineId, activity });
+    await trackModActivity(userId, {
+      entityType: 'storyline',
+      entityId: storylineId,
+      activity,
+      details,
+    });
   } catch (error) {
     logToAxiom({
       name: 'storyline-mod-activity',
@@ -1817,6 +1824,7 @@ export async function clearStorylineTitleLimit({
     storylineId: id,
     userId: moderatorId,
     activity: 'clearTitleLimit',
+    details: { title: reviewedTitle },
   });
   return { id };
 }
