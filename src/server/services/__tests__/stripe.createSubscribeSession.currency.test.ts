@@ -480,6 +480,23 @@ describe('createSubscribeSession — a gifted month armed for the plan being lef
     });
   });
 
+  it('drops any pending move back from a gift, because the member chose this plan', async () => {
+    await changePlan();
+
+    expect(dbMock.dbWrite.membershipGift.updateMany).toHaveBeenCalledWith({
+      where: { holderId: USER.id, revertPriceId: { not: null } },
+      data: { revertPriceId: null },
+    });
+  });
+
+  it('keeps the pending move back when the plan change fails', async () => {
+    mockSubscriptionsUpdate.mockRejectedValue(new Error('card_declined'));
+
+    await expect(changePlan()).rejects.toThrow('card_declined');
+
+    expect(dbMock.dbWrite.membershipGift.updateMany).not.toHaveBeenCalled();
+  });
+
   it('leaves the call as it was for a member with no month armed', async () => {
     dbMock.dbWrite.membershipGift.findFirst.mockResolvedValue(null);
 
@@ -526,6 +543,14 @@ describe('createSubscribeSession — an upgrade that is not paid', () => {
 
     await expect(upgrade()).resolves.toEqual({ sessionId: null, url: HOSTED_INVOICE_URL });
     expect(mockRefreshSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps a pending move back from a gift, because a held upgrade changes no plan until paid', async () => {
+    mockSubscriptionsUpdate.mockResolvedValue(unpaid(HOSTED_INVOICE_URL));
+
+    await upgrade();
+
+    expect(dbMock.dbWrite.membershipGift.updateMany).not.toHaveBeenCalled();
   });
 
   it('says the membership is unchanged when there is no invoice page to send them to', async () => {
