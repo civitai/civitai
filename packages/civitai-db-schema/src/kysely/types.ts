@@ -6652,7 +6652,7 @@ export type Storyline = {
   minorByScan: Generated<boolean>;
   /**
    * The title text a moderator cleared that limit for, as `textScanTextHash`. Held apart from
-   * `scanFlagLiftedTextHash`: clearing the limit does not stop a takedown.
+   * `scanFlagLiftedTextHash`: a scan may still take a storyline down for this text.
    */
   titleLimitClearedTextHash: string | null;
   /**

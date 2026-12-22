@@ -261,6 +261,17 @@ describe('a moderator takedown and the title scan', () => {
       expect(createNotification).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+      ["someone else's storyline", 9],
+      ['their own storyline', 3],
+    ])('is recorded against the moderator, on %s', async (_name, moderatorId) => {
+      await limitingScan();
+      await clearStorylineTitleLimit({ id: ID, reviewedTitle: TITLE, moderatorId });
+      expect(w.$executeRaw.mock.calls.map(([, ...values]) => values)).toEqual([
+        [moderatorId, 'storyline', 'clearTitleLimit', [ID]],
+      ]);
+    });
+
     it('does not cover an edited title', async () => {
       await limitingScan();
       await clear();
