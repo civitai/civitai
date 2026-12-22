@@ -22,19 +22,23 @@ export const qwen21AspectRatios = {
   ],
 };
 
+export const QWEN21_TURBO_BASE_MODEL = 'Qwen 2.1 Turbo';
+
+export const qwen21VersionIds = {
+  standard: getGenerationSettings('Qwen 2.1')?.defaultVersionId,
+  turbo: getGenerationSettings(QWEN21_TURBO_BASE_MODEL)?.defaultVersionId,
+} as const;
+
 /**
- * The AIR to submit as `diffusionModel`, or `undefined` for the base model's default.
- *
- * The orchestrator already holds the weights behind `model: '2.1'`; naming the default version
- * again would send it to fetch our copy of what it has. Both generation lanes derive this here
- * so the two can't disagree about which checkpoint is "the hosted one".
+ * The AIR to submit as `diffusionModel`, or `undefined` for the official 2.1 and 2.1-turbo
+ * versions: the orchestrator already holds those weights, and naming them makes it fetch our copy.
  */
 export function qwen21DiffusionModel(
   model: { id: number } | null | undefined,
   airs: { getOrThrow: (id: number) => string }
 ) {
   if (!model) return undefined;
-  return model.id === getGenerationSettings('Qwen 2.1')?.defaultVersionId
+  return model.id === qwen21VersionIds.standard || model.id === qwen21VersionIds.turbo
     ? undefined
     : airs.getOrThrow(model.id);
 }

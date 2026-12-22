@@ -112,6 +112,27 @@ describe('Seed Audio', () => {
       });
     });
 
+    it('instrumental: the description alone, with no drafting step', async () => {
+      const steps = await submit({
+        workflow: 'txt2music',
+        instrumental: true,
+        musicMode: 'simple',
+        prompt: 'Mellow lo-fi piano.',
+        lyrics: '[Verse]\nSunlight on the river',
+        duration: 30,
+      });
+      expect(steps).toEqual([
+        {
+          $type: 'seedAudioGen',
+          input: {
+            operation: 'generate',
+            prompt: 'An instrumental piece with no vocals. Mellow lo-fi piano.',
+            suggestedDuration: 30,
+          },
+        },
+      ]);
+    });
+
     it('simple: a drafting step writes the prompt the audio step reads', async () => {
       // $ref addresses the drafting step by its position in the whole workflow
       const steps = await submit({ workflow: 'txt2music', prompt: 'a jazz song about rain' }, 2);
@@ -121,6 +142,9 @@ describe('Seed Audio', () => {
       expect(draft).toContain('a jazz song about rain');
       expect(draft).toContain('a song of at most 60 seconds.');
       expect(draft).toContain(String(SEED_AUDIO_MAX_PROMPT_LENGTH));
+      expect(draft).toContain(' at most 15 sung lines,');
+      // a request for no vocals typed in the prompt rather than made with the switch
+      expect(draft).toContain('If the request asks for an instrumental');
       // the audio step reads output.parsed.prompt, so the draft must be made to return it
       const format = (
         steps[0].input as { responseFormat: { jsonSchema: { schema: { required: string[] } } } }

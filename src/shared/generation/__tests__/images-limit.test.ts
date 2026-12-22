@@ -168,6 +168,7 @@ const NON_DEFAULT_LIMITS: Array<[string, string, number, number]> = [
   ['MiniMax H3', 'img2vid', 1, 2],
   ['MiniMax H3', 'img2vid:first-last', 1, 2],
   ['MiniMax H3', 'img2vid:ref2vid', 1, 9],
+  ['MiniMax Music 3', 'txt2music', 0, 1],
   ['Muse Image', 'img2img:edit', 1, 4],
   ['Muse Video', 'img2vid:ref2vid', 1, 20],
   ['Muse Video', 'vid2vid:edit', 0, 20],
@@ -176,10 +177,13 @@ const NON_DEFAULT_LIMITS: Array<[string, string, number, number]> = [
   ['OpenAI', 'img2img:edit', 1, 7],
   ['Qwen 2', 'img2img:edit', 1, 3],
   ['Qwen 2.1', 'img2img:edit', 1, 10],
+  ['Qwen 2.1 Turbo', 'img2img:edit', 1, 10],
   ['Qwen 3', 'img2img:edit', 1, 3],
   ['Qwen', 'img2img:edit', 1, 3],
   ['Seedance', 'img2vid:ref2vid', 1, 9],
   ['Seedream', 'img2img:edit', 1, 7],
+  ['Seed Audio', 'txt2music', 0, 1],
+  ['Sonilo', 'txt2music', 0, 1],
   ['Tripo', 'img2model3d', 1, 4],
   ['Upscaler', 'img2img:upscale', 1, 10],
   ['Veo 3', 'img2vid:ref2vid', 1, 3],
@@ -192,6 +196,7 @@ const NON_DEFAULT_LIMITS: Array<[string, string, number, number]> = [
   ['Wan Video 2.7', 'img2vid:ref2vid', 1, 5],
   ['Wan Video 3.0', 'img2vid', 1, 2],
   ['Wan Video 3.0', 'img2vid:first-last', 1, 2],
+  ['YuE2', 'txt2music', 0, 1],
 ];
 
 describe('getImagesLimit', () => {
@@ -235,7 +240,7 @@ describe('getImagesLimit', () => {
     expect(
       withLimit,
       'fewer pairs answer than before — a limit was lost, not added'
-    ).toBeGreaterThanOrEqual(419);
+    ).toBeGreaterThanOrEqual(427);
 
     // Which base models answer at all is frozen by key, so losing one reads as its own
     // key rather than as an arithmetic drop.

@@ -57,6 +57,13 @@ describe('minimax music simple mode', () => {
     expect((music.input as any).lyrics).toEqual({ $ref: '$3', path: 'output.parsed.lyrics' });
   });
 
+  it('drafts one sung line per 8 seconds of the cap', async () => {
+    const [chat] = await steps(simple);
+    expect(JSON.stringify(chat.input)).toContain(' at most 7 sung lines,');
+    // the typed-instrumental rule is for single-prompt drafting only
+    expect(JSON.stringify(chat.input)).not.toContain('If the request asks for an instrumental');
+  });
+
   it('asks the drafting model for exactly those two keys', async () => {
     const [chat] = await steps(simple);
     const schema = (chat.input as any).responseFormat.jsonSchema.schema;

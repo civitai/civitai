@@ -2727,14 +2727,15 @@ function readWorkflowCover(steps: UserWorkflow['steps']) {
 }
 
 /**
- * The cover the creator uploaded for an ACE song, which the handler keeps on the song step's
- * metadata. It is copied like a generated one; `createImage` scans it like any upload.
+ * The cover the creator uploaded for a song, which the handler keeps on the song step's metadata
+ * (`songCoverMetadata`). It is copied like a generated one; `createImage` scans it like any upload.
  */
 function readUploadedCover(steps: UserWorkflow['steps']) {
-  const step = steps?.find((s) => s.$type === 'aceStepAudio') as
-    | { metadata?: { coverImage?: { url?: unknown; width?: unknown; height?: unknown } } }
-    | undefined;
-  const cover = step?.metadata?.coverImage;
+  const cover = (
+    steps as
+      | { metadata?: { coverImage?: { url?: unknown; width?: unknown; height?: unknown } } }[]
+      | undefined
+  )?.find((s) => s.metadata?.coverImage)?.metadata?.coverImage;
   if (typeof cover?.url !== 'string') return undefined;
   return {
     url: cover.url,

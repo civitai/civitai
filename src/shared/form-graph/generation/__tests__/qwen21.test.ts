@@ -32,6 +32,25 @@ describe('Qwen Image 2.1 generator contract', () => {
     });
   });
 
+  it.each(['txt2img', 'img2img:edit'])(
+    'opens Qwen 2.1 Turbo on its own checkpoint with the Turbo sliders for %s',
+    (workflow) => {
+      const turbo = {
+        workflow,
+        ecosystem: undefined,
+        baseModel: 'Qwen 2.1 Turbo',
+        images: [IMAGE],
+      };
+      expect(parse(turbo)).toMatchObject({
+        model: { id: 3400828 },
+        cfgScale: 1,
+        qwen21Mode: 'turbo',
+      });
+      expect(parse(turbo)).not.toHaveProperty('steps');
+      expect(parse({ ...turbo, cfgScale: 5 })).toMatchObject({ cfgScale: 2 });
+    }
+  );
+
   it('uses the unified model defaults without overwriting tuned settings', () => {
     expect(parse({ workflow: 'txt2img' })).toMatchObject({
       steps: 25,

@@ -106,7 +106,7 @@ describe('YuE2', () => {
     if (!parsed.success) expect(Object.keys(parsed.errors)).toEqual(['prompt']);
   });
 
-  it('drafts lyrics with the same hidden chat step and schema as MiniMax', async () => {
+  it('drafts lyrics in a hidden chat step', async () => {
     const prompt = 'A hopeful synth-pop song about sunrise';
     const result = await submit({ musicMode: 'simple', prompt, duration: 60 });
     expect(result.map((step) => step.$type)).toEqual(['chatCompletion', 'yuE2']);
@@ -140,16 +140,6 @@ describe('YuE2', () => {
       steps: 32,
       mode: 'full',
     });
-
-    const minimax = parse({
-      workflow: 'txt2music',
-      ecosystem: 'MiniMaxMusic3',
-      prompt,
-      duration: 60,
-    });
-    if (!minimax.success) throw new Error(JSON.stringify(minimax.errors));
-    if (!('surface' in minimax.data)) throw new Error('Missing surface');
-    expect((await dispatch(minimax.data, ctx))[0]).toEqual(chat);
   });
 
   it('uses automatic score planning and default steps despite stale Custom values', async () => {

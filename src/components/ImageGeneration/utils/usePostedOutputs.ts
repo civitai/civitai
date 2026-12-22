@@ -5,8 +5,10 @@ import type { WorkflowData } from '~/shared/orchestrator/workflow-data';
 import { chunkIds } from '~/utils/array-helpers';
 import { trpc } from '~/utils/trpc';
 
-/** The loaded queue outputs that are on one of the viewer's published or scheduled posts. */
-export function usePostedOutputIds(workflows: WorkflowData[]) {
+export type OutputPostState = 'posted' | 'entered';
+
+/** The loaded queue outputs that are on one of the viewer's published or scheduled posts, or are their Crucible entries. */
+export function usePostedOutputs(workflows: WorkflowData[]) {
   const chunks = useMemo(
     () =>
       chunkIds(
@@ -30,6 +32,15 @@ export function usePostedOutputIds(workflows: WorkflowData[]) {
     )
   );
 
-  const posted = queries.flatMap((query) => query.data ?? []).join(',');
-  return useMemo(() => new Set(posted ? posted.split(',') : []), [posted]);
+  const posted = queries.flatMap((query) => query.data ?? []);
+  const key = posted.map((p) => `${p.blobId}:${p.entered ? 1 : 0}`).join(',');
+  return useMemo(
+    () =>
+      new Map<string, OutputPostState>(
+        posted.map((p) => [p.blobId, p.entered ? 'entered' : 'posted'])
+      ),
+    // `key` stands for `posted`, a new array on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key]
+  );
 }
