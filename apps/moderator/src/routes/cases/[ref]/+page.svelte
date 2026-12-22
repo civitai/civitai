@@ -106,6 +106,27 @@
         {/if}
         <dt class="text-dark-2">Decision</dt>
         <dd>{c.decision ? `${caseDecisionLabel(c.decision)}, ${when(c.decisionAt)}` : 'none yet'}</dd>
+        {#if c.lateInfoEventId}
+          <dt class="text-amber-400">New information</dt>
+          <dd class="space-y-1.5">
+            <p>
+              A party sent something after the Decision.
+              {c.pii ? 'It is in the timeline below.' : 'Reading it needs the cases.pii grant.'} To act
+              on it, reopen the case from <a class={LINK_CLASS} href="/cases">the case list</a>.
+            </p>
+            {#if data.grants['cases.act'] && c.pii}
+              <form method="POST" action="?/reviewLateInfo" use:enhance={submitFor('case')}>
+                <input type="hidden" name="seen" value={c.lateInfoEventId} />
+                <Button type="submit" size="xs" variant="outline" disabled={busy !== null}
+                  >{busy === 'case' ? 'Saving…' : 'Reviewed, the Decision stands'}</Button
+                >
+              </form>
+            {/if}
+          </dd>
+        {/if}
+        {#if form && 'error' in form && form.scope === 'reviewLateInfo'}
+          <dd class="col-start-2"><ErrorAlert message={String(form.error)} /></dd>
+        {/if}
         {#if c.relatedCaseRef}
           <dt class="text-dark-2">Possible duplicate</dt>
           <dd>
