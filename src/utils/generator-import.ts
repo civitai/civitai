@@ -62,6 +62,7 @@ export async function downloadGeneratorImages(
             ),
             meta: asset.meta ?? { prompt: asset.label },
             generationWorkflowId: asset.generationWorkflowId,
+            generatedOutput: asset.generatedOutput,
           },
   });
 }

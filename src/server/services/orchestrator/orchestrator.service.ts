@@ -15,7 +15,10 @@ import { getEdgeUrl } from '~/client-utils/edge-url';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { env } from '~/env/server';
 import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
-import type { SCAN_ONLY_RESCAN_OP } from '~/server/services/orchestrator/model-scan-ops';
+import type {
+  MAINTENANCE_RESCAN_OP,
+  SCAN_ONLY_RESCAN_OP,
+} from '~/server/services/orchestrator/model-scan-ops';
 import { isProd } from '~/env/other';
 import { constants } from '~/server/common/constants';
 import { logToAxiom, safeError } from '~/server/logging/client';
@@ -992,6 +995,7 @@ export async function createModelFileScanRequest({
   preflight = true,
   priority = 'normal',
   op,
+  expectedSha256,
 }: {
   fileId: number;
   modelVersionId: number;
@@ -1008,8 +1012,13 @@ export async function createModelFileScanRequest({
   preflight?: boolean;
   priority?: Priority;
   /** Read back from the workflow, never from the callback, so only a submitter can set it. */
-  op?: typeof SCAN_ONLY_RESCAN_OP;
+  op?: typeof SCAN_ONLY_RESCAN_OP | typeof MAINTENANCE_RESCAN_OP;
+  /** Required with MAINTENANCE_RESCAN_OP: the SHA256 the served file must hash to. */
+  expectedSha256?: string;
 }) {
+  if (op === 'maintenance-rescan' && !expectedSha256)
+    throw new Error('A maintenance rescan needs the expected SHA256');
+
   // Dev skip: only when BOTH (a) we're in non-prod AND (b) no token is
   // configured. In prod a missing token MUST surface as a real submitWorkflow
   // failure — we never silently fake-success virus scans. In non-prod with a
@@ -1115,7 +1124,12 @@ export async function createModelFileScanRequest({
 
   const air = modelFileScanAir({ fileId, modelVersionId, modelId, modelType, baseModel });
 
-  const metadata = { fileId, modelVersionId, ...(op && { op }) };
+  const metadata = {
+    fileId,
+    modelVersionId,
+    ...(op && { op }),
+    ...(op === 'maintenance-rescan' && { expectedUrl: url, expectedSha256 }),
+  };
   const callbackUrl = `${env.NEXTAUTH_URL}/api/webhooks/model-file-scan-result?token=${env.WEBHOOK_TOKEN}`;
 
   const { data, error, response } = await submitWorkflow({

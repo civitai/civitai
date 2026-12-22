@@ -912,6 +912,8 @@ export default function CrucibleSubmitEntryModal({
     onSettled: () => {
       queryUtils.crucible.getById.invalidate({ id: crucibleId });
       queryUtils.crucible.getEntries.invalidate({ crucibleId });
+      // The entry can publish its draft post and flips the output's queue badge to Entered.
+      queryUtils.orchestrator.getPostedOutputs.invalidate();
     },
   });
 

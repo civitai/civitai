@@ -20,7 +20,10 @@ import { constants } from '~/server/common/constants';
 import { ModelSort } from '~/server/common/enums';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { prefetchProfileLayoutForSsr } from '~/server/utils/profile-layout-ssr';
+import {
+  prefetchProfileLayoutForSsr,
+  profileLayoutSeedProps,
+} from '~/server/utils/profile-layout-ssr';
 import { Availability, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { containerQuery } from '~/utils/mantine-css-helpers';
 import { postgresSlugify } from '~/utils/string-helpers';
@@ -40,6 +43,7 @@ export const getServerSideProps = createServerSideProps({
       };
 
     await prefetchProfileLayoutForSsr({ ssg, username, req: ctx.req, session, features });
+    return { props: profileLayoutSeedProps({ req: ctx.req, features }) };
   },
 });
 

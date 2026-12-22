@@ -6,11 +6,14 @@ import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import {
   confirmPlacesEmpty,
   isRetryableMark,
+  mergeMetadata,
   purgeStoredObject,
   readBlocking,
   recordedUrls,
+  QUARANTINE_MARKS,
   RETRYABLE_MARKS,
   type StoredObject,
+  writeMark,
 } from '~/server/services/stored-object-purge.service';
 import { deleteModelFileObject } from '~/utils/s3-utils';
 import { deregisterFileLocationsByFile, locateStoredObject } from '~/utils/storage-resolver';
@@ -91,7 +94,6 @@ const RUN_BUDGET_MS = 45 * 60_000;
 /** Kept back from the main pass for the retry and confirm passes. */
 const RETRY_RESERVE_MS = 10 * 60_000;
 const RETRY_LIMIT = 200;
-const MAX_ATTEMPTS = 5;
 const MAX_CONSECUTIVE_DEPENDENCY_ERRORS = 5;
 /** A row still waiting for the resolver this long after it came due is called out in the alert. */
 const NEEDS_LOCATE_OVERDUE_DAYS = 3;
@@ -119,23 +121,9 @@ const count = (state: RunState, key: string) => {
   state.counts[key] = (state.counts[key] ?? 0) + 1;
 };
 
-/** Merges `patch` into the row's metadata. Every write drops `heldAsOf`, so a hold lasts only until
- * the next result; a hold's own patch sets it again. */
-const mergeMetadata = (id: number, patch: Record<string, unknown>) =>
-  dbWrite.$executeRaw`
-    UPDATE "ModelFile"
-    SET metadata = (COALESCE(metadata, '{}'::jsonb) - 'heldAsOf') || ${JSON.stringify(patch)}::jsonb
-    WHERE id = ${id}`;
-
 /** Leaves the row and its object, and takes the row out of the main queue until it is retried. */
 async function markRow(state: RunState, row: DeletedRow, reason: string) {
-  const attempts = (row.purgeAttempts ?? 0) + 1;
-  const final = isRetryableMark(reason) && attempts > MAX_ATTEMPTS ? 'retries-exhausted' : reason;
-  await mergeMetadata(row.id, {
-    purgeSkippedAt: new Date().toISOString(),
-    purgeSkipReason: final,
-    purgeAttempts: attempts,
-  });
+  const final = await writeMark(row, reason);
   count(state, `marked:${final}`);
   if (!isRetryableMark(final) && final !== 'needs-locate') state.needsPerson.push(row.id);
 }
@@ -198,11 +186,20 @@ async function purgeDeletedRow(state: RunState, row: DeletedRow) {
       });
     case 'marked':
       // While deletes are off the row is not marked: it stays in the main queue, reported.
-      if (await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE))
-        return markRow(state, row, result.reason);
+      if (await isFlipt(FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE)) {
+        await markRow(state, row, result.reason);
+        // Its own key: `purgeSkipSharer` belongs to the training purge's permanent mark. Null clears
+        // a sharer an earlier mark named.
+        return mergeMetadata(row.id, { purgeMarkSharer: result.sharer ?? null });
+      }
       count(state, `report:${result.reason}`);
       return mergeMetadata(row.id, {
-        lastPurgeReport: { at: new Date().toISOString(), outcome: 'marked', reason: result.reason },
+        lastPurgeReport: {
+          at: new Date().toISOString(),
+          outcome: 'marked',
+          reason: result.reason,
+          sharer: result.sharer,
+        },
       });
   }
 }
@@ -227,18 +224,28 @@ async function runRows(state: RunState, rows: DeletedRow[], stopAt: number) {
   }
 }
 
+// A row whose object the training purge deleted with its group counts as purged.
 const deletedRowColumns = Prisma.sql`
-  mf.id, mf.url, mf."dataPurged", mf."deletedAt",
-  (mf.metadata ->> 'purgeAttempts')::int AS "purgeAttempts",
+  mf.id, mf.url, mf."deletedAt",
+  (mf."dataPurged" OR COALESCE(mf.metadata ? 'purgedWithFile', false)) AS "dataPurged",
+  -- A training-purge quarantine mark's attempts were not this job's, so it starts its own count.
+  CASE WHEN mf.metadata ->> 'purgeSkipReason' = ANY(${[...QUARANTINE_MARKS]}::text[]) THEN NULL
+    ELSE (mf.metadata ->> 'purgeAttempts')::int END AS "purgeAttempts",
   mf.metadata ->> 'purgeSkipReason' AS "purgeSkipReason"`;
+
+const pastGrace = Prisma.sql`mf."deletedAt" < now() - make_interval(days => ${Prisma.raw(
+  String(GRACE_DAYS)
+)})`;
 
 export function buildDeletedFilesQuery(): Prisma.Sql {
   const onOpenReport = trainingDataOnOpenReportSql(Prisma.raw('mf."modelVersionId"'));
   return Prisma.sql`
     SELECT ${deletedRowColumns}
     FROM "ModelFile" mf
-    WHERE mf."deletedAt" < now() - make_interval(days => ${Prisma.raw(String(GRACE_DAYS))})
-      AND NOT (COALESCE(mf.metadata, '{}'::jsonb) ?| array['purgeSkippedAt', 'confirmDeleted'])
+    WHERE ${pastGrace}
+      AND NOT (COALESCE(mf.metadata, '{}'::jsonb) ? 'confirmDeleted')
+      AND (NOT (COALESCE(mf.metadata, '{}'::jsonb) ? 'purgeSkippedAt')
+        OR mf.metadata ->> 'purgeSkipReason' = ANY(${[...QUARANTINE_MARKS]}::text[]))
       AND NOT ${onOpenReport}
     ORDER BY mf."deletedAt"
     LIMIT ${Prisma.raw(String(DELETED_PURGE_LIMIT))}
@@ -314,8 +321,8 @@ async function confirmDeletedRows(state: RunState) {
       : await confirmPlacesEmpty(row.url, entered, object);
     if (check !== 'empty' || !located) {
       count(state, `confirm:${check}`);
-      await noteConfirm(row.id, check);
       // confirmDeleted keeps the row off the automatic delete; only this pass re-checks it, each night.
+      await noteConfirm(row.id, check);
       if (check === 'not-empty' || check === 'key-mismatch' || check === 'not-allowed')
         state.needsPerson.push(row.id);
       continue;

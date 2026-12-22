@@ -50,7 +50,9 @@ vi.mock('../thumbnail-cache', async (importOriginal) => ({
   invalidateThumbnails: vi.fn(async () => undefined),
 }));
 vi.mock('../tags-on-image.service', () => ({
-  upsertTagsOnImageNew: vi.fn(),
+  upsertTagsOnImageNew: vi.fn(
+    async (rows: { imageId: number }[]) => new Set(rows.map((row) => row.imageId))
+  ),
   disableMinorTagsAfterRuling: vi.fn(async () => undefined),
 }));
 vi.mock('../mod-activity', () => ({ recordModActivity: vi.fn(async () => undefined) }));

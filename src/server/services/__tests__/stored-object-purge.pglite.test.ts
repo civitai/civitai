@@ -1,4 +1,5 @@
 import {
+  CopyObjectCommand,
   DeleteObjectCommand,
   HeadObjectCommand,
   ListObjectVersionsCommand,
@@ -7,10 +8,17 @@ import { fakeVersionedBucket } from '@civitai/storage/testing/fake-versioned-buc
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 
-const { stores, flags, located, resolver } = vi.hoisted(() => ({
+const { stores, flags, located, resolver, trainingQuarantine } = vi.hoisted(() => ({
   resolver: { deregistered: [] as number[], deregisterDown: false },
   stores: { b2: null as unknown, r2: null as unknown },
-  flags: { locate: true, delete: true },
+  flags: {
+    locate: true,
+    delete: true,
+    trainingPurge: true,
+    trainingDryRun: false,
+    cap: null as string | null,
+  },
+  trainingQuarantine: { current: undefined as unknown },
   located: new Map<number, { status: number; body?: unknown; raw?: string; timeout?: true }>(),
 }));
 
@@ -32,6 +40,7 @@ vi.mock('~/utils/s3-utils', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getB2S3Client: () => stores.b2,
   getS3Client: () => stores.r2,
+  getTrainingQuarantine: () => trainingQuarantine.current,
 }));
 vi.mock('~/server/flipt/client', async (importOriginal) => {
   const actual = await importOriginal<typeof FliptClient>();
@@ -42,22 +51,37 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
         ? flags.locate
         : flag === actual.FLIPT_FEATURE_FLAGS.DELETED_FILE_PURGE_DELETE
         ? flags.delete
+        : flag === actual.FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE
+        ? flags.trainingPurge
+        : flag === actual.FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_DRY_RUN
+        ? flags.trainingDryRun
         : false,
+    getFliptVariant: async (flag: string) =>
+      flag === actual.FLIPT_FEATURE_FLAGS.TRAINING_DATA_PURGE_CAP ? flags.cap : null,
   };
 });
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { alertText, processDeletedFiles } from '~/server/jobs/purge-replaced-files';
-import { purgeStoredObject } from '~/server/services/stored-object-purge.service';
+import { deleteOldTrainingData, runTrainingPurge } from '~/server/jobs/delete-old-training-data';
+import {
+  COPY_OBJECT_MAX_BYTES,
+  purgeStoredObject,
+} from '~/server/services/stored-object-purge.service';
 import { getUploadBucket, modelFileUrlsFor, resolveModelFileDeleteTarget } from '~/utils/s3-utils';
 
 const SCHEMA = `
   CREATE TABLE "ModelFile" (
     id int PRIMARY KEY, "modelVersionId" int, url text, "deletedAt" timestamp(3),
-    "dataPurged" bool DEFAULT false, metadata jsonb
+    "dataPurged" bool DEFAULT false, metadata jsonb, type text DEFAULT 'Model',
+    visibility text DEFAULT 'Private'
   );
   CREATE TABLE "File" (id serial PRIMARY KEY, url text);
+  CREATE TABLE "ModelVersion" (
+    id int PRIMARY KEY, "uploadType" text, "trainingStatus" text,
+    "createdAt" timestamp(3) DEFAULT now(), flags int DEFAULT 0
+  );
   CREATE TABLE "CsamReport" (
     id serial PRIMARY KEY, "reportSentAt" timestamp(3), "archivedAt" timestamp(3), details jsonb
   );
@@ -195,7 +219,9 @@ beforeEach(async () => {
       });
     })
   );
-  await h.pg.exec('DELETE FROM "ModelFile"; DELETE FROM "CsamReport"; DELETE FROM "File";');
+  await h.pg.exec(
+    'DELETE FROM "ModelFile"; DELETE FROM "CsamReport"; DELETE FROM "File"; DELETE FROM "ModelVersion";'
+  );
   await seedFile(1, 31);
 });
 
@@ -208,7 +234,7 @@ describe('purgeStoredObject', () => {
     b2.putVersion('abc.zip.bak');
     const log = vi.fn();
 
-    expect(await purge(1, { log })).toEqual({ outcome: 'purged', locate: 'found' });
+    expect(await purge(1, { log })).toMatchObject({ outcome: 'purged', locate: 'found' });
     expect(b2.entriesFor('abc.zip')).toEqual([]);
     expect(b2.entriesFor('abc.zip.bak')).toHaveLength(1);
     expect(log).toHaveBeenCalledWith(
@@ -221,7 +247,7 @@ describe('purgeStoredObject', () => {
     r2.put(SETTLED, 'm/abc.zip');
     b2.putVersion('m/abc.zip');
 
-    expect(await purge(1)).toEqual({ outcome: 'purged', locate: 'found' });
+    expect(await purge(1)).toMatchObject({ outcome: 'purged', locate: 'found' });
     expect(r2.has(SETTLED, 'm/abc.zip')).toBe(false);
     expect(b2.entriesFor('m/abc.zip')).toEqual([]);
   });
@@ -249,7 +275,7 @@ describe('purgeStoredObject', () => {
     resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip', otherAttachmentCount: 1 });
     b2.putVersion('abc.zip');
 
-    expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'shared' });
+    expect(await purge(1)).toMatchObject({ outcome: 'marked', reason: 'shared' });
     expect(b2.entriesFor('abc.zip')).toHaveLength(1);
   });
 
@@ -260,7 +286,7 @@ describe('purgeStoredObject', () => {
       `https://${DELIVERY}.r2.test/m/abc.zip`,
     ]);
 
-    expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'shared' });
+    expect(await purge(1)).toMatchObject({ outcome: 'marked', reason: 'shared' });
     expect(r2.has(SETTLED, 'm/abc.zip')).toBe(true);
   });
 
@@ -269,7 +295,7 @@ describe('purgeStoredObject', () => {
     r2.put(SETTLED, 'm/abc.zip');
     await seedFile(2, null, 11, `https://${DELIVERY}.r2.test/m/abc.zip`);
 
-    expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'shared' });
+    expect(await purge(1)).toMatchObject({ outcome: 'marked', reason: 'shared' });
     expect(r2.has(SETTLED, 'm/abc.zip')).toBe(true);
   });
 
@@ -277,7 +303,7 @@ describe('purgeStoredObject', () => {
     resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'a b.zip', altKey: 'a%20b.zip' });
     b2.putVersion('a%20b.zip');
 
-    expect(await purge(1)).toEqual({ outcome: 'purged', locate: 'found' });
+    expect(await purge(1)).toMatchObject({ outcome: 'purged', locate: 'found' });
     expect(b2.entriesFor('a%20b.zip')).toEqual([]);
   });
 
@@ -296,7 +322,7 @@ describe('purgeStoredObject', () => {
     resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip', otherFileIds: [2] });
     b2.putVersion('abc.zip');
 
-    expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'shared' });
+    expect(await purge(1)).toMatchObject({ outcome: 'marked', reason: 'shared', sharer: 2 });
     expect(b2.entriesFor('abc.zip')).toHaveLength(1);
   });
 
@@ -304,7 +330,7 @@ describe('purgeStoredObject', () => {
     resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip', otherFileIds: [999] });
     b2.putVersion('abc.zip');
 
-    expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'shared' });
+    expect(await purge(1)).toMatchObject({ outcome: 'marked', reason: 'shared' });
     expect(b2.entriesFor('abc.zip')).toHaveLength(1);
   });
 
@@ -503,7 +529,7 @@ describe('purgeStoredObject', () => {
       locatedInR2();
       await seedFile(2, null, 11, url);
 
-      expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'shared' });
+      expect(await purge(1)).toMatchObject({ outcome: 'marked', reason: 'shared' });
       expect(r2.has(SETTLED, 'm/abc.zip')).toBe(true);
     });
 
@@ -511,14 +537,14 @@ describe('purgeStoredObject', () => {
       locatedInR2();
       await seedFile(2, 10, 11, sharerUrls['the R2 path form']);
 
-      expect(await purge(1)).toEqual({ outcome: 'marked', reason: 'shared' });
+      expect(await purge(1)).toMatchObject({ outcome: 'marked', reason: 'shared' });
     });
 
     it('deletes the object once the sharer is past its 30 days', async () => {
       locatedInR2();
       await seedFile(2, 40, 11, sharerUrls['the R2 path form']);
 
-      expect(await purge(1)).toEqual({ outcome: 'purged', locate: 'found' });
+      expect(await purge(1)).toMatchObject({ outcome: 'purged', locate: 'found' });
       expect(r2.has(SETTLED, 'm/abc.zip')).toBe(false);
     });
   });
@@ -549,6 +575,47 @@ describe('processDeletedFiles', () => {
     expect(resolver.deregistered).toEqual([1]);
   });
 
+  it('keeps an object a live dataset shares and names it, while purging another row', async () => {
+    const urlOf = (name: string) => URL_WITHOUT_PLACE.replace('abc.zip', name);
+    await seedFile(2, null, 11, urlOf('partner.zip'));
+    await seedFile(3, 31, 12, urlOf('own.zip'));
+    await h.pg.exec(`UPDATE "ModelFile" SET type = 'Training Data'`);
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip', otherFileIds: [2] });
+    resolverHas(3, { backend: 'backblaze', bucket: B2(), key: 'own.zip' });
+    b2.putVersion('abc.zip');
+    b2.putVersion('own.zip');
+
+    expect((await run()).counts).toEqual({ purged: 1, 'marked:shared': 1 });
+    expect((await fileRow(1)).metadata).toMatchObject({
+      purgeSkipReason: 'shared',
+      purgeMarkSharer: 2,
+    });
+    expect(b2.entriesFor('abc.zip')).toHaveLength(1);
+    expect(await fileRow(3)).toBeUndefined();
+    expect(b2.entriesFor('own.zip')).toHaveLength(0);
+  });
+
+  it('names the sharer in the report while deletes are off', async () => {
+    await seedFile(2, null, 11);
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip', otherFileIds: [2] });
+    flags.delete = false;
+
+    expect((await run()).counts).toEqual({ 'report:shared': 1 });
+    expect((await fileRow(1)).metadata).toMatchObject({
+      lastPurgeReport: { outcome: 'marked', reason: 'shared', sharer: 2 },
+    });
+  });
+
+  it("clears an earlier mark's sharer when the main database knows none", async () => {
+    await setMetadata(1, { purgeMarkSharer: 5, purgeSkipSharer: 9 });
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip', otherFileIds: [999] });
+
+    expect((await run()).counts).toEqual({ 'marked:shared': 1 });
+    const { metadata } = await fileRow(1);
+    expect(metadata).toHaveProperty('purgeMarkSharer', null);
+    expect(metadata).toHaveProperty('purgeSkipSharer', 9);
+  });
+
   it('keeps a row it could not purge, marked, and retries it outside the main queue', async () => {
     resolverHas(1, unknownStore);
 
@@ -560,6 +627,18 @@ describe('processDeletedFiles', () => {
 
     expect((await run()).counts).toEqual({ 'marked:locate-failed': 1 });
     expect((await fileRow(1)).metadata).toMatchObject({ purgeAttempts: 2 });
+  });
+
+  it('starts its own count on a row the training purge marked for want of a quarantine', async () => {
+    resolverHas(1, unknownStore);
+    await setMetadata(1, {
+      purgeSkippedAt: '2026-01-01T00:00:00.000Z',
+      purgeSkipReason: 'quarantine-copy-failed',
+      purgeAttempts: 5,
+    });
+
+    expect((await run()).counts).toEqual({ 'marked:locate-failed': 1 });
+    expect((await fileRow(1)).metadata).toMatchObject({ purgeAttempts: 1 });
   });
 
   it('stops retrying after five attempts and names the row for a person', async () => {
@@ -606,6 +685,30 @@ describe('processDeletedFiles', () => {
     });
 
     expect((await run()).counts).toEqual({ purged: 1 });
+  });
+
+  it('takes a row the training purge marked for want of a quarantine', async () => {
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
+    b2.putVersion('abc.zip');
+    await setMetadata(1, {
+      purgeSkippedAt: '2026-01-01T00:00:00.000Z',
+      purgeSkipReason: 'r2-no-quarantine',
+      purgeAttempts: 1,
+    });
+
+    expect((await run()).counts).toEqual({ purged: 1 });
+  });
+
+  it('CONTROL: leaves a row with any other final mark', async () => {
+    resolverHas(1, { backend: 'backblaze', bucket: B2(), key: 'abc.zip' });
+    b2.putVersion('abc.zip');
+    await setMetadata(1, {
+      purgeSkippedAt: '2026-01-01T00:00:00.000Z',
+      purgeSkipReason: 'object-not-found',
+      purgeAttempts: 1,
+    });
+
+    expect((await run()).counts).toEqual({});
   });
 
   it('keeps the row, purged, until its resolver entry is removed', async () => {
@@ -930,6 +1033,469 @@ describe('processDeletedFiles', () => {
 
       expect((await run()).counts).toEqual({ 'confirm:not-checked': 1 });
       expect(await fileRow(1)).toBeDefined();
+    });
+  });
+});
+
+function fakeQuarantine() {
+  const QBUCKET = 'training-quarantine';
+  const sources = new Map<string, number>();
+  const copies = new Map<string, number>();
+  let copyShort = false;
+  let onCopy: (() => Promise<unknown>) | undefined;
+  const notFound = () => Object.assign(new Error('not found'), { name: 'NotFound' });
+  return {
+    bucket: QBUCKET,
+    copies,
+    source: (bucket: string, key: string, size = 1) => sources.set(`${bucket}/${key}`, size),
+    shortCopies: () => {
+      copyShort = true;
+    },
+    onCopy: (run: () => Promise<unknown>) => {
+      onCopy = run;
+    },
+    client: {
+      async send(command: unknown) {
+        if (command instanceof HeadObjectCommand) {
+          const { Bucket, Key } = command.input;
+          const size = Bucket === QBUCKET ? copies.get(Key!) : sources.get(`${Bucket}/${Key}`);
+          if (size === undefined) throw notFound();
+          return { ContentLength: size };
+        }
+        if (command instanceof CopyObjectCommand) {
+          const from = command.input.CopySource!.split('/').map(decodeURIComponent).join('/');
+          const size = sources.get(from);
+          if (size === undefined) throw notFound();
+          copies.set(command.input.Key!, copyShort ? size - 1 : size);
+          await onCopy?.();
+          return {};
+        }
+        throw new Error(`fake quarantine: unexpected ${(command as object).constructor.name}`);
+      },
+    },
+  };
+}
+
+describe('runTrainingPurge', () => {
+  let q: ReturnType<typeof fakeQuarantine>;
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+  const quarantine = () => ({ client: q.client as never, bucket: q.bucket });
+  const run = (dryRun = false) => runTrainingPurge({ dryRun, quarantine: quarantine() });
+  const row = async (id: number) =>
+    (
+      await h.pg.query<{ dataPurged: boolean; metadata: Record<string, unknown> | null }>(
+        'SELECT "dataPurged", metadata FROM "ModelFile" WHERE id = $1',
+        [id]
+      )
+    ).rows[0];
+
+  const seedVersion = (id: number, status = 'Approved', createdDaysAgo = 100) =>
+    h.pg.query(
+      `INSERT INTO "ModelVersion" (id, "uploadType", "trainingStatus", "createdAt")
+       VALUES ($1, 'Trained', $2, now() - $3::int * interval '1 day')`,
+      [id, status, createdDaysAgo]
+    );
+  const seedRow = (
+    id: number,
+    versionId: number,
+    {
+      trainingResults = { completedAt: daysAgo(40) } as Record<string, unknown>,
+      type = 'Training Data',
+      visibility = 'Private',
+      deletedDaysAgo = null as number | null,
+      dataPurged = false,
+      url = URL_WITHOUT_PLACE,
+    } = {}
+  ) =>
+    h.pg.query(
+      `INSERT INTO "ModelFile" (id, "modelVersionId", url, type, visibility, "dataPurged", metadata, "deletedAt")
+       VALUES ($1, $2, $3, $4, $5, $6, $7,
+         CASE WHEN $8::int IS NULL THEN NULL ELSE now() - $8::int * interval '1 day' END)`,
+      [
+        id,
+        versionId,
+        url,
+        type,
+        visibility,
+        dataPurged,
+        JSON.stringify({ trainingResults }),
+        deletedDaysAgo,
+      ]
+    );
+  const dueDataset = async (id: number, versionId = 20, otherFileIds: number[] = [], size = 1) => {
+    await seedRow(id, versionId);
+    resolverHas(id, { backend: 'backblaze', bucket: B2(), key: 'ds.zip', otherFileIds });
+    b2.putVersion('ds.zip');
+    q.source(B2(), 'ds.zip', size);
+  };
+
+  beforeEach(async () => {
+    q = fakeQuarantine();
+    await h.pg.exec('DELETE FROM "ModelFile";');
+    await seedVersion(20);
+  });
+
+  it('deletes nothing when a hold appears while the copy runs', async () => {
+    await dueDataset(1);
+    q.onCopy(() =>
+      h.pg.exec(`INSERT INTO "CsamReport" (details) VALUES ('{"modelVersionIds":[20]}')`)
+    );
+
+    expect((await run()).counts).toEqual({ held: 1 });
+    expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+  });
+
+  it('copies the object to quarantine, deletes it and marks the row purged', async () => {
+    await dueDataset(1);
+
+    const { counts } = await run();
+
+    expect(counts).toEqual({ purged: 1 });
+    expect(q.copies.get(`${B2()}/ds.zip`)).toBe(1);
+    expect(b2.entriesFor('ds.zip')).toEqual([]);
+    expect((await row(1)).dataPurged).toBe(true);
+    expect((await run()).drawn).toBe(0);
+  });
+
+  it('deletes nothing when the copy does not match the source', async () => {
+    await dueDataset(1);
+    q.shortCopies();
+
+    expect((await run()).counts).toEqual({ 'marked:quarantine-verify-failed': 1 });
+    expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+    expect((await row(1)).dataPurged).toBe(false);
+  });
+
+  it('keeps an object over the copy limit and marks it instead of deleting it uncopied', async () => {
+    await dueDataset(1, 20, [], COPY_OBJECT_MAX_BYTES + 1);
+
+    expect((await run()).counts).toEqual({
+      'marked:skipped-oversize-no-copy': 1,
+      'marked:oversize-bytes': COPY_OBJECT_MAX_BYTES + 1,
+    });
+    expect(q.copies.size).toBe(0);
+    expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+    expect((await row(1)).dataPurged).toBe(false);
+  });
+
+  it('counts an object over the copy limit and its bytes in a dry run', async () => {
+    await dueDataset(1, 20, [], COPY_OBJECT_MAX_BYTES + 1);
+
+    expect((await run(true)).counts).toEqual({
+      'report-only': 1,
+      'report:skipped-oversize-no-copy': 1,
+      'report:oversize-bytes': COPY_OBJECT_MAX_BYTES + 1,
+    });
+  });
+  it('marks a dataset on the orchestrator without a lookup; a dry run counts it', async () => {
+    await seedRow(1, 20, { url: 'https://orchestration-new.civitai.com/v2/consumer/blobs/ds.zip' });
+
+    expect((await run(true)).counts).toEqual({ 'report:orchestrator-hosted': 1 });
+    expect((await run()).counts).toEqual({ 'marked:orchestrator-hosted': 1 });
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+  });
+
+  it('marks an object held in R2 and keeps it; a dry run counts it', async () => {
+    await seedRow(1, 20, { url: SETTLED_URL });
+    resolverHas(1, { backend: 'cloudflare', bucket: SETTLED, key: 'abc.zip' });
+    r2.put(SETTLED, 'abc.zip');
+
+    expect((await run(true)).counts).toEqual({
+      'report-only': 1,
+      'report:r2-no-quarantine': 1,
+    });
+    expect((await row(1)).metadata).not.toHaveProperty('purgeSkipReason');
+    expect((await run()).counts).toEqual({ 'marked:r2-no-quarantine': 1 });
+    expect(r2.has(SETTLED, 'abc.zip')).toBe(true);
+  });
+
+  it('copies, deletes and marks nothing in a dry run', async () => {
+    await dueDataset(1);
+
+    expect((await run(true)).counts).toEqual({ 'report-only': 1 });
+    expect(q.copies.size).toBe(0);
+    expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+    expect((await row(1)).dataPurged).toBe(false);
+  });
+
+  describe('which rows are due', () => {
+    const drawnIds = async () => (await run(true)).total;
+
+    it.each([
+      ['a completedAt 40 days ago', 1, { completedAt: daysAgo(40) }],
+      ['a completedAt 20 days ago', 0, { completedAt: daysAgo(20) }],
+      [
+        'an unreadable completedAt and a job end 40 days ago',
+        1,
+        { completedAt: 'soon', end_time: daysAgo(40) },
+      ],
+      [
+        'an unreadable completedAt and a last event 40 days ago',
+        1,
+        { completedAt: 'soon', history: [{ time: daysAgo(60) }, { time: daysAgo(40) }] },
+      ],
+      [
+        'a last event 20 days ago and an older one',
+        0,
+        { history: [{ time: daysAgo(60) }, { time: daysAgo(20) }] },
+      ],
+    ])('%s: drawn %i', async (_name, expected, trainingResults) => {
+      await seedRow(1, 20, { trainingResults });
+      expect(await drawnIds()).toBe(expected);
+    });
+
+    it.each(['not a date', '2026-02-30', '0000-01-01', '2026-01-01T00:00+99', 'epoch'])(
+      'falls back to the version creation date for completedAt %s',
+      async (completedAt) => {
+        await seedVersion(21, 'Approved', 10);
+        await seedRow(1, 20, { trainingResults: { completedAt } });
+        await seedRow(2, 21, { trainingResults: {} });
+
+        expect((await run(true)).total).toBe(1);
+      }
+    );
+
+    it.each([
+      ['Failed', 1],
+      ['Paused', 0],
+      ['Denied', 1],
+      ['InReview', 1],
+      ['Processing', 0],
+      ['Pending', 0],
+    ])('a %s version: drawn %i', async (status, expected) => {
+      await seedVersion(21, status);
+      await seedRow(1, 21);
+      expect((await run(true)).total).toBe(expected);
+    });
+
+    it('keeps a held (Paused) dataset and counts the hold once it is past due', async () => {
+      await seedVersion(21, 'Paused');
+      await seedVersion(22, 'Paused');
+      await seedRow(1, 21);
+      await seedRow(2, 22, { trainingResults: { completedAt: daysAgo(10) } });
+
+      const result = await run();
+      expect(result.drawn).toBe(0);
+      expect(result.counts).toEqual({ 'paused-past-due': 1 });
+      expect(await row(1)).toMatchObject({ dataPurged: false });
+    });
+
+    // The lock guards a model's weights, not its training data: docs/features/weights-lock.md.
+    it('draws a weights-locked version: the lock does not keep training data', async () => {
+      await h.pg.query('UPDATE "ModelVersion" SET flags = 1 WHERE id = 20');
+      await seedRow(1, 20);
+      expect((await run(true)).total).toBe(1);
+    });
+
+    it('leaves out a public dataset, a version on an open report and a marked row', async () => {
+      await seedVersion(21);
+      await seedVersion(22);
+      await seedRow(1, 20, { visibility: 'Public' });
+      await seedRow(2, 21);
+      await h.pg.query(`INSERT INTO "CsamReport" (details) VALUES ('{"modelVersionIds":[21]}')`);
+      await seedRow(3, 22);
+      await h.pg.query(
+        `UPDATE "ModelFile" SET metadata = metadata || '{"purgeSkip":"shares-live-file"}' WHERE id = 3`
+      );
+      expect((await run(true)).total).toBe(0);
+    });
+
+    it('draws at most the cap, and counts every due row', async () => {
+      await seedRow(1, 20);
+      await seedRow(2, 20);
+      await seedRow(3, 20);
+      const result = await runTrainingPurge({ dryRun: true, cap: 2 });
+      expect(result).toMatchObject({ total: 3, drawn: 2 });
+    });
+
+    it('draws a retryable mark again after a day, and a final mark never', async () => {
+      await seedRow(1, 20);
+      await seedRow(2, 20);
+      await seedRow(3, 20);
+      const mark = (id: number, reason: string, at: string) =>
+        h.pg.query(
+          `UPDATE "ModelFile" SET metadata = metadata || jsonb_build_object(
+             'purgeSkipReason', $2::text, 'purgeSkippedAt', $3::text) WHERE id = $1`,
+          [id, reason, at]
+        );
+      await mark(1, 'quarantine-copy-failed', daysAgo(2));
+      await mark(2, 'quarantine-copy-failed', daysAgo(0));
+      await mark(3, 'quarantine-verify-failed', daysAgo(2));
+
+      expect((await run(true)).total).toBe(1);
+    });
+  });
+
+  describe('the nightly job', () => {
+    const job = () => deleteOldTrainingData.run({}).result;
+    beforeEach(() => {
+      flags.trainingPurge = true;
+      flags.trainingDryRun = false;
+      flags.cap = null;
+      trainingQuarantine.current = undefined;
+    });
+
+    it('does nothing while its switch is off', async () => {
+      await dueDataset(1);
+      flags.trainingPurge = false;
+
+      expect(await job()).toMatchObject({ skipped: 'disabled' });
+      expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+    });
+
+    it('deletes nothing and marks nothing with no training quarantine configured', async () => {
+      await dueDataset(1);
+
+      expect(await job()).toMatchObject({ skipped: 'quarantine-not-configured' });
+      expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+      expect(await row(1)).toMatchObject({ dataPurged: false, metadata: { trainingResults: {} } });
+      expect((await row(1)).metadata).not.toHaveProperty('purgeSkipReason');
+    });
+
+    it('still runs a dry run with no quarantine configured', async () => {
+      await dueDataset(1);
+      flags.trainingDryRun = true;
+
+      expect(await job()).not.toHaveProperty('skipped');
+      expect((await row(1)).metadata).toHaveProperty('trainingResults');
+      expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+    });
+
+    it('CONTROL: with the quarantine configured, the same setup deletes', async () => {
+      await dueDataset(1);
+      trainingQuarantine.current = quarantine();
+
+      await job();
+      expect((await row(1)).dataPurged).toBe(true);
+    });
+
+    it('deletes and marks nothing while deleted-file-purge-delete is off', async () => {
+      await dueDataset(1);
+      trainingQuarantine.current = quarantine();
+      flags.delete = false;
+
+      expect(await job()).toMatchObject({ dryRun: true, drawn: 1 });
+      expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+      expect(await row(1)).toMatchObject({ dataPurged: false });
+      expect((await row(1)).metadata).not.toHaveProperty('purgeSkipReason');
+    });
+
+    it('draws no more rows than training-data-purge-cap', async () => {
+      await seedRow(1, 20);
+      await seedRow(2, 20);
+      await seedRow(3, 20);
+      flags.trainingDryRun = true;
+
+      flags.cap = '2';
+      expect(await job()).toMatchObject({ drawn: 2 });
+      for (const bad of ['0', '-1', 'abc', '2.5', null]) {
+        flags.cap = bad;
+        expect(await job()).toMatchObject({ drawn: 3 });
+      }
+    });
+  });
+
+  describe('a group sharing one object', () => {
+    it('purges two due datasets once and marks both', async () => {
+      await dueDataset(1, 20, [2]);
+      await seedRow(2, 20);
+      resolverHas(2, { backend: 'backblaze', bucket: B2(), key: 'ds.zip', otherFileIds: [1] });
+
+      const { counts } = await run();
+
+      expect(counts).toEqual({ purged: 1, 'row-changed': 1 });
+      expect(q.copies.size).toBe(1);
+      expect((await row(1)).dataPurged).toBe(true);
+      expect((await row(2)).dataPurged).toBe(true);
+    });
+
+    it.each([
+      ['a dataset not yet due', { trainingResults: { completedAt: daysAgo(10) } }],
+      ['a public dataset', { visibility: 'Public' }],
+      [
+        'a dataset deleted 10 days ago',
+        { deletedDaysAgo: 10, trainingResults: { completedAt: daysAgo(10) } },
+      ],
+    ])('keeps the object for %s, unmarked', async (_name, sharer) => {
+      await dueDataset(1, 20, [2]);
+      await seedRow(2, 20, sharer);
+
+      expect((await run()).counts).toEqual({ shared: 1 });
+      expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+      expect((await row(1)).metadata).not.toHaveProperty('purgeSkip');
+      expect((await row(1)).dataPurged).toBe(false);
+    });
+
+    it('keeps the object when a sharer stops being due while the copy runs', async () => {
+      await dueDataset(1, 20, [2]);
+      await seedRow(2, 20);
+      resolverHas(2, { backend: 'backblaze', bucket: B2(), key: 'ds.zip', otherFileIds: [1] });
+      q.onCopy(() => h.pg.exec(`UPDATE "ModelFile" SET visibility = 'Public' WHERE id = 2`));
+
+      expect((await run()).counts).toEqual({ shared: 1, 'row-changed': 1 });
+      expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+      expect((await row(1)).dataPurged).toBe(false);
+      expect((await row(2)).dataPurged).toBe(false);
+    });
+
+    it('marks a dataset a live Model file shares, and draws it no more', async () => {
+      await dueDataset(1, 20, [2]);
+      await seedRow(2, 20, { type: 'Model', dataPurged: true });
+
+      expect((await run()).counts).toEqual({ 'marked:shares-live-file': 1 });
+      expect((await row(1)).metadata).toMatchObject({
+        purgeSkip: 'shares-live-file',
+        purgeSkipSharer: 2,
+      });
+      expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+      expect((await run()).drawn).toBe(0);
+    });
+
+    it('names the live Model file when a younger dataset also shares', async () => {
+      await dueDataset(1, 20, [2, 3]);
+      await seedRow(2, 20, { trainingResults: { completedAt: daysAgo(10) } });
+      await seedRow(3, 20, { type: 'Model' });
+
+      await run();
+
+      expect((await row(1)).metadata).toMatchObject({ purgeSkipSharer: 3 });
+    });
+
+    it('leaves a dataset unmarked while the locate switch is off', async () => {
+      flags.locate = false;
+      await dueDataset(1);
+
+      expect((await run()).counts).toMatchObject({ 'needs-locate': 1 });
+      expect((await row(1)).metadata).not.toHaveProperty('purgeSkipReason');
+    });
+
+    it('marks no row of the group when the delete fails', async () => {
+      await dueDataset(1, 20, [2, 3]);
+      await seedRow(2, 20, { type: 'Model', deletedDaysAgo: 40 });
+      await seedRow(3, 20);
+      resolverHas(3, { backend: 'backblaze', bucket: B2(), key: 'ds.zip', otherFileIds: [1, 2] });
+      b2.pinVersions('ds.zip');
+
+      expect((await run()).counts).toMatchObject({ 'marked:version-remains': 1 });
+      expect(await row(2)).toMatchObject({ dataPurged: false });
+      expect((await row(2)).metadata).not.toHaveProperty('purgedWithFile');
+      expect((await row(1)).dataPurged).toBe(false);
+      expect((await row(3)).dataPurged).toBe(false);
+    });
+
+    it('purges with a Model file deleted over 30 days ago, which its own pass then drops', async () => {
+      await dueDataset(1, 20, [2]);
+      await seedRow(2, 20, { type: 'Model', deletedDaysAgo: 40 });
+      resolverHas(2, { backend: 'backblaze', bucket: B2(), key: 'ds.zip', otherFileIds: [1] });
+
+      expect((await run()).counts).toEqual({ purged: 1 });
+      expect(await row(2)).toMatchObject({ dataPurged: false, metadata: { purgedWithFile: 1 } });
+
+      expect((await processDeletedFiles({ startedAt: Date.now() })).counts).toEqual({
+        'already-gone': 1,
+      });
+      expect(await row(2)).toBeUndefined();
+      expect((await row(1)).dataPurged).toBe(true);
     });
   });
 });

@@ -11,10 +11,10 @@ import {
 import { KLEIN_FAL_MAX_LORAS } from './flux3-klein.graph';
 
 /**
- * Flux.2 Klein (9B / 9B Base / 4B / 4B Base). Four ECOSYSTEMS share this graph;
- * the mode derives from the ecosystem, not the model. 4B runs on our own sd.cpp
- * workers. 9B runs only on fal (its license bars our hardware), which caps images
- * and LoRAs and takes no sampler or scheduler.
+ * Flux.2 Klein (9B / 9B Base / 4B / 4B Base). These base models share this graph;
+ * the mode derives from the base model. 4B runs on our own sd.cpp workers. 9B runs
+ * only on fal (its license bars our hardware), which caps images and LoRAs and takes
+ * no sampler or scheduler.
  */
 
 export type Flux2KleinMode = '9b' | '9b-base' | '4b' | '4b-base';
@@ -46,14 +46,14 @@ const flux2KleinSamplers = [
 ];
 const flux2KleinSchedules = ['simple', 'discrete', 'karras', 'exponential'];
 
-const ecosystemToMode: Record<string, Flux2KleinMode> = {
-  Flux2Klein_9B: '9b',
-  Flux2Klein_9B_base: '9b-base',
-  Flux2Klein_4B: '4b',
-  Flux2Klein_4B_base: '4b-base',
+const modeByBaseModel: Record<string, Flux2KleinMode> = {
+  'Flux.2 Klein 9B': '9b',
+  'Flux.2 Klein 9B-base': '9b-base',
+  'Flux.2 Klein 4B': '4b',
+  'Flux.2 Klein 4B-base': '4b-base',
 };
 
-const isNineB = (ecosystem: string) => ecosystemToMode[ecosystem]?.startsWith('9b') ?? false;
+const isNineB = (baseModel: string) => modeByBaseModel[baseModel]?.startsWith('9b') ?? false;
 
 const nineBResources = familyResourcesCapped(KLEIN_FAL_MAX_LORAS);
 
@@ -88,7 +88,7 @@ const base = defineGraph<FamilyExt>()
   .field('seed', SEED);
 
 /** Tagged: the picked key is stamped into state as `flux2KleinMode`. */
-const modes = branch('flux2KleinMode', (ext: FamilyExt) => ecosystemToMode[ext.ecosystem] ?? '9b', {
+const modes = branch('flux2KleinMode', (ext: FamilyExt) => modeByBaseModel[ext.baseModel] ?? '9b', {
   '9b': nineB,
   '4b': distilled,
   '9b-base': nineBBase,
@@ -97,11 +97,11 @@ const modes = branch('flux2KleinMode', (ext: FamilyExt) => ecosystemToMode[ext.e
 
 export const flux2Klein = defineGraph<FamilyExt>({ scope: familyScope })
   .field('images', (bag: { _ext: FamilyExt }) =>
-    img2imgImages({ max: isNineB(bag._ext.ecosystem) ? 4 : 7 })(bag)
+    img2imgImages({ max: isNineB(bag._ext.baseModel) ? 4 : 7 })(bag)
   )
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: flux2KleinModeVersionOptions },
@@ -110,7 +110,7 @@ export const flux2Klein = defineGraph<FamilyExt>({ scope: familyScope })
   .use(modes)
   .use(
     makeTextBlock({
-      negativePrompt: (ext) => ecosystemToMode[ext.ecosystem] !== '9b',
+      negativePrompt: (ext) => modeByBaseModel[ext.baseModel] !== '9b',
       negativePromptRegistersTarget: false,
     })
   );

@@ -57,6 +57,7 @@ const {
   moderatorMediaUnavailable,
   recordRetractedView,
   restrictedImageAccess,
+  withheldAccountRefusal,
 } = await import('../retracted-media');
 /** The route's answer from storage, held media left out. */
 const getRetractedMedia = async (imageId: number, opts: { csamReview: boolean }) => {
@@ -990,5 +991,24 @@ describe('the storage probe\'s "unavailable" answer', () => {
   it('is false for a file storage serves, and true for an id with no row', async () => {
     expect(await moderatorMediaUnavailable(1)).toBe(false);
     expect(await moderatorMediaUnavailable(990002999)).toBe(true);
+  });
+});
+
+describe('withheldAccountRefusal', () => {
+  it('refuses, and logs it, when the read fails', async () => {
+    logToAxiom.mockClear();
+    const real = dbHandle.current;
+    dbHandle.current = {
+      transaction: () => ({ execute: async () => Promise.reject(new Error('down')) }),
+    };
+    try {
+      const noGrant = { roles: [] } as unknown as App.Locals['user'];
+      expect(await withheldAccountRefusal(noGrant, 990700001)).toMatch(/Nothing was changed/);
+      expect(logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'withheld-refusal-read-failed' })
+      );
+    } finally {
+      dbHandle.current = real;
+    }
   });
 });

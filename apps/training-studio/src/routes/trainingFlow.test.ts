@@ -38,6 +38,9 @@ import {
   nextImgId,
   numberInputValue,
   labelModeForCard,
+  labelModeOnContinue,
+  labelString,
+  isLabeled,
   sweepLabelMode,
   labelOptions,
   optimizerLrParams,
@@ -1442,5 +1445,35 @@ describe('dataset batches', () => {
     const a = newBatch('zip', now);
     const b = newBatch('upload', now);
     expect(b.id).toBeGreaterThan(a.id);
+  });
+});
+
+describe('moving a labeled dataset to a model with another label mode', () => {
+  const anima = () => cardByType('anima')!;
+  const moss = () => cardByType('mossimage')!;
+
+  it('carries tags into a captions-only model instead of leaving the new mode empty', () => {
+    expect(labelOptions(moss())).toEqual(['caption']);
+    const images = [image(1, ['1girl', 'outdoors']), image(2, ['cat'])];
+
+    const mode = labelModeOnContinue(images, anima(), [moss()], 'tag');
+
+    expect(mode).toBe('caption');
+    expect(images.map((i) => labelString(i, mode))).toEqual(['1girl, outdoors', 'cat']);
+    expect(images.every(isLabeled)).toBe(true);
+  });
+
+  it('keeps the labels when the user goes back to the first model', () => {
+    const images = [image(1, ['1girl', 'outdoors'])];
+    const mode = labelModeOnContinue(images, anima(), [moss()], 'tag');
+    const back = labelModeOnContinue(images, moss(), [anima()], mode);
+    expect(labelString(images[0]!, back)).toBe('1girl, outdoors');
+  });
+
+  it('leaves labels alone when the mode does not change', () => {
+    const images = [image(1, ['a', 'b'])];
+    expect(labelModeOnContinue(images, anima(), [anima()], 'tag')).toBe('tag');
+    expect(images[0]!.tags).toEqual(['a', 'b']);
+    expect(images[0]!.caption).toBe('');
   });
 });

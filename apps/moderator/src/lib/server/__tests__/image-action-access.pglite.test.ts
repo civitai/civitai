@@ -10,7 +10,7 @@ import { TEXT_SCAN_HOLD_TABLE_SQL } from '../../../test/held-image-tables';
 import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
- * Pins the media access rule (`restrictedImageIds` in retracted-media.ts, civitai/civitai#10170). Image actions refuse a batch with an image the media access rule withholds from this moderator,
+ * Pins the media access rule (`restrictedImageAccess` in retracted-media.ts, civitai/civitai#10170). Image actions refuse a batch with an image the media access rule withholds from this moderator,
  * as the appeal rulings do, and Bulk Image Manager's load sends that image without its media. The
  * reads and the rule run against pglite; the writes an action makes are faked, as a test only needs
  * to see them reached or not. So a case that acts proves only that the gate lets the call through.
@@ -332,8 +332,8 @@ describe("Bulk Image Manager's account-wide removal", () => {
     expect(writes.removeAllImagesForUser).toHaveBeenCalledOnce();
   });
 
-  // Past the cap the account is not read in full, so it is refused unless the grant skips the check.
-  describe('an account with more images than are checked', () => {
+  // The account is read in one statement, however many images it has.
+  describe('an account with more than a thousand images', () => {
     beforeEach(async () => {
       await db.exec(`
         INSERT INTO "User" (id, username) VALUES (10, 'large');
@@ -342,14 +342,18 @@ describe("Bulk Image Manager's account-wide removal", () => {
       `);
     });
 
-    it('checks an account of exactly the cap in full, and removes it when clean', async () => {
-      await db.exec(`DELETE FROM "Image" WHERE id = 990001001`);
+    it('is removed without the grant when none is withheld', async () => {
       await removeAll(WITHOUT_GRANT, 10, 'large');
       expect(writes.removeAllImagesForUser).toHaveBeenCalledOnce();
     });
 
-    it('is refused without the grant', async () => {
-      expect((await removeAll(WITHOUT_GRANT, 10, 'large')).status).toBe(403);
+    it('is refused without the grant when its last image is withheld', async () => {
+      await db.exec(
+        `UPDATE "Image" SET ingestion = 'Blocked', "blockedFor" = 'CSAM' WHERE id = 990001001`
+      );
+      const result = await removeAll(WITHOUT_GRANT, 10, 'large');
+      expect(result.status).toBe(403);
+      expect(result.data?.error).toContain('990001001');
       expect(writes.removeAllImagesForUser).not.toHaveBeenCalled();
     });
 
@@ -359,18 +363,17 @@ describe("Bulk Image Manager's account-wide removal", () => {
     });
   });
 
-  // Read in id order, so the highest id is on the last page.
-  it('refuses an account whose withheld image is past the first page read', async () => {
+  it('names at most 50 withheld ids, and says there are more', async () => {
     await db.exec(`
-      INSERT INTO "User" (id, username) VALUES (11, 'paged');
-      INSERT INTO "Image" (id, url, ingestion, "userId")
-        SELECT 990100000 + n, 'paged-' || n, 'Scanned', 11 FROM generate_series(1, 250) n;
-      INSERT INTO "Image" (id, url, ingestion, "blockedFor", "userId") VALUES
-        (990100999, 'paged-withheld', 'Blocked', 'CSAM', 11);
+      INSERT INTO "User" (id, username) VALUES (11, 'many');
+      INSERT INTO "Image" (id, url, ingestion, "blockedFor", "userId")
+        SELECT 990100000 + n, 'many-' || n, 'Blocked', 'CSAM', 11 FROM generate_series(1, 51) n;
     `);
-    const result = await removeAll(WITHOUT_GRANT, 11, 'paged');
+    const result = await removeAll(WITHOUT_GRANT, 11, 'many');
     expect(result.status).toBe(403);
-    expect(result.data?.error).toContain('990100999');
+    const named = String(result.data?.error).match(/9901000\d\d/g) ?? [];
+    expect(named).toHaveLength(50);
+    expect(result.data?.error).toMatch(/ and more\.$/);
     expect(writes.removeAllImagesForUser).not.toHaveBeenCalled();
   });
 

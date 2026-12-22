@@ -81,7 +81,7 @@ vi.mock('~/server/orchestrator/orchestrator-identity-metrics', () => ({
 vi.mock('~/server/services/generation/generation.service', () => ({
   resolveTestingAccess: vi.fn(async () => false),
   getGateRules: vi.fn(async () => []),
-  getSelfHostedDisabledEcosystems: vi.fn(() => [] as string[]),
+  getSelfHostedDisabledBaseModels: vi.fn(() => [] as string[]),
   getResourceData: vi.fn(async (refs: { id: number }[]) =>
     refs.map(({ id }) => ({
       id,
@@ -102,7 +102,7 @@ vi.mock('~/server/services/orchestrator/orchestration-new.service', async (impor
       limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
       user: { isMember: false, tier: 'free' },
       flags: {},
-      selfHostedDisabledEcosystems: [],
+      selfHostedDisabledBaseModels: [],
       selfHostedMode: 'enabled',
       gateRules: [],
     },
@@ -507,6 +507,8 @@ function resealAs(workflow: FakeWorkflow, changes: Partial<RunDetails>) {
 const whatIfs = () =>
   h.submitWorkflow.mock.calls.filter(([args]) => (args as { query?: object }).query);
 
+const blobIdOf = (url: string) => `id:${url}`;
+
 /** Lands a workflow's outputs in the shape the orchestrator returns for its graph. */
 function finish(
   workflowId: string,
@@ -519,6 +521,7 @@ function finish(
   // An imageGen step's blobs carry their size; the upscaler's are left unsized here.
   const sized = !workflow.tags.includes('img2img:upscale');
   const blobs = urls.map((url) => ({
+    id: blobIdOf(url),
     url,
     available: true,
     nsfwLevel: nsfwLevel[url],
@@ -1062,7 +1065,9 @@ describe('posting a finished run', () => {
 
     expect(h.headlessPost).toHaveBeenCalledWith(
       expect.objectContaining({
-        media: [expect.objectContaining({ workflowId, url: blob('out') })],
+        media: [
+          expect.objectContaining({ workflowId, url: blob('out'), blobId: blobIdOf(blob('out')) }),
+        ],
         publish: true,
         idempotencyKey: `remix:${workflowId}`,
       })
@@ -1362,7 +1367,13 @@ describe('Pick of four', () => {
 
     expect(h.headlessPost).toHaveBeenCalledWith(
       expect.objectContaining({
-        media: [expect.objectContaining({ workflowId: takesWorkflow.id, url: takes[2] })],
+        media: [
+          expect.objectContaining({
+            workflowId: takesWorkflow.id,
+            url: takes[2],
+            blobId: blobIdOf(takes[2]),
+          }),
+        ],
         idempotencyKey: `remix:${runId}`,
       })
     );

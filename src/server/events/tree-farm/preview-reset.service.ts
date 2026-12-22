@@ -24,11 +24,9 @@ const REASON = 'Tree Farm preview reset before launch';
 const MAX_PASSES = 3;
 
 /**
- * What a reset before launch would touch, read from the primary: trees shipped during the preview
- * that are still public, and every ornament on a preview tree, whatever its status (a tree failed
- * off the line keeps its ornaments), so every preview hang gives the tester their launch day back. Kept: the ready buffer
- * (drafts, never public) and the leaderboard/goal (they only count from START). Shipped trees are
- * found by `shippedAt`, not status: a published tree the repair later marked failed is still public.
+ * What a reset would touch, from the primary: preview trees still public (found by `shippedAt`, not
+ * status, since a published tree the repair failed is still public) and every ornament on a preview
+ * tree of any status.
  */
 async function readPreview(now: Date) {
   const shipped = await dbWrite.$queryRaw<
@@ -151,7 +149,7 @@ async function resetPass(p: Preview, moderatorId: number, steps: typeof resetSte
 /**
  * Clears what the tester preview left before the event opens: takes down the trees it shipped (only a
  * moderator can republish the post) and takes them out of Fresh Trees, and
- * takes every ornament off the trees still on the line, so launch starts on empty trees and no
+ * takes every ornament off every pre-START tree, so launch starts on empty trees and no
  * preview ornament can fill a tree that counts toward the first milestone. A dry run unless told
  * otherwise. Milestone targets (KeyValue) and any rung already opened are reported, never written.
  */

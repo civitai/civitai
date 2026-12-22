@@ -18,9 +18,11 @@ type NpPayment = Awaited<ReturnType<typeof nowpaymentsCaller.getPaymentStatus>>;
 // A paid deposit that ended `failed` splits by outcome_amount — whether NP was
 // able to quote a USDC conversion. It is NOT compared to the order value: this
 // is a wallet-style deposit, so the amount sent is arbitrary.
-//   - null/0  => Category 3: unsupported/wrapped coin (cbBTC). NP can't convert,
+//   - null/0, or any cbBTC => Category 3: unsupported/wrapped coin. NP can't convert,
 //               only refunds, and requires the account holder to request it. We
-//               auto-email the USER a self-service packet.
+//               auto-email the USER a self-service packet; with no email on file,
+//               the row goes to the support digest instead. (NP still quotes an
+//               outcome on some failed cbBTC, hence the cbBTC match.)
 //   - present => Category 2: convertible wrong-network (USDT-BSC -> USDC-Base).
 //               NP quoted a conversion but didn't settle. The signal is fuzzier,
 //               so we collect these into one digest to the support team to review
@@ -31,7 +33,9 @@ const isFailedPaid = (p: NonNullable<NpPayment>) =>
   p.payment_status === 'failed' && Number(p.actually_paid) > 0;
 
 const route = (p: NonNullable<NpPayment>): 'user' | 'nowpayments' =>
-  (Number(p.outcome_amount) || 0) <= 0 ? 'user' : 'nowpayments';
+  p.pay_currency.toLowerCase().startsWith('cbbtc') || (Number(p.outcome_amount) || 0) <= 0
+    ? 'user'
+    : 'nowpayments';
 
 const DUST_USD = 1;
 
@@ -107,7 +111,8 @@ export const notifyStuckCryptoDeposits = async (deps: StuckDepositDeps = default
     payCurrency: string;
     usdValue: number;
   }[] = [];
-  // Cat 2, collected for the support digest and stamped only once it sends.
+  // Rows for the support digest (Cat 2, and failed deposits whose owner has no email),
+  // stamped only once it sends.
   const digestItems: StuckCryptoDepositDigestItem[] = [];
   const digestPaymentIds: bigint[] = [];
 
@@ -125,10 +130,28 @@ export const notifyStuckCryptoDeposits = async (deps: StuckDepositDeps = default
     }
 
     const payAmount = payment.actually_paid != null ? Number(payment.actually_paid) : null;
+    const getUsdValue = async () => {
+      const unitPrice = await usdUnitPrice(deps.nowpayments, payment.pay_currency, priceCache);
+      return unitPrice != null && payAmount != null ? payAmount * unitPrice : null;
+    };
+    const addToDigest = (usdValue: number | null, note?: string) => {
+      digestItems.push({
+        paymentId,
+        username: deposit.user?.username ?? 'unknown',
+        userId: deposit.userId,
+        payCurrency: payment.pay_currency,
+        payAmount,
+        payAddress: payment.pay_address,
+        payinHash: payment.payin_hash,
+        network: payment.network,
+        usdValue,
+        note,
+      });
+      digestPaymentIds.push(deposit.paymentId);
+    };
 
     if (route(payment) === 'nowpayments') {
-      const unitPrice = await usdUnitPrice(deps.nowpayments, payment.pay_currency, priceCache);
-      const usdValue = unitPrice != null && payAmount != null ? payAmount * unitPrice : null;
+      const usdValue = await getUsdValue();
       // NP's own fiat value of what arrived (from the IPN) can only veto dust: a wrong-network
       // row whose actually_paid is not in pay_currency units must not be silenced.
       const npSaysDust = deposit.paidFiat == null || deposit.paidFiat < DUST_USD;
@@ -141,26 +164,20 @@ export const notifyStuckCryptoDeposits = async (deps: StuckDepositDeps = default
         });
         continue;
       }
-      digestItems.push({
-        paymentId,
-        username: deposit.user?.username ?? 'unknown',
-        userId: deposit.userId,
-        payCurrency: payment.pay_currency,
-        payAmount,
-        payAddress: payment.pay_address,
-        payinHash: payment.payin_hash,
-        network: payment.network,
-        usdValue,
-      });
-      digestPaymentIds.push(deposit.paymentId);
+      addToDigest(usdValue);
       continue;
     }
 
     // Cat 3 — auto-email the user their self-service refund packet.
     const userEmail = deposit.user?.email;
     if (!userEmail) {
+      // Nobody can be emailed, so Support gets it instead of it ageing out of the candidate window unseen.
       skippedNoEmail++;
-      continue; // leave stuckNotifiedAt null so it retries once we have an email
+      addToDigest(
+        await getUsdValue(),
+        'no email on file, so the customer was not sent the refund steps'
+      );
+      continue;
     }
 
     try {
@@ -191,9 +208,9 @@ export const notifyStuckCryptoDeposits = async (deps: StuckDepositDeps = default
     }
   }
 
-  // Cat 2 — one digest to the support team to validate + forward to NP. Listed and
-  // dust rows are stamped after it sends (dust alone needs no send), so a send
-  // failure re-lists them next run.
+  // One digest to the support team: Cat 2 rows to validate + forward to NP, and Cat 3
+  // rows with no email on file. Listed and dust rows are stamped after it sends (dust
+  // alone needs no send), so a send failure re-lists them next run.
   let digestSent = 0;
   let skippedDust = 0;
   if ((digestItems.length || dust.length) && supportEmail) {

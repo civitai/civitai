@@ -56,8 +56,13 @@ beforeEach(async () => {
   await db.exec(`
     CREATE TABLE "ModelFile" (
       id int PRIMARY KEY, "modelVersionId" int, url text, type text, "deletedAt" timestamp(3),
-      "dataPurged" bool NOT NULL DEFAULT false, metadata jsonb
+      "dataPurged" bool NOT NULL DEFAULT false, metadata jsonb, visibility text DEFAULT 'Private'
     );
+    CREATE TABLE "ModelVersion" (
+      id int PRIMARY KEY, "uploadType" text, "trainingStatus" text, "createdAt" timestamp(3)
+    );
+    INSERT INTO "ModelVersion" VALUES (20, 'Trained', 'Approved', now() - interval '100 days');
+    CREATE TABLE "CsamReport" (details jsonb, "reportSentAt" timestamp(3), "archivedAt" timestamp(3));
     CREATE TABLE "ModActivity" (
       id serial, "userId" int, "entityType" text, "entityId" int, activity text,
       "createdAt" timestamp(3) DEFAULT now(), details jsonb
@@ -153,5 +158,102 @@ describe('confirm deleted', () => {
     expect(await confirmDeletedByHand(MOD, 1, place)).toBe(false);
     expect(await metadataOf(1)).toBeNull();
     expect(await activities()).toEqual([]);
+  });
+});
+
+describe('datasets past their run', () => {
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+  const seedRun = (id: number, trainingResults: object, extra: object = {}) =>
+    db.query(
+      `INSERT INTO "ModelFile" (id, "modelVersionId", url, type, metadata)
+       VALUES ($1, 20, 'u', 'Training Data', $2)`,
+      [id, JSON.stringify({ trainingResults, ...extra })]
+    );
+
+  // The same cases as the training clock in src/server/services/__tests__/stored-object-purge.pglite.test.ts.
+  it.each([
+    ['a completedAt 40 days ago', 1, { completedAt: daysAgo(40) }],
+    ['a completedAt 20 days ago', 0, { completedAt: daysAgo(20) }],
+    [
+      'an unreadable completedAt and a job end 40 days ago',
+      1,
+      { completedAt: 'soon', end_time: daysAgo(40) },
+    ],
+    [
+      'an impossible completedAt and a job end 40 days ago',
+      1,
+      { completedAt: '2026-02-30', end_time: daysAgo(40) },
+    ],
+    [
+      'an unreadable completedAt and a last event 40 days ago',
+      1,
+      { completedAt: 'soon', history: [{ time: daysAgo(60) }, { time: daysAgo(40) }] },
+    ],
+    [
+      'a last event 20 days ago and an older one',
+      0,
+      { history: [{ time: daysAgo(60) }, { time: daysAgo(20) }] },
+    ],
+    ['no time, on a version made 100 days ago', 1, {}],
+  ])('%s: listed %i', async (_name, expected, trainingResults) => {
+    await seedRun(1, trainingResults);
+    expect((await listDueTrainingFiles(1)).total).toBe(expected);
+  });
+
+  it('leaves out a version on an open report, as the jobs do', async () => {
+    await seedRun(1, { completedAt: daysAgo(40) });
+    await seed(2, 40);
+    await db.query(`INSERT INTO "CsamReport" (details) VALUES ('{"modelVersionIds":[10, 20]}')`);
+
+    expect((await listDueTrainingFiles(1)).total).toBe(0);
+  });
+
+  it('retries by reason only the rows it lists', async () => {
+    const mark = { purgeSkipReason: 'locate-failed', purgeSkippedAt: daysAgo(2) };
+    await seedRun(1, { completedAt: daysAgo(40) }, mark);
+    await seedRun(2, { completedAt: daysAgo(10) }, mark);
+
+    expect(await retryPurge(MOD, { reason: 'locate-failed' })).toBe(1);
+    expect(await metadataOf(2)).toHaveProperty('purgeSkipReason');
+  });
+
+  it('shows and retries a permanent skip over an older retryable mark', async () => {
+    await seedRun(
+      1,
+      { completedAt: daysAgo(40) },
+      { purgeSkipReason: 'locate-failed', purgeSkip: 'shares-live-file', purgeSkipSharer: 9 }
+    );
+
+    expect((await listDueTrainingFiles(1)).items[0].reason).toBe('shares-live-file');
+    expect(await retryPurge(MOD, { reason: 'shares-live-file' })).toBe(1);
+  });
+
+  it('lists a dataset a live file shares, with that file, by due date, and retry clears the mark', async () => {
+    await seedRun(
+      1,
+      { completedAt: daysAgo(40) },
+      { purgeSkip: 'shares-live-file', purgeSkipSharer: 9 }
+    );
+    await seed(2, 40);
+
+    const { items } = await listDueTrainingFiles(1);
+    expect(items.map((i) => [i.id, i.dueBy, i.reason, i.skipSharer])).toEqual([
+      [1, 'training', 'shares-live-file', 9],
+      [2, 'deleted', null, null],
+    ]);
+
+    expect(await retryPurge(MOD, { fileId: 1 })).toBe(1);
+    expect(await metadataOf(1)).not.toHaveProperty('purgeSkip');
+  });
+
+  it("retry clears the sharer the deleted-file purge's mark named", async () => {
+    await seed(1, 40, 'Training Data', {
+      purgeSkippedAt: new Date().toISOString(),
+      purgeSkipReason: 'shared',
+      purgeMarkSharer: 4,
+    });
+
+    expect(await retryPurge(MOD, { fileId: 1 })).toBe(1);
+    expect(await metadataOf(1)).not.toHaveProperty('purgeMarkSharer');
   });
 });

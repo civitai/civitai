@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Kysely } from 'kysely';
 import type { PGlite } from '@electric-sql/pglite';
 import type { DB } from '@civitai/db-schema/kysely';
@@ -10,12 +10,14 @@ import { casesPglite } from './cases-pglite.harness';
 import { freshPglite } from '../../../../test/pglite';
 import { pgliteDialect } from '../../__tests__/abuse-detection-pglite.harness';
 
+vi.mock('../../db', () => ({ dbRead: {}, dbWrite: {} }));
 vi.mock('../../redis', () => ({ getSysRedis: () => ({}) }));
-const { decideCase, reopenCase } = await import('../case-decide');
+const { decideCase, reopenCase, reviewLateInfo } = await import('../case-decide');
 const { caseTick } = await import('../case-tick');
 const { casePartyAction, casePartyView } = await import('../case-party');
 const { fileIntakeCase } = await import('../intake');
 const { listFiledCases } = await import('../cases.service');
+const { loadCaseDetail } = await import('../case-detail');
 
 const definition = processDefinitionSchema.parse({
   key: 'dmca-notice',
@@ -57,6 +59,16 @@ const definition = processDefinitionSchema.parse({
 
 const MOD = 42;
 const RECEIVED = new Date('2026-11-20T10:00:00Z');
+
+// A decision and the party link read the real clock; the party link lives 30 days from RECEIVED, so
+// pin it inside that window and after the party's own actions (Nov 21-22).
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-25T00:00:00Z'));
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
 const OVERDUE = '2026-11-23T12:00:00Z';
 
 let pg: PGlite;
@@ -102,7 +114,12 @@ const fileCase = async () => {
   return { ...c, token };
 };
 
-const partyAct = (c: { publicRef: string; token: string }, actionId: string, at: string) =>
+const partyAct = (
+  c: { publicRef: string; token: string },
+  actionId: string,
+  at: string,
+  values: Record<string, string[]> = {}
+) =>
   casePartyAction(
     {
       publicRef: c.publicRef,
@@ -110,7 +127,7 @@ const partyAct = (c: { publicRef: string; token: string }, actionId: string, at:
       ip: '203.0.113.9',
       submissionId: crypto.randomUUID(),
       actionId,
-      values: {},
+      values,
     },
     { db, mainDb, rateLimit: () => undefined, now: () => new Date(at) }
   );
@@ -225,7 +242,7 @@ describe('decideCase', () => {
       ]);
   });
 
-  it("leaves a moderator's decision in place through party actions, and keeps the case silent", async () => {
+  it("leaves a moderator's decision in place through party actions, and stops its clocks", async () => {
     const c = await fileCase();
     await decideCase(c.publicRef, 'removed', { actorId: MOD, db });
     const decided = await record(c.publicRef);
@@ -244,8 +261,8 @@ describe('decideCase', () => {
     expect(await record(c.publicRef)).toEqual(decided);
 
     const alerts: string[] = [];
-    expect(await tick(OVERDUE, alerts)).toMatchObject({ evaluated: 0, alerted: 0 });
-    expect(alerts).toEqual([]);
+    expect(await tick(OVERDUE, alerts)).toMatchObject({ evaluated: 0, overdue: 0, alerted: 1 });
+    expect(alerts).toEqual([expect.stringMatching(/^[^\n]*sent after its Decision[^\n]*$/)]);
   });
 });
 
@@ -297,5 +314,114 @@ describe('reopenCase', () => {
       partyNotified: true,
       partyEnded: false,
     });
+  });
+});
+
+describe('information sent after the Decision', () => {
+  let alerts: string[];
+  beforeEach(() => {
+    alerts = [];
+  });
+  const at = (minutes: number) =>
+    new Date(Date.parse('2026-12-10T00:00:00Z') + minutes * 60_000).toISOString();
+  const add = (c: { publicRef: string; token: string }, n: number, minutes: number) =>
+    partyAct(c, 'add-info', at(minutes), { urls: [`https://civitai.com/images/${n}`] });
+  const actor = () => ({ actorId: MOD, db });
+  const decided = async () => {
+    const c = await fileCase();
+    await decideCase(c.publicRef, 'removed', actor());
+    return c;
+  };
+  /** The event the case page would mark reviewed, checked against the list's badge. */
+  const flag = async (ref: string) => {
+    const detail = await loadCaseDetail(ref, { pii: false, actorId: MOD, via: 'page', db });
+    const listed = (await listFiledCases({ db })).find((r) => r.publicRef === ref);
+    expect(listed!.lateInfo).toBe(detail!.lateInfoEventId !== null);
+    return detail!.lateInfoEventId;
+  };
+
+  it('is alerted once and flagged on a decided case, with no party text', async () => {
+    const c = await decided();
+    expect(await flag(c.publicRef)).toBeNull();
+    expect(await tick(at(0), alerts)).toMatchObject({ alerted: 0 });
+    await add(c, 9, 1);
+    expect(await tick(at(15), alerts)).toMatchObject({ evaluated: 0, alerted: 1 });
+    expect(alerts[0]).toContain(`${c.publicRef} `);
+    expect(alerts[0]).toContain('sent after its Decision');
+    expect(alerts[0]).not.toMatch(/images\/9|example\.com/);
+    expect(await flag(c.publicRef)).not.toBeNull();
+    expect(await tick(at(120), alerts)).toMatchObject({ alerted: 0 });
+  });
+
+  it('leaves an open case to its clocks', async () => {
+    const c = await fileCase();
+    await add(c, 9, 1);
+    await tick(at(15), alerts);
+    expect(alerts.join()).not.toContain('sent after its Decision');
+    expect(await flag(c.publicRef)).toBeNull();
+  });
+
+  it('holds a second addition to the hour, then alerts it', async () => {
+    const c = await decided();
+    await add(c, 8, 1);
+    await tick(at(15), alerts);
+    await add(c, 9, 20);
+    expect(await tick(at(30), alerts)).toMatchObject({ alerted: 0 });
+    expect(await tick(at(75), alerts)).toMatchObject({ alerted: 1 });
+  });
+
+  it('retries an alert that did not go, unless it was reviewed first', async () => {
+    const [c, reviewed] = [await decided(), await decided()];
+    await add(c, 8, 1);
+    await add(reviewed, 8, 1);
+    expect(await tick(at(15), alerts, true)).toMatchObject({ alerted: 0, unsent: 2 });
+    await reviewLateInfo(reviewed.publicRef, { seen: (await flag(reviewed.publicRef))! }, actor());
+    expect(await tick(at(30), alerts)).toMatchObject({ alerted: 1, unsent: 0 });
+    expect(alerts[0]).toContain(c.publicRef);
+  });
+
+  it('drops what was left unsent once a Decision or a Reopen makes it moot', async () => {
+    const c = await fileCase();
+    expect(await tick(at(0), alerts, true)).toMatchObject({ overdue: 1, alerted: 0 });
+    await decideCase(c.publicRef, 'removed', actor());
+    await add(c, 8, 1);
+    expect(await tick(at(15), alerts, true)).toMatchObject({ unsent: 1 });
+    expect(await tick(at(30), alerts)).toMatchObject({ alerted: 1 });
+    expect(alerts.pop()).not.toContain('deadline');
+
+    await add(c, 9, 80);
+    await tick(at(90), alerts, true);
+    await reopenCase(c.publicRef, 'new item', actor());
+    await tick(at(105), alerts);
+    expect(alerts.join()).toContain('deadline');
+    expect(alerts.join()).not.toContain('sent after its Decision');
+  });
+
+  it('is cleared by a review of the newest item only', async () => {
+    const c = await decided();
+    await add(c, 8, 1);
+    const seen = (await flag(c.publicRef))!;
+    await add(c, 9, 2);
+    await expect(reviewLateInfo(c.publicRef, { seen }, actor())).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/newer/),
+    });
+    await reviewLateInfo(c.publicRef, { seen: (await flag(c.publicRef))! }, actor());
+    expect(await flag(c.publicRef)).toBeNull();
+    await expect(reviewLateInfo(c.publicRef, { seen }, actor())).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/no new information/),
+    });
+    await add(c, 10, 3);
+    expect(await flag(c.publicRef)).not.toBeNull();
+  });
+
+  it('is dropped by Reopen, and a second Decision starts clean', async () => {
+    const c = await decided();
+    await add(c, 8, 1);
+    await reopenCase(c.publicRef, 'new item', actor());
+    expect(await flag(c.publicRef)).toBeNull();
+    await decideCase(c.publicRef, 'removed', actor());
+    expect(await flag(c.publicRef)).toBeNull();
   });
 });

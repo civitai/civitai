@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { getSurface } from '@civitai/shared/basemodel2';
+import { presetSurfaceOf } from '~/shared/form-graph/generation/base-model';
 import {
   ActionIcon,
   Button,
@@ -199,7 +201,7 @@ export function ManagePresetsModal() {
                           {preset.name}
                         </Text>
                         <Text size="xs" c="dimmed" lineClamp={1}>
-                          {preset.ecosystem}
+                          {getSurface(presetSurfaceOf(preset))?.name ?? preset.ecosystem}
                           {preset.description ? ` · ${preset.description}` : ''}
                         </Text>
                       </div>

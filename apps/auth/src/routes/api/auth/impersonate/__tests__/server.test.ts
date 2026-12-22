@@ -27,6 +27,7 @@ vi.mock('$lib/server/auth/mod-activity', () => ({
 }));
 
 import { POST } from '../+server';
+import { SessionUserMismatchError } from '$lib/server/auth/session-user-check';
 
 const MOD = 100;
 const TARGET = 200;
@@ -71,10 +72,10 @@ describe('POST /api/auth/impersonate — moderator account state', () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ token: 'imp-token', userId: TARGET });
-    expect(h.mintUserSession).toHaveBeenCalledWith(
-      { id: TARGET },
-      { parent: MOD_SESSION, impersonatedBy: MOD }
-    );
+    expect(h.mintUserSession).toHaveBeenCalledWith({ id: TARGET }, TARGET, {
+      parent: MOD_SESSION,
+      impersonatedBy: MOD,
+    });
     expect(h.trackImpersonation).toHaveBeenCalledWith(MOD, TARGET, 'on');
     // The caller sets the returned token; the hub's own session stays the moderator's.
     expect(h.setSessionCookie).not.toHaveBeenCalled();
@@ -100,6 +101,14 @@ describe('POST /api/auth/impersonate — moderator account state', () => {
 
   it('401s with no session user', async () => {
     expect(await statusOf(makeEvent(undefined))).toBe(401);
+  });
+});
+
+describe('POST /api/auth/impersonate — the target record cannot be confirmed', () => {
+  it('answers 503 and mints nothing when the lookup refuses the record', async () => {
+    h.getOrProduceSessionUser.mockRejectedValueOnce(new SessionUserMismatchError());
+    expect(await statusOf(makeEvent(activeMod))).toBe(503);
+    expect(h.mintUserSession).not.toHaveBeenCalled();
   });
 });
 

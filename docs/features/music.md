@@ -175,10 +175,8 @@ Below the `sm` breakpoint the player is a mini bar with two sheets over it
 
 ## A generated song's cover
 
-For a requester with the `music` flag, an ACE-Step song's cover is never muxed into the song: the
-handler sends ACE no `cover`, so the song is an MP3 like every other generator's and the song scan can
-read it. A requester without the flag can't post a song, so the handler sends the cover (generated or
-uploaded) and ACE returns an MP4 over it, as before songs existed (`GenerationHandlerCtx.canUseMusic`). A cover the generator makes
+Every music generator (ACE-Step, MiniMax Music 3, YuE2, Sonilo, Seed Audio) returns the song as audio and the
+cover separately: no music step is sent a `cover` input, which the orchestrator has deprecated. A cover the generator makes
 (the suppressed `imageGen` step) or one the creator uploads (kept on the song step's metadata) is
 linked when the song is posted, copied into a scanned image row (`linkGeneratedSongCover`). The
 queue shows that image over the song. Songs posted before this, as an MP4 over their cover, fail the
@@ -346,7 +344,7 @@ keys decide, and a decided song dims and the next one opens. Desktop widths only
   rule gets "Restore and dismiss" (it comes back up) and can be made a moderator removal; one a
   moderator removed only has its reports closed ("Close reports"); one removed for CSAM, or under
   CSAM review, takes nothing here.
-- **A withheld song** (`withheldImageIds`) shows as "Withheld song #id", with no title, audio, lyrics,
+- **A withheld song** (`restrictedImageAccess`) shows as "Withheld song #id", with no title, audio, lyrics,
   cover, owner, rating or report text, and no decisions; it links to the CSAM image queue
   (`/images/csam`), where media withheld by that rule is decided. Search finds it only
   by its exact id, and it counts for no "Has a time" chip. A cover's file is sent only when the
@@ -395,7 +393,7 @@ keys decide, and a decided song dims and the next one opens. Desktop widths only
     and 4 Set rating as on the Reported tab.
     A song under a lyrics hold is listed only as that hold, and a flagged song only once, even when its
     cover is flagged too (the cover row appears once the song's flag is decided). A flagged cover or
-    song withheld from the moderator (`withheldImageIds`) carries only its id and kind, and takes no
+    song withheld from the moderator (`restrictedImageAccess`) carries only its id and kind, and takes no
     decision. Every decision needs `image.moderate`. The sidebar badge counts the flagged songs and
     covers decided here, not lyrics holds, which CSAM holds counts; the tab's own count includes them.
 - **Disputes** lists owners' rating disputes on songs (`RatingReview` entity type `Song`, see
@@ -479,7 +477,7 @@ there; a line without one is text. Image and video cards are unchanged.
   from the moderator is left off, and a failed read leaves the cards without links. A removed cover
   drops to the placeholder on every song card on the page at once.
 - **Removed-appeals** shows the song card for an appeal on a song still on file, unless the song is
-  withheld from the moderator (`withheldImageIds`), which shows the refusal line instead; other rows
+  withheld from the moderator (`restrictedImageAccess`), which shows the refusal line instead; other rows
   stay text only. An appeal whose song row is gone has nothing to play.
 - **Text holds** (`/csam/text-holds`): a lyrics hold (`TrackLyrics`, whose entity id is the song's
   Image id) shows as "Song lyrics", titled with the song's title, with the held text and the song

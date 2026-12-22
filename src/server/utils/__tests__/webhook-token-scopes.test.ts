@@ -4,7 +4,17 @@ import ts from 'typescript';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
+import type * as CivitaiAuth from '@civitai/auth';
 
+// AUTH_INTERNAL_TOKEN comes from the auth package's env, which memoizes: answered from here.
+const authEnv = vi.hoisted(() => ({ internalToken: undefined as string | undefined }));
+vi.mock('@civitai/auth', async (importOriginal) => {
+  const actual = await importOriginal<typeof CivitaiAuth>();
+  return {
+    ...actual,
+    loadAuthEnv: () => ({ ...actual.loadAuthEnv(), AUTH_INTERNAL_TOKEN: authEnv.internalToken }),
+  };
+});
 vi.mock('@civitai/next-axiom', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   withAxiom: (handler: unknown) => handler,
@@ -46,6 +56,7 @@ const JOB = 'j'.repeat(40);
 const LOOKUP = 'l'.repeat(40);
 const DESK = 'd'.repeat(40);
 const NOTICE = 'n'.repeat(40);
+const INTERNAL = 'i'.repeat(40);
 
 type Handler = (req: NextApiRequest, res: NextApiResponse) => Promise<void>;
 type Auth = { query?: string; bearer?: string; header?: string };
@@ -110,6 +121,7 @@ beforeEach(() => {
     WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: DESK,
     WEBHOOK_TOKEN_SCOPE_MOD_NOTIFICATION: NOTICE,
   });
+  authEnv.internalToken = undefined;
   ok.mockClear();
 });
 
@@ -226,6 +238,29 @@ describe('a scoped token', () => {
       setEnv({ WEBHOOK_TOKEN_SCOPE_SUPPORT_DESK: DESK });
       expect(matchScopedWebhookToken(DESK, ['support-desk'])).toBe('scoped:support-desk');
       expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('equal to AUTH_INTERNAL_TOKEN, is ignored: never matches as a scoped slot', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      setEnv({ WEBHOOK_TOKEN_SCOPE_USER_LOOKUP: INTERNAL });
+      authEnv.internalToken = INTERNAL;
+      expect(matchScopedWebhookToken(INTERNAL, ['user-lookup'])).toBeUndefined();
+      expect(await call(lookupRoute, '/api/scoped/equal', { header: INTERNAL })).toEqual(
+        UNAUTHORIZED
+      );
+      expect(ok).not.toHaveBeenCalled();
+      // Positive control: the same value is the scoped token while AUTH_INTERNAL_TOKEN is unset,
+      // blank, or different.
+      for (const internal of [undefined, '', '   ', NOTICE]) {
+        authEnv.internalToken = internal;
+        expect(matchScopedWebhookToken(INTERNAL, ['user-lookup']), String(internal)).toBe(
+          'scoped:user-lookup'
+        );
+      }
     } finally {
       warn.mockRestore();
     }

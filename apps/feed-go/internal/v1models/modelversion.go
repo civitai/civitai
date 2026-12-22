@@ -126,7 +126,7 @@ func parseVersionID(segment string) (int, error) {
 // handler, enum columns as their labels and `trainedWords` as its JSON array. `faceRow` is not
 // Node's: the three columns servedModelFace reads beside the ones `model` holds (getServedModelNames'
 // own read of the model row), for the file names on a .com board.
-const sqlModelVersion = `SELECT
+var sqlModelVersion = `SELECT
         mv.id,
         mv."modelId",
         mv.name,
@@ -145,6 +145,8 @@ const sqlModelVersion = `SELECT
          WHERE rr."sourceId" = mv.id
            AND rr.settings->>'isLinkedComponent' = 'true'
            AND rr.settings->>'componentType' = 'VAE'
+           AND EXISTS (SELECT 1 FROM "ModelFile" mf WHERE mf.id = (rr.settings->>'fileId')::int)
+           AND ` + hydrate.LinkedTargetListable(`rr."resourceId"`) + `
          LIMIT 1) AS "vaeId",
         mv."uploadType"::text AS "uploadType",
         mv."usageControl"::text AS "usageControl",

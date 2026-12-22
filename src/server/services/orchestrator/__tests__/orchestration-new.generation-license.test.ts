@@ -2,7 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
- * Every submit path checks the generation licence the selected ecosystem requires; whatIf does
+ * Every submit path checks the generation licence the selected base model requires; whatIf does
  * not. The module preamble mirrors `orchestration-new.generation-input-gate.test.ts`.
  */
 
@@ -48,7 +48,7 @@ vi.mock('@civitai/db', () => ({
 vi.mock('~/server/services/generation/generation.service', () => ({
   resolveTestingAccess: vi.fn(async () => false),
   getGateRules: vi.fn(async () => []),
-  getSelfHostedDisabledEcosystems: vi.fn(() => [] as string[]),
+  getSelfHostedDisabledBaseModels: vi.fn(() => [] as string[]),
   getResourceData: vi.fn(async () => []),
 }));
 vi.mock('~/server/services/image.service', () => ({
@@ -73,7 +73,7 @@ const externalCtx = (): GenerationCtx => ({
   limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
   user: { isMember: true, tier: 'bronze' },
   flags: {},
-  selfHostedDisabledEcosystems: [],
+  selfHostedDisabledBaseModels: [],
   selfHostedMode: 'enabled',
   gateRules: [],
 });
@@ -98,7 +98,7 @@ beforeEach(() => {
 });
 
 const expectAskedFor = () =>
-  expect(mocks.assertLicense).toHaveBeenCalledWith({ ecosystem: 'SDXL', userId: USER_ID });
+  expect(mocks.assertLicense).toHaveBeenCalledWith({ baseModel: 'SDXL 1.0', userId: USER_ID });
 
 describe('submit paths check the generation licence', () => {
   it('generateFromGraph refuses before submitting', async () => {

@@ -1208,6 +1208,12 @@ export const SELF_HOSTED_ECOSYSTEM_KEYS = [
   // Trellis2ImageTo3dComfyPolyGenInput (3D; Pixal3D + Trellis.2 are modelVersions of trellis2)
   'Pixal3D',
   'Trellis2',
+  // ComfyBoogu*, ComfyMageFlow4b*, ComfyKrea2* (Krea 2's medium and large tiers are fal)
+  'Boogu',
+  'MageFlow',
+  'Krea2',
+  // HunyuanVdeoGenInput (engine hunyuan)
+  'HyV1',
 ] as const;
 
 const selfHostedEcosystemKeySet = new Set<string>(SELF_HOSTED_ECOSYSTEM_KEYS);
@@ -1476,9 +1482,6 @@ export const ecosystemSupport: EcosystemSupport[] = [
   // Boogu - checkpoint and LORA (training upcoming per orchestrator)
   { ecosystemId: ECO.Boogu, supportType: 'generation', modelTypes: checkpointAndLora },
 
-  // LTXV - checkpoint only (parent ecosystem)
-  { ecosystemId: ECO.LTXV, supportType: 'generation', modelTypes: checkpointOnly },
-
   // LTXV2 - checkpoint and LORA
   { ecosystemId: ECO.LTXV2, supportType: 'generation', modelTypes: checkpointAndLora },
 
@@ -1498,8 +1501,7 @@ export const ecosystemSupport: EcosystemSupport[] = [
   { ecosystemId: ECO.YuE2, supportType: 'generation', modelTypes: checkpointOnly },
   { ecosystemId: ECO.YuE2, supportType: 'training', modelTypes: loraOnly },
   { ecosystemId: ECO.Sonilo, supportType: 'generation', modelTypes: checkpointOnly },
-  // Seed Audio - remote (BytePlus API). No Civitai checkpoint, like the 3D providers.
-  { ecosystemId: ECO.SeedAudio, supportType: 'generation', modelTypes: [] },
+  { ecosystemId: ECO.SeedAudio, supportType: 'generation', modelTypes: checkpointOnly },
 
   // PolyGen - remote 3D generator (Meshy via Fal). No Civitai checkpoint/LoRA;
   // entry exists so the unified generator picker can route 3D-Models workflows
@@ -2030,6 +2032,13 @@ export const ecosystemSettings: EcosystemSettings[] = [
     ecosystemId: ECO.Sonilo,
     defaults: {
       model: { id: 3370181 },
+      modelLocked: true,
+    },
+  },
+  {
+    ecosystemId: ECO.SeedAudio,
+    defaults: {
+      model: { id: 3527294 },
       modelLocked: true,
     },
   },
@@ -2591,6 +2600,7 @@ export const BM = {
   Fibo2Turbo: 121,
   Ideogram46: 122,
   MuseVideo: 125,
+  Qwen21Turbo: 126,
 } as const;
 
 // Guard against duplicate ids — `baseModelById` is keyed by id, so collisions
@@ -3789,6 +3799,14 @@ export const baseModelRecords: BaseModelRecord[] = [
     licenseId: 57,
   },
   {
+    id: BM.Qwen21Turbo,
+    name: 'Qwen 2.1 Turbo',
+    description: 'Qwen 2.1 with Turbo distillation for eight-step generation and editing',
+    type: 'image',
+    ecosystemId: ECO.Qwen21,
+    licenseId: 57,
+  },
+  {
     id: BM.Qwen3,
     name: 'Qwen 3',
     description: "Alibaba's Qwen 3 image generation model",
@@ -4352,7 +4370,6 @@ export const baseModelRecords: BaseModelRecord[] = [
     matureRestricted: ['generation'],
   },
 
-  // Seed Audio (BytePlus) — resource-less, so hidden from the base-model picker like the 3D providers.
   {
     id: BM.SeedAudio,
     name: 'Seed Audio',

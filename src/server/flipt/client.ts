@@ -1,6 +1,7 @@
 import { createFliptClient } from '@civitai/flipt';
 import { env } from '~/env/server';
 import { logToAxiom } from '../logging/client';
+import { createCachedFlagGate } from '~/server/utils/cached-flag-gate';
 
 export enum FLIPT_FEATURE_FLAGS {
   // Brake for apps under moderator impersonation, evaluated for the moderator. Off, missing or
@@ -286,6 +287,8 @@ export enum FLIPT_FEATURE_FLAGS {
   // DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS because a two-flag order that nobody records is a
   // trap rather than a safeguard.
   TRAINING_DATA_PURGE_DRY_RUN = 'training-data-purge-dry-run',
+  // A variant flag whose key is the row count for one pass (e.g. "20"); unset, the full cap.
+  TRAINING_DATA_PURGE_CAP = 'training-data-purge-cap',
   // Both default off and must exist in Flipt (disabled) before deploy. Locate: the storage resolver's
   // `/locate` lookup, turned on once that route is live. Delete: deletes in purge-replaced-files'
   // deleted-files branch; off, that branch only reports what it would delete. A row a person confirmed
@@ -313,6 +316,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // date for any day without an applied entry.
   DAILY_CHALLENGE_SCHEDULE = 'daily-challenge-schedule',
   DAILY_CHALLENGE_RUBRIC_ROTATION = 'daily-challenge-rubric-rotation',
+  // Generated covers for system dailies (challenge-cover-gen.ts). Default-off: off, unknown or
+  // unreachable leaves the showcase copy as the cover and the cover job idle.
+  DAILY_CHALLENGE_GENERATED_COVER = 'daily-challenge-generated-cover',
   // Streams the two large evidence archives straight to object storage instead of staging them
   // on the container's local scratch volume first. DEFAULT-OFF — `isFlipt` returns false for an
   // unknown flag or an unreachable Flipt, which leaves the long-standing disk-staging path in
@@ -354,6 +360,9 @@ export enum FLIPT_FEATURE_FLAGS {
   RECIPE_RUNNER_LOOP = 'recipe-runner-loop',
   // The weekly missed-notification digest email (`missed-notification-digest` job), evaluated per user.
   MISSED_NOTIFICATION_DIGEST = 'missed-notification-digest',
+  // The `tree-farm-post-event` job; off, missing or unreadable: it does nothing. Leave it on until
+  // claims close: grants still write unlimited copies, and only a later run gives them their 100.
+  TREE_FARM_2026_POST_EVENT = 'tree-farm-2026-post-event',
   // The "see it on civitai.red" pointer for a training dataset .com refuses for its rating
   // (`trainingDataPublicView`). Off, missing or unreachable: no pointer, the dataset is absent as
   // before. BOOLEAN ONLY: evaluated with no entity and no context.
@@ -590,6 +599,15 @@ export enum FLIPT_FEATURE_FLAGS {
   // `evaluateBoolean` throws (skipping the eval cache) and `isFliptSync` swallows it, at most once
   // per 5s per process.
   FEATURE_FLAGS_STATE_VERSION_CACHE = 'feature-flags-state-version-cache',
+  // Eval-cache keys for boolean flags: ON = keyed on the inputs the flag's rollouts read, so a flag
+  // answered the same for everyone has one cached answer per process instead of one per user
+  // (`projectEvalCacheKeys` in @civitai/flipt); OFF/unknown = keyed on (flag, entity, whole
+  // context), as before. Same answers either way. Global boolean, evaluated with no entity or
+  // context, at most once per 5s per process.
+  //
+  // Add the key (enabled: false) to flag state before flipping it. A missing key reads as off:
+  // `evaluateBoolean` throws and `isFliptSync` swallows it, at most once per 5s per process.
+  FLIPT_EVAL_KEY_PROJECTION = 'flipt-eval-key-projection',
   // Kill switch for BOTH unattended paths that flag a model minor by SHA256
   // match: the scan-time hook and the nightly sweep job. DEFAULT-OFF — isFlipt
   // returns false for an unknown flag or an unreachable Flipt, and for a path
@@ -1225,10 +1243,20 @@ declare global {
   var __civitaiFliptClient: ReturnType<typeof createFliptClient> | undefined;
 }
 
+// The `flipt-eval-key-projection` switch, read through the client it configures (the client does
+// not consult the gate for that inner read). With this module emitted twice, the client keeps the
+// gate of the copy that built it; the other copy's gate is never called.
+const evalKeyProjectionGate = createCachedFlagGate(() =>
+  globalThis.__civitaiFliptClient
+    ? globalThis.__civitaiFliptClient.isEnabledSync(FLIPT_FEATURE_FLAGS.FLIPT_EVAL_KEY_PROJECTION)
+    : null
+);
+
 const flipt = (globalThis.__civitaiFliptClient ??= createFliptClient({
   url: env.FLIPT_URL,
   clientToken: env.FLIPT_FETCHER_SECRET,
   cacheBypass: FLIPT_EVAL_CACHE_BYPASS,
+  projectEvalCacheKeys: evalKeyProjectionGate,
   onInitError: (error) => {
     logToAxiom(
       {

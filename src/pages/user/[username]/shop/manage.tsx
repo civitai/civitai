@@ -22,6 +22,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { creatorMysteryPacksEnabled } from '~/server/schema/creator-shop.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { profileLayoutSeedProps } from '~/server/utils/profile-layout-ssr';
 import { postgresSlugify } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 
@@ -31,6 +32,7 @@ export const getServerSideProps = createServerSideProps({
     const username = ctx.query.username as string;
     if (!features?.creatorShop)
       return { redirect: { destination: `/user/${username}`, permanent: false } };
+    return { props: profileLayoutSeedProps({ req: ctx.req, features }) };
   },
 });
 

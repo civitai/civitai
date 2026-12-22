@@ -1,4 +1,5 @@
 import { BAN_REASONS_ALWAYS_REMOVING_MEDIA } from '@civitai/shared/held-url';
+import { MOD_PUBLISH_ONLY_STATUSES } from '@civitai/shared/model-status';
 import { env } from '~/env/client';
 import { BanReasonCode, ModelSort, NsfwLevel } from '~/server/common/enums';
 import { IMAGE_MIME_TYPE, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
@@ -250,7 +251,7 @@ export const constants = {
     articles: 320,
     bounty: 320,
   },
-  modPublishOnlyStatuses: [ModelStatus.UnpublishedViolation, ModelStatus.Deleted] as ModelStatus[],
+  modPublishOnlyStatuses: MOD_PUBLISH_ONLY_STATUSES.map((s) => ModelStatus[s]) as ModelStatus[],
   cacheTime: {
     postCategories: 60 * 60 * 1,
   },
@@ -1101,6 +1102,7 @@ export const baseModelLicenses: Record<BaseModel, LicenseDetails | undefined> = 
   'Wan Video 2.5 I2V': baseLicenses['wan tos'],
   Qwen: baseLicenses['apache 2.0'],
   'Qwen 2.1': baseLicenses['qwen civitai generation'],
+  'Qwen 2.1 Turbo': baseLicenses['qwen civitai generation'],
   Seedream: baseLicenses['seedream'],
   'Sora 2': baseLicenses['openai'],
   ZImageTurbo: baseLicenses['apache 2.0'],

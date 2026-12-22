@@ -222,10 +222,12 @@ describe('signing in to a memorialized account', () => {
 
   it('a direct mint is refused, and lifts as soon as the flag is cleared', async () => {
     await seed(ACCOUNT, MEMORIALIZED);
-    await expect(mintUserSession(user(ACCOUNT))).rejects.toMatchObject(refusedWithMemorialCopy);
+    await expect(mintUserSession(user(ACCOUNT), ACCOUNT)).rejects.toMatchObject(
+      refusedWithMemorialCopy
+    );
 
     await setFlags(ACCOUNT, 0);
-    await expect(mintUserSession(user(ACCOUNT))).resolves.toBe('minted-token');
+    await expect(mintUserSession(user(ACCOUNT), ACCOUNT)).resolves.toBe('minted-token');
   });
 });
 
@@ -234,19 +236,22 @@ describe('impersonating a memorialized account', () => {
 
   it('an impersonation mint works', async () => {
     await expect(
-      mintUserSession(user(ACCOUNT), { parent: plain(MODERATOR), impersonatedBy: MODERATOR })
+      mintUserSession(user(ACCOUNT), ACCOUNT, {
+        parent: plain(MODERATOR),
+        impersonatedBy: MODERATOR,
+      })
     ).resolves.toBe('minted-token');
   });
 
   it("a spoke session minted from the impersonation's lineage works", async () => {
     await expect(
-      mintSession(user(ACCOUNT), { parent: { ...impersonation, sub: String(ACCOUNT) } })
+      mintSession(user(ACCOUNT), ACCOUNT, { parent: { ...impersonation, sub: String(ACCOUNT) } })
     ).resolves.toMatchObject({ token: 'minted-token' });
   });
 
   it('a mint that clears the impersonation is refused, as a switch from it does', async () => {
     await expect(
-      mintUserSession(user(ACCOUNT), { parent: impersonation, clearImpersonation: true })
+      mintUserSession(user(ACCOUNT), ACCOUNT, { parent: impersonation, clearImpersonation: true })
     ).rejects.toMatchObject(refusedWithMemorialCopy);
   });
 

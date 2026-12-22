@@ -23,6 +23,7 @@ import clsx from 'clsx';
 import type { ProfileSectionSchema, ProfileSectionType } from '~/server/schema/user-profile.schema';
 import { userPageQuerySchema } from '~/server/schema/user.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { profileLayoutSeedProps } from '~/server/utils/profile-layout-ssr';
 import { prefetchHiddenPreferencesForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
 import { parseMilestoneShareToken } from '~/shared/constants/creator-journey.constants';
@@ -68,7 +69,12 @@ export const getServerSideProps = createServerSideProps({
 
     return {
       // `deferredSsr` only on `skip`, so every other arm's props are exactly what they were.
-      props: removeEmpty({ id, username, ...(deferredSsr ? { deferredSsr } : {}) }),
+      props: removeEmpty({
+        id,
+        username,
+        ...(deferredSsr ? { deferredSsr } : {}),
+        ...profileLayoutSeedProps({ req: ctx.req, features }),
+      }),
     };
   },
 });

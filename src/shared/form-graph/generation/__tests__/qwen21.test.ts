@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getImagesLimit } from '~/shared/generation/images-limit';
 import { generationHub } from '../hub.graph';
+import { normalizeSelection } from '../base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { qwen21AspectRatios } from '~/shared/constants/qwen21.constants';
 
@@ -13,7 +14,7 @@ const EXT: GenerationCtx = {
 const IMAGE = { url: 'https://example.com/reference.png', width: 896, height: 1152 };
 const parse = (raw: Record<string, unknown>) => {
   const result = generationHub.parse(
-    { ecosystem: 'Qwen21', prompt: 'A ceramic teapot', seed: 42, ...raw },
+    normalizeSelection({ ecosystem: 'Qwen21', prompt: 'A ceramic teapot', seed: 42, ...raw }),
     EXT
   );
   if (!result.success)
@@ -30,6 +31,25 @@ describe('Qwen Image 2.1 generator contract', () => {
       model: { id: 3352534 },
     });
   });
+
+  it.each(['txt2img', 'img2img:edit'])(
+    'opens Qwen 2.1 Turbo on its own checkpoint with the Turbo sliders for %s',
+    (workflow) => {
+      const turbo = {
+        workflow,
+        ecosystem: undefined,
+        baseModel: 'Qwen 2.1 Turbo',
+        images: [IMAGE],
+      };
+      expect(parse(turbo)).toMatchObject({
+        model: { id: 3400828 },
+        cfgScale: 1,
+        qwen21Mode: 'turbo',
+      });
+      expect(parse(turbo)).not.toHaveProperty('steps');
+      expect(parse({ ...turbo, cfgScale: 5 })).toMatchObject({ cfgScale: 2 });
+    }
+  );
 
   it('uses the unified model defaults without overwriting tuned settings', () => {
     expect(parse({ workflow: 'txt2img' })).toMatchObject({
@@ -57,6 +77,14 @@ describe('Qwen Image 2.1 generator contract', () => {
       }
     }
   );
+
+  it('sizes every 1K ratio to about one megapixel', () => {
+    for (const { width, height } of qwen21AspectRatios['1K']) {
+      const megapixels = (width * height) / 1_000_000;
+      expect(megapixels).toBeGreaterThanOrEqual(0.95);
+      expect(megapixels).toBeLessThanOrEqual(1.1);
+    }
+  });
 
   it.each([1, 3, 10])(
     'preserves all %i editing references and excludes stale aspect ratios',

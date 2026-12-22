@@ -132,7 +132,7 @@ const caseTickResult = z.object({
 
 /** One clock evaluation in the moderator app, which records and alerts on its own. */
 export async function runCaseTick() {
-  return caseTickResult.parse(await casesClient.caseTick());
+  return resultOf(caseTickResult, await casesClient.caseTick());
 }
 
 const fieldSchema = z.object({
@@ -183,13 +183,11 @@ export const getRequestForms = createTtlMemo(async (): Promise<RequestForm[]> =>
     const form = formSchema.safeParse(d);
     if (form.success) forms.push(form.data);
     else
-      logToAxiom(
-        {
-          type: 'error',
-          name: 'takedown-request-form-skipped',
-          payload: { processKey: (d as { key?: unknown } | null)?.key },
-        }
-      );
+      logToAxiom({
+        type: 'error',
+        name: 'takedown-request-form-skipped',
+        payload: { processKey: (d as { key?: unknown } | null)?.key },
+      });
   }
   return forms;
 }, 60_000);

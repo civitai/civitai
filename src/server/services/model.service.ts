@@ -386,6 +386,7 @@ import {
   paidAccessLiveSql,
   paidAccessPriceSql,
 } from '~/server/services/paid-access-sql';
+import { linkedTargetListableSql } from '~/server/services/linked-component-sql';
 import { prepareFile } from '~/utils/file-helpers';
 import { fromJson, toJson } from '~/utils/json-helpers';
 import { deleteModelFileObjects } from '~/utils/s3-utils';
@@ -3186,22 +3187,25 @@ export async function applyModelFlagSideEffects({
       // The value guard keeps a re-toggle from rewriting every row (and re-queueing every
       // id into the search index) when the flags already match.
       // Whoever lifts the model, `minor` stays on withheld images, on owner self-flags and on
-      // flags a moderator kept, until a moderator releases them on the image. Setting `minor` and
-      // writing `poi` stay unguarded.
+      // flags a moderator kept, and `poi` stays on withheld images, until a moderator releases
+      // them on the image. Setting either flag stays unguarded.
+      const notWithheld = Prisma.sql`NOT ${Prisma.raw(
+        moderatorWithheldSql('i', { csamReview: false })
+      )}`;
       const minorWrite = !syncMinor
         ? Prisma.sql`false`
         : after.minor
         ? Prisma.sql`true`
-        : Prisma.sql`NOT ${Prisma.raw(
-            moderatorWithheldSql('i', { csamReview: false })
-          )} AND NOT ${Prisma.raw(minorFlagHeldOnLiftSql('i'))}`;
+        : Prisma.sql`${notWithheld} AND NOT ${Prisma.raw(minorFlagHeldOnLiftSql('i'))}`;
+      const poiWrite = after.poi ? Prisma.sql`true` : notWithheld;
       const updatedImages = !syncImageFlags
         ? []
         : await dbWrite.$queryRaw<{ id: number }[]>`
         UPDATE "Image" i
           SET minor = CASE WHEN i.minor IS DISTINCT FROM ${after.minor} AND ${minorWrite}
                 THEN ${after.minor} ELSE i.minor END,
-              poi = ${after.poi}
+              poi = CASE WHEN i.poi IS DISTINCT FROM ${after.poi} AND ${poiWrite}
+                THEN ${after.poi} ELSE i.poi END
         FROM "Post" p
         WHERE i."postId" = p.id
           AND p."modelVersionId" IN (${Prisma.join(modelVersionIds, ',')})
@@ -3209,7 +3213,7 @@ export async function applyModelFlagSideEffects({
             syncMinor
               ? Prisma.sql`(i.minor IS DISTINCT FROM ${after.minor} AND ${minorWrite}) OR`
               : Prisma.empty
-          } i.poi IS DISTINCT FROM ${after.poi})
+          } (i.poi IS DISTINCT FROM ${after.poi} AND ${poiWrite}))
         RETURNING i.id
       `;
 
@@ -6276,12 +6280,18 @@ export const unpublishModelById = async ({
 };
 
 export const getVaeFiles = async ({ vaeIds }: { vaeIds: number[] }) => {
+  if (!vaeIds.length) return [];
+  const listable = await dbRead.$queryRaw<{ id: number }[]>`
+    SELECT v.id FROM unnest(${vaeIds}::int[]) AS v(id)
+    WHERE ${linkedTargetListableSql(Prisma.sql`v.id`)}
+  `;
+  if (!listable.length) return [];
   const files = (
     await dbRead.modelFile.findMany({
       // No replacedAt/visibility filter needed: only primary `Model` files are read here,
       // and primary files are never quarantined (linked-component replace rejects them).
       where: {
-        modelVersionId: { in: vaeIds },
+        modelVersionId: { in: listable.map((v) => v.id) },
         type: 'Model',
       },
       select: { ...modelFileSelect, modelVersionId: true },

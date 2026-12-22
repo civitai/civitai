@@ -1395,6 +1395,7 @@ export const serverSchema = z
     // versioning enabled, that rule would hide objects rather than remove them and the
     // bucket would still grow without limit.
     S3_UPLOAD_B2_QUARANTINE_BUCKET: z.string().optional(),
+    S3_UPLOAD_B2_TRAINING_QUARANTINE_BUCKET: z.string().optional(),
     // 🔴 A SEPARATE CREDENTIAL, AND IT HAS TO BE ACCOUNT-WIDE — WHICH IS EXACTLY WHY IT IS NOT
     // THE UPLOAD CREDENTIAL. A server-side copy reads one bucket and writes another in a single
     // call, so one credential must be authorised for both; B2 pins a restricted key to exactly

@@ -72,7 +72,7 @@ const variantOf = (ext: LensModeExt): LensVariant => {
 
 const RESOURCES = ({ _ext }: { _ext: FamilyExt }) =>
   resourcesDef({
-    ecosystem: _ext.ecosystem,
+    baseModel: _ext.baseModel,
     limit: _ext.limits.maxResources,
     filterIncompatible: false,
   });
@@ -110,7 +110,7 @@ const AR = defFamily((resolution: string) =>
 export const lens = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: lensVersionOptions },
