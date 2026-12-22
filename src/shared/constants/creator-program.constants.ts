@@ -55,8 +55,9 @@ export const PEAK_EARNING_WINDOW = 12;
 export const BANKABLE_CUTOVER = new Date('2026-11-01T00:00:00Z');
 /**
  * Placements made from here on are subtracted from the placer's bankable Buzz once they pay a
- * creator (Justin, 2026-12-22). Earlier ones are not. Shown to creators, so keep it on or after
- * the release that ships it.
+ * creator (Justin, 2026-12-22). Earlier ones are not. Shown to creators. Keep it after every
+ * server runs the release that ships it: stored totals and payouts written before that leave
+ * placements out for good.
  */
 export const PLACEMENT_NETTING_START = new Date('2026-12-28T00:00:00Z');
 export const MIN_CAP = 100000;

@@ -21,7 +21,7 @@ const MARKS: Record<BankableMark, { label: string; color: string; explanation: s
     label: 'Uses bankable',
     color: 'orange',
     explanation:
-      "Paid to another user, so it comes out of your bankable Buzz. Tips you add to generations, and shop items and services you buy, also come out of it, but those rows aren't marked.",
+      "Paid to another user, so it comes out of your bankable Buzz. Tips you add to generations, shop items and services you buy, and stickers, remixes and promotions you place also come out of it, but those rows aren't marked.",
   },
   banked: {
     label: 'Banked',

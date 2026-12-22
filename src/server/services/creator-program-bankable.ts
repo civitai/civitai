@@ -441,8 +441,11 @@ export function bankableMarkSql(userId: number, options: { boughtBankable?: bool
 /** A day past what is stored: a row landing later than that would be left out of it for good. */
 const SPENT_SETTLE_MS = 24 * 60 * 60 * 1000;
 
-/** Bump when `paidToUsersSql` counts more: older stored totals are then rescanned from the cutover. */
-const SPENT_VERSION = 3;
+/**
+ * Bump when `paidToUsersSql` counts more: older stored totals are then rescanned from the cutover.
+ * Placement netting did not need it: no row it counts is older than `PLACEMENT_NETTING_START`.
+ */
+const SPENT_VERSION = 2;
 
 type SpentThrough = { through: string; spent: number; v?: number };
 

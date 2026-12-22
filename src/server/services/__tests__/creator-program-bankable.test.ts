@@ -391,7 +391,7 @@ describe('getBankableAmount', () => {
   it('reads only the days after the stored total of what was paid, then stores the new total', async () => {
     sysRedis.hGet.mockImplementation(async (key: string) =>
       key === REDIS_SYS_KEYS.CREATOR_PROGRAM.BANKABLE_SPENT
-        ? JSON.stringify({ through: '2026-12-10T00:00:00.000Z', spent: 500, v: 3 })
+        ? JSON.stringify({ through: '2026-12-10T00:00:00.000Z', spent: 500, v: 2 })
         : '0'
     );
     mockLedger({ earned: 10_000, spent: 300, spentToday: 200, consumed: 0 });
@@ -416,7 +416,7 @@ describe('getBankableAmount', () => {
     expect(sysRedis.hSet).toHaveBeenCalledWith(
       REDIS_SYS_KEYS.CREATOR_PROGRAM.BANKABLE_SPENT,
       String(userId),
-      JSON.stringify({ through: '2026-12-14T00:00:00.000Z', spent: 800, v: 3 })
+      JSON.stringify({ through: '2026-12-14T00:00:00.000Z', spent: 800, v: 2 })
     );
   });
 
@@ -425,7 +425,7 @@ describe('getBankableAmount', () => {
   it('rescans from the cutover when the stored total of what was paid is from an older version', async () => {
     sysRedis.hGet.mockImplementation(async (key: string) =>
       key === REDIS_SYS_KEYS.CREATOR_PROGRAM.BANKABLE_SPENT
-        ? JSON.stringify({ through: '2026-12-10T00:00:00.000Z', spent: 500, v: 2 })
+        ? JSON.stringify({ through: '2026-12-10T00:00:00.000Z', spent: 500, v: 1 })
         : '0'
     );
     mockLedger({ earned: 10_000, spent: 300, spentToday: 200, consumed: 0 });
@@ -437,7 +437,7 @@ describe('getBankableAmount', () => {
     expect(sysRedis.hSet).toHaveBeenCalledWith(
       REDIS_SYS_KEYS.CREATOR_PROGRAM.BANKABLE_SPENT,
       String(userId),
-      JSON.stringify({ through: '2026-12-14T00:00:00.000Z', spent: 300, v: 3 })
+      JSON.stringify({ through: '2026-12-14T00:00:00.000Z', spent: 300, v: 2 })
     );
   });
 
