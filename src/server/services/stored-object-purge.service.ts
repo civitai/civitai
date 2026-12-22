@@ -48,7 +48,9 @@ export type PurgeMark =
   | 'r2-no-quarantine'
   | 'orchestrator-hosted'
   | 'quarantine-copy-failed'
-  | 'quarantine-verify-failed';
+  | 'quarantine-verify-failed'
+  /** Over the size one CopyObject can copy, so kept rather than deleted without a copy. */
+  | 'skipped-oversize-no-copy';
 
 /** The rows that may share the object, for the group mark. */
 export type Involved = { otherFileIds: number[]; urls: string[] };
@@ -58,14 +60,14 @@ export type PurgeResult =
       outcome: 'purged' | 'already-gone';
       locate: 'found' | 'none';
       involved: Involved;
-      /** Places deleted without a quarantine copy because one CopyObject cannot copy them. */
-      oversize: StoredObject[];
     }
   | { outcome: 'held' }
   /** The row was restored, moved or is no longer due since the run read it. */
   | { outcome: 'row-changed' }
-  | { outcome: 'report-only'; wouldDelete: StoredObject[] }
-  | { outcome: 'marked'; reason: PurgeMark; liveSharer?: number };
+  /** `oversizeBytes`: the total size of the places a quarantine copy would refuse as too large. */
+  | { outcome: 'report-only'; wouldDelete: StoredObject[]; oversizeBytes?: number }
+  /** `sharer` is the lowest-id row that blocked a `shared` mark, of any type, if the main database has one. */
+  | { outcome: 'marked'; reason: PurgeMark; liveSharer?: number; sharer?: number; bytes?: number };
 
 /** Where quarantine copies go, and the one client that heads and copies into it. */
 export type Quarantine = { client: S3Client; bucket: string };
@@ -79,6 +81,7 @@ export const QUARANTINE_MARKS: readonly PurgeMark[] = [
   'r2-no-quarantine',
   'quarantine-copy-failed',
   'quarantine-verify-failed',
+  'skipped-oversize-no-copy',
 ];
 export const RETRYABLE_MARKS: ReadonlySet<string> = new Set([
   'locate-failed',
@@ -293,13 +296,15 @@ type BlockingArgs = {
   due?: DueRule;
 };
 export type Blocking = 'clear' | 'held' | 'shared' | 'row-changed';
+type BlockingDetail = { status: Blocking; liveSharer?: number; sharer?: number };
 
 /**
  * Whether anything forbids deleting the object now: a sharer that `due` does not call done or that
  * has no row, or an open report on any version involved. Sharers are the resolver's other file ids
  * and every row whose url is one of `urls`. `row-changed` when the file's own row is gone, has
- * another url or is no longer due. A read error is `held`. When shared, `liveSharer` names a live
- * row of another type than Training Data, if any: it blocks for as long as it stays live.
+ * another url or is no longer due. A read error is `held`. When shared, `sharer` names the lowest-id
+ * blocking row of any type, and `liveSharer` a live row of another type than Training Data, if any:
+ * that one blocks for as long as it stays live.
  */
 export async function readBlockingDetail({
   fileId,
@@ -308,11 +313,18 @@ export async function readBlockingDetail({
   otherAttachments = 0,
   urls,
   due = DELETED_DUE,
-}: BlockingArgs): Promise<{ status: Blocking; liveSharer?: number }> {
+}: BlockingArgs): Promise<BlockingDetail> {
   const onOpenReport = trainingDataOnOpenReportSql(Prisma.raw('v."modelVersionId"'));
   try {
     const [row] = await dbWrite.$queryRaw<
-      { due: boolean; held: boolean; blocking: number; known: number; liveSharer: number | null }[]
+      {
+        due: boolean;
+        held: boolean;
+        blocking: number;
+        known: number;
+        liveSharer: number | null;
+        sharer: number | null;
+      }[]
     >(Prisma.sql`
       WITH involved AS (
         SELECT mf.id, mf."modelVersionId" FROM "ModelFile" mf
@@ -331,12 +343,17 @@ export async function readBlockingDetail({
         (SELECT count(*)::int FROM blockers) AS blocking,
         (SELECT min(b.id) FROM blockers b
           WHERE b."deletedAt" IS NULL AND b.type <> 'Training Data') AS "liveSharer",
+        (SELECT min(b.id) FROM blockers b) AS sharer,
         (SELECT count(*)::int FROM involved v WHERE v.id = ANY(${otherFileIds}::int[])) AS known
     `);
     if (!row || row.held) return { status: 'held' };
     if (!row.due) return { status: 'row-changed' };
     if (row.blocking > 0 || otherFileIds.length > row.known || otherAttachments > 0)
-      return { status: 'shared', liveSharer: row.liveSharer ?? undefined };
+      return {
+        status: 'shared',
+        liveSharer: row.liveSharer ?? undefined,
+        sharer: row.sharer ?? undefined,
+      };
     // Attachments the resolver has no record of still use the object. "File".url has no index, so
     // this scan runs last, only for an object nothing else blocks.
     const [attached] = await dbWrite.$queryRaw<{ any: boolean }[]>`
@@ -372,24 +389,30 @@ export const markGroupPurged = (fileId: number, involved: Involved, due: DueRule
       (f.id = ANY(${involved.otherFileIds}::int[]) OR f.url = ANY(${involved.urls}::text[]))
       AND COALESCE(${due.sharerDone}, false))`;
 
+/** The total size of the places one CopyObject cannot copy, or null when a size cannot be read. */
+async function oversizeBytes(found: Found[], quarantine: Quarantine): Promise<number | null> {
+  let bytes = 0;
+  for (const { place } of found) {
+    const head = await headObject(place.bucket, place.key, quarantine.client);
+    if (head.status !== 'present' || typeof head.size !== 'number') return null;
+    if (head.size > COPY_OBJECT_MAX_BYTES) bytes += head.size;
+  }
+  return bytes;
+}
+
 /**
- * Copies each place's current version into quarantine before the delete. B2 only; an object a
- * single CopyObject cannot copy is returned in `oversize` and deleted without a copy.
+ * Copies each place's current version into quarantine before the delete. B2 only. An object one
+ * CopyObject cannot copy stops the purge before any copy: it is kept, never deleted without a copy.
  */
 async function copyFound(
   found: Found[],
   quarantine: Quarantine
-): Promise<{ oversize: StoredObject[] } | { failed: PurgeMark }> {
+): Promise<{ failed: PurgeMark; bytes?: number } | null> {
   if (found.some(({ place }) => place.backend !== 'b2')) return { failed: 'r2-no-quarantine' };
-  const oversize: StoredObject[] = [];
+  const bytes = await oversizeBytes(found, quarantine);
+  if (bytes === null) return { failed: 'quarantine-copy-failed' };
+  if (bytes) return { failed: 'skipped-oversize-no-copy', bytes };
   for (const { place } of found) {
-    const head = await headObject(place.bucket, place.key, quarantine.client);
-    if (head.status !== 'present' || typeof head.size !== 'number')
-      return { failed: 'quarantine-copy-failed' };
-    if (head.size > COPY_OBJECT_MAX_BYTES) {
-      oversize.push(place);
-      continue;
-    }
     const copy = await copyToQuarantine({
       s3: quarantine.client,
       sourceBucket: place.bucket,
@@ -402,7 +425,7 @@ async function copyFound(
           copy.reason === 'copy-failed' ? 'quarantine-copy-failed' : 'quarantine-verify-failed',
       };
   }
-  return { oversize };
+  return null;
 }
 
 /** Deletes every version at each place, then reads each place back. */
@@ -475,7 +498,7 @@ export async function purgeStoredObject({
     const blocking = await readBlocking({ ...none, fileId, url, due });
     if (blocking === 'held' || blocking === 'row-changed') return { outcome: blocking };
     if (!(await deletesOn())) return { outcome: 'report-only', wouldDelete: [] };
-    return { outcome: 'already-gone', locate: 'none', involved: none, oversize: [] };
+    return { outcome: 'already-gone', locate: 'none', involved: none };
   }
   const object = locatedObject(located);
   // A recorded address the delete allowlist cannot place may hold a copy nobody would be told of.
@@ -493,10 +516,15 @@ export async function purgeStoredObject({
     urls: urlsOf(url, places),
     due,
   };
-  const blocked = (read: { status: Blocking; liveSharer?: number }): PurgeResult | null => {
+  const blocked = (read: BlockingDetail): PurgeResult | null => {
     if (read.status === 'held' || read.status === 'row-changed') return { outcome: read.status };
     if (read.status === 'shared')
-      return { outcome: 'marked', reason: 'shared', liveSharer: read.liveSharer };
+      return {
+        outcome: 'marked',
+        reason: 'shared',
+        liveSharer: read.liveSharer,
+        sharer: read.sharer,
+      };
     return null;
   };
   const first = blocked(await readBlockingDetail(sharers));
@@ -508,16 +536,18 @@ export async function purgeStoredObject({
   if (!lookup.found.length && !dataPurged) return { outcome: 'marked', reason: 'object-not-found' };
 
   // Off, nothing changes: no object deleted and no row dropped.
-  if (!(await deletesOn()))
-    return { outcome: 'report-only', wouldDelete: lookup.found.map((f) => f.place) };
+  if (!(await deletesOn())) {
+    const wouldDelete = lookup.found.map((f) => f.place);
+    const b2Only = lookup.found.every(({ place }) => place.backend === 'b2');
+    const bytes = quarantine && b2Only ? await oversizeBytes(lookup.found, quarantine) : null;
+    return { outcome: 'report-only', wouldDelete, ...(bytes ? { oversizeBytes: bytes } : {}) };
+  }
   const involved: Involved = { otherFileIds: sharers.otherFileIds, urls: sharers.urls };
-  if (!lookup.found.length) return { outcome: 'already-gone', locate, involved, oversize: [] };
+  if (!lookup.found.length) return { outcome: 'already-gone', locate, involved };
 
-  let oversize: StoredObject[] = [];
   if (quarantine) {
-    const copied = await copyFound(lookup.found, quarantine);
-    if ('failed' in copied) return { outcome: 'marked', reason: copied.failed };
-    oversize = copied.oversize;
+    const refused = await copyFound(lookup.found, quarantine);
+    if (refused) return { outcome: 'marked', reason: refused.failed, bytes: refused.bytes };
   }
   // Right before deleting: the location and the holds again, since either may have changed mid-run (a
   // large copy takes minutes).
@@ -540,7 +570,6 @@ export async function purgeStoredObject({
     outcome: 'purged',
     locate,
     involved: { ...involved, otherFileIds: moved?.otherFileIds ?? [] },
-    oversize,
   };
 }
 

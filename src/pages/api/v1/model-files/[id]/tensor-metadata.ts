@@ -49,7 +49,9 @@ const schema = z.object({
   id: z.preprocess((val) => Number(val), z.number().int().gt(0).lte(INT4_MAX)),
   summaryOnly: z.preprocess((val) => val === 'true' || val === true, z.boolean().optional()),
 });
-const TENSOR_METADATA_CACHE_CONTROL = 'public, max-age=31536000, s-maxage=31536000, immutable';
+const TENSOR_METADATA_CACHE_CONTROL = 'public, max-age=3600, s-maxage=86400';
+// Signed-in answers are cached per browser.
+const SIGNED_IN_CACHE_CONTROL = 'private, max-age=86400';
 const NO_STORE_CACHE_CONTROL = 'private, no-store';
 
 export default MixedAuthEndpoint(handler, ['GET'], { scope: MODEL_VIEW_SCOPE });
@@ -75,6 +77,7 @@ async function handler(
     return res.status(400).json({ error: z.prettifyError(result.error) ?? 'Invalid file id' });
 
   const { id, summaryOnly } = result.data;
+  const successCacheControl = user ? SIGNED_IN_CACHE_CONTROL : TENSOR_METADATA_CACHE_CONTROL;
   const file = await dbRead.modelFile.findUnique({
     where: { id },
     select: {
@@ -167,16 +170,16 @@ async function handler(
       // The fill stores an estimate for every file, since the model's type can change later;
       // serve it only where it applies today.
       if (!estimateVram) summary = { ...summary, vramEstimate: null };
-      res.setHeader('Cache-Control', TENSOR_METADATA_CACHE_CONTROL);
+      res.setHeader('Cache-Control', successCacheControl);
       return res.status(200).json(summary);
     }
 
     const analysis = await fetchFull();
-    res.setHeader('Cache-Control', TENSOR_METADATA_CACHE_CONTROL);
+    res.setHeader('Cache-Control', successCacheControl);
     res.status(200).json(analysis);
   } catch (error) {
-    // The upstream byte-range fetch fails transiently. If this 422 ever inherits the immutable
-    // header, Cloudflare freezes the error for a year and the file's panel never recovers.
+    // The upstream byte-range fetch fails transiently. If this 422 ever inherits the public
+    // header, Cloudflare serves the error at the edge and the file's panel stays broken.
     res.setHeader('Cache-Control', NO_STORE_CACHE_CONTROL);
 
     const err = error instanceof Error ? error : new Error(String(error));

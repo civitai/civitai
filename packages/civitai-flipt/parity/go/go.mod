@@ -3,7 +3,7 @@
 // shared Go module when that exists.
 module github.com/civitai/civitai/packages/civitai-flipt/parity/go
 
-go 1.26.0
+go 1.27.4
 
 require go.flipt.io/flipt-client v1.1.1
 

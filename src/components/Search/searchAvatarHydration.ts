@@ -1,18 +1,11 @@
 import { create } from 'zustand';
 
 /**
- * Deferred avatar hydration for the search pages, behind the `searchDeferAvatarHydration` flag.
+ * Deferred avatar hydration for the search pages (`searchDeferAvatarHydration`): the avatar
+ * lookup no longer sits between the search response and the first result image request.
  *
- * `withUserHydration` (./userHydration) replaces the stale avatar baked into a search document
- * with the current one, and by default it does so BEFORE handing the response to InstantSearch:
- * a second round trip (`user.getSearchHydration`) after the search itself, during which no card,
- * and so no card image, exists. On a search page hard load that hop sits between the search
- * response and the first result image request, which is that page's largest paint.
- *
- * With the flag on, the search pages' client returns the search response at once and fetches the
- * avatars alongside; they land in this store and `useInfiniteHitsTransformed` swaps them onto the
- * hits that carry a different one. The cards then render (and their images start loading) one
- * round trip earlier, showing the document's stored avatar until the current one arrives.
+ * Trade-off: cards show the document's stored avatar until the current one arrives here and
+ * `useInfiniteHitsTransformed` swaps it in.
  *
  * A leaf, so `FeatureFlagsProvider` can write the flag without pulling a search client into every
  * page (the same reason as `site-search-transport`).

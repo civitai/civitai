@@ -352,3 +352,77 @@ describe('a per-image face-fix step', () => {
     expect(output[0]).toMatchObject({ id: 'third', seed: 102 });
   });
 });
+
+// Invariant guards for moving the params fallback into `outputDimensionsFromParams` (shared with the
+// queue card's reserved tiles): an output with no size of its own is sized as before.
+describe('an output with no size of its own', () => {
+  const sizeOf = async (
+    params: Record<string, unknown>,
+    extra: { input?: Record<string, unknown>; transformations?: unknown[] } = {}
+  ) => {
+    const { formatStepOutputs } = await import('../orchestration-new.service');
+    const { output } = formatStepOutputs({
+      $type: 'textToImage',
+      name: '$0',
+      input: extra.input,
+      metadata: { params, transformations: extra.transformations },
+      output: { images: [image('only', 'pg')] },
+    } as never);
+    const out = output[0] as { width: number; height: number; aspect: number };
+    return [out.width, out.height];
+  };
+
+  it('takes the requested size, the upscaled size over it', async () => {
+    expect(await sizeOf({ width: 832, height: 1216 })).toEqual([832, 1216]);
+    expect(
+      await sizeOf({ width: 832, height: 1216, upscaleWidth: 1248, upscaleHeight: 1824 })
+    ).toEqual([1248, 1824]);
+  });
+
+  it('takes a transformation size over the params', async () => {
+    expect(
+      await sizeOf(
+        { width: 832, height: 1216 },
+        { transformations: [{ params: { width: 2048, height: 2048 } }] }
+      )
+    ).toEqual([2048, 2048]);
+  });
+
+  it('takes an aspect ratio from the params, else the step input, else the source image', async () => {
+    expect(await sizeOf({ aspectRatio: '16:9' })).toEqual([512, 288]);
+    expect(await sizeOf({ aspectRatio: { value: '3:2', width: 1216, height: 832 } })).toEqual([
+      1216, 832,
+    ]);
+    expect(await sizeOf({}, { input: { aspectRatio: '9:16' } })).toEqual([288, 512]);
+    expect(await sizeOf({ images: [{ width: 640, height: 960 }] })).toEqual([640, 960]);
+  });
+
+  it('gives each output its own per-image target size', async () => {
+    const { formatStepOutputs } = await import('../orchestration-new.service');
+    const { output } = formatStepOutputs({
+      $type: 'textToImage',
+      name: '$0',
+      metadata: {
+        params: {
+          targetDimensions: [
+            { width: 1024, height: 1024 },
+            { width: 832, height: 1216 },
+          ],
+        },
+      },
+      output: { images: [image('first', 'pg'), image('second', 'pg')] },
+    } as never);
+    const sizes = (output as unknown as { width: number; height: number }[]).map((o) => [
+      o.width,
+      o.height,
+    ]);
+    expect(sizes).toEqual([
+      [1024, 1024],
+      [832, 1216],
+    ]);
+  });
+
+  it('is 512 square with no size anywhere', async () => {
+    expect(await sizeOf({ prompt: 'a lighthouse' })).toEqual([512, 512]);
+  });
+});

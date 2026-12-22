@@ -46,7 +46,10 @@ import { constants } from '~/server/common/constants';
 import { ArticleSort, ImageSort, ModelSort, PostSort } from '~/server/common/enums';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import { prefetchProfileLayoutForSsr } from '~/server/utils/profile-layout-ssr';
+import {
+  prefetchProfileLayoutForSsr,
+  profileLayoutSeedProps,
+} from '~/server/utils/profile-layout-ssr';
 import { CollectionReadConfiguration, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 
@@ -60,6 +63,7 @@ export const getServerSideProps = createServerSideProps({
     if (user?.bannedAt) return { redirect: { destination: `/user/${username}`, permanent: false } };
 
     await prefetchProfileLayoutForSsr({ ssg, username, req: ctx.req, session, features });
+    return { props: profileLayoutSeedProps({ req: ctx.req, features }) };
   },
 });
 

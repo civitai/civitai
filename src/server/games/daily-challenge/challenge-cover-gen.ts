@@ -692,7 +692,10 @@ export async function runDailyChallengeCoverTick(
   now = new Date(),
   deps: CoverTickDeps = productionDeps
 ) {
-  if (!(await isOn())) return { skipped: true };
+  if (!(await isOn())) {
+    log('tick', { flagOn: false });
+    return { skipped: true };
+  }
 
   const adopted = await adoptQueuedDailies(now);
   const rows = await readActiveRows();
@@ -712,5 +715,7 @@ export async function runDailyChallengeCoverTick(
     }
   }
   if (rows.length) await alertOnFallbackShare();
-  return { adopted, rows: rows.length, submitted: budget.submits, staged: budget.stagings };
+  const result = { adopted, rows: rows.length, submitted: budget.submits, staged: budget.stagings };
+  log('tick', { flagOn: true, ...result });
+  return result;
 }

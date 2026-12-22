@@ -245,4 +245,15 @@ describe('datasets past their run', () => {
     expect(await retryPurge(MOD, { fileId: 1 })).toBe(1);
     expect(await metadataOf(1)).not.toHaveProperty('purgeSkip');
   });
+
+  it("retry clears the sharer the deleted-file purge's mark named", async () => {
+    await seed(1, 40, 'Training Data', {
+      purgeSkippedAt: new Date().toISOString(),
+      purgeSkipReason: 'shared',
+      purgeMarkSharer: 4,
+    });
+
+    expect(await retryPurge(MOD, { fileId: 1 })).toBe(1);
+    expect(await metadataOf(1)).not.toHaveProperty('purgeMarkSharer');
+  });
 });

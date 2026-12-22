@@ -3471,6 +3471,9 @@ const REDIS_KEYS_UNPREFIXED = {
     // Once-an-hour marker per version and per file for the orchestrator cache bust after a failed
     // scan; a lost marker costs one more bust.
     MODEL_FILE_SCAN_FAILURE_BUST: 'webhooks:model-file-scan:failure-bust',
+    // Per file, what a maintenance rescan's result did, read back by the rescan script for its stop
+    // rule and summary. A lost entry reads as still in flight.
+    MODEL_FILE_MAINTENANCE_RESCAN_RESULT: 'webhooks:model-file-scan:maintenance-result',
   },
   REMIX_APP: {
     // A choice ask's per-option prices, per run, segment and step, while that ask is open.

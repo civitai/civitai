@@ -355,8 +355,6 @@ export type GenerationHandlerCtx = {
    * what-if cost estimation, where refs aren't resolved).
    */
   baseStepIndex: number;
-  /** The requester holds the `music` flag, so a song may stay audio instead of becoming a video. */
-  canUseMusic: boolean;
 };
 
 // =============================================================================
@@ -1333,7 +1331,6 @@ export async function createWorkflowStepsFromGraph({
   orchestratorToken,
   acceptBoostRequired = false,
   gateRules = [],
-  canUseMusic = false,
 }: {
   data: GenerationData;
   /**
@@ -1371,8 +1368,6 @@ export async function createWorkflowStepsFromGraph({
   acceptBoostRequired?: boolean;
   /** The rules applicable to this user (`GenerationCtx.gateRules`), checked against each checkpoint. */
   gateRules?: GateRuleView[];
-  /** The requester's `music` flag (`GenerationHandlerCtx.canUseMusic`). */
-  canUseMusic?: boolean;
 }): Promise<{
   steps: WorkflowStepTemplateWritable[];
   workflowMetadata?: Record<string, unknown>;
@@ -1455,7 +1450,6 @@ export async function createWorkflowStepsFromGraph({
     },
     // Updated per variant inside the snippets-overlay loop below.
     baseStepIndex: 0,
-    canUseMusic,
   };
 
   // Resolve seed before creating step input and metadata so both use the same value.
@@ -1727,7 +1721,6 @@ export async function createWorkflowStepsFromGraphInput({
     sourceImageIds,
     isGreen,
     gateRules: externalCtx.gateRules,
-    canUseMusic: !!externalCtx.flags?.music,
   });
   return { steps, workflowMetadata, capOutput };
 }
@@ -2103,7 +2096,6 @@ export async function generateFromGraph({
     orchestratorToken: token,
     acceptBoostRequired,
     gateRules: externalCtx.gateRules,
-    canUseMusic: !!externalCtx.flags?.music,
   });
   if (boostRequired && downloadPriority !== 'high')
     throw throwBadRequestError(BOOST_REQUIRED_MESSAGE);
@@ -2318,7 +2310,6 @@ export async function whatIfFromGraph({
     orchestratorToken: token,
     acceptBoostRequired,
     gateRules: externalCtx.gateRules,
-    canUseMusic: !!externalCtx.flags?.music,
   });
 
   // Submit what-if request to orchestrator
@@ -2402,6 +2393,7 @@ import { queryWorkflows } from './workflows';
 import { parseAIR } from '~/shared/utils/air';
 import { getModel3DPreviewNsfwLevel } from '~/shared/orchestrator/model3d-output';
 import { NSFW_CAPPED, WorkflowData } from '~/shared/orchestrator/workflow-data';
+import { outputDimensionsFromParams } from '~/shared/orchestrator/output-dimensions';
 import { maxNsfwLevel } from '~/shared/constants/orchestrator.constants';
 
 // =============================================================================
@@ -3046,65 +3038,10 @@ export function formatStepOutputs(
         }
       }
 
-      // Check upscaleWidth/upscaleHeight: new-format equivalent of transformation
-      // targetDimensions. Set by hires-fix workflows to represent the final output
-      // size after upscaling, which differs from the source image width/height.
       if (!width || !height) {
-        width = params.upscaleWidth as number | undefined;
-        height = params.upscaleHeight as number | undefined;
-      }
-
-      // Check top-level targetDimensions (upscale workflows store per-image output
-      // dimensions here; use the matching index or first entry as fallback)
-      if (!width || !height) {
-        const targetDims = params.targetDimensions as
-          | Array<{ width?: number; height?: number }>
-          | undefined;
-        const dims = targetDims?.[index] ?? targetDims?.[0];
-        if (dims?.width && dims?.height) {
-          width = dims.width;
-          height = dims.height;
-        }
-      }
-
-      // Fall back to source dimensions from params (input image dims for img2img,
-      // or aspect ratio target dims for txt2img)
-      if (!width || !height) {
-        width = params.width as number | undefined;
-        height = params.height as number | undefined;
-      }
-
-      if (!width || !height) {
-        // Check params.aspectRatio first, then step.input.aspectRatio (e.g. videoGen
-        // steps where the output aspect ratio lives on the step input, not metadata params)
-        const aspectRatio = params.aspectRatio ?? step.input?.aspectRatio;
-        if (aspectRatio) {
-          // Handle both object format { value, width, height } and legacy string format "w:h"
-          if (typeof aspectRatio === 'object' && aspectRatio !== null) {
-            const ar = aspectRatio as { value?: string; width?: number; height?: number };
-            width = ar.width;
-            height = ar.height;
-          } else if (typeof aspectRatio === 'string') {
-            // "w:h" is a ratio, not pixel dims — scale so the larger side is 512
-            // so width/height are sane display values while preserving aspect.
-            const [w, h] = aspectRatio.split(':').map(Number);
-            if (w > 0 && h > 0) {
-              const scale = 512 / Math.max(w, h);
-              width = Math.round(w * scale);
-              height = Math.round(h * scale);
-            }
-          }
-        }
-
-        if (!width || !height) {
-          const sourceImage = (params.sourceImage ?? (params.images as unknown[])?.[0]) as
-            | { width?: number; height?: number }
-            | undefined;
-          if (sourceImage) {
-            width = sourceImage.width;
-            height = sourceImage.height;
-          }
-        }
+        const dims = outputDimensionsFromParams(params, { stepInput: step.input, index });
+        width = dims?.width;
+        height = dims?.height;
       }
     }
 

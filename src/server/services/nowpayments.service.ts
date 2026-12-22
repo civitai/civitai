@@ -1456,6 +1456,11 @@ export type SupportedCurrencyNetwork = {
   minAmount: number | null;
   minAmountUsd: number | null;
   chain: string | null;
+  /**
+   * False while NowPayments has the coin off. The selector hides it; DepositHistory and the
+   * deposit signal still read it to name past deposits. Missing in a list cached before it existed.
+   */
+  availableForPayment?: boolean;
 };
 
 export type SupportedCurrencyGroup = {
@@ -1556,6 +1561,8 @@ const getSupportedCurrenciesMemo = createTtlMemo<SupportedCurrencyGroup[]>(async
         chain: currency.network
           ? getChainForNetworkWithFallback(currency.network).chain
           : null,
+        // Only an explicit false hides a coin, so a change to NowPayments' response can't empty the page.
+        availableForPayment: currency.available_for_payment !== false,
       };
     }
   );

@@ -102,7 +102,7 @@ export async function exportDueTrainingFiles() {
   return rows;
 }
 
-const clearMark = sql`metadata - 'purgeSkippedAt' - 'purgeSkipReason' - 'purgeAttempts' - 'confirmDeleted' - 'heldAsOf' - 'purgeSkip' - 'purgeSkipSharer'`;
+const clearMark = sql`metadata - 'purgeSkippedAt' - 'purgeSkipReason' - 'purgeAttempts' - 'confirmDeleted' - 'heldAsOf' - 'purgeSkip' - 'purgeSkipSharer' - 'purgeMarkSharer'`;
 
 /**
  * Clears one row's mark or hand confirmation, or every due row's mark with `reason`, so the next run

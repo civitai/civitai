@@ -23,7 +23,9 @@
   import ValidityRuling from './ValidityRuling.svelte';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
-  const view = $derived(data.verdictView);
+  const view = $derived(data.takedownView);
+  const showCopy = $derived(!!view?.copyVerdicts);
+  const columns = $derived(4 + (view ? 1 : 0) + (showCopy ? 1 : 0));
   let busy = $state<number | 'case' | null>(null);
   const submitFor =
     (key: number | 'case'): SubmitFunction =>
@@ -104,6 +106,27 @@
         {/if}
         <dt class="text-dark-2">Decision</dt>
         <dd>{c.decision ? `${caseDecisionLabel(c.decision)}, ${when(c.decisionAt)}` : 'none yet'}</dd>
+        {#if c.lateInfoEventId}
+          <dt class="text-amber-400">New information</dt>
+          <dd class="space-y-1.5">
+            <p>
+              A party sent something after the Decision.
+              {c.pii ? 'It is in the timeline below.' : 'Reading it needs the cases.pii grant.'} To act
+              on it, reopen the case from <a class={LINK_CLASS} href="/cases">the case list</a>.
+            </p>
+            {#if data.grants['cases.act'] && c.pii}
+              <form method="POST" action="?/reviewLateInfo" use:enhance={submitFor('case')}>
+                <input type="hidden" name="seen" value={c.lateInfoEventId} />
+                <Button type="submit" size="xs" variant="outline" disabled={busy !== null}
+                  >{busy === 'case' ? 'Saving…' : 'Reviewed, the Decision stands'}</Button
+                >
+              </form>
+            {/if}
+          </dd>
+        {/if}
+        {#if form && 'error' in form && form.scope === 'reviewLateInfo'}
+          <dd class="col-start-2"><ErrorAlert message={String(form.error)} /></dd>
+        {/if}
         {#if c.relatedCaseRef}
           <dt class="text-dark-2">Possible duplicate</dt>
           <dd>
@@ -182,7 +205,8 @@
             <TableHead>State</TableHead>
             <TableHead>Acted</TableHead>
             <TableHead>Kept until</TableHead>
-            {#if view}<TableHead>Copy verdict</TableHead><TableHead>Removal</TableHead>{/if}
+            {#if showCopy}<TableHead>Copy verdict</TableHead>{/if}
+            {#if view}<TableHead>Removal</TableHead>{/if}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -214,7 +238,7 @@
                 {#if t.actedAt}<code class="block text-xs text-dark-2">{isoUtc(t.actedAt)}</code>{/if}
               </TableCell>
               <TableCell>{when(t.keptUntil)}</TableCell>
-              {#if view}
+              {#if showCopy}
                 <TableCell class="min-w-72 space-y-2 text-xs">
                   {#if tv?.verdict}
                     {@const v = tv.verdict}
@@ -269,6 +293,8 @@
                     {/key}
                   {/if}
                 </TableCell>
+              {/if}
+              {#if view}
                 <TableCell class="min-w-64 space-y-2 text-xs">
                   {#if rowError(t.id, REMOVAL_SCOPES)}
                     <ErrorAlert message={rowError(t.id, REMOVAL_SCOPES) ?? ''} />
@@ -277,6 +303,7 @@
                     target={t}
                     live={data.removalLive ? data.removalLive[t.id] : null}
                     validAt={c.validAt}
+                    copyVerdicts={showCopy}
                     enhancer={submitFor(t.id)}
                     busy={busy === t.id}
                     disabled={busy !== null}
@@ -286,7 +313,7 @@
             </TableRow>
           {:else}
             <TableRow
-              ><TableCell colspan={view ? 6 : 4} class="text-dark-2">No targets.</TableCell></TableRow
+              ><TableCell colspan={columns} class="text-dark-2">No targets.</TableCell></TableRow
             >
           {/each}
         </TableBody>

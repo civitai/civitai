@@ -9041,7 +9041,7 @@ model TrackLyrics {
 }
 
 /// The generator output a posted image was made from, so the generator queue can mark outputs the user
-/// has posted. Rows past `GENERATED_IMAGE_SOURCE_TTL_DAYS` are deleted daily: orchestrator workflows expire by then.
+/// has posted. Rows expire after `GENERATED_IMAGE_SOURCE_TTL_DAYS`.
 model GeneratedImageSource {
   imageId    Int      @id
   image      Image    @relation(fields: [imageId], references: [id], onDelete: Cascade)

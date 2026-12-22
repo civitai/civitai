@@ -1,6 +1,7 @@
 import { createFliptClient } from '@civitai/flipt';
 import { env } from '~/env/server';
 import { logToAxiom } from '../logging/client';
+import { createCachedFlagGate } from '~/server/utils/cached-flag-gate';
 
 export enum FLIPT_FEATURE_FLAGS {
   // Brake for apps under moderator impersonation, evaluated for the moderator. Off, missing or
@@ -598,6 +599,15 @@ export enum FLIPT_FEATURE_FLAGS {
   // `evaluateBoolean` throws (skipping the eval cache) and `isFliptSync` swallows it, at most once
   // per 5s per process.
   FEATURE_FLAGS_STATE_VERSION_CACHE = 'feature-flags-state-version-cache',
+  // Eval-cache keys for boolean flags: ON = keyed on the inputs the flag's rollouts read, so a flag
+  // answered the same for everyone has one cached answer per process instead of one per user
+  // (`projectEvalCacheKeys` in @civitai/flipt); OFF/unknown = keyed on (flag, entity, whole
+  // context), as before. Same answers either way. Global boolean, evaluated with no entity or
+  // context, at most once per 5s per process.
+  //
+  // Add the key (enabled: false) to flag state before flipping it. A missing key reads as off:
+  // `evaluateBoolean` throws and `isFliptSync` swallows it, at most once per 5s per process.
+  FLIPT_EVAL_KEY_PROJECTION = 'flipt-eval-key-projection',
   // Kill switch for BOTH unattended paths that flag a model minor by SHA256
   // match: the scan-time hook and the nightly sweep job. DEFAULT-OFF — isFlipt
   // returns false for an unknown flag or an unreachable Flipt, and for a path
@@ -1233,10 +1243,20 @@ declare global {
   var __civitaiFliptClient: ReturnType<typeof createFliptClient> | undefined;
 }
 
+// The `flipt-eval-key-projection` switch, read through the client it configures (the client does
+// not consult the gate for that inner read). With this module emitted twice, the client keeps the
+// gate of the copy that built it; the other copy's gate is never called.
+const evalKeyProjectionGate = createCachedFlagGate(() =>
+  globalThis.__civitaiFliptClient
+    ? globalThis.__civitaiFliptClient.isEnabledSync(FLIPT_FEATURE_FLAGS.FLIPT_EVAL_KEY_PROJECTION)
+    : null
+);
+
 const flipt = (globalThis.__civitaiFliptClient ??= createFliptClient({
   url: env.FLIPT_URL,
   clientToken: env.FLIPT_FETCHER_SECRET,
   cacheBypass: FLIPT_EVAL_CACHE_BYPASS,
+  projectEvalCacheKeys: evalKeyProjectionGate,
   onInitError: (error) => {
     logToAxiom(
       {

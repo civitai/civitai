@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { qwen21AspectRatios, qwen21ResolutionOptions } from '~/shared/constants/qwen21.constants';
+import {
+  QWEN21_TURBO_BASE_MODEL,
+  qwen21AspectRatios,
+  qwen21ResolutionOptions,
+  qwen21VersionIds,
+} from '~/shared/constants/qwen21.constants';
 import { branch, defineGraph } from 'form-graph';
 import { checkpointDef } from '../checkpoint';
 import {
@@ -10,7 +15,14 @@ import {
   resourcesDef,
   sliderDef,
 } from '../defs';
-import { familyScope, familyResources, makeTextBlock, type FamilyExt } from '../shared';
+import {
+  familyScope,
+  familyResources,
+  makeTextBlock,
+  modelIdOf,
+  perModelSlider,
+  type FamilyExt,
+} from '../shared';
 
 /**
  * Qwen family (Qwen / Qwen2 / Qwen21 / Qwen3). Four
@@ -89,6 +101,33 @@ const qwen2 = defineGraph<FamilyExt>()
   )
   .field('aspectRatio', aspectRatioDef({ options: qwen2AspectRatios, default: '1:1' }));
 
+type Qwen21ModeExt = FamilyExt & { model?: unknown };
+
+// An official version decides on its own, so a base model claim can't move it onto the other build.
+function isQwen21Turbo(ext: Qwen21ModeExt): boolean {
+  const id = modelIdOf(ext.model);
+  if (id === qwen21VersionIds.turbo) return true;
+  if (id === qwen21VersionIds.standard) return false;
+  const claimed = (ext.model as { baseModel?: unknown } | undefined)?.baseModel ?? ext.baseModel;
+  return claimed === QWEN21_TURBO_BASE_MODEL;
+}
+
+const qwen21Standard = defineGraph<Qwen21ModeExt>()
+  .field('cfgScale', sliderDef({ min: 0, max: 30, default: 1, step: 0.5 }))
+  .field('steps', sliderDef({ min: 1, max: 150, default: 25 }));
+
+// No steps field: Turbo uses the checkpoint's fixed eight-step sigma schedule.
+const qwen21Turbo = defineGraph<Qwen21ModeExt>().field(
+  'cfgScale',
+  perModelSlider({ min: 0, max: 2, default: 1, step: 0.1 })
+);
+
+const qwen21Modes = branch(
+  'qwen21Mode',
+  (ext: Qwen21ModeExt) => (isQwen21Turbo(ext) ? 'turbo' : 'standard'),
+  { standard: qwen21Standard, turbo: qwen21Turbo }
+);
+
 const qwen21 = defineGraph<FamilyExt>()
   .field('model', ({ _ext }) =>
     checkpointDef({ baseModel: _ext.baseModel, workflow: _ext.workflow, ext: _ext })
@@ -109,8 +148,7 @@ const qwen21 = defineGraph<FamilyExt>()
       ? aspectRatioDef({ options: qwen21AspectRatios[resolution], default: '1:1' })
       : null
   )
-  .field('cfgScale', sliderDef({ min: 0, max: 30, default: 1, step: 0.5 }))
-  .field('steps', sliderDef({ min: 1, max: 150, default: 25 }));
+  .use(qwen21Modes);
 
 const qwen3 = defineGraph<FamilyExt>()
   .field('model', ({ _ext }) =>

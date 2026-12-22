@@ -300,6 +300,30 @@ describe('buildRumExperimentAttributes', () => {
     expect(off.exp_generate_editor_touch_hold).toBe('false');
   });
 
+  it('carries the /generate early queue cohort under its exact Loki field name', () => {
+    // A wire string: the /generate LCP A/B splits on `session_attr_exp_generator_queue_early`.
+    const on = buildRumExperimentAttributes({
+      generatorQueueEarly: true,
+      generateEditorTouchHold: false,
+    });
+    expect(on.exp_generator_queue_early).toBe('true');
+    expect(on.exp_generate_editor_touch_hold).toBe('false');
+    const off = buildRumExperimentAttributes({ generateEditorTouchHold: true });
+    expect(off.exp_generator_queue_early).toBe('false');
+  });
+
+  it('carries the /generate placeholder aspect cohort under its exact Loki field name', () => {
+    // A wire string: the /generate CLS A/B splits on `session_attr_exp_generator_placeholder_aspect`.
+    const on = buildRumExperimentAttributes({
+      generatorPlaceholderAspect: true,
+      generatorQueueEarly: false,
+    });
+    expect(on.exp_generator_placeholder_aspect).toBe('true');
+    expect(on.exp_generator_queue_early).toBe('false');
+    const off = buildRumExperimentAttributes({ generatorQueueEarly: true });
+    expect(off.exp_generator_placeholder_aspect).toBe('false');
+  });
+
   it('carries the /search deferred avatar hydration cohort under its exact Loki field name', () => {
     // A wire string: the /search LCP A/B splits on `session_attr_exp_search_defer_avatar_hydration`.
     const on = buildRumExperimentAttributes({
@@ -323,6 +347,15 @@ describe('buildRumExperimentAttributes', () => {
     expect(on.exp_gen_tab_defer_view).toBe('false');
     const off = buildRumExperimentAttributes({ genTabDeferView: true });
     expect(off.exp_profile_joined_date_hydration_safe).toBe('false');
+  });
+
+  it('carries the profile layout seed cohort under its exact Loki field name', () => {
+    // A wire string: the /user CLS A/B splits on `session_attr_exp_profile_ua_layout_seed`.
+    const on = buildRumExperimentAttributes({ profileUaLayoutSeed: true, genTabDeferView: false });
+    expect(on.exp_profile_ua_layout_seed).toBe('true');
+    expect(on.exp_gen_tab_defer_view).toBe('false');
+    const off = buildRumExperimentAttributes({ genTabDeferView: true });
+    expect(off.exp_profile_ua_layout_seed).toBe('false');
   });
 
   it('treats a missing flag as off ("false"), never undefined/absent', () => {

@@ -592,6 +592,8 @@ const featureFlags = createFeatureFlags({
   trainingStudioKohya: { availability: ['mod'], fliptKey: 'training-studio-kohya' },
   // Training Studio's Civitai Elements redesign (the embed's answer for `training-studio-elements-ui`).
   trainingStudioElementsUi: { availability: ['mod'], fliptKey: 'training-studio-elements-ui' },
+  // Training Studio's Kohya failure warning. `[]` = dark: absent flag or Flipt down shows no warning to anyone.
+  trainingStudioKohyaWarning: { availability: [], fliptKey: 'training-studio-kohya-warning' },
   // Training Studio's Manage tags find-and-replace row.
   trainingStudioTagFindReplace: {
     availability: ['mod'],
@@ -732,14 +734,17 @@ const featureFlags = createFeatureFlags({
   // The /generate prompt editor holds its height while focused on touch devices
   // (GenerationTextEditor). Dark: Flipt is its only switch.
   generateEditorTouchHold: { availability: [], fliptKey: 'generate-editor-touch-hold' },
+  // /generate's document starts the generator queue's first page from an inline script, before the
+  // app's bundles load (generatorQueueEarly.ts). Dark: Flipt is its only switch.
+  generatorQueueEarly: { availability: [], fliptKey: 'generator-queue-early' },
+  // /generate queue cards size the tiles they reserve for outputs not listed yet from the request's
+  // params instead of as squares (QueueItem), for /generate CLS. Dark: Flipt is its only switch.
+  generatorPlaceholderAspect: { availability: [], fliptKey: 'generator-placeholder-aspect' },
   // The search pages render their results without waiting for the avatar lookup, which then
   // swaps the current avatars in (~/components/Search/searchAvatarHydration), for /search LCP.
   // Dark: Flipt is its only switch.
   searchDeferAvatarHydration: { availability: [], fliptKey: 'search-defer-avatar-hydration' },
-  // The profile sidebar's "Joined <date>" (`ProfileJoinedDate`). ON: the server render and the
-  // hydrating render both format the date in UTC, and the browser's own day replaces it once
-  // mounted. OFF: both render the local day, so a viewer whose day differs from the server's
-  // mismatches, React discards the whole server render and paints the page again, cover included.
+  // The profile sidebar's "Joined <date>" hydrates in UTC first (see ProfileJoinedDate).
   // Dark: Flipt is its only switch.
   profileJoinedDateHydrationSafe: {
     availability: [],
@@ -890,6 +895,10 @@ const featureFlags = createFeatureFlags({
   profileRedesign: { availability: ['mod'], fliptKey: 'profile-redesign' },
   // Profile folders: creators file their own models, images and articles into folders.
   profileFolders: { availability: ['mod'], fliptKey: 'profile-folders' },
+  // /user/[username]: the profile layout's first render (server and hydration) takes the phone or
+  // wider layout from the request's user agent (`profileLayoutSeedProps`), so a phone is not
+  // re-laid-out after mount. Dark: Flipt is its only switch.
+  profileUaLayoutSeed: { availability: [], fliptKey: 'profile-ua-layout-seed' },
   // Creators curate a model version's showcase per site and feature community images in it.
   modelVersionShowcase: { availability: ['mod'], fliptKey: 'model-version-showcase' },
   // Kill switch for serving curated version showcases (the flag above gates curating). Read with no

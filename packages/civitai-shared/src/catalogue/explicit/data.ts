@@ -147,12 +147,13 @@ export const BM = {
   SeedAudio: 123,
   HappyWan: 124,
   MuseVideo: 125,
-  AnimaTurbo: 126,
-  MossImageTurbo: 127,
-  ErnieTurbo: 128,
-  BooguTurbo: 129,
-  LensTurbo: 130,
-  MageFlowTurbo: 131,
+  Qwen21Turbo: 126,
+  AnimaTurbo: 127,
+  MossImageTurbo: 128,
+  ErnieTurbo: 129,
+  BooguTurbo: 130,
+  LensTurbo: 131,
+  MageFlowTurbo: 132,
 } as const;
 
 export const data: Tables = {
@@ -1167,6 +1168,20 @@ export const data: Tables = {
           cfgScale: { min: 0, max: 30, default: 1, step: 0.5 },
           steps: { min: 1, max: 150, default: 25, step: 1 },
         },
+      },
+      hidden: false,
+      disabled: false,
+    },
+    {
+      id: BM.Qwen21Turbo,
+      key: 'Qwen 2.1 Turbo',
+      air: 'qwen21',
+      mediaTypes: ['image'],
+      licenceId: 57,
+      surfaceId: 40,
+      settings: {
+        sampling: { cfgScale: { min: 0, max: 2, default: 1, step: 0.1 } },
+        seoName: 'Qwen 2.1',
       },
       hidden: false,
       disabled: false,
@@ -3534,6 +3549,13 @@ export const data: Tables = {
       settings: { defaultVersionId: 3352534, apiOnly: true },
     },
     {
+      baseModelId: BM.Qwen21Turbo,
+      support: 'generation',
+      enabled: true,
+      modelTypes: ['Checkpoint', 'LORA'],
+      settings: { defaultVersionId: 3400828, apiOnly: true },
+    },
+    {
       baseModelId: BM.Qwen21,
       support: 'training',
       enabled: true,
@@ -4108,15 +4130,8 @@ export const data: Tables = {
       baseModelId: BM.SeedAudio,
       support: 'generation',
       enabled: true,
-      modelTypes: [],
-      settings: { defaultVersionId: null, modelLocked: false, apiOnly: true },
-    },
-    {
-      baseModelId: BM.SeedAudio,
-      support: 'auction',
-      enabled: true,
-      modelTypes: ['Checkpoint', 'LORA'],
-      settings: null,
+      modelTypes: ['Checkpoint'],
+      settings: { defaultVersionId: 3527294, apiOnly: true },
     },
     // ---- PolyGen (Meshy) ----
     {
@@ -7368,6 +7383,21 @@ export const data: Tables = {
       level: 'partial',
       note: 'few-step build: base add-ons work with some loss; train on the base',
     },
+    // ---- add-ons made for Qwen 2.1 ----
+    {
+      fromBaseModelId: BM.Qwen21,
+      toBaseModelId: BM.Qwen21Turbo,
+      modelType: 'Checkpoint',
+      level: 'full',
+      note: null,
+    },
+    {
+      fromBaseModelId: BM.Qwen21,
+      toBaseModelId: BM.Qwen21Turbo,
+      modelType: 'LORA',
+      level: 'full',
+      note: null,
+    },
     // ---- add-ons made for Ideogram 4.5 ----
     {
       fromBaseModelId: BM.Ideogram45,
@@ -7463,6 +7493,21 @@ export const data: Tables = {
       fromBaseModelId: BM.Ideogram46,
       toBaseModelId: BM.Ideogram45,
       modelType: 'Checkpoint',
+      level: 'full',
+      note: null,
+    },
+    // ---- add-ons made for Qwen 2.1 Turbo ----
+    {
+      fromBaseModelId: BM.Qwen21Turbo,
+      toBaseModelId: BM.Qwen21,
+      modelType: 'Checkpoint',
+      level: 'full',
+      note: null,
+    },
+    {
+      fromBaseModelId: BM.Qwen21Turbo,
+      toBaseModelId: BM.Qwen21,
+      modelType: 'LORA',
       level: 'full',
       note: null,
     },
