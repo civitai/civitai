@@ -14,8 +14,8 @@ import {
 /**
  * Folders are collections, but the profile's Collections tab lists none of them (#10127). So the
  * Collections count leaves them out and the Folders tab gets its own count: the folders a visitor
- * sees there (Public, not hidden in a row; getProfileFolders). Pins the tester-feedback decision
- * to split the two counts (Discord #civitai-testers, HQ task fxwqmo3nr7ca).
+ * sees there (Public, not hidden in a row; getProfileFolders). Pins the decision to split the two
+ * counts (#12403).
  */
 
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
