@@ -3,6 +3,7 @@ import {
   generatePkce,
   hubBaseUrl,
   hubFetch,
+  isProdOrchestratorEndpoint,
   ORCHESTRATION_RESOURCE,
   randomState,
   safePath,
@@ -67,7 +68,7 @@ function client(): Client | null {
 
 function orchestratorBase(): string | null {
   const endpoint = env.ORCHESTRATOR_ENDPOINT;
-  if (!endpoint || new URL(endpoint).origin !== new URL(ORCHESTRATION_RESOURCE).origin) return null;
+  if (!endpoint || !isProdOrchestratorEndpoint(endpoint)) return null;
   return endpoint.replace(/\/+$/, '');
 }
 
