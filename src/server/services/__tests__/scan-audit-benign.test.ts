@@ -119,6 +119,7 @@ describe('the scan POI audit on "usher", a job and a name', () => {
     'Usher singing on stage',
     'portrait of the singer Usher',
     'looks like Usher',
+    'a song by Usher',
     'a poster, usher, the famous R&B star',
     'an usher at the door, beside the singer Usher',
   ])('flags the person: %s', async (prompt) => {
