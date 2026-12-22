@@ -21,7 +21,7 @@ export type Row = {
 };
 
 /** The orchestrator's pickle step read nothing in `mf`: it skipped the format, could not parse it, or
- *  found no file to read. */
+ *  found no file to read. Keep in step with pickleUnreadReason in model-file-scan.service.ts. */
 const STEP_READ_NOTHING = Prisma.sql`(mf."rawScanResult"->'steps'->1->>'$type' = 'modelPickleScan'
           AND (mf."rawScanResult"->'steps'->1->'output'->>'status' = 'parseError'
             OR (mf."rawScanResult"->'steps'->1->'output'->>'status' LIKE 'skipped%'

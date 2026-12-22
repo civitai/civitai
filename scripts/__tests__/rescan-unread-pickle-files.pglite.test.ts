@@ -15,6 +15,13 @@ const clean = (count: number) =>
   });
 const status = (s: string) =>
   JSON.stringify({ steps: [{}, { $type: 'modelPickleScan', output: { status: s } }] });
+/** Read files, with the count only in the summary text. */
+const SUMMARY_ONLY = JSON.stringify({
+  steps: [
+    {},
+    { $type: 'modelPickleScan', output: { status: 'clean', output: 'Scanned files: 3' } },
+  ],
+});
 
 const SCHEMA = `
   CREATE TABLE "Model" (id int PRIMARY KEY, type text);
@@ -43,7 +50,8 @@ const SCHEMA = `
       '{"format": "Other"}', null, null),
     (10, 'j.zip', 'Archive', 'u', 1, 10, 'Success', '${clean(0)}', null, null, null),
     (11, 'k.rar', 'Archive', 'u', 1, 10, 'Success', '${clean(0)}', null, null, null),
-    (12, 'l.zip', 'Training Data', 'u', 1, 10, 'Success', '${clean(0)}', null, null, null);
+    (12, 'l.zip', 'Training Data', 'u', 1, 10, 'Success', '${clean(0)}', null, null, null),
+    (13, 'm.pt', 'Model', 'u', 1, 10, 'Success', '${SUMMARY_ONLY}', null, null, null);
 `;
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
@@ -113,7 +121,7 @@ it('groups the zips it takes by the result they are rescanned over', async () =>
 });
 
 it('counts a rescanned zip the scanner skipped or read 0 files of as unread, not clean', async () => {
-  const now = await readStates(h.prisma, [1, 4, 6, 7, 10]);
+  const now = await readStates(h.prisma, [1, 4, 6, 7, 10, 13]);
   const outcomes = [...now].map(([id, state]) => {
     const entry = { at: '2026-01-01T00:00:00.000Z', before: { ...state, raw: 'before' } };
     return [id, outcomeOf(entry, state, 0, 1)] as const;
@@ -124,6 +132,7 @@ it('counts a rescanned zip the scanner skipped or read 0 files of as unread, not
     6: 'clean',
     7: 'unread',
     10: 'unread',
+    13: 'clean',
   });
-  expect(tally(outcomes.map(([, o]) => o))).toMatchObject({ clean: 2, unread: 3, failures: 0 });
+  expect(tally(outcomes.map(([, o]) => o))).toMatchObject({ clean: 3, unread: 3, failures: 0 });
 });
