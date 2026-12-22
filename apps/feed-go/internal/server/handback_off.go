@@ -167,6 +167,8 @@ var nodeOwnedReasons = map[string][]string{
 		"bearer-key-unknown",
 		"bearer-key-miss-failed",
 		"bearer-key-revoked",
+		"bearer-key-hash-mismatch",
+		"bearer-key-hash-missing",
 		"bearer-key-expiry",
 		"bearer-key-uncacheable",
 		"bearer-key-cache-shape",
