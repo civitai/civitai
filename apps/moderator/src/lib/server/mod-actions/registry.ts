@@ -7,6 +7,7 @@ import {
   caseIntakeInput,
   casePartyActionInput,
   casePartyViewInput,
+  caseAlertTestInput,
   caseTickInput,
   feedbackTriageInput,
   imageModerateInput,
@@ -28,6 +29,7 @@ import { holdsCsamReview } from '../held-media';
 import { getClickhouse } from '../clickhouse';
 import { caseIntake, defaultCaseIntakeDeps } from '../cases/case-intake-action';
 import { casePartyAction, casePartyView, defaultCasePartyDeps } from '../cases/case-party';
+import { caseAlertTest } from '../cases/case-alert-test';
 import { caseTick, defaultCaseTickDeps } from '../cases/case-tick';
 import { enabledDefinitions, publicDefinition } from '../cases/definitions';
 import { civitaiAppUrl } from '../civitai-url';
@@ -301,6 +303,12 @@ const casePartyActionAction: ModAction<z.infer<typeof casePartyActionInput>> = {
   handler: (input) => casePartyAction(input, defaultCasePartyDeps(dbWrite)),
 };
 
+/** Run by hand by an operator to check that takedown alerts arrive; the main app never calls it. */
+const caseAlertTestAction: ModAction<z.infer<typeof caseAlertTestInput>> = {
+  schema: caseAlertTestInput,
+  handler: () => caseAlertTest(),
+};
+
 const caseTickAction: ModAction<z.infer<typeof caseTickInput>> = {
   schema: caseTickInput,
   handler: () => caseTick(defaultCaseTickDeps(dbWrite)),
@@ -323,6 +331,7 @@ export const modActions: Record<string, ModAction> = {
   [MOD_ACTION.casePartyView]: casePartyViewAction,
   [MOD_ACTION.casePartyAction]: casePartyActionAction,
   [MOD_ACTION.caseTick]: caseTickAction,
+  [MOD_ACTION.caseAlertTest]: caseAlertTestAction,
   [MOD_ACTION.blocklistAdd]: blocklistAdd,
   [MOD_ACTION.blocklistRemove]: blocklistRemove,
   [MOD_ACTION.v3LabHashPurge]: v3LabHashPurge,
