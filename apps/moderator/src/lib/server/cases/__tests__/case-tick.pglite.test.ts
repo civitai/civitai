@@ -36,28 +36,31 @@ async function setup() {
     [JSON.stringify(definition)]
   );
   const versionId = Number(v.rows[0].id);
-  const file = (receivedAt: string, minor = false) =>
+  const file = (receivedAt: string, minor = false, owedAlert?: 'minor' | 'filing') =>
     fileIntakeCase(
       {
         definition,
         versionId,
         values: { urls: ['https://civitai.com/images/1'], email: 'claimant@example.com', minor },
         receivedAt: new Date(receivedAt),
+        owedAlert,
       },
       { db }
     );
   const alerts: { subject: string; text: string }[] = [];
+  const filingAlerts: string[] = [];
   let beat: Awaited<ReturnType<Parameters<typeof caseTick>[0]['heartbeat']['read']>> = null;
   const deps = (now: string) => ({
     db,
     now: () => new Date(now),
     alert: async (subject: string, text: string) => void alerts.push({ subject, text }),
+    filingAlert: async (_subject: string, text: string) => void filingAlerts.push(text),
     heartbeat: {
       read: async () => beat,
       write: async (b: NonNullable<typeof beat>) => void (beat = b),
     },
   });
-  return { pg, file, alerts, deps, heartbeat: () => beat };
+  return { pg, file, alerts, filingAlerts, deps, heartbeat: () => beat };
 }
 
 describe('caseTick', () => {
@@ -274,6 +277,62 @@ describe('caseTick', () => {
     const lines = alerts[0].text.split('\n');
     expect(lines[0]).toContain('No clock check completed from 2026-11-22T00:00:00.000Z');
     expect(lines[1]).toContain(late.publicRef);
+  });
+});
+
+describe('caseTick filing alerts', () => {
+  const down = async () => Promise.reject(new Error('SES down'));
+
+  it('retries owed filing alerts in one email until it sends, minors first, then never again', async () => {
+    const { pg, file, alerts, filingAlerts, deps } = await setup();
+    const plain = await file('2026-11-23T10:00:00Z', false, 'filing');
+    const minor = await file('2026-11-23T10:01:00Z', true, 'minor');
+    // A decided case still owes its alert: Legal is copied on these.
+    await pg.query(
+      "UPDATE case_record SET decision = 'removed', decided_at = '2026-11-23T10:05:00Z' WHERE public_ref = $1",
+      [plain.publicRef]
+    );
+
+    expect(await caseTick({ ...deps('2026-11-23T10:15:00Z'), filingAlert: down })).toMatchObject({
+      alerted: 0,
+      unsent: 2,
+    });
+    expect(await caseTick(deps('2026-11-23T10:30:00Z'))).toMatchObject({ alerted: 2, unsent: 0 });
+    expect(await caseTick(deps('2026-11-23T10:45:00Z'))).toMatchObject({ alerted: 0, unsent: 0 });
+    expect(filingAlerts).toHaveLength(1);
+    const lines = filingAlerts[0].split('\n').slice(1);
+    expect(lines[0]).toContain(minor.publicRef);
+    expect(lines[0]).toContain('MINOR');
+    expect(lines[1]).toContain(plain.publicRef);
+    expect(filingAlerts[0]).not.toMatch(/claimant@example\.com|civitai\.com\/images/);
+    expect(alerts).toEqual([]);
+  });
+
+  it('leaves a filing alone while intake may still be sending its alert', async () => {
+    const { file, filingAlerts, deps } = await setup();
+    await file('2026-11-23T10:00:00Z', false, 'filing');
+    await caseTick(deps('2026-11-23T10:04:59Z'));
+    expect(filingAlerts).toEqual([]);
+    await caseTick(deps('2026-11-23T10:05:00Z'));
+    expect(filingAlerts).toHaveLength(1);
+  });
+
+  it('never retries for a test case', async () => {
+    const { pg, file, filingAlerts, deps } = await setup();
+    await file('2026-11-23T10:00:00Z', true, 'minor');
+    await pg.query('UPDATE case_record SET is_test = true');
+    expect(await caseTick(deps('2026-11-23T10:15:00Z'))).toMatchObject({ alerted: 0, unsent: 0 });
+    expect(filingAlerts).toEqual([]);
+  });
+
+  it('still sends a late clock alert when the filing alert fails', async () => {
+    const { file, alerts, deps } = await setup();
+    await file('2026-11-20T10:00:00Z', false, 'filing');
+    expect(await caseTick({ ...deps('2026-11-23T12:00:00Z'), filingAlert: down })).toMatchObject({
+      alerted: 1,
+      unsent: 1,
+    });
+    expect(alerts).toHaveLength(1);
   });
 });
 

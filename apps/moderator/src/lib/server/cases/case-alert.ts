@@ -21,3 +21,7 @@ export async function caseAlert(
     tags: { template, mailClass: 'transactional' },
   });
 }
+
+/** A new filing's alert, first attempt or retry: Legal is copied. */
+export const filingAlert = (subject: string, text: string) =>
+  caseAlert(subject, text, 'caseIntakeAlert', { cc: env.CASE_MINOR_ALERT_CC });

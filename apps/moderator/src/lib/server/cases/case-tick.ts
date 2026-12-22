@@ -1,8 +1,9 @@
 import { sql, type Kysely, type OnConflictBuilder } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { caseAlert } from './case-alert';
+import { caseAlert, filingAlert } from './case-alert';
 import { lateInfoSql } from './case-decide';
 import { casesDb, type CasesDb } from './cases.db';
+import { retryFilingAlerts } from './filing-alert';
 import type { CasesTables } from './cases-tables';
 
 /** The clocks a case can carry, in the order a moderator should read them. */
@@ -45,6 +46,8 @@ const onThreshold = (oc: OnConflictBuilder<CasesTables, 'case_event'>) =>
 export type CaseTickDeps = {
   db: CasesDb;
   alert: (subject: string, text: string) => Promise<unknown>;
+  /** Late filing alerts, which copy Legal as the first attempt does. */
+  filingAlert: (subject: string, text: string) => Promise<unknown>;
   heartbeat: {
     read: () => Promise<CaseTickHeartbeat | null>;
     write: (beat: CaseTickHeartbeat) => Promise<unknown>;
@@ -57,12 +60,14 @@ export type CaseTickDeps = {
  * (the unique case_event threshold key makes a rerun a no-op). Alerts on every recorded threshold not
  * yet alerted, plus a note when the schedule has a gap. Thresholds whose alert failed are retried on the
  * next run; the gap note is not, though a failed one counts in `unsent`.
+ * Filing alerts that intake could not send are retried here too, in their own email.
  * A decided case has no clocks, so it is read only for information a party sent since its Decision.
  * `evaluated` counts the open cases read, so a run that saw nothing reports 0 instead of looking healthy.
  */
 export async function caseTick({
   db,
   alert,
+  filingAlert,
   heartbeat,
   now = () => new Date(),
 }: CaseTickDeps): Promise<CaseTickResult> {
@@ -288,6 +293,10 @@ export async function caseTick({
           .onConflict(onThreshold)
           .execute();
     }
+
+    const filings = await retryFilingAlerts(db, filingAlert, at);
+    alerted += filings.alerted;
+    unsent += filings.unsent;
   } finally {
     await heartbeat.write({
       at: at.toISOString(),
@@ -320,5 +329,6 @@ export const keyValueHeartbeat = (mainDb: Kysely<DB>): CaseTickDeps['heartbeat']
 export const defaultCaseTickDeps = (mainDb: Kysely<DB>): CaseTickDeps => ({
   db: casesDb(),
   alert: (subject, text) => caseAlert(subject, text, 'caseTickAlert'),
+  filingAlert,
   heartbeat: keyValueHeartbeat(mainDb),
 });

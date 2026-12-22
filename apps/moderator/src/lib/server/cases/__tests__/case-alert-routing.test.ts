@@ -34,6 +34,11 @@ describe('case alert routing', () => {
     expect(sent()).toMatchObject({ to: 'mods@example.test', cc: 'legal@example.test' });
   });
 
+  it("copies Legal on a filing alert's retry too", async () => {
+    await defaultCaseTickDeps({} as Kysely<DB>).filingAlert('s', 't');
+    expect(sent()).toMatchObject({ to: 'mods@example.test', cc: 'legal@example.test' });
+  });
+
   it('sends clock alerts to Moderation only', async () => {
     await defaultCaseTickDeps({} as Kysely<DB>).alert('s', 't');
     expect(sent()).toMatchObject({ to: 'mods@example.test', cc: null });
