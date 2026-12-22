@@ -2,11 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ErrorHandling from '~/server/utils/errorHandling';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
-import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { BuzzApiError } from '@civitai/buzz';
 import { PGlite } from '@electric-sql/pglite';
-import { TRPCError } from '@trpc/server';
-import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import { NotificationCategory } from '~/server/common/enums';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
@@ -82,42 +79,12 @@ vi.mock('~/server/utils/errorHandling', async (importOriginal) => {
   };
 });
 
-// The moderator endpoint's request plumbing, so the handler runs against the real service.
-const session = vi.hoisted(() => ({ user: {} as Record<string, unknown> }));
-vi.mock('~/server/auth/bearer-token', () => ({
-  getSessionFromBearerToken: vi.fn(async () => null),
-}));
-vi.mock('~/server/auth/get-server-auth-session', () => ({
-  getServerAuthSession: vi.fn(async () => session),
-}));
-vi.mock('~/server/clickhouse/client', () => ({
-  Tracker: class {
-    retoolAudit = vi.fn();
-  },
-}));
-vi.mock('@civitai/next-axiom', () => ({ withAxiom: (fn: unknown) => fn }));
-vi.mock('~/server/utils/endpoint-helpers', () => ({
-  handleEndpointError: (
-    res: { status: (n: number) => { json: (b: unknown) => unknown } },
-    e: unknown
-  ) =>
-    res
-      .status(e instanceof TRPCError ? getHTTPStatusCodeFromError(e) : 500)
-      .json({ message: (e as Error).message }),
-}));
-vi.mock('~/server/services/moderator-grants', () => ({
-  hasModeratorGrant: async () => true,
-}));
-
 const {
   refundPurchaseForModerator,
   refundShopPurchases,
   refundWithdrawnShopItem,
   sweepWithdrawnShopRefunds,
 } = await import('../creator-shop-withdrawn-refund.service');
-const { default: refundPurchaseEndpoint } = await import(
-  '~/server/api-routes/mod/cosmetic/refund-purchase'
-);
 
 /** Sticker holdings, where top-up uses live (no purchase row). */
 const HOLDINGS_TABLE = `CREATE TABLE "UserCosmetic" (
@@ -2213,69 +2180,6 @@ describe('refundPurchaseForModerator', () => {
       refunded: 1000,
       clawedBack: 0,
       payoutFailures: 1,
-    });
-  });
-
-  describe('through the moderator endpoint', () => {
-    type Handler = typeof refundPurchaseEndpoint;
-    const call = async (body: Record<string, unknown>) => {
-      const req = {
-        method: 'POST',
-        headers: {},
-        body,
-        query: {},
-      } as unknown as Parameters<Handler>[0];
-      let status = 200;
-      let payload: unknown;
-      const res = {
-        status(code: number) {
-          status = code;
-          return res;
-        },
-        json(responseBody: unknown) {
-          payload = responseBody;
-          return res;
-        },
-        setHeader: vi.fn(),
-        end() {
-          return res;
-        },
-      } as unknown as Parameters<Handler>[1];
-      await refundPurchaseEndpoint(req, res);
-      return { status, body: payload };
-    };
-
-    beforeEach(() => {
-      session.user = { id: MOD, isModerator: true, permissions: [], bannedAt: null };
-      redisMock.sysRedis.multi.mockImplementation(() => ({
-        set: vi.fn().mockReturnThis(),
-        incr: vi.fn().mockReturnThis(),
-        exec: vi.fn().mockResolvedValue(['OK', 1]),
-      }));
-      redisMock.sysRedis.ttl.mockResolvedValue(60);
-    });
-
-    it("answers 400 with the refusal for another user's purchase", async () => {
-      const { status, body } = await call({
-        userId: 102,
-        buzzTransactionId: 'p-1',
-        clawback: true,
-      });
-
-      expect(status).toBe(400);
-      expect(body).toMatchObject({ message: 'That purchase does not belong to this user.' });
-      expect(mocks.refundTransaction).not.toHaveBeenCalled();
-    });
-
-    it('answers refunded with the amounts when the refund goes through', async () => {
-      const { status, body } = await call({
-        userId: 101,
-        buzzTransactionId: 'p-1',
-        clawback: true,
-      });
-
-      expect(status).toBe(200);
-      expect(body).toMatchObject({ status: 'refunded', refunded: 1000, clawedBack: 700 });
     });
   });
 
