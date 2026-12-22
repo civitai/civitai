@@ -97,7 +97,13 @@ vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({
     songListName,
     emptyState,
   }: {
-    filters: { types?: string[]; tags?: number[]; period?: string; baseModels?: string[] };
+    filters: {
+      types?: string[];
+      tags?: number[];
+      period?: string;
+      baseModels?: string[];
+      sort?: string;
+    };
     filterType?: string;
     listItem?: unknown;
     songListName?: string;
@@ -107,6 +113,7 @@ vi.mock('~/components/Image/Infinite/ImagesInfinite', () => ({
       data-testid="feed"
       data-filter-type={filterType}
       data-period={filters.period}
+      data-sort={filters.sort}
       data-base-models={filters.baseModels?.join(',') ?? ''}
       data-types={filters.types?.join(',')}
       data-tags={filters.tags?.join(',') ?? ''}
@@ -602,6 +609,19 @@ describe('the /music page searched', () => {
     await render();
     await expect.element(page.getByText(SEARCH_POLICY_MESSAGE.title)).toBeVisible();
     expect(page.getByText('Song 3').elements()).toHaveLength(0);
+  });
+});
+
+describe('the /music page sorted by Most Played', () => {
+  test('lists songs from the image feed in Most Played order, like every other sort', async () => {
+    localStorage.setItem('music-filters', JSON.stringify({ sort: 'Most Played', period: 'Month' }));
+    await render();
+
+    const feed = page.getByTestId('feed');
+    await expect.element(feed).toHaveAttribute('data-sort', 'Most Played');
+    await expect.element(feed).toHaveAttribute('data-types', 'audio');
+    await expect.element(feed).toHaveAttribute('data-period', 'Month');
+    expect(landing.searchInputs).toHaveLength(0);
   });
 });
 
