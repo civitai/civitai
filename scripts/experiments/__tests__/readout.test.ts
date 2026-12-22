@@ -186,6 +186,7 @@ describe('toWeek1Users', () => {
     variant,
     grantAt,
     activeDays: 0b101,
+    messaged: variant === 'nudge',
     canceled7d: false,
     ...over,
   });
@@ -205,8 +206,22 @@ describe('toWeek1Users', () => {
       at(70)
     );
     expect(users.map((u) => u.outcomes)).toEqual([
-      { renewed: 1, buzzSpent0to6: 250, activeDays0to6: 2, canceled7d: 0, emailUnsub: 0 },
-      { renewed: 0, buzzSpent0to6: 0, activeDays0to6: 0, canceled7d: 1, emailUnsub: 1 },
+      {
+        renewed: 1,
+        buzzSpent0to6: 250,
+        activeDays0to6: 2,
+        messaged: 1,
+        canceled7d: 0,
+        emailUnsub: 0,
+      },
+      {
+        renewed: 0,
+        buzzSpent0to6: 0,
+        activeDays0to6: 0,
+        messaged: 0,
+        canceled7d: 1,
+        emailUnsub: 1,
+      },
     ]);
   });
 

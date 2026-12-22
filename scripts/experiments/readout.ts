@@ -46,6 +46,10 @@ export const METRICS = {
   renewed: { kind: 'rate', label: 'next grant 25-40 days after the enrolling one' },
   buzzSpent0to6: { kind: 'mean', label: 'Buzz spent on days 0-6' },
   activeDays0to6: { kind: 'mean', label: 'active days in days 0-6' },
+  messaged: {
+    kind: 'rate',
+    label: 'sent at least one notice or email (both arms are compared whole)',
+  },
   canceled7d: { kind: 'rate', label: 'canceled within 7 days of the grant' },
   emailUnsub: { kind: 'rate', label: 'unsubscribed through the nudge email' },
 } as const;
@@ -87,7 +91,7 @@ export const READOUT_PLANS: Record<ExperimentKey, ReadoutPlan> = {
   membershipWeek1Nudge: {
     loader: 'week1Nudge',
     primary: 'renewed',
-    secondary: ['activeDays0to6', 'buzzSpent0to6'],
+    secondary: ['activeDays0to6', 'buzzSpent0to6', 'messaged'],
     guardrail: ['canceled7d', 'emailUnsub'],
     split: [0.5, 0.5],
     // Placeholder until the flag-on PR sets the date 40 days after the last grant it will enrol.
@@ -280,6 +284,7 @@ export type Week1Member = {
   grantAt: number;
   /** Bit n: active on day n after the grant. */
   activeDays: number;
+  messaged: boolean;
   canceled7d: boolean;
 };
 
@@ -315,6 +320,7 @@ export function toWeek1Users(
           renewed: renewed ? 1 : 0,
           buzzSpent0to6: spent.get(m.userId) ?? 0,
           activeDays0to6: m.activeDays.toString(2).split('1').length - 1,
+          messaged: m.messaged ? 1 : 0,
           canceled7d: m.canceled7d ? 1 : 0,
           emailUnsub: unsubscribed.has(m.userId) ? 1 : 0,
         },
@@ -539,6 +545,8 @@ async function loadWeek1NudgeUsers({ ch, params, since, until }: LoaderContext) 
     const res = await pg.query<Omit<Week1Member, 'grantAt'> & { grantAt: string }>(
       `SELECT m."userId", m.variant, extract(epoch from m."grantAt")::bigint AS "grantAt",
               m."activeDays",
+              COALESCE(m."day1NoticeAt", m."day3NoticeAt", m."day5NoticeAt", m."emailAt") IS NOT NULL
+                AS "messaged",
               EXISTS (SELECT 1 FROM "CustomerSubscriptionHistory" h
                       WHERE h."userId" = m."userId" AND h."canceledAt" >= m."grantAt"
                         AND h."canceledAt" < m."grantAt" + interval '7 days') AS "canceled7d"
