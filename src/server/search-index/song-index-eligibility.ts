@@ -3,7 +3,7 @@ import { imageVisibilityConditions } from '~/server/services/image-visibility.se
 
 /**
  * Which songs the index holds, as SQL over `"Image" i` LEFT JOINed to `"Post" p`: a scanned song on
- * a published post that a signed-out `music` viewer may open by id (`imageVisibilityConditions`,
+ * a published post that a signed-out viewer may open by id (`imageVisibilityConditions`,
  * the rule Rising and the song readers use), whose owner is neither banned nor deleted. Who may
  * search songs at all is decided per viewer at query time (`searchSongs`), not here.
  */

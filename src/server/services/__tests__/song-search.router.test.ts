@@ -38,7 +38,6 @@ beforeEach(() => {
 const ctx = (isGreen: boolean) =>
   ({
     acceptableOrigin: true,
-    // The owner, without the music flag: their own songs, and no cover read.
     user: { id: 7 },
     tokenScope: TokenScope.Full,
     req: { headers: {}, socket: { remoteAddress: '10.0.0.9' } },

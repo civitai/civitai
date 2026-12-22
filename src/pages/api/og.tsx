@@ -218,7 +218,7 @@ function getAspectRatio(img: { width?: number | null; height?: number | null }):
 }
 
 // Link previews have no viewer, so they pick images as getEntityCoverImage does for a signed-out one.
-// No card image is a song: songs show only to viewers with the music flag, and a card is anonymous.
+// No card image is a song: its file is audio, which a card cannot draw.
 const ogImageNotFlagged = { ...imageNotFlaggedWhere(), type: { not: MediaType.audio } };
 
 function notFlagged<T extends Parameters<typeof isImageNotFlagged>[0]>(image: T | null): T | null {
@@ -621,12 +621,10 @@ const ogSongCoverSelect = {
   acceptableMinor: true,
 } as const;
 
-async function fetchSongData(id: number, req: NextApiRequest): Promise<EntityData | null> {
-  const features = await getFeatureFlagsAsync({ req });
-  if (!features.music) return null;
+async function fetchSongData(id: number): Promise<EntityData | null> {
   const [visible, song] = await Promise.all([
     // The song page's anonymous rule. Any failure hides the card rather than showing it.
-    assertImageVisibleToViewer({ id, music: true }).catch(() => null),
+    assertImageVisibleToViewer({ id }).catch(() => null),
     dbRead.image.findFirst({
       where: { id, type: MediaType.audio },
       select: {

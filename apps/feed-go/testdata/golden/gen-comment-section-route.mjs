@@ -470,21 +470,19 @@ const model = (status, userId, poi = false) => ({
 const SPECS = [
   {
     // The sort left to the schema's default (Oldest); a hidden and a blocked author.
-    name: 'image-music-on',
+    name: 'image-first-page',
     input: { ...IMAGE },
     viewer: { id: 1 },
-    music: true,
     prefs: { hidden: [6], blockedBy: [], blocked: [8] },
     image: { visible: true, ownerId: 50 },
   },
   {
-    // The next page, with the transport key an infinite query adds; songs off for the viewer, and
+    // The next page, with the transport key an infinite query adds, and
     // a user who blocked the viewer (the viewer does not own the image, so they stay excluded).
-    name: 'image-music-off-page-2',
+    name: 'image-page-2',
     input: { ...IMAGE, sort: 'Oldest', direction: 'forward' },
-    cursorFrom: 'image-music-on',
+    cursorFrom: 'image-first-page',
     viewer: { id: 1 },
-    music: false,
     prefs: { hidden: [], blockedBy: [4], blocked: [] },
     image: { visible: true, ownerId: 50 },
   },
@@ -494,7 +492,6 @@ const SPECS = [
     name: 'image-owner-newest-masking-on',
     input: { ...IMAGE, sort: 'Newest' },
     viewer: { id: 1 },
-    music: true,
     prefs: { hidden: [6], blockedBy: [4, 9], blocked: [] },
     image: { visible: true, ownerId: 1 },
   },
@@ -503,7 +500,6 @@ const SPECS = [
     name: 'image-newest-masking-on',
     input: { ...IMAGE, sort: 'Newest' },
     viewer: { id: 1 },
-    music: true,
     prefs: { hidden: [6], blockedBy: [4, 9], blocked: [] },
     image: { visible: true, ownerId: 50 },
   },
@@ -512,7 +508,6 @@ const SPECS = [
     name: 'image-reactions-hidden-ignored',
     input: { ...IMAGE, sort: 'Most Reactions', hidden: true },
     viewer: { id: 2 },
-    music: true,
     prefs: noPrefs,
     image: { visible: true, ownerId: 50 },
   },
@@ -520,7 +515,6 @@ const SPECS = [
     name: 'image-not-visible',
     input: { ...IMAGE },
     viewer: { id: 1 },
-    music: true,
     prefs: noPrefs,
     image: { visible: false },
   },
@@ -529,7 +523,6 @@ const SPECS = [
     name: 'image-owner-blocked-viewer',
     input: { ...IMAGE },
     viewer: { id: 1 },
-    music: false,
     prefs: { hidden: [], blockedBy: [70], blocked: [] },
     image: { visible: true, ownerId: 70 },
   },
@@ -538,7 +531,6 @@ const SPECS = [
     name: 'model-first-page',
     input: { ...MODEL, sort: 'Oldest' },
     viewer: { id: 1 },
-    music: true,
     prefs: { hidden: [6], blockedBy: [], blocked: [] },
     prisma: model('Published', 50),
   },
@@ -546,7 +538,6 @@ const SPECS = [
     name: 'model-hidden-only',
     input: { ...MODEL, hidden: true },
     viewer: { id: 1 },
-    music: false,
     prefs: noPrefs,
     prisma: model('Published', 50),
   },
@@ -556,7 +547,6 @@ const SPECS = [
     name: 'model-owner-draft-cursor',
     input: { ...MODEL, cursor: 'start' },
     viewer: { id: 1 },
-    music: true,
     prefs: { hidden: [], blockedBy: [2], blocked: [] },
     prisma: model('Draft', 1),
   },
@@ -565,7 +555,6 @@ const SPECS = [
     name: 'model-cursor-masking-on',
     input: { ...MODEL, cursor: 'start' },
     viewer: { id: 1 },
-    music: true,
     prefs: { hidden: [], blockedBy: [2], blocked: [] },
     prisma: model('Published', 50),
   },
@@ -573,7 +562,6 @@ const SPECS = [
     name: 'model-poi-not-owner',
     input: { ...MODEL },
     viewer: { id: 1 },
-    music: true,
     prefs: noPrefs,
     prisma: model('Published', 50, true),
   },
@@ -581,7 +569,6 @@ const SPECS = [
     name: 'model-draft-not-owner',
     input: { ...MODEL },
     viewer: { id: 1 },
-    music: true,
     prefs: noPrefs,
     prisma: model('Draft', 50),
   },
@@ -589,7 +576,6 @@ const SPECS = [
     name: 'model-missing',
     input: { entityType: 'model', entityId: 4 },
     viewer: { id: 1 },
-    music: true,
     prefs: noPrefs,
     prisma: { 'model.findUnique': null },
   },
@@ -604,7 +590,6 @@ function POST_SPECS() {
     name,
     input,
     viewer: { id: 1 },
-    music: true,
     prefs: noPrefs,
     ...extra,
   });
@@ -613,7 +598,6 @@ function POST_SPECS() {
     spec('post-public', post(40), { prefs: { hidden: [6], blockedBy: [], blocked: [8] } }),
     spec('post-public-page-2', post(40, { sort: 'Oldest', direction: 'forward' }), {
       cursorFrom: 'post-public',
-      music: false,
       prefs: { hidden: [6], blockedBy: [], blocked: [8] },
     }),
     spec('post-public-newest', post(40, { sort: 'Newest' })),
@@ -672,7 +656,6 @@ function ARTICLE_SPECS() {
     name,
     input: { entityType: 'article', entityId, ...input },
     viewer: { id: 1 },
-    music: true,
     prefs: noPrefs,
     prisma,
     ...extra,
@@ -760,7 +743,7 @@ for (const spec of SPECS) {
   };
   const ctx = {
     user: { id: spec.viewer.id, username: `user${spec.viewer.id}`, isModerator: false },
-    features: { music: spec.music },
+    features: {},
   };
   // The router's input: the schema's parse (default sort, transport keys stripped).
   const parsed = {
@@ -774,7 +757,6 @@ for (const spec of SPECS) {
     name: spec.name,
     input: input(json),
     viewer: spec.viewer,
-    music: spec.music,
     prefs: spec.prefs,
     ...(spec.entityOwner !== undefined && { entityOwner: spec.entityOwner }),
   };

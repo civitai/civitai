@@ -32,7 +32,6 @@ type routeCase struct {
 	Viewer struct {
 		ID int `json:"id"`
 	} `json:"viewer"`
-	Music bool `json:"music"`
 	// EntityOwner is a post case's Post.userId in the post database (null: no such post).
 	EntityOwner *int `json:"entityOwner"`
 	Prefs       struct {
@@ -354,7 +353,7 @@ func goldenDeps(statements []string, c routeCase, ownerView bool) (*Deps, *route
 	}, db
 }
 
-// goldenRequest is the case's request (its input parsed, its viewer and music flag, outside every
+// goldenRequest is the case's request (its input parsed, its viewer, outside every
 // showcase window).
 func goldenRequest(t *testing.T, c routeCase) Request {
 	t.Helper()
@@ -370,7 +369,7 @@ func goldenRequest(t *testing.T, c routeCase) Request {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Request{Input: in, ViewerID: c.Viewer.ID, Music: c.Music, Mask: shippedMask(t), Now: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}
+	return Request{Input: in, ViewerID: c.Viewer.ID, Mask: shippedMask(t), Now: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)}
 }
 
 // With the owner's view off (the default), each owner case is the ReasonOwnerView hand-back, after the

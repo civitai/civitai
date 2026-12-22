@@ -338,22 +338,24 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 	}
 	// Recently Added and Random order on the collection's items: answered beside a collectionId only
 	// (without one, Node's BAD_REQUEST: the input-sort fallback parseInput raises for it). Random only
-	// with its port on.
-	collectionSort := ""
-	if !isEmpty(m["collectionId"]) {
-		switch {
-		case m["sort"] == SortRecentlyAdded:
-			collectionSort = SortRecentlyAdded
-		case m["sort"] == SortRandom && ports.SortRandom:
-			collectionSort = SortRandom
-		}
+	// with its port on. Most Played is read here rather than in parseInput's sorts because the posts
+	// gallery, which shares them, has no play order.
+	ownSort := ""
+	switch {
+	case m["sort"] == SortMostPlayed:
+		ownSort = SortMostPlayed
+	case isEmpty(m["collectionId"]):
+	case m["sort"] == SortRecentlyAdded:
+		ownSort = SortRecentlyAdded
+	case m["sort"] == SortRandom && ports.SortRandom:
+		ownSort = SortRandom
 	}
 	parsed := withoutUnreadIncludes(m)
 	metaSelect := false
 	if ports.MetaSelect {
 		parsed, metaSelect = withoutInclude(parsed, "metaSelect")
 	}
-	if collectionSort != "" {
+	if ownSort != "" {
 		parsed = without(parsed, "sort")
 	}
 	unsupported := infiniteUnsupported
@@ -397,8 +399,8 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 		return nil, err
 	}
 	in := &InfiniteInput{Input: *base, Hat: hat, MetaSelect: metaSelect}
-	if collectionSort != "" {
-		in.Sort = collectionSort
+	if ownSort != "" {
+		in.Sort = ownSort
 	}
 	if v, ok := m["userId"]; ok && v != nil {
 		n, err := intIn(v, 0, math.MaxInt32)
@@ -1382,10 +1384,8 @@ type InfiniteRequest struct {
 	// (credentialViews: any key but a full-scope personal key), with Viewer nil: Node's `ctx.user`, read
 	// only where getInfiniteImagesHandler and getAllImages read `user?.id` (`currentUserId`, `userId`)
 	// rather than feedViewer's owner id. Its IsModerator is always false (withModeratorRightsFor withholds a
-	// moderator's rights on such a key), and CanSeeSongs is canSeeSongs for that user. nil for every other request.
+	// moderator's rights on such a key). nil for every other request.
 	KeyUser *Viewer
-	// SignedOutCanSeeSongs is canSeeSongs(undefined); set only when the request has no user at all.
-	SignedOutCanSeeSongs bool
 	// Cap is the domain cap (browsing.DomainCap); 0 = uncapped.
 	Cap int
 	// BoardColor is getRequestBoardDomainColor of the request's host (browsing.HostColors.BoardColorOf):
@@ -1439,9 +1439,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	case req.Viewer != nil:
 		user = *req.Viewer
 	case req.KeyUser != nil:
-		user = Viewer{ID: req.KeyUser.ID, CanSeeSongs: req.KeyUser.CanSeeSongs}
-	default:
-		user.CanSeeSongs = req.SignedOutCanSeeSongs
+		user = Viewer{ID: req.KeyUser.ID}
 	}
 	in = in.withPublishedOnlyScoped(user.ID)
 	if req.Viewer != nil && in.ownMediaTab(req.Viewer.ID) {
@@ -1624,18 +1622,16 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		ExcludedUsers:  in.ExcludedUserIDs,
 		ViewerID:       viewer.ID,
 		IsModerator:    viewer.IsModerator,
-		// songsHiddenSql's `music: canSeeSongs(user, isModerator)`: the user's flag, a key user's too.
-		CanSeeSongs:  user.CanSeeSongs,
-		PostID:       in.PostID,
-		PostIDs:      in.PostIDs,
-		TargetUserID: userID,
-		TagIDs:       tags,
-		IndexOrder:   in.PostID != 0 && in.ModelID == 0,
-		Pending:      in.Pending,
-		Techniques:   in.Techniques,
-		Tools:        in.Tools,
-		BaseModels:   in.BaseModels,
-		CollectionID: in.CollectionID,
+		PostID:         in.PostID,
+		PostIDs:        in.PostIDs,
+		TargetUserID:   userID,
+		TagIDs:         tags,
+		IndexOrder:     in.PostID != 0 && in.ModelID == 0,
+		Pending:        in.Pending,
+		Techniques:     in.Techniques,
+		Tools:          in.Tools,
+		BaseModels:     in.BaseModels,
+		CollectionID:   in.CollectionID,
 		// The tag filter only beside a collection (ParseInfinite refuses it alone).
 		CollectionTagID:   in.CollectionTagID,
 		IDs:               in.IDs,

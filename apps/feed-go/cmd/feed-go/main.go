@@ -609,21 +609,6 @@ func flagReader(cfg *config.Config, key string) (server.UserFlagReader, error) {
 	return flipt.NewUserFlag(fc, key), nil
 }
 
-// musicReader reads server.MusicFlag per viewer from FLIPT_URL for the image reads' song rule (nil
-// without it: only moderators see other users' songs, as Node answers when Flipt cannot). Answers are
-// cached per viewer (fliptuser.UserFlag); a read is bounded as the personal hot lead's is.
-func musicReader(cfg *config.Config) (server.UserFlagReader, error) {
-	if cfg.FliptURL == "" {
-		return nil, nil
-	}
-	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment,
-		Timeout: personalHotLeadTimeout})
-	if err != nil {
-		return nil, err
-	}
-	return flipt.NewUserFlag(fc, server.MusicFlag), nil
-}
-
 // lastUsedMaxConns bounds the pool the lastUsedAt writes use (auth.MaxLastUsedInFlight bounds the
 // writes themselves; a write waits for a connection inside its own timeout).
 const lastUsedMaxConns = 2
@@ -1661,11 +1646,6 @@ func run(log *slog.Logger) error {
 			log.Error("flag not read per viewer; every sort=Hot request is handed back", "flag", server.ImageHotSortFlag, "err", err)
 		}
 	}
-	// nil (no FLIPT_URL, or a bad one): only moderators see other users' songs.
-	music, err := musicReader(cfg)
-	if err != nil {
-		log.Error("flag not read; only moderators see other users' songs", "flag", server.MusicFlag, "err", err)
-	}
 	fallbackSet := map[string]bool{
 		"FEED_GO_FALLBACK_URL":           cfg.FallbackURL != "",
 		"FEED_GO_V1_FALLBACK_URL":        mc.FallbackURL != "",
@@ -1883,7 +1863,6 @@ func run(log *slog.Logger) error {
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1: a flagged viewer's Hot page 1, led by their lead.
 		ServePersonalLeadPage1: cfg.GetAllServePersonalLeadPage1,
 		UserHubs:               userHubs,
-		Music:                  music,
 		// FLIPT_DEPLOYMENT_ID, the targeting property Node's buildFliptContext adds.
 		FliptDeploymentID: cfg.FliptDeploymentID,
 		ServeInfinite:     cfg.ServeInfinite,
@@ -2246,7 +2225,7 @@ func run(log *slog.Logger) error {
 	log.Info("public placement.getRemixGalleryVisibility", "FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY", cfg.RemixGalleryServeVisibility)
 	log.Info("public placement.getRemixGalleryCardSummaries", "FEED_GO_REMIX_GALLERY_SERVE_CARDS", cfg.RemixGalleryServeCards,
 		"FEED_GO_REMIX_GALLERY_HOSTS_WRITEBACK", cfg.RemixGalleryHostsWriteBack)
-	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection, "flag_read", music != nil,
+	log.Info("public commentv3.getSection", "FEED_GO_SERVE_COMMENT_SECTION", cfg.ServeCommentSection,
 		"FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW", cfg.CommentSectionServeOwnerView,
 		"FEED_GO_COMMENT_SECTION_SERVE_POST", cfg.CommentSectionServePost,
 		"FEED_GO_COMMENT_SECTION_SERVE_ARTICLE", cfg.CommentSectionServeArticle)
@@ -2263,12 +2242,12 @@ func run(log *slog.Logger) error {
 	log.Info("public storyline.getForPosts", "FEED_GO_SERVE_STORYLINE_POSTS", cfg.ServeStorylinePosts,
 		"storylines_flag_read", storylinesFlag != nil)
 	log.Info("public placement.getStickerPlacementsAndCounts", "FEED_GO_SERVE_STICKER_PLACEMENTS", cfg.ServeStickerPlacements)
-	log.Info("public tag.getVotableTags", "FEED_GO_SERVE_VOTABLE_TAGS", cfg.ServeVotableTags, "flag_read", music != nil)
+	log.Info("public tag.getVotableTags", "FEED_GO_SERVE_VOTABLE_TAGS", cfg.ServeVotableTags)
 	log.Info("public user.getEngagedModelsByIds", "FEED_GO_SERVE_ENGAGED_MODELS", cfg.ServeEngagedModels)
 	log.Info("public modelVersion.donationGoal", "FEED_GO_SERVE_DONATION_GOAL", cfg.ServeDonationGoal)
 	log.Info("public model.getAssociatedResourcesCardData", "FEED_GO_SERVE_ASSOCIATED", cfg.ServeAssociated,
 		"FEED_GO_SERVE_ASSOCIATED_SIGNED_IN", cfg.ServeAssociatedSignedIn, "wildcards_flag_read", wildcards != nil)
-	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData, "flag_read", music != nil,
+	log.Info("public image.getGenerationData", "FEED_GO_SERVE_GENERATION_DATA", cfg.ServeGenerationData,
 		"FEED_GO_GENERATION_DATA_COMFY", cfg.GenerationDataComfy,
 		"FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED", cfg.GenerationDataServeMediaCapped,
 		"FEED_GO_GENERATION_DATA_SERVE_API_KEY", cfg.GenerationDataServeAPIKey,

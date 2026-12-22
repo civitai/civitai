@@ -45,10 +45,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import { isEqual, uniq } from 'lodash-es';
 import { trackModActivity } from '~/server/services/moderator.service';
-import {
-  assertCanUseMusicCollections,
-  imageCollectionType,
-} from '~/server/services/collection.service';
+import { imageCollectionType } from '~/server/services/collection.service';
 import { assertNotMemorialized, metaWithoutMemorialSql } from '~/server/services/memorial.service';
 import { notifyModAlert } from '~/server/common/mod-alert';
 import {
@@ -3689,14 +3686,12 @@ export const toggleBookmarkedSong = ({
   setTo,
   userId,
   isModerator,
-  canUseMusic,
   ownerView,
 }: {
   songId: number;
   setTo?: boolean;
   userId: number;
   isModerator?: boolean;
-  canUseMusic?: boolean;
   ownerView: boolean;
 }) =>
   toggleBookmarked({
@@ -3705,22 +3700,12 @@ export const toggleBookmarkedSong = ({
     userId,
     isModerator,
     setTo,
-    canUseMusic,
     ownerView,
   });
 
 const BOOKMARKED_SONGS_LIMIT = 2000;
 /** The newest saved song ids, for the save toggle's state. Never creates the collection. */
-export const getUserBookmarkedSongs = async ({
-  userId,
-  isModerator,
-  canUseMusic,
-}: {
-  userId: number;
-  isModerator?: boolean;
-  canUseMusic?: boolean;
-}) => {
-  assertCanUseMusicCollections(canUseMusic, isModerator);
+export const getUserBookmarkedSongs = async ({ userId }: { userId: number }) => {
   const collection = await dbRead.collection.findFirst({
     where: { userId, type: CollectionType.Music, mode: CollectionMode.Bookmark },
     select: { id: true },
@@ -3822,7 +3807,6 @@ export const toggleBookmarked = async ({
   isModerator,
   setTo,
   ownerView = false,
-  canUseMusic,
 }: {
   entityId: number;
   type: CollectionType;
@@ -3831,10 +3815,8 @@ export const toggleBookmarked = async ({
   setTo?: boolean;
   /** `credentialViews(ctx).asOwner`, for `assertCollectionItemsVisibleToViewer`. */
   ownerView?: boolean;
-  canUseMusic?: boolean;
 }) => {
   if (type === CollectionType.Music) {
-    assertCanUseMusicCollections(canUseMusic, isModerator);
     if ((await imageCollectionType(entityId)) !== CollectionType.Music)
       throw throwBadRequestError('Only songs can be saved to Liked Songs');
   }
@@ -4289,13 +4271,7 @@ export async function unequipCosmeticByType({
   await queueWornCosmeticsUpdate([userId]);
 }
 
-export const getUserBookmarkCollections = async ({
-  userId,
-  canUseMusic = false,
-}: {
-  userId: number;
-  canUseMusic?: boolean;
-}) => {
+export const getUserBookmarkCollections = async ({ userId }: { userId: number }) => {
   const collections = await dbRead.collection.findMany({
     where: { userId, mode: CollectionMode.Bookmark },
   });
@@ -4304,7 +4280,7 @@ export const getUserBookmarkCollections = async ({
   for (const type of [CollectionType.Article, CollectionType.Model])
     if (missing(type)) collections.push(await ensureBookmarkCollection({ userId, type }));
 
-  if (canUseMusic && missing(CollectionType.Music)) {
+  if (missing(CollectionType.Music)) {
     try {
       collections.push(await ensureBookmarkCollection({ userId, type: CollectionType.Music }));
     } catch (e) {

@@ -6,8 +6,9 @@
  * rawScanResult, a virus Danger, and scannedAt unless the virus verdict stays Pending. It refreshes
  * the version's caches and search entry when a verdict changes, unpublishes nothing and runs no
  * hash checks.
- * A written result replaces `rawScanResult`, so the file leaves the selection; one that came back
- * Pending, failed, or is still in flight stays in it, but no run submits a file its ledger names.
+ * A written result replaces `rawScanResult`, so the file leaves the selection, except with
+ * --include-zip, where a zip can match again. A file whose scan came back Pending, failed, or is
+ * still in flight stays in it too, but no run submits a file its ledger names.
  *
  * Usage:
  *   pnpm run tsscript scripts/oneoffs/rescan-unread-pickle-files.ts            # dry run
@@ -48,7 +49,8 @@
  *   --version-ids=a,b  Only these versions' files of the rescanned types (still subject to the
  *                      selection). Not with --file-ids. The dry run lists versions with no such file.
  *                      Dry run only.
- *   --include-zip   Also take files whose name ends in .zip. Needs --files or --file-ids.
+ *   --include-zip   Also take files whose name ends in .zip, of type Archive too. Needs --files or
+ *                   --file-ids. Keep one ledger: a rescanned zip can be selected again.
  */
 import { appendFileSync, existsSync, readFileSync } from 'fs';
 import { dbRead } from '~/server/db/client';
