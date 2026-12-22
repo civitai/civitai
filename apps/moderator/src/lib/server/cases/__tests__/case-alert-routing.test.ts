@@ -12,6 +12,7 @@ vi.mock('../../redis', () => ({ getSysRedis: () => ({}) }));
 process.env.MODERATOR_DATABASE_URL ??= 'postgres://unused@127.0.0.1:1/unused';
 const { defaultCaseIntakeDeps } = await import('../case-intake-action');
 const { defaultCaseTickDeps } = await import('../case-tick');
+const { caseAlertTestInput } = await import('@civitai/moderation');
 
 beforeEach(() => {
   sendEmailStrict.mockClear();
@@ -50,5 +51,44 @@ describe('case alert routing', () => {
       name: 'NoAlertAddress',
     });
     expect(sendEmailStrict).not.toHaveBeenCalled();
+  });
+});
+
+describe('case alert test send', () => {
+  // The limit is per process, so each test loads its own copy.
+  const load = async () => {
+    vi.resetModules();
+    return (await import('../case-alert-test')).caseAlertTest;
+  };
+
+  it('sends the fixed text over the route real filing alerts take, and nothing a caller gives', async () => {
+    const send = await load();
+    expect(await send()).toMatchObject({ sent: true, at: expect.any(String) });
+    expect(sent()).toMatchObject({
+      to: 'mods@example.test',
+      cc: 'legal@example.test',
+      subject: 'TEST: takedown alert, please ignore',
+    });
+    expect(caseAlertTestInput.safeParse({ to: 'x@example.test' }).success).toBe(false);
+  });
+
+  it('reports a refused send by code, without the relay text that can name an address', async () => {
+    const send = await load();
+    sendEmailStrict.mockRejectedValueOnce(
+      Object.assign(new Error('550 no such user mods@example.test'), {
+        code: 'EENVELOPE',
+        responseCode: 550,
+      })
+    );
+    const result = await send();
+    expect(result).toMatchObject({ sent: false, code: 'EENVELOPE', responseCode: 550 });
+    expect(JSON.stringify(result)).not.toContain('example.test');
+  });
+
+  it('refuses a fourth send in an hour', async () => {
+    const send = await load();
+    for (let i = 0; i < 3; i++) await send();
+    await expect(send()).rejects.toMatchObject({ status: 429 });
+    expect(sendEmailStrict).toHaveBeenCalledTimes(3);
   });
 });
