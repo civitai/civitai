@@ -3170,6 +3170,8 @@ export async function getStoryline({
     ...(isOwnerView && {
       limitedByTitle: minorByScan && rest.maxNsfwLevel >= STORYLINE_MINOR_CEILING,
     }),
+    // Unlike `limitedByTitle`, true under a lower owner's setting too: the limit is still on.
+    ...(viewer?.isModerator && { canClearTitleLimit: minorByScan }),
     // A pick this reader may not see falls through to the next, never shown blurred.
     heroImage: banner ?? chosen(id, coverImageId) ?? firstChapter?.firstImage ?? null,
     // Whether heroImage is the banner pick, so the page shows it as a wide banner at its focus

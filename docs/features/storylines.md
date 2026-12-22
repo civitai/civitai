@@ -94,7 +94,8 @@ section).
   collaborator from accepting the invitation, at canon only; either can change the scope or unfollow.
 - **Settings.** Status (ongoing or complete), who may continue it, the maximum content level, and the
   price, if any, to submit a continuation. While the title limits the storyline to PG-13, the creator
-  and moderators see that beside the maximum they chose, which is kept.
+  and moderators see that beside the maximum they chose, which is kept. A moderator who finds the
+  title fine can clear that limit there; an edited title is checked again.
 - **Collaborators.** The creator can endorse collaborators. Their continuations are added without
   review and are listed ahead of other contributors' at the end of a chapter. Endorsing someone
   invites them: they get a notification, and the storyline's page asks them to accept or decline.
