@@ -43,7 +43,7 @@ import {
  */
 export function capturingDb(
   sql: string[],
-  rows: unknown[] | ((sql: string) => unknown[]) = [],
+  rows: unknown[] | ((sql: string, params: readonly unknown[]) => unknown[]) = [],
   params?: unknown[][]
 ): Kysely<never> {
   class CannedRowDriver extends DummyDriver {
@@ -54,7 +54,8 @@ export function capturingDb(
         // A write reports the canned rows as the rows it touched, so a chain that refuses on a zero
         // count keeps going exactly as far as it would against a matching row.
         executeQuery: async <R>(compiled: CompiledQuery) => {
-          const answer = typeof rows === 'function' ? rows(compiled.sql) : rows;
+          const answer =
+            typeof rows === 'function' ? rows(compiled.sql, compiled.parameters) : rows;
           return { rows: answer as R[], numAffectedRows: BigInt(answer.length) };
         },
         streamQuery: async function* () {

@@ -77,6 +77,18 @@ import { promptEnhancementSchema } from '~/server/schema/orchestrator/promptEnha
 import { getRequiredFeatureFlagForWorkflow } from '~/shared/generation/config/workflows';
 import { patchWorkflowSteps } from '~/server/services/orchestrator/workflowSteps';
 import {
+  GENERATION_DISPUTE_NOTE_MAX,
+  GENERATION_DISPUTE_STATE_MAX_IDS,
+} from '@civitai/shared/generation-dispute';
+import {
+  fileGenerationDispute,
+  getGenerationDisputeRevocation,
+  getGenerationDisputeStates,
+  readRequestAsOwnerSees,
+} from '~/server/services/generation-dispute.service';
+import { getUsageLimits } from '~/server/services/usage-limits.service';
+import {
+  guardFlagEnabled,
   guardedProcedure,
   isFlagProtected,
   middleware,
@@ -213,6 +225,13 @@ const orchestratorProcedure = protectedProcedure
 // Restricted accounts keep reading, deleting and cancelling their own workflows; the token stays on the server.
 const orchestratorOwnWorkProcedure = protectedProcedure
   .use(orchestratorMiddlewareFor({ allowRestricted: true }))
+  .use(enforceGenerationVersion)
+  .use(regionProxyMiddleware);
+// Filing a generation dispute: the flag first, so a caller without it is refused before the token
+// read or anything else. A restricted account gets no token here: filing sends moderators a note.
+const generationDisputeProcedure = protectedProcedure
+  .use(isFlagProtected('generationBlockDisputes'))
+  .use(orchestratorMiddleware)
   .use(enforceGenerationVersion)
   .use(regionProxyMiddleware);
 const orchestratorGuardedProcedure = guardedProcedure
@@ -505,6 +524,65 @@ export const orchestratorRouter = router({
         await getKyselyWithoutLag('userPostedOutputs', ctx.user.id)
       )
     ),
+  /** File a dispute of a request's blocked outputs (one per request, ever; capped per day). */
+  fileGenerationDispute: generationDisputeProcedure
+    .meta({ requiredScope: TokenScope.AIServicesWrite })
+    .input(
+      z.object({
+        workflowId: z.string().min(1).max(128),
+        note: z.string().max(GENERATION_DISPUTE_NOTE_MAX).optional(),
+      })
+    )
+    // Every attempt, refused or not, then the daily cap, counted only when filed (its slot is held
+    // while the filing runs).
+    .use(rateLimit(usageLimits('generation-disputes.attempts-hourly')))
+    .use(rateLimit(usageLimits('generation-disputes.daily'), undefined, { onlyCountSuccess: true }))
+    .mutation(({ ctx, input }) =>
+      fileGenerationDispute(
+        { user: ctx.user, workflowId: input.workflowId, note: input.note },
+        {
+          readRequest: () =>
+            readRequestAsOwnerSees({
+              token: ctx.token,
+              workflowId: input.workflowId,
+              domain: ctx.domain,
+              user: ctx.user,
+            }),
+        }
+      )
+    ),
+  /**
+   * The owner's disputes among these requests, whether they are turned off, and the disputes left
+   * today (from the bucket that enforces the cap). Nothing with the flag off. The client asks only
+   * for requests with a blocked output.
+   */
+  getGenerationDisputes: protectedProcedure
+    .meta({ requiredScope: TokenScope.AIServicesRead })
+    .input(
+      z.object({
+        workflowIds: z.array(z.string().max(128)).max(GENERATION_DISPUTE_STATE_MAX_IDS),
+      })
+    )
+    .query(async ({ ctx, input }) => {
+      if (!guardFlagEnabled(ctx, 'generationBlockDisputes')) return null;
+      const db = await getKyselyWithoutLag('userGenerationDisputes', ctx.user.id);
+      const [disputes, revocation, { limits }] = await Promise.all([
+        getGenerationDisputeStates({ userId: ctx.user.id, workflowIds: input.workflowIds }, db),
+        getGenerationDisputeRevocation(ctx.user.id, db),
+        getUsageLimits({
+          user: ctx.user,
+          req: ctx.req,
+          tokenScope: ctx.tokenScope,
+          ids: ['generation-disputes.daily'],
+        }),
+      ]);
+      const cap = limits.find((l) => l.id === 'generation-disputes.daily');
+      return {
+        disputes,
+        revokedUntil: revocation?.revokedUntil ?? null,
+        limit: cap ? { limit: cap.limit, remaining: cap.remaining, nextAt: cap.nextAt } : null,
+      };
+    }),
   // #region [Generation Graph V2 endpoints]
   acceptGenerationLicense: protectedProcedure
     .meta({ requiredScope: TokenScope.AIServicesWrite })

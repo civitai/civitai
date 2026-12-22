@@ -177,6 +177,7 @@ import {
   NsfwLevel,
   SearchIndexUpdateQueueAction,
 } from '~/server/common/enums';
+import { ownTabOrderBy } from '~/server/services/image-own-tab-order';
 import { getImageGenerationProcess } from '~/server/common/model-helpers';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
@@ -388,7 +389,7 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import type { RuleDefinition } from '~/server/utils/mod-rules';
-import { getCursor } from '~/server/utils/pagination-helpers';
+import { getCursor, getRowCursor } from '~/server/utils/pagination-helpers';
 import {
   allBrowsingLevelsFlag,
   nsfwBrowsingLevelsFlag,
@@ -519,6 +520,7 @@ import {
   sanitizeProvenance,
   storedSourceImageIds,
 } from '~/server/services/orchestrator/remix-provenance';
+import { stripNul } from '~/server/utils/jsonb-object';
 import { probeCreatedImageMedia } from '~/server/utils/created-image-media-probe';
 import {
   assertBareUploadKeys,
@@ -3751,8 +3753,25 @@ const getAllImagesUncaptured = async (
     AND.push(Prisma.sql`i."userId" != ALL(${excludedUserIds}::int[])`);
   }
 
+  // The owner's media tab, read here in place of the feed so it shows their held images.
+  const ownerTab = !!input.ownerSeesHeld && !!ownerId && !collectionId && !requiringMeta;
+  const ownTabBySortAt =
+    ownerTab &&
+    targetUserId === ownerId &&
+    (sort === ImageSort.Newest || sort === ImageSort.Oldest) &&
+    !effectivePending &&
+    !notPublished &&
+    !postId &&
+    !postIds?.length &&
+    !modelId &&
+    !modelVersionId &&
+    !reviewId &&
+    !prioritizeUser;
+
   const isGallery = modelId || modelVersionId || model3dId || reviewId || userId;
-  if (postId && !modelId) {
+  if (ownTabBySortAt) {
+    orderBy = ownTabOrderBy(sort);
+  } else if (postId && !modelId) {
     // a post image query won't include modelId
     orderBy = `i."index"`;
   } else {
@@ -3808,7 +3827,13 @@ const getAllImagesUncaptured = async (
   // The month is resolved to the creator's edge image id through ("userId", "createdAt"): a
   // createdAt bound under ORDER BY id walks every newer row first (54s on an 866k gallery).
   const jump = resolveJumpTo({ jumpTo, sort, userId: targetUserId });
-  if (jump?.direction === 'before')
+  if (ownTabBySortAt && jump)
+    AND.push(
+      jump.direction === 'before'
+        ? Prisma.sql`i."sortAt" < ${new Date(jump.endMs)}`
+        : Prisma.sql`i."sortAt" >= ${new Date(jump.startMs)}`
+    );
+  else if (jump?.direction === 'before')
     AND.push(Prisma.sql`i."id" <= (
       SELECT j.id FROM "Image" j
       WHERE j."userId" = ${targetUserId} AND j."createdAt" < ${new Date(jump.endMs)}
@@ -3836,6 +3861,10 @@ const getAllImagesUncaptured = async (
   } else if (sort === ImageSort.Random) {
     cursorProp = 'i."id"';
     cursorClause = undefined;
+  } else if (ownTabBySortAt) {
+    const cursorResult = getRowCursor(orderBy, cursor);
+    cursorClause = cursorResult.where;
+    cursorProp = cursorResult.prop;
   } else {
     // For non-random sort, use the standard getCursor helper
     const cursorResult = getCursor(orderBy, cursor);
@@ -3922,7 +3951,7 @@ const getAllImagesUncaptured = async (
     } else if (ownerId) {
       AND.push(pendingViewerImageSql({ userId: ownerId, browsingLevel, reviewCollectionId }));
     }
-  } else if (input.ownerSeesHeld && ownerId && !collectionId && !requiringMeta) {
+  } else if (ownerTab && ownerId) {
     isPersonalized = true; // the owner's own held images
     AND.push(ownerTabImageSql(ownerId, browsingLevel));
   } else {
@@ -6809,6 +6838,9 @@ export async function createImage({
     postId: image.postId ?? null,
   });
 
+  // A file's embedded metadata can carry U+0000, and the row would then fail to write.
+  image.meta = stripNul(image.meta);
+  image.metadata = stripNul(image.metadata);
   const meta = sanitizeProvenance(
     image.meta as Record<string, unknown> | null | undefined,
     verifiedSourceImageIds

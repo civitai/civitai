@@ -213,7 +213,7 @@ type SongContext = { songs: Map<number, HoldSong>; withheld: Set<number>; failed
  *  url; a failing read or withheld check throws, and the caller marks every song unavailable. */
 async function songContexts(
   imageIds: number[],
-  withheld: (imageIds: number[]) => Promise<number[]>
+  withheld: (imageIds: number[]) => Promise<Iterable<number>>
 ): Promise<SongContext> {
   const rows = await dbRead
     .selectFrom('Image')
@@ -231,10 +231,10 @@ async function songContexts(
 
 /** Profile images and text, a comment's parent, or a lyrics hold's song, batched per type. Decoration:
  *  a failing read drops that context, not the page. `withheld` names the images withheld from this
- *  moderator (`withheldImageIds(locals.user, ids)`). */
+ *  moderator (`restrictedImageAccess`). */
 export async function getHoldContexts(
   holds: HoldRef[],
-  { withheld }: { withheld: (imageIds: number[]) => Promise<number[]> }
+  { withheld }: { withheld: (imageIds: number[]) => Promise<Iterable<number>> }
 ): Promise<Map<number, HoldContext>> {
   const profileHolds = holds.filter((h) => h.entityType === 'UserProfile');
   const commentHolds = holds.filter((h) => h.entityType === 'CommentV3');

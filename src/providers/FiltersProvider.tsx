@@ -195,6 +195,9 @@ const videoFilterSchema = imageFilterSchema;
 // /music: the image feed's filters, saved apart from /images so neither feed narrows the other.
 type MusicFilterSchema = z.infer<typeof musicFilterSchema>;
 const musicFilterSchema = imageFilterSchema.extend({
+  // All time, not the image feed's Week: the period cuts on the upload date, so Week hid every
+  // song older than seven days.
+  period: z.enum(MetricTimeframe).default(MetricTimeframe.AllTime),
   types: z.array(z.enum(MediaType)).default([MediaType.audio]),
 });
 
@@ -393,6 +396,25 @@ export function migrateRedArticleFilters(key: string, value: Record<string, unkn
   });
 }
 
+/**
+ * /music defaulted to the image feed's Week, which hid every song older than seven days. A saved
+ * Week can't be told from a chosen one, so it is rewritten once; a Week picked afterwards stays.
+ */
+export const MUSIC_FILTER_MIGRATION_KEY = 'music-filters-migration';
+export const MUSIC_FILTER_MIGRATION_VERSION = '1-all-time-default';
+
+export function migrateMusicFilters(key: string, value: Record<string, unknown>) {
+  return rewriteOncePerVersion({
+    key,
+    value,
+    filterKey: localStorageSchemas.music.key,
+    migrationKey: MUSIC_FILTER_MIGRATION_KEY,
+    version: MUSIC_FILTER_MIGRATION_VERSION,
+    isOldDefault: (v) => v?.period === MetricTimeframe.Week,
+    rewrite: (v) => ({ ...v, period: MetricTimeframe.AllTime }),
+  });
+}
+
 const getInitialValues = <TSchema extends z.ZodObject>({
   key,
   schema,
@@ -405,6 +427,7 @@ const getInitialValues = <TSchema extends z.ZodObject>({
   if (typeof window === 'undefined') return schema.parse({});
   const storageValue = localStorage.getItem(key) ?? '{}';
   let value = migrateModelFilters(key, deserializeJSON(storageValue));
+  value = migrateMusicFilters(key, value);
   if (isRed) value = migrateRedArticleFilters(key, value);
   const result = schema.safeParse(value);
   if (result.success) return result.data;

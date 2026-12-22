@@ -5,6 +5,7 @@ import { parseIdList, parseQuery } from '$lib/server/query';
 import { getImageTagReviewQueue, moderateImageTags } from '$lib/server/image-tags.service';
 import { holdsCsamReview } from '$lib/server/held-media';
 import { withheldRefusal, withheldRow, withheldRows } from '$lib/server/retracted-media';
+import { WithheldImageError } from '$lib/server/withheld-write';
 
 const querySchema = z.object({
   cursor: z.coerce.number().int().positive().optional().catch(undefined),
@@ -39,14 +40,20 @@ export const actions: Actions = {
     const withheld = await withheldRefusal(locals.user, [imageId]);
     if (withheld) return fail(403, { error: withheld });
 
-    const { tagIds } = await moderateImageTags({
-      imageId,
-      tagIds: tagId !== undefined ? [tagId] : undefined,
-      disable,
-      userId: locals.user.id,
-      withheldFor: { csamReview: holdsCsamReview(locals.user) },
-    });
-    return { success: true, imageId, tagIds, disable };
+    try {
+      const { tagIds } = await moderateImageTags({
+        imageId,
+        tagIds: tagId !== undefined ? [tagId] : undefined,
+        disable,
+        userId: locals.user.id,
+        withheldFor: { csamReview: holdsCsamReview(locals.user) },
+      });
+      return { success: true, imageId, tagIds, disable };
+    } catch (e) {
+      if (e instanceof WithheldImageError)
+        return fail(403, { error: e.message, refused: e.imageIds });
+      throw e;
+    }
   },
 
   // Bulk verdict over the selected cards — acts on every needsReview tag of each image.
@@ -58,11 +65,20 @@ export const actions: Actions = {
     if (withheld) return fail(403, { error: withheld });
 
     const withheldFor = { csamReview: holdsCsamReview(locals.user) };
-    await Promise.all(
+    const results = await Promise.allSettled(
       imageIds.map((imageId) =>
         moderateImageTags({ imageId, disable, userId: locals.user.id, withheldFor })
       )
     );
+    const refused: number[] = [];
+    for (const result of results) {
+      if (result.status === 'fulfilled') continue;
+      if (!(result.reason instanceof WithheldImageError)) throw result.reason;
+      refused.push(...result.reason.imageIds);
+    }
+    // The other images were written, so the page takes back only these.
+    if (refused.length)
+      return fail(403, { error: new WithheldImageError(refused).message, refused });
     return { success: true };
   },
 };

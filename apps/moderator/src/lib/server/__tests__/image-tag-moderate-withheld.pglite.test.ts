@@ -119,11 +119,20 @@ const tagRow = async () =>
     )
   ).rows[0];
 
-const act = (action: 'moderate' | 'bulkModerate', user: typeof WITH_GRANT) => {
+const loggedImages = async () =>
+  (await pg.query<{ entityId: number }>(`SELECT "entityId" FROM "ModActivity"`)).rows.map(
+    (row) => row.entityId
+  );
+
+const act = (
+  action: 'moderate' | 'bulkModerate',
+  user: typeof WITH_GRANT,
+  imageIds = String(IMAGE)
+) => {
   const form = new FormData();
   form.set('disable', 'true');
   if (action === 'moderate') form.set('imageId', String(IMAGE));
-  else form.set('imageIds', String(IMAGE));
+  else form.set('imageIds', imageIds);
   return page.actions[action]({
     request: new Request('https://mod.example/images/tags', { method: 'POST', body: form }),
     locals: { user, grants: { 'image.moderate': true } },
@@ -131,10 +140,12 @@ const act = (action: 'moderate' | 'bulkModerate', user: typeof WITH_GRANT) => {
 };
 
 describe.each(['moderate', 'bulkModerate'] as const)('images/tags %s', (action) => {
-  it('leaves the tag flagged when the image is withheld before the tag write', async () => {
+  it('refuses, logs nothing and leaves the tag flagged when the image is withheld before the tag write', async () => {
     race.sql = WITHHOLD;
-    await act(action, WITHOUT_GRANT);
+    const result = await act(action, WITHOUT_GRANT);
     expect(race.sql).toBeNull();
+    expect(result).toMatchObject({ status: 403, data: { refused: [IMAGE] } });
+    expect(await loggedImages()).toEqual([]);
     expect(await tagRow()).toEqual({ disabled: false, needsReview: true });
   });
 
@@ -146,9 +157,23 @@ describe.each(['moderate', 'bulkModerate'] as const)('images/tags %s', (action) 
   });
 
   it('disables it on an image that stays clean', async () => {
-    await act(action, WITHOUT_GRANT);
+    expect(await act(action, WITHOUT_GRANT)).toMatchObject({ success: true });
+    expect(await loggedImages()).toEqual([IMAGE]);
     expect(await tagRow()).toEqual({ disabled: true, needsReview: false });
   });
+});
+
+it('images/tags bulkModerate refuses only the withheld image, and writes and logs the other', async () => {
+  await pg.exec(`
+    INSERT INTO "Image" (id, url) VALUES (101, 'key-101');
+    SELECT upsert_tag_on_image(101, ${TAG}, NULL, NULL, NULL, NULL, true);
+  `);
+  race.sql = WITHHOLD;
+  const result = await act('bulkModerate', WITHOUT_GRANT, `${IMAGE},101`);
+  expect(race.sql).toBeNull();
+  expect(result).toMatchObject({ status: 403, data: { refused: [IMAGE] } });
+  expect(await tagRow()).toEqual({ disabled: false, needsReview: true });
+  expect(await loggedImages()).toEqual([101]);
 });
 
 it('refuses withheldFor on a guarded write, which does not take it', async () => {

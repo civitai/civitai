@@ -832,15 +832,18 @@ func keyMissFillOn(cfg *config.Config) bool {
 }
 
 // apiKeys is the resolver's API-key reader: nil with FEED_GO_BEARER_AUTH off (every API credential
-// falls back). With keyMissFillOn it answers a principal-cache miss from primary (Load refuses the
+// falls back). Its key-hash check (FEED_GO_BEARER_KEY_HASH_REQUIRED) is counted, seeded at 0 whatever
+// the switches. With keyMissFillOn it answers a principal-cache miss from primary (Load refuses the
 // switch unless the primary is open), at most cfg.BearerKeyMissFillConcurrency at once, counted under
 // auth.APIKeyPrincipalCache on the cache miss and write families, whose series are seeded only then,
 // so a fill that has read or written nothing reads 0 and a process with the switch off shows none.
 func apiKeys(cfg *config.Config, packed *hydrate.PackedReader, primary hydrate.Querier, metrics *server.Metrics) *auth.APIKeys {
+	metrics.SeedBearerKeyHash()
 	if !cfg.BearerAuth {
 		return nil
 	}
-	k := &auth.APIKeys{Cache: packed, Secret: cfg.APIKeySecret, OrchestratorToken: cfg.OrchestratorServiceToken}
+	k := &auth.APIKeys{Cache: packed, Secret: cfg.APIKeySecret, OrchestratorToken: cfg.OrchestratorServiceToken,
+		RequireKeyHash: cfg.BearerKeyHashRequired, OnKeyHash: metrics.ObserveBearerKeyHash}
 	if keyMissFillOn(cfg) && primary != nil {
 		k.Primary = primary
 		k.MaxFills = cfg.BearerKeyMissFillConcurrency
@@ -1159,7 +1162,8 @@ func run(log *slog.Logger) error {
 	log.Info("api keys", "FEED_GO_BEARER_AUTH", cfg.BearerAuth, "NEXTAUTH_SECRET_set", strings.TrimSpace(cfg.APIKeySecret) != "",
 		"ORCHESTRATOR_SERVICE_TOKEN_set", strings.TrimSpace(cfg.OrchestratorServiceToken) != "",
 		"FEED_GO_BEARER_KEY_MISS_FILL", cfg.BearerKeyMissFill, "key_miss_fill_active", resolver.APIKeys != nil && resolver.APIKeys.Primary != nil,
-		"FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", cfg.BearerKeyMissFillConcurrency, "eval_mode", cfg.Eval.Mode)
+		"FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", cfg.BearerKeyMissFillConcurrency,
+		"FEED_GO_BEARER_KEY_HASH_REQUIRED", cfg.BearerKeyHashRequired, "eval_mode", cfg.Eval.Mode)
 	deps := &feed.Deps{
 		DB:       pool,
 		Cache:    &feed.QueryCache{Redis: cache, Prefix: cfg.CacheKeyPrefix, Enabled: cfg.ImageQueryCache},

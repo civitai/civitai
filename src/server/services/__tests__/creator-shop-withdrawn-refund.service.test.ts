@@ -79,9 +79,12 @@ vi.mock('~/server/utils/errorHandling', async (importOriginal) => {
   };
 });
 
-const { refundShopPurchases, refundWithdrawnShopItem, sweepWithdrawnShopRefunds } = await import(
-  '../creator-shop-withdrawn-refund.service'
-);
+const {
+  refundPurchaseForModerator,
+  refundShopPurchases,
+  refundWithdrawnShopItem,
+  sweepWithdrawnShopRefunds,
+} = await import('../creator-shop-withdrawn-refund.service');
 
 /** Sticker holdings, where top-up uses live (no purchase row). */
 const HOLDINGS_TABLE = `CREATE TABLE "UserCosmetic" (
@@ -2122,5 +2125,69 @@ describe('refundShopPurchases', () => {
     expect(swept).toEqual({ purchases: 1, refunded: 1, failures: 0 });
     expect(purchases.map((p) => p.refunded)).toEqual([true, false]);
     expect(ledger.refunded).toEqual(new Set(['p-1-debit', 'p-1-payout']));
+  });
+});
+
+describe('refundPurchaseForModerator', () => {
+  const refund = (buzzTransactionId: string, { userId = 101, clawback = true } = {}) =>
+    refundPurchaseForModerator({ userId, buzzTransactionId, clawback, moderatorId: MOD });
+
+  beforeEach(() => {
+    itemMeta = { purchases: 0 };
+  });
+
+  it("refuses another user's purchase and moves nothing", async () => {
+    await expect(refund('p-1', { userId: 102 })).resolves.toEqual({
+      error: 'That purchase does not belong to this user.',
+    });
+    expect(mocks.refundTransaction).not.toHaveBeenCalled();
+    expect(purchases[0].refunded).toBe(false);
+  });
+
+  it("with clawback, returns the buyer's Buzz and reverses the creator's payout", async () => {
+    await expect(refund('p-1')).resolves.toEqual({
+      refunded: 1000,
+      clawedBack: 700,
+      payoutFailures: 0,
+    });
+    expect(refundedIds()).toEqual(['p-1-debit', 'p-1-payout']);
+    expect(purchases[0].refunded).toBe(true);
+  });
+
+  it("without clawback, returns the buyer's Buzz and leaves the payout", async () => {
+    await expect(refund('p-1', { clawback: false })).resolves.toEqual({
+      refunded: 1000,
+      clawedBack: 0,
+      payoutFailures: 0,
+    });
+    expect(refundedIds()).toEqual(['p-1-debit']);
+  });
+
+  it('refuses a second refund', async () => {
+    await refund('p-1');
+    await expect(refund('p-1')).resolves.toEqual({ error: 'That purchase is already refunded.' });
+    expect(refundedIds()).toEqual(['p-1-debit', 'p-1-payout']);
+  });
+
+  it('counts a payout it could not reverse', async () => {
+    mocks.refundTransaction.mockImplementation(async (transactionId: string) => {
+      if (transactionId === 'p-1-payout') throw new Error('buzz 503');
+      ledger.refunded.add(transactionId);
+      return { transactionId: `refund-${transactionId}` };
+    });
+
+    await expect(refund('p-1')).resolves.toEqual({
+      refunded: 1000,
+      clawedBack: 0,
+      payoutFailures: 1,
+    });
+  });
+
+  it('reports a ledger it cannot reverse as a failed refund', async () => {
+    purchases[0].unitAmount = 1200;
+    await expect(refund('p-1')).resolves.toEqual({
+      error: 'Refund failed: debits 1000 do not match the price 1200',
+    });
+    expect(mocks.refundTransaction).not.toHaveBeenCalled();
   });
 });

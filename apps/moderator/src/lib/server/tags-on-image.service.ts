@@ -83,16 +83,18 @@ export type WithheldFor = { csamReview: boolean };
 
 /**
  * With `withheldFor`, each row re-checks inside the write that its image is not withheld from that
- * moderator, so an image withheld after the caller's check keeps its tags as they were.
+ * moderator, so an image withheld after the caller's check keeps its tags as they were. Returns the
+ * images written; a caller must not log or report a ruling on the others.
  */
 export async function upsertTagsOnImageNew(
   args: TagOnImageArgs[],
   { withheldFor }: { withheldFor?: WithheldFor } = {}
-): Promise<void> {
-  if (!args.length) return;
+): Promise<Set<number>> {
+  if (!args.length) return new Set();
   const items = await withTagRules(args);
-  await writeTagRows(dbWrite, items, { withheldFor });
-  await afterTagWrite(items);
+  const written = new Set(await writeTagRows(dbWrite, items, { withheldFor }));
+  await afterTagWrite(items.filter((t) => written.has(t.imageId)));
+  return written;
 }
 
 /**
@@ -110,12 +112,14 @@ export async function disableMinorTagsAfterRuling({
   kind: MinorTagsDisabledKind;
 }): Promise<{ imageId: number; tagId: number }[]> {
   if (!imageIds.length) return [];
-  const { rows } = await sql<{ imageId: number; tagId: number; attributes: number }>`${sql.raw(
-    minorTagsToDisableSql(imageIds)
-  )}`.execute(dbWrite);
-  if (!rows.length) return rows;
-  await upsertTagsOnImageNew(
-    rows.map(({ imageId, tagId }) => ({
+  const { rows: live } = await sql<{
+    imageId: number;
+    tagId: number;
+    attributes: number;
+  }>`${sql.raw(minorTagsToDisableSql(imageIds))}`.execute(dbWrite);
+  if (!live.length) return live;
+  const written = await upsertTagsOnImageNew(
+    live.map(({ imageId, tagId }) => ({
       imageId,
       tagId,
       automated: false,
@@ -124,6 +128,8 @@ export async function disableMinorTagsAfterRuling({
     })),
     { withheldFor: { csamReview: false } }
   );
+  const rows = live.filter((row) => written.has(row.imageId));
+  if (!rows.length) return rows;
   const activity = minorTagsDisabledActivityRows(rows, { moderatorId, kind });
   await sql`
     INSERT INTO "ModActivity" ("userId", "entityType", "entityId", activity, details, "createdAt")
@@ -145,13 +151,13 @@ export async function withTagRules(args: TagOnImageArgs[]): Promise<TagOnImageAr
 // Bind params are cast (::int / ::"TagSource" / …) so upsert_tag_on_image's overload resolves; NULLs
 // preserve existing bits. `db` may be a transaction; the side effects (`afterTagWrite`) run after it commits.
 // `knightsEligible` re-checks `modReviewEligibleImage` in the write itself, so an image that stops being eligible
-// after the caller's read is not written. Returns the rows written.
+// after the caller's read is not written. Returns the image of each row written.
 export async function writeTagRows(
   db: Kysely<DB> | Transaction<DB>,
   items: TagOnImageArgs[],
   { withheldFor, knightsEligible }: { withheldFor?: WithheldFor; knightsEligible?: boolean } = {}
-): Promise<number> {
-  if (!items.length) return 0;
+): Promise<number[]> {
+  if (!items.length) return [];
   const values = sql.join(
     items.map(
       (t) =>
@@ -175,14 +181,14 @@ export async function writeTagRows(
         ]
       : []),
   ];
-  const { rows } = await sql`
-    SELECT upsert_tag_on_image(
+  const { rows } = await sql<{ imageId: number }>`
+    SELECT t."imageId", upsert_tag_on_image(
       t."imageId", t."tagId", t."source", t."confidence", t."automated", t."disabled", t."needsReview"
     )
     FROM (VALUES ${values}) AS t("imageId", "tagId", "source", "confidence", "automated", "disabled", "needsReview")
     ${guards.length ? sql`WHERE ${sql.join(guards, sql` AND `)}` : sql``}
   `.execute(db);
-  return rows.length;
+  return rows.map((row) => row.imageId);
 }
 
 /** The rating recompute, cache busts, blocked-tag review and search update that follow a committed tag write. */

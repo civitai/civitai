@@ -2014,6 +2014,24 @@ func TestLoadBearerAuth(t *testing.T) {
 	}
 }
 
+// FEED_GO_BEARER_KEY_HASH_REQUIRED is off by default.
+func TestLoadBearerKeyHashRequired(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_BEARER_AUTH", "true")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_BEARER_KEY_HASH_REQUIRED", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.BearerKeyHashRequired != want {
+			t.Errorf("FEED_GO_BEARER_KEY_HASH_REQUIRED=%q -> %v, want %v", in, c.BearerKeyHashRequired, want)
+		}
+	}
+}
+
 // FEED_GO_BEARER_KEY_MISS_FILL is off by default, and Load refuses it on without the key resolver or
 // without the primary open (the miss computation plus a primary-reading write-back cache).
 func TestLoadBearerKeyMissFill(t *testing.T) {
