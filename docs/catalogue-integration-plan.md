@@ -479,8 +479,9 @@ be fixed in today's constants first:
 - **feed-go snapshots:** `basemodels.json`'s generation list drops ecosystem keys that are not base
   model keys (no stored version carries one: prod check, 2026-12-21); `air.json` drops Haiper and
   Lightricks, and `WanVideo` becomes `wanvideo-25-t2v`.
-- **The generator queue's "Ecosystem" filter** (`MarkerFiltersDropdown.tsx`) is pending a separate
-  decision (a base model filter is recommended).
+- **The generator queue filters by base model** (`MarkerFiltersDropdown.tsx`, decided 2026-12-21),
+  grouped by family; a stored filter value resolves through `resolveBaseModel`, and an unknown one
+  is dropped.
 
 **Rules for the move:**
 
