@@ -125,12 +125,15 @@ describe('the scan POI audit on "usher", a job and a name', () => {
     expect((await scan(prompt)).poi).toBe(true);
   });
 
-  it.each(['an old man (Usher:1.3), city street', 'portrait of Usher in a suit'])(
-    'reviews a bare name without flagging it: %s',
-    async (prompt) => {
-      expect(await scan(prompt)).toEqual({ poi: false, poiReview: true });
-    }
-  );
+  it.each([
+    'an old man (Usher:1.3), city street',
+    'portrait of Usher in a suit',
+    'famous Usher',
+    '<lora:Usher:1> a man in a suit',
+    '<lora:Dark Fantasy:1> famous Usher',
+  ])('reviews a capitalized name without flagging it: %s', async (prompt) => {
+    expect(await scan(prompt)).toEqual({ poi: false, poiReview: true });
+  });
 
   it.each([
     'while one adult usher in a dark waistcoat stands by the door',
@@ -139,6 +142,9 @@ describe('the scan POI audit on "usher", a job and a name', () => {
     'sparks usher in the evening',
     'it is up to us—her friends',
     'taylor usher swift',
+    'church Usher',
+    'Usher on stage',
+    '<lora:Velvet Usher Style:1> a red curtain',
   ])('leaves the ordinary word alone: %s', async (prompt) => {
     expect(await scan(prompt)).toEqual({ poi: false, poiReview: false });
   });

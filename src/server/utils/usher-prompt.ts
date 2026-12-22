@@ -1,12 +1,13 @@
 const PERFORMER =
   /^(?:singers?|sings|singing|rappers?|r&b|rnb|performs|performing|celebrity|celebrities)$/i;
 const PERFORMER_DISTANCE = 3;
-const JOINING =
-  /^(?:of|with|and|or|featuring|feat|ft|is|as|from|for|to|vs|versus|named|called|starring|meets)$/i;
+const WORKPLACE =
+  /^(?:theat(?:er|re)|movie|cinema|playhouse|opera|auditorium|museum|church|chapel|wedding|funeral)$/i;
 const ARTICLE = /^(?:a|an|one|the)$/i;
 const SENTENCE_END = /[!?\n]|\.(?!\d)/;
 const SPACE = /^[\s_]+$/;
 const OPENING = /^[\s_("'[{]+$/;
+const IN_LORA_NAME = /<lora:[^<>:\n]*$/i;
 
 type Word = { text: string; start: number; end: number };
 
@@ -35,7 +36,9 @@ function readUse(prompt: string, words: Word[], at: number): 'person' | 'review'
 
   if (!word.text.startsWith('U') || !previous || SENTENCE_END.test(before)) return 'ordinary';
   if (ARTICLE.test(previous.text) && OPENING.test(before)) return 'ordinary';
-  return !SPACE.test(before) || JOINING.test(previous.text) ? 'review' : 'ordinary';
+  if (!SPACE.test(before)) return 'review';
+  const ordinary = WORKPLACE.test(previous.text) || IN_LORA_NAME.test(prompt.slice(0, word.start));
+  return ordinary ? 'ordinary' : 'review';
 }
 
 /**
