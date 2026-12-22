@@ -41,6 +41,10 @@ const CALL_SITES: [file: string, expected: string][] = [
     "eventDecorationOn={{ entityType: 'Model', entityId: data.id }}",
   ],
   [
+    'src/components/Music/SongCard.tsx',
+    "eventDecorationOn={{ entityType: 'Image', entityId: data.id }}",
+  ],
+  [
     'src/components/Article/ArticleCoverHat.tsx',
     "wornOn={{ entityType: 'Article', entityId: articleId }}",
   ],
@@ -62,6 +66,7 @@ const IMAGE_MEDIA_HAT_SITES: [file: string, tag: string][] = [
 const NO_CONTENT = [
   'src/components/Cosmetics/EventDecoration/HatFitEditor.tsx',
   'src/components/Modals/CardDecorationModal.tsx',
+  'src/components/Music/SongCardPreview.tsx',
   'src/components/Events/ScoredEvent/EventContentThumb.tsx',
   'src/components/Shop/CosmeticSample.tsx',
 ];
@@ -80,6 +85,7 @@ const TEMPLATES = [
   'src/components/CardTemplates/AspectRatioCard.tsx',
   'src/components/CardTemplates/CosmeticCard.tsx',
   'src/components/Cards/FeedCard.tsx',
+  'src/components/Music/SongCardParts.tsx',
 ];
 
 const DRAWS_A_HAT = new RegExp(

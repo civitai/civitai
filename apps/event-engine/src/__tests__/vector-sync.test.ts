@@ -30,6 +30,7 @@ import {
   MixedStampError,
   stepTimeout,
 } from '@/vector-sync/embedder';
+import { serviceTokenCredential, staticCredential } from '@/vector-sync/service-token';
 import { memoryRetryKv, retryKeys, retryStore } from '@/vector-sync/retries';
 import { logger } from '@/utils/logger';
 import {
@@ -444,7 +445,7 @@ describe('embedder', () => {
     let clock = 0;
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 256,
       maxRetries,
       priority: 'low',
@@ -457,6 +458,46 @@ describe('embedder', () => {
     });
     return { e, sleeps };
   }
+
+  test('sends the hub service token, and mints a new one after a 401', async () => {
+    let minted = 0;
+    let rejectNext = false;
+    const bearers: string[] = [];
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url) === 'http://hub/api/auth/oauth/token')
+        return Response.json({ access_token: `hub-${++minted}`, expires_in: 900 });
+      bearers.push(new Headers(init?.headers).get('authorization') ?? '');
+      if (rejectNext) {
+        rejectNext = false;
+        return new Response('expired', { status: 401 });
+      }
+      return ok(idsOf(init));
+    }) as unknown as typeof fetch;
+    const e = new Embedder({
+      endpoint: 'http://orch',
+      credential: serviceTokenCredential({
+        hubUrl: 'http://hub/',
+        clientId: 'c',
+        clientSecret: 's',
+        resource: 'https://orchestration.civitai.com',
+        fetch: fetchImpl,
+      }),
+      maxInFlight: 256,
+      maxRetries: 0,
+      priority: 'low',
+      fetch: fetchImpl,
+      sleep: async () => undefined,
+    });
+
+    await e.embed([{ id: '1', imageUrl: 'u' }]);
+    rejectNext = true;
+    await e.embed([{ id: '2', imageUrl: 'u' }]).catch(() => undefined);
+    await e.embed([{ id: '3', imageUrl: 'u' }]);
+
+    expect(minted).toBe(2);
+    expect(bearers[0]).toBe('Bearer hub-1');
+    expect(bearers.at(-1)).toBe('Bearer hub-2');
+  });
 
   test('backs off on 429, honouring Retry-After, then succeeds', async () => {
     let calls = 0;
@@ -598,7 +639,7 @@ describe('backfill', () => {
   test('runtime limits reach a running embedder within the re-read interval, never above env', async () => {
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 128,
       maxRetries: 0,
       batchSize: 32,
@@ -639,7 +680,7 @@ describe('backfill', () => {
   const realEmbedder = (fetchImpl: typeof fetch) =>
     new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 5,
       maxRetries: 0,
       batchSize: 5,
@@ -714,7 +755,7 @@ describe('backfill', () => {
     const embedderFor = (fetchImpl: typeof fetch) =>
       new Embedder({
         endpoint: 'http://orch',
-        token: 't',
+        credential: staticCredential('t'),
         maxInFlight: 5,
         maxRetries: 0,
         batchSize: 5,
@@ -908,7 +949,7 @@ describe('backfill', () => {
     let releaseStraggler: () => void = () => undefined;
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 20,
       maxRetries: 0,
       batchSize: 5,
@@ -998,7 +1039,7 @@ describe('backfill', () => {
     const outAtSubmit: number[] = [];
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 20,
       maxRetries: 0,
       batchSize: 5,
@@ -1095,7 +1136,7 @@ describe('backfill', () => {
     const submits: number[] = [];
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 400,
       maxRetries: 0,
       batchSize: 1,
@@ -1132,7 +1173,7 @@ describe('backfill', () => {
     const submits: number[] = [];
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 40,
       maxRetries: 0,
       batchSize: 20,
@@ -1228,7 +1269,7 @@ describe('backfill', () => {
     let fetches = 0;
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 10,
       maxRetries: 0,
       batchSize: 10,
@@ -1782,7 +1823,7 @@ describe('review round: paid-path failure modes', () => {
   const makeEmbedder = (fetchImpl: typeof fetch) =>
     new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       // One 128-step workflow at a time.
       maxInFlight: 128,
       maxRetries: 0,
@@ -2028,7 +2069,7 @@ describe('review round 2', () => {
   const embedderWith = (fetchImpl: typeof fetch, maxInFlight: number) =>
     new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight,
       maxRetries: 0,
       priority: 'low',
@@ -2393,7 +2434,7 @@ describe('one input per step (orchestration #460)', () => {
   const embedderWith = (fetchImpl: typeof fetch, maxInFlight = 512) =>
     new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight,
       maxRetries: 0,
       priority: 'low',
@@ -2590,7 +2631,7 @@ describe('orchestrator rate limits (orchestration #460 guidance)', () => {
     let clock = 0;
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight,
       maxRetries: 2,
       priority: 'low',
@@ -2617,7 +2658,7 @@ describe('orchestrator rate limits (orchestration #460 guidance)', () => {
     let calls = 0;
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 500,
       maxRetries: 2,
       batchSize: 32,
@@ -2891,7 +2932,7 @@ describe('orchestrator rate limits (orchestration #460 guidance)', () => {
     let posts = 0;
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 500,
       maxRetries: 8,
       priority: 'low',
@@ -3018,7 +3059,7 @@ describe('orchestrator rate limits (orchestration #460 guidance)', () => {
     const waits: number[] = [];
     const e = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 500,
       maxRetries: 0,
       batchSize: 10,
@@ -3046,7 +3087,7 @@ describe('orchestrator rate limits (orchestration #460 guidance)', () => {
     const sizes: number[] = [];
     const e: Embedder = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 500,
       maxRetries: 0,
       batchSize: 10,
@@ -3215,7 +3256,7 @@ describe('flush embed wait', () => {
     // outage re-submit would show as a second post.
     const embedder = new Embedder({
       endpoint: 'http://orch',
-      token: 't',
+      credential: staticCredential('t'),
       maxInFlight: 128,
       maxRetries: 3,
       batchSize: 1,

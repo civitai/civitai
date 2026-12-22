@@ -21,6 +21,7 @@ import type * as BuzzService from '~/server/services/buzz.service';
 import type * as NotificationService from '~/server/services/notification.service';
 import type * as PostService from '~/server/services/post.service';
 import type * as Caches from '~/server/redis/caches';
+import { invokeVideoMetadataStepTemplate } from '@civitai/orchestration-client';
 import {
   CRUCIBLE_DESCRIPTION_MAX_LENGTH,
   CRUCIBLE_ENTRIES_CLOSED_MESSAGE,
@@ -619,6 +620,7 @@ const imageRow = (type: MediaType, metadata: Record<string, unknown> | null = nu
   id: 7,
   userId: 42,
   type,
+  url: 'b1c2d3e4-0000-4000-8000-000000000000',
   nsfwLevel: 1,
   modelRestricted: false,
   metadata,
@@ -1059,12 +1061,52 @@ describe('submitEntry — maximum clip length', () => {
     await expect(submit()).resolves.toMatchObject({ id: 5 });
   });
 
-  it('accepts a video whose duration was never recorded', async () => {
-    // Metadata is written by the uploader and is not guaranteed. Blocking on a missing field
-    // would reject entries for a reason the entrant cannot see or fix.
-    dbMock.dbRead.image.findUnique.mockResolvedValue(imageRow(MediaType.video, {}));
+  const probe = vi.mocked(invokeVideoMetadataStepTemplate);
+  // Returns only the selected columns, so a column the service stops selecting reads as missing.
+  const unrecordedDurationVideo = () =>
+    dbMock.dbRead.image.findUnique.mockImplementation((async (args: {
+      select: Record<string, boolean>;
+    }) => {
+      const row: Record<string, unknown> = imageRow(MediaType.video, {});
+      return Object.fromEntries(Object.keys(args.select).map((key) => [key, row[key]]));
+    }) as never);
+  const probeAnswers = (duration: string) =>
+    probe.mockResolvedValue({ data: { width: 640, height: 360, fps: 24, duration } } as never);
+
+  it('measures a video whose duration was never recorded, and accepts it within the maximum', async () => {
+    unrecordedDurationVideo();
+    probeAnswers('00:00:12.5000000');
 
     await expect(submit()).resolves.toMatchObject({ id: 5 });
+    expect(probe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: { video: expect.stringContaining('b1c2d3e4-0000-4000-8000-000000000000') },
+      })
+    );
+  });
+
+  it('rejects an unrecorded duration the probe measures over the maximum', async () => {
+    unrecordedDurationVideo();
+    probeAnswers('00:02:45.0000000');
+
+    await expect(submit()).rejects.toThrow(/at most 2:00; this one is 2:45/);
+    expect(dbMock.dbWrite.crucibleEntry.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a video whose length neither its metadata nor the probe can tell', async () => {
+    unrecordedDurationVideo();
+    probeAnswers('');
+
+    await expect(submit()).rejects.toThrow(/couldn't read this video's length/);
+    expect(dbMock.dbWrite.crucibleEntry.create).not.toHaveBeenCalled();
+  });
+
+  it('takes an unrecorded duration without probing when the crucible sets no maximum', async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucibleRow(MediaType.video, null));
+    unrecordedDurationVideo();
+
+    await expect(submit()).resolves.toMatchObject({ id: 5 });
+    expect(probe).not.toHaveBeenCalled();
   });
 });
 

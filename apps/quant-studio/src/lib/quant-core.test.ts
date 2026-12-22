@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   parseVersionInput,
   quantWorkflowBody,
+  signalCallbacks,
   toQuantSource,
   workflowToQuant,
   type VersionResponse,
@@ -93,7 +94,16 @@ describe('workflowToQuant', () => {
   it('reads a running step with its progress', () => {
     expect(
       workflowToQuant(workflow({ status: 'processing', estimatedProgressRate: 0.62 }))
-    ).toMatchObject({ state: 'running', progress: 0.62, blobId: null });
+    ).toMatchObject({ state: 'running', queued: false, progress: 0.62, blobId: null });
+  });
+
+  it('reads a step no worker has picked up as queued, ignoring any estimate it already carries', () => {
+    for (const status of ['unassigned', 'preparing', 'scheduled'])
+      expect(workflowToQuant(workflow({ status, estimatedProgressRate: 1.4 }))).toMatchObject({
+        state: 'running',
+        queued: true,
+        progress: null,
+      });
   });
 
   it('reads a finished step as ready with its blob and estimated size', () => {
@@ -132,8 +142,34 @@ describe('workflowToQuant', () => {
     expect(workflowToQuant(workflow({ status }))?.state).toBe('failed');
   });
 
+  it('reads the refund per Buzz account, never more than that account was charged', () => {
+    const failed = (list: Array<{ type: string; amount: number; accountType: string }>) =>
+      workflowToQuant({ ...workflow({ status: 'failed' }), transactions: { list } });
+    const debit = { type: 'debit', amount: 7, accountType: 'yellow' };
+    expect(failed([debit])).toMatchObject({ charged: 7, refunded: null });
+    expect(failed([debit, { type: 'credit', amount: 9, accountType: 'yellow' }])).toMatchObject({
+      charged: 7,
+      refunded: 7,
+    });
+    expect(failed([debit, { type: 'credit', amount: 7, accountType: 'blue' }])).toMatchObject({
+      refunded: null,
+    });
+  });
+
   it('skips a workflow with no quant step', () => {
     expect(workflowToQuant({ id: 'wf2', steps: [{ $type: 'imageGen' }] })).toBeNull();
+  });
+});
+
+describe('signalCallbacks', () => {
+  it("sends step events to the user's workflow-update signal, and nothing without an endpoint", () => {
+    expect(signalCallbacks('https://signals.example/', 42)).toEqual([
+      {
+        url: 'https://signals.example/users/42/signals/orchestrator:workflow-update',
+        type: ['step:*'],
+      },
+    ]);
+    expect(signalCallbacks(undefined, 42)).toBeUndefined();
   });
 });
 

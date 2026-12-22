@@ -37,6 +37,7 @@
   import StickerPlacementRemove from '$lib/components/report-queue/StickerPlacementRemove.svelte';
   import type { ImageQueueData } from '$lib/server/image-queue';
   import { denied } from '$lib/permissions';
+  import { offersClearMinor } from '$lib/minor-verdict';
 
   // Every image queue's page: the review queues under `/images/<view>` and the reported-image queue at
   // `/reports/image`. Which one is `data.kind`; the route only loads it and names it.
@@ -93,8 +94,12 @@
   const drafts = new SvelteMap<number, RulingDraft<ResolutionVerdict<'appeal'>>>();
   // Multiselect: selected card keys (image id, or report id on the reported queue).
   const selected = new SelectionSet<string | number>();
+  // Ratings set on this page, by image: a rating write does not reload the queue, and the minor queue's
+  // plain Accept is named for the level it will act on.
+  const ratedLevels = new SvelteMap<number, number>();
   $effect(() => {
     data.items;
+    ratedLevels.clear();
     acted.clear();
     messages.clear();
     drafts.clear();
@@ -120,6 +125,37 @@
       ),
     ].join(',')
   );
+  const verdictLevels = $derived(
+    data.view === 'minor'
+      ? [
+          ...new Map(
+            selectedItems
+              .filter((i) => !('ingestion' in i && 'needsReview' in i && isFlagOnlyRemaining(i)))
+              .map((i) => [i.id, ratedLevels.get(i.id) ?? i.nsfwLevel ?? 0])
+          ).values(),
+        ]
+      : []
+  );
+  // Judged by the loaded rating: `ownerSelfFlagged` is only true for an image already R+ at load, so
+  // an image re-rated up to R+ here still needs the explicit clear.
+  const verdictNeedsClear = $derived(
+    data.view === 'minor' &&
+      selectedItems.some((i) => offersClearMinor([i.nsfwLevel ?? 0], 'ownerSelfFlagged' in i && !!i.ownerSelfFlagged))
+  );
+  /** The selection bar rated every verdict image at once; `null` rolls back to what each had before. */
+  let batchRollback: Map<number, number | undefined> | undefined;
+  function rateBatch(level: number | null) {
+    const ids = verdictImageIds ? verdictImageIds.split(',').map(Number) : [];
+    if (level == null) {
+      for (const [id, prior] of batchRollback ?? [])
+        if (prior === undefined) ratedLevels.delete(id);
+        else ratedLevels.set(id, prior);
+      batchRollback = undefined;
+      return;
+    }
+    batchRollback = new Map(ids.map((id) => [id, ratedLevels.get(id)]));
+    for (const id of ids) ratedLevels.set(id, level);
+  }
   const verdictFlags = $derived(
     JSON.stringify(
       Object.fromEntries(
@@ -353,9 +389,9 @@
 {/snippet}
 
 <!-- Accept / Remove for the review queues, Unaction / Remove for the reported one. A `reportId`
-     couples the report status (accept → Unactioned, block → Actioned). `minor` adds the "Accept +
-     clear minor" button; plain Accept keeps the flag for SFW and auto-clears it for R+ (server-side),
-     except on an R+ image its owner flagged, where only "Accept + clear minor" is offered. -->
+     couples the report status (accept → Unactioned, block → Actioned). `minor` adds the explicit
+     clear button; plain Accept keeps the flag for SFW and auto-clears it for R+ (server-side),
+     except on an R+ image its owner flagged, where only the explicit clear is offered. -->
 <!-- When the image is a Model3D's @unique thumbnail: link the parent + one-click unpublish it. -->
 {#snippet model3dAffordance(item: { model3d: { id: number; name: string; status: string } | null })}
   {#if item.model3d}
@@ -423,12 +459,8 @@
         <div class="flex flex-col gap-1.5">
           {#if !item.restricted}
             <div class="flex flex-wrap gap-1">
-              <Badge
-                class={item.minor
-                  ? 'bg-rose-500/15 text-rose-500'
-                  : 'bg-emerald-500/15 text-emerald-500'}
-              >
-                {item.minor ? 'Minor' : 'Not minor'}
+              <Badge variant="secondary">
+                Minor flag: <span class={item.minor ? 'text-rose-400' : 'text-emerald-400'}>{item.minor ? 'on' : 'off'}</span>
               </Badge>
               {#if item.acceptableMinor}
                 <Badge class="bg-pink-500/15 text-pink-400">Acceptable minor</Badge>
@@ -438,7 +470,16 @@
               <PromptHighlight result={item.promptHighlight} />
             {/if}
           {/if}
-          <ReviewActions {item} minorQueue verdict={verdictOf(item)} {selected} {submit} />
+          <ReviewActions
+            {item}
+            minorQueue
+            level={ratedLevels.get(item.id) ?? item.nsfwLevel}
+            onrated={(level) =>
+              level == null ? ratedLevels.delete(item.id) : ratedLevels.set(item.id, level)}
+            verdict={verdictOf(item)}
+            {selected}
+            {submit}
+          />
         </div>
       {:else}
         <div class="flex flex-col gap-1.5">
@@ -678,6 +719,9 @@
   imageIds={selectedImageIds}
   {verdictImageIds}
   {verdictFlags}
+  {verdictLevels}
+  {verdictNeedsClear}
+  onrated={rateBatch}
   reportIds={selectedReportIds}
   submit={bulkSubmit}
   appeal={data.kind === 'appeal'}

@@ -466,7 +466,10 @@ export const actions: Actions = {
   refundPurchase: async ({ request, locals }) => {
     if (!canAccess(locals.user, '/users')) return shopFail('Not permitted.');
     const input = parseForm(
-      userIdSchema.extend({ buzzTransactionId: z.string().trim().min(1).max(200) }),
+      userIdSchema.extend({
+        buzzTransactionId: z.string().trim().min(1).max(200),
+        clawback: z.enum(['true', 'false']),
+      }),
       await request.formData()
     );
     if (typeof input === 'string') return shopFail(input);
@@ -474,6 +477,7 @@ export const actions: Actions = {
     const result = await refundShopPurchase({
       userId: input.userId,
       buzzTransactionId: input.buzzTransactionId,
+      clawback: input.clawback === 'true',
       moderatorId: locals.user.id,
     });
     if (!result.ok) return shopFail(result.error);

@@ -14,7 +14,7 @@ export const APPRENTICE = {
   /** A recap offers the rating guide when accuracy is below this after `coachAfter` answers. */
   coachBelow: 0.6,
   coachAfter: 50,
-  /** Every this-many-th item is a yes/no question; the rest are core images, harvested ones only once core runs out. */
+  /** Every this-many-th item is a yes/no question; the rest are image slots (see `findNext`). */
   yesNoEvery: 3,
   /** A smite once this many of the player's last `smiteWindow` answers are wrong; the count starts over after one. */
   smiteWrong: 6,

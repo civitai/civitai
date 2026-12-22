@@ -92,6 +92,20 @@ describe('applyStatusUpdates', () => {
     expect(data.pages[0].items[0].nsfwCap).toBe('pg13');
   });
 
+  // A length-priced run (Seed Audio) is credited what its output did not use; the card's cost
+  // badge reads the net charge off these transactions.
+  it('takes the transactions a refetch reports onto a finished workflow', () => {
+    const debit = { type: 'debit', amount: 1170, accountType: 'green', id: 'd' };
+    const credit = { type: 'credit', amount: 1145, accountType: 'green', id: 'c' };
+    const data = cache(FINISHED, [rated]);
+    data.pages[0].items[0].transactions = [debit];
+    applyStatusUpdates(data, [{ ...update(FINISHED, [rated]), transactions: [debit, credit] }]);
+    expect(data.pages[0].items[0].transactions).toEqual([debit, credit]);
+
+    applyStatusUpdates(data, [update(FINISHED, [rated])]);
+    expect(data.pages[0].items[0].transactions).toEqual([debit, credit]);
+  });
+
   it('still applies the whole update to a running workflow', () => {
     const data = cache(RUNNING, [unrated]);
     applyStatusUpdates(data, [update(FINISHED, [rated])]);

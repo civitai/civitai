@@ -67,6 +67,11 @@ describe('noticeTone', () => {
     expect(noticeTone([{ consequence: 'shielded' }, { consequence: 'close' }])).toBe('calm');
     expect(noticeTone([{ consequence: 'shielded' }, { consequence: 'smite' }])).toBe('alarm');
   });
+
+  it('is calm for an answer the Order judged lower, which costs nothing', () => {
+    expect(noticeTone([{ consequence: 'high' }, { consequence: 'close' }])).toBe('calm');
+    expect(noticeTone([{ consequence: 'high' }, { consequence: 'warning' }])).toBe('alarm');
+  });
 });
 
 describe('watchStrip', () => {

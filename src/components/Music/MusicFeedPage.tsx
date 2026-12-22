@@ -7,9 +7,10 @@ import { useImageFilters, useImageQueryParams } from '~/components/Image/image.u
 import ImagesInfinite from '~/components/Image/Infinite/ImagesInfinite';
 import { IsClient } from '~/components/IsClient/IsClient';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
-import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
+import { MasonryProvider, useMasonryContext } from '~/components/MasonryColumns/MasonryProvider';
 import {
   MUSIC_FEED_COLUMN_WIDTH,
+  musicFeedColumns,
   songCardHeightForWidth,
 } from '~/components/Music/song-card.constants';
 import {
@@ -19,7 +20,7 @@ import {
 } from '~/components/Music/MusicLandingSections';
 import { SongListProviders } from '~/components/Music/FeedSongList';
 import { MusicFeedFilters } from '~/components/Music/MusicFeedFilters';
-import { MusicSpotlight } from '~/components/Music/MusicSpotlight';
+import { MusicSpotlightCards } from '~/components/Music/MusicSpotlightCards';
 import { openMusicGenerator } from '~/components/Music/open-music-generator';
 import { SongCard } from '~/components/Music/SongCard';
 import { NoContent } from '~/components/NoContent/NoContent';
@@ -37,13 +38,13 @@ import { TagChipRow } from '~/components/Tags/TagChipRow';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { SONG_GENRES } from '~/shared/constants/song-genres';
 import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
+import { constants } from '~/server/common/constants';
 import { trpc } from '~/utils/trpc';
 
 const ALL_MUSIC = 'All music';
 const SONG_ROWS = { render: SongRow, height: SONG_ROW_HEIGHT };
 // Stands for a `?tags=` the chips cannot show (several tags), so neither All nor a genre lights up.
 const UNLISTED_TAGS = 'unlisted';
-const RESULT_CARD_HEIGHT = songCardHeightForWidth(MUSIC_FEED_COLUMN_WIDTH);
 // The image feed reads at most 200 songs by id at once.
 const MAX_SEARCH_RESULTS = 200;
 
@@ -85,47 +86,64 @@ export function MusicFeedPage() {
         description="Listen to songs made by the Civitai community"
         canonical="/music"
       />
-      <MasonryProvider
-        columnWidth={MUSIC_FEED_COLUMN_WIDTH}
-        maxColumnCount={7}
-        maxSingleColumnWidth={450}
-      >
-        <MasonryContainer columnWidth={MUSIC_FEED_COLUMN_WIDTH}>
-          {/* Pencil `JzhET` (1440) and `hiEzh` (390): sections 48px apart, 22px on a phone. */}
-          <div className="flex flex-col gap-[22px] sm:gap-12">
-            <h1 className="sr-only">Music</h1>
-            {searchText ? (
-              <IsClient>
-                <SongSearchResults
-                  genreChips={genreChips}
-                  query={searchText}
-                  tagIds={tagIds.length ? tagIds : undefined}
-                  view={view}
-                  onViewChange={setView}
-                />
-              </IsClient>
-            ) : (
-              <>
-                {/* Client only: Recently played lives in this browser's storage, and the Featured
-                    hero's layout depends on the viewport. */}
+      {/* The /models page's grid (its card columns), so both pages are one width. */}
+      <MasonryProvider columnWidth={constants.cardSizes.model} maxSingleColumnWidth={450}>
+        <MasonryContainer>
+          <MusicColumns>
+            {/* Pencil `JzhET` (1440) and `hiEzh` (390): sections 48px apart, 22px on a phone. */}
+            <div className="flex flex-col gap-[22px] sm:gap-12">
+              <h1 className="sr-only">Music</h1>
+              {searchText ? (
                 <IsClient>
-                  {isShown('featured') && <MusicSpotlight />}
-                  {isShown('recent') && <RecentlyPlayedSection />}
-                  {isShown('rising') && <RisingSection />}
+                  <SongSearchResults
+                    genreChips={genreChips}
+                    query={searchText}
+                    tagIds={tagIds.length ? tagIds : undefined}
+                    view={view}
+                    onViewChange={setView}
+                  />
                 </IsClient>
-                <AllMusicSection
-                  genreChips={genreChips}
-                  listName={listName}
-                  filters={filters}
-                  view={view}
-                  onViewChange={setView}
-                />
-              </>
-            )}
-          </div>
+              ) : (
+                <>
+                  {/* Client only: Recently played lives in this browser's storage, and the Featured
+                    hero's layout depends on the viewport. */}
+                  <IsClient>
+                    {isShown('featured') && <MusicSpotlightCards />}
+                    {isShown('recent') && <RecentlyPlayedSection />}
+                    {isShown('rising') && <RisingSection />}
+                  </IsClient>
+                  <AllMusicSection
+                    genreChips={genreChips}
+                    listName={listName}
+                    filters={filters}
+                    view={view}
+                    onViewChange={setView}
+                  />
+                </>
+              )}
+            </div>
+          </MusicColumns>
         </MasonryContainer>
       </MasonryProvider>
     </>
+  );
+}
+
+/**
+ * Song columns fitted to the container's width (`musicFeedColumns`). With one container column (a
+ * phone), the songs keep their own column width.
+ */
+function MusicColumns({ children }: { children: ReactNode }) {
+  const { columnCount, combinedWidth } = useMasonryContext();
+  const fit = columnCount > 1 ? musicFeedColumns(combinedWidth) : null;
+  return (
+    <MasonryProvider
+      columnWidth={fit?.width ?? MUSIC_FEED_COLUMN_WIDTH}
+      maxColumnCount={fit?.count ?? 7}
+      maxSingleColumnWidth={450}
+    >
+      {children}
+    </MasonryProvider>
   );
 }
 
@@ -204,6 +222,7 @@ function SongSearchResults({
   onViewChange: (view: SongFeedView) => void;
 }) {
   const features = useFeatureFlags();
+  const { columnWidth } = useMasonryContext();
   const search = trpc.image.searchSongs.useInfiniteQuery(
     { query, sort: 'relevance', tagIds },
     { enabled: !!features.music, getNextPageParam: (page) => page.nextCursor }
@@ -251,8 +270,8 @@ function SongSearchResults({
           ) : (
             <div className="flex flex-wrap gap-4">
               {songs.map((song) => (
-                <div key={song.id} style={{ width: MUSIC_FEED_COLUMN_WIDTH }}>
-                  <SongCard data={song} height={RESULT_CARD_HEIGHT} />
+                <div key={song.id} style={{ width: columnWidth }}>
+                  <SongCard data={song} height={songCardHeightForWidth(columnWidth)} />
                 </div>
               ))}
             </div>

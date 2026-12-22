@@ -10,3 +10,25 @@ const MATURE_LEVELS: ReadonlySet<string> = new Set<OrchestratorNsfwLevel>(['r', 
 export function isMatureOrchestratorNsfwLevel(level: string | null | undefined): boolean {
   return !!level && MATURE_LEVELS.has(level);
 }
+
+export const ORCHESTRATOR_NSFW_LEVEL_LABELS: Record<OrchestratorNsfwLevel, string> = {
+  pg: 'PG',
+  pg13: 'PG-13',
+  r: 'R',
+  x: 'X',
+  xxx: 'XXX',
+};
+
+/**
+ * A level as moderators read it ("PG-13"), case-insensitively (the manager API writes `PG13`); null
+ * when unrated (none, or `na`). A code this list does not know is shown as written.
+ */
+export const orchestratorNsfwLevelLabel = (level: string | null | undefined): string | null => {
+  const key = level?.toLowerCase();
+  if (!level || !key || key === 'na') return null;
+  return (ORCHESTRATOR_NSFW_LEVEL_LABELS as Record<string, string>)[key] ?? level;
+};
+
+/** Where `level` sits in the order, case-insensitively (the manager API writes `PG13`); -1 when unrated. */
+export const orchestratorNsfwSeverity = (level: string | null | undefined): number =>
+  level ? (ORCHESTRATOR_NSFW_LEVELS as readonly string[]).indexOf(level.toLowerCase()) : -1;

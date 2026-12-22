@@ -21,7 +21,7 @@ const API = checkpoint(3183239);
 
 function store(workflow: string, model = COMFY, extra: Record<string, unknown> = {}) {
   const s = generationHub.createStore({ ext: EXT });
-  s.set({ workflow, ecosystem: 'MiniMaxH3', prompt: 'x', model, ...extra });
+  s.set({ workflow, baseModel: 'MiniMax H3', prompt: 'x', model, ...extra });
   return s;
 }
 

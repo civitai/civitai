@@ -478,6 +478,25 @@ describe('resolveScanOutcome with a collection judge rating', () => {
     expect(outcome.nsfwLevel).toBe(BLOCKED);
   });
 
+  // A marker left behind would put a later, unrelated failure back to this verdict's Scanned.
+  it.each([
+    ['a clean verdict', undefined],
+    ['a scanner block', { reason: 'csam' }],
+  ])('drops the rescan-of-Scanned marker on %s', async (_, blocked) => {
+    const image = await arrange({
+      nsfwLevel: R,
+      scanJobs: { workflowId: 'wf', rescanOfScanned: true },
+    });
+    await resolveScanOutcome({ image, blocked, workflowId: 'wf', prompt: 'p' });
+    const { rows } = await db.query<{ scanJobs: Record<string, unknown> }>(
+      `SELECT "scanJobs" FROM "Image" WHERE id = $1`,
+      [ID]
+    );
+
+    expect(rows[0].scanJobs).toHaveProperty('workflowId', 'wf');
+    expect(rows[0].scanJobs).not.toHaveProperty('rescanOfScanned');
+  });
+
   // No verdict, floor or rescan write may move a NotFound image back toward public; a block still lands.
   describe('an image hidden as NotFound', () => {
     it('stays NotFound under a clean verdict', async () => {

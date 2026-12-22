@@ -773,26 +773,46 @@ export default function UserProfileEditModal({
                 </Text>
               )}
               <ProfilePictureAlert ingestion={user?.profilePicture?.ingestion} />
-              <InputCosmeticSelect
-                name="profileDecoration"
+              <CollapsibleSection
                 label="Avatar decoration"
-                shopUrl={`/shop?cosmeticTypes=${CosmeticType.ProfileDecoration}`}
-                data={decorations}
-                nothingFound={
-                  <Text size="xs">You don&rsquo;t have any avatar decorations yet</Text>
+                description="The frame around your profile picture."
+                current={
+                  (profileDecoration &&
+                    decorations.find((c) => c.id === profileDecoration.id)?.name) ||
+                  'None'
                 }
-                onShopClick={handleClose}
-              />
-              <InputCosmeticSelect
-                name="profileBackground"
+              >
+                <InputCosmeticSelect
+                  name="profileDecoration"
+                  withNone
+                  shopUrl={`/shop?cosmeticTypes=${CosmeticType.ProfileDecoration}`}
+                  data={decorations}
+                  nothingFound={
+                    <Text size="xs">You don&rsquo;t have any avatar decorations yet</Text>
+                  }
+                  onShopClick={handleClose}
+                />
+              </CollapsibleSection>
+              <CollapsibleSection
                 label="Creator Card Backgrounds"
-                shopUrl={`/shop?cosmeticTypes=${CosmeticType.ProfileBackground}`}
-                nothingFound={
-                  <Text size="xs">You don&rsquo;t have any profile backgrounds yet</Text>
+                description="Shown behind your creator card."
+                current={
+                  (profileBackground &&
+                    backgrounds.find((c) => c.id === profileBackground.id)?.name) ||
+                  'None'
                 }
-                data={backgrounds}
-                onShopClick={handleClose}
-              />
+              >
+                <InputCosmeticSelect
+                  name="profileBackground"
+                  withNone
+                  shopUrl={`/shop?cosmeticTypes=${CosmeticType.ProfileBackground}`}
+                  nothingFound={
+                    <Text size="xs">You don&rsquo;t have any profile backgrounds yet</Text>
+                  }
+                  data={backgrounds}
+                  onShopClick={handleClose}
+                />
+              </CollapsibleSection>
               {/* No shop link: card glows are not in the shop yet. */}
               {cardDecorations.length > 0 && (
                 <InputCosmeticSelect
@@ -1476,10 +1496,12 @@ function SidebarFields({
   return (
     <div className="flex flex-col-reverse gap-4 sm:flex-row sm:items-start">
       <Stack gap="md" className="min-w-0 flex-1">
+        <SidebarColorField />
         <InputCosmeticSelect
           name="sidebarBackground"
           label="Sidebar background"
-          description="Shown behind your profile picture, fading into the sidebar below. Select it again to remove it"
+          description="Shown behind your profile picture, fading into the sidebar below"
+          withNone
           shopUrl={`/shop?cosmeticTypes=${CosmeticType.SidebarBackground}`}
           nothingFound={<Text size="xs">You don&rsquo;t have any sidebar backgrounds yet</Text>}
           data={backgrounds}
@@ -1490,7 +1512,6 @@ function SidebarFields({
           // Two or three across, beside the preview.
           gridProps={{ cols: { base: 2, xs: 3 } }}
         />
-        <SidebarColorField />
       </Stack>
       {user && (
         <SidebarPreviewField user={user} backgrounds={backgrounds} hoveredBackground={hovered} />

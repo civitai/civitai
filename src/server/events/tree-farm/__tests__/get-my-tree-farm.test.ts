@@ -20,22 +20,23 @@ describe('getMyTreeFarm', () => {
         name: 'Plain bauble',
         data: { url: 'a.png', shape: 'bauble', color: 'red', tier: 'rare' },
         starter: true,
-        hungToday: false,
+        readyAt: null,
       },
       {
         cosmeticId: 2,
         name: 'Odd',
         data: { url: 7, shape: 'egg' },
         starter: false,
-        hungToday: true,
+        readyAt: new Date('2026-12-15T13:00:00Z'),
       },
-      { cosmeticId: 3, name: 'Bare', data: null, starter: false, hungToday: false },
+      { cosmeticId: 3, name: 'Bare', data: null, starter: false, readyAt: null },
     ] as never);
 
     const res = await getMyTreeFarm(5);
 
     expect(res.starterCosmeticId).toBe(1);
     expect(res.readyToday).toBe(2);
+    expect(res.nextReadyAt).toEqual(new Date('2026-12-15T13:00:00Z'));
     expect(res.ornaments).toEqual([
       {
         cosmeticId: 1,
@@ -45,6 +46,7 @@ describe('getMyTreeFarm', () => {
         color: 'red',
         tier: 'rare',
         hungToday: false,
+        readyAt: null,
       },
       {
         cosmeticId: 2,
@@ -54,6 +56,7 @@ describe('getMyTreeFarm', () => {
         color: null,
         tier: null,
         hungToday: true,
+        readyAt: new Date('2026-12-15T13:00:00Z'),
       },
       {
         cosmeticId: 3,
@@ -63,9 +66,27 @@ describe('getMyTreeFarm', () => {
         color: null,
         tier: null,
         hungToday: false,
+        readyAt: null,
       },
     ]);
   });
+});
+
+// The client's refetch timer and the cached count's re-read both key on the soonest, not the first.
+it('gives nextReadyAt as the soonest recharging ornament', async () => {
+  const at = (h: number) => new Date(Date.UTC(2026, 11, 15, h));
+  dbMock.dbWrite.$queryRaw.mockResolvedValueOnce(
+    [at(20), null, at(9), at(14)].map((readyAt, i) => ({
+      cosmeticId: i + 1,
+      name: 'x',
+      data: null,
+      starter: false,
+      readyAt,
+    })) as never
+  );
+  const res = await getMyTreeFarm(5);
+  expect(res.nextReadyAt).toEqual(at(9));
+  expect(res.readyToday).toBe(1);
 });
 
 /**
@@ -73,8 +94,15 @@ describe('getMyTreeFarm', () => {
  * the boundary, held here as a map so a write is what the next read sees.
  */
 describe('getMyReadyCount', () => {
-  const row = (cosmeticId: number, hungToday: boolean) =>
-    ({ cosmeticId, name: 'x', data: null, starter: false, hungToday } as never);
+  const SOON = new Date(Date.now() + 60 * 60 * 1000);
+  const row = (cosmeticId: number, hung: boolean | Date) =>
+    ({
+      cosmeticId,
+      name: 'x',
+      data: null,
+      starter: false,
+      readyAt: hung === true ? SOON : hung || null,
+    } as never);
   let store: Map<string, unknown>;
   beforeEach(() => {
     store = new Map();
@@ -118,13 +146,17 @@ describe('getMyReadyCount', () => {
     expect(await getMyReadyCount(5)).toBe(1);
   });
 
-  it('starts a fresh count at the UTC reset, even inside the TTL', async () => {
+  it('re-reads once the soonest recharging ornament is ready, even inside the TTL', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-12-10T23:59:00Z'));
-    dbMock.dbRead.$queryRaw.mockResolvedValueOnce([row(1, true)]);
+    vi.setSystemTime(new Date('2026-12-10T13:00:00Z'));
+    dbMock.dbRead.$queryRaw.mockResolvedValueOnce([row(1, new Date('2026-12-10T13:02:00Z'))]);
     expect(await getMyReadyCount(5)).toBe(0);
 
-    vi.setSystemTime(new Date('2026-12-11T00:01:00Z'));
+    vi.setSystemTime(new Date('2026-12-10T13:01:59Z'));
+    expect(await getMyReadyCount(5)).toBe(0);
+    expect(dbMock.dbRead.$queryRaw).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(new Date('2026-12-10T13:02:00Z'));
     dbMock.dbRead.$queryRaw.mockResolvedValueOnce([row(1, false)]);
     expect(await getMyReadyCount(5)).toBe(1);
   });

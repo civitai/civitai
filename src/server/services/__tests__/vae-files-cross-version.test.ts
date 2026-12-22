@@ -46,6 +46,8 @@ const LINKED_VAE_VERSION_ID = 9999;
 describe('getVaeFiles — returns files owned by the LINKED version, relabelled VAE', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // The linked version is publicly listable (linked-component-listable.pglite.test.ts).
+    dbMock.dbRead.$queryRaw.mockResolvedValue([{ id: LINKED_VAE_VERSION_ID }] as never);
     modelFileFindMany.mockResolvedValue([
       {
         id: 91,

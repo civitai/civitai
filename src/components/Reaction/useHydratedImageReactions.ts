@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { ReviewReactions } from '~/shared/utils/prisma/enums';
 import { chunkIds } from '~/utils/array-helpers';
@@ -151,11 +151,26 @@ export function useHydratedImageReactions<T extends HydratableImage>(
     )
   );
 
-  const byImageId = useMemo(
+  const answered = useMemo(
     () => Object.assign({}, ...queries.map((query) => query.data ?? {})),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [queries.map((query) => query.dataUpdatedAt).join(',')]
   ) as Record<number, ReviewReactions[]>;
+  // A chunk still waiting for its first answer (not one that failed: that never settles, see above).
+  const pending = queries.some((query) => query.data === undefined && !query.isError);
+
+  // The last complete answer for this viewer, kept while a chunk of a new key is pending (the ids
+  // changed, e.g. the server render's first rows became the whole block). Without it the shown
+  // cards read as not reacted until the answer lands, and a click then deletes the reaction.
+  const settled = useRef<{ userId: number; byImageId: Record<number, ReviewReactions[]> }>();
+  useEffect(() => {
+    if (userId && !pending) settled.current = { userId, byImageId: answered };
+  }, [userId, pending, answered]);
+  const carried = pending && userId && settled.current?.userId === userId;
+  const byImageId = useMemo(
+    () => (carried ? { ...settled.current!.byImageId, ...answered } : answered),
+    [carried, answered]
+  );
 
   return useMemo(
     () => (userId ? mergeUserImageReactions(images, byImageId, userId) : images),

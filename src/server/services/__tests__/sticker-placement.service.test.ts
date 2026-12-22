@@ -23,6 +23,7 @@ import {
 import type { CreateStickerPlacement } from '~/server/services/sticker-placement.service';
 import type { StickerTrack } from '~/shared/utils/sticker-track';
 import { encodeStickerTrack } from '~/shared/utils/sticker-track';
+import { notOrnamentHangWhere } from '~/server/services/placement-count-predicates';
 
 /**
  * Fixture discipline: every quantity in scope is a distinct number, so a value
@@ -1960,6 +1961,9 @@ describe('getMyStickerPlacements', () => {
       surface: 'sticker',
       placerId: PLACER,
       status: { in: ['pending', 'approved'] },
+      // Tree Farm hangs are sticker-surface rows too; the filter's behaviour is in
+      // placement-ornament-filter.pglite.test.ts.
+      ...notOrnamentHangWhere,
     });
     expect(take).toBe(STICKER_PLACEMENT_QUEUE_LIMIT);
     // Newest first, and asserted because the fixtures cannot show it: the mock

@@ -28,3 +28,18 @@ export function withoutSystemNsfwLockSql(expr: string): Prisma.Sql {
     expr
   )} - ${SYSTEM_NSFW_LOCK_META_KEY}::text ELSE ${Prisma.raw(expr)} END)`;
 }
+
+/**
+ * `value` with every U+0000 removed from its strings and keys. Postgres refuses U+0000 in both
+ * text and jsonb (22P05), so one NUL anywhere in a value fails the whole write.
+ */
+export function stripNul<T>(value: T): T {
+  if (typeof value === 'string') return value.replace(/\u0000/g, '') as T;
+  if (Array.isArray(value)) return value.map(stripNul) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k.replace(/\u0000/g, ''), stripNul(v)])
+    ) as T;
+  }
+  return value;
+}

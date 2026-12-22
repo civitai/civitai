@@ -23,10 +23,12 @@ import {
   setFeedGoTransportCheckNotificationsEnabled,
   setFeedGoTransportEngagedModelsEnabled,
   setFeedGoTransportPlacementSpaceEnabled,
+  setFeedGoTransportBatchEnabled,
 } from '~/utils/trpc-go-transport';
 import { setTrpcUnifiedBatchWindowEnabled } from '~/utils/trpc-batch-window';
 import { setClientShadowCompareEnabled } from '~/utils/trpc-shadow-compare';
 import { setSiteSearchProxyEnabled } from '~/components/Search/site-search-transport';
+import { setSearchAvatarHydrationDeferred } from '~/components/Search/searchAvatarHydration';
 import { setSemanticArticleSearchEnabled } from '~/components/Search/semanticArticleSearchFlag';
 import { setSemanticComicSearchEnabled } from '~/components/Search/semanticComicSearchFlag';
 import { OverlayFastPathContext } from '~/components/MantineOverlays/overlayFastPathContext';
@@ -39,6 +41,7 @@ export {
   useFeatureFlagsReady,
   useOptionalFeatureFlags,
 } from '~/providers/FeatureFlagsContext';
+import { retryUnlessPaused } from '~/utils/trpc-requests-paused';
 export type { UseFeatureFlagsReturn } from '~/providers/FeatureFlagsContext';
 
 /** The viewer's flags when they arrive after mount (a shell page's page data). */
@@ -75,7 +78,7 @@ export const FeatureFlagsProvider = ({
     // session on one transient failure. Retry a couple of times, and while the
     // query is errored re-enable the (globally disabled) focus refetch so a
     // later tab-in self-heals instead of staying wedged.
-    retry: 2,
+    retry: retryUnlessPaused(2),
     refetchOnWindowFocus: (query) => query.state.status === 'error',
     enabled: !!session.data,
     initialData: userFlags,
@@ -104,19 +107,21 @@ export const FeatureFlagsProvider = ({
     [flags, userFeatures]
   );
 
-  // Bridge `siteSearchProxy` to the module-scope search clients, and `feedGoTransport` /
-  // `feedGoTransportModelGetAll` / `feedGoTransportInfinite` / `feedGoTransportHomeBlock` /
-  // `feedGoTransportRemixCards` / `feedGoTransportResourceSelect` / `feedGoTransportCommentSection` /
-  // `feedGoTransportRemixVisibility` / `feedGoTransportUserCreator` / `feedGoTransportActiveSales` /
-  // `feedGoTransportStorylinePosts` / `feedGoTransportStickerPlacements` / `feedGoTransportVotableTags` /
-  // `feedGoTransportCheckNotifications` /
-  // `feedGoTransportEngagedModels` / `feedGoTransportDonationGoal` / `feedGoTransportPlacementSpace` /
-  // `feedGoTransportGenerationData` / `clientShadowCompare` to the tRPC
-  // link. Written while rendering, so the searches InstantSearch starts from the first commit's
-  // effects already go the right way. Browser only: on the server this module flag would be shared
-  // across concurrent requests.
+  // Bridge `siteSearchProxy` and `searchDeferAvatarHydration` to the module-scope search clients,
+  // and `feedGoTransport` / `feedGoTransportModelGetAll` / `feedGoTransportInfinite` /
+  // `feedGoTransportHomeBlock` / `feedGoTransportRemixCards` / `feedGoTransportResourceSelect` /
+  // `feedGoTransportCommentSection` / `feedGoTransportRemixVisibility` /
+  // `feedGoTransportUserCreator` / `feedGoTransportActiveSales` / `feedGoTransportStorylinePosts` /
+  // `feedGoTransportStickerPlacements` / `feedGoTransportVotableTags` /
+  // `feedGoTransportCheckNotifications` / `feedGoTransportEngagedModels` /
+  // `feedGoTransportDonationGoal` / `feedGoTransportPlacementSpace` / `feedGoTransportBatch` /
+  // `feedGoTransportGenerationData` / `clientShadowCompare` to the tRPC link. Written while
+  // rendering, so the searches InstantSearch starts from the first commit's effects already go the
+  // right way. Browser only: on the server this module flag would be shared across concurrent
+  // requests.
   if (typeof window !== 'undefined') {
     setSiteSearchProxyEnabled(!!featureFlags.siteSearchProxy);
+    setSearchAvatarHydrationDeferred(!!featureFlags.searchDeferAvatarHydration);
     setSemanticArticleSearchEnabled(!!featureFlags.semanticArticleSearch);
     setSemanticComicSearchEnabled(!!featureFlags.semanticComicSearch);
     setFeedGoTransportEnabled(!!featureFlags.feedGoTransport);
@@ -137,6 +142,7 @@ export const FeatureFlagsProvider = ({
     setFeedGoTransportCheckNotificationsEnabled(!!featureFlags.feedGoTransportCheckNotifications);
     setFeedGoTransportEngagedModelsEnabled(!!featureFlags.feedGoTransportEngagedModels);
     setFeedGoTransportPlacementSpaceEnabled(!!featureFlags.feedGoTransportPlacementSpace);
+    setFeedGoTransportBatchEnabled(!!featureFlags.feedGoTransportBatch);
     setClientShadowCompareEnabled(!!featureFlags.clientShadowCompare);
     setFeedEventsEnabled(impressionTelemetryOn(featureFlags));
     setGenerationDataRequiresLogin(!!featureFlags.generationDataRequiresLogin);

@@ -17,6 +17,11 @@ export const experiments = {
     variants: ['control', 'badge-popover'],
     defaultVariant: 'control',
   },
+  trainingCheckoutMembershipOffer: {
+    fliptKey: 'exp-training-checkout-membership-offer',
+    variants: ['control', 'offer'],
+    defaultVariant: 'control',
+  },
 } as const satisfies Record<string, ExperimentDef>;
 
 export type ExperimentKey = keyof typeof experiments;
@@ -45,7 +50,7 @@ export type ExperimentAssignmentSource = (typeof EXPERIMENT_ASSIGNMENT_SOURCES)[
 export type ExperimentAssignment = { variant: string; assignment: ExperimentAssignmentSource };
 export type ExperimentAssignments = Record<ExperimentKey, ExperimentAssignment>;
 
-export const EXPERIMENT_SURFACES = ['image-detail', 'feed-card'] as const;
+export const EXPERIMENT_SURFACES = ['image-detail', 'feed-card', 'training-checkout'] as const;
 export type ExperimentSurface = (typeof EXPERIMENT_SURFACES)[number];
 
 export const HAT_TURF_CLIENT_ACTIONS = [
@@ -66,6 +71,11 @@ export const EXPERIMENT_PIN_SEGMENT_PREFIX = 'exp-pin-';
 
 /** Moderator-only preview: `civ-exp=hatTurfFeedCard:badge-popover`. */
 export const EXPERIMENT_OVERRIDE_COOKIE = 'civ-exp';
+
+/** The arm for a viewer whose assignment couldn't be read (deploy skew, a failed fetch). */
+export function unavailableAssignment(key: ExperimentKey): ExperimentAssignment {
+  return { variant: experiments[key].defaultVariant, assignment: 'unavailable' };
+}
 
 export function isExperimentVariant<K extends ExperimentKey>(
   key: K,

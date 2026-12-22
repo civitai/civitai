@@ -215,19 +215,20 @@ describe('getModel3DRelatedPosts', () => {
     ).toBe(false);
   });
 
-  it("shows the owner their own held cover only with the owner's view", async () => {
-    const ownCover = async (asOwner: boolean) => {
+  it("shows the owner their own held cover only with the owner's view, never a csam-held one", async () => {
+    const ownCover = async (asOwner: boolean, postId = 7) => {
       const { items } = await getModel3DRelatedPosts({
         input: { model3dId: MODEL3D, limit: 50 },
         user: { id: OWNER } as never,
         browsingLevel: allBrowsingLevelsFlag,
         asOwner,
       });
-      return items.find((p) => p.id === 7)?.images[0]?.nsfwLevel ?? null;
+      return items.find((p) => p.id === postId)?.images[0]?.nsfwLevel ?? null;
     };
-    // Post 7's one image is the owner's, under a csam hold.
-    expect(await ownCover(true)).toBe(PG);
-    expect(await ownCover(false)).toBe(null);
+    // Post 18's one image is the owner's, under a minor hold; post 7's under a csam hold.
+    expect(await ownCover(true, 18)).toBe(PG);
+    expect(await ownCover(false, 18)).toBe(null);
+    expect(await ownCover(true)).toBe(null);
   });
 
   it("gives the owner no cover from their own blocked image, but keeps an exempt block's", async () => {

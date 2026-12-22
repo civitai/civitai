@@ -31,10 +31,11 @@ const mine: TreeFarmMine = {
       color: null,
       tier: null,
       hungToday: false,
+      readyAt: null,
     },
   ],
   readyToday: 1,
-  nextResetAt: new Date('2026-12-10T00:00:00Z'),
+  nextReadyAt: null,
 };
 
 const answer = (path: string) =>

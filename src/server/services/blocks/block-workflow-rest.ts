@@ -208,11 +208,13 @@ export async function blockWorkflowCaller(
     // 🔴 NOT a browser session. This is the FLAG-TARGETING subject, built from the
     // token: the five procedures called through this helper do not read `ctx.user`
     // (every viewer binding is `parseSubjectUserId(claims.sub)` off the verified token).
-    // Middleware does see it — Flipt targeting, and `applyDomainFeature`'s clamp. A
-    // procedure that requires a real browser session must not be called through this
-    // helper (see the ledger test named in the file docblock); if a procedure ever starts
-    // reading `ctx.user`, that is a NEW decision to make deliberately.
-    user: fliptUser,
+    // Middleware does see it (`applyDomainFeature`'s clamp). A block token never carries
+    // moderator rights, so `ctx.user` has no moderator flag; `features` keeps it, because
+    // Flipt's `moderators` segment must still match (see `blockFliptUser`). A procedure that
+    // requires a real browser session must not be called through this helper (see the
+    // ledger test named in the file docblock); if a procedure ever starts reading
+    // `ctx.user`, that is a NEW decision to make deliberately.
+    user: fliptUser && { ...fliptUser, isModerator: false },
     acceptableOrigin: true,
     features: getFeatureFlagsLazy({ req, user: fliptUser }),
     track: new Tracker(req, res),

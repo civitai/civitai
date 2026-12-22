@@ -27,7 +27,7 @@ import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { logToAxiom } from '~/server/logging/client';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
-import type { IngestImageInput } from '~/server/schema/image.schema';
+import type { QueuedImageInput } from '~/server/schema/image.schema';
 import {
   isPayoutOverdue,
   isPayoutPending,
@@ -154,7 +154,7 @@ export const upsertBountyEntry = async ({
     throw throwBadRequestError('At least one example image must be uploaded');
   await throwOnBlockedUserContent(description, { surface: 'bountyEntry' });
 
-  let imagesToIngest: IngestImageInput[] = [];
+  let imagesToIngest: QueuedImageInput[] = [];
   const keysCheckedFor = await checkEntityImageKeys({ images, userId });
 
   const result = await dbWrite.$transaction(async (tx) => {

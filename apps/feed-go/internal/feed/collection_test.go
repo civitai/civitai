@@ -308,7 +308,8 @@ func TestServeInfiniteCollectionPublic(t *testing.T) {
 		t.Fatalf("items %v, want [12 11]", got)
 	}
 	for i, want := range []map[string]any{
-		{"collectionItemStatus": "ACCEPTED", "collectionItemAddedById": float64(7), "judgeScore": nil},
+		// Signed out: no adder (TestServeInfiniteCollectionAdders).
+		{"collectionItemStatus": "ACCEPTED", "collectionItemAddedById": nil, "judgeScore": nil},
 		{"collectionItemStatus": "ACCEPTED", "collectionItemAddedById": nil, "judgeScore": nil},
 	} {
 		it := items[i].(map[string]any)
@@ -364,7 +365,8 @@ func TestServeInfiniteCollectionContributorPort(t *testing.T) {
 	items, _ := j["items"].([]any)
 	for i, want := range []map[string]any{
 		{"collectionItemStatus": "REVIEW", "collectionItemAddedById": float64(9), "judgeScore": nil},
-		{"collectionItemStatus": "ACCEPTED", "collectionItemAddedById": float64(7), "judgeScore": nil},
+		// Someone else's item: the contributor does not manage, so no adder.
+		{"collectionItemStatus": "ACCEPTED", "collectionItemAddedById": nil, "judgeScore": nil},
 	} {
 		it := items[i].(map[string]any)
 		for k, v := range want {
@@ -399,6 +401,54 @@ func TestServeInfiniteCollectionContributorPort(t *testing.T) {
 			items, _ := j["items"].([]any)
 			if items == nil || len(items) != 0 || !ans.Trivial {
 				t.Fatalf("%s: answer %v, want the empty page", c.name, j)
+			}
+		}
+	}
+}
+
+// Who added an item is answered to the collection's owner, a moderator and a contributor holding
+// MANAGE; anyone else gets only their own item's adder (the collection page's Remove), as
+// collectionItemAddedByIdForViewer in Node.
+func TestServeInfiniteCollectionAdders(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		viewer Viewer
+		perms  []string
+		want   []any // adder of items 32 (added by 9) and 31 (added by 5)
+	}{
+		{"the owner", Viewer{ID: 7}, nil, []any{float64(9), float64(5)}},
+		{"a moderator", Viewer{ID: 4, IsModerator: true}, nil, []any{float64(9), float64(5)}},
+		{"a manager", Viewer{ID: 6}, []string{"MANAGE"}, []any{float64(9), float64(5)}},
+		{"a contributor who added one item", Viewer{ID: 9}, []string{"ADD", "VIEW"}, []any{float64(9), nil}},
+		{"another signed-in viewer", Viewer{ID: 8}, nil, []any{nil, nil}},
+		{"a signed-out viewer", Viewer{}, nil, []any{nil, nil}},
+	} {
+		f := newInfFixture(t)
+		src := f.deps.Sources.(*fakeV1Sources)
+		src.collections = map[int]hydrate.CollectionPermission{9103: {Read: "Public", OwnerID: 7}}
+		if c.perms != nil {
+			src.contributors = map[int]map[int][]string{9103: {c.viewer.ID: c.perms}}
+		}
+		f.rows = []RawImage{
+			withItem(infRow(32, 100), "ACCEPTED", intp(9), nil),
+			withItem(infRow(31, 100), "ACCEPTED", intp(5), nil),
+		}
+		req := InfiniteRequest{Cap: 1}
+		if c.viewer.ID != 0 {
+			req.Viewer = &c.viewer
+		}
+		j, _, _, err := serveInf(t, f, map[string]any{"collectionId": num("9103")}, req)
+		if err != nil {
+			t.Fatalf("%s: %v (reason %q)", c.name, err, fallback.Reason(err))
+		}
+		items, _ := j["items"].([]any)
+		if len(items) != 2 {
+			t.Fatalf("%s: items %v, want 2", c.name, itemIDs(j))
+		}
+		for i, want := range c.want {
+			got, present := items[i].(map[string]any)["collectionItemAddedById"]
+			if !present || got != want {
+				t.Errorf("%s: item %d adder = %v (present %v), want %v", c.name, i, got, present, want)
 			}
 		}
 	}

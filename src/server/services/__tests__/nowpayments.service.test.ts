@@ -94,6 +94,7 @@ vi.mock('~/server/utils/cache-helpers', () => ({
 // Import after mocks
 import {
   clearSupportedCurrenciesMemo,
+  getBuzzConversionRate,
   getDepositAddress,
   processDeposit,
   getDepositHistory,
@@ -2015,5 +2016,27 @@ describe('getOpenDepositReport', () => {
     expect(mockNowpaymentsCaller.getPaymentStatus).not.toHaveBeenCalled();
     expect(mockDbWrite.cryptoDeposit.upsert).not.toHaveBeenCalled();
     expect(mockDbWrite.cryptoDeposit.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('getBuzzConversionRate', () => {
+  // A null rate returned here would be cached for 3 hours; a throw is not cached.
+  it('caches nothing while NowPayments is unavailable', async () => {
+    mockNowpaymentsCaller.getPriceEstimate.mockRejectedValueOnce(
+      new Error('NowPayments /estimate unavailable (HTTP 429)')
+    );
+
+    await expect(getBuzzConversionRate('eur')).rejects.toThrow('HTTP 429');
+  });
+
+  // getPriceEstimate answers null when the pair has no rate, which is not an outage: the card shows no rate.
+  it('returns no rate when NowPayments has none for the pair', async () => {
+    mockNowpaymentsCaller.getPriceEstimate.mockResolvedValueOnce(null);
+
+    await expect(getBuzzConversionRate('eur')).resolves.toEqual({
+      fiat: 'eur',
+      rate: null,
+      buzzPerUnit: null,
+    });
   });
 });

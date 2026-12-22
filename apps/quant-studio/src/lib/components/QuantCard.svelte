@@ -28,6 +28,17 @@
   let shareOpen = $state(false);
   let sharing = $state(false);
   let shareResult = $state<{ ok: true } | { ok: false; message: string } | null>(null);
+  let copied = $state(false);
+
+  const percent = $derived(row.progress != null ? Math.round(row.progress * 100) : null);
+  // The estimate runs out before the step does; a bare 100% that never moves reads as stuck.
+  const finishing = $derived(percent != null && percent >= 100);
+
+  async function copyWorkflowId() {
+    await navigator.clipboard.writeText(row.workflowId);
+    copied = true;
+    setTimeout(() => (copied = false), 1500);
+  }
 
   async function download() {
     downloading = true;
@@ -75,19 +86,23 @@
       </p>
     </div>
     <span class="rounded-full px-2 py-0.5 text-xs font-semibold {STATE_CLASS[row.state]}"
-      >{STATE_LABEL[row.state]}</span
+      >{row.state === 'running' && row.queued ? 'Queued' : STATE_LABEL[row.state]}</span
     >
   </div>
 
-  {#if row.state === 'running'}
+  {#if row.state === 'running' && row.queued}
+    <p class="mt-3 text-xs text-dark-2">
+      Waiting for a worker to start it. You can leave this page and find it in My quants.
+    </p>
+  {:else if row.state === 'running'}
     <div class="mt-3">
       <Progress
         class="h-1.5"
-        value={row.progress != null ? Math.round(row.progress * 100) : null}
+        value={percent}
         aria-label="Conversion progress"
       />
       <p class="mt-1 text-xs text-dark-2">
-        {row.progress != null ? `${Math.round(row.progress * 100)}% · ` : ''}Running on the
+        {finishing ? 'Finishing… · ' : percent != null ? `${percent}% · ` : ''}Running on the
         orchestrator. You can leave this page and find it in My quants.
       </p>
     </div>
@@ -129,6 +144,14 @@
       <p class="mt-2 text-sm text-red-400" role="alert">{downloadError}</p>
     {/if}
   {/if}
+
+  <button
+    type="button"
+    class="mt-3 block text-xs text-dark-2 hover:text-white"
+    onclick={copyWorkflowId}
+    title="For a support report"
+    >{copied ? 'Copied' : 'Copy workflow id'}</button
+  >
 
   {#if shareResult?.ok}
     <p class="mt-3 text-sm text-emerald-300">Shared. It is listed on the model page.</p>

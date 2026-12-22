@@ -38,6 +38,8 @@ type V1Models struct {
 	// parity sampler replays the route's answers to API-key requests with their credential, signed with
 	// Config.ParityReplaySecret (FEED_GO_PARITY_REPLAY_SECRET, else AUTH_INTERNAL_TOKEN) so the Node app
 	// skips the per-key bookkeeping (DESIGN.md §37.6). Needs that key (ValidateModelVersionsParityKeys).
+	// Inert since the route left the replayed routes (its Node implementation is deleted, §20.8): the
+	// switch is accepted and turns nothing on (withModelVersionsKeys, cmd/feed-go/parity.go).
 	ModelVersionsParityKeys bool
 	// ServeImages is FEED_GO_SERVE_V1_IMAGES (default off): compute `GET /api/v1/images` on the public
 	// listener. Off, every request there is proxied to FallbackURL (the same upstream: the Node app

@@ -28,6 +28,9 @@ export const DEFAULT_ENGINE: RemixAppDefinition['engine'] = {
 
 export const TEAM_REMIX_SLUG = 'team-remix';
 
+/** A run that failed to start a step: its id is not reused, so the next try is a new run. */
+export const REMIX_RUN_RESTART = "This remix couldn't start. Run it again.";
+
 /**
  * `{{team}}` is the viewer's own team, filled in on the server from their event join.
  * 🔴 No number beside "years": the prompt audit reads "4 years" as a minor's age and refuses it.

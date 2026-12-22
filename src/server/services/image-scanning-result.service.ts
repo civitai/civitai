@@ -228,8 +228,9 @@ async function failScan(
   }
 ) {
   const { articleImageScanning, logType, message, stack, ...error } = input;
-  const { retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
+  const { ignored, retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
     await markImageScanError(error);
+  if (ignored) return;
   logToAxiom(
     {
       name: IMAGE_SCANNING_LOG.name,

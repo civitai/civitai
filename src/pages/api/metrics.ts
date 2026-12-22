@@ -59,6 +59,8 @@ import { ensureRegisterCsamArchiveMetrics } from '~/server/metrics/csam-archive.
 // Same reason: search_upload_embed_total stays at 0 until search-by-upload is used, and its
 // cap alert needs the series to exist.
 import { ensureRegisterSearchUploadMetrics } from '~/server/metrics/search-upload.metrics';
+// Same reason: refusals are rare, and the alert on their log compares two of these series.
+import { ensureRegisterSearchRefusalLogMetrics } from '~/server/metrics/search-refusal-log.metrics';
 // Same reason: the scan's minor-review inflow and reindex fan-out are compared across the
 // scan-age-verdict flip.
 import { ensureRegisterScanMinorMetrics } from '~/server/metrics/scan-minor.metrics';
@@ -109,6 +111,7 @@ seedGenerationValidationMetrics();
 ensureRegisterImageUploadRelayMetrics();
 ensureRegisterCsamArchiveMetrics();
 ensureRegisterSearchUploadMetrics();
+ensureRegisterSearchRefusalLogMetrics();
 ensureRegisterScanMinorMetrics();
 ensureRegisterAppBlockBuildMetrics();
 ensureRegisterAppBlockBootCheckMetrics();

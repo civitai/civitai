@@ -90,7 +90,7 @@ export type BlockImageReason = "Ownership" | "CSAM" | "TOS";
 
 export type EntityModerationStatus = "Pending" | "Succeeded" | "Failed" | "Expired" | "Canceled";
 
-export type TextScanHoldStatus = "Pending" | "Dismissed" | "Confirmed";
+export type TextScanHoldStatus = "Pending" | "Dismissed" | "Confirmed" | "Reversed";
 
 export type ImageEngagementType = "Favorite" | "Hide";
 
@@ -532,7 +532,7 @@ export interface CryptoTransaction {
 
 export interface User {
   id: number;
-  landingSpotlights?: LandingSpotlight[];
+  landingSpotlightCards?: LandingSpotlightCard[];
   name: string | null;
   username: string | null;
   email: string | null;
@@ -1162,7 +1162,6 @@ export interface ModelVersionMonetization {
 
 export interface ModelVersion {
   id: number;
-  landingSpotlights?: LandingSpotlight[];
   index: number | null;
   name: string;
   description: string | null;
@@ -1738,7 +1737,8 @@ export interface PostMetric {
 
 export interface Image {
   id: number;
-  landingSpotlights?: LandingSpotlight[];
+  landingSpotlightCards?: LandingSpotlightCard[];
+  landingSpotlightCardSongs?: LandingSpotlightCard[];
   pHash: bigint | null;
   name: string | null;
   url: string;
@@ -2002,6 +2002,25 @@ export interface RatingReview {
   resolver?: User | null;
   resolvedAt: Date | null;
   resolvedTextHash: string | null;
+  createdAt: Date;
+}
+
+export interface GenerationDispute {
+  id: number;
+  userId: number;
+  workflowId: string;
+  outputs: JsonValue;
+  userNote: string | null;
+  status: string;
+  resolvingById: number | null;
+  resolvingAt: Date | null;
+  resolvedById: number | null;
+  resolvedAt: Date | null;
+  resolvedReason: string | null;
+  resolvedMessage: string | null;
+  internalNote: string | null;
+  refunded: JsonValue | null;
+  refundNote: string | null;
   createdAt: Date;
 }
 
@@ -3993,7 +4012,6 @@ export interface BuzzClaim {
 
 export interface Article {
   id: number;
-  landingSpotlights?: LandingSpotlight[];
   createdAt: Date | null;
   updatedAt: Date | null;
   nsfw: boolean;
@@ -6939,6 +6957,8 @@ export interface GenerationPreset {
   name: string;
   description: string | null;
   ecosystem: string;
+  surface: string | null;
+  baseModel: string | null;
   values: JsonValue;
   sortOrder: number;
   createdAt: Date;
@@ -8010,7 +8030,7 @@ export interface RecipeRunSeq {
   updatedAt: Date;
 }
 
-export interface LandingSpotlight {
+export interface LandingSpotlightCard {
   id: number;
   surface: LandingSpotlightSurface;
   position: number;
@@ -8018,13 +8038,12 @@ export interface LandingSpotlight {
   hook: string | null;
   coverImageId: number | null;
   coverImage?: Image | null;
-  entityType: EntityType;
-  entityId: number;
-  modelVersionId: number | null;
-  modelVersion?: ModelVersion | null;
-  articleId: number | null;
-  article?: Article | null;
-  isLaunch: boolean;
+  songImageId: number | null;
+  songImage?: Image | null;
+  href: string | null;
+  buttons: JsonValue;
+  badges: JsonValue;
+  color: string;
   enabled: boolean;
   createdById: number | null;
   createdBy?: User | null;

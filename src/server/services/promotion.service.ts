@@ -142,6 +142,7 @@ async function loadGalleryHostSettings(model: HostModel): Promise<GalleryHostSet
     hiddenUserIds: [...(settings.users ?? []), ...creatorHidden],
     hiddenTagIds: settings.tags ?? [],
     hiddenImageIds: Object.values(settings.hiddenImages ?? {}).flat(),
+    hiddenPostIds: Object.values(settings.hiddenPosts ?? {}).flat(),
   };
 }
 
@@ -246,6 +247,7 @@ async function assertGalleryPromotable({
   );
   const refusal = galleryPromotionRefusal({
     placerId,
+    postId,
     images: images.map((image) => ({
       id: image.id,
       nsfwLevel: image.nsfwLevel,

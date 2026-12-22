@@ -7,6 +7,7 @@
  */
 
 import React from 'react';
+import { getSurfaceKeyFor, resolveBaseModel } from '@civitai/shared/basemodel2';
 import { Text } from '@mantine/core';
 import { Menu } from '~/components/MantineOverlays';
 import { useClipboard } from '@mantine/hooks';
@@ -66,7 +67,7 @@ export function GeneratedItemWorkflowMenu({
 
   const { groups: allGroups } = useGeneratedItemWorkflows({
     outputType: image.mediaType,
-    ecosystemKey: image.ecosystemKey,
+    baseModel: image.baseModel,
   });
   // Hide flag-gated workflows (e.g. img2model3d behind `model3dGenerator`),
   // matching how the workflow picker gates its options.
@@ -82,7 +83,7 @@ export function GeneratedItemWorkflowMenu({
     dialogStore.closeById('generated-image');
 
     // PolyGen submissions don't reliably carry `params.workflow` (and may
-    // also be missing `params.ecosystem` in the saved metadata snapshot —
+    // also be missing its base model in the saved metadata snapshot —
     // the orchestrator-side polyGen step is the source of truth, not the
     // form-state). Without these overrides, `GenerationFormProvider`'s
     // remix branch falls back to `txt2img` and the user hits the compat-
@@ -90,10 +91,10 @@ export function GeneratedItemWorkflowMenu({
     // with their original settings. Mirror the same fallback the queue-
     // card replay uses (`QueueItem.handleGenerate`).
     const params = image.params as Record<string, unknown>;
-    const isPolyGen = image.ecosystemKey === 'PolyGen';
+    const isPolyGen = getSurfaceKeyFor(image.baseModel) === 'PolyGen';
     const polyGenOverrides = isPolyGen
       ? {
-          ecosystem: 'PolyGen',
+          baseModel: resolveBaseModel('PolyGen'),
           workflow:
             (params.workflow as string | undefined) ??
             (params.process === 'imageTo3D' ? 'img2model3d' : 'txt2model3d'),

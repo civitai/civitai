@@ -22,8 +22,7 @@ import (
 // gives `undefined` (infiniteNoInputError); the rest are this service's.
 const (
 	// MalformedEnvelopeMessage is the 400's message for an input the app's transformer or schema
-	// cannot read at all (the app answers it BAD_REQUEST with its own message, or 500 for a primitive
-	// `json`: DESIGN.md §6.3.1, measured).
+	// cannot read at all (the app answers it BAD_REQUEST with its own message: DESIGN.md §6.3.1).
 	MalformedEnvelopeMessage = "Invalid input: the request input is not a readable tRPC input"
 )
 

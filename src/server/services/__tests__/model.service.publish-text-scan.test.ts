@@ -219,7 +219,7 @@ describe('publishPrivateModel text scan', () => {
       rules: false,
     });
     expect(dbMock.dbWrite.post.findMany).toHaveBeenLastCalledWith({
-      where: { modelVersionId: { in: [PUBLISHED] }, userId: OWNER_ID },
+      where: { modelVersionId: { in: [PUBLISHED] }, userId: OWNER_ID, id: { notIn: [] } },
       select: { id: true },
     });
     expect(scanEntitiesInBackground).toHaveBeenCalledWith('Post', [1]);

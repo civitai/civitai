@@ -7,8 +7,10 @@ import {
   createServiceTokenSource,
   mintServiceToken,
   ORCHESTRATION_RESOURCE,
+  sendWithServiceToken,
   serviceTokenFetch,
   ServiceTokenError,
+  ServiceTokenUnavailableError,
   systemOrchestratorCredential,
 } from '../service-token';
 
@@ -111,6 +113,18 @@ describe('createServiceTokenSource', () => {
     await settle();
     t.release();
     expect(new Set(await Promise.all(calls))).toEqual(new Set(['tok-2']));
+    expect(t.mint).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a rejection of a token it has already replaced', async () => {
+    const t = setup(900);
+    await t.source.token();
+    t.source.invalidate('tok-1');
+    expect(await t.source.token()).toBe('tok-2');
+
+    t.at(40_000);
+    t.source.invalidate('tok-1');
+    expect(await t.source.token()).toBe('tok-2');
     expect(t.mint).toHaveBeenCalledTimes(2);
   });
 
@@ -274,6 +288,23 @@ describe('systemOrchestratorCredential', () => {
     expect(new URLSearchParams(String(init.body)).get('resource')).toBe(ORCHESTRATION_RESOURCE);
   });
 
+  it('mints for the in-cluster orchestrator address too', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({ access_token: 'hub-tok', token_type: 'Bearer', expires_in: 900 })
+      )
+    );
+    const credential = systemOrchestratorCredential({
+      ORCHESTRATOR_CLIENT_ID: 'in-cluster-client',
+      ORCHESTRATOR_CLIENT_SECRET: 'x',
+      ORCHESTRATOR_ENDPOINT: 'http://orchestration-api.orchestration-poc.svc.cluster.local:8080',
+    });
+
+    expect(credential?.kind).toBe('service');
+    expect(await credential?.token()).toBe('hub-tok');
+  });
+
   it('is null, never classical, when the endpoint is not the resource it mints for, and reports it once', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
@@ -338,6 +369,73 @@ describe('systemOrchestratorCredential', () => {
   });
 });
 
+describe('sendWithServiceToken', () => {
+  const credential = (tokens: string[]) => {
+    let held = tokens.shift()!;
+    const invalidated: (string | undefined)[] = [];
+    return {
+      invalidated,
+      token: async () => held,
+      invalidate: async (rejected?: string) => {
+        invalidated.push(rejected);
+        held = tokens.shift() ?? held;
+      },
+    };
+  };
+  const refusing = (accepted?: string) =>
+    vi.fn(async (token: string) => new Response(null, { status: token === accepted ? 200 : 401 }));
+
+  it('sends once more with the replacement after a 401, naming the token refused', async () => {
+    const source = credential(['a', 'b']);
+    const send = refusing('b');
+
+    expect((await sendWithServiceToken(source, send)).status).toBe(200);
+    expect(send.mock.calls.map(([token]) => token)).toEqual(['a', 'b']);
+    expect(source.invalidated).toEqual(['a']);
+  });
+
+  it('sends at most twice, and reports a refused replacement too', async () => {
+    const source = credential(['a', 'b', 'c']);
+    const send = refusing();
+
+    expect((await sendWithServiceToken(source, send)).status).toBe(401);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(source.invalidated).toEqual(['a', 'b']);
+  });
+
+  it('does not resend the refused token when the source has no replacement yet', async () => {
+    const source = credential(['a']);
+    const send = refusing();
+
+    expect((await sendWithServiceToken(source, send)).status).toBe(401);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers the 401 when the source cannot drop the token', async () => {
+    const send = refusing();
+    const source = {
+      token: async () => 'a',
+      invalidate: () => Promise.reject(new Error('cache down')),
+    };
+
+    expect((await sendWithServiceToken(source, send)).status).toBe(401);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends nothing, and says so, when no token can be had', async () => {
+    const send = refusing();
+    const cause = new Error('hub timeout');
+
+    const error = await sendWithServiceToken(
+      { token: () => Promise.reject(cause), invalidate: () => {} },
+      send
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ServiceTokenUnavailableError);
+    expect((error as Error).cause).toBe(cause);
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
 describe('serviceTokenFetch', () => {
   it('sends the token as the bearer, and drops it when the resource answers 401', async () => {
     let mints = 0;
@@ -355,6 +453,16 @@ describe('serviceTokenFetch', () => {
     expect((await authorized('https://fetch.test/a')).status).toBe(401);
     expect((await authorized('https://fetch.test/a')).status).toBe(200);
     expect(sent).toEqual(['Bearer t1', 'Bearer t2']);
+  });
+
+  it('names the refused token when it drops it', async () => {
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 401 }));
+    const invalidate = vi.fn();
+
+    await serviceTokenFetch(() => ({ token: async () => 'tok-1', invalidate }))(
+      'https://fetch.test/a'
+    );
+    expect(invalidate).toHaveBeenCalledWith('tok-1');
   });
 
   it('sends the request unchanged with no credential', async () => {

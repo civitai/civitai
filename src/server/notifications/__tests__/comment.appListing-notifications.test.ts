@@ -871,7 +871,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       AND qm."status" = 'Succeeded' AND 'csam' = ANY(qm."triggeredLabels")
       AND NOT EXISTS (SELECT 1 FROM "TextScanHold" qd
       WHERE qd."entityType" = 'Post' AND qd."entityId" = p."id"
-      AND qd."label" = 'csam' AND qd."status" = 'Dismissed'
+      AND qd."label" = 'csam' AND qd."status"::text IN ('Dismissed', 'Reversed')
       AND qd."textHash" = qm."result"->>'textHash'
       AND qd."meta"->>'decision' IS DISTINCT FROM 'superseded'))
       )

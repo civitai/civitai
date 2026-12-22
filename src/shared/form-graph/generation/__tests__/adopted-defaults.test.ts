@@ -10,16 +10,16 @@ const EXT: GenerationCtx = {
 };
 
 describe('adopted defaults at generation scale', () => {
-  it('the field report: displayed default ecosystem survives a workflow switch', () => {
+  it('the field report: displayed default base model survives a workflow switch', () => {
     const store = generationHub.createStore({
       ext: EXT,
       storage: { load: () => ({ workflow: 'img2img:edit' }), save: () => undefined },
     });
     const s1 = store.getSnapshot().state as Record<string, unknown>;
-    expect(s1.ecosystem).toBe('Qwen');
+    expect(s1).toMatchObject({ baseModel: 'Qwen', surface: 'Qwen' });
     store.set({ workflow: 'txt2img' });
     const s2 = store.getSnapshot().state as Record<string, unknown>;
-    expect(s2.ecosystem).toBe('Qwen'); // sticky via adoption, no rule involved
+    expect(s2).toMatchObject({ baseModel: 'Qwen', surface: 'Qwen' }); // sticky via adoption, no rule involved
     // Qwen maps its model PER WORKFLOW — the
     // family's own logic overrides stickiness exactly where the domain says
     expect((s1.model as { id?: number })?.id).toBe(2558804);

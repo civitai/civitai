@@ -36,7 +36,7 @@ describe('Knights daily-loop notifications', () => {
   });
 
   it('keeps sections apart from categories, and every other category as it was', () => {
-    expect(Object.keys(notificationSectionTypes)).toEqual([SECTION]);
+    expect(Object.keys(notificationSectionTypes)).toContain(SECTION);
     expect(notificationCategoryTypes[SECTION]).toBeUndefined();
     for (const [category, types] of Object.entries(notificationCategoryTypes)) {
       expect(notificationSettingGroups[category]).toBe(types);
@@ -52,7 +52,7 @@ describe('Knights daily-loop notifications', () => {
   });
 
   it('hides the section from settings until the Knights app flag is on for the viewer', () => {
-    const off = visibleNotificationSettingGroups({ knightsApp: false });
+    const off = visibleNotificationSettingGroups({ knightsApp: false, membershipTips: true });
     const on = visibleNotificationSettingGroups({ knightsApp: true });
 
     expect(off[SECTION]).toBeUndefined();

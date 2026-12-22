@@ -104,8 +104,13 @@ export function makeSysRedis() {
     async get(key: string) {
       return liveString(key) ?? null;
     },
-    async set(key: string, value: string) {
+    async set(key: string, value: string, opts?: { EX?: number }) {
       strings.set(key, value);
+      stringExpiresAt.delete(key);
+      if (opts?.EX) {
+        ttls.set(key, opts.EX);
+        stringExpiresAt.set(key, Date.now() + opts.EX * 1000);
+      }
     },
     async del(keys: string | string[]) {
       for (const k of [keys].flat()) {

@@ -6,8 +6,20 @@ import { CosmeticType } from '~/shared/utils/prisma/enums';
 
 type Reward = Parameters<typeof CosmeticSample>[0]['cosmetic'];
 
-// Fits a badge, a background or a nameplate's text to the slot height.
+// Fits a badge or a nameplate's text to the slot height.
 const FIT = '[&>div]:!w-auto [&_img]:w-auto [&_img]:object-contain';
+// A background is a wide banner: full slot height at its own width, with no padding or backing.
+const BANNER =
+  '!w-fit !bg-transparent !px-0 [&_div]:!h-full [&_div]:!w-auto [&_img]:!h-full [&_img]:!max-h-none [&_img]:!w-auto';
+// Per slot: a 3:1 width held before the image loads so what sits beside it doesn't jump when it
+// does, and the chip's phone height.
+const BANNER_SLOT = {
+  row: 'min-w-[192px]',
+  chip: 'min-w-[108px] max-sm:!h-6 max-sm:min-w-[72px]',
+} as const;
+
+export const isBannerReward = (reward: Reward | null | undefined) =>
+  reward?.type === CosmeticType.ProfileBackground;
 
 /**
  * A milestone reward in a fixed slot. A content decoration is a frame drawn around a sample card,
@@ -27,11 +39,12 @@ export function TreeFarmRewardThumb({
   slot: 'row' | 'chip';
   sampleText?: string;
   className?: string;
-  /** The slot's image cap for a badge or background, e.g. `[&_img]:max-h-16`. */
+  /** The slot's image cap for a badge or nameplate, e.g. `[&_img]:max-h-16`. */
   imgMax: string;
   fallback: ReactNode;
 }) {
   const frame = reward?.type === CosmeticType.ContentDecoration;
+  const banner = isBannerReward(reward);
   // The sample card is 50px wide; a hat-style decoration adds room for the hat to hang into.
   const natural = frame && isEventDecorationData(reward.data) ? 120 : 50;
   const target = slot === 'row' ? 56 : 32;
@@ -40,8 +53,9 @@ export function TreeFarmRewardThumb({
     <div
       className={clsx(
         'flex shrink-0 items-center justify-center overflow-hidden',
-        !frame && [FIT, imgMax],
-        className
+        !frame && !banner && [FIT, imgMax],
+        className,
+        banner && [BANNER, BANNER_SLOT[slot]]
       )}
       title={reward?.name}
     >

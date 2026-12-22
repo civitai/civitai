@@ -32,8 +32,9 @@ can download them, the owner and moderators included.
   also can't swap one of its component files for a linked component, which queues the file for purge,
   and the two automatic swaps of a copy of an official file (the hourly dedupe job and the post-scan
   check) skip it.
-- The old-drafts cleanup keeps a model that holds a locked version, the training-data purge skips
-  its training data, and the Studio dataset archiver doesn't copy its dataset.
+- The old-drafts cleanup keeps a model that holds a locked version, and the Studio dataset archiver
+  doesn't copy its dataset. The training-data purge does not look at the lock: a locked version's
+  dataset is purged on the same clock as any other.
 - The owner deleting their own account with its models removes a locked model too: the lock keeps
   the owner from changing what generation is served, not from erasing their account. Each such
   deletion logs the model and locked version ids (`self-deleted-weights-locked`).

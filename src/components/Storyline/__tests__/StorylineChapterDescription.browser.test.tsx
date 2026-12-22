@@ -35,7 +35,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     }),
   };
 });
-vi.mock('~/providers/BrowserSettingsProvider', () => ({
+vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
+  // Spread: the post card it reaches now draws image tiles, which read more of this module.
+  ...(await importOriginal<object>()),
   useBrowsingSettings: (select: (s: { blurNsfw: boolean }) => unknown) =>
     select({ blurNsfw: false }),
 }));

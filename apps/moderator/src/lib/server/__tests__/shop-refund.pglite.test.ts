@@ -240,8 +240,8 @@ const equip = (cosmeticId: number, claimKey: string, entity: { id: number; type:
 const IMAGE = { id: 9001, type: 'Image' };
 const REFRESH_URL = 'https://main.test/api/mod/cosmetic/holdings-removed';
 
-const refund = (buzzTransactionId: string, userId = BUYER) =>
-  refundShopPurchase({ userId, buzzTransactionId, moderatorId: MOD });
+const refund = (buzzTransactionId: string, userId = BUYER, clawback = true) =>
+  refundShopPurchase({ userId, buzzTransactionId, clawback, moderatorId: MOD });
 
 const holdings = async () =>
   (
@@ -554,29 +554,73 @@ describe('refundShopPurchase: shelf purchases', () => {
     ]);
   });
 
-  it('takes back a single cosmetic', async () => {
+  it('refuses a second refund (control)', async () => {
+    await purchase('pack-a', PACK_LISTING, null);
+
+    await expect(refund('pack-a')).resolves.toEqual({ ok: true });
+    await expect(refund('pack-a')).resolves.toEqual({
+      ok: false,
+      error: 'That purchase is already refunded.',
+    });
+  });
+});
+
+// Its Buzz comes back from the purchase's own ledger, which only the main app can reverse.
+describe('refundShopPurchase: a single cosmetic', () => {
+  it('hands the refund to the main app and takes nothing back here', async () => {
     await purchase('shelf-a', SHELF_LISTING, 700);
     await grant(700, 'shelf-a');
-    await grant(700, 'claimed');
+    mainAppAnswers = () =>
+      new Response(JSON.stringify({ status: 'refunded', refunded: 1350, payoutFailures: 0 }), {
+        status: 200,
+      });
 
-    await expect(refund('shelf-a')).resolves.toEqual({ ok: true });
+    await expect(refund('shelf-a', BUYER, false)).resolves.toEqual({ ok: true });
 
-    expect(await holdings()).toEqual([{ userId: BUYER, cosmeticId: 700, claimKey: 'claimed' }]);
+    expect(mainApp).toEqual([
+      expect.objectContaining({
+        url: 'https://main.test/api/mod/cosmetic/refund-purchase',
+        body: { userId: BUYER, buzzTransactionId: 'shelf-a', clawback: false },
+      }),
+    ]);
+    expect(await holdings()).toEqual([{ userId: BUYER, cosmeticId: 700, claimKey: 'shelf-a' }]);
+    expect(await isRefunded('shelf-a')).toBe(false);
+    expect(recordModActivity).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses a second refund, and another user’s purchase', async () => {
+  it('reports the main app refusing it, and records nothing', async () => {
     await purchase('shelf-a', SHELF_LISTING, 700);
-    await grant(700, 'shelf-a');
+    mainAppAnswers = () =>
+      new Response(JSON.stringify({ error: 'Refund failed: buzz down' }), { status: 400 });
+
+    await expect(refund('shelf-a')).resolves.toMatchObject({ ok: false });
+    expect(recordModActivity).not.toHaveBeenCalled();
+  });
+
+  it("warns when the buyer's Buzz came back but the creator's payout did not", async () => {
+    await purchase('shelf-a', SHELF_LISTING, 700);
+    mainAppAnswers = () =>
+      new Response(JSON.stringify({ status: 'refunded', payoutFailures: 1 }), { status: 200 });
+
+    await expect(refund('shelf-a')).resolves.toMatchObject({
+      ok: true,
+      warning: expect.stringContaining('payout was not reversed'),
+    });
+  });
+
+  it('refuses another user’s purchase and one already refunded, calling nothing', async () => {
+    await purchase('shelf-a', SHELF_LISTING, 700);
 
     await expect(refund('shelf-a', OTHER)).resolves.toEqual({
       ok: false,
       error: 'That purchase does not belong to this user.',
     });
-    await expect(refund('shelf-a')).resolves.toEqual({ ok: true });
+    await db.query(`UPDATE "UserCosmeticShopPurchases" SET "refunded" = true`);
     await expect(refund('shelf-a')).resolves.toEqual({
       ok: false,
       error: 'That purchase is already refunded.',
     });
+    expect(mainApp).toEqual([]);
   });
 });
 

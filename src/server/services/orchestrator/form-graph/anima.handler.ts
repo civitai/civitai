@@ -11,10 +11,10 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import { buildControlNetSteps } from '../handlers/controlnets.helper';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 export const createAnimaInput = defineHandler<
-  EcosystemData<'Anima'>,
+  SurfaceData<'Anima'>,
   (ImageGenStepTemplate | PreprocessImageStepTemplate)[]
 >((data, ctx) => {
   const loras = resourcesToLoras(data.resources, ctx.airs);

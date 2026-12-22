@@ -7,6 +7,12 @@ import type { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 type UserAvatarProps = ComponentProps<typeof UserAvatar>;
 
 export const TREE_FARM_EVENT = 'treefarm2026';
+/**
+ * `event.getAccess`'s input for the Tree Farm. The home page's server prefetch and
+ * `useTreeFarmAccess` both send this one object, so the prefetched answer is the one the hook reads.
+ * Frozen: it is shared across server requests.
+ */
+export const TREE_FARM_ACCESS_INPUT = Object.freeze({ event: TREE_FARM_EVENT });
 import { TREE_CAPACITY } from '~/shared/constants/treefarm2026.constants';
 import type { TreeOrnamentScale } from '~/shared/constants/treefarm2026.constants';
 
@@ -48,7 +54,10 @@ export type TreeFarmMyOrnament = {
   shape: string | null;
   color: string | null;
   tier: string | null;
+  /** Recharging: hung, and its readyAt is still ahead. */
   hungToday: boolean;
+  /** When a recharging ornament can hang again; null when ready. */
+  readyAt: Date | null;
 };
 
 /** Civchan's state for the viewer; null while her UI flag is off for them, unless they have her on. */
@@ -65,7 +74,8 @@ export type TreeFarmMine = {
   starterCosmeticId: number | null;
   ornaments: TreeFarmMyOrnament[];
   readyToday: number;
-  nextResetAt: Date;
+  /** The soonest a recharging ornament is ready; null when none is recharging. */
+  nextReadyAt: Date | null;
   autoHang?: TreeFarmAutoHang | null;
 };
 

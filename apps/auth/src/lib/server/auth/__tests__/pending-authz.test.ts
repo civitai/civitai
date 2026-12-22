@@ -32,9 +32,9 @@ const RED_DOMAIN = 'civitai.red';
 const RED_CALLBACK = 'https://civitai.red/api/auth/callback';
 const MATCHED_200 = { status: 'matched', userId: 200 };
 // The account a resolution yields, or why it yields none.
-const who = <U>(
+const who = <U extends { id: number }>(
   r: { status: 'user'; user: U } | { status: 'signed_out' } | { status: 'refused' }
-) => (r.status === 'user' ? r.user : r.status);
+) => (r.status === 'user' ? r.user.id : r.status);
 const NONE = { status: 'none' };
 
 function makeCookies(): Cookies & { _store: Map<string, string> } {
@@ -198,8 +198,8 @@ describe('store unavailable while the cookie is present', () => {
       await resolveAuthorizingUser({
         cookies,
         redirectUri: RED_CALLBACK,
-        sessionUser,
-        resolveUser: async (id) => id,
+        sessionUser: sessionUser === undefined ? undefined : { id: sessionUser },
+        resolveUser: async (id) => ({ id }),
       })
     );
 
@@ -268,8 +268,8 @@ describe('concurrent consumes of one record', () => {
         await resolveAuthorizingUser({
           cookies: jar,
           redirectUri: RED_CALLBACK,
-          sessionUser: 100,
-          resolveUser: async (u) => u,
+          sessionUser: { id: 100 },
+          resolveUser: async (id) => ({ id }),
         })
       );
     const results = await Promise.all([consume(cookies), consume(other)]);
@@ -286,8 +286,8 @@ describe('a cookie whose record cannot yield an identity', () => {
       await resolveAuthorizingUser({
         cookies,
         redirectUri,
-        sessionUser: 100,
-        resolveUser: async (id) => id,
+        sessionUser: { id: 100 },
+        resolveUser: async (id) => ({ id }),
       })
     );
   const issue = async () => {

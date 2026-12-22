@@ -16,6 +16,8 @@ export const TREE_FARM_2026_MILESTONE_KEY = 'treeFarmMilestone';
 export const TREE_FARM_2026_STARTS_AT = new Date('2026-12-09T16:00:00.000Z');
 export const TREE_FARM_2026_ENDS_AT = new Date('2027-01-01T00:00:00.000Z');
 export const TREE_FARM_2026_PREVIEW_FROM = new Date('2026-11-30T00:00:00.000Z');
+/** Milestone cosmetics stay claimable until this (UTC), a week after the event ends. */
+export const TREE_FARM_CLAIM_END = new Date('2027-01-08T00:00:00.000Z');
 
 /** Ornaments a tree holds before it fills and ships. */
 export const TREE_CAPACITY = 20;
@@ -57,8 +59,8 @@ export const TREE_LOAD_IN_SECONDS_KEY = 'tree-farm:load-in-seconds';
 export const TREE_LOAD_IN_SECONDS_MAX = 3600;
 
 /**
- * Whether accounts newer than the event start (below the score tier) may play. false gates on
- * eventPlayerEligibleSql, true on eventInGoodStandingSql alone. Read through treeFarmPlayerSql (tree-farm/player.ts).
+ * Whether accounts newer than the event start (below the score tier) may play. false adds
+ * eventAccountOldEnoughSql to the hanger rule. Read through treeFarmHangerSql (tree-farm/player.ts).
  */
 export const TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED = true;
 

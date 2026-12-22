@@ -20,8 +20,9 @@ import type * as SystemCache from '~/server/services/system-cache';
 import type { NextApiRequest, NextApiResponse } from 'next';
 
 /**
- * Card images on the REST model routes (`/api/v1/models`, `/api/v1/models/{id}`, and the block
- * catalogs through `runModelSearch`) all come from `getModelsWithVersions`. They follow the
+ * Card images on the block catalogs (through `runModelSearch`) come from `getModelsWithVersions`, as
+ * the REST model routes' (`/api/v1/models`, `/api/v1/models/{id}`) did until the Node implementation of
+ * each was deleted. They follow the
  * browsing-settings exclusions resolved at the request's level, also on a by-id lookup that skips
  * them for finding the model, except that an SFW image is held to the minor rule of the SFW levels.
  * Runs the real `getModelsRaw` and addon resolution over a stubbed addon list.
@@ -376,8 +377,9 @@ describe('minor-flagged card images', () => {
   });
 });
 
-// `/api/v1/models` and the block catalogs serve through `runModelSearch`; `?nsfw=true` there widens
-// only the level filter on images, never the tag and flag exclusions.
+// The block catalogs serve through `runModelSearch` (`/api/v1/models` did too, until its Node
+// implementation was deleted); `?nsfw=true` there widens only the level filter on images, never the
+// tag and flag exclusions.
 describe('the REST list and block catalogs (runModelSearch)', () => {
   async function servedImages(opts: {
     browsingLevel: number;
@@ -476,15 +478,6 @@ describe('the REST handlers, for an anonymous caller', () => {
 
   beforeEach(() => {
     blockClaims.current = undefined;
-  });
-
-  it('GET /api/v1/models?nsfw=true', async () => {
-    const body = await call('~/pages/api/v1/models/index', '/api/v1/models', { nsfw: 'true' });
-    expect(imageUrls(body.items.find((m: { id: number }) => m.id === MODEL))).toEqual([
-      'u1',
-      'u4',
-      'u5',
-    ]);
   });
 
   it('GET /api/v1/blocks/models, on a token whose ceiling is every level', async () => {

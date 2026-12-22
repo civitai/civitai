@@ -16,7 +16,7 @@ import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { env } from '$env/dynamic/private';
 import { evalSys } from '../redis';
 import { cookieDomain } from './cookie';
-import { setDeviceCookie } from './device';
+import { setDeviceCookie, writeActivePointer } from './device';
 import { clearLegacyCookies } from './legacy-cookies';
 import { acceptHubSession, markFamilyLive } from './lineage';
 import { sessions } from './registry';
@@ -28,6 +28,11 @@ import {
   setSessionCookie,
 } from './session';
 import { getOrProduceSessionUser } from './session-producer';
+import {
+  countSessionUserMismatch,
+  nullOrMismatch,
+  SessionUserMismatchError,
+} from './session-user-check';
 import { refusedAccountReason } from './account-refusal';
 import { signatureVerifier, verifier } from './verifier';
 import { isUnconfirmedSession } from './unconfirmed-session';
@@ -116,9 +121,9 @@ function carryDeviceId(cookies: Cookies): string {
 async function markLiveAndCarryDeviceId(
   cookies: Cookies,
   family: string | undefined
-): Promise<void> {
+): Promise<string> {
   await markFamilyLive(family);
-  carryDeviceId(cookies);
+  return carryDeviceId(cookies);
 }
 
 /**
@@ -137,8 +142,12 @@ export async function preUpgradeHubSession(
   const token = await sign(upgrade);
   if (!token) return;
   await sessions.trackToken(upgrade.jti, Number(upgrade.claims.sub)).catch(() => undefined);
-  await markLiveAndCarryDeviceId(cookies, familyId({ ...upgrade.claims, jti: upgrade.jti }));
+  const deviceId = await markLiveAndCarryDeviceId(
+    cookies,
+    familyId({ ...upgrade.claims, jti: upgrade.jti })
+  );
   setSessionCookie(cookies, token, 'host');
+  await writeActivePointer(deviceId, Number(shared.sub));
 }
 
 const GET_SCRIPT = `return redis.call('GET', KEYS[1])`;
@@ -149,14 +158,27 @@ const LOCK_SCRIPT = `
 const STORE_SCRIPT = `redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]) return 1`;
 const EXPIRE_SCRIPT = `return redis.call('EXPIRE', KEYS[1], ARGV[1])`;
 
-async function storedUpgrade(jti: string): Promise<Upgrade | null> {
-  const raw = await evalSys(GET_SCRIPT, [resultKey(jti)], []).catch(() => null);
+/** The copy stored for `j0`, or null when there is none or it was made for another id or family. */
+async function storedUpgrade(j0: SessionClaims): Promise<Upgrade | null> {
+  const raw = await evalSys(GET_SCRIPT, [resultKey(j0.jti!)], []).catch(() => null);
   if (typeof raw !== 'string') return null;
+  let stored: Upgrade;
   try {
-    return JSON.parse(raw) as Upgrade;
+    stored = JSON.parse(raw) as Upgrade;
   } catch {
     return null;
   }
+  if (isUpgradeOf(stored, j0)) return stored;
+  countSessionUserMismatch('mint', null);
+  return null;
+}
+
+function isUpgradeOf(stored: Upgrade | null, j0: SessionClaims): boolean {
+  return (
+    stored?.claims != null &&
+    String(stored.claims.sub) === String(j0.sub) &&
+    familyId({ sid: stored.claims.sid, jti: stored.jti }) === familyId(j0)
+  );
 }
 
 /** True when this request holds the mint, or no redis can say otherwise. */
@@ -169,10 +191,10 @@ async function takeLock(jti: string): Promise<boolean> {
   }
 }
 
-async function awaitWinner(jti: string): Promise<Upgrade | null> {
+async function awaitWinner(j0: SessionClaims): Promise<Upgrade | null> {
   for (let waited = 0; waited < LOSER_POLL_MS; waited += POLL_STEP_MS) {
     await sleep(POLL_STEP_MS);
-    const stored = await storedUpgrade(jti);
+    const stored = await storedUpgrade(j0);
     if (stored) return stored;
   }
   return null;
@@ -208,11 +230,12 @@ export async function upgradeHubSession(
   const j0 = await signatureVerifier.verifyToken(sharedToken).catch(() => null);
   if (!j0?.jti || !Number.isFinite(Number(j0.sub))) return null;
   if (j0.impersonatedBy != null) return null;
-  const user = await getOrProduceSessionUser(Number(j0.sub)).catch(() => null);
+  const user = await getOrProduceSessionUser(Number(j0.sub)).catch(nullOrMismatch);
+  if (user instanceof SessionUserMismatchError) throw user;
   if (!canHoldSession(user)) return null;
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const stored = await storedUpgrade(j0.jti);
+    const stored = await storedUpgrade(j0);
     if (stored) return finish(cookies, j0, await sign(stored), { won: false });
 
     const live = await verifier.verifyToken(sharedToken).catch(() => null);
@@ -220,7 +243,7 @@ export async function upgradeHubSession(
     if (!live || isUnconfirmedSession(live) || !(await acceptHubSession(live))) return null;
 
     if (!(await takeLock(j0.jti))) {
-      const winner = await awaitWinner(j0.jti);
+      const winner = await awaitWinner(j0);
       if (winner) return finish(cookies, j0, await sign(winner), { won: false });
       continue;
     }

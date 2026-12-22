@@ -12,6 +12,7 @@ import {
   sidebarArtTop,
   sidebarAvatarPaddingTop,
 } from '~/components/Profile/ProfileSidebarHead';
+import { SidebarArtOutlines } from '~/components/Profile/SidebarArtOutlines';
 import { SidebarBackgroundLayer } from '~/components/Profile/SidebarBackgroundArt';
 import { UserStats } from '~/components/Profile/UserStats';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
@@ -24,7 +25,7 @@ import type { UserWithProfile } from '~/types/router';
 import { trpc } from '~/utils/trpc';
 import { withEquippedCosmetics } from '~/components/Profile/profile-sidebar-preview';
 
-const { sidebarWidth, sidebarAvatarSize } = constants.profile;
+const { sidebarWidth, sidebarArtHeight, sidebarAvatarSize } = constants.profile;
 // The real sidebar is a screen tall and fades over all of it; the preview shows only its top.
 const fadeHeight = 900;
 
@@ -32,19 +33,21 @@ const fadeHeight = 900;
  * The top of the redesigned desktop sidebar, drawn at its real 320px and zoomed to `width`: the
  * art, avatar and frame, name and stats over the sidebar colour, from the values passed in, so a
  * customizer can show changes that aren't saved yet. Without a user, a blank avatar and name stand
- * in.
+ * in. `outlines` marks the art's box, which its fade otherwise hides, and the picture on it.
  */
 export function ProfileSidebarPreview({
   user,
   background,
   sidebarColor,
   width,
+  outlines,
 }: {
   /** With only the cosmetics to show equipped. */
   user: NonNullable<UserWithProfile> | null;
   background: SidebarBackgroundCosmetic['data'] | null;
   sidebarColor: string | null;
   width: number;
+  outlines?: boolean;
 }) {
   const scheme = useComputedColorScheme('dark');
   const showEventCosmetics = useShowEventCosmetics();
@@ -55,6 +58,7 @@ export function ProfileSidebarPreview({
   const roomInput = user
     ? { user, avatarSize: sidebarAvatarSize, redesign: true, showEventCosmetics }
     : null;
+  const artTop = roomInput ? sidebarArtTop(roomInput) : 0;
 
   return (
     <div
@@ -81,10 +85,11 @@ export function ProfileSidebarPreview({
             background: profileSidebarSurface(sidebarColor, scheme),
           }}
         />
-        {background?.url && (
-          <SidebarBackgroundLayer
-            data={background}
-            top={roomInput ? sidebarArtTop(roomInput) : 0}
+        {background?.url && <SidebarBackgroundLayer data={background} top={artTop} />}
+        {outlines && (
+          <SidebarArtOutlines
+            className="absolute inset-x-0 z-10"
+            style={{ top: artTop, height: sidebarArtHeight }}
           />
         )}
         {user ? (
@@ -133,9 +138,11 @@ export function ProfileSidebarPreview({
 export function ViewerProfileSidebarPreview({
   background,
   width,
+  outlines,
 }: {
   background: SidebarBackgroundCosmetic['data'];
   width: number;
+  outlines?: boolean;
 }) {
   const currentUser = useCurrentUser();
   const browsingLevel = useBrowsingLevelDebounced();
@@ -157,6 +164,7 @@ export function ViewerProfileSidebarPreview({
       background={background}
       sidebarColor={(viewer && customization?.pageTheme?.sidebar?.color) ?? null}
       width={width}
+      outlines={outlines}
     />
   );
 }

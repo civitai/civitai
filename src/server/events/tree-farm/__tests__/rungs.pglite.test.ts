@@ -1,3 +1,4 @@
+import { TREE_FARM_CLAIM_END } from '~/shared/constants/treefarm2026.constants';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
@@ -9,9 +10,9 @@ import {
   MILESTONE_TARGETS_KEY,
   openReachedRungs,
   openRungsIfReached,
+  legacyParticipationAvailableQuery,
   participationAvailableQuery,
   setTreeFarmMilestoneTarget,
-  TREE_FARM_CLAIM_END,
   TREE_FARM_MILESTONES,
   validTargets,
 } from '~/server/events/tree-farm/boards.service';
@@ -61,7 +62,7 @@ const SCHEMA = `
   );
   CREATE TABLE "UserCosmetic" (
     "userId" int NOT NULL, "cosmeticId" int NOT NULL, "claimKey" text NOT NULL DEFAULT 'claimed',
-    PRIMARY KEY ("userId", "cosmeticId", "claimKey")
+    "obtainedAt" timestamp(3) NOT NULL DEFAULT now(), PRIMARY KEY ("userId", "cosmeticId", "claimKey")
   );
   CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
 `;
@@ -220,6 +221,30 @@ describe('openReachedRungs', () => {
     expect((await rungRow(idOf(2))).availableStart).toBeNull();
   });
 
+  // An open rung keeps the text it opened with, but claim notices read today's rule; the rule change
+  // (only a mute blocks) must reach a rung opened before it, and no hand edit may be undone.
+  it('brings a rung opened under the legacy claimant rule up to date, once, never a hand edit', async () => {
+    expect(await openReachedRungs(50, AFTER_START)).toEqual([idOf(0)]);
+    const legacy = legacyParticipationAvailableQuery();
+    expect(legacy).not.toBe(participationAvailableQuery());
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableQuery" = $2 WHERE id = $1`, [
+      idOf(0),
+      legacy,
+    ]);
+    expect(await openReachedRungs(50, AFTER_START)).toEqual([]);
+    expect((await rungRow(idOf(0))).availableQuery).toBe(participationAvailableQuery());
+
+    // A moderator's narrowing keeps the generated prefix; it must survive the next tick.
+    const narrowed = legacy.replace(/\) AS available$/, ' AND false) AS available');
+    expect(narrowed).not.toBe(legacy);
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableQuery" = $2 WHERE id = $1`, [
+      idOf(0),
+      narrowed,
+    ]);
+    await openReachedRungs(50, AFTER_START);
+    expect((await rungRow(idOf(0))).availableQuery).toBe(narrowed);
+  });
+
   // The brake: a rung closed by hand (availableEnd moved to the past) must stay closed.
   it('never reopens a rung closed by hand', async () => {
     await setTargets(TARGETS);
@@ -234,7 +259,7 @@ describe('openReachedRungs', () => {
     expect((await rungRow(idOf(0))).availableEnd).toEqual(closedAt);
   });
 
-  // The end-of-event job is to remove an eventOnly cosmetic at ENDS_AT; a claim after that must be impossible.
+  // The end-of-event job removes an eventOnly cosmetic at ENDS_AT, so a claim after that must be impossible.
   it('closes an eventOnly rung at the event end and every other rung at the claim end', async () => {
     await setTargets(TARGETS);
     await h.pg.query(

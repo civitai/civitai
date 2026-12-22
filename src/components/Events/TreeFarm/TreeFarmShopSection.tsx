@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import { EventShop } from '~/components/Events/ScoredEvent/EventShop';
+import { TreeFarmHangNotice } from './TreeFarmHangNotice';
 import { TreeFarmOrnamentShelf } from './TreeFarmOrnamentShelf';
 import { TREE_FARM_EVENT, TREE_FARM_TIER_COLOR } from './tree-farm.types';
 
@@ -16,6 +17,7 @@ export const TreeFarmShopSection = memo(function TreeFarmShopSection() {
           ? 'More ornaments to hang. Some only come from the Mystery Box.'
           : 'More ornaments to hang.'
       }
+      notice={<TreeFarmHangNotice />}
     >
       <TreeFarmOrnamentShelf event={TREE_FARM_EVENT} color={TREE_FARM_TIER_COLOR} />
     </EventShop>

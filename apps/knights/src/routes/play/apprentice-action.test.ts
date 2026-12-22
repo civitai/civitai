@@ -100,12 +100,9 @@ describe('apprentice action', () => {
     );
   });
 
-  it.each([
-    [true, 1],
-    [false, 0],
-  ])(
-    'checks the answer against the same skill-check rate the item was served with (inquisitor queue on: %s)',
-    async (enabled, skillCheckRate) => {
+  it.each([true, false])(
+    'checks the answer against the same skill-check rate and sources the item was served with (inquisitor queue on: %s)',
+    async (enabled) => {
       answerApprentice.mockResolvedValue({
         status: 'recorded',
         correct: true,
@@ -121,7 +118,7 @@ describe('apprentice action', () => {
       expect(answerApprentice).toHaveBeenCalledWith(
         {},
         expect.anything(),
-        expect.objectContaining({ skillCheckRate })
+        expect.objectContaining({ skillCheckRate: 1, modConfirmed: enabled })
       );
     }
   );

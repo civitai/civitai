@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
-import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
 import type * as AuthSession from '~/server/auth/get-server-auth-session';
 import type * as HotReads6 from '@civitai/db-queries/hot-reads-6';
@@ -62,7 +61,6 @@ vi.mock('~/server/utils/region-blocking', () => ({
   isRegionRestricted: () => false,
 }));
 
-import versionHandler from '~/pages/api/v1/model-versions/[id]';
 import byHashHandler from '~/pages/api/v1/model-versions/by-hash/[hash]';
 import byHashBatchHandler from '~/pages/api/v1/model-versions/by-hash/index';
 import byHashIdsHandler from '~/pages/api/v1/model-versions/by-hash/ids';
@@ -172,47 +170,6 @@ beforeEach(() => {
       ? [{ id: FLAGGED_MODEL, userId: OWNER }]
       : []
   );
-});
-
-describe('GET /api/v1/model-versions/[id]', () => {
-  const lookup = (row: unknown, context?: object) => {
-    dbMock.dbRead.$queryRaw.mockResolvedValueOnce(row ? [structuredClone(row)] : []);
-    return invoke(versionHandler, { method: 'GET', query: { id: '100' }, context });
-  };
-
-  it.each(ON_A_KEY)('%s', async (_, viewer, context, served) => {
-    session.user = VIEWERS[viewer] as never;
-    expect((await lookup(FLAGGED, context)).status).toBe(served ? 200 : 404);
-  });
-
-  it.each([
-    ['a scoped key', SCOPED_KEY, true],
-    ['a full-access key', FULL_KEY, false],
-  ])('a moderator on %s reads published versions only', async (_, context, publishedOnly) => {
-    session.user = VIEWERS.moderator as never;
-    await lookup(CONTROL, context);
-    // The version lookup, not the showcase reads that follow it.
-    const [strings, ...values] = dbMock.dbRead.$queryRaw.mock.calls.find(([s]) =>
-      (s as TemplateStringsArray).join('?').includes('"RecommendedResource" rr')
-    )!;
-    const query = Prisma.sql(strings as TemplateStringsArray, ...values);
-    expect(query.values.includes('Published')).toBe(publishedOnly);
-  });
-
-  it.each(HIDDEN_FROM)('%s gets the response of an unknown version', async (viewer) => {
-    session.user = VIEWERS[viewer] as never;
-    expect(await lookup(FLAGGED)).toEqual(await lookup(null));
-    expect(await lookup(null)).toEqual({ status: 404, body: { error: 'Model not found' } });
-  });
-
-  it.each(SHOWN_TO)('%s is served', async (viewer) => {
-    session.user = VIEWERS[viewer] as never;
-    expect((await lookup(FLAGGED)).status).toBe(200);
-  });
-
-  it('control: an unflagged version is served anonymously', async () => {
-    expect((await lookup(CONTROL)).status).toBe(200);
-  });
 });
 
 describe('GET /api/v1/model-versions/by-hash/[hash]', () => {

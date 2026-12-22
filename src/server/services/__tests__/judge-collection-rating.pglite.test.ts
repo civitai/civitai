@@ -558,8 +558,26 @@ describe('an image that was never scanned', () => {
     );
   });
 
-  it('marks a never-scanned image that is out of scan retries as failed instead of queuing it', async () => {
+  it('tells the judge the scan failed for a never-scanned image out of scan retries, and keeps it Scanned', async () => {
     await seed({ ingestion: 'Scanned', nsfwLevel: NsfwLevel.R, scanJobs: '{"retryCount": 9}' });
+
+    await expect(rate(NsfwLevel.R)).rejects.toThrow(
+      'The scan failed for this image; ask a moderator.'
+    );
+    await expect(approve()).rejects.toThrow(
+      'The scan failed for some of the items selected; ask a moderator.'
+    );
+
+    expect((await imageRow()).ingestion).toBe('Scanned');
+    expect(await queuedScans()).toEqual([]);
+  });
+
+  it('marks an image waiting for a manual level that is out of scan retries as Error', async () => {
+    await seed({
+      ingestion: 'PendingManualAssignment',
+      nsfwLevel: 0,
+      scanJobs: '{"retryCount": 9}',
+    });
 
     await expect(rate(NsfwLevel.R)).rejects.toThrow(
       'The scan failed for this image; ask a moderator.'

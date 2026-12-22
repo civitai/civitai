@@ -186,7 +186,7 @@ export const actions: Actions = {
     if (!deviceId || !Number.isFinite(targetUserId)) return fail(400, { switchError: true });
 
     if (targetUserId !== locals.user.id) {
-      const result = await switchToLinkedAccount({ cookies, locals }, deviceId, targetUserId);
+      const result = await switchToLinkedAccount({ cookies, locals }, deviceId, targetUserId, true);
       if (!result.ok) return fail(result.status, { switchError: true });
     }
 

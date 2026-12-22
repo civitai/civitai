@@ -4,6 +4,7 @@ import { entityImpressionTotalsSql } from '$lib/server/analytics-sql';
 import { dbRead } from '$lib/server/db';
 import { followersAmong } from '$lib/server/followers';
 import { imageAudienceListable } from '$lib/server/reactors';
+import { ownerMediaUrl } from '$lib/server/owner-media';
 import { createCache } from '$lib/server/cache';
 import { getLogger } from '$lib/server/logger';
 import { mapWithConcurrency } from '$lib/server/concurrency';
@@ -22,13 +23,14 @@ export type { AudienceBucket, ReactionAudienceSplit } from '$lib/analytics/react
 export type TimePoint = { date: string; value: number };
 // `url` is the Cloudflare media path (EdgeMedia builds the thumbnail URL); `type` is image|video; `nsfwLevel` is
 // the bitwise level (blur mature + route to civitai.red). From a Postgres lookup by imageId — deleted images (no
-// row) are dropped server-side, so every entry here is a live image.
+// row) are dropped server-side, so every entry here is a live image. `url` is null where a block withholds the
+// media from its owner (`ownerMediaUrl`).
 export type TopImage = {
   imageId: number;
   reactions: number;
   views: number;
   impressions: number;
-  url: string;
+  url: string | null;
   nsfwLevel: number;
   type: 'image' | 'video' | 'audio';
   createdAt: string | null;
@@ -62,7 +64,8 @@ export type ContentAnalytics = {
 // one x-axis so the page can answer "did the spike in views bring engagement with it".
 export type ImageViewDetail = {
   imageId: number;
-  url: string;
+  /** Null where a block withholds the media from its owner (`ownerMediaUrl`). */
+  url: string | null;
   nsfwLevel: number;
   type: 'image' | 'video' | 'audio';
   createdAt: string | null;
@@ -175,7 +178,7 @@ export const getContentTotals = createCache({
 // numbers only, hence a name rather than a flag.
 export type TopPool = 'top' | 'recent';
 export const getTopMedia = createCache({
-  name: 'analytics:top-media:v7',
+  name: 'analytics:top-media:v8',
   fetch: ({
     userId,
     from,
@@ -191,21 +194,21 @@ export const getTopMedia = createCache({
 }).get;
 
 export const getComics = createCache({
-  name: 'analytics:comics:v5',
+  name: 'analytics:comics:v6',
   fetch: ({ userId, from, to }: { userId: number; from: string; to: string }) =>
     fetchComics(userId, from, to),
   ttlSeconds: ({ from, to }) => rangeTtlSeconds({ from, to }),
 }).get;
 
 export const getModel3ds = createCache({
-  name: 'analytics:model3d:v3',
+  name: 'analytics:model3d:v4',
   fetch: ({ userId, from, to }: { userId: number; from: string; to: string }) =>
     fetchModel3ds(userId, from, to),
   ttlSeconds: ({ from, to }) => rangeTtlSeconds({ from, to }),
 }).get;
 
 export const getArticleViewDetail = createCache({
-  name: 'analytics:article-views:v2',
+  name: 'analytics:article-views:v3',
   fetch: ({
     userId,
     articleId,
@@ -225,7 +228,7 @@ export const getArticleViewDetail = createCache({
 }).get;
 
 export const getTopArticles = createCache({
-  name: 'analytics:top-articles:v5',
+  name: 'analytics:top-articles:v6',
   fetch: ({
     userId,
     from,
@@ -243,7 +246,7 @@ export const getTopArticles = createCache({
 // Keyed on userId as well as imageId: the fetch refuses images the caller doesn't own, so a cache entry is
 // only ever valid for the owner it was fetched for.
 export const getImageViewDetail = createCache({
-  name: 'analytics:image-views:v2',
+  name: 'analytics:image-views:v3',
   fetch: ({
     userId,
     imageId,
@@ -433,6 +436,8 @@ async function fetchTopArticles(
       'Article.publishedAt as publishedAt',
       'Article.createdAt as createdAt',
       'Image.url as coverUrl',
+      'Image.ingestion as coverIngestion',
+      'Image.blockedFor as coverBlockedFor',
     ])
     .execute();
 
@@ -443,7 +448,7 @@ async function fetchTopArticles(
       views: viewsById.get(a.id) ?? 0,
       reactions: reactionsById.get(a.id) ?? 0,
       impressions: impressionsById.get(a.id) ?? 0,
-      coverUrl: a.coverUrl ?? null,
+      coverUrl: ownerMediaUrl({ url: a.coverUrl, ingestion: a.coverIngestion, blockedFor: a.coverBlockedFor }),
       nsfwLevel: Number(a.nsfwLevel ?? 0),
       publishedAt: a.publishedAt ? new Date(a.publishedAt).toISOString() : null,
       createdAt: a.createdAt ? new Date(a.createdAt).toISOString() : null,
@@ -757,9 +762,11 @@ async function enrichTopImages(
     nsfwLevel: number | null;
     type: string;
     createdAt: Date | string | null;
+    ingestion: string | null;
+    blockedFor: string | null;
   };
   const results = await mapWithConcurrency(batches, TOP_MEDIA_PG_CONCURRENCY, (batch) =>
-    sql<ImageRow>`SELECT id, url, "nsfwLevel", type, "createdAt" FROM "Image" WHERE id = ANY(${batch})`.execute(
+    sql<ImageRow>`SELECT id, url, "nsfwLevel", type, "createdAt", ingestion, "blockedFor" FROM "Image" WHERE id = ANY(${batch})`.execute(
       dbRead
     )
   );
@@ -774,7 +781,7 @@ async function enrichTopImages(
         {
           imageId: Number(r.imageId),
           reactions: Number(r.reactions),
-          url: img.url,
+          url: ownerMediaUrl(img),
           nsfwLevel: Number(img.nsfwLevel ?? 0),
           type: img.type as TopImage['type'],
           createdAt: img.createdAt ? new Date(img.createdAt).toISOString() : null,
@@ -881,7 +888,7 @@ async function fetchImageViewDetail(
   const impressionSeries = points(impressionRows);
   return {
     imageId: id,
-    url: image.url,
+    url: ownerMediaUrl(image),
     nsfwLevel: Number(image.nsfwLevel ?? 0),
     type: image.type as 'image' | 'video' | 'audio',
     createdAt: image.createdAt ? new Date(image.createdAt).toISOString() : null,
@@ -931,6 +938,8 @@ async function fetchModel3ds(userId: number, from: string, to: string): Promise<
       'Model3D.nsfwLevel as nsfwLevel',
       'Model3D.publishedAt as publishedAt',
       'Image.url as coverUrl',
+      'Image.ingestion as coverIngestion',
+      'Image.blockedFor as coverBlockedFor',
     ])
     .execute();
 
@@ -954,7 +963,7 @@ async function fetchModel3ds(userId: number, from: string, to: string): Promise<
       .map((m) => ({
         model3dId: m.id,
         name: m.name ?? `3D model ${m.id}`,
-        coverUrl: m.coverUrl ?? null,
+        coverUrl: ownerMediaUrl({ url: m.coverUrl, ingestion: m.coverIngestion, blockedFor: m.coverBlockedFor }),
         nsfwLevel: Number(m.nsfwLevel ?? 0),
         published: !!m.publishedAt,
         views: viewsById.get(m.id) ?? 0,
@@ -987,6 +996,8 @@ async function fetchComics(userId: number, from: string, to: string): Promise<Co
     projectId: number;
     name: string;
     coverUrl: string | null;
+    coverIngestion: string | null;
+    coverBlockedFor: string | null;
     nsfwLevel: number;
     published: boolean;
     createdAt: Date | string;
@@ -997,6 +1008,8 @@ async function fetchComics(userId: number, from: string, to: string): Promise<Co
     SELECT p.id                                        AS "projectId",
            p.name                                      AS "name",
            i.url                                       AS "coverUrl",
+           i.ingestion                                 AS "coverIngestion",
+           i."blockedFor"                              AS "coverBlockedFor",
            p."nsfwLevel"                               AS "nsfwLevel",
            (p."publishedAt" IS NOT NULL)               AS "published",
            p."createdAt"                               AS "createdAt",
@@ -1014,7 +1027,7 @@ async function fetchComics(userId: number, from: string, to: string): Promise<Co
     WHERE p."userId" = ${uid}
       -- Comic deletion is soft and lives in status, not in a deletedAt column like the sibling entities.
       AND p.status <> 'Deleted'
-    GROUP BY p.id, p.name, i.url, p."nsfwLevel", p."publishedAt", p."createdAt"
+    GROUP BY p.id, p.name, i.url, i.ingestion, i."blockedFor", p."nsfwLevel", p."publishedAt", p."createdAt"
     ORDER BY count(DISTINCT r."userId") DESC, p.id DESC
   `.execute(dbRead);
 
@@ -1063,7 +1076,7 @@ async function fetchComics(userId: number, from: string, to: string): Promise<Co
       return {
         projectId,
         name: r.name ?? `Comic ${projectId}`,
-        coverUrl: r.coverUrl ?? null,
+        coverUrl: ownerMediaUrl({ url: r.coverUrl, ingestion: r.coverIngestion, blockedFor: r.coverBlockedFor }),
         nsfwLevel: Number(r.nsfwLevel ?? 0),
         published: !!r.published,
         chapters: Number(r.chapters),
@@ -1104,6 +1117,8 @@ async function fetchArticleViewDetail(
       'Article.nsfwLevel as nsfwLevel',
       'Article.publishedAt as publishedAt',
       'Image.url as coverUrl',
+      'Image.ingestion as coverIngestion',
+      'Image.blockedFor as coverBlockedFor',
     ])
     .executeTakeFirst();
   if (!article) return null;
@@ -1139,7 +1154,11 @@ async function fetchArticleViewDetail(
   return {
     articleId: id,
     title: article.title ?? `Article ${id}`,
-    coverUrl: article.coverUrl ?? null,
+    coverUrl: ownerMediaUrl({
+      url: article.coverUrl,
+      ingestion: article.coverIngestion,
+      blockedFor: article.coverBlockedFor,
+    }),
     nsfwLevel: Number(article.nsfwLevel ?? 0),
     publishedAt: article.publishedAt ? new Date(article.publishedAt).toISOString() : null,
     series,

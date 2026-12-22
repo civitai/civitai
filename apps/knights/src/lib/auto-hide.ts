@@ -61,7 +61,7 @@ export const countdownStyle = (ms: number, paused: boolean) => ({
 type AutoHideOptions = {
   ms: number;
   onhide: () => void;
-  /** A failed dismissal's error is showing: wait for the player rather than retrying. */
+  /** Wait for the player: a failed dismissal's error is showing, or the notice must be acknowledged. */
   held?: boolean;
 };
 

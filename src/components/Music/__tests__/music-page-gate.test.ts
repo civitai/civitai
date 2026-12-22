@@ -50,6 +50,6 @@ describe('/user/[username]/music', () => {
   });
 
   it('renders with the music flag on', async () => {
-    expect(await resolve('~/pages/user/[username]/music', { music: true })).toBeUndefined();
+    expect(await resolve('~/pages/user/[username]/music', { music: true })).toEqual({ props: {} });
   });
 });

@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import pLimit from 'p-limit';
 import { TRPCError } from '@trpc/server';
+import { settleOrchestratorCredits } from '@civitai/buzz';
 import {
   APP_BUZZ_REFUND_TYPE,
   appBuzzRefundNotifications,
@@ -216,25 +217,12 @@ async function inspectWorkflow(
       });
     }
 
-    // A leg is refunded whole or not at all — Buzz has no partial refund of a transaction.
-    // The orchestrator's own credits, per colour. EXACTLY the debited amount: every leg of that
-    // colour is settled. Anything else — part of it, more than it, or a credit in a colour nothing
-    // was debited in — means the orchestrator's books for this workflow are not a whole-leg picture,
-    // and refunding legs on top of them could over-refund, so the whole workflow is refused.
-    const partiallyCreditedColours: string[] = [];
-    const colours = new Set(credits.map((c) => c.accountType));
-    for (const colour of colours) {
-      const credited = credits
-        .filter((c) => c.accountType === colour)
-        .reduce((sum, c) => sum + c.amount, 0);
-      const debited = debits
-        .filter((d) => d.accountType === colour)
-        .reduce((sum, d) => sum + d.amount, 0);
-      if (debited > 0 && credited === debited) {
-        for (const leg of legs)
-          if (leg.buzzType === colour && !leg.refundedBy) leg.refundedBy = 'orchestrator';
-      } else partiallyCreditedColours.push(colour);
-    }
+    // A leg is refunded whole or not at all; the rule for the orchestrator's own credits is
+    // `settleOrchestratorCredits` (shared with Mods Studio's generation refund).
+    const { settled, unsettled } = settleOrchestratorCredits(debits, credits);
+    for (const leg of legs)
+      if (settled.has(leg.buzzType) && !leg.refundedBy) leg.refundedBy = 'orchestrator';
+    const partiallyCreditedColours = unsettled.map((u) => u.accountType);
 
     let authorFee: AuthorFeeInfo = {
       state: 'none',

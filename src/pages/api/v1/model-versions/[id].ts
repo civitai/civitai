@@ -1,8 +1,7 @@
-import { Prisma } from '@prisma/client';
 import { isRedCapableHost } from '~/server/utils/server-domain';
 import type { ModelHashType } from '~/shared/utils/prisma/enums';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
-import { ModelFileVisibility, ModelModifier, ModelStatus } from '~/shared/utils/prisma/enums';
+import { ModelFileVisibility, ModelModifier } from '~/shared/utils/prisma/enums';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import * as z from 'zod';
 
@@ -31,9 +30,9 @@ import {
 import type { PublicPaidAccessDto } from '~/server/services/paid-access.service';
 import { getPaidAccess, toPublicPaidAccessDto } from '~/server/services/paid-access.service';
 import { MixedAuthEndpoint } from '~/server/utils/endpoint-helpers';
+import { serveFeedGoForwardRest } from '~/server/trpc/feed-go-forwarder';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
 import { reduceToBasicFileMetadata } from '~/server/services/model-file.service';
-import type { Session } from '~/types/session';
 import { modelVersionToAir } from '~/server/utils/resource-air';
 import { safeDecodeURIComponent } from '~/utils/string-helpers';
 import {
@@ -57,7 +56,6 @@ import {
   isAboveSfwLevel,
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
-import { logToAxiom } from '~/server/logging/client';
 import { hasValidCreatorMembershipCached } from '~/server/services/creator-program.service';
 import {
   anyMetricHidden,
@@ -66,159 +64,45 @@ import {
   resolveVersionHiddenMetrics,
 } from '~/server/utils/model-metric-privacy';
 import { MODEL_VIEW_SCOPE } from '~/server/auth/route-scopes';
-import { restModeratorViewer, restOwnerOrModeratorViewer } from '~/server/auth/rest-viewer';
 
 const hashesAsObject = (hashes: { type: ModelHashType; hash: string }[]) =>
   hashes.reduce((acc, { type, hash }) => ({ ...acc, [type]: hash }), {});
 
 const schema = z.object({ id: z.preprocess((val) => Number(val), z.number()) });
-export default MixedAuthEndpoint(handler, ['GET'], { scope: MODEL_VIEW_SCOPE });
 
-async function handler(
-  req: NextApiRequest,
-  res: NextApiResponse,
-  user: Session['user'] | undefined
-) {
+/**
+ * One public model version. The Go feed service computes it (apps/feed-go DESIGN.md §37): the
+ * version statement, the showcase, paid access, the Training Data listing, the metric privacy, the
+ * not-found 404, the conditional 304 and the response headers. Node's implementation of this route
+ * (the version statement and the moderator's unpublished view) is deleted (§20.8).
+ *
+ * What reaches this app (a caller that reaches it directly, or a request the Go service hands back
+ * before `v1-model-versions` is in its `FEED_GO_HANDBACK_OFF`) is forwarded to the Go service's
+ * public route with the no-hand-back header (feed-go-forwarder.ts): the same method, path, query
+ * and headers, the credential included (an Authorization header, a `?token=` left in the query as
+ * received, the session cookie). The Go service's status, headers and body are written back as
+ * they are. A Go service that cannot be reached, a timeout, an answer that is not the route's, or
+ * `FEED_GO_PUBLIC_URL` unset is a 503, never a 404.
+ *
+ * Node still answers, before forwarding, what runs ahead of the forward: the app's middleware for
+ * `/api/v1/*` (the region policy's 451, the cache headers), `MixedAuthEndpoint` (the request
+ * metrics, the CORS preflight, the 405 to a method other than GET, the session read with its 403 to
+ * a banned session, the `etag` query's `X-Expires`) and the id's 400s (this schema), which read no
+ * database.
+ *
+ * The shaping below (`resModelVersionDetails`, `prepareModelVersionResponse`,
+ * `getVersionShowcaseImages`, `showcaseVariesByRegion`) stays: the by-hash routes still answer
+ * through it.
+ */
+async function forwardModelVersion(req: NextApiRequest, res: NextApiResponse) {
   const results = schema.safeParse(req.query);
   if (!results.success)
     return res.status(400).json({ error: z.prettifyError(results.error) ?? 'Invalid id' });
-
-  const { id } = results.data;
-  if (!id) return res.status(400).json({ error: 'Missing modelVersionId' });
-  const status = restModeratorViewer(req, user)?.isModerator ? undefined : ModelStatus.Published;
-
-  const allowedBrowsingLevels = apiBrowsingLevel(req);
-
-  try {
-    const modelVersion = await dbRead.$queryRaw<
-      (ModelVersionApiReturn & { vaeId?: number | null })[]
-    >`
-      SELECT
-        mv.id,
-        mv."modelId",
-        mv.name,
-        mv."nsfwLevel",
-        mv."createdAt",
-        mv."updatedAt",
-        mv.status,
-        mv."publishedAt",
-        mv."trainedWords",
-        mv."trainingStatus",
-        mv."trainingDetails",
-        mv."baseModel",
-        mv."baseModelType",
-        mv.description,
-        (SELECT rr."resourceId" FROM "RecommendedResource" rr
-         WHERE rr."sourceId" = mv.id
-           AND rr.settings->>'isLinkedComponent' = 'true'
-           AND rr.settings->>'componentType' = 'VAE'
-         LIMIT 1) AS "vaeId",
-        mv."uploadType",
-        mv."usageControl",
-        mv."availability",
-        mv.flags,
-        COALESCE(
-          (
-            SELECT json_agg(
-              json_build_object(
-                'downloadCount', m."downloadCount",
-                'ratingCount', m."ratingCount",
-                'rating', m.rating,
-                'thumbsUpCount', m."thumbsUpCount",
-                'thumbsDownCount', m."thumbsDownCount"
-              )
-            )
-            FROM "ModelVersionMetric" m
-            WHERE m."modelVersionId" = mv.id AND m.timeframe = 'AllTime'
-          ),
-          '[]'::json
-        ) as metrics,
-        COALESCE(
-          (
-            SELECT json_agg(
-              json_build_object(
-                'id', mf.id,
-                'url', mf.url,
-                'sizeKB', mf."sizeKB",
-                'name', mf.name,
-                'overrideName', mf."overrideName",
-                'type', mf.type,
-                'visibility', mf.visibility,
-                'metadata', mf.metadata,
-                'pickleScanResult', mf."pickleScanResult",
-                'pickleScanMessage', mf."pickleScanMessage",
-                'virusScanResult', mf."virusScanResult",
-                'virusScanMessage', mf."virusScanMessage",
-                'scannedAt', mf."scannedAt",
-                'modelVersionId', mf."modelVersionId",
-                'hashes', COALESCE(
-                  (
-                    SELECT json_agg(
-                      json_build_object(
-                        'type', h.type,
-                        'hash', h.hash
-                      )
-                    )
-                    FROM "ModelFileHash" h
-                    WHERE h."fileId" = mf.id
-                  ),
-                  '[]'::json
-                )
-              )
-            )
-            FROM "ModelFile" mf
-            WHERE mf."modelVersionId" = mv.id
-              AND mf."deletedAt" IS NULL
-          ),
-          '[]'::json
-        ) as files,
-        (
-          SELECT json_build_object(
-            'name', m.name,
-            'sfwName', m."sfwName",
-            'type', m.type,
-            'nsfw', m.nsfw,
-            'poi', m.poi,
-            'mode', m.mode,
-            'availability', m.availability,
-            'userId', m."userId",
-            'minor', m.minor,
-            'sfwOnly', m."sfwOnly"
-          )
-          FROM "Model" m
-          WHERE m.id = mv."modelId"
-        ) as model
-      FROM "ModelVersion" mv
-      WHERE mv.id = ${id}
-        ${
-          status
-            ? Prisma.sql`AND mv.status = ${status}::"ModelStatus"
-              AND (mv."publishedAt" IS NULL OR mv."publishedAt" <= now())
-              AND EXISTS (
-                SELECT 1 FROM "Model" m WHERE m.id = mv."modelId" AND m.status = ${status}::"ModelStatus"
-              )`
-            : Prisma.empty
-        }
-        AND (mv."nsfwLevel" & ${allowedBrowsingLevels}) != 0
-      LIMIT 1
-    `.then((results) => results[0] || null);
-
-    await resModelVersionDetails(req, res, modelVersion, async () =>
-      restOwnerOrModeratorViewer(req, user)
-    );
-  } catch (e) {
-    const error = e as Error;
-    logToAxiom({
-      type: 'error',
-      name: 'api-model-version-details',
-      message: error.message,
-      cause: error.cause,
-      stack: error.stack,
-    });
-
-    return res.status(500).json({ error: 'Failed to fetch model version details' });
-  }
+  if (!results.data.id) return res.status(400).json({ error: 'Missing modelVersionId' });
+  await serveFeedGoForwardRest({ route: 'v1-model-versions', req, res });
 }
+
+export default MixedAuthEndpoint(forwardModelVersion, ['GET'], { scope: MODEL_VIEW_SCOPE });
 
 /**
  * A version's showcase at `browsingLevel`, with the tags `getShowcaseImageFilter` reads. What is

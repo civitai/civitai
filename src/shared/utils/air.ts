@@ -1,5 +1,6 @@
 import { Air } from '@civitai/orchestration-client';
 import { DEFAULT_STRENGTH_RANGE } from '~/shared/constants/generation.constants';
+import { getBaseModelAir } from '@civitai/shared/basemodel2';
 import { ecosystems, getRootEcosystem } from '~/shared/constants/basemodel.constants';
 import type { GenerationResource, GenerationResourceValue } from '~/shared/types/generation.types';
 import { ModelType } from '~/shared/utils/prisma/enums';
@@ -128,7 +129,11 @@ export function getAirEcosystem(baseModelOrKey: string) {
   let ecosystem = baseModelOrKey;
   try {
     ecosystem = getRootEcosystem(baseModelOrKey).key;
-  } catch {}
+  } catch {
+    // A base model only the catalogue has (the few-step builds, such as Anima Turbo).
+    const air = getBaseModelAir(baseModelOrKey);
+    if (air) return air;
+  }
   // Upscaler models use 'Other' in AIR for backwards compatibility
   if (ecosystem === 'Upscaler') ecosystem = 'Other';
   return ecosystem.toLowerCase();

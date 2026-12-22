@@ -103,12 +103,12 @@ describe('page resource picker ⇄ shared modal maturity seam', () => {
     // Exact ledger, not a "does not contain" check: a NEW option is a change to
     // what the host could pass, and must be reviewed at this seam either way.
     expect(topLevelFieldNames(read(OPTIONS_FILE), 'ResourceSelectOptions')).toEqual([
+      // samplingModeOnly / excludeSamplingModes only narrow the result set; neither has a say over maturity.
       'canGenerate',
       'excludeIds',
-      // turboOnly / excludeTurbo only narrow the result set; neither has a say over maturity.
-      'excludeTurbo',
+      'excludeSamplingModes',
       'resources',
-      'turboOnly',
+      'samplingModeOnly',
     ]);
   });
 

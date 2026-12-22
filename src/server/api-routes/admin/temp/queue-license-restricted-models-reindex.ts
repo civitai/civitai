@@ -1,4 +1,6 @@
 import { Prisma } from '@prisma/client';
+import * as z from 'zod';
+import { baseModelRecords } from '~/shared/constants/basemodel.constants';
 import { nonCommercialBaseModels, sameLicenseBaseModels } from '~/server/common/constants';
 import { dbRead } from '~/server/db/client';
 import {
@@ -24,12 +26,29 @@ import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
  * Params (query):
  *   dryRun    - default true. Report the id count and the current queue depth, queue nothing.
  *   chunkSize - default 1000. Ids per queueUpdate call.
+ *   baseModel - optional. Queue the models with a version on this base model instead, whatever its
+ *               licence: for a base whose licence just stopped being restricted, which the default
+ *               set no longer includes.
  *
  * The response is read back from the queue; what `landed` proves is in `queueModelsReindex`.
  */
 
-async function queryLicenseRestrictedModelIds() {
-  const baseModels = [...new Set<string>([...nonCommercialBaseModels, ...sameLicenseBaseModels])];
+const knownBaseModels = new Set(baseModelRecords.map((r) => r.name));
+export const routeSchema = queueModelsReindexSchema.extend({
+  baseModel: z
+    .string()
+    .refine((name) => knownBaseModels.has(name), 'not a base model')
+    .optional(),
+});
+
+export function reindexBaseModels(baseModel?: string): string[] {
+  return baseModel
+    ? [baseModel]
+    : [...new Set<string>([...nonCommercialBaseModels, ...sameLicenseBaseModels])];
+}
+
+async function queryLicenseRestrictedModelIds(baseModel?: string) {
+  const baseModels = reindexBaseModels(baseModel);
   const rows = await dbRead.$queryRaw<{ modelId: number }[]>`
     SELECT DISTINCT "modelId"
     FROM "ModelVersion"
@@ -39,10 +58,15 @@ async function queryLicenseRestrictedModelIds() {
 }
 
 export default WebhookEndpoint(async (req, res) => {
-  const parsed = queueModelsReindexSchema.safeParse(req.query);
+  const parsed = routeSchema.safeParse(req.query);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
   return res
     .status(200)
-    .json(await queueModelsReindex(await queryLicenseRestrictedModelIds(), parsed.data));
+    .json(
+      await queueModelsReindex(
+        await queryLicenseRestrictedModelIds(parsed.data.baseModel),
+        parsed.data
+      )
+    );
 });

@@ -139,4 +139,9 @@ export interface StudioBackend {
   getBuzz(): Promise<{ yellow: number; green: number; blue: number } | null>;
   /** The training service status moderators set on the main app; null when the host can't read it. */
   getServiceStatus(): Promise<TrainingServiceStatus | null>;
+  /** A membership plan to offer on Review, as the host words it; null = offer nothing. */
+  getMembershipOffer(): Promise<MembershipOffer | null>;
 }
+
+/** The main app's inline membership upsell, as display strings (`getInlineMembershipOffer`). */
+export type MembershipOffer = { headline: string; detail: string; priceLabel: string };

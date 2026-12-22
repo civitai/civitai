@@ -155,13 +155,11 @@ describe('cosmeticCache L1: COSMETICS_L1', () => {
 
 // The frame cache's appendFn puts each wearer's `lights` on the frame it reads from cosmetics2.
 describe("cosmeticEntityCaches: a wearer's lights stay on that wearer", () => {
-  // equippedToId -> the userData its UserCosmetic row holds.
+  // equippedToId -> the userData its UserCosmetic row holds. The lookup's statement is replayed from
+  // its flattened pieces (runHotRead13), so its only values are the ids asked for.
   const wearing = (cosmeticId: number, userData: Record<number, unknown>) =>
-    dbMock.dbWrite.$queryRaw.mockImplementation((async (
-      _s: unknown,
-      idList: { values: number[] }
-    ) =>
-      idList.values
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (_s: unknown, ...ids: number[]) =>
+      ids
         .filter((id) => id in userData)
         .map((id) => ({
           cosmeticId,

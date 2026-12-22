@@ -8,6 +8,10 @@ import {
   type SampledRowBuffer,
 } from '~/server/clickhouse/sampled-row-buffer';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import {
+  countSearchRefusal,
+  setSearchRefusalLogOff,
+} from '~/server/metrics/search-refusal-log.metrics';
 import { registerCounterWithLabels } from '~/server/prom/client';
 import { REDIS_SYS_KEYS, sysRedis, withSysReadDeadline } from '~/server/redis/client';
 import { readGuardStatus } from '~/server/services/semantic-guard-status';
@@ -43,6 +47,8 @@ export type SemanticSearchPath =
   | 'steered'
   | 'refused_steer';
 export type RefusedSearchPath = Extract<SemanticSearchPath, `refused_${string}`>;
+const isRefusedPath = (path: SemanticSearchPath): path is RefusedSearchPath =>
+  path.startsWith('refused_');
 
 // The only verdicts whose refused searches are run anyway, for the ids they would have served.
 // Everything else, minor-adjacent verdicts and any added later included, is never run.
@@ -155,26 +161,36 @@ export function buildSemanticAuditRow(
 /** The ids a refused search would have served: its candidates, before hydration. */
 export type RefusedCandidates = { ids: number[]; guard?: GuardRead; cacheHit?: boolean };
 
-type SemanticAuditConfig = CaptureConfig & {
+export type SemanticAuditConfig = CaptureConfig & {
   /** Run refused searches for their ids; set only once the `resultsServed` column is live. */
   refusalCandidates: boolean;
+  /**
+   * Stops refused searches being logged. They ignore every other capture setting, so this is the
+   * only way to stop them.
+   */
+  refusalsOff?: boolean;
 };
 
 export function parseSemanticAuditConfig(
   raw: Record<string, string> | null | undefined
 ): SemanticAuditConfig {
-  return { ...parseCaptureConfig(raw), refusalCandidates: raw?.refusalCandidates === '1' };
+  return {
+    ...parseCaptureConfig(raw),
+    refusalCandidates: raw?.refusalCandidates === '1',
+    refusalsOff: raw?.refusalsOff === '1',
+  };
 }
 
 export type SemanticSearchAudit = {
   /** Fire-and-forget at call sites; returns the settled promise for tests. */
   record: (entry: SemanticAuditEntry) => Promise<void>;
   /**
-   * Records a refused search. While capture and `refusalCandidates` are on, it first runs
+   * Records a refused search whatever the sampling settings, and when they cannot be read; only
+   * `refusalsOff` stops it. While capture and `refusalCandidates` are on, it first runs
    * `compute` for the ids it would have served; a failed run records the refusal alone.
    */
   recordRefused: (
-    entry: SemanticAuditEntry,
+    entry: SemanticAuditEntry & { searchPath: RefusedSearchPath },
     compute: () => Promise<RefusedCandidates>
   ) => Promise<void>;
   flush: () => Promise<void>;
@@ -196,6 +212,16 @@ export function createSemanticSearchAudit(
 ): SemanticSearchAudit & Pick<SampledRowBuffer<SemanticAuditRow>, 'pending' | 'dropped'> {
   const rows = createSampledRowBuffer<SemanticAuditRow>({
     ...deps,
+    insert: async (batch) => {
+      const refusals = batch.filter((r) => isRefusedPath(r.searchPath)).length;
+      try {
+        await deps.insert(batch);
+      } catch (error) {
+        countSearchRefusal('failed', refusals);
+        throw error;
+      }
+      countSearchRefusal('written', refusals);
+    },
     table: SEMANTIC_SEARCH_AUDIT_TABLE,
     counters: { batches: batchCounter, rows: rowCounter },
   });
@@ -213,19 +239,32 @@ export function createSemanticSearchAudit(
     runsInWindow++;
     return true;
   };
-  const record = async (entry: SemanticAuditEntry) => {
+  const write = async (entry: SemanticAuditEntry) => {
     let withheld: ReadonlySet<string> | null = null;
     if (entry.guard.rules.length) withheld = await deps.withheldRules().catch(() => null);
     // A refusal or a guard flag is what a review reads, so it is never sampled away.
     const unsampled = !!entry.wordVerdict || entry.guard.rules.length > 0;
     return rows.push((at, traceId) => buildSemanticAuditRow(entry, at, traceId, withheld), {
       unsampled,
+      always: isRefusedPath(entry.searchPath),
     });
   };
+  // Counts a refusal, and reads whether the off switch stops it. An unreadable switch does not.
+  const openRefusal = async () => {
+    countSearchRefusal('attempted');
+    const config = await deps.getConfig().catch(() => undefined);
+    if (config?.refusalsOff) countSearchRefusal('switched_off');
+    return { config, stopped: !!config?.refusalsOff };
+  };
   return {
-    record,
+    // Some refusals arrive here, with nothing to run: an upload over the viewer's level is one.
+    record: async (entry) => {
+      if (isRefusedPath(entry.searchPath) && (await openRefusal()).stopped) return;
+      return write(entry);
+    },
     recordRefused: async (entry, compute) => {
-      const config = await deps.getConfig().catch(() => undefined);
+      const { config, stopped } = await openRefusal();
+      if (stopped) return;
       const run =
         entry.resultsServed &&
         !entry.withholdComputedIds &&
@@ -235,8 +274,8 @@ export function createSemanticSearchAudit(
         now() <= config.until &&
         takeRun();
       const computed = run ? await compute().catch(() => undefined) : undefined;
-      if (!computed) return record(entry);
-      return record({
+      if (!computed) return write(entry);
+      return write({
         ...entry,
         resultsServed: false,
         resultIds: computed.ids,
@@ -261,20 +300,25 @@ function semanticSearchAudit(): SemanticSearchAudit {
   const client = clickhouse;
   if (!client)
     return (instance = {
-      record: async () => undefined,
-      recordRefused: async () => undefined,
+      record: async (entry) => {
+        if (isRefusedPath(entry.searchPath)) countSearchRefusal('attempted');
+      },
+      recordRefused: async () => countSearchRefusal('attempted'),
       flush: async () => undefined,
     });
   return (instance = createSemanticSearchAudit({
     // A failed or slow read memoizes "off" for one TTL instead of re-reading per request.
     getConfig: createTtlMemo(async () => {
       try {
-        return parseSemanticAuditConfig(
+        const config = parseSemanticAuditConfig(
           await withSysReadDeadline(
             sysRedis.hGetAll<string>(REDIS_SYS_KEYS.SYSTEM.SEMANTIC_SEARCH_AUDIT)
           )
         );
+        setSearchRefusalLogOff(!!config.refusalsOff);
+        return config;
       } catch {
+        setSearchRefusalLogOff(false);
         return { ...CAPTURE_OFF, refusalCandidates: false };
       }
     }, CONFIG_TTL_MS),
@@ -298,7 +342,7 @@ export function recordSemanticAudit(entry: SemanticAuditEntry): void {
 
 /** As recordSemanticAudit, for a refused search; the extra run happens after the response. */
 export function recordRefusedSemanticAudit(
-  entry: SemanticAuditEntry,
+  entry: SemanticAuditEntry & { searchPath: RefusedSearchPath },
   compute: () => Promise<RefusedCandidates>
 ): void {
   void semanticSearchAudit()

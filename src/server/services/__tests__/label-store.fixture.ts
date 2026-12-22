@@ -62,6 +62,12 @@ export const LISTED_IMAGE_FUNCTIONS_MIGRATION = path.resolve(
   '../../../../packages/civitai-db-schema/prisma/migrations/20280108130250_label_store_listed_image_functions/migration.sql'
 );
 
+/** training_examples and v3_image_held read a post's hold takedown entry. */
+export const POST_HOLD_KEY_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20280127120100_label_store_post_hold_key/migration.sql'
+);
+
 /** v3_image_held's pHash-twin leg probes the users a CsamReport names through these indexes. */
 export const CSAM_REPORT_USER_IDX_MIGRATION = path.resolve(
   __dirname,
@@ -213,4 +219,5 @@ export async function bootLabelStore(db: PGlite) {
   await db.exec(readFileSync(V3_HELD_TWIN_PROBE_MIGRATION, 'utf8'));
   await db.exec(readFileSync(LISTED_IMAGE_TABLE_MIGRATION, 'utf8'));
   await db.exec(readFileSync(LISTED_IMAGE_FUNCTIONS_MIGRATION, 'utf8'));
+  await db.exec(readFileSync(POST_HOLD_KEY_MIGRATION, 'utf8'));
 }

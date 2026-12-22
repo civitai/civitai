@@ -40,7 +40,8 @@ import type {
   ImageSelectSource,
   ImageSelectTrainingFilter,
 } from '~/components/ImageGeneration/GenerationForm/resource-select.types';
-import { getStepMeta } from '~/components/ImageGeneration/GenerationForm/generation.utils';
+import type { PostableGeneratedMedia } from '~/components/ImageGeneration/utils/postGeneratedMedia';
+import { toGeneratedSelection } from '~/components/ImageGeneration/utils/toPostableMedia';
 import { MarkerFiltersDropdown } from '~/components/ImageGeneration/MarkerFiltersDropdown';
 import {
   matchesMarkerTags,
@@ -100,7 +101,7 @@ export type SelectedImage = {
   generationWorkflowId?: string;
   /** Uploaded selections only: the image row. */
   imageId?: number;
-};
+} & Pick<PostableGeneratedMedia, 'mediaType' | 'audioMetadata' | 'generatedOutput'>;
 
 type UploadedImage = Omit<ImageGetMyInfinite[number], 'meta'> & { meta: ImageMetaProps | null };
 type TrainedData = Omit<RecentTrainingData[number], 'metadata' | 'modelVersion'> & {
@@ -126,13 +127,7 @@ function getItemDate(item: GridItem) {
 function toSelectedImage(item: GridItem): SelectedImage {
   switch (item.type) {
     case 'generation':
-      return {
-        url: item.img.url,
-        label: ((item.img.step.params as any)?.prompt as string) ?? '',
-        type: item.img.type,
-        meta: getStepMeta(item.img.step),
-        generationWorkflowId: item.img.workflowId,
-      };
+      return toGeneratedSelection(item.img);
     case 'uploaded':
       return {
         url: item.img.url,

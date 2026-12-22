@@ -3,6 +3,7 @@
   import { enhance } from '$app/forms';
   import { Badge } from '@civitai/ui/components/ui/badge/index.js';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
+  import { Checkbox } from '@civitai/ui/components/ui/checkbox/index.js';
   import BadgePicker from './BadgePicker.svelte';
   import { dateTime, num } from '$lib/format';
   import type { Account } from './user-account';
@@ -38,6 +39,8 @@
     },
   });
   let badgeId = $state('');
+  // Who pays a single cosmetic's refund: on, the creator's payout is reversed; off, Civitai pays.
+  let reversePayout = $state(true);
   // `reset: false`: a reset would empty the box picker's hidden input under a still-shown choice.
   const boxGranting = new FormState({ onSuccess: () => onSuccess(), reset: false });
   // Separate from boxGranting: that one sets reset: false, this one needs the default reset.
@@ -72,9 +75,15 @@
         title="Shop purchases"
         total={result.shopPurchases.items.length} capped={result.shopPurchases.truncated}
         shown={10}
-        hint="Refunding flags the purchase and takes back what it granted: the cosmetic, a pack's cosmetics, or the box (its reward, once opened). The Buzz is not returned automatically — use the Buzz section."
+        hint="Refunding flags the purchase and takes back what it granted: the cosmetic, a pack's cosmetics, or the box (its reward, once opened). A single cosmetic or a creator's box returns the Buzz too; for a pack or a Civitai box, return the Buzz in the Buzz section."
       >
         {#snippet children(limit)}
+          {#if canAct && result.shopPurchases.items.some((p) => !p.refunded)}
+            <label class="mb-2 flex items-center gap-2 text-xs text-dark-2">
+              <Checkbox bind:checked={reversePayout} />
+              Reverse the creator's payout on a single cosmetic's refund (a creator's box always does)
+            </label>
+          {/if}
           <ul class="space-y-1 text-sm">
             {#each result.shopPurchases.items.slice(0, limit) as p (p.buzzTransactionId)}
               <li class="flex flex-wrap items-baseline gap-x-2">
@@ -91,6 +100,7 @@
                       name="buzzTransactionId"
                       value={p.buzzTransactionId}
                     />
+                    <input type="hidden" name="clawback" value={String(reversePayout)} />
                     <Button type="submit" size="xs" variant="destructive" disabled={form.submitting}>
                       Refund
                     </Button>

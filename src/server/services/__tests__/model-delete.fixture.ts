@@ -34,7 +34,8 @@ const SCHEMA = `
     url text NOT NULL,
     type text NOT NULL DEFAULT 'Model',
     "dataPurged" boolean NOT NULL DEFAULT false,
-    "deletedAt" timestamp(3)
+    "deletedAt" timestamp(3),
+    metadata jsonb
   );
   CREATE TABLE "ResourceReview" (
     id int PRIMARY KEY, "userId" int NOT NULL, "modelId" int,

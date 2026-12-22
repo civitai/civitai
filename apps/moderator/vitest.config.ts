@@ -6,6 +6,9 @@ import { defineConfig } from 'vitest/config';
 // Node-env unit tests over plain modules — the same shape as apps/auth and apps/creator-studio, and
 // NOT the SvelteKit pipeline. `name` is required and must keep the `app:` prefix; see the `apps/*`
 // note in the root vitest.config.mts for why dropping it moves this suite into the packages job.
+// As the root config does: CI runs in UTC, so a run of this config alone on any machine does too.
+process.env.TZ = 'UTC';
+
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const from = (p: string) => path.resolve(dir, p);
 

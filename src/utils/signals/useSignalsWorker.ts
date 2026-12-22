@@ -20,6 +20,7 @@ import {
   TOKEN_REFRESH_BACKOFF,
 } from './backoff';
 import { EventEmitter, teardownSignalWorker } from './utils';
+import { retryUnlessPaused } from '~/utils/trpc-requests-paused';
 
 const WORKER_PING_TIMEOUT_MS = 3000;
 const STALE_SCRIPT_MAX_RETRIES = 3;
@@ -89,7 +90,7 @@ export function useSignalsWorker(options?: {
   const queryUtils = trpc.useUtils();
   const tokenQuery = trpc.signals.getToken.useQuery(undefined, {
     enabled: !!userId && shouldInitialize,
-    retry: isDev ? false : TOKEN_FETCH_MAX_RETRIES,
+    retry: isDev ? false : retryUnlessPaused(TOKEN_FETCH_MAX_RETRIES),
     // React Query's default delay is deterministic, so every tab that failed together retried together.
     retryDelay: getTokenFetchRetryDelay,
   });

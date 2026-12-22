@@ -319,8 +319,8 @@
     <h2 id="guide-title">What each level means</h2>
     <p class="lead">Rate what the image shows, not what you would like to see.</p>
     <div class="guide-cols">
-      <RatingGuide guide={facts.ratingGuide.slice(0, half)} />
-      <RatingGuide guide={facts.ratingGuide.slice(half)} />
+      <RatingGuide guide={facts.ratingGuide.slice(0, half)} inline />
+      <RatingGuide guide={facts.ratingGuide.slice(half)} inline />
     </div>
     <div class="question-rules"><QuestionRules /></div>
   </section>

@@ -10,7 +10,7 @@ import { formatDate } from '~/utils/date-helpers';
 import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
 import { IconTreeFarmPine } from './TreeFarmPineIcon';
-import { TreeFarmRewardThumb } from './TreeFarmRewardThumb';
+import { isBannerReward, TreeFarmRewardThumb } from './TreeFarmRewardThumb';
 import { useNameplateSampleName } from './tree-farm.data';
 import type {
   TreeFarmGoal,
@@ -168,7 +168,12 @@ function MilestoneRow({
   const label = m.cosmetic ? rewardLabel(m.cosmetic.name, m.cosmetic.type, m.id) : null;
   return (
     <div
-      className={clsx(styles.tile, 'flex items-center gap-4 rounded-xl px-4 py-2.5')}
+      className={clsx(
+        styles.tile,
+        'flex items-center gap-4 rounded-xl px-4 py-2.5',
+        isBannerReward(m.cosmetic as never) &&
+          'max-sm:flex-col max-sm:items-start max-sm:gap-2 max-sm:[&>*]:max-w-full'
+      )}
       style={m.reached ? undefined : { opacity: 0.85 }}
     >
       <TreeFarmRewardThumb

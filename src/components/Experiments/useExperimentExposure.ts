@@ -2,7 +2,11 @@ import { useEffect } from 'react';
 import { useInView } from 'react-intersection-observer';
 import { useTrackEvent } from '~/components/TrackView/track.utils';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import type { ExperimentKey, ExperimentSurface } from '~/shared/constants/experiments.constants';
+import type {
+  ExperimentAssignmentSource,
+  ExperimentKey,
+  ExperimentSurface,
+} from '~/shared/constants/experiments.constants';
 import { useExperiment } from './useExperiment';
 
 const STORAGE_KEY = 'experiment-exposures';
@@ -50,14 +54,34 @@ export function useExperimentExposure(
   const userId = currentUser?.id;
   useEffect(() => {
     if (!inView || !userId || !variant || !assignment || assignment === 'signed-out') return;
-    if (!claimExposure(userId, key)) return;
-    trackAction({
-      type: 'Experiment_Exposure',
-      details: { exp: key, variant, assignment, surface },
-    }).catch(() => undefined);
+    logExperimentExposure({ userId, key, variant, assignment, surface }, trackAction);
   }, [inView, userId, key, variant, assignment, surface, trackAction]);
 
   return ref;
+}
+
+/** The hook's log step, for a surface with no React node to watch (the Training Studio element). */
+export function logExperimentExposure(
+  {
+    userId,
+    key,
+    variant,
+    assignment,
+    surface,
+  }: {
+    userId: number;
+    key: ExperimentKey;
+    variant: string;
+    assignment: ExperimentAssignmentSource;
+    surface: ExperimentSurface;
+  },
+  trackAction: ReturnType<typeof useTrackEvent>['trackAction']
+) {
+  if (!claimExposure(userId, key)) return;
+  trackAction({
+    type: 'Experiment_Exposure',
+    details: { exp: key, variant, assignment, surface },
+  }).catch(() => undefined);
 }
 
 export function resetExperimentExposuresForTests() {

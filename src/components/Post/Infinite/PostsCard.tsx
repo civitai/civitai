@@ -26,9 +26,12 @@ import { useTrackImpression } from '~/components/TrackView/useTrackImpression';
 export function PostsCard({
   data: { images, id, stats, imageCount, cosmetic, user, publishedAt },
   height,
+  priority,
 }: {
   data: PostsInfiniteModel;
   height?: number;
+  /** In the feed's first row: its image loads ahead of the rest. See `EdgeMedia`. */
+  priority?: boolean;
 }) {
   const currentUser = useCurrentUser();
   const image = images[0];
@@ -112,6 +115,7 @@ export function PostsCard({
                     imageId={image.id}
                     width={450}
                     placeholder="empty"
+                    priority={priority}
                   />
                 )}
               </NextLink>

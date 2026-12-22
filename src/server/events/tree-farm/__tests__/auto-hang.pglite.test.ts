@@ -8,6 +8,7 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { testerFlag } from '~/test-utils/testerFlagFake';
+import { UserFlag } from '~/shared/constants/user-flags.constants';
 
 /**
  * Civchan's tick against the real EventTree migrations and the real hang path. Flipt and Redis are
@@ -94,7 +95,7 @@ const PREREQUISITES = `
   );
   CREATE TABLE "UserCosmetic" (
     "userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, "claimKey" TEXT NOT NULL DEFAULT 'claimed',
-    data JSONB, PRIMARY KEY ("userId", "cosmeticId", "claimKey")
+    data JSONB, "obtainedAt" TIMESTAMP(3) NOT NULL DEFAULT now(), PRIMARY KEY ("userId", "cosmeticId", "claimKey")
   );
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
   CREATE TABLE "Image" (
@@ -495,6 +496,27 @@ describe('what Civchan leaves alone, beside what she hangs in the same tick', ()
     expect(await slice(2)).toBeNull();
   });
 
+  // Due 20 hours after her last hang of it, not at 00:00 UTC: the read leaves it out until then, so
+  // placeOrnament never has to refuse it.
+  it('leaves an ornament out until 20 hours after its last hang', async () => {
+    await player(1, range(1));
+    fx.members.add(1);
+    await lineTree(1);
+    // No skip window, so the 23:59 tick that finds nothing due does not hold her off the next one.
+    await knobs({ perHourMax: 1000, skipUnhangableMs: 0 });
+    await at(T0.getTime());
+    expect(await tick()).toMatchObject({ hung: 1 });
+
+    // Left out by the read: a refusal here would mean the read offered it and placeOrnament said no.
+    await at(T0.getTime() + 20 * 60 * MINUTE - MINUTE);
+    const early = await tick();
+    expect(early.hung).toBe(0);
+    expect(early.refusedByCode).toEqual({});
+
+    await at(T0.getTime() + 20 * 60 * MINUTE);
+    expect(await tick()).toMatchObject({ hung: 1 });
+  });
+
   it('hangs nothing with the run flag off, then hangs with it on', async () => {
     await player(1, range(11));
     await lineTree(1);
@@ -753,6 +775,30 @@ describe('the switches', () => {
     fx.members.add(2);
     await expect(assertCanTurnOnAutoHang(1, true, isMember)).rejects.toThrow("can't hang for you");
     await expect(assertCanTurnOnAutoHang(2, true, isMember)).resolves.toBeUndefined();
+  });
+
+  // Product decision: the points flag takes credit, not play; a memorial still stops her.
+  it('lets a points-excluded player turn her on, but not a memorialized one', async () => {
+    await player(1, range(11), { on: false });
+    await player(2, range(11), { on: false });
+    await h.pg.query(`UPDATE "User" SET flags = $1 WHERE id = 1`, [
+      UserFlag.ExcludeFromEventPoints,
+    ]);
+    await h.pg.query(`UPDATE "User" SET flags = $1 WHERE id = 2`, [
+      UserFlag.ExcludeFromEventPoints | UserFlag.Memorialized,
+    ]);
+    await expect(assertCanTurnOnAutoHang(1, true, isMember)).resolves.toBeUndefined();
+    await expect(assertCanTurnOnAutoHang(2, true, isMember)).rejects.toThrow("can't hang for you");
+  });
+
+  it.each([
+    ['banned', `"bannedAt" = now()`],
+    ['deleted', `"deletedAt" = now()`],
+    ['muted', `muted = true`],
+  ])('refuses "on" to a %s player', async (_, set) => {
+    await player(1, range(11), { on: false });
+    await h.pg.exec(`UPDATE "User" SET ${set} WHERE id = 1`);
+    await expect(assertCanTurnOnAutoHang(1, true, isMember)).rejects.toThrow("can't hang for you");
   });
 
   it('keeps per-ornament opt-outs through the master switch going off and on', async () => {

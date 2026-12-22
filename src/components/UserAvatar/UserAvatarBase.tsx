@@ -13,7 +13,6 @@ import {
   Paper,
   Stack,
   Text,
-  useComputedColorScheme,
   useMantineTheme,
 } from '@mantine/core';
 import { IconUser } from '@tabler/icons-react';
@@ -101,10 +100,10 @@ export function UserAvatarBase({
   renderHoverCard,
   withShowcaseHat = false,
   modPictureLink = false,
+  priority,
   className,
 }: UserAvatarBaseProps) {
   const theme = useMantineTheme();
-  const colorScheme = useComputedColorScheme('dark');
   const features = useFeatureFlags();
   const currentUser = useCurrentUser();
   // 🔴 The VIEWER's level, not the page's: ImageDetail2 sets a page override to the image's rating,
@@ -154,7 +153,9 @@ export function UserAvatarBase({
     avatarUser.profilePicture?.ingestion === 'Blocked' ||
     (!isOwnerPreview &&
       (!features.canViewNsfw ? !passesSfwGate : !Flags.hasFlag(browsingLevel, nsfwLevel)));
-  const avatarBgColor = colorScheme === 'dark' ? 'rgba(255,255,255,0.31)' : 'rgba(0,0,0,0.31)';
+  // Let CSS pick the scheme: the server can't see the viewer's stored choice, so branching on it in
+  // JS renders a different style than the first client render (hydration mismatch).
+  const avatarBgColor = 'light-dark(rgba(0,0,0,0.31), rgba(255,255,255,0.31))';
 
   const image = avatarUser.profilePicture;
   // A stored `blob:` url is a dead client-only handle (legacy upload bug); treat it
@@ -230,6 +231,7 @@ export function UserAvatarBase({
                     username={avatarUser.username}
                     image={image}
                     width={size === 'xl' ? 450 : undefined}
+                    priority={priority}
                   />
                 )}
               </Paper>
@@ -322,6 +324,8 @@ export type UserAvatarBaseProps = {
   withShowcaseHat?: boolean;
   /** Moderators only: the avatar opens the profile picture in image detail instead of the profile. */
   modPictureLink?: boolean;
+  /** The page's own subject, on screen at first paint: its picture loads at once. See `EdgeMedia`. */
+  priority?: boolean;
   className?: string;
 };
 

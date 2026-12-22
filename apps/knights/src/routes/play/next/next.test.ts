@@ -311,10 +311,10 @@ describe('GET /play/next', () => {
       expect(ids((await ask([], {}, -2)).body)).toEqual([1]);
     });
 
-    it('serves up to a full buffer (3) in one request and no more', async () => {
+    it('serves up to a full buffer (6) in one request and no more', async () => {
       queueOfFive(30);
-      expect(ids((await ask([], {}, 3)).body)).toEqual([1, 2, 3]);
-      expect(ids((await ask([], {}, 50)).body)).toHaveLength(3);
+      expect(ids((await ask([], {}, 6)).body)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(ids((await ask([], {}, 50)).body)).toHaveLength(6);
     });
 
     it('reads as many named items as a full buffer, the item on screen and the votes in flight', async () => {

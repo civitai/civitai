@@ -31,9 +31,8 @@
     expandedCount,
     repeatsOf,
     selectionTakesRepeats,
-    labelModeForCard,
-    sweepLabelMode,
     labelString,
+    labelModeOnContinue,
     nextImgId,
     runCard,
     runParamsKey,
@@ -673,10 +672,7 @@
         if (sel.loraType !== selection?.loraType || sel.media !== selection?.media)
           presetType = sel.loraType;
         selection = sel;
-        const labeled = images.some(isLabeled);
-        labelMode =
-          sweepLabelMode(sel.runs.map(runCard), previous, labelMode, labeled) ??
-          labelModeForCard(previous, runCard(sel.runs[0]!), labelMode, labeled);
+        labelMode = labelModeOnContinue(images, previous, sel.runs.map(runCard), labelMode);
         step = 2;
       }}
     />

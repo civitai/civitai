@@ -33,6 +33,8 @@ type OidcCodeContext = {
   impersonatedBy?: number;
   impExp?: number;
   proofFamily?: string;
+  /** The code was minted for an account other than the hub session's own: the user picked it for the app. */
+  picked?: boolean;
 };
 
 const field = (code: string) => createHash('sha256').update(code).digest('hex');

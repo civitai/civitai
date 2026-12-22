@@ -215,7 +215,7 @@ export const flux3Video = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) => {
     const { options, defaultModelId } = flux3VideoVersionsFor(_ext.workflow);
     return checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options },

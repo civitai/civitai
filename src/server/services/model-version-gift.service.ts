@@ -754,6 +754,7 @@ export async function redeemGiftLink(
     permissions,
     addedById,
     creatorLimit,
+    claimedAt = new Date(),
   }: {
     giftLinkId: number;
     userId: number;
@@ -762,13 +763,16 @@ export async function redeemGiftLink(
     addedById: number;
     /** The link creator's monthly limit; a new redemption past `limit` in [start, end) is refused. */
     creatorLimit?: { creatorId: number; limit: number; start: Date; end: Date };
+    /** The app clock the limit window was taken from, not the database's: with two clocks, a claim
+     * at a month boundary is stamped in the next month and never counted against the window. */
+    claimedAt?: Date;
   }
 ): Promise<GiftRedemptionOutcome> {
   try {
     return await client.$transaction(async (tx) => {
       const inserted = await tx.$executeRaw`
-        INSERT INTO "ModelVersionGiftRedemption" ("giftLinkId", "userId")
-        VALUES (${giftLinkId}, ${userId})
+        INSERT INTO "ModelVersionGiftRedemption" ("giftLinkId", "userId", "claimedAt")
+        VALUES (${giftLinkId}, ${userId}, ${claimedAt}::timestamp(3))
         ON CONFLICT DO NOTHING
       `;
       if (inserted === 1 && creatorLimit) {
@@ -887,6 +891,7 @@ export async function claimGift({ user, code }: { user: { id: number }; code: st
       // The claimer, as purchases record the buyer: the personal-data export keys EntityAccess on
       // addedById, so the creator here would put every recipient in the creator's export.
       addedById: userId,
+      claimedAt: new Date(now),
       creatorLimit: resolved.applies
         ? { creatorId: link.createdById, limit: resolved.limit, ...window }
         : undefined,

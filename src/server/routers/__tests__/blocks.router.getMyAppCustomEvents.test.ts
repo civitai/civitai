@@ -168,6 +168,7 @@ beforeEach(() => {
       blueGrossBuzz: 0,
     },
     refunded: { count: 0, grossBuzz: 0 },
+    byApp: [],
   });
 });
 

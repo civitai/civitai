@@ -112,7 +112,10 @@ vi.mock('~/server/services/system-cache', async (importOriginal) => ({
   ]),
 }));
 
-import { searchSemanticImages } from '~/server/services/semantic-image-search.service';
+import {
+  searchSemanticImages,
+  searchSimilarImages,
+} from '~/server/services/semantic-image-search.service';
 
 /** A session's views (`credentialViews`); the narrow-key cases pass their own after it. */
 const SESSION_VIEWS = { asModerator: true, asOwner: true };
@@ -253,6 +256,29 @@ describe('a stale index cannot surface a hidden image', () => {
     });
     expect(page.items.map((x) => x.id)).toEqual([101, 103]);
     expect(page.nextCursor).toBeUndefined();
+  });
+
+  it("the image page's Similar tab: 8 at most, counted under the similar-tab source", async () => {
+    const { semanticSearchCandidateCache } = await import(
+      '~/server/metrics/semantic-search.metrics'
+    );
+    const counter = semanticSearchCandidateCache();
+    counter.reset();
+    const ids = Array.from({ length: 12 }, (_, i) => 20 + i);
+    h.fakeGetAllImages = visibleOnly(new Set(ids));
+    const { source } = rankedSource(ids);
+
+    const items = await searchSimilarImages({
+      ...SESSION_VIEWS,
+      imageId: 20,
+      browsingLevel: PG,
+      user: VIEWER,
+      candidateSource: source,
+    });
+
+    expect(items.map((x) => x.id)).toEqual([21, 22, 23, 24, 25, 26, 27, 28]);
+    const series = (await counter.get()).values.map((v) => [v.labels.index, v.labels.source]);
+    expect(series).toEqual([['images', 'similar-tab']]);
   });
 
   it('never returns the source image of "more like this"', async () => {
@@ -1772,10 +1798,42 @@ describe('search by uploaded image', () => {
     // Marked refused, so the chip shows the refusal; no word check refused it, so none is named.
     expect(page).toMatchObject({ refused: true });
     expect(page).not.toHaveProperty('refusedBy');
+    expect(page).toMatchObject({ uploadRefusal: { code: 'refused_upload_level', nsfwLevel: R } });
     expect(calls).toHaveLength(0);
     expect(h.recordAudit).toHaveBeenLastCalledWith(
       expect.objectContaining({ searchPath: 'refused_upload_level', resultIds: [] })
     );
+  });
+
+  it("names the upload's level when the viewer's filters alone refused it", async () => {
+    const { page } = await run(R, PG | 2);
+    expect(page).toMatchObject({
+      refused: true,
+      uploadRefusal: { code: 'refused_upload_level', nsfwLevel: R },
+    });
+  });
+
+  it('names no level that adding to the filters would not serve', async () => {
+    const capped = await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: { browsingLevel: PG | 2, limit: 50 } as SemanticImageSearchInput,
+      user: VIEWER,
+      candidateSource: rankedSource([101]).source,
+      uploadAnchor: { nsfwLevel: R, imageUrl: IMAGE_URL },
+      servableBrowsingLevels: PG | 2,
+    });
+    expect(capped).toMatchObject({ refused: true });
+    expect(capped).not.toHaveProperty('uploadRefusal');
+
+    h.evalBoolean.mockReturnValue({ enabled: true });
+    const { page: clamped } = await run(R, PG | 2);
+    expect(clamped).toMatchObject({ refused: true });
+    expect(clamped).not.toHaveProperty('uploadRefusal');
+  });
+
+  it('gives no reason on a served upload', async () => {
+    const { page } = await run(R, ALL_LEVELS);
+    expect(page).not.toHaveProperty('uploadRefusal');
   });
 
   it('serves the same upload to a viewer who may see its level', async () => {

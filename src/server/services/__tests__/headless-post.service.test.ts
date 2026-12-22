@@ -114,7 +114,12 @@ const ctx = {
 
 const media = [{ workflowId: WORKFLOW_ID, url: 'https://orchestrator.example/out.png' }];
 
-const post = (overrides: Partial<{ publishedAt: Date | null }> = {}) =>
+const post = (
+  overrides: Partial<{
+    publishedAt: Date | null;
+    media: Parameters<typeof createHeadlessPost>[0]['media'];
+  }> = {}
+) =>
   createHeadlessPost({
     ctx,
     media,
@@ -202,6 +207,16 @@ describe('createHeadlessPost', () => {
     );
     expect(h.updatePost).toHaveBeenCalledWith(
       expect.objectContaining({ id: POST_ID, publishedAt: expect.any(Date) })
+    );
+    // No blob id, no generator output: a partial one would fail the row write.
+    expect(h.createImage.mock.calls[0][0]).not.toHaveProperty('generatedOutput');
+  });
+
+  it('records the generator output an output came from, so the queue marks it posted', async () => {
+    await post({ media: [{ ...media[0], blobId: 'blob-1' }] });
+
+    expect(h.createImage).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedOutput: { workflowId: WORKFLOW_ID, blobId: 'blob-1' } })
     );
   });
 

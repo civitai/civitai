@@ -86,4 +86,39 @@ describe('getSupportedCurrencies in-proc memoize', () => {
     // Two full attempts => the memo did not freeze in the first failure.
     expect(getMerchantCoins).toHaveBeenCalledTimes(2);
   });
+
+  it('keeps a coin NowPayments has off, flagged, so past deposits in it still have a name', async () => {
+    const { getSupportedCurrencies } = await loadService();
+    packedGet.mockResolvedValue(null);
+    getMerchantCoins.mockResolvedValueOnce({
+      selectedCurrencies: ['USDCOP', 'USDCBASE', 'USDCSOL'],
+    });
+    getFullCurrencies.mockResolvedValueOnce({
+      currencies: [
+        {
+          code: 'usdcop',
+          name: 'USDC',
+          network: 'op',
+          ticker: 'usdc',
+          available_for_payment: false,
+        },
+        {
+          code: 'usdcbase',
+          name: 'USDC',
+          network: 'base',
+          ticker: 'usdc',
+          available_for_payment: true,
+        },
+        { code: 'usdcsol', name: 'USDC', network: 'sol', ticker: 'usdc' },
+      ],
+    });
+
+    const [usdc] = await getSupportedCurrencies();
+
+    expect(usdc.networks.map((n) => [n.code, n.availableForPayment])).toEqual([
+      ['usdcop', false],
+      ['usdcbase', true],
+      ['usdcsol', true],
+    ]);
+  });
 });

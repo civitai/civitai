@@ -75,6 +75,7 @@ export const SUPERSEDED_OUTCOME = 'Superseded by a newer scan';
 
 export function decisionLabel(hold: { status: string; decision: string | null }): string {
   if (hold.decision === 'superseded') return SUPERSEDED_OUTCOME;
+  if (hold.status === 'Reversed') return 'Reversed';
   const outcome =
     hold.decision && hold.decision in CSAM_HOLD_OUTCOMES
       ? CSAM_HOLD_OUTCOMES[hold.decision as CsamHoldDecision]

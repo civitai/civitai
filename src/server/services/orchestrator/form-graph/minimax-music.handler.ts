@@ -6,19 +6,26 @@
 
 import type { MiniMaxMusic3InputWritable } from '@civitai/orchestration-client';
 import { conceptRef, createMusicConceptStep } from '../music-concept';
+import { songCoverMetadata, songCoverSteps } from '../music-cover';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import type { StepInput } from '../handlers';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-type MiniMaxMusicData = EcosystemData<'MiniMaxMusic3'>;
+type MiniMaxMusicData = SurfaceData<'MiniMaxMusic3'>;
 
 export const createMiniMaxMusicInput = defineHandler<MiniMaxMusicData, StepInput[]>((data, ctx) => {
-  const steps: StepInput[] = [];
+  const steps = songCoverSteps(data);
 
-  const draft = ctx.baseStepIndex;
+  const draft = ctx.baseStepIndex + steps.length;
   if (data.musicMode === 'simple') {
-    steps.push(createMusicConceptStep(data.prompt, data.duration, { caption: 'structured' }));
+    steps.push(
+      createMusicConceptStep(data.prompt, data.duration, {
+        caption: 'structured',
+        // MiniMax stops hard at maxDuration, mid-phrase, so the default line budget is too long
+        secondsPerLine: 8,
+      })
+    );
   }
 
   const musicInput = removeEmpty({
@@ -32,6 +39,10 @@ export const createMiniMaxMusicInput = defineHandler<MiniMaxMusicData, StepInput
         }),
   });
 
-  steps.push({ $type: 'miniMaxMusic3', input: musicInput as MiniMaxMusic3InputWritable });
+  steps.push({
+    $type: 'miniMaxMusic3',
+    input: musicInput as MiniMaxMusic3InputWritable,
+    ...songCoverMetadata(data),
+  });
   return steps;
 });

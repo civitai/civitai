@@ -32,6 +32,7 @@ export {
   isModerationAccountUser,
   parseModerationAccountId,
 } from './moderation-account';
+export { isSessionUserFor } from './session-user-check';
 export type {
   SpokeGuard,
   SpokeGuardCheckOptions,
@@ -46,6 +47,7 @@ export {
   spokeSwitchAccountUrl,
   spokeReauthResponse,
   spokeUnavailableResponse,
+  spokeFollowResponse,
   spokeSessionCookies,
   isNavigationRequest,
   withSetCookies,
@@ -60,11 +62,13 @@ export {
 } from './spoke-signin'; // a first-party app's own sign-in routes
 export {
   isDocumentRequest,
+  isFollowableRequest,
   spokeForbiddenResponse,
   wrongAccountHtml,
   type WrongAccountPageOptions,
 } from './spoke-wrong-account';
 export type { SpokeSignInEvent, SpokeSignInOptions, SpokeCallbackOptions } from './spoke-signin';
+export { pickedCookie, spokeFollowEnabled } from './spoke-follow';
 export {
   createRevocationCheck,
   DEFAULT_REVOCATION_READ_TIMEOUT_MS,

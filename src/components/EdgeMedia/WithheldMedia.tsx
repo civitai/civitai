@@ -2,10 +2,19 @@ import { IconPhotoOff } from '@tabler/icons-react';
 import clsx from 'clsx';
 
 /**
- * Stands in for an image the server sent without its media (`url` null): a block withholds it.
- * `compact` drops the label, for a thumbnail too small to hold it.
+ * Stands in for an image whose media can't be shown: by default one the server sent without its
+ * media (`url` null), as a block withholds it. `compact` drops the label, for a thumbnail too small
+ * to hold it.
  */
-export function WithheldMedia({ className, compact }: { className?: string; compact?: boolean }) {
+export function WithheldMedia({
+  className,
+  compact,
+  label = 'Media unavailable',
+}: {
+  className?: string;
+  compact?: boolean;
+  label?: string;
+}) {
   return (
     <div
       className={clsx(
@@ -15,7 +24,7 @@ export function WithheldMedia({ className, compact }: { className?: string; comp
       )}
     >
       <IconPhotoOff size={compact ? 20 : 32} stroke={1.5} />
-      {!compact && <span>Media unavailable</span>}
+      {!compact && <span>{label}</span>}
     </div>
   );
 }

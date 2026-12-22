@@ -105,7 +105,8 @@ async function moderatePanel(
 }
 
 export const actions: Actions = {
-  approve: (event) => moderatePanel(acceptImage, event),
+  approve: (event) =>
+    moderatePanel((args) => acceptImage({ ...args, releasedFrom: 'comics-review' }), event),
   block: (event) =>
     moderatePanel(async (args) => {
       const { held } = await blockImage({

@@ -8,6 +8,7 @@ import { useRouter } from 'next/router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as z from 'zod';
 
+import { ARTICLE_ATTACHMENT_ACCEPT } from '~/components/Article/article-attachment-accept';
 import { ArticleEditEventCard } from '~/components/Article/ArticleEditEventCard';
 import { articleEditEventCard } from '~/components/Article/article-edit-event-card.utils';
 import { openArticleReframeModal } from '~/components/Article/ArticleReframeModal';
@@ -622,15 +623,7 @@ export function ArticleUpsertForm({ article }: Props) {
               dropzoneProps={{
                 maxSize: 30 * 1024 ** 2, // 30MB
                 maxFiles: 10,
-                accept: {
-                  'application/pdf': ['.pdf'],
-                  'application/zip': ['.zip'],
-                  'application/json': ['.json'],
-                  'application/x-yaml': ['.yaml', '.yml'],
-                  'text/plain': ['.txt'],
-                  'text/markdown': ['.md'],
-                  'text/x-python-script': ['.py'],
-                },
+                accept: ARTICLE_ATTACHMENT_ACCEPT,
               }}
               renderItem={(file, onRemove) => (
                 <Paper key={file.id} radius="sm" p={0} w="100%">

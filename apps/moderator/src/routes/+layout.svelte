@@ -19,6 +19,7 @@
     IconShield,
     IconTicket,
     IconCircle,
+    IconSparkles,
     IconMusic,
     IconChevronRight,
     IconLogout,
@@ -91,6 +92,7 @@
     '/audit': IconListSearch,
     '/text-scan': IconScanLetterT,
     '/ratings': IconScale,
+    '/generation': IconSparkles,
     '/admin': IconShieldLock,
     '/page-visits': IconChartBar,
   };

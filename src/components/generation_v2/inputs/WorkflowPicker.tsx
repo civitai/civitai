@@ -26,11 +26,11 @@ import { PopoverOrSheet } from '~/components/generation_v2/PopoverOrSheet';
 import { useGeneratorLayout } from '~/hooks/useMobileGenerator';
 import { RequireMembership } from '~/components/RequireMembership/RequireMembership';
 import { SupportButtonPolymorphic } from '~/components/SupportButton/SupportButton';
+import { workflowOptionById, workflowConfigByKey } from '~/shared/generation/config/workflows';
 import {
-  workflowOptionById,
-  workflowConfigByKey,
-  getWorkflowLabelForEcosystem,
-} from '~/shared/generation/config/workflows';
+  getWorkflowLabelFor,
+  optionOffers,
+} from '~/shared/generation/config/workflow-availability';
 import type { WorkflowCategory } from '~/shared/generation/config/types';
 import type { GateItemState } from '~/shared/generation/gates';
 import { ExperimentalFlask } from '~/components/generation_v2/Experimental';
@@ -61,11 +61,11 @@ export interface WorkflowCategoryGroup {
 export interface WorkflowPickerProps {
   /** Graph workflow key (e.g., 'img2vid') */
   value?: string;
-  /** Called with (graphKey, ecosystemIds, optionId) when user selects a workflow */
-  onChange?: (graphKey: string, ecosystemIds: number[], optionId: string) => void;
-  /** Current ecosystem ID — used to highlight the correct alias entry */
-  ecosystemId?: number;
-  /** Check if a workflow option is compatible with the current ecosystem */
+  /** Called with (graphKey, optionId) when user selects a workflow */
+  onChange?: (graphKey: string, optionId: string) => void;
+  /** The selected base model — used to highlight the correct alias entry */
+  baseModel?: string;
+  /** Check if a workflow option is compatible with the selected base model */
   isCompatible?: (optionId: string) => boolean;
   /** Whether the current user is a member */
   isMember?: boolean;
@@ -77,13 +77,13 @@ export interface WorkflowPickerProps {
 // =============================================================================
 
 /**
- * Resolve which option to highlight based on the graph key and current ecosystem.
- * For aliases (multiple options with same graphKey), picks the one matching the ecosystem.
+ * Resolve which option to highlight based on the graph key and the selected base model.
+ * For aliases (multiple options with same graphKey), picks the one offering the base model.
  */
 function getSelectedWorkflow(
   options: WorkflowCategoryGroup[],
   graphKey?: string,
-  ecosystemId?: number
+  baseModel?: string
 ): { workflow: WorkflowOption; category: WorkflowCategoryGroup } | undefined {
   if (!graphKey) return undefined;
 
@@ -101,14 +101,8 @@ function getSelectedWorkflow(
   if (candidates.length === 0) return undefined;
   if (candidates.length === 1) return candidates[0];
 
-  // Multiple candidates — pick the one whose ecosystemIds include the current ecosystem
-  if (ecosystemId !== undefined) {
-    for (const c of candidates) {
-      const opt = workflowOptionById.get(c.workflow.id);
-      if (opt?.ecosystemIds.includes(ecosystemId)) return c;
-    }
-  }
-  return candidates[0];
+  // Multiple candidates — pick the one offering the selected base model
+  return candidates.find((c) => optionOffers(c.workflow.id, baseModel)) ?? candidates[0];
 }
 
 // =============================================================================
@@ -119,7 +113,7 @@ interface WorkflowMenuItemProps {
   workflow: WorkflowOption;
   isSelected: boolean;
   onSelect: () => void;
-  /** Whether this workflow is compatible with the current ecosystem */
+  /** Whether this workflow is compatible with the selected base model */
   isCompatible?: boolean;
   /** Whether the current user is a member */
   isMember?: boolean;
@@ -303,13 +297,13 @@ function getVisibleSegments(options: WorkflowCategoryGroup[]) {
 }
 
 /** A workflow's display option and label, a variant resolved to its parent ("img2vid:first-last" shows as "Image to Video"). */
-function resolveWorkflowDisplay(workflowId: string | undefined, ecosystemId?: number) {
+function resolveWorkflowDisplay(workflowId: string | undefined, baseModel?: string) {
   const resolvedId = workflowId
     ? workflowConfigByKey.get(workflowId)?.variantOf ?? workflowId
     : undefined;
   const workflow = resolvedId ? workflowOptionById.get(resolvedId) : undefined;
   if (!resolvedId || !workflow) return undefined;
-  return { workflow, label: getWorkflowLabelForEcosystem(resolvedId, ecosystemId) };
+  return { workflow, label: getWorkflowLabelFor(resolvedId, baseModel) };
 }
 
 // =============================================================================
@@ -319,7 +313,7 @@ function resolveWorkflowDisplay(workflowId: string | undefined, ecosystemId?: nu
 interface WorkflowListContentProps {
   categories: WorkflowCategoryGroup[];
   selectedValue?: string;
-  onSelect: (graphKey: string, ecosystemIds: number[], optionId: string) => void;
+  onSelect: (graphKey: string, optionId: string) => void;
   isCompatible?: (optionId: string) => boolean;
   isMember?: boolean;
 }
@@ -368,7 +362,7 @@ function WorkflowListContent({
           isSelected={workflow.id === selectedValue}
           onSelect={() => {
             const opt = workflowOptionById.get(workflow.id);
-            onSelect(opt?.graphKey ?? workflow.id, opt?.ecosystemIds ?? [], workflow.id);
+            onSelect(opt?.graphKey ?? workflow.id, workflow.id);
           }}
           isCompatible={compatible}
           isMember={isMember}
@@ -391,7 +385,7 @@ function WorkflowListContent({
 export function WorkflowPicker({
   value,
   onChange,
-  ecosystemId,
+  baseModel,
   isCompatible,
   isMember = false,
   onBack,
@@ -400,8 +394,8 @@ export function WorkflowPicker({
   // Off a phone there is room to say what the workflow does.
   const describe = useGeneratorLayout() !== 'mobile';
   const options = useAvailableWorkflowGroups();
-  const selected = getSelectedWorkflow(options, value, ecosystemId);
-  const display = resolveWorkflowDisplay(value, ecosystemId);
+  const selected = getSelectedWorkflow(options, value, baseModel);
+  const display = resolveWorkflowDisplay(value, baseModel);
   const category = selected?.category.category ?? display?.workflow.category ?? 'image';
   const [tab, setTab] = useState(category);
 
@@ -496,8 +490,8 @@ export function WorkflowPicker({
           <WorkflowListContent
             categories={segments.find((s) => s.category === tab)?.categories ?? []}
             selectedValue={selected?.workflow.id}
-            onSelect={(graphKey, ecosystemIds, optionId) => {
-              onChange?.(graphKey, ecosystemIds, optionId);
+            onSelect={(graphKey, optionId) => {
+              onChange?.(graphKey, optionId);
               setOpened(false);
             }}
             isCompatible={isCompatible}

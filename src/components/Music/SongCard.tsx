@@ -8,10 +8,11 @@ import {
   useFeedSongPlays,
 } from '~/components/Music/FeedSongList';
 import { songTextBright, songTextDimmed } from '~/components/Music/song-styles';
+import { SONG_CARD_TITLE, SongCardByline, SongCardSurface } from '~/components/Music/SongCardParts';
 import { SongCardArt } from '~/components/Cards/SongCardArt';
-import { songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
+import { isOwnScanFailure, ScanFailedBadge } from '~/components/Image/Infinite/OwnScanFailures';
+import { useOptionalCivitaiSessionContext } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
-import { NextLink } from '~/components/NextLink/NextLink';
 import { totalReactionCount } from '~/components/Reaction/image-reaction-metrics';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { useMusicPlayerStore } from '~/store/music-player.store';
@@ -20,6 +21,7 @@ import { abbreviateNumber } from '~/utils/number-helpers';
 import clsx from 'clsx';
 
 import { UNTITLED_SONG } from '~/components/Music/song-card.constants';
+import { songFrame } from '~/components/Music/song-frame';
 
 export { UNTITLED_SONG };
 
@@ -46,14 +48,20 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
   const genre = useFeedSongGenre(data);
   const plays = useFeedSongPlays(data.id);
   const playing = useMusicPlayerStore((s) => s.current?.id === data.id && s.playing);
+  // Optional: the card also renders where no session is mounted.
+  const session = useOptionalCivitaiSessionContext();
+  const scanFailed = isOwnScanFailure(data, session?.type === 'authed' ? session.id : undefined);
+  const cosmetic = songFrame(data.cosmetic?.data);
   return (
-    // Pencil `AECSM`: the text sits on the card surface other cards use, under the cover.
-    <div
-      className="flex flex-col overflow-hidden rounded-[14px] bg-gray-0 dark:bg-dark-6"
-      style={{ height }}
+    <SongCardSurface
+      frame={cosmetic}
+      eventDecoration={data.eventDecoration?.data}
+      eventDecorationOn={{ entityType: 'Image', entityId: data.id }}
+      height={height}
     >
       <div className="group relative min-h-0 w-full flex-1 overflow-hidden">
         <RoutedDialogLink
+          underline="never"
           name="imageDetail"
           state={{ imageId: data.id }}
           className="absolute inset-0"
@@ -68,7 +76,7 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
             gradient
           />
         </RoutedDialogLink>
-        <div className="pointer-events-none absolute inset-x-3 bottom-3 flex items-center justify-between">
+        <div className="pointer-events-none absolute inset-x-2 bottom-2 flex items-end justify-between">
           <FeedSongPlayButton
             song={data}
             title={title}
@@ -87,7 +95,7 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
           </span>
         </div>
         {/* Inset as the duration badge is, so the two share a right edge. */}
-        <div className="absolute right-3 top-3 z-[4]">
+        <div className="absolute right-2 top-2 z-[4]">
           <SongContextMenu
             image={data}
             leadingMenuItems={<FeedSongMenuItems song={data} />}
@@ -97,33 +105,22 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
             className="rounded-full bg-black/60 hover:bg-black/70 [&_svg]:size-4"
           />
         </div>
+        {scanFailed && (
+          <div className="absolute left-2 top-2 z-[4]">
+            <ScanFailedBadge image={data} />
+          </div>
+        )}
       </div>
       <div className="flex shrink-0 flex-col gap-1.5 p-3">
         <RoutedDialogLink
+          underline="never"
           name="imageDetail"
           state={{ imageId: data.id }}
-          className={clsx('shrink-0 truncate text-[17px] font-bold leading-5', songTextBright)}
+          className={clsx('shrink-0', SONG_CARD_TITLE, songTextBright)}
         >
           {title}
         </RoutedDialogLink>
-        <span className="min-h-4 shrink-0 truncate text-[13px] leading-4">
-          {data.user.username && (
-            <NextLink
-              href={songCreatorHref(data.user.username)}
-              className={clsx('hover:underline', songTextDimmed)}
-            >
-              {data.user.username}
-            </NextLink>
-          )}
-        </span>
-        <span
-          className={clsx(
-            'min-h-[15px] shrink-0 truncate text-xs italic leading-[15px]',
-            songTextDimmed
-          )}
-        >
-          {genre ?? ''}
-        </span>
+        <SongCardByline user={data.user} link />
         <div
           className={clsx(
             'flex shrink-0 items-center gap-2.5 text-xs leading-[15px]',
@@ -143,8 +140,9 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
             count={data.stats?.commentCountAllTime ?? 0}
             label="comments"
           />
+          {genre && <span className="ml-auto min-w-0 truncate italic">{genre}</span>}
         </div>
       </div>
-    </div>
+    </SongCardSurface>
   );
 }

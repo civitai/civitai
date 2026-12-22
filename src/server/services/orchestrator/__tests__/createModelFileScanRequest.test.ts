@@ -294,6 +294,34 @@ describe('createModelFileScanRequest', () => {
       });
     });
 
+    // The result side drops a maintenance rescan whose metadata lacks these, so a drift here drops every result.
+    it('carries the url and expected SHA256 a maintenance rescan is checked against', async () => {
+      mockSubmitWorkflow.mockResolvedValue({
+        data: { id: 'wf-1' },
+        error: null,
+        response: { status: 200 },
+      });
+      const expectedSha256 = 'a'.repeat(64);
+
+      await createModelFileScanRequest({ ...baseInput, op: 'maintenance-rescan', expectedSha256 });
+
+      const submitCall = mockSubmitWorkflow.mock.calls[0][0];
+      expect(submitCall.body.metadata).toEqual({
+        fileId: 1,
+        modelVersionId: 10,
+        op: 'maintenance-rescan',
+        expectedUrl: baseInput.url,
+        expectedSha256,
+      });
+    });
+
+    it('refuses a maintenance rescan with no expected SHA256 before submitting', async () => {
+      await expect(
+        createModelFileScanRequest({ ...baseInput, op: 'maintenance-rescan' })
+      ).rejects.toThrow('expected SHA256');
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+    });
+
     it('registers a callback to /api/webhooks/model-file-scan-result', async () => {
       mockSubmitWorkflow.mockResolvedValue({
         data: { id: 'wf-1' },

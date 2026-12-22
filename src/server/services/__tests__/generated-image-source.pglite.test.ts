@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { postAddImageInput } from '~/server/schema/post.schema';
 import {
-  getPostedOutputBlobIds,
+  getPostedOutputs,
   purgeExpiredGeneratedImageSources,
 } from '~/server/services/generated-image-source.service';
 import { isUndefinedTableError } from '~/server/services/idempotency-key.service';
@@ -27,6 +27,7 @@ const BASE_TABLES = `
     "postId" INTEGER REFERENCES "Post"(id) ON DELETE CASCADE,
     ingestion TEXT NOT NULL DEFAULT 'Pending'
   );
+  CREATE TABLE "CrucibleEntry" (id SERIAL PRIMARY KEY, "userId" INTEGER NOT NULL, "imageId" INTEGER);
 `;
 
 const OWNER = 1;
@@ -67,8 +68,12 @@ async function postWithImage({
   );
 }
 
+const postedOutputs = (blobIds: string[], userId = OWNER) =>
+  getPostedOutputs({ userId, blobIds }, db).then((rows) =>
+    rows.sort((a, b) => a.blobId.localeCompare(b.blobId))
+  );
 const posted = (blobIds: string[], userId = OWNER) =>
-  getPostedOutputBlobIds({ userId, blobIds }, db).then((ids) => ids.sort());
+  postedOutputs(blobIds, userId).then((rows) => rows.map((r) => r.blobId));
 
 beforeAll(async () => {
   noTable = new PGlite();
@@ -86,7 +91,7 @@ beforeEach(async () => {
 });
 
 // Badge visibility policy (own published or scheduled posts, Blocked excluded, 30 days): civitai/civitai#11579.
-describe('getPostedOutputBlobIds', () => {
+describe('getPostedOutputs', () => {
   it("marks only outputs on the viewer's own published or scheduled posts", async () => {
     await postWithImage({ postId: 10, imageId: 100, blobId: 'published' });
     await postWithImage({ postId: 11, imageId: 101, blobId: 'draft', publishedAt: null });
@@ -103,6 +108,27 @@ describe('getPostedOutputBlobIds', () => {
       'scheduled',
     ]);
     expect(await posted(['theirs'], OTHER)).toEqual(['theirs']);
+  });
+
+  it("marks an output entered only when its image is the viewer's own Crucible entry", async () => {
+    await postWithImage({ postId: 10, imageId: 100, blobId: 'entry' });
+    await postWithImage({ postId: 11, imageId: 101, blobId: 'post' });
+    await postWithImage({ postId: 12, imageId: 102, blobId: 'both' });
+    await postWithImage({ postId: 13, imageId: 103, blobId: 'both' });
+    // The entry first this time, so neither the first nor the last row decides.
+    await postWithImage({ postId: 14, imageId: 104, blobId: 'entry-first' });
+    await postWithImage({ postId: 15, imageId: 105, blobId: 'entry-first' });
+    await pg.query(
+      `INSERT INTO "CrucibleEntry" ("userId", "imageId") VALUES ($1, 100), ($1, 103), ($1, 104), ($2, 101)`,
+      [OWNER, OTHER]
+    );
+
+    expect(await postedOutputs(['entry', 'post', 'both', 'entry-first'])).toEqual([
+      { blobId: 'both', entered: true },
+      { blobId: 'entry', entered: true },
+      { blobId: 'entry-first', entered: true },
+      { blobId: 'post', entered: false },
+    ]);
   });
 
   it('drops the badge when the image is deleted', async () => {

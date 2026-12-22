@@ -537,6 +537,7 @@ async function handle(event: Parameters<RequestHandler>[0]): Promise<Response> {
       isFirstParty && locals.session && !isUnconfirmedSession(locals.session)
         ? familyId(locals.session)
         : undefined,
+    picked: (isFirstParty && !hubSession) || undefined,
   });
   // An impersonation code is redeemed only with its context, so none is sent without it.
   if (!stored && impersonation) {

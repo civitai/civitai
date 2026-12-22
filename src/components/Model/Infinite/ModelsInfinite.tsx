@@ -40,6 +40,8 @@ type InfiniteModelsProps = {
   searchable?: boolean;
   /** Called when the feed's first page has settled, loaded or failed. */
   onFirstPageLoaded?: () => void;
+  /** The feed heads its page, so its first row loads first. See `MasonryGridVirtual`. */
+  firstRowPriority?: boolean;
 };
 
 export function ModelsInfinite(props: InfiniteModelsProps) {
@@ -119,6 +121,7 @@ function ModelsFeed({
   showEmptyCta,
   feedSearch,
   onFirstPageLoaded,
+  firstRowPriority,
   ...props
 }: InfiniteModelsProps & { feedSearch?: FeedSearch }) {
   const filters = useInfiniteModelFilters(props);
@@ -171,6 +174,8 @@ function ModelsFeed({
             itemId={(x) => x.id}
             empty={<NoContent />}
             withAds={showAds}
+            // Search results are not the page's opening view: no priority for them.
+            firstRowPriority={firstRowPriority && !feedSearch}
           />
 
           {hasNextPage && (

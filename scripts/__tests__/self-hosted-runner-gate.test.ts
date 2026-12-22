@@ -14,25 +14,44 @@ const SELF_HOSTED = 'civitai-dc';
 const KILL_SWITCH = "vars.CIVITAI_DC_OFF != 'true'";
 const DISPATCH_OVERRIDE =
   "(vars.CIVITAI_DC_OFF != 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner == 'dc'))";
+// Who is trusted: a push or dispatch in this repo by a person, or a same-repo pull_request by an
+// owner or member, never a bot. The civitai-dc gate is this plus the kill switch; the private ghcr
+// mirror's credentials are exactly this, on any runner, so a fork's or bot's token never meets the
+// private package.
+const BOT_FREE =
+  "!endsWith(github.actor, '[bot]') && !endsWith(github.event.pull_request.user.login || '', '[bot]') && " +
+  "(github.event_name == 'push' || github.event_name == 'workflow_dispatch' || " +
+  "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && " +
+  "(github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER')))";
+const TRUST = "github.repository == 'civitai/civitai' && " + BOT_FREE;
+// The ghcr mirror also trusts github-actions[bot]: the full-ci label and the main batches start
+// lint.yml by workflow_dispatch with the workflow's own token, so their actor is that bot. Only a
+// workflow already running in this repo can act as it (no pull_request_target or workflow_run here,
+// and a dispatch needs a ref in this repo), and the token it lends is that run's read-only one.
+// Every other bot (dependabot, renovate) still gets Docker Hub and no login. The civitai-dc gate
+// keeps BOT_FREE unchanged.
+const MIRROR_TRUST = TRUST.replace(
+  "!endsWith(github.actor, '[bot]')",
+  "(github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]'))"
+);
 const gate = (fallback: string, override = false) =>
   "${{ github.repository == 'civitai/civitai' && " +
   (override ? DISPATCH_OVERRIDE : KILL_SWITCH) +
   ' && ' +
-  "!endsWith(github.actor, '[bot]') && !endsWith(github.event.pull_request.user.login || '', '[bot]') && " +
-  "(github.event_name == 'push' || github.event_name == 'workflow_dispatch' || " +
-  "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && " +
-  "(github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))) " +
-  `&& '${SELF_HOSTED}' || '${fallback}' }}`;
+  BOT_FREE +
+  ` && '${SELF_HOSTED}' || '${fallback}' }}`;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WORKFLOW_DIR = path.resolve(HERE, '../../.github/workflows');
 
 type Job = {
   if?: string;
+  name?: string;
   'runs-on'?: unknown;
   permissions?: unknown;
   services?: Record<string, Service>;
   env?: Record<string, string>;
+  steps?: unknown[];
 };
 type Workflow = {
   on?:
@@ -134,28 +153,119 @@ const conditionOf = (runsOn: string) =>
   runsOn.replace(/^\$\{\{ /, '').replace(/ && 'civitai-dc' \|\| '[^']+' \}\}$/, '');
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// The one shape a civitai-dc service may log in with: the whole credentials mapping switches on the
-// runs-on condition, to the job's own github.token on civitai-dc and to an empty mapping (no login)
-// elsewhere. Not a username and password each switching to '': the workflow schema types both as
+// The one shape a service may log in with, on any runner: the whole credentials mapping switches on
+// TRUST, to the job's own github.token for a trusted run and to an empty mapping (no login)
+// otherwise. Not a username and password each switching to '': the workflow schema types both as
 // non-empty strings and fails the job at setup when one evaluates empty.
 const credentialsOn = (cond: string) =>
   `\${{ ${cond} && fromJSON(format('{{"username":"{0}","password":"{1}"}}', github.actor, github.token)) || fromJSON('{}') }}`;
 
-// What a civitai-dc job may not carry. Its one allowed token is its own read-only github.token,
-// in a service's credentials for the private ghcr mirror, on exactly the condition that sends the
-// job to civitai-dc: a hosted run (a fork PR, a bot) gets no credentials and Docker Hub's copy of
-// the same digest, so a fork's token never meets the private package.
-function tokenViolations(job: Job, runsOn: string): string[] {
-  const cond = conditionOf(runsOn);
+// A credentialed service on any runner: packages: read, credentials switching as a whole on TRUST,
+// and an image that is the ghcr mirror on TRUST, else Docker Hub at the same digest. An untrusted run
+// (a fork PR, a bot) gets no credentials and Docker Hub's copy, so a fork's token never meets the
+// private package. Hosted runners pull the mirror too: Docker Hub rate-limits their anonymous pulls
+// as well (every hosted run 429'd from 2026-12-16 20:36Z while CIVITAI_DC_OFF was on).
+//
+// Or, the job-gated shape: the job's own `if` is `<event gate> && (MIRROR_TRUST)`, the credentials
+// are the job's actor and token outright, and the image is the ghcr mirror outright. Nothing but the
+// `if` reads PR context, so main-branch-ci-coverage's seam guard (which exempts `if`) has nothing to
+// object to. Such a job has a `<id>-public` twin for every other run (see twinViolations).
+const TOKEN_LOGIN = { username: '${{ github.actor }}', password: '${{ github.token }}' };
+const TRUSTED_IF = ` && (${MIRROR_TRUST})`;
+const UNTRUSTED_IF = ` && !(${MIRROR_TRUST})`;
+const GHCR_PINNED = /^ghcr\.io\/civitai\/[\w.-]+:[\w.-]+@sha256:[0-9a-f]{64}$/;
+// An `||` outside parentheses and quotes: `x || y && (TRUST)` would admit x without TRUST.
+const hasTopLevelOr = (s: string) => {
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "'") i = s.indexOf("'", i + 1);
+    else if (c === '(') depth++;
+    else if (c === ')') depth--;
+    else if (depth === 0 && s.startsWith('||', i)) return true;
+  }
+  return false;
+};
+const trustGated = (job: Job) => {
+  const cond = String(job.if ?? '');
+  return (
+    cond.endsWith(TRUSTED_IF) &&
+    !cond.includes('${{') &&
+    !hasTopLevelOr(cond.slice(0, -TRUSTED_IF.length))
+  );
+};
+const PR_CONTEXT = /github\.event\.pull_request|github\.base_ref|github\.head_ref/;
+
+// The twin of a job-gated job: the same job for every run its trust clause leaves out. Its `if` is
+// the same event gate && !(MIRROR_TRUST), so exactly one of the two runs whenever the gate passes; it
+// pulls Docker Hub's copy of the same digest with no login and no packages: read; everything else is
+// identical. Neither job reads PR context outside its `if`: their `if` names
+// `github.event_name == 'pull_request'`, so main-branch-ci-coverage's seam guard counts them as
+// unreachable on push and never scans them. This check is what scans them.
+function twinViolations(job: Job, twin: Job | undefined): string[] {
+  if (!twin) return ['no -public twin'];
   const found: string[] = [];
-  if (JSON.stringify(job.permissions ?? {}).includes('write')) found.push('write permission');
-  const scrubbed = structuredClone(job);
+  const cond = String(job.if ?? '');
+  if (twin.if !== cond.slice(0, -TRUSTED_IF.length) + UNTRUSTED_IF)
+    found.push("twin's if is not the same gate && !(trust)");
+  if (/packages|write/.test(JSON.stringify(twin.permissions ?? {})))
+    found.push('twin has packages or write permission');
+  const { if: _ti, ...twinBody } = twin;
+  if (/ghcr\.io|github\.token|secrets\./.test(JSON.stringify(twinBody)))
+    found.push('twin names ghcr.io, a token or a secret');
+  const { if: _ji, ...jobBody } = job;
+  if (PR_CONTEXT.test(JSON.stringify(jobBody))) found.push('job reads PR context outside its if');
+  if (PR_CONTEXT.test(JSON.stringify(twinBody))) found.push('twin reads PR context outside its if');
+  for (const [name, svc] of Object.entries(job.services ?? {})) {
+    const other = twin.services?.[name];
+    if (!other) {
+      found.push(`${name}: missing from the twin`);
+      continue;
+    }
+    if (other.credentials !== undefined) found.push(`${name}: twin logs in`);
+    const digest = /@(sha256:[0-9a-f]{64})$/.exec(String(svc.image))?.[1];
+    const hub = /^(?!ghcr\.io\/)[\w./-]+:[\w.-]+@(sha256:[0-9a-f]{64})$/.exec(String(other.image));
+    if (!hub || hub[1] !== digest)
+      found.push(`${name}: twin image not Docker Hub at the same digest`);
+    const rest = (s: Service) => {
+      const { image: _i, credentials: _c, ...r } = s;
+      return JSON.stringify(r);
+    };
+    if (rest(svc) !== rest(other))
+      found.push(`${name}: twin service differs beyond image and login`);
+  }
+  const body = (j: Job) => {
+    const { if: _i, name: _n, permissions: _p, services, ...r } = j;
+    return JSON.stringify({ ...r, services: Object.keys(services ?? {}) });
+  };
+  if (body(job) !== body(twin))
+    found.push('twin differs from the job beyond if, name, permissions and services');
+  return found;
+}
+
+function serviceViolations(job: Job, scrubbed: Job = structuredClone(job)): string[] {
+  const cond = MIRROR_TRUST;
+  const found: string[] = [];
   for (const [name, svc] of Object.entries(scrubbed.services ?? {})) {
     if (svc.credentials === undefined) continue;
     if ((job.permissions as Record<string, string> | undefined)?.packages !== 'read')
       found.push(`${name}: credentials without packages: read`);
+    // The job-gated shape: a mapping of the job's own token, behind a job `if` that admits only
+    // trusted runs, and the ghcr mirror outright.
+    if (typeof svc.credentials === 'object' && svc.credentials !== null) {
+      if (JSON.stringify(svc.credentials) !== JSON.stringify(TOKEN_LOGIN)) {
+        found.push(`${name}: credentials are not exactly the job's own actor and token`);
+        continue;
+      }
+      if (!trustGated(job))
+        found.push(`${name}: logs in outright, but the job's if does not admit only trusted runs`);
+      if (!GHCR_PINNED.test(String(svc.image)))
+        found.push(`${name}: image not the ghcr mirror pinned by digest`);
+      delete svc.credentials;
+      continue;
+    }
     if (svc.credentials !== credentialsOn(cond)) {
-      found.push(`${name}: credentials do not switch as a whole on the runs-on condition`);
+      found.push(`${name}: credentials do not switch as a whole on the trust condition`);
       continue;
     }
     const image = new RegExp(
@@ -164,9 +274,19 @@ function tokenViolations(job: Job, runsOn: string): string[] {
       )} && 'ghcr\\.io/civitai/[\\w.-]+:[\\w.-]+@(sha256:[0-9a-f]{64})' \\|\\| '(?!ghcr\\.io/)[\\w./-]+:[\\w.-]+@(sha256:[0-9a-f]{64})' \\}\\}$`
     ).exec(String(svc.image));
     if (!image || image[1] !== image[2])
-      found.push(`${name}: image not ghcr on the runs-on condition, else Docker Hub, same digest`);
+      found.push(`${name}: image not ghcr on the trust condition, else Docker Hub, same digest`);
     delete svc.credentials;
   }
+  return found;
+}
+
+// What a civitai-dc job may not carry: a write permission, or any token or secret beyond its own
+// read-only github.token in a service's credentials for the private ghcr mirror.
+function tokenViolations(job: Job): string[] {
+  const found: string[] = [];
+  if (JSON.stringify(job.permissions ?? {}).includes('write')) found.push('write permission');
+  const scrubbed = structuredClone(job);
+  found.push(...serviceViolations(job, scrubbed));
   if (/secrets\.|github\.token/.test(JSON.stringify(scrubbed))) found.push('token or secret');
   return found;
 }
@@ -231,22 +351,120 @@ describe('self-hosted runner gate', () => {
   // A runner whose lifetime is not ours to guarantee must not hold a write token or a secret.
   it.each(selfHostedJobs)(
     '$file → $name holds no write permission and no secret',
-    ({ job, runsOn, workflowPermissions }) => {
+    ({ job, workflowPermissions }) => {
       expect(workflowPermissions).toBeDefined();
       expect(JSON.stringify(workflowPermissions)).not.toMatch(/write/);
-      expect(tokenViolations(job, runsOn as string)).toEqual([]);
+      expect(tokenViolations(job)).toEqual([]);
     }
   );
 
-  it('logs in to a registry only from a civitai-dc job', () => {
-    const civitaiDc = new Set(selfHostedJobs.map((j) => `${j.file} → ${j.name}`));
-    const loggingIn = workflows.flatMap(({ file, doc }) =>
-      Object.entries(doc.jobs ?? {})
-        .filter(([, job]) => Object.values(job.services ?? {}).some((s) => s.credentials))
-        .map(([name]) => `${file} → ${name}`)
+  const credentialedJobs = workflows.flatMap(({ file, doc }) =>
+    Object.entries(doc.jobs ?? {})
+      .filter(([, job]) => Object.values(job.services ?? {}).some((s) => s.credentials))
+      .map(([name, job]) => ({ file, name, job }))
+  );
+
+  it('logs in to a registry from the jobs that pull the ghcr mirror', () => {
+    expect(credentialedJobs.map((j) => `${j.file} → ${j.name}`)).toEqual(
+      expect.arrayContaining([
+        'lint.yml → unit',
+        'lint.yml → related-tests',
+        'apps.yml → apps',
+        'trpc-server-parity.yml → parity',
+        'feed-go.yml → test',
+        'content-policy-go.yml → test',
+        'app-index-go.yml → test',
+      ])
     );
-    expect(loggingIn).toContain('lint.yml → unit');
-    expect(loggingIn.filter((job) => !civitaiDc.has(job))).toEqual([]);
+  });
+
+  it.each(credentialedJobs)('$file → $name logs in only in the trusted shape', ({ job }) => {
+    expect(serviceViolations(job)).toEqual([]);
+  });
+
+  const gatedJobs = workflows.flatMap(({ file, doc }) =>
+    Object.entries(doc.jobs ?? {})
+      .filter(([, job]) =>
+        Object.values(job.services ?? {}).some(
+          (s) => typeof s.credentials === 'object' && s.credentials !== null
+        )
+      )
+      .map(([name, job]) => ({ file, name, job, twin: doc.jobs?.[`${name}-public`] }))
+  );
+
+  it('splits the Go test jobs into a trusted job and a public twin', () => {
+    expect(gatedJobs.map((j) => `${j.file} → ${j.name}`).sort()).toEqual([
+      'app-index-go.yml → test',
+      'content-policy-go.yml → test',
+      'feed-go.yml → test',
+    ]);
+  });
+
+  it.each(gatedJobs)('$file → $name has a public twin that differs only where it must', (g) => {
+    expect(twinViolations(g.job, g.twin)).toEqual([]);
+  });
+
+  // Each mutant is one way a future edit could hand the token or the private image to an untrusted
+  // run, run both jobs or neither, or let the twin drift from the job it stands in for.
+  const feed = gatedJobs.find((g) => g.file === 'feed-go.yml')!;
+  const pg = (j: Job) => j.services!.postgres;
+  const gatedMutants: Array<[string, (job: Job, twin: Job) => void]> = [
+    ['a job if without the trust clause', (j) => (j.if = j.if!.slice(0, -TRUSTED_IF.length))],
+    [
+      'a trust clause that drops the fork check',
+      (j) =>
+        (j.if = j.if!.replace(
+          'github.event.pull_request.head.repo.full_name == github.repository && ',
+          ''
+        )),
+    ],
+    ['an event gate that ORs past the trust clause', (j) => (j.if = `true || ${j.if}`)],
+    ['the job if as an expression', (j) => (j.if = `\${{ ${j.if} }}`)],
+    [
+      'secrets.GITHUB_TOKEN in place of github.token',
+      (j) => (pg(j).credentials = { ...TOKEN_LOGIN, password: '${{ secrets.GITHUB_TOKEN }}' }),
+    ],
+    [
+      'a ghcr image pinned by tag only',
+      (j) => (pg(j).image = String(pg(j).image).replace(/@sha256:[0-9a-f]{64}$/, '')),
+    ],
+    ['no packages: read', (j) => (j.permissions = { contents: 'read' })],
+    ['no twin', (_j, t) => Object.keys(t).forEach((k) => delete (t as Record<string, unknown>)[k])],
+    ['a twin that runs on trusted runs too', (j, t) => (t.if = j.if)],
+    ['a twin gated on the event alone', (j, t) => (t.if = j.if!.slice(0, -TRUSTED_IF.length))],
+    [
+      'a twin with packages: read',
+      (_j, t) => (t.permissions = { contents: 'read', packages: 'read' }),
+    ],
+    ['a twin that logs in', (_j, t) => (pg(t).credentials = { ...TOKEN_LOGIN })],
+    ['a twin that pulls the ghcr image', (j, t) => (pg(t).image = pg(j).image)],
+    [
+      'a twin on another digest',
+      (_j, t) => (pg(t).image = String(pg(t).image).replace(/[0-9a-f]{64}$/, '0'.repeat(64))),
+    ],
+    ['a twin missing a step', (_j, t) => (t.steps = t.steps!.slice(1))],
+    [
+      'a step that reads PR context',
+      (j) => (j.steps = [...j.steps!, { run: 'echo ${{ github.event.pull_request.number }}' }]),
+    ],
+    // The same step on both: the twins still match, so only the PR-context scan can catch it.
+    [
+      'a step that reads PR context, on both job and twin',
+      (j, t) => {
+        const step = { run: 'echo ${{ github.event.pull_request.number }}' };
+        j.steps = [...j.steps!, step];
+        t.steps = [...t.steps!, { ...step }];
+      },
+    ],
+  ];
+
+  it.each(gatedMutants)('rejects a job-gated pair with %s', (_label, mutate) => {
+    const job = structuredClone(feed.job);
+    const twin = structuredClone(feed.twin!);
+    mutate(job, twin);
+    expect(JSON.stringify([job, twin])).not.toBe(JSON.stringify([feed.job, feed.twin]));
+    const realTwin = Object.keys(twin).length ? twin : undefined;
+    expect([...serviceViolations(job), ...twinViolations(job, realTwin)]).not.toEqual([]);
   });
 
   const unit = selfHostedJobs.find((j) => j.file === 'lint.yml' && j.name === 'unit');
@@ -254,30 +472,37 @@ describe('self-hosted runner gate', () => {
   const unitRunsOn = unit?.runsOn as string;
 
   // The runner logs in to ghcr.io with the job's token by itself for any ghcr.io service or
-  // container image that has no credentials, so a hosted job must not name one at all.
-  it('pulls a ghcr.io image only from a civitai-dc job', () => {
-    const civitaiDc = new Set(selfHostedJobs.map((j) => `${j.file} → ${j.name}`));
-    const hostedGhcr = workflows.flatMap(({ file, doc }) =>
-      Object.entries(doc.jobs ?? {})
-        .filter(([name]) => !civitaiDc.has(`${file} → ${name}`))
-        .filter(([, job]) =>
-          JSON.stringify([(job as { container?: unknown }).container, job.services]).includes(
-            'ghcr.io'
-          )
-        )
-        .map(([name]) => `${file} → ${name}`)
+  // container image that has no credentials, so a ghcr.io image must sit behind the trusted
+  // credentials, and no job container may name one.
+  it('pulls a ghcr.io image only behind the trusted credentials', () => {
+    const bare = workflows.flatMap(({ file, doc }) =>
+      Object.entries(doc.jobs ?? {}).flatMap(([name, job]) => [
+        ...(JSON.stringify((job as { container?: unknown }).container ?? '').includes('ghcr.io')
+          ? [`${file} → ${name} → container`]
+          : []),
+        ...Object.entries(job.services ?? {})
+          .filter(([, s]) => String(s.image).includes('ghcr.io') && !s.credentials)
+          .map(([svc]) => `${file} → ${name} → ${svc}`),
+      ])
     );
-    expect(hostedGhcr).toEqual([]);
+    expect(bare).toEqual([]);
   });
 
-  it('names no ghcr.io image on the hosted branch of a civitai-dc job', () => {
+  // A job-gated job has no untrusted branch: its job `if` admits only trusted runs, and its twin
+  // (checked by twinViolations) is what untrusted runs get.
+  it('names no ghcr.io image on the untrusted branch of any service', () => {
     const hostedBranch = (image: unknown) =>
       /\|\| '([^']+)' \}\}$/.exec(String(image))?.[1] ?? String(image);
-    const ghcrOnHosted = selfHostedJobs.flatMap(({ file, name, job }) =>
-      Object.entries((job as Job).services ?? {})
-        .filter(([, s]) => hostedBranch(s.image).startsWith('ghcr.io/'))
-        .map(([svc]) => `${file} → ${name} → ${svc}`)
-    );
+    const ghcrOnHosted = workflows
+      .flatMap(({ file, doc }) =>
+        Object.entries(doc.jobs ?? {}).map(([name, job]) => ({ file, name, job }))
+      )
+      .filter(({ job }) => !gatedJobs.some((g) => g.job === job))
+      .flatMap(({ file, name, job }) =>
+        Object.entries((job as Job).services ?? {})
+          .filter(([, s]) => hostedBranch(s.image).startsWith('ghcr.io/'))
+          .map(([svc]) => `${file} → ${name} → ${svc}`)
+      );
     expect(ghcrOnHosted).toEqual([]);
   });
 
@@ -299,7 +524,7 @@ describe('self-hosted runner gate', () => {
   });
 
   const redis = (j: Job) => j.services!.redis;
-  const dcCond = () => conditionOf(unitRunsOn);
+  const dcCond = () => MIRROR_TRUST;
   // Each mutant is one way a future edit could hand the token to a hosted run or a broader one, or
   // fail every hosted run at setup.
   const mutants: Array<[string, (job: Job) => void]> = [
@@ -311,11 +536,18 @@ describe('self-hosted runner gate', () => {
         ).credentials = `\${{ fromJSON(format('{{"username":"{0}","password":"{1}"}}', github.actor, github.token)) }}`),
     ],
     [
-      'credentials whose condition drops the kill switch',
+      'credentials whose condition drops the fork check',
       (j) =>
         (redis(j).credentials = credentialsOn(
-          dcCond().replace(/vars\.CIVITAI_DC_OFF != 'true' \|\| /, '')
+          dcCond().replace(
+            'github.event.pull_request.head.repo.full_name == github.repository && ',
+            ''
+          )
         )),
+    ],
+    [
+      'credentials that switch on the runner instead of trust',
+      (j) => (redis(j).credentials = credentialsOn(conditionOf(unitRunsOn))),
     ],
     [
       'secrets.GITHUB_TOKEN in place of github.token',
@@ -332,6 +564,16 @@ describe('self-hosted runner gate', () => {
           username: `\${{ ${dcCond()} && github.actor || '' }}`,
           password: `\${{ ${dcCond()} && github.token || '' }}`,
         }),
+    ],
+    [
+      'credentials that trust every bot, not only github-actions[bot]',
+      (j) =>
+        (redis(j).credentials = credentialsOn(
+          dcCond().replace(
+            "(github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]'))",
+            'true'
+          )
+        )),
     ],
     ['the token in the job env', (j) => (j.env = { ...j.env, GH_TOKEN: '${{ github.token }}' })],
     ['packages: write', (j) => (j.permissions = { contents: 'read', packages: 'write' })],
@@ -367,7 +609,7 @@ describe('self-hosted runner gate', () => {
     const job = structuredClone(unitJob);
     mutate(job);
     expect(JSON.stringify(job)).not.toBe(JSON.stringify(unitJob));
-    expect(tokenViolations(job, unitRunsOn)).not.toEqual([]);
+    expect(tokenViolations(job)).not.toEqual([]);
   });
 
   const cases: Array<[string, unknown, Record<string, string>, string]> = [
@@ -514,13 +756,15 @@ describe('self-hosted runner gate', () => {
     );
   });
 
-  // The runner, the registry and the credentials are decided together for every case above, and
-  // no credential field ever evaluates empty (the workflow schema fails the job at setup if one does).
+  // The registry and the credentials follow trust, on any runner: a trusted run pulls the ghcr mirror
+  // with its token even on a hosted runner (kill switch on), an untrusted one pulls Docker Hub with no
+  // login. Trust is read independently, as the runs-on gate's verdict with the kill switch off. No
+  // credential field ever evaluates empty (the workflow schema fails the job at setup if one does).
   it.each([
     ...cases.map((c) => [...c, {}] as const),
     ...overrideCases.map((c) => [...c, { runner: 'dc' }] as const),
   ])(
-    'unit: %s pulls from the registry its runner can reach',
+    'credentialed jobs: %s pulls from the registry its trust allows',
     (_label, github, vars, expected, inputs) => {
       const ctx = {
         github: { actor: 'someone', ...(github as object), token: 'TOKEN' },
@@ -529,8 +773,30 @@ describe('self-hosted runner gate', () => {
       };
       const onDc = evaluate(unitRunsOn, ctx) === SELF_HOSTED;
       expect(onDc).toBe(expected === SELF_HOSTED);
-      for (const svc of Object.values(unitJob.services ?? {})) {
-        expect(String(evaluate(String(svc.image), ctx)).startsWith('ghcr.io/civitai/')).toBe(onDc);
+      const trusted = evaluate(unitRunsOn, { ...ctx, vars: {}, inputs: {} }) === SELF_HOSTED;
+      if (onDc) expect(trusted).toBe(true);
+      // Two shapes: services whose image and credentials switch on trust (evaluated here), and
+      // job-gated pairs, where the job `if` decides which of the two jobs runs (evaluated below).
+      // Together they cover every credentialed service; the floors below are a positive control.
+      const services = credentialedJobs.flatMap(({ job }) =>
+        Object.values(job.services ?? {}).filter((s) => typeof s.credentials === 'string')
+      );
+      expect(services.length).toBeGreaterThanOrEqual(7);
+      expect(gatedJobs.length).toBeGreaterThanOrEqual(3);
+      expect(
+        services.length +
+          gatedJobs.flatMap(({ job }) =>
+            Object.values(job.services ?? {}).filter((s) => s.credentials)
+          ).length
+      ).toBeGreaterThanOrEqual(10);
+      for (const { job, twin } of gatedJobs) {
+        expect(Boolean(evaluate(job.if!, ctx))).toBe(trusted);
+        expect(Boolean(evaluate(twin!.if!, ctx))).toBe(!trusted);
+      }
+      for (const svc of services) {
+        expect(String(evaluate(String(svc.image), ctx)).startsWith('ghcr.io/civitai/')).toBe(
+          trusted
+        );
         const credentials =
           typeof svc.credentials === 'string'
             ? (evaluate(svc.credentials, ctx) as unknown as Record<string, unknown>)
@@ -541,10 +807,43 @@ describe('self-hosted runner gate', () => {
                 ])
               );
         for (const value of Object.values(credentials)) expect(value).toMatch(/./);
-        expect(credentials).toEqual(onDc ? { username: ctx.github.actor, password: 'TOKEN' } : {});
+        expect(credentials).toEqual(
+          trusted ? { username: ctx.github.actor, password: 'TOKEN' } : {}
+        );
       }
     }
   );
+
+  // The event gate still decides first: a draft without full-ci, or a batch dispatch, runs neither
+  // job of a pair; a draft labelled full-ci runs exactly the one its trust allows.
+  const draft = (labels: string[]) => {
+    const github = pr(repo);
+    return {
+      ...github,
+      event: {
+        pull_request: {
+          ...github.event.pull_request,
+          draft: true,
+          labels: labels.map((name) => ({ name })),
+        },
+      },
+    };
+  };
+  it.each([
+    ['a draft pull_request', draft([]), {}, 0],
+    ['a draft pull_request labelled full-ci', draft(['full-ci']), {}, 1],
+    [
+      'a batch dispatch',
+      { repository: repo, event_name: 'workflow_dispatch', actor: 'someone', event: {} },
+      { batch: 'true' },
+      0,
+    ],
+  ] as const)('job-gated pairs: %s runs %i of the two jobs', (_label, github, inputs, n) => {
+    for (const { job, twin } of gatedJobs) {
+      const ctx = { github, vars: {}, inputs: { ...inputs } };
+      expect([job.if!, twin!.if!].filter((c) => Boolean(evaluate(c, ctx)))).toHaveLength(n);
+    }
+  });
 
   // BURST: `max-parallel` on the dispatched shard matrices, evaluated (not just read): the bot's
   // batch dispatch on `main` runs every shard at once (its wall time is the batch contract), every
@@ -563,7 +862,12 @@ describe('self-hosted runner gate', () => {
     const BOT = 'github-actions[bot]';
     const cases: Array<[string, ReturnType<typeof ctx>, number, number]> = [
       ['the main batch (bot, only=unit, main)', ctx(BOT, 'refs/heads/main', 'unit'), 6, 3],
-      ['a full-ci dispatch (bot, only=all, PR branch)', ctx(BOT, 'refs/heads/some-pr', 'all'), 3, 2],
+      [
+        'a full-ci dispatch (bot, only=all, PR branch)',
+        ctx(BOT, 'refs/heads/some-pr', 'all'),
+        3,
+        2,
+      ],
       ['a hand dispatch of only=unit on main', ctx('someone', 'refs/heads/main', 'unit'), 3, 2],
       ['a hand dispatch on a branch', ctx('someone', 'refs/heads/x', 'all'), 3, 2],
       ['the bot, only=unit, not main', ctx(BOT, 'refs/heads/x', 'unit'), 3, 2],
@@ -577,8 +881,14 @@ describe('self-hosted runner gate', () => {
     // Positive control on the instrument: each broken batch arm evaluates to the capped value for
     // the batch, which the case above would reject.
     it.each([
-      ['the ref check pointed elsewhere', (e: string) => e.replace("'refs/heads/main'", "'refs/heads/master'")],
-      ['the actor check pointed elsewhere', (e: string) => e.replace("'github-actions[bot]'", "'someone-else'")],
+      [
+        'the ref check pointed elsewhere',
+        (e: string) => e.replace("'refs/heads/main'", "'refs/heads/master'"),
+      ],
+      [
+        'the actor check pointed elsewhere',
+        (e: string) => e.replace("'github-actions[bot]'", "'someone-else'"),
+      ],
       ['the arms swapped', (e: string) => e.replace('&& 6 || 3', '&& 3 || 6')],
     ])('a mutant with %s reads differently for the main batch', (_label, mutate) => {
       const batch = cases[0][1];

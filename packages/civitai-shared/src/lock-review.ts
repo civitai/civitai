@@ -85,9 +85,10 @@ const declinedFor = new Map([
 const ordinal = new Intl.PluralRules('en-US', { type: 'ordinal' });
 const ordinalSuffix: Record<string, string> = { one: 'st', two: 'nd', few: 'rd', other: 'th' };
 
-/** "November 1st", with the year only when it is not the year of the ruling. In UTC. */
-function nextRequestDate(resolvedAt: Date) {
-  const opens = new Date(resolvedAt.getTime() + LOCK_REVIEW_COOLDOWN_DAYS * 24 * 60 * 60 * 1000);
+/** The day a cooldown of `days` from `resolvedAt` ends, as "November 1st", with the year only when it
+ *  is not the year of the ruling. In UTC. */
+export function cooldownEndDate(resolvedAt: Date, days: number) {
+  const opens = new Date(resolvedAt.getTime() + days * 24 * 60 * 60 * 1000);
   const month = opens.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' });
   const day = opens.getUTCDate();
   const year = opens.getUTCFullYear();
@@ -109,7 +110,10 @@ export function lockReviewRulingMessage(
     const line = (ruling.reason && declinedFor.get(ruling.reason)) || DECLINED;
     const resolvedAt = ruling.resolvedAt ? new Date(ruling.resolvedAt) : null;
     return resolvedAt && !Number.isNaN(resolvedAt.getTime())
-      ? `${line} You can request another review after ${nextRequestDate(resolvedAt)}.`
+      ? `${line} You can request another review after ${cooldownEndDate(
+          resolvedAt,
+          LOCK_REVIEW_COOLDOWN_DAYS
+        )}.`
       : line;
   }
   const labels = REQUESTABLE_LOCKS.filter((key) => unlocked.includes(key)).map(

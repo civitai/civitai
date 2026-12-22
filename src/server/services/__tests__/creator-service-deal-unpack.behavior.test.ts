@@ -842,6 +842,17 @@ describe('judging a file by what it is', () => {
   });
 
   const JUNK = Buffer.from('a'.repeat(1024));
+  /** "Café – usage notes" as legacy Notepad writes it: é is 0xE9 and the dash 0x96. */
+  const WINDOWS_1252_NOTES = Buffer.concat([
+    Buffer.from('Caf\u00e9 ', 'latin1'),
+    Buffer.from([0x96]),
+    Buffer.from(' usage notes\r\n', 'latin1'),
+  ]);
+  /** Notepad's "Unicode": UTF-16LE behind a byte-order mark. */
+  const UTF16_NOTES = Buffer.concat([
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from('usage notes\r\n', 'utf16le'),
+  ]);
   /** A PDF as a writer makes one: a binary comment, then JPEG, deflated and plain streams. */
   const pdf = ({ start = '%PDF-1.7\n', end = 'trailer\n<< /Root 1 0 R >>\n%%EOF\n' } = {}) =>
     Buffer.concat([
@@ -875,20 +886,37 @@ describe('judging a file by what it is', () => {
       'notes.md',
       Buffer.from([0x68, 0x69, 0xc3, 0x28]),
     ],
+    ['notes saved as Windows-1252, called notes.txt', 'notes.txt', WINDOWS_1252_NOTES],
   ])('refuses %s, which would be delivered unscanned', async (_n, name, content) => {
     const dealId = await accepted();
     const fileId = await final(dealId, name, content);
     serveHeads();
     expect(await unpack.unpackFinals()).toBe(1);
-    expect(await fileRow(fileId)).toMatchObject({ scanStatus: 'Failed' });
-    expect((await fileRow(fileId)).failReason).toMatch(/doesn't look like a \.\w+ document/);
+    expect(await fileRow(fileId)).toMatchObject({
+      scanStatus: 'Failed',
+      failReason:
+        'This file is not UTF-8 text. Text files must be saved as UTF-8. Re-save it as UTF-8 and upload again.',
+    });
     expect(await entries(fileId)).toEqual([]);
+  });
+
+  it('refuses a .txt saved as UTF-16, saying so', async () => {
+    const dealId = await accepted();
+    const fileId = await final(dealId, 'notes.txt', UTF16_NOTES);
+    serveHeads();
+    expect(await unpack.unpackFinals()).toBe(1);
+    expect(await fileRow(fileId)).toMatchObject({
+      scanStatus: 'Failed',
+      failReason:
+        'This file was saved as UTF-16, but text files must be saved as UTF-8. Re-save it as UTF-8 and upload again.',
+    });
   });
 
   it.each([
     ['a PNG behind 1 KB of text', Buffer.concat([JUNK, PNG_BYTES()])],
     ['a NUL byte', Buffer.from('fine\u0000')],
-  ])('refuses a zip whose notes.txt holds %s', async (_n, data) => {
+    ['notes saved as Windows-1252', WINDOWS_1252_NOTES],
+  ])('refuses a zip whose notes.txt holds %s, naming the entry', async (_n, data) => {
     const dealId = await accepted();
     const fileId = await zipFinal(dealId, [
       { name: 'a.png', data: IMAGE_A },
@@ -897,9 +925,22 @@ describe('judging a file by what it is', () => {
     expect(await unpack.unpackFinals()).toBe(1);
     expect(await fileRow(fileId)).toMatchObject({
       scanStatus: 'Failed',
-      failReason: "A document in the archive isn't what its name says.",
+      failReason:
+        '"docs/notes.txt" in the archive is not UTF-8 text. Text files must be saved as UTF-8. Re-save it as UTF-8 and upload again.',
     });
     expect(await entries(fileId)).toEqual([]);
+  });
+
+  it('refuses a zip whose notes.txt was saved as UTF-16, saying so', async () => {
+    const dealId = await accepted();
+    const fileId = await zipFinal(dealId, [
+      { name: 'a.png', data: IMAGE_A },
+      { name: 'docs/notes.txt', data: UTF16_NOTES },
+    ]);
+    expect(await unpack.unpackFinals()).toBe(1);
+    expect((await fileRow(fileId)).failReason).toBe(
+      '"docs/notes.txt" in the archive was saved as UTF-16, but text files must be saved as UTF-8. Re-save it as UTF-8 and upload again.'
+    );
   });
 
   // Deliverable policy (civitai/civitai#10571): PDFs are not accepted. Uploads refuse a .pdf; a

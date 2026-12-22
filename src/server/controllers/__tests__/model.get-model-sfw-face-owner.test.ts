@@ -88,6 +88,16 @@ beforeEach(() => {
     },
   ] as never);
   installUserCosmeticCacheFake({ userCosmetics: [], cosmetics: [], profilePictures: [] });
+  // After the cosmetic fake, which answers every other $queryRaw with no rows: the linked version
+  // is publicly listable (linked-component-listable.pglite.test.ts runs that SQL).
+  const cosmeticRaw = dbMock.dbRead.$queryRaw.getMockImplementation()!;
+  dbMock.dbRead.$queryRaw.mockImplementation(((
+    strings: TemplateStringsArray,
+    ...values: unknown[]
+  ) =>
+    strings.join('').includes('unnest(')
+      ? Promise.resolve([{ id: 900 }])
+      : cosmeticRaw(strings as never, ...(values as never[]))) as never);
   getModel.mockResolvedValue({
     id: 1,
     name: 'Red title',

@@ -19,8 +19,9 @@ export const PRESET_EXCLUDED_KEYS: ReadonlySet<string> = new Set([
 
 export const presetValuesSchema = z
   .record(z.string(), z.unknown())
-  .refine((v) => typeof v.ecosystem === 'string' && v.ecosystem.length > 0, {
-    error: 'Preset values must include an ecosystem',
+  // A surface, or an ecosystem key from an older client.
+  .refine((v) => [v.surface, v.ecosystem].some((key) => typeof key === 'string' && !!key), {
+    error: 'Preset values must include a surface',
   });
 export type PresetValues = z.infer<typeof presetValuesSchema>;
 

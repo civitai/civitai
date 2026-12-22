@@ -21,6 +21,8 @@ const feed = vi.hoisted(() => ({
   drawItems: true,
   images: [] as unknown[],
   provided: [] as unknown[],
+  /** The feed's last query input. */
+  input: undefined as { include?: string[] } | undefined,
   masonry: undefined as
     | {
         imageDimensions: (data: unknown) => { width: number; height: number };
@@ -44,6 +46,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   // The covers and genre-map reads are stubbed; the rest of `trpc.image` stays real for the feed's query keys.
   const stub = withSongCoversStub(actual.trpc) as unknown as {
     image: { getSongCovers: unknown; getSongGenreTags: unknown };
+    user: unknown;
     useQueries: unknown;
   };
   const image = new Proxy(actual.trpc.image, {
@@ -54,7 +57,14 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   });
   const trpc = new Proxy(actual.trpc, {
     get: (target, key) =>
-      key === 'image' ? image : key === 'useQueries' ? stub.useQueries : Reflect.get(target, key),
+      key === 'image'
+        ? image
+        : key === 'useQueries'
+        ? stub.useQueries
+        : // The Song Card's byline reads users.
+        key === 'user'
+        ? stub.user
+        : Reflect.get(target, key),
   });
   return { ...actual, trpc };
 });
@@ -70,15 +80,18 @@ vi.mock('~/hooks/useDomainColor', () => ({ useDomainColor: () => 'blue' }));
 vi.mock('~/components/Image/image.utils', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageUtils>()),
   useImageFilters: () => ({}),
-  useQueryImages: () => ({
-    images: feed.images,
-    fetchNextPage: vi.fn(),
-    refetch: vi.fn(),
-    hasNextPage: false,
-    isRefetching: false,
-    isFetching: false,
-    isError: false,
-  }),
+  useQueryImages: (input: { include?: string[] }) => {
+    feed.input = input;
+    return {
+      images: feed.images,
+      fetchNextPage: vi.fn(),
+      refetch: vi.fn(),
+      hasNextPage: false,
+      isRefetching: false,
+      isFetching: false,
+      isError: false,
+    };
+  },
 }));
 vi.mock('~/components/Image/Infinite/useImageFeedSearch', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageFeedSearch>()),
@@ -212,6 +225,17 @@ describe('songs in an image feed', () => {
     );
     await expect.element(page.getByRole('button', { name: 'Play Palm Static' })).toBeVisible();
     expect(page.getByText('Nothing in this genre').query()).toBeNull();
+  });
+
+  test("a feed with no type filter asks for its songs' creator pictures, and not with music off", async () => {
+    await renderWithProviders(<ImagesInfiniteContent disableStoreFilters />);
+    await expect.element(page.getByRole('button', { name: 'Play Palm Static' })).toBeVisible();
+    expect(feed.input?.include).toEqual(['cosmetics', 'profilePictures']);
+
+    feed.features = { music: false };
+    feed.images = [];
+    await renderWithProviders(<ImagesInfiniteContent disableStoreFilters />);
+    expect(feed.input?.include).toEqual(['cosmetics']);
   });
 
   test("a collection's songs play as a list named after the collection", async () => {

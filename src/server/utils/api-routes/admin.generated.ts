@@ -138,6 +138,8 @@ export const routes: ApiRoutes = {
   'temp/rescan-judge-collection-images': () =>
     import('~/server/api-routes/admin/temp/rescan-judge-collection-images'),
   'temp/reset-training-model': () => import('~/server/api-routes/admin/temp/reset-training-model'),
+  'temp/restore-rescan-errored-images': () =>
+    import('~/server/api-routes/admin/temp/restore-rescan-errored-images'),
   'temp/text-scan-clavata-cutover': () =>
     import('~/server/api-routes/admin/temp/text-scan-clavata-cutover'),
   'temp/text-scan-rescan': () => import('~/server/api-routes/admin/temp/text-scan-rescan'),

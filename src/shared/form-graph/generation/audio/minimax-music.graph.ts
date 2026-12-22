@@ -1,11 +1,13 @@
 import { branch, defineGraph } from 'form-graph';
 import { checkpointDef } from '../checkpoint';
-import { SEED, sliderDef } from '../defs';
+import { INT32_SEED, sliderDef } from '../defs';
 import { familyScope, type FamilyExt } from '../shared';
 import {
   audioLyricsDef,
   audioPromptDef,
+  coverImageDef,
   customMusicPromptMeta,
+  generateCoverDef,
   musicModeDef,
 } from './audio-fields';
 
@@ -42,14 +44,16 @@ const modes = branch('musicMode', [
 export const minimaxMusic = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: [{ label: 'v3.0', value: minimaxMusicVersionIds['v3.0'] }] },
       defaultModelId: minimaxMusicVersionIds['v3.0'],
     })
   )
-  .field('seed', SEED)
+  .field('generateCover', generateCoverDef)
+  .field('images', coverImageDef)
+  .field('seed', INT32_SEED)
   // a cap, not a target — clamps (sliderDef) so a duration carried over from a
   // video ecosystem can't fail validation with nothing on screen to say why
   .field(

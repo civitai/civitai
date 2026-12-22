@@ -384,8 +384,7 @@ describe('handleUnblockImages and a CSAM block', () => {
     const statements = unblock.map(([strings, ...values]) =>
       Prisma.sql(strings as never, ...(values as never[]))
     );
-    // (the last three values are RETURNING's kept-blocked and rule-block statuses)
-    expect(statements.map((statement) => statement.values.slice(-5, -3))).toEqual([[2, 'csam']]);
+    expect(statements.map((statement) => statement.values.slice(-2))).toEqual([[2, 'csam']]);
     expect(statements[0].text).toContain(`string_to_array("blockedFor", ',')`);
     expect(result.restored.map((image) => image.id)).toEqual([2]);
   });
@@ -664,8 +663,8 @@ describe('handleUnblockImages when one chunk fails while another is still liftin
 
       // The rejected group's id 2 is still blocked: it must stay in the purge queue, unrated and
       // out of the search index. Each follow-up runs once, over exactly the committed id.
-      const purgeDrops = dbWrite.$executeRaw.mock.calls.filter(([s]) =>
-        /DELETE FROM "JobQueue"[\s\S]*"entityId" = ANY\(/.test(sqlOf(s))
+      const purgeDrops = dbWrite.$queryRaw.mock.calls.filter(([s]) =>
+        /DELETE FROM "JobQueue"\s+WHERE[\s\S]*"entityId" = ANY\(/.test(sqlOf(s))
       );
       expect(purgeDrops.map((call) => call.at(-1))).toEqual([[1]]);
       const rescans = dbWrite.$queryRaw.mock.calls.filter(([s]) =>
@@ -1270,12 +1269,12 @@ describe('handleUnblockImages while the owner is deleted', () => {
     const capture = dbWrite.$queryRaw.getMockImplementation();
     const captureExec = dbWrite.$executeRaw.getMockImplementation();
     dbWrite.$executeRaw.mockImplementation(((strings: TemplateStringsArray, ...values: unknown[]) =>
-      /INSERT INTO "(ModActivity|JobQueue)"/.test(strings.join(''))
+      /INSERT INTO "ModActivity"/.test(strings.join(''))
         ? raw.executeRaw(strings, ...values)
         : Promise.resolve(0)) as never);
     vi.mocked(imagesMetricsSearchIndex.queueUpdate).mockClear();
     dbWrite.$queryRaw.mockImplementation(((strings: TemplateStringsArray, ...values: unknown[]) =>
-      /AS "keptBlocked"|RETURNING "Image".id/.test(strings.join(''))
+      /AS "keptBlocked"|RETURNING "Image".id|INSERT INTO "JobQueue"/.test(strings.join(''))
         ? raw.queryRaw(strings, ...values)
         : Promise.resolve([])) as never);
     mockFindMany.mockResolvedValue(
@@ -1647,7 +1646,7 @@ describe('handleUnblockImages and an image withheld from the moderator', () => {
     const capture = dbWrite.$queryRaw.getMockImplementation();
     const captureExec = dbWrite.$executeRaw.getMockImplementation();
     dbWrite.$executeRaw.mockImplementation(((strings: TemplateStringsArray, ...values: unknown[]) =>
-      /INSERT INTO "(ModActivity|JobQueue)"/.test(strings.join(''))
+      /INSERT INTO "ModActivity"/.test(strings.join(''))
         ? raw.executeRaw(strings, ...values)
         : Promise.resolve(0)) as never);
     dbWrite.$queryRaw.mockImplementation((async (

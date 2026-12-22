@@ -186,7 +186,9 @@ describe('getUsageLimits', () => {
           'bucketKey' in d &&
           (d.kind === 'product' || ('reportsCounts' in d && d.reportsCounts)) &&
           isBucketCountable(d.window) &&
-          !('display' in d && d.display === 'hidden')
+          !('display' in d && d.display === 'hidden') &&
+          // Behind a flag this caller lacks: see the test below.
+          !('featureFlag' in d && d.featureFlag)
       )
       .map((d) => d.id);
     expect(limits.map((l) => l.id)).toEqual(listedIds);
@@ -199,6 +201,26 @@ describe('getUsageLimits', () => {
       window: 'rolling',
     });
     expect(limits.find((l) => l.id === 'comments.daily')).toMatchObject({ used: 2 });
+  });
+
+  it('lists a limit behind a feature flag only to a caller who has the flag', async () => {
+    const disputeRows = (limits: { id: string }[]) =>
+      limits.map((l) => l.id).filter((id) => id.startsWith('generation-disputes.'));
+    // Generation disputes start as moderators only.
+    const asUser = await getUsageLimits({ tokenScope: TokenScope.Full, user: newcomer, req });
+    expect(disputeRows(asUser.limits)).toEqual([]);
+    const asMod = await getUsageLimits({ tokenScope: TokenScope.Full, user: moderator, req });
+    expect(disputeRows(asMod.limits)).toEqual([
+      'generation-disputes.daily',
+      'generation-disputes.attempts-hourly',
+    ]);
+    // A credential that may not learn the user is a moderator sees a regular user's list.
+    const asModToken = await getUsageLimits({
+      tokenScope: TokenScope.MediaWrite,
+      user: moderator,
+      req,
+    });
+    expect(disputeRows(asModToken.limits)).toEqual([]);
   });
 
   it('never records an attempt', async () => {

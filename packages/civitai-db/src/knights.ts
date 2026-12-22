@@ -10,6 +10,7 @@ import {
 import { withheldCosmeticIds } from '@civitai/shared/knights-shop';
 import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import { KNIGHTS_NSFW_LEVEL_QUESTION, KNIGHTS_STAGE_RANKS } from '@civitai/shared/new-order';
+import { MOD_PUBLISH_ONLY_STATUSES } from '@civitai/shared/model-status';
 
 // tsx loads CommonJS-scoped workspace packages as one `default` object when an ES module imports them.
 // Checked with `in`, not read: reading a missing `default` off a vitest module mock throws.
@@ -142,8 +143,8 @@ export const servableImageContent = (eb: ExpressionBuilder<Joined, 'img' | 'p'>)
           .whereRef('mv.id', '=', 'p.modelVersionId')
           .where((w) =>
             w.or([
-              w('mv.status', 'in', ['Deleted', 'UnpublishedViolation']),
-              w('m.status', 'in', ['Deleted', 'UnpublishedViolation']),
+              w('mv.status', 'in', [...MOD_PUBLISH_ONLY_STATUSES]),
+              w('m.status', 'in', [...MOD_PUBLISH_ONLY_STATUSES]),
               w('m.deletedAt', 'is not', null),
             ])
           )

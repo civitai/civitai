@@ -147,6 +147,9 @@ export default function BuyBuzzModal({
 }: BuyBuzzModalProps) {
   const dialog = useDialogContext();
   const { trackAction } = useTrackEvent();
+  const features = useFeatureFlags();
+  // Neither Blue Buzz nor a membership unlocks the mature result a Yellow purchase is for.
+  const hideRewardsBanner = !features.isGreen && initialBuzzType === 'yellow';
   const handleClose = () => {
     trackAction({ type: 'PurchaseFunds_Cancel', details: { step: 1 } }).catch(() => undefined);
     dialog.onClose();
@@ -172,7 +175,7 @@ export default function BuyBuzzModal({
             <CloseButton radius="xl" iconSize={22} onClick={handleClose} />
           </Group>
         </Group>
-        <EarnRewardsBanner initialBuzzType={initialBuzzType} />
+        {!hideRewardsBanner && <EarnRewardsBanner initialBuzzType={initialBuzzType} />}
         <Divider mx="-lg" />
         <BuzzPurchaseLayout
           message={message}

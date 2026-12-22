@@ -219,7 +219,7 @@ describe('getRemovedAppeals', () => {
       INSERT INTO "Appeal" ("id", "userId", "entityType", "entityId", "entityRemovedAt") VALUES
         (31, 31, 'Image', 601, '2026-09-21'), (34, 33, 'Image', 603, '2026-09-21');
     `);
-    // What `withheldImageIds` answers for this moderator: 601 is CSAM-restricted.
+    // What `restrictedImageAccess` answers for this moderator: 601 is CSAM-restricted.
     const withheld = vi.fn(async (ids: number[]) => ids.filter((id) => id === 601));
 
     const { items } = await getRemovedAppeals({ limit: 20, withheld });

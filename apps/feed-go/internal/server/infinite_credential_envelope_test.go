@@ -19,8 +19,8 @@ import (
 //   - a `json` of null or an array passes applyDomainFeature, so a key without MediaRead gets
 //     enforceTokenScope's 403, not the schema's 400: handed back `infinite-key-scope-envelope`, never
 //     answered here; a key with MediaRead (or TokenScope.Full) reaches the schema's 400, answered;
-//   - a primitive `json` keeps the envelope's 400 (operator decision 2026-12-01: answered 400 where the
-//     app's applyDomainFeature answers 500), as on an allowed Origin.
+//   - a primitive `json` keeps the envelope's 400, as on an allowed Origin (the app passes it on like
+//     null or an array, so a key without MediaRead gets its 403 there: DESIGN.md §6.3.1).
 //
 // With the paths switch off the refused-Origin path is the `bearer-scoped-key` hand-back, as before; an
 // allowed Origin and a full-scope personal key keep the envelope's 400 (operator decision 2026-12-01).

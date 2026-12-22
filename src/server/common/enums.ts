@@ -171,7 +171,6 @@ export enum SignalMessages {
   CryptoDepositUpdate = 'crypto-deposit:update',
   ComicPanelUpdate = 'comic:panel-update',
   ReferralClick = 'referral:click',
-  ReferralCheckoutViewed = 'referral:checkout-viewed',
   ReferralPurchasePending = 'referral:purchase-pending',
   ReferralSettled = 'referral:settled',
   ReferralMilestone = 'referral:milestone',

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import '~/__tests__/mocks/db.mock';
 import '~/__tests__/mocks/redis.mock';
 import { MAX_NOTICE_RECIPIENTS, type SendSystemNoticesInput } from '@civitai/notifications';
-import { TREE_FARM_CLAIM_END } from '~/server/events/tree-farm/boards.service';
+import { TREE_FARM_CLAIM_END } from '~/shared/constants/treefarm2026.constants';
 import { sendDueTreeFarmNotices } from '~/server/events/tree-farm/claim-notices';
 import {
   TREE_FARM_2026_ENDS_AT as ENDS_AT,

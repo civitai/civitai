@@ -1,4 +1,5 @@
 import { defineGraph, rootScope } from 'form-graph';
+import { resolveBaseModel } from '@civitai/shared/basemodel2';
 import type { GenerationCtx } from '~/shared/generation/context';
 import {
   AVATAR_WORKFLOW,
@@ -16,6 +17,7 @@ import {
 import { enumDef } from '../../defs';
 import { checkpointDef } from '../checkpoint';
 import { getResourceSelectOptions, imagesDef, quantityDef, textDef } from '../defs';
+import { FLUX3_KLEIN_MAX_QUANTITY, isFlux3KleinVersion } from '../image/flux3-klein.graph';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 
 // `modelWins` keeps the Nano Banana field from resetting another family's version to its default.
@@ -29,15 +31,17 @@ const avatarModelVersions = {
 const avatarModelBaseModels = [
   ...new Set(
     ['NanoBanana', 'OpenAI', 'Krea2', 'Krea3', 'Flux3Klein'].flatMap(
-      (ecosystem) =>
-        getResourceSelectOptions(ecosystem, ['Checkpoint'] as ModelType[])[0]?.baseModels ?? []
+      (surface) =>
+        getResourceSelectOptions(resolveBaseModel(surface) ?? surface, [
+          'Checkpoint',
+        ] as ModelType[])[0]?.baseModels ?? []
     )
   ),
 ];
 
 function avatarModelDef(ext: GenerationCtx) {
   const def = checkpointDef({
-    ecosystem: 'NanoBanana',
+    baseModel: resolveBaseModel('NanoBanana') ?? 'NanoBanana',
     workflow: AVATAR_WORKFLOW,
     ext,
     versions: avatarModelVersions,
@@ -96,7 +100,9 @@ export const avatar = defineGraph<GenerationCtx>()
       : null
   )
   .field('avatarParentImage', textDef('Parent image', 2000))
-  .field('quantity', ({ _ext }) => ({
-    ...quantityDef({ max: _ext.limits.maxQuantity }),
-    scope: rootScope('image'),
-  }));
+  .field('quantity', ({ model, _ext }: { model?: { id: number }; _ext: GenerationCtx }) => {
+    const max = isFlux3KleinVersion(model?.id)
+      ? Math.min(_ext.limits.maxQuantity, FLUX3_KLEIN_MAX_QUANTITY)
+      : _ext.limits.maxQuantity;
+    return { ...quantityDef({ max }), scope: rootScope('image') };
+  });

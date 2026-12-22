@@ -79,9 +79,8 @@ vi.mock('~/server/services/notification.service', () => ({ createNotification })
 vi.mock('~/utils/signal-client', () => ({ signalClient: { send: signalSend } }));
 
 const handler = (await import('~/pages/api/webhooks/nowpayments')).default;
-const { retryFailedDeposits, getDepositHistory, reconcileDeposits } = await import(
-  '~/server/services/nowpayments.service'
-);
+const { retryFailedDeposits, getDepositHistory, reconcileDeposits, watchOpenDeposits } =
+  await import('~/server/services/nowpayments.service');
 const { notifyStuckCryptoDepositsJob } = await import('~/server/jobs/notify-stuck-crypto-deposits');
 
 /** NowPayments' /estimate, at USD prices implied by real $20 deposits; it 404s on anything else. */
@@ -148,16 +147,18 @@ type Row = Record<string, any>;
 const deposits = new Map<bigint, Row>();
 const grantedIds = new Set<string>();
 
-const matches = (row: Row, where: Record<string, any> = {}) =>
+const matches = (row: Row, where: Record<string, any> = {}): boolean =>
   Object.entries(where).every(([key, cond]) => {
+    if (key === 'OR') return (cond as Row[]).some((alt) => matches(row, alt));
     const value = row[key];
     if (cond === null) return value == null;
     if (typeof cond !== 'object' || typeof cond === 'bigint') return value === cond;
     if ('in' in cond && !cond.in.includes(value)) return false;
     if ('notIn' in cond && cond.notIn.includes(value)) return false;
     if ('lt' in cond && !(value < cond.lt)) return false;
+    if ('gt' in cond && !(value > cond.gt)) return false;
     if ('gte' in cond && !(value >= cond.gte)) return false;
-    const known = ['in', 'notIn', 'lt', 'gte'];
+    const known = ['in', 'notIn', 'lt', 'gt', 'gte'];
     if (Object.keys(cond).some((op) => !known.includes(op))) throw new Error(`fake: ${key}`);
     return true;
   });
@@ -204,12 +205,10 @@ beforeEach(() => {
   });
   signalSend.mockReset().mockResolvedValue(undefined);
   createNotification.mockReset().mockResolvedValue(undefined);
-  // The Buzz service refuses a second transaction with the same external id.
+  // The Buzz service answers a repeated external id with the first transaction's id, not a conflict.
   grantBuzzPurchase.mockReset().mockImplementation(async ({ externalTransactionId }) => {
-    if (grantedIds.has(externalTransactionId))
-      throw new Error('There is a conflict with the transaction');
     grantedIds.add(externalTransactionId);
-    return `tx-${grantedIds.size}`;
+    return `tx-${[...grantedIds].indexOf(externalTransactionId) + 1}`;
   });
   dbMock.dbRead.cryptoWallet.findUnique.mockResolvedValue({ chain: 'evm' });
   // Reads return copies, as Prisma does, so a caller holding a row sees no later writes.
@@ -826,14 +825,68 @@ describe('nowpayments webhook: an outcome far above what was paid', () => {
     expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
   });
 
-  it('leaves a deposit NowPayments gives no rate for to the retry sweep, crediting nothing', async () => {
+  it('holds a deposit NowPayments has no rate for, with its own alert, through every sweep', async () => {
     pays('xyz', 1, 20);
 
     await deliver(ipn());
     await retryFailedDeposits();
+    await reconcileDeposits({ paymentIds: [PAYMENT_ID] });
 
     expect(grantBuzzPurchase).not.toHaveBeenCalled();
-    expect(deposits.get(ROW)).toMatchObject({ status: 'buzz_failed', retryCount: 1 });
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held', buzzCredited: null });
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'warning',
+        message: 'Deposit held: NowPayments has no USD rate for the currency paid',
+        reason: 'paid_rate_unknown',
+        payload: expect.objectContaining({ payCurrency: 'xyz' }),
+      })
+    );
+  });
+
+  // /estimate answers 429 or 5xx while NowPayments is down or limiting us: not "no rate". It
+  // carries `status` as the caller's error does, so an unlisted currency's 429 is pinned to retry.
+  const unavailable = async () => {
+    throw Object.assign(new Error('NowPayments /estimate unavailable (HTTP 429)'), { status: 429 });
+  };
+
+  it.each([
+    ['the first estimate', [unavailable]],
+    ['the 1-unit estimate after a dust refusal', [async () => null, unavailable]],
+  ])(
+    'leaves a deposit to the retry sweep when NowPayments is unavailable on %s',
+    async (_, answers) => {
+      pays('btc', 0.0002, 9.3);
+      for (const answer of answers) caller.getPriceEstimate.mockImplementationOnce(answer);
+
+      await deliver(ipn());
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toMatchObject({ status: 'buzz_failed' });
+
+      await retryFailedDeposits();
+
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(grantBuzzPurchase).toHaveBeenCalledWith(expect.objectContaining({ amount: 9300 }));
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+    }
+  );
+
+  // A listed currency waits for a retry only while NowPayments is down; a refusal short of a 5xx
+  // falls through to the list (see 'a currency /estimate cannot price').
+  it.each([
+    [
+      'a 503',
+      Object.assign(new Error('NowPayments /estimate unavailable (HTTP 503)'), { status: 503 }),
+    ],
+    ['no answer', new TypeError('fetch failed')],
+  ])('does not value a listed currency from the list on %s', async (_, error) => {
+    pays('arcusdc', 20, 19.7);
+    caller.getPriceEstimate.mockRejectedValue(error);
+
+    await deliver(ipn());
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'buzz_failed' });
   });
 
   it('ignores an inflated outcome NowPayments quotes while confirming, and credits the settled one', async () => {
@@ -874,5 +927,207 @@ describe('nowpayments webhook: an outcome far above what was paid', () => {
       expect.objectContaining({ userId: 42, amount: Math.floor(row[2] * 1000) })
     );
     expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+  });
+});
+
+// Currencies NowPayments takes but /estimate cannot price (it answers 400). Rates as above.
+describe('nowpayments webhook: a currency /estimate cannot price', () => {
+  const pays = (pay_currency: string, actually_paid: number, outcome_amount: number) =>
+    caller.getPaymentStatus.mockResolvedValue(
+      apiPayment({ pay_currency, actually_paid, outcome_amount, price_amount: 20 })
+    );
+  const estimated = () => caller.getPriceEstimate.mock.calls.map(([input]) => input.currency_from);
+
+  it.each([
+    ['arcusdc', 20, 19.7, ['arcusdc', 'arcusdc']],
+    ['btcb', 0.0004, 18.5, ['btcb', 'btcb', 'btc']],
+    ['ethop', 0.035, 18.5, ['ethop', 'ethop', 'eth']],
+  ])(
+    'credits a %s deposit of %s settled at %s, valued from the list',
+    async (currency, paid, outcome, asked) => {
+      pays(currency, paid, outcome);
+
+      await deliver(ipn());
+
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(grantBuzzPurchase).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 42, amount: Math.floor(outcome * 1000) })
+      );
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+      // /estimate is asked first; the list answers only after it gives no rate.
+      expect(estimated()).toEqual(asked);
+    }
+  );
+
+  it.each([
+    ['arcusdc', 20, 2000],
+    ['btcb', 0.0004, 1800],
+    ['ethop', 0.035, 1800],
+  ])('still holds a %s deposit of %s that NowPayments settled at %s', async (...row) => {
+    pays(...row);
+
+    await deliver(ipn());
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held', buzzCredited: null });
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'outcome_exceeds_paid' })
+    );
+  });
+
+  // /estimate 429s arcusdc when the reconcile job fires its lookups together.
+  const refused = (currency: string, status: number) => {
+    const answer = caller.getPriceEstimate.getMockImplementation()!;
+    caller.getPriceEstimate.mockImplementation(async (input) => {
+      if (input.currency_from !== currency) return answer(input);
+      throw Object.assign(new Error(`NowPayments /estimate unavailable (HTTP ${status})`), {
+        status,
+      });
+    });
+  };
+
+  it.each([
+    ['arcusdc', 429, 20, 19.7, ['arcusdc']],
+    ['arcusdc', 403, 20, 19.7, ['arcusdc']],
+    ['btcb', 429, 0.0004, 18.5, ['btcb', 'btc']],
+    ['ethop', 429, 0.035, 18.5, ['ethop', 'eth']],
+  ])(
+    'credits a %s deposit from the list when /estimate refuses it with HTTP %s',
+    async (currency, status, paid, outcome, asked) => {
+      pays(currency, paid, outcome);
+      refused(currency, status);
+
+      await deliver(ipn());
+
+      expect(grantBuzzPurchase).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 42, amount: Math.floor(outcome * 1000) })
+      );
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+      expect(estimated()).toEqual(asked);
+    }
+  );
+
+  // Only the listed currency's own refusal falls through. A refused stand-in rate (btc for btcb) is
+  // not guessed: the deposit waits for the retry sweep, never a hold or a credit.
+  it('leaves a btcb deposit to the retry sweep when /estimate refuses btc too', async () => {
+    pays('btcb', 0.0004, 18.5);
+    refused('btcb', 429);
+    refused('btc', 429);
+
+    await deliver(ipn());
+
+    expect(estimated()).toEqual(['btcb', 'btc']);
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'buzz_failed' });
+  });
+
+  it('still holds an arcusdc outcome far above what was paid when /estimate refuses it', async () => {
+    pays('arcusdc', 20, 2000);
+    refused('arcusdc', 429);
+
+    await deliver(ipn());
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held', buzzCredited: null });
+  });
+
+  // The caller reads an /estimate 400 as no rate (null).
+  const unpriced = (currency: string) => {
+    const answer = caller.getPriceEstimate.getMockImplementation()!;
+    caller.getPriceEstimate.mockImplementation(async (input) =>
+      input.currency_from === currency ? null : answer(input)
+    );
+  };
+
+  it.each(['pyusd', 'pyusdsol'])(
+    'credits a %s deposit at 1 USD a unit when /estimate answers it 400',
+    async (currency) => {
+      pays(currency, 14.99, 14.59);
+      unpriced(currency);
+
+      await deliver(ipn());
+
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(grantBuzzPurchase).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 42, amount: Math.floor(14.59 * 1000) })
+      );
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished' });
+      expect(estimated()).toEqual([currency, currency]);
+    }
+  );
+
+  it('still holds a pyusd outcome far above what was paid when /estimate answers it 400', async () => {
+    pays('pyusd', 14.99, 1499);
+    unpriced('pyusd');
+
+    await deliver(ipn());
+
+    expect(grantBuzzPurchase).not.toHaveBeenCalled();
+    expect(deposits.get(ROW)).toMatchObject({ status: 'held', buzzCredited: null });
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'outcome_exceeds_paid' })
+    );
+  });
+
+  it('values a listed currency at the rate /estimate gives when it gives one', async () => {
+    // At this rate 0.0004 btcb is worth $4, so an $18.50 outcome is inflated; at BTC's it is not.
+    USD_PER_UNIT.btcb = 10_000;
+    try {
+      pays('btcb', 0.0004, 18.5);
+
+      await deliver(ipn());
+
+      expect(estimated()).toEqual(['btcb']);
+      expect(grantBuzzPurchase).not.toHaveBeenCalled();
+      expect(deposits.get(ROW)).toMatchObject({ status: 'held' });
+    } finally {
+      delete USD_PER_UNIT.btcb;
+    }
+  });
+
+  // The deposits #12408 failed sit in `failed` once the retry sweep gave up: the late paths credit them.
+  describe('a failed arcusdc deposit, paid, with no hand grant', () => {
+    beforeEach(() => {
+      seed({
+        paymentId: ROW,
+        userId: 42,
+        status: 'failed',
+        payCurrency: 'arcusdc',
+        payAmount: 20,
+        retryCount: 72,
+      });
+      pays('arcusdc', 20, 19.7);
+    });
+    const reconcile = () => reconcileDeposits({ paymentIds: [PAYMENT_ID] });
+
+    it('is credited by the reconcile job while /estimate answers it 429', async () => {
+      refused('arcusdc', 429);
+
+      await reconcile();
+
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished', buzzCredited: 19_700 });
+    });
+
+    it.each([
+      ['the daily open-deposit sweep', [watchOpenDeposits]],
+      ['the reconcile job', [reconcile]],
+      ['the reconcile job, then the daily sweep', [reconcile, watchOpenDeposits]],
+      ['the daily sweep, then the reconcile job', [watchOpenDeposits, reconcile]],
+    ])('is credited once by %s', async (_, runs) => {
+      for (const run of runs) await run();
+
+      expect(grantBuzzPurchase).toHaveBeenCalledTimes(1);
+      expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished', buzzCredited: 19_700 });
+    });
+
+    // Both jobs reach the grant, and the Buzz service dedupes by external id, so the ledger holds one entry.
+    it('is credited once when the reconcile job and the daily sweep overlap', async () => {
+      await Promise.all([reconcile(), watchOpenDeposits()]);
+
+      expect(grantedIds).toEqual(new Set([`np-deposit-${PAYMENT_ID}`]));
+      expect(deposits.get(ROW)).toMatchObject({ status: 'finished', buzzCredited: 19_700 });
+    });
   });
 });

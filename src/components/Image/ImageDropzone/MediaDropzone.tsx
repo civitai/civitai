@@ -13,7 +13,7 @@ import { mediaDropzoneData } from '~/store/post-image-transmitter.store';
 import { describeMediaRejection } from '~/components/Image/ImageDropzone/media-rejection';
 import { showErrorNotification } from '~/utils/notifications';
 import { fetchBlob } from '~/utils/file-utils';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { isAndroidDevice } from '~/utils/device-helpers';
 import { markInMemory, reportUnreadablePick, splitUnreadablePicks } from '~/utils/unreadable-pick';
 import type { GeneratedOutputRef } from '~/server/schema/post.schema';
@@ -160,11 +160,11 @@ export function MediaDropzone({
             </Text>
 
             {/* <Text size="sm" c="dimmed" inline>
-              {`Images cannot exceed ${formatBytes(maxSize)} `}
+              {`Images cannot exceed ${formatByteLimit(maxSize)} `}
             </Text> */}
             {allowsVideo && (
               <Text size="sm" c="dimmed" align="center" inline>
-                {`Videos cannot exceed ${formatBytes(
+                {`Videos cannot exceed ${formatByteLimit(
                   maxVideoSize
                 )}, 4K resolution, or ${durationLabel} in duration`}
               </Text>

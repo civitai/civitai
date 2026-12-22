@@ -4,6 +4,7 @@ import {
   submitWorkflow,
 } from '@civitai/orchestration-client';
 import { PGlite } from '@electric-sql/pglite';
+import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Flipt from '~/server/flipt/client';
 import type * as Orchestrator from '~/server/services/orchestrator/orchestrator.service';
@@ -53,6 +54,9 @@ setEnv({
 const { ingestImage } = await import('~/server/services/image.service');
 const { ingestImages } = await import('~/server/jobs/image-ingestion');
 const { markImageScanError } = await import('~/server/services/image-scan-pipeline');
+const { queueNeverScannedRescan, neverScannedImageSql } = await import(
+  '~/server/services/judge-collection-rescan.service'
+);
 const { effectiveScanFailureClass } = await import('~/server/services/image-scan-failure');
 const { createImageIngestionRequest } = await vi.importActual<typeof Orchestrator>(
   '~/server/services/orchestrator/orchestrator.service'
@@ -74,8 +78,11 @@ beforeAll(async () => {
       id int PRIMARY KEY, url text, type text DEFAULT 'image', width int, height int, meta jsonb,
       "scanRequestedAt" timestamp(3), "createdAt" timestamp(3) NOT NULL,
       ingestion "ImageIngestionStatus" NOT NULL, "scanJobs" jsonb, "userId" int,
-      "nsfwLevelLocked" boolean NOT NULL DEFAULT TRUE, metadata jsonb, "blockedFor" text
+      "nsfwLevelLocked" boolean NOT NULL DEFAULT TRUE, metadata jsonb, "blockedFor" text,
+      "nsfwLevel" int NOT NULL DEFAULT 1, "scannedAt" timestamp(3), "postId" int, "needsReview" text,
+      "updatedAt" timestamp(3)
     );
+    CREATE TABLE "Post" (id int PRIMARY KEY, "collectionId" int);
     CREATE TABLE "ImageConnection" ("imageId" int, "entityType" text, "entityId" int);
     CREATE TABLE "Article" (id int PRIMARY KEY, status "ArticleStatus");
     CREATE TABLE "JobQueue" (type "JobQueueType", "entityType" "EntityType", "entityId" int);
@@ -99,9 +106,9 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await pg.exec(`TRUNCATE "Image", "JobQueue"`);
+  await pg.exec(`TRUNCATE "Image", "JobQueue", "Post"`);
   mockCreateImageIngestionRequest.mockReset();
-  dbMock.dbRead.jobQueue.findMany.mockReset();
+  dbMock.dbRead.$queryRaw.mockReset();
 });
 
 const url = (id: number) => `aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee${id}/a.png`;
@@ -141,9 +148,7 @@ const stored = async (id: number) => {
 };
 
 const runCron = async (ids: number[]) => {
-  dbMock.dbRead.jobQueue.findMany.mockResolvedValueOnce(
-    ids.map((entityId) => ({ entityId })) as never
-  );
+  dbMock.dbRead.$queryRaw.mockResolvedValueOnce(ids.map((entityId) => ({ entityId })) as never);
   await ingestImages.run({} as never).result;
 };
 
@@ -240,6 +245,151 @@ describe('a permanent scan failure on a row with a locked rating', () => {
     expect(row.scanJobs.error?.failureClass).not.toBe('permanent');
     expect(row.scanJobs.permanentFailure).toBe(true);
     expect(row.reviewed).toBe(false);
+  });
+});
+
+describe('a rescan of a Scanned image that ends without a verdict', () => {
+  /** A Rescan row the rescan marked as Scanned before; `rated: false` was Scanned with no scan. */
+  const insertRescan = async (id: number, { marked = true, rated = true, retryCount = 0 } = {}) => {
+    await insert(
+      id,
+      { retryCount, workflowId: 'wf-first', ...(marked && { rescanOfScanned: true }) },
+      { ingestion: 'Rescan', requestedAgo: 2 * HOUR }
+    );
+    if (rated) await pg.query(`UPDATE "Image" SET "scannedAt" = $1 WHERE id = $2`, [ago(HOUR), id]);
+  };
+  const marker = async (id: number) =>
+    ((await stored(id)).scanJobs as { rescanOfScanned?: boolean }).rescanOfScanned;
+  /** Back to never scanned: the judge-collection flows send it to the scan again. */
+  const neverScanned = async (id: number) => {
+    const sql = neverScannedImageSql('i');
+    return (
+      await pg.query<{ never: boolean }>(
+        `SELECT ${sql.text} AS never FROM "Image" i WHERE id = $${sql.values.length + 1}`,
+        [...sql.values, id]
+      )
+    ).rows[0].never;
+  };
+
+  it('goes back to Scanned on a permanent submit failure, and drops the marker', async () => {
+    await insertRescan(30);
+    submitFails(400);
+    await submit(30);
+    expect((await stored(30)).ingestion).toBe('Scanned');
+    expect(await marker(30)).toBeUndefined();
+    expect(await neverScanned(30)).toBe(true);
+  });
+
+  it('goes to Error on a permanent submit failure when it was never rated, or never marked', async () => {
+    await insertRescan(31, { rated: false });
+    await insertRescan(32, { marked: false });
+    submitFails(400);
+    await submit(31);
+    await submit(32);
+    expect((await stored(31)).ingestion).toBe('Error');
+    expect(await marker(31)).toBeUndefined();
+    expect((await stored(32)).ingestion).toBe('Error');
+  });
+
+  it('keeps Rescan and the marker on a transient submit failure', async () => {
+    await insertRescan(33);
+    submitFails(429);
+    await submit(33);
+    expect((await stored(33)).ingestion).toBe('Rescan');
+    expect(await marker(33)).toBe(true);
+  });
+
+  describe('through the real rescan, submit and callback', () => {
+    /** A Scanned image with an earlier rating and no scan workflow, sent to rescan and submitted. */
+    const rescanAndSubmit = async (id: number) => {
+      await pg.query(
+        `INSERT INTO "Image" (id, url, width, height, "createdAt", ingestion, "scannedAt", "postId")
+         VALUES ($1, $2, 100, 100, $3, 'Scanned', $3, 1)`,
+        [id, url(id), ago(2 * HOUR)]
+      );
+      await pg.query(`INSERT INTO "Post" (id) VALUES (1) ON CONFLICT DO NOTHING`);
+      await queueNeverScannedRescan([id], Prisma.sql`TRUE`);
+      submitSucceeds();
+      await submit(id);
+    };
+    const callbackFails = (id: number, reason: string) =>
+      markImageScanError({
+        workflowId: 'wf-resubmit',
+        imageId: id,
+        status: 'failed',
+        failureType: 'job-failed',
+        failedSteps: [],
+        reason,
+      });
+
+    it('goes back to Scanned on a permanent failure, and drops the marker', async () => {
+      await rescanAndSubmit(37);
+      expect((await stored(37)).ingestion).toBe('Rescan');
+      expect(await marker(37)).toBe(true);
+
+      await callbackFails(37, 'corrupt media');
+
+      expect((await stored(37)).ingestion).toBe('Scanned');
+      expect(await marker(37)).toBeUndefined();
+      expect(await neverScanned(37)).toBe(true);
+    });
+
+    it('stays Scanned when a late failure from an earlier send arrives after the restore', async () => {
+      await rescanAndSubmit(40);
+      await callbackFails(40, 'corrupt media');
+      const restored = await stored(40);
+      expect(restored.ingestion).toBe('Scanned');
+
+      for (const failureType of ['job-failed', 'processing-failed'])
+        await markImageScanError({
+          workflowId: 'wf-earlier',
+          imageId: 40,
+          status: 'failed',
+          failureType,
+          failedSteps: [],
+          reason: 'connection reset',
+        });
+
+      expect(await stored(40)).toEqual(restored);
+      expect(await neverScanned(40)).toBe(true);
+    });
+
+    it('stays in Rescan with its marker on a transient failure, for the cron to re-send', async () => {
+      await rescanAndSubmit(38);
+
+      await callbackFails(38, 'connection reset');
+
+      expect((await stored(38)).ingestion).toBe('Rescan');
+      expect(await marker(38)).toBe(true);
+      expect((await stored(38)).scanJobs).toMatchObject({ workflowId: 'wf-resubmit' });
+    });
+  });
+
+  it('goes back to Scanned when the cron gives up on it, unless it was never rated', async () => {
+    await insertRescan(35, { retryCount: 9 });
+    await insertRescan(36, { retryCount: 9, rated: false });
+    await runCron([35, 36]);
+    expect((await stored(35)).ingestion).toBe('Scanned');
+    expect(await marker(35)).toBeUndefined();
+    expect(await neverScanned(35)).toBe(true);
+    expect((await stored(36)).ingestion).toBe('Error');
+    expect(await marker(36)).toBeUndefined();
+  });
+
+  it('is not sent to the scan again, or marked Error, once its retries are spent', async () => {
+    await insertRescan(39, { retryCount: 9 });
+    await runCron([39]);
+    await pg.query(`INSERT INTO "Post" (id) VALUES (1) ON CONFLICT DO NOTHING`);
+    await pg.query(`UPDATE "Image" SET "postId" = 1 WHERE id = 39`);
+    const before = await stored(39);
+    expect(before.ingestion).toBe('Scanned');
+
+    expect(await queueNeverScannedRescan([39], Prisma.sql`TRUE`)).toEqual({
+      queued: [],
+      failed: [],
+      spent: [39],
+    });
+    expect(await stored(39)).toEqual(before);
   });
 });
 

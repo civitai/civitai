@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { builtinModules } from 'module';
 import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { runtimeImports } from '../ports/node-deps.mjs';
 
 /**
@@ -103,8 +103,14 @@ describe('no-undeclared-app-import', () => {
   }
 
   describe('control', () => {
+    const fixtureDirs: string[] = [];
+    afterEach(() => {
+      for (const dir of fixtureDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+    });
+
     function fixtureApp(deps: Record<string, string>, files: Record<string, string>): string {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'undeclared-app-import-'));
+      fixtureDirs.push(dir);
       fs.writeFileSync(
         path.join(dir, 'package.json'),
         JSON.stringify({ name: 'fx', dependencies: deps })

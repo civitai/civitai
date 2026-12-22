@@ -154,6 +154,7 @@ function TreeFarmHomeBanner({ onCollapse }: { onCollapse: () => void }) {
           src={TREE_FARM_ART.homeSlice}
           width={900}
           alt=""
+          priority
           // EdgeImage caps its own width at the requested width; the column decides it here.
           style={{ maxWidth: 'none' }}
           className="absolute inset-0 size-full object-cover object-right [mask-image:linear-gradient(to_top,transparent,#000_55%)] @md:[mask-image:linear-gradient(to_right,transparent,#000_45%)]"

@@ -28,6 +28,32 @@ describe('ShowFieldButton', () => {
     expect(scroll).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
   });
 
+  test('rings the field until its highlight animation ends, and again on a second tap', async () => {
+    renderWithProviders(
+      <div>
+        <div data-generation-field="images">
+          <span data-testid="spinner">Source images</span>
+        </div>
+        <ShowFieldButton fieldKey="images" />
+      </div>
+    );
+    const show = page.getByRole('button', { name: 'Show' });
+    await expect.element(show).toBeVisible();
+    const field = document.querySelector<HTMLElement>('[data-generation-field="images"]')!;
+
+    await show.click();
+    expect(field.hasAttribute('data-field-highlight')).toBe(true);
+    field
+      .querySelector('[data-testid="spinner"]')!
+      .dispatchEvent(new AnimationEvent('animationend', { bubbles: true }));
+    expect(field.hasAttribute('data-field-highlight')).toBe(true);
+    field.dispatchEvent(new AnimationEvent('animationend'));
+    expect(field.hasAttribute('data-field-highlight')).toBe(false);
+
+    await show.click();
+    expect(field.hasAttribute('data-field-highlight')).toBe(true);
+  });
+
   test('offers nothing for a field that is not on the page', async () => {
     renderWithProviders(
       <div>

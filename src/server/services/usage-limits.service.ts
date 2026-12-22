@@ -7,6 +7,7 @@ import {
   resolveUsageLimitRules,
 } from '~/server/services/usage-limit-config.service';
 import { logToAxiom } from '~/server/logging/client';
+import { getFeatureFlagsLazy, type FeatureFlagKey } from '~/server/services/feature-flags.service';
 import { peekRateLimit } from '~/server/utils/rate-limit-bucket';
 import type { RateLimit } from '~/server/utils/rate-limit-window';
 import {
@@ -141,8 +142,21 @@ export async function getUsageLimits({
       display: await resolveUsageLimitDisplay(row.id),
     }))
   );
+  // A limit on an action behind a flag the caller lacks is not theirs to see. Read as a regular user
+  // when the credential may not learn the user is a moderator (as `showExemption` above), or a
+  // moderators-only flag would tell it.
+  const features = getFeatureFlagsLazy({
+    user: showExemption ? user : { ...user, isModerator: false },
+    req,
+  });
+  const flagged = (id: string) => {
+    const flag = getUsageLimitDef(id).featureFlag as FeatureFlagKey | undefined;
+    return !flag || !!features[flag];
+  };
   const limits = displays
-    .flatMap(({ row, display }) => (display === 'hidden' ? [] : [{ ...row, display }]))
+    .flatMap(({ row, display }) =>
+      display === 'hidden' || !flagged(row.id) ? [] : [{ ...row, display }]
+    )
     .sort((a, b) => order(a) - order(b));
   return { limits };
 }

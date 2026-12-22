@@ -54,6 +54,16 @@ export const systemNotifications = createNotificationProcessor({
       url: details.url,
     }),
   },
+  'membership-tip': {
+    displayName: 'Membership tips',
+    category: NotificationCategory.System,
+    section: 'Membership',
+    feature: 'membershipTips',
+    prepareMessage: ({ details }) => ({
+      message: details.message,
+      url: details.url,
+    }),
+  },
   'system-message': {
     displayName: 'Heads Up!',
     category: NotificationCategory.Other,

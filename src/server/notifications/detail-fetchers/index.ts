@@ -5,6 +5,7 @@ import type { DetailFetcherContext } from '~/server/notifications/detail-fetcher
 import { appReviewDetailFetcher } from '~/server/notifications/detail-fetchers/app-review.detail-fetcher';
 import { appReviewReplyDetailFetcher } from '~/server/notifications/detail-fetchers/app-review-reply.detail-fetcher';
 import { articleDetailFetcher } from '~/server/notifications/detail-fetchers/article.detail-fetcher';
+import { articleUnpublishDetailFetcher } from '~/server/notifications/detail-fetchers/article-unpublish.detail-fetcher';
 import { buzzDetailFetcher } from '~/server/notifications/detail-fetchers/buzz.detail-fetcher';
 import { commentDetailFetcher } from '~/server/notifications/detail-fetchers/comment.detail-fetcher';
 import { followDetailFetcher } from '~/server/notifications/detail-fetchers/follow.detail-fetcher';
@@ -17,6 +18,7 @@ const detailFetchers = [
   commentDetailFetcher,
   modelDetailFetcher,
   articleDetailFetcher,
+  articleUnpublishDetailFetcher,
   buzzDetailFetcher,
   followDetailFetcher,
   reviewDetailFetcher,

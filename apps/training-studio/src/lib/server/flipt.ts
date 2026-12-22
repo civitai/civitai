@@ -1,7 +1,7 @@
 import { createFliptClient, type FliptFeatureFlags } from '@civitai/flipt';
 import { buildFliptContext } from '@civitai/flipt/context';
 import type { SessionUser } from '@civitai/auth';
-import { KOHYA_FLAG_KEY } from '$lib/data/trainingModels';
+import { KOHYA_FLAG_KEY, NO_MODERATOR_FALLBACK_FLAG_KEYS } from '$lib/data/trainingModels';
 
 // App shim around @civitai/flipt. Reads FLIPT_URL + FLIPT_FETCHER_SECRET from process.env (the vite.config
 // shim bridges .env → process.env). Lazily constructed on first evaluation (so `vite build` never
@@ -47,10 +47,14 @@ export async function isTrainingStudioAllowed(user: SessionUser): Promise<boolea
   }
 }
 
+const moderatorFallback = (user: SessionUser, key: string): boolean =>
+  user.isModerator === true && !NO_MODERATOR_FALLBACK_FLAG_KEYS.includes(key);
+
 /** Which per-model catalog gates (`ModelCard.flagKey`) this user may see — the subset of `keys` that
  *  evaluates enabled. Same fail-closed policy as the app gate: a flag that doesn't exist yet, or a Flipt
  *  outage, falls back to moderators-only, so a newly-added model stays dark until its flag is created and
- *  opened. Pass `hostFlagKeys()`; returns [] when nothing is gated. */
+ *  opened. Keys in `NO_MODERATOR_FALLBACK_FLAG_KEYS` skip that fallback and stay off for everyone. Pass
+ *  `hostFlagKeys()`; returns [] when nothing is gated. */
 export async function allowedModelFlags(user: SessionUser, keys: string[]): Promise<string[]> {
   if (keys.length === 0) return [];
   try {
@@ -58,11 +62,11 @@ export async function allowedModelFlags(user: SessionUser, keys: string[]): Prom
     await flipt.ensureInitialized();
     const context = fliptContext(user);
     return keys.filter(
-      (key) => flipt.isEnabledSync(key, String(user.id), context) ?? user.isModerator === true
+      (key) => flipt.isEnabledSync(key, String(user.id), context) ?? moderatorFallback(user, key)
     );
   } catch (error) {
     console.warn('[training-studio] model flag eval failed', error);
-    return user.isModerator === true ? [...keys] : [];
+    return keys.filter((key) => moderatorFallback(user, key));
   }
 }
 

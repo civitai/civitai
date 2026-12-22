@@ -74,7 +74,6 @@ describe("a held player's answers", () => {
     await answer(1, ids.a);
     expect(await item(ids.a)).toMatchObject({ voteCount: 0, updatedAt: before });
 
-    await pg.exec(`UPDATE "Image" SET "blockedFor" = 'x' WHERE id = 10`);
     expect(await sweep(LATER)).toMatchObject({ unplayable: 0, stale: 0 });
     expect(await item(ids.a)).toMatchObject({ status: 'Open' });
   });
@@ -155,7 +154,7 @@ describe('closing stranded questions', () => {
     expect(await player(1)).toMatchObject({ goldPending: 100 });
   });
 
-  it("leaves alone questions with no answers, moderators' questions, and closed ones; and a repeat finds nothing", async () => {
+  it("closes an unanswered question whose image is gone, and leaves alone moderators' questions and closed ones; a repeat finds nothing", async () => {
     const ids = await seed([
       row('fresh', 10),
       row('policy', 11, { audience: 'moderators' }),
@@ -167,15 +166,29 @@ describe('closing stranded questions', () => {
       `UPDATE "KnightsQueueItem" SET status = 'Consensus', "voteCount" = 5 WHERE id = ${ids.done}`
     );
 
-    expect(await sweep(LATER)).toEqual({ unplayable: 0, stale: 0, failed: 0 });
-    expect(await item(ids.fresh)).toMatchObject({ status: 'Open' });
+    expect(await sweep(LATER)).toEqual({ unplayable: 1, stale: 0, failed: 0 });
+    expect(await item(ids.fresh)).toMatchObject({ status: 'Closed', reason: 'unplayable' });
     expect(await item(ids.policy)).toMatchObject({ status: 'Open' });
+    expect(await item(ids.done)).toMatchObject({ status: 'Consensus' });
+    expect(await sweep(LATER)).toEqual({ unplayable: 0, stale: 0, failed: 0 });
+  });
 
-    await pg.exec(`UPDATE "Image" SET "blockedFor" = NULL`);
-    await answer(1, ids.fresh);
-    await pg.exec(`UPDATE "Image" SET "blockedFor" = 'x'`);
-    expect(await sweep()).toMatchObject({ unplayable: 1 });
-    expect(await sweep()).toEqual({ unplayable: 0, stale: 0, failed: 0 });
+  it('closes an unanswered question on an unpublished post, and never closes one for its age alone', async () => {
+    const ids = await seed([row('unpublished', 10), row('old', 11)]);
+    await pg.exec(`UPDATE "KnightsQueueItem" SET "updatedAt" = '2026-01-01'`);
+    await pg.exec(`UPDATE "Post" SET "publishedAt" = NULL WHERE id = 10`);
+
+    expect(await sweep(LATER)).toEqual({ unplayable: 1, stale: 0, failed: 0 });
+    expect(await item(ids.unpublished)).toMatchObject({ status: 'Closed', reason: 'unplayable' });
+    expect(await item(ids.old)).toMatchObject({ status: 'Open' });
+  });
+
+  it('leaves open an unanswered question whose image is only hidden (a Private post)', async () => {
+    const ids = await seed([row('a', 10)]);
+    await pg.exec(`UPDATE "Post" SET availability = 'Private' WHERE id = 10`);
+
+    expect(await sweep(LATER)).toEqual({ unplayable: 0, stale: 0, failed: 0 });
+    expect(await item(ids.a)).toMatchObject({ status: 'Open' });
   });
 
   it('does not touch labels that were already written', async () => {

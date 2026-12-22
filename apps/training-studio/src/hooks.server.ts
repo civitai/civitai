@@ -1,7 +1,9 @@
 import type { Handle, ServerInit } from '@sveltejs/kit';
 import { building, dev } from '$app/environment';
 import {
+  isFollowableRequest,
   isNavigationRequest,
+  spokeFollowResponse,
   spokeForbiddenResponse,
   spokeReauthResponse,
   spokeSwitchAccountUrl,
@@ -84,19 +86,30 @@ export const handle: Handle = async ({ event, resolve }) => {
 
   const result = await guard.check(event.request.headers.get('cookie') ?? '', event.url.href, {
     navigation: isNavigationRequest(event.request),
+    document: isFollowableRequest(event.request),
   });
 
-  if (result.status === 'unavailable') return spokeUnavailableResponse();
-  if (result.status === 'login') {
-    return new Response(null, { status: 302, headers: { location: result.redirect } });
-  }
-  if (result.status === 'reauth') return spokeReauthResponse(result.authorize);
-  if (result.status === 'forbidden') {
-    return spokeForbiddenResponse(event.request, {
-      appName: 'Training Studio',
-      username: result.user.username,
-      backUrl: FORBIDDEN_REDIRECT,
-    });
+  switch (result.status) {
+    case 'ok':
+      break;
+    case 'follow':
+      return spokeFollowResponse(result);
+    case 'unavailable':
+      return spokeUnavailableResponse();
+    case 'login':
+      return new Response(null, { status: 302, headers: { location: result.redirect } });
+    case 'reauth':
+      return spokeReauthResponse(result.authorize);
+    case 'forbidden':
+      return spokeForbiddenResponse(event.request, {
+        appName: 'Training Studio',
+        username: result.user.username,
+        backUrl: FORBIDDEN_REDIRECT,
+      });
+    default: {
+      const unhandled: never = result;
+      return unhandled;
+    }
   }
 
   // Closed-beta gate (Flipt): a signed-in user outside the segment can't use the app. Moderators always

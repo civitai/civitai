@@ -9,6 +9,7 @@ import { HoverCard } from '~/components/MantineOverlays';
 import { HOVER_CARD_Z_INDEX, useHoverCapable } from '~/components/UserAvatar/UserHoverCard';
 import { useFiltersContext } from '~/providers/FiltersProvider';
 import { trpc } from '~/utils/trpc';
+import type { MediaType } from '~/shared/utils/prisma/enums';
 
 export const PREVIEW_OPEN_DELAY_MS = 650;
 
@@ -63,12 +64,45 @@ export function SimilarImagesPreview({ imageId }: { imageId: number }) {
   );
 
   return (
+    <SimilarImagesGrid
+      items={data?.items}
+      isPending={isPending}
+      isError={isError}
+      refetch={() => void refetch()}
+      heading="Similar images"
+    />
+  );
+}
+
+type SimilarImage = { id: number; url: string; type: MediaType; nsfwLevel: number } & Parameters<
+  typeof ImageGuard2
+>[0]['image'];
+
+/** Similar images as a grid of guarded tiles, with its loading, error and empty states. */
+export function SimilarImagesGrid({
+  items,
+  isPending,
+  isError,
+  refetch,
+  heading,
+  columns = 3,
+  onTileClick,
+}: {
+  items: SimilarImage[] | undefined;
+  isPending: boolean;
+  isError: boolean;
+  refetch: () => void;
+  heading?: string;
+  columns?: 3 | 4;
+  onTileClick?: (imageId: number) => void;
+}) {
+  return (
     <Stack gap="sm">
-      <Text fw={600}>Similar images</Text>
+      {heading && <Text fw={600}>{heading}</Text>}
       {isError ? (
         <>
           <Text size="sm">Similar images are unavailable.</Text>
-          <Button size="xs" variant="light" onClick={() => void refetch()}>
+          <Button size="xs" variant="light" onClick={refetch}>
             Try again
           </Button>
         </>
@@ -80,18 +114,19 @@ export function SimilarImagesPreview({ imageId }: { imageId: number }) {
         >
           <Loader size="sm" />
         </div>
-      ) : !data?.items.length ? (
+      ) : !items?.length ? (
         <Text size="sm" c="dimmed">
           No similar images found.
         </Text>
       ) : (
-        <div className="grid grid-cols-3 gap-2">
-          {data.items.map((item) => (
+        <div className={columns === 4 ? 'grid grid-cols-4 gap-2' : 'grid grid-cols-3 gap-2'}>
+          {items.map((item) => (
             <Anchor
               component={NextLink}
               href={`/images/${item.id}`}
               key={item.id}
               aria-label={`Open similar image ${item.id}`}
+              onClick={onTileClick ? () => onTileClick(item.id) : undefined}
             >
               <ImageGuard2 image={item}>
                 {(safe) => (

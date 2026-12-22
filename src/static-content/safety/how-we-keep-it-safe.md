@@ -1,7 +1,7 @@
 ---
 title: How Civitai Keeps Generation and Sharing Safe
 description: What Civitai does not allow, how we stop it when you generate, share, upload or train, and how we label AI-generated content.
-lastmod: 2026-11-06
+lastmod: 2026-12-20
 ---
 
 Civitai is a place to create with AI and share what you make. We want everyone, from first-time creators to researchers and regulators, to understand what we don't allow, and how we stop it. This page explains it in plain language.
@@ -36,8 +36,8 @@ We check content at the point it comes in, and we keep checking after.
 
 ### People, not just systems
 
-- **Our moderation team** reviews what our systems flag, handles reports and decides appeals.
-- **Anyone can report content.** Use the report option on any image, model, article or comment.
+- **Our moderation team** reviews content and decides appeals.
+- **Signed-in users can report content to them.** Use the report option on any image, model, article or comment. If you don't have an account, email [compliance@civitai.com](mailto:compliance@civitai.com).
 - **You can appeal** a decision on your content.
 - **We report child sexual abuse material to the National Center for Missing & Exploited Children (NCMEC)** and take action against the accounts involved.
 
@@ -57,4 +57,4 @@ If you build with Civitai's generation API, our rules apply to your requests and
 
 For safety questions, contact [compliance@civitai.com](mailto:compliance@civitai.com). To report content, use the report option on the page, or [contact support](https://civitai.com/support).
 
-_Last updated: November 6, 2026_
+_Last updated: December 20, 2026_

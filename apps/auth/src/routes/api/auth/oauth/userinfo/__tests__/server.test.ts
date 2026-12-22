@@ -3,7 +3,10 @@ import { TokenScope } from '@civitai/auth/token-scope';
 
 /** UserInfo identifies the user behind an ordinary access token, never a client-credentials one. */
 
-const h = vi.hoisted(() => ({ tables: {} as Record<string, Record<string, unknown>[]> }));
+const h = vi.hoisted(() => ({
+  tables: {} as Record<string, Record<string, unknown>[]>,
+  refuseRecord: false,
+}));
 
 vi.mock('$lib/server/db/db', async () => {
   const { createKyselyFake } = await import('../../../../../../test/kysely-fake');
@@ -11,7 +14,13 @@ vi.mock('$lib/server/db/db', async () => {
 });
 vi.mock('@civitai/auth/secret-hash', () => ({ generateSecretHash: (s: string) => `hash:${s}` }));
 vi.mock('$lib/server/auth/session-producer', () => ({
-  getOrProduceSessionUser: async (id: number) => ({ id, username: 'owner', isModerator: true }),
+  getOrProduceSessionUser: async (id: number) => {
+    if (h.refuseRecord) {
+      const { SessionUserMismatchError } = await import('$lib/server/auth/session-user-check');
+      throw new SessionUserMismatchError();
+    }
+    return { id, username: 'owner', isModerator: true };
+  },
 }));
 
 import { GET, POST } from '../+server';
@@ -44,6 +53,17 @@ function token(
 
 beforeEach(() => {
   for (const k of Object.keys(h.tables)) delete h.tables[k];
+  h.refuseRecord = false;
+});
+
+describe('oauth/userinfo — the user record cannot be confirmed', () => {
+  it('answers 503, not an invalid token, when the lookup refuses the record', async () => {
+    token(TokenScope.UserRead);
+    h.refuseRecord = true;
+    const res = await userinfo();
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { error: string }).error).toBe('temporarily_unavailable');
+  });
 });
 
 describe('oauth/userinfo', () => {

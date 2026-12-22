@@ -66,8 +66,20 @@ function ModFlagBadge({ labels }: { labels: string[] }) {
   );
 }
 
-export const ModelCard = memo(function ModelCard({ data, linkVersionId, compact }: Props) {
-  return <ModelCardContent data={data} linkVersionId={linkVersionId} compact={compact} />;
+export const ModelCard = memo(function ModelCard({
+  data,
+  linkVersionId,
+  compact,
+  priority,
+}: Props) {
+  return (
+    <ModelCardContent
+      data={data}
+      linkVersionId={linkVersionId}
+      compact={compact}
+      priority={priority}
+    />
+  );
 });
 
 const accessChipStyles = { label: { display: 'flex', alignItems: 'center', gap: 4 } } as const;
@@ -140,7 +152,7 @@ function AccessChip({
   );
 }
 
-function ModelCardContent({ data, linkVersionId, compact }: Props) {
+function ModelCardContent({ data, linkVersionId, compact, priority }: Props) {
   const theme = useMantineTheme();
   const colorScheme = useComputedColorScheme('dark');
 
@@ -254,6 +266,7 @@ function ModelCardContent({ data, linkVersionId, compact }: Props) {
       alt={modelName}
       onSite={!!data.version.trainingStatus}
       isRemix={!!image?.remixOfId}
+      priority={priority}
       header={
         <div className="flex w-full items-start justify-between">
           <div className="flex flex-wrap gap-1">
@@ -488,4 +501,6 @@ type Props = {
   linkVersionId?: number;
   /** A smaller title and stat row, for cards narrower than the feed's (the /models landing rows). */
   compact?: boolean;
+  /** In the feed's first row; see `AspectRatioImageCard`. */
+  priority?: boolean;
 };

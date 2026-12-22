@@ -95,7 +95,7 @@ import {
 import { enforceLockedProperties } from '~/server/utils/locked-properties';
 import { updateEntityFiles } from './file.service';
 import type { ImageMetadata, VideoMetadata } from '~/server/schema/media.schema';
-import type { IngestImageInput } from '~/server/schema/image.schema';
+import type { QueuedImageInput } from '~/server/schema/image.schema';
 import { userBountyCountCache } from '~/server/redis/caches';
 import { evaluateAutoNsfw } from '~/server/services/auto-nsfw';
 import { legacyProfanityAutoNsfwApplies } from '~/server/services/text-scan/route';
@@ -338,7 +338,7 @@ export const createBounty = async ({
     ...(addLockedProperties ?? []),
   ]);
 
-  let imagesToIngest: IngestImageInput[] = [];
+  let imagesToIngest: QueuedImageInput[] = [];
   const keysCheckedFor = await checkEntityImageKeys({ images, userId });
 
   // The bounty row with its files and images, on the caller's transaction. `id` is set only for a
@@ -661,7 +661,7 @@ export const updateBountyById = async ({
   const startsAt = new Date(incomingStartsAt);
   const expiresAt = new Date(incomingExpiresAt);
 
-  let imagesToIngest: IngestImageInput[] = [];
+  let imagesToIngest: QueuedImageInput[] = [];
   const keysCheckedFor = await checkEntityImageKeys({ images, userId });
   let nsfwChanged = false;
 

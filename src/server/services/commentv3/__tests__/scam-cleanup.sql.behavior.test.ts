@@ -3,6 +3,10 @@ import { ltree } from '@electric-sql/pglite/contrib/ltree';
 import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
+import { ThreadSort } from '~/server/common/enums';
+import { setProfanityListReaderForTests } from '~/server/services/profanity-list.service';
+import type { CommentV3Db, CommentV3Viewer } from '~/server/services/commentv3/read.service';
 import { FIXTURE, migration } from '~/server/services/__tests__/comment-v3-fixture';
 
 // The scam cleanup's `comments` kind against real Postgres: which CommentV3 comments a mute hides,
@@ -12,6 +16,9 @@ vi.setConfig({ hookTimeout: 120_000, testTimeout: 60_000 });
 
 const { restoreScamCase, runScamCleanup } = await import('~/server/services/scam-cleanup.service');
 const { setCommentFlags } = await import('~/server/services/commentv3/write.service');
+const { getCommentReplies, getCommentSection, countSectionComments } = await import(
+  '~/server/services/commentv3/read.service'
+);
 
 let pg: PGlite;
 
@@ -23,7 +30,19 @@ beforeAll(async () => {
   await pg.exec(migration('20261210120000_comment_v3_mirror_changed_columns'));
   await pg.exec(migration('20270101120000_comment_v3_old_table_triggers_off'));
   await pg.exec(migration('20270102120000_comment_v3_teardown'));
+  await pg.exec(migration('20271114120000_comment_v3_metadata'));
   await pg.exec(migration('20271125130000_comment_v3_hidden_at'));
+  // The author columns the read service selects.
+  await pg.exec(`
+    ALTER TABLE "User" ADD COLUMN username text, ADD COLUMN "deletedAt" timestamp, ADD COLUMN image text,
+      ADD COLUMN "profilePictureId" int, ADD COLUMN muted boolean NOT NULL DEFAULT false;
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text, ADD COLUMN IF NOT EXISTS "needsReview" text,
+      ADD COLUMN IF NOT EXISTS ingestion text, ADD COLUMN IF NOT EXISTS "nsfwLevel" int,
+      ADD COLUMN IF NOT EXISTS "blockedFor" text, ADD COLUMN IF NOT EXISTS "userId" int;
+  `);
+  setProfanityListReaderForTests({
+    read: async () => ({ blocked: null, allowed: null, source: 'fallback' }),
+  });
 
   const toSql = (first: TemplateStringsArray | Prisma.Sql, values: unknown[]) =>
     Array.isArray(first)
@@ -42,6 +61,7 @@ beforeAll(async () => {
   );
 });
 afterAll(async () => {
+  setProfanityListReaderForTests();
   await pg.close();
 });
 
@@ -52,7 +72,7 @@ const OTHER = 6;
 // 44 deleted. 45 is someone else's.
 beforeEach(async () => {
   await pg.exec(`
-    DELETE FROM "CommentV3"; DELETE FROM "CommentTopic";
+    DELETE FROM "CommentV3"; DELETE FROM "CommentTopic"; UPDATE "User" SET muted = false;
     INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('article', 1), ('model', 1);
     INSERT INTO "CommentV3"(id, "entityType", "entityId", "userId", content, hidden, "deletedAt") VALUES
       (41, 'article', 1, ${SCAMMER}, 'one', false, NULL),
@@ -224,6 +244,65 @@ describe('scam cleanup of comments', () => {
       await legacyRow(72, `'2026-10-31T23:59:59Z'`);
       expect(await restoreLegacy([72])).toEqual({ restored: 0 });
       expect(await hidden()).toContain(72);
+    });
+  });
+});
+
+describe('what other readers see of a cleaned-up comment', () => {
+  const db = pgliteKysely(() => pg) as unknown as CommentV3Db;
+  const ARTICLE = { entityType: 'article', entityId: 1 };
+  const reader: CommentV3Viewer = { userId: OTHER, isModerator: false, excludedUserIds: [] };
+  const moderator: CommentV3Viewer = { userId: 1, isModerator: true, excludedUserIds: [] };
+
+  // 47 is the scammer's reply under 45.
+  const seen = async (viewer: CommentV3Viewer) => {
+    const options = { sort: ThreadSort.Oldest, replyDepth: 2 };
+    const section = await getCommentSection(db, ARTICLE, viewer, options);
+    const hiddenOnly = await getCommentSection(db, ARTICLE, viewer, { ...options, hidden: 'only' });
+    const replies = await getCommentReplies(db, 45, viewer, { sort: ThreadSort.Oldest });
+    const counts = await countSectionComments(db, ARTICLE, viewer);
+    return {
+      section: section.comments.map((c) => c.id).sort(),
+      hiddenOnly: hiddenOnly.comments.map((c) => c.id).sort(),
+      replies: replies.comments.map((c) => c.id),
+      replyCount: section.comments.find((c) => c.id === 45)?.replyCount,
+      counts,
+    };
+  };
+
+  it('is withheld from all but moderators while the mute stands, and shown again on overturn', async () => {
+    await pg.exec(`
+      INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content) VALUES
+        (47, 'article', 1, 45, ${SCAMMER}, 'phishing reply');
+      UPDATE "User" SET muted = true WHERE id = ${SCAMMER};
+    `);
+    const record = await runScamCleanup('comments', SCAMMER);
+
+    expect(await seen(reader)).toEqual({
+      section: [45],
+      hiddenOnly: [],
+      replies: [],
+      replyCount: 0,
+      counts: { visible: 1, hidden: 0 },
+    });
+    expect((await seen(moderator)).replies).toEqual([47]);
+    expect((await seen(moderator)).hiddenOnly).toEqual([41, 42, 43]);
+
+    // The overturn unmutes the account and restores what the cleanup hid.
+    await pg.exec(`UPDATE "User" SET muted = false WHERE id = ${SCAMMER}`);
+    dbMock.dbWrite.userRestriction.findUnique.mockResolvedValueOnce({
+      userId: SCAMMER,
+      type: 'scam',
+      triggers: [{ cleanup: record }],
+    } as never);
+    await restoreScamCase(1);
+
+    expect(await seen(reader)).toEqual({
+      section: [41, 42, 43, 45, 47],
+      hiddenOnly: [43],
+      replies: [47],
+      replyCount: 1,
+      counts: { visible: 3, hidden: 1 },
     });
   });
 });

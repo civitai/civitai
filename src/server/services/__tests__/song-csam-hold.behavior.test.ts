@@ -143,7 +143,12 @@ const SCHEMA = `
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;
 
 beforeAll(async () => {
-  h = await startPglitePrisma(SCHEMA + WITHHELD_RULE_TABLES_SQL);
+  h = await startPglitePrisma(
+    SCHEMA +
+      WITHHELD_RULE_TABLES_SQL +
+      // A dismissal clears the song's post takedown, which reads both statuses.
+      'ALTER TABLE "ModelVersion" ADD COLUMN status text; ALTER TABLE "Model" ADD COLUMN status text;'
+  );
   const triggers = readFileSync(
     path.resolve(
       __dirname,
@@ -309,6 +314,24 @@ describe('a csam hold on the lyrics', () => {
     await decide('dismiss');
 
     expect(await song()).toEqual({ needsReview: 'modRule', marker: null });
+  });
+
+  it("removes the hold's takedown entry from the song's post when the hold is dismissed", async () => {
+    await scanLyrics();
+    const [hold] = await q<{ id: number }>(`SELECT id FROM "TextScanHold"`);
+    // What a confirm that failed after taking the post down leaves behind on a still-Pending hold.
+    await h.pg.query(
+      `UPDATE "Post" SET "publishedAt" = NULL, metadata = jsonb_build_object('takedown',
+         jsonb_build_object('hold:' || $1::int, '{"kind":"rules"}'::jsonb)) WHERE id = 1`,
+      [hold.id]
+    );
+
+    await decide('dismiss');
+
+    const [post] = await q<{ takedown: unknown }>(
+      `SELECT metadata->'takedown' AS takedown FROM "Post" WHERE id = 1`
+    );
+    expect(post.takedown).toBeNull();
   });
 
   it('writes no hold when the flag write fails', async () => {

@@ -29,7 +29,7 @@ import { describe, expect, it } from 'vitest';
  * behaviourally.
  *
  * 🔴 A `coerce` IS NOT ENOUGH ON ITS OWN. It is read from the resolution as it stands BEFORE
- * the patch lands, so a single `store.set({ workflow, ecosystem, prompt })` coerces against
+ * the patch lands, so a single `store.set({ workflow, baseModel, prompt })` coerces against
  * the OLD family's constraint. Ingestion therefore stages the discriminators first and the
  * values second — see `applyGenerationData` — and `ingestion.test.ts` pins it. `correct` has
  * no such asymmetry: it runs inside resolution, after the patch.
@@ -158,6 +158,9 @@ const GRAPH_SITE_EXEMPT: Record<string, string> = {
     'its output is `z.enum(...).transform(clamp)` — clamp maps anything unrunnable to H3.1, ' +
     'so the schema normalises instead of refusing and there is nothing for a hook to heal',
 
+  'video/muse-video.graph.ts sourceVideo':
+    "a video's length cannot be healed, only replaced: the refusal names the limit so the " +
+    'user picks another clip',
   'workflows/video-enhance.graph.ts scaleFactor':
     'deliberately scope-not-correct, stated at the site: the field is scoped per source ' +
     'dimension so a factor picked for a smaller video never becomes a trusted value on a ' +

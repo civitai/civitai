@@ -177,6 +177,24 @@ const SERVER_ONLY_EDGES: { file: string; spec: string; reason: string }[] = [
   },
   {
     file: 'src/pages/_app.tsx',
+    spec: '~/server/utils/ssr-models-landing-seed',
+    reason:
+      'the /models landing seed (modelsLandingSeed), loaded only for a seeded /models server render; server-only because it builds the tRPC server-side helpers over the app router.',
+  },
+  {
+    file: 'src/pages/_app.tsx',
+    spec: '~/server/utils/ssr-loop-guard.server',
+    reason:
+      'the same-URL reload-loop guard, counted per server render; server-only because it reads the cache cluster and Flipt and writes the 429.',
+  },
+  {
+    file: 'src/pages/_app.tsx',
+    spec: '~/server/utils/crawler-budget.server',
+    reason:
+      'the crawler budget, counted per server render of a known crawler family; server-only because it reads the cache cluster and Flipt and writes the 429.',
+  },
+  {
+    file: 'src/pages/_app.tsx',
     spec: '~/server/utils/static-asset-cache',
     reason:
       'makes a page render on a static-asset Cache-Control rule path private; server-only because it writes a response header.',

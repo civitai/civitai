@@ -8,7 +8,7 @@ import {
   getLatestApprovedImageAppeals,
   OPEN_REPORT_STATUSES,
 } from '@civitai/db-queries/image-removal-confirmation';
-import { restrictedImageIds, withheldRow } from './retracted-media';
+import { listWithheldIds, withheldRow } from './retracted-media';
 import { confirmRemovalRefusal } from '$lib/removal-confirmation';
 
 // Removals held by `holdRemovals` because they repeat the reason an approved appeal overturned. A
@@ -80,9 +80,10 @@ export async function getRemovalConfirmations({
     .limit(limit + 1)
     .execute();
   const page = rows.slice(0, limit);
-  const withheld = await restrictedImageIds(
+  const withheld = await listWithheldIds(
     page.map((row) => row.imageId),
-    { csamReview }
+    { csamReview },
+    'image-removal-confirmations'
   );
   const items = page.map((row) =>
     withheld.has(row.imageId)

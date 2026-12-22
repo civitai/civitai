@@ -195,10 +195,10 @@ export const getHomeBlocksByIdHandler = async ({
     // `&& ctx.cache` because `ctx.cache` really is null on the SSG prefetch path —
     // `createServerSideHelpers` builds the context with `cache: null as any`
     // (`~/server/utils/server-side-helpers.ts`), and that `as any` is why `strict: true`
-    // does not flag the unguarded form. Today only `getHomeBlocks` (the list) is
-    // prefetched (`src/pages/index.tsx`), so this line is not reachable from there and
-    // the guard is precautionary; it is here so that reachability stops being the thing
-    // holding it up.
+    // does not flag the unguarded form. The home page's server render prefetches the
+    // first block of cards through this handler (`homeFirstBlockSsr`,
+    // `~/server/utils/home-page-ssr.ts`), so with that flag on this line runs with a null
+    // `ctx.cache`, and the guard is what keeps it from throwing.
     //
     // Sibling writers of `ctx.cache` from inside a resolver are INCONSISTENT about this,
     // so do not take any single one as the convention: `system.router.getBenignPhrases`

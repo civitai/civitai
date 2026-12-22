@@ -200,7 +200,7 @@ describe('publishModelById — Model rules literal hold', () => {
 
     expect(mockTx.model.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: MODEL_ID, status: { notIn: ['UnpublishedViolation', 'Deleted'] } },
+        where: { id: MODEL_ID, status: { notIn: ['Deleted', 'UnpublishedViolation'] } },
       })
     );
   });

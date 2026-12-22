@@ -52,7 +52,10 @@ type RawInput struct {
 	Period           string
 	PeriodMode       string
 	IDs              []int
-	EarlyAccess      bool
+	// IDsRefused: the `ids` filter holds a value the database refuses as Node binds it
+	// (ListInput.idsRefused): getModelsRaw answers ErrIDsRefused instead of running the statement.
+	IDsRefused  bool
+	EarlyAccess bool
 	// AllowCommercialUse, PaidAccess and SupportsGeneration are the list's filters of those names
 	// (ListPorts); CoverageNext is nextCoverageEnabled, the coverage column SupportsGeneration reads.
 	AllowCommercialUse []string

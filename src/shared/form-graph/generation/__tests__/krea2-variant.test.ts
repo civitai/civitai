@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ecosystemKeyForBaseModel } from '~/shared/form-graph/generation/checkpoint';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import {
   KREA2_TURBO_BASE_MODEL,
@@ -18,14 +19,14 @@ const communityVersionId = 8888;
 
 function state(workflow: string, model: { id: number; baseModel?: string }) {
   const s = generationHub.createStore({ ext: EXT });
-  s.set({ workflow, ecosystem: 'Krea2', prompt: 'a cat' });
+  s.set(normalizeSelection({ workflow, ecosystem: 'Krea2', prompt: 'a cat' }));
   s.set({ model: { ...model, model: { type: 'Checkpoint' } } });
   return s.getSnapshot().state as Record<string, unknown>;
 }
 
 describe('krea2 variant', () => {
   it('names a registered Krea 2 base model', () => {
-    expect(ecosystemKeyForBaseModel(KREA2_TURBO_BASE_MODEL)).toBe('Krea2');
+    expect(getSurfaceKeyFor(KREA2_TURBO_BASE_MODEL)).toBe('Krea2');
   });
 
   it('gives a Turbo fine-tune the turbo build and its defaults', () => {

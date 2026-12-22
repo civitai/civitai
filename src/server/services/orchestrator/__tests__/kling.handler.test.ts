@@ -89,3 +89,45 @@ describe('createKlingInput — V4', () => {
     ).rejects.toThrow(/source video/);
   });
 });
+
+const v45 = (overrides: Record<string, unknown>) => ({
+  ecosystem: 'Kling',
+  model: { id: klingVersionIds.v4_5_preview },
+  klingVersion: 'v4_5',
+  prompt: 'a robot waves',
+  resolution: '480p',
+  duration: 8,
+  ...overrides,
+});
+
+describe('createKlingInput — V4.5 Preview', () => {
+  it('text to video carries the aspect ratio', async () => {
+    const result = await input(
+      v45({ workflow: 'txt2vid', operation: 'textToVideo', aspectRatio: { value: '4:3' } })
+    );
+
+    expect(result).toMatchObject({
+      engine: 'kling-v4.5-preview',
+      operation: 'textToVideo',
+      aspectRatio: '4:3',
+      resolution: '480p',
+      duration: 8,
+    });
+  });
+
+  it('image to video sends start and end frames', async () => {
+    const result = await input(
+      v45({
+        workflow: 'img2vid:first-last',
+        operation: 'imageToVideo',
+        images: [{ url: 'https://x/start.png' }, { url: 'https://x/end.png' }],
+      })
+    );
+
+    expect(result).toMatchObject({
+      operation: 'imageToVideo',
+      sourceImage: 'https://x/start.png',
+      endImage: 'https://x/end.png',
+    });
+  });
+});

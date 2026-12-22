@@ -6,6 +6,7 @@ import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import type { S3Client } from '@aws-sdk/client-s3';
 import type * as FsPromises from 'fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isAllowedImageScanUrl } from '~/server/utils/image-scan-url';
 import {
   extensionForContentType,
   MAX_ORIGINAL_IMAGE_BYTES,
@@ -197,11 +198,45 @@ describe('readOriginalImage', () => {
     expect(fetchImpl.mock.calls[0][1]).toMatchObject({ redirect: 'error' });
   });
 
+  // A report must be able to read every stored original, including older rows on an orchestrator
+  // blob host that the scan never fetches (`ORIGINAL_READ_EXTRA_HOSTS` in image-scan-url.ts).
+  it('reads an older stored original for a report even though the scan check refuses it', async () => {
+    const { s3, backend } = backendReturning(async () => storedObject(Buffer.from('x')));
+    const fetchImpl = edgeResponding(200, Buffer.from('remote'));
+    const url = 'https://orchestration-new.civitai.com/v2/consumer/blobs/ABC123.jpeg';
+
+    expect(isAllowedImageScanUrl(url)).toBe(false);
+    const read = await readOriginalImage({ url, type: 'image' }, { backend, fetchImpl });
+
+    expect(s3.send).not.toHaveBeenCalled();
+    expect(read.source).toBe('edge-fallback');
+    expect(fetchImpl).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ redirect: 'error' })
+    );
+  });
+
   it.each([
     ['a foreign host', 'https://example.invalid/legacy.png'],
     ['a scheme-relative form', 'http:/127.0.0.1:6379/x'],
     ['an empty url', ''],
   ])('never fetches a stored full URL with %s', async (_, url) => {
+    const { s3, backend } = backendReturning(async () => storedObject(Buffer.from('x')));
+    const fetchImpl = edgeResponding(200, Buffer.from('remote'));
+
+    await expect(
+      readOriginalImage({ url, type: 'image' }, { backend, fetchImpl })
+    ).resolves.toEqual({ source: 'missing', reason: 'url not allowed' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(s3.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['http://orchestration-new.civitai.com/v2/consumer/blobs/A.jpeg'],
+    ['https://orchestration-new.civitai.com:8443/v2/consumer/blobs/A.jpeg'],
+    ['https://u@orchestration-new.civitai.com/v2/consumer/blobs/A.jpeg'],
+    ['https://x.orchestration-new.civitai.com/v2/consumer/blobs/A.jpeg'],
+  ])('never fetches an older stored original in any other form (%#)', async (url) => {
     const { s3, backend } = backendReturning(async () => storedObject(Buffer.from('x')));
     const fetchImpl = edgeResponding(200, Buffer.from('remote'));
 

@@ -6,6 +6,7 @@ import {
 } from '@civitai/auth';
 import { safeError } from '@civitai/axiom';
 import { getLogger } from './logger';
+import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { getSysRedis } from './redis';
 import { isEnvSwitchOn } from '@civitai/shared/env-switch';
 
@@ -32,6 +33,8 @@ export const isRevoked = createRevocationCheck({
 // The door gate is any authenticated user (plan §1) — member-only capabilities are gated per-action in
 // $lib/server/membership.ts, not here, so non-members can still browse the Studio.
 export const guard = createSpokeGuard({
+  readDevicePointer: (deviceId) =>
+    getSysRedis().get<string>(`${REDIS_SYS_KEYS.DEVICE.ACTIVE}:${deviceId}`),
   require: (user) => !!user,
   isRevoked,
   onSessionSlot: createSlotTally((counts) => {

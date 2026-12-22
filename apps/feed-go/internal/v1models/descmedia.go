@@ -36,6 +36,9 @@ var (
 	urlDropped  = strings.NewReplacer("\t", "", "\r", "", "\n", "")
 	uuidPattern = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	mediaTag    = regexp.MustCompile(`(?i)<img|<edge-media`)
+	// nodeFilters is removeBodyMedia's shortcut: a text it does not match Node serves as stored,
+	// its text unescaped.
+	nodeFilters = regexp.MustCompile(`(?i)<(img|edge-media|a)`)
 	// escapedDash is a dash as a JSON or HTML escape writes it (image-url-ownership.ts ESCAPED_DASH).
 	escapedDash = regexp.MustCompile(`(?i)\\u002d|&#0*45;?|&#x0*2d;?`)
 	// descriptionImageURL is the one image source this port keeps: the CDN's `/<account>/<uuid>/...`,
@@ -59,6 +62,10 @@ var rawTextElements = map[string]bool{
 	"textarea": true, "xmp": true,
 }
 
+// verbatimTextElements are the elements whose text Node writes as parsed, unescaped (sanitize-html
+// passes script and style text through); every other text is written escaped (escapeText).
+var verbatimTextElements = map[string]bool{"script": true, "style": true}
+
 // maxRawTextDepth bounds the re-filtering of nested raw-text elements; the text below it is dropped.
 // Each level re-tokenizes its element's text, so without a bound nesting costs quadratic time.
 const maxRawTextDepth = 8
@@ -70,8 +77,8 @@ const sfwLevels = 1 | 2
 func withinCap(level, cap int) bool { return level != 0 && level&cap == level }
 
 // mayHoldDescriptionMedia ports the precheck of the same name in model-description-images.service.ts
-// and must stay at least as wide: every text Node filters passes, and a text with nothing to remove
-// comes out unchanged.
+// and must stay at least as wide: every text Node filters passes, and the filter serves any other
+// text as Node does.
 func mayHoldDescriptionMedia(text string) bool {
 	if text == "" {
 		return false
@@ -306,6 +313,9 @@ func readerDescription(text string, linked []descriptionImage, ownerID, browsing
 		}
 		return filterMarkup(text, mediumKept, stripHref, func(raw string) string { return filter(raw, depth+1) })
 	}
+	if !nodeFilters.MatchString(text) {
+		return text
+	}
 	return filter(text, 0)
 }
 
@@ -318,12 +328,15 @@ func filterMarkup(text string, mediumKept func(tag, src string, raw []byte) bool
 	z := xhtml.NewTokenizer(strings.NewReader(text))
 	skipDepth := 0 // inside an edge-media being removed
 	inRawText := false
+	verbatim := false
 	for {
 		tt := z.Next()
 		if tt == xhtml.ErrorToken {
 			break
 		}
 		raw := z.Raw()
+		wasVerbatim := verbatim
+		verbatim = false
 		if inRawText {
 			inRawText = false
 			if tt == xhtml.TextToken {
@@ -343,6 +356,11 @@ func filterMarkup(text string, mediumKept func(tag, src string, raw []byte) bool
 			}
 			continue
 		}
+		if tt == xhtml.TextToken && !wasVerbatim {
+			// Escaped as Node writes text, so text either side of a removed tag cannot join into markup.
+			out.WriteString(escapeText(string(raw)))
+			continue
+		}
 		if tt != xhtml.StartTagToken && tt != xhtml.SelfClosingTagToken {
 			out.Write(raw)
 			continue
@@ -351,6 +369,7 @@ func filterMarkup(text string, mediumKept func(tag, src string, raw []byte) bool
 		tok := z.Token()
 		// A self-closed one ("<iframe/>") also makes the tokenizer read what follows as raw text.
 		inRawText = rawTextElements[tok.Data]
+		verbatim = verbatimTextElements[tok.Data]
 		if inRawText && tt == xhtml.SelfClosingTagToken {
 			// Node's parser opens the element and writes it as a start tag.
 			tok.Type = xhtml.StartTagToken
@@ -411,6 +430,12 @@ func tagWithout(tok xhtml.Token, key string) string {
 var attrEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
 
 func escapeAttr(s string) string { return attrEscaper.Replace(s) }
+
+var textEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// escapeText is text as sanitize-html writes it: its character references decoded, then &, < and >
+// escaped.
+func escapeText(s string) string { return textEscaper.Replace(html.UnescapeString(s)) }
 
 // isDescriptionImageURL reports whether src is a plain image-CDN URL (descriptionImageURL) on an
 // image host: image.<a Civitai image host>, or imageHost (NEXT_PUBLIC_IMAGE_LOCATION's).

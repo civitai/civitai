@@ -89,7 +89,7 @@ export function ScoredEventHero({
             src={page.heroImage}
             width={1600}
             className="absolute inset-0 size-full object-cover object-right"
-            fetchPriority="high"
+            priority
             alt=""
           />
           <div

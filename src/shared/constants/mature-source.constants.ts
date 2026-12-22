@@ -5,7 +5,7 @@ import { minimaxVersionIds } from '~/shared/generation/version-ids';
  * hosted or Max ones: those run behind a provider content filter of their own.
  */
 export const MATURE_SOURCE_ALTERNATIVE = {
-  ecosystem: 'MiniMaxH3',
+  baseModel: 'MiniMax H3',
   modelId: minimaxVersionIds.comfy,
   label: 'MiniMax H3',
 } as const;

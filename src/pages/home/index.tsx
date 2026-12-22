@@ -14,6 +14,8 @@ import { EventHomeBlock } from '~/components/HomeBlocks/EventHomeBlock';
 import { FeaturedModelVersionHomeBlock } from '~/components/HomeBlocks/FeaturedModelVersionHomeBlock';
 import { HomeBlocksSkeleton } from '~/components/HomeBlocks/HomeBlockSkeleton';
 import { homeBlockContentId } from '~/components/HomeBlocks/homeBlockContentId';
+import { firstCardBlockIndex } from '~/components/HomeBlocks/homeBlockPriority';
+import { HomeBlockShuffleSeedProvider } from '~/components/HomeBlocks/homeBlockShuffle';
 import { FeedHomeBlock } from '~/components/HomeBlocks/FeedHomeBlock';
 import { LeaderboardsHomeBlock } from '~/components/HomeBlocks/LeaderboardsHomeBlock';
 import { SocialHomeBlock } from '~/components/HomeBlocks/SocialHomeBlock';
@@ -35,7 +37,11 @@ import { HomeBlockType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { trpc } from '~/utils/trpc';
 import classes from './index.module.css';
 
-export function Home() {
+/**
+ * `shuffleSeed`: from a server render that prefetched the first block of cards, so the blocks shuffle
+ * the same way on the server and in the browser (`homeBlockShuffle`).
+ */
+export function Home({ shuffleSeed }: { shuffleSeed?: number } = {}) {
   const { data: homeBlocks = [], isLoading: isLoadingHomeBlocks } =
     trpc.homeBlock.getHomeBlocks.useQuery({});
   const { data: homeExcludedTags = [], isLoading: isLoadingExcludedTags } =
@@ -45,6 +51,7 @@ export function Home() {
   const { ref, inView } = useInView();
 
   const isLoading = isLoadingHomeBlocks;
+  const priorityBlockIndex = firstCardBlockIndex(homeBlocks);
 
   useEffect(() => {
     if (inView && !displayModelsInfiniteFeed) {
@@ -53,7 +60,7 @@ export function Home() {
   }, [inView, displayModelsInfiniteFeed, setDisplayModelsInfiniteFeed]);
 
   return (
-    <>
+    <HomeBlockShuffleSeedProvider seed={shuffleSeed}>
       <Meta
         title="Civitai | Discover and Create AI Art"
         description="Explore thousands of free Stable Diffusion & Flux models, create and share AI-generated art, and join the world's largest community of generative AI creators."
@@ -68,6 +75,8 @@ export function Home() {
           <BrowsingLevelProvider browsingLevel={sfwBrowsingLevelsFlag}>
             {homeBlocks.map((homeBlock, i) => {
               const showAds = i % 2 === 1 && i > 0;
+              // The first block of cards is on screen at first paint: its first cards load first.
+              const priority = i === priorityBlockIndex;
               // Placed and keyed by its own row; its content read by the id it shares with every
               // other viewer of the block (a system block's clone reads its source's).
               const contentId = homeBlockContentId(homeBlock);
@@ -78,6 +87,7 @@ export function Home() {
                       homeBlockId={contentId}
                       metadata={homeBlock.metadata}
                       blockIndex={i}
+                      priority={priority}
                     />
                   )}
                   {homeBlock.type === HomeBlockType.FeaturedCollections && (
@@ -85,6 +95,7 @@ export function Home() {
                       homeBlockId={contentId}
                       metadata={homeBlock.metadata}
                       blockIndex={i}
+                      priority={priority}
                     />
                   )}
                   {/* {homeBlock.type === HomeBlockType.Announcement && (
@@ -95,6 +106,7 @@ export function Home() {
                       homeBlockId={contentId}
                       metadata={homeBlock.metadata}
                       blockIndex={i}
+                      priority={priority}
                     />
                   )}
                   {homeBlock.type === HomeBlockType.Leaderboard && (
@@ -117,6 +129,7 @@ export function Home() {
                       homeBlockId={contentId}
                       metadata={homeBlock.metadata}
                       blockIndex={i}
+                      priority={priority}
                     />
                   )}
                   {showAds && <AdBanner />}
@@ -254,7 +267,7 @@ export function Home() {
           </BrowsingLevelProvider>
         )}
       </div>
-    </>
+    </HomeBlockShuffleSeedProvider>
   );
 }
 

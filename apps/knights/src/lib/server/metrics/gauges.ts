@@ -1,6 +1,6 @@
 import { sql, type Expression, type ExpressionBuilder, type Kysely, type SqlBool } from 'kysely';
 import { Gauge, type Registry } from 'prom-client';
-import { REFERENCE_POOL } from '@civitai/db/knights';
+import { REFERENCE_POOL, REFERENCE_SOURCE } from '@civitai/db/knights';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_STAGE_RANKS } from '@civitai/shared/new-order';
@@ -19,6 +19,7 @@ export const QUEUE_SOURCES = [
   'other',
 ] as const;
 export const REFERENCE_POOLS = Object.values(REFERENCE_POOL);
+const REFERENCE_SOURCES = Object.values(REFERENCE_SOURCE);
 
 const STUCK_AFTER_MS = 15 * 60_000;
 const OVERDUE_AFTER_MS = 15 * 60_000;
@@ -36,7 +37,7 @@ export type GaugeSnapshot = {
   writebackPending: number;
   buzzGrantsStuck: { failed: number; pending: number };
   shopPurchasesStuck: number;
-  referencePool: Record<string, number>;
+  referencePool: { pool: string; source: string; n: number }[];
   harvestLastRun: Date | null;
   nextPartitionReady: boolean;
 };
@@ -131,9 +132,11 @@ export async function readGaugeSnapshot(db: Kysely<DB>, now: Date): Promise<Gaug
     // (pool, status, source) index.
     const pools = await trx
       .selectFrom('KnightsReferenceImage')
-      .select(['pool', sql<number>`count(*)::int`.as('n')])
+      .select(['pool', 'source', sql<number>`count(*)::int`.as('n')])
       .where('status', '=', 'active')
-      .groupBy('pool')
+      .groupBy(['pool', 'source'])
+      .orderBy('pool')
+      .orderBy('source')
       .execute();
 
     const harvest = await trx
@@ -172,7 +175,7 @@ export async function readGaugeSnapshot(db: Kysely<DB>, now: Date): Promise<Gaug
       writebackPending,
       buzzGrantsStuck: { failed: grants.failed, pending: grants.pending },
       shopPurchasesStuck: purchases.n,
-      referencePool: Object.fromEntries(pools.map((row) => [row.pool, row.n])),
+      referencePool: pools,
       harvestLastRun: harvest.at,
       nextPartitionReady: ready.rows[0]?.ready === true,
     };
@@ -291,9 +294,19 @@ export function registerGauges(register: Registry, load: Load) {
     [],
     (g, s) => g.set(s.shopPurchasesStuck)
   );
-  gauge('knights_reference_pool_items', 'Active reference images by pool.', ['pool'], (g, s) => {
-    for (const pool of REFERENCE_POOLS) g.set({ pool }, s.referencePool[pool] ?? 0);
-  });
+  gauge(
+    'knights_reference_pool_items',
+    'Active reference images by pool and source.',
+    ['pool', 'source'],
+    (g, s) => {
+      for (const pool of REFERENCE_POOLS)
+        for (const source of REFERENCE_SOURCES)
+          g.set(
+            { pool, source },
+            s.referencePool.find((row) => row.pool === pool && row.source === source)?.n ?? 0
+          );
+    }
+  );
   gauge(
     'knights_harvest_last_run_timestamp_seconds',
     'When the harvest job last completed (NaN before its first run).',

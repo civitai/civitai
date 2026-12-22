@@ -15,7 +15,7 @@ const commaDelimitedStringArray = z.preprocess((val) => {
 
 // Strict integer env values: digits only, so '', ' 3', '2.5' and '-1' are rejected instead of being
 // coerced (z.coerce turns '' into 0). Mirrored in src/env/server-schema.ts.
-const intString = (min: number, max = Number.MAX_SAFE_INTEGER) =>
+export const intString = (min: number, max = Number.MAX_SAFE_INTEGER) =>
   z
     .string()
     .regex(/^\d+$/, 'expected a whole number')

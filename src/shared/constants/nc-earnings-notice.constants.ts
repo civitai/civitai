@@ -21,7 +21,7 @@ export const NC_EARNINGS_NOTICE: Record<
   }
 > = {
   'nc-recent': {
-    baseModels: ['Flux.3 Klein', 'Flux.3 Klein-base', 'Ideogram 4.0', 'Qwen 2.1'],
+    baseModels: ['Flux.3 Klein', 'Flux.3 Klein-base', 'Ideogram 4.0'],
     subject: 'Generation earnings have stopped on your {baseModels} models',
     message:
       '{baseModels} {is|are} licensed for non-commercial use only, so generation earnings (creator compensation and tips) have stopped for your models on {it|them}. They stay published and free to use.',

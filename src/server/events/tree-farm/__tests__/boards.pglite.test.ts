@@ -54,6 +54,8 @@ const USERS = {
   excludedFromEvents: 11,
   participationBanned: 12,
   excludedFromLeaderboards: 13,
+  deleted: 14,
+  memorialized: 15,
 };
 const TREES = {
   shipped: 1,
@@ -97,6 +99,11 @@ beforeAll(async () => {
     await pg.query(`INSERT INTO "User" (id) VALUES ($1)`, [id]);
   await pg.query(`UPDATE "User" SET "bannedAt" = now() WHERE id = $1`, [USERS.banned]);
   await pg.query(`UPDATE "User" SET muted = true WHERE id = $1`, [USERS.muted]);
+  await pg.query(`UPDATE "User" SET "deletedAt" = now() WHERE id = $1`, [USERS.deleted]);
+  await pg.query(`UPDATE "User" SET flags = $2 WHERE id = $1`, [
+    USERS.memorialized,
+    UserFlag.Memorialized,
+  ]);
   await pg.query(`UPDATE "User" SET "isModerator" = true WHERE id = $1`, [USERS.moderator]);
   await pg.query(`UPDATE "User" SET "excludeFromLeaderboards" = true WHERE id = $1`, [
     USERS.excludedFromLeaderboards,
@@ -144,6 +151,8 @@ beforeAll(async () => {
   await ornament(USERS.testerOnly, TREES.shipped, { createdAt: BEFORE });
   for (const user of [
     USERS.banned,
+    USERS.deleted,
+    USERS.memorialized,
     USERS.muted,
     USERS.moderator,
     USERS.excludedFromEvents,
@@ -232,11 +241,20 @@ describe('milestone claim check (the stored availableQuery)', () => {
     expect(await canClaim(USERS.moderator)).toBe(true);
   });
 
+  // Product decision: the points flag and a participation ban take the
+  // leaderboard, not the milestones; only a mute does.
   it.each([
-    ['banned', USERS.banned],
-    ['muted', USERS.muted],
     ['excluded from events', USERS.excludedFromEvents],
     ['participation-banned', USERS.participationBanned],
+  ])('lets a user %s claim', async (_, userId) => {
+    expect(await canClaim(userId)).toBe(true);
+  });
+
+  it.each([
+    ['banned', USERS.banned],
+    ['deleted', USERS.deleted],
+    ['memorialized', USERS.memorialized],
+    ['muted', USERS.muted],
     ['hung only before the start', USERS.testerOnly],
     ['whose only ornament was removed', USERS.removedOnly],
     ['who hung only on a failed tree', USERS.failedTreeOnly],

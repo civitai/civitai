@@ -1,5 +1,7 @@
 import type { ComboboxItem } from '@mantine/core';
 import {
+  Alert,
+  Anchor,
   Box,
   Button,
   Divider,
@@ -23,6 +25,7 @@ import { useMutateCosmeticShop } from '~/components/CosmeticShop/cosmetic-shop.u
 import { SmartCreatorCard } from '~/components/CreatorCard/CreatorCard';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
+import { NextLink } from '~/components/NextLink/NextLink';
 import { QuickSearchDropdown } from '~/components/Search/QuickSearchDropdown';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import type { CardGlow } from '~/server/selectors/cosmetic.selector';
@@ -458,6 +461,32 @@ export const CosmeticShopItemUpsertForm = ({ shopItem, onSuccess, onCancel }: Pr
               </Stack>
             </Paper>
           ) : null}
+          {shopItem?.cosmeticId != null && (
+            <Alert color="blue" title="Changes the shop listing only">
+              Title and content below don&apos;t rename the cosmetic: badges on profiles keep its
+              own name and description.{' '}
+              {shopItem.cosmetic?.creator ? (
+                <>
+                  It was made by a creator, so its name and description change in the{' '}
+                  <Anchor component={NextLink} href={`/moderator/creator-shop?item=${shopItem.id}`}>
+                    Creator Shop review queue
+                  </Anchor>
+                  , which keeps the item&apos;s history.
+                </>
+              ) : (
+                <>
+                  Change them in the{' '}
+                  <Anchor
+                    component={NextLink}
+                    href={`/moderator/cosmetic-store/cosmetics/${shopItem.cosmeticId}`}
+                  >
+                    cosmetic editor
+                  </Anchor>
+                  .
+                </>
+              )}
+            </Alert>
+          )}
           <InputText
             name="title"
             label="Title"

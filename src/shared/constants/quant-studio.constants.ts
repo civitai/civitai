@@ -15,6 +15,10 @@ export function quantStudioNewHref(modelVersionId?: number, format?: string) {
   return `${QUANT_STUDIO_SITE_PATH}/new${params.size ? `?${params}` : ''}`;
 }
 
+/** A quant format as people read it: `int8_convrot` → `INT8`, `nvfp4` → `NVFP4`. */
+export const quantFormatLabel = (format: string) =>
+  (format === 'int8_convrot' ? 'int8' : format).toUpperCase();
+
 /** The `orchestrator:` prefix makes these buckets fail closed (rate-limit-bucket.ts). */
 export const QUANTS_SUBMIT_BUCKET = 'orchestrator:quantize';
 export const QUANTS_SHARE_BUCKET = 'orchestrator:quantShare';

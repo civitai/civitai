@@ -54,8 +54,35 @@ describe('recommendedSettingsSchema', () => {
     expect(result.error?.issues.map((i) => i.path.join('.'))).toContain('turbo.cfgScale.default');
   });
 
-  it('keeps the turbo LoRA a checkpoint names', () => {
-    const parsed = recommendedSettingsSchema.parse({ generation: { turboLora: { id: 3413516 } } });
-    expect(parsed.generation).toEqual({ turboLora: { id: 3413516 } });
+  // Saves replace the whole settings JSON, and the previous release reads this key after a rollback.
+  it("keeps a checkpoint's stored Turbo LoRA", () => {
+    const generation = { turboLora: { id: 3413516, strength: 0.8 } };
+    expect(recommendedSettingsSchema.parse({ generation })).toEqual({ generation });
+  });
+});
+
+describe('recommendedSettingsSchema: a sampling mode LoRA', () => {
+  const blank = { min: '', max: '', default: '' };
+
+  // The editor's band inputs are optional: a row left empty submits blanks, not a band.
+  it('reads a band left empty as no band', () => {
+    const result = recommendedSettingsSchema.safeParse({
+      samplingMode: 'turbo',
+      sampling: { steps: blank, cfgScale: { min: 1, max: 2, default: 1 } },
+    });
+    expect(result.success).toBe(true);
+    expect(result.data?.sampling).toEqual({ cfgScale: { min: 1, max: 2, default: 1 } });
+  });
+
+  it('refuses a band filled in part', () => {
+    const result = recommendedSettingsSchema.safeParse({
+      samplingMode: 'turbo',
+      sampling: { steps: { min: 4, max: '', default: '' } },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('refuses a value that is not a sampling mode', () => {
+    expect(recommendedSettingsSchema.safeParse({ samplingMode: 'fast' }).success).toBe(false);
   });
 });

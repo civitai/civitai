@@ -1,5 +1,8 @@
 import type { MediaType } from '~/shared/utils/prisma/enums';
+import React from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { constants } from '~/server/common/constants';
+import classes from './ProfileHeader.module.scss';
 
 type CoverImage = {
   id: number;
@@ -8,6 +11,22 @@ type CoverImage = {
   type: MediaType;
   width?: number | null;
 };
+
+/** The cover's 4:1 box, bled to the screen edges on phones. */
+export function ProfileCoverFrame({ children }: { children: React.ReactNode }) {
+  return (
+    <div
+      className={classes.coverImageWrapper}
+      style={
+        {
+          '--cover-image-size': `${constants.profile.coverImageAspectRatio * 100}%`,
+        } as React.CSSProperties
+      }
+    >
+      <div className={classes.coverImage}>{children}</div>
+    </div>
+  );
+}
 
 /** The redesign cover: fills its box, cropping a cover wider than it rather than leaving bands. */
 export function ProfileCoverFill({ image }: { image: CoverImage }) {
@@ -21,11 +40,30 @@ export function ProfileCoverFill({ image }: { image: CoverImage }) {
         alt={image.name ?? undefined}
         type={image.type}
         width={Math.min(image.width ?? 1920, 1920)}
+        // The cover heads the profile and is usually its largest paint: load it at once.
+        priority
         // EdgeMedia caps the media at its requested width with an inline max-width; lift it so the
         // cover still spans the column on screens wider than that.
         style={{ width: '100%', height: '100%', maxWidth: 'none', objectFit: 'cover' }}
         wrapperProps={{ className: 'size-full' }}
       />
     </div>
+  );
+}
+
+/** The classic cover: centred in its box at up to its own width. */
+export function ProfileCoverImage({ image }: { image: CoverImage }) {
+  return (
+    <EdgeMedia
+      src={image.url}
+      name={image.name ?? image.id.toString()}
+      alt={image.name ?? undefined}
+      type={image.type}
+      width={Math.min(image.width ?? 1920, 1920)}
+      // The cover heads the profile and is usually its largest paint: load it at once.
+      priority
+      style={{ maxWidth: '100%' }}
+      className="w-full max-w-full absolute-center"
+    />
   );
 }

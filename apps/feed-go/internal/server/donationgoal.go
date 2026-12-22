@@ -35,15 +35,7 @@ var errDonationGoalOff = fallback.New("donation-goal-off")
 // the request is proxied to the Node app as it came. On, it runs the gates every public tRPC route runs
 // and then computeDonationGoal.
 func (s *Server) ServeDonationGoalHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeDonationGoal {
-		off = errDonationGoalOff
-	}
-	fn := s.computeDonationGoal
-	if s.computeDonationGoalFn != nil {
-		fn = s.computeDonationGoalFn
-	}
-	s.serve(w, r, EndpointDonationGoal, ProcedureDonationGoal, off, fn)
+	s.serveProcedure(w, r, ProcedureDonationGoal)
 }
 
 // computeDonationGoal answers a `modelVersion.donationGoal` request (the handler's visibility gate, then

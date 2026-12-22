@@ -6,8 +6,8 @@ import { isBlockNeverRatedVideoStep } from '~/server/services/blocks/workflow.se
 /**
  * DRIFT / INVARIANT GUARD, not regression coverage: no bug is pinned here.
  *
- * The never-rated video engines are listed twice. The site keys them by ECOSYSTEM
- * (`NEVER_RATED_VIDEO_ECOSYSTEMS` in `shared/orchestrator/workflow-data.ts`, read through
+ * The never-rated video engines are listed twice. The site keys them by SURFACE
+ * (`NEVER_RATED_VIDEO_SURFACES` in `shared/orchestrator/workflow-data.ts`, read through
  * `isNeverRatedVideoStep`); App Blocks keys them by the `videoGen` ENGINE the block sent
  * (`NEVER_RATED_VIDEO_ENGINES` in `services/blocks/workflow.service.ts`, read through
  * `isBlockNeverRatedVideoStep`). Neither list is derived from the other, so adding an

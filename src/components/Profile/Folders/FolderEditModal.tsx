@@ -143,6 +143,8 @@ export default function FolderEditModal({ folder, user }: FolderEditModalProps) 
         utils.profileFolders.getAll.invalidate({ userId: user.id }),
         utils.profileFolders.get.invalidate({ folderId: folder.id }),
         utils.profileFolders.getItems.invalidate({ folderId: folder.id }),
+        // A privacy change moves the Folders tab count.
+        utils.userProfile.overview.invalidate({ username: user.username }),
       ]);
       showSuccessNotification({ message: 'Folder saved' });
       dialog.onClose();

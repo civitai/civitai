@@ -1124,6 +1124,30 @@ describe('scan result writes', () => {
     });
   });
 
+  describe('a verdict on a rescan whose scan is in flight', () => {
+    const rescanInFlight = (id: number) =>
+      holder.db.query(
+        `UPDATE "Image" SET ingestion = 'Rescan', "scanJobs" = '{"workflowId": "wf-0", "rescanSent": true}' WHERE id = $1`,
+        [id]
+      );
+
+    it('ends the hold on a clean verdict', async () => {
+      await rescanInFlight(W_PENDING);
+      await scan(W_PENDING);
+      expect((await imageRow(W_PENDING)).scanJobs).toEqual({ workflowId: 'wf' });
+    });
+
+    it('ends the hold on a block verdict', async () => {
+      await rescanInFlight(W_PENDING);
+      await resolveScanOutcome({
+        image: await loaded(W_PENDING),
+        blocked: { reason: 'tos' },
+        workflowId: 'wf',
+      });
+      expect((await imageRow(W_PENDING)).scanJobs).toEqual({ workflowId: 'wf' });
+    });
+  });
+
   describe('a clean result', () => {
     it.each([
       ['1', W_MODERATED, true],

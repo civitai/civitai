@@ -80,18 +80,18 @@ function GenerationLayoutFooter({ children }: { children: ReactNode }) {
   const { running, helpers } = useTourContext();
   const dailyBoost = useDailyBoostReward();
   const membershipUpsell = useMembershipUpsell();
-  // When the selected ecosystem is disabled by the self-hosted toggle, take over
+  // When the selected base model is disabled by the self-hosted toggle, take over
   // the footer with the blocked alert and hide the form controls — same slot /
   // treatment as MembershipUpsell. The model picker (above the footer) stays
   // usable, so switching models clears the block.
-  const { blockedEcosystem: selfHostedBlocked } = useSelfHostedBlock();
+  const { blockedBaseModel: selfHostedBlocked } = useSelfHostedBlock();
   const [reviewed, setReviewed] = useLocalStorage({
     key: 'review-generation-terms',
     defaultValue: window?.localStorage?.getItem('review-generation-terms') === 'true',
   });
 
-  const ecosystem = useGenerationFormValue<string>('ecosystem');
-  const license = useGenerationLicenseFor(ecosystem);
+  const baseModel = useGenerationFormValue<string>('baseModel');
+  const license = useGenerationLicenseFor(baseModel);
   const takeover = pickFooterTakeover({
     available: status.available,
     selfHostedBlocked: !!selfHostedBlocked,

@@ -74,7 +74,7 @@ const at = (minute: number) =>
   `'2025-01-01 00:00:00+00'::timestamptz + interval '${minute} minutes'`;
 const SETUP = `
 ALTER TABLE "User" ADD COLUMN username text, ADD COLUMN "deletedAt" timestamp, ADD COLUMN image text,
-  ADD COLUMN "profilePictureId" int;
+  ADD COLUMN "profilePictureId" int, ADD COLUMN muted boolean NOT NULL DEFAULT false;
 ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text, ADD COLUMN IF NOT EXISTS "needsReview" text,
   ADD COLUMN IF NOT EXISTS ingestion text, ADD COLUMN IF NOT EXISTS "nsfwLevel" int,
   ADD COLUMN IF NOT EXISTS "blockedFor" text, ADD COLUMN IF NOT EXISTS "userId" int;

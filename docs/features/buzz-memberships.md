@@ -215,6 +215,8 @@ include" list on `/pricing/buzz` and `/user/membership` is `BuzzMembershipCallou
 - **One month at a time.** No quantity selector, no stockpiling. Buying another month is
   a fresh, explicit purchase after the current one lapses.
 - **No auto-renew.** The row is written with `cancelAtPeriodEnd: true`.
+- **Confirmed before the charge.** The plan card's Buzz button opens a confirm naming the
+  tier, the period, the Buzz amount and the Buzz type; only Confirm calls `purchaseWithBuzz`.
 - **Mutually exclusive with any other membership.** Refused if the user holds any
   non-bad-state subscription that hasn't lapsed — paid, referral, or another Buzz one.
   Checked twice: once up front for a clean error, and again inside the write transaction,
@@ -294,7 +296,7 @@ cache, the Civitai-user cache, and the creator-membership-validity cache.
   segmented control put a second currency on a page that's about the cash plans.
 - `/pricing/buzz` — the Buzz catalog: the shared `BuzzMembershipCallout` plus the same three
   `PlanCard`s `/pricing` uses. The card **is** the checkout — its "Get X with Buzz" button
-  runs `purchaseWithBuzz` directly, since there's nothing to configure past the tier.
+  opens a confirm, and Confirm runs `purchaseWithBuzz`; there's nothing to configure past the tier.
 - `YellowMembershipUnavailable` (civitai.red `/pricing`) — third callout box alongside "Buy
   Buzz" and "Green Membership", linking to `/pricing/buzz`.
 - `BuzzMembershipCallout` — the one description of what these are and aren't, shared by

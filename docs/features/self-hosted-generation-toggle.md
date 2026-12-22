@@ -18,17 +18,17 @@ The implementation followed the plan; the notable specifics and deviations:
 
 ### Server (as-built)
 
-- **Classification** — `SELF_HOSTED_ECOSYSTEM_KEYS` (single source-of-truth list) in `basemodel.constants.ts`, stamped onto each `EcosystemRecord` as `selfHosted: true` at module load, plus `isSelfHostedEcosystem(key)`. (Decision 2: the flag lives on the record, fed by one list.)
+- **Classification** — the catalogue: a base model whose generation row is not `apiOnly` is self-hosted (`selfHostedBaseModels` in `@civitai/shared/basemodel2`). A row that omits `apiOnly` counts as self-hosted. The catalogue renderer derives it from `SELF_HOSTED_ECOSYSTEM_KEYS` in `basemodel.constants.ts`, per ecosystem, so Ideogram 4.0 (generation switched off) reads as API-only with 4.5 and 4.6; once the constants are deleted, `data.ts` sets it per base model.
 - **Storage** — `selfHostedMode` added to `generationStatusSchema` (same Redis `generation:status` object). **No `selfHostedMessage`** — the self-hosted toggle is mode-only; the client shows fixed copy. `selfHostedUpdatedBy` audit stamp is kept.
-- **Service** — `getSelfHostedDisabledEcosystems({ selfHostedMode, isMember, isModerator })` resolver (mods → `[]`; `disabled` → all; `memberOnly` → all for non-members). `getGenerationConfig` returns `selfHostedDisabledEcosystems` + `selfHostedMode`. `setSelfHostedGenerationStatus` mirrors `setGenerationStatus` and preserves the other's fields.
-- **Enforcement** — done in `buildGenerationContext` (orchestration-new.service.ts), which adds `selfHostedDisabledEcosystems` to the server `externalCtx`. `generateFromGraph`/`whatIfFromGraph` → `validateInput` → `generationGraph.safeParse` runs the ecosystem-node refine, so a blocked ecosystem 400s server-side. (No separate check added to `orchestrator.router.ts` — the graph is the guard.)
+- **Service** — `getSelfHostedDisabledBaseModels({ selfHostedMode, isMember, isModerator })` resolver (mods → `[]`; `disabled` → all; `memberOnly` → all for non-members). `getGenerationConfig` returns `selfHostedDisabledBaseModels` + `selfHostedMode`, and `selfHostedDisabledEcosystems` (their ecosystems) for a client of the release before base models. `setSelfHostedGenerationStatus` mirrors `setGenerationStatus` and preserves the other's fields.
+- **Enforcement** — done in `buildGenerationContext` (orchestration-new.service.ts), which adds `selfHostedDisabledBaseModels` to the server `externalCtx`. `generateFromGraph`/`whatIfFromGraph` → `validateInput` → `generationGraph.safeParse` runs the base model node's refine, so a blocked base model 400s server-side. (No separate check added to `orchestrator.router.ts` — the graph is the guard.)
 - **Message masking** — the public `getStatus` route nulls `message` when `mode === 'enabled'` (message stays persisted in Redis; `getStatusModerator` still returns it raw for editing).
 
 ### Client (as-built)
 
-- `GenerationCtx.selfHostedDisabledEcosystems`, populated in `BaseGenerationForm`'s `ext` memo via `useSelfHostedDisabledEcosystems()`.
-- **Ecosystem node** keeps disabled keys in `compatibleEcosystems`, exposes `meta.disabledEcosystems`, and rejects them in the `output` refine. **Gotcha:** `meta` must be a **function** `(ctx, ext) => …` (not a static object) — the node factory only re-runs on its `['workflow','output']` deps, so a static meta never reflects the async-loaded `ext` (config). `_updateAllMeta` only recomputes function-form meta. A shared `getEcosystemLists(workflow, ext)` helper keeps the factory and meta in sync.
-- **`BaseModelInput`** renders disabled items present-but-disabled with a badge (**"Members only"** yellow / **"Disabled"** gray) + tooltip, blocks click/Enter. Group display items (ZImage, Flux2Klein, LTXV) resolve to their **default ecosystem key** before the disabled check (their `key` is the group id, not an ecosystem key).
+- `GenerationCtx.selfHostedDisabledBaseModels`, populated in `BaseGenerationForm`'s `ext` memo from `useGenerationConfig()`.
+- **Base model node** folds the disabled base models into the gate states (`getSurfaceStates`, `surface-gates.ts`) and refuses them on submit. A surface is disabled only when every base model it offers is.
+- **`BaseModelInput`** renders disabled surfaces present-but-disabled with a badge (**"Members only"** yellow / **"Disabled"** gray) + tooltip, blocks click/Enter.
 - **Alert + Generate button** — the self-hosted alert was moved out of `GenerationForm` into `FormFooter`'s `PriorityAlertSpace` as the **first** priority branch (`SelfHostedBlockedAlert`), sharing a `useSelfHostedBlock()` hook with `FormFooter`, which **hides the entire submit/reset row** when blocked. Members-only copy links to `syncAccount(//green/pricing)` (the existing membership-upsell pattern).
 
 ### Known limitations (accepted)
@@ -71,8 +71,10 @@ Mapping each input type to the ecosystem(s) whose handler produces it (router: `
 | `ComfyLtx2VideoGenInput`  | `LTXV2`                                                                                                                    | `ltx.handler.ts`                                                                                                   |
 | `ComfyLtx23VideoGenInput` | `LTXV23`                                                                                                                   | `ltx.handler.ts`                                                                                                   |
 | `AceStepAudioInput`       | `Ace`                                                                                                                      | `ace-audio.handler.ts`                                                                                             |
+| `ComfyBoogu*`, `ComfyMageFlow4b*`, `ComfyKrea2*` | `Boogu`, `MageFlow`, `Krea2` (Krea 2's medium and large tiers are FAL, and share its base model) | `boogu/mage-flow/krea2.handler.ts` |
+| `HunyuanVdeoGenInput` (engine `hunyuan`) | `HyV1` | `hunyuan.handler.ts` |
 
-> **Note on `ComfyVideoGenInput`:** the literal type is **not produced by any handler today** — a grep finds only `Wan22ComfyVideoGenInput` (a Wan-specific subtype) in `wan.handler.ts`. **Wan currently routes entirely through FAL (external) and is out of scope.** So `ComfyVideoGenInput` maps to **no active self-hosted ecosystem** right now; it's reserved. The only self-hosted video ecosystems are `LTXV2` / `LTXV23` / `LTXV25`. If a generic comfy-video ecosystem is wired up later, mark it `selfHosted: true` then.
+> **Note on `ComfyVideoGenInput`:** the literal type is **not produced by any handler today** — a grep finds only `Wan22ComfyVideoGenInput` (a Wan-specific subtype) in `wan.handler.ts`. **Wan currently routes entirely through FAL (external) and is out of scope.** So `ComfyVideoGenInput` maps to **no active self-hosted ecosystem** right now; it's reserved. The self-hosted video ecosystems are `LTXV2` / `LTXV23` / `LTXV25` and `HyV1`. The current set is `SELF_HOSTED_ECOSYSTEM_KEYS`. If a generic comfy-video ecosystem is wired up later, mark it `selfHosted: true` then.
 
 ### Traps — lookalike ecosystems that are EXTERNAL (must NOT be gated)
 

@@ -23,7 +23,7 @@ vi.mock('~/server/db/kyselyDb.lazy', () => ({
   loadKyselyDb: () => Promise.reject(new Error('no key-value pool in this test')),
 }));
 
-const { placeOrnament, getMyReadyCount } = await import(
+const { placeOrnament, getMyReadyCount, getMyTreeFarm } = await import(
   '~/server/events/tree-farm/tree-farm.service'
 );
 const { TREE_FARM_2026_EVENT: EVENT, TREE_FARM_2026_STARTS_AT } = await import(
@@ -48,7 +48,7 @@ const SCHEMA = `
   );
   CREATE TABLE "UserCosmetic" (
     "userId" int NOT NULL, "cosmeticId" int NOT NULL, "claimKey" text NOT NULL DEFAULT 'claimed',
-    data jsonb
+    data jsonb, "obtainedAt" timestamp(3) NOT NULL DEFAULT now()
   );
   CREATE TABLE "Image" (
     id int PRIMARY KEY, "nsfwLevel" int NOT NULL DEFAULT 1, ingestion text NOT NULL DEFAULT 'Scanned',
@@ -147,4 +147,49 @@ it('drops the cached strip count as soon as a hang commits', async () => {
 
   // Inside the 5 min TTL: without the refresh after commit, this is the cached 2.
   expect(await getMyReadyCount(PLAYER)).toBe(1);
+});
+
+// "Your ornaments" shows two rows of the newest first; the order is the server's within each
+// hangable/spent group. These times sort differently from id ascending (the old order) and from
+// the id tie-break, so either fallback fails here.
+it('lists ornaments newest obtained first', async () => {
+  await h.pg.query(`INSERT INTO "Cosmetic" (id, data, type) VALUES (503, $1, 'Sticker')`, [
+    JSON.stringify({ event: EVENT, ornament: true }),
+  ]);
+  await h.pg.exec(`INSERT INTO "UserCosmetic" ("userId", "cosmeticId") VALUES (${PLAYER}, 503)`);
+  await h.pg.exec(`
+    UPDATE "UserCosmetic" SET "obtainedAt" = CASE "cosmeticId"
+      WHEN 501 THEN '2026-12-03' WHEN 503 THEN '2026-12-02' ELSE '2026-12-01' END::timestamp
+  `);
+
+  const { ornaments } = await getMyTreeFarm(PLAYER);
+  expect(ornaments.map((o) => o.cosmeticId)).toEqual([501, 503, 502]);
+
+  // Claimed again under a second claimKey: that newer claim is what counts.
+  await h.pg.exec(`
+    INSERT INTO "UserCosmetic" ("userId", "cosmeticId", "claimKey", "obtainedAt")
+    VALUES (${PLAYER}, 502, 'box-1', '2026-12-04')
+  `);
+  const again = await getMyTreeFarm(PLAYER);
+  expect(again.ornaments.map((o) => o.cosmeticId)).toEqual([502, 501, 503]);
+});
+
+it('gives the hung ornament its own readyAt, 20 hours after the hang, read back from the placement', async () => {
+  const before = Date.now();
+  await placeOrnament({
+    placerId: PLAYER,
+    imageId: IMAGE,
+    data: { x: 0.5, y: 0.5, scale: 0.1, rotation: 0, cosmeticId: ORNAMENTS[0] },
+    hasTrack: false,
+  });
+  const after = Date.now();
+
+  const mine = await getMyTreeFarm(PLAYER);
+  const hung = mine.ornaments.find((o) => o.cosmeticId === ORNAMENTS[0]);
+  const other = mine.ornaments.find((o) => o.cosmeticId === ORNAMENTS[1]);
+  const RECHARGE = 20 * 60 * 60 * 1000;
+  expect(hung?.readyAt?.getTime()).toBeGreaterThanOrEqual(before + RECHARGE);
+  expect(hung?.readyAt?.getTime()).toBeLessThanOrEqual(after + RECHARGE);
+  expect(other?.readyAt).toBeNull();
+  expect(mine.nextReadyAt).toEqual(hung?.readyAt);
 });

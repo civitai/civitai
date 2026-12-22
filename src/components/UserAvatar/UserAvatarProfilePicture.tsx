@@ -12,11 +12,13 @@ export function UserAvatarProfilePicture({
   image,
   username,
   width = 96,
+  priority,
 }: {
   id: number;
   image: ProfileImage;
   username?: string | null;
   width?: number;
+  priority?: boolean;
 }) {
   const theme = useMantineTheme();
   const currentUser = useCurrentUser();
@@ -61,6 +63,7 @@ export function UserAvatarProfilePicture({
               alt={username ? `${username}'s Avatar` : undefined}
               type={image.type}
               loading="lazy"
+              priority={priority}
               wrapperProps={{ style: { width: '100%', height: '100%' } }}
               contain
               style={{

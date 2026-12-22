@@ -175,7 +175,9 @@ type Config struct {
 	// AnswerIDs is FEED_GO_V1_MODELS_ANSWER_IDS: an `ids` part Number() reads as NaN is answered with
 	// the 400 instead of falling back (`v1-models-ids`). A part Number() reads as a number that is not
 	// plain decimal digits (an empty part, a sign, an exponent, a fraction) falls back as
-	// `v1-models-ids-number`.
+	// `v1-models-ids-number`. A part the database refuses as getModelsRaw binds it (an integer outside
+	// int4) is answered with the app's 500 where the statement would run (ErrIDsRefused) instead of
+	// `v1-models-ids-db-error`.
 	AnswerIDs bool
 	// AnswerQuery is FEED_GO_V1_MODELS_ANSWER_QUERY: a repeated `query` (the schema's 400) and a text
 	// query with `page` (the handler's own 400) are answered instead of falling back (`v1-models-query`).
@@ -559,6 +561,11 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 	text, args, err := RawQuery(in)
 	if err != nil {
 		return nil, "", 0, err
+	}
+	if in.IDsRefused {
+		// The database refuses the statement as Node binds it: after the cursor's 400 (RawQuery), in
+		// place of the statement.
+		return nil, "", 0, ErrIDsRefused()
 	}
 	maps, err := queryRows(ctx, d.DB, text, args...)
 	if err != nil {

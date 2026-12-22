@@ -4,7 +4,7 @@ import type { RequestHandler } from './$types';
 import { requireIdParam } from '$lib/server/api-guard';
 import { dbRead } from '$lib/server/db';
 import { holdsCsamReview } from '$lib/server/held-media';
-import { restrictedImageIds } from '$lib/server/retracted-media';
+import { restrictedImageAccess } from '$lib/server/retracted-media';
 import {
   getFlaggedRemixes,
   getImageEvents,
@@ -23,7 +23,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
   const imageId = requireIdParam(locals, params.imageId, '/retool/image-lookup', 'imageId');
   // Its events and remixes say why an image was withheld, so they are withheld with it. An image the
   // primary lacks is withheld too, so a ToS-deleted image's events load only for csamReview.
-  const withheld = await restrictedImageIds([imageId], {
+  const { kept: withheld } = await restrictedImageAccess([imageId], {
     csamReview: holdsCsamReview(locals.user),
   });
   if (withheld.has(imageId)) error(403, 'Not available to you');

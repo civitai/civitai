@@ -26,7 +26,7 @@ const IMAGE = { url: 'https://image.civitai.com/a.png', width: 1536, height: 102
 /** A form the user has already set up the way they like it, on OpenAI. */
 function formOnOpenAI() {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow: 'txt2img', ecosystem: 'OpenAI', prompt: 'a cat' });
+  store.set({ workflow: 'txt2img', baseModel: 'OpenAI', prompt: 'a cat' });
   store.set({ model: { id: openaiVersionIds['v2.5-sunburst'] } });
   store.set({ quality: 'medium' });
   return store;
@@ -36,10 +36,10 @@ function formOnOpenAI() {
 function applyRemixTo(
   store: ReturnType<typeof formOnOpenAI>,
   values: Record<string, unknown>,
-  ecosystem: string,
+  baseModel: string,
   workflow: string
 ) {
-  store.set({ ecosystem, workflow });
+  store.set({ baseModel, workflow });
   store.reset(REMIX_RESET);
   store.set(values);
 }
@@ -47,7 +47,7 @@ function applyRemixTo(
 const read = (store: ReturnType<typeof formOnOpenAI>) => {
   const state = store.getSnapshot().state as Record<string, unknown>;
   return {
-    ecosystem: state.ecosystem,
+    surface: state.surface,
     workflow: state.workflow,
     model: (state.model as { id?: number } | undefined)?.id,
     quality: state.quality,
@@ -63,14 +63,14 @@ describe('a remix keeps the other families settings', () => {
       store,
       {
         workflow: 'img2img:hires-fix',
-        ecosystem: 'Illustrious',
+        baseModel: 'Illustrious',
         prompt: 'from the image',
         images: [IMAGE],
       },
       'Illustrious',
       'img2img:hires-fix'
     );
-    store.set({ ecosystem: 'OpenAI' });
+    store.set({ baseModel: 'OpenAI' });
 
     // On a revert this reports the OpenAI default (2.5 Flare) and high.
     expect(read(store).model).toBe(openaiVersionIds['v2.5-sunburst']);
@@ -85,7 +85,7 @@ describe('a remix keeps the other families settings', () => {
       store,
       {
         workflow: 'img2img:hires-fix',
-        ecosystem: 'Illustrious',
+        baseModel: 'Illustrious',
         prompt: 'from the image',
         images: [IMAGE],
       },
@@ -93,22 +93,22 @@ describe('a remix keeps the other families settings', () => {
       'img2img:hires-fix'
     );
 
-    expect(read(store).ecosystem).toBe('Illustrious');
+    expect(read(store).surface).toBe('Illustrious');
     expect(read(store).workflow).toBe('img2img:hires-fix');
     expect(read(store).prompt).toBe('from the image');
   });
 
   it('keeps the staged discriminators, which the reset would otherwise clear', () => {
     // The trap in the recipe: staging the discriminators makes them ACTIVE addresses, so a
-    // scoped reset clears them unless they are excluded, and the ecosystem silently falls back
+    // scoped reset clears them unless they are excluded, and the base model silently falls back
     // to a default. Asserted against the real options, so dropping either name from
     // REMIX_RESET fails here.
     const store = formOnOpenAI();
 
-    store.set({ ecosystem: 'Illustrious', workflow: 'img2img:hires-fix' });
+    store.set({ baseModel: 'Illustrious', workflow: 'img2img:hires-fix' });
     store.reset(REMIX_RESET);
 
-    expect(read(store).ecosystem).toBe('Illustrious');
+    expect(read(store).surface).toBe('Illustrious');
     expect(read(store).workflow).toBe('img2img:hires-fix');
   });
 });

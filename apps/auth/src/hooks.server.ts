@@ -1,5 +1,6 @@
 import type { Handle, HandleServerError } from '@sveltejs/kit';
 import {
+  isSessionUserFor,
   legacyCookieReadEnabled,
   refusesMemorializedSession,
   rollSlot,
@@ -20,6 +21,15 @@ import { upgradeHubSession } from '$lib/server/auth/legacy-upgrade';
 import { acceptHubSession } from '$lib/server/auth/lineage';
 import { verifier } from '$lib/server/auth/verifier';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
+import {
+  applySessionUnconfirmedHeader,
+  countSessionUserMismatch,
+  markSessionUnconfirmed,
+  mismatchOr,
+  nullOrMismatch,
+  SessionUserMismatchError,
+  withSessionUnconfirmedScope,
+} from '$lib/server/auth/session-user-check';
 import { allowedCorsOrigin } from '$lib/server/cors';
 import { isAdminRequest, isHubAdmin } from '$lib/server/auth/admin';
 import { isUnconfirmedSession } from '$lib/server/auth/unconfirmed-session';
@@ -128,6 +138,27 @@ const handleRequest: Handle = async ({ event, resolve }) => {
   const routeId = event.route?.id ?? '';
   const cookieRead = readHubSession(event.cookies);
   const cookieToken = cookieRead?.value;
+  const finish = (response: Response): Response => {
+    if (S2S_ROUTES.has(routeId)) {
+      authS2sRequestsTotal.inc({
+        route: routeId,
+        shape: callerShape(event.request, !!cookieToken),
+        result: String(response.status),
+      });
+    }
+    if (corsOrigin) {
+      response.headers.set('access-control-allow-origin', corsOrigin);
+      response.headers.set('access-control-allow-credentials', 'true');
+      response.headers.append('vary', 'Origin');
+    }
+    return applySessionUnconfirmedHeader(response);
+  };
+  const unconfirmed = () => {
+    markSessionUnconfirmed();
+    return finish(spokeUnavailableResponse());
+  };
+  // Sign-out needs no user, so it goes ahead when the session's user cannot be confirmed.
+  const signingOut = routeId === '/logout';
   const internal = BODY_SESSION_ROUTES.has(routeId)
     ? await readInternalCaller(event.request)
     : null;
@@ -143,15 +174,25 @@ const handleRequest: Handle = async ({ event, resolve }) => {
     sharedToken &&
     callerShape(event.request, true) === 'browser'
   ) {
-    const upgraded = await upgradeHubSession(event.cookies, sharedToken);
-    if (upgraded) [token, slot] = [upgraded, 'host'];
+    const upgraded = await mismatchOr(upgradeHubSession(event.cookies, sharedToken));
+    if (upgraded instanceof SessionUserMismatchError) {
+      if (!signingOut) return unconfirmed();
+    } else if (upgraded) [token, slot] = [upgraded, 'host'];
   }
   event.locals.deviceId = internal ? internal.deviceId : getDeviceId(event.cookies);
   if (token) {
     const claims = await verifier.verifyToken(token).catch(() => null);
     const userId = Number(claims?.sub);
     if (claims && Number.isFinite(userId) && (internal || (await acceptHubSession(claims)))) {
-      const user = await getOrProduceSessionUser(userId).catch(() => null);
+      let user = await getOrProduceSessionUser(userId).catch(nullOrMismatch);
+      if (user && !(user instanceof SessionUserMismatchError) && !isSessionUserFor(user, userId)) {
+        countSessionUserMismatch('mint', user);
+        user = new SessionUserMismatchError();
+      }
+      if (user instanceof SessionUserMismatchError) {
+        if (!signingOut) return unconfirmed();
+        user = null;
+      }
       event.locals.user = user && !refusesMemorializedSession(user, claims) ? user : undefined;
       event.locals.session = claims;
       event.locals.tokenId = claims.jti;
@@ -197,24 +238,12 @@ const handleRequest: Handle = async ({ event, resolve }) => {
     }
   }
 
-  const response = await resolve(event);
-  if (S2S_ROUTES.has(routeId)) {
-    authS2sRequestsTotal.inc({
-      route: routeId,
-      shape: callerShape(event.request, !!cookieToken),
-      result: String(response.status),
-    });
-  }
-  if (corsOrigin) {
-    response.headers.set('access-control-allow-origin', corsOrigin);
-    response.headers.set('access-control-allow-credentials', 'true');
-    response.headers.append('vary', 'Origin');
-  }
-  return response;
+  return finish(await resolve(event));
 };
 
 // Every response, including the ones this hook answers itself before any route runs.
-export const handle: Handle = async (input) => refuseFraming(await handleRequest(input));
+export const handle: Handle = async (input) =>
+  refuseFraming(await withSessionUnconfirmedScope(() => handleRequest(input)));
 
 // Count unhandled server errors (any uncaught throw in a load/action/endpoint that reaches SvelteKit),
 // then return a safe, non-leaking message. The counter inc is best-effort and runs before we build the

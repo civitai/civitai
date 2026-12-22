@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
+import { getQueryKey } from '@trpc/react-query';
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { musicAccentFromHash } from '~/components/MusicPlayer/music-accent';
@@ -11,7 +12,7 @@ import {
 } from '~/components/MusicPlayer/useSongListReads';
 import { Flags } from '~/shared/utils/flags';
 import { chunkIds } from '~/utils/array-helpers';
-import { trpc } from '~/utils/trpc';
+import { queryClient, trpc } from '~/utils/trpc';
 import { scheduleBatcherFlush } from '~/utils/trpc-batch-window';
 
 /**
@@ -27,6 +28,14 @@ export function useMusicPlayerCovers(songIds: number[]) {
     { staleTime: SONG_LIST_STALE_MS, enabled: ids.length > 0 }
   );
   return useMemo(() => shownCovers(data ?? [], browsingLevel), [data, browsingLevel]);
+}
+
+/** Every read of `coverId` now says `nsfwLevel`, the level a moderator just set on it. */
+export function setSongCoverLevel(coverId: number, nsfwLevel: number) {
+  queryClient.setQueriesData<PlayerSongCover[]>(
+    { queryKey: getQueryKey(trpc.image.getSongCovers), exact: false },
+    (covers) => covers?.map((cover) => (cover.id === coverId ? { ...cover, nsfwLevel } : cover))
+  );
 }
 
 export function shownCovers(covers: PlayerSongCover[], browsingLevel: number) {

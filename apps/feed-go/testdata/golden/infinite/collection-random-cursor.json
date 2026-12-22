@@ -1028,7 +1028,7 @@
             "poi": false,
             "restricted": false,
             "collectionItemStatus": "ACCEPTED",
-            "collectionItemAddedById": 1001,
+            "collectionItemAddedById": null,
             "meta": null,
             "thumbnailUrl": null,
             "modelVersionIds": [],

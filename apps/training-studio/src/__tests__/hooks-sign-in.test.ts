@@ -49,7 +49,7 @@ describe('training-studio sign-in wiring', () => {
     const { response, resolve } = await run('/dashboard', {
       headers: { 'sec-fetch-mode': 'cors' },
     });
-    expect(guardCheck.mock.calls[0][2]).toEqual({ navigation: false });
+    expect(guardCheck.mock.calls[0][2]).toEqual({ navigation: false, document: false });
     expect(response.status).toBe(401);
     expect(response.headers.get('x-session-reauth')).toBe(authorize);
     expect(resolve).not.toHaveBeenCalled();
@@ -62,7 +62,7 @@ describe('training-studio sign-in wiring', () => {
       setCookies: ['__Host-civ-token=fresh; Path=/; HttpOnly; SameSite=Lax; Secure'],
     });
     const { response } = await run('/api/anything', { headers: { 'sec-fetch-mode': 'navigate' } });
-    expect(guardCheck.mock.calls[0][2]).toEqual({ navigation: true });
+    expect(guardCheck.mock.calls[0][2]).toEqual({ navigation: true, document: true });
     expect(response.headers.getSetCookie()).toEqual([
       '__Host-civ-token=fresh; Path=/; HttpOnly; SameSite=Lax; Secure',
     ]);

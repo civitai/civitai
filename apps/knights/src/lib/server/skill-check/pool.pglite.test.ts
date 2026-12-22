@@ -16,6 +16,7 @@ import {
   servableSafetyCases,
 } from '../../../test/skill-check-exclusions';
 import { addSkillCheck } from './pool';
+import { levelNeeds } from './quota';
 
 const NOW = new Date('2026-12-15T12:00:00Z');
 
@@ -160,6 +161,26 @@ describe('addSkillCheck', () => {
     expect(byImage).toEqual({ 1: 'retired', 2: 'active', 3: 'active', 4: 'active' });
   });
 
+  it('caps mod-confirmed checks only: agreement skill checks neither count toward the cap nor get pushed out', async () => {
+    for (const id of [1, 2, 3, 4, 5]) await seedImage(pg, id);
+    await seedRef(4, { pool: 'skillCheck', source: 'agreement' });
+    await seedRef(5, { pool: 'skillCheck', source: 'agreement' });
+    await add(1, '4', 2, new Date('2026-12-01T00:00:00Z'));
+    expect(await add(2, '4', 2, new Date('2026-12-02T00:00:00Z'))).toBe('added');
+
+    const byImage = Object.fromEntries((await rows()).map((r) => [r.imageId, r.status]));
+    expect(byImage).toEqual({ 1: 'active', 2: 'active', 4: 'active', 5: 'active' });
+  });
+
+  it("counts mod-confirmed checks only toward a level's quota", async () => {
+    const before = await levelNeeds(db, 500);
+    for (const id of [1, 2, 3]) {
+      await seedImage(pg, id);
+      await seedRef(id, { pool: 'skillCheck', source: 'agreement', answer: '4' });
+    }
+    expect(await levelNeeds(db, 500)).toEqual(before);
+  });
+
   it('retires down to a lowered cap on the next add', async () => {
     for (const id of [1, 2, 3, 4]) await seedImage(pg, id);
     for (const [id, day] of [
@@ -194,7 +215,7 @@ describe('addSkillCheck', () => {
     );
     expect(active.rows[0]).toEqual({ n: 3 });
     await pg2.close();
-  }, 30_000);
+  });
 
   it('refuses an image the public feeds would not show', async () => {
     await seedImage(pg, 1, { publishedAt: null });

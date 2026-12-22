@@ -5,6 +5,7 @@ import {
   grantWeeklyShield,
   liveStreak,
   newPlayerState,
+  shieldCoveredDay,
   shieldCoversToday,
   streakAfterReset,
   voidStreak,
@@ -167,6 +168,24 @@ describe('shieldCoversToday', () => {
         1
       )
     ).toBe(true);
+  });
+});
+
+describe('shieldCoveredDay', () => {
+  it('names the latest one-day gap inside the running streak', () => {
+    expect(shieldCoveredDay(['2026-12-16', '2026-12-15', '2026-12-13', '2026-12-11'], 4)).toBe(
+      '2026-12-14'
+    );
+  });
+
+  it('ignores a gap before the running streak began', () => {
+    expect(shieldCoveredDay(['2026-12-16', '2026-12-15', '2026-12-13'], 2)).toBeNull();
+    expect(shieldCoveredDay(['2026-12-16', '2026-12-13'], 2)).toBeNull();
+  });
+
+  it('finds nothing in an unbroken run', () => {
+    expect(shieldCoveredDay(['2026-12-16', '2026-12-15', '2026-12-14'], 3)).toBeNull();
+    expect(shieldCoveredDay([], 3)).toBeNull();
   });
 });
 

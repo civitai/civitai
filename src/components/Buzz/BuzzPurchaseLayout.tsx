@@ -18,13 +18,11 @@ export type BuzzPurchaseLayoutProps = BuzzPurchaseImprovedProps & {
 // `attribution` is inherited from BuzzPurchaseImprovedProps and flows
 // through {...buzzPurchaseProps} into BuzzPurchaseImproved unchanged.
 
-export const BuzzPurchaseLayout = ({
-  buzzType,
-  ...buzzPurchaseProps
-}: BuzzPurchaseLayoutProps) => {
+export const BuzzPurchaseLayout = ({ buzzType, ...buzzPurchaseProps }: BuzzPurchaseLayoutProps) => {
   const features = useFeatureFlags();
   const canUpgradeMembership = useCanUpgrade();
   const isGreenPurchase = features.isGreen || buzzType === 'green';
+  const isYellowPurchase = (buzzType ?? buzzPurchaseProps.initialBuzzType) === 'yellow';
   const [selectedUnitAmount, setSelectedUnitAmount] = useState<number | undefined>();
   const dialog = useDialogContext();
 
@@ -56,7 +54,7 @@ export const BuzzPurchaseLayout = ({
               onClick={() => dialog.onClose?.()}
             />
           )}
-          {!isGreenPurchase && <NoCryptoUpsell />}
+          {!isGreenPurchase && <NoCryptoUpsell yellowPurchase={isYellowPurchase} />}
         </Stack>
       </Grid.Col>
     </Grid>

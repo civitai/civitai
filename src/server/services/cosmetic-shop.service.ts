@@ -123,6 +123,7 @@ import {
 } from '~/shared/utils/prisma/enums';
 import { syncEventRosterMember } from '~/server/events/points/roster-sync';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
+import { shopItemTextSearchArms } from '~/server/utils/shop-item-search';
 
 /**
  * 🔴 REFUSALS IN THIS FUNCTION ARE 400s, AND THAT IS LOAD-BEARING FOR MONEY.
@@ -170,11 +171,9 @@ export const getPaginatedCosmeticShopItems = async (input: GetPaginatedCosmeticS
     const term = input.name.trim();
     // INT4-bounded — an oversized pasted id would fail the whole query.
     const termId = /^\d+$/.test(term) && Number(term) <= 2147483647 ? Number(term) : undefined;
-    // Match item title, cosmetic name, or the creator (username / raw id).
+    // A bare number here is the creator's id.
     where.OR = [
-      { title: { contains: term, mode: 'insensitive' } },
-      { cosmetic: { name: { contains: term, mode: 'insensitive' } } },
-      { cosmetic: { creator: { username: { contains: term, mode: 'insensitive' } } } },
+      ...shopItemTextSearchArms(term),
       ...(termId ? [{ cosmetic: { createdById: termId } }] : []),
     ];
   }
@@ -804,10 +803,10 @@ export const getShopItemEventTags = async ({ shopItemId }: { shopItemId: number 
 };
 
 /**
- * Moderator data: the event tags already in use, for one-click adds in the review drawer. Tags a
+ * Moderator data: the event tags already in use, for the review drawer's tag typeahead. Tags a
  * section sells come first, then the rest by how many items carry them.
  */
-export const getEventTagSuggestions = async ({ limit = 30 }: { limit?: number } = {}) => {
+export const getEventTagSuggestions = async ({ limit = 500 }: { limit?: number } = {}) => {
   const rows = await dbRead.$queryRaw<{ tag: string }[]>`
     WITH tags AS (
       SELECT t AS tag, 0 AS sections, 1 AS items

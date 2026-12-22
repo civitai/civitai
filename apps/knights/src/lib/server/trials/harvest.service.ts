@@ -10,8 +10,8 @@ import { reviewProbation, type ProbationReview } from './probation.service';
 const DAY_MS = 86_400_000;
 
 /**
- * The harvest job: retires references whose image no longer stands at their answer, reviews probation checks, and,
- * while probation checks are served (`probationShare` above 0), takes in agreement verdicts, each claiming its image
+ * The harvest job: retires references whose image no longer stands at their answer and, while probation checks are
+ * served (`probationShare` above 0), reviews probation checks and takes in agreement verdicts, each claiming its image
  * for good.
  */
 export async function runHarvestJob(
@@ -20,7 +20,7 @@ export async function runHarvestJob(
 ): Promise<{ retired: number; probation: ProbationReview; agreementAdded: number }> {
   const retired = await retireStale(db, now);
   // Reviewed before the intake, so a level whose references were just retired refills in the same run.
-  const probation = await reviewProbation(db, { now });
+  const probation = await reviewProbation(db, { now, probationShare });
   const { added } = probationShare > 0 ? await takeAgreementIntake(db, { now }) : { added: 0 };
   await db
     .insertInto('KnightsHarvestCursor')

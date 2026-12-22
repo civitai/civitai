@@ -6,7 +6,8 @@ import type * as PostService from '~/server/services/post.service';
 import type * as ImageService from '~/server/services/image.service';
 import type * as VisibilityService from '~/server/services/model-version-visibility.service';
 import type { ProtectedContext } from '~/server/createContext';
-import type { ScheduleBatchInput } from '~/server/schema/post.schema';
+import { toBatchImage, type UploadedMedia } from '~/components/Post/Batch/batch-composer.utils';
+import { scheduleBatchImageSchema, type ScheduleBatchInput } from '~/server/schema/post.schema';
 
 const {
   createPost,
@@ -104,6 +105,7 @@ const batchOf = (
   tools: [],
   techniques: [],
   resourceIds: [],
+  hideMeta: false,
   posts: dates.map((publishedAt, index) => ({
     title: `Post ${index + 1}`,
     publishedAt,
@@ -389,6 +391,36 @@ describe('scheduleBatch', () => {
     expect(removePost).not.toHaveBeenCalled();
   });
 
+  it('hands each image its generator output, so the queue marks it posted', async () => {
+    const generatedOutput = { workflowId: 'wf-1', blobId: 'blob-1' };
+    const uploaded = {
+      status: 'added',
+      url: '6e9c3f1a-2b4d-4c8e-9f1a-3b5d7e9c1a2b',
+      index: 0,
+      name: 'out.png',
+      mimeType: 'image/png',
+      type: 'image',
+      metadata: { width: 832, height: 1216, hash: 'h' },
+      generationWorkflowId: 'wf-1',
+      generatedOutput,
+    } as UploadedMedia;
+
+    await scheduleBatch({
+      input: batchOf([at(2)], {
+        posts: [
+          {
+            title: 'Post 1',
+            publishedAt: at(2),
+            images: [scheduleBatchImageSchema.parse(toBatchImage(uploaded))],
+          },
+        ],
+      }),
+      ctx: ctxFor(),
+    });
+
+    expect(addImage.mock.calls[0][0].generatedOutput).toEqual(generatedOutput);
+  });
+
   it('skips tools and techniques when the batch has none, and the version check without a version', async () => {
     await scheduleBatch({ input: batchOf([at(2)]), ctx: ctxFor() });
 
@@ -397,7 +429,14 @@ describe('scheduleBatch', () => {
     expect(findVersion).not.toHaveBeenCalled();
     expect(creditResources).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.modelVersion.findUnique).not.toHaveBeenCalled();
+    expect(addImage.mock.calls.map(([args]) => args.hideMeta)).toEqual([false, false]);
     expect(updatePost).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates every image with its prompt hidden', async () => {
+    await scheduleBatch({ input: batchOf([at(2), at(4)], { hideMeta: true }), ctx: ctxFor() });
+
+    expect(addImage.mock.calls.map(([args]) => args.hideMeta)).toEqual([true, true, true, true]);
   });
 
   it('checks the shared resources once per call and credits each post once, meta untouched', async () => {

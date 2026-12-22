@@ -16,11 +16,15 @@
  * are unchanged by the evidence rule and are not run here; both arms are told "Automatic checks
  * matched nothing."
  *
+ * The images are prepared as production prepares them (`visionImageUrl`: transparent media is
+ * flattened onto a contrasting background), fetched here with plain `fetch`, once per listing.
+ *
  * The import graph is pure (no server, database or model-client modules), so it bundles into
- * one file and runs with plain node:
+ * one file and runs with plain node; `sharp` stays external, so run the bundle from inside the
+ * repo (it resolves `sharp` from the repo's node_modules):
  *   npx esbuild scripts/impersonation-eval/main.ts --bundle --platform=node --format=esm \
- *     --outfile=/tmp/impersonation-eval.mjs
- *   OPENROUTER_API_KEY=… node /tmp/impersonation-eval.mjs listings.json [--runs 3] \
+ *     --external:sharp --outfile=./impersonation-eval.mjs
+ *   OPENROUTER_API_KEY=… node ./impersonation-eval.mjs listings.json [--runs 3] \
  *     [--concurrency 4] [--details]
  * With the repo's dev dependencies, `npx tsx scripts/impersonation-eval/main.ts …` works too.
  *
@@ -42,6 +46,7 @@ import {
   parseModelJudgement,
   type ImpersonationSubject,
 } from '../../src/server/services/blocks/app-impersonation.logic';
+import { visionImageUrl } from '../../src/server/services/blocks/app-impersonation.media';
 
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const TIMEOUT_MS = 45_000;
@@ -108,6 +113,45 @@ const EVAL_MODEL = process.env.IMPERSONATION_EVAL_MODEL?.trim() || IMPERSONATION
 
 const orNull = (v: string | null | undefined) => (typeof v === 'string' && v.trim() ? v : null);
 
+/** URLs whose bytes could not be fetched: their image went to the model UNPREPARED. */
+const imageFetchFailures: string[] = [];
+const imageBytes = new Map<string, Promise<Buffer>>();
+
+/**
+ * One fetch per URL (an icon and cover are often the same file), with a User-Agent (Wikimedia
+ * Commons answers anonymous clients with 429) and a few retries on 429.
+ */
+function fetchBytes(url: string): Promise<Buffer> {
+  let p = imageBytes.get(url);
+  if (!p) {
+    p = (async () => {
+      for (let attempt = 0; ; attempt++) {
+        const res = await fetch(url, {
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+          headers: { 'User-Agent': 'civitai-impersonation-eval/1.0' },
+        });
+        if (res.status === 429 && attempt < 4) {
+          await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+          continue;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return Buffer.from(await res.arrayBuffer());
+      }
+    })().catch((err: unknown) => {
+      imageFetchFailures.push(url);
+      throw err;
+    });
+    imageBytes.set(url, p);
+  }
+  return p;
+}
+
+/** A listing's images as the model is sent them in production. */
+async function prepareImages(l: EvalListing): Promise<string[]> {
+  const urls = [orNull(l.iconUrl), orNull(l.coverUrl)].filter((u): u is string => !!u);
+  return Promise.all(urls.map((url) => visionImageUrl(url, fetchBytes)));
+}
+
 async function callModel(apiKey: string, system: string, text: string, images: string[]) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
@@ -156,9 +200,9 @@ async function runArm(
   apiKey: string,
   arm: 'old' | 'new',
   l: EvalListing,
+  images: string[],
   details: boolean
 ): Promise<RunResult> {
-  const images = [orNull(l.iconUrl), orNull(l.coverUrl)].filter((u): u is string => !!u);
   const subject: ImpersonationSubject = {
     name: l.name,
     slug: l.slug,
@@ -237,12 +281,19 @@ async function main(): Promise<number> {
   }
   const args = parseArgs(process.argv.slice(2));
   const listings = readListings(args.file);
+  // Sequential, so the image host is not hit all at once.
+  const images: string[][] = [];
+  for (const l of listings) images.push(await prepareImages(l));
 
   const tasks: Array<() => Promise<{ i: number; arm: 'old' | 'new'; r: RunResult }>> = [];
   listings.forEach((l, i) => {
     for (let n = 0; n < args.runs; n++) {
       for (const arm of ['old', 'new'] as const) {
-        tasks.push(async () => ({ i, arm, r: await runArm(apiKey, arm, l, args.details) }));
+        tasks.push(async () => ({
+          i,
+          arm,
+          r: await runArm(apiKey, arm, l, images[i], args.details),
+        }));
       }
     }
   });
@@ -308,6 +359,8 @@ async function main(): Promise<number> {
     counts,
     droppedNonOfficial,
     guardrails: { checked: guardrailChecked, failed: guardrailFailures },
+    // Non-empty ⇒ those images were sent unprepared, so the run did not measure production's request.
+    imageFetchFailures: [...new Set(imageFetchFailures)],
     errors: {
       old: results.filter((x) => x.arm === 'old' && x.r.severity === 'error').length,
       new: results.filter((x) => x.arm === 'new' && x.r.severity === 'error').length,

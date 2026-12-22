@@ -39,22 +39,19 @@ func throttleReq(path, authz string) *http.Request {
 }
 
 // Every public route PublicMux mounts passes the throttle first: under enforce, an API key from a
-// throttled source gets the 429 on each of them (24 routes: a route added without it fails the count),
+// throttled source gets the 429 on each of them (25 routes: a route added without it fails the count),
 // with Retry-After and the app's message, whatever its key. The same request without a key reaches the
 // route (the control); a path the mux does not route is its 404, not a refusal.
 func TestKeyThrottleRefusesOnEveryPublicRoute(t *testing.T) {
 	s, _ := throttledServer(t, auth.ThrottleEnforce)
 	mux := PublicMux(s)
 	routes := publicRoutes(s)
-	if len(routes) != 24 {
-		t.Fatalf("%d public routes, want 24", len(routes))
+	if len(routes) != 25 {
+		t.Fatalf("%d public routes, want 25", len(routes))
 	}
 	for _, rt := range routes {
 		t.Run(rt.pattern, func(t *testing.T) {
-			path := rt.pattern
-			if strings.HasSuffix(path, "/") {
-				path += "123"
-			}
+			path := publicRoutePath(rt.pattern)
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, throttleReq(path, "Bearer plainapikey"))
 			if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "121" ||
@@ -68,10 +65,13 @@ func TestKeyThrottleRefusesOnEveryPublicRoute(t *testing.T) {
 			}
 		})
 	}
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, throttleReq("/api/v1/not-a-route", "Bearer plainapikey"))
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("unrouted path: code %d, want 404", w.Code)
+	// The batch route's pattern takes no path that is not a batch: still the 404, never a refusal.
+	for _, p := range []string{"/api/v1/not-a-route", "/api/trpc/model.getById", "/api/trpc/" + ProcedureRemixCards + ",model.getById"} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, throttleReq(p, "Bearer plainapikey"))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("unrouted path %s: code %d, want 404", p, w.Code)
+		}
 	}
 }
 

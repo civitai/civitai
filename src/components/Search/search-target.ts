@@ -149,6 +149,25 @@ export function searchSectionFor(path: string, features: FeedSearchFlags) {
   return section === 'videos' && videoFeedSearchOn(features) ? 'images' : section;
 }
 
+/**
+ * A section tab's href that keeps the feed's search: moving between two feeds the header bar
+ * searches with the same target (/images and /videos) carries `?query=`, since the bar would
+ * otherwise re-seed empty from the new URL. `pathname` is the route pattern of the current page.
+ */
+export function tabHrefKeepingSearch(
+  features: FeedSearchFlags,
+  pathname: string,
+  tabUrl: string,
+  query: unknown
+) {
+  if (typeof query !== 'string' || !query.trim() || isProfileFeedPathname(pathname)) return tabUrl;
+  const target = searchSectionFor(pathname, features) as SearchIndexKey;
+  const carries =
+    searchSectionFor(tabUrl, features) === target &&
+    searchesFeedInPlace(features, target, pathname);
+  return carries ? `${tabUrl}?${new URLSearchParams({ query })}` : tabUrl;
+}
+
 /** Where /search/images sends a viewer: the images feed, the models search, or nowhere (it stays). */
 export function legacyImageSearchDestination(
   features: ImageSearchFlags

@@ -1,12 +1,8 @@
 import { branch, defineGraph, rootScope } from 'form-graph';
-import {
-  getEcosystemStates,
-  supportsEnhancedCompatibility,
-  supportsSdcpp,
-} from '../ecosystem-gates';
+import { supportsEnhancedCompatibility, supportsSdcpp } from '../surface-gates';
 import { boolDef, quantityDef } from '../defs';
 import { modelSelectorRules } from '../reconcile';
-import { ecosystemFieldSchemas, familyScope, type RootCtx } from '../shared';
+import { baseModelDef, familyScope, surfaceDef, type RootCtx } from '../shared';
 
 import { chroma } from './chroma.graph';
 import { flux } from './flux.graph';
@@ -14,7 +10,7 @@ import { fluxKontext } from './flux-kontext.graph';
 import { flux2 } from './flux2.graph';
 import { flux3 } from './flux3.graph';
 import { flux2Klein } from './flux2-klein.graph';
-import { flux3Klein } from './flux3-klein.graph';
+import { FLUX3_KLEIN_MAX_QUANTITY, flux3Klein } from './flux3-klein.graph';
 import { mossImage } from './moss-image.graph';
 import { boogu } from './boogu.graph';
 import { krea2 } from './krea2.graph';
@@ -41,8 +37,12 @@ import { grokImage } from './grok.graph';
 import { sd } from './sd.graph';
 import { zimage } from './zimage.graph';
 
+const maxQuantityBySurface: Partial<Record<string, number>> = {
+  Flux3Klein: FLUX3_KLEIN_MAX_QUANTITY,
+};
+
 /**
- * The IMAGE hub: ecosystem selection scoped to image output, the image-only
+ * The IMAGE hub: base model selection scoped to image output, the image-only
  * family dispatch (a keyed branch whose table types each arm) and the two
  * fields declared AFTER the family discriminator because they read family state (`enhancedCompatibility` reads the model; `quantity` reads
  * both). Workflow and the output/input computeds live on the root
@@ -50,45 +50,21 @@ import { zimage } from './zimage.graph';
  */
 
 export const imageHub = defineGraph<RootCtx>()
-  .field('ecosystem', ({ _ext }) => {
-    const { compatibleEcosystems, hiddenEcosystems, ecosystemStates } = getEcosystemStates(
-      _ext.workflow,
-      _ext
-    );
-    const disabledSet = new Set(ecosystemStates.map((e) => e.key));
-    const usableEcosystems = disabledSet.size
-      ? compatibleEcosystems.filter((key) => !disabledSet.has(key))
-      : compatibleEcosystems;
-    const defaultValue = usableEcosystems.includes('ZImageTurbo')
-      ? 'ZImageTurbo'
-      : usableEcosystems[0] ?? compatibleEcosystems[0] ?? 'SDXL';
-
-    return {
-      ...ecosystemFieldSchemas(_ext.workflow, hiddenEcosystems, ecosystemStates, usableEcosystems),
-      default: defaultValue,
-      // The ecosystem selection is stored per OUTPUT type.
-      scope: 'image',
-      meta: {
-        compatibleEcosystems,
-        hiddenEcosystems,
-        ecosystemStates,
-        mediaType: 'image' as const,
-      },
-    };
-  })
+  .field('baseModel', ({ _ext }) => baseModelDef(_ext, 'image'))
+  .field('surface', surfaceDef)
   .use(
-    // one entry per family, however many ecosystems it serves — the keys
-    // type each arm's `ecosystem` literal
-    branch('ecosystem', [
+    // one entry per family, however many surfaces it serves — the keys
+    // type each arm's `surface` literal
+    branch('surface', [
       [['SD1', 'SDXL', 'Pony', 'Illustrious', 'NoobAI'], sd],
-      [['ZImageTurbo', 'ZImageBase'], zimage],
+      [['ZImage'], zimage],
       [['Chroma'], chroma],
       [['Flux1', 'FluxKrea'], flux],
       [['Flux1Kontext'], fluxKontext],
       [['Flux2'], flux2],
       [['Flux3'], flux3],
-      [['Flux2Klein_9B', 'Flux2Klein_9B_base', 'Flux2Klein_4B', 'Flux2Klein_4B_base'], flux2Klein],
-      [['Flux3Klein', 'Flux3Klein_base'], flux3Klein],
+      [['Flux2Klein'], flux2Klein],
+      [['Flux3Klein'], flux3Klein],
       [['MossImage'], mossImage],
       [['Boogu'], boogu],
       [['Krea2'], krea2],
@@ -110,43 +86,48 @@ export const imageHub = defineGraph<RootCtx>()
       [['Lens'], lens],
       [['Qwen', 'Qwen2', 'Qwen21', 'Qwen3'], qwen],
       [['NanoBanana'], nanoBanana],
-      [['WanImage27'], wanImage],
+      [['WanImage'], wanImage],
       [['Grok'], grokImage],
     ] as const)
   )
-  // Both read the family's DERIVED ecosystem where one exists; families without a
+  // Both read the family's DERIVED surface where one exists; families without a
   // derivation declare nothing and the selection stands.
-  .field('enhancedCompatibility', ({ model, effectiveEcosystem, ecosystem, _ext }) =>
+  .field('enhancedCompatibility', ({ model, effectiveSurface, surface, _ext }) =>
     _ext.workflow === 'txt2img' &&
-    supportsEnhancedCompatibility(effectiveEcosystem ?? ecosystem, model?.id)
-      ? { ...boolDef(false), scope: familyScope({ ecosystem }) }
+    supportsEnhancedCompatibility(effectiveSurface ?? surface, model?.id)
+      ? { ...boolDef(false), scope: familyScope({ surface }) }
       : null
   )
-  .field('quantity', ({ model, effectiveEcosystem, ecosystem, enhancedCompatibility, _ext }) => {
-    const bogoActive =
-      !!_ext.flags?.enhancedCompatibilitySdcpp &&
-      _ext.workflow === 'txt2img' &&
-      supportsSdcpp(effectiveEcosystem ?? ecosystem, model?.id) &&
-      enhancedCompatibility !== true;
-    const step = bogoActive ? 2 : 1;
-    // quantity is shared across image families, so a stored value below bogo's
-    // step floor must be corrected, or it fails min(step) and dead-submits.
-    // Scoped to image rather than bare: video keeps its own (see video/hub.graph.ts),
-    // and a scoped read falls back to the bare key, so a bare image value
-    // would leak into video.
-    //
-    // 🔴 FALLS THROUGH to the def's own `correct`. Overriding it outright covered the
-    // floor and silently dropped the CEILING: `max` is the user's own
-    // `limits.maxQuantity`, so a quantity written by a trusted ingestion from a wider
-    // entitlement stayed above it and dead-submitted.
-    const base = quantityDef({ max: _ext.limits.maxQuantity, step });
-    return {
-      ...base,
-      scope: rootScope('image'),
-      correct: (v: number) =>
-        v < step ? { value: step, reason: 'quantity_step_floor' } : base.correct?.(v),
-    };
-  })
+  .field(
+    'quantity',
+    ({ model, baseModel, effectiveSurface, surface, enhancedCompatibility, _ext }) => {
+      const bogoActive =
+        !!_ext.flags?.enhancedCompatibilitySdcpp &&
+        _ext.workflow === 'txt2img' &&
+        supportsSdcpp(effectiveSurface ?? surface, baseModel, model?.id) &&
+        enhancedCompatibility !== true;
+      const step = bogoActive ? 2 : 1;
+      // quantity is shared across image families, so a stored value below bogo's
+      // step floor must be corrected, or it fails min(step) and dead-submits.
+      // Scoped to image rather than bare: video keeps its own (see video/hub.graph.ts),
+      // and a scoped read falls back to the bare key, so a bare image value
+      // would leak into video.
+      //
+      // 🔴 FALLS THROUGH to the def's own `correct`. Overriding it outright covered the
+      // floor and silently dropped the CEILING: `max` is the user's own
+      // `limits.maxQuantity`, so a quantity written by a trusted ingestion from a wider
+      // entitlement stayed above it and dead-submitted.
+      const providerCap = maxQuantityBySurface[effectiveSurface ?? surface];
+      const max = Math.min(_ext.limits.maxQuantity, providerCap ?? Infinity);
+      const base = quantityDef({ max, step });
+      return {
+        ...base,
+        scope: rootScope('image'),
+        correct: (v: number) =>
+          v < step ? { value: step, reason: 'quantity_step_floor' } : base.correct?.(v),
+      };
+    }
+  )
   // interactive model picks reconcile selectors the same way the parse boundary does
   .effect(modelSelectorRules);
 

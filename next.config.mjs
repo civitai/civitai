@@ -405,7 +405,9 @@ export default defineNextConfig(
     // the flag can never strand a request. A signed-out answer on this path is edge-cached as on
     // `/api/trpc/`, as its own cache entry (measured: apps/feed-go/DESIGN.md, "Edge caching of").
     // One exact source per procedure in `GO_TRANSPORT_PROCEDURES`, never a wildcard: a wildcard would
-    // make `/api/trpc-go/*` an alias of the whole tRPC API. src/utils/__tests__/trpc-go-transport.test.ts
+    // make `/api/trpc-go/*` an alias of the whole tRPC API. One more takes a batch of them
+    // (`feedGoTransportBatch`: `/api/trpc-go/<p1>,<p2>?batch=1` → `/api/trpc/<p1>,<p2>`), only when every
+    // name in the list is one of them. src/utils/__tests__/trpc-go-transport.test.ts
     // pins that this list and that set agree. In local dev `pnpm dev` (scripts/dev-feed-go) sets
     // FEED_GO_LOCAL_URL and these go to a local feed-go instead (see feed-go-rewrites.mjs).
     rewrites: async () =>

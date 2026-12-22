@@ -206,7 +206,7 @@ beforeEach(async () => {
   ) => {
     const flat = Prisma.sql(strings, ...(v as never[]));
     if (
-      !/"CsamQueueSetAside"|SELECT id FROM "Image"|RETURNING "postId", "pHash"|'ruleReason'/.test(
+      !/"CsamQueueSetAside"|SELECT id FROM "Image"|RETURNING "postId", "pHash"|'ruleReason'|INSERT INTO "JobQueue"/.test(
         flat.text
       )
     )

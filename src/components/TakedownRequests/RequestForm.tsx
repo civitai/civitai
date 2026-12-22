@@ -1,4 +1,4 @@
-import { Alert, Anchor, Button, Stack, Text, Title } from '@mantine/core';
+import { Alert, Anchor, Button, Checkbox, Stack, Text, Title } from '@mantine/core';
 import { useRef, useState } from 'react';
 import {
   TurnstilePrivacyNotice,
@@ -6,6 +6,7 @@ import {
   type TurnstileWidgetRef,
 } from '~/components/TurnstileWidget/TurnstileWidget';
 import { env } from '~/env/client';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { RequestForm as Form } from '~/server/services/takedown-requests.service';
 import { trpc } from '~/utils/trpc';
 import { cleanValues, RequestFields, type FieldValues } from './RequestFields';
@@ -15,6 +16,9 @@ export function RequestForm({ form }: { form: Form }) {
   const [submissionId] = useState(() => crypto.randomUUID());
   const [values, setValues] = useState<FieldValues>({});
   const [token, setToken] = useState<string | null>(null);
+  // Only a moderator's flag is kept (the router drops it for anyone else).
+  const isModerator = !!useCurrentUser()?.isModerator;
+  const [isTest, setIsTest] = useState(false);
   const turnstile = useRef<TurnstileWidgetRef>(null);
   const submit = trpc.takedownRequest.submit.useMutation({
     // A checked token is spent, whatever the answer.
@@ -55,6 +59,7 @@ export function RequestForm({ form }: { form: Form }) {
           submissionId,
           values: cleanValues(form.fields, values),
           turnstileToken: token,
+          isTest: isModerator ? isTest : undefined,
         });
       }}
     >
@@ -66,6 +71,14 @@ export function RequestForm({ form }: { form: Form }) {
           disabled={submit.isPending}
           onChange={(id, v) => setValues((s) => ({ ...s, [id]: v }))}
         />
+        {isModerator && (
+          <Checkbox
+            label="File as a test case (moderators only)"
+            checked={isTest}
+            disabled={submit.isPending}
+            onChange={(e) => setIsTest(e.currentTarget.checked)}
+          />
+        )}
         {showError && (
           <Alert color="red">
             {refusalText ?? (

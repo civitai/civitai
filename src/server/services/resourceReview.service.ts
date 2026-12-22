@@ -14,6 +14,8 @@ import {
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import { readUserReviewsViaKysely } from '~/server/services/hot-reads-6.reads';
 import { readResourceReviewsPage } from '~/server/services/hot-reads-12.reads';
+import { runHotRead13 } from '~/server/services/hot-reads-13.reads';
+import { hotReads15OnFor } from '~/server/services/hot-reads-15.reads';
 import { onModelReviewsChanged } from '~/server/events/points/hooks';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import type { GetByIdInput } from '~/server/schema/base.schema';
@@ -853,13 +855,24 @@ const getExcludedReviewerIds = async ({
   );
 };
 
-const getReviewImageCounts = async (reviewIds: number[], browsingLevel: number) => {
-  if (!reviewIds.length) return new Map<number, number>();
-  const rows = await dbRead.$queryRaw<{ id: number; imageCount: number }[]>`
+/** `getReviewImageCounts`' read: per review of `reviewIds`, how many images its card counts. */
+export function reviewImageCountsStatement(reviewIds: number[], browsingLevel: number) {
+  return Prisma.sql`
     SELECT rr.id, ${reviewImageCountSql(COUNT_LIMIT, browsingLevel)} AS "imageCount"
     FROM "ResourceReview" rr
     WHERE rr.id = ANY(${reviewIds}::int[])
   `;
+}
+
+export const getReviewImageCounts = async (reviewIds: number[], browsingLevel: number) => {
+  if (!reviewIds.length) return new Map<number, number>();
+  // The ids are the page's own rows, so only the level is caller-supplied.
+  const rows = await runHotRead13<{ id: number; imageCount: number }>(
+    dbRead,
+    reviewImageCountsStatement(reviewIds, browsingLevel),
+    hotReads15OnFor([browsingLevel]),
+    'tag'
+  );
   return new Map(rows.map((r) => [r.id, r.imageCount]));
 };
 
@@ -901,19 +914,39 @@ export const getReviewImageIds = async ({
   return row?.ids ?? [];
 };
 
-export const getPagedResourceReviews = async ({
+type PagedResourceReviewsStatementInput = Pick<
+  GetResourceReviewPagedInput,
+  | 'limit'
+  | 'page'
+  | 'modelId'
+  | 'modelVersionId'
+  | 'writtenOnly'
+  | 'hasImages'
+  | 'recommended'
+  | 'browsingLevel'
+>;
+
+/**
+ * `getPagedResourceReviews`' reads: its exact COUNT (`undefined` when the list pages by hasMore) and
+ * its page. `reviewerId` is the `username` filter's user, `excludedUserIds` the viewer's hidden and
+ * blocked reviewers. `hasImages` without `modelVersionId` is the caller's to reject.
+ */
+export function pagedResourceReviewsStatements({
   input,
   userId,
+  reviewerId,
+  excludedUserIds,
 }: {
-  input: GetResourceReviewPagedInput;
+  input: PagedResourceReviewsStatementInput;
   userId?: number;
-}) => {
+  reviewerId?: number;
+  excludedUserIds: number[];
+}) {
   const {
     limit,
     page,
     modelId,
     modelVersionId,
-    username,
     writtenOnly,
     hasImages,
     recommended,
@@ -928,16 +961,8 @@ export const getPagedResourceReviews = async ({
   ];
   if (writtenOnly) AND.push(writtenReviewSql);
   if (recommended !== undefined) AND.push(Prisma.sql`rr.recommended = ${recommended}`);
-  if (hasImages) {
-    if (!modelVersionId) throw throwBadRequestError('hasImages requires modelVersionId');
-    AND.push(reviewHasImagesSql(browsingLevel));
-  }
-  if (username) {
-    const user = await dbRead.user.findFirst({ where: { username }, select: { id: true } });
-    if (user) AND.push(Prisma.sql`rr."userId" = ${user.id}`);
-  }
-
-  const excludedUserIds = await getExcludedReviewerIds({ userId, modelId, modelVersionId });
+  if (hasImages && modelVersionId) AND.push(reviewHasImagesSql(browsingLevel));
+  if (reviewerId !== undefined) AND.push(Prisma.sql`rr."userId" = ${reviewerId}`);
   if (excludedUserIds.length) {
     AND.push(Prisma.sql`rr."userId" != ALL(${excludedUserIds}::int[])`);
   }
@@ -945,14 +970,15 @@ export const getPagedResourceReviews = async ({
   // writtenOnly's regex and hasImages' image probes would run on every review of the version in an
   // exact COUNT, so those paths page by hasMore (one extra row) instead.
   const pagesByHasMore = !!(writtenOnly || hasImages);
-  const countQuery = pagesByHasMore
+  const rowLimit = pagesByHasMore ? limit + 1 : limit;
+  const count = pagesByHasMore
     ? undefined
-    : dbRead.$queryRaw<{ count: number }[]>`
+    : Prisma.sql`
         SELECT COUNT(rr.id)::int as count
         FROM "ResourceReview" rr
         WHERE ${Prisma.join(AND, ' AND ')}
       `;
-  const rowsQuery = dbRead.$queryRaw<ResourceReviewRow[]>`
+  const rows = Prisma.sql`
     ${
       hasImages && modelVersionId
         ? reviewersWithImagesCte(modelVersionId, browsingLevel)
@@ -979,9 +1005,45 @@ export const getPagedResourceReviews = async ({
     FROM "ResourceReview" rr
     WHERE ${Prisma.join(AND, ' AND ')}
     ORDER BY rr."createdAt" DESC
-    LIMIT ${pagesByHasMore ? limit + 1 : limit}
+    LIMIT ${rowLimit}
     OFFSET ${skip}
   `;
+  return { count, rows, pagesByHasMore, rowLimit, skip };
+}
+
+export const getPagedResourceReviews = async ({
+  input,
+  userId,
+}: {
+  input: GetResourceReviewPagedInput;
+  userId?: number;
+}) => {
+  const { limit, page, modelId, modelVersionId, username, hasImages, browsingLevel } = input;
+  if (hasImages && !modelVersionId) throw throwBadRequestError('hasImages requires modelVersionId');
+  let reviewerId: number | undefined;
+  if (username) {
+    const user = await dbRead.user.findFirst({ where: { username }, select: { id: true } });
+    if (user) reviewerId = user.id;
+  }
+
+  const excludedUserIds = await getExcludedReviewerIds({ userId, modelId, modelVersionId });
+  const statements = pagedResourceReviewsStatements({
+    input,
+    userId,
+    reviewerId,
+    excludedUserIds,
+  });
+  const { pagesByHasMore } = statements;
+  // `limit` and `page` are not schema-checked as integers, so the LIMIT and OFFSET they make are
+  // checked with the caller's ids.
+  const kyselyOn = hotReads15OnFor(
+    [modelId, modelVersionId, userId, browsingLevel],
+    [statements.rowLimit, statements.skip]
+  );
+  const countQuery = statements.count
+    ? runHotRead13<{ count: number }>(dbRead, statements.count, kyselyOn, 'tag')
+    : undefined;
+  const rowsQuery = runHotRead13<ResourceReviewRow>(dbRead, statements.rows, kyselyOn, 'tag');
   const [countRows, rows] = await Promise.all([countQuery, rowsQuery]);
   const count = countRows?.[0].count;
   const hasMore = pagesByHasMore ? rows.length > limit : undefined;
@@ -1016,6 +1078,42 @@ export const getPagedResourceReviews = async ({
   return getPagingData({ items, count, hasMore }, limit, page);
 };
 
+/**
+ * `getRecommendedBy`' read: one page of `modelVersionId`'s thumbs-up-only reviewers, plus one row
+ * that says whether another page follows (so there is no exact COUNT).
+ */
+export function recommendedByStatement({
+  modelVersionId,
+  userId,
+  limit,
+  page,
+  excludedUserIds,
+}: {
+  modelVersionId: number;
+  userId?: number;
+  limit: number;
+  page: number;
+  excludedUserIds: number[];
+}) {
+  const AND = [
+    Prisma.sql`rr."modelVersionId" = ${modelVersionId}`,
+    visibleReviewForViewerSql('rr', userId),
+    thumbsOnlyRecommendSql,
+    Prisma.sql`EXISTS (SELECT 1 FROM "User" u WHERE u.id = rr."userId" AND u."deletedAt" IS NULL)`,
+  ];
+  if (excludedUserIds.length) {
+    AND.push(Prisma.sql`rr."userId" != ALL(${excludedUserIds}::int[])`);
+  }
+  return Prisma.sql`
+    SELECT rr."userId", rr."createdAt"
+    FROM "ResourceReview" rr
+    WHERE ${Prisma.join(AND, ' AND ')}
+    ORDER BY rr."createdAt" DESC, rr.id DESC
+    LIMIT ${limit + 1}
+    OFFSET ${limit * (page - 1)}
+  `;
+}
+
 /** Who gave one version a thumbs-up without writing a review, newest first, one page at a time. */
 export const getRecommendedBy = async ({
   input,
@@ -1025,26 +1123,13 @@ export const getRecommendedBy = async ({
   userId?: number;
 }) => {
   const { modelId, modelVersionId, limit, cursor: page } = input;
-  const AND = [
-    Prisma.sql`rr."modelVersionId" = ${modelVersionId}`,
-    visibleReviewForViewerSql('rr', userId),
-    thumbsOnlyRecommendSql,
-    Prisma.sql`EXISTS (SELECT 1 FROM "User" u WHERE u.id = rr."userId" AND u."deletedAt" IS NULL)`,
-  ];
   const excludedUserIds = await getExcludedReviewerIds({ userId, modelId, modelVersionId });
-  if (excludedUserIds.length) {
-    AND.push(Prisma.sql`rr."userId" != ALL(${excludedUserIds}::int[])`);
-  }
-
-  // One extra row says whether another page follows, so there is no exact COUNT.
-  const rows = await dbRead.$queryRaw<{ userId: number; createdAt: Date }[]>`
-    SELECT rr."userId", rr."createdAt"
-    FROM "ResourceReview" rr
-    WHERE ${Prisma.join(AND, ' AND ')}
-    ORDER BY rr."createdAt" DESC, rr.id DESC
-    LIMIT ${limit + 1}
-    OFFSET ${limit * (page - 1)}
-  `;
+  const rows = await runHotRead13<{ userId: number; createdAt: Date }>(
+    dbRead,
+    recommendedByStatement({ modelVersionId, userId, limit, page, excludedUserIds }),
+    hotReads15OnFor([modelVersionId, userId], [limit + 1, limit * (page - 1)]),
+    'tag'
+  );
   const hasMore = rows.length > limit;
   const pageRows = rows.slice(0, limit);
 

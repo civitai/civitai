@@ -292,7 +292,7 @@ describe('the harvest job', () => {
 
     expect(result).toEqual({
       retired: 1,
-      probation: { promoted: 0, retired: 0 },
+      probation: { promoted: 0, retired: 0, demoted: 0 },
       agreementAdded: 0,
     });
     expect(await references()).toMatchObject([

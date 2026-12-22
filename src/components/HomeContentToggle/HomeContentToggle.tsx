@@ -10,6 +10,7 @@ import { ShellLink } from '~/components/AppLayout/ShellDs/ShellDs';
 import { navIcons } from '~/components/HomeContentToggle/nav-icons';
 import { navRegistry, type NavRegistryEntry } from '~/components/HomeContentToggle/nav-registry';
 import { resolveNavItems } from '~/components/HomeContentToggle/resolve-nav-items';
+import { tabHrefKeepingSearch } from '~/components/Search/search-target';
 import { useCurrentUserSettings } from '~/components/UserSettings/hooks';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -79,7 +80,10 @@ export function HomeTabs() {
   const router = useRouter();
   const activePath = router.pathname.split('/')[1] || 'home';
   const { bar, more, showLabels } = useResolvedNav();
-  const ds = !!useFeatureFlags().shellDesignSystemMarkup;
+  const features = useFeatureFlags();
+  const ds = !!features.shellDesignSystemMarkup;
+  const hrefFor = (entry: NavRegistryEntry) =>
+    tabHrefKeepingSearch(features, router.pathname, entry.url, router.query.query);
 
   const [moreOpened, setMoreOpened] = useState(false);
   const [lastSeenChangelog] = useLocalStorage<number>({
@@ -146,7 +150,7 @@ export function HomeTabs() {
             key={entry.key}
             variant="default"
             size="sm"
-            href={entry.url}
+            href={hrefFor(entry)}
             aria-label={showLabels ? undefined : label}
             // Mantine's label slot carried `flex gap-2 items-center capitalize`; the design-system
             // button is already an `inline-flex` row with an 8px gap, so only `capitalize` moves.
@@ -164,7 +168,7 @@ export function HomeTabs() {
             key={entry.key}
             variant="default"
             component={Link}
-            href={entry.url}
+            href={hrefFor(entry)}
             // Icon-only tabs lose their accessible name with the text, so it moves to the label.
             aria-label={showLabels ? undefined : label}
             className={pillClassName}
@@ -215,7 +219,7 @@ export function HomeTabs() {
           </Menu.Target>
           <Menu.Dropdown>
             {more.map((entry) => (
-              <Link legacyBehavior key={entry.key} href={entry.url} passHref>
+              <Link legacyBehavior key={entry.key} href={hrefFor(entry)} passHref>
                 <Menu.Item
                   component="a"
                   leftSection={navIcons[entry.key]({ size: 16 })}

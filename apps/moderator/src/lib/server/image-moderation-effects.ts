@@ -23,6 +23,7 @@ import { recordLikenessRequest } from './mod-activity';
 import { appealResolutionEmail } from './emails/appeal-resolution.email';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import { ruleBlockNotice } from '@civitai/shared/rule-hold-review';
+import { minorReviewAnsweredNotification } from '@civitai/shared/minor-review-activity';
 import { mirrorBlockedHashesSql, NEWEST_BLOCKLIST_ROW_SQL } from '@civitai/shared/held-media';
 
 /**
@@ -787,6 +788,38 @@ async function comServableImageIds(imageIds: number[]): Promise<Set<number>> {
     return new Set(rows.filter((r) => getIsSafeBrowsingLevel(r.nsfwLevel)).map((r) => r.id));
   } catch {
     return new Set();
+  }
+}
+
+/** Tells an image's owner a minor-queue ruling answered their review request: the flag was kept, with
+ *  the date they may ask again, or removed. Best-effort. */
+export async function notifyMinorReviewAnswered(input: {
+  imageId: number;
+  ownerId: number;
+  kept: boolean;
+  ruledAt: Date;
+}): Promise<void> {
+  if (isFeedbackCaptureOwner(input.ownerId)) return;
+  try {
+    const row = await dbRead
+      .selectFrom('Image')
+      .select('nsfwLevel')
+      .where('id', '=', input.imageId)
+      .executeTakeFirst()
+      .catch(() => undefined);
+    await getNotifications().createNotification({
+      userId: input.ownerId,
+      category: NotificationCategory.Moderation,
+      ...minorReviewAnsweredNotification({
+        imageId: input.imageId,
+        kept: input.kept,
+        ruledAt: input.ruledAt,
+        nsfwLevel: row?.nsfwLevel ?? null,
+        redBaseUrl: civitaiLinkUrl(),
+      }),
+    });
+  } catch {
+    // onFailure already logged; best-effort.
   }
 }
 

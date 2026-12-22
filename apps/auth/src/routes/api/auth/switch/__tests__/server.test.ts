@@ -24,6 +24,8 @@ vi.mock('$lib/server/auth/mod-activity', () => ({ trackImpersonation: h.trackImp
 vi.mock('$lib/server/axiom', () => ({ logToAxiom: h.logToAxiom }));
 
 vi.mock('$lib/server/auth/device', () => ({
+  writeActivePointer: async () => undefined,
+  deleteActivePointer: async () => undefined,
   isLinkedAndFresh: h.isLinkedAndFresh,
   linkedAt: async (d: string, id: number) => ((await h.isLinkedAndFresh(d, id)) ? LINKED_AT : null),
   wasSignedOutSince: h.wasSignedOutSince,
@@ -41,6 +43,7 @@ vi.mock('$lib/server/auth/session', () => ({
 }));
 
 import { POST } from '../+server';
+import { SessionUserMismatchError } from '$lib/server/auth/session-user-check';
 
 const DEVICE = 'device-xyz';
 const LINKED_AT = 1_700_000_000_000;
@@ -92,10 +95,10 @@ describe('POST /api/auth/switch — device membership', () => {
     expect(await res.json()).toEqual({ token: 'new-token', userId: TARGET });
     expect(h.setSessionCookie).toHaveBeenCalledTimes(1);
     // The switched session stays in the browser's family and is never an impersonation.
-    expect(h.mintUserSession).toHaveBeenCalledWith(
-      { id: TARGET },
-      { parent: ACTIVE_SESSION, clearImpersonation: true }
-    );
+    expect(h.mintUserSession).toHaveBeenCalledWith({ id: TARGET }, TARGET, {
+      parent: ACTIVE_SESSION,
+      clearImpersonation: true,
+    });
   });
 
   it('drops an unspent sign-in hand-off, so it cannot outlive the switch; an account pick stays', async () => {
@@ -191,5 +194,26 @@ describe('POST /api/auth/switch — inactive target', () => {
     h.getOrProduceSessionUser.mockResolvedValue({ id: TARGET, ...state });
     expect(await statusOf(makeEvent())).toBe(403);
     expect(h.mintUserSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /api/auth/switch — the target record cannot be confirmed', () => {
+  it('answers 503 and mints nothing when the lookup refuses the record', async () => {
+    linked(ACTIVE, TARGET);
+    h.getOrProduceSessionUser.mockRejectedValueOnce(new SessionUserMismatchError());
+    expect(await statusOf(makeEvent())).toBe(503);
+    expect(h.mintUserSession).not.toHaveBeenCalled();
+    expect(h.setSessionCookie).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 and keeps view-as sessions when the record returned has a different id', async () => {
+    const MODERATOR = 50;
+    linked(MODERATOR, TARGET);
+    h.getOrProduceSessionUser.mockResolvedValueOnce({ id: 300 });
+    expect(await statusOf(makeEvent({ id: ACTIVE }, MODERATOR))).toBe(503);
+    expect(h.invalidateImpersonationsBy).not.toHaveBeenCalled();
+    expect(h.mintUserSession).not.toHaveBeenCalled();
+    expect(h.setSessionCookie).not.toHaveBeenCalled();
+    expect(h.touchAccount).not.toHaveBeenCalled();
   });
 });

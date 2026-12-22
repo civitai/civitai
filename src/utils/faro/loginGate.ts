@@ -57,7 +57,7 @@ export function buildLoginGateAttributes({
 }: LoginGateSignal): Record<string, string> {
   const shell = d.boot === 'shell';
   return {
-    render_mode: buildRumPageAttributes({ shell, signedIn: true }).render_mode,
+    render_mode: buildRumPageAttributes({ shell, signedIn: true, deferredSsr: 'none' }).render_mode,
     session_boot: d.boot,
     session_cookie: d.sessionCookie === undefined ? 'unknown' : String(d.sessionCookie),
     session_cookie_kind: d.sessionCookieKind,

@@ -517,6 +517,10 @@ describe('a flagged song', () => {
       await pageAction('approveSong', { imageId: String(FLAGGED_SONG), needsReview: 'modRule' })
     ).toMatchObject({ success: true, key: FLAGGED_SONG });
     expect((await imageRow(FLAGGED_SONG)).needsReview).toBeNull();
+    const { rows } = await db.query(
+      `SELECT details FROM "ModActivity" WHERE "entityId" = ${FLAGGED_SONG} AND activity = 'review'`
+    );
+    expect(rows).toEqual([{ details: { releasedFrom: 'audio-review', clearedFlag: 'modRule' } }]);
   });
 
   it('Approve song refuses a song that is not flagged for review here', async () => {

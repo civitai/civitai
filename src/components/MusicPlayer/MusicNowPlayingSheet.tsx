@@ -23,7 +23,7 @@ import {
   MUSIC_SHEET_Z_INDEX,
   MUSIC_UP_NEXT_SHEET_Z_INDEX,
 } from '~/components/MusicPlayer/MusicPlayerLayers';
-import { SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
+import { PlayerCreator, SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { Timeline, Transport } from '~/components/MusicPlayer/MusicPlayerTransport';
 import { MusicUpNextSheet } from '~/components/MusicPlayer/MusicUpNextSheet';
 import {
@@ -167,9 +167,14 @@ export function MusicNowPlayingSheet({
                   <NextLink
                     href={songCreatorHref(track.creator.username)}
                     onClick={onClose}
-                    className="truncate text-sm text-white/80 hover:underline"
+                    className="flex min-h-6 min-w-0 items-center text-white/80"
                   >
-                    {track.creator.username}
+                    <PlayerCreator
+                      creator={track.creator}
+                      size="sm"
+                      avatarSize={22}
+                      badgeSize={16}
+                    />
                   </NextLink>
                 </div>
                 <SaveSongToggle songId={track.id}>
@@ -247,6 +252,7 @@ function SongActions({
     const count = image?.stats?.statsUnknown ? undefined : image?.stats?.commentCountAllTime;
     return (
       <RoutedDialogLink
+        underline="never"
         name="imageDetail"
         state={{ imageId: track.id }}
         onClick={onLeave}

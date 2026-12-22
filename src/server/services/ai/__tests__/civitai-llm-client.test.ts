@@ -125,3 +125,30 @@ describe('a hosted model 5xx', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('a success with no text', () => {
+  const empty = () => Response.json({ choices: [{ message: { role: 'assistant', content: '' } }] });
+
+  it('is retried while tries are left', async () => {
+    fetchMock
+      .mockResolvedValueOnce(empty())
+      .mockResolvedValueOnce(
+        Response.json({ choices: [{ message: { role: 'assistant', content: '{"ok":true}' } }] })
+      );
+
+    const result = await civitaiLLM!.getJsonCompletionWithUsage({
+      model: 'civitai/test-model',
+      messages: [{ role: 'user', content: 'x' }],
+      retries: 1,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.content).toEqual({ ok: true });
+  });
+
+  it('throws once the tries are used up', async () => {
+    fetchMock.mockImplementation(async () => empty());
+    await expect(call()).rejects.toThrow('No content in Civitai LLM response');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

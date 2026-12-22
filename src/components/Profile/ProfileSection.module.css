@@ -92,6 +92,11 @@
       /* Mantine sets the button colour inline, so only !important reaches it. */
       color: var(--mantine-color-anchor) !important;
     }
+
+    /* Phones: a narrower inset so a card's content runs wider. */
+    @container (max-width: theme('screens.sm')) {
+      padding-inline: var(--mantine-spacing-sm);
+    }
   }
 
   & .title {

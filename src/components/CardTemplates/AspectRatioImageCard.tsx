@@ -86,6 +86,8 @@ export type AspectRatioImageCardProps<T extends DialogKey> = {
    * centered "This image is rated X" overlay rendered by ImageGuard2.
    */
   alwaysVisibleBadge?: boolean;
+  /** Thumbnail use: no corner level/flag badge, which would cover a small tile. Blurring still applies. */
+  hideLevelBadge?: boolean;
   /** Accessible fallback alt text when the image itself has no name (e.g. the card's title). */
   alt?: string;
   /**
@@ -97,6 +99,12 @@ export type AspectRatioImageCardProps<T extends DialogKey> = {
   impression?: ImpressionTarget;
   /** Safe videos play in place on click, with sound; a corner link opens `routedDialog` when given. */
   playInPlace?: boolean;
+  /**
+   * On screen at first paint (the first row of a feed that opts in). The media mounts and shows
+   * without waiting for the visibility observer, and loads ahead of the rest. See `EdgeMedia`'s
+   * `priority`.
+   */
+  priority?: boolean;
 } & ContentTypeProps;
 
 const IMAGE_CARD_WIDTH = 450;
@@ -122,10 +130,12 @@ export function AspectRatioImageCard<T extends DialogKey>({
   isRemix,
   explain,
   alwaysVisibleBadge,
+  hideLevelBadge,
   alt,
   impression,
   mediaWidth = IMAGE_CARD_WIDTH,
   playInPlace,
+  priority,
 }: AspectRatioImageCardProps<T>) {
   const features = useFeatureFlags();
   const playsInPlace = !!playInPlace && image?.type === 'video';
@@ -153,8 +163,10 @@ export function AspectRatioImageCard<T extends DialogKey>({
       eventDecorationOn={eventDecorationOn}
       className={className}
       impressions={impressions}
+      priority={priority}
       render={({ inView }) => {
-        if (!inView) return null;
+        // Priority cards mount media at once instead of waiting for the visibility observer.
+        if (!inView && !priority) return null;
 
         if (!image) {
           return (
@@ -234,6 +246,7 @@ export function AspectRatioImageCard<T extends DialogKey>({
                       hiDpi={features.hiDpiPreviews}
                       sourceWidth={image.width}
                       contain
+                      priority={priority}
                     />
                   )
                 ) : (
@@ -262,6 +275,7 @@ export function AspectRatioImageCard<T extends DialogKey>({
                         : undefined
                     }
                     contain
+                    priority={priority}
                     videoProps={inPlace ? { tapToPlay: true, keepPlaying: true } : undefined}
                   />
                 );
@@ -287,10 +301,12 @@ export function AspectRatioImageCard<T extends DialogKey>({
                   )}
                   {overlay && (typeof overlay === 'function' ? overlay({ safe }) : overlay)}
                   <div className={cardStyles.header}>
-                    <ImageGuard2.BlurToggle
-                      className={cardStyles.chip}
-                      alwaysVisible={alwaysVisibleBadge}
-                    />
+                    {!hideLevelBadge && (
+                      <ImageGuard2.BlurToggle
+                        className={cardStyles.chip}
+                        alwaysVisible={alwaysVisibleBadge}
+                      />
+                    )}
                     {inPlace && routedDialog && <OpenInViewerLink routedDialog={routedDialog} />}
                     {typeof header === 'function' ? header({ safe }) : header}
                   </div>

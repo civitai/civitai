@@ -45,7 +45,7 @@ const DELETED = `'2025-03-01 00:00:00.456789+00'::timestamptz`;
 /** The rows every case reads: article 10 (the read tests' tree), image 12 and model 3. */
 const DATA = `
 ALTER TABLE "User" ADD COLUMN username text, ADD COLUMN "deletedAt" timestamp(3), ADD COLUMN image text,
-  ADD COLUMN "profilePictureId" int;
+  ADD COLUMN "profilePictureId" int, ADD COLUMN muted boolean NOT NULL DEFAULT false;
 ALTER TABLE "Image" ADD COLUMN url text, ADD COLUMN "needsReview" text, ADD COLUMN ingestion text,
   ADD COLUMN "nsfwLevel" int, ADD COLUMN "blockedFor" text, ADD COLUMN "userId" int;
 UPDATE "User" SET username = 'u' || id;
@@ -93,6 +93,10 @@ INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", cont
   (571, 'article', 10, 570, 2, 'under it', ${at(54)}, false, NULL),
   (580, 'article', 10, NULL, 6, '', ${at(55)}, false, ${DELETED}),
   (581, 'article', 10, 580, 2, 'under an excluded author', ${at(56)}, false, NULL);
+-- 204: hidden, by a muted author, as the scam cleanup leaves it.
+UPDATE "User" SET muted = true WHERE id = 10;
+INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt", hidden) VALUES
+  (204, 'article', 10, 200, 10, 'hidden, by a muted author', ${at(48)}, true);
 INSERT INTO "Article" VALUES (11);
 INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('article', 11);
 INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt")

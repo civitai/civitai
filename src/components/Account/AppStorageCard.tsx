@@ -16,7 +16,7 @@ import {
 } from '~/shared/utils/app-storage-usage';
 import type { ViewerStorageLimits } from '~/shared/utils/app-storage-usage';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
-import { formatBytes, numberWithCommas } from '~/utils/number-helpers';
+import { formatByteLimit, numberWithCommas } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
 
 /**
@@ -84,7 +84,7 @@ export function AppStorageRow({
         <Stack gap={4}>
           <Group justify="space-between" gap="xs">
             <Text size="xs" c="dimmed">
-              {formatBytes(app.usage.bytes)} of {formatBytes(limits.userBytes)}
+              {formatByteLimit(app.usage.bytes)} of {formatByteLimit(limits.userBytes)}
             </Text>
             <Text size="xs" c="dimmed">
               {numberWithCommas(app.usage.docs)} of {numberWithCommas(limits.userDocs)} items

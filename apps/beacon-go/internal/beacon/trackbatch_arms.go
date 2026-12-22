@@ -43,7 +43,7 @@ var (
 // EXPERIMENT_SURFACES, HAT_TURF_CLIENT_ACTIONS, HAT_TURF_EVENTS
 // (src/shared/constants/experiments.constants.ts).
 var (
-	experimentSurfaces   = []string{"image-detail", "feed-card"}
+	experimentSurfaces   = []string{"image-detail", "feed-card", "training-checkout"}
 	hatTurfClientActions = []string{"invite_view", "invite_dismiss", "hat_count_open", "feed_place_start", "feed_place_save", "hide_all_hats_on", "hide_all_hats_off"}
 	hatTurfEvents        = []string{"birthday2026"}
 )

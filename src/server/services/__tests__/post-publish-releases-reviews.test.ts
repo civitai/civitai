@@ -60,8 +60,10 @@ const publishAt = async (publishedAt: Date) => {
     userId: 5,
     publishedAt: null,
   } as never);
-  // The guarded publish UPDATE writes the date it was given.
-  dbMock.dbWrite.$queryRaw.mockResolvedValue([{ publishedAt }] as never);
+  // The guarded publish UPDATE writes the date it was given; the moderator's row lock and hold
+  // check before it find no standing hold.
+  dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
+    /FOR UPDATE|TextScanHold/.test(strings.join('?')) ? [] : [{ publishedAt }]) as never);
   await updatePost({
     id: POST_ID,
     publishedAt,

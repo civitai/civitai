@@ -6,6 +6,7 @@ import {
 } from '@civitai/auth';
 import { isEnvSwitchOn } from '@civitai/shared/env-switch';
 import { logToAxiom, safeError } from './axiom';
+import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { getSysRedis } from './redis';
 
 // Same event shape as the main app's logSysRedisFailOpen, so its sysredis-fail-open alerts see this app.
@@ -25,6 +26,8 @@ export const isRevoked = createRevocationCheck({
 
 // Any signed-in user passes the guard; who may use the Studio is the `quantStudio` flag (flipt.ts).
 export const guard = createSpokeGuard({
+  readDevicePointer: (deviceId) =>
+    getSysRedis().get<string>(`${REDIS_SYS_KEYS.DEVICE.ACTIVE}:${deviceId}`),
   require: (user) => !!user,
   isRevoked,
   onSessionSlot: createSlotTally((counts) => {

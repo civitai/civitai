@@ -19,18 +19,15 @@ const accountLabel: Partial<Record<TransactionInfo['accountType'], string>> = {
   green: 'Green',
 };
 
-const failedStatuses = ['failed', 'expired', 'canceled'];
-
 /**
  * Reads the refund off the workflow's own transactions: the orchestrator records
  * a refund as a `credit` entry (its id is a plain uuid, so key on type only).
- * Returns null unless the workflow ended unsuccessfully AND something was credited back.
+ * Not only failures are credited: a model priced by output length is charged its
+ * quote and credited what the output did not use. Null when nothing was credited.
  */
 export function getRefundSummary(
-  status: string | null | undefined,
   transactions: TransactionInfo[] | null | undefined
 ): RefundSummary | null {
-  if (!status || !failedStatuses.includes(status)) return null;
   const list = transactions ?? [];
   // Match credits to debits per account, so a refund never exceeds what that
   // account was charged and the label/denominator describe the same Buzz.

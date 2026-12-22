@@ -2,7 +2,7 @@ import { Text } from '@mantine/core';
 import { IconGift } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { IconTreeFarmPine } from './TreeFarmPineIcon';
-import { TreeFarmRewardThumb } from './TreeFarmRewardThumb';
+import { isBannerReward, TreeFarmRewardThumb } from './TreeFarmRewardThumb';
 import { useNameplateSampleName } from './tree-farm.data';
 import type { TreeFarmGoal } from './tree-farm.types';
 import { goalProgress } from './tree-farm.utils';
@@ -27,7 +27,13 @@ export function TreeFarmGoalCard({ goal, className }: { goal: TreeFarmGoal; clas
         className
       )}
     >
-      <div className="flex items-center gap-4">
+      <div
+        className={clsx(
+          'flex items-center gap-4',
+          isBannerReward(reward as never) &&
+            'max-sm:flex-col max-sm:items-start max-sm:gap-3 max-sm:[&>*]:max-w-full'
+        )}
+      >
         <TreeFarmRewardThumb
           reward={reward as never}
           slot="row"

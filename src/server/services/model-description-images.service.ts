@@ -26,6 +26,7 @@ import {
   type ServedBodyImage,
 } from '~/server/utils/content-served-body';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import type { MediaType } from '~/shared/utils/prisma/enums';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 
 export type ModelDescriptionField = 'description' | 'sfwDescription';
@@ -233,7 +234,7 @@ export async function linkModelDescriptionImages({
 }) {
   try {
     const fields = FIELDS.filter((field) => written[field] !== undefined);
-    const toIngest: { id: number; url: string }[] = [];
+    const toIngest: { id: number; url: string; type: MediaType }[] = [];
     let levelMayChange = false;
     for (const field of fields) {
       const text = written[field] ?? '';

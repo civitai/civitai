@@ -17,7 +17,7 @@ import { env } from '~/env/server';
 import { env as clientEnv } from '~/env/client';
 import { logToAxiom } from '~/server/logging/client';
 import { eventViewerOf } from '~/server/events/event-viewer';
-import { withModeratorRightsFor } from '~/server/auth/full-user-credential';
+import { withTrpcModeratorView } from '~/server/auth/full-user-credential';
 import { getRequestCredential } from '~/server/auth/request-credential';
 
 /**
@@ -139,7 +139,7 @@ export async function resolveSettingsBootstrapSeeds(
   const viewerSession = session?.user
     ? {
         ...session,
-        user: withModeratorRightsFor(
+        user: withTrpcModeratorView(
           session.user,
           getRequestCredential({ context: credential ?? undefined })
         )!,

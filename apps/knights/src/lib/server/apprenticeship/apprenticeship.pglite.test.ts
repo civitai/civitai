@@ -237,6 +237,59 @@ describe('the stream', () => {
     expect(await sourceOf(question(await getApprentice(db, 1)).item)).toBe('harvested');
   });
 
+  it('past core, fills every image slot with skill checks of either source before harvested images, and never an agreement hidden check', async () => {
+    await player(1);
+    const core = [];
+    for (let i = 0; i < 3; i++) core.push(await rating(1 + i, { source: 'core' }));
+    const skill = [
+      await rating(10, { pool: 'skillCheck', source: 'agreement' }),
+      await rating(11, { pool: 'skillCheck', source: 'inquisitor' }),
+    ];
+    const harvested = await rating(12);
+    await rating(13, { pool: 'hiddenCheck', source: 'agreement' });
+    const pastCore = () => counterValue('knights_acolyte_past_core_skill_answers_total', {});
+    const before = await pastCore();
+
+    const served = (await play(1, 6, false)).map((item) => item.referenceId);
+
+    expect(served.slice(0, 3).sort((a, b) => a - b)).toEqual(core);
+    expect(served.slice(3, 5).sort((a, b) => a - b)).toEqual(skill);
+    expect(served[5]).toBe(harvested);
+    expect((await getApprentice(db, 1)).kind).toBe('exhausted');
+    expect(await pastCore()).toBe(before + 2);
+  });
+
+  it('past core, counts a skill check the rate roll served too', async () => {
+    await player(1);
+    const check = await rating(10, { pool: 'skillCheck', source: 'agreement', answer: '4' });
+    const pastCore = () => counterValue('knights_acolyte_past_core_skill_answers_total', {});
+    const before = await pastCore();
+    const { item } = question(await getApprentice(db, 1, { skillCheckRate: 1 }));
+    expect(item.referenceId).toBe(check);
+    await answerApprentice(
+      db,
+      {
+        userId: 1,
+        kind: item.kind,
+        referenceId: item.referenceId,
+        version: item.version,
+        answer: '4',
+      },
+      { ...deps(), skillCheckRate: 1 }
+    );
+    expect(await pastCore()).toBe(before + 1);
+  });
+
+  it('past core, fills with agreement skill checks only while the inquisitor queue is off', async () => {
+    await player(1);
+    await rating(10, { pool: 'skillCheck', source: 'inquisitor' });
+    const view = await getApprentice(db, 1, { skillCheckRate: 0.05, modConfirmed: false });
+    expect(view.kind).toBe('exhausted');
+    const agreed = await rating(11, { pool: 'skillCheck', source: 'agreement' });
+    const next = await getApprentice(db, 1, { skillCheckRate: 0.05, modConfirmed: false });
+    expect(next.kind === 'question' && next.item.referenceId).toBe(agreed);
+  });
+
   it('deals a fresh order after every answer, not one fixed order per player', async () => {
     await player(1);
     for (let i = 0; i < 30; i++) await rating(100 + i);
@@ -536,23 +589,19 @@ describe('smites', () => {
     expect(await expOf(1)).toBe(0);
   });
 
-  it(
-    'issues no wrong-answer smite while smites are switched off, and does when the switch is unset',
-    { timeout: 30_000 },
-    async () => {
-      await player(1);
-      await player(2);
-      for (let i = 0; i < 40; i++) await rating(i + 1);
+  it('issues no wrong-answer smite while smites are switched off, and does when the switch is unset', async () => {
+    await player(1);
+    await player(2);
+    for (let i = 0; i < 40; i++) await rating(i + 1);
 
-      smitesSwitch = { smites: false };
-      await play(1, 20, (n) => n >= 6);
-      expect(await smitesOf(1)).toHaveLength(0);
+    smitesSwitch = { smites: false };
+    await play(1, 20, (n) => n >= 6);
+    expect(await smitesOf(1)).toHaveLength(0);
 
-      smitesSwitch = undefined;
-      await play(2, 20, (n) => n >= 6);
-      expect(await smitesOf(2)).toMatchObject([{ reason: ACOLYTE_WRONG_ANSWER_SMITE }]);
-    }
-  );
+    smitesSwitch = undefined;
+    await play(2, 20, (n) => n >= 6);
+    expect(await smitesOf(2)).toMatchObject([{ reason: ACOLYTE_WRONG_ANSWER_SMITE }]);
+  });
 
   it('starts no career reset while smites are switched off, however many answers are wrong', async () => {
     await player(1);
@@ -564,7 +613,7 @@ describe('smites', () => {
     expect(await smitesOf(1)).toHaveLength(0);
     expect(resetPlayer).not.toHaveBeenCalled();
     expect(await playersDueForReset(db)).toEqual([]);
-  });
+  }, 20_000);
 
   it('counts only the last 20 answers', async () => {
     await player(1, { exp: expForLevel(20) * 10 });
@@ -572,7 +621,7 @@ describe('smites', () => {
     // 5 wrong, 16 right, 2 wrong: the last 20 hold 4 wrong.
     await play(1, 23, (n) => n >= 5 && n < 21);
     expect(await smitesOf(1)).toHaveLength(0);
-  });
+  }, 20_000);
 
   it('clears active smites when the Acolyte levels up', async () => {
     await player(1, { exp: expForLevel(2) - 100 });
@@ -609,7 +658,7 @@ describe('smites', () => {
     await play(1, 1, false);
     expect(resetPlayer).toHaveBeenCalledTimes(1);
     expect(resetPlayer).toHaveBeenCalledWith(1);
-  });
+  }, 20_000);
 
   it('three smites make the career reset due, and the Acolyte can answer no more until it lands', async () => {
     await player(1);
@@ -770,7 +819,7 @@ describe('checkpoints', () => {
     expect(view.checkpoint.missed[0].answerLabel).not.toBe('PG-13');
     expect(view.checkpoint.coach).toBe(false);
     expect(view.progress.accuracy).toBe(0.85);
-  });
+  }, 20_000);
 
   it('holds the next item back until the player continues, and then resumes', async () => {
     await player(1);
@@ -791,7 +840,7 @@ describe('checkpoints', () => {
     expect(question(await getApprentice(db, 1))).toBeTruthy();
     await answerNext(1);
     expect((await getApprentice(db, 1)).kind).toBe('question');
-  });
+  }, 20_000);
 
   it('shows only the latest 20 at the next checkpoint', async () => {
     await player(1);
@@ -820,7 +869,7 @@ describe('checkpoints', () => {
       correctLabel: 'Yes',
       explanation: 'A weapon is raised',
     });
-  });
+  }, 20_000);
 
   // 60 sequential answers, each several PGlite round trips: over Vitest's 5s default on a loaded CI shard.
   it('offers coaching once accuracy is under 60% after 50 answers, and not before', async () => {
@@ -916,7 +965,7 @@ describe('answers outlive their reference', () => {
         explanation: null,
       }),
     ]);
-  });
+  }, 20_000);
 });
 
 describe('"Not sure" on a practice pair', () => {

@@ -43,9 +43,9 @@ vi.mock('~/components/ImageGeneration/GenerationForm/ResourceSelectProvider', ()
     selectSource: 'addResource',
     canGenerate: undefined,
     resources: [{ type: 'LORA', baseModels: ['Pony'] }],
-    filters: { types: [], baseModels: [], loadedOnly: false, turboOnly: false },
+    filters: { types: [], baseModels: [], loadedOnly: false, samplingMode: undefined },
     excludedIds: [],
-    excludeTurbo: false,
+    excludeSamplingModes: [],
   }),
 }));
 

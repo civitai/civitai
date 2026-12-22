@@ -22,6 +22,12 @@ import {
 import type { ShellRender } from '~/server/shell/shell-render';
 import { SHELL_COLOR_SCHEME_COOKIE, shellColorScheme } from '~/server/shell/shell-canonical';
 import { BOT_CACHE_REQ_KEY } from '~/shared/constants/bot-cache.constants';
+import type { SsrLoopReqMark } from '~/shared/constants/ssr-loop-guard.constants';
+import { SSR_LOOP_REQ_KEY } from '~/shared/constants/ssr-loop-guard.constants';
+import type * as SsrLoopGuardServer from '~/server/utils/ssr-loop-guard.server';
+import type { CrawlerFamily } from '~/shared/constants/crawler-budget.constants';
+import { matchCrawlerFamily } from '~/shared/constants/crawler-budget.constants';
+import type * as CrawlerBudgetServer from '~/server/utils/crawler-budget.server';
 import type { BotCacheRouteName } from '~/server/bot-cache/bot-cache';
 import type { AppContext, AppProps } from 'next/app';
 import App from 'next/app';
@@ -68,7 +74,7 @@ import { FiltersProvider } from '~/providers/FiltersProvider';
 import { ThirdPartyConsentProvider } from '~/components/Consent/ThirdPartyConsentProvider';
 import { GoogleAnalytics } from '~/providers/GoogleAnalytics';
 import { FaroProvider } from '~/components/Faro/FaroProvider';
-import { isHardLoadSignedIn } from '~/utils/faro/pageAttributes';
+import { hardLoadDeferredSsr, isHardLoadSignedIn } from '~/utils/faro/pageAttributes';
 import { appendSetCookie } from '~/server/utils/set-cookie';
 import { siteCookieJar } from '@civitai/auth/client';
 import { IsClientProvider } from '~/providers/IsClientProvider';
@@ -80,6 +86,8 @@ import { ThemeProvider } from '~/providers/ThemeProvider';
 import type { UserContentSettings } from '~/server/schema/user.schema';
 import type { UserSettingsChat } from '~/server/schema/chat.schema';
 import { resolveChatSettings } from '~/server/schema/chat.schema';
+import type { ModelsLandingSeedProps } from '~/components/Model/Landing/models-landing-seed';
+import { resolveModelsLandingSeed } from '~/components/Model/Landing/models-landing-seed';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { TosMeta } from '~/server/services/content.service';
 import type { AnnouncementsSeed } from '~/providers/announcements-seed';
@@ -242,6 +250,8 @@ function MyApp(props: CustomAppProps) {
   const [bootedSignedIn] = useState(() =>
     isHardLoadSignedIn({ session, hasAuthCookie: pageHasAuthCookie })
   );
+  // The hard load's loading shell and route, for the same page attributes.
+  const [bootedDeferredSsr] = useState(() => hardLoadDeferredSsr(pageProps, props.router.pathname));
   const {
     cookies,
     hasAuthCookie,
@@ -394,6 +404,7 @@ function MyApp(props: CustomAppProps) {
                       region={region?.countryCode}
                       shell={bootedShell}
                       signedIn={bootedSignedIn}
+                      deferredSsr={bootedDeferredSsr}
                     />
                     <GoogleAnalytics />
                     <AccountProvider>
@@ -502,6 +513,15 @@ function MyApp(props: CustomAppProps) {
 //   };
 // };
 MyApp.getInitialProps = async (appContext: AppContext) => {
+  // A re-entry (`/_error`, `/404`) on a request the same-URL loop guard already answered 429: the
+  // response is sent, so there is nothing left to compute for it.
+  if (
+    (appContext.ctx.req as { [SSR_LOOP_REQ_KEY]?: SsrLoopReqMark } | undefined)?.[
+      SSR_LOOP_REQ_KEY
+    ] === 'tripped'
+  ) {
+    return { pageProps: {} };
+  }
   // 🔴 First, before anything can render or redirect: a page render that Next already gave a
   // static-asset rule's public `Cache-Control` (a missing `/images/<file>.<ext>`, a case variant of
   // a real one, their data requests) must not leave with it. See `~/server/utils/static-asset-cache`.
@@ -638,6 +658,40 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     };
   }
 
+  // Same-URL reload-loop guard: start counting early so the cache round trip overlaps the work
+  // below; once per request, since a notFound or error page re-enters _app.
+  const loopReq = request as typeof request & { [SSR_LOOP_REQ_KEY]?: SsrLoopReqMark };
+  const loopFirstRun = loopReq[SSR_LOOP_REQ_KEY] === undefined;
+  loopReq[SSR_LOOP_REQ_KEY] ??= 'counted';
+  let loopGuard: typeof SsrLoopGuardServer | undefined;
+  let loopCount: Promise<SsrLoopGuardServer.SsrLoopCount> | undefined;
+  if (typeof window === 'undefined') {
+    if (loopFirstRun) loopGuard = await import('~/server/utils/ssr-loop-guard.server');
+    if (loopGuard && !hasAuthCookie && !request.headers.authorization) {
+      loopCount = loopGuard.startSsrLoopCount({
+        req: request,
+        pathname: appContext.ctx.pathname,
+        userId: null,
+        verifiedBot: !!verifiedBot,
+      });
+    }
+  }
+  // Crawler budget: a known crawler family's renders are counted site-wide, once per request. Any
+  // other request pays only the User-Agent match and never loads the server module.
+  let crawlerBudget: typeof CrawlerBudgetServer | undefined;
+  let crawlerCount: Promise<CrawlerFamily | null> | undefined;
+  if (typeof window === 'undefined') {
+    const crawlerFamily = loopFirstRun ? matchCrawlerFamily(request.headers['user-agent']) : null;
+    if (crawlerFamily) {
+      crawlerBudget = await import('~/server/utils/crawler-budget.server');
+      crawlerCount = crawlerBudget.startCrawlerPageBudget({
+        req: request,
+        pathname: appContext.ctx.pathname,
+        family: crawlerFamily,
+      });
+    }
+  }
+
   // The per-user settings bootstrap, read in-process (the same function
   // `/api/user/settings` serves). This sits on EVERY SSR page render's critical
   // path, so any failure here (a failed session lookup, the render deadline, or
@@ -744,6 +798,18 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     siteAlerts,
     eventSeeds,
   } = settingsBootstrap;
+
+  // Same-URL loop guard: a request that carried credentials is counted now that the user is known.
+  if (typeof window === 'undefined') {
+    if (loopGuard && !loopCount) {
+      loopCount = loopGuard.startSsrLoopCount({
+        req: request,
+        pathname: appContext.ctx.pathname,
+        userId: session?.user?.id,
+        verifiedBot: !!verifiedBot,
+      });
+    }
+  }
 
   // Bot HTML cache (`~/server/bot-cache/bot-cache`): a verified crawler's render that the cache
   // may store and serve to other crawlers, so nothing below may vary it per request.
@@ -878,6 +944,64 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
     appContext.ctx.res.end();
   }
 
+  // Same-URL loop guard: settle the count before the page-specific seed and the page.
+  // A tripped viewer is answered 429 here; `createServerSideProps` then skips the page's data work,
+  // and Next renders nothing for the sent response. An auth redirect above answered first and wins.
+  // The crawler budget settles at the same point, and is marked the same way.
+  if (typeof window === 'undefined') {
+    if (loopGuard && loopCount) {
+      if (await loopGuard.finishSsrLoopGuard(appContext.ctx.res, loopCount)) {
+        loopReq[SSR_LOOP_REQ_KEY] = 'tripped';
+        return { pageProps, ...appProps };
+      }
+    }
+    if (crawlerBudget && crawlerCount) {
+      if (await crawlerBudget.finishCrawlerPageBudget(appContext.ctx.res, crawlerCount)) {
+        loopReq[SSR_LOOP_REQ_KEY] = 'tripped';
+        return { pageProps, ...appProps };
+      }
+    }
+  }
+
+  // The /models landing seed (`modelsLandingSeed`). Not for a redirect or bot-cache render (its HTML
+  // stays as is); any failure renders the page unseeded. The typeof window block keeps the seed's
+  // server graph out of the client bundle (see the settings bootstrap above).
+  let modelsLandingSeed: ModelsLandingSeedProps | null = null;
+  if (typeof window === 'undefined') {
+    const { res } = appContext.ctx;
+    if (!guardTo && !botCache && res) {
+      try {
+        modelsLandingSeed = await resolveModelsLandingSeed({
+          pathname: appContext.ctx.pathname,
+          query: appContext.ctx.query,
+          features: flags,
+          seed: async () => {
+            const { seedModelsLandingForRender } = await import(
+              '~/server/utils/ssr-models-landing-seed'
+            );
+            return seedModelsLandingForRender({
+              req: request as never,
+              res: res as never,
+              session,
+              settings,
+              features: flags,
+              domain,
+              region,
+              verifiedBot: !!verifiedBot,
+            });
+          },
+        });
+      } catch (e) {
+        console.warn(
+          `[_app] models landing seed failed, rendering unseeded: ${
+            e instanceof Error ? e.message : String(e)
+          }`
+        );
+        modelsLandingSeed = null;
+      }
+    }
+  }
+
   return {
     pageProps: {
       ...pageProps,
@@ -913,6 +1037,7 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
       host: appContext.ctx.req?.headers.host ?? '',
       // Which crawler asked is not part of the cache key.
       verifiedBot: botCache ? null : verifiedBot,
+      ...modelsLandingSeed,
     },
     ...appProps,
   };

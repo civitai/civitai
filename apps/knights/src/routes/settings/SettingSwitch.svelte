@@ -1,5 +1,6 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
+  import Switch from './Switch.svelte';
 
   let {
     action,
@@ -87,65 +88,6 @@
     <input type="hidden" {name} {value} />
   {/each}
   <input type="hidden" name={field} value={on ? 'off' : 'on'} />
-  <button
-    type="submit"
-    class="switch"
-    role="switch"
-    aria-checked={on}
-    aria-labelledby={labelledby}
-    aria-describedby={describedby}
-    aria-busy={saving}
-  >
-    <span class="knob"></span>
-  </button>
+  <Switch type="submit" {on} {labelledby} {describedby} busy={saving} />
 </form>
 
-<style>
-  .switch {
-    display: flex;
-    flex: none;
-    align-items: center;
-    width: 2.75rem;
-    min-width: 0;
-    height: 1.5rem;
-    min-height: 0;
-    padding: 2px;
-    border: 1px solid color-mix(in srgb, var(--io-gold-muted) 55%, transparent);
-    border-radius: 999px;
-    background: var(--io-matte);
-    cursor: pointer;
-  }
-
-  .switch[aria-checked='true'] {
-    justify-content: flex-end;
-    border-color: var(--io-gold);
-    background: var(--io-gold);
-  }
-
-  .switch:hover {
-    border-color: var(--io-gold);
-    background: var(--io-matte);
-  }
-
-  .switch[aria-checked='true']:hover {
-    border-color: var(--io-parchment);
-    background: var(--io-gold);
-  }
-
-
-  .switch:focus-visible {
-    outline: 2px solid var(--io-gold);
-    outline-offset: 2px;
-  }
-
-  .knob {
-    width: 1.125rem;
-    height: 1.125rem;
-    border-radius: 50%;
-    background: var(--io-parchment-muted);
-  }
-
-  .switch[aria-checked='true'] .knob {
-    background: var(--io-bg);
-  }
-</style>

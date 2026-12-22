@@ -8,6 +8,7 @@ import type {
 } from '@civitai/orchestration-client';
 import type { TrainingResultsV2 } from '~/server/schema/model-file.schema';
 import { TrainingStatus } from '~/shared/utils/prisma/enums';
+import { ORCHESTRATOR_RETENTION_DAYS } from '@civitai/shared/orchestrator-retention';
 
 // ----- Training workflow status update logic -----
 
@@ -198,11 +199,11 @@ export function offsetEpochNumbers(
 export const TRAINING_WORKFLOW_TAG = 'training';
 
 /**
- * Orchestrator workflow records are retained for 30 days. Asking for anything older returns
- * nothing, so the query is bounded to the window that can actually answer — and a run outside
- * it keeps rendering its stored copy, which is all that survives of it anyway.
+ * Asking the orchestrator for a workflow older than its retention returns nothing, so the query is
+ * bounded to the window that can actually answer — and a run outside it keeps rendering its stored
+ * copy, which is all that survives of it anyway.
  */
-export const TRAINING_WORKFLOW_RETENTION_DAYS = 30;
+export const TRAINING_WORKFLOW_RETENTION_DAYS = ORCHESTRATOR_RETENTION_DAYS;
 
 /**
  * Statuses the orchestrator does not own. `Approved` is written when the user picks an epoch

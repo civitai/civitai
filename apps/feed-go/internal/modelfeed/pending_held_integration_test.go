@@ -57,19 +57,20 @@ func TestIntegrationPendingHeldImages(t *testing.T) {
 		// Without the rule (the answer this port corrects): the owner's held images are missing.
 		{"owner, rule off", pendingImageQuery{VersionIDs: versions, ViewerID: owner, Level: 1, OwnerSeesHeld: true},
 			map[int][]int{3106101: {3106203}, 3106102: {3106207}}},
-		// The owner on a session sees their own held images; another user's stay held.
+		// The owner on a session sees their own minor hold but not their own csam hold; another user's
+		// stay held.
 		{"owner on a session", pendingImageQuery{VersionIDs: versions, ViewerID: owner, Level: 1, Held: true, OwnerSeesHeld: true},
-			map[int][]int{3106101: {3106201, 3106202, 3106203}, 3106102: {3106207}}},
+			map[int][]int{3106101: {3106201, 3106203}, 3106102: {3106207}}},
 		// A key user gets no owner exception.
 		{"owner on a scoped key", pendingImageQuery{VersionIDs: versions, ViewerID: owner, Level: 1, Held: true},
 			map[int][]int{3106101: {3106203}, 3106102: {3106207}}},
 		// Without the rule a moderator's read keeps every hold, csam included.
 		{"moderator, rule off", pendingImageQuery{VersionIDs: versions, ViewerID: moderator, IsModerator: true, Level: 1, OwnerSeesHeld: true},
 			map[int][]int{3106101: {3106201, 3106202, 3106203}, 3106102: {3106205, 3106206, 3106207, 3106208}}},
-		// A moderator on a session: minor holds shown, another user's csam ones not, their own csam-held
-		// image shown (the owner exception).
+		// A moderator on a session: minor holds shown, csam ones not, their own csam-held image (3106208)
+		// included: the owner exception never covers a csam hold.
 		{"moderator on a session", pendingImageQuery{VersionIDs: versions, ViewerID: moderator, IsModerator: true, Level: 1, Held: true, OwnerSeesHeld: true},
-			map[int][]int{3106101: {3106201, 3106203}, 3106102: {3106205, 3106207, 3106208}}},
+			map[int][]int{3106101: {3106201, 3106203}, 3106102: {3106205, 3106207}}},
 		// Without the owner's view (asModerator false, no owner): every owner-hidden hold stays, their own
 		// included.
 		{"moderator without the owner's view", pendingImageQuery{VersionIDs: versions, ViewerID: moderator, IsModerator: true, Level: 1, Held: true},

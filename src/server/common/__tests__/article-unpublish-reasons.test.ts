@@ -37,11 +37,12 @@ describe('articleUnpublishReasons', () => {
     for (const key of modelOnly) expect(articleUnpublishReasons).not.toHaveProperty(key);
   });
 
+  // `terms-of-service` is the one article-only key: the model list has no use for it.
   it('reuses the model reason keys so stored metadata stays readable by both lists', () => {
     for (const key of [
       ...Object.keys(articleUnpublishReasons),
       ...Object.keys(legacyArticleUnpublishReasons),
-    ])
+    ].filter((key) => key !== 'terms-of-service'))
       expect(unpublishReasons).toHaveProperty(key);
   });
 });

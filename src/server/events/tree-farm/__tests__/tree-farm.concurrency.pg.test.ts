@@ -65,8 +65,10 @@ const PREREQUISITES = `
   CREATE TYPE "CosmeticType" AS ENUM ('Sticker');
   CREATE TYPE "CollectionItemStatus" AS ENUM ('ACCEPTED', 'REVIEW', 'REJECTED');
   CREATE TABLE "Post" (
-    id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL DEFAULT ${OFFICIAL}, "publishedAt" TIMESTAMP(3)
+    id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL DEFAULT ${OFFICIAL}, "publishedAt" TIMESTAMP(3),
+    metadata JSONB
   );
+  CREATE TABLE "JobQueue" ("entityType" TEXT NOT NULL, "entityId" INTEGER NOT NULL, type TEXT NOT NULL);
   CREATE TABLE "CollectionItem" (
     id SERIAL PRIMARY KEY, "collectionId" INTEGER NOT NULL, "imageId" INTEGER,
     "addedById" INTEGER, status "CollectionItemStatus" NOT NULL
@@ -269,7 +271,7 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
         });
       await place();
       // The same ornament again today is refused, and a refused hang pushes nothing.
-      await expect(place()).rejects.toThrow("You've already hung that ornament today");
+      await expect(place()).rejects.toThrow('That ornament is still recharging');
 
       // Hangs go out once per window: wait past it. Both hangs fall in one window, so a pushed
       // refusal would show as a second hang in the batch, not as a second send.
@@ -292,7 +294,7 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
     const outcomes = await Promise.allSettled([hang(1, a), hang(1, b), hang(1, a), hang(1, b)]);
 
     expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
-    expect(reasons(outcomes)).toEqual(Array(3).fill("You've already hung that ornament today"));
+    expect(reasons(outcomes)).toEqual(Array(3).fill('That ornament is still recharging'));
     expect(await count(`SELECT count(*) AS n FROM "Placement" WHERE "placerId" = 1`)).toBe(1);
   });
 

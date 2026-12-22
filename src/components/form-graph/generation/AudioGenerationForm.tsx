@@ -9,6 +9,7 @@ import { PromptEditorShell } from '~/components/Generate/Input/PromptEditorShell
 import { ImageUploadMultipleInput } from '~/components/generation_v2/inputs/ImageUploadMultipleInput';
 import { ResourceAlerts } from '~/components/generation_v2/ResourceAlerts';
 import { SeedInput } from '~/components/generation_v2/inputs/SeedInput';
+import { SelectInput } from '~/components/generation_v2/inputs/SelectInput';
 import { SliderInput } from '~/components/generation_v2/inputs/SliderInput';
 import { audioHub } from '~/shared/form-graph/generation/audio/hub.graph';
 import { yue2ScorePlanningInfo } from '~/shared/constants/yue2.constants';
@@ -19,13 +20,13 @@ import type { GenerationStore } from './store';
 
 /**
  * The AUDIO generation form — one `<Controller graph={audioHub}>` per field.
- * The graph decides which fields apply to the selected ecosystem, so
+ * The graph decides which fields apply to the selected surface, so
  * this holds the superset of audio fields. `title` exists in the Ace graph but has no
  * control.
  */
 
 export function AudioGenerationForm({ store }: { store: GenerationStore }) {
-  const ecosystem = useField<string>(store, 'ecosystem')?.value;
+  const surface = useField<string>(store, 'surface')?.value;
   return (
     <Stack gap="sm">
       <Controller
@@ -251,6 +252,24 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
       />
       <Controller
         graph={audioHub}
+        name="key"
+        render={({ value, meta, onChange }) => (
+          <SelectInput
+            label={
+              <ControllerLabel
+                label="Key"
+                info="Auto picks a key that fits your description and lyrics."
+              />
+            }
+            value={value}
+            onChange={onChange}
+            options={[...(meta?.options ?? [])]}
+            searchable
+          />
+        )}
+      />
+      <Controller
+        graph={audioHub}
         name="instrumentalWeight"
         render={({ value, meta, onChange }) => (
           <SliderInput
@@ -285,14 +304,14 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
         render={({ value, meta, onChange }) => (
           <SliderInput
             label={
-              ecosystem === 'YuE2' || ecosystem === 'MiniMaxMusic3'
+              surface === 'YuE2' || surface === 'MiniMaxMusic3'
                 ? 'Maximum duration (seconds)'
                 : 'Duration (seconds)'
             }
             description={
-              ecosystem === 'MiniMaxMusic3'
+              surface === 'MiniMaxMusic3'
                 ? 'The model picks the length, up to this limit.'
-                : ecosystem === 'SeedAudio'
+                : surface === 'SeedAudio'
                 ? 'The model aims for this length. You pay for what it makes, never more than this.'
                 : undefined
             }
@@ -336,9 +355,9 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
         <Controller
           graph={audioHub}
           name="seed"
-          render={({ value, onChange, note }) => (
+          render={({ value, meta, onChange, note }) => (
             <div className="flex flex-col gap-1">
-              <SeedInput value={value} onChange={onChange} label="Seed" />
+              <SeedInput value={value} onChange={onChange} label="Seed" max={meta?.max} />
               <FieldCorrectionNote note={note} />
             </div>
           )}

@@ -210,7 +210,10 @@ function CosmeticForm({
           {shopItems.map((item, i) => (
             <span key={item.id}>
               {i > 0 && ', '}
-              <Anchor component={NextLink} href={`/moderator/creator-shop?status=${item.status}`}>
+              <Anchor
+                component={NextLink}
+                href={`/moderator/creator-shop?status=${item.status}&item=${item.id}`}
+              >
                 item #{item.id} ({item.status})
               </Anchor>
             </span>

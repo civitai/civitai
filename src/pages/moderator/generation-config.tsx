@@ -35,7 +35,7 @@ function GenerationConfigPage() {
   return (
     <>
       <Meta title="Generation Config" deIndex />
-      <Container size="md" py="lg">
+      <Container size={1600} py="lg">
         <Stack gap="xl">
           <Stack gap={4}>
             <Title order={2}>Generation Config</Title>
@@ -44,19 +44,20 @@ function GenerationConfigPage() {
             </Text>
           </Stack>
 
-          <GenerationStatusCard />
+          <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+            <Stack gap="sm" className="lg:sticky lg:top-4 lg:order-last lg:w-80 lg:shrink-0">
+              <GenerationStatusCard compact />
+              <SelfHostedGenerationStatusCard compact />
+            </Stack>
 
-          <Divider />
+            <Stack gap="xl" className="min-w-0 flex-1">
+              <GateRulesSection />
 
-          <SelfHostedGenerationStatusCard />
+              <Divider />
 
-          <Divider />
-
-          <GateRulesSection />
-
-          <Divider />
-
-          <GeneratorMessagesSection />
+              <GeneratorMessagesSection />
+            </Stack>
+          </div>
         </Stack>
       </Container>
     </>

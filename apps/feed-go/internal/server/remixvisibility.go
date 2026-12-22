@@ -27,15 +27,7 @@ var errRemixVisibilityOff = fallback.New("remix-gallery-visibility-off")
 // the request is proxied to the Node app as it came. On, it runs the gates every public tRPC route runs
 // and then computeRemixVisibility.
 func (s *Server) ServeRemixVisibilityHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeRemixVisibility {
-		off = errRemixVisibilityOff
-	}
-	fn := s.computeRemixVisibility
-	if s.computeRemixVisibilityFn != nil {
-		fn = s.computeRemixVisibilityFn
-	}
-	s.serve(w, r, EndpointRemixVisibility, ProcedureRemixVisibility, off, fn)
+	s.serveProcedure(w, r, ProcedureRemixVisibility)
 }
 
 // computeRemixVisibility answers a `placement.getRemixGalleryVisibility` request (the router's query over

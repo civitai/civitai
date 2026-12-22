@@ -10,6 +10,7 @@ import {
   profileFeedSection,
   searchesFeedInPlace,
   searchSectionFor,
+  tabHrefKeepingSearch,
 } from '~/components/Search/search-target';
 
 describe('resolveSearchTarget', () => {
@@ -228,5 +229,37 @@ describe('songs', () => {
     expect(searchSectionFor('/music', { music: true })).toBe('songs');
     expect(searchSectionFor('/music', {})).toBe('music');
     expect(searchSectionFor('/models', { music: true })).toBe('models');
+  });
+});
+
+describe('tabHrefKeepingSearch', () => {
+  const all = { feedSearch: true, videoFeedSearch: true, semanticVideoSearch: true };
+
+  it('keeps the search between /images and /videos', () => {
+    expect(tabHrefKeepingSearch(all, '/images', '/videos', 'red fox')).toBe(
+      '/videos?query=red+fox'
+    );
+    expect(tabHrefKeepingSearch(all, '/videos', '/images', 'a&b')).toBe('/images?query=a%26b');
+  });
+
+  it('drops it for a tab the bar searches with another target', () => {
+    // /services searches in place with the models target, but its own section is not `models`.
+    const flags = { ...all, modelFeedSearch: true, servicesFeedSearch: true };
+    expect(tabHrefKeepingSearch(flags, '/models', '/services', 'fox')).toBe('/services');
+    expect(
+      tabHrefKeepingSearch({ ...all, semanticVideoSearch: false }, '/images', '/videos', 'fox')
+    ).toBe('/videos');
+  });
+
+  it('drops it when the current feed does not search in place', () => {
+    expect(tabHrefKeepingSearch({ ...all, feedSearch: false }, '/images', '/images', 'fox')).toBe(
+      '/images'
+    );
+  });
+
+  it('carries nothing without a search, or off a creator profile', () => {
+    expect(tabHrefKeepingSearch(all, '/images', '/videos', undefined)).toBe('/videos');
+    expect(tabHrefKeepingSearch(all, '/images', '/videos', ' ')).toBe('/videos');
+    expect(tabHrefKeepingSearch(all, '/user/[username]/images', '/videos', 'fox')).toBe('/videos');
   });
 });

@@ -37,15 +37,7 @@ var errCommentSectionOff = fallback.New("comment-section-off")
 // taken, the request is proxied to the Node app as it came. On, it runs the gates every public tRPC
 // route runs and then computeCommentSection.
 func (s *Server) ServeCommentSectionHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeCommentSection {
-		off = errCommentSectionOff
-	}
-	fn := s.computeCommentSection
-	if s.computeCommentSectionFn != nil {
-		fn = s.computeCommentSectionFn
-	}
-	s.serve(w, r, EndpointCommentSection, ProcedureCommentSection, off, fn)
+	s.serveProcedure(w, r, ProcedureCommentSection)
 }
 
 // computeCommentSection answers a `commentv3.getSection` request (getCommentSectionHandler), or

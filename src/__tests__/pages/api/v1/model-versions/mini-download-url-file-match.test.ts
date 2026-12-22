@@ -1062,7 +1062,6 @@ describe('non-commercial base models: no fee, no comp, no tips', () => {
     'Flux.3 Klein',
     'Flux.3 Klein-base',
     'Ideogram 4.0',
-    'Qwen 2.1',
     'Flux.1 Krea',
     'Flux.1 Kontext',
     'Flux.2 D',
@@ -1116,6 +1115,12 @@ describe('non-commercial base models: no fee, no comp, no tips', () => {
       payoutEnabled: false,
       tipsEnabled: true,
     });
+  });
+
+  it('treats a Qwen 2.1 version as commercial', async () => {
+    const { fees, tipsEnabled } = await charged({ baseModel: 'Qwen 2.1', ...OWN_FEE });
+    expect(fees).toEqual([expect.objectContaining({ amount: 5 })]);
+    expect(tipsEnabled).toBe(true);
   });
 
   it('a Flux.1 D version still charges its own fee and keeps tips (control)', async () => {

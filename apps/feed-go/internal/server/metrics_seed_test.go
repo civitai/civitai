@@ -229,16 +229,15 @@ func TestShadowResultsAreSeeded(t *testing.T) {
 	// 10 results, less match_cached on the 6 without a cached answer, order on v1-models-id (one model:
 	// ClassifyV1ModelID has no order), and match_empty on as-posts. source="serve-parity" (the
 	// same family, seedServeParity): the 1 replayed tRPC feed endpoint (infinite: not as-posts or
-	// model-getall, whose Node implementations are deleted, so they are not replayed) x 6 results; the
-	// replayed model list x 6 (no match_cached), not v1-models-id or the images route (their Node
-	// implementations are deleted, so they are not replayed); remix-gallery-visibility x 4
+	// model-getall, whose Node implementations are deleted, so they are not replayed) x 6 results; neither
+	// model route, the list or v1-models-id, nor the images route (the Node implementation of each is
+	// deleted, so none is replayed); remix-gallery-visibility x 4
 	// (match, fields, bad_request, node_not_found: one object, so no order, membership or match_empty;
 	// no cached answer); site search is not replayed (its Node implementation is deleted), so none of
 	// its serve-parity results. A curried vector collects the whole family.
-	// v1-model-versions is replayed too, x 5 (match, match_empty, fields, membership, bad_request: one
-	// object, so no order; no cached answer).
-	if n := testutil.CollectAndCount(m.ShadowResults); n != 7*10-6-1-1+1*6+6+4+5 {
-		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 62 + 6 + 6 + 4 + 5", n)
+	// v1-model-versions is not replayed either (its Node implementation is deleted, DESIGN.md §20.8).
+	if n := testutil.CollectAndCount(m.ShadowResults); n != 7*10-6-1-1+1*6+4 {
+		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 62 + 6 + 4", n)
 	}
 	common := []string{"match", "fields", "membership", "unsupported", "deadline", "go_error", "bad_request"}
 	for _, e := range []string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated"} {
@@ -279,8 +278,9 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// (TestViewerStateFallbackReasonsAreSeeded); and the flag-state serve series, generationDataRequiresLogin's
 	// and imageHotSort's (TestFlagStateFallbackReasonsAreSeeded).
 	// The last 3: model-associated's shadow hand-backs (AssociatedShadowReasons).
-	// The viewer-state 1 + 2: model.getAll's pending hold, model-associated's API key and session.
-	const want = 24*5 + 7*3 + 4*3 + 425 + 2 + 1 + 2 + 8 + 3
+	// The viewer-state 1 + 2 + 1: model.getAll's pending hold, model-associated's API key and session,
+	// image.getInfinite's own media tab.
+	const want = 24*5 + 7*3 + 4*3 + 425 + 2 + 1 + 2 + 1 + 8 + 3
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -619,6 +619,7 @@ var wantKeyStateFallbackReasons = map[string][]string{
 var wantViewerStateFallbackReasons = map[string][]string{
 	EndpointModelGetAll: {"model-getall-pending-held"},
 	EndpointAssociated:  {"model-assoc-api-key", "model-associated-signed-in"},
+	EndpointInfinite:    {"infinite-own-media-tab"},
 }
 
 // The viewer-state reasons exist at 0 for mode serve on their own route only, are modelfeed's own

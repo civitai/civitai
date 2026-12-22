@@ -5,6 +5,7 @@ import { createCache } from '$lib/server/cache';
 import { rangeTtlSeconds } from '$lib/date-range';
 import { VIEW_ENTITY } from '$lib/server/view-entities';
 import { viewTrackingLive, type TimePoint } from '$lib/server/analytics';
+import { ownerMediaUrl } from '$lib/server/owner-media';
 
 // Comic and 3D drilldowns. Both mirror the article page: ownership checked in Postgres, series read live from
 // `daily_views` rather than a rollup — 2,922 comics and 539 3D models platform-wide, so a literal `IN` keeps the
@@ -89,6 +90,8 @@ async function fetchComicViewDetail(
       'ComicProject.nsfwLevel as nsfwLevel',
       'ComicProject.publishedAt as publishedAt',
       'Image.url as coverUrl',
+      'Image.ingestion as coverIngestion',
+      'Image.blockedFor as coverBlockedFor',
     ])
     .executeTakeFirst();
   if (!project) return null;
@@ -129,7 +132,11 @@ async function fetchComicViewDetail(
   return {
     projectId: id,
     name: project.name ?? `Comic ${id}`,
-    coverUrl: project.coverUrl ?? null,
+    coverUrl: ownerMediaUrl({
+      url: project.coverUrl,
+      ingestion: project.coverIngestion,
+      blockedFor: project.coverBlockedFor,
+    }),
     nsfwLevel: Number(project.nsfwLevel ?? 0),
     published: !!project.publishedAt,
     series,
@@ -172,6 +179,8 @@ async function fetchModel3dViewDetail(
       'Model3D.nsfwLevel as nsfwLevel',
       'Model3D.publishedAt as publishedAt',
       'Image.url as coverUrl',
+      'Image.ingestion as coverIngestion',
+      'Image.blockedFor as coverBlockedFor',
     ])
     .executeTakeFirst();
   if (!model) return null;
@@ -192,7 +201,11 @@ async function fetchModel3dViewDetail(
   return {
     model3dId: id,
     name: model.name ?? `3D model ${id}`,
-    coverUrl: model.coverUrl ?? null,
+    coverUrl: ownerMediaUrl({
+      url: model.coverUrl,
+      ingestion: model.coverIngestion,
+      blockedFor: model.coverBlockedFor,
+    }),
     nsfwLevel: Number(model.nsfwLevel ?? 0),
     published: !!model.publishedAt,
     series,
@@ -212,14 +225,14 @@ type RangeArgs = {
 };
 
 export const getComicViewDetail = createCache({
-  name: 'analytics:comic-detail:v2',
+  name: 'analytics:comic-detail:v3',
   fetch: (a: RangeArgs & { projectId: number }) =>
     fetchComicViewDetail(a.userId, a.projectId, a.from, a.to, a.compareFrom, a.compareTo),
   ttlSeconds: ({ from, to }) => rangeTtlSeconds({ from, to }),
 }).get;
 
 export const getModel3dViewDetail = createCache({
-  name: 'analytics:model3d-detail:v2',
+  name: 'analytics:model3d-detail:v3',
   fetch: (a: RangeArgs & { model3dId: number }) =>
     fetchModel3dViewDetail(a.userId, a.model3dId, a.from, a.to, a.compareFrom, a.compareTo),
   ttlSeconds: ({ from, to }) => rangeTtlSeconds({ from, to }),

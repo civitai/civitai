@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import { isOrchestratorUrl } from '~/server/common/constants';
@@ -46,6 +47,20 @@ export const useOrchestratorUrlStore = create<{
 
 export { ORCHESTRATOR_MEDIA_FETCH_ERROR_TYPE };
 
+let mountedReceivers = 0;
+/** Returns the unregister. Exported for tests; components use the hook. */
+export function registerGeneratorMediaReceiver() {
+  mountedReceivers += 1;
+  return () => {
+    mountedReceivers -= 1;
+  };
+}
+/** Held by a mounted post dropzone: what reads generator media handed to a page by its `src`. */
+export function useGeneratorMediaReceiver() {
+  useEffect(registerGeneratorMediaReceiver, []);
+}
+export const hasGeneratorMediaReceiver = () => mountedReceivers > 0;
+
 function fileNameOf(url: string) {
   // Last path segment without query or fragment, cut to one extension.
   const name = url
@@ -53,6 +68,17 @@ function fileNameOf(url: string) {
     .split('?')[0]
     .split('#')[0];
   return name.match(/^([^.]+\.[a-zA-Z0-9]{2,5})/)?.[1] ?? name;
+}
+
+/** A generated output's bytes as a file named after its url. */
+export function generatedMediaFile(url: string, blob: Blob, mediaType?: 'audio') {
+  const name = fileNameOf(url);
+  // A song the preprocessor cannot type by its served mime (e.g. audio/x-wav) is typed by extension.
+  const type =
+    mediaType === 'audio' && !MEDIA_TYPE[blob.type]
+      ? getMimeTypeFromExt(name.split('.').pop() ?? '') ?? blob.type
+      : blob.type;
+  return new File([blob], name, { type });
 }
 
 export const orchestratorMediaTransmitter = {
@@ -66,14 +92,8 @@ export const orchestratorMediaTransmitter = {
         { url, meta, generationWorkflowId, generatedOutput, mediaType, audioMetadata },
         blob
       ) => {
-        const name = fileNameOf(url);
-        // A song the preprocessor cannot type by its served mime (e.g. audio/x-wav) is typed by extension.
-        const type =
-          mediaType === 'audio' && !MEDIA_TYPE[blob.type]
-            ? getMimeTypeFromExt(name.split('.').pop() ?? '') ?? blob.type
-            : blob.type;
         return {
-          file: new File([blob], name, { type }),
+          file: generatedMediaFile(url, blob, mediaType),
           meta,
           generationWorkflowId,
           generatedOutput,

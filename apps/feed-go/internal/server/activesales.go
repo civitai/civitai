@@ -32,15 +32,7 @@ var errActiveSalesOff = fallback.New("active-sales-off")
 // request is proxied to the Node app as it came. On, it runs the gates every public tRPC route runs and
 // then computeActiveSales.
 func (s *Server) ServeActiveSalesHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeActiveSales {
-		off = errActiveSalesOff
-	}
-	fn := s.computeActiveSales
-	if s.computeActiveSalesFn != nil {
-		fn = s.computeActiveSalesFn
-	}
-	s.serve(w, r, EndpointActiveSales, ProcedureActiveSales, off, fn)
+	s.serveProcedure(w, r, ProcedureActiveSales)
 }
 
 // computeActiveSales answers a `model.getActiveSales` request (getActiveSalesForModels over the

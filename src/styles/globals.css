@@ -1137,6 +1137,13 @@ div[data-youtube-video] > iframe {
   flex-direction: column;
 }
 
+/* Reserves the scrollbar's room so a page that first paints shorter than the window does not shift
+   its centered content (the masonry grid above all) when the feed loads. Page scroller only: other
+   ScrollAreas would carry a permanent empty gutter in non-overflowing modals, sidebars and panels. */
+.page-scroller {
+  scrollbar-gutter: stable;
+}
+
 ::selection {
   background: #1864ab;
   color: #fff;
@@ -1158,5 +1165,27 @@ div[data-youtube-video] > iframe {
     padding: 0 !important;
     min-height: 0 !important;
     overflow: visible !important;
+  }
+}
+
+/* ShowFieldButton (FormFooter.tsx) rings the field it jumps to. */
+[data-field-highlight] {
+  animation: field-highlight 1.6s ease-out;
+}
+
+@keyframes field-highlight {
+  0%,
+  40% {
+    box-shadow: 0 0 0 3px var(--mantine-color-blue-5);
+  }
+
+  100% {
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-field-highlight] {
+    animation-timing-function: steps(1, end);
   }
 }

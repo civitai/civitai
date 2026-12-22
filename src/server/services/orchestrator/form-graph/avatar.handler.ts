@@ -135,9 +135,9 @@ export function createAvatarSteps(
       thinkingMode: 'instant',
     }),
     'flux3-klein': () => ({
-      engine: 'comfy',
-      ecosystem: 'flux3Klein',
-      model: 'distilled',
+      engine: 'fal',
+      model: 'flux3Klein',
+      modelVersion: 'distilled',
       operation: 'editImage',
       images,
       prompt,

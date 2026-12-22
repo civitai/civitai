@@ -1,7 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"net/url"
+	"slices"
+	"strings"
 
 	"go.opentelemetry.io/otel/propagation"
 
@@ -36,6 +39,33 @@ func newServeParity(rate float64, rates map[string]float64, target, v1Target *ur
 	if v1Target != nil {
 		p.V1Upstream = fallbackProxy(v1Target, fallbackIdleTimeout, nil, prop)
 	}
+	return p
+}
+
+// validateParityRates refuses FEED_GO_SERVE_PARITY_ENDPOINT_RATES naming an endpoint the sampler does
+// not replay (server.ParityEndpoints): a rate for a route nobody replays is a deployment that has not
+// caught up with a release (a Node implementation deleted, its route taken out of the list), and startup
+// says so rather than replay nothing at a rate someone chose.
+func validateParityRates(rates map[string]float64) error {
+	for endpoint := range rates {
+		if !slices.Contains(server.ParityEndpoints, endpoint) {
+			return fmt.Errorf("FEED_GO_SERVE_PARITY_ENDPOINT_RATES names %q, which the serve-side parity sampler does not replay (%s)",
+				endpoint, strings.Join(server.ParityEndpoints, ", "))
+		}
+	}
+	return nil
+}
+
+// withModelVersionsKeys turns on the model-versions route's signed key replays
+// (FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS, on, signed under secret) on the sampler p, only while that
+// route is replayed (server.ParityEndpoints). It is not since its Node implementation was deleted
+// (DESIGN.md §20.8, §37.6), so the switch is accepted and does nothing: p is returned unchanged, and
+// the startup log reads it off. p nil (the sampler off) stays nil.
+func withModelVersionsKeys(p *server.ServeParity, on bool, secret string) *server.ServeParity {
+	if p == nil || !on || !slices.Contains(server.ParityEndpoints, server.EndpointV1ModelVersions) {
+		return p
+	}
+	p.V1ModelVersionsKeys, p.KeyReplaySecret = true, secret
 	return p
 }
 

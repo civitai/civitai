@@ -5,9 +5,15 @@
 
   type Example = { id: number; src: string; width: number | null; height: number | null };
 
+  // `inline` lists each level's examples under its description (the Codex, read on purpose); otherwise they sit
+  // behind an info button (the /play guide, glanced at mid-game).
   let {
     guide,
-  }: { guide: { level: number; label: string; description: string; examples?: Example[] }[] } = $props();
+    inline = false,
+  }: {
+    guide: { level: number; label: string; description: string; examples?: Example[] }[];
+    inline?: boolean;
+  } = $props();
 
   const uid = $props.id();
   const GUTTER = 16;
@@ -66,7 +72,7 @@
 
 <svelte:window {onkeydowncapture} onscrollcapture={onscroll} onresize={onscroll} />
 
-<ul class="guide">
+<ul class="guide" class:inline>
   {#each guide as entry (entry.level)}
     {@const blocked = entry.label.toLowerCase() === 'blocked'}
     {@const name = levelName(entry.label)}
@@ -77,7 +83,7 @@
         {#if name || examples.length}
           <p class="name">
             {name}
-            {#if examples.length}
+            {#if examples.length && !inline}
               <button
                 type="button"
                 class="info"
@@ -93,7 +99,11 @@
           </p>
         {/if}
         <p class="description">{entry.description}</p>
-        {#if examples.length}
+        {#if examples.length && inline}
+          <ul class="examples-inline" aria-label={`${entry.label} examples`}>
+            {#each examples as item (item)}<li>{item}</li>{/each}
+          </ul>
+        {:else if examples.length}
           <div
             class="examples-pop"
             id={popoverId(entry.label)}
@@ -158,6 +168,10 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 18px;
+  }
+  /* With the examples listed, a level's block is taller than its chip, so the chip sits beside the heading. */
+  .inline .row {
+    align-items: flex-start;
   }
   .chip {
     display: grid;
@@ -262,8 +276,19 @@
     list-style: disc;
     font: 400 15px/1.35 var(--io-font-body);
   }
-  .examples-pop li::marker {
+  .examples-pop li::marker,
+  .examples-inline li::marker {
     color: var(--io-gold);
+  }
+  .examples-inline {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 8px 0 0;
+    padding-left: 18px;
+    list-style: disc;
+    color: var(--io-parchment-muted);
+    font: 400 15px/1.35 var(--io-font-body);
   }
   .examples-pop .close {
     display: none;

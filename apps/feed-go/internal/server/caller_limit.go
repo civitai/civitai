@@ -72,10 +72,6 @@ var CallerLimitModes = []string{callerlimit.ModeLog, callerlimit.ModeEnforce, Ca
 // is dropped (outcome error).
 const MaxCallerLimitInFlight = 256
 
-// SystemUserID is constants.system.user.id: the internal system account, whose moderator rights the app
-// keeps on some of its scoped keys (withholdsModerator). Its scoped-key calls are not counted here.
-const SystemUserID = -1
-
 // CallerLimit is the caller rate limit's wiring.
 type CallerLimit struct {
 	Limiter *callerlimit.Limiter
@@ -143,10 +139,10 @@ func viewerSubject(u *auth.SessionUser) (s callerlimit.Subject, counted, keyed b
 
 // scopedKeySubject is callerLimitSubject for a scoped key or an OAuth client's key a route admitted
 // (keyScopeViewer, after enforceTokenScope's check, as the app counts it after that check): its OAuth
-// client for its user, or its key. The app withholds moderator rights from such a key, so a moderator is
-// counted; the system account, whose rights it keeps on some keys, is not.
+// client for its user, or its key. The app withholds moderator rights from such a key
+// (withTrpcModeratorView), so a moderator is counted.
 func scopedKeySubject(k auth.ScopedKey) (s callerlimit.Subject, counted, keyed bool) {
-	if k.User == nil || k.User.ID == SystemUserID {
+	if k.User == nil {
 		return s, false, true
 	}
 	if k.OAuthClient {
@@ -394,8 +390,9 @@ func (cr *callerRequest) doRefund(ctx context.Context) {
 // throwRateLimited) when the request on r was refused, and reports whether it did: TOO_MANY_REQUESTS,
 // 429, CALLER_RATE_LIMIT_MESSAGE and errorFormatter's `data.rateLimit`, with Retry-After
 // (retryAfterHeader: the one call's retry time) and X-Feed-Go-Served: go. An unbatched call gets the
-// error envelope in the request's write format (trpc.WriteAppError). A batched call (a batch of one,
-// the only batch this service computes) is handed back where it can be (false: the app refuses it from
+// error envelope in the request's write format (trpc.WriteAppError). A batched call (image.getInfinite's
+// batch of one; a call of a tRPC batch, trpc_batch.go, never reaches here: its refusal hands the whole
+// batch back) is handed back where it can be (false: the app refuses it from
 // the same counters, after this service's count is taken back); where it cannot (handBackOff: the
 // route's hand-back off, or X-Feed-Go-No-Handback), it gets the app's batch answer here
 // (trpc.WriteBatchAppError), never the hand-back-off 503.

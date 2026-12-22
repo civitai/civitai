@@ -1,4 +1,9 @@
 import { POST_PENDING_DELETE_REASON } from '@civitai/db-queries/content-deletion';
+import {
+  postTakedownKindOf,
+  TAKEDOWN_CLEARED_KEY,
+  type PostTakedownKind,
+} from '@civitai/db-queries/post-takedown';
 
 export type PostUnpublishContext = {
   // True when the post carries a `prevPublishedAt` stash — i.e. it was
@@ -12,7 +17,10 @@ export type PostUnpublishContext = {
    */
   unavailable: boolean;
   unpublishedAt: Date | null;
+  /** Moderators only: after a takedown this is the moderator. */
   unpublishedBy: number | null;
+  /** The finished line a taken-down post's owner reads; the same for every broken rule. */
+  takedownNotice: string | null;
   // Surfaced via JOIN so the UI can build a link back to the parent model
   // edit page (where the actual unpublish reason + custom message live).
   // We deliberately don't surface the reason directly on the post —
@@ -26,7 +34,13 @@ export const PUBLISHED_POST_CONTEXT: PostUnpublishContext = {
   unavailable: false,
   unpublishedAt: null,
   unpublishedBy: null,
+  takedownNotice: null,
   parentModelId: null,
+};
+
+const TAKEDOWN_NOTICE: Record<PostTakedownKind, string> = {
+  rules: "A moderator unpublished this post because it doesn't follow our Terms of Service.",
+  other: 'A moderator unpublished this post.',
 };
 
 /**
@@ -37,17 +51,23 @@ export const PUBLISHED_POST_CONTEXT: PostUnpublishContext = {
 export function postUnpublishContextOf(
   metadata: Record<string, unknown>,
   parentModelId: number | null,
-  deleteQueued: boolean
+  deleteQueued: boolean,
+  viewerIsModerator = false
 ): PostUnpublishContext {
   if (metadata.unpublishedReason === POST_PENDING_DELETE_REASON)
     return { ...PUBLISHED_POST_CONTEXT, unavailable: deleteQueued };
   const rawUnpublishedAt = metadata.unpublishedAt;
   const rawUnpublishedBy = metadata.unpublishedBy;
+  const takedown = postTakedownKindOf(metadata);
   return {
-    wasPublished: !!metadata.prevPublishedAt,
+    // A takedown, or one since cleared, keeps `prevPublishedAt` for the date a publish restores; it
+    // is not a parent's unpublish.
+    wasPublished: !!metadata.prevPublishedAt && !takedown && !metadata[TAKEDOWN_CLEARED_KEY],
     unavailable: false,
     unpublishedAt: typeof rawUnpublishedAt === 'string' ? new Date(rawUnpublishedAt) : null,
-    unpublishedBy: typeof rawUnpublishedBy === 'number' ? rawUnpublishedBy : null,
+    unpublishedBy:
+      viewerIsModerator && typeof rawUnpublishedBy === 'number' ? rawUnpublishedBy : null,
+    takedownNotice: takedown ? TAKEDOWN_NOTICE[takedown] : null,
     parentModelId,
   };
 }

@@ -31,7 +31,7 @@ vi.mock('@civitai/db', () => ({
 vi.mock('~/server/services/generation/generation.service', () => ({
   resolveTestingAccess: vi.fn(async () => false),
   getGateRules: vi.fn(async () => []),
-  getSelfHostedDisabledEcosystems: vi.fn(() => [] as string[]),
+  getSelfHostedDisabledBaseModels: vi.fn(() => [] as string[]),
   getResourceData: vi.fn(async () => []),
 }));
 vi.mock('~/server/services/image.service', () => ({
@@ -202,6 +202,78 @@ describe('a hidden first pass', () => {
   });
 });
 
+describe('a hidden step whose later step failed', () => {
+  it('unlocks off the hidden output, which the queue shows in its place', async () => {
+    const { assertUnlockReleasesOutput } = await import('../orchestration-new.service');
+    orchestrator.getWorkflow.mockResolvedValue({
+      data: {
+        id: 'wf',
+        allowMatureContent: false,
+        nsfwLevel: 'x',
+        metadata: { params: { workflow: 'img2img:hires-fix' } },
+        steps: [
+          {
+            $type: 'imageUpscaler',
+            name: '$0',
+            status: 'succeeded',
+            metadata: { suppressOutput: true },
+            output: { blob: image('upscaled', 'x') },
+          },
+          {
+            $type: 'imageGen',
+            name: '$1',
+            status: 'failed',
+            input: { operation: 'createVariant', quantity: 1 },
+            output: { images: [] },
+          },
+        ],
+      },
+    });
+
+    await expect(
+      assertUnlockReleasesOutput({ token: 't', workflowId: 'wf' })
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe('a 3D generation', () => {
+  it('unlocks off its hidden preview render, since the mesh is never rated', async () => {
+    const { assertUnlockReleasesOutput } = await import('../orchestration-new.service');
+    orchestrator.getWorkflow.mockResolvedValue({
+      data: {
+        id: 'wf',
+        allowMatureContent: false,
+        nsfwLevel: 'x',
+        steps: [
+          {
+            $type: 'polyGen',
+            name: '$0',
+            output: {
+              model: {
+                id: 'glb',
+                url: 'https://x/m.glb',
+                format: 'glb',
+                available: true,
+                nsfwLevel: null,
+              },
+            },
+          },
+          {
+            $type: 'model3DPreview',
+            name: '$1',
+            metadata: { suppressOutput: true },
+            output: { images: [image('preview', 'x')] },
+          },
+        ],
+      },
+    });
+
+    await expect(
+      assertUnlockReleasesOutput({ token: 't', workflowId: 'wf' })
+    ).resolves.toBeUndefined();
+  });
+});
+
 describe('a workflow submitted with its base pass hidden', () => {
   const hidden = { suppressOutput: true };
   const basePass = {
@@ -278,5 +350,79 @@ describe('a per-image face-fix step', () => {
     } as never);
 
     expect(output[0]).toMatchObject({ id: 'third', seed: 102 });
+  });
+});
+
+// Invariant guards for moving the params fallback into `outputDimensionsFromParams` (shared with the
+// queue card's reserved tiles): an output with no size of its own is sized as before.
+describe('an output with no size of its own', () => {
+  const sizeOf = async (
+    params: Record<string, unknown>,
+    extra: { input?: Record<string, unknown>; transformations?: unknown[] } = {}
+  ) => {
+    const { formatStepOutputs } = await import('../orchestration-new.service');
+    const { output } = formatStepOutputs({
+      $type: 'textToImage',
+      name: '$0',
+      input: extra.input,
+      metadata: { params, transformations: extra.transformations },
+      output: { images: [image('only', 'pg')] },
+    } as never);
+    const out = output[0] as { width: number; height: number; aspect: number };
+    return [out.width, out.height];
+  };
+
+  it('takes the requested size, the upscaled size over it', async () => {
+    expect(await sizeOf({ width: 832, height: 1216 })).toEqual([832, 1216]);
+    expect(
+      await sizeOf({ width: 832, height: 1216, upscaleWidth: 1248, upscaleHeight: 1824 })
+    ).toEqual([1248, 1824]);
+  });
+
+  it('takes a transformation size over the params', async () => {
+    expect(
+      await sizeOf(
+        { width: 832, height: 1216 },
+        { transformations: [{ params: { width: 2048, height: 2048 } }] }
+      )
+    ).toEqual([2048, 2048]);
+  });
+
+  it('takes an aspect ratio from the params, else the step input, else the source image', async () => {
+    expect(await sizeOf({ aspectRatio: '16:9' })).toEqual([512, 288]);
+    expect(await sizeOf({ aspectRatio: { value: '3:2', width: 1216, height: 832 } })).toEqual([
+      1216, 832,
+    ]);
+    expect(await sizeOf({}, { input: { aspectRatio: '9:16' } })).toEqual([288, 512]);
+    expect(await sizeOf({ images: [{ width: 640, height: 960 }] })).toEqual([640, 960]);
+  });
+
+  it('gives each output its own per-image target size', async () => {
+    const { formatStepOutputs } = await import('../orchestration-new.service');
+    const { output } = formatStepOutputs({
+      $type: 'textToImage',
+      name: '$0',
+      metadata: {
+        params: {
+          targetDimensions: [
+            { width: 1024, height: 1024 },
+            { width: 832, height: 1216 },
+          ],
+        },
+      },
+      output: { images: [image('first', 'pg'), image('second', 'pg')] },
+    } as never);
+    const sizes = (output as unknown as { width: number; height: number }[]).map((o) => [
+      o.width,
+      o.height,
+    ]);
+    expect(sizes).toEqual([
+      [1024, 1024],
+      [832, 1216],
+    ]);
+  });
+
+  it('is 512 square with no size anywhere', async () => {
+    expect(await sizeOf({ prompt: 'a lighthouse' })).toEqual([512, 512]);
   });
 });

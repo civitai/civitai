@@ -93,7 +93,7 @@ const isQ1 = (model: unknown) => !isQ3(model) && !isQ4(model);
 export const vidu = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: viduVersionOptions },

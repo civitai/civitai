@@ -1176,13 +1176,31 @@ describe('submitVersion', () => {
       const result = await submit();
       expect(result.replaced).toEqual({ publishRequestId: 'pubreq_old', version: '0.1.0' });
       expect(mockDbWrite.appListing.create).not.toHaveBeenCalled();
-      // No listing write but the timestamp touch that keeps the reused draft from being
-      // superseded while the submit runs (a withdraw would have deleted it).
+      // Nothing deletes the draft: no raw supersede DELETE (and the write mock has no
+      // `deleteMany`, so a Prisma delete would throw and fail the submit).
       expect(
-        (mockDbWrite.appListing.updateMany.mock.calls as unknown[][]).map((c) =>
-          Object.keys((c[0] as { data: object }).data)
+        (mockDbWrite.$executeRaw as ReturnType<typeof vi.fn>).mock.calls.filter((c: unknown[]) =>
+          sqlOf(c).includes('DELETE FROM "app_listings"')
         )
-      ).toEqual([['updatedAt']]);
+      ).toEqual([]);
+      const ownDraft = {
+        slug: 'hello',
+        kind: 'onsite',
+        status: 'draft',
+        appBlockId: null,
+        revisionOfId: null,
+        userId: 42,
+      };
+      const writes = (mockDbWrite.appListing.updateMany.mock.calls as unknown[][]).map(
+        (c) => c[0] as { where: unknown; data: Record<string, unknown> }
+      );
+      // FIRST, the timestamp touch that keeps the reused draft from being superseded while the
+      // submit runs (a withdraw would have deleted it): `updatedAt` only.
+      expect(writes[0]!.where).toEqual(ownDraft);
+      expect(Object.keys(writes[0]!.data)).toEqual(['updatedAt']);
+      // THEN the manifest's source link (this manifest has no `repository`: cleared), scoped to
+      // the same own pre-approval draft. Nothing else.
+      expect(writes.slice(1)).toEqual([{ where: ownDraft, data: { sourceRepoUrl: null } }]);
     });
 
     it('🔴 a later version leaves the live listing as it is', async () => {
@@ -4582,6 +4600,24 @@ describe('approveRequest', () => {
     expect(mockForgejo.ensurePushWebhook).not.toHaveBeenCalled();
     expect(mockDbWrite.appBlock.create).not.toHaveBeenCalled();
     expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+    expect(decisionWrites('approved')).toEqual([]);
+  });
+
+  // The oauth baseline-scope rule is NOT relaxed at approve (unlike the sensitive-scope and
+  // `bugs` rules): a pending request with `auth: "oauth"` and no `user:read:self` is refused.
+  it('approve refuses a pending auth "oauth" request that lacks user:read:self', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pendingRequest({ manifest: manifest({ auth: 'oauth', scopes: ['models:read:self'] }) })
+    );
+    mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+
+    await expect(
+      approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+    ).rejects.toThrow(
+      /Invalid manifest — cannot approve\..*auth "oauth" requires the user:read:self scope/
+    );
+    expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
     expect(decisionWrites('approved')).toEqual([]);
   });
 

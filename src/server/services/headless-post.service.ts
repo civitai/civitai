@@ -21,6 +21,8 @@ import { throwServiceUnavailableError } from '~/server/utils/errorHandling';
 export type HeadlessPostMedia = {
   /** The workflow that made it: `addPostImage` reads the run's signed provenance from it. */
   workflowId: string;
+  /** With `workflowId`, names the generator output, so the generator queue can mark it posted. */
+  blobId?: string;
   /** An orchestrator output url the server resolved itself, never one a client sent. */
   url: string;
   width?: number | null;
@@ -122,6 +124,9 @@ export async function createHeadlessPost({
           type: 'image' as const,
           index,
           generationWorkflowId: media[index].workflowId,
+          ...(media[index].blobId && {
+            generatedOutput: { workflowId: media[index].workflowId, blobId: media[index].blobId },
+          }),
           serverMintedUrl: true,
         })),
       },

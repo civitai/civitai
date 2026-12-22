@@ -14,7 +14,7 @@ import type * as HiddenPreferences from '~/components/HiddenPreferences/useApply
 // on the cover is index 0 — six slides short of that — so the modal it seeds gets the
 // bare first slice, and before this it kept it forever: `ImageDetailProvider` only
 // fetches when the seed is EMPTY. Everything past image 6 was unreachable from a
-// gallery click (Freshdesk #69700, ClickUp 868kxypd0).
+// gallery click.
 //
 // Pinned here:
 //   * a partial seed + `postTail` grows to the post's full set,

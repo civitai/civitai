@@ -36,10 +36,10 @@ describe('generation licence acceptance', () => {
     expect(terms.licenseUrl).toMatch(/MiniMax-H3-Image\/blob\/[0-9a-f]{40}\/LICENSE$/);
   });
 
-  it('refuses a submit on the ecosystem until the user has accepted', async () => {
+  it('refuses a submit on the base model until the user has accepted', async () => {
     getUserSettings.mockResolvedValue({});
     await expect(
-      assertGenerationLicenseAccepted({ ecosystem: 'MiniMaxH3Image', userId: 7 })
+      assertGenerationLicenseAccepted({ baseModel: 'MiniMax H3 Image', userId: 7 })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
@@ -50,7 +50,7 @@ describe('generation licence acceptance', () => {
       },
     });
     await expect(
-      assertGenerationLicenseAccepted({ ecosystem: 'MiniMaxH3Image', userId: 7 })
+      assertGenerationLicenseAccepted({ baseModel: 'MiniMax H3 Image', userId: 7 })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
@@ -61,13 +61,13 @@ describe('generation licence acceptance', () => {
       },
     });
     await expect(
-      assertGenerationLicenseAccepted({ ecosystem: 'MiniMaxH3Image', userId: 7 })
+      assertGenerationLicenseAccepted({ baseModel: 'MiniMax H3 Image', userId: 7 })
     ).resolves.toBeUndefined();
   });
 
-  it('asks nothing of other ecosystems', async () => {
+  it('asks nothing of other base models', async () => {
     await expect(
-      assertGenerationLicenseAccepted({ ecosystem: 'SDXL', userId: 7 })
+      assertGenerationLicenseAccepted({ baseModel: 'SDXL 1.0', userId: 7 })
     ).resolves.toBeUndefined();
     expect(getUserSettings).not.toHaveBeenCalled();
   });

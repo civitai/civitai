@@ -11,6 +11,7 @@ import type {
   CommentMuteInput,
   CommentSectionInput,
   CommentTargetType,
+  CommentV3HideInput,
   CommentV3IdInput,
   GetCommentRepliesInput,
   GetCommentSectionInput,
@@ -514,17 +515,18 @@ export async function toggleHideCommentV3Handler({
   input,
 }: {
   ctx: ProtectedContext;
-  input: CommentV3IdInput;
+  input: CommentV3HideInput;
 }) {
   const comment = await writableComment(ctx, input.id);
   assertNotRemovedForMember(ctx, comment);
   await assertSectionOwnerOrModerator(ctx, comment);
-  // Toggled from the row read under its lock: the read above may predate a hide since.
+  // A flip is decided on the row read under its lock: the read above may predate a hide since.
   const hidden = await dbWrite.$transaction(async (tx) => {
     const row = await getStoredComment(prismaRunner(tx), comment.id, 'FOR UPDATE');
     if (!row || row.deletedAt) throw throwNotFoundError('Comment not found');
-    await setCommentFlags(prismaRunner(tx), [comment.id], { hidden: !row.hidden });
-    return !row.hidden;
+    const next = input.hidden ?? !row.hidden;
+    await setCommentFlags(prismaRunner(tx), [comment.id], { hidden: next });
+    return next;
   });
   return { id: comment.id, hidden };
 }

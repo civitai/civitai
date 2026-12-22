@@ -1,12 +1,13 @@
 import { SONG_KEY_MAX_LENGTH } from '~/server/common/constants';
 import type { AudioMetadata, LyricLine } from '~/server/schema/media.schema';
+import { ACE_KEY_AUTO } from './ace-keys';
 
 /** The refusal when a user without the music flag tries to store a song. */
 export const SONGS_UNAVAILABLE_MESSAGE = 'Songs are not available yet.';
 
 export type SongDetails = Partial<Pick<AudioMetadata, 'title' | 'lyrics' | 'bpm' | 'key'>>;
 
-/** What a simple-mode song's drafting chat step decided; the form never holds these. */
+/** What a song's drafting chat step decided: what a simple-mode form never holds, or a key left on Auto. */
 export type SongConcept = { lyrics?: unknown; bpm?: unknown; key?: unknown };
 
 export function parseLyricLines(lyrics: unknown): LyricLine[] | undefined {
@@ -23,14 +24,14 @@ const nonEmptyString = (value: unknown) =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined;
 const songKey = (value: unknown) => {
   const key = nonEmptyString(value);
-  return key && key.length <= SONG_KEY_MAX_LENGTH ? key : undefined;
+  return key && key !== ACE_KEY_AUTO && key.length <= SONG_KEY_MAX_LENGTH ? key : undefined;
 };
 const positiveNumber = (value: unknown) =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 
 /**
  * The song details a generated output carries into a post. Form params win; the drafted concept
- * fills what a simple-mode form never holds. Values of the wrong shape are dropped.
+ * fills what the form never holds, or holds only as Auto. Values of the wrong shape are dropped.
  */
 export function buildSongDetails(
   params: Record<string, unknown> | null | undefined,

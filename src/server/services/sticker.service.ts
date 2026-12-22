@@ -18,6 +18,8 @@ import {
   refundMultiAccountTransaction,
 } from '~/server/services/buzz.service';
 import { stickerListingWhere } from '~/server/services/sticker-listing';
+import { runHotRead13 } from '~/server/services/hot-reads-13.reads';
+import { hotReads14OnForId } from '~/server/services/hot-reads-14.reads';
 import { getBlockedPairIds } from '~/server/services/user-preferences.service';
 import {
   throwBadRequestError,
@@ -670,6 +672,21 @@ export async function getStickerRecentUse(userId: number) {
   }));
 }
 
+/** `getStickerBalances`' read: one row per sticker `userId` holds. */
+export function stickerBalancesStatement(userId: number, { newestFirst = false } = {}) {
+  return Prisma.sql`
+    SELECT
+      uc."cosmeticId",
+      SUM(uc."remaining")::int AS "remaining",
+      bool_or(uc."remaining" IS NULL) AS "unlimited"
+    FROM "UserCosmetic" uc
+    JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
+    WHERE uc."userId" = ${userId} AND c.type = 'Sticker'::"CosmeticType"
+    GROUP BY uc."cosmeticId"
+    ${newestFirst ? Prisma.sql`ORDER BY MAX(uc."obtainedAt") DESC` : Prisma.empty}
+  `;
+}
+
 /**
  * Remaining balance per owned sticker; NULL entries are unlimited.
  *
@@ -684,19 +701,13 @@ export async function getStickerBalances(userId: number, { newestFirst = false }
   // SUM, not MAX: spending drains across holdings, so the spendable balance is
   // the total. A NULL holding is unlimited and wins outright — bool_or gives
   // that in the same pass rather than a second query.
-  const rows = await dbRead.$queryRaw<
-    { cosmeticId: number; remaining: number | null; unlimited: boolean }[]
-  >`
-    SELECT
-      uc."cosmeticId",
-      SUM(uc."remaining")::int AS "remaining",
-      bool_or(uc."remaining" IS NULL) AS "unlimited"
-    FROM "UserCosmetic" uc
-    JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
-    WHERE uc."userId" = ${userId} AND c.type = 'Sticker'::"CosmeticType"
-    GROUP BY uc."cosmeticId"
-    ${newestFirst ? Prisma.sql`ORDER BY MAX(uc."obtainedAt") DESC` : Prisma.empty}
-  `;
+
+  // A user id past int4 stays on Prisma, which answers with no rows where the pg pools would raise "out of range".
+  const rows = await runHotRead13<{
+    cosmeticId: number;
+    remaining: number | null;
+    unlimited: boolean;
+  }>(dbRead, stickerBalancesStatement(userId, { newestFirst }), hotReads14OnForId(userId), 'tag');
 
   return rows.map(({ cosmeticId, remaining, unlimited }) => ({
     cosmeticId,

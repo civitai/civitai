@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { minorRelatedTagIds } from '@civitai/shared';
 import { freshPglite } from '../../../test/pglite';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { raceBeforeTagWrite } from './tag-write-race.harness';
 import {
   CSAM_LINK_TABLES_SQL,
   WITHHELD_TABLES_SQL,
@@ -17,7 +18,10 @@ import {
 
 vi.setConfig({ hookTimeout: 60_000 });
 
-const { dbHandle } = vi.hoisted(() => ({ dbHandle: { current: null as unknown } }));
+const { dbHandle, race } = vi.hoisted(() => ({
+  dbHandle: { current: null as unknown },
+  race: { sql: null as string | null },
+}));
 
 vi.mock('../db', () => ({
   get dbRead() {
@@ -95,7 +99,7 @@ beforeAll(async () => {
   `);
   await pg.exec(migration('20250303170613_tags_on_image_new'));
   await pg.exec(migration('20270105120000_update_nsfw_levels_new_judge_rating_floor'));
-  dbHandle.current = new Kysely<DB>({ dialect: pgliteDialect(pg) });
+  dbHandle.current = new Kysely<DB>({ dialect: pgliteDialect(raceBeforeTagWrite(pg, race)) });
 });
 
 afterAll(async () => {
@@ -186,6 +190,15 @@ describe('a minor-queue accept', () => {
       `INSERT INTO "Image" (id, url, ingestion, "blockedFor") VALUES (101, 'key-100', 'Blocked', 'CSAM')`
     );
     await acceptImage({ imageId: IMAGE, userId: 2, csamReview: true, removeMinorFlag: true });
+    expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
+    expect(await undoRows()).toEqual([]);
+  });
+
+  it('leaves them, with no undo row, on an image withheld just before the tag write', async () => {
+    await seed({ nsfwLevel: 1 });
+    race.sql = `INSERT INTO "Image" (id, url, ingestion, "blockedFor") VALUES (101, 'key-100', 'Blocked', 'CSAM')`;
+    await accept(true);
+    expect(race.sql).toBeNull();
     expect(await tags()).toEqual({ [MINOR_TAG]: false, [OTHER_TAG]: false });
     expect(await undoRows()).toEqual([]);
   });

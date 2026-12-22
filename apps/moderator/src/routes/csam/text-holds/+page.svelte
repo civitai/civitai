@@ -27,6 +27,7 @@
       canDecide={data.grants['csam.report.file'] === true}
       canStrike={data.grants['user.strike'] === true}
       canBan={data.grants['user.ban'] === true}
+      canReverse={data.grants['csam.hold.reverse'] === true}
     />
   </div>
 </div>

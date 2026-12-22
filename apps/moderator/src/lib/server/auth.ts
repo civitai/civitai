@@ -7,6 +7,7 @@ import {
   type SessionRegistryRedis,
 } from '@civitai/auth';
 import { logToAxiom, safeError } from './axiom';
+import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { getSysRedis } from './redis';
 import { isEnvSwitchOn } from '@civitai/shared/env-switch';
 
@@ -56,6 +57,8 @@ export function admitsModerator(
 }
 
 export const guard = createSpokeGuard({
+  readDevicePointer: (deviceId) =>
+    getSysRedis().get<string>(`${REDIS_SYS_KEYS.DEVICE.ACTIVE}:${deviceId}`),
   require: admitsModerator,
   isRevoked,
   onSessionSlot: createSlotTally((counts) => {

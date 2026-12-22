@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
-import { ornamentPlacementData } from '~/server/events/tree-farm/ornament-row';
+import {
+  ORNAMENT_RECHARGE_MS,
+  ornamentPlacementData,
+} from '~/server/events/tree-farm/ornament-row';
 import {
   countFreeTier,
   EVENT_WAIVER,
@@ -70,6 +73,7 @@ describe('the row placeOrnament writes', () => {
       cosmeticId: 9,
       pose: { x: 0.5, y: 0.5, scale: 0.2, rotation: 0 },
       treeId: 1,
+      readyAt: new Date(Date.now() + ORNAMENT_RECHARGE_MS).toISOString(),
     });
     await h.prisma.$executeRaw`
       INSERT INTO "Placement" (surface, "targetType", "targetId", "placerId", free, status, data)

@@ -19,7 +19,7 @@ import {
 } from '~/shared/form-graph/generation/image/krea2.graph';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type Krea2AspectRatio = NonNullable<Krea2FalImageGenInput['aspectRatio']>;
 type Krea2ComfyInput =
@@ -27,7 +27,7 @@ type Krea2ComfyInput =
   | ComfyKrea2TurboCreateImageGenInput
   | ComfyKrea2EditImageInput;
 
-export const createKrea2Input = defineHandler<EcosystemData<'Krea2'>, [ImageGenStepTemplate]>(
+export const createKrea2Input = defineHandler<SurfaceData<'Krea2'>, [ImageGenStepTemplate]>(
   (data, ctx) => {
     const quantity = data.quantity ?? 1;
     // Edit is comfy-only, so it wins over the FAL size tiers.

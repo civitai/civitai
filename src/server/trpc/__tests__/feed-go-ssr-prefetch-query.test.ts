@@ -483,7 +483,6 @@ describe('image.getGenerationData (the image page, viewer-gated)', () => {
   function genHarness(opts: { flag?: boolean; maxInFlight?: number } = {}) {
     let resolverCalls = 0;
     const outcomes: unknown[] = [];
-    const served: unknown[] = [];
     const t = initTRPC.create({ transformer: superjson });
     const router = t.router({
       image: t.router({
@@ -526,14 +525,12 @@ describe('image.getGenerationData (the image page, viewer-gated)', () => {
         req,
         session,
         input: { id: 9 },
-        onServed: () => served.push('onServed'),
       });
     return {
       newSsg,
       fetchMock,
       run,
       outcomes,
-      served,
       flagReads,
       prefetch,
       resolverCalls: () => resolverCalls,
@@ -547,7 +544,6 @@ describe('image.getGenerationData (the image page, viewer-gated)', () => {
     await h.run(goSsg);
     expect(h.resolverCalls()).toBe(0);
     expect(h.outcomes).toEqual([['served', undefined, 'image.getGenerationData']]);
-    expect(h.served).toEqual(['onServed']);
 
     const nodeSsg = h.newSsg();
     await nodeSsg.image.getGenerationData.prefetch({ id: 9 });
@@ -597,7 +593,6 @@ describe('image.getGenerationData (the image page, viewer-gated)', () => {
       expect(h.fetchMock).not.toHaveBeenCalled();
       expect(h.outcomes).toEqual([['skipped_viewer', undefined, 'image.getGenerationData']]);
       expect(h.resolverCalls()).toBe(1);
-      expect(h.served).toEqual([]);
       expect(ssg.queryClient.getQueryCache().getAll()[0].state.data).toEqual(genData());
     }
   );
@@ -649,7 +644,6 @@ describe('image.getGenerationData (the image page, viewer-gated)', () => {
       await h.run(ssg);
       expect(h.resolverCalls()).toBe(1);
       expect(h.outcomes).toEqual([[outcome, reason, 'image.getGenerationData']]);
-      expect(h.served).toEqual([]);
       expect(ssg.queryClient.getQueryCache().getAll()[0].state.data).toEqual(genData());
     }
   );

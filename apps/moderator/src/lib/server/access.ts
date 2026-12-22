@@ -15,6 +15,8 @@ import { MODEL_RULE_MATCHES_PATH } from '$lib/model-rule-holds';
 import { MERGE_ANALYSIS_PATH } from '$lib/model-merge-analysis';
 import { TICKET_COUNT_KEYS } from '$lib/tickets/counts';
 import { PRESERVED_VIEW_PAGE } from '$lib/preserved-view';
+import { GENERATION_DISPUTES_PATH } from '$lib/generation-dispute';
+import { GENERATION_REQUEST_PATH } from './generation-request';
 import { feedbackAreaLabel } from '$lib/feedback';
 import { needsReviewCountKey, needsReviewSources } from '$lib/minor-flags/needs-review';
 import { reportCountKey, reportEntityLabels, reportPath, reportQueueEntities } from '$lib/reports';
@@ -44,8 +46,9 @@ export const isAppRole = (value: string): boolean => value.startsWith(`${APP}:`)
 // Reachable by every authenticated moderator. The gate bounces a denied user here, so making it grantable
 // would let an admin build an infinite redirect.
 const UNRESTRICTED_PATHS = new Set(['/']);
-// Reachable only by SUPER_ROLE, so the page that repairs a bad grant can't be granted away.
-const SUPER_ONLY_PATHS = new Set(['/admin']);
+// Reachable only by SUPER_ROLE and never grantable: the page that repairs a bad grant, and the one that
+// confirms stored training data deleted.
+const SUPER_ONLY_PATHS = new Set(['/admin', '/audit/training-data-purge']);
 
 export type NavLink = {
   label: string;
@@ -210,6 +213,12 @@ export const NAVIGATION: NavLink[] = [
   },
   // Every rated entity's owner disputes.
   { path: '/ratings', label: 'Rating Disputes', countKey: 'ratingReviews' },
+  // One generation request with every output, blocked or not. `/generation/<workflowId>` resolves to this
+  // grant by longest prefix; viewing the outputs also needs `user.generations.view`.
+  { path: GENERATION_REQUEST_PATH, label: 'Generation Requests' },
+  // Users' disputes of a blocked generation, with the whole request in view. Its own entry, so it does
+  // not inherit the request view's grant by prefix.
+  { path: GENERATION_DISPUTES_PATH, label: 'Generation Disputes', countKey: 'generationDisputes' },
   { path: '/cosmetics/grant', label: 'Grant Cosmetics' },
   {
     label: 'Items',
@@ -236,6 +245,7 @@ export const NAVIGATION: NavLink[] = [
         label: 'Training Data Review',
         countKey: 'trainingDataReview',
       },
+      { path: '/audit/training-data-purge', label: 'Training Data Purge' },
       { path: '/audit/app-upload-batches', label: 'App Upload Batches' },
       { path: '/audit/relabel', label: 'Removal Label Relabel' },
       { path: '/audit/text-relabel', label: 'Automated Text Relabel' },

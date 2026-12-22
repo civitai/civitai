@@ -36,15 +36,7 @@ var errUserCreatorOff = fallback.New("user-creator-off")
 // is proxied to the Node app as it came. On, it runs the gates every public tRPC route runs and then
 // computeUserCreator.
 func (s *Server) ServeUserCreatorHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeUserCreator {
-		off = errUserCreatorOff
-	}
-	fn := s.computeUserCreator
-	if s.computeUserCreatorFn != nil {
-		fn = s.computeUserCreatorFn
-	}
-	s.serve(w, r, EndpointUserCreator, ProcedureUserCreator, off, fn)
+	s.serveProcedure(w, r, ProcedureUserCreator)
 }
 
 // computeUserCreator is computeUserCreatorFor on the public route.

@@ -10,11 +10,11 @@ import { redis } from '~/server/redis/client';
 import {
   TREE_FARM_2026_EVENT as EVENT,
   TREE_FARM_2026_STARTS_AT as START,
+  TREE_FARM_CLAIM_END,
 } from '~/shared/constants/treefarm2026.constants';
 import {
   getOpenedTreeFarmRungs,
   getUnclaimedMilestoneCounts,
-  TREE_FARM_CLAIM_END,
   type TreeFarmRungId,
 } from './boards.service';
 import { isTreeFarmLaunched } from './live';

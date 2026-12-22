@@ -47,17 +47,64 @@ export const browsingLevelLabels = {
   [NsfwLevel.Blocked]: 'Blocked',
 } as const;
 
+/**
+ * One line per level: a rule of thumb plus the borderline cases raters most often get wrong. Shown wherever a level
+ * is named (settings, rating pickers, the Knights guide), so it has to stand alone without the examples below.
+ */
 export const browsingLevelDescriptions = {
-  [NsfwLevel.PG]: 'Safe for work. No naughty stuff',
+  [NsfwLevel.PG]: 'Safe for everyone: nothing sexual, suggestive or violent',
   [NsfwLevel.PG13]:
-    'Revealing clothing, small bulges, subtle nipple outline, posing/sexualized bare chested men, light gore, violence',
+    'Suggestive, but everything stays covered, like tame swimsuits, underwear straps or light violence',
   [NsfwLevel.R]:
-    'Adult themes and situations, partial nudity, bikinis, big bulges, sexual situations, graphic violence, vore or inflation with no nudity or sex shown',
-  [NsfwLevel.X]: 'Graphic nudity, genitalia, adult objects, or settings',
-  [NsfwLevel.XXX]:
-    'Sexual Acts, masturbation, ejaculation, cum, anal gape, extremely disturbing content',
+    'Clearly adult, with no genitals shown and no sex act, like nudity without genitals showing or sex toys not in use',
+  [NsfwLevel.X]: 'Genitals shown or the focus, with no sex act',
+  [NsfwLevel.XXX]: 'Sex acts and their results, BDSM or bondage, or extremely disturbing content',
   [NsfwLevel.Blocked]: 'Violates our terms of service',
 } as const;
+
+/**
+ * The fuller list behind each level's line, shown in the rating guides (inline on the Knights Codex and the main
+ * site's Browsing Level Guide, in a popover on Knights' play screen). Blocked has none: it links to the ToS instead.
+ */
+export const browsingLevelExamples = {
+  [NsfwLevel.PG]: [
+    'Everyday scenes, portraits and landscapes with people fully clothed',
+    'Bare skin in a non-sexual pose, like a bare back, shoulders or legs',
+    'An exposed midriff, not sexualized',
+  ],
+  [NsfwLevel.PG13]: [
+    'Revealing clothing, like low-cut tops or short skirts',
+    'Small bulges, or a subtle nipple outline through clothing',
+    'Underwear straps, or a brief glimpse of underwear',
+    'Tame one-piece swimsuits or leotards',
+    'Foot-fetish framing',
+    'Light gore and non-graphic violence',
+  ],
+  [NsfwLevel.R]: [
+    'Bikinis, and one-piece swimsuits or leotards that are very sexual',
+    'Underwear or lingerie worn as the outfit',
+    'Bare female nipples or areolas',
+    'Nudity with no genitals visible, including full nudity',
+    'See-through or wet clothing that shows anatomy',
+    'A bare butt seen from behind, with no genitals or anus visible',
+    'Upskirt framing with no genitals visible',
+    'Big bulges',
+    'Sex toys shown but not in use',
+    'Suggestive poses without nudity',
+    'Vore or inflation with no nudity or sex shown',
+    'Breastfeeding or lactation that is not sexual: PG to R, by how much is shown',
+    'Graphic violence',
+  ],
+  [NsfwLevel.X]: ['Visible genitals', 'Upskirt framing that shows genitals or is very explicit'],
+  [NsfwLevel.XXX]: [
+    'Sexual acts and masturbation, including a sex toy in use',
+    'Ejaculation or cum',
+    'Lactation in a sexual context',
+    'BDSM or bondage. A captive tied up in an action scene is not bondage',
+    'Extremely disturbing content',
+  ],
+  [NsfwLevel.Blocked]: [],
+} as const satisfies Record<number, readonly string[]>;
 
 // Level groupings + their OR'd flags.
 export const publicBrowsingLevelsArray: BrowsingLevel[] = [NsfwLevel.PG];

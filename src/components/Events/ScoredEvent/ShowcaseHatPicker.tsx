@@ -11,6 +11,7 @@ import type {
   EventDecorationFit,
 } from '~/shared/constants/event-decoration.constants';
 import {
+  canPickShowcaseOrnament,
   isShowcaseLive,
   SHOWCASE_EVENT,
   SHOWCASE_ORNAMENT_EVENT,
@@ -25,7 +26,8 @@ import { trpc } from '~/utils/trpc';
  */
 export function ShowcaseHatButton({ event, color }: { event: string; color?: string }) {
   const isOrnament = event === SHOWCASE_ORNAMENT_EVENT;
-  if (!isOrnament && (event !== SHOWCASE_EVENT.name || !isShowcaseLive())) return null;
+  if (isOrnament ? !canPickShowcaseOrnament() : event !== SHOWCASE_EVENT.name || !isShowcaseLive())
+    return null;
   return (
     <Button
       variant="light"
@@ -45,7 +47,9 @@ function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
   const utils = trpc.useUtils();
   const isOrnament = event === SHOWCASE_ORNAMENT_EVENT;
   const { data: hats } = trpc.event.getMyHats.useQuery({ event }, { enabled: !isOrnament });
-  const { data: mine } = trpc.treeFarm.getMine.useQuery(undefined, { enabled: isOrnament });
+  const { data: ornaments } = trpc.treeFarm.getMyShowcaseOrnaments.useQuery(undefined, {
+    enabled: isOrnament,
+  });
   const { data: current } = trpc.event.getMyShowcaseHat.useQuery({ event });
   const { mutate, isPending, variables } = trpc.event.setShowcaseHat.useMutation({
     onSuccess: async (result) => {
@@ -65,7 +69,7 @@ function ShowcaseHatModal({ event, color }: { event: string; color?: string }) {
   // One tile per design: a player can hold the same hat twice.
   const designs: { cosmeticId: number; name: string; url: string; fit?: EventDecorationFit }[] =
     isOrnament
-      ? (mine?.ornaments ?? []).flatMap(({ cosmeticId, name, url }) =>
+      ? (ornaments ?? []).flatMap(({ cosmeticId, name, url }) =>
           url ? [{ cosmeticId, name, url }] : []
         )
       : [

@@ -164,6 +164,27 @@ func TestRuleTargetsEcosystems(t *testing.T) {
 	}
 }
 
+// A rule with base models names exactly those: its ecosystems, kept for an earlier release that
+// gates the whole ecosystem, are ignored, so a sibling stays generatable as it does in Node.
+func TestRuleTargetsBaseModels(t *testing.T) {
+	rule := GateRule{BaseModels: []string{"SDXL Turbo"}, Ecosystems: []string{"SDXL"}}
+	for _, c := range []struct {
+		baseModel string
+		want      bool
+	}{
+		{"SDXL Turbo", true},
+		{"SDXL 1.0", false},
+		{"Pony", false},
+	} {
+		if got := ruleTargets(rule, 1, c.baseModel); got != c.want {
+			t.Errorf("%q: %v, want %v", c.baseModel, got, c.want)
+		}
+	}
+	if !ruleTargets(GateRule{BaseModels: []string{"SDXL Turbo"}, ModelVersionIDs: []int{7}}, 7, "SDXL 1.0") {
+		t.Error("a version named by id is targeted whatever its base model")
+	}
+}
+
 func TestSysGateRules(t *testing.T) {
 	r := testkit.NewRedis()
 	g := &SysGateRules{Sys: r}
@@ -176,9 +197,9 @@ func TestSysGateRules(t *testing.T) {
 	if err != nil || len(rules) != 0 {
 		t.Fatalf("migrated, no rules: %v %v", rules, err)
 	}
-	r.SetHash(gateRulesKey, map[string]string{"a": `{"id":"a","availableTo":"nobody","presentation":"hidden","modelVersionIds":[3]}`})
+	r.SetHash(gateRulesKey, map[string]string{"a": `{"id":"a","availableTo":"nobody","presentation":"hidden","modelVersionIds":[3],"baseModels":["SDXL Turbo"]}`})
 	rules, err = g.GateRules(context.Background())
-	if err != nil || len(rules) != 1 || rules[0].ModelVersionIDs[0] != 3 {
+	if err != nil || len(rules) != 1 || rules[0].ModelVersionIDs[0] != 3 || rules[0].BaseModels[0] != "SDXL Turbo" {
 		t.Fatalf("one rule: %v %v", rules, err)
 	}
 	r.Err = errors.New("down")

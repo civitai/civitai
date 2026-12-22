@@ -1,67 +1,48 @@
-import { isValidCivitaiImageUrl } from '~/utils/article-helpers';
 import { hasUrlAmbiguousBytes } from '~/server/schema/blocks/civitai-image-url';
 import { isEdgeUrlPassthrough } from '~/shared/utils/edge-url-passthrough';
 
-/**
+/*
  * Allowlist for the URLs the image-scan ingestion may be pointed at.
  *
- * The orchestrator fetches `mediaUrl` server-side from inside the cluster, so any
- * caller-controlled absolute URL that reaches `Image.url` is an SSRF primitive: the
- * comics procs, article content media nodes and several other paths pass raw client
- * URLs into `createImage`, and `getEdgeUrl` forwards absolute `http(s)`/`blob:` URLs
- * through UNMODIFIED (edge-url.ts). A genuine relative CF UUID key is prefixed with
- * `NEXT_PUBLIC_IMAGE_LOCATION` before submission, so it is allowed outright — but it
- * must be checked to BE relative rather than merely "not something getEdgeUrl forwards",
+ * The orchestrator fetches `mediaUrl` server-side, and `getEdgeUrl` forwards absolute
+ * `http(s)`/`blob:` URLs through unmodified (edge-url.ts), so an absolute URL here is fetched
+ * exactly as written. A relative upload key is prefixed with `NEXT_PUBLIC_IMAGE_LOCATION`
+ * before submission, so it is allowed outright — but it must be checked to BE relative,
  * because that env var defaults to `''` and an empty prefix is dropped.
  *
- * Absolute URLs must be one of:
- *  - our storage hosts (`isValidCivitaiImageUrl`: image.civitai.com + subdomains,
- *    civitai.com, wasabisys.com, civitai-prod.s3.amazonaws.com);
- *  - the OAuth avatar hosts actually present in `Image` data. These are checked as
- *    HOST+PATH PREFIXES, not bare hosts: `cdn.discordapp.com` also serves arbitrary
- *    user-uploaded `/attachments/…` files, so a bare-host check would let a submit
- *    point the scanner at attacker-chosen content on a real CDN. 🔴 The prefix test runs
- *    against the NORMALIZED href — against the raw string it does not deliver that, since
- *    `…/avatars/../attachments/x` passes it and resolves elsewhere. The same prefix list
- *    guards avatar updates in user.controller — keep the two identical.
+ * An absolute URL must be https on the default port with no userinfo, and either on a host in
+ * `SCAN_HOSTS` or under an avatar prefix. Uploads store a relative key, so an absolute URL here
+ * comes from an older row, an avatar, a moderator-entered badge link, or a write path that
+ * stores a full URL. A wrong refusal here is permanent for that image:
+ * `markImageScanSubmitFailure` at status 400 stamps `ingestion=Error` with a retry ceiling of 1.
  *
- * 🔴 KNOWN RESIDUAL, inherited from `isValidCivitaiImageUrl` and NOT closed here. It is
- * wider than a redirect problem, and the obvious narrowing does NOT fix it:
+ * Avatar hosts are checked as HOST+PATH PREFIXES, not bare hosts: `cdn.discordapp.com` also
+ * serves arbitrary user-uploaded `/attachments/…` files. 🔴 The prefix test runs against the
+ * NORMALIZED href — against the raw string `…/avatars/../attachments/x` passes and resolves
+ * elsewhere. The same predicate guards avatar updates in user.controller.
  *
- *  - `wasabisys.com` matches as a bare SUFFIX, and Wasabi bucket names are a self-service
- *    GLOBAL namespace, so `https://<attacker-bucket>.s3.wasabisys.com/evil.png` is admitted
- *    outright — attacker-chosen content straight to the scanner, NO redirect required.
- *    (A redirect leg on an allowlisted host is an additional, separate hazard, and whether
- *    it is reachable depends on the orchestrator following redirects, which cannot be
- *    settled from this repo.)
- *  - 🔴 Pinning "the exact legacy bucket hosts" is NOT sufficient, because our legacy form
- *    is PATH-style (`https://s3.us-west-1.wasabisys.com/civitai-prod/images/…`, see
- *    packages/civitai-db-schema/prisma/seed.ts and the `images.remotePatterns` list in
- *    next.config.mjs). Pinning that host still admits
- *    `https://s3.us-west-1.wasabisys.com/<attacker-bucket>/evil.png`. It needs HOST + PATH
- *    PREFIX — exactly the rule derived above for `cdn.discordapp.com`. The asymmetry is the
- *    bug: the multi-tenant-CDN rule was not applied to a multi-tenant OBJECT STORE.
- *  - `civitai.com` is likewise admitted with no path, PORT or scheme restriction, so every
- *    existing `*.civitai.com` name on ANY port with ANY path is an allowlist entry —
- *    including any subdomain ever CNAMEd to a third-party SaaS, and any internal service
- *    reachable on a non-standard port. An attacker cannot mint such a name, so this is a
- *    constrained rather than open SSRF, but it is the same class as the suffix issue above.
- *
- * Why it is not fixed in this change: `isValidCivitaiImageUrl` is SHARED with article
- * validation, so tightening it there changes unrelated behaviour, and a wrong rejection
- * HERE is permanent — `markImageScanSubmitFailure` at status 400 stamps `ingestion=Error`
- * with a retry ceiling of 1. Narrowing safely needs the real distribution of
- * `Image.url` wasabi shapes first.
- *
- * `blob:` is rejected outright: it is never fetchable server-side, so a blob URL can
- * only produce a guaranteed-failed workflow (this is what the failed submits that
- * carried `blob:` URLs were doing).
+ * `blob:` is rejected outright: it is never fetchable server-side.
+ */
+
+/**
+ * Exact hostnames, no subdomains. Other modules keep their own lists of Civitai image hosts
+ * (`CIVITAI_IMAGE_HOSTS` in saveImageDownload.ts and in civitai-image-url.ts) with different
+ * matching rules; a host added there is not scanned unless it is added here too.
  *
  * Deliberately NO env-derived host here: this module is imported into orchestrator
  * service's graph, and suites that mock `~/client-utils/edge-url` do so specifically
  * to keep the real `~/env/client` (which throws on validation) out of their worker.
  * Importing env here would re-introduce it behind their backs.
  */
+const SCAN_HOSTS = ['image.civitai.com'];
+
+/**
+ * Read only to fetch a stored original for a CSAM report (`isAllowedOriginalReadUrl`), never
+ * sent to the scanner: older rows hold this host. A subset of `KNOWN_ORCHESTRATOR_HOSTS`
+ * (trusted-blob-url.ts), not imported from there because that module loads env (see above).
+ */
+const ORIGINAL_READ_EXTRA_HOSTS = ['orchestration-new.civitai.com'];
+
 export const AVATAR_URL_PREFIXES = [
   'https://cdn.discordapp.com/avatars/',
   'https://cdn.discordapp.com/embed/avatars/',
@@ -205,20 +186,40 @@ export function isAllowedImageScanUrl(url: string): boolean {
     return true;
   }
 
-  // NOTE: no second `startsWith('blob')` check here. A string that is passthrough but not
-  // `blob:` (e.g. `blobx://image.civitai.com/a`) is already refused by the protocol test
-  // below, and a bare `blob` fails to parse — so such a check would be unreachable.
+  const parsed = parseAbsoluteUrl(url);
+  if (!parsed) return false;
+  // One predicate for the avatar rule, shared with `verifyAvatar` — see isAllowedAvatarUrl.
+  if (isAllowedAvatarUrl(url)) return true;
+  return isOnHost(parsed, SCAN_HOSTS);
+}
+
+/**
+ * Whether a stored image url may be fetched to read its original for a CSAM report: what the
+ * scan allows, plus `ORIGINAL_READ_EXTRA_HOSTS` under the same https, default-port, no-userinfo
+ * rule. Never use it to decide what the scanner is sent.
+ */
+export function isAllowedOriginalReadUrl(url: string): boolean {
+  if (isAllowedImageScanUrl(url)) return true;
+  if (!url || hasUrlAmbiguousBytes(url) || !isEdgeUrlPassthrough(url)) return false;
+  const parsed = parseAbsoluteUrl(url);
+  return !!parsed && isOnHost(parsed, ORIGINAL_READ_EXTRA_HOSTS);
+}
+
+/** An absolute http(s) url whose authority every parser reads alike, or null. */
+function parseAbsoluteUrl(url: string): URL | null {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return false;
+    return null;
   }
   // `startsWith('http')` also admits `httpx:` and friends; only real http(s) is fetchable.
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-  if (hasAmbiguousAuthority(parsed, url)) return false;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (hasAmbiguousAuthority(parsed, url)) return null;
+  return parsed;
+}
 
-  // One predicate for the avatar rule, shared with `verifyAvatar` — see isAllowedAvatarUrl.
-  if (isAllowedAvatarUrl(url)) return true;
-  return isValidCivitaiImageUrl(parsed.href);
+/** https, default port (WHATWG drops an explicit `:443`), and exactly one of `hosts`. */
+function isOnHost(parsed: URL, hosts: readonly string[]): boolean {
+  return parsed.protocol === 'https:' && parsed.port === '' && hosts.includes(parsed.hostname);
 }

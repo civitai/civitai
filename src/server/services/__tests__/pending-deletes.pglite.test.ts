@@ -828,6 +828,7 @@ describe('deletePostRows keeps a post under a child-safety report', () => {
       unavailable: true,
       unpublishedAt: null,
       unpublishedBy: null,
+      takedownNotice: null,
       parentModelId: null,
     });
     // Out of what a public read lists (`p."publishedAt" <= NOW()`).
@@ -967,6 +968,7 @@ describe('deletePostRows keeps a post under a child-safety report', () => {
         unavailable: false,
         unpublishedAt: null,
         unpublishedBy: null,
+        takedownNotice: null,
         parentModelId: null,
       });
 

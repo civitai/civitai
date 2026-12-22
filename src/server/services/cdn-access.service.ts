@@ -2,7 +2,7 @@ import { POST_PENDING_DELETE_REASON } from '@civitai/db-queries/content-deletion
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { env } from '~/env/server';
-import { isOwnerExemptBlock } from '~/shared/utils/image-blocked';
+import { isHardBlockedImage } from '~/shared/utils/image-blocked';
 import type { UnpublishReason } from '~/server/common/moderation-helpers';
 import { MODERATOR_TAKEDOWN_ACTIVITIES } from '~/server/common/moderator-takedown-activities';
 import { scanKeepsRowSql } from '~/server/common/image-visibility';
@@ -17,6 +17,7 @@ import {
   MATURE_UNDERAGE_REASON as MATURE_UNDERAGE,
   ownerHeldText,
   ownerReportedText,
+  postCsamHoldRemovedText,
 } from '@civitai/shared/held-url';
 import { CloudflarePurgeBusyError, purgeUrlsOrThrow } from '~/server/cloudflare/client';
 import { getImageEdgePurgeUrls } from '~/server/services/image-edge-purge';
@@ -137,7 +138,7 @@ function desiredPostAccess(post: PostAccessFacts | null): CdnAccess {
  */
 export function desiredImageAccess(image: ImageAccessFacts): CdnAccess {
   let access: CdnAccess = 'allow';
-  if (image.ingestion === 'Blocked' && !isOwnerExemptBlock(image.blockedFor)) {
+  if (isHardBlockedImage(image)) {
     const human =
       !!image.blockedAt &&
       !!image.lastTakedownActivityAt &&
@@ -552,7 +553,7 @@ async function loadFacts(urls: string[]) {
         p.metadata->>'unpublishedBy' AS "postUnpublishedBy",
         p.metadata ? 'unpublishedReason' AS "postModeratorReason",
         p.metadata->>'unpublishedReason' = ${POST_PENDING_DELETE_REASON} AS "postPendingDelete",
-        p.metadata->>'unpublishedReason' = ${CSAM_HOLD_POST_UNPUBLISH_REASON} AS "postCsamHoldRemoved",
+        ${Prisma.raw(postCsamHoldRemovedText('p.metadata'))} AS "postCsamHoldRemoved",
         (mv.meta->>'unpublishedReason' = ${MATURE_UNDERAGE_REASON}
           OR mo.meta->>'unpublishedReason' = ${MATURE_UNDERAGE_REASON}) AS "matureUnderageUnpublish",
         mv.status::text AS "versionStatus",

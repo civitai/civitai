@@ -87,7 +87,10 @@ import { PostImageDropzone } from '~/components/Post/EditV2/PostImageDropzone';
 // eslint-disable-next-line import/first
 import { POST_IMAGE_LIMIT } from '~/server/common/constants';
 // eslint-disable-next-line import/first
-import { orchestratorMediaTransmitter } from '~/store/post-image-transmitter.store';
+import {
+  hasGeneratorMediaReceiver,
+  orchestratorMediaTransmitter,
+} from '~/store/post-image-transmitter.store';
 
 const PICK_MESSAGE =
   "Your phone's photo picker gave us a file we can't open. Choose it from Files instead.";
@@ -321,6 +324,30 @@ describe('PostImageDropzone — items on their way to the post', () => {
     await vi.waitFor(() => expect(mocks.createPost).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(document.body.textContent).not.toContain('Preparing…'));
     expect(mocks.uploadToS3).not.toHaveBeenCalled();
+  });
+
+  // The generator's Post on a storyline's create page: the editor is already mounted, and the
+  // generator fills the slot before `src` reaches the query.
+  test('generator media handed to an open editor is picked up when src arrives after it', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => undefined));
+    const ui = (
+      <div data-testid="post-dropzone">
+        <PostImageDropzone />
+      </div>
+    );
+    const { rerender } = await renderWithProviders(ui, { user: { id: 1, muted: false } });
+    const preparingSrc = () =>
+      document.querySelector('[aria-label="Uploading"] img')?.getAttribute('src');
+
+    orchestratorMediaTransmitter.setUrls('generator', [{ url: SOURCE_URL }]);
+    await sleep(100);
+    expect(preparingSrc(), 'nothing to read without src').toBeUndefined();
+
+    mocks.params = { src: 'generator' };
+    await rerender(ui);
+    await vi.waitFor(() => expect(preparingSrc()).toBe(SOURCE_URL));
+    // The generator hands media over by `src` only while a dropzone is there to read it.
+    expect(hasGeneratorMediaReceiver()).toBe(true);
   });
 
   test.each([

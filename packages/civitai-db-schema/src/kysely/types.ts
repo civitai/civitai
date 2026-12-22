@@ -3636,12 +3636,55 @@ export type GenerationCoverage = {
    */
   coveredNext: boolean;
 };
+export type GenerationDispute = {
+  id: Generated<number>;
+  userId: number;
+  workflowId: string;
+  /**
+   * The disputed outputs as they stood at filing: `[{ id, blockedReason, nsfwLevel }]`, for display.
+   */
+  outputs: unknown;
+  userNote: string | null;
+  status: Generated<string>;
+  /**
+   * Who claimed it for an overturn in progress, and when.
+   */
+  resolvingById: number | null;
+  resolvingAt: Timestamp | null;
+  resolvedById: number | null;
+  resolvedAt: Timestamp | null;
+  resolvedReason: string | null;
+  resolvedMessage: string | null;
+  internalNote: string | null;
+  /**
+   * Per account, the request's refund as the ledger showed it after the overturn.
+   */
+  refunded: unknown | null;
+  /**
+   * Why an overturn refunded nothing, when it refunded nothing.
+   */
+  refundNote: string | null;
+  createdAt: Generated<Timestamp>;
+};
 export type GenerationPreset = {
   id: Generated<number>;
   userId: number;
   name: string;
   description: string | null;
+  /**
+   * The ecosystem key the preset was saved under, kept for releases that read it.
+   */
   ecosystem: string;
+  /**
+   * The generator surface the preset shows under. Reads follow `ecosystem` while an earlier
+   * release, which writes only that, can still run.
+   */
+  surface: string | null;
+  /**
+   * The base model the preset was saved under. Nothing reads it yet; it is kept because a
+   * surface spans several base models, so it cannot be recovered once `ecosystem` is gone.
+   */
+  baseModel: string | null;
   values: unknown;
   sortOrder: Generated<number>;
   createdAt: Generated<Timestamp>;
@@ -4382,25 +4425,33 @@ export type KnightsYesNoReference = {
   createdAt: Generated<Timestamp>;
   updatedAt: Timestamp;
 };
-export type LandingSpotlight = {
+export type LandingSpotlightCard = {
   id: Generated<number>;
-  surface: Generated<LandingSpotlightSurface>;
+  surface: LandingSpotlightSurface;
   position: number;
   title: string;
   hook: string | null;
   coverImageId: number | null;
   /**
-   * What the row features: a Model now; Image (songs, videos), Article and the rest as their
-   * landing pages ship. No foreign key, so the read path skips a row whose entity is gone.
+   * Music cards only: the song (an audio image) the hero's play button plays; null for none.
    */
-  entityType: EntityType;
-  entityId: number;
+  songImageId: number | null;
   /**
-   * Only for entityType Model.
+   * A site path or an https URL; null when only the buttons link.
    */
-  modelVersionId: number | null;
-  articleId: number | null;
-  isLaunch: Generated<boolean>;
+  href: string | null;
+  /**
+   * [{ label, href }], at most 2: the first renders primary.
+   */
+  buttons: Generated<unknown>;
+  /**
+   * [{ label, color }], at most 3; color is a Mantine theme colour name.
+   */
+  badges: Generated<unknown>;
+  /**
+   * The Stage panel's colour, a Mantine theme colour name (SPOTLIGHT_COLORS), checked in code.
+   */
+  color: Generated<string>;
   enabled: Generated<boolean>;
   createdById: number | null;
   createdAt: Generated<Timestamp>;
@@ -7716,6 +7767,7 @@ export type DB = {
   GeneratedImageSource: GeneratedImageSource;
   GenerationBaseModel: GenerationBaseModel;
   GenerationCoverage: GenerationCoverage;
+  GenerationDispute: GenerationDispute;
   GenerationPreset: GenerationPreset;
   GenerationServiceProvider: GenerationServiceProvider;
   GenerationSizePreset: GenerationSizePreset;
@@ -7772,7 +7824,7 @@ export type DB = {
   KnightsUnsure: KnightsUnsure;
   KnightsVote: KnightsVote;
   KnightsYesNoReference: KnightsYesNoReference;
-  LandingSpotlight: LandingSpotlight;
+  LandingSpotlightCard: LandingSpotlightCard;
   Leaderboard: Leaderboard;
   LeaderboardResult: LeaderboardResult;
   License: License;

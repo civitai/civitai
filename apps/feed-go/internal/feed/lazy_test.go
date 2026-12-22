@@ -122,7 +122,7 @@ func TestCollectPostsFollowsTheFeedCursor(t *testing.T) {
 		{S: "feed:1700:4"}:       {images: []Image{pimg(5, 30), pimg(6, 99)}, next: Cursor{S: "feed:1600:6"}},
 		{S: "feed:1600:6"}:       {images: []Image{pimg(7, 40)}},
 	}}
-	posts, cursor, err := collectPosts(context.Background(), src, Cursor{S: "500|1724677401898"}, 8, 3, map[int]bool{99: true})
+	posts, cursor, err := collectPosts(context.Background(), src, Cursor{S: "500|1724677401898"}, 8, 3, map[int]bool{99: true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestCollectPostsFollowsTheFeedCursor(t *testing.T) {
 	}
 	// The end of the feed (no next cursor) stops the loop with no cursor.
 	src = &fakeSource{pages: map[Cursor]fakePage{{}: {images: []Image{pimg(1, 10)}}}}
-	_, cursor, _ = collectPosts(context.Background(), src, Cursor{}, 8, 3, nil)
+	_, cursor, _ = collectPosts(context.Background(), src, Cursor{}, 8, 3, nil, nil)
 	if !cursor.None() || len(src.pageCalls) != 1 {
 		t.Fatalf("end of feed: cursor %v after %d calls", cursor, len(src.pageCalls))
 	}
@@ -487,5 +487,32 @@ func TestServePageSourceSelection(t *testing.T) {
 	_, err = Serve(context.Background(), &Deps{Model3Ds: model3dServed5}, Request{Input: in})
 	if fallback.Reason(err) != "input-cursor" {
 		t.Fatalf("postgres path with a feed cursor: err %v", err)
+	}
+}
+
+// A post whose page images are all hidden is not held, so it does not count towards the limit: the
+// loop fetches on until limit posts with something to show are held.
+func TestCollectPostsSkipsHiddenImages(t *testing.T) {
+	src := &fakeSource{pages: map[Cursor]fakePage{
+		{}:     {images: []Image{pimg(1, 10), pimg(2, 20), pimg(3, 10)}, next: Cursor{N: 2}},
+		{N: 2}: {images: []Image{pimg(4, 30)}, next: Cursor{N: 3}},
+		{N: 3}: {images: []Image{pimg(5, 40)}},
+	}}
+	posts, _, err := collectPosts(context.Background(), src, Cursor{}, 8, 2, nil, map[int]bool{2: true, 3: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(src.pageCalls) != 2 || len(posts) != 2 || !reflect.DeepEqual(imageIDs(posts[10]), []int{1}) || imageIDs(posts[30])[0] != 4 || posts[20] != nil {
+		t.Fatalf("pages %d, posts %v; want posts 10 [1] and 30 [4] after two pages", len(src.pageCalls), posts)
+	}
+}
+
+// dropHidden strips hidden images, drops hidden posts (a pinned post is fetched by id, past the page's
+// skip) and any post left empty.
+func TestDropHidden(t *testing.T) {
+	posts := map[int][]Image{10: {pimg(1, 10), pimg(2, 10)}, 20: {pimg(3, 20)}, 30: {pimg(4, 30)}}
+	dropHidden(posts, map[int]bool{30: true}, map[int]bool{2: true, 3: true})
+	if len(posts) != 1 || !reflect.DeepEqual(imageIDs(posts[10]), []int{1}) {
+		t.Fatalf("posts = %v, want only 10 [1]", posts)
 	}
 }

@@ -42,6 +42,13 @@ vi.mock('~/server/utils/server-side-helpers', () => ({
 vi.mock('~/server/services/user-banned-at.service', () => ({
   getUserBannedAtByUsername: async () => null,
 }));
+// Process boundary. The pages' SSR prefetch (~/server/utils/profile-layout-ssr) imports the flipt
+// client, which loads ~/env/server, and that throws "Invalid environment variables" in the
+// browser. Only FLIPT_FEATURE_FLAGS (read at module load) and isFliptSync are used on that path.
+vi.mock('~/server/flipt/client', () => ({
+  FLIPT_FEATURE_FLAGS: new Proxy({}, { get: (_t, key) => String(key) }),
+  isFliptSync: () => false,
+}));
 vi.mock('~/components/Profile/ProfileLayout2', () => ({ UserProfileLayout: undefined }));
 vi.mock('~/components/Post/Infinite/PostsInfinite', () => ({
   default: (props: { filters: Record<string, unknown> }) => {

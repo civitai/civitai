@@ -230,13 +230,25 @@ describe('Flux 3 Klein', () => {
     expect(data.resources).toEqual([]);
     const input = await editInput({ avatarStyle: style.key, model: klein });
     expect(input).toMatchObject({
-      engine: 'comfy',
-      ecosystem: 'flux3Klein',
-      model: 'distilled',
+      engine: 'fal',
+      model: 'flux3Klein',
+      modelVersion: 'distilled',
       images: [PORTRAIT.url],
       prompt: buildAvatarRestylePrompt(style),
     });
     expect(input.loras).toBeUndefined();
+  });
+
+  it("caps quantity at fal's 4 under a tier that allows more", () => {
+    const high = { ...EXT, limits: { ...EXT.limits, maxQuantity: 12 } };
+    const quantityOn = (model: { id: number; model: { type: string } }) => {
+      const store = generationHub.createStore({ ext: high });
+      store.set({ workflow: 'img2img:avatar', images: [PORTRAIT], model });
+      store.set({ quantity: 8 });
+      return store.getField('quantity')?.value;
+    };
+    expect(quantityOn(klein)).toBe(4);
+    expect(quantityOn({ id: nanoBananaVersionIds.v2, model: { type: 'Checkpoint' } })).toBe(8);
   });
 
   it('refines from an earlier result, sent as the second image', async () => {

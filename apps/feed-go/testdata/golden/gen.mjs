@@ -840,19 +840,21 @@ function cacheFetch(prefix, ids, { appendFn, lookup, idKey, ttl, notFoundTtl, ne
 const DAY = 24 * 60 * 60;
 const HOUR = 60 * 60;
 
-/** getUserCollectionPermissionsById (src/server/services/collection.service.ts), its `read` flag only:
- *  Public or Unlisted, then (signed in) the owner, a moderator, a contributor row holding VIEW. A
+/** getUserCollectionPermissionsById (src/server/services/collection.service.ts), its `read` and
+ *  `manage` flags: read is Public or Unlisted, then (signed in) the owner, a moderator, a contributor
+ *  row holding VIEW; manage is the owner, a moderator, a contributor row holding MANAGE. A
  *  collection that does not exist reads for no one (createEmptyPermissions). */
 function getUserCollectionPermissionsById({ id, userId, isModerator }) {
   T.collectionIds.add(id);
   const collection = COLLECTIONS[id];
-  if (!collection) return { read: false };
-  const permissions = { read: collection.read === 'Public' || collection.read === 'Unlisted' };
+  if (!collection) return { read: false, manage: false };
+  const permissions = { read: collection.read === 'Public' || collection.read === 'Unlisted', manage: false };
   if (!userId) return permissions;
-  if (userId === collection.userId) permissions.read = true;
-  if (isModerator && userId !== collection.userId) permissions.read = true;
+  if (userId === collection.userId) permissions.read = permissions.manage = true;
+  if (isModerator && userId !== collection.userId) permissions.read = permissions.manage = true;
   const contributor = collection.contributors.find((c) => c.userId === userId);
   if (contributor && userId !== collection.userId && contributor.permissions.includes('VIEW')) permissions.read = true;
+  if (contributor && userId !== collection.userId && contributor.permissions.includes('MANAGE')) permissions.manage = true;
   return permissions;
 }
 
@@ -1542,8 +1544,10 @@ function getAllImagesUncaptured(input) {
   const userId = input.user?.id;
   const isModerator = input.user?.isModerator ?? false;
   // The prefetched collection permission: no read is an empty page.
-  if (input.collectionId && !getUserCollectionPermissionsById({ userId, isModerator, id: input.collectionId }).read)
-    return { nextCursor: undefined, items: [] };
+  const collectionPermissions = input.collectionId
+    ? getUserCollectionPermissionsById({ userId, isModerator, id: input.collectionId })
+    : undefined;
+  if (input.collectionId && !collectionPermissions.read) return { nextCursor: undefined, items: [] };
   const includeCosmetics = include.includes('cosmetics');
   const rawImages = imageSql(input);
   const imageIds = rawImages.map((i) => i.id);
@@ -1665,6 +1669,17 @@ function getAllImagesUncaptured(input) {
     const resources = imageResources?.[i.id]?.resources;
     return {
       ...i,
+      // collectionItemAddedByIdForViewer (src/server/utils/collection-item-adder.ts): every adder for
+      // the owner and managers, else only the viewer's own.
+      ...(input.collectionId
+        ? {
+            collectionItemAddedById:
+              i.collectionItemAddedById != null &&
+              (collectionPermissions.manage || i.collectionItemAddedById === userId)
+                ? i.collectionItemAddedById
+                : null,
+          }
+        : {}),
       model3dId: null,
       meta: imageMeta?.[i.id] ?? null,
       // ...feedThumbnailFields(...): `nsfwLevel` overrides in place, `thumbnailUrl` is added here. The
@@ -1829,6 +1844,7 @@ function rebuildGallerySettings(key, modelId) {
       hiddenImages: {},
       level: level ?? allBrowsingLevelsFlag,
       pinnedPosts: {},
+      hiddenPosts: {},
     };
     settings = { ...preferences, creatorHiddenUserIds: [], sfwHeld };
   }
@@ -3720,12 +3736,21 @@ const INFINITE = [
   },
   {
     name: 'user-id-own-feed-mature-off',
-    description: '`userId` naming the signed-in viewer, mature content off: the owner’s own media keeps Newest (feedSortExempt), which the feed menu would withhold elsewhere.',
+    description: '`userId` naming the signed-in viewer, mature content off: the owner’s own media keeps Newest (feedSortExempt), and Node reads the owner’s own tab in Newest order from Postgres with their held images (isOwnMediaTabRead), which is not ported.',
+    fallback: 'infinite-own-media-tab',
     viewer: 1001,
     host: HOST.blue,
     input: { userId: 1001, sort: 'Newest', browsingLevel: 31, limit: 5 },
+  },
+  {
+    name: 'user-id-own-feed-newest-base-models',
+    showNsfw: true,
+    description: 'The owner’s own media tab in Newest with a `baseModels` filter: a narrowing filter (ownMediaTabNarrowed), so Node serves it from the feed rather than read the owner’s gallery from Postgres, and feed-go serves it too.',
+    viewer: 1001,
+    host: HOST.blue,
+    input: { userId: 1001, sort: 'Newest', baseModels: ['SDXL 1.0'], browsingLevel: 31, limit: 5 },
     replies: {
-      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=newest&limit=5': { body: { items: [8007, 8004, 8001] } },
+      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&baseModels=SDXL+1.0&sort=newest&limit=5': { body: { items: [8007, 8004, 8001] } },
     },
   },
   {
@@ -3754,9 +3779,9 @@ const INFINITE = [
     description: '`userId` naming the signed-in viewer: their own feed keeps the addon tag exclusions off (POI and minor still on, viewerId), userIds on the feed, the creator filter on the hydrate.',
     viewer: 1001,
     host: HOST.blue,
-    input: { userId: 1001, sort: 'Newest', browsingLevel: 31, limit: 5 },
+    input: { userId: 1001, sort: 'Most Reactions', browsingLevel: 31, limit: 5 },
     replies: {
-      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=newest&limit=5': { body: { items: [8007, 8004, 8001] } },
+      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=reactions&limit=5': { body: { items: [8007, 8004, 8001] } },
     },
   },
   {
@@ -4240,9 +4265,9 @@ const INFINITE = [
     goConfig: { servePublishedOnly: true },
     viewer: 1001,
     host: HOST.blue,
-    input: { userId: 1001, publishedOnly: false, sort: 'Newest', browsingLevel: 31, limit: 5 },
+    input: { userId: 1001, publishedOnly: false, sort: 'Most Reactions', browsingLevel: 31, limit: 5 },
     replies: {
-      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=newest&limit=5': { body: { items: [8007, 8004, 8001] } },
+      'levels=1%2C2%2C4%2C8%2C16&userIds=1001&excludeMinor=1&excludePoi=1&viewerId=1001&sort=reactions&limit=5': { body: { items: [8007, 8004, 8001] } },
       },
     },
   // `postIds` (FEED_GO_INFINITE_SERVE_INPUT_POST_IDS): several posts' media, always the Postgres path.

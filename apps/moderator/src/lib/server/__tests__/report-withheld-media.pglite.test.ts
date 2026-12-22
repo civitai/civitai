@@ -7,7 +7,7 @@ import { IMAGE_PAGES_SCHEMA } from './appeal-media-schema';
 
 /**
  * What the article, report and CSAM-hold reads send for an image the media access rule
- * (`restrictedImageIds`) withholds from this moderator: no key, beside an open control image sent
+ * (`restrictedImageAccess`) withholds from this moderator: no key, beside an open control image sent
  * as it is. The withheld image carries no mark of its own; a copy on its url is blocked as CSAM.
  */
 

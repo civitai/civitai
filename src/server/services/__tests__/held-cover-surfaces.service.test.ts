@@ -114,8 +114,8 @@ describe('a cover the servable rule refuses', () => {
   });
 });
 
-// civitai/civitai#11750. The editor reads are moderator-only: a moderator keeps every hold but the csam one, which only
-// the cover's uploader keeps. A dropped cover is undefined so that saving the editor does not clear it.
+// civitai/civitai#11750. The editor reads are moderator-only: a moderator keeps every hold but the csam one, which no
+// reader keeps. A dropped cover is undefined so that saving the editor does not clear it.
 const OTHER_MOD = { userId: 8, asOwner: true };
 describe.each([
   ['csam', undefined],
@@ -191,9 +191,10 @@ it('a charged purchase succeeds with no cover when the cover read fails', async 
   expect(record).toMatchObject({ code: 'CODE-1', purchasableReward: { id: 3, coverImage: null } });
 });
 
-// civitai/civitai#11750. Owners always see their own media: the uploader keeps a csam-held cover on the owner view only.
+// civitai/civitai#11750, narrowed by civitai/civitai#12610: a csam-held cover is withheld from its
+// own uploader too, owner view or not.
 describe.each([
-  [{ userId: 7, asOwner: true }, HELD],
+  [{ userId: 7, asOwner: true }, undefined],
   [{ userId: 7, asOwner: false }, undefined],
 ])('a csam-held cover in the editor of its uploader %o', (viewer, expected) => {
   it('getPurchasableReward', async () => {

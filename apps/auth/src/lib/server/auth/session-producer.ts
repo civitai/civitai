@@ -8,11 +8,16 @@ import {
 import { jsonArrayFrom, jsonObjectFrom } from 'kysely/helpers/postgres';
 import { REDIS_KEYS, REDIS_SYS_KEYS } from '@civitai/redis';
 import { env } from '$env/dynamic/private';
-import type { SessionUser } from '@civitai/auth';
+import { isSessionUserFor, type SessionUser } from '@civitai/auth';
 import { db } from '../db/db';
 import { getRedis, getSysRedis } from '../redis';
 import { shapeSessionUser } from './session-shape';
 import { SYSTEM_WORKLOAD_ROLE } from '../oauth/constants';
+import {
+  assertSessionUserFor,
+  countSessionUserMismatch,
+  SessionUserMismatchError,
+} from './session-user-check';
 
 // The auth hub is the SOLE PRODUCER of session-user data (docs/thin-session-token-design.md, "LOCKED
 // ARCHITECTURE"): query the user (+ profile picture + active subscriptions) + permissions, shape the rich
@@ -125,6 +130,7 @@ export async function produceSessionUser(userId: number): Promise<SessionUser | 
     .executeTakeFirst();
 
   if (!row) return null;
+  assertSessionUserFor(row, userId, 'database');
   // The account that owns workload clients is not a person and never has a session.
   if (row.roleRows.some((r) => r.role === SYSTEM_WORKLOAD_ROLE)) return null;
 
@@ -192,21 +198,65 @@ export async function getOrProduceSessionUser(userId: number): Promise<SessionUs
 async function readOrProduceSessionUser(userId: number): Promise<SessionUser | null> {
   const redis = getRedis();
   if (redis) {
+    let cached: SessionUser | null | undefined;
     try {
-      const cached = await redis.packed.get<SessionUser>(`${REDIS_KEYS.USER.SESSION}:${userId}`);
-      // `clearedAt` marks a tombstoned entry (mirrors the resolver) — treat as a miss.
-      if (cached && typeof cached === 'object' && !('clearedAt' in cached)) return cached;
+      cached = await redis.packed.get<SessionUser>(`${REDIS_KEYS.USER.SESSION}:${userId}`);
     } catch {
       // cache blip — fall through to produce fresh
     }
+    // `clearedAt` marks a tombstoned entry (mirrors the resolver) — treat as a miss.
+    if (cached && typeof cached === 'object' && !('clearedAt' in cached)) {
+      if (isSessionUserFor(cached, userId)) return cached;
+      countSessionUserMismatch('cache', cached);
+      return replaceCachedEntry(userId);
+    }
   }
-  return produceSessionUser(userId);
+  return produceOnce(userId, () => produceSessionUser(userId));
+}
+
+// One produce per user at a time for reads through the cache, so many requests that miss together, or that all
+// found the same unusable entry, make one database read. A shared result is safe to share: produceSessionUser
+// refuses a row for any other id.
+const producing = new Map<number, Promise<SessionUser | null>>();
+
+function produceOnce(
+  userId: number,
+  produce: () => Promise<SessionUser | null>
+): Promise<SessionUser | null> {
+  const running = producing.get(userId);
+  if (running) return running;
+  const p = produce().finally(() => {
+    if (producing.get(userId) === p) producing.delete(userId);
+  });
+  producing.set(userId, p);
+  return p;
+}
+
+// A cached entry for another id: delete it and produce from the database. The delete comes first because a
+// produce with degraded permissions writes nothing, which would leave the entry in place. Any failure here is
+// the mismatch, never "no such user".
+function replaceCachedEntry(userId: number): Promise<SessionUser | null> {
+  const asMismatch = (err: unknown): never => {
+    throw err instanceof SessionUserMismatchError ? err : new SessionUserMismatchError();
+  };
+  const running = producing.get(userId);
+  if (running) return running.catch(asMismatch);
+  return produceOnce(userId, async () => {
+    await deleteCachedEntry(userId);
+    return produceSessionUser(userId).catch(asMismatch);
+  });
 }
 
 // Bust a user's cached session (the write-side primitive behind `POST /api/auth/identity`). Deletes the
 // shared key so the next read re-produces. Best-effort: a redis blip leaves the (stale) entry to expire by
-// TTL rather than failing the caller.
+// TTL rather than failing the caller. A produce already running read the user before this change, so reads
+// after it start their own instead of joining that one.
 export async function invalidateSessionUser(userId: number): Promise<void> {
+  producing.delete(userId);
+  await deleteCachedEntry(userId);
+}
+
+async function deleteCachedEntry(userId: number): Promise<void> {
   const redis = getRedis();
   if (!redis) return;
   try {

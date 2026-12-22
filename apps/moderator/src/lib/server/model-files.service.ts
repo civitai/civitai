@@ -1,4 +1,5 @@
 import { dbRead } from './db';
+import { metaString } from './reports.service';
 
 export type ModelFile = {
   id: number;
@@ -14,11 +15,6 @@ export type ModelFile = {
   visibility: string;
   /** Bytes deleted, row kept. */
   purged: boolean;
-};
-
-const metaString = (meta: unknown, key: string): string | null => {
-  const v = meta && typeof meta === 'object' ? (meta as Record<string, unknown>)[key] : undefined;
-  return typeof v === 'string' && v ? v : null;
 };
 
 /** A model's current files by version. A replaced file is history, and listing it beside its

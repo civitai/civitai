@@ -60,6 +60,7 @@ import {
   PRIMARY_TEXT,
 } from '~/components/MusicPlayer/music-accent';
 import { MusicPlayerBar } from '~/components/MusicPlayer/MusicPlayerBar';
+import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
 
 // A cover's <img> that rendered, recorded when its load fails (see the helper).
@@ -86,6 +87,26 @@ const coverRated = (nsfwLevel: number): PlayerSongCover => ({
   hash: flatHash(0xe6, 0x49, 0x80),
   nsfwLevel,
 });
+
+/** The song as a feed lists it, its creator wearing a badge and an avatar decoration. */
+const dressedSong = () =>
+  songTrack({
+    id: SONG_ID,
+    url: 'song-key',
+    metadata: { title: 'Midnight Arcade', duration: 212 },
+    user: {
+      id: 2,
+      username: 'neonwave',
+      cosmetics: [
+        { cosmetic: { id: 5, type: 'Badge', name: 'Gold badge', data: { url: 'badge.png' } } },
+        { cosmetic: { id: 6, type: 'ProfileDecoration', name: 'Halo', data: { url: 'halo.png' } } },
+      ],
+    } as never,
+  });
+const expectDressedCreator = async () => {
+  await expect.element(page.getByRole('img', { name: 'Gold badge' })).toBeInTheDocument();
+  expect(document.querySelector('img[src*="halo.png"]')).not.toBeNull();
+};
 
 const player = () => useMusicPlayerStore.getState();
 /** The element a pointer at the middle of `el` lands on. */
@@ -144,6 +165,17 @@ describe('the global player bar', () => {
     expect(detailLinks[1].textContent).toBe('Midnight Arcade');
     await expect
       .element(region.getByRole('link', { name: 'neonwave' }))
+      .toHaveAttribute('href', '/user/neonwave/music');
+  });
+
+  test('the creator shows with their avatar decoration and badge, still linking to their music', async () => {
+    player().playTrack(dressedSong());
+    await renderWithProviders(<MusicPlayerBar />);
+    await expectDressedCreator();
+    await expect
+      .element(
+        page.getByRole('region', { name: 'Music player' }).getByRole('link', { name: /neonwave/ })
+      )
       .toHaveAttribute('href', '/user/neonwave/music');
   });
 
@@ -675,6 +707,18 @@ describe('on a phone', () => {
     expect(document.querySelector('[data-testid="timed-comment-label"]')).toBeNull();
     expect(bar().getBoundingClientRect().height).toBe(62);
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+  });
+
+  test("the mini bar and the sheet show the creator's avatar decoration and badge", async () => {
+    player().playTrack(dressedSong());
+    await renderPhone();
+    await expectDressedCreator();
+    await openSheet();
+    await expect.element(sheet().getByRole('img', { name: 'Gold badge' })).toBeInTheDocument();
+    await expect
+      .element(sheet().getByRole('link', { name: /neonwave/ }))
+      .toHaveAttribute('href', '/user/neonwave/music');
+    expect(bar().getBoundingClientRect().height).toBe(62);
   });
 
   test('tapping the song opens the now-playing sheet; play/pause and comments do not', async () => {

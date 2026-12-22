@@ -21,15 +21,15 @@ vi.mock('~/server/services/orchestrator/orchestrator.service', async (importOrig
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { imageScanSubmittedCounter } from '~/server/prom/client';
 import { createImage, enqueueImageIngestion, ingestImage } from '~/server/services/image.service';
-import type { IngestImageInput } from '~/server/schema/image.schema';
+import type { QueuedImageInput } from '~/server/schema/image.schema';
 
 const STORAGE_KEY = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/name.png';
 const EVIL_URL = 'https://evil.com/scan-me.png';
 
-const image = (url: string, id = 4242): IngestImageInput => ({
+const image = (url: string, id = 4242): QueuedImageInput => ({
   id,
   url,
-  type: 'image' as IngestImageInput['type'],
+  type: 'image' as QueuedImageInput['type'],
   width: 100,
   height: 100,
 });
@@ -69,12 +69,12 @@ describe('ingestImage URL allowlist (submit seam)', () => {
     expect(result).toBe(false);
     expect(mockCreateImageIngestionRequest).not.toHaveBeenCalled();
 
-    // The one write is the submit-failure stamp: permanent class -> ingestion=Error,
-    // so the cron terminalizes on this attempt instead of retrying forever.
+    // The one write is the submit-failure stamp: a permanent class ends the attempt (Error, or
+    // Scanned for a rescan of a Scanned row), so the cron does not retry it forever.
     expect(captured).toHaveLength(1);
-    // Args: (template, isPermanent, ImageIngestionStatus.Error, ...the rest, imageId).
+    // Args: (template, isPermanent, ...). Where a permanent failure leaves the row is run in SQL by
+    // image-scan-permanent-failure.sql.behavior.test.ts.
     expect(captured[0][1]).toBe(true);
-    expect(captured[0][2]).toBe('Error');
     const errorJson = JSON.parse(String(captured[0].find((v) => String(v).includes('send-fail'))));
     expect(errorJson.failureType).toBe('send-fail');
     expect(errorJson.responseStatus).toBe(400);

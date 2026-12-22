@@ -5,6 +5,12 @@ import type {
   IssueTrackerWriteClient,
 } from '~/server/services/blocks/app-listing-issue-tracker.service';
 
+/** What the draft create and the reused draft's link sync read and write. */
+type DraftListingDb = Pick<PrismaClient, 'appListing'> &
+  SourceRepoReadClient &
+  IssueTrackerReadClient &
+  IssueTrackerWriteClient;
+
 /**
  * THE ONE create of an on-site pre-approval DRAFT store listing (the draft made at a first
  * submit, or by App Assistant before it): kind
@@ -17,16 +23,14 @@ import type {
  * The `repository` / `bugs` links live in manual-apply columns: each is probed first, and a probe
  * that cannot answer reads as "absent", so the link is left for approve's re-sync rather than
  * failing the create. `issue_tracker_url` is a no-type column, written by raw SQL after the
- * create, best-effort.
+ * create, best-effort. The links are resolved by {@link resolveDraftLinks}, the same resolution a
+ * later submit that REUSES the draft applies through {@link syncOnsiteDraftLinks}.
  *
  * Throws what the create throws (a lost slug race is a P2002): the caller decides what that means.
  * Returns the new listing's id.
  */
 export async function createOnsiteDraftListing(
-  db: Pick<PrismaClient, 'appListing'> &
-    SourceRepoReadClient &
-    IssueTrackerReadClient &
-    IssueTrackerWriteClient,
+  db: DraftListingDb,
   {
     slug,
     manifest,
@@ -40,17 +44,17 @@ export async function createOnsiteDraftListing(
     logAs: string;
   }
 ): Promise<string> {
-  const [{ buildListingScalarSync, buildListingIssueTrackerSync }, { newAppListingId }] =
-    await Promise.all([
-      import('~/server/services/blocks/app-listing-mapper'),
-      import('~/server/utils/app-block-ids'),
-    ]);
-  const { sourceRepoAvailable, issueTrackerAvailable } = await probeDraftLinkColumns(db, slug);
+  const [{ buildListingScalarSync }, { newAppListingId }] = await Promise.all([
+    import('~/server/services/blocks/app-listing-mapper'),
+    import('~/server/utils/app-block-ids'),
+  ]);
+  const links = await resolveDraftLinks(db, { slug, manifest });
+  // The text only: the links come from `resolveDraftLinks` (`sourceRepoAvailable` defaults to
+  // false, so this leaves `sourceRepoUrl` out).
   const scalars = buildListingScalarSync({
     manifest,
     blockId: slug,
     category: typeof manifest.category === 'string' ? manifest.category : null,
-    sourceRepoAvailable,
   });
   const id = newAppListingId();
   await db.appListing.create({
@@ -64,7 +68,7 @@ export async function createOnsiteDraftListing(
       description: scalars.description,
       category: scalars.category,
       // Absent (not null) when the column is unavailable — see `buildListingScalarSync`.
-      ...(scalars.sourceRepoUrl !== undefined ? { sourceRepoUrl: scalars.sourceRepoUrl } : {}),
+      ...(links.sourceRepoUrl !== undefined ? { sourceRepoUrl: links.sourceRepoUrl } : {}),
       // Approve re-syncs the rating authoritatively from the AppBlock; SFW so an omitted rating
       // is never mature. Drives the asset NSFW-scan threshold while pending.
       contentRating: typeof manifest.contentRating === 'string' ? manifest.contentRating : 'g',
@@ -73,12 +77,12 @@ export async function createOnsiteDraftListing(
     },
     select: { id: true },
   });
-  const tracker = buildListingIssueTrackerSync({ manifest, issueTrackerAvailable });
-  if (tracker.write && tracker.value !== null) {
+  // A new row's link is already NULL: only a value needs writing.
+  if (links.issueTracker.write && links.issueTracker.value !== null) {
     const { writeIssueTrackerBestEffort, writeListingIssueTrackerUrl } = await import(
       '~/server/services/blocks/app-listing-issue-tracker.service'
     );
-    const value = tracker.value;
+    const value = links.issueTracker.value;
     await writeIssueTrackerBestEffort(`${logAs} ${slug}`, () =>
       writeListingIssueTrackerUrl(db, id, value)
     );
@@ -87,9 +91,88 @@ export async function createOnsiteDraftListing(
 }
 
 /**
+ * Apply the manifest's `repository` / `bugs` links to `userId`'s EXISTING pre-approval draft of
+ * `slug` — the draft a submit reuses (kept after a withdraw or reject, or made earlier by App
+ * Assistant). Without it that draft shows the links of the manifest it was minted from until
+ * approve re-syncs them. Same resolution and column probes as {@link createOnsiteDraftListing}:
+ * a link the manifest dropped is CLEARED, and a column that is unavailable is not named.
+ *
+ * Each write is scoped to the submitter's pre-approval draft (`ownPreApprovalDraftWhere` and its
+ * SQL twin), so a row approved or taken over in between is never written. Links only: the
+ * name/tagline/description/category/rating of a reused draft stay as minted until approve.
+ *
+ * The issue-tracker write is best-effort (logged, never thrown); the source-repo write throws what
+ * it throws, so the caller decides — `submitVersion` logs and carries on.
+ */
+export async function syncOnsiteDraftLinks(
+  db: DraftListingDb,
+  {
+    slug,
+    manifest,
+    userId,
+    logAs,
+  }: {
+    slug: string;
+    manifest: Record<string, unknown>;
+    userId: number;
+    /** Who synced it, for the best-effort link write's log line. */
+    logAs: string;
+  }
+): Promise<void> {
+  const links = await resolveDraftLinks(db, { slug, manifest });
+  if (links.issueTracker.write) {
+    const { writeIssueTrackerBestEffort, writeOwnPreApprovalDraftIssueTrackerUrl } = await import(
+      '~/server/services/blocks/app-listing-issue-tracker.service'
+    );
+    const value = links.issueTracker.value;
+    await writeIssueTrackerBestEffort(`${logAs} ${slug}`, () =>
+      writeOwnPreApprovalDraftIssueTrackerUrl(db, { slug, userId }, value)
+    );
+  }
+  if (links.sourceRepoUrl !== undefined) {
+    const { ownPreApprovalDraftWhere } = await import(
+      '~/server/services/blocks/draft-listing-reservation'
+    );
+    await db.appListing.updateMany({
+      where: ownPreApprovalDraftWhere({ slug, userId }),
+      data: { sourceRepoUrl: links.sourceRepoUrl },
+    });
+  }
+}
+
+/**
+ * The manifest's links as a draft stores them, each only when its column is available:
+ * `sourceRepoUrl` is ABSENT (not null) when that column is unavailable, and `issueTracker` says
+ * whether to write at all. `null` means "the manifest has none": clear it.
+ */
+async function resolveDraftLinks(
+  db: SourceRepoReadClient & IssueTrackerReadClient,
+  { slug, manifest }: { slug: string; manifest: Record<string, unknown> }
+): Promise<{
+  sourceRepoUrl?: string | null;
+  issueTracker: { write: false } | { write: true; value: string | null };
+}> {
+  const { buildListingScalarSync, buildListingIssueTrackerSync } = await import(
+    '~/server/services/blocks/app-listing-mapper'
+  );
+  const { sourceRepoAvailable, issueTrackerAvailable } = await probeDraftLinkColumns(db, slug);
+  const { sourceRepoUrl } = buildListingScalarSync({
+    manifest,
+    blockId: slug,
+    category: null,
+    sourceRepoAvailable,
+  });
+  return {
+    ...(sourceRepoUrl !== undefined ? { sourceRepoUrl } : {}),
+    issueTracker: buildListingIssueTrackerSync({ manifest, issueTrackerAvailable }),
+  };
+}
+
+/**
  * Which manual-apply link columns the draft may name. Each probe that THROWS (a transient fault,
- * not a missing column) reads as `false`: at draft mint an omitted link is harmless — approve
- * re-syncs both from the manifest — whereas a throw here would cost the author the whole draft.
+ * not a missing column) reads as `false`: an omitted link is harmless — approve re-syncs both
+ * from the manifest — whereas a throw here would cost the author the whole draft (at mint) or a
+ * log line in place of the other link (at a reuse).
  */
 async function probeDraftLinkColumns(
   db: SourceRepoReadClient & IssueTrackerReadClient,
@@ -105,8 +188,8 @@ async function probeDraftLinkColumns(
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn(
-        `[draft listing] ${name} column probe failed (slug=${slug}); the draft is minted without ` +
-          `that link and approve writes it: ${err instanceof Error ? err.message : String(err)}`
+        `[draft listing] ${name} column probe failed (slug=${slug}); that link is not written ` +
+          `to the draft and approve writes it: ${err instanceof Error ? err.message : String(err)}`
       );
       return false;
     }

@@ -341,6 +341,7 @@ describe('draft serialisation', () => {
       tags: ['anime'],
       titleTemplate: '{model} — {n}',
     },
+    hidePrompts: true,
     presetId: 3,
     promotedNames: { model: 'Neon Noir', version: 'v2.0' },
     schedule: {
@@ -380,6 +381,11 @@ describe('draft serialisation', () => {
     );
     expect(restored?.fixedDates).toBeNull();
     expect(restored?.media).toHaveLength(2);
+  });
+
+  it('reads a draft saved before Hide prompts existed as prompts shown', () => {
+    const { hidePrompts: _hidePrompts, ...saved } = serializeDraft(draft());
+    expect(parseDraft(saved, now)?.hidePrompts).toBe(false);
   });
 
   it('rejects anything it cannot read', () => {

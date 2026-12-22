@@ -39,10 +39,6 @@ export const FEED_GO_SHADOW_OUTCOMES = [
   // Reading the response's headers (res.getHeaders) threw: not sent, since the header comparison
   // would be lost without a trace.
   'skipped_headers',
-  // Sampled, but the request carried an API credential (REST only): not mirrored, because Node's
-  // response can echo it (`metadata.nextPage` keeps `?token=`), and feed-go falls back on any
-  // credential anyway. Counted so that share of the traffic is still visible.
-  'skipped_credential',
   // A corpus-only sample (FEED_GO_SHADOW_CORPUS_ONLY_RATE; infinite only): a credentialed
   // request posted with the credential taken out, for feed-go's eval capture only, and feed-go
   // answered 2xx. Its other ends are the shared outcomes above (dropped_*, rejected, timeout, error).
@@ -52,7 +48,7 @@ export const FEED_GO_SHADOW_OUTCOMES = [
 export type FeedGoShadowOutcome = (typeof FEED_GO_SHADOW_OUTCOMES)[number];
 
 /** The mirrored routes, as feed-go labels them (`feed_endpoint` on its feed_go_* series too). */
-export const FEED_GO_SHADOW_ENDPOINTS = ['infinite', 'v1-models', 'model-associated'] as const;
+export const FEED_GO_SHADOW_ENDPOINTS = ['infinite', 'model-associated'] as const;
 export type FeedGoShadowEndpoint = (typeof FEED_GO_SHADOW_ENDPOINTS)[number];
 
 const NAME = 'civitai_app_feed_go_shadow_samples_total';
@@ -65,7 +61,6 @@ const feedGoShadowCounter = registerInstrumentationMetric(
       help:
         'Sampled requests mirrored to the feed-go shadow comparator, by outcome and endpoint ' +
         '(infinite: image.getInfinite, flag feed-go-shadow-infinite; ' +
-        'v1-models: GET /api/v1/models, flag feed-go-shadow-v1-models; ' +
         'model-associated: model.getAssociatedResourcesCardData, flag ' +
         'feed-go-shadow-model-associated). Only sampled requests are counted ' +
         '(FEED_GO_SHADOW_URL set, FEED_GO_SHADOW_SAMPLE_RATE > 0).',

@@ -197,6 +197,12 @@ export const articleUnpublishReasons = {
       'Articles must be genuine written content intended for the community. Articles published solely for testing are prohibited.',
     type: 'policy',
   },
+  'terms-of-service': {
+    optionLabel: 'Terms of Service',
+    notificationMessage:
+      "A moderator unpublished this article because it doesn't follow our Terms of Service.",
+    type: 'policy',
+  },
   'insufficient-description': {
     optionLabel: 'Insufficient content',
     notificationMessage:
@@ -214,7 +220,7 @@ export const articleUnpublishReasons = {
     notificationMessage: '',
     type: 'policy',
   },
-} as const satisfies Partial<Record<UnpublishReason, UnpublishReasonDetail>>;
+} as const satisfies Record<string, UnpublishReasonDetail>;
 
 export type ArticleUnpublishReason = keyof typeof articleUnpublishReasons;
 

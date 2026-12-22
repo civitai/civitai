@@ -159,6 +159,19 @@ export const sourceMetadataStore = {
   setMetadata: (url: string, metadata: Omit<SourceMetadata, 'extractedAt'>) => {
     useSourceMetadataStore.getState().setMetadata(url, metadata);
   },
+  setGenerationSource: (output: {
+    url: string;
+    params?: Record<string, unknown>;
+    resources?: Array<Record<string, unknown>>;
+    remixOfId?: number | null;
+  }) => {
+    if (!output.params && !output.resources) return;
+    useSourceMetadataStore.getState().setMetadata(output.url, {
+      params: output.params,
+      resources: output.resources,
+      ...(output.remixOfId != null ? { remixOfId: output.remixOfId } : {}),
+    });
+  },
   getMetadata: (url: string) => {
     return useSourceMetadataStore.getState().getMetadata(url);
   },

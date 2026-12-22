@@ -66,6 +66,7 @@ import {
   SEARCH_UPLOAD_SCAN_FAILED_MESSAGE,
   SEARCH_UPLOAD_SCAN_TIMEOUT_MS,
   SEARCH_UPLOAD_SOURCE_MESSAGE,
+  SEARCH_UPLOAD_STORE_DEADLINE_MS,
   SEARCH_UPLOAD_TTL_MS,
   SEARCH_UPLOAD_USER_DAILY_LIMITS,
 } from '~/server/services/image-search-upload.service';
@@ -244,7 +245,7 @@ describe("one of the viewer's upload searches at a time", () => {
   it("does not free a newer search's hold when the first outlives its own", async () => {
     let release!: () => void;
     const first = withSearchUploadSearch(5, () => new Promise<void>((r) => (release = r)));
-    await Promise.resolve();
+    await vi.waitFor(() => expect(release).toBeDefined());
     const key = holdKey()!;
     store.set(key, 'newer-request-token');
     release();
@@ -282,6 +283,74 @@ describe("one of the viewer's upload searches at a time", () => {
         throw refusal;
       })
     ).rejects.toBe(refusal);
+  });
+});
+
+describe('a store that stops answering', () => {
+  const never = () => new Promise<never>(() => undefined);
+  const refusal = new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'cap' });
+  const prepare = () =>
+    prepareSearchUpload({ userId: 5, url: BLOB_URL, source: SOURCE, req: {} as never });
+  /** How `run` settled by the store deadline, or 'still waiting'. */
+  const settledByDeadline = async (run: Promise<unknown>) => {
+    let outcome: unknown = 'still waiting';
+    run.then(
+      () => (outcome = 'resolved'),
+      (error) => (outcome = error)
+    );
+    await vi.advanceTimersByTimeAsync(SEARCH_UPLOAD_STORE_DEADLINE_MS + 1);
+    return outcome;
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    h.claim.mockReset().mockResolvedValue(async () => undefined);
+    orch.submitSearchUploadScan.mockReset().mockResolvedValue('wf-1');
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('refuses a search whose hold gets no answer, without running it', async () => {
+    const run = vi.fn();
+    redisMock.redis.set.mockImplementation(never);
+    expect(await settledByDeadline(withSearchUploadSearch(5, run))).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("does not keep a search's refusal waiting on the release", async () => {
+    redisMock.redis.eval.mockImplementation(never);
+    const search = withSearchUploadSearch(5, async () => {
+      throw refusal;
+    });
+    expect(await settledByDeadline(search)).toBe(refusal);
+  });
+
+  it.each([
+    ['the read for an earlier upload', () => redisMock.redis.packed.get.mockImplementation(never)],
+    ['the hold', () => redisMock.redis.set.mockImplementation(never)],
+  ])('refuses an upload when %s gets no answer, without a scan', async (_name, stall) => {
+    stall();
+    expect(await settledByDeadline(prepare())).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(orch.submitSearchUploadScan).not.toHaveBeenCalled();
+  });
+
+  it("does not keep an upload's refusal waiting on the release", async () => {
+    h.claim.mockReset().mockRejectedValue(refusal);
+    redisMock.redis.eval.mockImplementation(never);
+    redisMock.redis.del.mockImplementation(never);
+    expect(await settledByDeadline(prepare())).toBe(refusal);
+  });
+
+  it('frees a hold whose write landed after the deadline', async () => {
+    redisMock.redis.set.mockImplementation(async (key: string, value: unknown) => {
+      store.set(key, value);
+      return never();
+    });
+    await settledByDeadline(withSearchUploadSearch(5, vi.fn()));
+    expect([...store.keys()]).toEqual([]);
   });
 });
 

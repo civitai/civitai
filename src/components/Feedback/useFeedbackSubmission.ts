@@ -8,7 +8,7 @@ import type { CreateFeedbackInput } from '~/server/schema/feedback.schema';
 import type { FeedbackArea } from '~/shared/constants/feedback.constants';
 import { FEEDBACK_IMAGE_MAX_COUNT } from '~/shared/constants/feedback.constants';
 import { showErrorNotification } from '~/utils/notifications';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
 
 /**
@@ -138,7 +138,7 @@ export function useFeedbackSubmission({
         title: 'Image too large',
         error: new Error(
           `${rejectedForSize.map((file) => file.name).join(', ')} — images must be under ` +
-            `${formatBytes(FEEDBACK_ATTACHMENT_MAX_BYTES)}.`
+            `${formatByteLimit(FEEDBACK_ATTACHMENT_MAX_BYTES)}.`
         ),
       });
     if (rejectedForCount.length)

@@ -88,6 +88,22 @@ describe('new-article webhook payload', () => {
     );
   });
 
+  it('sends no part of the unpublish record', async () => {
+    const { payload } = await send([
+      {
+        ...article(image(10)),
+        metadata: {
+          theme: 'x',
+          unpublishedReason: 'made-up-reason',
+          customMessage: 'note',
+          unpublishedBy: 99,
+          unpublishedAt: '2026-01-01T00:00:00.000Z',
+        },
+      },
+    ]);
+    expect(payload[0].metadata).toEqual({ theme: 'x' });
+  });
+
   it('sends a servable cover', async () => {
     const { payload } = await send([article(image(10))]);
     expect(payload[0].coverImage).toMatchObject({ id: 10 });

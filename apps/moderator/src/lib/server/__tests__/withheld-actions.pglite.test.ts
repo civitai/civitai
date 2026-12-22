@@ -9,7 +9,7 @@ import { IMAGE_PAGES_SCHEMA } from './appeal-media-schema';
 /**
  * The tag, image-help, showcase and rescan actions, and the reads that send a url rather than an
  * image id (a legacy profile image, a generator trigger's inputs), against the media access rule
- * (`restrictedImageIds`) on pglite. Each withheld case sits beside an open control. The main-app
+ * (`restrictedImageAccess`) on pglite. Each withheld case sits beside an open control. The main-app
  * calls and the moderator database are faked.
  */
 

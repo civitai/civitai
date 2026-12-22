@@ -6,9 +6,10 @@ import { OUTSIDE_TRIAL, recordingSsg, SIGNED_IN, trialRequest } from '../ssr-ski
 /**
  * `/posts/[postId]`'s `getServerSideProps` under `ssrSignedInSkipPrefetchPosts`.
  *
- * - Flag ON + signed in: `post.get` (the `<head>`, and NotFound when the viewer gets no post), the
- *   contest details (the rating the page gates on) and the hidden preferences (NotFound for a
- *   blocked creator); no image list and no image filters; the page gets `deferredSsr: true`.
+ * - Flag ON + signed in: the same prefetch set as the full page — `post.get` (the `<head>`, and
+ *   NotFound when the viewer gets no post), the image list (the shell's first image, the page's
+ *   largest paint), the contest details (the rating the page gates on) and the hidden preferences
+ *   (NotFound for a blocked creator); the page gets `deferredSsr: true` and renders less.
  * - Flag OFF, the model page's flag, anonymous, a verified bot, a bot-cache candidate or a
  *   `/_next/data` request: the full prefetch set and the props exactly as before (no `deferredSsr`).
  * - Every 404 (bad id, missing post, a post `getPostDetail` refuses) and the ad gating are the same
@@ -93,7 +94,8 @@ const FULL = [
   'prefetch post.getContestCollectionDetails',
   'prefetchInfinite image.getInfinite',
 ];
-const SKIP = FULL.filter((p) => p !== 'prefetchInfinite image.getInfinite');
+// The shell renders the first image, so it keeps the image list: only the render differs.
+const SKIP = FULL;
 
 const page = (deferredSsr: boolean) => ({
   props: {
@@ -112,12 +114,12 @@ beforeEach(() => {
 });
 
 describe('post page getServerSideProps — ssrSignedInSkipPrefetchPosts', () => {
-  it('ON + signed in: no image list, and the page renders its shell', async () => {
+  it('ON + signed in: the image list for the first image, and the page renders its shell', async () => {
     const { result, procs, cohort, route } = await run({ features: ON });
 
     expect(procs).toEqual(SKIP);
-    // Nor the filters the image list is queried with.
-    expect(m.imageFilters).toBe(0);
+    // With the filters the image list is queried with, as the full page asks.
+    expect(m.imageFilters).toBe(1);
     expect(result).toEqual(page(true));
     expect(cohort).toBe('skip');
     expect(route).toBe('/posts/[postId]/[[...postSlug]]');

@@ -2,7 +2,10 @@ import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit';
 import { building } from '$app/environment';
 import { env } from '$env/dynamic/private';
 import {
+  isFollowableRequest,
   isNavigationRequest,
+  spokeFollowResponse,
+  spokeForbiddenResponse,
   spokeReauthResponse,
   spokeUnavailableResponse,
   withSetCookies,
@@ -56,16 +59,32 @@ export const handle: Handle = async ({ event, resolve }) => {
 
   const result = await guard.check(event.request.headers.get('cookie') ?? '', event.url.href, {
     navigation: isNavigationRequest(event.request),
+    document: isFollowableRequest(event.request),
   });
 
-  if (result.status !== 'ok') {
-    if (result.status === 'unavailable') return spokeUnavailableResponse();
-    if (OPTIONAL_AUTH_PATHS.has(pathname)) return resolve(event, withVersion);
-    if (result.status === 'login') {
-      return new Response(null, { status: 302, headers: { location: result.redirect } });
+  switch (result.status) {
+    case 'ok':
+      break;
+    case 'follow':
+      return spokeFollowResponse(result);
+    case 'unavailable':
+      return spokeUnavailableResponse();
+    case 'login':
+    case 'reauth':
+    case 'forbidden':
+      if (OPTIONAL_AUTH_PATHS.has(pathname)) return resolve(event, withVersion);
+      if (result.status === 'login')
+        return new Response(null, { status: 302, headers: { location: result.redirect } });
+      if (result.status === 'reauth') return spokeReauthResponse(result.authorize);
+      return spokeForbiddenResponse(event.request, {
+        appName: 'Creator Studio',
+        username: result.user.username,
+        backUrl: FALLBACK_REDIRECT,
+      });
+    default: {
+      const unhandled: never = result;
+      return unhandled;
     }
-    if (result.status === 'reauth') return spokeReauthResponse(result.authorize);
-    return new Response(null, { status: 303, headers: { location: FALLBACK_REDIRECT } });
   }
 
   event.locals.user = result.user;

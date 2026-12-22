@@ -54,7 +54,15 @@ export async function issueSmite(
     reason,
     size = SMITES.size,
     now,
-  }: { playerId: number; reason: string; size?: number; now: Date }
+    source = 'none',
+  }: {
+    playerId: number;
+    reason: string;
+    size?: number;
+    now: Date;
+    /** The `source` of the check that cost it. */
+    source?: string;
+  }
 ): Promise<number> {
   await trx
     .insertInto('NewOrderSmite')
@@ -67,7 +75,7 @@ export async function issueSmite(
       createdAt: utc(now),
     })
     .execute();
-  metrics.smite();
+  metrics.smite(source);
   return activeSmiteCount(trx, playerId);
 }
 
@@ -85,30 +93,40 @@ export async function cleanseSmites(
 }
 
 /**
- * Each correct, graded vote works every active smite down by one, as the original game does; `correct` is how many were settled
- * together. A smite at 0 is cleansed.
+ * Each correct vote works down by one every active smite written before the vote was cast (`correctCastAt`: cast times of the
+ * votes settled together). A smite at 0 is cleansed.
  */
 export async function workOffSmites(
   trx: Executor,
   playerId: number,
   now: Date,
-  correct = 1
+  correctCastAt: Date[]
 ): Promise<void> {
-  if (correct <= 0) return;
-  await trx
-    .updateTable('NewOrderSmite')
-    .set({
-      remaining: sql<number>`GREATEST(0, "remaining" - ${correct})`,
-      cleansedAt: sql<Date | null>`CASE WHEN "remaining" - ${correct} <= 0 THEN ${utc(
-        now
-      )} ELSE NULL END`,
-      cleansedReason: sql<
-        string | null
-      >`CASE WHEN "remaining" - ${correct} <= 0 THEN 'Smite expired' ELSE NULL END`,
-    })
+  if (correctCastAt.length === 0) return;
+  const active = await trx
+    .selectFrom('NewOrderSmite')
+    .select(['id', 'createdAt'])
     .where('targetPlayerId', '=', playerId)
     .where('cleansedAt', 'is', null)
     .execute();
+  for (const smite of active) {
+    const earned = correctCastAt.filter((castAt) => castAt > smite.createdAt).length;
+    if (earned === 0) continue;
+    await trx
+      .updateTable('NewOrderSmite')
+      .set({
+        remaining: sql<number>`GREATEST(0, "remaining" - ${earned})`,
+        cleansedAt: sql<Date | null>`CASE WHEN "remaining" - ${earned} <= 0 THEN ${utc(
+          now
+        )} ELSE NULL END`,
+        cleansedReason: sql<
+          string | null
+        >`CASE WHEN "remaining" - ${earned} <= 0 THEN 'Smite expired' ELSE NULL END`,
+      })
+      .where('id', '=', smite.id)
+      .where('cleansedAt', 'is', null)
+      .execute();
+  }
 }
 
 /**

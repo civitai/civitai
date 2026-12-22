@@ -54,15 +54,7 @@ var errCheckNotificationsOff = fallback.New("check-notifications-off")
 // slot is taken, the request is proxied to the Node app as it came. On, it runs the gates every public
 // tRPC route runs and then computeCheckNotifications.
 func (s *Server) ServeCheckNotificationsHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeCheckNotifications {
-		off = errCheckNotificationsOff
-	}
-	fn := s.computeCheckNotifications
-	if s.computeCheckNotificationsFn != nil {
-		fn = s.computeCheckNotificationsFn
-	}
-	s.serve(w, r, EndpointCheckNotifications, ProcedureCheckNotifications, off, fn)
+	s.serveProcedure(w, r, ProcedureCheckNotifications)
 }
 
 // computeCheckNotifications answers a `user.checkNotifications` request (checkUserNotificationsHandler

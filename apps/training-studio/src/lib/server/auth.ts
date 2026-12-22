@@ -5,6 +5,7 @@ import {
   type SessionRegistryRedis,
 } from '@civitai/auth';
 import { logToAxiom, safeError } from './axiom';
+import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { getSysRedis } from './redis';
 import { isEnvSwitchOn } from '@civitai/shared/env-switch';
 
@@ -28,6 +29,8 @@ export const isRevoked = createRevocationCheck({
 // Training is a normal user feature, so the gate allows ANY authenticated Civitai user — the predicate
 // only asserts a session resolved.
 export const guard = createSpokeGuard({
+  readDevicePointer: (deviceId) =>
+    getSysRedis().get<string>(`${REDIS_SYS_KEYS.DEVICE.ACTIVE}:${deviceId}`),
   require: (user) => !!user,
   isRevoked,
   onSessionSlot: createSlotTally((counts) => {

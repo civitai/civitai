@@ -150,22 +150,21 @@ on:
 permissions:
   contents: read
 
-# One group per ref: a newer commit on `main` cancels the run for an older one,
-# and a new dispatch on a branch cancels that branch's in-flight dispatch. The
-# newest `main` run checks a tree containing every older commit,
-# so `main` still gets a verdict; intermediate commits show as `cancelled`.
-# Until 2026-10 a push grouped by `github.sha` so every `main` commit kept its
-# own run, which queued behind PR runs under the plan's concurrent-job limit.
-# It keys on `github.ref` like lint.yml, but unlike lint.yml, apps.yml and
-# moderator-boot.yml it still CANCELS the older `main` run instead of queueing:
-# its push trigger is path-filtered, so `main` runs here are rare and bursts of
-# them rarer, and the queue-vs-cancel replay that moved those three did not
-# cover this workflow.
+# One group per ref: a newer commit on `main` QUEUES behind a running one (the
+# running one is never cancelled; a newer pending run replaces the older pending
+# one, whose commit's check shows `cancelled`), and a new dispatch on a branch
+# cancels that branch's in-flight dispatch. The newest `main` run checks a tree
+# containing every older commit, so `main` still gets a verdict. Until 2026-10 a
+# push grouped by `github.sha` so every `main` commit kept its own run, which
+# queued behind PR runs under the plan's concurrent-job limit. This workflow now
+# matches lint.yml, apps.yml and moderator-boot.yml: cancel only non-push runs.
+# A literal `cancel-in-progress: true` cancelled a running main build on a
+# back-to-back push and left that commit with no verdict (ci-audit CS001).
 #
 # A batch dispatch has a group of its own (the run id), so a hand dispatch on `main` cannot cancel it.
 concurrency:
   group: windows-dev-env-${{ github.event_name == 'workflow_dispatch' && inputs.batch && format('batch-{0}', github.run_id) || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   smoke:

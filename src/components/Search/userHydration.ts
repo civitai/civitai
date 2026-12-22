@@ -18,7 +18,10 @@ import type { InstantSearchProps } from 'react-instantsearch';
  * 🔴 AND IT MUST STAY INSIDE `search`, not in a component after `useHits`. Resolving both
  * calls before returning is what makes the response atomic: the widgets are handed one
  * complete result set, never a half-hydrated one that renders authorless and then
- * re-renders. That is the whole reason this is not a React query.
+ * re-renders. That is the whole reason this is not a React query. The one exception is the
+ * flagged deferred path (`searchDeferAvatarHydration`, when `defer.deferred()` returns true):
+ * there the response is returned first, with the stored avatars, and the current ones are
+ * applied afterwards (`./searchAvatarHydration`).
  *
  * While the documents still carry the field, a hydration failure falls back to the stored
  * copy — stale, but exactly what users see today, so this can only improve on it. That
@@ -82,9 +85,22 @@ function applyProfilePictures(response: SearchResponse, pictures: ProfilePicture
   return response;
 }
 
+/**
+ * `deferred`: when it returns true for a search, the response is returned WITHOUT waiting for the
+ * avatars, and they go to `onDeferredPictures` when they arrive (the search pages, behind the
+ * `searchDeferAvatarHydration` flag; see `./searchAvatarHydration`). That gives up the atomic
+ * response described above, in exchange for the cards rendering one round trip earlier. Without
+ * it, or when it returns false, the response waits for the avatars exactly as before.
+ */
+type DeferOptions = {
+  deferred: () => boolean;
+  onDeferredPictures: (pictures: ProfilePictures) => void;
+};
+
 export function withUserHydration(
   client: SearchClient,
-  fetchPictures: (ids: number[]) => Promise<ProfilePictures> = fetchProfilePictures
+  fetchPictures: (ids: number[]) => Promise<ProfilePictures> = fetchProfilePictures,
+  defer?: DeferOptions
 ): SearchClient {
   return {
     ...client,
@@ -93,6 +109,12 @@ export function withUserHydration(
 
       const ids = collectUserIds(response);
       if (!ids.length) return response;
+
+      if (defer?.deferred()) {
+        // The same failure policy as the awaited path: a failed lookup leaves the stored copy.
+        fetchPictures(ids).then(defer.onDeferredPictures, () => undefined);
+        return response;
+      }
 
       try {
         return applyProfilePictures(response, await fetchPictures(ids));

@@ -66,7 +66,7 @@ export const IMAGE_GATE_REVOKES_MIGRATION = migrationPath(
 
 /** The migration carrying the current "KnightsImageGate" SQL. */
 export const IMAGE_GATE_MIGRATION = migrationPath(
-  '20280108130100_knights_image_gate_listed_image_table'
+  '20280127120000_knights_image_gate_post_hold_key'
 );
 
 /** Points the main site's knights-new-order leaderboard row at this app's votes. */

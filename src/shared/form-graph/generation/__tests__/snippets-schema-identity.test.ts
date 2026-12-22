@@ -14,7 +14,8 @@ describe('snippets field', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({ workflow: 'txt2img', ecosystem: 'SDXL' });
+      store.set({ workflow: 'txt2img', baseModel: 'SDXL 1.0' });
+      expect(store.getField('baseModel')?.value).toBe('SDXL 1.0');
       for (const prompt of ['a', 'a c', 'a ca', 'a cat', 'a cat!']) store.set({ prompt });
 
       expect(warn.mock.calls.filter(([msg]) => String(msg).includes('snippets'))).toEqual([]);

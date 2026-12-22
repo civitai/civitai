@@ -44,6 +44,8 @@ export type EdgeMediaProps = EdgeUrlProps &
     imageId?: number;
     /** Also serve a variant sized for a 2x display. Images only. See `useEdgeUrl`. */
     hiDpi?: boolean;
+    /** Load now, ahead of other images: an image, or a video's poster. See `EdgeImage`, `EdgeVideo`. */
+    priority?: boolean;
   };
 
 export function EdgeMedia({
@@ -84,6 +86,7 @@ export function EdgeMedia({
   imageId,
   hiDpi,
   sourceWidth,
+  priority,
   ...imgProps
 }: EdgeMediaProps) {
   const imgRef = useRef<HTMLImageElement>(null);
@@ -123,6 +126,7 @@ export function EdgeMedia({
           style={style}
           imageId={imageId}
           hiDpi={hiDpi}
+          priority={priority}
           {...imgProps}
           {...imageProps}
         />
@@ -152,6 +156,7 @@ export function EdgeMedia({
           disableWebm={disableWebm}
           disablePoster={disablePoster}
           imageId={imageId}
+          priority={priority}
           {...videoProps}
         />
       );

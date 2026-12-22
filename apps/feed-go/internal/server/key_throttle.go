@@ -32,7 +32,9 @@ func (s *Server) withKeyThrottle(mux *http.ServeMux) http.Handler {
 		return mux
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, pattern := mux.Handler(r); pattern == "" {
+		// The batch route's pattern takes every one-segment /api/trpc/ path, but only a batch path is a
+		// route (any other is its 404, as before it existed): the same here.
+		if _, pattern := mux.Handler(r); pattern == "" || (pattern == trpcBatchPattern && !isBatchPath(r.URL.Path)) {
 			mux.ServeHTTP(w, r)
 			return
 		}

@@ -74,7 +74,7 @@ export function PromptLabel({
           leftSection={<IconSparkles size={14} />}
           onClick={() => {
             const snap = store.getSnapshot().state as {
-              ecosystem?: string;
+              baseModel?: string;
               negativePrompt?: string;
               resources?: ResourceData[];
               snippets?: SnippetsValue;
@@ -84,7 +84,8 @@ export function PromptLabel({
               {
                 prompt,
                 negativePrompt: snap.negativePrompt,
-                ecosystem: snap.ecosystem ?? '',
+                // The enhancement API's `ecosystem`: the server reads a base model there too.
+                ecosystem: snap.baseModel ?? '',
                 resources: snap.resources,
                 snippetTargets: snap.snippets?.targets,
                 images: snap.images,

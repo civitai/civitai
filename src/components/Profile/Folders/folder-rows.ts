@@ -63,3 +63,14 @@ export const folderSavePayload = (
   collections: addTo.map((collectionId) => ({ collectionId })),
   removeFromCollectionIds: removeFrom,
 });
+
+/**
+ * The Overview's Folders section: the owner's picks in their order, else every folder in the
+ * Folders tab's order. Hidden folders stay off it, as they are for visitors.
+ */
+export function overviewFolders(rows: ProfileFolderRow[], folderIds: number[] | undefined) {
+  const shown = rows.flatMap((row) => row.folders).filter((folder) => !folder.hidden);
+  if (!folderIds?.length) return shown;
+  const byId = new Map(shown.map((folder) => [folder.id, folder]));
+  return folderIds.flatMap((id) => byId.get(id) ?? []);
+}

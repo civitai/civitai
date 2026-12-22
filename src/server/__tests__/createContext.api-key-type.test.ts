@@ -120,17 +120,13 @@ describe('createContext moderator rights by credential', () => {
     expect(await moderatorFlag(moderator, oauth)).toBe(false);
   });
 
-  it("keeps the system account's on its read-scoped keys", async () => {
+  it("withholds the system account's moderator view on its read-only keys on tRPC", async () => {
     const system = { id: constants.system.user.id, isModerator: true };
-    expect(await moderatorFlag(system, userKey(TokenScope.UserRead, 9))).toBe(true);
-  });
-
-  it("keeps the system account's on a read-only key row whose legacy scope column says Write", async () => {
-    const system = { id: constants.system.user.id, isModerator: true };
+    expect(await moderatorFlag(system, userKey(TokenScope.UserRead, 9))).toBe(false);
     const row = { tokenScope: 4, tokenScopeWide: null, scope: ['Read', 'Write'] };
     const tokenScope = readApiKeyScope(row);
     expect(tokenScope).toBe(TokenScope.ModelsRead);
-    expect(await moderatorFlag(system, userKey(tokenScope, 9))).toBe(true);
+    expect(await moderatorFlag(system, userKey(tokenScope, 9))).toBe(false);
   });
 
   it("withholds the system account's on its key that holds a write scope", async () => {

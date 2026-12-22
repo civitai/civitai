@@ -26,7 +26,6 @@ function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig
     infiniteUrl: 'http://feed-go.test:9090/internal/shadow/image.getInfinite',
     modelAssociatedUrl:
       'http://feed-go.test:9090/internal/shadow/model.getAssociatedResourcesCardData',
-    v1ModelsUrl: 'http://feed-go.test:9090/internal/shadow/api/v1/models',
     rate: 1,
     timeoutMs: 500,
     maxInFlight: 4,
@@ -68,7 +67,6 @@ function harness(
   );
   const shadow = createFeedGoShadow({
     config: config(opts.config),
-    enabledV1Models: () => true,
     // The default route's shadow flag.
     enabledInfinite: () => opts.shadow ?? true,
     enabledModelAssociated: () => true,
@@ -259,19 +257,13 @@ describe('the Go-first probe', () => {
     expect(h.probeOutcomes).toEqual([]);
   });
 
-  // No REST sample is probed (the one REST route that was, GET /api/v1/images, has its Node
-  // implementation deleted).
-  it('runs at most once per sample, and never for a REST sample', async () => {
+  // There is no REST sample to probe any more: the REST sampling went with the last REST route's
+  // Node implementation (the model list; the images route, the one REST route that was probed, before it).
+  it('runs at most once per sample', async () => {
     const h = harness();
     const sample = h.shadow.begin(request());
     h.shadow.probe(sample);
     h.shadow.probe(sample);
-    const rest = h.shadow.beginRest(
-      'v1-models',
-      request({ url: '/api/v1/models?limit=1', query: { limit: '1' } })
-    );
-    expect(rest).toBeDefined();
-    h.shadow.probe(rest);
     h.shadow.probe(undefined);
     await h.settle();
     expect(h.probeCalls()).toHaveLength(1);

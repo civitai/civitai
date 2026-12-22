@@ -110,6 +110,9 @@ export function PostImages({
     items.findIndex((item) => item.type === 'text' && item.text.id === linkedTextId) >=
       maxInitialImages;
   const _items = showMore || linkedPastFold ? items : items.slice(0, maxInitialImages);
+  // The post's first image heads the page and is usually its largest paint, so it alone loads at
+  // once and at high priority (see EdgeMedia's `priority`); a text block above it does not move it.
+  const firstImageId = items.find((item) => item.type === 'image')?.image.id;
 
   return (
     <StickerPlacementBatchProvider imageIds={imageIds}>
@@ -285,6 +288,7 @@ export function PostImages({
                                     alt={image.name ?? undefined}
                                     type={image.type}
                                     imageId={image.id}
+                                    priority={image.id === firstImageId}
                                     width={width < maxWidth ? width : maxWidth}
                                     hiDpi={features.hiDpiPreviews}
                                     sourceWidth={image.width}

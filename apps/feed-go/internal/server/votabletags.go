@@ -37,15 +37,7 @@ var errVotableTagsOff = fallback.New("votable-tags-off")
 // request is proxied to the Node app as it came. On, it runs the gates every public tRPC route runs and
 // then computeVotableTags.
 func (s *Server) ServeVotableTagsHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeVotableTags {
-		off = errVotableTagsOff
-	}
-	fn := s.computeVotableTags
-	if s.computeVotableTagsFn != nil {
-		fn = s.computeVotableTagsFn
-	}
-	s.serve(w, r, EndpointVotableTags, ProcedureVotableTags, off, fn)
+	s.serveProcedure(w, r, ProcedureVotableTags)
 }
 
 // computeVotableTags answers a `tag.getVotableTags` request for an image (getVotableTagsHandler at

@@ -7,9 +7,9 @@ import { IMAGE_PAGES_SCHEMA as SCHEMA } from '$lib/server/__tests__/appeal-media
 import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
- * What Image Lookup's server load sends for an image the media access rule (`restrictedImageIds`)
+ * What Image Lookup's server load sends for an image the media access rule (`restrictedImageAccess`)
  * withholds from this moderator, by image id and in a post's grid: no url, and none of the fields
- * the bytes could be found by.
+ * the bytes could be found by. civitai/civitai#10170.
  */
 
 vi.setConfig({ hookTimeout: 60_000 });
@@ -50,7 +50,7 @@ vi.mock('$app/server', () => ({ getRequestEvent: vi.fn() }));
 
 const { load } = await import('../+page.server');
 const { getRecentImagesOutsidePost } = await import('$lib/server/image-lookup.service');
-const { restrictedImageIds, withheldMedia } = await import('$lib/server/retracted-media');
+const { restrictedImageAccess, withheldMedia } = await import('$lib/server/retracted-media');
 const signals = await import('../../../api/image-signals/[imageId]/+server');
 const { applyGrants } = await import('$lib/server/access');
 
@@ -225,13 +225,31 @@ describe("a post report's recent images of the owner", () => {
       restricted: false,
     });
   });
+
+  it('withholds every image, rather than failing the page, when the withheld read fails', async () => {
+    const real = dbHandle.current as Record<string | symbol, unknown>;
+    dbHandle.current = new Proxy(real, {
+      get: (target, key) => {
+        if (key === 'transaction')
+          return () => ({ execute: async () => Promise.reject(new Error('down')) });
+        const value = target[key];
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    try {
+      const images = await recent(7, POST, false);
+      expect(images.length).toBeGreaterThan(0);
+      expect(images.every((i) => i.restricted && i.url === '')).toBe(true);
+    } finally {
+      dbHandle.current = real;
+    }
+  });
 });
 
 describe('the media access rule', () => {
   it('withholds an id the primary does not have', async () => {
-    expect(await restrictedImageIds([990_000_999, CONTROL], { csamReview: false })).toEqual(
-      new Set([990_000_999])
-    );
+    const { kept } = await restrictedImageAccess([990_000_999, CONTROL], { csamReview: false });
+    expect(kept).toEqual(new Set([990_000_999]));
   });
 });
 

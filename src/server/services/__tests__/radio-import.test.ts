@@ -4,6 +4,7 @@ import {
   radioCreditHtml,
   type RadioSong,
   wasTakenDown,
+  radioSongImage,
 } from '~/server/services/radio-import.service';
 
 const song = (overrides: Partial<RadioSong> = {}): RadioSong => ({
@@ -100,5 +101,18 @@ describe('wasTakenDown', () => {
   it('lets a draft that was never published through', () => {
     expect(wasTakenDown({ radioSongId: 'song-1', radioStationId: 'abyss-fm' })).toBe(false);
     expect(wasTakenDown(null)).toBe(false);
+  });
+});
+
+describe('radioSongImage', () => {
+  // A song without a generation workflow is posted only when it carries both marks.
+  it('marks the song as a server-staged import', () => {
+    const image = radioSongImage({ url: 'key', metadata: { duration: 3 } }, { title: 'Song' });
+    expect(image).toMatchObject({
+      type: 'audio',
+      serverMintedUrl: true,
+      songSource: 'radio-import',
+      metadata: { duration: 3, title: 'Song' },
+    });
   });
 });

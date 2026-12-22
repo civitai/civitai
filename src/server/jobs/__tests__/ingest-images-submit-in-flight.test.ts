@@ -81,9 +81,7 @@ vi.mock('~/env/server', () => ({
 import { ingestImages } from '~/server/jobs/image-ingestion';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
-dbMock.dbRead.jobQueue.findMany.mockImplementation(async () =>
-  ROWS.map((row) => ({ entityId: row.id }))
-);
+dbMock.dbRead.$queryRaw.mockImplementation(async () => ROWS.map((row) => ({ entityId: row.id })));
 dbMock.dbWrite.$queryRaw.mockImplementation(async () => ROWS);
 dbMock.dbWrite.$executeRaw.mockImplementation(
   async (strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -109,7 +107,7 @@ function pruneDelete() {
 
 beforeEach(() => {
   execLog.length = 0;
-  dbMock.dbRead.jobQueue.findMany.mockClear();
+  dbMock.dbRead.$queryRaw.mockClear();
   dbMock.dbWrite.$queryRaw.mockClear();
   dbMock.dbWrite.$executeRaw.mockClear();
   mockIngestImage.mockClear();

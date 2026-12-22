@@ -5,10 +5,10 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * The seam between `_app` and FaroProvider's RUM page attributes (`src/utils/faro/pageAttributes.ts`).
- * FaroProvider's `shell` / `signedIn` props are required, so dropping one fails tsc; what tsc cannot
- * see is a SWAP (`shell={bootedSignedIn}`) or a value read from the wrong place. So this pins the
- * literal text of both prop initializers and of the two `useState` initializers that freeze them
- * from the hard load's pageProps.
+ * FaroProvider's `shell` / `signedIn` / `deferredSsr` props are required, so dropping one fails
+ * tsc; what tsc cannot see is a SWAP (`shell={bootedSignedIn}`) or a value read from the wrong
+ * place. So this pins the literal text of the three prop initializers and of the three `useState`
+ * initializers that freeze them from the hard load's pageProps.
  */
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
@@ -70,10 +70,16 @@ describe('_app → FaroProvider page attributes', () => {
     const initializers = Object.fromEntries(
       faro[0].attributes.properties
         .filter((p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && ts.isIdentifier(p.name))
-        .filter((p) => ['shell', 'signedIn'].includes((p.name as ts.Identifier).text))
+        .filter((p) =>
+          ['shell', 'signedIn', 'deferredSsr'].includes((p.name as ts.Identifier).text)
+        )
         .map((p) => [(p.name as ts.Identifier).text, p.initializer?.getText()])
     );
-    expect(initializers).toEqual({ shell: '{bootedShell}', signedIn: '{bootedSignedIn}' });
+    expect(initializers).toEqual({
+      shell: '{bootedShell}',
+      signedIn: '{bootedSignedIn}',
+      deferredSsr: '{bootedDeferredSsr}',
+    });
   });
 
   it('freezes them from the hard load’s pageProps at the first render', () => {
@@ -93,11 +99,12 @@ describe('_app → FaroProvider page attributes', () => {
           squash((d.name as ts.ArrayBindingPattern).elements[0].getText()),
           squash((d.initializer as ts.CallExpression).arguments[0].getText()),
         ])
-        .filter(([name]) => name === 'bootedShell' || name === 'bootedSignedIn')
+        .filter(([name]) => ['bootedShell', 'bootedSignedIn', 'bootedDeferredSsr'].includes(name))
     );
     expect(frozen).toEqual({
       bootedShell: '() => shell === true',
       bootedSignedIn: '() => isHardLoadSignedIn({ session, hasAuthCookie: pageHasAuthCookie })',
+      bootedDeferredSsr: '() => hardLoadDeferredSsr(pageProps, props.router.pathname)',
     });
   });
 });

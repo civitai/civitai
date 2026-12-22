@@ -1080,7 +1080,8 @@ describe('publishPrivateModel', () => {
     expect(republish!.slice(1)).toContain(OWNER_ID);
   });
 
-  it('releases the reviews of only the posts the publish moved', async () => {
+  // Post 7 is the one a takedown or a queued delete kept down: its trigger nulled the publish.
+  it('releases the reviews of only the posts the publish moved and put up', async () => {
     mockPrivateModel({});
     const base = mockDbWrite.$queryRaw.getMockImplementation()!;
     mockDbWrite.$queryRaw.mockImplementation(((
@@ -1088,7 +1089,10 @@ describe('publishPrivateModel', () => {
       ...values: unknown[]
     ) =>
       Array.isArray(strings) && strings.join('?').includes('UPDATE "Post"')
-        ? Promise.resolve([{ id: 5 }])
+        ? Promise.resolve([
+            { id: 5, publishedAt: new Date('2026-01-01') },
+            { id: 7, publishedAt: null },
+          ])
         : base(strings, ...values)) as never);
 
     await publish(false);

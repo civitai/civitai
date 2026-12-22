@@ -181,6 +181,7 @@ export const systemNoticeTypes = [
   'system-message',
   'system-announcement',
   'event-reminder',
+  'membership-tip',
 ] as const;
 export type SystemNoticeType = (typeof systemNoticeTypes)[number];
 export const MAX_NOTICE_RECIPIENTS = 50_000;

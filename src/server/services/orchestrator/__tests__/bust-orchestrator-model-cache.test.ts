@@ -170,6 +170,7 @@ const rule = (over: Partial<GateRule>): GateRule => ({
   availableTo: 'members',
   presentation: 'hidden',
   message: null,
+  baseModels: [],
   ecosystems: [],
   workflows: [],
   modelVersionIds: [],
@@ -266,6 +267,17 @@ describe('updateOrchestratorForGateChange', () => {
     const gate = rule({ modelVersionIds: [11], ecosystems: ['Anima'] });
     await updateOrchestratorForGateChange([gate], live([gate]));
     expect(clearedVersions().sort()).toEqual([11, 21, 22]);
+  });
+
+  // A rule saved with base models names those alone: its `ecosystems` copy is for a rollback.
+  it('clears alias versions whose target is a base model the rule names, not its siblings', async () => {
+    dbMock.dbRead.$queryRaw.mockResolvedValue([
+      { id: 31, targetId: 97, targetBaseModel: 'SDXL Turbo' },
+      { id: 32, targetId: 96, targetBaseModel: 'SDXL 1.0' },
+    ] as never);
+    const gate = rule({ baseModels: ['SDXL Turbo'], ecosystems: ['SDXL'] });
+    await updateOrchestratorForGateChange([gate], live([gate]));
+    expect(clearedVersions()).toEqual([31]);
   });
 
   it('pushes the list even when the clear fails, and reports the two apart', async () => {

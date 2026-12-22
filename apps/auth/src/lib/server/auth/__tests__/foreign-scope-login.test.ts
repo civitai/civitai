@@ -42,6 +42,8 @@ vi.mock('../verifier', () => ({ verifier: { verifyToken: h.verifyToken } }));
 vi.mock('../device', () => ({
   getOrCreateDeviceId: h.getOrCreateDeviceId,
   linkAccount: h.linkAccount,
+  writeActivePointer: async () => undefined,
+  deleteActivePointer: async () => undefined,
 }));
 vi.mock('../pending-authz', () => ({
   issuePendingAuthz: h.issuePendingAuthz,

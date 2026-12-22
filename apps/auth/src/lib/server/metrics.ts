@@ -210,3 +210,21 @@ export const runnerGrantTotal = new Counter({
   registers: [register],
 });
 for (const outcome of RUNNER_GRANT_OUTCOMES) runnerGrantTotal.inc({ outcome }, 0);
+
+/**
+ * Session-user records refused because their id is not the one asked for, by where the
+ * record was found: `cache` (the shared session cache), `database` (the user row read to produce one) or `mint`
+ * (a record checked after it was produced, up to signing a session for it). `moderator` is whether the refused
+ * record is a moderator's.
+ */
+export const SESSION_ID_MISMATCH_SOURCES = ['cache', 'database', 'mint'] as const;
+export type SessionIdMismatchSource = (typeof SESSION_ID_MISMATCH_SOURCES)[number];
+export const sessionIdMismatchTotal = new Counter({
+  name: 'civitai_session_id_mismatch_total',
+  help: 'Session-user records refused for not matching the requested id, labeled by source and moderator.',
+  labelNames: ['source', 'moderator'] as const,
+  registers: [register],
+});
+for (const source of SESSION_ID_MISMATCH_SOURCES) {
+  for (const moderator of ['true', 'false']) sessionIdMismatchTotal.inc({ source, moderator }, 0);
+}

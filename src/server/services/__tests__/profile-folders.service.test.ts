@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 
 /**
  * The folder rules that run in Node: who may write a folder and what it may hold, which rows a
@@ -13,6 +14,7 @@ const { assertFolderWriteAllowed, earnsCollectCredit, onlyFolders } = await impo
 const { setFolderRows, getProfileFolders } = await import(
   '~/server/services/profile-folders.service'
 );
+const { userFolderCountCache } = await import('~/server/redis/caches');
 
 const OWNER = 5;
 const STRANGER = 6;
@@ -162,6 +164,23 @@ describe('setFolderRows', () => {
   it("saves rows of the caller's own folders", async () => {
     await setFolderRows({ userId: OWNER, rows: [row([10, 11])] });
     expect(folderRows).toEqual([row([10, 11])]);
+  });
+
+  it('refreshes the Folders tab count, which hiding a folder moves', async () => {
+    installFakeCacheRedis();
+    let visibleFolders = 2;
+    const countQuery = (async () => [{ id: OWNER, folderCount: visibleFolders }]) as never;
+    dbMock.dbRead.$queryRaw.mockImplementation(countQuery);
+    dbMock.dbWrite.$queryRaw.mockImplementation(countQuery);
+    const cachedCount = async () => (await userFolderCountCache.fetch([OWNER]))[OWNER]?.folderCount;
+    expect(await cachedCount()).toBe(2);
+
+    visibleFolders = 1;
+    await setFolderRows({
+      userId: OWNER,
+      rows: [{ ...row([10]), folders: [{ id: 10 }, { id: 11, hidden: true }] }],
+    });
+    expect(await cachedCount()).toBe(1);
   });
 
   it('refuses a save over rows that changed since the editor opened', async () => {

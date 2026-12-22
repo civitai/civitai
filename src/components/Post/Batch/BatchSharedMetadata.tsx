@@ -1,4 +1,4 @@
-import { Badge, Button, Checkbox, CloseButton, Text } from '@mantine/core';
+import { Badge, Button, Checkbox, CloseButton, Switch, Text } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
 import { IconLock, IconPlus } from '@tabler/icons-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -62,9 +62,11 @@ export function BatchSharedMetadata({
   onPromotedChange: (resource: GenerationResource | null) => void;
   titlePreviews: string[];
 }) {
-  const [shared, updateShared] = useBatchComposerStore((state) => [
+  const [shared, updateShared, hidePrompts, setHidePrompts] = useBatchComposerStore((state) => [
     state.shared,
     state.updateShared,
+    state.hidePrompts,
+    state.setHidePrompts,
   ]);
   // Read after mount: the server has no storage, so reading during render would hydrate a button
   // the server never sent.
@@ -184,6 +186,17 @@ export function BatchSharedMetadata({
             />
           )}
         </div>
+      </Field>
+      <Field label="Prompts">
+        <Switch
+          label="Hide prompts"
+          description="Hides the prompt on every image, like Hide Prompt in the post editor."
+          checked={hidePrompts}
+          onChange={(event) => setHidePrompts(event.currentTarget.checked)}
+          disabled={disabled}
+          className="pt-1"
+          data-testid="batch-hide-prompts"
+        />
       </Field>
       <TitleTemplateInput
         value={shared.titleTemplate}

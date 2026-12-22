@@ -1,4 +1,5 @@
 import type { GetServerSideProps } from 'next';
+import type { ColorDomain } from '~/shared/constants/domain.constants';
 import { getRequestDomainColor } from '~/server/utils/server-domain';
 import { respondWithText } from '~/server/utils/sitemap';
 import { getBaseUrl } from '~/server/utils/url-helpers';
@@ -57,10 +58,10 @@ const ruleSections: { comment?: string[]; rules: string[] }[] = [
     // Each of these tabs is a full server render of a listing that search engines send almost no
     // visitors to. Disallowing the tab does not block the items it lists, which keep their own
     // URLs. The profile page and its models, images, videos, posts and collections tabs stay
-    // crawlable: they carry most of the profile search traffic.
-    comment: [
-      '# Low-value profile tabs — the items they list stay crawlable at their own URLs',
-    ],
+    // crawlable: they carry most of the profile search traffic. Robots rules match by prefix, so
+    // the folders rule also blocks each folder's own page (/user/<name>/folders/<id>), which is a
+    // full server render too; the models, images and articles inside a folder keep their own URLs.
+    comment: ['# Low-value profile tabs — the items they list stay crawlable at their own URLs'],
     rules: [
       'Disallow: /user/*/storylines',
       'Disallow: /user/*/sticker-book',
@@ -69,6 +70,9 @@ const ruleSections: { comment?: string[]; rules: string[] }[] = [
       'Disallow: /user/*/articles',
       'Disallow: /user/*/followers',
       'Disallow: /user/*/following',
+      'Disallow: /user/*/music',
+      'Disallow: /user/*/folders',
+      'Disallow: /user/*/about',
     ],
   },
   {
@@ -86,6 +90,12 @@ const ruleSections: { comment?: string[]; rules: string[] }[] = [
 // between requests; it slows them down, it does not block them.
 const slowCrawlers = ['GPTBot', 'ClaudeBot', 'Amazonbot', 'meta-externalagent'];
 const slowCrawlerDelaySeconds = 30;
+// Crawlers that get the same group on one domain only. Sogou renders pages with JavaScript, so each
+// page it fetches costs a server render plus the API calls the page makes. The delay is a request;
+// the crawler budget (`~/server/utils/crawler-budget.server`) is what enforces a limit.
+const slowCrawlersByDomain: Partial<Record<ColorDomain, string[]>> = {
+  red: ['Sogou web spider'],
+};
 
 export const getServerSideProps: GetServerSideProps = async (ctx) => {
   const color = getRequestDomainColor(ctx.req) ?? 'green';
@@ -95,7 +105,8 @@ export const getServerSideProps: GetServerSideProps = async (ctx) => {
 
   // One contiguous group (no blank lines inside it): the same rules as `*`, plus the delay.
   lines.push('# AI training crawlers — same rules as *, plus a crawl delay');
-  for (const agent of slowCrawlers) lines.push(`User-agent: ${agent}`);
+  for (const agent of [...slowCrawlers, ...(slowCrawlersByDomain[color] ?? [])])
+    lines.push(`User-agent: ${agent}`);
   lines.push(`Crawl-delay: ${slowCrawlerDelaySeconds}`);
   for (const section of ruleSections) lines.push(...section.rules);
   lines.push('');

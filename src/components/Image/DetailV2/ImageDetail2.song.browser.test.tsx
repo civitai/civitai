@@ -62,6 +62,7 @@ const state = vi.hoisted(() => ({
   late: false,
   lyrics: [] as { t: number | null; text: string }[],
   viewer: null as { id: number; isModerator?: boolean } | null,
+  meta: null as Record<string, unknown> | null,
 }));
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
@@ -219,7 +220,10 @@ vi.mock('~/components/LoginRedirect/LoginRedirect', async (o) => ({
   LoginRedirect: stub,
 }));
 vi.mock('~/components/Gated/Gated', () => ({
-  Gated: ({ children }: { children: ReactNode }) => <>{children}</>,
+  Gated: ({ children, meta }: { children: ReactNode; meta: Record<string, unknown> }) => {
+    state.meta = meta;
+    return <>{children}</>;
+  },
 }));
 vi.mock('~/components/ImageGuard/ImageGuard2', async (o) => {
   function ImageGuard2({ children }: { children: (safe: boolean) => ReactNode }) {
@@ -426,6 +430,29 @@ describe('a song in the image detail view', () => {
     await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
     await expect.element(page.getByRole('button', { name: 'Save' }).first()).toBeInTheDocument();
     expect(document.querySelector('[data-testid="remix-menu"]')).toBeNull();
+  });
+
+  test('names the song and its creator in the head, and previews its own card', async () => {
+    await renderDetail();
+    await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
+    expect(state.meta).toMatchObject({
+      title: 'Midnight Arcade by neonwave | Civitai Music',
+      linkPreview: { title: 'Midnight Arcade by neonwave' },
+      ogEndpoint: '/api/og?type=song&id=1',
+      canonical: '/images/1',
+    });
+    expect(state.meta?.images).toBeUndefined();
+    expect(state.meta?.schema).toBeUndefined();
+  });
+
+  test('keeps a mature song’s title off its link preview', async () => {
+    state.image = { ...song({}), nsfwLevel: 4 };
+    await renderDetail();
+    await expect.element(page.getByTestId('reactions')).toBeInTheDocument();
+    expect(state.meta).toMatchObject({
+      title: 'Midnight Arcade by neonwave | Civitai Music',
+      linkPreview: { title: 'Song by neonwave' },
+    });
   });
 
   test('downloads under the song’s title', async () => {

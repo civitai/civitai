@@ -8,11 +8,11 @@ import type {
 import { flux3VersionIds } from '~/shared/form-graph/generation/image/flux3.graph';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type Flux3AspectRatio = NonNullable<Flux3CreateFalImageGenInput['aspectRatio']>;
 
-export const createFlux3Input = defineHandler<EcosystemData<'Flux3'>, [ImageGenStepTemplate]>(
+export const createFlux3Input = defineHandler<SurfaceData<'Flux3'>, [ImageGenStepTemplate]>(
   (data) => {
     const baseInput = {
       engine: 'fal' as const,

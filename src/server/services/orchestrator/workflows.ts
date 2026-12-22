@@ -1087,14 +1087,22 @@ export function throwOrchestratorFailure({
 export async function patchWorkflows({
   input,
   token,
+  throwOnError,
 }: {
   input: PatchWorkflowParams[];
   token: string;
+  /** Throw on a non-2xx, such as a failed `test` op. Off, a refused patch resolves unseen. */
+  throwOnError?: boolean;
 }) {
   const client = createOrchestratorClient(token);
   await Promise.all(
     input.map(async ({ workflowId, patches }) => {
-      await patchWorkflow({ client, body: patches, path: { workflowId } });
+      const result = await patchWorkflow({ client, body: patches, path: { workflowId } });
+      if (throwOnError && result?.error)
+        throw Object.assign(
+          new Error(`patchWorkflows failed for ${workflowId}: ${JSON.stringify(result.error)}`),
+          { status: result.response?.status }
+        );
     })
   );
 }

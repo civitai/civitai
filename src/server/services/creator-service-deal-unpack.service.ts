@@ -249,12 +249,12 @@ async function validateZip({ zipfile, entries }: OpenedZip, shouldStop: () => bo
     // A second read, on a budget of its own, so the archive's total is not counted twice. readEntry
     // has already inflated this whole entry against the archive's limits, so this reads nothing the
     // archive was not allowed, and the entry's own cap still applies.
-    else if (
-      !(await isTheDocumentItsNamed(entry.path, {
+    else {
+      const failure = await textFailure(entry.path, {
         open: () => openEntryStream(zipfile, entry, { used: 0 }),
-      }))
-    )
-      throw new ZipRejectedError("A document in the archive isn't what its name says.");
+      });
+      if (failure) throw new ZipRejectedError(textRefusal(failure, entry.path));
+    }
   }
   return images;
 }
@@ -377,11 +377,15 @@ async function readHead(file: ClaimedFinal, prefix: Buffer) {
 }
 
 /** Counted by claimed type, so false refusals show up after release. */
-const notItsFormat = (kind: 'model' | 'audio' | 'document', extension: string) => {
+const notItsFormat = (
+  kind: 'model' | 'audio' | 'document',
+  extension: string,
+  message = `This file doesn't look like a .${extension} ${kind} file.`
+) => {
   logUnpack('final is not its claimed format', { payload: { kind, extension } }, 'warning').catch(
     () => null
   );
-  return new ZipRejectedError(`This file doesn't look like a .${extension} ${kind} file.`);
+  return new ZipRejectedError(message);
 };
 
 const isModelName = (name: string) =>
@@ -431,30 +435,57 @@ type DocumentBytes = {
   open: () => AsyncIterable<Buffer> | Promise<AsyncIterable<Buffer>>;
 };
 
+type TextFailure = 'utf16' | 'not-utf8';
+
+const holdsUtf16Bom = (head: Buffer) =>
+  head.length >= 2 &&
+  ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff));
+
 /**
  * A document has no content scan, so a Final or a zip entry named as one must be what its name says,
  * all of it: a text file is valid UTF-8 with no NUL byte anywhere. Anything else would be delivered
- * unscanned, so it is refused.
+ * unscanned, so it is refused. Returns why, or undefined when it passes.
  */
-async function isTheDocumentItsNamed(name: string, { open }: DocumentBytes) {
-  if (!TEXT_EXTENSIONS.has(fileExtension(name))) return true;
+async function textFailure(
+  name: string,
+  { open }: DocumentBytes
+): Promise<TextFailure | undefined> {
+  if (!TEXT_EXTENSIONS.has(fileExtension(name))) return undefined;
   const decoder = new TextDecoder('utf-8', { fatal: true });
+  let first = true;
   try {
     for await (const chunk of await open()) {
-      if (chunk.includes(0)) return false;
+      if (first && holdsUtf16Bom(chunk)) return 'utf16';
+      first = false;
+      if (chunk.includes(0)) return 'not-utf8';
       decoder.decode(chunk, { stream: true });
     }
     decoder.decode();
   } catch (error) {
-    if ((error as { code?: string }).code === 'ERR_ENCODING_INVALID_ENCODED_DATA') return false;
+    if ((error as { code?: string }).code === 'ERR_ENCODING_INVALID_ENCODED_DATA')
+      return 'not-utf8';
     throw error;
   }
-  return true;
+  return undefined;
 }
+
+const MAX_REFUSED_PATH = 100;
+
+/** Tells the seller what to do; legacy encodings (Windows-1252, UTF-16) are the usual cause. */
+const textRefusal = (failure: TextFailure, entryPath?: string) => {
+  const path =
+    entryPath && entryPath.length > MAX_REFUSED_PATH
+      ? `…${entryPath.slice(-MAX_REFUSED_PATH)}`
+      : entryPath;
+  const subject = path ? `"${path}" in the archive` : 'This file';
+  const saved =
+    failure === 'utf16' ? ' was saved as UTF-16, but text files' : ' is not UTF-8 text. Text files';
+  return `${subject}${saved} must be saved as UTF-8. Re-save it as UTF-8 and upload again.`;
+};
 
 /**
  * Whether unpack accepted this Final as a text document. A Final with a text name and no entries (an
- * image under a text name has one) was unpacked only by passing `isTheDocumentItsNamed`, which read
+ * image under a text name has one) was unpacked only by passing `textFailure`, which read
  * every byte. Any other way for a text-named Final to be unpacked without an entry widens what this
  * lets through.
  */
@@ -637,8 +668,9 @@ export async function unpackFinals({
       await unpackImage(file);
     } else if (await isImageByContent(file, prefix)) {
       await unpackImage(file);
-    } else if (!(await isTheDocumentItsNamed(file.fileName, await finalBytes(file)))) {
-      throw notItsFormat('document', extension);
+    } else {
+      const failure = await textFailure(file.fileName, await finalBytes(file));
+      if (failure) throw notItsFormat('document', extension, textRefusal(failure));
     }
     await markUnpacked(file.id, extension !== 'zip');
     // A hand-off that fails is logged; `settleMalwareScans` submits it again.

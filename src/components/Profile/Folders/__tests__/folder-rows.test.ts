@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   folderAddBatches,
   folderSavePayload,
+  overviewFolders,
   rowsWithFolderToggled,
 } from '~/components/Profile/Folders/folder-rows';
 import {
@@ -85,5 +86,18 @@ describe('folderSavePayload', () => {
       expect(
         saveCollectionItemInputSchema.safeParse(folderSavePayload({ type, id: 5 }, [7], [])).success
       ).toBe(true);
+  });
+});
+
+describe('overviewFolders', () => {
+  const ids = (folders: { id: number }[]) => folders.map((f) => f.id);
+
+  it('shows the picked folders in the picked order, skipping hidden and deleted ones', () => {
+    expect(ids(overviewFolders(rows, [12, 99, 11, 10]))).toEqual([12, 10]);
+  });
+
+  it('with nothing picked, shows every visible folder in the Folders tab order', () => {
+    expect(ids(overviewFolders(rows, undefined))).toEqual([10, 12]);
+    expect(ids(overviewFolders(rows, []))).toEqual([10, 12]);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ecosystems } from '~/shared/constants/basemodel.constants';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { getWorkflowsForEcosystem } from '~/shared/generation/config/workflows';
 import type { GenerationCtx } from '~/shared/generation/context';
@@ -26,7 +27,14 @@ const PASSES = 5;
 
 function storeFor(ecosystem: string, workflow: string, version?: unknown) {
   const store = generationHub.createStore({ ext: EXT, warnOnCodecChurn: false });
-  store.set({ workflow, ecosystem });
+  // Read as ingestion reads an older ecosystem key: the store itself takes a base model.
+  const selection = normalizeSelection({ workflow, ecosystem });
+  store.set(selection);
+  // An unresolved ecosystem falls back to the default generator, which this would walk instead.
+  // Utility workflows (upscale, remove background) mount no base model.
+  const selected = store.getField('baseModel')?.value;
+  if (selected !== undefined)
+    expect(selected, `${ecosystem}/${workflow}`).toBe(selection.baseModel);
   if (version !== undefined) store.set({ version } as never);
   for (let i = 0; i < PASSES; i++) store.set({ quantity: (i % 2) + 1 } as never);
   return store;

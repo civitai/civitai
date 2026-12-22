@@ -34,7 +34,7 @@ import { VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
 import { TimeSpan } from '@civitai/orchestration-client';
 import { trpc } from '~/utils/trpc';
 import { getVideoData } from '~/utils/media-preprocessors';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { uploadConsumerBlob } from '~/utils/consumer-blob-upload';
 
 // =============================================================================
@@ -175,7 +175,7 @@ export function VideoInput({
 
       // Check file size
       if (file.size > maxVideoFileSize) {
-        setUploadError(`Video must be smaller than ${formatBytes(maxVideoFileSize)}`);
+        setUploadError(`Video must be smaller than ${formatByteLimit(maxVideoFileSize)}`);
         return;
       }
 
@@ -383,7 +383,7 @@ export function VideoInput({
                     Drag a video here or click to select
                   </Text>
                   <Text size="xs" c="dimmed">
-                    MP4, WebM supported (max {formatBytes(maxVideoFileSize)})
+                    MP4, WebM supported (max {formatByteLimit(maxVideoFileSize)})
                   </Text>
                 </>
               )}

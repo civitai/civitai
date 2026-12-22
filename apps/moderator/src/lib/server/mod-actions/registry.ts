@@ -7,6 +7,7 @@ import {
   caseIntakeInput,
   casePartyActionInput,
   casePartyViewInput,
+  caseAlertTestInput,
   caseTickInput,
   feedbackTriageInput,
   imageModerateInput,
@@ -17,7 +18,6 @@ import {
 import { hqTaskFromUrl } from '@civitai/shared/clickup-url';
 import {
   acceptImage,
-  isKeptForDeletedOwner,
   blockImage,
   ImageNotFoundError,
   ImageNotRestoredError,
@@ -29,6 +29,7 @@ import { holdsCsamReview } from '../held-media';
 import { getClickhouse } from '../clickhouse';
 import { caseIntake, defaultCaseIntakeDeps } from '../cases/case-intake-action';
 import { casePartyAction, casePartyView, defaultCasePartyDeps } from '../cases/case-party';
+import { caseAlertTest } from '../cases/case-alert-test';
 import { caseTick, defaultCaseTickDeps } from '../cases/case-tick';
 import { enabledDefinitions, publicDefinition } from '../cases/definitions';
 import { civitaiAppUrl } from '../civitai-url';
@@ -63,7 +64,12 @@ type ModAction<T = any> = {
 
 const listIds = (ids: number[]) => ids.join(', ');
 
-const notRestoredMessage = (notRestored: number[], notFound: number[], restored: number[]) =>
+const notRestoredMessage = (
+  notRestored: number[],
+  notFound: number[],
+  restored: number[],
+  kept: number[]
+) =>
   [
     notRestored.length > 1
       ? `Images ${listIds(
@@ -81,6 +87,11 @@ const notRestoredMessage = (notRestored: number[], notFound: number[], restored:
       ? `Images ${listIds(restored)} were restored.`
       : restored.length
       ? `Image ${restored[0]} was restored.`
+      : '',
+    kept.length > 1
+      ? `Images ${listIds(kept)} stay blocked.`
+      : kept.length
+      ? `Image ${kept[0]} stays blocked.`
       : '',
   ]
     .filter(Boolean)
@@ -106,13 +117,19 @@ const imageModerate: ModAction<z.infer<typeof imageModerateInput>> = {
     const notFound: number[] = [];
     const csamBlocklistFailed: number[] = [];
     const restored: number[] = [];
-    // Accepted but kept blocked while the owner is deleted: not restored.
+    // Accepted but still blocked, for a deleted owner or under a rule's Block: not restored.
     const kept: number[] = [];
     for (const imageId of ids) {
       // Delegated accept uses the smart default (removeMinorFlag is a spoke-only, minor-page option).
       if (reviewAction === 'unblock')
-        await acceptImage({ imageId, userId, restoreRemoved: true, csamReview }).then(
-          async () => ((await isKeptForDeletedOwner(imageId)) ? kept : restored).push(imageId),
+        await acceptImage({
+          imageId,
+          userId,
+          restoreRemoved: true,
+          releasedFrom: 'site',
+          csamReview,
+        }).then(
+          (accepted) => void (accepted?.keptBlocked ? kept : restored).push(imageId),
           (e) => {
             if (e instanceof ImageNotRestoredError) notRestored.push(imageId);
             else if (e instanceof ImageNotFoundError) notFound.push(imageId);
@@ -141,7 +158,7 @@ const imageModerate: ModAction<z.infer<typeof imageModerateInput>> = {
     // A 409 so the main app shows the moderator why the image is still up.
     if (held.length) throw Object.assign(new Error(heldRemovalMessage(held)), { status: 409 });
     if (notRestored.length || notFound.length)
-      throw Object.assign(new Error(notRestoredMessage(notRestored, notFound, restored)), {
+      throw Object.assign(new Error(notRestoredMessage(notRestored, notFound, restored, kept)), {
         status: 409,
       });
     return { count: ids.length, restored: restored.length, kept: kept.length };
@@ -286,6 +303,12 @@ const casePartyActionAction: ModAction<z.infer<typeof casePartyActionInput>> = {
   handler: (input) => casePartyAction(input, defaultCasePartyDeps(dbWrite)),
 };
 
+/** Run by hand by an operator to check that takedown alerts arrive; the main app never calls it. */
+const caseAlertTestAction: ModAction<z.infer<typeof caseAlertTestInput>> = {
+  schema: caseAlertTestInput,
+  handler: () => caseAlertTest(),
+};
+
 const caseTickAction: ModAction<z.infer<typeof caseTickInput>> = {
   schema: caseTickInput,
   handler: () => caseTick(defaultCaseTickDeps(dbWrite)),
@@ -308,6 +331,7 @@ export const modActions: Record<string, ModAction> = {
   [MOD_ACTION.casePartyView]: casePartyViewAction,
   [MOD_ACTION.casePartyAction]: casePartyActionAction,
   [MOD_ACTION.caseTick]: caseTickAction,
+  [MOD_ACTION.caseAlertTest]: caseAlertTestAction,
   [MOD_ACTION.blocklistAdd]: blocklistAdd,
   [MOD_ACTION.blocklistRemove]: blocklistRemove,
   [MOD_ACTION.v3LabHashPurge]: v3LabHashPurge,

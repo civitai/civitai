@@ -10,8 +10,7 @@ import type * as FliptClient from '~/server/flipt/client';
  * `feed-go-ssr-prefetch-generation-data` flag on, feed-go's answer faked at `fetch`):
  *
  *  - a signed-in non-moderator page asks feed-go's `image.getGenerationData` serve endpoint with its own
- *    viewer, and a served answer is seeded with the procedure middleware's in-place effect on its
- *    input (the query key the real resolver's run would leave);
+ *    viewer, and a served answer is seeded under the page's own `{ id }`, the key the client asks with;
  *  - a signed-out page under `generationDataRequiresLogin` prefetches `image.getPublicProcessData`, and
  *    never asks feed-go;
  *  - the four prefetches dehydrate in the page's `trpcState` order.
@@ -27,7 +26,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
   return { ...actual, isFliptSync: (flag: string) => flags.on.has(flag) };
 });
 
-const { startImageDetailPageData, applyImageDetailInputEffect } = await import(
+const { startImageDetailPageData } = await import(
   '~/server/page-data/image-detail'
 );
 const { resetFeedGoSsrPrefetchForTests } = await import('~/server/trpc/feed-go-ssr-prefetch');
@@ -139,14 +138,13 @@ describe("the image page's generation data, through the SSR prefetch via feed-go
     }
   );
 
-  it("a served answer's input gets the middleware's in-place effect (a capped domain's level)", async () => {
+  it("a served answer is seeded under the client's key on a capped domain (no level written into it)", async () => {
     const { queries } = await render({ session: signedIn, features: { canViewNsfw: false } });
     expect(genCalls()).toHaveLength(1);
-    const key = queries[1].queryKey as [string[], { input: Record<string, unknown> }];
-    const expected = { id: 77 };
-    applyImageDetailInputEffect(expected, { req, session: signedIn, features: {} });
-    expect(key[1].input).toEqual(expected);
-    expect(key[1].input.browsingLevel).toBe(3);
+    expect(queries[1].queryKey).toEqual([
+      ['image', 'getGenerationData'],
+      { input: { id: 77 }, type: 'query' },
+    ]);
   });
 
   it("a hand-back runs Node's resolver, which sees the page's own input", async () => {
@@ -197,33 +195,5 @@ describe("the image page's generation data, through the SSR prefetch via feed-go
     expect(genCalls()).toHaveLength(0);
     expect(keys).not.toContain('image.getGenerationData');
     expect(keys).not.toContain('image.getPublicProcessData');
-  });
-});
-
-describe('applyImageDetailInputEffect (the middleware effect a served answer replays)', () => {
-  it('holds the levels to the domain cap where mature content is not shown', () => {
-    const input = { id: 1 } as Record<string, unknown>;
-    applyImageDetailInputEffect(input, {
-      req,
-      session: signedIn,
-      features: { canViewNsfw: false },
-    });
-    expect(input).toEqual({ id: 1, browsingLevel: 3 });
-  });
-
-  it("leaves a signed-in viewer's input alone where mature content is shown (no cap)", () => {
-    const input = { id: 1 } as Record<string, unknown>;
-    applyImageDetailInputEffect(input, { req, session: signedIn, features: { canViewNsfw: true } });
-    expect(input).toEqual({ id: 1 });
-  });
-
-  it('a request with no host is held to PG', () => {
-    const input = { id: 1 } as Record<string, unknown>;
-    applyImageDetailInputEffect(input, {
-      req: { headers: {} },
-      session: signedIn,
-      features: { canViewNsfw: true },
-    });
-    expect(input).toEqual({ id: 1, browsingLevel: 1 });
   });
 });

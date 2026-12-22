@@ -14,6 +14,10 @@ export interface MasonryRenderItemProps<Item> {
   data: Item;
 
   visible?: boolean;
+  /**
+   * In the grid's first row, so on screen at first paint. See EdgeMedia's priority.
+   */
+  priority?: boolean;
 }
 
 export type MasonryImageDimensionsFn<TData> = (data: TData) => { height: number; width: number };

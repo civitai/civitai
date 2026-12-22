@@ -42,7 +42,8 @@ export async function resolveSource(
       modelVersionId,
       ...safeError(err),
     });
-    error(502, 'Could not read this model right now. Try again in a minute.');
+    // Nothing has been submitted yet, so a 4xx: the main app treats 5xx as a paid submit that may have started.
+    error(424, 'Could not read this model right now. Try again in a minute.');
   }
 }
 

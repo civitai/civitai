@@ -8,7 +8,10 @@ import {
   type GenerationLicenseTerms,
 } from '~/shared/constants/generation-license.constants';
 
-/** Records the user's acceptance of the licence an ecosystem requires, at the server's time. */
+/**
+ * Records the user's acceptance of the licence a base model requires, at the server's time.
+ * `ecosystem` is the request field's name: it carries a base model, or an older client's ecosystem key.
+ */
 export async function acceptGenerationLicense({
   userId,
   ecosystem,
@@ -35,17 +38,17 @@ export async function acceptGenerationLicense({
 }
 
 /**
- * Refuses a generation on an ecosystem whose licence the user has not accepted. Called on every
+ * Refuses a generation on a base model whose licence the user has not accepted. Called on every
  * submit path, not on whatIf: pricing a request binds no one to anything.
  */
 export async function assertGenerationLicenseAccepted({
-  ecosystem,
+  baseModel,
   userId,
 }: {
-  ecosystem: string | undefined;
+  baseModel: string | undefined;
   userId: number | undefined;
 }) {
-  const terms = getGenerationLicenseTerms(ecosystem);
+  const terms = getGenerationLicenseTerms(baseModel);
   if (!terms || (await hasAccepted(terms, userId))) return;
   throw new TRPCError({
     code: 'FORBIDDEN',

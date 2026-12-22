@@ -4,7 +4,7 @@ import type { PurgeObjectVersionsResult } from './schema';
 type Sender = Pick<S3Client, 'send'>;
 
 /** Every version and delete marker stored under exactly `key` (a prefix listing also returns longer keys). */
-async function listKeyVersions(
+export async function listKeyVersions(
   client: Sender,
   bucket: string,
   key: string,
@@ -54,4 +54,41 @@ export async function purgeObjectVersions({
     });
   const remaining = (await listKeyVersions(client, bucket, key, abortSignal)).length;
   return { versionsDeleted: versionIds.length, remaining };
+}
+
+export type DeleteEveryVersionResult = { remaining: number } | { error: unknown };
+
+const unversioned = (error: unknown) => {
+  const e = error as { name?: string; $metadata?: { httpStatusCode?: number } } | undefined;
+  return e?.$metadata?.httpStatusCode === 501 || e?.name === 'NotImplemented';
+};
+
+/**
+ * Deletes every version of `key`, or on a store without versioning (it answers 501) the object
+ * itself. Any other failure is `error`, never a plain delete: on a versioned store that only adds a
+ * delete marker over the versions.
+ */
+export async function deleteEveryVersion({
+  client,
+  bucket,
+  key,
+  abortSignal,
+}: {
+  client: Sender;
+  bucket: string;
+  key: string;
+  abortSignal?: AbortSignal;
+}): Promise<DeleteEveryVersionResult> {
+  try {
+    const { remaining } = await purgeObjectVersions({ client, bucket, key, abortSignal });
+    return { remaining };
+  } catch (error) {
+    if (!unversioned(error)) return { error };
+  }
+  try {
+    await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }), { abortSignal });
+    return { remaining: 0 };
+  } catch (error) {
+    return { error };
+  }
 }

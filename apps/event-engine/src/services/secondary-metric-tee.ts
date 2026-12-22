@@ -192,7 +192,8 @@ export class SecondaryMetricTee implements MetricRowSink {
       table: this.opts.table,
       values: batch,
       format: 'JSONEachRow',
-      clickhouse_settings: { insert_quorum: '2' },
+      // No insert_quorum here: the server-side user profile owns it, so the quorum follows
+      // the replica count without a client release.
       abort_signal: abort.signal,
     });
     // If the timeout wins, the aborted insert rejects later; that rejection is expected.

@@ -203,3 +203,41 @@ describe('ImageFeedSearchSummary', () => {
     expect(setImageFilters).toHaveBeenCalledWith({ baseModels: [] });
   });
 });
+
+describe('the dropped image, refused', () => {
+  const upload = {
+    id: 1,
+    userId: 990000001,
+    fileName: 'fox.png',
+    previewUrl: 'blob:fox',
+    step: 'ready' as const,
+    uploadId: 'u1',
+    url: 'https://orchestration.civitai.com/v2/consumer/blobs/b1',
+  };
+  const renderRefused = (uploadRefusal?: { code: string; nsfwLevel?: number }) =>
+    renderWithProviders(
+      <ImageFeedSearchSummary
+        query=""
+        upload={upload}
+        uploadError="refused"
+        uploadRefusal={uploadRefusal}
+        filters={{}}
+        failed={false}
+        onRetry={vi.fn()}
+      />
+    );
+
+  test("names the level when the viewer's filters leave it out", async () => {
+    renderRefused({ code: 'refused_upload_level', nsfwLevel: 1 });
+    await expect
+      .element(page.getByText('This image is rated PG. Add PG to your filters to search with it.'))
+      .toBeVisible();
+    await expect.element(page.getByText(/kept for about 30 days/)).toBeVisible();
+  });
+
+  test('gives no reason for any other refusal', async () => {
+    renderRefused();
+    await expect.element(page.getByText("This image can't be used for search.")).toBeVisible();
+    expect(page.getByText(/rated/).query()).toBeNull();
+  });
+});

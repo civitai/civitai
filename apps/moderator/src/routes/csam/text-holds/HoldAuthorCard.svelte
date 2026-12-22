@@ -130,7 +130,7 @@
                 {#if other.status === 'Pending'}
                   <MetaChip tone="amber">pending</MetaChip>
                 {:else}
-                  <MetaChip tone={other.status === 'Dismissed' ? 'neutral' : 'red'}>
+                  <MetaChip tone={other.status === 'Confirmed' ? 'red' : 'neutral'}>
                     {decisionLabel(other)}
                   </MetaChip>
                 {/if}

@@ -116,6 +116,20 @@ export const PERMISSIONS = [
   // The widest read in the app: everything an account generated on-site and in Comfy Cloud, published
   // or not, prompts included. Reaching User Lookup or the restriction queue is not consent to that.
   { id: 'user.generations.view', label: 'View a user’s generated media' },
+  // Writes to a generated output on the orchestrator (re-rate it, release a ceiling block, record a
+  // review verdict), apart from viewing it: seeing what an account generated is not deciding what it
+  // may see.
+  { id: 'generation.output.moderate', label: 'Re-rate, release or review a generated output' },
+  // Money: gives a user back all or part of a generation request's Buzz charge, each account's to that
+  // account. Apart from moderating its outputs: deciding what an output may show is not paying out.
+  { id: 'generation.refund', label: 'Refund a generation request’s Buzz' },
+  // Ruling on a user's dispute of a blocked generation: Overturn (re-rate and refund, which also needs
+  // `generation.refund`) or Uphold; apart from turning a user's disputes off, which is its own call.
+  { id: 'generation.dispute.resolve', label: 'Overturn or uphold a generation dispute' },
+  { id: 'generation.dispute.revoke', label: 'Turn a user’s generation disputes off for a while' },
+  // Read only while the per-refund cap (`GENERATION_DISPUTE_REFUND_CAP_BUZZ`) is set: overturning a
+  // request whose refund is over it.
+  { id: 'generation.refund.large', label: 'Overturn a generation dispute above the refund cap' },
   // Both were the `/users` PAGE grant until 2026-10-16, so opening the new-signups list conferred them
   // and every report queue withheld them from a Reports-only moderator — the weld this file's header
   // describes. One id per kind of harm, not per page: the same strike, notification and image writes run
@@ -133,6 +147,9 @@ export const PERMISSIONS = [
   // in `src/server/services/moderator-grants.ts`); the /csam/text-holds page load
   // refuses without it too, so rename them together.
   { id: 'csam.report.file', label: 'File a CSAM report' },
+  // Checked by the main app's `/api/mod/text-scan/csam-hold/reverse` by this literal; the route also
+  // refuses the moderator who confirmed the hold.
+  { id: 'csam.hold.reverse', label: 'Reverse a confirmed CSAM text hold' },
   // A removal that repeats the reason an approved appeal overturned is held until someone with this
   // confirms it on /images/re-removals; a holder's own such removals apply directly.
   { id: 'image.removal.confirm', label: 'Confirm re-removals of images approved on appeal' },

@@ -68,6 +68,7 @@ import { deviceCookieNameForSlot, sessionCookieNameForSlot } from '@civitai/auth
 import { REDIS_KEYS, REDIS_SYS_KEYS } from '@civitai/redis';
 import { handle } from '../hooks.server';
 import { POST as switchPost } from '../routes/api/auth/switch/+server';
+import { POST as logoutPost } from '../routes/logout/+server';
 import { sessions } from '$lib/server/auth/registry';
 
 // Loaded lazily so a build without the route fails each case on its own rather than the whole file.
@@ -546,5 +547,53 @@ describe('GET /switch/follow', () => {
     expect(res.status).toBe(303);
     expect(res.headers.get('location')).toBe(RETURN);
     expect(outcomes()).toEqual(['no-ticket']);
+  });
+});
+
+describe("the browser's active pointer", () => {
+  const pointer = () => h.sys.strings.get(`${REDIS_SYS_KEYS.DEVICE.ACTIVE}:${DEVICE}`);
+  const hubBrowser = () => jar({ [HOST()]: sessionOf(ACTIVE), [HOST_DEVICE()]: DEVICE });
+
+  it("is not moved by civitai.com's server-to-server switch, whose hub cookie never reaches the browser", async () => {
+    expect((await siteSwitch()).status).toBe(200);
+    expect(pointer()).toBeUndefined();
+  });
+
+  it('points at the account the hub follows civitai.com to', async () => {
+    const cookies = hubBrowser();
+    await follow(cookies, await mintTicket());
+    expect(hubSessionUser(cookies)).toBe(String(TARGET));
+    expect(pointer()?.split(':')[0]).toBe(String(TARGET));
+  });
+
+  it('points at the account a browser switches the hub to directly', async () => {
+    const cookies = hubBrowser();
+    const res = await run(
+      cookies,
+      '/api/auth/switch',
+      '/api/auth/switch',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: 'https://auth.civitai.com' },
+        body: JSON.stringify({ userId: TARGET }),
+      },
+      switchPost as never
+    );
+    expect(res.status).toBe(200);
+    expect(pointer()?.split(':')[0]).toBe(String(TARGET));
+  });
+
+  it("is dropped at sign-out, even when the browser's device record doesn't hold the session's family", async () => {
+    await h.sys.set(`${REDIS_SYS_KEYS.DEVICE.ACTIVE}:${DEVICE}`, `${ACTIVE}:1`);
+    const cookies = hubBrowser();
+    const cookieHeader = [...cookies.values].map(([k, v]) => `${k}=${v}`).join('; ');
+    await run(
+      cookies,
+      '/logout',
+      '/logout',
+      { method: 'POST', headers: { origin: 'https://auth.civitai.com', cookie: cookieHeader } },
+      logoutPost as never
+    );
+    expect(pointer()).toBeUndefined();
   });
 });

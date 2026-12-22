@@ -2,7 +2,10 @@
   import Icon from '$lib/Icon.svelte';
   import RestartCareerDialog from '$lib/RestartCareerDialog.svelte';
   import { formatDate } from '$lib/format';
+  import { GROUP_SAMPLE, SOUND_GROUPS, sound, type SoundGroup } from '$lib/sound';
+  import { onMount, tick } from 'svelte';
   import SettingSwitch from './SettingSwitch.svelte';
+  import Switch from './Switch.svelte';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -11,6 +14,37 @@
   let questionsStatus = $state<Status>(null);
   let groupsStatus = $state<Status>(null);
   let restarting = $state(false);
+
+  const SOUND_LABELS: Record<SoundGroup, { label: string; description: string }> = {
+    ratings: { label: 'Ratings and skips', description: 'A soft tap when you rate or skip, a different one for each rating.' },
+    gold: { label: 'Gold', description: 'Coins when you earn gold.' },
+    bells: { label: 'Watch bell', description: 'A bell when you complete a Watch.' },
+    trials: { label: 'Trial answers', description: 'A chime or a knock after each Acolyte trial answer.' },
+    rank: { label: 'Rank ups', description: 'A fanfare when you rise in rank.' },
+  };
+
+  // The saved choices are readable only once AppHeader's onMount has called sound.setPlayer; reading after a tick
+  // keeps this independent of the order the two mount in.
+  let soundsOn = $state(Object.fromEntries(SOUND_GROUPS.map((group) => [group, true])) as Record<SoundGroup, boolean>);
+  let allOn = $state(true);
+  onMount(() => {
+    void tick().then(() => {
+      allOn = !sound.muted;
+      for (const group of SOUND_GROUPS) soundsOn[group] = !sound.groupMuted(group);
+    });
+  });
+
+  function toggleAllSounds() {
+    allOn = !allOn;
+    sound.setMuted(!allOn);
+  }
+
+  function toggleSoundGroup(group: SoundGroup) {
+    const on = !soundsOn[group];
+    soundsOn[group] = on;
+    sound.setGroupMuted(group, !on);
+    if (on) sound.play(GROUP_SAMPLE[group]);
+  }
 </script>
 
 <svelte:head>
@@ -115,6 +149,45 @@
     </section>
   {/if}
 
+  <section aria-labelledby="sound-title">
+    <h2 id="sound-title">Sound</h2>
+    <p class="description" id="sound-description">
+      Turn off the sounds you don't want and keep the rest. Saved in this browser.
+    </p>
+    <div class="rows">
+      <div class="row">
+        <div class="text">
+          <p class="label"><span id="sound-all-label">All sounds</span></p>
+          <p class="description" id="sound-all-description">
+            {allOn
+              ? 'The same as the speaker button while you play.'
+              : 'Off, so no sound plays whatever the choices below.'}
+          </p>
+        </div>
+        <Switch
+          on={allOn}
+          labelledby="sound-all-label"
+          describedby="sound-all-description"
+          onclick={toggleAllSounds}
+        />
+      </div>
+      {#each SOUND_GROUPS as group (group)}
+        <div class="row" class:overridden={!allOn}>
+          <div class="text">
+            <p class="label"><span id="sound-{group}-label">{SOUND_LABELS[group].label}</span></p>
+            <p class="description" id="sound-{group}-description">{SOUND_LABELS[group].description}</p>
+          </div>
+          <Switch
+            on={soundsOn[group]}
+            labelledby="sound-{group}-label"
+            describedby="sound-{group}-description {allOn ? 'sound-description' : 'sound-all-description'}"
+            onclick={() => toggleSoundGroup(group)}
+          />
+        </div>
+      {/each}
+    </div>
+  </section>
+
   <section aria-labelledby="career-title">
     <h2 id="career-title">Career</h2>
     <div class="rows">
@@ -153,6 +226,11 @@
     max-width: 45rem;
     margin: 0 auto;
     padding-top: 1rem;
+  }
+
+  /* All sounds is off: each choice is kept and still editable, but none plays. */
+  .row.overridden :global(.switch) {
+    opacity: 0.5;
   }
 
   .row .btn {

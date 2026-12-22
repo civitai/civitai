@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import type { ProcessDefinition } from '@civitai/moderation/process-definition';
 import type { CasePartyRole } from './cases-tables';
 import { casesDb, type CasesDb } from './cases.db';
+import type { FilingAlertKind } from './filing-alert';
 import {
   checkIntakeValues,
   submittedUrls,
@@ -105,6 +106,8 @@ export async function fileIntakeCase(
     receivedAt?: Date;
     /** The site the form was filed on (Turnstile's hostname), so the case shows which platform it is for. */
     originHost?: string;
+    /** Written with the case so the tick can retry an unsent alert; test cases are not retried. */
+    owedAlert?: FilingAlertKind | null;
   },
   { db = casesDb() }: { db?: CasesDb } = {}
 ) {
@@ -200,6 +203,11 @@ export async function fileIntakeCase(
         }),
       })
       .execute();
+    if (input.owedAlert)
+      await tx
+        .insertInto('case_event')
+        .values({ case_id: record.id, type: 'filing-alert', threshold: input.owedAlert })
+        .execute();
     return {
       caseId: Number(record.id),
       publicRef: record.public_ref,

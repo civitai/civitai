@@ -1,4 +1,4 @@
-import { enumDef, textDef, workflowScoped } from '../defs';
+import { boolDef, enumDef, imagesDef, textDef, workflowScoped } from '../defs';
 import { nonBlank } from '../shared';
 
 /**
@@ -76,3 +76,14 @@ const musicModeOptions = [
 export const musicModeDef = workflowScoped(() =>
   enumDef<MusicMode>({ options: musicModeOptions, default: 'simple' })
 );
+
+export const instrumentalDef = (description: string) => ({
+  ...boolDef(false),
+  meta: { label: 'Instrumental', description },
+});
+
+export const generateCoverDef = boolDef(false);
+
+/** A square cover the creator uploads, when none is generated. */
+export const coverImageDef = ({ generateCover }: { generateCover?: boolean }) =>
+  !generateCover ? imagesDef({ min: 0, max: 1, aspectRatios: ['1:1'] }) : null;

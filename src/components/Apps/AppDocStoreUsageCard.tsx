@@ -1,7 +1,7 @@
 import { Card, Group, Progress, Stack, Text, Title } from '@mantine/core';
 
 import type { MyDocStoreUsage } from '~/server/services/apps/doc-store-owner-usage.service';
-import { formatBytes, numberWithCommas } from '~/utils/number-helpers';
+import { formatByteLimit, numberWithCommas } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
 
 /**
@@ -53,8 +53,8 @@ export function AppDocStoreUsageCardView({ data }: { data?: MyDocStoreUsage }) {
                 <>
                   <Group justify="space-between" gap="xs">
                     <Text size="xs" c="dimmed">
-                      {app.usage.bytes > 0 ? formatBytes(app.usage.bytes) : '0 B'} of{' '}
-                      {formatBytes(limits.appBytes)}
+                      {app.usage.bytes > 0 ? formatByteLimit(app.usage.bytes) : '0 B'} of{' '}
+                      {formatByteLimit(limits.appBytes)}
                     </Text>
                     <Text size="xs" c="dimmed">
                       {numberWithCommas(app.usage.docs)} of {numberWithCommas(limits.appDocs)}{' '}

@@ -67,7 +67,7 @@ describe('ResourceSelectProvider persistence', () => {
       types: ['LORA'],
       baseModels: ['SDXL 1.0'],
       loadedOnly: false,
-      turboOnly: false,
+      samplingMode: undefined,
       hidePaid: false,
     });
     first.unmount();
@@ -80,7 +80,7 @@ describe('ResourceSelectProvider persistence', () => {
       types: ['LORA'],
       baseModels: [],
       loadedOnly: false,
-      turboOnly: false,
+      samplingMode: undefined,
       hidePaid: false,
     });
     second.unmount();
@@ -134,21 +134,21 @@ describe('ResourceSelectProvider persistence', () => {
     view.unmount();
   });
 
-  it('a picker pinned to turbo variants cannot be unpinned through the chip', () => {
-    const view = mount({ options: { turboOnly: true } });
-    expect(view.ctx().turboPinned).toBe(true);
-    expect(view.ctx().filters.turboOnly).toBe(true);
-    act(() => view.ctx().setFilters((f) => ({ ...f, turboOnly: false })));
-    expect(view.ctx().filters.turboOnly).toBe(true);
+  it('a picker pinned to a sampling mode cannot be unpinned through the chip', () => {
+    const view = mount({ options: { samplingModeOnly: 'lightning' } });
+    expect(view.ctx().samplingModePinned).toBe(true);
+    expect(view.ctx().filters.samplingMode).toBe('lightning');
+    act(() => view.ctx().setFilters((f) => ({ ...f, samplingMode: undefined })));
+    expect(view.ctx().filters.samplingMode).toBe('lightning');
     view.unmount();
   });
 
   it('an unpinned picker starts with the turbo chip off and lets it toggle', () => {
     const view = mount();
-    expect(view.ctx().turboPinned).toBe(false);
-    expect(view.ctx().filters.turboOnly).toBe(false);
-    act(() => view.ctx().setFilters((f) => ({ ...f, turboOnly: true })));
-    expect(view.ctx().filters.turboOnly).toBe(true);
+    expect(view.ctx().samplingModePinned).toBe(false);
+    expect(view.ctx().filters.samplingMode).toBeUndefined();
+    act(() => view.ctx().setFilters((f) => ({ ...f, samplingMode: 'turbo' })));
+    expect(view.ctx().filters.samplingMode).toBe('turbo');
     view.unmount();
   });
 });

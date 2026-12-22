@@ -7,6 +7,7 @@ import {
   searchWithDroppedFile,
   useDropsSearchUploadFiles,
 } from '~/components/Search/ImageSearchUpload/search-upload-drop';
+import { SEARCH_UPLOAD_RETENTION_NOTICE } from '~/components/Search/ImageSearchUpload/SearchUploadDropNotice';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 
 // Firefox and Chrome repeat dragover every 50–350ms while a drag is held still; a drag cancelled
@@ -112,6 +113,7 @@ export function SearchUploadDropOverlayView() {
           <p className="text-sm text-gray-7 dark:text-dark-2">
             Find images that look like this one. Release anywhere on the page.
           </p>
+          <p className="text-xs text-gray-7 dark:text-dark-2">{SEARCH_UPLOAD_RETENTION_NOTICE}</p>
         </div>
       </div>
     </div>

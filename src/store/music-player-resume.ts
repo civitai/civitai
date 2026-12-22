@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import type { StoreApi } from 'zustand';
-import type { MusicPlayerState, MusicTrack } from '~/store/music-player.store';
+import type { MusicPlayerState, MusicTrack, SongCreator } from '~/store/music-player.store';
+import { trackCreator } from '~/store/music-player.store';
 
 /** The last song the global player had loaded, kept so a reload brings the bar back paused. */
 export const MUSIC_PLAYER_RESUME_KEY = 'music-player:resume';
@@ -133,7 +134,7 @@ export type ResumableSongImage = {
   type: string;
   url: string | null;
   metadata?: unknown;
-  user: { id: number; username?: string | null };
+  user: SongCreator;
 };
 
 /** The saved track with the song's current details, or null when it may no longer play. */
@@ -145,7 +146,7 @@ function resumableTrack(image: ResumableSongImage, saved: MusicTrack): MusicTrac
     url: image.url,
     title: metadata.title ?? saved.title,
     durationSec: metadata.duration ?? saved.durationSec,
-    creator: { id: image.user.id, username: image.user.username ?? '' },
+    creator: trackCreator(image.user),
   };
 }
 

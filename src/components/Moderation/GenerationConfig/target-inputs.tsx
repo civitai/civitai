@@ -11,9 +11,10 @@ import {
   Text,
 } from '@mantine/core';
 import { useMemo } from 'react';
+import { getBaseModelName, getBaseModelSelectData } from '@civitai/shared/basemodel2';
 import { NextLink } from '~/components/NextLink/NextLink';
-import { ecosystemByKey, ecosystems } from '~/shared/constants/basemodel.constants';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
+import { UNGATEABLE_BASE_MODELS } from '~/shared/generation/gates';
 import { chunkIds } from '~/utils/array-helpers';
 import { trpc } from '~/utils/trpc';
 
@@ -39,7 +40,7 @@ export function normalizeKeys(values: string[] | undefined): string[] {
 }
 
 type Targets = {
-  ecosystems: string[];
+  baseModels: string[];
   workflows: string[];
   modelVersionIds: (string | number)[];
 };
@@ -47,7 +48,7 @@ type Targets = {
 // getModelVersionsByIdsInput caps `ids` at 50.
 const VERSION_LOOKUP_CHUNK = 50;
 
-function useVersionDetails(ids: number[]) {
+export function useVersionDetails(ids: number[]) {
   const fingerprint = ids.join(',');
   // eslint-disable-next-line react-hooks/exhaustive-deps -- ids is rebuilt each render; compare by value
   const chunks = useMemo(() => chunkIds(ids, VERSION_LOOKUP_CHUNK), [fingerprint]);
@@ -62,10 +63,18 @@ function useVersionDetails(ids: number[]) {
   };
 }
 
-/** Each version as a one-line card: base model, model name (linked), version name. */
-function VersionList({ ids, onRemove }: { ids: number[]; onRemove?: (id: number) => void }) {
-  const { byId, isLoading, isError } = useVersionDetails(ids);
+export type VersionDetails = ReturnType<typeof useVersionDetails>;
 
+/** Each version as a one-line card: base model, model name (linked), version name. */
+function VersionList({
+  ids,
+  details: { byId, isLoading, isError },
+  onRemove,
+}: {
+  ids: number[];
+  details: VersionDetails;
+  onRemove?: (id: number) => void;
+}) {
   return (
     <div className="flex min-w-0 flex-1 flex-wrap gap-1">
       {ids.map((id) => {
@@ -121,6 +130,24 @@ function VersionList({ ids, onRemove }: { ids: number[]; onRemove?: (id: number)
   );
 }
 
+/** Searchable text for a target: keys, display names, version IDs and version details, lowercased. */
+export function targetSearchText(
+  { baseModels, workflows, modelVersionIds }: Targets,
+  { byId }: VersionDetails
+) {
+  return [
+    ...baseModels.flatMap((key) => [key, getBaseModelName(key)]),
+    ...workflows.flatMap((key) => [key, workflowConfigByKey.get(key)?.label]),
+    ...modelVersionIds.flatMap((id) => {
+      const version = byId.get(Number(id));
+      return [String(id), version?.modelName, version?.name, version?.baseModel];
+    }),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+}
+
 const targetBadges = (values: string[]) =>
   values.map((value) => (
     <Badge key={value} size="sm" variant="default" tt="none" fw={500}>
@@ -130,16 +157,17 @@ const targetBadges = (values: string[]) =>
 
 /** Every target, grouped by kind and named, for a read-only card. */
 export function TargetDetails({
-  ecosystems,
+  baseModels,
   workflows,
   modelVersionIds,
+  versionDetails,
   emptyText,
-}: Targets & { emptyText: string }) {
+}: Targets & { versionDetails: VersionDetails; emptyText: string }) {
   const groups = [
     {
-      label: 'Ecosystems',
-      count: ecosystems.length,
-      content: targetBadges(ecosystems.map((key) => ecosystemByKey.get(key)?.displayName ?? key)),
+      label: 'Base models',
+      count: baseModels.length,
+      content: targetBadges(baseModels.map(getBaseModelName)),
     },
     {
       label: 'Workflows',
@@ -149,7 +177,7 @@ export function TargetDetails({
     {
       label: 'Versions',
       count: modelVersionIds.length,
-      content: <VersionList ids={modelVersionIds.map(Number)} />,
+      content: <VersionList ids={modelVersionIds.map(Number)} details={versionDetails} />,
     },
   ].filter((group) => group.count);
 
@@ -174,25 +202,6 @@ export function TargetDetails({
   );
 }
 
-const ECOSYSTEM_SUGGESTIONS = [...ecosystems]
-  .sort((a, b) => a.sortOrder - b.sortOrder)
-  .map((e) => e.key);
-
-const renderEcosystemOption = ({ option }: { option: { value: string } }) => {
-  const eco = ecosystemByKey.get(option.value);
-  if (!eco) return option.value;
-  return (
-    <span>
-      <Text span fw={500}>
-        {eco.displayName}
-      </Text>{' '}
-      <Text span c="dimmed" size="xs">
-        ({option.value})
-      </Text>
-    </span>
-  );
-};
-
 /**
  * Workflow options by name (stored by key). A key already saved but no longer in
  * the config stays listed, so it remains visible and removable.
@@ -210,7 +219,35 @@ function useWorkflowOptions(attachedKeys: string[]) {
   }, [fingerprint]);
 }
 
-export type TargetValues = { ecosystems: string[]; workflows: string[]; modelVersionIds: string[] };
+export type TargetValues = {
+  baseModels: string[];
+  workflows: string[];
+  modelVersionIds: string[];
+};
+
+/** Base model options by surface; a key already saved but no longer listed stays, to be removed. */
+export function baseModelTargetOptions(attachedKeys: string[]) {
+  const groups = getBaseModelSelectData()
+    .map((g) => ({ ...g, items: g.items.filter((i) => !UNGATEABLE_BASE_MODELS.has(i.value)) }))
+    .filter((g) => g.items.length);
+  const listed = new Set(groups.flatMap((g) => g.items.map((i) => i.value)));
+  const unlisted = attachedKeys.filter((key) => !listed.has(key));
+  return unlisted.length
+    ? [
+        ...groups,
+        { group: 'Not listed', items: unlisted.map((value) => ({ value, label: value })) },
+      ]
+    : groups;
+}
+
+function useBaseModelOptions(attachedKeys: string[]) {
+  const fingerprint = attachedKeys.join(',');
+  return useMemo(
+    () => baseModelTargetOptions(attachedKeys),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- attachedKeys is rebuilt each render; compare by value
+    [fingerprint]
+  );
+}
 
 export function TargetInputs({
   value,
@@ -224,19 +261,19 @@ export function TargetInputs({
   comboboxProps?: ComboboxProps;
 }) {
   const workflowOptions = useWorkflowOptions(value.workflows);
+  const baseModelOptions = useBaseModelOptions(value.baseModels);
   const versionIds = parseIds(value.modelVersionIds).ids;
+  const versionDetails = useVersionDetails(versionIds);
 
   return (
     <>
-      <TagsInput
-        label="Ecosystems"
-        placeholder="Pick or type an ecosystem key…"
-        data={ECOSYSTEM_SUGGESTIONS}
-        renderOption={renderEcosystemOption}
-        value={value.ecosystems}
-        onChange={(v) => onChange({ ecosystems: v })}
-        splitChars={[',', ' ']}
-        acceptValueOnBlur
+      <MultiSelect
+        label="Base models"
+        placeholder="Pick a base model…"
+        data={baseModelOptions}
+        value={value.baseModels}
+        onChange={(v) => onChange({ baseModels: v })}
+        searchable
         clearable
         comboboxProps={comboboxProps}
       />
@@ -262,6 +299,7 @@ export function TargetInputs({
       {versionIds.length > 0 && (
         <VersionList
           ids={versionIds}
+          details={versionDetails}
           onRemove={(id) =>
             onChange({
               modelVersionIds: value.modelVersionIds.filter((raw) => Number(raw.trim()) !== id),

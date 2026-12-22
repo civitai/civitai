@@ -78,6 +78,9 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerID
 	case nodeanswer.V1ModelsAvailabilityPrivate:
 		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.ServeAvailability
+	case nodeanswer.V1ModelsIDsRefused:
+		// Marked only with the ids answers on (v1models.ListPorts.AnswerIDs, FEED_GO_V1_MODELS_ANSWER_IDS).
+		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerIDs
 	case nodeanswer.V1ImagesPageLimit:
 		return s.V1ImagesAnswerPageLimit
 	case nodeanswer.V1ImagesFeedRefused:
@@ -148,6 +151,7 @@ var v1FixedKinds = map[string][]nodeanswer.Kind{
 		nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsAuthedOnly, nodeanswer.V1ModelsOwnListUnauthorized, nodeanswer.V1ModelsPageLimit,
 		nodeanswer.V1ModelsInputInvalid, nodeanswer.V1ModelsQueryPage, nodeanswer.V1ModelsRecentlyAdded,
 		nodeanswer.V1ModelsUserNotFound, nodeanswer.V1ModelsMalformed, nodeanswer.V1ModelsCursorRefused, nodeanswer.V1ModelsAvailabilityPrivate,
+		nodeanswer.V1ModelsIDsRefused,
 	},
 	EndpointV1ModelsID:      {nodeanswer.V1ModelsIDMethod, nodeanswer.V1ModelsIDInvalid},
 	EndpointV1ModelVersions: {nodeanswer.V1ModelVersionsMethod},

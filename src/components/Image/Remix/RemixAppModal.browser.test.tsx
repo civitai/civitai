@@ -136,7 +136,7 @@ import { getQueryKey } from '@trpc/react-query';
 import { useState } from 'react';
 import { RemixAppModalContent } from '~/components/Image/Remix/RemixAppModal';
 import { RemixTray } from '~/components/Image/Remix/RemixTray';
-import { TEAM_REMIX_SLUG } from '~/shared/constants/remix-apps.constants';
+import { REMIX_RUN_RESTART, TEAM_REMIX_SLUG } from '~/shared/constants/remix-apps.constants';
 import { queryClient, trpc } from '~/utils/trpc';
 
 const RUN = 'r00000000000000000001';
@@ -359,6 +359,23 @@ describe('RemixAppModal', () => {
     const [first, second] = h.start.mock.calls.map(([input]) => input.nonce);
     expect(first).toEqual(expect.any(String));
     expect(second).toBe(first);
+  });
+
+  test('a run whose step was removed retries as a new run, with a new nonce', async () => {
+    h.start.mockRejectedValueOnce(new Error(REMIX_RUN_RESTART));
+    await renderWithProviders(
+      <RemixAppModalContent app={animeIt} imageId={5} onClose={onClose} />,
+      { user: { id: 9 } }
+    );
+    await runButton().click();
+    await vi.waitFor(() => expect(h.start).toHaveBeenCalledTimes(1));
+    await expect.element(runButton()).toBeEnabled();
+
+    await runButton().click();
+    await vi.waitFor(() => expect(h.start).toHaveBeenCalledTimes(2));
+    const [first, second] = h.start.mock.calls.map(([input]) => input.nonce);
+    expect(first).toEqual(expect.any(String));
+    expect(second).not.toBe(first);
   });
 
   test('a second tap while the first is starting sends nothing', async () => {

@@ -98,6 +98,25 @@ const (
 // LastUsedResults lists every result, for seeding the counter.
 var LastUsedResults = []string{LastUsedWritten, LastUsedFailed, LastUsedNXLost, LastUsedBusy}
 
+// PrincipalKeyHashField is the principal-cache entry's member beside `apiKey` that names the key the
+// entry was written for: its SecretHash (the lowercase hex the entry's own cache key ends in), packed
+// as a string. An entry is used only for the key it names.
+const PrincipalKeyHashField = "keyHash"
+
+// The results of the entry's key-hash check (feed_go_bearer_key_hash_total's `result`): mismatch (the
+// entry names another key: handed back, `bearer-key-hash-mismatch`), missing_accepted (the entry names
+// no key, written by a build that does not write the field: used, as before), missing_refused (the same,
+// with RequireKeyHash: handed back, `bearer-key-hash-missing`). An entry naming its own key is not
+// counted.
+const (
+	KeyHashMismatch        = "mismatch"
+	KeyHashMissingAccepted = "missing_accepted"
+	KeyHashMissingRefused  = "missing_refused"
+)
+
+// KeyHashResults lists every result, for seeding the counter.
+var KeyHashResults = []string{KeyHashMismatch, KeyHashMissingAccepted, KeyHashMissingRefused}
+
 // Execer runs one statement: a *pgxpool.Pool.
 type Execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
@@ -162,6 +181,12 @@ type APIKeys struct {
 	// lastUsedInFlight counts the writes running (MaxLastUsedInFlight); lastUsedWrites waits for them.
 	lastUsedInFlight atomic.Int32
 	lastUsedWrites   sync.WaitGroup
+	// RequireKeyHash (FEED_GO_BEARER_KEY_HASH_REQUIRED) hands back an entry that names no key
+	// (`bearer-key-hash-missing`) instead of using it. An entry naming another key is handed back either
+	// way (`bearer-key-hash-mismatch`).
+	RequireKeyHash bool
+	// OnKeyHash counts the key-hash check by result (KeyHashResults; nil: not counted).
+	OnKeyHash func(result string)
 	// ReadTimeout bounds the principal-cache read (0 = 400ms); past it the request falls back.
 	ReadTimeout time.Duration
 	// Now is the clock key expiry is read at (nil = clock.Now: eval mode's frozen instant, else the wall
@@ -605,13 +630,13 @@ func (k *APIKeys) readPrincipalUnmarked(ctx context.Context, hash string, now ti
 		// Decided as a hit, with ctx: a filled key whose lastUsedAt is due makes the app's write too
 		// (getSessionFromBearerToken writes it after cacheApiKey, or with no cache write for a row the app
 		// never caches).
-		return k.decidePrincipal(ctx, f.b, now, f.uncacheable)
+		return k.decidePrincipal(ctx, f.b, hash, now, f.uncacheable)
 	}
 	if err != nil || len(b) == 0 {
 		// A read error: the app reads the primary without filling (`fill: false`). Not filled here.
 		return nil, fallback.Wrap("bearer-key-cache-miss", err)
 	}
-	return k.decidePrincipal(ctx, b, now, false)
+	return k.decidePrincipal(ctx, b, hash, now, false)
 }
 
 func (k *APIKeys) principalKey(hash string) string {
@@ -622,8 +647,9 @@ func (k *APIKeys) principalKey(hash string) string {
 // just filled (so a filled key is decided exactly as the same entry read from the cache, the due
 // lastUsedAt write included). uncacheableRow is set only for the packed row of a primary read the app
 // never caches (readPrincipalWith's allowUncacheable): its clientId may be set and its type may be
-// `Access` (sqlAPIKeyByHash's allow-list); every other check is the cached entry's.
-func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, now time.Time, uncacheableRow bool) (*cachedAPIKey, error) {
+// `Access` (sqlAPIKeyByHash's allow-list); every other check is the cached entry's. hash is the key's
+// SecretHash, which the entry must name (checkKeyHash) after the tombstone check.
+func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, hash string, now time.Time, uncacheableRow bool) (*cachedAPIKey, error) {
 	v, err := hydrate.Unpack(b)
 	if err != nil {
 		return nil, fallback.Wrap("bearer-key-cache-miss", err)
@@ -636,6 +662,9 @@ func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, now time.Time, 
 	if !ok || raw == nil {
 		// A revocation tombstone (`{revoked: true}`): the app reads the primary.
 		return nil, fallback.New("bearer-key-revoked")
+	}
+	if err := k.checkKeyHash(entry, hash); err != nil {
+		return nil, err
 	}
 	row, ok := raw.(map[string]any)
 	if !ok {
@@ -716,6 +745,34 @@ func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, now time.Time, 
 		return nil, err
 	}
 	return out, nil
+}
+
+// checkKeyHash decides an entry by the key it names (PrincipalKeyHashField). Naming another key, or
+// holding anything but a string there, it is never used: handed back (`bearer-key-hash-mismatch`) for
+// the app to read the primary, and nothing is filled or overwritten here. Naming no key (absent or
+// null), it is used as before unless RequireKeyHash is set (`bearer-key-hash-missing`). Neither the
+// entry's value nor hash is logged or counted, only the result.
+func (k *APIKeys) checkKeyHash(entry map[string]any, hash string) error {
+	v, has := entry[PrincipalKeyHashField]
+	if !has || v == nil {
+		if k.RequireKeyHash {
+			k.countKeyHash(KeyHashMissingRefused)
+			return fallback.New("bearer-key-hash-missing")
+		}
+		k.countKeyHash(KeyHashMissingAccepted)
+		return nil
+	}
+	if s, ok := v.(string); !ok || s != hash {
+		k.countKeyHash(KeyHashMismatch)
+		return fallback.New("bearer-key-hash-mismatch")
+	}
+	return nil
+}
+
+func (k *APIKeys) countKeyHash(result string) {
+	if k.OnKeyHash != nil {
+		k.OnKeyHash(result)
+	}
 }
 
 func (k *APIKeys) lastUsedKey(id int) string {
@@ -810,8 +867,9 @@ func (r *apiKeyRow) cacheable() bool {
 
 // entry is the principal-cache entry cacheApiKey writes for the row, `{ apiKey }`, packed as the app's
 // `redis.packed.set` packs it (msgpackr `pack`): the members in the select's order, tokenScopeWide as a
-// number (`Number(row.tokenScopeWide)`, or null), the dates as Dates, buzzLimit as the parsed json.
-func (r *apiKeyRow) entry() ([]byte, error) {
+// number (`Number(row.tokenScopeWide)`, or null), the dates as Dates, buzzLimit as the parsed json; and
+// beside it the key's hash (PrincipalKeyHashField), `{ apiKey, keyHash }`.
+func (r *apiKeyRow) entry(hash string) ([]byte, error) {
 	var wide, last, buzz, client, exp any
 	if r.tokenScopeWide != nil {
 		wide = *r.tokenScopeWide
@@ -842,7 +900,7 @@ func (r *apiKeyRow) entry() ([]byte, error) {
 		"clientId", client,
 		"type", r.typ,
 		"expiresAt", exp,
-	))), nil
+	), PrincipalKeyHashField, hash)), nil
 }
 
 // fillPrincipal answers a principal-cache miss as getSessionFromBearerToken does: the row read from
@@ -890,13 +948,13 @@ func (k *APIKeys) fillPrincipal(ctx context.Context, hash string, now, started t
 		}
 		if !row.cacheable() {
 			// cacheApiKey writes nothing for it. Packed only so the request is decided as a cached entry is.
-			b, err := row.entry()
+			b, err := row.entry(hash)
 			if err != nil {
 				b = nil
 			}
 			return filledPrincipal{b: b, uncacheable: true}, nil
 		}
-		b, err := row.entry()
+		b, err := row.entry(hash)
 		if err != nil {
 			return nil, fallback.Wrap("bearer-key-cache-shape", err)
 		}

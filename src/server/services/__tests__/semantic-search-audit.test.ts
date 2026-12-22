@@ -2,11 +2,18 @@ import { readFileSync } from 'fs';
 import path from 'path';
 import { describe, expect, it, vi } from 'vitest';
 import type { CaptureConfig } from '~/server/clickhouse/sampled-row-buffer';
+import {
+  countSearchRefusal,
+  ensureRegisterSearchRefusalLogMetrics,
+  SEARCH_REFUSAL_OUTCOMES,
+} from '~/server/metrics/search-refusal-log.metrics';
 import type { QueryRefusal } from '~/server/services/semantic-query-guard';
 import { GUARD_UNKNOWN } from '~/server/services/semantic-search-client';
 import {
   buildSemanticAuditRow,
   createSemanticSearchAudit,
+  parseSemanticAuditConfig,
+  type SemanticAuditConfig,
   type SemanticAuditEntry,
   type SemanticAuditRow,
 } from '~/server/services/semantic-search-audit.service';
@@ -216,8 +223,10 @@ describe('createSemanticSearchAudit', () => {
   });
 
   describe('recordRefused', () => {
-    const refused = (over: Partial<SemanticAuditEntry> = {}) =>
-      entry({ wordVerdict: 'blocked', withholdIds: true, resultIds: [], ...over });
+    const refused = (over: Partial<SemanticAuditEntry> = {}) => ({
+      ...entry({ wordVerdict: 'blocked', withholdIds: true, resultIds: [], ...over }),
+      searchPath: 'refused_query' as const,
+    });
     const compute = () =>
       vi.fn(async () => ({ ids: [5, 6], guard: flag(['block:rule_b']), cacheHit: true }));
 
@@ -239,8 +248,8 @@ describe('createSemanticSearchAudit', () => {
       ['a minor verdict', refused({ wordVerdict: 'minor' }), ON, 1],
       ['a search with another verdict never run', refused({ withholdComputedIds: true }), ON, 1],
       ['refusalCandidates off', refused(), { ...ON, refusalCandidates: false }, 1],
-      ['capture off', refused(), { ...ON, sampleRate: 0 }, 0],
-      ['capture past until', refused(), { ...ON, until: T0 - 1 }, 0],
+      ['capture off', refused(), { ...ON, sampleRate: 0 }, 1],
+      ['capture past until', refused(), { ...ON, until: T0 - 1 }, 1],
     ])('never runs the search for %s', async (_, e, config, rowsWritten) => {
       const { audit, batches } = harness(config);
       const run = compute();
@@ -275,6 +284,94 @@ describe('createSemanticSearchAudit', () => {
       await audit.flush();
       // Capped refusals are still recorded, without ids.
       expect(batches.flat().map((r) => r.resultIds.length)).toEqual([2, 2, 0, 0, 2]);
+    });
+
+    describe('with capture not running', () => {
+      const cases: [string, () => Promise<SemanticAuditConfig>][] = [
+        ['missing', async () => parseSemanticAuditConfig({})],
+        ['set to 0', async () => parseSemanticAuditConfig({ sampleRate: '0' })],
+        [
+          'past its end time',
+          async () => parseSemanticAuditConfig({ sampleRate: '1', until: String(T0 - 1) }),
+        ],
+        ['unreadable', () => Promise.reject(new Error('redis down'))],
+      ];
+      it.each(cases)('writes a refusal but no ordinary search: %s', async (_, getConfig) => {
+        const batches: SemanticAuditRow[][] = [];
+        const audit = createSemanticSearchAudit({
+          getConfig,
+          insert: async (rows) => {
+            batches.push(rows);
+          },
+          withheldRules: async () => null,
+          now: () => T0,
+          flushIntervalMs: 60_000,
+        });
+        await audit.record(entry({ query: 'ordinary' }));
+        await audit.recordRefused(refused({ query: 'refused' }), compute());
+        await audit.record(entry({ query: '', searchPath: 'refused_upload_level', resultIds: [] }));
+        await audit.flush();
+        expect(batches.flat().map((r) => [r.query, r.searchPath])).toEqual([
+          ['refused', 'refused_query'],
+          ['', 'refused_upload_level'],
+        ]);
+      });
+    });
+
+    describe('what the alerts read', () => {
+      const count = async (outcome: string) =>
+        (await ensureRegisterSearchRefusalLogMetrics().refusals.get()).values.find(
+          (v) => v.labels.outcome === outcome
+        )!.value;
+      const counts = async () => ({
+        attempted: await count('attempted'),
+        written: await count('written'),
+        failed: await count('failed'),
+        switched_off: await count('switched_off'),
+      });
+      const run = async (over: Partial<Parameters<typeof createSemanticSearchAudit>[0]>) => {
+        ensureRegisterSearchRefusalLogMetrics().refusals.reset();
+        for (const outcome of SEARCH_REFUSAL_OUTCOMES) countSearchRefusal(outcome, 0);
+        const audit = createSemanticSearchAudit({
+          getConfig: async () => parseSemanticAuditConfig({ sampleRate: '1' }),
+          insert: async () => undefined,
+          withheldRules: async () => null,
+          now: () => T0,
+          flushIntervalMs: 60_000,
+          onError: () => undefined,
+          ...over,
+        });
+        await audit.record(entry());
+        await audit.recordRefused(refused(), compute());
+        await audit.record(entry({ searchPath: 'refused_upload_level', resultIds: [] }));
+        await audit.flush();
+        return counts();
+      };
+
+      it('counts a refusal attempted and written, and no ordinary search', async () => {
+        expect(await run({})).toEqual({ attempted: 2, written: 2, failed: 0, switched_off: 0 });
+      });
+
+      it('counts a refusal attempted but not written when the insert fails', async () => {
+        const insert = () => Promise.reject(new Error('clickhouse down'));
+        expect(await run({ insert })).toEqual({
+          attempted: 2,
+          written: 0,
+          failed: 2,
+          switched_off: 0,
+        });
+      });
+
+      it('counts a refusal the off switch stopped, and does not write it', async () => {
+        const getConfig = async () =>
+          parseSemanticAuditConfig({ sampleRate: '1', refusalsOff: '1' });
+        expect(await run({ getConfig })).toEqual({
+          attempted: 2,
+          written: 0,
+          failed: 0,
+          switched_off: 2,
+        });
+      });
     });
 
     it('records the refusal alone when the run fails', async () => {

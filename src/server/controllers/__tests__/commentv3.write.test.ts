@@ -747,6 +747,17 @@ describe('commentv3 hide and pin', () => {
     expect(m.setCommentFlags).toHaveBeenCalledWith(expect.anything(), [101], { hidden: false });
   });
 
+  it('hide sets the state the caller asked for, so a stale page cannot undo a hide since', async () => {
+    // Shown when the page loaded, hidden by the time the owner clicks "Hide".
+    m.getStored.mockImplementation(async (_db: unknown, id: number, lock?: string) =>
+      lock === 'FOR UPDATE' ? { ...m.stored.get(id)!, hidden: true } : m.stored.get(id)
+    );
+    await expect(
+      toggleHideCommentV3Handler({ ctx: ctx(ARTICLE_OWNER), input: { id: 101, hidden: true } })
+    ).resolves.toEqual({ id: 101, hidden: true });
+    expect(m.setCommentFlags).toHaveBeenCalledWith(expect.anything(), [101], { hidden: true });
+  });
+
   it('hide answers not found when the comment is deleted before its lock', async () => {
     m.getStored.mockImplementation(async (_db: unknown, id: number, lock?: string) =>
       lock === 'FOR UPDATE' ? { ...m.stored.get(id)!, deletedAt: new Date() } : m.stored.get(id)

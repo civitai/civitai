@@ -6,6 +6,7 @@ import type { ModelType } from '~/shared/utils/prisma/enums';
 import { MediaType, TrainingStatus } from '~/shared/utils/prisma/enums';
 import { baseModels } from '~/shared/constants/basemodel.constants';
 import type { ModelPricingFilter } from '~/shared/search/model-pricing-filter';
+import type { SamplingMode } from '@civitai/shared/basemodel2/model';
 import { hasPricingFilter } from '~/shared/search/model-pricing-filter';
 
 export type ResourceSelectOptions = {
@@ -16,13 +17,14 @@ export type ResourceSelectOptions = {
     partialSupport?: string[];
   }[];
   excludeIds?: number[];
-  /** Pins the picker to turbo variants; the chip is then not offered. */
-  turboOnly?: boolean;
+  /** Pins the picker to sampling mode LoRAs of one mode; the chip is then not offered. */
+  samplingModeOnly?: SamplingMode;
   /**
-   * Hides turbo variants, where another control owns them; the chip is then not offered.
-   * Filtered client-side: a Meilisearch negation would hide models that mix turbo and plain versions.
+   * Hides sampling mode LoRAs of these modes, where another control owns them; with 'turbo' among
+   * them the Turbo chip is not offered. Filtered client-side: a Meilisearch negation would hide models that mix sampling mode
+   * and plain versions.
    */
-  excludeTurbo?: boolean;
+  excludeSamplingModes?: SamplingMode[];
 };
 
 const selectSources = ['generation', 'training', 'addResource', 'modelVersion', 'auction'] as const;
@@ -32,7 +34,7 @@ export type ResourceFilter = {
   types: ModelType[];
   baseModels: BaseModel[];
   loadedOnly: boolean;
-  turboOnly: boolean;
+  samplingMode: SamplingMode | undefined;
 } & ModelPricingFilter;
 
 export const resourceSelectTabs = [
@@ -59,71 +61,90 @@ export type SelectableVersion = {
   canGenerate?: boolean;
   canGenerateNext?: boolean;
   generatorLoaded?: boolean;
+  samplingMode?: string | null;
   turbo?: boolean;
 };
+
+/** A document indexed before `versions.samplingMode` carries only `turbo`. */
+const versionSamplingMode = (version: SelectableVersion) =>
+  version.samplingMode ?? (version.turbo ? 'turbo' : null);
+
+export type VersionHiddenReason =
+  | 'added'
+  | 'baseModel'
+  | 'generate'
+  | 'loaded'
+  | 'samplingMode'
+  | 'excluded';
+
+type VersionScope = {
+  canGenerate?: boolean;
+  /** Which indexed coverage field the server gated this page on. */
+  coverageNext?: boolean;
+  /** Whether this user gets the expansion — the server resolved it for the same page. */
+  member?: boolean;
+  isCheckpoint?: boolean;
+  loadedOnly?: boolean;
+  samplingMode?: SamplingMode;
+  excludeSamplingModes?: readonly string[];
+  skipBaseModel: boolean;
+  modelBaseModels: string[];
+  excludedIds: number[];
+};
+
+/** The picker-wide part of the scope, the same for every hit. */
+export type VersionFilter = Pick<
+  VersionScope,
+  'canGenerate' | 'loadedOnly' | 'samplingMode' | 'excludeSamplingModes' | 'excludedIds'
+>;
+
+/** Why the picker hides a version, or null when it may be picked. */
+export function versionHiddenReason(
+  version: SelectableVersion,
+  scope: VersionScope
+): VersionHiddenReason | null {
+  if (scope.excludedIds.includes(version.id)) return 'added';
+  if (
+    !scope.skipBaseModel &&
+    scope.modelBaseModels.length > 0 &&
+    !scope.modelBaseModels.includes(version.baseModel)
+  )
+    return 'baseModel';
+  if (
+    scope.canGenerate &&
+    !versionGeneratableFor(version, {
+      coverageNext: scope.coverageNext,
+      member: !!scope.member,
+      isCheckpoint: !!scope.isCheckpoint,
+    })
+  )
+    return 'generate';
+  if (scope.loadedOnly && !version.generatorLoaded) return 'loaded';
+  const mode = versionSamplingMode(version);
+  if (scope.samplingMode && mode !== scope.samplingMode) return 'samplingMode';
+  if (mode && scope.excludeSamplingModes?.includes(mode)) return 'excluded';
+  return null;
+}
 
 /**
  * The versions of one hit a user may pick, re-checked client-side: the index filters MODELS, and
  * Meilisearch matching a nested array only proves some version qualified — so a card could otherwise
  * land on one that does not.
  */
-export function selectableVersions<V extends SelectableVersion>(
+export const selectableVersions = <V extends SelectableVersion>(
   versions: V[],
-  {
-    canGenerate,
-    coverageNext,
-    member,
-    isCheckpoint,
-    loadedOnly,
-    turboOnly,
-    excludeTurbo,
-    skipBaseModel,
-    modelBaseModels,
-    excludedIds,
-  }: {
-    canGenerate?: boolean;
-    /** Which indexed coverage field the server gated this page on. */
-    coverageNext?: boolean;
-    /** Whether this user gets the expansion — the server resolved it for the same page. */
-    member?: boolean;
-    isCheckpoint?: boolean;
-    loadedOnly?: boolean;
-    turboOnly?: boolean;
-    excludeTurbo?: boolean;
-    skipBaseModel: boolean;
-    modelBaseModels: string[];
-    excludedIds: number[];
-  }
-) {
-  return versions.filter(
-    (version) =>
-      (canGenerate
-        ? canGenerate ===
-          versionGeneratableFor(version, {
-            coverageNext,
-            member: !!member,
-            isCheckpoint: !!isCheckpoint,
-          })
-        : true) &&
-      (!loadedOnly || !!version.generatorLoaded) &&
-      (!turboOnly || !!version.turbo) &&
-      (!excludeTurbo || !version.turbo) &&
-      (skipBaseModel ||
-        modelBaseModels.length === 0 ||
-        modelBaseModels.includes(version.baseModel)) &&
-      !excludedIds.includes(version.id)
-  );
-}
+  scope: VersionScope
+) => versions.filter((version) => !versionHiddenReason(version, scope));
 
 /** Whether a page of hits needs its versions re-checked client-side; false passes the page through whole. */
-export const needsVersionFilter = (f: {
-  canGenerate?: boolean;
-  resources: readonly unknown[];
-  loadedOnly: boolean;
-  turboOnly: boolean;
-  excludeTurbo: boolean;
-}): boolean =>
-  !!f.canGenerate || f.resources.length > 0 || f.loadedOnly || f.turboOnly || f.excludeTurbo;
+export const needsVersionFilter = (
+  f: Omit<VersionFilter, 'excludedIds'> & { resources: readonly unknown[] }
+): boolean =>
+  !!f.canGenerate ||
+  f.resources.length > 0 ||
+  f.loadedOnly ||
+  !!f.samplingMode ||
+  !!f.excludeSamplingModes?.length;
 
 /** The chip asks a generate-price question, which is the wrong one for the other picker sources. */
 export const showsPricingFilter = (selectSource: ResourceSelectSource): boolean =>
@@ -212,7 +233,9 @@ export const toResourceSelectFilterInput = (filters: ResourceFilter) => ({
   filterBaseModels: filters.baseModels,
   hidePaid: filters.hidePaid,
   filterLoaded: filters.loadedOnly,
-  filterTurbo: filters.turboOnly,
+  filterSamplingMode: filters.samplingMode,
+  // A previous-release server knows only this.
+  filterTurbo: filters.samplingMode === 'turbo',
 });
 
 export const resourceSort = {

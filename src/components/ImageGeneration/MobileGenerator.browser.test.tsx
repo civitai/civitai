@@ -9,6 +9,8 @@ import {
 import { MobileGenerator } from '~/components/ImageGeneration/MobileGenerator';
 import { QueueLimitBanner } from '~/components/ImageGeneration/QueueSnackbar';
 import { useGenerationPanelStore } from '~/store/generation-panel.store';
+import type { MusicTrack } from '~/store/music-player.store';
+import { useMusicPlayerStore } from '~/store/music-player.store';
 import { historyLayersSettled, resetHistoryLayers } from '~/utils/history-layers';
 import { TitleRowReset } from '~/components/form-graph/generation/MobileFooterParts';
 
@@ -79,6 +81,7 @@ describe('MobileGenerator', () => {
     queueLimit = 4;
     tier = 'gold';
     requests = [];
+    useMusicPlayerStore.setState({ current: null, view: 'closed' });
   });
 
   test("the panel's 'generate' view is the open sheet, and its chevron returns to the results", async () => {
@@ -390,5 +393,29 @@ describe('MobileGenerator', () => {
     (page.getByRole('textbox', { name: 'Prompt' }).element() as HTMLElement).focus();
     await expect.element(page.getByRole('textbox', { name: 'Prompt' })).toHaveFocus();
     await expect.element(footer).toBeVisible();
+  });
+
+  test("the music player's bar leaves the Create button above it, without paying the inset again", async () => {
+    // The bar pays the home-indicator inset itself, so the generator must not add it on top.
+    document.documentElement.style.setProperty('--safe-area-inset-bottom', '20px');
+    useGenerationPanelStore.setState({ view: 'queue' });
+    useMusicPlayerStore.setState({ current: { id: 1 } as MusicTrack, view: 'bar' });
+    renderWithProviders(
+      <>
+        <MobileGenerator form={<p>The form</p>} onClose={vi.fn()} closeLabel="Go back" />
+        <div
+          data-music-player-bar=""
+          style={{ position: 'fixed', insetInline: 0, bottom: 0, height: 64, zIndex: 350 }}
+        />
+      </>
+    );
+    try {
+      const create = page.getByRole('button', { name: 'Create', exact: true });
+      await expect
+        .poll(() => window.innerHeight - create.element().getBoundingClientRect().bottom)
+        .toBe(64 + 8);
+    } finally {
+      document.documentElement.style.removeProperty('--safe-area-inset-bottom');
+    }
   });
 });

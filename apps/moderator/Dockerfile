@@ -64,5 +64,8 @@ COPY --from=build --chown=sveltekit:nodejs /app/apps/moderator/package.json ./pa
 USER sveltekit
 EXPOSE 3000
 ENV PORT=3000
+# adapter-node's default body limit refuses a full abuse report POSTed to /api/mod/abuse-report.
+# abuse-report-body-limit.pglite.test.ts checks this value against the largest report the schema allows.
+ENV BODY_SIZE_LIMIT=16M
 # adapter-node uses ORIGIN (+ PROTOCOL_HEADER/HOST_HEADER if behind a proxy) for correct url.origin.
 CMD ["node", "build"]

@@ -380,3 +380,32 @@ describe('banned and muted accounts', () => {
     expect(getStanding).not.toHaveBeenCalled();
   });
 });
+
+describe('knights: following the hub to another account', () => {
+  const follow = {
+    status: 'follow',
+    user: { id: 7 },
+    redirect: 'https://knights.civitai.com/api/auth/authorize?returnUrl=%2F&follow=1',
+    setCookies: ['__Host-civ-ptr-seen=22:1; Path=/'],
+  };
+
+  it.each([
+    ['the welcome page', '/', '/'],
+    ['a URL no route answers', '/nowhere', null],
+    ['a game page', '/play', '/play'],
+  ])('redirects %s to the follow rather than showing it signed out', async (_, path, routeId) => {
+    guardCheck.mockResolvedValue(follow);
+    const { response, resolve } = await run(path, routeId);
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe(follow.redirect);
+    expect(response.headers.getSetCookie()).toEqual(follow.setCookies);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("a page load by an account that can't use Knights gets the wrong-account page", async () => {
+    guardCheck.mockResolvedValue({ status: 'forbidden', user: { id: 7, username: 'someone' } });
+    const { response } = await run('/play');
+    expect(response.status).toBe(403);
+    expect(await response.text()).toContain("<h1>someone can't use Knights of New Order</h1>");
+  });
+});

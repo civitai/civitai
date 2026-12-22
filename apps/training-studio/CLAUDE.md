@@ -62,12 +62,13 @@ enters the flow.
 are present, grouped by family with versions. Re-mirror by hand when the trainer's list changes; if
 `trainingModelInfo` ever moves to a `packages/civitai-*`, import it instead.
 
-A card's `flagKey` (its per-model Flipt gate), the Kohya gate and the Manage tags find-replace gate — together `hostFlagKeys()` — are
+A card's `flagKey` (its per-model Flipt gate), the Kohya gate, the Kohya warning and the Manage tags find-replace gate — together `hostFlagKeys()` — are
 evaluated by the shell in `/new`'s load, but the main-app embed can't ask Flipt: every key must also be
 in `studioModelFlagFeatures`
 (`src/utils/training.ts`), or the card is hidden on `/training-studio` for everyone. That is pinned by
 `src/utils/__tests__/new-training-models.test.ts` in the **root** unit suite — this app's own `test`
-does not run it.
+does not run it. Every gate falls back to moderators when Flipt can't answer, except
+`NO_MODERATOR_FALLBACK_FLAG_KEYS` (the Kohya warning), which is off for everyone: its main-site feature is `availability: []`.
 
 ## Tests
 

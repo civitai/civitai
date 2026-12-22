@@ -94,7 +94,7 @@ export const hiDreamO1 = defineGraph<FamilyExt>({ scope: familyScope })
   .field('images', img2imgImages({ min: 1, max: 4 }))
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: hiDreamO1VersionOptions },

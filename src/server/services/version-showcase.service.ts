@@ -116,10 +116,12 @@ const buildVersionShowcaseCache = () =>
       ];
       if (!withCommunity.length) return records;
 
-      const community = await db.$queryRaw<(VersionShowcaseCommunityImage & ModelGalleryRow)[]>`
+      const community = await db.$queryRaw<
+        (VersionShowcaseCommunityImage & ModelGalleryRow & { postId: number | null })[]
+      >`
       SELECT
-        i.id, i."userId", i.name, i.url, i."nsfwLevel", i.width, i.height, i.hash, i.type,
-        i.metadata, i.minor, i.poi,
+        i.id, i."postId", i."userId", i.name, i.url, i."nsfwLevel", i.width, i.height, i.hash,
+        i.type, i.metadata, i.minor, i.poi,
         s."modelVersionId", s.site,
         u.username AS "authorUsername",
         p."availability",
@@ -152,9 +154,9 @@ const buildVersionShowcaseCache = () =>
       for (const row of tagRows)
         tagsOf.set(row.imageId, [...(tagsOf.get(row.imageId) ?? []), row.tagId]);
 
-      for (const { gallerySettings, modelMinor, modelSfwOnly, ...image } of community) {
+      for (const { gallerySettings, modelMinor, modelSfwOnly, postId, ...image } of community) {
         const rules = galleryRulesOf({ gallerySettings, modelMinor, modelSfwOnly });
-        if (passesGalleryRules(rules, image))
+        if (passesGalleryRules(rules, { ...image, postId }))
           records[image.modelVersionId].community.push({
             ...image,
             tags: tagsOf.get(image.id) ?? [],
@@ -167,12 +169,16 @@ const buildVersionShowcaseCache = () =>
 export type GallerySettings = {
   hiddenUsers?: { id: number }[];
   hiddenImages?: Record<string | number, number[]>;
+  hiddenPosts?: Record<string | number, number[]>;
   sfwHeld?: boolean;
   level?: number;
 } | null;
 
 export type ModelGalleryRow = {
-  gallerySettings: Pick<ModelGallerySettingsSchema, 'users' | 'hiddenImages' | 'level'> | null;
+  gallerySettings: Pick<
+    ModelGallerySettingsSchema,
+    'users' | 'hiddenImages' | 'hiddenPosts' | 'level'
+  > | null;
   modelMinor: boolean;
   modelSfwOnly: boolean;
 };
@@ -192,6 +198,7 @@ export function galleryRulesOf({
   return {
     hiddenUsers: (stored.users ?? []).map((id) => ({ id })),
     hiddenImages: stored.hiddenImages ?? {},
+    hiddenPosts: stored.hiddenPosts ?? {},
     sfwHeld,
     level: sfwHeld
       ? heldGalleryLevel(stored.level, { minor: modelMinor, sfwOnly: modelSfwOnly })
@@ -199,14 +206,28 @@ export function galleryRulesOf({
   };
 }
 
-/** The model's own gallery rules: hidden users and images, and the held level of a minor or
- *  SFW-only model. */
+/**
+ * The model's own gallery rules: hidden users and images, and the held level of a minor or
+ * SFW-only model.
+ *
+ * Judged per image. The same hidden lists are also read by galleryPromotionRefusal (any hidden image
+ * refuses the post), notifyNewlyPinnedPosts (notifies if any image is visible) and feed-go's
+ * GallerySettings (gallery.go). A change to what counts as hidden likely belongs in each.
+ */
 export function passesGalleryRules(
   gallery: GallerySettings | undefined,
-  image: { id: number; userId: number; nsfwLevel: number; modelVersionId: number }
+  image: {
+    id: number;
+    postId: number | null;
+    userId: number;
+    nsfwLevel: number;
+    modelVersionId: number;
+  }
 ) {
   if (gallery?.hiddenUsers?.some((user) => user.id === image.userId)) return false;
   if (gallery?.hiddenImages?.[image.modelVersionId]?.includes(image.id)) return false;
+  if (image.postId && gallery?.hiddenPosts?.[image.modelVersionId]?.includes(image.postId))
+    return false;
   if (gallery?.sfwHeld && !Flags.intersects(gallery.level ?? 0, image.nsfwLevel)) return false;
   return true;
 }

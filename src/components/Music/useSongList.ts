@@ -22,7 +22,13 @@ export function songListInput(
   filters: SongListFilters,
   addonFilters: ReturnType<typeof useFeedAddonFilters>
 ) {
-  return { ...filters, types: [MediaType.audio], ...addonFilters };
+  // The creator's avatar on each song is their profile picture.
+  return {
+    ...filters,
+    types: [MediaType.audio],
+    include: ['cosmetics' as const, 'profilePictures' as const],
+    ...addonFilters,
+  };
 }
 
 /**

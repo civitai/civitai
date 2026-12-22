@@ -1,24 +1,34 @@
 import { Currency } from '~/shared/utils/prisma/enums';
 
-/**
- * @see https://gist.github.com/zentala/1e6f72438796d74531803cc3833c039c
- * @returns The file size in human-readable format
- */
+/** Bytes per KB in stored sizes (`sizeKB`) and in limits written as `n * 1024`. */
 export const KB = 1024 as const;
 
 export function bytesToKB(bytes: number): number {
   return bytes / KB;
 }
 
-export const formatKBytes = (kb: number, decimals = 2) => formatBytes(kb * KB, decimals);
-export function formatBytes(bytes: number, decimals = 2) {
+const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB'];
+
+function formatInBase(bytes: number, decimals: number, base: number) {
   if (bytes <= 0) return '0 Bytes';
-
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(KB));
-
-  return parseFloat((bytes / Math.pow(KB, i)).toFixed(decimals)) + ' ' + sizes[i];
+  const i = Math.floor(Math.log(bytes) / Math.log(base));
+  return parseFloat((bytes / Math.pow(base, i)).toFixed(decimals)) + ' ' + BYTE_UNITS[i];
 }
+
+/** A measured size in decimal units (1 GB = 10^9 bytes), as download UIs show model files. */
+export function formatBytes(bytes: number, decimals = 2) {
+  return formatInBase(bytes, decimals, 1000);
+}
+export const formatKBytes = (kb: number, decimals = 2) => formatBytes(kb * KB, decimals);
+
+/**
+ * A limit or quota written in 1024 units (`50 * 1024 ** 2`), so it reads as the round number it
+ * was written as. When a size is shown against such a limit, format both with this.
+ */
+export function formatByteLimit(bytes: number, decimals = 2) {
+  return formatInBase(bytes, decimals, KB);
+}
+export const formatKByteLimit = (kb: number, decimals = 2) => formatByteLimit(kb * KB, decimals);
 
 export function formatToLeastDecimals(value: number, decimals = 2) {
   return parseFloat(value.toFixed(decimals));

@@ -6,6 +6,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freshPglite } from '../../../test/pglite';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { raceBeforeTagWrite } from './tag-write-race.harness';
 import {
   CSAM_LINK_TABLES_SQL,
   WITHHELD_TABLES_SQL,
@@ -22,7 +23,7 @@ vi.setConfig({ hookTimeout: 60_000 });
 
 const { dbHandle, race } = vi.hoisted(() => ({
   dbHandle: { current: null as unknown },
-  race: { armed: false },
+  race: { sql: null as string | null },
 }));
 
 vi.mock('../db', () => ({
@@ -64,6 +65,9 @@ const TAG = 10;
 const WITHOUT_GRANT = { id: 2, roles: [] };
 const WITH_GRANT = { id: 3, roles: ['moderator:admin'] };
 
+// Withholds image 100 (a CSAM block on a copy at its url).
+const WITHHOLD = `INSERT INTO "Image" (id, url, ingestion, "blockedFor", "nsfwLevel") VALUES (999, 'key-100', 'Blocked', 'CSAM', 32)`;
+
 let pg: PGlite;
 
 beforeAll(async () => {
@@ -90,21 +94,7 @@ beforeAll(async () => {
   `);
   await pg.exec(migration('20250303170613_tags_on_image_new'));
   await pg.exec(migration('20270105120000_update_nsfw_levels_new_judge_rating_floor'));
-  // Withholds the image (a CSAM block on its url) just before the tag write runs, once.
-  const racing = new Proxy(pg, {
-    get(target, key, receiver) {
-      if (key !== 'query') return Reflect.get(target, key, receiver);
-      return async (text: string, params?: unknown[]) => {
-        if (race.armed && /upsert_tag_on_image/.test(text)) {
-          race.armed = false;
-          await target.exec(
-            `INSERT INTO "Image" (id, url, ingestion, "blockedFor", "nsfwLevel") VALUES (999, 'key-100', 'Blocked', 'CSAM', 32)`
-          );
-        }
-        return target.query(text, params);
-      };
-    },
-  });
+  const racing = raceBeforeTagWrite(pg, race);
   dbHandle.current = new Kysely<DB>({ dialect: pgliteDialect(racing) });
 });
 
@@ -113,7 +103,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  race.armed = false;
+  race.sql = null;
   await pg.exec(`
     TRUNCATE "TagsOnImageNew", "Image", "Tag", "ModActivity", "ImageTagForReview";
     INSERT INTO "Tag" VALUES (${TAG}, 'flagged', 'Moderation', 16);
@@ -129,11 +119,20 @@ const tagRow = async () =>
     )
   ).rows[0];
 
-const act = (action: 'moderate' | 'bulkModerate', user: typeof WITH_GRANT) => {
+const loggedImages = async () =>
+  (await pg.query<{ entityId: number }>(`SELECT "entityId" FROM "ModActivity"`)).rows.map(
+    (row) => row.entityId
+  );
+
+const act = (
+  action: 'moderate' | 'bulkModerate',
+  user: typeof WITH_GRANT,
+  imageIds = String(IMAGE)
+) => {
   const form = new FormData();
   form.set('disable', 'true');
   if (action === 'moderate') form.set('imageId', String(IMAGE));
-  else form.set('imageIds', String(IMAGE));
+  else form.set('imageIds', imageIds);
   return page.actions[action]({
     request: new Request('https://mod.example/images/tags', { method: 'POST', body: form }),
     locals: { user, grants: { 'image.moderate': true } },
@@ -141,24 +140,40 @@ const act = (action: 'moderate' | 'bulkModerate', user: typeof WITH_GRANT) => {
 };
 
 describe.each(['moderate', 'bulkModerate'] as const)('images/tags %s', (action) => {
-  it('leaves the tag flagged when the image is withheld before the tag write', async () => {
-    race.armed = true;
-    await act(action, WITHOUT_GRANT);
-    expect(race.armed).toBe(false);
+  it('refuses, logs nothing and leaves the tag flagged when the image is withheld before the tag write', async () => {
+    race.sql = WITHHOLD;
+    const result = await act(action, WITHOUT_GRANT);
+    expect(race.sql).toBeNull();
+    expect(result).toMatchObject({ status: 403, data: { refused: [IMAGE] } });
+    expect(await loggedImages()).toEqual([]);
     expect(await tagRow()).toEqual({ disabled: false, needsReview: true });
   });
 
   it('disables it for a moderator with the grant, under the same race', async () => {
-    race.armed = true;
+    race.sql = WITHHOLD;
     await act(action, WITH_GRANT);
-    expect(race.armed).toBe(false);
+    expect(race.sql).toBeNull();
     expect(await tagRow()).toEqual({ disabled: true, needsReview: false });
   });
 
   it('disables it on an image that stays clean', async () => {
-    await act(action, WITHOUT_GRANT);
+    expect(await act(action, WITHOUT_GRANT)).toMatchObject({ success: true });
+    expect(await loggedImages()).toEqual([IMAGE]);
     expect(await tagRow()).toEqual({ disabled: true, needsReview: false });
   });
+});
+
+it('images/tags bulkModerate refuses only the withheld image, and writes and logs the other', async () => {
+  await pg.exec(`
+    INSERT INTO "Image" (id, url) VALUES (101, 'key-101');
+    SELECT upsert_tag_on_image(101, ${TAG}, NULL, NULL, NULL, NULL, true);
+  `);
+  race.sql = WITHHOLD;
+  const result = await act('bulkModerate', WITHOUT_GRANT, `${IMAGE},101`);
+  expect(race.sql).toBeNull();
+  expect(result).toMatchObject({ status: 403, data: { refused: [IMAGE] } });
+  expect(await tagRow()).toEqual({ disabled: false, needsReview: true });
+  expect(await loggedImages()).toEqual([101]);
 });
 
 it('refuses withheldFor on a guarded write, which does not take it', async () => {

@@ -21,6 +21,7 @@
   } = $props();
 
   let tone = $derived(noticeTone(notices));
+  let untilDismissed = $derived(notices.some((n) => n.consequence === 'shielded'));
   let form = $state<HTMLFormElement>();
 </script>
 
@@ -29,12 +30,13 @@
   class="toast"
   class:anchored
   class:calm={tone === 'calm'}
+  class:untilDismissed
   role="status"
   aria-label="The Order's ruling"
   use:autoHide={{
     ms: RULING_AUTO_HIDE_MS,
     onhide: () => form?.requestSubmit(),
-    held: !!message,
+    held: !!message || untilDismissed,
   }}
 >
   <div class="toast-body">
@@ -50,6 +52,15 @@
             <span class="check-answers">
               You judged {notice.answerLabel}{#if notice.correctLabel}; the Order judged it {notice.correctLabel}{/if}.
             </span>
+          {/if}
+          {#if notice.consequence === 'shielded'}
+            <!-- Following the link dismisses the notice; sendBeacon outlives the navigation. -->
+            <a
+              class="check-link"
+              href="/judgments?status=smites"
+              onclick={() => form && navigator.sendBeacon(form.action, new FormData(form))}
+              >See it in your judgments</a
+            >
           {/if}
         </p>
       </div>
@@ -123,6 +134,14 @@
   }
   .toast.calm .countdown::before {
     background: var(--io-gold);
+  }
+  .toast.untilDismissed .countdown {
+    display: none;
+  }
+  .check-link {
+    margin-left: 4px;
+    color: var(--io-gold);
+    white-space: nowrap;
   }
   .toast-body {
     flex: 1;

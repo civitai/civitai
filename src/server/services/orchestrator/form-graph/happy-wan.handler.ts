@@ -8,7 +8,7 @@ import type {
 } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type ReferenceMode = NonNullable<HappyWanReferenceToVideoInputWritable['mode']>;
 
@@ -19,7 +19,7 @@ const referenceModes: Record<string, ReferenceMode> = {
 };
 
 export const createHappyWanInput = defineHandler<
-  EcosystemData<'HappyWan'>,
+  SurfaceData<'HappyWan'>,
   [VideoGenStepTemplateWritable]
 >((data) => {
   const base = {

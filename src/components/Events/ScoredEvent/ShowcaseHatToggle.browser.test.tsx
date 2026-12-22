@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   hats: [{ cosmeticId: 11, name: 'Party Cap' }] as { cosmeticId: number; name: string }[],
   ornaments: [{ cosmeticId: 21, name: 'Otter', url: 'otter.webp' }],
   live: true,
+  canPickOrnament: true,
   user: { id: 1 } as { id: number } | null,
   set: vi.fn(),
 }));
@@ -23,7 +24,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     trpc: makeTrpcProxy({
       'event.getMyShowcaseHat': { useQuery: () => ({ data: h.state }) },
       'event.getMyHats': { useQuery: () => ({ data: h.hats }) },
-      'treeFarm.getMine': { useQuery: () => ({ data: { ornaments: h.ornaments } }) },
+      'treeFarm.getMyShowcaseOrnaments': { useQuery: () => ({ data: h.ornaments }) },
       'event.setShowcaseHat': { useMutation: () => ({ isPending: false, mutate: h.set }) },
     }),
   };
@@ -32,6 +33,7 @@ vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => h.user }));
 vi.mock('~/shared/constants/showcase-hat.constants', async (importOriginal) => ({
   ...(await importOriginal<typeof Constants>()),
   isShowcaseLive: () => h.live,
+  canPickShowcaseOrnament: () => h.canPickOrnament,
 }));
 
 import { SHOWCASE_ORNAMENT_EVENT } from '~/shared/constants/showcase-hat.constants';
@@ -50,6 +52,7 @@ beforeEach(() => {
   h.hats = [{ cosmeticId: 11, name: 'Party Cap' }];
   h.ornaments = [{ cosmeticId: 21, name: 'Otter', url: 'otter.webp' }];
   h.live = true;
+  h.canPickOrnament = true;
   h.user = { id: 1 };
   h.set.mockReset();
 });
@@ -136,6 +139,15 @@ describe('picker Automatic tile', () => {
 
 describe('ornament picker', () => {
   const offTile = () => document.querySelector<HTMLElement>('[data-testid="showcase-hat-off"]')!;
+
+  // The server refuses ornament picks from claim close on (canPickShowcaseOrnament, whose boundary
+  // event.service.showcase-hat.test.ts pins), so the button must not outlive it.
+  test('shows no button once ornament picks close', async () => {
+    h.canPickOrnament = false;
+    renderWithProviders(<ShowcaseHatButton event={SHOWCASE_ORNAMENT_EVENT} />);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(document.querySelector('[data-testid="showcase-hat-button"]')).toBeNull();
+  });
 
   test('Automatic reads "Your first ornament"; None writes { off: true }', async () => {
     const auto = await openPicker(SHOWCASE_ORNAMENT_EVENT);

@@ -1,8 +1,10 @@
 import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit';
 import { building } from '$app/environment';
 import {
+  isFollowableRequest,
   isNavigationRequest,
   parseCookieHeader,
+  spokeFollowResponse,
   spokeForbiddenResponse,
   spokeReauthResponse,
   spokeUnavailableResponse,
@@ -228,8 +230,10 @@ export const handle: Handle = async ({ event, resolve }) => {
   ) {
     webSession = await guard.check(cookieHeader, event.url.href, {
       navigation: isNavigationRequest(event.request),
+      document: isFollowableRequest(event.request),
     });
   }
+  if (webSession?.status === 'follow') return spokeFollowResponse(webSession);
   // A signed-in account that may not use this app never falls back to a sheet cookie.
   if (webSession?.status === 'forbidden') {
     console.warn('[held-sheet] sheet cookie refused beside a non-moderator session');
@@ -287,19 +291,30 @@ export const handle: Handle = async ({ event, resolve }) => {
     webSession ??
     (await guard.check(cookieHeader, event.url.href, {
       navigation: isNavigationRequest(event.request),
+      document: isFollowableRequest(event.request),
     }));
 
-  if (result.status === 'unavailable') return spokeUnavailableResponse();
-  if (result.status === 'login') {
-    return new Response(null, { status: 302, headers: { location: result.redirect } });
-  }
-  if (result.status === 'reauth') return spokeReauthResponse(result.authorize);
-  if (result.status === 'forbidden') {
-    return spokeForbiddenResponse(event.request, {
-      appName: 'Moderator',
-      username: result.user.username,
-      backUrl: NON_MODERATOR_REDIRECT,
-    });
+  switch (result.status) {
+    case 'ok':
+      break;
+    case 'follow':
+      return spokeFollowResponse(result);
+    case 'unavailable':
+      return spokeUnavailableResponse();
+    case 'login':
+      return new Response(null, { status: 302, headers: { location: result.redirect } });
+    case 'reauth':
+      return spokeReauthResponse(result.authorize);
+    case 'forbidden':
+      return spokeForbiddenResponse(event.request, {
+        appName: 'Moderator',
+        username: result.user.username,
+        backUrl: NON_MODERATOR_REDIRECT,
+      });
+    default: {
+      const unhandled: never = result;
+      return unhandled;
+    }
   }
 
   event.locals.user = result.user;

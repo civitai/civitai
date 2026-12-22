@@ -78,7 +78,7 @@ describe('getNcEarningsNoticeHtml', () => {
         notice,
         username: '<b>Ann</b>',
         date: 'November 5th',
-        baseModels: ['Qwen 2.1', 'Flux.2 D'],
+        baseModels: ['Ideogram 4.0', 'Flux.2 D'],
         versions: ['My <LoRA>: v2'],
       });
       expect(html).toContain('Hi &lt;b&gt;Ann&lt;/b&gt;,');
@@ -141,9 +141,9 @@ describe('buildNcRecipients', () => {
       'nc-recent',
       [3, 4, 5, 6, 7],
       [
-        version({ userId: 3, baseModel: 'Qwen 2.1' }),
-        version({ userId: 4, baseModel: 'Qwen 2.1' }),
-        version({ userId: 7, baseModel: 'Qwen 2.1' }),
+        version({ userId: 3, baseModel: 'Ideogram 4.0' }),
+        version({ userId: 4, baseModel: 'Ideogram 4.0' }),
+        version({ userId: 7, baseModel: 'Ideogram 4.0' }),
       ],
       [user(3, { bannedAt: new Date() }), user(4), user(5), user(7, { deletedAt: new Date() })]
     );
@@ -164,7 +164,7 @@ describe('sendNcEarningsNotice', () => {
     version({ userId: 1, licensingFee: 2 }),
     version({ userId: 2, baseModel: 'Flux.2 D' }),
     version({ userId: 3 }),
-    version({ userId: 1, baseModel: 'Qwen 2.1' }),
+    version({ userId: 1, baseModel: 'Ideogram 4.0' }),
   ];
   beforeEach(() => {
     vi.clearAllMocks();

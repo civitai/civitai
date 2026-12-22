@@ -1,3 +1,4 @@
+import { notOrnamentHangWhere } from '~/server/services/placement-count-predicates';
 import { Prisma } from '@prisma/client';
 import { toQueueImage } from '~/server/utils/queue-image';
 import {
@@ -220,6 +221,8 @@ export type CreateStickerPlacement = {
   placerId: number;
   /** From the session too. Event access lets moderators play a flagged event's preview. */
   placerIsModerator?: boolean;
+  /** The placer's `treeFarm2026Profile` flag, from the session: may they hang on a profile tree. */
+  profileTreeOn?: boolean;
   imageId: number;
   data: Omit<StickerPlacementInput, 'cosmeticId'> & { cosmeticId: number };
   /** Movement over a video. Its pose at time zero replaces the one in `data`. */
@@ -280,6 +283,7 @@ const commentFrom = (data: { comment?: string | null }) => normalizeStickerComme
 export async function createStickerPlacement({
   placerId,
   placerIsModerator,
+  profileTreeOn = false,
   imageId,
   data: requested,
   track,
@@ -296,6 +300,7 @@ export async function createStickerPlacement({
       data: requested,
       hasTrack: !!track,
       onHung: (hang) => sendHungOrnament(hang),
+      profileTreeOn,
     });
 
   // `data` stays the pose every reader draws, so a moving sticker is drawn where it starts by
@@ -1451,7 +1456,12 @@ export async function getMyStickerPlacements({
   viewerLevels: number;
 }) {
   const rows = await dbRead.placement.findMany({
-    where: { surface: SURFACE, placerId, status: { in: ['pending', 'approved'] } },
+    where: {
+      surface: SURFACE,
+      placerId,
+      status: { in: ['pending', 'approved'] },
+      ...notOrnamentHangWhere,
+    },
     select: {
       id: true,
       targetId: true,

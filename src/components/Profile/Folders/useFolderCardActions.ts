@@ -17,7 +17,12 @@ export function useFolderCardActions({
   storedRows: FolderRowSchema[] | null;
 }): FolderCardActions {
   const utils = trpc.useUtils();
-  const refresh = () => utils.profileFolders.getAll.invalidate({ userId: user.id });
+  // The overview holds the Folders tab count, which a delete or a hide moves.
+  const refresh = () =>
+    Promise.all([
+      utils.profileFolders.getAll.invalidate({ userId: user.id }),
+      utils.userProfile.overview.invalidate({ username: user.username }),
+    ]);
   const setRows = trpc.profileFolders.setRows.useMutation({
     onSuccess: refresh,
     onError: (error) =>

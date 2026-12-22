@@ -155,17 +155,17 @@ func TestRawQueryListFilters(t *testing.T) {
 		want := `WHERE (mm."mode" IS NULL OR mm."mode" != $1::"ModelModifier") AND mm."status" = $2::"ModelStatus" ` +
 			`AND (NOT COALESCE(( SELECT lv."baseModel" FROM "ModelVersion" lv WHERE lv."modelId" = m.id ` +
 			`AND lv.status = 'Published'::"ModelStatus" ORDER BY lv.index LIMIT 1 ) ` +
-			`= ANY(ARRAY[$3,$4,$5,$6,$7,$8,$9,$10,$11,$12]::text[]), false) ` +
-			`AND m."allowCommercialUse" && ARRAY[$13,$14]::"CommercialUse"[]) AND mm."modelId" IN ($15) AND ` + earlyAccess +
+			`= ANY(ARRAY[$3,$4,$5,$6,$7,$8,$9,$10,$11]::text[]), false) ` +
+			`AND m."allowCommercialUse" && ARRAY[$12,$13]::"CommercialUse"[]) AND mm."modelId" IN ($14) AND ` + earlyAccess +
 			` AND ` + paidAccess + ` AND mm."availability" != 'Private'::"Availability" ` +
 			`AND EXISTS (SELECT 1 FROM "GenerationCoverage" gc WHERE gc."modelId" = m."id" AND ` + c.col + `) ` +
-			`AND (mm."nsfwLevel" & $16) != 0 ORDER BY`
+			`AND (mm."nsfwLevel" & $15) != 0 ORDER BY`
 		if n := NormalizeSQL(text); !strings.Contains(n, want) {
 			t.Errorf("next=%v: statement lacks\n %s\nin\n %s", c.next, want, n)
 		}
 		if !reflect.DeepEqual(args, []any{"Archived", "Published",
 			"Stable Cascade", "Flux.1 Krea", "Flux.1 Kontext", "Flux.3 Klein", "Flux.3 Klein-base", "Flux.2 D",
-			"Flux.2 Klein 9B", "Flux.2 Klein 9B-base", "Qwen 2.1", "Ideogram 4.0", "Rent", "SellMerge", 5003, 7, 101}) {
+			"Flux.2 Klein 9B", "Flux.2 Klein 9B-base", "Ideogram 4.0", "Rent", "SellMerge", 5003, 7, 101}) {
 			t.Errorf("next=%v: args %#v", c.next, args)
 		}
 	}

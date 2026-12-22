@@ -477,7 +477,7 @@ describe('the base models a crucible may require', () => {
     expect(offered(MediaType.image)).toContain('SDXL 1.0');
   });
 
-  it('offers no hidden base: Seed Audio has no checkpoint to enter with', () => {
+  it('offers no hidden base, such as Seed Audio', () => {
     expect(offered(MediaType.video)).not.toContain('Seed Audio');
   });
 });

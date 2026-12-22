@@ -1,5 +1,6 @@
 import { createRevocationCheck, createSpokeGuard, type SessionRegistryRedis } from '@civitai/auth';
 import { metrics } from './metrics';
+import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { getSysRedis } from './redis';
 
 export const isRevoked = createRevocationCheck({
@@ -15,6 +16,8 @@ export const isRevoked = createRevocationCheck({
 });
 
 export const guard = createSpokeGuard({
+  readDevicePointer: (deviceId) =>
+    getSysRedis().get<string>(`${REDIS_SYS_KEYS.DEVICE.ACTIVE}:${deviceId}`),
   require: (user) => !!user,
   isRevoked,
   onSessionSlot: metrics.sessionCookieSlot,

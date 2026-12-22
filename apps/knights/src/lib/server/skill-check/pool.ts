@@ -29,9 +29,9 @@ export type AddSkillCheckResult =
   | 'unreadable';
 
 /**
- * Puts an image two moderators confirmed into the skill-check pool at their level, then retires the oldest active checks
- * past `cap`. An image already in another pool moves here with its counters reset (one known answer per image); a core
- * trial image never moves. Runs in the caller's transaction.
+ * Puts an image two moderators confirmed into the skill-check pool at their level, then retires the oldest active
+ * mod-confirmed checks past `cap`. An image already in another pool moves here with its counters reset (one known answer
+ * per image); a core trial image never moves. Runs in the caller's transaction.
  */
 export async function addSkillCheck(
   trx: Transaction<DB>,
@@ -116,6 +116,8 @@ export async function addSkillCheck(
         .selectFrom('KnightsReferenceImage')
         .select('id')
         .where('pool', '=', REFERENCE_POOL.skillCheck)
+        // Agreement checks keep their own cap, at intake (`AGREEMENT_INTAKE.probationPerLevel`).
+        .where('source', '=', REFERENCE_SOURCE.inquisitor)
         .where('status', '=', REFERENCE_STATUS.active)
         .orderBy('harvestedAt', 'desc')
         .orderBy('id', 'desc')

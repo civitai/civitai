@@ -981,7 +981,7 @@ export type ReportedModelState = {
   takenDownAt: string | null;
 };
 
-const metaString = (meta: unknown, key: string): string | null => {
+export const metaString = (meta: unknown, key: string): string | null => {
   const v = meta && typeof meta === 'object' ? (meta as Record<string, unknown>)[key] : undefined;
   return typeof v === 'string' && v ? v : null;
 };

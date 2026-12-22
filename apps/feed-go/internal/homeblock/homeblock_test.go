@@ -254,7 +254,7 @@ func TestServeHandsBack(t *testing.T) {
 		{"a line separator in an entry string", []row{feedRow}, map[string][]byte{key: entry(jspack.O("id", float64(7), "t", "a\u2028b"))}, nil, nil, "home-block-value"},
 		{"a paragraph separator in a metadata key", []row{withMeta(`{"a\u2029b": 1}`)}, map[string][]byte{key: feedEntry}, nil, nil, "home-block-value"},
 		// msgpackr writes a lone surrogate in a 3-byte form that is not UTF-8 (and reads it back as three
-		// U+FFFD, which JSON.stringify writes raw); the writer here would write three \ufffd escapes.
+		// U+FFFD, which JSON.stringify writes raw); this port refuses the entry.
 		{"a lone surrogate in an entry string", []row{feedRow}, map[string][]byte{key: loneSurrogate}, nil, nil, "home-block-value"},
 		{"a BigInt (int64) in the entry", []row{feedRow}, map[string][]byte{key: bigInt}, nil, nil, "home-block-value"},
 		{"a BigInt (uint64) in the entry", []row{feedRow}, map[string][]byte{key: bigUint}, nil, nil, "home-block-value"},

@@ -1,3 +1,4 @@
+import { notOrnamentHangWhere } from '~/server/services/placement-count-predicates';
 import { dbRead } from '~/server/db/client';
 import { getInfiniteImagesSchema } from '~/server/schema/image.schema';
 import { getAllImages } from '~/server/services/image.service';
@@ -139,6 +140,7 @@ async function getPlacementSection({
           status: 'approved',
           placerId: userId,
           ownerId: blocked,
+          ...notOrnamentHangWhere,
         }
       : {
           surface: SURFACE,
@@ -146,6 +148,7 @@ async function getPlacementSection({
           status: 'approved',
           ownerId: userId,
           placerId: blocked,
+          ...notOrnamentHangWhere,
         };
 
   const windowSize = Math.min(limit * SECTION_OVERFETCH + 1, MAX_HYDRATED_IDS);

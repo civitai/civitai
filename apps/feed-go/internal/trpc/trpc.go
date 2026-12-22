@@ -374,19 +374,37 @@ func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool)
 // the status is the call's own (getHTTPStatusCode of a batch whose every call has one status); and the
 // headers are WriteAppError's. Only an error the app sends to the client unchanged (a 4xx) is written.
 func WriteBatchAppError(w http.ResponseWriter, path string, e *Error) {
-	enc, err := superjson.Serialize(errorShape(path, e))
-	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
+	WriteBatchAppErrors(w, []string{path}, e)
+}
+
+// WriteBatchAppErrors is WriteBatchAppError for a batch of len(paths) calls each refused with e: one
+// error element per call, in order, each naming its own path (tRPC's batch answers a call's error in
+// that call's slot; every call failing with one code is that code's status).
+func WriteBatchAppErrors(w http.ResponseWriter, paths []string, e *Error) {
+	encs := make([][]byte, len(paths))
+	for i, path := range paths {
+		enc, err := superjson.Serialize(errorShape(path, e))
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		encs[i] = enc
 	}
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	h.Set("Cache-Control", apipolicy.PrivateCacheControl())
 	h.Set("Vary", Vary)
 	w.WriteHeader(e.HTTPStatus)
-	_, _ = w.Write([]byte(`[{"error":`))
-	_, _ = w.Write(enc)
-	_, _ = w.Write([]byte(`}]`))
+	_, _ = w.Write([]byte(`[`))
+	for i, enc := range encs {
+		if i > 0 {
+			_, _ = w.Write([]byte(`,`))
+		}
+		_, _ = w.Write([]byte(`{"error":`))
+		_, _ = w.Write(enc)
+		_, _ = w.Write([]byte(`}`))
+	}
+	_, _ = w.Write([]byte(`]`))
 }
 
 // WriteError writes a tRPC error envelope (superjson-wrapped, as the app's error formatter output is).

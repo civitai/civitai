@@ -3,6 +3,8 @@ import type { ModelVersionTerms, RightsAffirmation } from '@civitai/buzz';
 import type { BaseModelAttestation } from '~/shared/constants/base-model-attestation.constants';
 import { MAX_LICENSING_FEE, maxLicensingFeeCeiling } from '@civitai/buzz';
 import * as z from 'zod';
+// The catalogue-free path: the barrel builds the whole catalogue, and client bundles import this schema.
+import { samplingModes } from '@civitai/shared/basemodel2/model';
 import { MAX_DONATION_GOAL, MIN_DONATION_GOAL } from '~/shared/constants/donation-goal.constants';
 import type { BaseModel } from '~/shared/constants/basemodel.constants';
 import {
@@ -19,7 +21,11 @@ import {
   metricVisibilityMetaFromChoices,
 } from '~/server/utils/model-metric-privacy';
 import { getSanitizedStringSchema } from '~/server/schema/utils.schema';
-import { CSS_COLOR, DEFAULT_ALLOWED_ATTRIBUTES } from '~/utils/html-sanitize-helpers';
+import {
+  CSS_COLOR,
+  DEFAULT_ALLOWED_ATTRIBUTES,
+  type santizeHtmlOptions,
+} from '~/utils/html-sanitize-helpers';
 import {
   LicensingFeeSettlementCurrency,
   LicensingFeeType,
@@ -354,32 +360,32 @@ export const recommendedRangeSchema = z
     path: ['default'],
   });
 
-/** A checkpoint's generation settings. */
-export const recommendedGenerationSettingsSchema = z.object({
-  /** The LoRA the generator's Turbo toggle starts on with this checkpoint, over the family's default. */
-  turboLora: z
-    .object({
-      id: z.number().int().positive(),
-      /** Over the LoRA's own default strength. */
-      strength: z.coerce
-        .number()
-        .min(LORA_STRENGTH_BOUNDS.min)
-        .max(LORA_STRENGTH_BOUNDS.max)
-        .nullish(),
-    })
-    .nullish(),
-});
-
 /**
- * A LoRA's turbo block. Its presence marks the version as a turbo variant, so both ranges are
- * required: the generator applies them whole when the LoRA is on.
+ * A turbo LoRA's band as the release before sampling modes reads it. A save of a turbo LoRA
+ * rewrites it beside `samplingMode` (`writeSamplingModeSettings`).
  */
 export const turboSettingsSchema = z.object({
   steps: recommendedRangeSchema,
   cfgScale: recommendedRangeSchema,
 });
 
-/** The model types a turbo block may be saved on. */
+const isBlankRange = (value: unknown) =>
+  !!value &&
+  typeof value === 'object' &&
+  Object.values(value).every((v) => blankToUndefined(v) === undefined);
+const optionalRangeSchema = z
+  .preprocess(
+    (value) => (isBlankRange(value) ? undefined : value),
+    recommendedRangeSchema.optional()
+  )
+  .optional();
+
+/** A sampling mode LoRA's own band; a band left empty is the mode's. */
+export const loraSamplingSchema = z.object({
+  steps: optionalRangeSchema,
+  cfgScale: optionalRangeSchema,
+});
+
 export { TURBO_VARIANT_MODEL_TYPES };
 
 export type RecommendedSettingsSchema = z.infer<typeof recommendedSettingsSchema>;
@@ -387,8 +393,28 @@ export const recommendedSettingsSchema = z.object({
   minStrength: z.coerce.number().nullish(),
   maxStrength: z.coerce.number().nullish(),
   strength: z.coerce.number().nullish(),
-  generation: recommendedGenerationSettingsSchema.nullish(),
+  /** The sampling mode this LoRA switches its checkpoint to; refused where the base model has none. */
+  samplingMode: z.enum(samplingModes).nullish(),
+  sampling: loraSamplingSchema.nullish(),
   turbo: turboSettingsSchema.nullish(),
+  /**
+   * A checkpoint's Turbo LoRA, which only the release before sampling modes reads. Accepted so a
+   * save keeps it for a rollback.
+   */
+  generation: z
+    .object({
+      turboLora: z
+        .object({
+          id: z.number().int().positive(),
+          strength: z.coerce
+            .number()
+            .min(LORA_STRENGTH_BOUNDS.min)
+            .max(LORA_STRENGTH_BOUNDS.max)
+            .nullish(),
+        })
+        .nullish(),
+    })
+    .nullish(),
 });
 
 export const linkedComponentSettingsSchema = z.object({
@@ -524,52 +550,55 @@ export const updateModelVersionPaidAccessSchema = z.object({
   rightsAffirmed: rightsAffirmedSchema,
 });
 
+/** A version description's sanitizer, shared by the save schema and anything else that writes one. */
+export const MODEL_VERSION_DESCRIPTION_SANITIZE: santizeHtmlOptions = {
+  allowTables: true,
+  // `div` is the blurb wrapper and is already in this narrowed list; `data-id` on it comes from
+  // the app-wide attribute defaults. `span` is here for what goes INSIDE a blurb — the colour
+  // span, and mentions. `allowBlurbs` is an attribute STRIP toggle, not a tag admission, so it
+  // cannot admit either tag on its own: drop one and the markup is stripped at save,
+  // `expandBlurbs` sees plain text, and the control renders and silently does nothing on this
+  // surface alone.
+  allowedTags: [
+    'div',
+    'strong',
+    'p',
+    'em',
+    'u',
+    's',
+    'a',
+    'br',
+    'ul',
+    'ol',
+    'li',
+    'code',
+    'pre',
+    'span',
+  ],
+  // Admitting `span` re-opens what this surface used to strip outright, so its attributes are
+  // narrowed to the three a blurb needs. That closes `class` and `data-label`.
+  // `data-type` + `data-id` are exactly what a mention carries, so a mention span survives here
+  // and gets a real hover card. Parity with every other rich-text surface, not a new exposure.
+  // `style` is admitted for a blurb's text colour and bounded by `allowedStyles` below to the
+  // `color` property alone, narrower than the app-wide SPAN_ALLOWED_STYLES. Without it a blurb's
+  // color is stripped here and nowhere else, which is the silent per-surface divergence this
+  // whole paragraph exists to prevent.
+  allowedAttributes: {
+    ...DEFAULT_ALLOWED_ATTRIBUTES,
+    span: ['data-type', 'data-id', 'style'],
+  },
+  allowedStyles: { span: { color: CSS_COLOR } },
+  stripEmpty: true,
+  allowBlurbs: true,
+};
+
 export const modelVersionUpsertSchema2 = z.object({
   modelId: z.number(),
   id: z.number().optional(),
   name: z.string().trim().min(1, 'Name cannot be empty.'),
   baseModel: baseModelSchema,
   baseModelType: z.enum(constants.baseModelTypes).nullish(),
-  description: getSanitizedStringSchema({
-    allowTables: true,
-    // `div` is the blurb wrapper and is already in this narrowed list; `data-id` on it comes from
-    // the app-wide attribute defaults. `span` is here for what goes INSIDE a blurb — the colour
-    // span, and mentions. `allowBlurbs` is an attribute STRIP toggle, not a tag admission, so it
-    // cannot admit either tag on its own: drop one and the markup is stripped at save,
-    // `expandBlurbs` sees plain text, and the control renders and silently does nothing on this
-    // surface alone.
-    allowedTags: [
-      'div',
-      'strong',
-      'p',
-      'em',
-      'u',
-      's',
-      'a',
-      'br',
-      'ul',
-      'ol',
-      'li',
-      'code',
-      'pre',
-      'span',
-    ],
-    // Admitting `span` re-opens what this surface used to strip outright, so its attributes are
-    // narrowed to the three a blurb needs. That closes `class` and `data-label`.
-    // `data-type` + `data-id` are exactly what a mention carries, so a mention span survives here
-    // and gets a real hover card. Parity with every other rich-text surface, not a new exposure.
-    // `style` is admitted for a blurb's text colour and bounded by `allowedStyles` below to the
-    // `color` property alone, narrower than the app-wide SPAN_ALLOWED_STYLES. Without it a blurb's
-    // color is stripped here and nowhere else, which is the silent per-surface divergence this
-    // whole paragraph exists to prevent.
-    allowedAttributes: {
-      ...DEFAULT_ALLOWED_ATTRIBUTES,
-      span: ['data-type', 'data-id', 'style'],
-    },
-    allowedStyles: { span: { color: CSS_COLOR } },
-    stripEmpty: true,
-    allowBlurbs: true,
-  }).nullish(),
+  description: getSanitizedStringSchema(MODEL_VERSION_DESCRIPTION_SANITIZE).nullish(),
   steps: z.number().min(0).nullish(),
   epochs: z.number().min(0).max(100000).nullish(),
   clipSkip: z.number().min(1).max(12).nullish(),

@@ -62,7 +62,7 @@ export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse)
     }
 
     // Counted and tracked only as the service restored them: it re-checks each image itself, and one
-    // it kept blocked (its owner is deleted) is not restored.
+    // it kept blocked (its owner is deleted, or a rule blocks it) is not restored.
     const restoredIds = new Set<number>();
     const keptIds = new Set<number>();
     for (const chunkIds of chunk(

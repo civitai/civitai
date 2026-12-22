@@ -154,13 +154,19 @@
 
 <div class="mb-4 flex flex-wrap gap-4">
   <div class="w-40 shrink-0 overflow-hidden rounded-lg border border-dark-4 bg-dark-7">
-    <EdgeMedia
-      src={image.url}
-      type={image.type}
-      width={450}
-      alt="Image #{image.imageId}"
-      class="h-40 w-full object-cover"
-    />
+    {#if image.url}
+      <EdgeMedia
+        src={image.url}
+        type={image.type}
+        width={450}
+        alt="Image #{image.imageId}"
+        class="h-40 w-full object-cover"
+      />
+    {:else}
+      <div class="flex h-40 w-full items-center justify-center text-xs text-dark-2">
+        Preview unavailable
+      </div>
+    {/if}
   </div>
 
   <div class="grid flex-1 grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">

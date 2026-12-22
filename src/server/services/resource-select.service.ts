@@ -146,6 +146,7 @@ export function buildFilter({
     filterBaseModels,
     filterLoaded,
     filterTurbo,
+    filterSamplingMode,
     tagName,
     hidePaid,
   } = input;
@@ -203,7 +204,11 @@ export function buildFilter({
     filterBaseModels.length > 0 && inArray('versions.baseModel', filterBaseModels),
     // Any version resident, not the one the card happens to show — Meili matches a nested array.
     filterLoaded && eq('versions.generatorLoaded', true),
-    filterTurbo && eq('versions.turbo', true),
+    // Documents indexed before `versions.samplingMode` carry only `versions.turbo`.
+    (filterTurbo || filterSamplingMode === 'turbo') && eq('versions.turbo', true),
+    filterSamplingMode &&
+      filterSamplingMode !== 'turbo' &&
+      eq('versions.samplingMode', filterSamplingMode),
     tagName ? eq('tags.name', tagName) : null,
     modelPricingFilterClause({ hidePaid }),
     tabIds && inArray('id', tabIds),
@@ -291,18 +296,24 @@ export async function getOfficialModelIds() {
  * feed-go reads presence alone. Not compressed, no L1: feed-go reads the plain msgpackr bytes, and an
  * L1 would let this pod serve past a bust.
  */
-export const officialPinRecordsCache = createCachedObject<ModelSearchIndexRecord>({
-  key: REDIS_KEYS.CACHES.RESOURCE_SELECT_OFFICIAL_PIN,
-  idKey: 'id',
-  ttl: 60,
-  staleWhileRevalidate: false,
-  // A fill whose read began before a bust must not overwrite the bust's marker with the pre-change
-  // record (SET NX), and the marker outlasts such a read (10 s, not the default 2 s).
-  fillIfAbsent: true,
-  debounceTime: OFFICIAL_PIN_BUST_SECONDS,
-  lookupFn: async (ids) =>
-    Object.fromEntries((await officialPinRecordsSource.build(ids)).map((r) => [r.id, r])),
-});
+function createOfficialPinRecordsCache() {
+  return createCachedObject<ModelSearchIndexRecord>({
+    key: REDIS_KEYS.CACHES.RESOURCE_SELECT_OFFICIAL_PIN,
+    idKey: 'id',
+    ttl: 60,
+    staleWhileRevalidate: false,
+    // A fill whose read began before a bust must not overwrite the bust's marker with the pre-change
+    // record (SET NX), so the marker outlasts such a read (`debounceTime`, longer than the default).
+    fillIfAbsent: true,
+    debounceTime: OFFICIAL_PIN_BUST_SECONDS,
+    lookupFn: async (ids) =>
+      Object.fromEntries((await officialPinRecordsSource.build(ids)).map((r) => [r.id, r])),
+  });
+}
+let officialPinRecordsCacheInstance: ReturnType<typeof createOfficialPinRecordsCache> | undefined;
+function officialPinRecordsCache() {
+  return (officialPinRecordsCacheInstance ??= createOfficialPinRecordsCache());
+}
 
 /**
  * What officialPinRecordsCache's fill builds its records with. A seam, so a test passes its own
@@ -315,7 +326,7 @@ export const officialPinRecordsSource: {
 /** `getModelSearchIndexRecords(ids)` through officialPinRecordsCache: the records in `ids` order. */
 export async function getOfficialPinRecords(ids: number[]): Promise<ModelSearchIndexRecord[]> {
   if (!ids.length) return [];
-  const byId = await officialPinRecordsCache.fetch(ids);
+  const byId = await officialPinRecordsCache().fetch(ids);
   return ids.map((id) => byId[id]).filter(isDefined);
 }
 
@@ -343,6 +354,7 @@ async function lookupResourceSelectModel(
         filterBaseModels: [],
         filterLoaded: false,
         filterTurbo: false,
+        filterSamplingMode: undefined,
         hidePaid: false,
       },
       user,
@@ -358,21 +370,25 @@ async function lookupResourceSelectModel(
   return { items: transformModelHits(results.hits), nextCursor: undefined, coverageNext, member };
 }
 
+/**
+ * The official pin only applies to the default `all` browse: no search query and no active
+ * filter — otherwise it would force off-filter models to the front.
+ */
+export const isOfficialPinActive = (input: GetResourceSelectInput) =>
+  input.tab === 'all' &&
+  !input.query &&
+  input.filterTypes.length === 0 &&
+  input.filterBaseModels.length === 0 &&
+  !input.filterLoaded &&
+  !input.filterTurbo &&
+  !input.filterSamplingMode &&
+  !input.tagName;
+
 export async function getResourceSelectModels(
   input: GetResourceSelectInput,
   { user, signal }: { user: ServiceUser; signal?: AbortSignal }
 ) {
-  const {
-    tab,
-    query = '',
-    sort,
-    cursor,
-    limit,
-    filterTypes,
-    filterBaseModels,
-    filterLoaded,
-    tagName,
-  } = input;
+  const { tab, query = '', sort, cursor, limit } = input;
 
   const { next: coverageNext, member } = await coverageAudience(user);
   if (input.lookup)
@@ -381,19 +397,10 @@ export async function getResourceSelectModels(
   const featuredModels = tab === 'featured' ? await getFeaturedModels() : undefined;
   const tabIds = await resolveTabIds(input, user);
 
-  // The official pin only applies to the default `all` browse: no search query and
-  // no active facet filters (type/baseModel/category) — otherwise it would force
-  // off-filter models to the front. When active, the matching official ids are
+  // When the official pin is active, the matching official ids are
   // excluded from the Meili stream on EVERY page (so a naturally-ranked official
   // model isn't emitted twice) and prepended, from Postgres, on the first page.
-  const officialPinActive =
-    tab === 'all' &&
-    !query &&
-    filterTypes.length === 0 &&
-    filterBaseModels.length === 0 &&
-    !filterLoaded &&
-    !input.filterTurbo &&
-    !tagName;
+  const officialPinActive = isOfficialPinActive(input);
 
   // Filtered by type only (cheap, cached). Type-matching ids that don't match the
   // ecosystem base model aren't in the Meili stream anyway, so excluding them is a

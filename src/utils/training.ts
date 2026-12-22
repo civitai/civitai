@@ -28,6 +28,7 @@ export const studioModelFlagFeatures = {
   'training-studio-kohya': 'trainingStudioKohya',
   'training-studio-tag-find-replace': 'trainingStudioTagFindReplace',
   'training-studio-elements-ui': 'trainingStudioElementsUi',
+  'training-studio-kohya-warning': 'trainingStudioKohyaWarning',
   'ming-training': 'mingTraining',
   'qwen21-training': 'qwen21Training',
   'fibo2-training': 'fibo2Training',
@@ -876,11 +877,11 @@ export function getAiToolkitEcosystem(
   return null;
 }
 
-/** The site ecosystem whose licence a catalog entry trains under, when it has one. */
-export function trainingLicenseEcosystem(baseModel: string | undefined): string | undefined {
+/** The base model whose licence a catalog entry trains under, when it has one. */
+export function trainingLicenseBaseModel(baseModel: string | undefined): string | undefined {
   const ecosystem =
     trainingModelInfo[baseModel as TrainingDetailsBaseModelList]?.aiToolkit?.ecosystem;
-  return getTrainingLicenseTerms(ecosystem)?.ecosystems[0];
+  return getTrainingLicenseTerms(ecosystem)?.baseModels[0];
 }
 
 /**

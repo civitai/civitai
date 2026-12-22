@@ -27,7 +27,7 @@ import type { CosmeticOffsets } from '~/server/schema/creator-shop.schema';
 import { MODERATOR_OFFSET_LIMIT } from '~/server/schema/creator-shop.schema';
 import { IMAGE_MIME_TYPE } from '~/shared/constants/mime-types';
 import { CosmeticType, MediaType } from '~/shared/utils/prisma/enums';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { showErrorNotification } from '~/utils/notifications';
 
 export type CosmeticData = Record<string, unknown>;
@@ -277,7 +277,7 @@ function CosmeticImageField({
     if (file.size > maxSize) {
       showErrorNotification({
         title: 'File too large',
-        error: new Error(`File should not exceed ${formatBytes(maxSize)}`),
+        error: new Error(`File should not exceed ${formatByteLimit(maxSize)}`),
       });
       return;
     }

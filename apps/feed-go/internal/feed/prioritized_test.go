@@ -332,7 +332,7 @@ func TestBuildPrioritized(t *testing.T) {
 	}
 }
 
-// The owner's own image under an owner-hidden review hold (csam, minor) shows in their pending view,
+// The owner's own image under a minor review hold shows in their pending view (a csam hold does not),
 // as on the Node path (pendingOthersImageConditions with the owner's view); another user's stays held.
 func TestServeInfinitePendingViewShowsOwnHeldImages(t *testing.T) {
 	f := newCarouselFixture(t)
@@ -345,8 +345,8 @@ func TestServeInfinitePendingViewShowsOwnHeldImages(t *testing.T) {
 		// Control: the owner keeps their other review states.
 		`(i."needsReview" IS NULL OR i."userId" = $`,
 	)
-	// The hold is lifted for the viewer's own rows only.
-	if !regexp.MustCompile(`i\."needsReview" NOT IN \(\$\d+, \$\d+\) OR i\."userId" = \$\d+\)`).MatchString(f.sql[0]) {
+	// The hold is lifted for the viewer's own rows only, and never a csam one.
+	if !regexp.MustCompile(`i\."needsReview" NOT IN \(\$\d+, \$\d+\) OR \(i\."userId" = \$\d+ AND i\."needsReview" IS DISTINCT FROM 'csam'\)\)`).MatchString(f.sql[0]) {
 		t.Fatalf("the hold is not lifted for the owner's own rows: %s", f.sql[0])
 	}
 	bound := map[string]bool{}

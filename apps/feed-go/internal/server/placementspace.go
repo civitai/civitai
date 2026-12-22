@@ -25,15 +25,7 @@ var errPlacementSpaceOff = fallback.New("placement-space-off")
 // request is proxied to the Node app as it came. On, it runs the gates every public tRPC route runs and
 // then computePlacementSpace.
 func (s *Server) ServePlacementSpaceHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServePlacementSpace {
-		off = errPlacementSpaceOff
-	}
-	fn := s.computePlacementSpace
-	if s.computePlacementSpaceFn != nil {
-		fn = s.computePlacementSpaceFn
-	}
-	s.serve(w, r, EndpointPlacementSpace, ProcedurePlacementSpace, off, fn)
+	s.serveProcedure(w, r, ProcedurePlacementSpace)
 }
 
 // computePlacementSpace answers a `placement.getSpace` request (the router's query over

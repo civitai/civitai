@@ -62,7 +62,7 @@ vi.mock('~/components/Dialog/RoutedDialogLink', async (importOriginal) => ({
 import { FeedSongsProvider, SongListNameProvider } from '~/components/Music/FeedSongList';
 import { songCovers, songPlays } from '~/components/MusicPlayer/__tests__/song-covers-trpc-stub';
 import { SongCard } from '~/components/Music/SongCard';
-import { SongRow } from '~/components/Music/SongRow';
+import { SONG_ROW_HEIGHT, SongRow } from '~/components/Music/SongRow';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { MUSIC_PLAYER_RESUME_KEY, resumeMusicPlayer } from '~/store/music-player-resume';
 import type { MusicList } from '~/store/music-player.store';
@@ -109,6 +109,38 @@ function expectPlayedFrom(name: string) {
   expect(playFromList).toHaveBeenCalledWith({ name, tracks: songs.map(songTrack), index: 1 });
   expect(useMusicPlayerStore.getState().list.map((t) => t.title)).toEqual(['Chrome Heart']);
 }
+
+/** A song whose creator wears a badge and an avatar decoration. */
+const dressedSong = () =>
+  ({
+    ...song(5, 'Dressed Up'),
+    user: {
+      id: 105,
+      username: 'dressed',
+      cosmetics: [
+        { cosmetic: { id: 5, type: 'Badge', name: 'Gold badge', data: { url: 'badge.png' } } },
+        { cosmetic: { id: 6, type: 'ProfileDecoration', name: 'Halo', data: { url: 'halo.png' } } },
+      ],
+    },
+  } as unknown as ImagesInfiniteModel);
+async function expectDressedByline() {
+  await expect.element(page.getByRole('img', { name: 'Gold badge' })).toBeInTheDocument();
+  expect(document.querySelector('img[src*="halo.png"]')).not.toBeNull();
+  expect(
+    page
+      .getByRole('link', { name: /dressed/ })
+      .element()
+      .getAttribute('href')
+  ).toBe('/user/dressed/music');
+}
+const GLOW_FRAME = {
+  data: { cssFrame: 'linear-gradient(135deg, #f5d36b, #b8860b)', glow: true },
+};
+/** The element on top at the centre of `el`. */
+const topAt = (el: Element) => {
+  const box = el.getBoundingClientRect();
+  return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+};
 
 describe('songs in a feed fill Up next from the feed', () => {
   test('card view: the 2nd song plays with the loaded songs after it', async () => {
@@ -224,6 +256,41 @@ describe('the Song Card', () => {
     await expect.element(page.getByRole('link', { name: 'artist1' })).toBeInTheDocument();
     await expect.element(page.getByText('Synthwave')).toBeInTheDocument();
     await expect.element(page.getByText('3:05')).toBeInTheDocument();
+  });
+
+  test("shows the creator's avatar decoration and badge, linked to their music", async () => {
+    await renderWithProviders(<SongCard data={dressedSong()} height={360} />);
+    await expectDressedByline();
+  });
+
+  test('a content frame wraps the card at its height, every row still inside it', async () => {
+    const framed = {
+      ...song(6, 'Framed'),
+      cosmetic: { data: { cssFrame: 'linear-gradient(135deg, #f5d36b, #b8860b)' } },
+    } as unknown as ImagesInfiniteModel;
+    await renderWithProviders(<SongCard data={framed} height={360} />);
+    await expect.element(page.getByText('Framed')).toBeInTheDocument();
+
+    const frame = document.querySelector<HTMLElement>('[data-padded-frame]');
+    expect(frame?.getBoundingClientRect().height).toBe(360);
+    const card = frame!.lastElementChild!.getBoundingClientRect();
+    expect(card.height).toBeLessThan(360);
+    // Its corners follow the frame's 6px inner edge, leaving no gap of frame at them.
+    expect(getComputedStyle(frame!.lastElementChild!).borderTopLeftRadius).toBe('6px');
+    const comments = page.getByLabelText('1 comments').element().getBoundingClientRect();
+    expect(comments.bottom).toBeLessThanOrEqual(card.bottom);
+  });
+
+  test('a glowing frame stays behind the card: its title shows and takes the click', async () => {
+    const glowing = {
+      ...song(7, 'Glowing'),
+      cosmetic: GLOW_FRAME,
+    } as unknown as ImagesInfiniteModel;
+    await renderWithProviders(<SongCard data={glowing} height={360} />);
+    const title = page.getByText('Glowing');
+    await expect.element(title).toBeInTheDocument();
+
+    expect(title.element().contains(topAt(title.element()))).toBe(true);
   });
 
   // A moderator's or a scanner's row can give a song a second genre tag.
@@ -345,5 +412,44 @@ describe('the Song Row', () => {
     expect(songCovers.requests.flat()).toEqual([]);
     expect(songPlays.requests).toEqual([]);
     expect(page.getByLabelText(/plays$/).elements()).toHaveLength(0);
+  });
+
+  test("shows the creator's avatar decoration and badge, linked to their music", async () => {
+    await renderWithProviders(<SongRow data={dressedSong()} index={0} />);
+    await expectDressedByline();
+  });
+
+  test('a content frame wraps the row inside its slot, the title still on top', async () => {
+    const framed = {
+      ...song(8, 'Framed Row'),
+      cosmetic: GLOW_FRAME,
+    } as unknown as ImagesInfiniteModel;
+    await renderWithProviders(<SongRow data={framed} index={0} />);
+    const title = page.getByText('Framed Row');
+    await expect.element(title).toBeInTheDocument();
+
+    const frame = document.querySelector<HTMLElement>('[data-padded-frame]')!;
+    const slot = frame.parentElement!.getBoundingClientRect();
+    expect(slot.height).toBe(SONG_ROW_HEIGHT);
+    // Clear of the rows above and below.
+    expect(frame.getBoundingClientRect().top).toBeGreaterThan(slot.top);
+    expect(frame.getBoundingClientRect().bottom).toBeLessThan(slot.bottom);
+    expect(title.element().contains(topAt(title.element()))).toBe(true);
+  });
+
+  test('a framed row lines its title up with an unframed row above it', async () => {
+    const framed = {
+      ...song(8, 'Framed Row'),
+      cosmetic: GLOW_FRAME,
+    } as unknown as ImagesInfiniteModel;
+    await renderWithProviders(
+      <div style={{ width: 600 }}>
+        <SongRow data={song(9, 'Plain Row')} index={0} />
+        <SongRow data={framed} index={1} />
+      </div>
+    );
+    await expect.element(page.getByText('Framed Row')).toBeInTheDocument();
+    const left = (text: string) => page.getByText(text).element().getBoundingClientRect().left;
+    expect(left('Framed Row')).toBe(left('Plain Row'));
   });
 });

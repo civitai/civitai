@@ -193,9 +193,8 @@ function deleteStatement(table: 'Image' | 'Post', options: DeleteOptions, ids: n
         ${skipBlocked ? sql`AND ingestion IS DISTINCT FROM 'Blocked'` : sql``}
       RETURNING id, "userId", "postId"
     )`);
-  // A post its delete keeps is unpublished with a copy of `unpublishPostAsModerator`'s stamp (this
-  // package can't import the service: change both together), with its own reason, so it stays visible
-  // to its owner and moderators.
+  // A post its delete keeps is unpublished with the stamps a takedown writes (post-takedown.db.ts),
+  // without its mark and with its own reason, so it stays visible to its owner and moderators.
   const hidesPost = table === 'Post' && queues;
   if (hidesPost)
     ctes.push(sql`hidden AS (
@@ -623,7 +622,8 @@ export const IMAGE_USES = {
   storylineSparks: ['Storyline', 'sparkImageId'],
   storylineCoverUploads: ['StorylineCoverUpload', 'imageId'],
   trackCover: ['Track', 'coverImageId'],
-  landingSpotlights: ['LandingSpotlight', 'coverImageId'],
+  landingSpotlightCards: ['LandingSpotlightCard', 'coverImageId'],
+  landingSpotlightCardSongs: ['LandingSpotlightCard', 'songImageId'],
 } as const satisfies Record<string, readonly [string, string]>;
 
 /**

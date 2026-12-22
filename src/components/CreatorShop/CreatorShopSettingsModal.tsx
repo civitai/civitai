@@ -1,3 +1,4 @@
+import { restrictToVerticalAxis } from '~/utils/dnd-kit-modifiers';
 import {
   Button,
   Group,
@@ -11,7 +12,7 @@ import {
   ThemeIcon,
 } from '@mantine/core';
 import { IconArrowsMoveVertical, IconStar } from '@tabler/icons-react';
-import type { DragEndEvent, Modifier, UniqueIdentifier } from '@dnd-kit/core';
+import type { DragEndEvent, UniqueIdentifier } from '@dnd-kit/core';
 import { DndContext, PointerSensor, rectIntersection, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { forwardRef, type ComponentPropsWithoutRef } from 'react';
@@ -34,9 +35,6 @@ import {
 } from '~/server/schema/creator-shop.schema';
 
 type SectionState = { key: CreatorShopSectionKey; visible: boolean };
-
-// Lock dragging to the vertical axis (sections only reorder up/down).
-const restrictToVerticalAxis: Modifier = ({ transform }) => ({ ...transform, x: 0 });
 
 const sectionLabels: Record<CreatorShopSectionKey, string> = {
   featured: 'Featured',

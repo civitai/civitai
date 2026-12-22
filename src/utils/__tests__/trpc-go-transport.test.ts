@@ -1,4 +1,5 @@
 import { getPathMatch } from 'next/dist/shared/lib/router/utils/path-match';
+import { prepareDestination } from 'next/dist/shared/lib/router/utils/prepare-destination';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -226,8 +227,10 @@ it('the Go-transport procedures are exactly these eighteen', () => {
   ]);
 });
 
-// A batched request names several procedures in one path and cannot be routed by path, so no
-// Go-transport procedure is batched while its own flag is on. The feed procedures are never batched
+// A batched path names every procedure in it, and a route in front of the app sends a batch to the Go
+// service only when every name is a Go-transport one, so no Go-transport procedure joins a /api/trpc
+// batch while its own flag is on (it batches only with other Go-transport calls, behind
+// feedGoTransportBatch: trpc-go-batch-transport.test.ts). The feed procedures are never batched
 // at all (NEVER_BATCH_PROCEDURES, for their own reasons); homeBlock.getHomeBlock is never batched by
 // being edge-cacheable (CACHEABLE_PROCEDURES, kept disjoint from NEVER_BATCH_PROCEDURES by
 // trpc-batching.test.ts), and so is user.getCreator; the card summaries and the resource picker batch as their callers ask while
@@ -264,11 +267,36 @@ describe('the /api/trpc-go rewrite', () => {
   };
   const goRewrites = (rewrites: Rewrite[]) =>
     rewrites.filter((r) => r.source.startsWith(`${GO_TRANSPORT_URL}/`));
+  // The one batch source (`/api/trpc-go/:procedures(…)`); every other is one procedure's exact path.
+  const isBatchSource = (r: Rewrite) => r.source.startsWith(`${GO_TRANSPORT_URL}/:`);
   const rewriteFor = (rewrites: Rewrite[], pathname: string) =>
     goRewrites(rewrites).find((r) => getPathMatch(r.source)(pathname) !== false);
+  /**
+   * Where Next sends `pathname?query` through the rewrite that matches it (Next's own code): the
+   * destination's origin ('' for this app) and path, and the query it carries.
+   */
+  const rewrittenTo = (
+    rewrites: Rewrite[],
+    pathname: string,
+    query: Record<string, string> = {}
+  ) => {
+    const r = rewriteFor(rewrites, pathname);
+    if (!r) return undefined;
+    const params = getPathMatch(r.source)(pathname) as Record<string, string>;
+    const { parsedDestination, destQuery } = prepareDestination({
+      appendParamsToQuery: false,
+      destination: r.destination,
+      params,
+      query,
+    });
+    const origin = parsedDestination.hostname
+      ? `${parsedDestination.protocol}//${parsedDestination.hostname}:${parsedDestination.port}`
+      : '';
+    return { url: `${origin}${parsedDestination.pathname}`, query: { ...destQuery } };
+  };
 
   it('covers exactly GO_TRANSPORT_PROCEDURES, each back to its own /api/trpc path', async () => {
-    const rewrites = goRewrites(await loadRewrites());
+    const rewrites = goRewrites(await loadRewrites()).filter((r) => !isBatchSource(r));
     expect(rewrites.length).toBeGreaterThan(0);
     expect(rewrites.map((r) => r.source).sort()).toEqual(
       [...GO_TRANSPORT_PROCEDURES].map((p) => `${GO_TRANSPORT_URL}/${p}`).sort()
@@ -289,6 +317,73 @@ describe('the /api/trpc-go rewrite', () => {
     expect(rewriteFor(rewrites, `${GO_TRANSPORT_URL}/${IMAGES},${ORDINARY}`)).toBeUndefined();
     expect(rewriteFor(rewrites, `${GO_TRANSPORT_URL}/image.getInfiniteImages`)).toBeUndefined();
     expect(rewriteFor(rewrites, `${GO_TRANSPORT_URL}/image.get`)).toBeUndefined();
+  });
+
+  describe('a batch (feedGoTransportBatch)', () => {
+    const BATCH_QUERY = { batch: '1', input: '{"0":{"json":{"id":1}},"1":{"json":{"id":2}}}' };
+
+    it('has exactly one batch source', async () => {
+      expect(goRewrites(await loadRewrites()).filter(isBatchSource)).toHaveLength(1);
+    });
+
+    it('sends a comma list of Go-transport procedures to the same list under /api/trpc (literal paths)', async () => {
+      const rewrites = await loadRewrites();
+      // The request's own query (`batch`, `input`) is kept by Next on every rewrite, as the single
+      // procedures' rely on; the destination adds none of its own.
+      expect(
+        rewrittenTo(
+          rewrites,
+          '/api/trpc-go/placement.getStickerPlacementsAndCounts,tag.getVotableTags',
+          BATCH_QUERY
+        )
+      ).toEqual({
+        url: '/api/trpc/placement.getStickerPlacementsAndCounts,tag.getVotableTags',
+        query: {},
+      });
+      // Three names, a repeated one, and every Go-transport procedure at once.
+      expect(
+        rewrittenTo(
+          rewrites,
+          '/api/trpc-go/commentv3.getSection,placement.getSpace,commentv3.getSection'
+        )?.url
+      ).toBe('/api/trpc/commentv3.getSection,placement.getSpace,commentv3.getSection');
+      const all = [...GO_TRANSPORT_PROCEDURES].join(',');
+      expect(rewrittenTo(rewrites, `${GO_TRANSPORT_URL}/${all}`)?.url).toBe(`/api/trpc/${all}`);
+    });
+
+    it('does not rewrite a list naming any procedure that is not a Go-transport one', async () => {
+      const rewrites = await loadRewrites();
+      // Positive control: the same shape with only Go-transport names is rewritten.
+      expect(rewriteFor(rewrites, `${GO_TRANSPORT_URL}/${STICKERS},${VOTABLE_TAGS}`)).toBeDefined();
+      for (const list of [
+        `${STICKERS},${ORDINARY}`,
+        `${ORDINARY},${STICKERS}`,
+        `${STICKERS},${VOTABLE_TAGS},${ORDINARY}`,
+        `${STICKERS},user.getSettings`,
+        `${STICKERS},tag.getVotableTagsX`,
+        `${STICKERS},xtag.getVotableTags`,
+        `${STICKERS},tag.getVotableTags/x`,
+        `${STICKERS},tagXgetVotableTags`,
+        `${STICKERS},`,
+        `,${STICKERS}`,
+        `${STICKERS},,${VOTABLE_TAGS}`,
+        `${STICKERS};${VOTABLE_TAGS}`,
+      ]) {
+        expect(rewriteFor(rewrites, `${GO_TRANSPORT_URL}/${list}`), list).toBeUndefined();
+      }
+    });
+
+    it('with FEED_GO_LOCAL_URL, goes to the local feed-go as the single paths do', async () => {
+      vi.stubEnv('NODE_ENV', 'development');
+      vi.stubEnv('FEED_GO_LOCAL_URL', 'http://127.0.0.1:43123');
+      try {
+        expect(
+          rewrittenTo(await loadRewrites(), `${GO_TRANSPORT_URL}/${STICKERS},${VOTABLE_TAGS}`)?.url
+        ).toBe(`http://127.0.0.1:43123/api/trpc/${STICKERS},${VOTABLE_TAGS}`);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
   });
 
   it('sends /api/trpc-go/image.getInfinite back to /api/trpc/image.getInfinite (literal paths)', async () => {

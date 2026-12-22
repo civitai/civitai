@@ -190,6 +190,8 @@ export function withSongCoversStub<T extends object>(trpc: T): T {
   const user = {
     getBookmarkedSongs: { useQuery: useSavedSongsQuery },
     toggleBookmarkedSong: { useMutation: useToggleSavedSongMutation },
+    // The byline's `UserAvatar` reads a user by id only when it isn't handed one; songs carry theirs.
+    getById: { useQuery: () => ({ data: undefined, isInitialLoading: false }) },
   };
   // `trpc.useQueries` for chunked reads: each `t.image.getSongCovers(input)` is one read.
   const useQueries = (build: (t: unknown) => unknown[]) =>

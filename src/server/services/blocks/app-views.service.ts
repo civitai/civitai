@@ -1,4 +1,5 @@
 import { clickhouse } from '~/server/clickhouse/client';
+import { CLICKHOUSE_UTC_TIME_BUCKET } from '~/server/services/blocks/clickhouse-time-buckets';
 import { logToAxiom } from '~/server/logging/client';
 
 /**
@@ -133,14 +134,8 @@ import { logToAxiom } from '~/server/logging/client';
  * value here rides in `query_params` instead, which the driver binds; that also
  * matches the repo's other parameterised reads (scanner-review.service.ts).
  *
- * NO TIME SERIES, on purpose. An earlier revision also ran a bucketed
- * `GROUP BY` query, which doubled the ClickHouse load per request for a value
- * NOTHING rendered — the panel charts only `installs.series` and `runs.series`.
- * That cost is paid on a fan-out path (see VIEWS_QUERY_TIMEOUT_SECONDS), so a
- * dead second round-trip is not free. If a views chart is ever added, restore
- * the query AND note that ClickHouse's `toStartOfWeek` defaults to SUNDAY while
- * Postgres `date_trunc('week', …)` is MONDAY — mode 1 is required, or the views
- * line sits a day out of phase with the runs line on the same axis.
+ * THE TIME SERIES IS OPT-IN: only the analytics panel passes `series`; the per-row inline
+ * stat is a fan-out and must cost ONE query. Buckets come from `CLICKHOUSE_UTC_TIME_BUCKET`.
  *
  * COVERAGE CAVEAT worth knowing before trusting the number: `blockRenders`
  * counts MOUNT ATTEMPTS, not successful loads. `/api/track/block-render` writes
@@ -200,6 +195,13 @@ export type AppViews = {
    */
   anonCount: number;
   /**
+   * Loads per bucket within the range, ONLY when the caller asked for it (`series`).
+   * Absent otherwise — and absent when the series read failed while the totals did
+   * not, so a client that asked must render a missing series as "not measured",
+   * never as an empty (zero) chart.
+   */
+  series?: Array<{ bucket: string; value: number }>;
+  /**
    * TRUE when the impression store could not be read — ClickHouse is not
    * configured for this deployment, or the query failed. The zeros above are
    * then a PLACEHOLDER, NOT a measurement.
@@ -248,6 +250,8 @@ function chDateTime(d: Date): string {
  */
 export const VIEWS_QUERY_TIMEOUT_SECONDS = 10;
 
+type SeriesRow = { bucket: string; value: number | string };
+
 type RollupRow = {
   impressions: number | string;
   authedViewers: number | string;
@@ -285,11 +289,14 @@ export async function getAppViews({
   appBlockIds,
   from,
   to,
+  series,
   ch = clickhouse,
 }: {
   appBlockIds: string[];
   from: Date;
   to: Date;
+  /** Also read loads per bucket — one more query. Leave unset on fan-out paths. */
+  series?: { granularity: 'day' | 'week' };
   ch?: typeof clickhouse;
 }): Promise<AppViews> {
   // Defensive: the only production caller (getMyAppAnalytics) already returns
@@ -313,6 +320,31 @@ export async function getAppViews({
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), VIEWS_QUERY_TIMEOUT_SECONDS * 1000);
     try {
+      // Started BEFORE the rollup is awaited so the two run concurrently under the same
+      // abort signal. Its own failure degrades to "no series" (undefined), never to the
+      // totals being flagged: the loads count can be measured while the chart cannot.
+      const seriesRead: Promise<SeriesRow[] | undefined> | undefined = series
+        ? ch
+            .query({
+              query: `
+                SELECT ${CLICKHOUSE_UTC_TIME_BUCKET[series.granularity]} AS bucket, count() AS value
+                FROM blockRenders
+                ${VIEWS_WHERE}
+                GROUP BY bucket
+                ORDER BY bucket ASC
+              `,
+              query_params: {
+                appBlockIds,
+                from: chDateTime(from),
+                to: chDateTime(to),
+              },
+              format: 'JSONEachRow',
+              abort_signal: controller.signal,
+              clickhouse_settings: { max_execution_time: VIEWS_QUERY_TIMEOUT_SECONDS },
+            })
+            .then(async (resp) => (await resp.json()) as SeriesRow[])
+            .catch(() => undefined)
+        : undefined;
       const rollupResp = await ch.query({
         query: `
           SELECT
@@ -334,6 +366,12 @@ export async function getAppViews({
       });
 
       const [rollup] = (await rollupResp.json()) as RollupRow[];
+      const seriesRows = seriesRead ? await seriesRead : undefined;
+      const points = seriesRows?.map((r) => ({
+        // `YYYY-MM-DD` (a ClickHouse Date) → the same ISO midnight the Postgres series emit.
+        bucket: `${String(r.bucket).slice(0, 10)}T00:00:00.000Z`,
+        value: Number(r.value),
+      }));
 
       return {
         count: Number(rollup?.impressions ?? 0),
@@ -341,6 +379,7 @@ export async function getAppViews({
         // share userId 0, so they are counted by distinct ip and added on.
         uniqueViewers: Number(rollup?.authedViewers ?? 0) + Number(rollup?.anonViewers ?? 0),
         anonCount: Number(rollup?.anonImpressions ?? 0),
+        ...(points ? { series: points } : {}),
       };
     } finally {
       clearTimeout(timer);

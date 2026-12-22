@@ -10,7 +10,7 @@ const answer = (path: string): unknown => {
   sent.push(path);
   if (path === 'treeFarm.claimStarter') return { ok: true };
   if (path === 'treeFarm.getMine')
-    return { starterCosmeticId: null, ornaments: [], readyToday: 0, nextResetAt: null };
+    return { starterCosmeticId: null, ornaments: [], readyToday: 0, nextReadyAt: null };
   if (path === 'user.getCosmetics') return { sticker: [] };
   if (path === 'treeFarm.getReadyCount') return 0;
   return undefined;

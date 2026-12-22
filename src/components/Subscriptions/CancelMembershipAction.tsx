@@ -10,7 +10,7 @@ import { CancelMembershipBenefitsModal } from '~/components/Stripe/MembershipCha
 import { useActiveSubscription } from '~/components/Stripe/memberships.util';
 import { useQueryVault, useQueryVaultItems } from '~/components/Vault/vault.util';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { formatKBytes } from '~/utils/number-helpers';
+import { formatKByteLimit } from '~/utils/number-helpers';
 
 export function CancelMembershipAction({
   label = 'Cancel membership',
@@ -103,7 +103,7 @@ export const VaultStorageDowngrade = () => {
             <Text align="center">
               You have{' '}
               <Text component="span" fw="bold">
-                {formatKBytes(vault?.usedStorageKb ?? 0)}
+                {formatKByteLimit(vault?.usedStorageKb ?? 0)}
               </Text>{' '}
               of storage used and{' '}
               <Text component="span" fw="bold">

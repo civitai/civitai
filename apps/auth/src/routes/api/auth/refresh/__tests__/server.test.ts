@@ -40,8 +40,15 @@ vi.mock('$lib/server/redis', () => ({
 vi.mock('$lib/server/auth/verifier', () => ({
   verifier: { verifyToken: async () => h.claims },
 }));
+const lookup = vi.hoisted(() => ({ refuseRecord: false }));
 vi.mock('$lib/server/auth/session-producer', () => ({
-  getOrProduceSessionUser: async (id: number) => h.users.get(id) ?? null,
+  getOrProduceSessionUser: async (id: number) => {
+    if (lookup.refuseRecord) {
+      const { SessionUserMismatchError } = await import('$lib/server/auth/session-user-check');
+      throw new SessionUserMismatchError();
+    }
+    return h.users.get(id) ?? null;
+  },
 }));
 
 import type * as CivitaiAuth from '@civitai/auth';
@@ -80,6 +87,15 @@ beforeEach(() => {
     [USER, { id: USER }],
     [MOD, { id: MOD, isModerator: true }],
   ]);
+  lookup.refuseRecord = false;
+});
+
+describe('POST /api/auth/refresh — the user record cannot be confirmed', () => {
+  it('answers 503 and signs nothing when the lookup refuses the record', async () => {
+    lookup.refuseRecord = true;
+    expect(await statusOf()).toBe(503);
+    expect(h.minted).toEqual([]);
+  });
 });
 
 describe('POST /api/auth/refresh', () => {

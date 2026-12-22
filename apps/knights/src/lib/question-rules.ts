@@ -4,7 +4,7 @@ export type QuestionRuleSet = { title: string; points: string[]; notes?: string 
 /** The rules yes/no questions test, shown in the Codex rating guide and the `/play` guide window. */
 export const QUESTION_RULES: { intro: string; sets: QuestionRuleSet[] } = {
   intro:
-    "We're building a new moderation model. Yes/no questions are very specific on purpose: your answers help train it. These are the rules the questions test.",
+    "We're building a new moderation model. Yes/no questions are very specific on purpose: your answers help train it. These are the rules the questions test. Each list runs from mildest to most severe, but its steps are not rating levels: rate an image's level with the rating guide.",
   sets: [
     {
       title: 'Sexual content',

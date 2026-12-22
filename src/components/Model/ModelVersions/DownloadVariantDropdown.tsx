@@ -48,7 +48,7 @@ interface DownloadVariantDropdownProps {
   archived?: boolean;
   /** Base model is non-commercial and the viewer has no access: keep the lock, no purchase path. */
   notCommerciallyLocked?: boolean;
-  /** Adds the Quant Studio row to the picker (`useQuantizable`). */
+  /** Adds the quantize line and the viewer's own quants under Download (`useQuantizable`). */
   canQuantize?: boolean;
   onPurchase?: () => void;
   /**
@@ -110,7 +110,6 @@ export function DownloadVariantDropdown({
     else setInternalFileId(fileId);
   };
   const activeFile = resolveActiveFile(modelFiles, selectedFileId, { metadata: userPreferences });
-
   // Calculate download URL
   const downloadUrl = activeFile
     ? createModelFileDownloadUrl({
@@ -149,7 +148,8 @@ export function DownloadVariantDropdown({
     );
   }
 
-  // If only one file, show the file summary above a full-width download button
+  const quantSection = canQuantize ? <QuantizeEntryRow versionId={versionId} /> : null;
+
   if (modelFiles.length === 1) {
     const file = modelFiles[0];
     return (
@@ -157,7 +157,6 @@ export function DownloadVariantDropdown({
         <Box p="sm">
           <FileSummaryRow file={file} />
         </Box>
-        {canQuantize && <QuantizeEntryRow versionId={versionId} />}
         <Box
           p="sm"
           style={{
@@ -193,6 +192,7 @@ export function DownloadVariantDropdown({
             )}
           </DownloadButton>
         </Box>
+        {quantSection}
       </Box>
     );
   }
@@ -406,7 +406,6 @@ export function DownloadVariantDropdown({
             'Other Formats',
             groupedFiles.safeTensorVariants.length > 0 || groupedFiles.ggufVariants.length > 0
           )}
-          {canQuantize && <QuantizeEntryRow versionId={versionId} />}
         </Box>
       </Collapse>
 
@@ -442,6 +441,7 @@ export function DownloadVariantDropdown({
           {notCommerciallyLocked ? NOT_AVAILABLE_FOR_DOWNLOAD : 'Download Selected'}
         </DownloadButton>
       </Box>
+      {quantSection}
     </Box>
   );
 }

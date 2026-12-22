@@ -3,6 +3,7 @@ import { dev } from '$app/environment';
 import type { RequestHandler } from './$types';
 import { mintUserSession } from '$lib/server/auth/session';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
+import { orUnavailable } from '$lib/server/auth/session-user-check';
 import { readUserId } from '$lib/server/auth/request';
 import { trackImpersonation } from '$lib/server/auth/mod-activity';
 import { isSystemAccountUser } from '$lib/server/auth/users';
@@ -37,10 +38,12 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     error(403, 'cannot impersonate a system account');
   }
 
-  const target = await getOrProduceSessionUser(userId);
+  const target = await orUnavailable(getOrProduceSessionUser(userId));
   if (!target) error(404, 'no such user');
 
-  const token = await mintUserSession(target, { parent: locals.session, impersonatedBy: mod.id });
+  const token = await orUnavailable(
+    mintUserSession(target, userId, { parent: locals.session, impersonatedBy: mod.id })
+  );
   // Audit BEFORE returning — if it throws, no token ships, so an un-audited impersonation can never happen.
   await trackImpersonation(mod.id, userId, 'on');
   return json({ token, userId });

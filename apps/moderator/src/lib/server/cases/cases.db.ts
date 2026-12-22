@@ -1,10 +1,14 @@
-import { sql, type SqlBool } from 'kysely';
+import { sql, type OnConflictBuilder, type SqlBool } from 'kysely';
 import { getModeratorDb } from '../moderator-db';
 import type { CasesTables } from './cases-tables';
 
 /** The moderator database with the case tables typed in; one client, shared with the rest of the app. */
 export const casesDb = () => getModeratorDb().withTables<CasesTables>();
 export type CasesDb = ReturnType<typeof casesDb>;
+
+/** Each threshold event is written once per case: a rerun, or an overlapping run, is a no-op. */
+export const onThreshold = (oc: OnConflictBuilder<CasesTables, 'case_event'>) =>
+  oc.columns(['case_id', 'type', 'threshold']).where('threshold', 'is not', null).doNothing();
 
 /** `failed` errors a person set on purpose: retired after a failure, or withdrawn before any send. */
 export const DROPPED_ERRORS = ['Retired', 'Withdrawn'] as const;

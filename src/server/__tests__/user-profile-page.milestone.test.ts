@@ -26,6 +26,7 @@ function fakeSsg(profile: { id: number } | null = { id: PROFILE_ID }) {
       overview: { prefetch: prefetch() },
     },
     creatorJourney: { isMilestoneShareable: { prefetch: prefetch() } },
+    hiddenPreferences: { getHidden: { prefetch: prefetch() } },
   };
 }
 

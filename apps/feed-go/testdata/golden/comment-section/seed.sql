@@ -322,7 +322,7 @@ ALTER TABLE "CommentV3" ADD COLUMN "metadata" JSONB;
 
 
 ALTER TABLE "User" ADD COLUMN username text, ADD COLUMN "deletedAt" timestamp(3), ADD COLUMN image text,
-  ADD COLUMN "profilePictureId" int;
+  ADD COLUMN "profilePictureId" int, ADD COLUMN muted boolean NOT NULL DEFAULT false;
 ALTER TABLE "Image" ADD COLUMN url text, ADD COLUMN "needsReview" text, ADD COLUMN ingestion text,
   ADD COLUMN "nsfwLevel" int, ADD COLUMN "blockedFor" text, ADD COLUMN "userId" int;
 UPDATE "User" SET username = 'u' || id;
@@ -366,6 +366,10 @@ INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", cont
   (571, 'article', 10, 570, 2, 'under it', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '54 minutes', false, NULL),
   (580, 'article', 10, NULL, 6, '', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '55 minutes', false, '2025-03-01 00:00:00.456789+00'::timestamptz),
   (581, 'article', 10, 580, 2, 'under an excluded author', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '56 minutes', false, NULL);
+-- 204: hidden, by a muted author, as the scam cleanup leaves it.
+UPDATE "User" SET muted = true WHERE id = 10;
+INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt", hidden) VALUES
+  (204, 'article', 10, 200, 10, 'hidden, by a muted author', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '48 minutes', true);
 INSERT INTO "Article" VALUES (11);
 INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('article', 11);
 INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt")

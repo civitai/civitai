@@ -490,7 +490,7 @@ export function StickerPlacementTray({
                         setShopping(true);
                       }}
                     >
-                      Browse the sticker shop
+                      Buy stickers with Buzz
                     </Button>
                   </div>
                 </div>
@@ -529,7 +529,7 @@ export function StickerPlacementTray({
                       draggable={false}
                     />
                     <Text size="10px">
-                      {spentToday ? 'Used today' : remaining === null ? '∞' : remaining ?? '…'}
+                      {spentToday ? 'Recharging' : remaining === null ? '∞' : remaining ?? '…'}
                     </Text>
                   </button>
                 );

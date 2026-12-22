@@ -12,6 +12,7 @@ import {
   imageReviewedSql,
   minorMatureImageVisibleSql,
   notHeldForReviewSql,
+  ownerSeesOwnHoldSql,
   ownerMediaSql,
 } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -72,7 +73,8 @@ export const countableImageSql = () =>
 /**
  * Which images attached to an entity (a bounty, a bounty entry) a viewer is served, as SQL over
  * `"Image" i`. Held, unscanned, unrated, blocked, ToS-removed, acceptable-minor and
- * minor-restricted images are the owner's and moderators' alone; base-model restricted images are
+ * minor-restricted images are the owner's and moderators' alone, but for a `CSAM_REVIEW_FLAG` hold,
+ * which neither is served; base-model restricted images are
  * the owner's alone. Images listed on a CsamReport are the uploader's (`ownerSeesReportListed`) and
  * `seesReportListed` viewers' alone, moderators included.
  */
@@ -90,7 +92,8 @@ export function entityImageVisibilityConditions({
   ownerSeesReportListed?: boolean;
 }): Prisma.Sql[] {
   const AND: Prisma.Sql[] = [];
-  if (!isModerator) {
+  if (isModerator) AND.push(notHeldForReviewSql(undefined, { moderatorHoldsVisible: true }));
+  else {
     AND.push(
       Prisma.sql`(i."ingestion" = ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus"${
         userId ? Prisma.sql` OR i."userId" = ${userId}` : Prisma.sql``
@@ -100,7 +103,7 @@ export function entityImageVisibilityConditions({
         : Prisma.sql`i."nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked})`,
       userId
         ? Prisma.sql`(${Prisma.join(
-            [Prisma.sql`i."needsReview" IS NULL`, Prisma.sql`i."userId" = ${userId}`],
+            [Prisma.sql`i."needsReview" IS NULL`, ownerSeesOwnHoldSql(userId)],
             ' OR '
           )})`
         : Prisma.sql`(${Prisma.join([Prisma.sql`i."needsReview" IS NULL`], ' OR ')})`,

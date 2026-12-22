@@ -395,6 +395,19 @@ describe('authorize — family', () => {
     );
   });
 
+  it("marks a code for any account but the hub session's own as picked for the app", async () => {
+    await start({}, { user: { id: 7 }, session: { sub: '7', jti: 'j', sid: 'family-a' } });
+    expect(storeOidcContext).toHaveBeenLastCalledWith(
+      'the-code',
+      expect.objectContaining({ picked: undefined })
+    );
+    await start({}, { user: { id: 7 }, session: { sub: '8', jti: 'j', sid: 'family-b' } });
+    expect(storeOidcContext).toHaveBeenLastCalledWith(
+      'the-code',
+      expect.objectContaining({ picked: true })
+    );
+  });
+
   it("hands an account picked on the chooser the picking session's family and sign-in time", async () => {
     h.handoffUser = { id: 9 };
     h.lineage = { family: 'family-a', iat0: 5 };

@@ -214,8 +214,14 @@ const REVIEW_ONLY = 919; // a minor-queue `review` row alone: the cooldown's, no
 const MOD_KEPT_THEN_CLEARED = 915; // a kept accept, then a moderator's minor:false
 const MOD_CLEARED_THEN_KEPT = 916; // the minor queue's clear, then a kept accept
 
-/** Runs the image UPDATE the call made against a gallery on version 100, with the withheld rule's tables. */
-async function galleryAfterUpdate(minor: boolean) {
+/**
+ * Runs the image UPDATE the call made against a gallery on version 100, with the withheld rule's
+ * tables, and returns each gallery image's `read` flag.
+ */
+async function galleryAfterUpdate(
+  minor: boolean,
+  { poi = false, read = 'minor' }: { poi?: boolean; read?: 'minor' | 'poi' } = {}
+) {
   const db = new PGlite();
   try {
     await db.exec(CSAM_LINK_TABLES_SQL);
@@ -285,15 +291,16 @@ async function galleryAfterUpdate(minor: boolean) {
     await db.exec(
       `INSERT INTO "Image" (id, url, "blockedFor", ingestion, minor, "postId") VALUES (950, 'key-b', 'tos,CSAM', 'Blocked', false, 2)`
     );
+    await db.query(`UPDATE "Image" SET poi = $1`, [poi]);
     const { text, values } = imageUpdateCall();
     const INT4_OID = 23;
     await db.query(text, values, {
       paramTypes: values.map((v) => (Number.isInteger(v) ? INT4_OID : 0)),
     });
-    const { rows } = await db.query<{ id: number; minor: boolean }>(
-      `SELECT id, minor FROM "Image" WHERE "postId" IN (1, 3) ORDER BY id`
+    const { rows } = await db.query<{ id: number; flag: boolean }>(
+      `SELECT id, ${read} AS flag FROM "Image" WHERE "postId" IN (1, 3) ORDER BY id`
     );
-    return Object.fromEntries(rows.map((row) => [row.id, row.minor]));
+    return Object.fromEntries(rows.map((row) => [row.id, row.flag]));
   } finally {
     await db.close();
   }
@@ -338,10 +345,10 @@ describe('applyModelFlagSideEffects — image propagation', () => {
     const { sql, values } = imageUpdateCall();
     expect(sql).toContain('UPDATE "Image"');
     expect(sql).toContain('RETURNING i.id');
-    // whether minor is written, minor, poi, the version-id list, then minor/poi again for the
-    // value guard — the image ids are never parameters.
-    expect(values.slice(1, 3)).toEqual([true, true]);
-    expect(values).toHaveLength(6);
+    // minor and poi twice each (compared, then written), the version-id list, then minor/poi again
+    // for the value guard — the image ids are never parameters.
+    expect([values[1], values[3]]).toEqual([true, true]);
+    expect(values).toHaveLength(7);
   });
 
   it('skips rows whose flags already match so a re-toggle does not rewrite the gallery', async () => {
@@ -353,7 +360,7 @@ describe('applyModelFlagSideEffects — image propagation', () => {
     const { sql, values } = imageUpdateCall();
     expect(sql).toContain('i.minor IS DISTINCT FROM');
     expect(sql).toContain('i.poi IS DISTINCT FROM');
-    expect(values.slice(4)).toEqual([true, false]);
+    expect(values.slice(5)).toEqual([true, false]);
   });
 
   it('writes minor: false when a model is unflagged', async () => {
@@ -522,6 +529,49 @@ describe('applyModelFlagSideEffects — a gallery image withheld from moderators
       [MOD_ACCEPT_CLEARED]: true,
       [REVIEW_ONLY]: true,
     });
+  });
+});
+
+describe('applyModelFlagSideEffects — poi on a gallery image withheld from moderators', () => {
+  const galleryIds = [
+    QUEUED,
+    ON_BLOCKED_FILE,
+    CLEAN,
+    OWNER_FLAGGED,
+    OWNER_RULED,
+    OTHER_USERS,
+    OTHER_USERS_OWNER_FLAGGED,
+    OWNER_FLAGGED_PG,
+    OWNER_AFFIRMED,
+    OWNER_CLEARED,
+    OWNER_KEPT,
+    OWNER_RESTORED,
+    MOD_KEPT,
+    MOD_SET,
+    MOD_RESTORED,
+    MOD_KEPT_THEN_CLEARED,
+    MOD_CLEARED_THEN_KEPT,
+    MOD_KEPT_THEN_RESTORE_CLEARED,
+    MOD_ACCEPT_CLEARED,
+    REVIEW_ONLY,
+  ];
+  const every = (poi: boolean) => Object.fromEntries(galleryIds.map((id) => [id, poi]));
+
+  it("🔴 keeps poi on a withheld image when the model's poi is cleared, and clears it on the rest", async () => {
+    await applyModelFlagSideEffects({
+      before: { ...baseBefore, poi: true },
+      after: { ...baseAfter, poi: false },
+    });
+    expect(await galleryAfterUpdate(false, { poi: true, read: 'poi' })).toEqual({
+      ...every(false),
+      [QUEUED]: true,
+      [ON_BLOCKED_FILE]: true,
+    });
+  });
+
+  it('marks every image poi, withheld or not, when the model is flagged (control)', async () => {
+    await applyModelFlagSideEffects({ before: baseBefore, after: { ...baseAfter, poi: true } });
+    expect(await galleryAfterUpdate(false, { read: 'poi' })).toEqual(every(true));
   });
 });
 

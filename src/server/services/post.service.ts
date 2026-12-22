@@ -8,6 +8,14 @@ import {
 } from '@civitai/db-queries/content-deletion';
 import { postsWithDeleteQueued } from '@civitai/db-queries/pending-deletes';
 import {
+  clearPostTakedown as clearPostTakedownRow,
+  hasStandingHoldTakedown,
+  takeDownPost as takeDownPostRow,
+  TAKEDOWN_CLEARED_KEY,
+  type PostTakedownKind,
+} from '@civitai/db-queries/post-takedown';
+import { trackModActivity } from '~/server/services/moderator.service';
+import {
   postUnpublishContextOf,
   PUBLISHED_POST_CONTEXT,
   type PostUnpublishContext,
@@ -18,6 +26,8 @@ import {
   isClearOfReviewHold,
   isServableLevelOrOwnUnrated,
   notHeldForReviewWhere,
+  scanFailureKind,
+  type ScanFailureKind,
   servableLevelOrOwnUnratedWhere,
   servableView,
 } from '~/server/common/image-visibility';
@@ -168,6 +178,7 @@ import {
   handleLogError,
   throwAuthorizationError,
   throwBadRequestError,
+  throwServiceUnavailableError,
   throwDbError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
@@ -177,6 +188,7 @@ import {
   CollectionMode,
   CollectionType,
   EntityType,
+  ImageIngestionStatus,
   JobQueueType,
   MediaType,
   ModelModifier,
@@ -914,7 +926,7 @@ export const getPostDetail = async ({ id, user }: GetByIdInput & { user?: Sessio
   // `getDbWithoutLag`'s primary-routing right after an unpublish/republish.
   const unpublishContext: PostUnpublishContext = post.publishedAt
     ? PUBLISHED_POST_CONTEXT
-    : await getPostUnpublishContext({ id, db });
+    : await getPostUnpublishContext({ id, db, viewerIsModerator: !!user?.isModerator });
 
   return {
     ...shown,
@@ -1040,9 +1052,11 @@ async function getPostModel({
 async function getPostUnpublishContext({
   id,
   db = dbRead,
+  viewerIsModerator,
 }: {
   id: number;
   db?: typeof dbRead | typeof dbWrite;
+  viewerIsModerator: boolean;
 }): Promise<PostUnpublishContext> {
   const rows = await db.$queryRaw<
     {
@@ -1063,7 +1077,8 @@ async function getPostUnpublishContext({
   return postUnpublishContextOf(
     (row?.metadata ?? {}) as Record<string, unknown>,
     row?.modelId ?? null,
-    queued.has(id)
+    queued.has(id),
+    viewerIsModerator
   );
 }
 
@@ -1236,6 +1251,10 @@ async function combinePostEditImageData(
     images.filter((x) => x.type === MediaType.audio).map((x) => x.id),
     db
   );
+  const scanFailures = await getScanFailureKinds(
+    images.filter((x) => x.ingestion === ImageIngestionStatus.Error).map((x) => x.id),
+    db
+  );
 
   return _images
     .map((image) => {
@@ -1261,11 +1280,22 @@ async function combinePostEditImageData(
           songTags.get(image.id) ?? [],
           toSongGenre(tracks.get(image.id)?.genre)
         ),
+        ...(scanFailures.has(image.id) && { scanFailure: scanFailures.get(image.id) }),
       };
       if (asModerator || ownerMediaAllowed(image)) return row;
       return { ...ownerBlockedNotice(row), thumbnailUrl: null };
     })
     .sort((a, b) => (a.index ?? 0) - (b.index ?? 0) || a.id - b.id);
+}
+
+/** What the editor tells the owner about each failed scan, without sending `scanJobs`. */
+async function getScanFailureKinds(imageIds: number[], db: typeof dbRead | typeof dbWrite) {
+  if (!imageIds.length) return new Map<number, ScanFailureKind>();
+  const rows = await db.image.findMany({
+    where: { id: { in: imageIds } },
+    select: { id: true, scanJobs: true },
+  });
+  return new Map(rows.map((row) => [row.id, scanFailureKind(row.scanJobs)]));
 }
 
 export type PostImageEditable = AsyncReturnType<typeof getPostEditImages>[number];
@@ -1318,29 +1348,6 @@ export const countPostEditImagesAboveCap = async (input: PostEditInput) => {
       ],
     },
   });
-};
-
-export const getPostImageIds = async ({
-  id,
-  user,
-  asOwner,
-}: GetByIdInput & {
-  user: SessionUser;
-  /** `credentialViews(ctx).asOwner`: a narrow-scope key gets no unpublished post of its own. */
-  asOwner: boolean;
-}) => {
-  const images = await dbRead.image.findMany({
-    where: {
-      postId: id,
-      post: user.isModerator
-        ? undefined
-        : {
-            OR: [{ publishedAt: { lte: new Date() } }, ...(asOwner ? [{ userId: user.id }] : [])],
-          },
-    },
-    select: { id: true },
-  });
-  return images.map((image) => image.id);
 };
 
 export const createPost = async ({
@@ -1479,6 +1486,11 @@ const onDownedVersionSql = (modelVersionId: Prisma.Sql) => Prisma.sql`EXISTS (
 export const TAKEN_DOWN_PUBLISH_ERROR =
   "This post can't be published: its model or model version has been taken down.";
 
+export const SONG_NOT_GENERATED_MESSAGE =
+  'Only songs made with the Civitai generator can be posted.';
+export const SONG_UNVERIFIED_MESSAGE =
+  "We couldn't verify this song's generation. Please try again.";
+
 export const SONG_ON_SCHEDULED_POST_MESSAGE =
   'This post is scheduled. Unschedule it to add a song, then pick its genre and schedule it again.';
 
@@ -1577,6 +1589,14 @@ export const updatePost = async ({
       restData.title !== undefined || restData.detail !== undefined
         ? await tx.post.findUnique({ where: { id }, select: { title: true, detail: true } })
         : null;
+    // Only a moderator's publish gets past a takedown (trg_post_a_takedown_keep_unpublished), and
+    // not a standing hold's. The row lock keeps a takedown from adding one after the check.
+    if (publishedAt !== undefined && user.isModerator) {
+      await tx.$queryRaw`SELECT id FROM "Post" WHERE id = ${id} FOR UPDATE`;
+      if (await hasStandingHoldTakedown(kyselyOver(tx), id))
+        throw throwBadRequestError(POST_PUBLISH_REFUSED_ERROR);
+      await tx.$queryRaw`SELECT set_config('civitai.post_takedown_republish', 'on', true)`;
+    }
     const updated = await tx.post.update({
       where: { id, userId: !user.isModerator ? user.id : undefined },
       data: {
@@ -1645,6 +1665,12 @@ export const updatePost = async ({
     return updated;
   });
 
+  if (clearedUnpublishStamps.takedown)
+    await trackModActivity(user.id, {
+      entityType: 'post',
+      activity: 'republish',
+      entityId: post.id,
+    });
   await preventReplicationLag('post', post.id);
   if (publishedAtWritten) await preventReplicationLag('userPostedOutputs', post.userId);
   if (publishedAtWritten) await afterPostPublish({ postId: post.id, userId: post.userId });
@@ -1677,6 +1703,8 @@ const POST_UNPUBLISH_STAMPS = [
   'unpublishedBy',
   'prevPublishedAt',
   'unpublishedReason',
+  'takedown',
+  TAKEDOWN_CLEARED_KEY,
 ] as const;
 export type PostUnpublishStamps = Partial<
   Record<(typeof POST_UNPUBLISH_STAMPS)[number], Prisma.JsonValue>
@@ -1719,38 +1747,43 @@ export async function revertRefusedPublish({
 }
 
 /**
- * A moderator takes a post off the site without destroying anything: `publishedAt` is cleared and the
- * metadata carries the same `unpublishedAt` / `unpublishedBy` / `prevPublishedAt` stamps the version
- * unpublish writes, so the existing republish path restores it. The post and its images stay.
+ * A moderator's takedown, for one source (`manual`, or a hold's `hold:<id>`): marks the post so only a
+ * moderator can publish it again, unpublishing it if it is public. Drafts and posts already down are
+ * marked too, so nothing their owner does later puts them up.
  */
-export async function unpublishPostAsModerator({
-  id,
-  userId,
-  reason,
-}: {
-  id: number;
-  userId: number;
+export async function takeDownPost(args: {
+  postId: number;
+  key: string;
+  kind: PostTakedownKind;
+  moderatorId: number;
   reason: string;
 }) {
-  const unpublishedAt = new Date().toISOString();
-  const rows = await dbWrite.$queryRaw<{ id: number; userId: number }[]>`
-    UPDATE "Post"
-    SET
-      "metadata" = COALESCE("metadata", '{}'::jsonb) || jsonb_build_object(
-        'unpublishedAt', ${unpublishedAt}::text,
-        'unpublishedBy', ${userId}::int,
-        'unpublishedReason', ${reason}::text,
-        'prevPublishedAt', "publishedAt"
-      ),
-      "publishedAt" = NULL
-    WHERE id = ${id} AND "publishedAt" IS NOT NULL
-    RETURNING id, "userId"
-  `;
-  const post = rows[0];
-  if (!post) return { unpublished: false };
+  const row = await takeDownPostRow(kyselyOver(dbWrite), {
+    postId: args.postId,
+    key: args.key,
+    kind: args.kind,
+    by: args.moderatorId,
+    reason: args.reason,
+  });
+  if (!row) return { takenDown: false };
+  if (row.wasPublic) await afterPostsUnpublish([{ postId: row.id, userId: row.userId }]);
+  return { takenDown: true };
+}
 
-  await afterPostsUnpublish([{ postId: post.id, userId: post.userId }]);
-  return { unpublished: true };
+/** Removes a takedown's entries without publishing; refused for a hold that stands. */
+export async function clearPostTakedown(args: {
+  postId: number;
+  keys: string[];
+  moderatorId: number;
+}) {
+  const result = await clearPostTakedownRow(kyselyOver(dbWrite), args);
+  if (result.cleared)
+    await trackModActivity(args.moderatorId, {
+      entityType: 'post',
+      activity: 'clearTakedown',
+      entityId: args.postId,
+    });
+  return result;
 }
 
 /**
@@ -2037,13 +2070,13 @@ export function assertCanStoreSongs(user: SessionUser) {
     throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
 }
 
-// A song's lyrics are a nicety on a post request, so a slow orchestrator must not hold it.
+// Bounds the workflow read a song post depends on: a slow orchestrator fails the post, not hangs it.
 const SONG_WORKFLOW_READ_TIMEOUT_MS = 5_000;
 
 /**
  * The song's metadata as stored, only its audio fields, and its lyrics. The lyrics come only from
- * the caller's own workflow, never the client; a workflow that could not be read leaves the song
- * without lyrics. A simple-mode song's bpm and key exist only in its drafting chat step; what the
+ * the caller's own workflow, never the client; a server-imported song has no workflow and so no
+ * lyrics. A simple-mode song's bpm and key exist only in its drafting chat step; what the
  * client sent wins for those, and for the title.
  */
 function resolveAudioMetadata(metadata: unknown, workflow: UserWorkflow | null) {
@@ -2087,6 +2120,8 @@ export const addPostImage = async ({
   assertPostOwnedBy,
   serverMintedUrl,
   asModerator = false,
+  songSource,
+  hideMeta,
   ...props
 }: ImageSchema & {
   user: SessionUser;
@@ -2099,8 +2134,15 @@ export const addPostImage = async ({
   serverMintedUrl?: boolean;
   /** `actsAsModerator(ctx)`, as on `getPostEditImages`. */
   asModerator?: boolean;
+  /**
+   * Server-only, in no input schema: a song the server imported itself, which has no generation
+   * workflow. Honoured only with `serverMintedUrl`.
+   */
+  songSource?: 'radio-import';
+  /** Create the image with Hide Prompt on. Not applied to an image the idempotency guard returns. */
+  hideMeta?: boolean;
 }) => {
-  // Songs are mod-only for now. Checked first: nothing below may run for a user who can't post one.
+  // Checked first: nothing below may run for a user who can't post a song.
   let allowAudio = false;
   if (props.type === MediaType.audio) {
     assertCanStoreSongs(user);
@@ -2194,6 +2236,7 @@ export const addPostImage = async ({
 
   const { generationWorkflowId, generatedOutput, ...imageProps } = props;
   // One read serves the song details and the provenance check.
+  const readStartedAt = Date.now();
   const songWorkflow =
     allowAudio && generationWorkflowId
       ? await readUserWorkflow({
@@ -2202,6 +2245,21 @@ export const addPostImage = async ({
           timeoutMs: SONG_WORKFLOW_READ_TIMEOUT_MS,
         })
       : undefined;
+  // A song post must name a generation workflow the caller owns; the read above is made with the
+  // caller's token, so it returns null for anyone else's.
+  if (allowAudio && !songWorkflow && !(songSource === 'radio-import' && serverMintedUrl)) {
+    const reason = !generationWorkflowId
+      ? 'missing_id'
+      : Date.now() - readStartedAt >= SONG_WORKFLOW_READ_TIMEOUT_MS
+      ? 'read_timeout'
+      : 'read_null';
+    logToAxiom({ name: 'song-post-refused', type: 'info', reason, userId: user.id });
+    if (reason === 'missing_id') throw throwBadRequestError(SONG_NOT_GENERATED_MESSAGE);
+    // A null read cannot tell another user's workflow from an orchestrator failure, so it gets the
+    // retry message too.
+    if (reason === 'read_timeout') throw throwServiceUnavailableError(SONG_UNVERIFIED_MESSAGE);
+    throw throwBadRequestError(SONG_UNVERIFIED_MESSAGE);
+  }
   const song = allowAudio ? resolveAudioMetadata(props.metadata, songWorkflow ?? null) : undefined;
   if (song?.metadata.title)
     await throwOnBlockedUserContent(song.metadata.title, {
@@ -2236,6 +2294,7 @@ export const addPostImage = async ({
     metadata: song?.metadata ?? imageProps.metadata,
     allowAudio,
     meta,
+    hideMeta,
     verifiedSourceImageIds,
     assertPostOwnedBy,
     userId: user.id,
@@ -2656,7 +2715,7 @@ export async function setSongCover({
   return imageForViewer(saved, asModerator);
 }
 
-// A generated cover is a nicety on a post request too: past this, the song posts without it.
+// A generated cover is a nicety on a post request: past this, the song posts without it.
 const GENERATED_COVER_COPY_TIMEOUT_MS = 10_000;
 
 /**
@@ -2672,14 +2731,15 @@ function readWorkflowCover(steps: UserWorkflow['steps']) {
 }
 
 /**
- * The cover the creator uploaded for an ACE song, which the handler keeps on the song step's
- * metadata. It is copied like a generated one; `createImage` scans it like any upload.
+ * The cover the creator uploaded for a song, which the handler keeps on the song step's metadata
+ * (`songCoverMetadata`). It is copied like a generated one; `createImage` scans it like any upload.
  */
 function readUploadedCover(steps: UserWorkflow['steps']) {
-  const step = steps?.find((s) => s.$type === 'aceStepAudio') as
-    | { metadata?: { coverImage?: { url?: unknown; width?: unknown; height?: unknown } } }
-    | undefined;
-  const cover = step?.metadata?.coverImage;
+  const cover = (
+    steps as
+      | { metadata?: { coverImage?: { url?: unknown; width?: unknown; height?: unknown } } }[]
+      | undefined
+  )?.find((s) => s.metadata?.coverImage)?.metadata?.coverImage;
   if (typeof cover?.url !== 'string') return undefined;
   return {
     url: cover.url,

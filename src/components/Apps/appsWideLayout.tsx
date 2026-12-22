@@ -92,7 +92,7 @@ import {
  * columns; a column that exists only on wide screens would be a discoverability and an
  * a11y problem (screen readers and narrow viewports would see a different table) and it
  * would double the test surface. Where a table legitimately has two SHAPES — the review
- * queue's Deploy column, the revenue table's App column — both shapes are enumerated
+ * queue's Deploy column — both shapes are enumerated
  * here as their own ledger and the choice is made by DATA, never by width.
  */
 
@@ -244,20 +244,6 @@ export const APPS_MOD_LISTINGS_COLUMNS: AppsTableColumns = [null, 5, 5, 4, 13];
  * buttons.
  */
 export const APPS_SUB_LISTING_QUEUE_COLUMNS: AppsTableColumns = [null, 12, 10, 22];
-
-/**
- * The recent author-fee table (`RevenuePanel`) — Date · [**App**] · Fee · Buzz type · Status.
- *
- * TWO SHAPES, and the primary column MOVES between them:
- *   · unscoped (`/apps/revenue`) — App is a link to a per-app page and is primary;
- *   · scoped (`/apps/<id>/revenue`) — there is no App column, so Status takes the slack.
- */
-export const APPS_REVENUE_COLUMNS = {
-  /** `/apps/revenue`: Date · App · Fee · Buzz type · Status. */
-  withApp: [8, null, 7, 9, 12] as AppsTableColumns,
-  /** `/apps/<appBlockId>/revenue`: Date · Fee · Buzz type · Status. */
-  scoped: [10, 9, 11, null] as AppsTableColumns,
-} as const;
 
 /**
  * The `/apps/review` ACTIVE-PREVIEWS panel (`ActivePreviewsPanel`) —
@@ -442,8 +428,6 @@ export const APPS_TABLE_COLUMN_LEDGERS: Readonly<Record<string, AppsTableColumns
   'review queue (approved)': APPS_REVIEW_QUEUE_COLUMNS.withDeploy,
   'my apps': APPS_MINE_COLUMNS,
   'moderation listings': APPS_MOD_LISTINGS_COLUMNS,
-  'revenue (unscoped)': APPS_REVENUE_COLUMNS.withApp,
-  'revenue (scoped)': APPS_REVENUE_COLUMNS.scoped,
   'active previews': APPS_ACTIVE_PREVIEWS_COLUMNS,
   'agent report scopes': APPS_AGENT_REPORT_SCOPE_COLUMNS,
   'custom events': APPS_CUSTOM_EVENTS_COLUMNS,

@@ -10,7 +10,7 @@ import type * as HatTurfDetailProviderModule from '~/components/HatTurf/detail/H
 import '~/styles/globals.css';
 
 // Layout test: children are fixed-size stubs so only the media column and bottom sheet are measured.
-const ctx = vi.hoisted(() => ({ active: false }));
+const ctx = vi.hoisted(() => ({ active: false, flags: {} as Record<string, boolean> }));
 const image = {
   id: 1,
   url: 'img-1',
@@ -63,7 +63,7 @@ vi.mock('~/components/HatTurf/detail/HatTurfDetailControls', async (importOrigin
 }));
 vi.mock('~/providers/FeatureFlagsProvider', async (o) => ({
   ...(await o<object>()),
-  useFeatureFlags: () => ({}),
+  useFeatureFlags: () => ctx.flags,
 }));
 vi.mock('~/providers/BrowserSettingsProvider', async (o) => ({
   ...(await o<object>()),
@@ -208,6 +208,7 @@ vi.mock('~/components/Image/Detail/ImageDetailComments', () => ({
 }));
 
 import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
+import { HiddenPreferencesProvider } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { ImageDetail2 } from '~/components/Image/DetailV2/ImageDetail2';
 import { renderWithProviders } from '../../../../test/component-setup';
 
@@ -220,7 +221,10 @@ function renderDetail(inset: number) {
     <MantineProvider theme={{ colors: { accent: DEFAULT_THEME.colors.orange } }}>
       <div style={PHONE}>
         <ContainerProvider containerName="main">
-          <ImageDetail2 />
+          {/* The new sidebar's cards read hidden preferences. */}
+          <HiddenPreferencesProvider>
+            <ImageDetail2 />
+          </HiddenPreferencesProvider>
         </ContainerProvider>
       </div>
     </MantineProvider>
@@ -231,9 +235,11 @@ const q = (id: string) =>
   document.body.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
 const sheet = () => q('image-detail-sheet');
 
-afterEach(() => {
-  cleanup();
+afterEach(async () => {
+  // Awaited: an unfinished unmount leaves the last case's tree for the next (test/component-setup.tsx).
+  await cleanup();
   ctx.active = false;
+  ctx.flags = {};
   document.documentElement.style.removeProperty('--safe-area-inset-bottom');
 });
 
@@ -272,4 +278,18 @@ describe('image detail on a phone', () => {
       expect(save.compareDocumentPosition(hats[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
   );
+
+  // The post card renders nothing here (its reads are inert), so the tags card leads.
+  test('the tags card is above the other cards in the sheet', async () => {
+    ctx.active = true;
+    ctx.flags = { imageDetailSidebarV2: true };
+    renderDetail(0);
+    const headers = await vi.waitFor(() => {
+      const found = [...sheet()!.querySelectorAll('[role="button"][aria-expanded]')];
+      expect(found.length).toBeGreaterThan(1);
+      return found;
+    });
+    expect(headers[0].getAttribute('aria-label')).toBe('Expand Tags');
+    expect(headers[0].checkVisibility()).toBe(true);
+  });
 });

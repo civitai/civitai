@@ -36,15 +36,7 @@ var errStickerPlacementsOff = fallback.New("sticker-placements-off")
 // serve slot is taken, the request is proxied to the Node app as it came. On, it runs the gates every
 // public tRPC route runs and then computeStickerPlacements.
 func (s *Server) ServeStickerPlacementsHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeStickerPlacements {
-		off = errStickerPlacementsOff
-	}
-	fn := s.computeStickerPlacements
-	if s.computeStickerPlacementsFn != nil {
-		fn = s.computeStickerPlacementsFn
-	}
-	s.serve(w, r, EndpointStickerPlacements, ProcedureStickerPlacements, off, fn)
+	s.serveProcedure(w, r, ProcedureStickerPlacements)
 }
 
 // computeStickerPlacements answers a `placement.getStickerPlacementsAndCounts` request

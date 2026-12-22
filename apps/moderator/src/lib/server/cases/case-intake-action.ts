@@ -7,13 +7,14 @@ import { mintAccessToken } from '@civitai/db-queries/access-token';
 import { sql } from 'kysely';
 import { casesDb, type CasesDb } from './cases.db';
 import { enabledDefinition } from './definitions';
-import { fileIntakeCase, IntakeRefusedError, isMinorFlagged, submitterRole } from './intake';
+import { filingAlertKind, markFilingAlerted } from './filing-alert';
+import { fileIntakeCase, IntakeRefusedError, submitterRole } from './intake';
 import { checkIntakeValues } from './intake-values';
 import { createIntakeRateLimit } from './intake-rate-limit';
 import { noticeTime, renderNotice } from './notice-render';
 import { defaultSendDeps, hashAddress, sendNotice, type SendDeps } from './send-notice';
 import { verifyTurnstile } from './turnstile';
-import { caseAlert } from './case-alert';
+import { filingAlert } from './case-alert';
 
 /** How long a party's link opens their case. */
 export const PARTY_LINK_DAYS = 365;
@@ -86,6 +87,7 @@ export async function caseIntake(
   const challenge = await deps.verifyTurnstile(input.turnstileToken, input.ip);
 
   const receivedAt = deps.now?.() ?? new Date();
+  const alertKind = filingAlertKind(def, input.values);
   const filed = await fileIntakeCase(
     {
       definition: def,
@@ -96,6 +98,7 @@ export async function caseIntake(
       isTest: input.isTest,
       receivedAt,
       originHost: challenge?.hostname,
+      owedAlert: alertKind,
     },
     { db: deps.db }
   );
@@ -105,16 +108,28 @@ export async function caseIntake(
   };
   if (filed.duplicate) return done('duplicate');
   // The case reference only: nothing the submitter wrote goes in an alert.
-  if (isMinorFlagged(input.values))
+  const alert =
+    alertKind === 'minor'
+      ? {
+          subject: `Minor flagged on takedown case ${filed.publicRef}`,
+          text: `A ${def.title} request filed as ${filed.publicRef} says the person shown is or was under 18.`,
+          kind: alertKind,
+          unsent: 'minor-alert-unsent',
+        }
+      : alertKind === 'filing'
+      ? {
+          subject: `Intimate image request filed: ${filed.publicRef}`,
+          text: `A ${def.title} request was filed as ${filed.publicRef}.`,
+          kind: alertKind,
+          unsent: 'filing-alert-unsent',
+        }
+      : null;
+  if (alert)
     deps.background(
-      deps
-        .alert(
-          `Minor flagged on takedown case ${filed.publicRef}`,
-          `A ${def.title} request filed as ${filed.publicRef} says the person shown is or was under 18.`
-        )
-        .catch((e) =>
-          recordEvent(deps.db, filed.caseId, 'minor-alert-unsent', (e as Error)?.name || 'Error')
-        )
+      deps.alert(alert.subject, alert.text).then(
+        () => markFilingAlerted(deps.db, [{ caseId: filed.caseId, kind: alert.kind }]),
+        (e) => recordEvent(deps.db, filed.caseId, alert.unsent, (e as Error)?.name || 'Error')
+      )
     );
   if (!filed.address) return done('no-address');
 
@@ -222,9 +237,7 @@ export function defaultCaseIntakeDeps(
     rateLimit: limitPerIp,
     sendDeps: defaultSendDeps,
     receiptsPerAddressPerDay: receiptCapFromEnv(env.TAKEDOWN_RECEIPTS_PER_ADDRESS_PER_DAY),
-    // Intake alerts only for a minor flag, which Legal also receives.
-    alert: (subject, text) =>
-      caseAlert(subject, text, 'caseIntakeAlert', { cc: env.CASE_MINOR_ALERT_CC }),
+    alert: filingAlert,
     background: (work) =>
       void work.catch((e) => console.error('case receipt send failed', e?.name)),
     ...more,

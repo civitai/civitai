@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type * as BatchProvider from '~/components/Sticker/StickerPlacementBatchProvider';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../../test/component-setup';
@@ -85,6 +85,8 @@ describe('PostStickerOverlay', () => {
     } as unknown as Batch;
     useStickerRevealStore.getState().setRevealed(true);
   });
+  // It persists in localStorage, which later test files in this browser session read.
+  afterEach(() => useStickerRevealStore.getState().setRevealed(false));
 
   test('draws nothing while the reveal is off', async () => {
     useStickerRevealStore.getState().setRevealed(false);

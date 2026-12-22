@@ -16,7 +16,11 @@ import type { ReviewReactions } from '~/shared/utils/prisma/enums';
  * `writeJudgeReview` makes, so a new write belongs in both.
  */
 
-/** Scores an entry and posts the judge's comment and reaction. A failed reaction does not fail it. */
+/**
+ * Scores an entry and posts the judge's comment and reaction. A failed reaction does not fail it.
+ * When the entrant has blocked the judge, the score stands and nothing is posted: the review
+ * succeeded, so it must not be retried. The judged tag, not a comment, keeps it out of selection.
+ */
 export async function writeJudgeReview({
   collectionId,
   judgedTagId,
@@ -40,7 +44,8 @@ export async function writeJudgeReview({
     WHERE "collectionId" = ${collectionId} AND "imageId" = ${imageId};
   `;
   await bustContestCollectionItemsCache([imageId]);
-  await writeJudgeComment({ userId: judgeUserId, imageId, content: comment });
+  const posted = await writeJudgeComment({ userId: judgeUserId, imageId, content: comment });
+  if (posted === 'blocked') return 'blocked-by-owner' as const;
   try {
     return await toggleReaction({
       entityType: 'image',
