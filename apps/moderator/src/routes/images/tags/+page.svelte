@@ -24,7 +24,7 @@
   const selectedImageIds = $derived([...selected].join(','));
 
   /** Marks the image's flagged tags, or just `tagId`, and returns each with the mark it had. */
-  function markResolved(imageId: number, outcome: 'removed' | 'kept', tagId?: number) {
+  function markResolved(imageId: number, outcome: 'removed' | 'kept', tagId: number | undefined) {
     const tagIds =
       tagId !== undefined
         ? [tagId]
@@ -64,7 +64,7 @@
 
   const bulkSubmit: SubmitFunction = ({ formData }) => {
     const outcome = formData.get('disable') === 'true' ? 'removed' : 'kept';
-    const marks = [...selected].flatMap((id) => markResolved(Number(id), outcome));
+    const marks = [...selected].flatMap((id) => markResolved(Number(id), outcome, undefined));
     selected.clear();
     return settle(marks);
   };
