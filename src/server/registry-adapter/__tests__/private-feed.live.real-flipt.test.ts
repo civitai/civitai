@@ -80,7 +80,9 @@ const sessionUser = (id: number, extra: Partial<SessionUser> = {}): SessionUser 
   ({ id, isModerator: false, tier: 'free', onboarding: 0, ...extra } as SessionUser);
 const USER_ID = 6_418;
 const resolves = (user: SessionUser | null) =>
-  vi.spyOn(sessionClient, 'getSessionUserById').mockResolvedValue(user as never);
+  vi
+    .spyOn(sessionClient, 'resolveSessionUserById')
+    .mockResolvedValue(user ? { user } : { user: null, reason: 'none' });
 
 describe('liveRunGateReadable', () => {
   it.each<Scenario>(['no-client', 'missing'])(
@@ -110,4 +112,13 @@ describe('liveRunGateReadable', () => {
     resolves(null);
     await expect(liveRunGateReadable(USER_ID)).resolves.toBe(true);
   });
+
+  it.each(['unavailable', 'unconfirmed'] as const)(
+    'a user who could not be read (%s): false, even with a readable flag',
+    async (reason) => {
+      await useFlipt('captured');
+      vi.spyOn(sessionClient, 'resolveSessionUserById').mockResolvedValue({ user: null, reason });
+      await expect(liveRunGateReadable(USER_ID)).resolves.toBe(false);
+    }
+  );
 });

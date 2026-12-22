@@ -51,7 +51,11 @@ vi.mock('~/server/services/app-blocks-flag', async (importOriginal) => ({
 }));
 vi.mock('~/server/auth/session-client', async (importOriginal) => ({
   ...(await importOriginal<typeof SessionClient>()),
-  sessionClient: { getSessionUserById: (...a: unknown[]) => mockGetSessionUser(...a) },
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...a: unknown[]) =>
+      mockGetSessionUser(...a)
+    ),
+  },
 }));
 vi.mock('~/server/utils/block-catalog-rate-limit', async (importOriginal) => ({
   ...(await importOriginal<typeof BlockCatalogRateLimit>()),

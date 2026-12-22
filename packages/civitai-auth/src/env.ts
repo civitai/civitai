@@ -27,6 +27,9 @@ const schema = z.object({
   AUTH_INTERNAL_TOKEN: z.string().optional(),
   // `count`: a session record stored for another id is counted and still used. Anything else, or unset, refuses it.
   AUTH_SESSION_ID_CHECK: z.string().optional(),
+  // `true`: a request whose user could not be read answers a retryable 503. Anything else, or unset, answers as if
+  // there were no such user.
+  AUTH_SESSION_OUTAGE_503: z.string().optional(),
 
   // --- hub: sign side (all optional; only the hub sets them) ---
   AUTH_JWT_PRIVATE_KEY: z.string().optional(), // PKCS8 PEM (or a KMS handle — see open questions)

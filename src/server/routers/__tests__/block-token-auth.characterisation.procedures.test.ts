@@ -176,8 +176,12 @@ vi.mock('~/server/services/blocks/dev-tunnel.service', async (importOriginal) =>
   ...(await importOriginal<typeof DevTunnelModule>()),
   getActiveDevTunnel: (...a: unknown[]) => h.getActiveDevTunnel(...a),
 }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...a: unknown[]) => h.getSessionUserById(...a) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...a: unknown[]) =>
+      h.getSessionUserById(...a)
+    ),
+  },
 }));
 
 function limiterSpy(name: string) {

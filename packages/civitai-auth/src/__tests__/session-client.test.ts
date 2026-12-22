@@ -871,6 +871,69 @@ describe('createSessionClient — when no answer can be confirmed', () => {
     });
   });
 
+  describe('AUTH_SESSION_OUTAGE_503=true: a pause after a failed by-id read', () => {
+    beforeEach(() => {
+      h.loadAuthEnv.mockReturnValue({ ...ENV, AUTH_SESSION_OUTAGE_503: 'true' });
+      vi.useFakeTimers({ toFake: ['performance', 'Date'] });
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it.each([
+      ['a 503', answers(503)],
+      ['a timeout', timeout()],
+    ])('after %s, that user is not asked for again for two seconds', async (_case, hub) => {
+      const fetch = stubFetch(hub);
+      const client = createSessionClient();
+      expect(await client.resolveSessionUserById(7)).toEqual(UNAVAILABLE);
+      vi.advanceTimersByTime(1_999);
+      expect(await client.resolveSessionUserById(7)).toEqual(UNAVAILABLE);
+      expect(fetch).toHaveBeenCalledTimes(1);
+
+      stubFetch(answers(200, richUser(7)));
+      vi.advanceTimersByTime(1);
+      expect(await client.resolveSessionUserById(7)).toEqual({ user: richUser(7) });
+    });
+
+    it('does not affect another user, or a record already in the cache', async () => {
+      stubFetch(async (url) => (url.endsWith('=7') ? answers(503)() : answers(200, richUser(9))()));
+      const client = createSessionClient();
+      expect(await client.resolveSessionUserById(7)).toEqual(UNAVAILABLE);
+      expect(await client.resolveSessionUserById(9)).toEqual({ user: richUser(9) });
+      h.store.set(key(7), richUser(7));
+      expect(await client.resolveSessionUserById(7)).toEqual({ user: richUser(7) });
+    });
+
+    it.each([
+      ['no such user', answers(404), { user: null, reason: 'none' }],
+      ["another user's record", answers(200, other()), UNCONFIRMED],
+    ])('does not follow an answer of %s', async (_case, hub, expected) => {
+      const fetch = stubFetch(hub);
+      const client = createSessionClient({ onIdMismatch: vi.fn() });
+      expect(await client.resolveSessionUserById(7)).toEqual(expected);
+      expect(await client.resolveSessionUserById(7)).toEqual(expected);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('holds a bounded number of users, dropping the oldest', async () => {
+      const fetch = stubFetch(answers(503));
+      const client = createSessionClient();
+      for (let id = 1; id <= 10_001; id++) await client.resolveSessionUserById(id);
+      fetch.mockClear();
+      await client.resolveSessionUserById(2);
+      expect(fetch).not.toHaveBeenCalled();
+      await client.resolveSessionUserById(1);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('without AUTH_SESSION_OUTAGE_503 every failed by-id read asks the hub again', async () => {
+    const fetch = stubFetch(answers(503));
+    const client = createSessionClient();
+    await client.resolveSessionUserById(7);
+    await client.resolveSessionUserById(7);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("refresh throws rather than return another user's record", async () => {
     stubFetch(answers(200, other()));
     await expect(createSessionClient({ onIdMismatch: vi.fn() }).refresh(7)).rejects.toThrow(

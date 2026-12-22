@@ -13,7 +13,11 @@ export { createAuthVerifier, createAccessTokenJwtVerifier, isAccessTokenJwt } fr
 export type { AuthVerifier, AuthVerifierConfig, AccessTokenJwtVerifierConfig } from './verify';
 // Server-side consumer→hub clients (each file's header has the detail). All hub interaction goes through these,
 // so app code never hand-rolls a hub fetch.
-export { createSessionClient, sessionIdCheckEnforced } from './session-client'; // token→user + invalidate/refresh
+export {
+  createSessionClient,
+  sessionIdCheckEnforced,
+  sessionOutage503Enabled,
+} from './session-client'; // token→user + invalidate/refresh
 export { refusesMemorializedSession } from './memorialized';
 export type {
   SessionClient,

@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { sessionClient } from '~/server/auth/session-client';
-import { SessionUnconfirmedError } from '~/server/auth/session-unconfirmed';
+import { throwIfUnconfirmed } from '~/server/auth/session-unconfirmed';
 import { isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import type { SessionUser } from '~/types/session';
 
@@ -128,7 +128,7 @@ export async function assertAppBlocksEnabledForTokenUser(userId: number): Promis
   const resolved = await sessionClient.resolveSessionUserById(userId);
   // Not a TRPCError: `data-read-grant.ts` and `doc-store-access.ts` read a TRPCError from this gate as a
   // refusal, and a feed then sends deletes. The tRPC boundary turns this into a 503.
-  if (!resolved.user && resolved.reason !== 'none') throw new SessionUnconfirmedError();
+  throwIfUnconfirmed(resolved);
   const user = resolved.user as SessionUser | null;
   // 🔴 REFUSE AN UNHYDRATABLE SUBJECT OUTRIGHT, before the flag is consulted.
   // This used to pass `{ user: user ?? undefined }`, and the comment derived the

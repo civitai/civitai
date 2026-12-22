@@ -88,8 +88,12 @@ vi.mock('~/server/services/blocks/user-app-surface.service', () => ({
   recordScopeInvocation: vi.fn(async () => undefined),
 }));
 vi.mock('~/server/services/user.service', () => ({ getUserById: mockGetUserById }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...args: unknown[]) => mockGetSessionUser(...args) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...args: unknown[]) =>
+      mockGetSessionUser(...args)
+    ),
+  },
 }));
 const { completeKeys } = vi.hoisted(() => {
   const group = (explicit: Record<string, string>, name: string): Record<string, string> =>

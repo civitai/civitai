@@ -1,3 +1,4 @@
+import { sessionOutage503Enabled, type SessionUserByIdResolution } from '@civitai/auth';
 import { TRPCError } from '@trpc/server';
 
 /**
@@ -11,6 +12,15 @@ export class SessionUnconfirmedError extends Error {
     super('Could not confirm the signed-in user. Please retry.');
     this.name = 'SessionUnconfirmedError';
   }
+}
+
+/**
+ * Throws `SessionUnconfirmedError` when `resolved` has no user only because the user could not be read. While
+ * AUTH_SESSION_OUTAGE_503 is off it never throws, and the caller treats that as no such user.
+ */
+export function throwIfUnconfirmed(resolved: SessionUserByIdResolution): void {
+  if (!resolved.user && resolved.reason !== 'none' && sessionOutage503Enabled())
+    throw new SessionUnconfirmedError();
 }
 
 /** By name, not `instanceof`: an API-route bundle can hold its own copy of the class. */

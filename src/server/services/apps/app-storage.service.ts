@@ -34,7 +34,7 @@ import {
 } from '~/server/services/blocks/block-bridge-auth.service';
 import { isAppBlocksAuthorEnabled, isAppBlocksEnabled } from '~/server/services/app-blocks-flag';
 import { sessionClient } from '~/server/auth/session-client';
-import { SessionUnconfirmedError } from '~/server/auth/session-unconfirmed';
+import { throwIfUnconfirmed } from '~/server/auth/session-unconfirmed';
 import type { SessionUser } from '~/types/session';
 import { AppStorageProvisioner } from '~/server/services/apps/storage-provision.service';
 import {
@@ -159,7 +159,7 @@ async function assertViewerIsAppDeveloper(userId: number, op: StorageOp): Promis
  */
 async function assertAppBlocksEnabledForTokenUser(userId: number, op: StorageOp): Promise<void> {
   const resolved = await sessionClient.resolveSessionUserById(userId);
-  if (!resolved.user && resolved.reason !== 'none') throw new SessionUnconfirmedError();
+  throwIfUnconfirmed(resolved);
   const user = resolved.user as SessionUser | null;
   // Structural fail-closed: refuse an unhydratable subject outright. Distinct
   // message so the two refusals below are separable in a log AND in a test —

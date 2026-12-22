@@ -1,3 +1,4 @@
+import { byIdReads } from '~/__tests__/mocks/session-client';
 import http from 'node:http';
 import { hkdfSync } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -59,7 +60,7 @@ const { default: pageDataImageRoute } = await import('~/pages/api/page-data/imag
 const { default: model3dSeedRoute } = await import('~/pages/api/testing/model3d-seed');
 const trpcRoute = (await import('~/pages/api/trpc/[trpc]')).default as NextApiHandler;
 
-const getSessionUserById = vi.spyOn(sessionClient, 'getSessionUserById');
+const resolveSessionUserById = vi.spyOn(sessionClient, 'resolveSessionUserById');
 
 /** A preview on a scratch database: the API gate applies. */
 function devDatabasePreview() {
@@ -149,8 +150,10 @@ afterAll(async () => {
 beforeEach(() => {
   devDatabasePreview();
   fliptCalls.length = 0;
-  getSessionUserById.mockReset();
-  getSessionUserById.mockImplementation(async (id: number) => (USERS.get(id) ?? null) as never);
+  resolveSessionUserById.mockReset();
+  resolveSessionUserById.mockImplementation(
+    byIdReads((id: number) => USERS.get(id)).resolveSessionUserById
+  );
   dbMock.dbWrite.apiKey.findFirst.mockResolvedValue(null as never);
 });
 
@@ -368,7 +371,7 @@ describe('on a dev-database preview', () => {
     const req = { url: '/api/upload', headers, cookies };
     expect(await getServerAuthSession({ req: req as never, res: {} as never })).toBeNull();
     expect(await getServerAuthSession({ req: req as never, res: {} as never })).toBeNull();
-    expect(getSessionUserById).toHaveBeenCalledTimes(1);
+    expect(resolveSessionUserById).toHaveBeenCalledTimes(1);
   });
 
   describe('exempt paths (the auth routes signing in and out, and the two signed-out beacons)', () => {
@@ -421,10 +424,10 @@ describe('on a preview serving the production database (invariant)', () => {
     const { headers, cookies } = await credentialHeaders({ bearer: OUTSIDER });
     const req = { url: '/api/v1/models', headers, cookies };
     expect(await refusePreviewApiRequest(req as never, {} as never)).toBe(false);
-    expect(getSessionUserById).not.toHaveBeenCalled();
+    expect(resolveSessionUserById).not.toHaveBeenCalled();
     // Control: resolving this request's session does look the user up.
     await getServerAuthSession({ req: req as never, res: {} as never });
-    expect(getSessionUserById).toHaveBeenCalledTimes(1);
+    expect(resolveSessionUserById).toHaveBeenCalledTimes(1);
   });
 });
 

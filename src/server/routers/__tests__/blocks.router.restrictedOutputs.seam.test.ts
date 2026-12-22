@@ -106,8 +106,12 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
       flag === 'app-blocks-workflow-media-serve' ? servingFlag.on : false,
   };
 });
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...args: unknown[]) => mockGetSessionUser(...args) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...args: unknown[]) =>
+      mockGetSessionUser(...args)
+    ),
+  },
 }));
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksEnabled: mockIsAppBlocksEnabled,

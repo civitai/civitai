@@ -95,8 +95,12 @@ vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksEnabled: mockIsAppBlocksEnabled,
   isAppBlocksAuthorEnabled: mockIsAppBlocksAuthorEnabled,
 }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...args: unknown[]) => mockGetSessionUser(...args) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...args: unknown[]) =>
+      mockGetSessionUser(...args)
+    ),
+  },
 }));
 vi.mock('~/server/db/appsDb', () => ({
   requireAppsDb: () => mockPool,

@@ -113,8 +113,12 @@ vi.mock('@civitai/next-axiom', () => ({ withAxiom: (handler: any) => handler }))
 // The two dependencies of the SHARED App-Blocks kill-switch
 // (`assertAppBlocksEnabledForTokenUser`, `~/server/services/blocks/block-token-access.service`),
 // mocked by module specifier so the REAL gate runs against them.
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...a: unknown[]) => mockGetSessionUser(...a) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...a: unknown[]) =>
+      mockGetSessionUser(...a)
+    ),
+  },
 }));
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksEnabled: (...a: unknown[]) => mockIsAppBlocksEnabled(...a),

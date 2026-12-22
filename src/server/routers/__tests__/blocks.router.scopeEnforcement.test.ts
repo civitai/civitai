@@ -165,8 +165,12 @@ vi.mock('~/server/services/orchestrator/promptAuditing', () => ({
   auditPromptServer: mockAuditPromptServer,
 }));
 vi.mock('~/server/services/user.service', () => ({ getUserById: mockGetUserById }));
-vi.mock('~/server/auth/session-client', () => ({
-  sessionClient: { getSessionUserById: (...args: unknown[]) => mockGetSessionUser(...args) },
+vi.mock('~/server/auth/session-client', async () => ({
+  sessionClient: {
+    ...(await import('~/__tests__/mocks/session-client')).byIdReads((...args: unknown[]) =>
+      mockGetSessionUser(...args)
+    ),
+  },
 }));
 const { mockIsUpgradePromptEnabled } = vi.hoisted(() => ({
   mockIsUpgradePromptEnabled: vi.fn(async () => false),

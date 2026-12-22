@@ -148,6 +148,24 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
   // read path (token vs userId) — they hit the same shared cache key but are keyed/fetched differently.
   const inflight = new Map<number, Promise<SessionResolution>>();
   const inflightById = new Map<number, Promise<SessionUserByIdResolution>>();
+  // User id -> when the hub may be asked for that user again. Every entry lasts equally long, so insertion order
+  // is expiry order and the first key is the one to drop.
+  const pausedById = new Map<number, number>();
+
+  function pauseById(userId: number) {
+    if (!sessionOutage503Enabled()) return;
+    pausedById.delete(userId);
+    if (pausedById.size >= MAX_PAUSED_USERS) pausedById.delete(pausedById.keys().next().value!);
+    pausedById.set(userId, now() + BY_ID_PAUSE_MS);
+  }
+
+  function isPausedById(userId: number): boolean {
+    const until = pausedById.get(userId);
+    if (until === undefined) return false;
+    if (now() < until) return true;
+    pausedById.delete(userId);
+    return false;
+  }
 
   const onIdMismatch = config.onIdMismatch ?? logIdMismatch;
 
@@ -276,6 +294,7 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
 
     const existing = inflightById.get(userId);
     if (existing) return existing;
+    if (isPausedById(userId)) return { user: null, reason: 'unavailable' };
     const p = (async (): Promise<SessionUserByIdResolution> => {
       const internal = loadAuthEnv().AUTH_INTERNAL_TOKEN; // by-userId read is service-authed (no user token)
       if (!internal) return { user: null, reason: 'none' };
@@ -301,7 +320,12 @@ export function createSessionClient(config: SessionClientConfig = {}): SessionCl
         );
         return { user: null, reason: 'unavailable' };
       }
-    })().finally(() => inflightById.delete(userId));
+    })()
+      .then((res) => {
+        if (!res.user && res.reason === 'unavailable') pauseById(userId);
+        return res;
+      })
+      .finally(() => inflightById.delete(userId));
     inflightById.set(userId, p);
     return p;
   }
@@ -385,6 +409,11 @@ export function sessionIdCheckEnforced(): boolean {
   return loadAuthEnv().AUTH_SESSION_ID_CHECK !== 'count';
 }
 
+/** Whether a user that could not be read is answered with a retryable 503 (AUTH_SESSION_OUTAGE_503=true). */
+export function sessionOutage503Enabled(): boolean {
+  return loadAuthEnv().AUTH_SESSION_OUTAGE_503 === 'true';
+}
+
 function logIdMismatch({ source, moderator }: SessionIdMismatch): void {
   console.warn(JSON.stringify({ type: 'warning', name: 'session-id-mismatch', source, moderator }));
 }
@@ -424,6 +453,10 @@ function trustedHubBase(iss: string | undefined): string | null {
 const IDENTITY_FETCH_TIMEOUT_MS = 1500;
 // Session-cache read deadline: a hit is sub-millisecond, so this only trips when the cache is unreachable.
 const CACHE_READ_TIMEOUT_MS = 400;
+// After a failed by-id read, how long that user is answered `unavailable` without asking the hub, so a caller
+// retrying the 503 does not add load to a struggling hub. The shared cache is still read.
+const BY_ID_PAUSE_MS = 2_000;
+const MAX_PAUSED_USERS = 10_000;
 
 /** Sent by the hub with a 503 when it could not confirm the user (apps/auth session-user-check.ts). */
 const SESSION_UNCONFIRMED_HEADER = 'x-session-unconfirmed';

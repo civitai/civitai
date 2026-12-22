@@ -1,3 +1,4 @@
+import { byIdReads } from '~/__tests__/mocks/session-client';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import '~/__tests__/setup';
@@ -324,12 +325,18 @@ describe('withBlockScope with a hub-issued OAuth token', () => {
       // The run gate on the viewer: they may run apps.
       isFliptMock.mockImplementation(async () => true);
       const { sessionClient } = await import('~/server/auth/session-client');
-      vi.spyOn(sessionClient, 'getSessionUserById').mockResolvedValue({
+      const reads = byIdReads(() => ({
         id: USER_ID,
         isModerator: false,
         tier: 'free',
         onboarding: 0,
-      } as never);
+      }));
+      vi.spyOn(sessionClient, 'getSessionUserById').mockImplementation(
+        reads.getSessionUserById as never
+      );
+      vi.spyOn(sessionClient, 'resolveSessionUserById').mockImplementation(
+        reads.resolveSessionUserById
+      );
     });
 
     afterEach(() => {
