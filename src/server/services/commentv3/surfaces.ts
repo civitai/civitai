@@ -303,7 +303,6 @@ export const commentSurfaces: Record<CommentEntityType, CommentSurface> = {
         id: imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: actsAsModerator(ctx),
-        music: !!ctx.features?.music,
         ownerSeesHeld: view?.ownerSeesHeld ?? false,
       })),
     onCreated: (comment, ctx) => {

@@ -57,7 +57,6 @@ function search(
   source: CandidateSource,
   over: Partial<typeof input> = {},
   viewer: {
-    music?: boolean;
     semantic?: boolean;
     user?: never;
     servableLevels?: number;
@@ -67,7 +66,7 @@ function search(
 ) {
   return searchSongs({
     input: { ...input, ...over },
-    features: { music: viewer.music ?? true, songSemanticSearch: viewer.semantic ?? true },
+    features: { songSemanticSearch: viewer.semantic ?? true },
     user: viewer.user,
     ownerView: false,
     servableLevels: viewer.servableLevels ?? allBrowsingLevelsFlag,
@@ -217,13 +216,11 @@ describe('relevance search with semantic matches', () => {
     expect(second).toEqual({ ids: [22, 23], nextCursor: undefined });
   });
 
-  // Owner-only search stays textual; the flag is the semantic rollout switch.
-  it('stays textual with the flag off, for another sort, without a query, or owner-only', async () => {
+  it('stays textual with the flag off, for another sort, or without a query', async () => {
     const { source, calls } = semanticSource([21]);
     await search(source, {}, { semantic: false });
     await search(source, { sort: 'newest' });
     await search(source, { query: '' });
-    await search(source, {}, { music: false, user: { id: 5 } as never });
     expect(calls).toEqual([]);
     expect(h.meili[2].options.sort).toEqual(['sortAtUnix:desc']);
   });
@@ -234,11 +231,5 @@ describe('relevance search with semantic matches', () => {
     expect(calls).toEqual([]);
     // Control: the text matches still come back.
     expect(ids).toEqual([11, 12]);
-  });
-
-  it('a moderator gets semantic matches without the music flag', async () => {
-    const { source, calls } = semanticSource([21]);
-    await search(source, {}, { music: false, user: MOD });
-    expect(calls).toHaveLength(1);
   });
 });

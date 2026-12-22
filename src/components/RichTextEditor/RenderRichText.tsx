@@ -47,6 +47,7 @@ import {
   SpoilerText,
   groupSpoilerRuns,
 } from '~/components/RichTextEditor/RichTextSpoiler';
+import { AD_SLOT, AdSlotNode, insertAdSlots } from '~/components/RichTextEditor/ad-slots';
 
 // The feed cards are heavy and most articles hold none.
 const CivitaiEmbedBlock = dynamic(() =>
@@ -73,6 +74,7 @@ export const renderExtensions = [
   SpoilerBlockNode,
   SpoilerRunNode,
   ...markdownTableExtensions,
+  AdSlotNode,
 ];
 
 type JsonNode = {
@@ -101,6 +103,7 @@ export function RenderRichText({
   className,
   imageGuard,
   loopVideos,
+  adSlot,
 }: {
   content: Record<string, any>;
   fallbackHtml?: string;
@@ -109,6 +112,8 @@ export function RenderRichText({
   imageGuard?: BodyImageGuard;
   /** Article bodies: a body video loops once played. */
   loopVideos?: boolean;
+  /** Article bodies: rendered at section ends. Keep its identity stable; it is a memo dependency. */
+  adSlot?: React.ReactElement;
 }) {
   const { allowed } = useThirdPartyConsent();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -139,7 +144,9 @@ export function RenderRichText({
     );
     try {
       const el = renderToReactElement({
-        content: groupSpoilerRuns(rewriteLinkMarks(content, toCurrentDomain)) as typeof content,
+        content: groupSpoilerRuns(
+          rewriteLinkMarks(adSlot ? insertAdSlots(content) : content, toCurrentDomain)
+        ) as typeof content,
         extensions: renderExtensions,
         options: {
           nodeMapping: {
@@ -200,6 +207,7 @@ export function RenderRichText({
                 }}
               />
             ),
+            [AD_SLOT]: () => adSlot ?? null,
             spoilerRun: ({ children }) => <SpoilerText>{children}</SpoilerText>,
             spoilerBlock: ({ children }) => <SpoilerBlock>{children}</SpoilerBlock>,
             civitaiEmbed: ({ node }) => (
@@ -238,7 +246,7 @@ export function RenderRichText({
       // fallback does not apply `imageGuard`.
       return { ok: false as const };
     }
-  }, [content, allowed, toCurrentDomain, host, imagesByUrl, guardNsfwLevel, loopVideos]);
+  }, [content, allowed, toCurrentDomain, host, imagesByUrl, guardNsfwLevel, loopVideos, adSlot]);
 
   if (!memoized.ok)
     // The fallback cannot mask a spoiler, so it leaves spoilers out rather than show them.

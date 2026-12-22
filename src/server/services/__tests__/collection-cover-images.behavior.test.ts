@@ -333,7 +333,6 @@ async function coversFor(
     withMeta: true,
     browsingLevel,
     showsImage,
-    viewer: undefined,
   });
   return rows.map(({ image, src }) => ({ imageId: image?.id ?? null, src }));
 }
@@ -425,7 +424,6 @@ describe('getCollectionCoverImages', () => {
       withMeta: true,
       browsingLevel: allBrowsingLevelsFlag,
       showsImage: showsEveryImage,
-      viewer: undefined,
     });
     expect(rows.map(({ id, image }) => [id, image?.id ?? null])).toEqual([
       [SHARED_UPLOAD_OWNER_ADDED, 118],
@@ -517,7 +515,6 @@ describe('getCollectionCoverImages', () => {
           withMeta,
           browsingLevel: allBrowsingLevelsFlag,
           showsImage: showsEveryImage,
-          viewer: undefined,
         });
         return rows.map(({ image }) => [image?.id, image?.meta]);
       } finally {

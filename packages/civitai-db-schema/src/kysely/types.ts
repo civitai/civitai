@@ -5004,6 +5004,11 @@ export type ModelVersionGiftRedemption = {
   revokedAt: Timestamp | null;
   revokedById: number | null;
 };
+export type ModelVersionMerge = {
+  sourceVersionId: number;
+  targetVersionId: number;
+  createdAt: Generated<Timestamp>;
+};
 export type ModelVersionMetric = {
   modelVersionId: number;
   downloadCount: Generated<number>;
@@ -7862,6 +7867,7 @@ export type DB = {
   ModelVersionExploration: ModelVersionExploration;
   ModelVersionGiftLink: ModelVersionGiftLink;
   ModelVersionGiftRedemption: ModelVersionGiftRedemption;
+  ModelVersionMerge: ModelVersionMerge;
   ModelVersionMetric: ModelVersionMetric;
   ModelVersionMonetization: ModelVersionMonetization;
   ModelVersionSale: ModelVersionSale;

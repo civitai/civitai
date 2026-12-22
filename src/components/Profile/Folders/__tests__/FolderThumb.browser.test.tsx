@@ -43,8 +43,7 @@ const renderThumb = (item: FolderItem) =>
       <div style={{ width: 96, height: 96 }}>
         <FolderThumb item={item} />
       </div>
-    </ScriptedTrpcNetwork>,
-    { flags: { music: true } }
+    </ScriptedTrpcNetwork>
   );
 
 describe('FolderThumb, for a song cover', () => {

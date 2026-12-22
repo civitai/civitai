@@ -179,8 +179,6 @@ type Request struct {
 	// session (the server hands those back), so ownerOrModeratorViewer(ctx) is this user and
 	// ownerSeesHeld is true.
 	ViewerID int
-	// Music is the viewer's `music` flag (ctx.features.music).
-	Music bool
 	// Now is the instant the vote cutoff is computed at (clock.Now).
 	Now time.Time
 }
@@ -206,7 +204,7 @@ func Serve(ctx context.Context, d *Deps, req Request) ([]any, error) {
 		g, gctx   = errgroup.WithContext(ctx)
 	)
 	g.Go(safe.Go(func() (err error) {
-		ownerID, visible, err = commentv3.ImageVisibleOwner(gctx, d.Replica, req.ImageID, req.ViewerID, req.Music)
+		ownerID, visible, err = commentv3.ImageVisibleOwner(gctx, d.Replica, req.ImageID, req.ViewerID)
 		return err
 	}))
 	g.Go(safe.Go(func() error {

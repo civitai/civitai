@@ -687,8 +687,8 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     await handler(req as never, res as never);
     expect(res._getStatusCode()).toBe(403);
     const { message } = res._getJSONData() as { message: string };
-    expect(message).toContain('https://civitai.com/content/app-developer-terms');
-    expect(message).toContain('https://civitai.com/apps/submit');
+    expect(message).toContain('civitai.com/content/app-developer-terms');
+    expect(message).toContain('civitai.com/apps/submit');
   });
 
   it('surfaces a service-thrown error as 400', async () => {

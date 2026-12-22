@@ -163,8 +163,7 @@ func (s *Server) prepareAssociated(ctx context.Context, r *http.Request) (modelf
 		Wildcards:  s.wildcardsFlag(r.Host, user),
 	}
 	if authorized {
-		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator,
-			CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator}
 	}
 	return req, user == nil, nil
 }

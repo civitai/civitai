@@ -5,7 +5,6 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as DbLagHelpers from '~/server/db/db-lag-helpers';
 import type * as Caches from '~/server/redis/caches';
 import type * as Blocklist from '~/server/services/blocklist.service';
-import type * as FeatureFlags from '~/server/services/feature-flags.service';
 import type * as SystemCache from '~/server/services/system-cache';
 import type * as TagsOnImageNew from '~/server/services/tagsOnImageNew.service';
 import type { SessionUser } from '~/types/session';
@@ -21,7 +20,6 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 const MODERATED = 900;
 
 const mocks = vi.hoisted(() => ({
-  music: true,
   /** The image tag store as PGlite rows; set in beforeAll. */
   db: null as unknown as PGlite,
   /**
@@ -39,10 +37,6 @@ const tagStore = (tx: Tx) => {
   return tx?.client ?? mocks.db;
 };
 
-vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlags>()),
-  getFeatureFlagsLazy: () => ({ music: mocks.music }),
-}));
 vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
   ...(await importOriginal<typeof Blocklist>()),
   throwOnBlockedUserContent: vi.fn(async (text: unknown) => {
@@ -255,7 +249,6 @@ afterAll(() => db.close());
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  mocks.music = true;
   mocks.inTransaction = false;
   await db.exec(
     `DELETE FROM "TagsOnImageDetails"; DELETE FROM "Tag"; DELETE FROM "Track"; DELETE FROM "Image";`
@@ -360,13 +353,6 @@ describe('setSongGenre', () => {
     await expect(genre(owner, 'Pop', IMAGE)).rejects.toThrow(/song/i);
     expect(await genreOf(IMAGE)).toBeUndefined();
     expect(await tagNames(IMAGE)).toEqual([]);
-  });
-
-  it('refuses while songs are not available to the caller', async () => {
-    mocks.music = false;
-
-    await expect(genre(owner, 'Pop')).rejects.toThrow('Songs are not available yet.');
-    expect(await genreOf()).toBeUndefined();
   });
 
   // The genre is written first in the transaction, so these fail only if it is not rolled back.
@@ -644,22 +630,11 @@ describe('searchSongTags (the tag field suggestions)', () => {
   });
 
   it("leaves a genre's tag out of the song tag field's suggestions", async () => {
-    expect((await suggestSongTags({ query: 'ro', user: owner })).map((t) => t.name)).toEqual([
-      'roam',
-      'rocket',
-    ]);
+    expect((await suggestSongTags({ query: 'ro' })).map((t) => t.name)).toEqual(['roam', 'rocket']);
   });
 
   it('puts an exact match first and caps the list', async () => {
     expect((await searchSongTags('Rock ')).map((t) => t.name)).toEqual(['rock', 'rocket']);
     expect(await searchSongTags('ro', 2)).toHaveLength(2);
-  });
-
-  it('refuses while songs are not available to the caller', async () => {
-    mocks.music = false;
-
-    await expect(suggestSongTags({ query: 'ro', user: owner })).rejects.toThrow(
-      'Songs are not available yet.'
-    );
   });
 });
