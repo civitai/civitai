@@ -54,7 +54,7 @@ import { getAppealImageQueue, ruleBlockedSql } from './image-review.service';
 import { visibleSongLinks } from './song-links.service';
 import { int4Id } from './query';
 import { holdsCsamReview } from './held-media';
-import { withheldImageIds } from './retracted-media';
+import { restrictedImageAccess } from './retracted-media';
 import { getActiveStrikes } from './user-lookup.service';
 
 /** Per song: when its oldest report was filed, how many reported it, whether any report has a
@@ -109,11 +109,9 @@ export async function getReportedSongs({
   user: App.Locals['user'] | undefined;
 }) {
   const groups = await songGroups().execute();
-  const withheld = new Set(
-    await withheldImageIds(
-      user,
-      groups.map((g) => g.id)
-    )
+  const { kept: withheld } = await restrictedImageAccess(
+    groups.map((g) => g.id),
+    { csamReview: holdsCsamReview(user) }
   );
   const asId = /^\d+$/.test(q) ? int4Id.safeParse(q) : null;
   const searched = !q
@@ -194,10 +192,12 @@ export async function getReportedSongRows(
       .orderBy('r.createdAt', 'asc')
       .orderBy('r.id', 'asc')
       .execute(),
-    knownWithheld ? [...knownWithheld] : withheldImageIds(user, imageIds),
+    knownWithheld ??
+      restrictedImageAccess(imageIds, { csamReview: holdsCsamReview(user) }).then(
+        (access) => access.kept
+      ),
     visibleSongLinks(imageIds, user),
   ]);
-  const withheldSet = new Set(withheld);
   const coversWithheld = await withheldCovers(songs, user);
   const reportsBySong = new Map<number, SongReport[]>();
   for (const r of reports) {
@@ -241,7 +241,7 @@ export async function getReportedSongRows(
       reports: songReports,
       removableCoverId: links.get(id)?.songCoverId ?? null,
     };
-    return [withheldSet.has(id) ? withheldSongRow(row) : row];
+    return [withheld.has(id) ? withheldSongRow(row) : row];
   });
 }
 
@@ -252,7 +252,7 @@ async function withheldCovers(
   user: App.Locals['user'] | undefined
 ) {
   const ids = rows.flatMap((r) => (r.coverUrl && r.coverId != null ? [r.coverId] : []));
-  return new Set(ids.length ? await withheldImageIds(user, ids) : []);
+  return (await restrictedImageAccess(ids, { csamReview: holdsCsamReview(user) })).kept;
 }
 
 const shownThumb = (
@@ -372,7 +372,7 @@ export async function getSongDetails(
 
   const meta = (song.meta as Record<string, unknown> | null) ?? null;
   const metadata = (song.metadata as Record<string, unknown> | null) ?? null;
-  const [model, owner, strikes, coverWithheld] = await Promise.all([
+  const [model, owner, strikes, coverAccess] = await Promise.all([
     songModelName(meta),
     dbRead
       .selectFrom('User as u')
@@ -392,7 +392,9 @@ export async function getSongDetails(
       .where('u.id', '=', song.userId)
       .executeTakeFirst(),
     getActiveStrikes(song.userId),
-    song.coverId != null ? withheldImageIds(user, [song.coverId]) : [],
+    restrictedImageAccess(song.coverId != null ? [song.coverId] : [], {
+      csamReview: holdsCsamReview(user),
+    }),
   ]);
   const [otherReported, otherHeld, lyrics, ownerDisputes, rating, activity] = await Promise.all([
     pendingSongReports()
@@ -428,7 +430,7 @@ export async function getSongDetails(
     song.coverId != null
       ? {
           id: song.coverId,
-          url: song.coverShown && !coverWithheld.length ? song.coverUrl ?? null : null,
+          url: song.coverShown && !coverAccess.kept.size ? song.coverUrl ?? null : null,
           nsfwLevel: song.coverNsfwLevel ?? 0,
           shown: song.coverShown,
         }
@@ -495,7 +497,9 @@ export const canOpenCsamHolds = (locals: Pick<App.Locals, 'user' | 'grants'>) =>
 /** Which of `ids` are not withheld from `user`: an owner's counts leave those out, as the lists do. */
 async function visibleIds(ids: number[], user: App.Locals['user'] | undefined) {
   if (!ids.length) return [];
-  const withheld = new Set(await withheldImageIds(user, ids));
+  const { kept: withheld } = await restrictedImageAccess(ids, {
+    csamReview: holdsCsamReview(user),
+  });
   return ids.filter((id) => !withheld.has(id));
 }
 
@@ -899,7 +903,9 @@ async function heldRows(
       return [coverId, e.decidedCoverId].filter((id): id is number => id != null);
     }),
   ];
-  const withheld = new Set(checked.length ? await withheldImageIds(user, checked) : []);
+  const { kept: withheld } = await restrictedImageAccess(checked, {
+    csamReview: holdsCsamReview(user),
+  });
   return entries.map((entry): HeldSongRow => {
     const song = entry.kind === 'lyrics' ? undefined : byId.get(entry.id);
     if (!song) return withheldHeldRow(entry);
@@ -1209,7 +1215,7 @@ export async function getSongDisputes({
   if (status !== 'pending') disputes.reverse();
 
   const songIds = [...new Set(disputes.map((d) => d.songId))];
-  const [history, withheldList, coversWithheld, verdicts] = await Promise.all([
+  const [history, { kept: withheld }, coversWithheld, verdicts] = await Promise.all([
     songIds.length
       ? dbRead
           .selectFrom('RatingReview')
@@ -1220,7 +1226,7 @@ export async function getSongDisputes({
           .orderBy('id')
           .execute()
       : [],
-    songIds.length ? withheldImageIds(user, songIds) : [],
+    restrictedImageAccess(songIds, { csamReview: holdsCsamReview(user) }),
     withheldCovers(disputes, user),
     songIds.length
       ? dbRead
@@ -1231,7 +1237,6 @@ export async function getSongDisputes({
           .execute()
       : [],
   ]);
-  const withheld = new Set(withheldList);
   const verdictsOf = new Map<number, (typeof verdicts)[number][]>();
   for (const v of verdicts) verdictsOf.set(v.entityId, [...(verdictsOf.get(v.entityId) ?? []), v]);
   const historyOf = new Map<number, (typeof history)[number][]>();

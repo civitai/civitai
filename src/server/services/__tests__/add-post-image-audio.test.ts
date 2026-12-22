@@ -727,23 +727,42 @@ describe('addPostImage — generated song cover', () => {
     });
   });
 
-  it('links a cover the creator uploaded with the song, the same scanned way', async () => {
+  it.each(['aceStepAudio', 'miniMaxMusic3', 'yuE2', 'soniloAudioGen', 'seedAudioGen'])(
+    'links a cover the creator uploaded with a %s song, the same scanned way',
+    async ($type) => {
+      const UPLOADED = 'https://orchestration.civitai.com/v2/consumer/blobs/mine.png';
+      mocks.getWorkflow.mockResolvedValue({
+        steps: [
+          {
+            ...songStep,
+            $type,
+            metadata: { coverImage: { url: UPLOADED, width: 768, height: 768 } },
+          },
+        ],
+      });
+      await postFromGenerator();
+
+      expect(mocks.stageGenerationOutputImage).toHaveBeenCalledWith(
+        expect.objectContaining({ imageUrl: UPLOADED, width: 768, height: 768 })
+      );
+      expect(mocks.createImage.mock.calls[1][0]).not.toHaveProperty('skipIngestion');
+      expect(linkValues()).toEqual([[11, 12]]);
+    }
+  );
+
+  it('takes the uploaded cover from the song step, past steps that carry none', async () => {
     const UPLOADED = 'https://orchestration.civitai.com/v2/consumer/blobs/mine.png';
     mocks.getWorkflow.mockResolvedValue({
       steps: [
-        {
-          ...songStep,
-          metadata: { coverImage: { url: UPLOADED, width: 768, height: 768 } },
-        },
+        { $type: 'chatCompletion', metadata: { suppressOutput: true }, output: {} },
+        { ...songStep, metadata: { coverImage: { url: UPLOADED, width: 768, height: 768 } } },
       ],
     });
     await postFromGenerator();
 
     expect(mocks.stageGenerationOutputImage).toHaveBeenCalledWith(
-      expect.objectContaining({ imageUrl: UPLOADED, width: 768, height: 768 })
+      expect.objectContaining({ imageUrl: UPLOADED })
     );
-    expect(mocks.createImage.mock.calls[1][0]).not.toHaveProperty('skipIngestion');
-    expect(linkValues()).toEqual([[11, 12]]);
   });
 
   it("reads the workflow with the caller's own orchestrator token", async () => {

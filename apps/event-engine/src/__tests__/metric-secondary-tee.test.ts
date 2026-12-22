@@ -183,6 +183,10 @@ describe('(1) disabled by default: no secondary client, primary unchanged', () =
       password: 'tee_pass',
       database: 'tee_db',
     });
+    // The server profile owns insert_quorum: the client must not set it at construction either.
+    expect(vi.mocked(createClient).mock.calls[1][0]).not.toHaveProperty(
+      'clickhouse_settings.insert_quorum'
+    );
     expect(p.metricBatcher.secondary).toBeInstanceOf(SecondaryMetricTee);
   });
 
@@ -227,7 +231,7 @@ describe('(1) disabled by default: no secondary client, primary unchanged', () =
 });
 
 describe('(2) enabled: the secondary receives exactly the primary rows', () => {
-  test('same rows, JSONEachRow, <db>.entityMetricEvents_month, insert_quorum=2', async () => {
+  test('same rows, JSONEachRow, <db>.entityMetricEvents_month, no client insert_quorum', async () => {
     const primary = fakeClient(async () => undefined);
     const secondary = fakeClient(async () => undefined);
     const t = createSecondaryMetricTee(
@@ -247,7 +251,7 @@ describe('(2) enabled: the secondary receives exactly the primary rows', () => {
     expect(secondary.inserts[0].values).toEqual(rows(5, 3));
     expect(secondary.inserts[0].table).toBe('tee_db.entityMetricEvents_month');
     expect(secondary.inserts[0].format).toBe('JSONEachRow');
-    expect(secondary.inserts[0].clickhouse_settings).toEqual({ insert_quorum: '2' });
+    expect(secondary.inserts[0].clickhouse_settings?.insert_quorum).toBeUndefined();
     expect((await counter(secondaryTeeMetrics.rowsSent)) - sentBefore).toBe(5);
   });
 

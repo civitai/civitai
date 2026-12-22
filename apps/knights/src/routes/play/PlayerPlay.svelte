@@ -23,7 +23,7 @@
   import { QUESTIONS_DONE_MS, runCue } from './question-run';
   import AnswerPill from '$lib/AnswerPill.svelte';
   import '$lib/answer-row.css';
-  import { sound } from '$lib/sound';
+  import { judgmentSound, sound } from '$lib/sound';
   import WatchMeta from '$lib/WatchMeta.svelte';
   import { heartsLeft, landVote, pendingGoldVotes, pendingVotes, watchStrip, withVotesSent } from '$lib/chrome';
   import { leaveAction, watchInProgress } from '$lib/leave-guard';
@@ -281,11 +281,11 @@
     sound.play(correct ? 'trial-correct' : 'trial-wrong');
   }
 
-  const submitApprentice: SubmitFunction = ({ submitter, formData }) => {
+  const submitApprentice: SubmitFunction = ({ action, submitter, formData }) => {
     withSubmitter(formData, submitter);
     submitting = true;
     picked = answerOf(submitter);
-    if (picked) sound.play('press');
+    playPress(action, submitter);
     return async ({ result, update }) => {
       try {
         if (result.type === 'success' && typeof result.data?.correct === 'boolean') {
@@ -328,13 +328,22 @@
   const answerOf = (submitter: HTMLElement | null) =>
     submitter instanceof HTMLButtonElement && submitter.name === 'answer' ? submitter.value : null;
 
-  const submit: SubmitFunction = ({ submitter, formData }) => {
+  function playPress(action: URL, submitter: HTMLElement | null) {
+    const name = judgmentSound({
+      skip: action.search.startsWith('?/skip'),
+      answer: answerOf(submitter),
+      submitterName: submitter instanceof HTMLButtonElement ? submitter.name : null,
+    });
+    if (name) sound.play(name);
+  }
+
+  const submit: SubmitFunction = ({ action, submitter, formData }) => {
     withSubmitter(formData, submitter);
     submitting = true;
     picked = answerOf(submitter);
     if (picked === BLOCKED_ANSWER && blockReason) formData.set('blockReason', blockReason);
     blockReason = null;
-    if (picked) sound.play('press');
+    playPress(action, submitter);
     if (picked) {
       // A plain post starts at once: no vote is queued ahead of it.
       const startPost = markPress(formData, pressSignals());
@@ -690,7 +699,7 @@
     const answer = answerOf(input.submitter);
     if (answer === BLOCKED_ANSWER && blockReason) input.formData.set('blockReason', blockReason);
     blockReason = null;
-    if (answer) sound.play('press');
+    playPress(input.action, input.submitter);
     local = buffer.next();
     preloaded.delete(next.item.key);
     syncBuffer();

@@ -2,6 +2,7 @@ import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { mintUserSession } from '$lib/server/auth/session';
 import { getOrProduceSessionUser } from '$lib/server/auth/session-producer';
+import { orUnavailable, requireSessionUserFor } from '$lib/server/auth/session-user-check';
 import { trackImpersonation } from '$lib/server/auth/mod-activity';
 import { sessions } from '$lib/server/auth/registry';
 import { logToAxiom } from '$lib/server/axiom';
@@ -16,7 +17,8 @@ export const POST: RequestHandler = async ({ locals }) => {
   if (!modId) error(400, 'not an impersonation session');
   const targetId = locals.user?.id; // the user being impersonated (the current session's subject)
 
-  const moderator = await getOrProduceSessionUser(modId);
+  const moderator = await orUnavailable(getOrProduceSessionUser(modId));
+  requireSessionUserFor(moderator, modId, 'mint');
   // A deleted moderator isn't produced at all. Either way, cut every session they hold or impersonate.
   if (!moderator || moderator.bannedAt) {
     await sessions.invalidateUserSessions(modId);
@@ -39,10 +41,12 @@ export const POST: RequestHandler = async ({ locals }) => {
     error(503, 'could not end the impersonation; try again');
   }
 
-  const token = await mintUserSession(moderator, {
-    parent: locals.session,
-    clearImpersonation: true,
-  });
+  const token = await orUnavailable(
+    mintUserSession(moderator, modId, {
+      parent: locals.session,
+      clearImpersonation: true,
+    })
+  );
   if (targetId) await trackImpersonation(modId, targetId, 'off');
   return json({ token, userId: moderator.id });
 };

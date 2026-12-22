@@ -22,7 +22,7 @@ vi.mock('~/components/ImageGeneration/GeneratedRequestsProvider', () => ({
     hasNextPage: h.hasNextPage,
     fetchNextPage: h.fetchNextPage,
   }),
-  useIsOutputPosted: () => false,
+  useOutputPostState: () => undefined,
   useGenerationDisputesContext: () => null,
 }));
 vi.mock('~/providers/FiltersProvider', () => ({

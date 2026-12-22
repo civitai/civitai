@@ -1,4 +1,6 @@
+import { createHash } from 'crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { REDIS_SYS_KEYS } from '@civitai/redis';
 import { makeSysRedis, type SysRedisFake } from '../../../../test/sys-redis.fake';
 
 // No session is minted, re-signed or copied to the host-only slot from claims the verifier accepted without
@@ -13,6 +15,7 @@ const h = vi.hoisted(() => {
     minted: [] as Record<string, unknown>[],
     live: {} as unknown,
     shared: {} as unknown,
+    lookup: vi.fn(async (id: number): Promise<unknown> => ({ id })),
   };
 });
 
@@ -42,7 +45,7 @@ vi.mock('$lib/server/auth/verifier', () => ({
   signatureVerifier: { verifyToken: async () => h.shared },
 }));
 vi.mock('$lib/server/auth/session-producer', () => ({
-  getOrProduceSessionUser: async (id: number) => ({ id }),
+  getOrProduceSessionUser: h.lookup,
 }));
 
 import type * as CivitaiAuth from '@civitai/auth';
@@ -50,6 +53,7 @@ import type { SessionClaims } from '@civitai/auth';
 import { mintSession, reissueSession } from '../session';
 import { preUpgradeHubSession, upgradeHubSession } from '../legacy-upgrade';
 import { markUnconfirmedSession } from '../unconfirmed-session';
+import { SessionUserMismatchError } from '../session-user-check';
 
 const claims = (): SessionClaims =>
   ({ sub: '7', jti: 'j1', sid: 'family-a', iat0: Date.now(), signedAt: Date.now() } as never);
@@ -74,12 +78,12 @@ beforeEach(() => {
 
 describe('mintSession', () => {
   it('answers 503 for a parent accepted without reading the session store', async () => {
-    expect(await statusOf(mintSession({ id: 7 } as never, { parent: unconfirmed() }))).toBe(503);
+    expect(await statusOf(mintSession({ id: 7 } as never, 7, { parent: unconfirmed() }))).toBe(503);
     expect(h.minted).toHaveLength(0);
   });
 
   it('mints from the same parent once confirmed', async () => {
-    expect(await statusOf(mintSession({ id: 7 } as never, { parent: claims() }))).toBe(200);
+    expect(await statusOf(mintSession({ id: 7 } as never, 7, { parent: claims() }))).toBe(200);
     expect(h.minted).toHaveLength(1);
   });
 });
@@ -124,6 +128,68 @@ describe('upgradeHubSession (every page request)', () => {
   it('copies the same session once confirmed', async () => {
     h.live = claims();
     expect(await upgradeHubSession(cookies(), 'shared-token')).toBe('minted-token');
+    expect(h.minted).toHaveLength(1);
+  });
+
+  it('throws and copies nothing when the lookup refuses the record', async () => {
+    h.live = claims();
+    h.lookup.mockRejectedValueOnce(new SessionUserMismatchError());
+    await expect(upgradeHubSession(cookies(), 'shared-token')).rejects.toBeInstanceOf(
+      SessionUserMismatchError
+    );
+    expect(h.minted).toHaveLength(0);
+  });
+
+  describe('with a copy already stored for the shared token', () => {
+    const store = (claims: Record<string, unknown>) =>
+      h.sys.strings.set(
+        `${REDIS_SYS_KEYS.SESSION.HUB_UPGRADE}:${createHash('sha256')
+          .update('j1')
+          .digest('base64url')}`,
+        JSON.stringify({ jti: 'stored-copy', claims })
+      );
+    beforeEach(() => {
+      h.live = claims();
+    });
+
+    it('signs the stored copy made for the same id and family', async () => {
+      const stored = { sub: '7', signedAt: 123, iat0: 1, sid: 'family-a' };
+      store(stored);
+      expect(await upgradeHubSession(cookies(), 'shared-token')).toBe('minted-token');
+      expect(h.minted).toEqual([stored]);
+    });
+
+    it('does not sign a stored copy made for another id', async () => {
+      store({ sub: '8', signedAt: 123, iat0: 1, sid: 'family-a' });
+      await upgradeHubSession(cookies(), 'shared-token');
+      expect(h.minted).toEqual([expect.objectContaining({ sub: '7', sid: 'family-a' })]);
+    });
+
+    it('does not sign a stored copy made for another family of the same id', async () => {
+      store({ sub: '7', signedAt: 123, iat0: 1, sid: 'family-b' });
+      await upgradeHubSession(cookies(), 'shared-token');
+      expect(h.minted).toEqual([expect.objectContaining({ sub: '7', sid: 'family-a' })]);
+    });
+  });
+});
+
+describe('mintSession for a record that is not the id asked for', () => {
+  it('signs nothing and throws', async () => {
+    await expect(mintSession({ id: 8 } as never, 7, { parent: claims() })).rejects.toMatchObject({
+      name: 'SessionUserMismatchError',
+    });
+    expect(h.minted).toEqual([]);
+  });
+
+  it('signs nothing for a record with no id', async () => {
+    await expect(mintSession({} as never, 7, { parent: claims() })).rejects.toMatchObject({
+      name: 'SessionUserMismatchError',
+    });
+    expect(h.minted).toEqual([]);
+  });
+
+  it('mints for a record whose id is the same number written as a string', async () => {
+    expect(await statusOf(mintSession({ id: '7' } as never, 7, { parent: claims() }))).toBe(200);
     expect(h.minted).toHaveLength(1);
   });
 });

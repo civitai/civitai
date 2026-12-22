@@ -53,6 +53,7 @@ vi.mock('$lib/server/oauth/oidc-nonce', () => ({
 vi.mock('$lib/server/oauth/audit-log', () => ({ logOAuthEvent: h.logOAuthEvent }));
 
 import { POST } from '../+server';
+import { SessionUserMismatchError } from '$lib/server/auth/session-user-check';
 
 const CLIENT_ID = 'firstparty-civitai_com';
 // base64url(sha256('verif')) — the PKCE challenge that matches the makeEvent() body's code_verifier.
@@ -158,6 +159,26 @@ describe('oauth/session +server — client-IP resolution never 500s the exchange
   });
 });
 
+describe('oauth/session +server — the code subject cannot be confirmed', () => {
+  it('answers 503 and mints nothing when the lookup refuses the record', async () => {
+    h.getAuthorizationCode.mockResolvedValue(validCode());
+    h.getOrProduceSessionUser.mockRejectedValueOnce(new SessionUserMismatchError());
+    const res = await POST(makeEvent());
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'temporarily_unavailable' });
+    expect(h.mintSession).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 when the mint refuses the record', async () => {
+    h.getAuthorizationCode.mockResolvedValue(validCode());
+    h.getOrProduceSessionUser.mockResolvedValueOnce({ id: 7 });
+    h.mintSession.mockRejectedValueOnce(new SessionUserMismatchError());
+    const res = await POST(makeEvent());
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'temporarily_unavailable' });
+  });
+});
+
 describe('oauth/session +server — family', () => {
   it('mints nothing for an impersonation code whose context cannot be read, and leaves the code', async () => {
     h.getAuthorizationCode.mockResolvedValue({
@@ -192,7 +213,7 @@ describe('oauth/session +server — family', () => {
     h.readOidcContext.mockResolvedValue(null);
 
     expect((await POST(makeEvent())).status).toBe(200);
-    expect(h.mintSession).toHaveBeenCalledWith({ id: 7 }, { parent: null });
+    expect(h.mintSession).toHaveBeenCalledWith({ id: 7 }, 7, { parent: null });
     expect(h.deleteOidcContext).toHaveBeenCalledWith('auth-code');
   });
 
@@ -203,7 +224,9 @@ describe('oauth/session +server — family', () => {
     h.readOidcContext.mockResolvedValue({ deviceId: 'd', family: 'family-a', iat0: 5 });
 
     expect((await POST(makeEvent())).status).toBe(200);
-    expect(h.mintSession).toHaveBeenCalledWith({ id: 7 }, { parent: { sid: 'family-a', iat0: 5 } });
+    expect(h.mintSession).toHaveBeenCalledWith({ id: 7 }, 7, {
+      parent: { sid: 'family-a', iat0: 5 },
+    });
   });
 
   it("keeps the hub session's impersonation on the site's session", async () => {
@@ -219,10 +242,9 @@ describe('oauth/session +server — family', () => {
     });
 
     expect((await POST(makeEvent())).status).toBe(200);
-    expect(h.mintSession).toHaveBeenCalledWith(
-      { id: 7 },
-      { parent: { sid: 'family-a', iat0: 5, impersonatedBy: 100, impExp: 999 } }
-    );
+    expect(h.mintSession).toHaveBeenCalledWith({ id: 7 }, 7, {
+      parent: { sid: 'family-a', iat0: 5, impersonatedBy: 100, impExp: 999 },
+    });
   });
 
   it("records a new family against the browser on the hub session's proof", async () => {
@@ -268,6 +290,6 @@ describe('oauth/session +server — family', () => {
     h.mintSession.mockResolvedValue({ token: 'tok', family: 'f' });
 
     expect((await POST(makeEvent())).status).toBe(200);
-    expect(h.mintSession).toHaveBeenCalledWith({ id: 7 }, { parent: null });
+    expect(h.mintSession).toHaveBeenCalledWith({ id: 7 }, 7, { parent: null });
   });
 });
