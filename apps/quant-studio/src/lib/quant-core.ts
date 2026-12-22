@@ -139,7 +139,9 @@ export interface QuantRow {
   createdAt: string;
   state: QuantState;
   format: string;
-  /** 0..1 while running, when the orchestrator has an estimate. */
+  /** Running but not yet picked up by a worker (unassigned, preparing or scheduled). */
+  queued: boolean;
+  /** 0..1 while processing, when the orchestrator has an estimate. */
   progress: number | null;
   modelVersionId: number | null;
   modelId: number | null;
@@ -195,7 +197,7 @@ export function signalCallbacks(endpoint: string | undefined, userId: number) {
   ];
 }
 
-const RUNNING = new Set(['unassigned', 'preparing', 'scheduled', 'processing']);
+const QUEUED = new Set(['unassigned', 'preparing', 'scheduled']);
 
 /** A workflow as a My quants row, or null when it holds no quant step. */
 export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
@@ -219,7 +221,7 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
         : blob?.available === false
         ? 'expired'
         : 'ready'
-      : RUNNING.has(status)
+      : QUEUED.has(status) || status === 'processing'
       ? 'running'
       : 'failed';
   const rate = step.estimatedProgressRate;
@@ -229,8 +231,10 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
     createdAt: workflow.createdAt ?? '',
     state,
     format,
+    queued: QUEUED.has(status),
+    // The orchestrator can report an estimate before any worker has the step; only a processing step's means anything.
     progress:
-      state === 'running' && typeof rate === 'number' ? Math.min(Math.max(rate, 0), 1) : null,
+      status === 'processing' && typeof rate === 'number' ? Math.min(Math.max(rate, 0), 1) : null,
     modelVersionId: typeof meta.modelVersionId === 'number' ? meta.modelVersionId : null,
     modelId: typeof meta.modelId === 'number' ? meta.modelId : null,
     modelName: typeof meta.modelName === 'string' ? meta.modelName : 'Unknown model',

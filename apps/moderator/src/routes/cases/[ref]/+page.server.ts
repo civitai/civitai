@@ -7,7 +7,7 @@ import {
   recordVerdict,
   retryVerdictLabel,
 } from '$lib/server/cases/case-verdict';
-import { clearValidity, recordValidity } from '$lib/server/cases/case-decide';
+import { clearValidity, recordValidity, reviewLateInfo } from '$lib/server/cases/case-decide';
 import { verdictTargetViews } from '$lib/server/cases/case-verdict-view';
 import { peekPendingTargets, readTargetLive } from '$lib/server/cases/case-target-live';
 import { clearTargetRemoval, recordTargetRemoval } from '$lib/server/cases/case-target-removal';
@@ -84,6 +84,7 @@ const validitySchema = z.object({
   validAt: z.string().min(1, 'Enter the ruling time.').max(64),
   note: z.string().max(1000).default(''),
 });
+const reviewLateInfoSchema = z.object({ seen: z.coerce.number().int().positive() });
 const clearValiditySchema = z.object({ reason: z.string().max(1000).default('') });
 
 async function guarded(
@@ -159,6 +160,25 @@ export const actions: Actions = {
           actorId: event.locals.user.id,
         }),
       'Clearing a removal needs cases.act.'
+    );
+  },
+  reviewLateInfo: async (event) => {
+    const input = parseForm(reviewLateInfoSchema, await event.request.formData());
+    if (typeof input === 'string') return fail(400, { scope: 'reviewLateInfo', error: input });
+    if (!event.locals.grants['cases.pii'])
+      return fail(403, {
+        scope: 'reviewLateInfo',
+        error: 'Reading what was sent needs cases.pii, so marking it reviewed does too.',
+      });
+    return guarded(
+      'reviewLateInfo',
+      null,
+      event,
+      async () => {
+        await reviewLateInfo(event.params.ref, input, { actorId: event.locals.user.id });
+        return {};
+      },
+      'Marking new information reviewed needs cases.act.'
     );
   },
   recordValidity: async (event) => {
