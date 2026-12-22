@@ -12,6 +12,7 @@ import {
 } from '~/shared/constants/buzz.constants';
 import {
   BANKABLE_CUTOVER,
+  PLACEMENT_NETTING_START,
   EXTRACTION_FEE_DESCRIPTION,
 } from '~/shared/constants/creator-program.constants';
 import {
@@ -47,6 +48,12 @@ export const SERVICE_RELEASE_SQL = `(${clickhouseTransactionTypePredicate(
 )}) AND endsWith(externalTransactionId, ${sqlString(
   `-${SERVICE_RELEASE_LEG}`
 )}) AND JSONExtractInt(details, 'buyerId') > 0)`;
+
+/**
+ * A placement payout to a creator, paid by the platform out of the placer's hold. The placer is
+ * `details.placerId`, which rows paid before it was recorded do not have.
+ */
+export const PLACEMENT_PAYOUT_SQL = `(type = 'fee' AND fromAccountId = 0 AND description IN (${placementEarningDescriptionsSql}) AND JSONExtractInt(details, 'placerId') > 0)`;
 
 /** A generation tip: platform-paid, one row per creator per day per account type. */
 export const GENERATION_TIP_SQL = `(type = 'compensation' AND fromAccountId = 0 AND startsWith(externalTransactionId, ${sqlString(
@@ -164,9 +171,17 @@ const bountyAwardsSql = (where: string, dedupe = '') => `
 export const clickhouseDateTime = (at: Date) =>
   `toDateTime('${at.toISOString().slice(0, 19).replace('T', ' ')}', 'UTC')`;
 
+/** Placement payouts in the rows `where` selects, per recipient and the user who placed. */
+export function placementPaidFromUsersSql(where: string) {
+  return `SELECT toInt64(toAccountId) AS recipient, toInt64(JSONExtractInt(details, 'placerId')) AS payer,
+      toInt64(amount) AS amount
+    FROM buzzTransactions
+    WHERE ${where} AND ${PLACEMENT_PAYOUT_SQL}`;
+}
+
 /**
  * Bankable Buzz the platform paid out of what a user spent, per recipient and the user who paid
- * it: a sale or service release by its buyer, and a bounty award split between its supporters.
+ * it: a sale or service release by its buyer, a placement by its placer, and a bounty award split between its supporters.
  */
 export function platformPaidFromUsersSql(where: string) {
   return `
@@ -179,6 +194,8 @@ export function platformPaidFromUsersSql(where: string) {
       toInt64(amount) AS amount
     FROM buzzTransactions
     WHERE ${where} AND ${SERVICE_RELEASE_SQL}
+    UNION ALL
+    ${placementPaidFromUsersSql(where)}
     UNION ALL
     SELECT recipient, s.1 AS payer, intDiv(amount * s.2, arraySum(amts)) AS amount
     FROM (${bountyAwardsSql(where)}) ARRAY JOIN arrayZip(ids, amts) AS s
@@ -343,8 +360,8 @@ export function generationTipsPaidSql(userId: number, { from, to }: { from: Date
 
 /**
  * What `userId` paid other users in a window, counted where it became bankable for them:
- * paid from their own account, a platform-paid sale or service they bought, and their part of a
- * bounty they helped fund.
+ * paid from their own account, a platform-paid sale or service they bought, a placement they made
+ * from `PLACEMENT_NETTING_START`, and their part of a bounty they helped fund.
  */
 export function paidToUsersSql(userId: number, { from, to }: { from: Date; to?: Date }) {
   const paidTo = `toAccountId > 0 AND toAccountId != ${userId} AND toAccountType IN (${buzzBankTypesSql})
@@ -371,6 +388,12 @@ export function paidToUsersSql(userId: number, { from, to }: { from: Date; to?: 
       WHERE ${SERVICE_RELEASE_SQL} AND ${paidTo}
         AND JSONExtractInt(details, 'buyerId') = ${userId}
         AND JSONExtractInt(details, 'heldAt') >= ${cutoverSeconds}
+      ${dedupe}
+      UNION ALL
+      SELECT toInt64(amount) AS amount FROM buzzTransactions
+      WHERE ${PLACEMENT_PAYOUT_SQL} AND ${paidTo}
+        AND JSONExtractInt(details, 'placerId') = ${userId}
+        AND JSONExtractInt(details, 'heldAt') >= ${PLACEMENT_NETTING_START.getTime() / 1000}
       ${dedupe}
       UNION ALL
       SELECT intDiv(amount * arraySum(arrayMap(${ownCharges}, ids, amts, ats)), arraySum(amts)) AS amount
@@ -419,7 +442,7 @@ export function bankableMarkSql(userId: number, options: { boughtBankable?: bool
 const SPENT_SETTLE_MS = 24 * 60 * 60 * 1000;
 
 /** Bump when `paidToUsersSql` counts more: older stored totals are then rescanned from the cutover. */
-const SPENT_VERSION = 2;
+const SPENT_VERSION = 3;
 
 type SpentThrough = { through: string; spent: number; v?: number };
 

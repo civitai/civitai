@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PLACEMENT_PAYOUT_SQL } from '~/server/services/creator-program-bankable';
 import { loadBatch, loadEarnings, loadPriorPayouts, periodWindow } from '../detect';
 
 // ClickHouse returns UInt64/Int64 columns as strings.
@@ -58,5 +59,19 @@ describe('loadEarnings', () => {
     expect(counterparties.get(12)).toEqual([{ userId: 77, received: 500, sent: 40 }]);
     for (const [sql] of ch.$query.mock.calls)
       expect(sql).toContain("date >= '2026-10-01 00:00:00' AND date < '2026-11-01 00:00:00'");
+  });
+
+  // The platform pays these out of the placer's hold, so the payer is not the row's sender.
+  it('counts placement payouts between two users on both sides of a pair', async () => {
+    const ch = { $query: vi.fn(async (_sql: string) => []) };
+
+    await loadEarnings(ch, [12], '2026-10');
+
+    const pairs = ch.$query.mock.calls.map(([sql]) => sql).find((s) => s.includes('LEFT JOIN'));
+    const [received, sent] = pairs!.split('LEFT JOIN');
+    expect(received).toContain(PLACEMENT_PAYOUT_SQL);
+    expect(received).toContain('toAccountId IN (12)');
+    expect(sent).toContain(PLACEMENT_PAYOUT_SQL);
+    expect(sent).toContain('WHERE payer IN (12)');
   });
 });

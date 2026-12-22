@@ -20,6 +20,7 @@ import {
   getBankableAmount,
   LAST_PRE_CUTOVER_COMPENSATION_PREFIX,
   paidToUsersSql,
+  PLACEMENT_PAYOUT_SQL,
   PEAK_EARNING_PREDICATE_SQL,
   PLATFORM_PURCHASE_SQL,
   PRE_CUTOVER_PEAK_EARNING_PREDICATE_SQL,
@@ -390,7 +391,7 @@ describe('getBankableAmount', () => {
   it('reads only the days after the stored total of what was paid, then stores the new total', async () => {
     sysRedis.hGet.mockImplementation(async (key: string) =>
       key === REDIS_SYS_KEYS.CREATOR_PROGRAM.BANKABLE_SPENT
-        ? JSON.stringify({ through: '2026-12-10T00:00:00.000Z', spent: 500, v: 2 })
+        ? JSON.stringify({ through: '2026-12-10T00:00:00.000Z', spent: 500, v: 3 })
         : '0'
     );
     mockLedger({ earned: 10_000, spent: 300, spentToday: 200, consumed: 0 });
@@ -415,16 +416,16 @@ describe('getBankableAmount', () => {
     expect(sysRedis.hSet).toHaveBeenCalledWith(
       REDIS_SYS_KEYS.CREATOR_PROGRAM.BANKABLE_SPENT,
       String(userId),
-      JSON.stringify({ through: '2026-12-14T00:00:00.000Z', spent: 800, v: 2 })
+      JSON.stringify({ through: '2026-12-14T00:00:00.000Z', spent: 800, v: 3 })
     );
   });
 
-  // A total stored before generation tips were netted lacks them for good; reading it would leave
-  // every tip paid before it un-netted.
-  it('rescans from the cutover when the stored total of what was paid predates generation-tip netting', async () => {
+  // A total stored before a kind of payment was netted lacks it for good; reading it would leave
+  // every such payment before it un-netted.
+  it('rescans from the cutover when the stored total of what was paid is from an older version', async () => {
     sysRedis.hGet.mockImplementation(async (key: string) =>
       key === REDIS_SYS_KEYS.CREATOR_PROGRAM.BANKABLE_SPENT
-        ? JSON.stringify({ through: '2026-12-10T00:00:00.000Z', spent: 500 })
+        ? JSON.stringify({ through: '2026-12-10T00:00:00.000Z', spent: 500, v: 2 })
         : '0'
     );
     mockLedger({ earned: 10_000, spent: 300, spentToday: 200, consumed: 0 });
@@ -436,7 +437,7 @@ describe('getBankableAmount', () => {
     expect(sysRedis.hSet).toHaveBeenCalledWith(
       REDIS_SYS_KEYS.CREATOR_PROGRAM.BANKABLE_SPENT,
       String(userId),
-      JSON.stringify({ through: '2026-12-14T00:00:00.000Z', spent: 300, v: 2 })
+      JSON.stringify({ through: '2026-12-14T00:00:00.000Z', spent: 300, v: 3 })
     );
   });
 
@@ -616,13 +617,24 @@ describe('SERVICE_RELEASE_SQL', () => {
   });
 });
 
+describe('PLACEMENT_PAYOUT_SQL', () => {
+  it('counts exactly the placement legs that are bankable for a creator, with their placer', () => {
+    const bankable = BANKABLE_EARNING_PREDICATE_SQL.match(
+      /OR \(type = 'fee' AND (description IN \(.*\))\)\n/
+    )?.[1];
+    expect(PLACEMENT_PAYOUT_SQL).toBe(
+      `(type = 'fee' AND fromAccountId = 0 AND ${bankable} AND JSONExtractInt(details, 'placerId') > 0)`
+    );
+  });
+});
+
 const closedWindow = { from: BANKABLE_CUTOVER, to: new Date('2026-12-01T00:00:00Z') };
 
 describe('paidToUsersSql', () => {
   // Pinned whole: a wrong account column still returns a plausible number.
   // One row per transaction on a closed window: its total is stored for good, so a duplicate row not
   // yet merged away would stay in it. FINAL measured a minute on a heavy creator.
-  it('counts payments from the creator, sales and services they bought and their part of bounties they funded, each row once', () => {
+  it('counts payments from the creator, sales and services they bought, placements they made and their part of bounties they funded, each row once', () => {
     const paidTo = `toAccountId > 0 AND toAccountId != 42 AND toAccountType IN (${buzzBankTypesSql}) AND date >= toDateTime('2026-11-01 00:00:00', 'UTC') AND date < toDateTime('2026-12-01 00:00:00', 'UTC')`;
     expect(
       squash(paidToUsersSql(42, { from: BANKABLE_CUTOVER, to: new Date('2026-12-01T00:00:00Z') }))
@@ -642,6 +654,12 @@ describe('paidToUsersSql', () => {
         WHERE ${SERVICE_RELEASE_SQL} AND ${paidTo}
           AND JSONExtractInt(details, 'buyerId') = 42
           AND JSONExtractInt(details, 'heldAt') >= 1793491200
+        LIMIT 1 BY date, fromAccountId, toAccountId, transactionId
+        UNION ALL
+        SELECT toInt64(amount) AS amount FROM buzzTransactions
+        WHERE ${PLACEMENT_PAYOUT_SQL} AND ${paidTo}
+          AND JSONExtractInt(details, 'placerId') = 42
+          AND JSONExtractInt(details, 'heldAt') >= 1798416000
         LIMIT 1 BY date, fromAccountId, toAccountId, transactionId
         UNION ALL
         SELECT intDiv(amount * arraySum(arrayMap((id, a, t) -> if(id = 42 AND t >= 1793491200, a, 0), ids, amts, ats)), arraySum(amts)) AS amount
@@ -726,7 +744,7 @@ describe('generationTipsPaidSql', () => {
 
 describe('receivedFromUsersSql', () => {
   // Pinned whole: a wrong payer column or split still returns plausible pairs.
-  it('attributes user payments, platform-paid sales and service releases to their buyer and bounty awards to their supporters', () => {
+  it('attributes user payments, platform-paid sales and service releases to their buyer, placements to their placer and bounty awards to their supporters', () => {
     expect(squash(receivedFromUsersSql('toAccountId = 1'))).toBe(
       squash(`SELECT recipient, payer, sum(amount) AS amount FROM (
         SELECT toInt64(toAccountId) AS recipient, toInt64(fromAccountId) AS payer,
@@ -743,6 +761,11 @@ describe('receivedFromUsersSql', () => {
           toInt64(amount) AS amount
         FROM buzzTransactions
         WHERE toAccountId = 1 AND ${SERVICE_RELEASE_SQL}
+        UNION ALL
+        SELECT toInt64(toAccountId) AS recipient, toInt64(JSONExtractInt(details, 'placerId')) AS payer,
+          toInt64(amount) AS amount
+        FROM buzzTransactions
+        WHERE toAccountId = 1 AND ${PLACEMENT_PAYOUT_SQL}
         UNION ALL
         SELECT recipient, s.1 AS payer, intDiv(amount * s.2, arraySum(amts)) AS amount
         FROM ( SELECT toInt64(toAccountId) AS recipient, toInt64(amount) AS amount,
