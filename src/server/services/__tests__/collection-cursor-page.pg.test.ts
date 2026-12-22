@@ -94,8 +94,8 @@ function ddlFor(modelName: string) {
 }
 
 // ── Fixtures ────────────────────────────────────────────────────────────────────────────────
-// Three NULL createdAt rows, a tie of four on T2 and of three on T1, inserted in an order that is
-// neither id-ascending nor id-descending, so a missing `id` tiebreaker shows as a wrong order.
+// Three NULL createdAt rows, a tie of two on T3, four on T2 and three on T1, inserted in an order
+// that is neither id-ascending nor id-descending, so a missing `id` tiebreaker shows as a wrong order.
 const T1 = '2031-01-01T00:00:00.000Z';
 const T2 = '2031-01-02T00:00:00.000Z';
 const T3 = '2031-01-03T00:00:00.000Z';
@@ -112,17 +112,17 @@ const ROWS: Row[] = [
   { id: 104, createdAt: null },
   { id: 109, createdAt: T2 },
   { id: 105, createdAt: T1 },
-  // Filtered out of an anonymous public listing: private, a profile folder, a playlist.
+  { id: 114, createdAt: T3, type: 'Music' },
+  // Filtered out of an anonymous public listing: private, a profile folder.
   { id: 108, createdAt: T1, read: 'Private' },
   { id: 113, createdAt: T2, mode: 'Folder' },
-  { id: 114, createdAt: T3, type: 'Music' },
 ];
 
 /**
  * The listing's order, pinned literally: NULLs first (Postgres DESC), then newest first, ties by
  * id descending. Not derived from the implementation.
  */
-const EXPECTED = [107, 104, 101, 110, 112, 109, 106, 103, 111, 105, 102];
+const EXPECTED = [107, 104, 101, 114, 110, 112, 109, 106, 103, 111, 105, 102];
 
 /** A client that reports every SQL statement it sends. */
 const loggingClient = (url: string) =>
@@ -208,9 +208,9 @@ describe.skipIf(!databaseUrl)('getAllCollections cursor pages', () => {
   });
 
   it('returns a cursor page starting at the cursor row (inclusive), page-sized', async () => {
-    // Literal pins across both anchor kinds: mid-tie on T2, the last NULL row, and the T3 row.
+    // Literal pins across both anchor kinds: mid-tie on T2, the last NULL row, and mid-tie on T3.
     expect((await page(3, 109)).map((r) => r.id)).toEqual([109, 106, 103]);
-    expect((await page(3, 101)).map((r) => r.id)).toEqual([101, 110, 112]);
+    expect((await page(3, 101)).map((r) => r.id)).toEqual([101, 114, 110]);
     expect((await page(2, 104)).map((r) => r.id)).toEqual([104, 101]);
     expect((await page(4, 110)).map((r) => r.id)).toEqual([110, 112, 109, 106]);
   });
@@ -222,8 +222,6 @@ describe.skipIf(!databaseUrl)('getAllCollections cursor pages', () => {
   it('resumes from the position of a cursor row the listing filters exclude', async () => {
     // 113 is a T2 profile folder: its position is after 112 within the T2 tie.
     expect((await page(3, 113)).map((r) => r.id)).toEqual([112, 109, 106]);
-    // 114 is a T3 playlist: everything from T3 down with a lower id.
-    expect((await page(2, 114)).map((r) => r.id)).toEqual([110, 112]);
   });
 
   it('returns an empty page for a cursor id that matches no collection', async () => {

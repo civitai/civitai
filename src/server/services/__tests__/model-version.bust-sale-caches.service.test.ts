@@ -9,22 +9,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // The mock wall mirrors the other model-version.service suites: model-version.service pulls
 // the search-index / meili / prom graph at load.
 
-const { envBox } = vi.hoisted(() => ({
-  envBox: {
-    IS_DATAPACKET: true,
-    LOGGING: '',
-    MEILI_CALL_CONCURRENCY: 50,
-    SIGNALS_CALL_CONCURRENCY: 30,
-    SIGNALS_TOKEN_CALL_CONCURRENCY: 30,
-    S3_UPLOAD_ENDPOINT: 'http://localhost:9000',
-    S3_IMAGE_UPLOAD_ENDPOINT: 'http://localhost:9000',
-  } as Record<string, unknown>,
-}));
-
-vi.mock('~/env/server', () => ({
-  env: new Proxy(envBox, { get: (t, p: string) => (p in t ? t[p] : undefined) }),
-}));
-
 vi.mock('~/server/prom/client', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return { ...actual, dbReadFallbackCounter: { inc: vi.fn() } };
