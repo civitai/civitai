@@ -518,7 +518,7 @@ func Map(q Query) (string, *Refusal) {
 		}
 	}
 	// The feed answers `plays` with a 400 unless the request is songs alone; Node answers it with its own.
-	if sort == "plays" && !(len(q.Types) == 1 && q.Types[0] == "audio") {
+	if sort == "plays" && (len(q.Types) != 1 || q.Types[0] != "audio") {
 		return reject(PlaysNeedsSongs)
 	}
 	var versionIDs string
