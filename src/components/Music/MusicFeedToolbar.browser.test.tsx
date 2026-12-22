@@ -4,13 +4,8 @@ import Router from 'next/router';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type * as Trpc from '~/utils/trpc';
 
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ music: true }),
-}));
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../test/trpcProxyStub');
   return {

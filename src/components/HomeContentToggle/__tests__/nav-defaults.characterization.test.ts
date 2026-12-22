@@ -37,7 +37,6 @@ describe('sub-nav default layout', () => {
       'models',
       'images',
       'videos',
-      // Gated on `features.music`, like `crucibles` below.
       'music',
       '3d-models',
       'hubs',
@@ -74,7 +73,14 @@ describe('sub-nav default layout', () => {
 
   it('leaves only the ungated items with every flag off', () => {
     const { bar, more } = resolve(allFlags(false));
-    expect(bar.map((e) => e.key)).toEqual(['home', 'models', 'images', 'videos', 'updates']);
+    expect(bar.map((e) => e.key)).toEqual([
+      'home',
+      'models',
+      'images',
+      'videos',
+      'music',
+      'updates',
+    ]);
     expect(more).toEqual([]);
   });
 });
@@ -105,6 +111,7 @@ describe('the apps pill gate', () => {
       'models',
       'images',
       'videos',
+      'music',
       'apps',
       'updates',
     ]);
@@ -150,7 +157,7 @@ describe('the apps pill gate', () => {
       { features: onlyFlags(), isAuthed: true },
       { bar: ['home', 'apps', 'models'], more: [], hidden: [] }
     );
-    // `images`, `videos` and `updates` carry no gate, so they render on this vector too;
+    // `images`, `videos`, `music` and `updates` carry no gate, so they render on this vector too;
     // `apps` is the one that disappears.
     //
     // `updates` SURFACES at index 1 — where the dropped `apps` was pinned — and that is the
@@ -160,7 +167,14 @@ describe('the apps pill gate', () => {
     //
     // The durable point: a registry REORDER changes the surviving ORDER here, not just which
     // key vanishes — which is exactly what this vector exists to pin.
-    expect(bar.map((e) => e.key)).toEqual(['home', 'updates', 'models', 'images', 'videos']);
+    expect(bar.map((e) => e.key)).toEqual([
+      'home',
+      'updates',
+      'models',
+      'images',
+      'videos',
+      'music',
+    ]);
   });
 });
 

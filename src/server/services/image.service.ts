@@ -2,10 +2,7 @@ import { modelFaceReader } from '~/server/utils/browsing-level';
 import { collectionItemAddedByIdForViewer } from '~/server/utils/collection-item-adder';
 import { generationDataGateActive } from '~/shared/utils/generation-data-access';
 import { assertGenerationDataAccess } from '~/server/utils/generation-data-access';
-import {
-  SONGS_UNAVAILABLE_MESSAGE,
-  songAllowsRemix,
-} from '~/shared/form-graph/generation/audio/song-metadata';
+import { songAllowsRemix } from '~/shared/form-graph/generation/audio/song-metadata';
 import { tagLevelRecomputeSql } from '~/server/utils/tag-level-recompute-sql';
 import { rerateSongOfRatedCover, rerateSongSafely } from '~/server/services/audio-scan/song-rating';
 import { fallbackUserImageColumn } from '~/server/services/profile-picture-fallback.sql';
@@ -156,13 +153,10 @@ import {
 } from '~/server/utils/image-removal-mode';
 import {
   assertImageVisibleToViewer,
-  canSeeSongs,
   entityImageVisibilityConditions,
   getVisibleSongIds,
-  songsHiddenSql,
   imageBlockedForConditions,
   reportListedImageSql,
-  withoutHiddenSongs,
   reviewedGalleryImageConditions,
   imageVisibilityConditions,
   isReviewImageBlockedForViewer,
@@ -2522,16 +2516,13 @@ export const getImageDetail = async ({
   userId,
   isModerator,
   ownerSeesHeld = false,
-  music,
 }: GetByIdInput & {
   userId?: number;
   isModerator?: boolean;
   ownerSeesHeld?: boolean;
-  /** `assertImageVisibleToViewer`'s `music`. */
-  music?: boolean;
 }) => {
   // The resource and tag caches are keyed by image id alone, so the viewer check runs first.
-  await assertImageVisibleToViewer({ id, userId, isModerator, ownerSeesHeld, music });
+  await assertImageVisibleToViewer({ id, userId, isModerator, ownerSeesHeld });
   const [resourcesData, tagsData] = await Promise.all([
     imageResourcesCache.fetch([id]),
     imageTagsCache.fetch([id]),
@@ -3455,10 +3446,6 @@ const getAllImagesUncaptured = async (
   if (types && types.length > 0) {
     AND.push(Prisma.sql`i.type = ANY(ARRAY[${Prisma.join(types)}]::"MediaType"[])`);
   }
-  // The owner view, as the availability clause below: a narrow-scope key gets no owner carve-out,
-  // and that clause already binds the same id, so a cached model gallery stays keyed as it was.
-  const songsHidden = songsHiddenSql({ music: canSeeSongs(user, isModerator), ownerId });
-  if (songsHidden) AND.push(songsHidden);
 
   // [x]
   if (include.includes('meta')) AND.push(imageHasMetaSql());
@@ -5283,18 +5270,16 @@ const getGuardedImageMetricsObject = async (
 /** Play counts by song id, for the songs the viewer can open; an id the reader could not answer is left out. */
 export async function getSongPlayCounts({
   ids,
-  features,
   user,
   ownerView,
 }: {
   ids: number[];
-  features: { music?: boolean };
   user?: { id: number; isModerator?: boolean | null };
   ownerView: boolean;
 }): Promise<Record<number, number>> {
   if (!ids.length) return {};
-  const visible = await getVisibleSongIds({ ids, viewer: { features, user, ownerView } });
-  if (!visible?.size) return {};
+  const visible = await getVisibleSongIds({ ids, viewer: { user, ownerView } });
+  if (!visible.size) return {};
   const metrics = await getImageMetricsObject([...visible].map((id) => ({ id })));
   return Object.fromEntries(
     Object.values(metrics).flatMap((entry) =>
@@ -5355,7 +5340,6 @@ export function getImageStatement({
   isModerator,
   ownerSeesHeld,
   shownReviewImageLevels,
-  music,
   ownerReviewedBlocks,
   seesReportListed,
 }: {
@@ -5364,7 +5348,6 @@ export function getImageStatement({
   isModerator?: boolean;
   ownerSeesHeld: boolean;
   shownReviewImageLevels?: number;
-  music?: boolean;
   ownerReviewedBlocks: boolean;
   seesReportListed?: boolean;
 }): Prisma.Sql {
@@ -5375,7 +5358,6 @@ export function getImageStatement({
       isModerator,
       ownerSeesHeld,
       shownReviewImageLevels,
-      music,
       ownerKeepsBlockedRow: true,
       seesReportListed,
     }),
@@ -5470,7 +5452,6 @@ export const getImage = async ({
   isModerator,
   ownerSeesHeld = false,
   shownReviewImageLevels,
-  music,
   ownerReviewedBlocks = false,
   seesReportListed,
   metricsGuard,
@@ -5485,8 +5466,6 @@ export const getImage = async ({
   ownerSeesHeld?: boolean;
   /** `imageVisibilityConditions`' `shownReviewImageLevels`: the image page's read only. */
   shownReviewImageLevels?: number;
-  /** `imageVisibilityConditions`' `music`: the viewer's flag, for a read that should hide songs. */
-  music?: boolean;
   /** Read `ownerCsamMarked` for `ownerMediaAllowed`'s `reviewedBlocks` (the `ownerBlockedMedia` flag). */
   ownerReviewedBlocks?: boolean;
 }) => {
@@ -5501,7 +5480,6 @@ export const getImage = async ({
       isModerator,
       ownerSeesHeld,
       shownReviewImageLevels,
-      music,
       ownerReviewedBlocks,
       seesReportListed,
     }),
@@ -5701,14 +5679,11 @@ export const getImageStats = async ({
   viewer,
   ownerView,
   ownerSeesHeld = false,
-  features,
 }: GetByIdInput & {
   viewer?: { id: number; isModerator?: boolean };
   /** `credentialViews(ctx).asOwner`: without it the viewer is no owner of the image. */
   ownerView: boolean;
   ownerSeesHeld?: boolean;
-  /** The viewer's flags: `music` decides whether a song is visible to them. */
-  features?: { music?: boolean };
 }) => {
   // Off, the fill-in reads nothing: without the guard it would add unbounded ClickHouse reads
   // exactly when reads are already timing out. An unknown answer is drawn as no answer.
@@ -5720,7 +5695,6 @@ export const getImageStats = async ({
     isModerator: viewer?.isModerator,
     withSignedOutVerdict: true,
     ownerSeesHeld,
-    music: !!features?.music,
   });
   const metrics = await getImageMetricsObject([{ id }], {
     guard: { mode: 'fill', anonymous: !viewer },
@@ -5857,10 +5831,9 @@ export function imagesForModelVersionStatement({
     imageWhere.push(...reviewedGalleryImageConditions(browsingLevel || allBrowsingLevelsFlag));
   }
   imageWhere.push(minorMatureImageVisibleSql({ userId, isModerator }));
-  // A read without a viewer fills the shared cache, which every viewer reads: it holds no song (the
-  // model-version carousel never shows one; owners see theirs in the gallery).
-  const songsHidden = songsHiddenSql({ music: !!user && canSeeSongs(user), ownerId: userId });
-  if (songsHidden) imageWhere.push(songsHidden);
+  // A read without a viewer fills the shared cache that model cards and the model search index
+  // read: it holds no song.
+  if (!user) imageWhere.push(Prisma.sql`i."type" != 'audio'`);
 
   const query = Prisma.sql`
      WITH targets AS (
@@ -6099,18 +6072,8 @@ export const imagesForModelVersionsCache = createCachedObject<CachedImagesForMod
   },
 });
 
-/** The shared showcase cache, without the songs `viewer` may not see (signed out when undefined). */
-export async function getImagesForModelVersionCache(
-  modelVersionIds: number[],
-  viewer: SessionUser | undefined
-) {
-  const cached = await imagesForModelVersionsCache.fetch(modelVersionIds);
-  const images: typeof cached = {};
-  for (const versionId of Object.keys(cached))
-    images[versionId] = {
-      ...cached[versionId],
-      images: withoutHiddenSongs(cached[versionId].images, viewer),
-    };
+export async function getImagesForModelVersionCache(modelVersionIds: number[]) {
+  const images = await imagesForModelVersionsCache.fetch(modelVersionIds);
   // `images` is keyed by model version id, so this lookup treats version ids as image ids and the
   // entry-level `tags` it attaches belong to an unrelated image; no consumer reads them. Each
   // image's own `tags` come from the cache's appendFn and are unaffected.
@@ -6210,8 +6173,6 @@ export const getImagesForPosts = async ({
     );
   }
   imageWhere.push(minorMatureImageVisibleSql({ userId, isModerator }));
-  const songsHidden = songsHiddenSql({ music: canSeeSongs(user), ownerId: userId });
-  if (songsHidden) imageWhere.push(songsHidden);
 
   if (isModerator) {
     if (poiOnly) {
@@ -6610,6 +6571,8 @@ export function createPostOwnerCheck(): AssertPostOwnedBy {
   };
 }
 
+const AUDIO_ONLY_AS_SONG_MESSAGE = 'Audio can only be posted as a song.';
+
 export async function createImage({
   toolIds,
   techniqueIds,
@@ -6629,8 +6592,8 @@ export async function createImage({
   /** Created with Hide Prompt on, so no unhidden variant or cache entry ever exists to purge. */
   hideMeta?: boolean;
   /**
-   * The caller has checked the owner may store a song (the `music` flag). Without it audio is
-   * refused here, because `imageSchema` accepts `type: 'audio'` on every route that creates an image.
+   * The caller is a song path. Without it audio is refused here, because `imageSchema` accepts
+   * `type: 'audio'` on every route that creates an image.
    */
   allowAudio?: boolean;
   /**
@@ -6672,7 +6635,7 @@ export async function createImage({
     throw new Error('createImage: blockProvenance requires an appId');
   }
   if (image.type === MediaType.audio && !allowAudio)
-    throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
+    throw throwAuthorizationError(AUDIO_ONLY_AS_SONG_MESSAGE);
   if (image.postId != null) await assertPostOwnedBy({ postId: image.postId, userId: image.userId });
 
   /**
@@ -7035,7 +6998,7 @@ export async function checkEntityImageKeys({
 /** Entity writes insert rows without `createImage`, so they refuse songs themselves. */
 function assertNoAudio(images: ImageReferenceInput[]) {
   if (images.some((i) => i.type === MediaType.audio))
-    throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
+    throw throwAuthorizationError(AUDIO_ONLY_AS_SONG_MESSAGE);
 }
 
 export const createEntityImages = async ({
@@ -7159,13 +7122,10 @@ export const getEntityCoverImage = async ({
   viewer,
   eventDecorationViewer,
   seesReportListed = false,
-  music = false,
 }: GetEntitiesCoverImage & {
   include?: ['tags'];
   // Covers follow the parent entity's visibility for this viewer; undefined is signed out.
   viewer: CoverImageViewer;
-  /** The viewer may see songs (`canSeeSongs`); otherwise no song but their own is a cover. */
-  music?: boolean;
   // Bounty, entry and article covers follow the bounty search index's exclusions (their uploader
   // keeps theirs) unless this is set.
   seesReportListed?: boolean;
@@ -7186,7 +7146,6 @@ export const getEntityCoverImage = async ({
     imageVisibilityConditions({
       userId: signedIn ? viewerId ?? undefined : undefined,
       isModerator,
-      music,
       seesReportListed,
       ownerSeesReportListed: true,
     }),
@@ -7199,11 +7158,7 @@ export const getEntityCoverImage = async ({
   ) AND ${minorMatureImageVisibleSql({
     userId: signedIn ? viewerId ?? undefined : undefined,
     isModerator,
-  })} AND ${
-    (!isModerator &&
-      songsHiddenSql({ music, ownerId: signedIn ? viewerId ?? undefined : undefined })) ||
-    Prisma.sql`TRUE`
-  }`;
+  })}`;
 
   // An unrated image is never a cover for anyone but moderators, owner included.
   const coverRated = Prisma.sql`(i."nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked}) OR ${isModerator}::boolean)`;
@@ -8906,7 +8861,6 @@ export async function getImageGenerationData({ id, viewer }: { id: number; viewe
     id,
     userId: ownerOrModeratorViewer(viewer)?.id,
     isModerator: actsAsModerator(viewer),
-    music: canSeeSongs(viewer.user ?? undefined),
     ownerSeesHeld: isSessionOrFullUserKey(viewer),
   });
   const showMedia = await viewerCanSeeImageMedia(viewer, visible);

@@ -216,7 +216,7 @@ export const postRouter = router({
   searchSongTags: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(searchSongTagsSchema)
-    .query(({ ctx, input }) => suggestSongTags({ ...input, user: ctx.user })),
+    .query(({ input }) => suggestSongTags(input)),
   addSongTag: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaWrite })
     .input(addSongTagSchema)

@@ -4,7 +4,6 @@ import Router from 'next/router';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type * as Trpc from '~/utils/trpc';
 import type { SpotlightCardItem } from '~/server/schema/landing-spotlight-card.schema';
 
@@ -27,10 +26,6 @@ const landing = vi.hoisted(() => ({
   cards: [] as SpotlightCardItem[],
 }));
 
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ music: true }),
-}));
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const actual = await importOriginal<typeof Trpc>();
   const { withSongCoversStub } = await import('../MusicPlayer/__tests__/song-covers-trpc-stub');
@@ -47,9 +42,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
     searchSongs: {
       useInfiniteQuery: (
         input: { query: string; sort: string; tagIds?: number[] },
-        options: { enabled?: boolean }
+        options?: { enabled?: boolean }
       ) => {
-        if (options.enabled) landing.searchInputs.push(input);
+        if (options?.enabled !== false) landing.searchInputs.push(input);
         return {
           data: { pages: [{ ids: landing.searchIds }] },
           error: landing.searchError,

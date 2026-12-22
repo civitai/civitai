@@ -394,7 +394,6 @@ function assertVisible(imageId: number, caller: RemixAppCaller, confirmBlockOnPr
     id: imageId,
     userId: ownerViewerId(caller.user.id, caller.ownerView),
     isModerator: caller.moderatorView,
-    music: !!caller.features?.music,
     confirmBlockOnPrimary,
   });
 }
@@ -635,7 +634,6 @@ async function resolveTeamRemix(
     id: imageId,
     userId: ownerViewerId(caller.user.id, caller.ownerView),
     isModerator: caller.moderatorView,
-    music: !!caller.features?.music,
     confirmBlockOnPrimary: onPrimary,
   });
   // Before a charge, the team rule again on the primary: a hat taken off or a join made seconds

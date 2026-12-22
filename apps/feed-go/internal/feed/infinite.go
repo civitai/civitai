@@ -1384,10 +1384,8 @@ type InfiniteRequest struct {
 	// (credentialViews: any key but a full-scope personal key), with Viewer nil: Node's `ctx.user`, read
 	// only where getInfiniteImagesHandler and getAllImages read `user?.id` (`currentUserId`, `userId`)
 	// rather than feedViewer's owner id. Its IsModerator is always false (withModeratorRightsFor withholds a
-	// moderator's rights on such a key), and CanSeeSongs is canSeeSongs for that user. nil for every other request.
+	// moderator's rights on such a key). nil for every other request.
 	KeyUser *Viewer
-	// SignedOutCanSeeSongs is canSeeSongs(undefined); set only when the request has no user at all.
-	SignedOutCanSeeSongs bool
 	// Cap is the domain cap (browsing.DomainCap); 0 = uncapped.
 	Cap int
 	// BoardColor is getRequestBoardDomainColor of the request's host (browsing.HostColors.BoardColorOf):
@@ -1441,9 +1439,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	case req.Viewer != nil:
 		user = *req.Viewer
 	case req.KeyUser != nil:
-		user = Viewer{ID: req.KeyUser.ID, CanSeeSongs: req.KeyUser.CanSeeSongs}
-	default:
-		user.CanSeeSongs = req.SignedOutCanSeeSongs
+		user = Viewer{ID: req.KeyUser.ID}
 	}
 	in = in.withPublishedOnlyScoped(user.ID)
 	if req.Viewer != nil && in.ownMediaTab(req.Viewer.ID) {
@@ -1626,18 +1622,16 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		ExcludedUsers:  in.ExcludedUserIDs,
 		ViewerID:       viewer.ID,
 		IsModerator:    viewer.IsModerator,
-		// songsHiddenSql's `music: canSeeSongs(user, isModerator)`: the user's flag, a key user's too.
-		CanSeeSongs:  user.CanSeeSongs,
-		PostID:       in.PostID,
-		PostIDs:      in.PostIDs,
-		TargetUserID: userID,
-		TagIDs:       tags,
-		IndexOrder:   in.PostID != 0 && in.ModelID == 0,
-		Pending:      in.Pending,
-		Techniques:   in.Techniques,
-		Tools:        in.Tools,
-		BaseModels:   in.BaseModels,
-		CollectionID: in.CollectionID,
+		PostID:         in.PostID,
+		PostIDs:        in.PostIDs,
+		TargetUserID:   userID,
+		TagIDs:         tags,
+		IndexOrder:     in.PostID != 0 && in.ModelID == 0,
+		Pending:        in.Pending,
+		Techniques:     in.Techniques,
+		Tools:          in.Tools,
+		BaseModels:     in.BaseModels,
+		CollectionID:   in.CollectionID,
 		// The tag filter only beside a collection (ParseInfinite refuses it alone).
 		CollectionTagID:   in.CollectionTagID,
 		IDs:               in.IDs,
