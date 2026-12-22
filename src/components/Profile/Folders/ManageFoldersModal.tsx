@@ -21,7 +21,7 @@ import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
 import type { FolderRowSchema } from '~/server/schema/profile-folders.schema';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
-import { showErrorNotification } from '~/utils/notifications';
+import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
 export type ManageFoldersModalProps = { userId: number };
@@ -43,6 +43,7 @@ export default function ManageFoldersModal({ userId }: ManageFoldersModalProps) 
   const browsingLevel = useBrowsingLevelDebounced();
   const { data, isLoading } = trpc.profileFolders.getAll.useQuery({ userId, browsingLevel });
   const [entries, setEntries] = useState<Entry[] | null>(null);
+  const [createdKey, setCreatedKey] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
 
   useEffect(() => {
@@ -75,6 +76,8 @@ export default function ManageFoldersModal({ userId }: ManageFoldersModalProps) 
   const create = trpc.profileFolders.create.useMutation({
     onSuccess: (folder) => {
       setNewName('');
+      showSuccessNotification({ message: `Folder "${folder.name}" created` });
+      setCreatedKey(`folder-${folder.id}`);
       void utils.profileFolders.getAll.invalidate({ userId });
       void utils.userProfile.overview.invalidate();
       setEntries((current) => [
@@ -95,6 +98,13 @@ export default function ManageFoldersModal({ userId }: ManageFoldersModalProps) 
         error: new Error(error.message),
       }),
   });
+  useEffect(() => {
+    if (!createdKey) return;
+    document
+      .querySelector(`[data-folder-key="${createdKey}"]`)
+      ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [createdKey, entries]);
+
   const setRows = trpc.profileFolders.setRows.useMutation({
     onSuccess: async () => {
       await Promise.all([
@@ -245,7 +255,7 @@ export default function ManageFoldersModal({ userId }: ManageFoldersModalProps) 
                           </Group>
                         </Paper>
                       ) : (
-                        <Paper withBorder radius="md" p="xs">
+                        <Paper withBorder radius="md" p="xs" data-folder-key={entry.key}>
                           <Group gap="xs" wrap="nowrap">
                             <SortableItemHandle
                               label={`Reorder ${entry.name}`}
