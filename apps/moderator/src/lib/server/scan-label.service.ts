@@ -2,7 +2,7 @@ import { sql, type ExpressionBuilder, type Kysely, type Transaction } from 'kyse
 import type { DB } from '@civitai/db-schema/kysely';
 import { PRE_CUTOFF_VOID_REASON } from '@civitai/shared/scan-label-void';
 import { dbRead, dbWrite } from './db';
-import { listWithheldIds, restrictedImageIds } from './retracted-media';
+import { listWithheldIds, restrictedImageAccess } from './retracted-media';
 import { notWithheldImage } from './withheld-write';
 import { logToAxiom } from './axiom';
 import { createCache } from './cache';
@@ -311,7 +311,7 @@ async function cardMedia(
     .where('i.id', '=', itemId)
     .executeTakeFirst();
   if (!row) return { itemId, refused: 'image-missing' };
-  const withheld = await restrictedImageIds([row.id], { csamReview }).catch((e) => {
+  const access = await restrictedImageAccess([row.id], { csamReview }).catch((e) => {
     void logToAxiom({
       name: 'image-queue-withheld-read-failed',
       type: 'error',
@@ -323,8 +323,8 @@ async function cardMedia(
     });
     return null;
   });
-  if (!withheld) return { itemId, refused: 'withheld-read-failed' };
-  if (withheld.has(row.id)) return { itemId, refused: 'withheld' };
+  if (!access) return { itemId, refused: 'withheld-read-failed' };
+  if (access.kept.has(row.id)) return { itemId, refused: 'withheld' };
   return { itemId, media: { url: row.url, type: String(row.type), name: row.name } };
 }
 

@@ -10,7 +10,7 @@ import { TEXT_SCAN_HOLD_TABLE_SQL } from '../../../test/held-image-tables';
 import { applyCsamReportListing } from '@civitai/shared/csam-report-listing-harness';
 
 /**
- * Pins the media access rule (`restrictedImageIds` in retracted-media.ts, civitai/civitai#10170). Image actions refuse a batch with an image the media access rule withholds from this moderator,
+ * Pins the media access rule (`restrictedImageAccess` in retracted-media.ts, civitai/civitai#10170). Image actions refuse a batch with an image the media access rule withholds from this moderator,
  * as the appeal rulings do, and Bulk Image Manager's load sends that image without its media. The
  * reads and the rule run against pglite; the writes an action makes are faked, as a test only needs
  * to see them reached or not. So a case that acts proves only that the gate lets the call through.

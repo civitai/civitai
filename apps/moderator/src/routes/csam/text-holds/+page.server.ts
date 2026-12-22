@@ -24,7 +24,8 @@ import {
 } from '$lib/server/csam-holds.service';
 import { CSAM_REPORT_CHOICES } from '$lib/csam-holds/report-choice';
 import { int4Id, jsonField, parseForm, parseQuery } from '$lib/server/query';
-import { withheldImageIds } from '$lib/server/retracted-media';
+import { holdsCsamReview } from '$lib/server/held-media';
+import { restrictedImageAccess } from '$lib/server/retracted-media';
 import type { Actions, PageServerLoad } from './$types';
 import { ALSO_MAX } from './hold-author';
 import type { HoldContext } from './hold-context';
@@ -73,7 +74,10 @@ export const load: PageServerLoad = async ({ url, locals }) => {
   });
   // Profile and comment-parent context is decoration too; its loader already degrades per kind.
   const contexts = await getHoldContexts(queue.items, {
-    withheld: (ids) => withheldImageIds(locals.user, ids),
+    withheld: async (ids) =>
+      (
+        await restrictedImageAccess(ids, { csamReview: holdsCsamReview(locals.user) })
+      ).kept,
   }).catch((err) => {
     console.error('CSAM hold context failed', err);
     return new Map<number, HoldContext>();
