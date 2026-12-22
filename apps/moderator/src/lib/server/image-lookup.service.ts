@@ -4,6 +4,7 @@ import { getModActivityFor, type ModActivityRow } from './mod-activity';
 import { usersByIds } from './users.service';
 import { getImagesForPost, withholdBatchMedia, type ServedBulkImage } from './bulk-image.service';
 import {
+  listWithheldIds,
   restrictedImageIds,
   withheldApprovedAppeal,
   withheldMedia,
@@ -303,9 +304,10 @@ export async function getRecentImagesOutsidePost(
     .orderBy('i.id', 'desc')
     .limit(limit)
     .execute();
-  const withheld = await restrictedImageIds(
+  const withheld = await listWithheldIds(
     rows.map((r) => r.id),
-    { csamReview }
+    { csamReview },
+    'image-lookup-recent-outside-post'
   );
   return rows.map((r) => (withheld.has(r.id) ? withheldRow(r) : { ...r, restricted: false }));
 }

@@ -129,6 +129,43 @@ export async function reopenCase(
   return { partyNotified: result.partyNotified, partyEnded: result.partyEnded };
 }
 
+/** Records that a person read what a party sent after the Decision; the Decision stands. */
+export async function reviewLateInfo(
+  publicRef: string,
+  { seen }: { seen: number },
+  { actorId, db = casesDb() }: Deps
+) {
+  await db.transaction().execute(async (tx) => {
+    const c = await tx
+      .selectFrom('case_record')
+      .select(['id', 'decision'])
+      .where('public_ref', '=', publicRef)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!c) throw new CaseDecideRefusedError('No such case.', 404);
+    const { latest } = await tx
+      .selectNoFrom(lateInfoSql(c.id, sql`${c.decision}::text`).as('latest'))
+      .executeTakeFirstOrThrow();
+    if (latest === null)
+      throw new CaseDecideRefusedError('There is no new information to review.', 409);
+    if (Number(latest) !== seen)
+      throw new CaseDecideRefusedError(
+        'Something newer arrived after you opened this page. Reload and read it first.',
+        409
+      );
+    await tx
+      .insertInto('case_event')
+      .values({
+        case_id: c.id,
+        actor_id: actorId,
+        type: 'late-info-reviewed',
+        data: JSON.stringify({ seen }),
+      })
+      .execute();
+  });
+  logToAxiom({ name: 'cases.review-late-info', payload: { publicRef, actorId } });
+}
+
 const RULING_REF = /\b\d{4}-\d{2}-\d{2}-\d{6}-[0-9a-f]{8}\b|\bhub:(?:decision|request):[\w-]+/i;
 
 type Refusal = new (message: string, status: 404 | 409) => Error;
@@ -273,6 +310,17 @@ export const decisionAtSql = (caseId: unknown) =>
   sql<
     string | null
   >`(SELECT max(e.at) FROM case_event e WHERE e.case_id = ${caseId} AND e.type = 'decided')`;
+
+/**
+ * The newest thing a party sent since the Decision was made or its new information last reviewed; null
+ * for none, or an undecided case. The value is the event id, for `reviewLateInfo` to check against.
+ */
+export const lateInfoSql = (caseId: unknown, decision: unknown) => sql<string | null>`(
+  SELECT max(e.id) FROM case_event e
+  WHERE ${decision} IS NOT NULL AND e.case_id = ${caseId} AND e.data->>'partyId' IS NOT NULL
+    AND e.id > (SELECT COALESCE(max(d.id), 0) FROM case_event d
+      WHERE d.case_id = ${caseId} AND d.type IN ('decided', 'late-info-reviewed'))
+)`;
 
 /** Whether a notice to anyone was sent at or after the case's latest `decided` event. */
 export const partyNotifiedSql = (caseId: unknown) => sql<boolean>`EXISTS (
