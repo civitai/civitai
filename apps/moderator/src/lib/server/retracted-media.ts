@@ -258,34 +258,31 @@ export async function withheldHashDetail(
   };
 }
 
-/** `restrictedImageAccess`'s kept ids. */
-export async function restrictedImageIds(imageIds: number[], opts: { csamReview: boolean }) {
-  return (await restrictedImageAccess(imageIds, opts)).kept;
-}
-
 /** The SQLSTATE of a failed read, when it carries one (`57014` is a statement timeout). */
 const readErrorCode = (e: unknown) =>
   e && typeof e === 'object' && 'code' in e && typeof e.code === 'string' ? e.code : undefined;
 
-/** `restrictedImageIds` for a list a page draws: a failed read withholds every id rather than
- *  failing the page. */
+/** `restrictedImageAccess`'s kept ids for a list a page draws: a failed read withholds every id
+ *  rather than failing the page. */
 export async function listWithheldIds(
   imageIds: number[],
   opts: { csamReview: boolean },
   list: string
 ) {
-  return restrictedImageIds(imageIds, opts).catch((e) => {
-    void logToAxiom({
-      name: 'image-queue-withheld-read-failed',
-      type: 'error',
-      payload: {
-        list,
-        count: imageIds.length,
-        error: e instanceof Error ? e.name : typeof e,
-      },
+  return restrictedImageAccess(imageIds, opts)
+    .then(({ kept }) => kept)
+    .catch((e) => {
+      void logToAxiom({
+        name: 'image-queue-withheld-read-failed',
+        type: 'error',
+        payload: {
+          list,
+          count: imageIds.length,
+          error: e instanceof Error ? e.name : typeof e,
+        },
+      });
+      return new Set(imageIds);
     });
-    return new Set(imageIds);
-  });
 }
 
 const MEDIA_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -345,11 +342,6 @@ export async function withheldRows<T, B>(
     const id = imageId(row);
     return id != null && withheld.has(id) ? blank(row) : row;
   });
-}
-
-/** The images among these withheld from `user` (`restrictedImageIds`). */
-export async function withheldImageIds(user: App.Locals['user'] | undefined, imageIds: number[]) {
-  return [...(await restrictedImageIds(imageIds, { csamReview: holdsCsamReview(user) }))];
 }
 
 /** The refusal for a batch with an image withheld from `user`, which acts on none of it; `null`
