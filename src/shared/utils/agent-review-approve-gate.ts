@@ -9,8 +9,7 @@ import { countFlaggingFindings } from '~/shared/utils/agent-review-findings';
  *   is rated medium or worse (or has no known rating).
  * - `running`: a review is in flight; Approve waits for it, with no override.
  * - `override`: the newest report failed, stopped (cost cap, teardown), completed with an analysis
- *   that errored or with such a finding, or none exists; Approve needs a written reason. A finding
- *   an earlier version's report already had counts too: it is still open in the version approved.
+ *   that errored or with such a finding, or none exists; Approve needs a written reason.
  */
 export type AgentReviewApproveGate = 'clear' | 'running' | 'override';
 

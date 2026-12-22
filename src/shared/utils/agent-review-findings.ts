@@ -230,10 +230,7 @@ export function agentReviewLane(
     } else if (summary.impersonationStale !== false) {
       reasons.push('the listing changed after the impersonation check: re-run the review');
     }
-    const flagging = (Object.keys(display.counts) as AgentFindingSeverity[]).reduce(
-      (n, k) => n + (FLAGGING_SEVERITIES.has(k) ? display.counts[k] : 0),
-      0
-    );
+    const flagging = countFlaggingFindings(summary.severities);
     if (flagging > 0) reasons.push(`${flagging} finding${flagging === 1 ? '' : 's'} to check`);
     if (display.scopeFlags > 0)
       reasons.push(`${display.scopeFlags} scope flag${display.scopeFlags === 1 ? '' : 's'}`);

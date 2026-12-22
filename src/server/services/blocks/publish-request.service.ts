@@ -4187,8 +4187,9 @@ export type ApproveRequestParams = {
   /**
    * Whether the on-site agentic review lane is on for this reviewer: when it is, the approve needs
    * the request's newest agent review complete with no finding rated medium or worse, or
-   * {@link agentReviewOverrideReason} when it has one, failed or does not exist. A review still running refuses, reason or not. The caller reads the lane flag
-   * with the session user, which this service does not have.
+   * {@link agentReviewOverrideReason} when it has one, failed or does not exist. A review
+   * still running refuses, reason or not. The caller reads the lane flag with the session user,
+   * which this service does not have.
    */
   agentReviewRequired?: boolean;
   agentReviewOverrideReason?: string | null;
