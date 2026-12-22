@@ -3,7 +3,7 @@ import type { CaseDetailInput } from '@civitai/moderation';
 import { processDefinitionSchema } from '@civitai/moderation/process-definition';
 import { canAccess, resolvePermissions } from '../access';
 import { namedModerator } from '../mod-actions/moderator';
-import { decisionAtSql } from './case-decide';
+import { decisionAtSql, lateInfoSql } from './case-decide';
 import { isBackdated } from './case-time';
 import { withCaseData } from './case-routes';
 import { casesDb, type CasesDb } from './cases.db';
@@ -87,6 +87,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
       'c.handled_by_id',
       'c.decision',
       decisionAtSql(sql.ref('c.id')).as('decision_at'),
+      lateInfoSql(sql.ref('c.id'), sql.ref('c.decision')).as('late_info'),
       sql<
         string | null
       >`(SELECT r.public_ref FROM case_record r WHERE r.id = c.related_case_id)`.as('related_ref'),
@@ -188,6 +189,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
     isTest: c.is_test,
     decision: c.decision,
     decisionAt: iso(c.decision_at),
+    lateInfoEventId: c.late_info === null ? null : Number(c.late_info),
     handledById: c.handled_by_id,
     relatedCaseRef: c.related_ref,
     pii,
