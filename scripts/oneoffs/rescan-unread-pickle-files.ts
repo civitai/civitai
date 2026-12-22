@@ -35,7 +35,8 @@
  *                   Stop submitting once that count, over every file in the ledger, goes over N: a
  *                   limit of N allows N (defaults 3, 3, 3). Failures are failed submits and scans,
  *                   files with no result after --result-timeout, and rows changed by something else.
- *                   The counts are printed at every check, with the files still in flight.
+ *                   The counts are printed at every check, with the files still in flight. `unread`
+ *                   is files whose new scan read nothing: not clean, and no limit counts them.
  *   --result-timeout=MIN  Minutes before a file with no result counts as missing (default 60).
  *   --max-in-flight=N  Submit only while at most N files are waiting for a result (default 10). After
  *                   the last submit the run waits until none are, so its final counts are complete.
@@ -80,10 +81,13 @@ import {
   submitRecorded,
   tally,
   zipsByPriorResult,
-  type FileState,
   type LedgerEntry,
 } from './rescan-unread-pickle-files.lib';
-import { selectPage as selectFilePage, type Row } from './rescan-unread-pickle-files.queries';
+import {
+  readStates,
+  selectPage as selectFilePage,
+  type Row,
+} from './rescan-unread-pickle-files.queries';
 import { scanSubmitRefusals } from './scan-submit-refusals';
 
 const args = process.argv.slice(2);
@@ -137,26 +141,6 @@ const selectPage = (afterId: number) =>
     includeZip,
     page: PAGE,
   });
-
-async function readStates(fileIds: number[]) {
-  const states = new Map<number, FileState>();
-  for (let i = 0; i < fileIds.length; i += PAGE) {
-    const rows = await dbRead.$queryRaw<
-      { id: number; pickle: string; virus: string; raw: string | null; requested: Date | null }[]
-    >`
-      SELECT id, "pickleScanResult" AS pickle, "virusScanResult" AS virus,
-        md5("rawScanResult"::text) AS raw, "scanRequestedAt" AS requested
-      FROM "ModelFile" WHERE id = ANY(${fileIds.slice(i, i + PAGE)}::int[])`;
-    for (const r of rows)
-      states.set(r.id, {
-        pickle: r.pickle,
-        virus: r.virus,
-        raw: r.raw,
-        scanRequestedAt: r.requested?.toISOString() ?? null,
-      });
-  }
-  return states;
-}
 
 async function main() {
   const holdPath = flag('hold');
@@ -224,7 +208,7 @@ async function main() {
   }
 
   const check = async () => {
-    const states = await readStates([...ledger.keys()]);
+    const states = await readStates(dbRead, [...ledger.keys()]);
     const nowMs = Date.now();
     const outcomes = [...ledger].map(([id, entry]) =>
       outcomeOf(entry, states.get(id), nowMs, timeoutMs)
@@ -250,7 +234,7 @@ async function main() {
         wait: () => sleep(60_000),
         submitBatch: (batch) =>
           submitPaced(batch, concurrency, awaitStartSlot, async (row) => {
-            const before = (await readStates([row.id])).get(row.id);
+            const before = (await readStates(dbRead, [row.id])).get(row.id);
             // Another run or job may have sent it since the selection read it.
             const requested = before && Date.parse(before.scanRequestedAt ?? '');
             if (!before || (requested && requested > Date.now() - IN_FLIGHT_MS))
