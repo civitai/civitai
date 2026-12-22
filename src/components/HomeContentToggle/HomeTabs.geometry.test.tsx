@@ -57,9 +57,13 @@ vi.mock('~/hooks/useCurrentUser', () => ({
 vi.mock('~/components/UserSettings/hooks', () => ({
   useCurrentUserSettings: () => ({ navigation: scene.navigation }),
 }));
-vi.mock('next/router', () => ({
-  useRouter: () => ({ pathname: '/leaderboard/[id]', asPath: '/' }),
-}));
+// Replaces the setup file's router. One object is both `useRouter()` and the default export, so the
+// feed-search tests can move it to another page.
+const LEADERBOARD = vi.hoisted(() => ({ pathname: '/leaderboard/[id]', asPath: '/', query: {} }));
+vi.mock('next/router', () => {
+  const router = { ...LEADERBOARD };
+  return { __esModule: true, default: router, useRouter: () => router };
+});
 // Only the changelog query is named; every other procedure answers with an inert hook.
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../test/trpcProxyStub');
@@ -458,7 +462,7 @@ describe('sub nav tab row geometry', () => {
 describe('sub nav tabs keep the feed search', () => {
   afterEach(() => {
     Object.assign(scene, { flags: {}, navigation: undefined });
-    Object.assign(Router, { pathname: '/', query: {} });
+    Object.assign(Router, LEADERBOARD);
   });
   const videoSearch = { feedSearch: true, videoFeedSearch: true, semanticVideoSearch: true };
   const href = (path: string) =>
