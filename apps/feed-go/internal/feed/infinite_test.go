@@ -1063,8 +1063,8 @@ func postTailMiss(t *testing.T, row func(args []any) (*testkit.Rows, error)) (*i
 var postTailMissInput = map[string]any{"modelId": num("50"), "modelVersionId": num("60"), "postId": num("700"), "limit": num("10")}
 
 // Node's galleryHiddenImageIds rebuilds a missing entry from the model row and still drops the
-// version's hidden images. Serving the miss unfiltered (the canary shortcut) showed the image an owner
-// had just hidden; falling back on it tripped the canary's fallback budget. Keep both out.
+// version's hidden images. Serving the miss unfiltered would show the image an owner had just
+// hidden; falling back would send a routine miss to Node. Keep both out.
 func TestServeInfinitePostTailFiltersAGallerySettingsMissFromTheRow(t *testing.T) {
 	f, holds, reads := postTailMiss(t, func([]any) (*testkit.Rows, error) {
 		return testkit.NewRows([]string{"hiddenImages"}, []any{[]byte(`[22]`)}), nil
