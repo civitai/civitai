@@ -178,6 +178,7 @@ import type {
 } from '~/server/schema/creator-shop.schema';
 import { type ModelVersionTerms } from '@civitai/buzz';
 import { getPaidAccess, getViewerMonetization } from '~/server/services/paid-access.service';
+import { shopItemTextSearchArms } from '~/server/utils/shop-item-search';
 import {
   assertClientImageUrlsUsable,
   assertShopArtworkKeysIssued,
@@ -2151,17 +2152,13 @@ export const getCreatorShopResaleStats = async ({ userId }: { userId: number }) 
 // Moderator: review queue
 // ---------------------------------------------------------------------------
 
-// A tab of reviewed items goes by when each was approved or sent back. Pending and All go by
-// submission: on All, ordering by verdict would put every unreviewed item after the reviewed ones.
-// `id` breaks ties so a page boundary can't drop or repeat an item.
+// Every tab goes by submission, the date each row shows. `id` breaks ties so a page boundary can't
+// drop or repeat an item.
 export const reviewQueueOrder = (
-  sort: GetReviewQueueInput['sort'],
-  status: GetReviewQueueInput['status']
+  sort: GetReviewQueueInput['sort']
 ): Prisma.CosmeticShopItemOrderByWithRelationInput[] => {
   const dir = sort === 'newest' ? 'desc' : 'asc';
-  return !status || status === CosmeticShopItemStatus.PendingReview
-    ? [{ createdAt: dir }, { id: dir }]
-    : [{ reviewedAt: { sort: dir, nulls: 'last' } }, { createdAt: dir }, { id: dir }];
+  return [{ createdAt: dir }, { id: dir }];
 };
 
 const insensitive = (value: string) => ({ contains: value, mode: 'insensitive' as const });
@@ -2196,11 +2193,8 @@ export const reviewQueueWhere = ({
   const username = searchUsername || usernameFilter;
   const text = query && !query.startsWith('@') ? query : undefined;
 
-  // A specific status filters to it (including Archived); no status = every
-  // status except Archived (the "All" option in the review queue).
-  const statusWhere: Prisma.CosmeticShopItemWhereInput = status
-    ? { status }
-    : { status: { not: CosmeticShopItemStatus.Archived } };
+  // No status is the review queue's "All", Archived included.
+  const statusWhere: Prisma.CosmeticShopItemWhereInput = status ? { status } : {};
 
   const AND: Prisma.CosmeticShopItemWhereInput[] = [];
   if (text) {
@@ -2208,9 +2202,7 @@ export const reviewQueueWhere = ({
     AND.push({
       OR: [
         ...(id ? [{ id: Number(id) }] : []),
-        { title: insensitive(text) },
-        { eventTags: { has: text.toLowerCase() } },
-        { cosmetic: { creator: { username: insensitive(text) } } },
+        ...shopItemTextSearchArms(text),
         { addedBy: { username: insensitive(text) } },
       ],
     });
@@ -2291,7 +2283,7 @@ export const getCreatorShopReviewQueue = async ({
       where,
       take,
       skip,
-      orderBy: reviewQueueOrder(sort, filters.status),
+      orderBy: reviewQueueOrder(sort),
       select: {
         ...creatorShopItemSelect,
         eventTags: true,

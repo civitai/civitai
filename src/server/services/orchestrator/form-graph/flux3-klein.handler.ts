@@ -1,6 +1,6 @@
 /**
  * Flux.3 Klein handler for the form-graph lane — one fal-engine imageGen step. The
- * model version derives from the ecosystem; the distilled model takes no steps/cfg.
+ * model version derives from the base model; the distilled model takes no steps/cfg.
  */
 
 import type {
@@ -12,13 +12,13 @@ import { flux3KleinModeOf } from '~/shared/form-graph/generation/image/flux3-kle
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 export const createFlux3KleinInput = defineHandler<
-  EcosystemData<'Flux3Klein' | 'Flux3Klein_base'>,
+  SurfaceData<'Flux3Klein'>,
   [ImageGenStepTemplate]
 >((data, ctx) => {
-  const modelVersion = flux3KleinModeOf(data.ecosystem);
+  const modelVersion = flux3KleinModeOf(data.baseModel);
   const isBase = modelVersion === 'base';
   const baseInput = {
     engine: 'fal' as const,

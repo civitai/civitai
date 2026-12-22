@@ -16,15 +16,37 @@ import '../../../../test/component-setup';
  * `/posts/[postId]` under `ssrSignedInSkipPrefetchPosts`'s `skip` arm (`deferredSsr`), across a
  * real `renderToString` → `hydrateRoot` of the real `PostDetail`, with the mock set of
  * `PostDetail.clientOnlySections.browser.test.tsx` (its data hooks fixed, its leaves probes;
- * `Gated` records what the page gates on and hands its `<head>`).
+ * `Gated` records what the page gates on and hands its `<head>`), except that `PostImages` is real
+ * down to each image's `<img>`, under the real app context.
  *
- * - The server HTML is a loader in place of the content, inside the same `<Gated>` (rating, ads and
- *   `<head>`) as the full page; the hydrating render reproduces it, and the content renders once
- *   the client has mounted.
+ * - The server HTML is the post's first image (usually the page's largest paint), byte for byte as
+ *   the full page renders it, and a loader in place of the rest of the content, inside the same
+ *   `<Gated>` (rating, ads and `<head>`) as the full page; the hydrating render reproduces it, and
+ *   the content renders once the client has mounted.
  * - A post the viewer gets none of, or one by a creator the viewer blocked, is NotFound on the
  *   server, never the shell: the `skip` arm keeps `post.get` and the hidden preferences for exactly
  *   that (`src/tests/pages/posts/post-page-skip-prefetch.test.ts`).
  */
+
+/** Two images with distinct URLs, so the first is told apart from the rest. */
+const image = (id: number) => ({
+  id,
+  url: `post-image-${id}-9d2b.jpeg`,
+  name: `image ${id}`,
+  type: 'image',
+  width: 640,
+  height: 960,
+  hash: null,
+  nsfwLevel: 1,
+  hasMeta: false,
+  metadata: {},
+  reactions: [],
+  stats: {},
+  user: { id: 2 },
+  tags: [],
+  eventDecoration: null,
+});
+const IMAGES = [image(71), image(72)];
 
 const post = {
   id: 5,
@@ -50,6 +72,7 @@ const m = vi.hoisted(() => ({
   blocked: false,
   collection: undefined as undefined | { metadata: { forcedBrowsingLevel?: number } },
   gated: [] as Record<string, unknown>[],
+  images: [] as Record<string, unknown>[],
 }));
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
@@ -100,7 +123,7 @@ vi.mock('~/components/Post/post.utils', async (o) => ({
 }));
 vi.mock('~/components/Image/image.utils', async (o) => ({
   ...(await o<object>()),
-  useQueryImages: () => ({ flatData: [{ id: 1 }], images: [{ id: 1 }], isLoading: false }),
+  useQueryImages: () => ({ flatData: m.images, images: m.images, isLoading: false }),
 }));
 vi.mock('~/components/Image/ExplainHiddenImages/ExplainHiddenImages', async (o) => ({
   ...(await o<object>()),
@@ -140,6 +163,7 @@ vi.mock('~/components/Ads/AdPlacements', async (o) => ({
   ...(await o<object>()),
   AdSideTall: stub,
   AdSide: stub,
+  AdPostBanner: stub,
 }));
 vi.mock('~/components/RatingReview/OwnerRatingControls', async (o) => ({
   ...(await o<object>()),
@@ -178,11 +202,7 @@ vi.mock('~/components/Post/Detail/PostPublishedWithApp', async (o) => ({
   ...(await o<object>()),
   PostPublishedWithApp: stub,
 }));
-// Probes: the images (above the comments, always server-rendered) and the comment section.
-vi.mock('~/components/Post/Detail/PostImages', async (o) => ({
-  ...(await o<object>()),
-  PostImages: () => <div data-testid="post-images" />,
-}));
+// Probe: the comment section.
 vi.mock('~/components/Post/Detail/PostComments', async (o) => ({
   ...(await o<object>()),
   PostComments: () => <div data-testid="post-comments" />,
@@ -190,6 +210,21 @@ vi.mock('~/components/Post/Detail/PostComments', async (o) => ({
 
 const { PostDetail } = await import('~/components/Post/Detail/PostDetail');
 const { ContainerProvider } = await import('~/components/ContainerProvider/ContainerProvider');
+const { AppProvider } = await import('~/providers/AppProvider');
+
+const APP = {
+  settings: {},
+  domain: 'blue',
+  host: 'civitai.com',
+  serverDomains: {
+    blue: { primary: 'civitai.com', aliases: [] },
+    red: { primary: 'civitai.red', aliases: [] },
+    green: { primary: 'civitai.green', aliases: [] },
+  },
+  availableOAuthProviders: [],
+  verifiedBot: null,
+  isAuthed: false,
+} as unknown as Omit<React.ComponentProps<typeof AppProvider>, 'children'>;
 
 const HYDRATION_RE =
   /(Hydration failed|An error occurred during hydration|The server HTML was replaced|Expected server HTML|did not match|Text content does not match)/i;
@@ -202,6 +237,7 @@ const containers: HTMLElement[] = [];
 
 beforeEach(() => {
   m.post = post;
+  m.images = IMAGES;
   m.blocked = false;
   m.collection = undefined;
   m.gated = [];
@@ -237,11 +273,14 @@ function Tree({ client, deferredSsr }: { client: QueryClient; deferredSsr: boole
     <SignedOutSessionProvider>
       <QueryClientProvider client={client}>
         <MantineProvider theme={{ colors: { accent: DEFAULT_THEME.colors.orange } }}>
-          <div style={{ width: 1280, height: 900 }}>
-            <ContainerProvider containerName="main">
-              <PostDetail postId={post.id} deferredSsr={deferredSsr} />
-            </ContainerProvider>
-          </div>
+          {/* The real app context (an image card's Buzz tip reads the site's domains). */}
+          <AppProvider {...APP}>
+            <div style={{ width: 1280, height: 900 }}>
+              <ContainerProvider containerName="main">
+                <PostDetail postId={post.id} deferredSsr={deferredSsr} />
+              </ContainerProvider>
+            </div>
+          </AppProvider>
         </MantineProvider>
       </QueryClientProvider>
     </SignedOutSessionProvider>
@@ -276,6 +315,13 @@ async function serverThenHydrate(server: boolean, client = server) {
 
 const has = (html: string, id: string) => html.includes(`data-testid="${id}"`);
 const count = (html: string, id: string) => html.split(`data-testid="${id}"`).length - 1;
+/** The post images' `<img>` tags in a server HTML string, in page order. */
+const imageTags = (html: string) => {
+  const root = document.createElement('div');
+  root.innerHTML = html;
+  return [...root.querySelectorAll('img')].filter((img) => img.src.includes('post-image-'));
+};
+const imageUrls = (html: string) => imageTags(html).map((img) => new URL(img.src).pathname);
 
 describe('post detail — deferredSsr (ssrSignedInSkipPrefetchPosts skip arm)', () => {
   test('INSTRUMENT CHECK: hydrating the shell with the full page IS reported as a mismatch', async () => {
@@ -285,23 +331,46 @@ describe('post detail — deferredSsr (ssrSignedInSkipPrefetchPosts skip arm)', 
 
   test('deferredSsr false (flag off, anonymous, bots): the content in the server HTML, as before', async () => {
     const { html, container } = await serverThenHydrate(false);
-    // Positive control: the probes do reach the server HTML.
-    expect(has(html, 'post-images')).toBe(true);
+    // Positive control: every image and the comments probe do reach the server HTML.
+    expect(imageTags(html)).toHaveLength(2);
+    expect(has(html, 'post-comments')).toBe(true);
     expect(has(html, 'page-loader')).toBe(false);
     expect(hydrationErrors()).toEqual([]);
-    expect(container.querySelector('[data-testid="post-images"]')).not.toBeNull();
+    expect(imageTags(container.innerHTML)).toHaveLength(2);
   });
 
-  test('server HTML is one loader and no content; it hydrates with no mismatch, then the content renders', async () => {
+  test('server HTML is the first image and one loader; it hydrates with no mismatch, then the content renders', async () => {
     const { html, container } = await serverThenHydrate(true);
 
     expect(count(html, 'page-loader')).toBe(1);
-    expect(has(html, 'post-images')).toBe(false);
+    expect(imageTags(html)).toHaveLength(1);
+    expect(imageUrls(html)[0]).toContain('post-image-71-9d2b.jpeg');
     expect(has(html, 'post-comments')).toBe(false);
     expect(hydrationErrors()).toEqual([]);
     // Mounted: the content, the loader gone.
-    expect(container.querySelector('[data-testid="post-images"]')).not.toBeNull();
+    expect(imageTags(container.innerHTML)).toHaveLength(2);
+    expect(container.querySelector('[data-testid="post-comments"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="page-loader"]')).toBeNull();
+  });
+
+  test("the shell's first image, the page's largest paint, is at high priority, exactly as the full page's", () => {
+    const [shell] = imageTags(serverRender(true).html);
+    const [fullFirst, fullSecond] = imageTags(serverRender(false).html);
+
+    expect(shell?.getAttribute('fetchpriority')).toBe('high');
+    expect(shell?.getAttribute('loading')).toBe('eager');
+    expect(shell?.outerHTML).toBe(fullFirst.outerHTML);
+    // Control: only the first image is at high priority on the full page.
+    expect(fullSecond.getAttribute('fetchpriority')).toBeNull();
+  });
+
+  test('a post with no image the viewer may see: the shell is the loader alone', async () => {
+    m.images = [];
+    const { html } = await serverThenHydrate(true);
+
+    expect(count(html, 'page-loader')).toBe(1);
+    expect(imageTags(html)).toEqual([]);
+    expect(hydrationErrors()).toEqual([]);
   });
 
   test('the shell gates, sets ads and fills <head> exactly as the full page does', () => {

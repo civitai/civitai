@@ -13,6 +13,7 @@ import {
   bootLabelStore,
   LISTED_IMAGE_FUNCTIONS_MIGRATION,
   LISTED_IMAGE_TABLE_MIGRATION,
+  POST_HOLD_KEY_MIGRATION,
   V3_HELD_PROBE_MIGRATION,
   V3_HELD_TWIN_PROBE_MIGRATION,
   V3_SHADOW_MIGRATION,
@@ -530,10 +531,23 @@ describe('v3_image_held and the held-media legs', () => {
       `INSERT INTO "Post" ("id", "metadata") VALUES (80, '{"unpublishedReason": "csam-text-hold"}');
        UPDATE "Image" SET "postId" = 80`,
     ],
+    [
+      "a post carrying a hold's takedown entry under another takedown's reason",
+      `INSERT INTO "Post" ("id", "metadata")
+       VALUES (80, '{"unpublishedReason": "other", "takedown": {"manual": {}, "hold:9": {}}}');
+       UPDATE "Image" SET "postId" = 80`,
+    ],
   ])('refuses %s', async (_name, setup) => {
     expect(await allowed()).toBe(true);
     await run(setup);
     expect(await allowed()).toBe(false);
+  });
+
+  it("passes a post carrying only another takedown's entry", async () => {
+    await run(`INSERT INTO "Post" ("id", "metadata")
+               VALUES (80, '{"unpublishedReason": "other", "takedown": {"manual": {}}}');
+               UPDATE "Image" SET "postId" = 80`);
+    expect(await allowed()).toBe(true);
   });
 
   it("binds the views to public, whatever the applier's search_path", async () => {
@@ -547,6 +561,7 @@ describe('v3_image_held and the held-media legs', () => {
       await run(readFileSync(V3_HELD_TWIN_PROBE_MIGRATION, 'utf8'));
       await run(readFileSync(LISTED_IMAGE_TABLE_MIGRATION, 'utf8'));
       await run(readFileSync(LISTED_IMAGE_FUNCTIONS_MIGRATION, 'utf8'));
+      await run(readFileSync(POST_HOLD_KEY_MIGRATION, 'utf8'));
     } finally {
       await run(`RESET search_path`);
     }
@@ -577,6 +592,7 @@ describe('v3_image_held and the held-media legs', () => {
       await run(readFileSync(V3_HELD_TWIN_PROBE_MIGRATION, 'utf8'));
       await run(readFileSync(LISTED_IMAGE_TABLE_MIGRATION, 'utf8'));
       await run(readFileSync(LISTED_IMAGE_FUNCTIONS_MIGRATION, 'utf8'));
+      await run(readFileSync(POST_HOLD_KEY_MIGRATION, 'utf8'));
       // The control: the owner reads it.
       expect((await db.pg.query(`SELECT "imageId" FROM label_store.${view}`)).rows).toHaveLength(1);
       await run(`SET ROLE v3_reader`);

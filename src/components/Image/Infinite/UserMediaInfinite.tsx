@@ -15,6 +15,10 @@ import { MediaFiltersDropdown } from '~/components/Image/Filters/MediaFiltersDro
 import type { ImageSections } from '~/components/Image/image.utils';
 import { useImageQueryParams } from '~/components/Image/image.utils';
 import ImagesInfinite from '~/components/Image/Infinite/ImagesInfinite';
+import {
+  OwnScanFailuresSummary,
+  useOwnScanFailures,
+} from '~/components/Image/Infinite/OwnScanFailures';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import {
   PROFILE_SONG_SIDE_PADDING,
@@ -100,12 +104,18 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
     if (isAudio) setTabWidth(tabRef.current?.clientWidth ?? 0);
   }, [isAudio]);
 
-  // currently not showing any content if the username is undefined
-  if (!profileUsername) return <NotFound />;
-
   const isSameUser = isViewer(currentUser, user?.id);
   const isModerator = currentUser?.isModerator ?? false;
   const viewingReactions = isSameUser && query.section === 'reactions';
+  const scanFailures = useOwnScanFailures({
+    type,
+    notPublished,
+    enabled: isSameUser && !viewingReactions,
+  });
+
+  // currently not showing any content if the username is undefined
+  if (!profileUsername) return <NotFound />;
+
   const section: ImageSections = viewingReactions ? 'reactions' : ownMediaSection(type);
 
   const isVideo = type === 'video';
@@ -260,6 +270,16 @@ export function UserMediaInfinite({ type = MediaType.image }: { type: MediaType 
                   techniques,
                   requiringMeta,
                   // pending: true,
+                }}
+                pinned={{
+                  images: scanFailures.images,
+                  header: scanFailures.count > 0 && (
+                    <OwnScanFailuresSummary
+                      count={scanFailures.count}
+                      expanded={scanFailures.expanded}
+                      onToggle={scanFailures.onToggle}
+                    />
+                  ),
                 }}
                 // Under a jump the feed is empty on one side of a month, not empty.
                 showEmptyCta={isSameUser && !jumpToEmpty}

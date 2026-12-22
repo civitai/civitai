@@ -7,7 +7,11 @@ import {
   getLineHealth,
 } from '~/server/events/tree-farm/line.service';
 import { setTreeFarmRosterOptIn } from '~/server/events/tree-farm/boards.service';
-import { getMyReadyCount } from '~/server/events/tree-farm/tree-farm.service';
+import {
+  canHangTreeFarm,
+  getMyReadyCount,
+  getMyShowcaseOrnaments,
+} from '~/server/events/tree-farm/tree-farm.service';
 import {
   assertCanTurnOnAutoHang,
   getMyCivchanHangsToday,
@@ -276,12 +280,26 @@ export const treeFarmRouter = router({
       await assertTreeFarmReadable(ctx);
       return getMyTreeFarmWithAutoHang(ctx.user.id, !!ctx.features.treeFarm2026AutoHang);
     }),
+  // The showcase picker's ornaments, retired ones included: the picker outlives the event.
+  getMyShowcaseOrnaments: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .query(async ({ ctx }) => {
+      await assertTreeFarmReadable(ctx);
+      return getMyShowcaseOrnaments(ctx.user.id);
+    }),
   getMyCivchanHangs: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .use(rateLimit(usageLimits('events.tree-farm-reads')))
     .query(async ({ ctx }) => {
       await assertTreeFarmReadable(ctx);
       return getMyCivchanHangsToday(ctx.user.id);
+    }),
+  // The shop's notice to a buyer who could not hang what they buy.
+  getCanHang: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .query(async ({ ctx }) => {
+      await assertTreeFarmReadable(ctx);
+      return { canHang: await canHangTreeFarm(ctx.user.id) };
     }),
   // getMine's readyToday alone, cached: the site-wide event strip reads it on every page.
   getReadyCount: protectedProcedure

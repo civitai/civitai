@@ -1,21 +1,23 @@
-/** Kling handler — legacy engine for V1.6/V2/V2.5 Turbo, `kling-v3` and `kling-v4` for V3 and V4. */
+/** Kling handler — legacy engine for V1.6/V2/V2.5 Turbo, `kling-v3`, `kling-v4` and `kling-v4.5-preview` for V3, V4 and V4.5 Preview. */
 
 import type {
   KlingVideoGenInput,
   KlingV3VideoGenInput,
   KlingV4VideoGenInput,
+  KlingV45PreviewVideoGenInput,
   KlingModel,
   VideoGenStepTemplate,
 } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { klingVersionIds } from '~/shared/generation/version-ids';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-type KlingData = EcosystemData<'Kling'>;
+type KlingData = SurfaceData<'Kling'>;
 type KlingLegacyData = Extract<KlingData, { klingVersion: 'legacy' }>;
 type KlingV3Data = Extract<KlingData, { klingVersion: 'v3' }>;
 type KlingV4Data = Extract<KlingData, { klingVersion: 'v4' }>;
+type KlingV45Data = Extract<KlingData, { klingVersion: 'v4_5' }>;
 
 const versionIdToModel = new Map<number, KlingModel>([
   [klingVersionIds.v1_6, 'v1.6'],
@@ -25,13 +27,28 @@ const versionIdToModel = new Map<number, KlingModel>([
 
 export const createKlingInput = defineHandler<KlingData, [VideoGenStepTemplate]>((data) => {
   const input =
-    data.klingVersion === 'v4'
+    data.klingVersion === 'v4_5'
+      ? createV45Input(data)
+      : data.klingVersion === 'v4'
       ? createV4Input(data)
       : data.klingVersion === 'v3'
       ? createV3Input(data)
       : createLegacyInput(data);
   return [{ $type: 'videoGen', input }];
 });
+
+function createV45Input(data: KlingV45Data): KlingV45PreviewVideoGenInput {
+  return removeEmpty({
+    engine: 'kling-v4.5-preview',
+    operation: data.operation,
+    prompt: data.prompt,
+    resolution: data.resolution,
+    duration: data.duration,
+    aspectRatio: data.aspectRatio?.value as KlingV45PreviewVideoGenInput['aspectRatio'],
+    sourceImage: data.images?.[0]?.url,
+    endImage: data.images?.[1]?.url,
+  } satisfies KlingV45PreviewVideoGenInput);
+}
 
 function createV4Input(data: KlingV4Data): KlingV4VideoGenInput {
   const images = data.images?.map((img) => img.url);

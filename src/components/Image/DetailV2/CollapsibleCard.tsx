@@ -2,7 +2,7 @@ import { Card, Text } from '@mantine/core';
 import { useLocalStorage } from '@mantine/hooks';
 import { IconChevronDown, IconChevronUp } from '@tabler/icons-react';
 import clsx from 'clsx';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { collapsibleCardStorageKey } from '~/components/Image/DetailV2/image-sidebar-storage';
 
 /**
@@ -22,6 +22,7 @@ import { collapsibleCardStorageKey } from '~/components/Image/DetailV2/image-sid
 export function CollapsibleCard({
   title,
   icon,
+  summary,
   actions,
   storageKey,
   defaultOpen = true,
@@ -32,6 +33,8 @@ export function CollapsibleCard({
 }: {
   title: string;
   icon?: ReactNode;
+  /** Shown in place of the title while folded. Its links follow without toggling the card. */
+  summary?: ReactNode;
   /** Sits beside the title and outside the toggle — a copy button in a button. */
   actions?: ReactNode;
   /** Distinct per section. Shared across images on purpose: the preference is
@@ -96,10 +99,16 @@ export function CollapsibleCard({
         }}
         className="flex cursor-pointer select-none items-center gap-3"
       >
-        <Text className="flex items-center gap-2 text-xl font-semibold">
-          {icon}
-          <span>{title}</span>
-        </Text>
+        {summary && !open ? (
+          <div onClick={stopOnLink} onKeyDown={stopOnLink} className="min-w-0 flex-1">
+            {summary}
+          </div>
+        ) : (
+          <Text className="flex items-center gap-2 text-xl font-semibold">
+            {icon}
+            <span>{title}</span>
+          </Text>
+        )}
         {open && (
           <div
             onClick={(event) => event.stopPropagation()}
@@ -122,3 +131,7 @@ export function CollapsibleCard({
     </Card>
   );
 }
+
+const stopOnLink = (event: SyntheticEvent) => {
+  if ((event.target as Element).closest('a')) event.stopPropagation();
+};

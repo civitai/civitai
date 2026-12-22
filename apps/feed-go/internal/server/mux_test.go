@@ -79,9 +79,9 @@ func TestV1ImagesShadowRouteOnInternalMux(t *testing.T) {
 	if code := statusOf(internal, "/internal/shadow/api/v1/nope"); code != http.StatusNotFound {
 		t.Fatalf("unknown shadow path: %d, want 404", code)
 	}
-	// Control: the model list's shadow, on the same mux, reaches its handler (a GET is its 405).
-	if code := statusOf(internal, "/internal/shadow/api/v1/models"); code != http.StatusMethodNotAllowed {
-		t.Fatalf("GET /internal/shadow/api/v1/models: %d, want 405", code)
+	// Control: image.getInfinite's shadow, on the same mux, reaches its handler (a GET is its 405).
+	if code := statusOf(internal, "/internal/shadow/"+ProcedureInfinite); code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /internal/shadow/%s: %d, want 405", ProcedureInfinite, code)
 	}
 }
 

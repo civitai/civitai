@@ -64,7 +64,7 @@ export const seedream = defineGraph<FamilyExt>({ scope: familyScope })
   // Model-locked: a gated v5.5 falls back to the ecosystem default, so that default must stay a launched version.
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: seedreamVersionOptions },

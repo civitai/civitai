@@ -30,7 +30,11 @@ const imageId = (t: Target) =>
  */
 export async function verdictTargetViews<T extends Target>(
   targets: T[],
-  { verdicts, decided }: { verdicts: Record<number, TargetVerdict>; decided: boolean },
+  {
+    verdicts,
+    decided,
+    copyVerdicts,
+  }: { verdicts: Record<number, TargetVerdict>; decided: boolean; copyVerdicts: boolean },
   {
     mainDb,
     withheldIds,
@@ -40,7 +44,15 @@ export async function verdictTargetViews<T extends Target>(
   const read = ids.length
     ? await Promise.all([
         withheldIds(ids),
-        mainDb.selectFrom('Image').select(['id', 'url', 'type']).where('id', 'in', ids).execute(),
+        // The thumbnail is for comparing against the claimed work; on an intimate-image or likeness
+        // case it would put the claimant's own image on the page.
+        copyVerdicts
+          ? mainDb
+              .selectFrom('Image')
+              .select(['id', 'url', 'type'])
+              .where('id', 'in', ids)
+              .execute()
+          : [],
       ]).catch(() => null)
     : ([new Set<number>(), []] as const);
   const [withheld, media] = read ?? [new Set(ids), []];
@@ -52,7 +64,7 @@ export async function verdictTargetViews<T extends Target>(
     const m = id != null && !held ? mediaById.get(id) : undefined;
     const verdict = verdicts[t.id] ?? null;
     views[t.id] = {
-      open: !decided && isOpenForVerdict(t.state),
+      open: copyVerdicts && !decided && isOpenForVerdict(t.state),
       withheld: held,
       media: m ? { id: m.id, url: m.url, type: m.type as MediaType } : null,
       verdict,

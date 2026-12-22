@@ -70,6 +70,17 @@ function fileNameOf(url: string) {
   return name.match(/^([^.]+\.[a-zA-Z0-9]{2,5})/)?.[1] ?? name;
 }
 
+/** A generated output's bytes as a file named after its url. */
+export function generatedMediaFile(url: string, blob: Blob, mediaType?: 'audio') {
+  const name = fileNameOf(url);
+  // A song the preprocessor cannot type by its served mime (e.g. audio/x-wav) is typed by extension.
+  const type =
+    mediaType === 'audio' && !MEDIA_TYPE[blob.type]
+      ? getMimeTypeFromExt(name.split('.').pop() ?? '') ?? blob.type
+      : blob.type;
+  return new File([blob], name, { type });
+}
+
 export const orchestratorMediaTransmitter = {
   setUrls: useOrchestratorUrlStore.getState().setData,
   /** One failed fetch drops only that item; `failedCount` lets the caller say so. */
@@ -81,14 +92,8 @@ export const orchestratorMediaTransmitter = {
         { url, meta, generationWorkflowId, generatedOutput, mediaType, audioMetadata },
         blob
       ) => {
-        const name = fileNameOf(url);
-        // A song the preprocessor cannot type by its served mime (e.g. audio/x-wav) is typed by extension.
-        const type =
-          mediaType === 'audio' && !MEDIA_TYPE[blob.type]
-            ? getMimeTypeFromExt(name.split('.').pop() ?? '') ?? blob.type
-            : blob.type;
         return {
-          file: new File([blob], name, { type }),
+          file: generatedMediaFile(url, blob, mediaType),
           meta,
           generationWorkflowId,
           generatedOutput,

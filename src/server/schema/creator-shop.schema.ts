@@ -847,7 +847,7 @@ export const reviewQueueQuantityValues = ['limited', 'unlimited'] as const;
 
 export type ReviewQueueFilters = z.infer<typeof reviewQueueFiltersSchema>;
 const reviewQueueFiltersSchema = z.object({
-  // No status = every status except Archived (the queue's All tab).
+  // No status = every status, Archived included (the queue's All tab).
   status: z.enum(CosmeticShopItemStatus).optional(),
   username: z.string().optional(),
   userId: z.number().optional(),

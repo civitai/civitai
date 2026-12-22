@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { toOriginalEdgeUrl } from '~/client-utils/edge-url';
 import { UNMARKED_SOURCE_IMAGE_HINT } from '~/shared/constants/mature-source.constants';
 import { fetchBlobAsFile } from '~/utils/file-utils';
 import { ExifParser } from '~/utils/metadata';
@@ -37,7 +38,9 @@ function useAiMetadataAnnotations(
 
     for (const { url } of images) {
       if (url in results) continue;
-      fetchBlobAsFile(url).then(async (file) => {
+      // An image.civitai.com variant (`width=1024/...`) is re-encoded by the CDN and has often lost
+      // the generation metadata its stored original still carries.
+      fetchBlobAsFile(toOriginalEdgeUrl(url)).then(async (file) => {
         if (!file) return;
         const parser = await ExifParser(file);
         const meta = await parser.getMetadata();

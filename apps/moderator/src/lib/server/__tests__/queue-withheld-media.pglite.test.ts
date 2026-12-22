@@ -6,7 +6,7 @@ import { pgliteDialect } from './abuse-detection-pglite.harness';
 import { IMAGE_PAGES_SCHEMA } from './appeal-media-schema';
 
 /**
- * What the image queues send for an image the media access rule (`restrictedImageIds`) withholds
+ * What the image queues send for an image the media access rule (`restrictedImageAccess`) withholds
  * from this moderator: the row with no key, and the control image beside it as it is. The withheld
  * image carries no mark of its own; a copy on its url is blocked as CSAM.
  */

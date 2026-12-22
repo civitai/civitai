@@ -123,6 +123,17 @@ export function milestonePollMs({ onScreen }: Pick<PollState, 'onScreen'>) {
 }
 type PollState = { onScreen: boolean; live: boolean; signedIn: boolean };
 
+/**
+ * A profile card's tree. Pushes reach only a signed-in viewer (a signals token needs a user), so off a
+ * live connection it polls like the line. Live, only a full tree changes without a hang: it ships, and
+ * the push's re-read can hit a lagging replica. No tree (none, or shipped), no poll.
+ */
+export function profileTreePollMs(status: 'line' | 'full' | undefined, poll: PollState) {
+  if (!status) return false;
+  if (status === 'full') return linePollMs({ ...poll, onScreen: true, live: false });
+  return poll.live ? false : linePollMs(poll);
+}
+
 /** Re-reads once when a surface comes back on screen, since its polls were paused. */
 export function useRefetchOnScreen(refetch: () => unknown) {
   const onScreen = useTreeFarmOnScreen();
@@ -395,12 +406,20 @@ export function applyHungPushes(
  */
 export function refreshAfterLinePush(
   queryClient: QueryClient,
-  { rungOpened }: { rungOpened: boolean }
+  { rungOpened, shipped }: { rungOpened: boolean; shipped: number[] | null }
 ) {
   const queries = rungOpened
     ? [trpc.treeFarm.getLine, trpc.treeFarm.getGoal, trpc.treeFarm.getMyMilestones]
     : [trpc.treeFarm.getLine];
   for (const query of queries) void queryClient.invalidateQueries({ queryKey: getQueryKey(query) });
+  // Private trees ship in the line's job, but a profile card reads its tree on its own.
+  void queryClient.invalidateQueries({
+    queryKey: getQueryKey(trpc.treeFarm.getProfileTree),
+    predicate: ({ state }) => {
+      const treeId = (state.data as ProfileTreeRead)?.tree.treeId;
+      return treeId != null && (shipped === null || shipped.includes(treeId));
+    },
+  });
 }
 
 /**

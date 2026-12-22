@@ -1,7 +1,8 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { NextApiHandler, NextApiRequest, NextApiResponse } from 'next';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { VERIFIED_BOT_HEADER } from '~/server/utils/bot-detection/header';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
@@ -15,6 +16,7 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const GOOGLEBOT = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
 const BROWSER = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0 Safari/537.36';
+const SOGOU = 'Sogou web spider/4.0(+http://www.sogou.com/docs/help/webmasters.htm#07)';
 // GOOGLEBOT_IP is in a googlebot-ips.json range; OTHER_IP is in no crawler range.
 const GOOGLEBOT_IP = '192.178.4.1';
 const OTHER_IP = '203.0.113.9';
@@ -147,5 +149,54 @@ describe('/api/trpc applies the API policy with no proxy in front', () => {
       [VERIFIED_BOT_HEADER]: 'googlebot',
     });
     expect(botSeen(o)).toBeNull();
+  });
+});
+
+/**
+ * The crawler budget on the real route: a known crawler family's request past its site-wide tRPC
+ * budget is answered 429 before any procedure runs. The window count is the cache's INCRBY reply.
+ */
+describe('/api/trpc crawler budget', () => {
+  let windowCount = 1;
+  const budgetKeys: string[] = [];
+  beforeEach(() => {
+    windowCount = 1;
+    budgetKeys.length = 0;
+    redisMock.redis.incrBy.mockImplementation(async (key: string) => {
+      if (key.includes('crawler-budget')) budgetKeys.push(key);
+      return windowCount;
+    });
+    redisMock.redis.ttl.mockImplementation(async () => 10);
+  });
+
+  it('answers a crawler over its budget 429 with Retry-After, before the procedure runs', async () => {
+    windowCount = 201;
+    const res = await fetch(`${baseUrl}/api/trpc/seen`, {
+      headers: { 'cf-ipcountry': 'US', 'user-agent': SOGOU },
+    });
+    expect(res.status).toBe(429);
+    expect(res.headers.get('retry-after')).toBe('30');
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect(await res.text()).toBe(
+      'Too many requests from this crawler. Please slow down and try again later.'
+    );
+    expect(budgetKeys).toEqual([expect.stringMatching(/crawler-budget:trpc:sogou$/)]);
+  });
+
+  it('lets a crawler at its budget reach the procedure', async () => {
+    windowCount = 200;
+    const o = await call({ 'cf-ipcountry': 'US', 'user-agent': SOGOU });
+    expect(botSeen(o)).toBeNull();
+    expect(budgetKeys).toHaveLength(1);
+  });
+
+  it.each([
+    ['a browser', BROWSER],
+    ['Googlebot', GOOGLEBOT],
+  ])('never counts %s', async (_label, ua) => {
+    windowCount = 1_000;
+    const o = await call({ 'cf-ipcountry': 'US', 'user-agent': ua });
+    expect(o.status).toBe(200);
+    expect(budgetKeys).toHaveLength(0);
   });
 });

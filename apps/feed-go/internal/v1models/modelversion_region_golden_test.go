@@ -17,7 +17,8 @@ import (
 // GET /api/v1/model-versions/[id] in and out of a restricted region, held to
 // testdata/golden/v1-model-versions/region-etag.json (`region`). Each case's `expect` is the REAL
 // Node handler's answer under its real MixedAuthEndpoint, measured and required by the app's
-// src/tests/api/v1/model-versions/region-etag-golden.test.ts. Never derived from this port: when a case
+// src/tests/api/v1/model-versions/region-etag-golden.test.ts until that handler's deletion (DESIGN.md
+// §20.8; a frozen record since). Never derived from this port: when a case
 // fails here, the port is wrong. Red on the base for every restricted case: the port handed each back
 // (`v1-model-versions-region`).
 

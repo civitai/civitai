@@ -43,7 +43,7 @@ import { Meta } from '~/components/Meta/Meta';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { IMAGE_MIME_TYPE } from '~/shared/constants/mime-types';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
@@ -274,7 +274,7 @@ function BadgeForm({
     if (file.size > maxSize) {
       showErrorNotification({
         title: 'File too large',
-        error: new Error(`File should not exceed ${formatBytes(maxSize)}`),
+        error: new Error(`File should not exceed ${formatByteLimit(maxSize)}`),
       });
       return;
     }

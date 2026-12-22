@@ -12,6 +12,7 @@ import { barFreeLabel, freeHintText } from '~/components/Sticker/free-offer';
 import {
   useFreePlacementStanding,
   useImagePlacementSpace,
+  useOwnsSticker,
   resolveStickerCounts,
   useStickerPlacementCounts,
   useStickerPlacements,
@@ -155,7 +156,10 @@ export function StickerPlacementBar({
   // price that turns into "free".
   const freeLabel = canPlace ? barFreeLabel(space ?? undefined, standing) : null;
 
-  const hint = canPlace ? freeHintText(space ?? undefined, standing) : null;
+  // "Free" here means placing a sticker you already own. Without one, the hint
+  // leads into the paid shop, so it waits until ownership is known to be non-zero.
+  const ownsSticker = useOwnsSticker();
+  const hint = canPlace && ownsSticker ? freeHintText(space ?? undefined, standing) : null;
   const [dismissedDay, setDismissedDay] = useState(readDismissedDay);
   const dismissHint = useCallback(() => {
     const day = utcDay();

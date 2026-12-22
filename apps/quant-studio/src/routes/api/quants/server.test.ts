@@ -41,14 +41,17 @@ const version = {
  * asked: a boolean, or an HTTP status. Returns whether a workflow was submitted.
  */
 function serve(opts: {
-  version?: 404 | Record<string, unknown>;
+  version?: 404 | 503 | Record<string, unknown>;
   permission: Partial<Record<'Quantize' | 'Download', boolean | number>>;
+  /** The orchestrator's answer to the submit, as an HTTP status; a workflow when omitted. */
+  orchestrator?: number;
 }) {
   const seen = { submitted: false };
   fetchMock.mockImplementation(async (input) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.host === 'orchestrator.test') {
       seen.submitted = true;
+      if (opts.orchestrator) return json({ title: 'orchestrator says no' }, opts.orchestrator);
       return json({
         id: 'wf1',
         status: 'processing',
@@ -56,8 +59,8 @@ function serve(opts: {
       });
     }
     if (url.pathname.startsWith('/api/v1/model-versions/'))
-      return opts.version === 404
-        ? json({ error: 'Model not found' }, 404)
+      return typeof opts.version === 'number'
+        ? json({ error: 'Model not found' }, opts.version)
         : json({ ...version, ...opts.version });
     if (url.pathname === '/api/v1/permissions/check') {
       const answer = opts.permission[url.searchParams.get('permission') as 'Quantize'];
@@ -99,6 +102,14 @@ describe('POST /api/quants', () => {
     expect(seen.submitted).toBe(true);
   });
 
+  // The main app keeps a paid submit disarmed after a 502, and offers it again after a 422.
+  it('answers 422 to an orchestrator refusal, and 502 when the workflow may have been charged', async () => {
+    serve({ permission: { Quantize: true }, orchestrator: 400 });
+    await expect(submit()).resolves.toEqual({ status: 422 });
+    serve({ permission: { Quantize: true }, orchestrator: 503 });
+    await expect(submit()).resolves.toEqual({ status: 502 });
+  });
+
   it('refuses, and spends nothing, when the main app says no', async () => {
     const seen = serve({ permission: { Quantize: false } });
     await expect(submit()).resolves.toEqual({ status: 403 });
@@ -108,6 +119,15 @@ describe('POST /api/quants', () => {
   it('refuses, and spends nothing, a version the user cannot see', async () => {
     const seen = serve({ version: 404, permission: { Quantize: true } });
     await expect(submit()).resolves.toEqual({ status: 404 });
+    expect(seen.submitted).toBe(false);
+  });
+
+  // Nothing was submitted, so the main app may offer the paid submit again.
+  it('answers a 4xx, and spends nothing, when the main app cannot be read', async () => {
+    const seen = serve({ version: 503, permission: { Quantize: true } });
+    const { status } = await submit();
+    expect(status).toBeGreaterThanOrEqual(400);
+    expect(status).toBeLessThan(500);
     expect(seen.submitted).toBe(false);
   });
 

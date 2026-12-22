@@ -8,19 +8,16 @@ import { BrowsingLevelBadge } from '~/components/BrowsingLevel/BrowsingLevelBadg
 import { VotableTag } from '~/components/VotableTags/VotableTag';
 import { VotableTagAdd } from '~/components/VotableTags/VotableTagAdd';
 import { VotableTagMature } from '~/components/VotableTags/VotableTagMature';
-import { useVoteForTags } from '~/components/VotableTags/votableTag.utils';
+import { sortVisibleTags, useVoteForTags } from '~/components/VotableTags/votableTag.utils';
 import { useImageSidebarEvent } from '~/components/Image/DetailV2/ImageSidebarEvents';
 import { SHOW_ALL_TAGS_KEY } from '~/components/Image/DetailV2/image-sidebar-storage';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { TagVotableEntityType, VotableTagModel } from '~/libs/tags';
-import { getIsPublicBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { trpc } from '~/utils/trpc';
 import { NsfwLevel } from '~/server/common/enums';
 import type { MediaType } from '~/shared/utils/prisma/enums';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { VotableTagsLine } from '~/components/VotableTags/VotableTagsLine';
-import { openContentDialog } from '~/components/Dialog/Common/ContentDialog';
 
 export function VotableTags({
   entityId: id,
@@ -34,8 +31,6 @@ export function VotableTags({
   highlightContested,
   onTagsLoaded,
   mediaType,
-  variant = 'full',
-  canEdit = false,
   ...props
 }: GalleryTagProps) {
   const currentUser = useCurrentUser();
@@ -50,23 +45,10 @@ export function VotableTags({
   const sendSidebarEvent = useImageSidebarEvent();
 
   const [showAll, setShowAll] = useLocalStorage({ key: SHOW_ALL_TAGS_KEY, defaultValue: false });
-  const visibleTags = useMemo(() => {
-    if (!tags) return [];
-    let displayTags = [...tags].sort((a, b) => {
-      const aMod = !getIsPublicBrowsingLevel(a.nsfwLevel);
-      const bMod = !getIsPublicBrowsingLevel(b.nsfwLevel);
-      const aNew = a.id === 0;
-      const bNew = b.id === 0;
-      if (aNew && !bNew) return -1;
-      if (!aNew && bNew) return 1;
-      if (aMod && !bMod) return -1;
-      if (!aMod && bMod) return 1;
-      return 0;
-    });
-    if (!features.canViewNsfw)
-      displayTags = displayTags.filter((x) => getIsPublicBrowsingLevel(x.nsfwLevel));
-    return displayTags;
-  }, [tags, features.canViewNsfw]);
+  const visibleTags = useMemo(
+    () => sortVisibleTags(tags ?? [], !!features.canViewNsfw),
+    [tags, features.canViewNsfw]
+  );
   const displayedTags = useMemo(
     () => (!collapsible || showAll ? visibleTags : visibleTags.slice(0, limit)),
     [visibleTags, showAll, collapsible, limit]
@@ -100,55 +82,10 @@ export function VotableTags({
     );
   if (!tags) return null;
 
-  const ratingBadge = (nsfwLevel || currentUser?.isModerator) && type === 'image' && (
-    <BrowsingLevelBadge
-      radius="xs"
-      browsingLevel={nsfwLevel}
-      className="cursor-pointer"
-      onClick={() =>
-        currentUser
-          ? openSetBrowsingLevelModal({ imageId: id, nsfwLevel: nsfwLevel ?? NsfwLevel.XXX })
-          : undefined
-      }
-    />
-  );
-
-  if (variant === 'line')
-    return (
-      <VotableTagsLine
-        tags={visibleTags}
-        ratingBadge={ratingBadge || null}
-        expanded={showAll}
-        onToggleExpanded={() => {
-          setShowAll((prev) => !prev);
-          sendSidebarEvent('tags', showAll ? 'close' : 'expandTags');
-        }}
-        mediaType={mediaType}
-        onEdit={
-          canEdit
-            ? () =>
-                openContentDialog({
-                  title: 'Tags',
-                  size: 'lg',
-                  children: (
-                    <VotableTags
-                      entityType={type}
-                      entityId={id}
-                      canAdd={canAdd}
-                      nsfwLevel={nsfwLevel}
-                      mediaType={mediaType}
-                    />
-                  ),
-                })
-            : undefined
-        }
-      />
-    );
-
   const showAddibles = !collapsible || showAll;
   return (
     <Group gap={4} {...props}>
-      {ratingBadge}
+      {type === 'image' && <ImageRatingBadge imageId={id} nsfwLevel={nsfwLevel} />}
       {canAdd && (
         <VotableTagAdd
           addTag={(tag) => {
@@ -219,8 +156,25 @@ type GalleryTagProps = {
   highlightContested?: boolean;
   onTagsLoaded?: (tags: VotableTagModel[]) => void;
   mediaType?: MediaType;
-  /** `line`: one line of tag links, voting in a modal (the image detail sidebar). */
-  variant?: 'line' | 'full';
-  /** `line` only: shows the "⋯" that opens the tag editor (the image's owner and mods). */
-  canEdit?: boolean;
 } & Omit<GroupProps, 'id'>;
+
+export const showsImageRating = (nsfwLevel: number | undefined, isModerator?: boolean) =>
+  !!nsfwLevel || !!isModerator;
+
+/** The image's rating; a signed-in viewer's click opens the rating vote. */
+export function ImageRatingBadge({ imageId, nsfwLevel }: { imageId: number; nsfwLevel?: number }) {
+  const currentUser = useCurrentUser();
+  if (!showsImageRating(nsfwLevel, currentUser?.isModerator)) return null;
+  return (
+    <BrowsingLevelBadge
+      radius="xs"
+      browsingLevel={nsfwLevel}
+      className="cursor-pointer"
+      onClick={() =>
+        currentUser
+          ? openSetBrowsingLevelModal({ imageId, nsfwLevel: nsfwLevel ?? NsfwLevel.XXX })
+          : undefined
+      }
+    />
+  );
+}

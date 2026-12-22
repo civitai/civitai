@@ -209,6 +209,9 @@ export const shellBackend: StudioBackend = {
     return (await res.json()) as { yellow: number; green: number; blue: number } | null;
   },
 
+  // The standalone shell has no experiment registry to run the offer's A/B.
+  getMembershipOffer: async () => null,
+
   getServiceStatus: async () => {
     const res = await fetch('/api/training-status');
     if (!res.ok) return null;

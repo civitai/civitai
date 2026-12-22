@@ -84,10 +84,14 @@ async function reserveAndSettle(
   return settleConversion(db, port, conversion, { now: NOW, log });
 }
 
+// Rows take createdAt from the clock while NOW is fixed: pin the clock to NOW, or the rows drift out of the retry window once real time passes it.
 beforeAll(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
   ({ pg, db } = await createQueueDb());
 });
 afterAll(async () => {
+  vi.useRealTimers();
   await pg.close();
 });
 beforeEach(async () => {

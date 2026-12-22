@@ -5,6 +5,7 @@ import { logger } from '@/utils/logger'
 // Import all handlers
 import { modelVersionHandler } from './model-version'
 import { postHandler } from './post'
+import { placementCountedHandler } from './placement'
 
 // Pre-compute outbox handler mappings at module load time
 const outboxHandlerMapper = createOutboxHandlerMapper<OutboxHandler<any>>()
@@ -12,7 +13,8 @@ const outboxHandlerMapper = createOutboxHandlerMapper<OutboxHandler<any>>()
 // Register all outbox handlers
 const handlers = {
   modelVersionHandler,
-  postHandler
+  postHandler,
+  placementCountedHandler
 }
 
 Object.entries(handlers).forEach(([name, handler]) => {

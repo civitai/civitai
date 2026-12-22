@@ -12,7 +12,7 @@ const ctx = {
 } as unknown as GenerationHandlerCtx;
 
 const base = {
-  ecosystem: 'MiniMaxMusic3',
+  surface: 'MiniMaxMusic3',
   workflow: 'txt2music',
   model: { id: minimaxMusicVersionIds['v3.0'] },
   duration: 60,
@@ -20,7 +20,7 @@ const base = {
 
 // Routed through the dispatcher rather than the handler directly: the switch case
 // is the wiring most easily forgotten, and a missing one throws
-// `Unknown ecosystem: MiniMaxMusic3` here rather than at submit time.
+// `form-graph lane has no handler for surface "MiniMaxMusic3"` here rather than at submit time.
 const steps = (data: Record<string, unknown>) =>
   createFormGraphStepInput({ ...base, ...data } as any, ctx);
 
@@ -55,6 +55,13 @@ describe('minimax music simple mode', () => {
       baseStepIndex: 3,
     });
     expect((music.input as any).lyrics).toEqual({ $ref: '$3', path: 'output.parsed.lyrics' });
+  });
+
+  it('drafts one sung line per 8 seconds of the cap', async () => {
+    const [chat] = await steps(simple);
+    expect(JSON.stringify(chat.input)).toContain(' at most 7 sung lines,');
+    // the typed-instrumental rule is for single-prompt drafting only
+    expect(JSON.stringify(chat.input)).not.toContain('If the request asks for an instrumental');
   });
 
   it('asks the drafting model for exactly those two keys', async () => {

@@ -16,7 +16,7 @@ describe('indexedPermissions', () => {
   });
 
   it('indexes no commercial use on a non-commercial base', () => {
-    expect(indexedPermissions(permissive, 'Qwen 2.1').allowCommercialUse).toEqual([
+    expect(indexedPermissions(permissive, 'Ideogram 4.0').allowCommercialUse).toEqual([
       CommercialUse.None,
     ]);
   });

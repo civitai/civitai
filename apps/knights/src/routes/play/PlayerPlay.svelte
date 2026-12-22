@@ -23,7 +23,7 @@
   import { QUESTIONS_DONE_MS, runCue } from './question-run';
   import AnswerPill from '$lib/AnswerPill.svelte';
   import '$lib/answer-row.css';
-  import { sound } from '$lib/sound';
+  import { judgmentSound, sound } from '$lib/sound';
   import WatchMeta from '$lib/WatchMeta.svelte';
   import { heartsLeft, landVote, pendingGoldVotes, pendingVotes, watchStrip, withVotesSent } from '$lib/chrome';
   import { leaveAction, watchInProgress } from '$lib/leave-guard';
@@ -37,7 +37,9 @@
   import { withSubmitter } from './submitter';
   import { closeGuide, guideShowing, openGuide, settleGuide, type GuideState } from './guide-dialog';
   import {
+    HEAD_WAIT_MS,
     MAX_EXCLUDED,
+    createHeadWaiter,
     createItemBuffer,
     createSerialQueue,
     createVoteTracker,
@@ -46,6 +48,7 @@
     refillCount,
     refusalNote,
     skillCheckCue,
+    SHIELD_CUE,
     type PickedItem,
   } from './optimistic';
   import { BLOCKED_ANSWER, BLOCK_REASONS, asksBlockReason, type BlockReason } from '$lib/block-reasons';
@@ -278,11 +281,11 @@
     sound.play(correct ? 'trial-correct' : 'trial-wrong');
   }
 
-  const submitApprentice: SubmitFunction = ({ submitter, formData }) => {
+  const submitApprentice: SubmitFunction = ({ action, submitter, formData }) => {
     withSubmitter(formData, submitter);
     submitting = true;
     picked = answerOf(submitter);
-    if (picked) sound.play('press');
+    playPress(action, submitter);
     return async ({ result, update }) => {
       try {
         if (result.type === 'success' && typeof result.data?.correct === 'boolean') {
@@ -325,13 +328,22 @@
   const answerOf = (submitter: HTMLElement | null) =>
     submitter instanceof HTMLButtonElement && submitter.name === 'answer' ? submitter.value : null;
 
-  const submit: SubmitFunction = ({ submitter, formData }) => {
+  function playPress(action: URL, submitter: HTMLElement | null) {
+    const name = judgmentSound({
+      skip: action.search.startsWith('?/skip'),
+      answer: answerOf(submitter),
+      submitterName: submitter instanceof HTMLButtonElement ? submitter.name : null,
+    });
+    if (name) sound.play(name);
+  }
+
+  const submit: SubmitFunction = ({ action, submitter, formData }) => {
     withSubmitter(formData, submitter);
     submitting = true;
     picked = answerOf(submitter);
     if (picked === BLOCKED_ANSWER && blockReason) formData.set('blockReason', blockReason);
     blockReason = null;
-    if (picked) sound.play('press');
+    playPress(action, submitter);
     if (picked) {
       // A plain post starts at once: no vote is queued ahead of it.
       const startPost = markPress(formData, pressSignals());
@@ -374,9 +386,17 @@
   const NOTE_MS = 5000;
 
   const JUDGED_NOTICE = 'You have already judged this one.';
+  const headWaiter = createHeadWaiter({
+    peek: () => buffer.peek(),
+    pending: () => buffer.size > 0 || refilling,
+  });
+  $effect(() => {
+    if (!refilling) headWaiter.notify();
+  });
   const syncBuffer = () => {
     buffered = buffer.size;
     decodeAhead();
+    headWaiter.notify();
   };
   function dropBuffered(key: string) {
     buffer.drop(key);
@@ -421,6 +441,7 @@
         .then(() => {
           if (mine !== epoch || !buffer.markDecoded(key)) return;
           preloaded.set(key, image);
+          headWaiter.notify();
         })
         .catch(() => {
           if (mine !== epoch) return;
@@ -506,12 +527,12 @@
     }
   });
 
-  // A right hidden-check answer while a smite weighs on the player: a short cue that it counted toward the next heart.
   let cue = $state<string | null>(null);
   // A report's confirmation is the same note, in the quiet border rather than the gold one.
   let cueQuiet = $state(false);
   let cueTimer: ReturnType<typeof setTimeout> | undefined;
   const CUE_MS = 2500;
+  const SHIELD_CUE_MS = 4500;
   const REPORTED_NOTICE = 'Reported, thanks';
   const REPORTED_MS = 2000;
   function confirmReport() {
@@ -526,7 +547,7 @@
     cue = next;
     cueQuiet = false;
     clearTimeout(cueTimer);
-    cueTimer = setTimeout(() => (cue = null), CUE_MS);
+    cueTimer = setTimeout(() => (cue = null), next === SHIELD_CUE ? SHIELD_CUE_MS : CUE_MS);
   }
   function clearCue() {
     cue = null;
@@ -635,10 +656,11 @@
     };
   };
 
-  // A vote or a skip moves on at once to the item buffered ahead and posts in the background. Without that item (or without
-  // JS) the form posts and the page reloads as before. An item already sent is never posted again, whatever token it
+  // A vote or a skip moves on at once to the item buffered ahead and posts in the background. While that item is still
+  // loading, the press is held (its answer lit) until it is ready; with nothing on its way, after HEAD_WAIT_MS, or without
+  // JS, the form posts and the page reloads as before. An item already sent is never posted again, whatever token it
   // came back with: the notice says so, and the page is read again if nothing is left in flight to do it.
-  const submitJudgment: SubmitFunction = (input) => {
+  const submitJudgment: SubmitFunction = async (input) => {
     const shown = view;
     const token = String(input.formData.get('item') ?? '');
     if (!shown || !token) return submit(input);
@@ -649,7 +671,26 @@
       if (!tracker.pending) void invalidate('app:play');
       return;
     }
-    const next = buffer.peek();
+    let next = buffer.peek();
+    if (!next && !paused) {
+      if (submitting) {
+        input.cancel();
+        return;
+      }
+      submitting = true;
+      picked = answerOf(input.submitter);
+      try {
+        next = await headWaiter.wait(HEAD_WAIT_MS);
+      } finally {
+        submitting = false;
+        picked = null;
+      }
+      // The item went from the screen while the press waited (settled, or the server's view took over).
+      if (view?.item.key !== key || settledOnScreen) {
+        input.cancel();
+        return;
+      }
+    }
     if (!next) return submitAndResync(input, key, token);
     input.cancel();
     if (cooling || !tracker.claim(key, token, input.action.search.startsWith('?/vote'))) return;
@@ -658,7 +699,7 @@
     const answer = answerOf(input.submitter);
     if (answer === BLOCKED_ANSWER && blockReason) input.formData.set('blockReason', blockReason);
     blockReason = null;
-    if (answer) sound.play('press');
+    playPress(input.action, input.submitter);
     local = buffer.next();
     preloaded.delete(next.item.key);
     syncBuffer();

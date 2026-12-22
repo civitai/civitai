@@ -23,7 +23,7 @@ const refinementGroups: {
   },
   {
     key: 'eventTags',
-    title: 'Event tags',
+    title: 'Tags',
     options: [
       { value: 'tagged', label: 'Has tags', chip: 'Has tags' },
       { value: 'untagged', label: 'No tags', chip: 'No tags' },

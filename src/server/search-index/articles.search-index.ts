@@ -104,6 +104,7 @@ export const transformData = async ({
   // A blocked banner is not a fallback: the document carries no block reason for a client to hide by.
   const servable = (image: Article['coverImage']) =>
     image && !withheld(image) && !hasBlockMarker(image) ? servableArticleImage(image) : null;
+  const now = new Date();
   const records = articles
     .map(({ tags, stats, bannerImage, user, ...articleRecord }) => {
       // Blocked or under-review cover: not indexed. Unscanned cover: indexed without it, so the
@@ -116,6 +117,11 @@ export const transformData = async ({
       if (!coverImage && !cover) return null;
       return {
         ...articleRecord,
+        // Newest sorts on publishedAt: a future date would pin the article to the top.
+        publishedAt:
+          articleRecord.publishedAt && articleRecord.publishedAt > now
+            ? articleRecord.createdAt
+            : articleRecord.publishedAt,
         metadata: articleMetadataForViewer(articleRecord.metadata as ArticleMetadata | null, {
           isOwner: false,
         }),

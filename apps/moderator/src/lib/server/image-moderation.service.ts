@@ -24,11 +24,17 @@ import {
 import {
   MINOR_CLEARED_ACTIVITY,
   MINOR_KEPT_ACTIVITY,
+  MINOR_PLAIN_ACCEPT_CLEARS_AT,
   ownerSelfFlagUnruledSql,
+  unansweredMinorReviewRequestSql,
 } from '@civitai/shared/minor-review-activity';
 import { syncSearchIndex } from './search-index';
 import { logToAxiom } from './axiom';
-import { disableMinorTagsAfterRuling, upsertTagsOnImageNew } from './tags-on-image.service';
+import {
+  afterTagWrite,
+  disableMinorTagsAfterRuling,
+  upsertTagsOnImageNew,
+} from './tags-on-image.service';
 import {
   applyBlockSideEffects,
   applyAcceptSideEffects,
@@ -39,6 +45,7 @@ import {
   notifyAppealResolved,
   emailAppealResolution,
   notifyImageRuleBlocked,
+  notifyMinorReviewAnswered,
   trackImageRestore,
 } from './image-moderation-effects';
 import { invalidateThumbnails, thumbnailParentId } from './thumbnail-cache';
@@ -280,7 +287,7 @@ export class RemovedImageNotRestorableError extends Error {
 export class OwnerSelfFlaggedMinorError extends Error {
   constructor(readonly imageId: number) {
     super(
-      `Image ${imageId} was flagged minor by its owner: clear the flag explicitly ("Accept + clear minor" on the minor queue) or remove it`
+      `Image ${imageId} was flagged minor by its owner: clear the flag explicitly ("Accept, not a minor (clears flag)" on the minor queue) or remove it`
     );
   }
 }
@@ -433,7 +440,7 @@ async function acceptImageUnder(
           ? {
               minor: removeMinorFlag
                 ? false
-                : sql<boolean>`CASE WHEN "nsfwLevel" >= 4 THEN FALSE ELSE TRUE END`,
+                : sql<boolean>`CASE WHEN "nsfwLevel" >= ${MINOR_PLAIN_ACCEPT_CLEARS_AT} THEN FALSE ELSE TRUE END`,
             }
           : {}),
       })
@@ -480,6 +487,10 @@ async function acceptImageUnder(
             ? sql`(SELECT pre."minor" FROM "Image" pre WHERE pre."id" = ${imageId})`
             : sql`NULL`
         }`.as('wasMinor'),
+        // Read before this accept logs its ruling, which then answers the request.
+        sql<boolean>`${
+          nr === 'minor' ? sql.raw(unansweredMinorReviewRequestSql('"Image"."id"')) : sql`false`
+        }`.as('answersRequest'),
       ])
       .executeTakeFirst();
     // Every accept out of the minor queue logs exactly one of these beside `review`, so the log shows
@@ -560,6 +571,16 @@ async function acceptImageUnder(
       reason: updated.ruleReason,
       type: img.type,
     });
+  if (nr === 'minor' && updated.answersRequest) {
+    const cleared = !!updated.wasMinor && !updated.minor;
+    if (cleared || updated.minor)
+      await notifyMinorReviewAnswered({
+        imageId,
+        ownerId: img.userId,
+        kept: !cleared,
+        ruledAt: new Date(),
+      });
+  }
   if (restored) {
     await dropBlockedImageDeleteQueue(imageId);
   } else await restartBlockedImageDeleteClock(imageId);
@@ -570,17 +591,18 @@ async function acceptImageUnder(
     .where('imageId', '=', imageId)
     .execute();
   if (reviewTags.length) {
-    await upsertTagsOnImageNew(
-      reviewTags.map((t) => ({
-        imageId,
-        tagId: t.tagId,
-        automated: false,
-        disabled: true,
-        needsReview: false,
-      })),
-      { withheldFor: { csamReview } }
-    );
-    await dbWrite.deleteFrom('ImageTagForReview').where('imageId', '=', imageId).execute();
+    const items = reviewTags.map((t) => ({
+      imageId,
+      tagId: t.tagId,
+      automated: false,
+      disabled: true,
+      needsReview: false,
+    }));
+    const written = await upsertTagsOnImageNew(items, { withheldFor: { csamReview } });
+    if (written.has(imageId))
+      await dbWrite.deleteFrom('ImageTagForReview').where('imageId', '=', imageId).execute();
+    // The tags stay live, and one that blocks the image must put it back in review.
+    else await afterTagWrite(items);
   } else if (restored) {
     await recompute(imageId);
     syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'update' });

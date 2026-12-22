@@ -1,6 +1,7 @@
 import { createFliptClient } from '@civitai/flipt';
 import { env } from '~/env/server';
 import { logToAxiom } from '../logging/client';
+import { createCachedFlagGate } from '~/server/utils/cached-flag-gate';
 
 export enum FLIPT_FEATURE_FLAGS {
   // Brake for apps under moderator impersonation, evaluated for the moderator. Off, missing or
@@ -23,6 +24,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // turn it on for one crucible with an ENTITY_ID segment. Read with `readFliptBoolean` where an
   // unreadable flag must not report a whole queue.
   CRUCIBLE_CHECK_REVIEW_QUEUE = 'crucible-check-review-queue',
+  // Variant `shadow` runs the crucible abuse check, and its attachment is the thresholds
+  // (crucible-abuse-check/config.ts). Any other answer, a missing or unreachable flag included, is off.
+  CRUCIBLE_ABUSE_CHECK = 'crucible-abuse-check',
   // Mirrors the `knightsApp` fliptKey (KNIGHTS_APP_FLIPT_FLAG) and the Knights app's own access flag.
   // Read here with no user for the server-side cutover from the old in-app game.
   KNIGHTS_APP = 'knights-of-new-order-app',
@@ -186,6 +190,26 @@ export enum FLIPT_FEATURE_FLAGS {
   // environment must set a non-zero value before flipping. Failures surface as pg errors, not
   // Prisma P2024/P1008.
   KYSELY_HOT_READS_13 = 'kysely-hot-reads-13',
+  // The hot raw reads listed in `~/server/services/hot-reads-14.reads` run through `queryPrismaSql`,
+  // as KYSELY_HOT_READS_13's do. Boolean, evaluated with no entity id; a missing key reads as off.
+  //
+  // 🔴 ADD THE KEY TO FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC, so the Flipt
+  // client does not log an unknown-key error on every evaluation.
+  //
+  // 🔴 ON MOVES THESE READS OFF PRISMA'S POOLS ONTO `pgDbRead` (kyselyRead), or `pgDbWrite`
+  // (kyselyWrite) where the Prisma read used dbWrite (the two entity cache fills always do, and the
+  // content counts do on a refresh). The same acquire-wait note as KYSELY_HOT_READS_13 applies.
+  KYSELY_HOT_READS_14 = 'kysely-hot-reads-14',
+  // The review list reads listed in `~/server/services/hot-reads-15.reads` run through
+  // `queryPrismaSql`, as KYSELY_HOT_READS_13's do. Boolean, evaluated with no entity id; a missing
+  // key reads as off.
+  //
+  // 🔴 ADD THE KEY TO FLAG STATE (enabled: false) BEFORE THIS CODE SERVES TRAFFIC, so the Flipt
+  // client does not log an unknown-key error on every evaluation.
+  //
+  // 🔴 ON MOVES THESE READS OFF PRISMA'S POOLS ONTO `pgDbRead` (kyselyRead): all four read the
+  // replica. The same acquire-wait note as KYSELY_HOT_READS_13 applies.
+  KYSELY_HOT_READS_15 = 'kysely-hot-reads-15',
   // ON skips `getImagesForModelVersionCache`'s per-entry tag lookup, which is keyed by model
   // version ids as if they were image ids (so a hit attaches an unrelated image's tags) and whose
   // result no consumer reads. Evaluated without a user id on every call.
@@ -263,6 +287,14 @@ export enum FLIPT_FEATURE_FLAGS {
   // DELETE_OLD_TRAINING_DATA_MAX_ROWS_PER_PASS because a two-flag order that nobody records is a
   // trap rather than a safeguard.
   TRAINING_DATA_PURGE_DRY_RUN = 'training-data-purge-dry-run',
+  // A variant flag whose key is the row count for one pass (e.g. "20"); unset, the full cap.
+  TRAINING_DATA_PURGE_CAP = 'training-data-purge-cap',
+  // Both default off and must exist in Flipt (disabled) before deploy. Locate: the storage resolver's
+  // `/locate` lookup, turned on once that route is live. Delete: deletes in purge-replaced-files'
+  // deleted-files branch; off, that branch only reports what it would delete. A row a person confirmed
+  // deleting by hand is still dropped once the lookup finds every place empty.
+  STORAGE_RESOLVER_LOCATE = 'storage-resolver-locate',
+  DELETED_FILE_PURGE_DELETE = 'deleted-file-purge-delete',
   AI_TOOLKIT_SD15 = 'ai-toolkit-sd15',
   AI_TOOLKIT_SDXL = 'ai-toolkit-sdxl',
   AI_TOOLKIT_FLUX = 'ai-toolkit-flux',
@@ -284,6 +316,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // date for any day without an applied entry.
   DAILY_CHALLENGE_SCHEDULE = 'daily-challenge-schedule',
   DAILY_CHALLENGE_RUBRIC_ROTATION = 'daily-challenge-rubric-rotation',
+  // Generated covers for system dailies (challenge-cover-gen.ts). Default-off: off, unknown or
+  // unreachable leaves the showcase copy as the cover and the cover job idle.
+  DAILY_CHALLENGE_GENERATED_COVER = 'daily-challenge-generated-cover',
   // Streams the two large evidence archives straight to object storage instead of staging them
   // on the container's local scratch volume first. DEFAULT-OFF — `isFlipt` returns false for an
   // unknown flag or an unreachable Flipt, which leaves the long-standing disk-staging path in
@@ -325,6 +360,9 @@ export enum FLIPT_FEATURE_FLAGS {
   RECIPE_RUNNER_LOOP = 'recipe-runner-loop',
   // The weekly missed-notification digest email (`missed-notification-digest` job), evaluated per user.
   MISSED_NOTIFICATION_DIGEST = 'missed-notification-digest',
+  // The `tree-farm-post-event` job; off, missing or unreadable: it does nothing. Leave it on until
+  // claims close: grants still write unlimited copies, and only a later run gives them their 100.
+  TREE_FARM_2026_POST_EVENT = 'tree-farm-2026-post-event',
   // The "see it on civitai.red" pointer for a training dataset .com refuses for its rating
   // (`trainingDataPublicView`). Off, missing or unreachable: no pointer, the dataset is absent as
   // before. BOOLEAN ONLY: evaluated with no entity and no context.
@@ -512,6 +550,18 @@ export enum FLIPT_FEATURE_FLAGS {
   // parse. Evaluated per request (user id, or one of a fixed set of anonymous buckets) so a
   // percentage rollout splits traffic.
   SSR_SKIP_TRPCSTATE_REPARSE = 'ssr-skip-trpcstate-reparse',
+  // Kill switch for the same-URL reload-loop guard (`~/server/utils/ssr-loop-guard.server`), which
+  // answers 429 to a viewer re-rendering one page faster than a person can. 🔴 NOT default-off: an
+  // unreadable flag (no client yet, an evaluation error, a missing key) counts as ON, so the guard
+  // runs before the key exists. Global boolean, evaluated with no entity or context, read at most
+  // once per 5s per process. Set it to `enabled: false` to turn the guard off without a deploy.
+  SSR_SAME_URL_LOOP_GUARD = 'ssr-same-url-loop-guard',
+  // Kill switch for the crawler budget (`~/server/utils/crawler-budget.server`), which answers 429
+  // to a known crawler family past its site-wide page-render or tRPC budget. 🔴 NOT default-off,
+  // same as `ssr-same-url-loop-guard`: an unreadable flag (no client yet, an evaluation error, a
+  // missing key) counts as ON. Global boolean, evaluated with no entity or context, read at most
+  // once per 5s per process. Set it to `enabled: false` to turn the budget off without a deploy.
+  CRAWLER_BUDGET = 'crawler-budget',
   // Lets `withSpan` (@civitai/telemetry/otel-helpers) run its work without opening a span when the
   // active parent is a local, unsampled span — that span could never be recorded or exported.
   // DEFAULT-OFF: `isFliptSync` returns null for an unknown flag or an uninitialized client, which
@@ -549,6 +599,15 @@ export enum FLIPT_FEATURE_FLAGS {
   // `evaluateBoolean` throws (skipping the eval cache) and `isFliptSync` swallows it, at most once
   // per 5s per process.
   FEATURE_FLAGS_STATE_VERSION_CACHE = 'feature-flags-state-version-cache',
+  // Eval-cache keys for boolean flags: ON = keyed on the inputs the flag's rollouts read, so a flag
+  // answered the same for everyone has one cached answer per process instead of one per user
+  // (`projectEvalCacheKeys` in @civitai/flipt); OFF/unknown = keyed on (flag, entity, whole
+  // context), as before. Same answers either way. Global boolean, evaluated with no entity or
+  // context, at most once per 5s per process.
+  //
+  // Add the key (enabled: false) to flag state before flipping it. A missing key reads as off:
+  // `evaluateBoolean` throws and `isFliptSync` swallows it, at most once per 5s per process.
+  FLIPT_EVAL_KEY_PROJECTION = 'flipt-eval-key-projection',
   // Kill switch for BOTH unattended paths that flag a model minor by SHA256
   // match: the scan-time hook and the nightly sweep job. DEFAULT-OFF — isFlipt
   // returns false for an unknown flag or an unreachable Flipt, and for a path
@@ -728,11 +787,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // the rollouts AND disable. Unreadable keeps filtering. Create the key disabled with no rollouts,
   // and apply migration `20271231184217_curation_exclusion`, before the release.
   CURATION_EXCLUSION_AUTO_FEATURE = 'curation-exclusion-auto-feature',
-  // Arms the placement Buzz reconcile sweep. Default-off, and it must STAY off
-  // until the migration's backfill has been re-run against the deployed code —
-  // everything approved between the ALTER and that re-run carries no
-  // `metricCountedAt` while already having been counted, so a sweep running
-  // first re-emits all of it and roughly doubles those counters permanently.
+  // Arms the placement Buzz sweep (placement-metrics.service.ts). Default-off. Turn it on only
+  // after the event-engine release that handles `placement.counted`, and never re-run the
+  // migration's stamping backfill first: no placement has been counted yet, so a stamp now loses it.
   PLACEMENT_METRIC_SWEEP = 'placement-metric-sweep',
   /** Turns on the deal-file retention sweep; off, or missing, it marks nothing for deletion. */
   SERVICE_DEAL_FILE_RETENTION = 'service-deal-file-retention',
@@ -1186,10 +1243,20 @@ declare global {
   var __civitaiFliptClient: ReturnType<typeof createFliptClient> | undefined;
 }
 
+// The `flipt-eval-key-projection` switch, read through the client it configures (the client does
+// not consult the gate for that inner read). With this module emitted twice, the client keeps the
+// gate of the copy that built it; the other copy's gate is never called.
+const evalKeyProjectionGate = createCachedFlagGate(() =>
+  globalThis.__civitaiFliptClient
+    ? globalThis.__civitaiFliptClient.isEnabledSync(FLIPT_FEATURE_FLAGS.FLIPT_EVAL_KEY_PROJECTION)
+    : null
+);
+
 const flipt = (globalThis.__civitaiFliptClient ??= createFliptClient({
   url: env.FLIPT_URL,
   clientToken: env.FLIPT_FETCHER_SECRET,
   cacheBypass: FLIPT_EVAL_CACHE_BYPASS,
+  projectEvalCacheKeys: evalKeyProjectionGate,
   onInitError: (error) => {
     logToAxiom(
       {

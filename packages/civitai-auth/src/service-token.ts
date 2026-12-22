@@ -162,14 +162,64 @@ export function createServiceTokenSource(
       }
       return startMint();
     },
-    /** The resource rejected the token: the next `token()` mints a replacement. */
-    invalidate(): void {
+    /**
+     * The resource rejected the token: the next `token()` mints a replacement. Passing the rejected
+     * token makes a late rejection of one already replaced a no-op.
+     */
+    invalidate(token?: string): void {
+      if (token !== undefined && current?.token !== token) return;
       rejected = true;
     },
   };
 }
 
 export type ServiceTokenSource = ReturnType<typeof createServiceTokenSource>;
+
+/** No token could be had, so the request was never sent. */
+export class ServiceTokenUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super('service token unavailable', { cause });
+    this.name = 'ServiceTokenUnavailableError';
+  }
+}
+
+export interface ServiceCredential {
+  token(): Promise<string>;
+  /** `rejected` is the token the resource refused; a source may use it to ignore a rejection of a token it has already replaced. */
+  invalidate(rejected?: string): void | Promise<void>;
+}
+
+/**
+ * Sends with the credential's token and, when the resource answers 401, once more with a replacement.
+ * A 401 is refused before the resource acts, so even a write is safe to send twice: `send` builds a
+ * fresh request (body, deadline) per call. A token that cannot be had throws
+ * `ServiceTokenUnavailableError`.
+ */
+export async function sendWithServiceToken(
+  credential: ServiceCredential,
+  send: (token: string) => Promise<Response>
+): Promise<Response> {
+  const token = () =>
+    credential.token().catch((error: unknown) => {
+      throw new ServiceTokenUnavailableError(error);
+    });
+  const first = await token();
+  const res = await send(first);
+  if (res.status !== 401) return res;
+  try {
+    await credential.invalidate(first);
+  } catch {
+    return res;
+  }
+  // A source that will not replace the token yet (its mint floor) hands the same one back.
+  const fresh = await token();
+  if (fresh === first) return res;
+  // An unread body holds its connection until garbage collection.
+  await res.body?.cancel().catch(() => {});
+  const retried = await send(fresh);
+  if (retried.status === 401) await Promise.resolve(credential.invalidate(fresh)).catch(() => {});
+  return retried;
+}
 
 /**
  * A drop-in `fetch` that sends `credential()`'s token as the bearer and invalidates it when the
@@ -184,14 +234,18 @@ export function serviceTokenFetch(
     const headers = new Headers(
       init?.headers ?? (input instanceof Request ? input.headers : undefined)
     );
-    if (source) headers.set('Authorization', `Bearer ${await source.token()}`);
+    const token = source ? await source.token() : undefined;
+    if (token) headers.set('Authorization', `Bearer ${token}`);
     const res = await fetch(input, { ...init, headers });
-    if (res.status === 401) source?.invalidate();
+    if (res.status === 401) source?.invalidate(token);
     return res;
   };
 }
 
 export const ORCHESTRATION_RESOURCE = 'https://orchestration.civitai.com';
+/** The same prod orchestrator, reached from inside the cluster. */
+const ORCHESTRATION_IN_CLUSTER_ORIGIN =
+  'http://orchestration-api.orchestration-poc.svc.cluster.local:8080';
 
 export type SystemOrchestratorEnv = {
   ORCHESTRATOR_CLIENT_ID?: string;
@@ -226,8 +280,8 @@ const reportedMisconfigurations = new Set<string>();
  * An app's own orchestrator credential: a hub service token when `ORCHESTRATOR_CLIENT_ID` and
  * `ORCHESTRATOR_CLIENT_SECRET` are set, and only that; else the classical `ORCHESTRATOR_ACCESS_TOKEN`;
  * else null. `ORCHESTRATOR_MODE=dev` stays classical, since the service resource is the prod
- * orchestrator. With the client set but `ORCHESTRATOR_ENDPOINT` on another origin than that resource, it is
- * null, and `onMisconfigured` hears of it once. The main app's counterpart, `getSystemOrchestratorToken`, has
+ * orchestrator. With the client set but `ORCHESTRATOR_ENDPOINT` neither that resource nor its in-cluster address, it
+ * is null, and `onMisconfigured` hears of it once. The main app's counterpart, `getSystemOrchestratorToken`, has
  * neither the dev nor the origin rule, deliberately.
  */
 export function systemOrchestratorCredential(
@@ -240,7 +294,7 @@ export function systemOrchestratorCredential(
     // fall back to the classical key when the client is configured.
     const endpointOrigin = originOf(env.ORCHESTRATOR_ENDPOINT);
     const resourceOrigin = new URL(ORCHESTRATION_RESOURCE).origin;
-    if (endpointOrigin !== resourceOrigin) {
+    if (endpointOrigin !== resourceOrigin && endpointOrigin !== ORCHESTRATION_IN_CLUSTER_ORIGIN) {
       const reportKey = `${clientId}\n${endpointOrigin}`;
       if (!reportedMisconfigurations.has(reportKey)) {
         reportedMisconfigurations.add(reportKey);

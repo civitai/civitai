@@ -37,9 +37,12 @@ export function uniqueBaseNames(names: string[], fallback = 'image'): string[] {
  *  uncaptioned file stays uncaptioned, so re-importing still auto-labels it. */
 export async function buildDatasetZip(
   items: DatasetZipItem[],
-  trigger = ''
+  trigger = '',
+  /** Written as-is beside the items (path → content); the zip is built even when no item loads. */
+  files: Record<string, string> = {}
 ): Promise<{ blob: Blob | null; included: number; failed: number }> {
   const zip = new JSZip();
+  for (const [path, content] of Object.entries(files)) zip.file(path, content);
   let included = 0;
   await pool(items, 6, async (item) => {
     let blob: Blob;
@@ -55,7 +58,7 @@ export async function buildDatasetZip(
     if (caption) zip.file(`${item.base}.txt`, withTrigger(trigger, caption));
   });
   const failed = items.length - included;
-  if (included === 0) return { blob: null, included, failed };
+  if (included === 0 && !Object.keys(files).length) return { blob: null, included, failed };
   const bytes = await zip.generateAsync({ type: 'arraybuffer' });
   return { blob: new Blob([bytes], { type: 'application/zip' }), included, failed };
 }

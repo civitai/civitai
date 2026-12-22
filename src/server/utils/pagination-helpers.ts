@@ -363,6 +363,29 @@ export function getCursor(sortString: string, cursor: string | number | bigint |
 }
 
 /**
+ * {@link getCursor}'s predicate as one row comparison, `(a, b) <= (x, y)`, which a btree index on
+ * the sort columns can seek to; the OR-chain is only a filter. Every field must sort one way.
+ */
+export function getRowCursor(
+  sortString: string,
+  cursor: string | number | bigint | Date | undefined
+) {
+  const sortFields = parseSortString(sortString);
+  const { order } = sortFields[0];
+  if (sortFields.some((x) => x.order !== order))
+    throw new Error(`getRowCursor needs one sort direction: ${sortString}`);
+  const fields = sortFields.map((x) => x.field);
+  const prop = fields.length === 1 ? fields[0] : `CONCAT(${fields.join(`, '|', `)})`;
+  if (!cursor) return { where: undefined, prop };
+
+  const cursors = parseCursor(sortFields, cursor);
+  const where = Prisma.sql`(${Prisma.raw(fields.join(', '))}) ${Prisma.raw(
+    cursorOperator(order, true)
+  )} (${Prisma.join(fields.map((field) => cursors[field]))})`;
+  return { where, prop };
+}
+
+/**
  * Split-cursor variant of {@link getCursor} that returns the cursor predicate as
  * two separate clauses suitable for a UNION ALL rewrite.
  *

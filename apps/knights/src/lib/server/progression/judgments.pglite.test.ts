@@ -137,7 +137,11 @@ describe('listJudgments', () => {
         ['vote', '2026-12-15T11:00:00.000Z'],
         ['practice', '2026-12-15T10:30:00.000Z'],
       ]);
-      expect(judgments[0]).toMatchObject({ itemId: after, status: 'pending', gold: PROGRESSION.baseGold });
+      expect(judgments[0]).toMatchObject({
+        itemId: after,
+        status: 'pending',
+        gold: PROGRESSION.baseGold,
+      });
       for (const filter of JUDGMENT_FILTERS) {
         const ids = (await listJudgments(db, 1, { page: 1, filter })).judgments
           .filter((j) => j.kind === 'vote')
@@ -199,7 +203,11 @@ describe('listJudgments', () => {
       for (const filter of JUDGMENT_FILTERS) {
         const rows = (await listJudgments(db, 1, { page: 1, filter })).judgments;
         const expected = all.filter((j) =>
-          filter === 'all' ? true : filter === 'smites' ? j.smite : j.status === filter
+          filter === 'all'
+            ? true
+            : filter === 'smites'
+            ? j.smite || j.shielded
+            : j.status === filter
         );
         expect(rows.map((j) => j.itemId)).toEqual(expected.map((j) => j.itemId));
         for (const row of rows)
@@ -301,7 +309,7 @@ describe('listJudgments', () => {
       });
     });
 
-    it('marks a failed skill check whose smite a shield blocked, outside the Smites filter', async () => {
+    it('marks a failed skill check whose smite a shield blocked, and lists it under Smites', async () => {
       await seedImage(pg, 42);
       await pg.exec(
         `INSERT INTO "KnightsReferenceImage" ("id","imageId","pool","answer","source","questionKey")
@@ -314,7 +322,9 @@ describe('listJudgments', () => {
 
       const all = (await listJudgments(db, 1, { page: 1 })).judgments;
       expect(all).toMatchObject([{ shielded: true, smite: false, status: 'wrong' }]);
-      expect((await listJudgments(db, 1, { page: 1, filter: 'smites' })).judgments).toEqual([]);
+      expect((await listJudgments(db, 1, { page: 1, filter: 'smites' })).judgments).toMatchObject([
+        { shielded: true, smite: false },
+      ]);
     });
 
     it('names the level a moderator ruled on a closed item', async () => {

@@ -14,9 +14,9 @@ export const heartBackLine = (heartBack: { done: number; needed: number } | null
 export const heartBackShort = (heartBack: { done: number; needed: number } | null) =>
   heartBack ? `${heartBack.done}/${heartBack.needed}` : null;
 
-/** Notices that cost the player no heart: a close call, or a smite a shield blocked. */
+/** Notices that cost the player no heart: a close call, an answer above the players' own, or a smite a shield blocked. */
 export const isCalmNotice = (consequence: string) =>
-  consequence === 'close' || consequence === 'shielded';
+  consequence === 'close' || consequence === 'high' || consequence === 'shielded';
 
 /** A toast of calm notices only is information, not an alarm. */
 export const noticeTone = (notices: { consequence: string }[]): 'calm' | 'alarm' =>

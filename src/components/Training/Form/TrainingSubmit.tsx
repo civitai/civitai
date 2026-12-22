@@ -99,7 +99,7 @@ import {
   isValidRapid,
   rapidEta,
   type TrainingBaseModelType,
-  trainingLicenseEcosystem,
+  trainingLicenseBaseModel,
   trainingModelInfo,
 } from '~/utils/training';
 import { trpc } from '~/utils/trpc';
@@ -136,7 +136,7 @@ export const TrainingFormSubmit = ({ model }: { model: NonNullable<TrainingModel
     (state) => state[model.id] ?? { ...getDefaultTrainingStateFor(thisMediaType) }
   );
   const license = useGenerationLicenseFor(
-    runs.map((run) => trainingLicenseEcosystem(run.base)).find(isDefined)
+    runs.map((run) => trainingLicenseBaseModel(run.base)).find(isDefined)
   );
 
   const [selectedRunIndex, setSelectedRunIndex] = useState<number>(0);

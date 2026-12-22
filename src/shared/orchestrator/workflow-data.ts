@@ -1,5 +1,7 @@
 import type { NsfwLevel, WorkflowCost } from '@civitai/orchestration-client';
+import { normalizeSelection, surfaceOfParams } from '~/shared/form-graph/generation/base-model';
 import { isGlbFormat } from '~/shared/orchestrator/model3d-output';
+import { outputDimensionsFromParams } from '~/shared/orchestrator/output-dimensions';
 import type {
   NormalizedWorkflow,
   NormalizedWorkflowMetadata,
@@ -14,11 +16,7 @@ import type {
 } from '~/server/services/orchestrator/orchestration-new.service';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 import { UNMARKED_SOURCE_IMAGE_MESSAGE } from '~/shared/constants/mature-source.constants';
-import {
-  exceedsNsfwLevel,
-  isPrivateMature,
-  isMature,
-} from '~/shared/constants/orchestrator.constants';
+import { ratingBlock } from '@civitai/shared/orchestrator-rating-block';
 import { canUseWorkflowOutput } from '~/shared/generation/config/output-uses';
 import { workflowConfigByKey } from '~/shared/generation/config/workflows';
 import type { OutputUse } from '~/shared/generation/config/types';
@@ -37,6 +35,14 @@ export const defaultWorkflowCost: WorkflowCost = {
   fixed: { additionalNetworks: 0, priority: 0, format: 0 },
   tips: { creators: 0, civitai: 0 },
 };
+
+/** Only a usable ratio: a size like "auto" or a negative one gives none (a square tile, as before). */
+function aspectOf(params: Record<string, unknown>, index: number): number | undefined {
+  const dims = outputDimensionsFromParams(params, { index });
+  if (!dims) return undefined;
+  const aspect = dims.width / dims.height;
+  return Number.isFinite(aspect) && aspect > 0 ? aspect : undefined;
+}
 
 // =============================================================================
 // WorkflowDataOptions
@@ -91,7 +97,7 @@ export const blockedReasonMessage = (blockedReason: string | undefined) =>
  * Video engines the orchestrator never rates (the provider moderates its own output), so a hold
  * on them never releases. Remove once it writes `nsfwLevel: 'na'` on unscanned outputs.
  */
-const NEVER_RATED_VIDEO_ECOSYSTEMS = new Set(['GeminiOmni', 'Grok', 'Kling', 'Veo3', 'Vidu']);
+const NEVER_RATED_VIDEO_SURFACES = new Set(['GeminiOmni', 'Grok', 'Kling', 'Veo3', 'Vidu']);
 
 type StepParamsSource = {
   $type?: string;
@@ -143,15 +149,16 @@ export function resolveStepParams(
 
 /**
  * Whether a step is one of those engines generating video. An upscale or interpolation step
- * carries its source's ecosystem in its params, but the orchestrator scans what it produces.
+ * carries its source's base model in its params, but the orchestrator scans what it produces.
  */
 export function isNeverRatedVideoStep(
   step: StepParamsSource,
   wfParams: NormalizedWorkflowMetadata['params'] | null | undefined
 ) {
   if (step.$type !== 'videoGen') return false;
-  const ecosystem = resolveStepParams(step.metadata, wfParams).ecosystem;
-  return typeof ecosystem === 'string' && NEVER_RATED_VIDEO_ECOSYSTEMS.has(ecosystem);
+  // Params record a base model, or an older release's ecosystem key.
+  const surface = surfaceOfParams(resolveStepParams(step.metadata, wfParams));
+  return !!surface && NEVER_RATED_VIDEO_SURFACES.has(surface);
 }
 
 /**
@@ -257,11 +264,30 @@ export class WorkflowData {
   get outputCount() {
     return this.shownOutput.length;
   }
+  /**
+   * How many outputs the user should end up with: the shown outputs once the orchestrator has
+   * listed any, else the quantity the request asked for. Under-counts when only some of several
+   * shown steps have listed their outputs yet.
+   */
+  get expectedOutputCount(): number {
+    return this.outputCount || ((this.params.quantity as number | undefined) ?? 1);
+  }
+  /**
+   * The aspect ratio (width / height) the request's params give output `index`, by the rule that
+   * sizes listed outputs (`outputDimensionsFromParams`); undefined when they give none.
+   */
+  expectedOutputAspectAt(index: number): number | undefined {
+    return aspectOf(this.params as Record<string, unknown>, index);
+  }
   get completedCount() {
     return this.#shownSteps.reduce((n, s) => n + s.completedCount, 0);
   }
   get processingCount() {
-    return this.#shownSteps.reduce((n, s) => n + s.processingCount, 0);
+    return this.awaitingOutputs.length;
+  }
+  /** Shown outputs still waiting on a result. See `StepData.awaitingOutputs`. */
+  get awaitingOutputs(): Array<ImageBlob | VideoBlob | AudioBlob | Model3DBlob> {
+    return this.#shownSteps.flatMap((s) => s.awaitingOutputs);
   }
   get blockedCount() {
     return this.#shownSteps.reduce((n, s) => n + s.blockedCount, 0);
@@ -326,6 +352,13 @@ export class StepData {
 
   get params(): Partial<NormalizedWorkflowMetadata['params']> {
     return resolveStepParams(this.metadata, this.#workflow.metadata?.params);
+  }
+  /**
+   * Step params over the workflow's, per field, as the server builds paramsForDimensions: a step
+   * without a size takes the workflow's.
+   */
+  expectedOutputAspectAt(index: number): number | undefined {
+    return aspectOf({ ...this.#workflow.params, ...this.params } as Record<string, unknown>, index);
   }
   get resources(): NormalizedWorkflowMetadata['resources'] {
     if (this.metadata.resources?.length) return this.metadata.resources;
@@ -396,8 +429,15 @@ export class StepData {
   }
   /** Count of outputs still waiting on a result (step hasn't terminated, blob not yet available, not blocked). */
   get processingCount(): number {
-    if (this.status && orchestratorCompletedStatuses.includes(this.status)) return 0;
-    return this.output.filter((x) => !x.available && !x.blockedReason).length;
+    return this.awaitingOutputs.length;
+  }
+  /**
+   * Outputs the orchestrator has listed that are still waiting on a result: the step hasn't
+   * terminated, the blob isn't available yet, and it isn't blocked.
+   */
+  get awaitingOutputs(): Array<ImageBlob | VideoBlob | AudioBlob | Model3DBlob> {
+    if (this.status && orchestratorCompletedStatuses.includes(this.status)) return [];
+    return this.output.filter((x) => !x.available && !x.blockedReason);
   }
   /** Count of outputs with a blockedReason. */
   get blockedCount(): number {
@@ -498,15 +538,21 @@ export abstract class BlobData {
       const neverRated = isNeverRatedVideoStep(step, step.workflow?.metadata?.params);
       if (holdUnrated && isUnratedOutput(data, neverRated)) {
         this.blockedReason = PENDING_RATING;
-      } else if (isPrivateGeneration && isPrivateMature(data.nsfwLevel)) {
-        // Ahead of the cap: a private submit always carries a PG-13 cap, and this names its cause.
-        this.blockedReason = PRIVATE_GEN;
-      } else if (nsfwCap && exceedsNsfwLevel(data.nsfwLevel, nsfwCap)) {
-        // The orchestrator reports these available but serves a placeholder in their place.
-        this.blockedReason = NSFW_CAPPED;
-      } else if (isMature(data.nsfwLevel)) {
-        if (domain.green) this.blockedReason = 'siteRestricted';
-        else if (allowMatureContent === false) this.blockedReason = 'canUpgrade';
+      } else {
+        // The rating part is the shared rule (also Mods Studio's and the dispute queue's); how a
+        // mature output reads is this domain's. A capped output is reported available by the
+        // orchestrator, which serves a placeholder in its place.
+        const block = ratingBlock({
+          nsfwLevel: data.nsfwLevel,
+          nsfwCap,
+          privateGeneration: !!isPrivateGeneration,
+        });
+        if (block === 'privateGen') this.blockedReason = PRIVATE_GEN;
+        else if (block === 'nsfwCapped') this.blockedReason = NSFW_CAPPED;
+        else if (block === 'mature') {
+          if (domain.green) this.blockedReason = 'siteRestricted';
+          else if (allowMatureContent === false) this.blockedReason = 'canUpgrade';
+        }
       }
       if (withheldMature && !this.blockedReason) this.blockedReason = 'MatureContent';
     }
@@ -663,9 +709,9 @@ export abstract class BlobData {
     return this.step.remixOfId;
   }
 
-  /** Ecosystem key from params (ecosystem or baseModel). */
-  get ecosystemKey(): string | undefined {
-    return (this.params as any)?.ecosystem ?? this.params?.baseModel;
+  /** The base model the params record, read from an older ecosystem key too. */
+  get baseModel(): string | undefined {
+    return normalizeSelection({ ...this.params }).baseModel as string | undefined;
   }
 }
 

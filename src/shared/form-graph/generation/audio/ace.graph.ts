@@ -1,12 +1,15 @@
 import { z } from 'zod';
 import { branch, defineGraph, type FieldDef } from 'form-graph';
 import { checkpointDef } from '../checkpoint';
-import { truncateCoerce, clampCoerce, SEED, boolDef, imagesDef, sliderDef } from '../defs';
+import { truncateCoerce, clampCoerce, INT32_SEED, enumDef, sliderDef } from '../defs';
 import { familyScope, modelIdOf, type FamilyExt } from '../shared';
+import { ACE_KEY_AUTO, ACE_KEYS } from './ace-keys';
 import {
   audioLyricsDef,
   audioPromptDef,
+  coverImageDef,
   customMusicPromptMeta,
+  generateCoverDef,
   musicModeDef,
 } from './audio-fields';
 
@@ -122,6 +125,16 @@ const custom = defineGraph<AceExt>()
       default: ACE_AUDIO_DEFAULT_BPM,
     })
   )
+  .field(
+    'key',
+    enumDef({
+      options: [
+        { label: 'Auto', value: ACE_KEY_AUTO },
+        ...ACE_KEYS.map((key) => ({ label: key, value: key })),
+      ],
+      default: ACE_KEY_AUTO,
+    })
+  )
   .field('instrumentalWeight', WEIGHT)
   .field('vocalWeight', WEIGHT);
 
@@ -134,7 +147,7 @@ const modes = branch('musicMode', [
 export const ace = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: aceAudioVersionOptions },
@@ -142,11 +155,9 @@ export const ace = defineGraph<FamilyExt>({ scope: familyScope })
     })
   )
   .computed('triggerWords', ({ model }) => model?.trainedWords ?? [])
-  .field('generateCover', boolDef(false))
-  .field('images', ({ generateCover }) =>
-    !generateCover ? imagesDef({ min: 0, max: 1, aspectRatios: ['1:1'] }) : null
-  )
-  .field('seed', SEED)
+  .field('generateCover', generateCoverDef)
+  .field('images', coverImageDef)
+  .field('seed', INT32_SEED)
   .field('duration', {
     input: z.coerce.number().optional(),
     output: z.number().min(ACE_AUDIO_MIN_DURATION).max(ACE_AUDIO_MAX_DURATION),

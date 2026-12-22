@@ -1,12 +1,11 @@
 import type { ModelVersionTerms } from '@civitai/buzz';
+import type { SamplingMode } from '@civitai/shared/basemodel2/model';
 import type { Range } from '~/shared/constants/basemodel.constants';
 import type { Availability, MediaType, ModelType } from '~/shared/utils/prisma/enums';
 
 export type ResourceSettings = {
   strength: Range;
   clipSkip?: number;
-  /** A checkpoint's companion turbo LoRA; `strength` overrides the LoRA's own default. */
-  turboLora?: { id: number; strength?: number };
 };
 
 /** Advisory bands inside the generator's own range, which the user may leave. */
@@ -33,8 +32,10 @@ export type GenerationResourceBase = {
   availability?: Availability;
   epochNumber?: number;
   settings: ResourceSettings;
-  /** A distilled variant; the band it runs at is in `recommendedSettings`. */
-  turbo?: boolean;
+  /** A sampling mode LoRA's mode; its own band, where it has one, is in `recommendedSettings`. */
+  samplingMode?: SamplingMode;
+  /** A turbo sampling mode, as the release before sampling modes reads it (`withLegacyTurbo`). */
+  turbo?: true;
   recommendedSettings?: RecommendedSettings;
   /** Whether the current user owns the model this resource belongs to (computed by server) */
   isOwnedByUser?: boolean;

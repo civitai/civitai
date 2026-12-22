@@ -10,7 +10,12 @@ import { useSourceImageAnnotations } from '../useSourceImageAnnotations';
  * The AI Meta chip warns every user, before they generate, that a source image without
  * generation metadata may cap the run at PG-13. It was once moderators only.
  */
-const withMeta = new Set(['https://img/with-meta.png']);
+const CDN = 'https://image.test';
+const KEY = 'generated-image';
+// The CDN's resized variants are re-encoded and lose the metadata; only the stored original keeps it.
+const withMeta = new Set(['https://img/with-meta.png', `${CDN}/${KEY}/original=true/${KEY}.jpeg`]);
+
+vi.mock('~/env/client', () => ({ env: { NEXT_PUBLIC_IMAGE_LOCATION: 'https://image.test' } }));
 
 vi.mock('~/hooks/useCurrentUser', () => ({
   useCurrentUser: () => ({ id: 1, isModerator: false }),
@@ -50,6 +55,12 @@ describe('useSourceImageAnnotations', () => {
 
     expect(result?.map((a) => a?.label)).toEqual(['AI Meta', 'No AI Meta']);
     expect(result?.[1]?.tooltip).toBe(UNMARKED_SOURCE_IMAGE_HINT);
+  });
+
+  it('reads an on-site image from its stored original, not the resized variant in the input', async () => {
+    const result = await annotate([`${CDN}/${KEY}/width=1024/${KEY}.jpeg`]);
+
+    expect(result?.map((a) => a?.label)).toEqual(['AI Meta']);
   });
 
   it("lets the graph's own annotation win over the metadata chip", async () => {

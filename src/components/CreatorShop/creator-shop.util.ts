@@ -172,6 +172,8 @@ export const useMutateCreatorShop = () => {
       // creators, and the storefront reads the item's price too.
       await queryUtils.creatorShop.getPublicShopItems.invalidate();
       await queryUtils.creatorShop.getShop.invalidate();
+      // Moderators edit name, description and fit from the review queue.
+      await queryUtils.creatorShop.getReviewQueue.invalidate();
       showSuccessNotification({ message: 'Item updated' });
     },
     onError: onError('Failed to update item'),

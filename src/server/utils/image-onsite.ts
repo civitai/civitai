@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 // Shared on-site predicate. An image/video is considered "made on Civitai" when
 // it has `civitaiResources` in its meta, no `Version` key, and either no `Model`
 // key or a `Model` value that is a Civitai AIR URN (urn:air:...).
+// isImageMetaOnSite also accepts song and source-workflow outputs (below); imageOnSiteSql does not.
 //
 // `Version` and a non-AIR `Model` are markers left by external tooling
 // (A1111, ComfyUI, etc.) — they override the civitaiResources signal because
@@ -13,14 +14,23 @@ import { Prisma } from '@prisma/client';
 // so they're covered by the same predicate — no separate engine check needed.
 
 // Songs record no civitaiResources, so txt2music plus an audio ecosystem marks them.
-// feed-go mirrors this (internal/generationdata onSite); change both.
-// imageOnSiteSql deliberately does not.
+// feed-go mirrors this and ON_SITE_SOURCE_WORKFLOWS (internal/generationdata onSite); change both.
 export const ON_SITE_AUDIO_ECOSYSTEMS = new Set([
   'Ace',
   'MiniMaxMusic3',
   'YuE2',
   'Sonilo',
   'SeedAudio',
+]);
+
+// These workflows record no civitaiResources when their source had none to carry (an uploaded
+// source, or one whose generation data was lost), so the workflow alone marks them.
+export const ON_SITE_SOURCE_WORKFLOWS = new Set([
+  'vid2vid:upscale',
+  'vid2vid:interpolate',
+  'vid2vid:preprocess',
+  'img2img:preprocess',
+  'img2img:remove-background',
 ]);
 
 function isOnSiteSongMeta(m: Record<string, unknown>) {
@@ -31,11 +41,17 @@ function isOnSiteSongMeta(m: Record<string, unknown>) {
   );
 }
 
+function isOnSiteSourceWorkflowMeta(m: Record<string, unknown>) {
+  return typeof m.workflow === 'string' && ON_SITE_SOURCE_WORKFLOWS.has(m.workflow);
+}
+
 export function isImageMetaOnSite(meta: unknown): boolean {
   if (!meta || typeof meta !== 'object') return false;
   const m = meta as Record<string, unknown>;
 
-  if (!('civitaiResources' in m) && !isOnSiteSongMeta(m)) return false;
+  if (!('civitaiResources' in m) && !isOnSiteSongMeta(m) && !isOnSiteSourceWorkflowMeta(m)) {
+    return false;
+  }
   if ('Version' in m) return false;
   if ('Model' in m && !(typeof m.Model === 'string' && m.Model.startsWith('urn:air:'))) {
     return false;

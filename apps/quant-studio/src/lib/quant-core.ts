@@ -139,7 +139,9 @@ export interface QuantRow {
   createdAt: string;
   state: QuantState;
   format: string;
-  /** 0..1 while running, when the orchestrator has an estimate. */
+  /** Running but not yet picked up by a worker (unassigned, preparing or scheduled). */
+  queued: boolean;
+  /** 0..1 while processing, when the orchestrator has an estimate. */
   progress: number | null;
   modelVersionId: number | null;
   modelId: number | null;
@@ -147,6 +149,10 @@ export interface QuantRow {
   versionName: string;
   estimatedSizeKB: number | null;
   blobId: string | null;
+  /** Buzz the workflow was charged, from its own transactions; null before it is billed. */
+  charged: number | null;
+  /** Buzz the orchestrator credited back (a refund); null when nothing was credited. */
+  refunded: number | null;
 }
 
 interface RawWorkflow {
@@ -155,9 +161,43 @@ interface RawWorkflow {
   status?: string;
   metadata?: Record<string, unknown> | null;
   steps?: Array<Record<string, unknown>> | null;
+  transactions?: {
+    list?: Array<{ type?: string; amount?: number; accountType?: string }> | null;
+  } | null;
 }
 
-const RUNNING = new Set(['unassigned', 'preparing', 'scheduled', 'processing']);
+/** Buzz charged, and credited back per account up to what that account was charged, as the main
+ *  app's getRefundSummary reads it. */
+function billing(workflow: RawWorkflow): { charged: number; refunded: number } {
+  const debits = new Map<string | undefined, number>();
+  const credits = new Map<string | undefined, number>();
+  for (const t of workflow.transactions?.list ?? []) {
+    if (typeof t.amount !== 'number') continue;
+    const into = t.type === 'debit' ? debits : t.type === 'credit' ? credits : null;
+    into?.set(t.accountType, (into.get(t.accountType) ?? 0) + t.amount);
+  }
+  let charged = 0;
+  let refunded = 0;
+  for (const [account, debited] of debits) {
+    charged += debited;
+    refunded += Math.min(debited, credits.get(account) ?? 0);
+  }
+  return { charged, refunded };
+}
+
+/** Step events to the user's `orchestrator:workflow-update` signal, the URL the main app's
+ *  getWorkflowCallbacks builds. */
+export function signalCallbacks(endpoint: string | undefined, userId: number) {
+  if (!endpoint) return undefined;
+  return [
+    {
+      url: `${endpoint.replace(/\/+$/, '')}/users/${userId}/signals/orchestrator:workflow-update`,
+      type: ['step:*' as const],
+    },
+  ];
+}
+
+const QUEUED = new Set(['unassigned', 'preparing', 'scheduled']);
 
 /** A workflow as a My quants row, or null when it holds no quant step. */
 export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
@@ -181,17 +221,20 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
         : blob?.available === false
         ? 'expired'
         : 'ready'
-      : RUNNING.has(status)
+      : QUEUED.has(status) || status === 'processing'
       ? 'running'
       : 'failed';
   const rate = step.estimatedProgressRate;
+  const { charged, refunded } = billing(workflow);
   return {
     workflowId: workflow.id,
     createdAt: workflow.createdAt ?? '',
     state,
     format,
+    queued: QUEUED.has(status),
+    // The orchestrator can report an estimate before any worker has the step; only a processing step's means anything.
     progress:
-      state === 'running' && typeof rate === 'number' ? Math.min(Math.max(rate, 0), 1) : null,
+      status === 'processing' && typeof rate === 'number' ? Math.min(Math.max(rate, 0), 1) : null,
     modelVersionId: typeof meta.modelVersionId === 'number' ? meta.modelVersionId : null,
     modelId: typeof meta.modelId === 'number' ? meta.modelId : null,
     modelName: typeof meta.modelName === 'string' ? meta.modelName : 'Unknown model',
@@ -201,6 +244,8 @@ export function workflowToQuant(workflow: RawWorkflow): QuantRow | null {
         ? estimatedSizeKB(meta.sourceSizeKB, format)
         : null,
     blobId: state === 'ready' ? blob?.id ?? null : null,
+    charged: charged > 0 ? charged : null,
+    refunded: refunded > 0 ? refunded : null,
   };
 }
 

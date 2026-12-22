@@ -158,20 +158,34 @@ describe('toResourceSelectFilterInput', () => {
       types: ['LORA' as ModelType],
       baseModels: ['SDXL 1.0'] as ResourceFilter['baseModels'],
       loadedOnly: true,
-      turboOnly: true,
+      samplingMode: 'turbo',
       hidePaid: true,
     };
     expect(toResourceSelectFilterInput(filters)).toEqual({
       filterTypes: ['LORA'],
       filterBaseModels: ['SDXL 1.0'],
       filterLoaded: true,
+      filterSamplingMode: 'turbo',
       filterTurbo: true,
       hidePaid: true,
     });
-    // Every key of the filter is accounted for — a new one added without a wire fails here.
+    // Every key of the filter is accounted for — a new one added without a wire fails here. The
+    // one extra is `filterTurbo`, the turbo mode mirrored for a previous-release server.
     expect(Object.keys(toResourceSelectFilterInput(filters))).toHaveLength(
-      Object.keys(filters).length
+      Object.keys(filters).length + 1
     );
+  });
+
+  // A previous-release server knows only turbo: any other mode must not reach it as turbo.
+  it('mirrors only the turbo mode to the previous release', () => {
+    const input = toResourceSelectFilterInput({
+      types: [],
+      baseModels: [],
+      loadedOnly: false,
+      samplingMode: 'lightning',
+    });
+    expect(input).toMatchObject({ filterSamplingMode: 'lightning' });
+    expect(input.filterTurbo).toBeFalsy();
   });
 
   it('passes hidePaid through as undefined when unset, so the clause stays off', () => {

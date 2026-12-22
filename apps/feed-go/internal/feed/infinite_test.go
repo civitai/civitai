@@ -982,3 +982,55 @@ func TestServeInfiniteModeratorLevels(t *testing.T) {
 		t.Fatalf("a sent level of 0 (Postgres path): page queries %d, want 1", len(f.sql))
 	}
 }
+
+// A model gallery's fetch of the rest of one of its posts leaves out the images the gallery hides on
+// the version (galleryHiddenImageIds in image.controller.ts); another version's hidden images, or a
+// post asked for without the gallery's model and version, are served.
+func TestServeInfinitePostTailDropsGalleryHiddenImages(t *testing.T) {
+	const tail = `{"modelId":50,"modelVersionId":60,"postId":700,"limit":10}`
+	cases := []struct {
+		name, input, settings string
+		want                  []float64
+	}{
+		{"the gallery's post tail", tail, `{"sfwHeld":false,"pinnedPosts":{},"hiddenImages":{"60":[22]}}`, []float64{21, 23}},
+		{"another version's hidden image", tail, `{"sfwHeld":false,"pinnedPosts":{},"hiddenImages":{"61":[22]}}`, []float64{21, 22, 23}},
+		{"the post on its own", `{"postId":700,"limit":10}`, `{"sfwHeld":false,"pinnedPosts":{},"hiddenImages":{"60":[22]}}`, []float64{21, 22, 23}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newInfFixture(t)
+			f.cache.SetString(hydrate.GallerySettingsKey("", 50), []byte(tc.settings))
+			f.rows = []RawImage{infRow(21, 700), infRow(22, 700), infRow(23, 700)}
+			var m map[string]any
+			dec := json.NewDecoder(strings.NewReader(tc.input))
+			dec.UseNumber()
+			if err := dec.Decode(&m); err != nil {
+				t.Fatal(err)
+			}
+			j, _, _, err := serveInf(t, f, m, InfiniteRequest{Cap: 1, Viewer: &Viewer{ID: 9}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := itemIDs(j); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("ids = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// `hidden` on this endpoint is the viewer's own Hide list, which the gallery's show-hidden view sends:
+// the gallery's hidden images are what that view asks to see, so they stay.
+func TestServeInfinitePostTailKeepsGalleryHiddenImagesForTheHiddenList(t *testing.T) {
+	f := newInfFixture(t)
+	f.deps.Sources = &hiddenSources{fakeV1Sources: f.deps.Sources.(*fakeV1Sources), hidden: map[int][]int{9: {21, 22, 23}}}
+	f.cache.SetString(hydrate.GallerySettingsKey("", 50), []byte(`{"sfwHeld":false,"pinnedPosts":{},"hiddenImages":{"60":[22]}}`))
+	f.rows = []RawImage{infRow(21, 700), infRow(22, 700), infRow(23, 700)}
+	m := map[string]any{"modelId": num("50"), "modelVersionId": num("60"), "postId": num("700"), "hidden": true, "limit": num("10")}
+	j, _, err := serveInfWith(t, f, InfinitePorts{Hidden: true}, m, InfiniteRequest{Cap: 1, Viewer: &Viewer{ID: 9}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := itemIDs(j); !reflect.DeepEqual(got, []float64{21, 22, 23}) {
+		t.Fatalf("ids = %v, want [21 22 23]", got)
+	}
+}

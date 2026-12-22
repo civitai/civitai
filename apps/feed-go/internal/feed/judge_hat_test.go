@@ -106,7 +106,7 @@ func TestParseInfiniteHatTurf(t *testing.T) {
 		`{"hatTeams":["` + strings.Repeat("a", 32) + `"]}`:          false,
 		`{"hatTeams":["` + strings.Repeat("é", 32) + `"]}`:          false,
 		`{"hatTeams":["` + strings.Repeat("\U0001F600", 16) + `"]}`: false,
-		`{"limit":2}`: false,
+		`{"limit":2}`:                                               false,
 	} {
 		in, err := ParseInfiniteWith(parseObj(t, input), on)
 		if err != nil {

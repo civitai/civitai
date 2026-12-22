@@ -281,6 +281,16 @@ type CommentV3ModActivity = {
   activity: 'fpHide' | 'fpUnhide';
 };
 
+type PostModActivity = {
+  entityType: 'post';
+  activity: 'takedown' | 'clearTakedown' | 'republish';
+};
+
+type TextScanHoldModActivity = {
+  entityType: 'textScanHold';
+  activity: 'reverseCsamHold';
+};
+
 type PostTextModActivity = {
   entityType: 'postText';
   activity: 'refuse' | 'restore' | 'csamHold';
@@ -331,7 +341,9 @@ type ModActivity = {
   | HeldMediaGridModActivity
   | StorylineModActivity
   | SearchQueryRuleModActivity
+  | PostModActivity
   | PostTextModActivity
+  | TextScanHoldModActivity
   | CommentV3ModActivity
 );
 

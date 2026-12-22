@@ -137,8 +137,8 @@ describe.each([
   it.each(Object.entries(ROWS))(
     'serves the owner an image %s only where the rule allows',
     async (_, row) => {
-      // The feed has no CsamReport exclusion of its own. The bounty read withholds a csam review hold
-      // from its owner too; the feed's block terms leave review holds to the feed's own checks.
+      // The bounty read withholds a csam review hold from its owner. `feedImages` is only the feed's
+      // block terms, which leave review holds to the feed's other conditions.
       const csamHeldOnBounty = read === bountyImages && row.needsReview === 'csam';
       const expected =
         (row.owner && !csamHeldOnBounty) || (read === feedImages && !!row.reportListed);

@@ -90,7 +90,8 @@ beforeEach(() => {
 });
 
 describe("a crucible's held background image", () => {
-  // A csam hold is never served to its own owner, unlike every other hold.
+  // Decision (civitai/civitai#12610): a csam hold is never served to its own owner, unlike every
+  // other hold.
   it.each([
     ['minor', 11],
     ['csam', null],

@@ -71,6 +71,7 @@ import type {
   SetModel3DNsfwLevelInput,
   ToggleModel3DFlagInput,
   UnpublishModel3DInput,
+  ToggleModel3DGalleryPostHiddenInput,
   UpdateModel3DGallerySettingsInput,
   UpsertModel3DInput,
 } from '~/server/schema/model3d.schema';
@@ -84,7 +85,6 @@ import {
 } from '~/server/services/model3d-rating-v2.service';
 import { NsfwLevel } from '~/server/common/enums';
 import {
-  CSAM_REVIEW_FLAG,
   imageNotRestrictedWhere,
   isClearOfReviewHold,
   notHeldForReviewWhere,
@@ -1760,7 +1760,7 @@ export const getModel3DGallerySettings = async ({
   if (!row) return null;
   if (!(await canServeModel3DById(id, { userId: user?.id, isModerator: asModerator }))) return null;
   const settings = (row.gallerySettings ?? {}) as Model3DGallerySettingsSchema;
-  const { tags, users, images } = settings;
+  const { tags, users, images, posts } = settings;
   const [hiddenTags, hiddenUsers, creatorHiddenUserIds] = await Promise.all([
     tags && tags.length
       ? dbRead.tag.findMany({
@@ -1780,6 +1780,7 @@ export const getModel3DGallerySettings = async ({
     hiddenTags,
     hiddenUsers,
     hiddenImages: images ?? [],
+    hiddenPosts: posts ?? [],
     creatorHiddenUserIds,
   };
 };
@@ -1793,29 +1794,78 @@ export const updateModel3DGallerySettings = async ({
   userId: number;
   isModerator?: boolean;
 }) => {
-  const row = await dbWrite.model3D.findUnique({
-    where: { id: input.id },
-    select: { id: true, userId: true },
-  });
-  if (!row) throw throwNotFoundError(`No 3D model with id ${input.id}`);
-  if (row.userId !== userId && !isModerator) throw throwAuthorizationError();
+  await dbWrite.$transaction(async (tx) => {
+    const row = await lockModel3DGalleryRow(tx, input.id);
+    if (row.userId !== userId && !isModerator) throw throwAuthorizationError();
 
-  const next: Model3DGallerySettingsSchema | null = input.gallerySettings
-    ? {
-        users: input.gallerySettings.hiddenUsers.map((u) => u.id),
-        tags: input.gallerySettings.hiddenTags.map((t) => t.id),
-        images: input.gallerySettings.hiddenImages,
-      }
-    : null;
+    const next: Model3DGallerySettingsSchema | null = input.gallerySettings
+      ? {
+          users: input.gallerySettings.hiddenUsers.map((u) => u.id),
+          tags: input.gallerySettings.hiddenTags.map((t) => t.id),
+          images: input.gallerySettings.hiddenImages,
+          // Written only by toggleModel3DGalleryPostHidden.
+          posts: (row.gallerySettings as Model3DGallerySettingsSchema | null)?.posts,
+        }
+      : null;
 
-  await dbWrite.model3D.update({
-    where: { id: input.id },
-    data: {
-      gallerySettings: (next as Prisma.InputJsonValue | null) ?? Prisma.JsonNull,
-    },
+    await tx.model3D.update({
+      where: { id: input.id },
+      data: {
+        gallerySettings: (next as Prisma.InputJsonValue | null) ?? Prisma.JsonNull,
+      },
+    });
   });
 
   return { id: input.id, gallerySettings: input.gallerySettings };
+};
+
+/**
+ * The 3D model's gallery settings, read under a row lock held for the rewrite that follows, so two
+ * owner saves can't each rewrite from the same read and drop the other's change (as lockModelRow).
+ */
+async function lockModel3DGalleryRow(tx: Prisma.TransactionClient, id: number) {
+  await tx.$queryRaw`SELECT id FROM "Model3D" WHERE id = ${id} FOR NO KEY UPDATE`;
+  const row = await tx.model3D.findUnique({
+    where: { id },
+    select: { userId: true, gallerySettings: true },
+  });
+  if (!row) throw throwNotFoundError(`No 3D model with id ${id}`);
+  return row;
+}
+
+/** As model.toggleGalleryPostHidden: a hidden post is kept as its id, never as its image ids. */
+export const toggleModel3DGalleryPostHidden = async ({
+  input: { id, postId, hidden },
+  userId,
+  isModerator = false,
+}: {
+  input: ToggleModel3DGalleryPostHiddenInput;
+  userId: number;
+  isModerator?: boolean;
+}) => {
+  // Showing a post also shows its images hidden one at a time. Read before the lock is taken.
+  const postImageIds = hidden
+    ? []
+    : (await dbRead.image.findMany({ where: { postId }, select: { id: true } })).map(
+        (image) => image.id
+      );
+
+  await dbWrite.$transaction(async (tx) => {
+    const row = await lockModel3DGalleryRow(tx, id);
+    if (row.userId !== userId && !isModerator) throw throwAuthorizationError();
+
+    const stored = (row.gallerySettings ?? {}) as Model3DGallerySettingsSchema;
+    const posts = (stored.posts ?? []).filter((x) => x !== postId);
+    const next: Model3DGallerySettingsSchema = {
+      ...stored,
+      images: hidden ? stored.images : stored.images?.filter((x) => !postImageIds.includes(x)),
+      posts: hidden ? [...posts, postId] : posts,
+    };
+    await tx.model3D.update({
+      where: { id },
+      data: { gallerySettings: next as Prisma.InputJsonValue },
+    });
+  });
 };
 
 // ---------------------------------------------------------------------------
@@ -2003,9 +2053,7 @@ export const getModel3DRelatedPosts = async ({
               userId: viewerId,
               AND: [
                 ownerMediaAllowedWhere(),
-                asOwner
-                  ? { OR: [{ needsReview: null }, { needsReview: { not: CSAM_REVIEW_FLAG } }] }
-                  : { needsReview: null },
+                asOwner ? notHeldForReviewWhere(viewerId) : { needsReview: null },
               ],
             },
             coverGate,

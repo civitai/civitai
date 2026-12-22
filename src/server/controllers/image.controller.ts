@@ -82,6 +82,7 @@ import {
   isModelGalleryWithheld,
   getHeldLevelsByPost,
   holdShowcaseImages,
+  getGallerySettingsByModelId,
 } from '~/server/services/model.service';
 import {
   canConfirmReRemoval,
@@ -106,7 +107,7 @@ import {
   HELD_SONG_COVER_MESSAGE,
   NO_SONG_COVER_MESSAGE,
 } from '~/server/services/song-cover-removal.service';
-import { MediaType } from '~/shared/utils/prisma/enums';
+import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   actsAsModerator,
@@ -142,13 +143,19 @@ import type {
   GetEntitiesCoverImage,
   GetImageInput,
   GetInfiniteImagesOutput,
+  GetOwnScanFailuresInput,
   ImageModerationSchema,
   SetTosViolationSchema,
   SetVideoThumbnailInput,
   UpdateImageAcceptableMinorInput,
   UpdateImageNsfwLevelOutput,
 } from './../schema/image.schema';
-import { isOwnMediaTabRead, requiresImageDbPath } from './../schema/image.schema';
+import {
+  getInfiniteImagesSchema,
+  isOwnMediaTabRead,
+  requiresImageDbPath,
+} from './../schema/image.schema';
+import { getOwnScanFailurePage } from '~/server/services/image-scan-failures.service';
 import {
   getAllImages,
   getEntityCoverImage,
@@ -161,7 +168,7 @@ import {
   getTagNamesForImages,
 } from './../services/image.service';
 import { imagesFeedWithoutIndexCounter } from '~/server/prom/client';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import { moderatorApp } from '~/server/services/moderator-app.service';
 import { ModeratorClientError } from '@civitai/moderation';
 import { resolveClientIpOrNull } from '~/server/utils/client-ip';
@@ -430,6 +437,35 @@ const galleryOwnerId = (ctx: Context) =>
 const isGalleryWithheldFrom = (ctx: Context, input: Parameters<typeof isModelGalleryWithheld>[0]) =>
   actsAsModerator(ctx) ? false : isModelGalleryWithheld(input, galleryOwnerId(ctx));
 
+/**
+ * The images the model gallery hides on the version, dropped when the gallery fetches the rest of one
+ * of its posts (`usePostImagesWithTail`). `hidden` here is the viewer's own Hide list, which the
+ * gallery's show-hidden view sends, so a request with it keeps them. feed-go applies the same rule
+ * (withoutGalleryHidden).
+ */
+async function galleryHiddenImageIds(input: {
+  postId?: number;
+  modelId?: number;
+  modelVersionId?: number;
+  hidden?: boolean;
+}) {
+  if (!input.postId || !input.modelId || !input.modelVersionId || input.hidden) return undefined;
+  try {
+    const settings = await getGallerySettingsByModelId({ id: input.modelId });
+    const ids = settings?.hiddenImages?.[input.modelVersionId];
+    return ids?.length ? new Set(ids) : undefined;
+  } catch (error) {
+    logToAxiom({
+      type: 'warning',
+      name: 'post-tail-gallery-settings-read',
+      message: 'gallery settings unreadable; post tail served without the gallery hidden images',
+      modelId: input.modelId,
+      error: safeError(error),
+    });
+    return undefined;
+  }
+}
+
 /** The `postIds` this viewer may be served for the request, or null for none (see `getGalleryPostIds`). */
 const galleryPostIdsFor = async (ctx: Context, input: Parameters<typeof getGalleryPostIds>[0]) =>
   actsAsModerator(ctx) ? { postIds: input.postIds } : getGalleryPostIds(input, galleryOwnerId(ctx));
@@ -667,9 +703,10 @@ export const getInfiniteImagesHandler = async ({
     // A minor or SFW-only model's images are served only at its gallery's held level, and a
     // taken-down model's only to its owner, except to moderators, who must see what they may need
     // to remove.
-    const [heldLevel, gallery] = await Promise.all([
+    const [heldLevel, gallery, galleryHidden] = await Promise.all([
       actsAsModerator(ctx) ? undefined : getHeldGalleryLevel(scopedInput),
       galleryPostIdsFor(ctx, scopedInput),
+      galleryHiddenImageIds(scopedInput),
     ]);
     if (!gallery) return { items: [], nextCursor: undefined };
     scopedInput = { ...scopedInput, postIds: gallery.postIds ?? undefined };
@@ -735,8 +772,11 @@ export const getInfiniteImagesHandler = async ({
       return { ...result, source: 'turf' as const };
     }
 
-    const readPage = (cursor: typeof scopedInput.cursor) =>
-      readImagePage({ ...scopedInput, cursor });
+    const readPage = async (cursor: typeof scopedInput.cursor) => {
+      const page = await readImagePage({ ...scopedInput, cursor });
+      if (!galleryHidden) return page;
+      return { ...page, items: page.items.filter((item) => !galleryHidden.has(item.id)) };
+    };
     if (hideHats)
       return await fillTurfPage(
         'show',
@@ -1220,4 +1260,45 @@ export async function handleUpdateImageNsfwLevel({
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
   }
+}
+
+/** Items match image.getInfinite's shape. */
+export async function getOwnScanFailuresHandler({
+  input,
+  ctx,
+}: {
+  input: GetOwnScanFailuresInput;
+  ctx: ProtectedContext;
+}) {
+  const views = credentialViews(ctx);
+  // Unrated media is only ever served with the owner's view, so a narrower key reads none.
+  if (!views.asOwner) return { items: [], nextCursor: undefined, count: 0 };
+
+  const page = await getOwnScanFailurePage(kyselyRead, { userId: ctx.user.id, ...input });
+  if (!page.items.length) return { ...page, items: [] };
+
+  const ids = page.items.map((item) => item.id);
+  const { items } = await getAllImages({
+    ...getInfiniteImagesSchema.parse({
+      ids,
+      limit: ids.length,
+      sort: ImageSort.Newest,
+      period: MetricTimeframe.AllTime,
+      types: [input.type],
+      pending: true,
+      include: ['cosmetics'],
+    }),
+    user: ctx.user,
+    ...views,
+    domain: getRequestBoardDomainColor(ctx.req),
+    headers: { src: 'getOwnScanFailuresHandler' },
+  });
+  const byId = new Map(items.map((item) => [item.id, item]));
+  return {
+    ...page,
+    items: page.items.flatMap(({ id, scanFailure, scanReason }) => {
+      const item = byId.get(id);
+      return item ? [{ ...item, scanFailure, scanReason }] : [];
+    }),
+  };
 }

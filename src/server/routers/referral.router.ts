@@ -16,8 +16,6 @@ import { dbRead, dbWrite } from '~/server/db/client';
 import { constants } from '~/server/common/constants';
 import { TRPCError } from '@trpc/server';
 import { ReferralRewardKind, ReferralRewardStatus } from '~/shared/utils/prisma/enums';
-import { signalClient } from '~/utils/signal-client';
-import { SignalMessages } from '~/server/common/enums';
 import type { SubscriptionProductMetadata } from '~/server/schema/subscriptions.schema';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
@@ -222,23 +220,4 @@ export const referralRouter = router({
       refereeBonusPct: constants.referrals.refereeBonusBuzzPct,
     };
   }),
-
-  trackCheckoutView: publicProcedure
-    .meta({ requiredScope: TokenScope.UserWrite })
-    .input(z.object({ code: z.string() }))
-    .mutation(async ({ input }) => {
-      const code = await dbRead.userReferralCode.findUnique({
-        where: { code: input.code },
-        select: { userId: true, deletedAt: true },
-      });
-      if (!code || code.deletedAt) return { ok: false };
-      await signalClient
-        .send({
-          userId: code.userId,
-          target: SignalMessages.ReferralCheckoutViewed,
-          data: { anonymous: true, at: new Date().toISOString() },
-        })
-        .catch(() => null);
-      return { ok: true };
-    }),
 });

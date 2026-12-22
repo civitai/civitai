@@ -141,7 +141,6 @@ const { createFeedGoSsrPrefetch } = await import('~/server/trpc/feed-go-ssr-pref
 const { buildTransformer, writeSerializeWithFallback } = await import(
   '~/shared/utils/trpc-union-transformer'
 );
-const { applyImageDetailInputEffect } = await import('~/server/page-data/image-detail');
 
 /** A fixture value with its `{ "$date": iso }` markers made Dates, as msgpackr unpacks them. */
 const revive = (v: unknown): unknown => {
@@ -375,8 +374,6 @@ describe("feed-go generation-data golden: the image page's SSR prefetch via feed
     });
     const req = { url: `/images/${fixture.name}`, headers: { host: fixture.host } };
     const session = { user: { id: fixture.viewer.id, isModerator: false } as never };
-    // The page's request flags: the fixture's (the procedure's context reads the same object).
-    const features = { canViewNsfw: fixture.canViewNsfw };
     const run = (ssg: never) => {
       const input = JSON.parse(fixture.request.input).json;
       return prefetch.prefetchGenerationData({
@@ -384,8 +381,6 @@ describe("feed-go generation-data golden: the image page's SSR prefetch via feed
         req,
         session,
         input,
-        // What the page passes (image-detail.ts): the middleware's in-place effect on a served input.
-        onServed: () => applyImageDetailInputEffect(input, { req, session, features }),
       });
     };
     return { fetchMock, outcomes, run };

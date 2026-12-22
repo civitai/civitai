@@ -102,7 +102,7 @@ func (w *versionWorld) deps(t *testing.T) *Deps {
 			w.versionSQL = append(w.versionSQL, sql)
 			level, _ := args[1].(int)
 			w.levels = append(w.levels, level)
-			if w.row == nil || (w.unpublished && strings.Contains(sql, `mv.status = 'Published'`)) {
+			if w.row == nil || (w.unpublished && strings.Contains(sql, sqlPublishedFilter)) {
 				return rows([]string{"id"}), nil
 			}
 			if nl, _ := w.row["nsfwLevel"].(int32); w.byLevel && int(nl)&level == 0 {
