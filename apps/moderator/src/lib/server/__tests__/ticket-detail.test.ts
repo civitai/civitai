@@ -56,7 +56,7 @@ beforeEach(() => {
   getTicketDetail.mockReset().mockResolvedValue({ status: 'found', ticket: ticket() });
   getTicketConversation
     .mockReset()
-    .mockResolvedValue({ status: 'found', messages: [], truncated: false });
+    .mockResolvedValue({ status: 'found', messages: [], attachments: [], truncated: false });
   routedContext.mockReset().mockResolvedValue(new Map());
   patch.mockReset().mockResolvedValue(undefined);
   sentByTickets.mockReset().mockResolvedValue(new Map());
