@@ -1166,14 +1166,27 @@ describe('runTrainingPurge', () => {
     expect((await row(1)).dataPurged).toBe(false);
   });
 
-  it('deletes an object over the copy limit without a copy, and counts it', async () => {
+  it('keeps an object over the copy limit and marks it instead of deleting it uncopied', async () => {
     await dueDataset(1, 20, [], COPY_OBJECT_MAX_BYTES + 1);
 
-    expect((await run()).counts).toEqual({ purged: 1, 'deleted-no-copy-oversize': 1 });
+    expect((await run()).counts).toEqual({
+      'marked:skipped-oversize-no-copy': 1,
+      'marked:oversize-bytes': COPY_OBJECT_MAX_BYTES + 1,
+    });
     expect(q.copies.size).toBe(0);
-    expect(b2.entriesFor('ds.zip')).toEqual([]);
+    expect(b2.entriesFor('ds.zip')).toHaveLength(1);
+    expect((await row(1)).dataPurged).toBe(false);
   });
 
+  it('counts an object over the copy limit and its bytes in a dry run', async () => {
+    await dueDataset(1, 20, [], COPY_OBJECT_MAX_BYTES + 1);
+
+    expect((await run(true)).counts).toEqual({
+      'report-only': 1,
+      'report:skipped-oversize-no-copy': 1,
+      'report:oversize-bytes': COPY_OBJECT_MAX_BYTES + 1,
+    });
+  });
   it('marks a dataset on the orchestrator without a lookup; a dry run counts it', async () => {
     await seedRow(1, 20, { url: 'https://orchestration-new.civitai.com/v2/consumer/blobs/ds.zip' });
 

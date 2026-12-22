@@ -377,27 +377,45 @@ export async function withheldRefusal(user: RoleUser, imageIds: number[]) {
   return `${WITHHELD_REFUSED} Nothing was changed: ${withheld.join(', ')}.`;
 }
 
-/** The most images of one account `withheldAccountRefusal` reads; an account with more is refused
- *  to a moderator without the grant rather than read in full. */
-export const ACCOUNT_CHECK_CAP = 1000;
+/** The most withheld ids `withheldAccountRefusal` names. */
+const ACCOUNT_WITHHELD_NAMED = 50;
 
-/** The refusal for an action on every image `userId` owns when any of them is withheld from `user`,
- *  or there are more than `ACCOUNT_CHECK_CAP` to check; `null` otherwise. */
+/** The refusal for an action on every image `userId` owns when any of them is withheld from `user`
+ *  (`moderatorWithheldSql`, read in one statement on the primary); `null` otherwise. A read that
+ *  fails refuses. */
 export async function withheldAccountRefusal(user: App.Locals['user'] | undefined, userId: number) {
   if (holdsCsamReview(user)) return null;
-  const rows = await dbWrite
-    .selectFrom('Image')
-    .select('id')
-    .where('userId', '=', userId)
-    .orderBy('id')
-    .limit(ACCOUNT_CHECK_CAP + 1)
-    .execute();
-  if (rows.length > ACCOUNT_CHECK_CAP)
-    return `${WITHHELD_REFUSED} This account has too many images to check — nothing was changed.`;
-  return withheldRefusal(
-    user,
-    rows.map((r) => r.id)
-  );
+  const withheld = moderatorWithheldSql('i', { csamReview: false });
+  let held;
+  try {
+    held = await dbWrite.transaction().execute(async (trx) => {
+      await sql
+        .raw(`SET LOCAL statement_timeout = ${RETRACTED_MEDIA_READ_TIMEOUT_MS}`)
+        .execute(trx);
+      return trx
+        .selectFrom('Image as i')
+        .select('i.id')
+        .where('i.userId', '=', userId)
+        .where(sql<boolean>`${sql.raw(withheld)}`)
+        .limit(ACCOUNT_WITHHELD_NAMED + 1)
+        .execute();
+    });
+  } catch (e) {
+    void logToAxiom({
+      name: 'withheld-refusal-read-failed',
+      type: 'error',
+      payload: {
+        account: true,
+        error: e instanceof Error ? e.name : typeof e,
+        code: readErrorCode(e),
+      },
+    });
+    return `${WITHHELD_REFUSED} Nothing was changed.`;
+  }
+  if (!held.length) return null;
+  const named = held.slice(0, ACCOUNT_WITHHELD_NAMED).map((r) => r.id);
+  const more = held.length > ACCOUNT_WITHHELD_NAMED ? ' and more' : '';
+  return `${WITHHELD_REFUSED} Nothing was changed: ${named.join(', ')}${more}.`;
 }
 
 /** What `/api/retracted-media` serves this moderator, held media included. */

@@ -1,7 +1,7 @@
 import { hasUrlAmbiguousBytes } from '~/server/schema/blocks/civitai-image-url';
 import { isEdgeUrlPassthrough } from '~/shared/utils/edge-url-passthrough';
 
-/**
+/*
  * Allowlist for the URLs the image-scan ingestion may be pointed at.
  *
  * The orchestrator fetches `mediaUrl` server-side, and `getEdgeUrl` forwards absolute
@@ -11,9 +11,9 @@ import { isEdgeUrlPassthrough } from '~/shared/utils/edge-url-passthrough';
  * because that env var defaults to `''` and an empty prefix is dropped.
  *
  * An absolute URL must be https on the default port with no userinfo, and either on a host in
- * `SCAN_HOSTS` (exact match, no subdomains) or under an avatar prefix. Every Image row our own
- * code writes stores a relative upload key; absolute URLs reach this check only from older rows,
- * avatars and moderator-entered badge links. A wrong refusal here is permanent for that image:
+ * `SCAN_HOSTS` or under an avatar prefix. Uploads store a relative key, so an absolute URL here
+ * comes from an older row, an avatar, a moderator-entered badge link, or a write path that
+ * stores a full URL. A wrong refusal here is permanent for that image:
  * `markImageScanSubmitFailure` at status 400 stamps `ingestion=Error` with a retry ceiling of 1.
  *
  * Avatar hosts are checked as HOST+PATH PREFIXES, not bare hosts: `cdn.discordapp.com` also
@@ -22,6 +22,12 @@ import { isEdgeUrlPassthrough } from '~/shared/utils/edge-url-passthrough';
  * elsewhere. The same predicate guards avatar updates in user.controller.
  *
  * `blob:` is rejected outright: it is never fetchable server-side.
+ */
+
+/**
+ * Exact hostnames, no subdomains. Other modules keep their own lists of Civitai image hosts
+ * (`CIVITAI_IMAGE_HOSTS` in saveImageDownload.ts and in civitai-image-url.ts) with different
+ * matching rules; a host added there is not scanned unless it is added here too.
  *
  * Deliberately NO env-derived host here: this module is imported into orchestrator
  * service's graph, and suites that mock `~/client-utils/edge-url` do so specifically
@@ -32,7 +38,8 @@ const SCAN_HOSTS = ['image.civitai.com'];
 
 /**
  * Read only to fetch a stored original for a CSAM report (`isAllowedOriginalReadUrl`), never
- * sent to the scanner: older rows hold this host.
+ * sent to the scanner: older rows hold this host. A subset of `KNOWN_ORCHESTRATOR_HOSTS`
+ * (trusted-blob-url.ts), not imported from there because that module loads env (see above).
  */
 const ORIGINAL_READ_EXTRA_HOSTS = ['orchestration-new.civitai.com'];
 
@@ -200,9 +207,6 @@ export function isAllowedOriginalReadUrl(url: string): boolean {
 
 /** An absolute http(s) url whose authority every parser reads alike, or null. */
 function parseAbsoluteUrl(url: string): URL | null {
-  // NOTE: no second `startsWith('blob')` check here. A string that is passthrough but not
-  // `blob:` (e.g. `blobx://image.civitai.com/a`) is already refused by the protocol test
-  // below, and a bare `blob` fails to parse — so such a check would be unreachable.
   let parsed: URL;
   try {
     parsed = new URL(url);
