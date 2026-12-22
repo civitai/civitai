@@ -1,4 +1,4 @@
-import { Button, SimpleGrid, Text } from '@mantine/core';
+import { Button, SimpleGrid, Text, useMatches } from '@mantine/core';
 import { IconGift } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { memo, useMemo, useState } from 'react';
@@ -9,14 +9,15 @@ import type { EventStep } from '~/components/Events/ScoredEvent/EventHowItWorks'
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { ShowcaseHatButton } from '~/components/Events/ScoredEvent/ShowcaseHatPicker';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
-import { formatDate } from '~/utils/date-helpers';
 import styles from './TreeFarm.module.scss';
 import {
   useClaimStarter,
   useTreeFarmAccess,
+  useTreeFarmAutoHangToggles,
   useTreeFarmMine,
   useTreeFarmStarters,
 } from './tree-farm.data';
+import { TreeFarmCivchanSlice } from './TreeFarmCivchanSlice';
 import { TreeFarmOrnamentCard } from './TreeFarmOrnamentCard';
 import { orderOrnaments } from './tree-farm.utils';
 import type { TreeFarmStarter } from './tree-farm.types';
@@ -36,8 +37,8 @@ const JOIN_STEPS: EventStep[] = [
     description: 'Pick a shape and a color. It is yours to keep and costs nothing.',
   },
   {
-    title: 'Hang it once a day',
-    description: 'Each ornament goes on a tree once a day. Come back each day to place it again.',
+    title: 'Hang it, then let it recharge',
+    description: 'Each ornament goes on a tree, then is ready again 20 hours later.',
   },
   {
     title: 'Trees ship, everyone wins',
@@ -45,6 +46,8 @@ const JOIN_STEPS: EventStep[] = [
   },
 ];
 const label = (v: string) => v.replace(/-/g, ' ');
+const COLS = { base: 2, xs: 3, sm: 4, md: 5, lg: 6 };
+const COLLAPSED_ROWS = 2;
 
 const dataOf = (s: TreeFarmStarter) => s.data as { shape: string; color: string; url?: string };
 
@@ -58,13 +61,20 @@ export const TreeFarmOrnamentsSection = memo(function TreeFarmOrnamentsSection({
   const needsStarter = signedIn && mine.starterCosmeticId == null;
 
   const cards = signedIn && !needsStarter;
+  const civchan = useTreeFarmAutoHangToggles();
+  const autoHang = cards ? mine.autoHang : null;
+  const optedOut = new Set(autoHang?.optedOut);
+  const [showAll, setShowAll] = useState(false);
+  const collapsedCount = useMatches(COLS) * COLLAPSED_ROWS;
+  const ordered = orderOrnaments(mine.ornaments);
+  const shown = showAll ? ordered : ordered.slice(0, collapsedCount);
   return (
     <section className="flex flex-col gap-4" aria-label="Your ornaments">
       <EventSectionHeading
         icon={IconGift}
         color="red"
         title="Your ornaments"
-        subtitle="Each ornament you own can be hung once a day."
+        subtitle="Each ornament you own can be hung again 20 hours after you last hung it."
       >
         {cards && canPlay && mine.ornaments.length > 0 && (
           <ShowcaseHatButton event={TREE_FARM_EVENT} />
@@ -75,19 +85,44 @@ export const TreeFarmOrnamentsSection = memo(function TreeFarmOrnamentsSection({
           <StarterPicker />
         </div>
       ) : cards ? (
-        <SimpleGrid
-          cols={{ base: 2, xs: 3, sm: 4, md: 5, lg: 6 }}
-          spacing="sm"
-          data-testid="my-ornaments-grid"
-        >
-          {orderOrnaments(mine.ornaments).map((o) => (
-            <TreeFarmOrnamentCard
-              key={o.cosmeticId}
-              ornament={o}
-              resetLabel={formatDate(mine.nextResetAt, 'MMM D, h:mm A')}
+        <>
+          {autoHang && (
+            <TreeFarmCivchanSlice
+              autoHang={autoHang}
+              ornaments={mine.ornaments}
+              pending={civchan.pending}
+              onChange={civchan.setOn}
             />
-          ))}
-        </SimpleGrid>
+          )}
+          <SimpleGrid cols={COLS} spacing="sm" data-testid="my-ornaments-grid">
+            {shown.map((o) => (
+              <TreeFarmOrnamentCard
+                key={o.cosmeticId}
+                ornament={o}
+                civchan={
+                  autoHang?.on && autoHang.eligible
+                    ? {
+                        hangs: !optedOut.has(o.cosmeticId),
+                        disabled: civchan.ornamentPending,
+                        onToggle: () =>
+                          civchan.setOrnament(o.cosmeticId, optedOut.has(o.cosmeticId)),
+                      }
+                    : undefined
+                }
+              />
+            ))}
+          </SimpleGrid>
+          {ordered.length > collapsedCount && (
+            <Button
+              variant="subtle"
+              radius="xl"
+              className="self-center"
+              onClick={() => setShowAll((v) => !v)}
+            >
+              {showAll ? 'Show fewer' : `Show all ${ordered.length}`}
+            </Button>
+          )}
+        </>
       ) : (
         <LoginRedirect reason="perform-action">
           <Button radius="xl" className="self-start">

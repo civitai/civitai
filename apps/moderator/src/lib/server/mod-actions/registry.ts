@@ -7,6 +7,7 @@ import {
   caseIntakeInput,
   casePartyActionInput,
   casePartyViewInput,
+  caseAlertTestInput,
   caseTickInput,
   feedbackTriageInput,
   imageModerateInput,
@@ -17,7 +18,6 @@ import {
 import { hqTaskFromUrl } from '@civitai/shared/clickup-url';
 import {
   acceptImage,
-  isKeptForDeletedOwner,
   blockImage,
   ImageNotFoundError,
   ImageNotRestoredError,
@@ -29,6 +29,7 @@ import { holdsCsamReview } from '../held-media';
 import { getClickhouse } from '../clickhouse';
 import { caseIntake, defaultCaseIntakeDeps } from '../cases/case-intake-action';
 import { casePartyAction, casePartyView, defaultCasePartyDeps } from '../cases/case-party';
+import { caseAlertTest } from '../cases/case-alert-test';
 import { caseTick, defaultCaseTickDeps } from '../cases/case-tick';
 import { enabledDefinitions, publicDefinition } from '../cases/definitions';
 import { civitaiAppUrl } from '../civitai-url';
@@ -42,14 +43,15 @@ import { withheldRefusal } from '../retracted-media';
 import { moderateImageTags } from '../image-tags.service';
 import { SYSTEM_USER_ID } from '../users.service';
 import { blocklistAdd, blocklistRemove } from './blocklist';
-import { moderatorById } from './moderator';
+import { activeUserById, moderatorById } from './moderator';
+import { resolvePermissions } from '../access';
 
 // The cross-app moderator-action registry. Each entry maps an action the main app invokes over
 // `/api/mod/[action]` to a spoke handler. The input SCHEMA is the shared `@civitai/moderation` contract
 // (so the endpoint validates the exact shape the main-app client sends); the HANDLER calls the same spoke
 // services the moderator pages use, so both entry points run identical code. Where an action has an acting
-// moderator, `userId` is that moderator, asserted by the trusted caller (the main app already gated the
-// action behind `moderatorProcedure`). Scheduled callers have none.
+// moderator (ACTOR_ACTIONS), `userId` is that moderator, and the handler re-checks them here. Scheduled
+// callers have none.
 //
 // This is the ONE sanctioned inbound seam. Add an action here + its schema/method in @civitai/moderation;
 // don't add ad-hoc endpoints.
@@ -62,7 +64,12 @@ type ModAction<T = any> = {
 
 const listIds = (ids: number[]) => ids.join(', ');
 
-const notRestoredMessage = (notRestored: number[], notFound: number[], restored: number[]) =>
+const notRestoredMessage = (
+  notRestored: number[],
+  notFound: number[],
+  restored: number[],
+  kept: number[]
+) =>
   [
     notRestored.length > 1
       ? `Images ${listIds(
@@ -81,6 +88,11 @@ const notRestoredMessage = (notRestored: number[], notFound: number[], restored:
       : restored.length
       ? `Image ${restored[0]} was restored.`
       : '',
+    kept.length > 1
+      ? `Images ${listIds(kept)} stay blocked.`
+      : kept.length
+      ? `Image ${kept[0]} stays blocked.`
+      : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -89,11 +101,13 @@ const notRestoredMessage = (notRestored: number[], notFound: number[], restored:
 // the spoke services; the moderator UI always sends one id, but the batch shape is preserved.
 const imageModerate: ModAction<z.infer<typeof imageModerateInput>> = {
   schema: imageModerateInput,
-  handler: async ({ ids, reviewAction, userId, ip, userAgent, canConfirmReRemoval }) => {
+  handler: async ({ ids, reviewAction, userId, ip, userAgent }) => {
     // A block only protects, so it is never refused for a withheld image; an unblock of a batch with
     // one acts on none of it.
     const moderator = await moderatorById(userId);
     const csamReview = holdsCsamReview(moderator);
+    // From the moderator's own grants, never the caller's say-so.
+    const canConfirmReRemoval = !!resolvePermissions(moderator)['image.removal.confirm'];
     if (reviewAction === 'unblock') {
       const withheld = await withheldRefusal(moderator, ids);
       if (withheld) throw Object.assign(new Error(withheld), { status: 403 });
@@ -103,13 +117,19 @@ const imageModerate: ModAction<z.infer<typeof imageModerateInput>> = {
     const notFound: number[] = [];
     const csamBlocklistFailed: number[] = [];
     const restored: number[] = [];
-    // Accepted but kept blocked while the owner is deleted: not restored.
+    // Accepted but still blocked, for a deleted owner or under a rule's Block: not restored.
     const kept: number[] = [];
     for (const imageId of ids) {
       // Delegated accept uses the smart default (removeMinorFlag is a spoke-only, minor-page option).
       if (reviewAction === 'unblock')
-        await acceptImage({ imageId, userId, restoreRemoved: true, csamReview }).then(
-          async () => ((await isKeptForDeletedOwner(imageId)) ? kept : restored).push(imageId),
+        await acceptImage({
+          imageId,
+          userId,
+          restoreRemoved: true,
+          releasedFrom: 'site',
+          csamReview,
+        }).then(
+          (accepted) => void (accepted?.keptBlocked ? kept : restored).push(imageId),
           (e) => {
             if (e instanceof ImageNotRestoredError) notRestored.push(imageId);
             else if (e instanceof ImageNotFoundError) notFound.push(imageId);
@@ -138,7 +158,7 @@ const imageModerate: ModAction<z.infer<typeof imageModerateInput>> = {
     // A 409 so the main app shows the moderator why the image is still up.
     if (held.length) throw Object.assign(new Error(heldRemovalMessage(held)), { status: 409 });
     if (notRestored.length || notFound.length)
-      throw Object.assign(new Error(notRestoredMessage(notRestored, notFound, restored)), {
+      throw Object.assign(new Error(notRestoredMessage(notRestored, notFound, restored, kept)), {
         status: 409,
       });
     return { count: ids.length, restored: restored.length, kept: kept.length };
@@ -189,12 +209,12 @@ const relabelBuildBatch: ModAction<z.infer<typeof relabelBuildBatchInput>> = {
  * Backs the main app's `/api/mod/feedback/triage` (a moderator's API key) and its HQ status sync.
  * The SAME `triageFeedback` the queue's status buttons call, so the compare-and-set on
  * `expectedStatus`, the handler/time stamps, the change-feed stamp and the audit row are one
- * implementation. `userId` is the acting moderator, asserted by the main app after its
- * `feedback.status.set` check.
+ * implementation. `userId` is the acting moderator, checked by the main app against
+ * `feedback.status.set` and re-checked here as an active moderator.
  */
 const feedbackTriage: ModAction<z.infer<typeof feedbackTriageInput>> = {
   schema: feedbackTriageInput,
-  handler: ({
+  handler: async ({
     id,
     status,
     expectedStatus,
@@ -203,8 +223,9 @@ const feedbackTriage: ModAction<z.infer<typeof feedbackTriageInput>> = {
     noteAppend,
     hqTaskUrl,
     userId,
-  }) =>
-    triageFeedback({
+  }) => {
+    await moderatorById(userId);
+    return triageFeedback({
       id,
       status,
       expectedStatus,
@@ -214,7 +235,8 @@ const feedbackTriage: ModAction<z.infer<typeof feedbackTriageInput>> = {
       // The schema already refused anything else; null cannot reach here.
       hqTask: hqTaskUrl ? hqTaskFromUrl(hqTaskUrl) ?? undefined : undefined,
       moderatorId: userId,
-    }),
+    });
+  },
 };
 
 /**
@@ -229,6 +251,7 @@ const feedbackTriage: ModAction<z.infer<typeof feedbackTriageInput>> = {
 const imageTagModerate: ModAction<z.infer<typeof imageTagModerateInput>> = {
   schema: imageTagModerateInput,
   handler: async ({ imageId, tagId, disable, userId, settledAtMinimum }) => {
+    await activeUserById(userId);
     const { outcome = 'applied', reason } = await moderateImageTags({
       imageId,
       tagIds: [tagId],
@@ -280,6 +303,12 @@ const casePartyActionAction: ModAction<z.infer<typeof casePartyActionInput>> = {
   handler: (input) => casePartyAction(input, defaultCasePartyDeps(dbWrite)),
 };
 
+/** Run by hand by an operator to check that takedown alerts arrive; the main app never calls it. */
+const caseAlertTestAction: ModAction<z.infer<typeof caseAlertTestInput>> = {
+  schema: caseAlertTestInput,
+  handler: () => caseAlertTest(),
+};
+
 const caseTickAction: ModAction<z.infer<typeof caseTickInput>> = {
   schema: caseTickInput,
   handler: () => caseTick(defaultCaseTickDeps(dbWrite)),
@@ -302,6 +331,7 @@ export const modActions: Record<string, ModAction> = {
   [MOD_ACTION.casePartyView]: casePartyViewAction,
   [MOD_ACTION.casePartyAction]: casePartyActionAction,
   [MOD_ACTION.caseTick]: caseTickAction,
+  [MOD_ACTION.caseAlertTest]: caseAlertTestAction,
   [MOD_ACTION.blocklistAdd]: blocklistAdd,
   [MOD_ACTION.blocklistRemove]: blocklistRemove,
   [MOD_ACTION.v3LabHashPurge]: v3LabHashPurge,

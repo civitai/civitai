@@ -24,6 +24,10 @@ const (
 	// V1ModelsIDMethod: the CORS preflight's 200 to OPTIONS on `/api/v1/models/{id}` (PublicEndpoint).
 	// FEED_GO_V1_MODELS_ID_SERVE_METHODS, which also computes HEAD and an empty POST as a GET.
 	V1ModelsIDMethod Kind = "v1-models-id-method"
+	// V1ModelVersionsMethod: `/api/v1/model-versions/{id}` to a method other than GET (MixedAuthEndpoint
+	// with ['GET'], as the list: the CORS preflight's 200 to OPTIONS, a 405 to anything else).
+	// FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD.
+	V1ModelVersionsMethod Kind = "v1-model-versions-method"
 	// V1ModelsIDInvalid: the 400 `/api/v1/models/{id}` answers a path segment its schema refuses
 	// (`{ error: z.prettifyError(err) }`, before the handler sets its Cache-Control).
 	// FEED_GO_V1_MODELS_ID_ANSWER_ID.
@@ -66,6 +70,12 @@ const (
 	// as handleEndpointError writes it (`{"message":…}` under noStore).
 	// FEED_GO_V1_MODELS_ANSWER_CURSOR.
 	V1ModelsCursorRefused Kind = "v1-models-cursor-refused"
+	// V1ModelsIDsRefused: the 500 `/api/v1/models` answers an `ids` value the database refuses as
+	// getModelsRaw binds it (a fraction, an integer outside int4), as handleEndpointError writes a
+	// driver error (ServerErrorBody under noStore). Not decided by the request alone (every earlier
+	// answer of getModelsRaw comes first). No switch of its own: marked only with the ids answers on
+	// (FEED_GO_V1_MODELS_ANSWER_IDS).
+	V1ModelsIDsRefused Kind = "v1-models-ids-refused"
 	// V1ModelsAvailabilityPrivate: the 401 getModelsRaw throws (throwAuthorizationError) for
 	// `availability=Private` when the listed user is not the viewer, as handleEndpointError writes it.
 	// FEED_GO_V1_MODELS_SERVE_AVAILABILITY.
@@ -111,10 +121,8 @@ const (
 	// state (a malformed input envelope, an absent input, an input the schema refuses, a credentialed
 	// caller from an origin the app does not accept), at the status and tRPC code the app answers it
 	// with (Answer.Status, Answer.TRPCCode) and this service's own message (Answer.TRPCMessage): only
-	// the message text differs from the app's, except a malformed envelope whose `json` is a primitive,
-	// which the app answers 500 and which is answered 400 here (operator decision 2026-12-01; the other
-	// measured malformed shapes are the app's 400 too, unless its 403 or 429 comes first: DESIGN.md
-	// §6.3.1). FEED_GO_TRPC_ANSWER_MALFORMED.
+	// the message text differs from the app's (a malformed envelope is the app's 400 too, unless its
+	// 403 or 429 comes first: DESIGN.md §6.3.1). FEED_GO_TRPC_ANSWER_MALFORMED.
 	TRPCMalformed Kind = "trpc-malformed"
 	// GallerySort: image.getImagesAsPostsInfinite's 400 to `sort: 'Random'` / `'Recently Added'` on the
 	// feed path: getAllImagesIndex's answerWithoutFeed (`Sort "<sort>" is not supported`) where the
@@ -184,6 +192,10 @@ const (
 	// ModelsRead (enforceTokenScope, the procedure's `requiredScope`), the app's own message.
 	// FEED_GO_GETALL_SERVE_CREDENTIAL.
 	GetAllKeyScope Kind = "getall-key-scope"
+	// GenerationDataKeyScope: image.getGenerationData's 403 FORBIDDEN to an API key that holds neither
+	// TokenScope.Full nor MediaRead (enforceTokenScope, the procedure's `requiredScope`), the app's own
+	// message. FEED_GO_GENERATION_DATA_SERVE_API_KEY.
+	GenerationDataKeyScope Kind = "generation-data-key-scope"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -195,6 +207,10 @@ const (
 	QueryPageBody = `{"error":"Cannot use page param with query search. Use cursor-based pagination."}`
 	// UnauthorizedBody is `/api/v1/models`' authedOnlyOptions 401.
 	UnauthorizedBody = `{"error":"Unauthorized"}`
+	// ServerErrorBody is handleEndpointError's genericized 500 (src/server/utils/endpoint-helpers.ts:
+	// restErrorBody(REST_ERROR_CODE.INTERNAL_SERVER_ERROR, GENERIC_SERVER_ERROR_MESSAGE), the error
+	// value defaulting to the message; src/server/utils/rest-error-envelope.ts).
+	ServerErrorBody = `{"error":"An unexpected error occurred","message":"An unexpected error occurred","code":"INTERNAL_SERVER_ERROR"}`
 	// MethodNotAllowedBody is MixedAuthEndpoint's 405 (src/server/utils/endpoint-helpers.ts).
 	MethodNotAllowedBody = `{"error":"Method not allowed"}`
 	// SearchRefusedBody is the site-search profanity refusal's 422 (src/pages/api/search/[...path].ts,

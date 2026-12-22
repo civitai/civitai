@@ -6,6 +6,7 @@ import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { imageFeedInputForViewer } from '~/server/utils/generation-data-access';
 import { withHotSortGate, withoutHotSort } from '~/server/utils/image-hot-sort';
+import { withViewerFeedSort } from '~/server/utils/image-feed-sort';
 import { isAppealableImage } from '~/shared/utils/appeal';
 import {
   ImageSort,
@@ -21,10 +22,7 @@ import { getDbWithoutLag } from '~/server/db/db-lag-helpers';
 import { getUserFollows, imageTagsCache } from '~/server/redis/caches';
 import { reportAcceptedReward } from '~/server/rewards';
 import type { GetByIdInput } from '~/server/schema/base.schema';
-import {
-  assertImageVisibleToViewer,
-  canSeeSongs,
-} from '~/server/services/image-visibility.service';
+import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import {
   getUserCollectionPermissionsById,
   removeEntityFromAllCollections,
@@ -81,6 +79,7 @@ import {
   isModelGalleryWithheld,
   getHeldLevelsByPost,
   holdShowcaseImages,
+  getGallerySettingsByModelId,
 } from '~/server/services/model.service';
 import {
   canConfirmReRemoval,
@@ -105,7 +104,7 @@ import {
   HELD_SONG_COVER_MESSAGE,
   NO_SONG_COVER_MESSAGE,
 } from '~/server/services/song-cover-removal.service';
-import { MediaType } from '~/shared/utils/prisma/enums';
+import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   actsAsModerator,
@@ -141,13 +140,19 @@ import type {
   GetEntitiesCoverImage,
   GetImageInput,
   GetInfiniteImagesOutput,
+  GetOwnScanFailuresInput,
   ImageModerationSchema,
   SetTosViolationSchema,
   SetVideoThumbnailInput,
   UpdateImageAcceptableMinorInput,
   UpdateImageNsfwLevelOutput,
 } from './../schema/image.schema';
-import { requiresImageDbPath } from './../schema/image.schema';
+import {
+  getInfiniteImagesSchema,
+  isOwnMediaTabRead,
+  requiresImageDbPath,
+} from './../schema/image.schema';
+import { getOwnScanFailurePage } from '~/server/services/image-scan-failures.service';
 import {
   getAllImages,
   getEntityCoverImage,
@@ -160,7 +165,7 @@ import {
   getTagNamesForImages,
 } from './../services/image.service';
 import { imagesFeedWithoutIndexCounter } from '~/server/prom/client';
-import { logToAxiom } from '~/server/logging/client';
+import { logToAxiom, safeError } from '~/server/logging/client';
 import { moderatorApp } from '~/server/services/moderator-app.service';
 import { ModeratorClientError } from '@civitai/moderation';
 import { resolveClientIpOrNull } from '~/server/utils/client-ip';
@@ -179,15 +184,12 @@ export const moderateImageHandler = async ({
     // We stay the thin authed proxy because the client callers (NeedsReviewBadge, UnblockImage)
     // can't hold the internal token. `violationType`/`violationDetails` aren't forwarded — no
     // live caller sets them, and the spoke derives the same values via mapToViolationType + report details.
-    await moderatorApp.imageModerate({
+    const { restored, kept } = await moderatorApp.imageModerate({
       ids: input.ids,
       reviewAction: input.reviewAction,
       userId: ctx.user.id,
       ip: resolveClientIpOrNull(ctx.req) ?? undefined,
       userAgent: ctx.req.headers['user-agent'],
-      ...(input.reviewAction === 'block' && {
-        canConfirmReRemoval: await canConfirmReRemoval(ctx.user),
-      }),
     });
     // The spoke, called with the service token, has no moderator session to ask for a lifted song's
     // re-rate: rated here. Songs only: other images keep the spoke's own unblock. The unblock has
@@ -196,6 +198,7 @@ export const moderateImageHandler = async ({
       await rerateLiftedSongs(input.ids).catch((e: Error) =>
         logToAxiom({ type: 'error', name: 'unblock-rerate', imageIds: input.ids, error: e.message })
       );
+    return { restored, kept };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     // A spoke 4xx is a refusal, not a server fault: surface it as the matching tRPC code with the
@@ -431,6 +434,35 @@ const galleryOwnerId = (ctx: Context) =>
 const isGalleryWithheldFrom = (ctx: Context, input: Parameters<typeof isModelGalleryWithheld>[0]) =>
   actsAsModerator(ctx) ? false : isModelGalleryWithheld(input, galleryOwnerId(ctx));
 
+/**
+ * The images the model gallery hides on the version, dropped when the gallery fetches the rest of one
+ * of its posts (`usePostImagesWithTail`). `hidden` here is the viewer's own Hide list, which the
+ * gallery's show-hidden view sends, so a request with it keeps them. feed-go applies the same rule
+ * (withoutGalleryHidden).
+ */
+async function galleryHiddenImageIds(input: {
+  postId?: number;
+  modelId?: number;
+  modelVersionId?: number;
+  hidden?: boolean;
+}) {
+  if (!input.postId || !input.modelId || !input.modelVersionId || input.hidden) return undefined;
+  try {
+    const settings = await getGallerySettingsByModelId({ id: input.modelId });
+    const ids = settings?.hiddenImages?.[input.modelVersionId];
+    return ids?.length ? new Set(ids) : undefined;
+  } catch (error) {
+    logToAxiom({
+      type: 'warning',
+      name: 'post-tail-gallery-settings-read',
+      message: 'gallery settings unreadable; post tail served without the gallery hidden images',
+      modelId: input.modelId,
+      error: safeError(error),
+    });
+    return undefined;
+  }
+}
+
 /** The `postIds` this viewer may be served for the request, or null for none (see `getGalleryPostIds`). */
 const galleryPostIdsFor = async (ctx: Context, input: Parameters<typeof getGalleryPostIds>[0]) =>
   actsAsModerator(ctx) ? { postIds: input.postIds } : getGalleryPostIds(input, galleryOwnerId(ctx));
@@ -463,7 +495,7 @@ export const getImagesForModelVersionHandler = async ({
 }) => {
   if (await isGalleryWithheldFrom(ctx, { modelVersionId: input.id })) return {};
   const [byVersion, version] = await Promise.all([
-    getImagesForModelVersionCache([input.id], ctx.user ?? undefined),
+    getImagesForModelVersionCache([input.id]),
     dbRead.modelVersion
       .findUnique({
         where: { id: input.id },
@@ -563,7 +595,21 @@ export const getInfiniteImagesHandler = async ({
   const eventViewer = eventViewerOf(ctx);
   // `generationDataRequiresLogin`: a signed-out viewer's feed carries no `meta`. Only a signed-out
   // answer is edge-cached here (createContext), so a signed-in answer with `meta` never reaches it.
-  const input = withHotSortGate(imageFeedInputForViewer(requested, ctx), features);
+  const { input, byRegion } = withViewerFeedSort(
+    withHotSortGate(imageFeedInputForViewer(requested, ctx), features),
+    {
+      isModerator: actsAsModerator(ctx),
+      canViewNsfw: !!features.canViewNsfw,
+      showNsfw: !!user?.showNsfw,
+      userId: user?.id,
+    },
+    'infinite',
+    ctx.domain
+  );
+  if (byRegion && ctx.cache) {
+    ctx.cache.edgeTTL = 0;
+    ctx.cache.browserTTL = 0;
+  }
 
   // The hub pages and the whole hub router are behind `userHubs`, but `hubId` is a
   // plain feed input, so `/images?hubId=N` would keep serving a hub after the flag
@@ -636,7 +682,11 @@ export const getInfiniteImagesHandler = async ({
   // A hub is only expressible on the feed service: the raw-SQL path has no
   // equivalent for its any-of sources. Routing one to the DB would drop the
   // filter rather than fail, so hubs pin the feed path regardless of the feature flag.
-  const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresDbPath);
+  const ownerSeesHeld = isOwnMediaTabRead(
+    scopedInput,
+    credentialViews(ctx).asOwner ? user?.id : undefined
+  );
+  const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresDbPath && !ownerSeesHeld);
 
   if (!useIndex) {
     imagesFeedWithoutIndexCounter.inc();
@@ -650,9 +700,10 @@ export const getInfiniteImagesHandler = async ({
     // A minor or SFW-only model's images are served only at its gallery's held level, and a
     // taken-down model's only to its owner, except to moderators, who must see what they may need
     // to remove.
-    const [heldLevel, gallery] = await Promise.all([
+    const [heldLevel, gallery, galleryHidden] = await Promise.all([
       actsAsModerator(ctx) ? undefined : getHeldGalleryLevel(scopedInput),
       galleryPostIdsFor(ctx, scopedInput),
+      galleryHiddenImageIds(scopedInput),
     ]);
     if (!gallery) return { items: [], nextCursor: undefined };
     scopedInput = { ...scopedInput, postIds: gallery.postIds ?? undefined };
@@ -718,8 +769,11 @@ export const getInfiniteImagesHandler = async ({
       return { ...result, source: 'turf' as const };
     }
 
-    const readPage = (cursor: typeof scopedInput.cursor) =>
-      readImagePage({ ...scopedInput, cursor });
+    const readPage = async (cursor: typeof scopedInput.cursor) => {
+      const page = await readImagePage({ ...scopedInput, cursor });
+      if (!galleryHidden) return page;
+      return { ...page, items: page.items.filter((item) => !galleryHidden.has(item.id)) };
+    };
     if (hideHats)
       return await fillTurfPage(
         'show',
@@ -762,6 +816,7 @@ export const getInfiniteImagesHandler = async ({
         ...scopedInput,
         user,
         ...credentialViews(ctx),
+        ownerSeesHeld,
         domain: getRequestBoardDomainColor(ctx.req),
         headers: { src: 'getInfiniteImagesHandler' },
         include: [...scopedInput.include, 'tagIds'],
@@ -844,7 +899,6 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
         isModerator: actsAsModerator(ctx),
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         shownReviewImageLevels: shownReviewImageLevelsFor(ctx),
-        music: !!ctx.features?.music,
         ownerReviewedBlocks: ownerBlockedMedia,
         seesReportListed: seesReportListed(ctx),
         metricsGuard: {
@@ -977,7 +1031,6 @@ export const getImageStatsHandler = async ({
       viewer: credentialViewer(ctx) ?? undefined,
       ownerView: credentialViews(ctx).asOwner,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
-      features: ctx.features,
     });
     // The edge replays this body to every caller of the URL: keep out an image a signed-out
     // visitor cannot open, and an unknown answer, which would hide the counts for the whole TTL.
@@ -1049,7 +1102,6 @@ export const getEntitiesCoverImageHandler = async ({
       ...input,
       include: ['tags'],
       viewer: isSessionOrFullUserKey(ctx) ? ctx.user : undefined,
-      music: canSeeSongs(ctx.user ?? undefined),
       seesReportListed: seesReportListed(ctx),
       // Only signed-out responses are edge-cached (createContext), so a viewer's hats stay theirs.
       // The route must not gain edgeCacheIt/cacheIt: entities-cover-image-viewer.test.ts pins it.
@@ -1084,7 +1136,6 @@ export const getImageContestCollectionDetailsHandler = async ({
       id: input.id,
       userId,
       isModerator,
-      music: canSeeSongs(ctx.user ?? undefined),
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
     }).catch((error) => {
       if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;
@@ -1101,7 +1152,10 @@ export const getImageContestCollectionDetailsHandler = async ({
     const imageId = collectionItems?.[0]?.imageId;
     if (!imageId) return { collectionItems, post: null };
 
-    const post = await getPostDetailByImageId({ imageId });
+    const post = await getPostDetailByImageId({
+      imageId,
+      viewer: userId !== undefined ? { id: userId, isModerator } : undefined,
+    });
     return { collectionItems, post };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -1199,4 +1253,45 @@ export async function handleUpdateImageNsfwLevel({
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
   }
+}
+
+/** Items match image.getInfinite's shape. */
+export async function getOwnScanFailuresHandler({
+  input,
+  ctx,
+}: {
+  input: GetOwnScanFailuresInput;
+  ctx: ProtectedContext;
+}) {
+  const views = credentialViews(ctx);
+  // Unrated media is only ever served with the owner's view, so a narrower key reads none.
+  if (!views.asOwner) return { items: [], nextCursor: undefined, count: 0 };
+
+  const page = await getOwnScanFailurePage(kyselyRead, { userId: ctx.user.id, ...input });
+  if (!page.items.length) return { ...page, items: [] };
+
+  const ids = page.items.map((item) => item.id);
+  const { items } = await getAllImages({
+    ...getInfiniteImagesSchema.parse({
+      ids,
+      limit: ids.length,
+      sort: ImageSort.Newest,
+      period: MetricTimeframe.AllTime,
+      types: [input.type],
+      pending: true,
+      include: ['cosmetics'],
+    }),
+    user: ctx.user,
+    ...views,
+    domain: getRequestBoardDomainColor(ctx.req),
+    headers: { src: 'getOwnScanFailuresHandler' },
+  });
+  const byId = new Map(items.map((item) => [item.id, item]));
+  return {
+    ...page,
+    items: page.items.flatMap(({ id, scanFailure, scanReason }) => {
+      const item = byId.get(id);
+      return item ? [{ ...item, scanFailure, scanReason }] : [];
+    }),
+  };
 }

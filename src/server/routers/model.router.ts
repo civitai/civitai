@@ -38,8 +38,10 @@ import {
   restoreModelHandler,
   setModelCollectionShowcaseHandler,
   setModelMinorHandler,
+  setModelPoiHandler,
   setModelSfwOnlyHandler,
   toggleCheckpointCoverageHandler,
+  toggleGalleryPostHiddenHandler,
   toggleModelLockHandler,
   unpublishModelHandler,
   updateGallerySettingsHandler,
@@ -51,6 +53,7 @@ import { dbRead } from '~/server/db/client';
 import {
   cacheIt,
   edgeCacheIt,
+  edgeCacheSignedOutOnly,
   rateLimit,
   resolveHiddenPreferenceExclusions,
 } from '~/server/middleware.trpc';
@@ -89,10 +92,12 @@ import {
   setAssociatedResourcesSchema,
   setModelCollectionShowcaseSchema,
   setModelMinorSchema,
+  setModelPoiSchema,
   setModelSfwOnlySchema,
   setModelOfficialSchema,
   setModelsCategorySchema,
   toggleCheckpointCoverageSchema,
+  toggleGalleryPostHiddenSchema,
   toggleModelLockSchema,
   unpublishModelSchema,
   updateGallerySettingsSchema,
@@ -253,13 +258,6 @@ const skipEdgeCache = middleware(async ({ input, ctx, next }) => {
   });
 });
 
-// Edge-caches signed-out callers only. Mutates the root `ctx.cache` in place, upstream of
-// `edgeCacheIt`, so the TTL `edgeCacheIt` writes reaches the header (unlike `skipEdgeCache`'s copy).
-const edgeCacheSignedOutOnly = middleware(async ({ ctx, next }) => {
-  if (ctx.cache) Object.assign(ctx.cache, { skip: !!ctx.user });
-  return next();
-});
-
 // Add and remove share one quota: each busts the gallery cache of every model the creator owns.
 const creatorGalleryHiddenUsersRateLimit = rateLimit(usageLimits('models.gallery-hidden-users'));
 
@@ -377,7 +375,7 @@ export const modelRouter = router({
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(recentModelsShelfSchema)
     .query(getRecentShelfHandler),
-  getAllPagedSimple: publicProcedure
+  getAllPagedSimple: moderatorProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getAllModelsSchema.extend({ cursor: z.never().optional() }))
     .use(
@@ -549,7 +547,7 @@ export const modelRouter = router({
     .meta({ requiredScope: TokenScope.ModelsWrite })
     .input(setModelsCategorySchema)
     .mutation(({ input, ctx }) => setModelsCategory({ ...input, userId: ctx.user?.id })),
-  findResourcesToAssociate: protectedProcedure
+  findResourcesToAssociate: moderatorProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(findResourcesToAssociateSchema)
     .query(findResourcesToAssociateHandler),
@@ -611,6 +609,11 @@ export const modelRouter = router({
     .input(updateGallerySettingsSchema)
     .use(isOwnerOrModerator)
     .mutation(updateGallerySettingsHandler),
+  toggleGalleryPostHidden: guardedProcedure
+    .meta({ requiredScope: TokenScope.ModelsWrite })
+    .input(toggleGalleryPostHiddenSchema)
+    .use(isOwnerOrModerator)
+    .mutation(toggleGalleryPostHiddenHandler),
   // Always the caller's own list: a moderator editing someone else's model never reaches it.
   getCreatorGalleryHiddenUsers: protectedProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
@@ -687,5 +690,6 @@ export const modelRouter = router({
       setModelOfficial({ ...input, isModerator: ctx.user.isModerator ?? false })
     ),
   setMinor: moderatorProcedure.input(setModelMinorSchema).mutation(setModelMinorHandler),
+  setPoi: moderatorProcedure.input(setModelPoiSchema).mutation(setModelPoiHandler),
   setSfwOnly: moderatorProcedure.input(setModelSfwOnlySchema).mutation(setModelSfwOnlyHandler),
 });

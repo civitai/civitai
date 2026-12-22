@@ -118,6 +118,7 @@ func (b *builder) visibleTarget(levels, viewerID int, ex Exclusions) string {
     WHERE rv_p.id = ci."postId"
       AND rv_p."publishedAt" <= now()
       AND rv_p."availability" != 'Private'::"Availability"
+      AND NOT rv_p."tosViolation"
       AND (rv_p."nsfwLevel" & ` + b.arg(levels) + `) != 0
   )
   WHEN ci."imageId" IS NOT NULL THEN EXISTS (

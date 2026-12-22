@@ -1,4 +1,8 @@
 import { usageLimits } from '~/shared/constants/usage-limits';
+import { timeSemanticSearch } from '~/server/metrics/semantic-search.metrics';
+import { getSimilarImagesSchema } from '~/server/schema/semantic-image-search.schema';
+import { searchSimilarImages } from '~/server/services/semantic-image-search.service';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import {
   assertGenerationDataAccess,
   toPublicProcessData,
@@ -10,7 +14,6 @@ import {
   isSessionOrFullUserKey,
   ownerOrModeratorViewer,
 } from '~/server/auth/full-user-credential';
-import { canSeeSongs } from '~/server/services/image-visibility.service';
 import { getSongPeaks } from '~/server/services/song-peaks.service';
 import * as z from 'zod';
 import { CacheTTL } from '~/server/common/constants';
@@ -50,14 +53,16 @@ import { getSongCoversForPlayer, setSongCover } from '~/server/services/post.ser
 import { rerateSong } from '~/server/services/image-scan-pipeline';
 import { getSongGenreTagIds } from '~/server/services/song-genre.service';
 import { getRisingSongIds } from '~/server/services/song-rising.service';
-import { getSpotlightSongs } from '~/server/services/landing-spotlight.service';
 import { searchSongs } from '~/server/services/song-search.service';
 import { searchSongsAsYouTypeSchema, searchSongsSchema } from '~/server/schema/song-search.schema';
 import type { MediaCredentialViewer } from '~/server/utils/image-media-visibility';
 import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
 import { getSongLyrics } from '~/server/services/track-lyrics.service';
 import { rescanImageById } from '~/server/services/image-rescan.service';
+import { rescanOwnScanFailure } from '~/server/services/image-scan-failures.service';
 import {
+  isFlagProtected,
+  isModeratorView,
   middleware,
   guardedProcedure,
   heavyProcedure,
@@ -80,11 +85,11 @@ import { getApprovedImageAppeal } from '~/server/services/image-removal-hold.ser
 import { canAppealOwnImage } from '~/server/services/report.service';
 import {
   getOwnerMinorReviewState,
-  MINOR_REVIEW_UNAVAILABLE,
   ownerFlagImageMinor,
   requestImageMinorReview,
   requestPaidImageMinorReview,
 } from '~/server/services/image-owner-minor.service';
+import { MINOR_REVIEW_UNAVAILABLE } from '~/shared/constants/minor-review.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import {
   getEntitiesCoverImageHandler,
@@ -94,10 +99,13 @@ import {
   getImageResourcesHandler,
   getImageStatsHandler,
   getInfiniteImagesHandler,
+  getOwnScanFailuresHandler,
 } from './../controllers/image.controller';
 import type { ImagesAsPostsInfiniteOutput } from '~/server/controllers/image.controller';
 import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
 import { withoutHotSort } from '~/server/utils/image-hot-sort';
+import { withViewerFeedSort } from '~/server/utils/image-feed-sort';
+import type { ImageSort } from '~/server/common/enums';
 import { withSharedFeedUsers } from '~/server/utils/feed-shared-users';
 import {
   cacheIt,
@@ -117,6 +125,7 @@ import {
   getImageSchema,
   getInfiniteImagesSchema,
   getMyImagesInput,
+  getOwnScanFailuresSchema,
   isViewerScopedImageFeed,
   isViewerScopedInfiniteFeed,
   imageModerationSchema,
@@ -171,6 +180,24 @@ const songSearchViewer = (ctx: MediaCredentialViewer) => ({
 
 // TODO.cleanup - remove unused router methods
 export const imageRouter = router({
+  // The image page's Similar tab. Its own gate, rate-limit count and timer, so it widens on one flag
+  // and its numbers are its own; the search and its per-image candidate cache are the search page's.
+  // No `track.search` row: a tab open is not a search someone typed.
+  getSimilar: publicProcedure
+    .use(timeSemanticSearch('image-similar'))
+    .use(isFlagProtected('imageDetailSidebarV2'))
+    // Moderators only until the search owner signs off on its load; remove this check then.
+    .use(isModeratorView)
+    .use(rateLimit(usageLimits('search.semantic-signed-out', 'search.semantic')))
+    .input(getSimilarImagesSchema)
+    .query(({ input, ctx }) =>
+      searchSimilarImages({
+        ...input,
+        user: ctx.user,
+        ...credentialViews(ctx),
+        domain: getRequestBoardDomainColor(ctx.req),
+      })
+    ),
   moderate: moderatorProcedure.input(imageModerationSchema).mutation(moderateImageHandler),
   delete: verifiedProcedure
     .meta({ requiredScope: TokenScope.MediaDelete })
@@ -196,7 +223,6 @@ export const imageRouter = router({
         userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: actsAsModerator(ctx),
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
-        music: canSeeSongs(ctx.user ?? undefined),
       });
       // One return type either way, with `resources` absent when withheld.
       const { resources, ...rest } = detail;
@@ -220,6 +246,16 @@ export const imageRouter = router({
     // One `user` object per creator on the wire (`image-feed-shared-users`, dark). Here rather
     // than in the handler, which `civitai-embed` also calls directly.
     .query(async (opts) => withSharedFeedUsers(await getInfiniteImagesHandler(opts))),
+  /** The caller's own media whose scan failed. */
+  getOwnScanFailures: protectedProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .input(getOwnScanFailuresSchema)
+    .query(getOwnScanFailuresHandler),
+  /** The caller's rescan of their own media whose scan failed. */
+  rescanOwnScanFailure: guardedProcedure
+    .meta({ requiredScope: TokenScope.MediaWrite })
+    .input(getByIdSchema)
+    .mutation(({ input, ctx }) => rescanOwnScanFailure({ id: input.id, userId: ctx.user.id })),
   getImagesForModelVersion: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
@@ -238,10 +274,28 @@ export const imageRouter = router({
     // Go service's public route with the no-hand-back header (feed-go-forwarder.ts): its answer, its
     // own error, or SERVICE_UNAVAILABLE, never NOT_FOUND. The input is validated here as before, but
     // forwarded as the caller sent it: the Go service parses it with this schema's rules itself.
-    // Except Hot, which the Go service does not serve on the Gallery: it goes as Most Reactions.
-    .use(async ({ next, getRawInput }) =>
-      next({ ctx: { forwardInput: withoutHotSort(await getRawInput()) } })
-    )
+    // Except Hot, which the Go service does not serve on the Gallery: it goes as Most Reactions. A
+    // sort the viewer's menu withholds goes as the menu serves it (feed-go applies the same rule).
+    .use(async ({ ctx, next, getRawInput }) => {
+      const raw = withoutHotSort(await getRawInput());
+      if (!raw || typeof raw !== 'object') return next({ ctx: { forwardInput: raw } });
+      const { input: forwardInput, byRegion } = withViewerFeedSort(
+        raw as { sort?: ImageSort },
+        {
+          isModerator: actsAsModerator(ctx),
+          canViewNsfw: !!ctx.features.canViewNsfw,
+          showNsfw: !!ctx.user?.showNsfw,
+          userId: ctx.user?.id,
+        },
+        'modelImages',
+        ctx.domain
+      );
+      if (byRegion && ctx.cache) {
+        ctx.cache.edgeTTL = 0;
+        ctx.cache.browserTTL = 0;
+      }
+      return next({ ctx: { forwardInput } });
+    })
     .query(
       ({ ctx }) =>
         callFeedGoForwardTrpc({
@@ -409,14 +463,14 @@ export const imageRouter = router({
       await rerateSong(input.id).catch(handleLogError);
       return result;
     }),
-  // Per viewer (visibility, domain level and the music flag), so no `edgeCacheIt`.
+  // Per viewer (visibility and domain level), so no `edgeCacheIt`.
   getSongCovers: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getSongCoversSchema)
     // Chunks of 100 ids: one read per chunk plus one per player song.
     .use(rateLimit(usageLimits('music.reads')))
     .query(({ input, ctx }) => getSongCoversForPlayer({ ...input, ctx })),
-  // Per viewer (visibility and the music flag), so no edgeCacheIt.
+  // Per viewer (visibility), so no edgeCacheIt.
   getSongPlays: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getSongCoversSchema)
@@ -424,12 +478,11 @@ export const imageRouter = router({
     .query(({ input, ctx }) =>
       getSongPlayCounts({
         ids: input.ids,
-        features: ctx.features,
         user: ctx.user,
         ownerView: credentialViews(ctx).asOwner,
       })
     ),
-  // Per viewer (visibility and the music flag), so no edgeCacheIt.
+  // Per viewer (visibility), so no edgeCacheIt.
   getSongPeaks: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)
@@ -437,26 +490,17 @@ export const imageRouter = router({
     .query(({ input, ctx }) =>
       getSongPeaks({
         id: input.id,
-        viewer: { features: ctx.features, user: ctx.user, ownerView: credentialViews(ctx).asOwner },
+        viewer: { user: ctx.user, ownerView: credentialViews(ctx).asOwner },
       })
     ),
-  // Per viewer (visibility and the music flag), so no edgeCacheIt.
+  // Per viewer (visibility), so no edgeCacheIt.
   getRisingSongs: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .use(rateLimit(usageLimits('music.reads')))
     .query(({ ctx }) =>
-      getRisingSongIds({
-        features: ctx.features,
-        user: ctx.user,
-        ownerView: credentialViews(ctx).asOwner,
-      })
+      getRisingSongIds({ user: ctx.user, ownerView: credentialViews(ctx).asOwner })
     ),
-  // Per viewer (the music flag), so no edgeCacheIt.
-  getSpotlightSongs: publicProcedure
-    .meta({ requiredScope: TokenScope.MediaRead })
-    .use(rateLimit(usageLimits('music.reads')))
-    .query(({ ctx }) => getSpotlightSongs(ctx)),
-  // Per viewer (the music flag, and the owner's own songs without it), so no edgeCacheIt.
+  // Per viewer (visibility), so no edgeCacheIt.
   searchSongs: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(searchSongsSchema)
@@ -484,11 +528,10 @@ export const imageRouter = router({
         songCovers: (ids) => getSongCoversForPlayer({ ids, ctx }),
       })
     ),
-  // Per viewer (the music flag), so no `edgeCacheIt`.
   getSongGenreTags: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
-    .query(({ ctx }) => getSongGenreTagIds(ctx)),
-  // Per viewer (visibility and the music flag), so no `edgeCacheIt`.
+    .query(() => getSongGenreTagIds()),
+  // Per viewer (visibility), so no `edgeCacheIt`.
   getSongLyrics: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)

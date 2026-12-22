@@ -89,3 +89,13 @@ describe('closed beta, for a request the embed forwarded', () => {
     expect(mainApp).not.toHaveBeenCalled();
   });
 });
+
+describe('closed beta page', () => {
+  it('offers switching to another account, returning to the page', async () => {
+    const { response } = await run('/new?step=2');
+    expect(response.status).toBe(403);
+    expect(await response.text()).toContain(
+      'href="https://training.civitai.com/api/auth/authorize?returnUrl=%2Fnew%3Fstep%3D2&amp;prompt=select_account">Switch account</a>'
+    );
+  });
+});

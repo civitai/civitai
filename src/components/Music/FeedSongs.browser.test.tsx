@@ -6,23 +6,14 @@ import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
 import type * as BrowsingLevelProvider from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import type * as RoutedDialogLinkModule from '~/components/Dialog/RoutedDialogLink';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import type * as Trpc from '~/utils/trpc';
 
 const feed = vi.hoisted(() => ({
   images: [] as unknown[],
-  music: true,
-  /** The `enabled` of each `image.getSongGenreTags` read. */
-  genreReads: [] as (boolean | undefined)[],
 }));
 /** Each genre's mirror tag id, as `image.getSongGenreTags` serves it. */
 const genreTags = vi.hoisted(() => ({ Pop: 11, Synthwave: 29 }));
-
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ music: feed.music }),
-}));
 
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const actual = await importOriginal<typeof Trpc>();
@@ -31,10 +22,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   const image = {
     ...stubbed.image,
     getSongGenreTags: {
-      useQuery: (_input: unknown, options?: { enabled?: boolean }) => {
-        feed.genreReads.push(options?.enabled);
-        return { data: options?.enabled === false ? undefined : genreTags };
-      },
+      useQuery: (_input: unknown, options?: { enabled?: boolean }) => ({
+        data: options?.enabled === false ? undefined : genreTags,
+      }),
     },
   };
   const trpc = new Proxy(stubbed, {
@@ -62,7 +52,7 @@ vi.mock('~/components/Dialog/RoutedDialogLink', async (importOriginal) => ({
 import { FeedSongsProvider, SongListNameProvider } from '~/components/Music/FeedSongList';
 import { songCovers, songPlays } from '~/components/MusicPlayer/__tests__/song-covers-trpc-stub';
 import { SongCard } from '~/components/Music/SongCard';
-import { SongRow } from '~/components/Music/SongRow';
+import { SONG_ROW_HEIGHT, SongRow } from '~/components/Music/SongRow';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { MUSIC_PLAYER_RESUME_KEY, resumeMusicPlayer } from '~/store/music-player-resume';
 import type { MusicList } from '~/store/music-player.store';
@@ -87,7 +77,6 @@ const realPlayFromList = useMusicPlayerStore.getState().playFromList;
 
 beforeEach(() => {
   useMusicPlayerStore.getState().close();
-  feed.music = true;
   songCovers.reset();
   songPlays.reset();
   useMusicPlayheadStore.setState({ currentTime: 0, duration: 0 });
@@ -109,6 +98,38 @@ function expectPlayedFrom(name: string) {
   expect(playFromList).toHaveBeenCalledWith({ name, tracks: songs.map(songTrack), index: 1 });
   expect(useMusicPlayerStore.getState().list.map((t) => t.title)).toEqual(['Chrome Heart']);
 }
+
+/** A song whose creator wears a badge and an avatar decoration. */
+const dressedSong = () =>
+  ({
+    ...song(5, 'Dressed Up'),
+    user: {
+      id: 105,
+      username: 'dressed',
+      cosmetics: [
+        { cosmetic: { id: 5, type: 'Badge', name: 'Gold badge', data: { url: 'badge.png' } } },
+        { cosmetic: { id: 6, type: 'ProfileDecoration', name: 'Halo', data: { url: 'halo.png' } } },
+      ],
+    },
+  } as unknown as ImagesInfiniteModel);
+async function expectDressedByline() {
+  await expect.element(page.getByRole('img', { name: 'Gold badge' })).toBeInTheDocument();
+  expect(document.querySelector('img[src*="halo.png"]')).not.toBeNull();
+  expect(
+    page
+      .getByRole('link', { name: /dressed/ })
+      .element()
+      .getAttribute('href')
+  ).toBe('/user/dressed/music');
+}
+const GLOW_FRAME = {
+  data: { cssFrame: 'linear-gradient(135deg, #f5d36b, #b8860b)', glow: true },
+};
+/** The element on top at the centre of `el`. */
+const topAt = (el: Element) => {
+  const box = el.getBoundingClientRect();
+  return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+};
 
 describe('songs in a feed fill Up next from the feed', () => {
   test('card view: the 2nd song plays with the loaded songs after it', async () => {
@@ -226,6 +247,41 @@ describe('the Song Card', () => {
     await expect.element(page.getByText('3:05')).toBeInTheDocument();
   });
 
+  test("shows the creator's avatar decoration and badge, linked to their music", async () => {
+    await renderWithProviders(<SongCard data={dressedSong()} height={360} />);
+    await expectDressedByline();
+  });
+
+  test('a content frame wraps the card at its height, every row still inside it', async () => {
+    const framed = {
+      ...song(6, 'Framed'),
+      cosmetic: { data: { cssFrame: 'linear-gradient(135deg, #f5d36b, #b8860b)' } },
+    } as unknown as ImagesInfiniteModel;
+    await renderWithProviders(<SongCard data={framed} height={360} />);
+    await expect.element(page.getByText('Framed')).toBeInTheDocument();
+
+    const frame = document.querySelector<HTMLElement>('[data-padded-frame]');
+    expect(frame?.getBoundingClientRect().height).toBe(360);
+    const card = frame!.lastElementChild!.getBoundingClientRect();
+    expect(card.height).toBeLessThan(360);
+    // Its corners follow the frame's 6px inner edge, leaving no gap of frame at them.
+    expect(getComputedStyle(frame!.lastElementChild!).borderTopLeftRadius).toBe('6px');
+    const comments = page.getByLabelText('1 comments').element().getBoundingClientRect();
+    expect(comments.bottom).toBeLessThanOrEqual(card.bottom);
+  });
+
+  test('a glowing frame stays behind the card: its title shows and takes the click', async () => {
+    const glowing = {
+      ...song(7, 'Glowing'),
+      cosmetic: GLOW_FRAME,
+    } as unknown as ImagesInfiniteModel;
+    await renderWithProviders(<SongCard data={glowing} height={360} />);
+    const title = page.getByText('Glowing');
+    await expect.element(title).toBeInTheDocument();
+
+    expect(title.element().contains(topAt(title.element()))).toBe(true);
+  });
+
   // A moderator's or a scanner's row can give a song a second genre tag.
   test('with two genre tags, shows the genre that comes first in the list', async () => {
     const twoGenres = song(4, 'Two Genres', [genreTags.Synthwave, 7, genreTags.Pop]);
@@ -270,7 +326,41 @@ describe('the Song Card', () => {
   });
 });
 
+describe('the Song Card play button', () => {
+  const opacity = (name: string) =>
+    getComputedStyle(page.getByRole('button', { name }).element()).opacity;
+
+  test('on a pointer that hovers, shows only while the card is hovered', async () => {
+    await renderWithProviders(<SongCard data={songs[0]} height={360} />);
+    await expect.poll(() => opacity('Play Midnight Arcade')).toBe('0');
+    // The badge's overlay takes no pointer events; the hover lands on the cover under it.
+    await page.getByText('3:05').hover({ force: true });
+    await expect.poll(() => opacity('Play Midnight Arcade')).toBe('1');
+  });
+
+  test('stays shown while its song plays, and hides again once it is paused', async () => {
+    useMusicPlayerStore.setState({ current: songTrack(songs[0]), playing: true });
+    await renderWithProviders(
+      <>
+        <button type="button">elsewhere</button>
+        <SongCard data={songs[0]} height={360} />
+      </>
+    );
+    // An earlier test can leave the pointer where this card renders.
+    await page.getByRole('button', { name: 'elsewhere' }).hover();
+    await expect.poll(() => opacity('Pause Midnight Arcade')).toBe('1');
+    useMusicPlayerStore.setState({ playing: false });
+    await expect.poll(() => opacity('Play Midnight Arcade')).toBe('0');
+  });
+});
+
 describe('the Song Row', () => {
+  test('shows the reaction and comment counts', async () => {
+    await renderWithProviders(<SongRow data={songs[0]} index={0} />);
+    await expect.element(page.getByLabelText('3 reactions')).toHaveTextContent('3');
+    await expect.element(page.getByLabelText('1 comments')).toHaveTextContent('1');
+  });
+
   test('shows the play count', async () => {
     songPlays.served = { 1: 12400 };
     await renderWithProviders(<SongRow data={songs[0]} index={0} />);
@@ -286,30 +376,42 @@ describe('the Song Row', () => {
     await expect.element(page.getByText('Synthwave')).toBeInTheDocument();
   });
 
-  test('with the music flag off, reads no genre map and shows no genre', async () => {
-    feed.music = false;
-    feed.genreReads = [];
-    await renderWithProviders(
-      <FeedSongsProvider images={songs}>
-        <SongRow data={songs[0]} index={0} />
-      </FeedSongsProvider>
-    );
-    await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
-    expect(feed.genreReads.length).toBeGreaterThan(0);
-    expect(feed.genreReads.every((enabled) => enabled === false)).toBe(true);
-    expect(page.getByText('Synthwave').elements()).toHaveLength(0);
+  test("shows the creator's avatar decoration and badge, linked to their music", async () => {
+    await renderWithProviders(<SongRow data={dressedSong()} index={0} />);
+    await expectDressedByline();
   });
 
-  test('with the music flag off, reads no play count', async () => {
-    feed.music = false;
-    songPlays.served = { 1: 12400 };
-    await renderWithProviders(<SongRow data={songs[0]} index={0} />);
-    await expect.element(page.getByText('Midnight Arcade')).toBeInTheDocument();
-    // The server refuses both reads without the flag, so neither is sent. A row outside a feed reads
-    // its cover in a batch that leaves 80ms after it mounts; wait well past that before looking.
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(songCovers.requests.flat()).toEqual([]);
-    expect(songPlays.requests).toEqual([]);
-    expect(page.getByLabelText(/plays$/).elements()).toHaveLength(0);
+  test('a content frame wraps the row inside its slot, the title still on top', async () => {
+    const framed = {
+      ...song(8, 'Framed Row'),
+      cosmetic: GLOW_FRAME,
+    } as unknown as ImagesInfiniteModel;
+    await renderWithProviders(<SongRow data={framed} index={0} />);
+    const title = page.getByText('Framed Row');
+    await expect.element(title).toBeInTheDocument();
+
+    const frame = document.querySelector<HTMLElement>('[data-padded-frame]')!;
+    const slot = frame.parentElement!.getBoundingClientRect();
+    expect(slot.height).toBe(SONG_ROW_HEIGHT);
+    // Clear of the rows above and below.
+    expect(frame.getBoundingClientRect().top).toBeGreaterThan(slot.top);
+    expect(frame.getBoundingClientRect().bottom).toBeLessThan(slot.bottom);
+    expect(title.element().contains(topAt(title.element()))).toBe(true);
+  });
+
+  test('a framed row lines its title up with an unframed row above it', async () => {
+    const framed = {
+      ...song(8, 'Framed Row'),
+      cosmetic: GLOW_FRAME,
+    } as unknown as ImagesInfiniteModel;
+    await renderWithProviders(
+      <div style={{ width: 600 }}>
+        <SongRow data={song(9, 'Plain Row')} index={0} />
+        <SongRow data={framed} index={1} />
+      </div>
+    );
+    await expect.element(page.getByText('Framed Row')).toBeInTheDocument();
+    const left = (text: string) => page.getByText(text).element().getBoundingClientRect().left;
+    expect(left('Framed Row')).toBe(left('Plain Row'));
   });
 });

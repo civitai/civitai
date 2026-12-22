@@ -493,7 +493,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       AND (ht.refused OR ht."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" th WHERE th."entityType" = 'PostText'
       AND th."entityId" = ht.id AND th.label = 'csam' AND th.status = 'Pending') OR (
       (ht."nsfwLevel" = 0 OR hp."publishedAt" IS NULL OR hp."publishedAt" >= now()
-      OR hp."nsfwLevel" = 0) AND hp."userId" <> pc."userId"
+      OR hp."nsfwLevel" = 0 OR hp."tosViolation" OR hp.availability = 'Private') AND hp."userId" <> pc."userId"
       ))
       )
       AND NOT EXISTS (
@@ -645,7 +645,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       AND (ht.refused OR ht."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" th WHERE th."entityType" = 'PostText'
       AND th."entityId" = ht.id AND th.label = 'csam' AND th.status = 'Pending') OR (
       (ht."nsfwLevel" = 0 OR hp."publishedAt" IS NULL OR hp."publishedAt" >= now()
-      OR hp."nsfwLevel" = 0)
+      OR hp."nsfwLevel" = 0 OR hp."tosViolation" OR hp.availability = 'Private')
       ))
       )
       AND (c."entityType" <> 'appListing' OR al.slug IS NOT NULL)
@@ -747,7 +747,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       AND (ht.refused OR ht."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" th WHERE th."entityType" = 'PostText'
       AND th."entityId" = ht.id AND th.label = 'csam' AND th.status = 'Pending') OR (
       (ht."nsfwLevel" = 0 OR hp."publishedAt" IS NULL OR hp."publishedAt" >= now()
-      OR hp."nsfwLevel" = 0)
+      OR hp."nsfwLevel" = 0 OR hp."tosViolation" OR hp.availability = 'Private')
       ))
       )
       UNION
@@ -871,7 +871,7 @@ describe('generated SQL — the blanket exclusion is gone, the slug join is live
       AND qm."status" = 'Succeeded' AND 'csam' = ANY(qm."triggeredLabels")
       AND NOT EXISTS (SELECT 1 FROM "TextScanHold" qd
       WHERE qd."entityType" = 'Post' AND qd."entityId" = p."id"
-      AND qd."label" = 'csam' AND qd."status" = 'Dismissed'
+      AND qd."label" = 'csam' AND qd."status"::text IN ('Dismissed', 'Reversed')
       AND qd."textHash" = qm."result"->>'textHash'
       AND qd."meta"->>'decision' IS DISTINCT FROM 'superseded'))
       )

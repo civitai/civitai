@@ -20,7 +20,7 @@ import {
 } from '~/server/services/feature-pages/__tests__/fp-harness';
 
 // The live comment list against a local relay, with civitai's own moderation state on real Postgres
-// (PGlite): the connector's comment id is the CommentV3 id, looked up through the mirror.
+// (PGlite): the connector's comment id is the CommentV3 id.
 vi.setConfig({ hookTimeout: 120_000, testTimeout: 30_000 });
 
 const holder = vi.hoisted(() => ({ kysely: null as unknown }));
@@ -64,6 +64,7 @@ afterEach(async () => {
   await q(`DELETE FROM "FeaturePageCommentMirror"`);
   await q(`DELETE FROM "CommentV3"`);
   await q(`DELETE FROM "TextScanHold"`);
+  await q(`DELETE FROM "FeaturePageAuthorErasure"`);
   await q(`UPDATE "User" SET "deletedAt" = NULL, "bannedAt" = NULL, muted = false`);
 });
 
@@ -143,6 +144,28 @@ describe('listLiveComments', () => {
     expect(ids(await list())).toEqual([b]);
   });
 
+  it.each(['hidden', 'tosViolation'] as const)(
+    'drops a comment a moderator flags %s through setCommentFlags, and shows it again on clear',
+    async (flag) => {
+      // hidden: the site toggle and comment.setHidden; tosViolation: restore-from-tos clears it.
+      const { setCommentFlags } = await import('~/server/services/commentv3/write.service');
+      const runner = {
+        query: async (sql: string, params?: unknown[]) => ({ rows: await q(sql, params) }),
+      } as Parameters<typeof setCommentFlags>[0];
+      const [a, b] = [await seedComment(), await seedComment()];
+      answer = [
+        signedComment(key, a, { subject: FEATURE }),
+        signedComment(key, b, { subject: FEATURE }),
+      ];
+      expect(await setCommentFlags(runner, [a], { [flag]: true })).toHaveLength(1);
+      expirePage();
+      expect(ids(await list())).toEqual([b]);
+      expect(await setCommentFlags(runner, [a], { [flag]: false })).toHaveLength(1);
+      expirePage();
+      expect(ids(await list())).toEqual([a, b]);
+    }
+  );
+
   it('asks the relay nothing for a subject civitai holds no topic for, and answers it empty', async () => {
     const unknown = 'urn:data.civitai.com:feature-pages/requests/never-commented';
     answer = [signedComment(key, await seedComment(), { subject: unknown })];
@@ -168,10 +191,6 @@ describe('listLiveComments', () => {
 
   // One fact per case: the changed comment drops out and a visible control by another author stays.
   it.each([
-    [
-      'removal wanted',
-      `UPDATE "FeaturePageCommentMirror" SET "removeWantedAt" = now() WHERE "commentId" = $1`,
-    ],
     ['comment deleted', `UPDATE "CommentV3" SET "deletedAt" = now() WHERE id = $1`],
     ['ToS violation', `UPDATE "CommentV3" SET "tosViolation" = true WHERE id = $1`],
     [
@@ -179,16 +198,9 @@ describe('listLiveComments', () => {
       `INSERT INTO "TextScanHold"("entityType", "entityId", label, status) VALUES ('CommentV3', $1, 'csam', 'Confirmed')`,
     ],
     [
-      'retracted by its author',
-      `UPDATE "FeaturePageCommentMirror" SET "goneCause" = 'author' WHERE "commentId" = $1`,
-    ],
-    [
-      'removed by a moderator',
-      `UPDATE "FeaturePageCommentMirror" SET "goneCause" = 'moderator' WHERE "commentId" = $1`,
-    ],
-    [
-      'erased',
-      `UPDATE "FeaturePageCommentMirror" SET "pushedState" = 'erased' WHERE "commentId" = $1`,
+      'author erased',
+      `INSERT INTO "FeaturePageAuthorErasure"("userId", "signedAt", kid)
+       SELECT "userId", now(), 'k1' FROM "CommentV3" WHERE id = $1`,
     ],
     [
       'author deleted',
@@ -252,8 +264,9 @@ describe('listLiveComments', () => {
     expect(relay.seen.map((q) => JSON.parse(q.get('view_args')!).limit)).toEqual([20, 50]);
   });
 
-  it('drops a comment with no mirror row and keeps the rest', async () => {
+  it('shows a comment with no mirror row, and drops an id civitai holds no comment for', async () => {
     const a = await seedComment();
+    await q(`DELETE FROM "FeaturePageCommentMirror" WHERE "commentId" = $1`, [a]);
     answer = [
       signedComment(key, a + 1000, { subject: FEATURE }),
       signedComment(key, a, { subject: FEATURE }),
@@ -392,11 +405,11 @@ describe('listLiveComments', () => {
   it('refuses the answer when the moderation lookup fails', async () => {
     const a = await seedComment();
     answer = [signedComment(key, a, { subject: FEATURE })];
-    await q(`ALTER TABLE "FeaturePageCommentMirror" RENAME TO "FpMirrorAway"`);
+    await q(`ALTER TABLE "FeaturePageAuthorErasure" RENAME TO "FpErasureAway"`);
     try {
       await expect(list()).rejects.toMatchObject({ code: 'refused', reason: 'moderation_lookup' });
     } finally {
-      await q(`ALTER TABLE "FpMirrorAway" RENAME TO "FeaturePageCommentMirror"`);
+      await q(`ALTER TABLE "FpErasureAway" RENAME TO "FeaturePageAuthorErasure"`);
     }
   });
 });

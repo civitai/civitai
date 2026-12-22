@@ -4,7 +4,7 @@ name: content-policy-go
 # see apps/content-policy-go/DESIGN.md). It is not a pnpm workspace member, so none of the Node suites
 # see it. This workflow is its only Go gate, with content-policy-go.yml's gates: gofmt, vet, the unit tests
 # under -race with a test-count floor and coverage floors, the integration test and a build of the
-# binary (job `test`); golangci-lint (`lint`); govulncheck (`vuln`); go.mod tidiness and module
+# binary and golangci-lint (job `test`); govulncheck (`vuln`); go.mod tidiness and module
 # checksums (`mod`); and a short run of every fuzz target for a fixed number of executions (`fuzz`).
 # The gate scripts live in apps/content-policy-go/ci.
 #
@@ -28,8 +28,8 @@ name: content-policy-go
 # runs on PRs and `main` they caught nothing the PR's own `test` and `lint` did not. They run on a
 # dispatch: the 2-hour batch on `main` (lint.yml's `batch-suites` job dispatches this workflow with
 # `batch: true` when a path below changed since the last green batch), a hand dispatch, or the
-# `full-ci` label's dispatch on a draft. A batch dispatch runs ONLY those jobs (`test`, `lint`
-# already ran on the push), and a red one turns the `Batch suites (main batch)` commit status red,
+# `full-ci` label's dispatch on a draft. A batch dispatch runs ONLY those jobs (`test` already
+# ran on the push), and a red one turns the `Batch suites (main batch)` commit status red,
 # which opens a CI-watch item naming the commit range; nothing bisects it automatically.
 on:
   pull_request:
@@ -56,18 +56,28 @@ permissions:
 
 concurrency:
   group: content-policy-go-${{ github.event_name == 'workflow_dispatch' && inputs.batch && format('batch-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.ref) || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   test:
     name: content-policy-go vet + test + build
     runs-on: ubuntu-latest
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch
+    # Trusted runs only (the ghcr-mirror trust clause of lint.yml's unit job); test-public runs the rest.
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch && (github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))))
     timeout-minutes: 20
+    # packages: read lets the job token pull the private ghcr mirror (mirror-ci-images.yml).
+    permissions:
+      contents: read
+      packages: read
     services:
       postgres:
-        # postgres:16 (16.16), pinned by its multi-arch index digest (the image feed-go.yml uses).
-        image: postgres:16@sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9
+        # postgres:16 (16.16), pinned by its multi-arch index digest, from the private ghcr mirror
+        # (Docker Hub rate-limits anonymous pulls). The job-level `if` admits only trusted runs, so
+        # the token below never reaches a fork, a bot or an outside collaborator.
+        image: ghcr.io/civitai/ci-postgres:16@sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
         env:
           POSTGRES_USER: contentpolicy
           POSTGRES_PASSWORD: contentpolicy-integ
@@ -79,10 +89,10 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 30
-    defaults:
+    defaults: &content-policy-go-test-defaults
       run:
         working-directory: apps/content-policy-go
-    steps:
+    steps: &content-policy-go-test-steps
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v6
@@ -161,40 +171,51 @@ jobs:
       - name: go build
         run: CGO_ENABLED=0 go build -trimpath -o /tmp/content-policy-go ./cmd/content-policy-go
 
-      # Last, so the build cache holds what the steps above built. Saves only on `main`.
-      - uses: ./.github/actions/go-cache-save
-
-  lint:
-    name: content-policy-go golangci-lint
-    runs-on: ubuntu-latest
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: apps/content-policy-go/go.mod
-          cache: false
-
-      # setup-go's cache is off: it saves on every ref. Restore-only here, same key.
-      - uses: ./.github/actions/go-cache-restore
-        with:
-          dependency-path: apps/content-policy-go/go.sum
-
+      # Folded in from its own job (2026-12-17): test (80-116s) + lint (42-58s) stays far
+      # under the Lint workflow's ~500s p50, so one job replaces two without lengthening
+      # the PR critical path. Runs even if an earlier test step failed, like the old job.
       # Configuration: apps/content-policy-go/.golangci.yml (v2 format, feed-go's linter set). Any finding
       # fails the step.
       - name: golangci-lint
+        if: ${{ !cancelled() }}
         # golangci/golangci-lint-action v9.3.0
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
         with:
           # Restores everywhere; saves only on a push / dispatch / schedule run on `main`.
           skip-save-cache: ${{ !(contains(fromJSON('["push", "workflow_dispatch", "schedule"]'), github.event_name) && github.ref == 'refs/heads/main') }}
-          version: v2.15.0
+          version: v2.16.0
           working-directory: apps/content-policy-go
 
       # Last, so the build cache holds what the steps above built. Saves only on `main`.
       - uses: ./.github/actions/go-cache-save
+
+  # The same job for every run the trust clause above leaves out (a fork PR, a bot, an outside
+  # collaborator): postgres from Docker Hub at the same digest, no login, no packages: read. Exactly
+  # one of test and test-public runs whenever the event gate passes.
+  test-public:
+    name: content-policy-go vet + test + build (Docker Hub postgres)
+    runs-on: ubuntu-latest
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'full-ci')) && !inputs.batch && !(github.repository == 'civitai/civitai' && (github.actor == 'github-actions[bot]' || !endsWith(github.actor, '[bot]')) && !endsWith(github.event.pull_request.user.login || '', '[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER'))))
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        # postgres:16 (16.16), the digest test pulls from the ghcr mirror.
+        image: postgres:16@sha256:63e83b5a3dc36a917dccb76fe1bd2ac51f1ec9c1deb47ff20d4f04233bf6eae9
+        env:
+          POSTGRES_USER: contentpolicy
+          POSTGRES_PASSWORD: contentpolicy-integ
+          POSTGRES_DB: contentpolicy_integ
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U contentpolicy -d contentpolicy_integ"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    defaults: *content-policy-go-test-defaults
+    steps: *content-policy-go-test-steps
 
   vuln:
     name: content-policy-go govulncheck
@@ -208,10 +229,10 @@ jobs:
       - uses: actions/checkout@v7
 
       # The newest 1.26 patch, not go.mod's minimum: the standard library govulncheck checks is the
-      # toolchain's, and the image is built on the golang:1.26 line (apps/content-policy-go/Dockerfile).
+      # toolchain's, and the image is built on the golang:1.27 line (apps/content-policy-go/Dockerfile).
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           check-latest: true
           cache: false
 

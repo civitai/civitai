@@ -4,6 +4,7 @@ import { FEEDBACK_CAPTURE_OWNER_REFUSAL } from '@civitai/shared/feedback-capture
 import { z } from 'zod';
 import { int4Id, parseForm, parseIdList, parseQuery } from '$lib/server/query';
 import { holdsCsamReview } from '$lib/server/held-media';
+import { mapLimit } from '$lib/server/bounded';
 import {
   listWithheldIds,
   withheldAccountRefusal,
@@ -364,7 +365,7 @@ export function parseResolutionReason(form: FormData, status: ResolutionVerdict<
 
 const IMAGE_CHANGED = 'This image changed since this page loaded. Reload and try again.';
 const OWNER_SELF_FLAGGED =
-  'Its owner flagged this image as showing a minor. Clear the flag explicitly ("Accept + clear minor" on the minor queue), or remove it.';
+  'Its owner flagged this image as showing a minor. Clear the flag explicitly ("Accept, not a minor (clears flag)" on the minor queue), or remove it.';
 
 /** The review flag a card showed, posted with its accept: '' is no flag; absent, nothing to check. */
 function shownFlag(value: FormDataEntryValue | null): string | null | undefined {
@@ -387,6 +388,14 @@ function shownFlags(value: FormDataEntryValue | null): Map<number, string | null
   }
 }
 
+/** Images (or reports) a bulk action works at once. Each runs its own queries on the write pool every
+ *  request on the pod shares (`createKyselyClients`), so this stays well under its `max`: an unbounded
+ *  fan-out over a large selection timed out connecting. */
+export const BULK_DB_CONCURRENCY = 10;
+/** `bulkBlock`'s removals at once: each fans out to about six write connections at a time
+ *  (`applyBlockSideEffects`' `Promise.all`), so this is `BULK_DB_CONCURRENCY` divided by that. */
+export const BULK_REMOVE_CONCURRENCY = 2;
+
 /** The CSAM queue's own view clears the CSAM review flag for a moderator who holds that review; every
  *  other queue, and `/reports/image` (no `slug`), leaves the flag on. */
 const acceptFrom = (params: { slug?: string } | undefined, user: App.Locals['user']) =>
@@ -394,12 +403,16 @@ const acceptFrom = (params: { slug?: string } | undefined, user: App.Locals['use
     ? acceptCsamReviewedImage
     : acceptImage;
 
+/** Where an accept came from, for its log row: the queue's slug, or the reports page, which has none. */
+const acceptSource = (params: { slug?: string } | undefined) => params?.slug ?? 'reports';
+
 /** `bulkAccept`: the posted `imageIds` accepted, closing the posted `reportIds` filed on them as
  *  Unactioned. Also Audio review's Dismiss reports. */
 export async function acceptImagesWithReports(
   form: FormData,
   locals: App.Locals,
-  params?: { slug?: string }
+  params?: { slug?: string },
+  releasedFrom = acceptSource(params)
 ) {
   const imageIds = parseIds(form.get('imageIds'));
   const withheldBulk = await withheldRefusal(locals.user, imageIds);
@@ -417,57 +430,60 @@ export async function acceptImagesWithReports(
   const unpaidImages = new Set<number>();
   // Emails only the appeals this request closed, once per appellant instead of per image.
   const accept = acceptFrom(params, locals.user);
-  const closed = await Promise.all(
-    imageIds.map((imageId) =>
-      accept({
-        imageId,
-        removeMinorFlag,
-        userId: locals.user.id,
-        deferAppealEmail: true,
-        keepModeratorRemoved: posted.length > 0,
-        shownNeedsReview: shown?.get(imageId),
-        csamReview: holdsCsamReview(locals.user),
-      }).catch((e) => {
-        if (e instanceof ImageChangedError) {
-          changed.push(imageId);
-          return undefined;
-        }
-        if (e instanceof OwnerSelfFlaggedMinorError) {
-          selfFlagged.push(imageId);
-          return undefined;
-        }
-        if (e instanceof ModeratorRemovedImageError) {
-          removed.push(imageId);
-          if (e.unpaid) unpaidImages.add(imageId);
-          return undefined;
-        }
-        if (e instanceof CsamReviewImageError) {
-          underCsamReview.push(imageId);
-          return undefined;
-        }
-        if (e instanceof ConfirmedSongHoldError) {
-          confirmedSongs.push(imageId);
-          return undefined;
-        }
-        if (!(e instanceof RemovedImageNotRestorableError)) throw e;
-        refused.push(imageId);
+  const accepted = await mapLimit(imageIds, BULK_DB_CONCURRENCY, (imageId) =>
+    accept({
+      imageId,
+      removeMinorFlag,
+      userId: locals.user.id,
+      deferAppealEmail: true,
+      keepModeratorRemoved: posted.length > 0,
+      shownNeedsReview: shown?.get(imageId),
+      releasedFrom,
+      csamReview: holdsCsamReview(locals.user),
+    }).catch((e) => {
+      if (e instanceof ImageChangedError) {
+        changed.push(imageId);
         return undefined;
-      })
-    )
+      }
+      if (e instanceof OwnerSelfFlaggedMinorError) {
+        selfFlagged.push(imageId);
+        return undefined;
+      }
+      if (e instanceof ModeratorRemovedImageError) {
+        removed.push(imageId);
+        if (e.unpaid) unpaidImages.add(imageId);
+        return undefined;
+      }
+      if (e instanceof CsamReviewImageError) {
+        underCsamReview.push(imageId);
+        return undefined;
+      }
+      if (e instanceof ConfirmedSongHoldError) {
+        confirmedSongs.push(imageId);
+        return undefined;
+      }
+      if (!(e instanceof RemovedImageNotRestorableError)) throw e;
+      refused.push(imageId);
+      return undefined;
+    })
   );
-  await sendBulkAppealEmails(closedAppellants(imageIds, closed), true);
+  await sendBulkAppealEmails(
+    closedAppellants(
+      imageIds,
+      accepted.map((outcome) => outcome?.appeal)
+    ),
+    true
+  );
   const reportsByImage = removed.length ? await reportIdsByImage(reportIds) : new Map();
   const closedReportIds = removed.flatMap((id) => reportsByImage.get(id) ?? []);
   const unpaid = new Set([...unpaidImages].flatMap((id) => reportsByImage.get(id) ?? []));
-  await Promise.all(
-    closedReportIds.map((id) =>
-      setReportStatus({
-        id,
-        status: ReportStatus.Actioned,
-        userId: locals.user.id,
-        noReward: unpaid.has(id),
-      })
-    )
+  await mapLimit(closedReportIds, BULK_DB_CONCURRENCY, (id) =>
+    setReportStatus({
+      id,
+      status: ReportStatus.Actioned,
+      userId: locals.user.id,
+      noReward: unpaid.has(id),
+    })
   );
   const notice = {
     ...(closedReportIds.length && {
@@ -518,10 +534,10 @@ export async function acceptImagesWithReports(
         .join(' '),
     });
   const closedSet = new Set(closedReportIds);
-  await Promise.all(
-    reportIds
-      .filter((id) => !closedSet.has(id))
-      .map((id) => setReportStatus({ id, status: ReportStatus.Unactioned, userId: locals.user.id }))
+  await mapLimit(
+    reportIds.filter((id) => !closedSet.has(id)),
+    BULK_DB_CONCURRENCY,
+    (id) => setReportStatus({ id, status: ReportStatus.Unactioned, userId: locals.user.id })
   );
   return { success: true, ...notice };
 }
@@ -544,20 +560,18 @@ export async function removeImagesWithReports(form: FormData, event: RequestEven
   };
   const reportsByImage = await reportIdsByImage(reportIds);
   const csamBlocklistFailed: number[] = [];
-  const results = await Promise.all(
-    imageIds.map((imageId) =>
-      blockImage({
-        imageId,
-        userId: locals.user.id,
-        ...actor,
-        reportIds: reportsByImage.get(imageId),
-        skipModeratorRemoved: posted.length > 0,
-      }).catch((e: unknown): Awaited<ReturnType<typeof blockImage>> => {
-        if (!(e instanceof CsamBlocklistWriteError)) throw e;
-        csamBlocklistFailed.push(imageId);
-        return { skipped: e.skipped };
-      })
-    )
+  const results = await mapLimit(imageIds, BULK_REMOVE_CONCURRENCY, (imageId) =>
+    blockImage({
+      imageId,
+      userId: locals.user.id,
+      ...actor,
+      reportIds: reportsByImage.get(imageId),
+      skipModeratorRemoved: posted.length > 0,
+    }).catch((e: unknown): Awaited<ReturnType<typeof blockImage>> => {
+      if (!(e instanceof CsamBlocklistWriteError)) throw e;
+      csamBlocklistFailed.push(imageId);
+      return { skipped: e.skipped };
+    })
   );
   const held = results.flatMap((r): HeldRemoval[] => (r.held ? [r.held] : []));
   // A ban removed these, not a ruling on their reports: those close unpaid.
@@ -572,17 +586,16 @@ export async function removeImagesWithReports(form: FormData, event: RequestEven
       results[i].skipped ? reportsByImage.get(imageId) ?? [] : []
     ),
   ]);
-  await Promise.all(
-    reportIds
-      .filter((id) => !heldReports.has(id))
-      .map((id) =>
-        setReportStatus({
-          id,
-          status: ReportStatus.Actioned,
-          userId: locals.user.id,
-          noReward: unpaidReports.has(id),
-        })
-      )
+  await mapLimit(
+    reportIds.filter((id) => !heldReports.has(id)),
+    BULK_DB_CONCURRENCY,
+    (id) =>
+      setReportStatus({
+        id,
+        status: ReportStatus.Actioned,
+        userId: locals.user.id,
+        noReward: unpaidReports.has(id),
+      })
   );
   if (csamBlocklistFailed.length)
     return fail(502, { error: CSAM_BLOCKLIST_RETRY, imageIds: csamBlocklistFailed });
@@ -624,6 +637,7 @@ export const imageQueueActions = {
         userId: locals.user.id,
         keepModeratorRemoved: !!reportId,
         shownNeedsReview: shownFlag(form.get('needsReview')),
+        releasedFrom: acceptSource(params),
         csamReview: holdsCsamReview(locals.user),
       });
     } catch (e) {
@@ -877,21 +891,19 @@ export const imageQueueActions = {
     const withheld = await withheldRefusal(locals.user, imageIds);
     if (withheld) return fail(403, { error: withheld });
     const refused: AppealRestoreRefusedError[] = [];
-    const closed = await Promise.all(
-      imageIds.map((imageId) =>
-        resolveImageAppeal({
-          imageId,
-          status,
-          ...reason,
-          userId: locals.user.id,
-          deferAppealEmail: true,
-          csamReview: holdsCsamReview(locals.user),
-        }).catch((e) => {
-          if (!(e instanceof AppealRestoreRefusedError)) throw e;
-          refused.push(e);
-          return undefined;
-        })
-      )
+    const closed = await mapLimit(imageIds, BULK_DB_CONCURRENCY, (imageId) =>
+      resolveImageAppeal({
+        imageId,
+        status,
+        ...reason,
+        userId: locals.user.id,
+        deferAppealEmail: true,
+        csamReview: holdsCsamReview(locals.user),
+      }).catch((e) => {
+        if (!(e instanceof AppealRestoreRefusedError)) throw e;
+        refused.push(e);
+        return undefined;
+      })
     );
     await sendBulkAppealEmails(closedAppellants(imageIds, closed), status === 'Approved');
     if (refused.length)

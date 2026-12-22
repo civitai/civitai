@@ -1,10 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ManifestSubmitValidation from '~/server/services/blocks/manifest-submit-validation';
+import type * as FliptClient from '~/server/flipt/client';
 // Submit-time deep manifest validation is pinned in publish-request.submitValidation.test.ts;
 // this file's fixtures are not full manifests, so that seam is a no-op here (approve's own
 // validator is untouched).
 const { mockRevokeOrchestratorTokens } = vi.hoisted(() => ({
   mockRevokeOrchestratorTokens: vi.fn(async (_a: { userId: number }) => undefined),
+}));
+// The `app-blocks-artifact-digest` flag, per test (default off); every other flag answers as the
+// real client does here (unconfigured: false).
+const { artifactDigestFlag } = vi.hoisted(() => ({ artifactDigestFlag: { on: false } }));
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: async (flag: string) =>
+    flag === 'app-blocks-artifact-digest' ? artifactDigestFlag.on : false,
 }));
 vi.mock('~/server/services/orchestrator/civitai', () => ({
   revokeCivitaiUserTokens: mockRevokeOrchestratorTokens,
@@ -1167,8 +1176,31 @@ describe('submitVersion', () => {
       const result = await submit();
       expect(result.replaced).toEqual({ publishRequestId: 'pubreq_old', version: '0.1.0' });
       expect(mockDbWrite.appListing.create).not.toHaveBeenCalled();
-      // No listing write of any kind (a withdraw would delete the draft).
-      expect(mockDbWrite.appListing.updateMany).not.toHaveBeenCalled();
+      // Nothing deletes the draft: no raw supersede DELETE (and the write mock has no
+      // `deleteMany`, so a Prisma delete would throw and fail the submit).
+      expect(
+        (mockDbWrite.$executeRaw as ReturnType<typeof vi.fn>).mock.calls.filter((c: unknown[]) =>
+          sqlOf(c).includes('DELETE FROM "app_listings"')
+        )
+      ).toEqual([]);
+      const ownDraft = {
+        slug: 'hello',
+        kind: 'onsite',
+        status: 'draft',
+        appBlockId: null,
+        revisionOfId: null,
+        userId: 42,
+      };
+      const writes = (mockDbWrite.appListing.updateMany.mock.calls as unknown[][]).map(
+        (c) => c[0] as { where: unknown; data: Record<string, unknown> }
+      );
+      // FIRST, the timestamp touch that keeps the reused draft from being superseded while the
+      // submit runs (a withdraw would have deleted it): `updatedAt` only.
+      expect(writes[0]!.where).toEqual(ownDraft);
+      expect(Object.keys(writes[0]!.data)).toEqual(['updatedAt']);
+      // THEN the manifest's source link (this manifest has no `repository`: cleared), scoped to
+      // the same own pre-approval draft. Nothing else.
+      expect(writes.slice(1)).toEqual([{ where: ownDraft, data: { sourceRepoUrl: null } }]);
     });
 
     it('🔴 a later version leaves the live listing as it is', async () => {
@@ -1783,7 +1815,13 @@ describe('withdrawRequest', () => {
 
     await withdrawRequest({ publishRequestId: 'pubreq_version', userId: 42 });
 
-    expect(mockDbWrite.appListing.updateMany).not.toHaveBeenCalled();
+    // No listing STATUS write (a close). The withdraw's draft-activity touch (#12500), which
+    // writes only `updatedAt`, is not a close.
+    expect(
+      mockDbWrite.appListing.updateMany.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { data?: { status?: unknown } })?.data?.status !== undefined
+      )
+    ).toEqual([]);
     expect(mockDbWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
     // The version withdraw itself still happened — only the listing close is refused.
     expect(mockDbWrite.appBlockPublishRequest.updateMany).toHaveBeenCalledWith({
@@ -1852,7 +1890,13 @@ describe('withdrawRequest', () => {
 
     await withdrawRequest({ publishRequestId: 'pubreq_first', userId: 42 });
 
-    expect(mockDbWrite.appListing.updateMany).not.toHaveBeenCalled();
+    // No listing STATUS write (a close). The withdraw's draft-activity touch (#12500), which
+    // writes only `updatedAt`, is not a close.
+    expect(
+      mockDbWrite.appListing.updateMany.mock.calls.filter(
+        (c: unknown[]) => (c[0] as { data?: { status?: unknown } })?.data?.status !== undefined
+      )
+    ).toEqual([]);
     expect(mockDbWrite.appListingModerationEvent.create).not.toHaveBeenCalled();
   });
 
@@ -2460,6 +2504,40 @@ describe('approveRequest', () => {
     expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
     expect(mockForgejo.createRepoFromTemplate).not.toHaveBeenCalled();
     expect(mockDbWrite.appBlock.create).not.toHaveBeenCalled();
+  });
+
+  describe('the approved artifact digest (flag app-blocks-artifact-digest)', () => {
+    // Slice 1 never writes the write-once, later-binding `approved_artifact_digest`: approve does
+    // not carry the digest the moderator saw yet. The non-binding shadow is the frozen reviewed
+    // digest (artifact-digest.service), so approve writes no digest statement at all.
+    const digestStatements = () =>
+      (mockDbWrite.$queryRaw.mock.calls as unknown as [TemplateStringsArray, ...unknown[]][])
+        .filter(([sql]) => Array.isArray(sql) && sql.join('?').includes('_artifact_'))
+        .map(([sql]) => sql.join('?'));
+    const approve = async () => {
+      const { approveRequest } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(pendingRequest());
+      mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+      mockBundleBuffer.current = await makeValidBundle();
+      return approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 });
+    };
+    afterEach(() => {
+      artifactDigestFlag.on = false;
+    });
+
+    it('flag on: approve leaves approved_artifact_digest unwritten and still builds', async () => {
+      artifactDigestFlag.on = true;
+      mockDbWrite.$queryRaw.mockClear();
+      await expect(approve()).resolves.toMatchObject({ isFirstVersion: true });
+      expect(digestStatements()).toEqual([]);
+      expect(mockTriggerBuild).toHaveBeenCalled();
+    });
+
+    it('flag off: approve writes no digest', async () => {
+      mockDbWrite.$queryRaw.mockClear();
+      await expect(approve()).resolves.toMatchObject({ isFirstVersion: true });
+      expect(digestStatements()).toEqual([]);
+    });
   });
 
   it.each(['my-app', 'ab-c-d', 'plainapp'])('approves a first version of %s', async (slug) => {
@@ -4522,6 +4600,24 @@ describe('approveRequest', () => {
     expect(mockForgejo.ensurePushWebhook).not.toHaveBeenCalled();
     expect(mockDbWrite.appBlock.create).not.toHaveBeenCalled();
     expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+    expect(decisionWrites('approved')).toEqual([]);
+  });
+
+  // The oauth baseline-scope rule is NOT relaxed at approve (unlike the sensitive-scope and
+  // `bugs` rules): a pending request with `auth: "oauth"` and no `user:read:self` is refused.
+  it('approve refuses a pending auth "oauth" request that lacks user:read:self', async () => {
+    const { approveRequest } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
+      pendingRequest({ manifest: manifest({ auth: 'oauth', scopes: ['models:read:self'] }) })
+    );
+    mockDbRead.appBlock.findFirst.mockResolvedValue(null);
+
+    await expect(
+      approveRequest({ publishRequestId: 'pubreq_1', reviewerUserId: 999 })
+    ).rejects.toThrow(
+      /Invalid manifest — cannot approve\..*auth "oauth" requires the user:read:self scope/
+    );
+    expect(mockDbWrite.oauthClient.create).not.toHaveBeenCalled();
     expect(decisionWrites('approved')).toEqual([]);
   });
 

@@ -166,9 +166,8 @@
             <a href="#gold">Gold, Buzz and the shop</a>.
           </li>
           <li>
-            Every judgment is listed on <a href="/judgments">your judgments</a> page as pending, correct,
-            wrong or inconclusive. Judgments from before a career restart show as <strong>forfeited</strong>:
-            they never pay out.
+            Every judgment of your current career is listed on <a href="/judgments">your judgments</a> page
+            as pending, correct, wrong or inconclusive. A career restart starts the list over.
           </li>
         </ul>
       </div>
@@ -207,7 +206,7 @@
           {facts.watch.startingShields} shield and get one more each week. Unused shields stack up to your
           rank's limit: {facts.watch.shieldCaps.Knight} as a Knight, {facts.watch.shieldCaps.Templar} as a
           Templar, {facts.watch.shieldCaps.Paladin} as a Paladin. Below your limit you can also buy one in the
-          shop, one a week; a bought shield stays until it is used, unless your rank drops or you restart your career,
+          shop, one a week; a bought shield stays until it is used, unless your career restarts,
           which trims your shields to the new limit.
         </p>
         <p>
@@ -320,8 +319,8 @@
     <h2 id="guide-title">What each level means</h2>
     <p class="lead">Rate what the image shows, not what you would like to see.</p>
     <div class="guide-cols">
-      <RatingGuide guide={facts.ratingGuide.slice(0, half)} />
-      <RatingGuide guide={facts.ratingGuide.slice(half)} />
+      <RatingGuide guide={facts.ratingGuide.slice(0, half)} inline />
+      <RatingGuide guide={facts.ratingGuide.slice(half)} inline />
     </div>
     <div class="question-rules"><QuestionRules /></div>
   </section>

@@ -8,6 +8,14 @@ import {
 } from '@civitai/db-queries/content-deletion';
 import { postsWithDeleteQueued } from '@civitai/db-queries/pending-deletes';
 import {
+  clearPostTakedown as clearPostTakedownRow,
+  hasStandingHoldTakedown,
+  takeDownPost as takeDownPostRow,
+  TAKEDOWN_CLEARED_KEY,
+  type PostTakedownKind,
+} from '@civitai/db-queries/post-takedown';
+import { trackModActivity } from '~/server/services/moderator.service';
+import {
   postUnpublishContextOf,
   PUBLISHED_POST_CONTEXT,
   type PostUnpublishContext,
@@ -18,6 +26,8 @@ import {
   isClearOfReviewHold,
   isServableLevelOrOwnUnrated,
   notHeldForReviewWhere,
+  scanFailureKind,
+  type ScanFailureKind,
   servableLevelOrOwnUnratedWhere,
   servableView,
 } from '~/server/common/image-visibility';
@@ -50,6 +60,7 @@ import {
 } from '~/server/services/hot-reads-6.reads';
 import { canViewPoiModel, postModelVisibleSql } from '~/server/utils/poi-model-visibility';
 import { postDetailReader } from '~/server/services/post-detail-visibility';
+import { canViewRestrictedPost } from '~/server/services/post-detail-access';
 import {
   getDbWithoutLag,
   getKyselyWithoutLag,
@@ -147,6 +158,7 @@ import {
   getVisibleSongIds,
 } from '~/server/services/image-visibility.service';
 import { getModelIdsVisibleToViewer } from '~/server/services/model-visibility.service';
+import { getWritableModel3DById } from '~/server/services/model3d.service';
 import { invalidateHiddenImageMetadata } from '~/server/services/hidden-meta-invalidation.service';
 import { findOrCreateTagsByName, getVotableImageTags } from '~/server/services/tag.service';
 import { getTechniqueForWorkflow } from '~/server/services/technique.service';
@@ -166,6 +178,7 @@ import {
   handleLogError,
   throwAuthorizationError,
   throwBadRequestError,
+  throwServiceUnavailableError,
   throwDbError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
@@ -175,9 +188,9 @@ import {
   CollectionMode,
   CollectionType,
   EntityType,
+  ImageIngestionStatus,
   JobQueueType,
   MediaType,
-  Model3DStatus,
   ModelModifier,
   TagTarget,
   TagType,
@@ -193,7 +206,6 @@ import {
   sanitizeProvenance,
   storedSourceImageIds,
 } from '~/server/services/orchestrator/remix-provenance';
-import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
 import { audioMetadataSchema, lyricLineSchema, type LyricLine } from '~/server/schema/media.schema';
 import {
   dropTitleVerdictWithoutLyrics,
@@ -208,7 +220,6 @@ import {
 import { alignTrackLyrics } from '~/server/services/audio-scan/lyrics-alignment';
 import { queueSongSearchUpdate } from '~/server/search-index/songs-search-queue';
 import {
-  SONGS_UNAVAILABLE_MESSAGE,
   buildSongDetails,
   readSongConcept,
   readWorkflowLyrics,
@@ -247,9 +258,19 @@ import {
   searchSongTags,
   songTagsSql,
 } from '~/server/services/tagsOnSong.service';
+import type { MusicTags } from '~/server/services/audio-scan/song-music-tags';
+import {
+  songGenreOptions,
+  songStyleTagNames,
+  suggestSongGenres,
+  toMusicTags,
+} from '~/server/services/audio-scan/song-music-tags';
+import { tagSong } from '~/server/services/song-music-tags.service';
 import {
   isSongGenreTagName,
+  SONG_GENRE_NOT_SUGGESTED_MESSAGE,
   SONG_GENRE_REQUIRED_MESSAGE,
+  SONG_GENRES,
   SONG_TAG_LIMIT,
   SONG_TAG_LIMIT_MESSAGE,
   SONG_TAG_NOT_REMOVABLE_MESSAGE,
@@ -438,8 +459,10 @@ export const getPostsInfinite = async ({
   const isOwnerRequest = !!ownerId && targetUser === ownerId;
 
   if (!isOwnerRequest && !isModerator) {
-    // Makes it so private posts are not shown to the public
+    // Private and ToS-removed posts show only to their owner and moderators. The rule's owner is
+    // post-detail-access.ts (`canViewRestrictedPost`); this is its raw-SQL copy.
     AND.push(Prisma.sql`p."availability" != 'Private'`);
+    AND.push(Prisma.sql`p."tosViolation" = false`);
   }
 
   // Filter only followed users
@@ -885,6 +908,10 @@ export const getPostDetail = async ({ id, user }: GetByIdInput & { user?: Sessio
   if (post === undefined) post = await readPostDetailViaPrisma(db, { id, viewer: user });
 
   if (!post) throw throwNotFoundError();
+  // Private or ToS-removed: owner and moderators only, for every caller.
+  if (!canViewRestrictedPost({ ...post, userId: post.user.id }, user)) throw throwNotFoundError();
+  // `tosViolation` is read for the rule above only; post.get's payload is unchanged.
+  const { tosViolation, ...shown } = post;
 
   // Only fetch the unpublish-context JOIN when the post is currently
   // unpublished (publishedAt = NULL). Public reads are the hot path and
@@ -897,12 +924,12 @@ export const getPostDetail = async ({ id, user }: GetByIdInput & { user?: Sessio
   // `getDbWithoutLag`'s primary-routing right after an unpublish/republish.
   const unpublishContext: PostUnpublishContext = post.publishedAt
     ? PUBLISHED_POST_CONTEXT
-    : await getPostUnpublishContext({ id, db });
+    : await getPostUnpublishContext({ id, db, viewerIsModerator: !!user?.isModerator });
 
   return {
-    ...post,
-    detail: post.detail,
-    tags: post.tags.flatMap((x) => x.tag),
+    ...shown,
+    detail: shown.detail,
+    tags: shown.tags.flatMap((x) => x.tag),
     ...unpublishContext,
   };
 };
@@ -1023,9 +1050,11 @@ async function getPostModel({
 async function getPostUnpublishContext({
   id,
   db = dbRead,
+  viewerIsModerator,
 }: {
   id: number;
   db?: typeof dbRead | typeof dbWrite;
+  viewerIsModerator: boolean;
 }): Promise<PostUnpublishContext> {
   const rows = await db.$queryRaw<
     {
@@ -1046,7 +1075,8 @@ async function getPostUnpublishContext({
   return postUnpublishContextOf(
     (row?.metadata ?? {}) as Record<string, unknown>,
     row?.modelId ?? null,
-    queued.has(id)
+    queued.has(id),
+    viewerIsModerator
   );
 }
 
@@ -1174,13 +1204,8 @@ export async function getSongCoversForPlayer({
   const { user } = ctx;
   const visible = await getVisibleSongIds({
     ids,
-    viewer: {
-      user,
-      features: getFeatureFlagsLazy({ user }),
-      ownerView: credentialViews(ctx).asOwner,
-    },
+    viewer: { user, ownerView: credentialViews(ctx).asOwner },
   });
-  if (!visible) throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
   if (!visible.size) return [];
   const songs = await dbRead.image.findMany({
     where: { id: { in: [...visible] } },
@@ -1219,6 +1244,10 @@ async function combinePostEditImageData(
     images.filter((x) => x.type === MediaType.audio).map((x) => x.id),
     db
   );
+  const scanFailures = await getScanFailureKinds(
+    images.filter((x) => x.ingestion === ImageIngestionStatus.Error).map((x) => x.id),
+    db
+  );
 
   return _images
     .map((image) => {
@@ -1244,11 +1273,22 @@ async function combinePostEditImageData(
           songTags.get(image.id) ?? [],
           toSongGenre(tracks.get(image.id)?.genre)
         ),
+        ...(scanFailures.has(image.id) && { scanFailure: scanFailures.get(image.id) }),
       };
       if (asModerator || ownerMediaAllowed(image)) return row;
       return { ...ownerBlockedNotice(row), thumbnailUrl: null };
     })
     .sort((a, b) => (a.index ?? 0) - (b.index ?? 0) || a.id - b.id);
+}
+
+/** What the editor tells the owner about each failed scan, without sending `scanJobs`. */
+async function getScanFailureKinds(imageIds: number[], db: typeof dbRead | typeof dbWrite) {
+  if (!imageIds.length) return new Map<number, ScanFailureKind>();
+  const rows = await db.image.findMany({
+    where: { id: { in: imageIds } },
+    select: { id: true, scanJobs: true },
+  });
+  return new Map(rows.map((row) => [row.id, scanFailureKind(row.scanJobs)]));
 }
 
 export type PostImageEditable = AsyncReturnType<typeof getPostEditImages>[number];
@@ -1303,29 +1343,6 @@ export const countPostEditImagesAboveCap = async (input: PostEditInput) => {
   });
 };
 
-export const getPostImageIds = async ({
-  id,
-  user,
-  asOwner,
-}: GetByIdInput & {
-  user: SessionUser;
-  /** `credentialViews(ctx).asOwner`: a narrow-scope key gets no unpublished post of its own. */
-  asOwner: boolean;
-}) => {
-  const images = await dbRead.image.findMany({
-    where: {
-      postId: id,
-      post: user.isModerator
-        ? undefined
-        : {
-            OR: [{ publishedAt: { lte: new Date() } }, ...(asOwner ? [{ userId: user.id }] : [])],
-          },
-    },
-    select: { id: true },
-  });
-  return images.map((image) => image.id);
-};
-
 export const createPost = async ({
   userId,
   isModerator,
@@ -1369,22 +1386,8 @@ export const createPost = async ({
   }
   const tagData = tagsToAdd.map((t) => ({ tagId: t }));
 
-  // Anyone can post to any published 3D model (mirrors Models). Non-owners are
-  // still blocked from attaching to a draft/unpublished/deleted 3D model so a
-  // queue-card draft can't be hijacked before its owner ships it.
-  if (data.model3dId) {
-    const model3d = await dbWrite.model3D.findUnique({
-      where: { id: data.model3dId },
-      select: { id: true, userId: true, status: true, deletedAt: true },
-    });
-    if (!model3d || model3d.deletedAt) {
-      throw throwNotFoundError(`No 3D model with id ${data.model3dId}`);
-    }
-    const isOwner = model3d.userId === userId;
-    if (!isOwner && model3d.status !== Model3DStatus.Published) {
-      throw throwAuthorizationError('This 3D model is not available for posting.');
-    }
-  }
+  // Anyone can post to a 3D model they can reach (mirrors Models); its owner also to their draft.
+  if (data.model3dId) await getWritableModel3DById(data.model3dId, { userId, isModerator });
 
   const { storylineId, parentChapterId, ...postData } = data;
   const insertPost = (db: Prisma.TransactionClient | typeof dbWrite) =>
@@ -1475,6 +1478,11 @@ const onDownedVersionSql = (modelVersionId: Prisma.Sql) => Prisma.sql`EXISTS (
 
 export const TAKEN_DOWN_PUBLISH_ERROR =
   "This post can't be published: its model or model version has been taken down.";
+
+export const SONG_NOT_GENERATED_MESSAGE =
+  'Only songs made with the Civitai generator can be posted.';
+export const SONG_UNVERIFIED_MESSAGE =
+  "We couldn't verify this song's generation. Please try again.";
 
 export const SONG_ON_SCHEDULED_POST_MESSAGE =
   'This post is scheduled. Unschedule it to add a song, then pick its genre and schedule it again.';
@@ -1574,6 +1582,14 @@ export const updatePost = async ({
       restData.title !== undefined || restData.detail !== undefined
         ? await tx.post.findUnique({ where: { id }, select: { title: true, detail: true } })
         : null;
+    // Only a moderator's publish gets past a takedown (trg_post_a_takedown_keep_unpublished), and
+    // not a standing hold's. The row lock keeps a takedown from adding one after the check.
+    if (publishedAt !== undefined && user.isModerator) {
+      await tx.$queryRaw`SELECT id FROM "Post" WHERE id = ${id} FOR UPDATE`;
+      if (await hasStandingHoldTakedown(kyselyOver(tx), id))
+        throw throwBadRequestError(POST_PUBLISH_REFUSED_ERROR);
+      await tx.$queryRaw`SELECT set_config('civitai.post_takedown_republish', 'on', true)`;
+    }
     const updated = await tx.post.update({
       where: { id, userId: !user.isModerator ? user.id : undefined },
       data: {
@@ -1642,6 +1658,12 @@ export const updatePost = async ({
     return updated;
   });
 
+  if (clearedUnpublishStamps.takedown)
+    await trackModActivity(user.id, {
+      entityType: 'post',
+      activity: 'republish',
+      entityId: post.id,
+    });
   await preventReplicationLag('post', post.id);
   if (publishedAtWritten) await preventReplicationLag('userPostedOutputs', post.userId);
   if (publishedAtWritten) await afterPostPublish({ postId: post.id, userId: post.userId });
@@ -1674,6 +1696,8 @@ const POST_UNPUBLISH_STAMPS = [
   'unpublishedBy',
   'prevPublishedAt',
   'unpublishedReason',
+  'takedown',
+  TAKEDOWN_CLEARED_KEY,
 ] as const;
 export type PostUnpublishStamps = Partial<
   Record<(typeof POST_UNPUBLISH_STAMPS)[number], Prisma.JsonValue>
@@ -1716,38 +1740,43 @@ export async function revertRefusedPublish({
 }
 
 /**
- * A moderator takes a post off the site without destroying anything: `publishedAt` is cleared and the
- * metadata carries the same `unpublishedAt` / `unpublishedBy` / `prevPublishedAt` stamps the version
- * unpublish writes, so the existing republish path restores it. The post and its images stay.
+ * A moderator's takedown, for one source (`manual`, or a hold's `hold:<id>`): marks the post so only a
+ * moderator can publish it again, unpublishing it if it is public. Drafts and posts already down are
+ * marked too, so nothing their owner does later puts them up.
  */
-export async function unpublishPostAsModerator({
-  id,
-  userId,
-  reason,
-}: {
-  id: number;
-  userId: number;
+export async function takeDownPost(args: {
+  postId: number;
+  key: string;
+  kind: PostTakedownKind;
+  moderatorId: number;
   reason: string;
 }) {
-  const unpublishedAt = new Date().toISOString();
-  const rows = await dbWrite.$queryRaw<{ id: number; userId: number }[]>`
-    UPDATE "Post"
-    SET
-      "metadata" = COALESCE("metadata", '{}'::jsonb) || jsonb_build_object(
-        'unpublishedAt', ${unpublishedAt}::text,
-        'unpublishedBy', ${userId}::int,
-        'unpublishedReason', ${reason}::text,
-        'prevPublishedAt', "publishedAt"
-      ),
-      "publishedAt" = NULL
-    WHERE id = ${id} AND "publishedAt" IS NOT NULL
-    RETURNING id, "userId"
-  `;
-  const post = rows[0];
-  if (!post) return { unpublished: false };
+  const row = await takeDownPostRow(kyselyOver(dbWrite), {
+    postId: args.postId,
+    key: args.key,
+    kind: args.kind,
+    by: args.moderatorId,
+    reason: args.reason,
+  });
+  if (!row) return { takenDown: false };
+  if (row.wasPublic) await afterPostsUnpublish([{ postId: row.id, userId: row.userId }]);
+  return { takenDown: true };
+}
 
-  await afterPostsUnpublish([{ postId: post.id, userId: post.userId }]);
-  return { unpublished: true };
+/** Removes a takedown's entries without publishing; refused for a hold that stands. */
+export async function clearPostTakedown(args: {
+  postId: number;
+  keys: string[];
+  moderatorId: number;
+}) {
+  const result = await clearPostTakedownRow(kyselyOver(dbWrite), args);
+  if (result.cleared)
+    await trackModActivity(args.moderatorId, {
+      entityType: 'post',
+      activity: 'clearTakedown',
+      entityId: args.postId,
+    });
+  return result;
 }
 
 /**
@@ -2028,19 +2057,13 @@ const parseExternalMetadata = async (src: string | undefined, user: number) => {
 
 const UPLOAD_METADATA_READ_BYTES = 8 * 1024 * 1024;
 
-/** The one rule for who may store a song: the `music` flag. */
-export function assertCanStoreSongs(user: SessionUser) {
-  if (!getFeatureFlagsLazy({ user }).music)
-    throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
-}
-
-// A song's lyrics are a nicety on a post request, so a slow orchestrator must not hold it.
+// Bounds the workflow read a song post depends on: a slow orchestrator fails the post, not hangs it.
 const SONG_WORKFLOW_READ_TIMEOUT_MS = 5_000;
 
 /**
  * The song's metadata as stored, only its audio fields, and its lyrics. The lyrics come only from
- * the caller's own workflow, never the client; a workflow that could not be read leaves the song
- * without lyrics. A simple-mode song's bpm and key exist only in its drafting chat step; what the
+ * the caller's own workflow, never the client; a server-imported song has no workflow and so no
+ * lyrics. A simple-mode song's bpm and key exist only in its drafting chat step; what the
  * client sent wins for those, and for the title.
  */
 function resolveAudioMetadata(metadata: unknown, workflow: UserWorkflow | null) {
@@ -2084,6 +2107,8 @@ export const addPostImage = async ({
   assertPostOwnedBy,
   serverMintedUrl,
   asModerator = false,
+  songSource,
+  hideMeta,
   ...props
 }: ImageSchema & {
   user: SessionUser;
@@ -2096,13 +2121,15 @@ export const addPostImage = async ({
   serverMintedUrl?: boolean;
   /** `actsAsModerator(ctx)`, as on `getPostEditImages`. */
   asModerator?: boolean;
+  /**
+   * Server-only, in no input schema: a song the server imported itself, which has no generation
+   * workflow. Honoured only with `serverMintedUrl`.
+   */
+  songSource?: 'radio-import';
+  /** Create the image with Hide Prompt on. Not applied to an image the idempotency guard returns. */
+  hideMeta?: boolean;
 }) => {
-  // Songs are mod-only for now. Checked first: nothing below may run for a user who can't post one.
-  let allowAudio = false;
-  if (props.type === MediaType.audio) {
-    assertCanStoreSongs(user);
-    allowAudio = true;
-  }
+  const allowAudio = props.type === MediaType.audio;
 
   const externalData = await parseExternalMetadata(externalDetailsUrl, user.id);
   if (externalData) {
@@ -2149,9 +2176,9 @@ export const addPostImage = async ({
     }
   }
 
-  // A song's read is on the primary: it guards the scheduled-post refusal below, and a post
-  // scheduled a moment ago may still read as a draft on the replica.
-  const post = await (props.type === MediaType.audio ? dbWrite : dbRead).post.findFirst({
+  // primary: several callers create the post a moment before (batch scheduler, headless posts),
+  // and the scheduled-song refusal below must not see a just-scheduled post as a draft.
+  const post = await dbWrite.post.findFirst({
     where: { id: props.postId },
     select: { userId: true, publishedAt: true },
   });
@@ -2191,6 +2218,7 @@ export const addPostImage = async ({
 
   const { generationWorkflowId, generatedOutput, ...imageProps } = props;
   // One read serves the song details and the provenance check.
+  const readStartedAt = Date.now();
   const songWorkflow =
     allowAudio && generationWorkflowId
       ? await readUserWorkflow({
@@ -2199,6 +2227,21 @@ export const addPostImage = async ({
           timeoutMs: SONG_WORKFLOW_READ_TIMEOUT_MS,
         })
       : undefined;
+  // A song post must name a generation workflow the caller owns; the read above is made with the
+  // caller's token, so it returns null for anyone else's.
+  if (allowAudio && !songWorkflow && !(songSource === 'radio-import' && serverMintedUrl)) {
+    const reason = !generationWorkflowId
+      ? 'missing_id'
+      : Date.now() - readStartedAt >= SONG_WORKFLOW_READ_TIMEOUT_MS
+      ? 'read_timeout'
+      : 'read_null';
+    logToAxiom({ name: 'song-post-refused', type: 'info', reason, userId: user.id });
+    if (reason === 'missing_id') throw throwBadRequestError(SONG_NOT_GENERATED_MESSAGE);
+    // A null read cannot tell another user's workflow from an orchestrator failure, so it gets the
+    // retry message too.
+    if (reason === 'read_timeout') throw throwServiceUnavailableError(SONG_UNVERIFIED_MESSAGE);
+    throw throwBadRequestError(SONG_UNVERIFIED_MESSAGE);
+  }
   const song = allowAudio ? resolveAudioMetadata(props.metadata, songWorkflow ?? null) : undefined;
   if (song?.metadata.title)
     await throwOnBlockedUserContent(song.metadata.title, {
@@ -2233,6 +2276,7 @@ export const addPostImage = async ({
     metadata: song?.metadata ?? imageProps.metadata,
     allowAudio,
     meta,
+    hideMeta,
     verifiedSourceImageIds,
     assertPostOwnedBy,
     userId: user.id,
@@ -2264,6 +2308,8 @@ export const addPostImage = async ({
       userId: user.id,
       workflow: songWorkflow,
     }).catch(handleLogError);
+  // Not awaited: the editor asks again while the tagger runs.
+  if (song) tagAndApplySong(partialResult.id).catch(handleLogError);
   await createImageResources({ imageId: partialResult.id }).catch(handleLogError);
   if (generatedOutput)
     await dbWrite.generatedImageSource
@@ -2586,7 +2632,6 @@ export async function setSongCover({
   /** The credential's moderator view (`actsAsModerator`), which decides what the cover row shows. */
   asModerator: boolean;
 }): Promise<SongCover> {
-  assertCanStoreSongs(user);
   if (cover.type !== MediaType.image || (cover.mimeType && !cover.mimeType.startsWith('image/')))
     throw throwBadRequestError('A cover must be an image.');
 
@@ -2651,7 +2696,7 @@ export async function setSongCover({
   return imageForViewer(saved, asModerator);
 }
 
-// A generated cover is a nicety on a post request too: past this, the song posts without it.
+// A generated cover is a nicety on a post request: past this, the song posts without it.
 const GENERATED_COVER_COPY_TIMEOUT_MS = 10_000;
 
 /**
@@ -2667,14 +2712,15 @@ function readWorkflowCover(steps: UserWorkflow['steps']) {
 }
 
 /**
- * The cover the creator uploaded for an ACE song, which the handler keeps on the song step's
- * metadata. It is copied like a generated one; `createImage` scans it like any upload.
+ * The cover the creator uploaded for a song, which the handler keeps on the song step's metadata
+ * (`songCoverMetadata`). It is copied like a generated one; `createImage` scans it like any upload.
  */
 function readUploadedCover(steps: UserWorkflow['steps']) {
-  const step = steps?.find((s) => s.$type === 'aceStepAudio') as
-    | { metadata?: { coverImage?: { url?: unknown; width?: unknown; height?: unknown } } }
-    | undefined;
-  const cover = step?.metadata?.coverImage;
+  const cover = (
+    steps as
+      | { metadata?: { coverImage?: { url?: unknown; width?: unknown; height?: unknown } } }[]
+      | undefined
+  )?.find((s) => s.metadata?.coverImage)?.metadata?.coverImage;
   if (typeof cover?.url !== 'string') return undefined;
   return {
     url: cover.url,
@@ -2734,7 +2780,6 @@ async function linkGeneratedSongCover({
 
 /** The song, when the caller owns it or moderates; refuses anything else. */
 async function readEditableSong(id: number, user: SessionUser) {
-  assertCanStoreSongs(user);
   // primary: guards the edit write
   const song = await dbWrite.image.findUnique({
     where: { id },
@@ -2743,13 +2788,26 @@ async function readEditableSong(id: number, user: SessionUser) {
       userId: true,
       postId: true,
       type: true,
-      track: { select: { genre: true } },
+      track: { select: { genre: true, musicTags: true } },
     },
   });
   if (!song || (song.userId !== user.id && !user.isModerator)) throw throwAuthorizationError();
   if (song.type !== MediaType.audio)
     throw throwBadRequestError('Only a song has a genre and tags.');
-  return { id: song.id, postId: song.postId, genre: toSongGenre(song.track?.genre) };
+  return {
+    id: song.id,
+    postId: song.postId,
+    genre: toSongGenre(song.track?.genre),
+    musicTags: toMusicTags(song.track?.musicTags),
+  };
+}
+
+/** The genres the user may pick: any for a moderator; for the owner, see `songGenreOptions`. */
+function genreOptionsFor(
+  song: { genre: SongGenre | undefined; musicTags: MusicTags | undefined },
+  user: SessionUser
+): SongGenre[] {
+  return user.isModerator ? [...SONG_GENRES] : songGenreOptions(song.musicTags, song.genre);
 }
 
 /** The song's own tags, its genre's tag left out (the genre select shows that one). */
@@ -2758,11 +2816,7 @@ async function readOwnSongTags(songId: number, genre: SongGenre | undefined) {
 }
 
 /** Suggestions for a song's tag field: only tags an owner may attach. */
-export async function suggestSongTags({
-  query,
-  user,
-}: SearchSongTagsInput & { user: SessionUser }) {
-  assertCanStoreSongs(user);
+export async function suggestSongTags({ query }: SearchSongTagsInput) {
   return (await searchSongTags(query)).filter((tag) => !isSongGenreTagName(tag.name));
 }
 
@@ -2783,7 +2837,23 @@ async function afterSongTagsChanged(song: { id: number; postId: number | null })
 export async function setSongGenre({ id, genre, user }: SetSongGenreInput & { user: SessionUser }) {
   const song = await readEditableSong(id, user);
   if (song.genre === genre) return { genre, tags: await readOwnSongTags(song.id, genre) };
+  // Once tagged, the owner may only move the genre to another of the tagger's suggestions.
+  if (!genreOptionsFor(song, user).includes(genre))
+    throw throwBadRequestError(SONG_GENRE_NOT_SUGGESTED_MESSAGE);
 
+  await writeSongGenre(song, genre);
+  return { genre, tags: await readOwnSongTags(song.id, genre) };
+}
+
+/**
+ * Sets the genre and swaps its mirror tag (see `setSongGenre`). `onlyIfUnset` leaves a genre the
+ * song already has, for the tagger filling one in.
+ */
+async function writeSongGenre(
+  song: { id: number; postId: number | null },
+  genre: SongGenre,
+  { onlyIfUnset = false } = {}
+) {
   // The list is fixed, so a missing genre tag is created as a plain user tag (after the blocklist
   // check); a same-named tag that is not a plain label is left off the song.
   await findOrCreateTagsByName([songGenreTagName(genre)]);
@@ -2801,7 +2871,7 @@ export async function setSongGenre({ id, genre, user }: SetSongGenreInput & { us
       [song.id]
     );
     const previous = toSongGenre(rows[0]?.genre);
-    if (previous === genre) return;
+    if (previous === genre || (onlyIfUnset && previous)) return;
     await tx.client.query(`UPDATE "Track" SET genre = $2 WHERE "imageId" = $1`, [song.id, genre]);
 
     if (tag) await attachSongTag(song.id, tag.id, tx);
@@ -2813,8 +2883,79 @@ export async function setSongGenre({ id, genre, user }: SetSongGenreInput & { us
     }
   });
   await afterSongTagsChanged(song);
+}
 
-  return { genre, tags: await readOwnSongTags(song.id, genre) };
+/**
+ * Applies a song's musicTagging result: stores the scores, fills in the genre with the first
+ * suggestion when the song has none, and attaches the top styles as its tags while it has room.
+ */
+export async function applySongMusicTags(imageId: number, musicTags: MusicTags) {
+  // primary: the song's own row, read for the writes below
+  const song = await dbWrite.image.findUnique({
+    where: { id: imageId },
+    select: { id: true, postId: true, type: true },
+  });
+  if (!song || song.type !== MediaType.audio) return;
+
+  const [suggested] = suggestSongGenres(musicTags);
+  if (suggested) await writeSongGenre(song, suggested, { onlyIfUnset: true });
+  // After the genre, so no reader sees scores on a song without one; before the tags, which are a
+  // bonus: a song with scores is never tagged again.
+  await dbWrite.track.upsert({
+    where: { imageId },
+    create: { imageId, musicTags },
+    update: { musicTags },
+  });
+
+  // primary: the genre just written decides which tag is the genre's
+  const track = await dbWrite.track.findUnique({ where: { imageId }, select: { genre: true } });
+  const genre = toSongGenre(track?.genre);
+  const names: string[] = [];
+  for (const name of songStyleTagNames(musicTags)) {
+    // A name the blocklist refuses is skipped, not a failed tagging.
+    const created = await findOrCreateTagsByName([name]).then(
+      () => true,
+      () => false
+    );
+    if (created) names.push(name);
+  }
+  let tags = await readOwnSongTags(song.id, genre);
+  let added = false;
+  for (const name of names) {
+    if (tags.length >= SONG_TAG_LIMIT) break;
+    if (tags.some((t) => t.name === name)) continue;
+    const tag = await findAttachableTag(name);
+    if (!tag || (await hasSongTagRow(song.id, tag.id))) continue;
+    await attachSongTag(song.id, tag.id);
+    tags = [...tags, tag];
+    added = true;
+  }
+  if (added) await afterSongTagsChanged(song);
+}
+
+/** Tags the song (see `tagSong`) and stores a new result. */
+async function tagAndApplySong(imageId: number) {
+  const tagging = await tagSong(imageId);
+  if (tagging.state === 'tagged' && tagging.tags) {
+    await applySongMusicTags(imageId, tagging.tags);
+  }
+  return tagging.state;
+}
+
+/**
+ * The song's genre choices for its editor. Tags the song first when it hasn't been yet (a bounded
+ * wait), so `pending` asks the editor to call again.
+ */
+export async function getSongGenreOptions({ id, user }: { id: number; user: SessionUser }) {
+  let song = await readEditableSong(id, user);
+  const state = song.musicTags ? 'tagged' : await tagAndApplySong(song.id);
+  if (state === 'tagged' && !song.musicTags) song = await readEditableSong(id, user);
+  return {
+    pending: state === 'pending',
+    genre: song.genre ?? null,
+    options: genreOptionsFor(song, user),
+    tags: await readOwnSongTags(song.id, song.genre),
+  };
 }
 
 /**

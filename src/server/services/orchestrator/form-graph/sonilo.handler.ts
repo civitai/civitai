@@ -4,16 +4,20 @@ import type {
   SoniloSoundEffectInput,
 } from '@civitai/orchestration-client';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { StepInput } from '../handlers';
+import { songCoverMetadata, songCoverSteps } from '../music-cover';
+import type { SurfaceData } from './types';
 
-export const createSoniloInput = defineHandler<
-  EcosystemData<'Sonilo'>,
-  [SoniloAudioGenStepTemplate]
->((data) => {
+export const createSoniloInput = defineHandler<SurfaceData<'Sonilo'>, StepInput[]>((data) => {
   const input: SoniloMusicInput | SoniloSoundEffectInput = {
     operation: data.soniloOperation,
     prompt: data.prompt,
     duration: data.duration,
   };
-  return [{ $type: 'soniloAudioGen', input }];
+  const song: SoniloAudioGenStepTemplate = {
+    $type: 'soniloAudioGen',
+    input,
+    ...songCoverMetadata(data),
+  };
+  return [...songCoverSteps(data), song];
 });

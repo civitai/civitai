@@ -197,7 +197,7 @@ describe('getResidency for picked files', () => {
     scannedAt: new Date(),
     metadata: { format: 'SafeTensor', fp },
   });
-  // bf16 (11) is the default under the serving order; int8 (12) is a choice; 13 is hidden.
+  // int8 (12) is the default under the serving order; bf16 (11) is a choice; 13 is hidden.
   const krea = {
     id: 3373630,
     name: 'V4',
@@ -226,18 +226,18 @@ describe('getResidency for picked files', () => {
   const askedAirs = () => getModelClient.mock.calls.map(([args]) => (args as { air: string }).air);
 
   it('asks about a non-default pick under its pinned AIR', async () => {
-    dbMock.dbRead.modelFile.findMany.mockResolvedValue([{ id: 12, modelVersionId: 3373630 }]);
+    dbMock.dbRead.modelFile.findMany.mockResolvedValue([{ id: 11, modelVersionId: 3373630 }]);
 
-    const [entry] = await getResidency({ modelFileIds: [12] }, { live: true });
+    const [entry] = await getResidency({ modelFileIds: [11] }, { live: true });
 
-    expect(askedAirs()).toEqual([expect.stringMatching(/@3373630\+12$/)]);
-    expect(entry).toMatchObject({ modelVersionId: 3373630, modelFileId: 12 });
+    expect(askedAirs()).toEqual([expect.stringMatching(/@3373630\+11$/)]);
+    expect(entry).toMatchObject({ modelVersionId: 3373630, modelFileId: 11 });
   });
 
   it('asks about a pick of the default under the unpinned AIR the generator sends', async () => {
-    dbMock.dbRead.modelFile.findMany.mockResolvedValue([{ id: 11, modelVersionId: 3373630 }]);
+    dbMock.dbRead.modelFile.findMany.mockResolvedValue([{ id: 12, modelVersionId: 3373630 }]);
 
-    await getResidency({ modelFileIds: [11] }, { live: true });
+    await getResidency({ modelFileIds: [12] }, { live: true });
 
     expect(askedAirs()).toEqual([expect.stringMatching(/@3373630$/)]);
   });

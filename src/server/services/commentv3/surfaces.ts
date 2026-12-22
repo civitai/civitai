@@ -12,9 +12,10 @@ import { assertCrucibleVisible, getAllBlockedCreatorIds } from '~/server/service
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { getModelVisibleToViewer } from '~/server/services/model-visibility.service';
+import { canServeModel3DById } from '~/server/services/model3d.service';
 import { credentialViews, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import {
-  getPostDetailVisibility,
+  getPostCommentsVisibility,
   postDetailReader,
 } from '~/server/services/post-detail-visibility';
 import { assertPostTextVisible } from '~/server/services/post-viewer-visibility.service';
@@ -150,12 +151,16 @@ async function assertModelOpen(modelId: number, ctx: ProtectedContext) {
  * An unpublished article's comments are its owner's, moderators', and those of a viewer whose share
  * link for it still opens the draft (round 1's cookie, re-resolved on every call).
  */
-/** A post's thread is readable to whoever may open the post: the post detail rule. */
+/**
+ * A post's thread is readable to whoever may open the post: the post detail rule, less a post removed
+ * for a ToS violation or set to Private, which only its owner and moderators keep
+ * (getPostCommentsVisibility).
+ */
 async function assertPostCommentsVisible(postId: number, ctx: CommentReadContext) {
   const post = await dbRead.post.findFirst({
     where: {
       id: postId,
-      ...getPostDetailVisibility(postDetailReader(ctx.user, credentialViews(ctx))),
+      ...getPostCommentsVisibility(postDetailReader(ctx.user, credentialViews(ctx))),
     },
     select: { id: true },
   });
@@ -298,7 +303,6 @@ export const commentSurfaces: Record<CommentEntityType, CommentSurface> = {
         id: imageId,
         userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: actsAsModerator(ctx),
-        music: !!ctx.features?.music,
         ownerSeesHeld: view?.ownerSeesHeld ?? false,
       })),
     onCreated: (comment, ctx) => {
@@ -343,7 +347,13 @@ export const commentSurfaces: Record<CommentEntityType, CommentSurface> = {
     // by this event.
     trackAs: (comment) => ({ type: 'Model', entityId: comment.entityId }),
   },
-  model3d: {},
+  model3d: {
+    assertVisible: async (id, ctx) => {
+      const viewer = { userId: ownerOrModeratorViewer(ctx)?.id, isModerator: actsAsModerator(ctx) };
+      if (!(await canServeModel3DById(id, viewer)))
+        throw throwNotFoundError(`No 3D model with id ${id}`);
+    },
+  },
   // Nothing renders these comments, and the surface never wrote CommentV3.
   model3dReview: {
     assertWritable: async () => {
@@ -352,7 +362,12 @@ export const commentSurfaces: Record<CommentEntityType, CommentSurface> = {
   },
   appListing: {},
   postText: {
-    assertVisible: async (textId, ctx) => void (await assertPostTextVisible(textId, ctx)),
+    // Where `post.get` serves the text, and the post's own thread is readable (a ToS-removed or
+    // Private post's text threads are its owner's and moderators' only).
+    assertVisible: async (textId, ctx) => {
+      const { postId } = await assertPostTextVisible(textId, ctx);
+      await assertPostCommentsVisible(postId, ctx);
+    },
     assertWritable: async (textId, ctx) => {
       const text = await dbRead.postText.findUnique({
         where: { id: textId },

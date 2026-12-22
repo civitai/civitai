@@ -66,7 +66,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { normalizeText } from '~/utils/normalize-text';
 import { createProfanityFilter } from '~/libs/profanity-simple';
 
-/** The shipped lists, as the server uses with `profanity-managed-list` off. */
+/** The shipped lists, as the server falls back to them. */
 const SHIPPED = createProfanityFilter();
 
 // `~/server/logging/client` has a canonical mock registered globally (docs/testing/shared-module-mocks.md).

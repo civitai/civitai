@@ -15,6 +15,8 @@ import { readerArticleBody } from '~/server/utils/article-body-media';
 import { getArticleImageHolds, getBodyUrlsWithRows } from '~/server/services/article-image-holds';
 import { getCategoryTags } from '~/server/services/system-cache';
 import { getBaseUrl } from '~/server/utils/url-helpers';
+import type { ArticleMetadata } from '~/server/schema/article.schema';
+import { articleMetadataForViewer } from '~/server/utils/article-metadata-for-viewer';
 import { createWebhookProcessor } from '~/server/webhooks/base.webhooks';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 
@@ -98,6 +100,9 @@ export const articleWebhooks = createWebhookProcessor({
 
         return {
           ...article,
+          metadata: articleMetadataForViewer(article.metadata as ArticleMetadata | null, {
+            isOwner: false,
+          }),
           content: publicBody(article.id, user.id, article.content),
           coverImage: shownCover && imageForViewer(withoutMinorFlag(shownCover), false),
           type: categories[0] ?? 'article',

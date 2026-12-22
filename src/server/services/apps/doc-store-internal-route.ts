@@ -23,6 +23,7 @@ import { getRegion } from '~/server/utils/region-blocking';
 import {
   createStorageHandler,
   STORAGE_BODY_LIMIT_BYTES,
+  storageDocOp,
   storageEndpointLabel,
   storageRefusalBody,
   type StorageApiDeps,
@@ -62,6 +63,7 @@ export function createInternalStorageRoute(deps: InternalStorageRouteDeps = {}) 
       admitDelegate: true,
       endpoint: storageEndpointLabel,
       requiredScope: 'apps:storage',
+      docOp: storageDocOp,
       allowOpaqueOrigin: true,
       extraCorsMethods: ['PUT', 'DELETE'],
       formatRefusal: storageRefusalBody,

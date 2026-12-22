@@ -9,7 +9,7 @@ import type { MediaMetadata } from '~/server/schema/media.schema';
 import { fanOutArticleImageUpdates } from '~/server/utils/webhook-debounce';
 import { logToAxiom } from '~/server/logging/client';
 import { recordImageScan } from '~/server/services/scanner-audit.service';
-import { removeImageScanJobQueue } from '~/server/services/job-queue.service';
+import { settleImageScanJobQueue } from '~/server/services/job-queue.service';
 import { handleLogError } from '~/server/utils/errorHandling';
 import { refreshProfilePicturesForImagesLazy } from '~/server/services/refresh-profile-pictures-lazy';
 import { bustPostCachesLazy } from '~/server/services/bust-post-caches-lazy';
@@ -100,12 +100,12 @@ export async function processImageScanWorkflow({
     // transient infra churn (Siglip container instability, 5xx, timeouts,
     // expiry) apart from a genuinely unscannable image. `markImageScanError`
     // stamps a `failureClass` from those signals; the `ingest-images` cron uses
-    // it to pick a retry ceiling. retryCount ALWAYS bumps (the absolute backstop).
+    // it to pick a retry ceiling. retryCount bumps on every recorded failure (the absolute backstop).
     const failedSteps = extractFailedSteps(steps);
     const failureType =
       status === 'expired' ? 'expired' : status === 'canceled' ? 'canceled' : 'workflow-failed';
     const reason = await readJobFailureReason(workflowId);
-    const { retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
+    const { ignored, retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
       await markImageScanError({
         workflowId,
         imageId,
@@ -114,6 +114,7 @@ export async function processImageScanWorkflow({
         failedSteps,
         reason,
       });
+    if (ignored) return;
     logToAxiom(
       {
         name: 'image-scan-result',
@@ -151,7 +152,7 @@ export async function processImageScanWorkflow({
     parsed = parseScanSteps({ steps, workflowId });
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'Unknown error';
-    const { retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
+    const { ignored, retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
       await markImageScanError({
         workflowId,
         imageId,
@@ -160,6 +161,7 @@ export async function processImageScanWorkflow({
         failedSteps: extractFailedSteps(steps),
         reason,
       });
+    if (ignored) return;
     logToAxiom(
       {
         name: 'image-scan-result',
@@ -258,7 +260,7 @@ export async function processImageScanWorkflow({
       return;
     }
 
-    const { retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
+    const { ignored, retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
       await markImageScanError({
         workflowId,
         imageId,
@@ -267,6 +269,7 @@ export async function processImageScanWorkflow({
         failedSteps: extractFailedSteps(steps),
         reason,
       });
+    if (ignored) return;
     logToAxiom(
       {
         name: 'image-scan-result',
@@ -298,10 +301,11 @@ export async function processImageScanWorkflow({
   // The verdict is persisted; throwing here would 400 a finished webhook and have
   // the orchestrator re-run it. Log and fall through to the signal send.
   try {
-    // Terminal outcome reached (Scanned, Blocked, or a refused lift) — drop the ImageScan
-    // JobQueue row so it doesn't linger as a stale entry until the ingest-images cron happens to
-    // prune it. Error scans take the early-return branches above and stay queued for retry.
-    await removeImageScanJobQueue([image.id]);
+    // Terminal outcome reached (Scanned or Blocked) — drop the ImageScan JobQueue row so it doesn't
+    // linger as a stale entry until the ingest-images cron happens to prune it; a refused lift parks
+    // it until the withhold is released. Error scans take the early-return branches above and stay
+    // queued for retry.
+    await settleImageScanJobQueue(image.id, outcome);
 
     await recordImageScan({
       workflowId,

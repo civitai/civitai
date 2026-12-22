@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { chunk } from 'lodash-es';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { eventInGoodStandingSql } from '~/server/events/player-eligibility';
-import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
+import { treeFarmCreditSql, treeFarmParticipantSql } from '~/server/events/tree-farm/player';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
@@ -23,7 +23,7 @@ import {
   hoursSinceTreeFarmStart,
   paceWindowStart,
 } from './milestone-pace';
-import { stickerOrnamentSql } from './ornament-row';
+import { stickerOrnamentEverSql } from './ornament-row';
 import { getPaceKnobs } from './tuning';
 import { SHOWCASE_OFF, SHOWCASE_SETTING } from '~/server/events/showcase-hat';
 import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld';
@@ -34,14 +34,12 @@ import {
   TREE_FARM_2026_MILESTONE_KEY,
   TREE_FARM_2026_PREVIEW_FROM,
   TREE_FARM_2026_STARTS_AT,
+  TREE_FARM_CLAIM_END,
 } from '~/shared/constants/treefarm2026.constants';
 import { Flags } from '~/shared/utils/flags';
 
 const EVENT = TREE_FARM_2026_EVENT;
 const START = TREE_FARM_2026_STARTS_AT;
-
-/** Milestone cosmetics stay claimable until this (UTC), a week after the event ends. */
-export const TREE_FARM_CLAIM_END = new Date('2027-01-08T00:00:00.000Z');
 
 /**
  * Community-goal ladder, in unlock order: each rung opens its cosmetic for claiming once its target
@@ -92,10 +90,13 @@ export function boardKeys() {
   };
 }
 
-// Who may claim a milestone: in good standing and not muted. Not treeFarmPlayerSql: its account-age
-// branch binds a Date and a string, which cannot be stored as text, and placement already applied it
-// to the ornament that makes a claimant a participant.
-const claimantRawSql = (alias = 'u') =>
+// Who may claim a milestone. Not treeFarmHangerSql: its account-age branch binds a Date, which cannot
+// be stored as text, and placement already applied it to the ornament that makes a claimant a
+// participant.
+const claimantRawSql = (alias = 'u') => inlineSqlValues(treeFarmParticipantSql(Prisma.raw(alias)));
+// The claimant rule before the mute-only change (good standing and not muted), kept only to
+// recognise the text rungs opened with then. Delete once every open rung carries the current text.
+const legacyClaimantRawSql = (alias = 'u') =>
   inlineSqlValues(
     Prisma.sql`${eventInGoodStandingSql(Prisma.raw(alias))} AND ${Prisma.raw(
       alias
@@ -110,14 +111,19 @@ export function participationAvailableQuery() {
   return `SELECT (${participationText('${userId}')}) AS available`;
 }
 
+/** The exact text a rung stored when it opened under the legacy claimant rule. */
+export function legacyParticipationAvailableQuery() {
+  return `SELECT (${participationText('${userId}', legacyClaimantRawSql)}) AS available`;
+}
+
 /** Whether the user `user` (a SQL expression) may claim a milestone; plain text, no bind parameters. */
-const participationText = (user: string) => `EXISTS (
+const participationText = (user: string, claimant = claimantRawSql) => `EXISTS (
   SELECT 1 FROM "Placement" p JOIN "EventTree" t ON t."imageId" = p."targetId"
   WHERE p."placerId" = ${user} AND p.status = 'approved' AND p.surface = 'sticker'
     AND p."targetType" = 'image' AND p.data->>'event' = '${EVENT}'
     AND p."createdAt" >= '${toUtcTimestamp(START)}'::timestamp
     AND t.event = '${EVENT}' AND t.status <> 'failed'
-) AND EXISTS (SELECT 1 FROM "User" u WHERE u.id = ${user} AND ${claimantRawSql('u')})`;
+) AND EXISTS (SELECT 1 FROM "User" u WHERE u.id = ${user} AND ${claimant('u')})`;
 
 /**
  * Users who may claim a milestone, by the availableQuery itself, with how many of `cosmeticIds` each
@@ -227,7 +233,7 @@ export const boardRowsSql = (keptOff: number[], preview: boolean) => Prisma.sql`
     AND p.id <> ALL(${keptOff}::int[])
   JOIN "User" u ON u.id = p."placerId"
   WHERE t.event = ${EVENT} AND t."imageId" IS NOT NULL AND t.status <> 'failed'
-    AND ${treeFarmPlayerSql()}
+    AND ${treeFarmCreditSql()}
   GROUP BY p."placerId"
 `;
 
@@ -252,14 +258,14 @@ async function loadOrnamentRules(ids: number[]) {
   return { cosmetics, withheld };
 }
 
-async function hiddenOrnamentIds(ids: number[]) {
+export async function hiddenOrnamentIds(ids: number[]) {
   if (!ids.length) return [];
   const { cosmetics, withheld } = await loadOrnamentRules(ids);
   return ids.filter((id) => isOrnamentHidden(id, cosmetics, withheld));
 }
 
 const ornamentIdsSql = () => Prisma.sql`
-  SELECT c.id FROM "Cosmetic" c WHERE ${stickerOrnamentSql()}
+  SELECT c.id FROM "Cosmetic" c WHERE ${stickerOrnamentEverSql()}
 `;
 
 /**
@@ -271,7 +277,7 @@ export const ownedRowsSql = (shown: number[]) => Prisma.sql`
   FROM "UserCosmetic" uc
   JOIN "User" u ON u.id = uc."userId"
   WHERE uc."cosmeticId" = ANY(${shown}::int[]) AND ${rosterOptedIn()}
-    AND ${treeFarmPlayerSql()}
+    AND ${treeFarmCreditSql()}
   GROUP BY uc."userId"
 `;
 
@@ -449,14 +455,17 @@ async function getMilestoneTargets(db: typeof dbRead | typeof dbWrite) {
   );
 }
 
+/** A Tree Farm milestone reward, the Cosmetic row aliased `c`. */
+export const milestoneCosmeticSql = Prisma.sql`c.source = 'Claim'
+  AND c.data ->> ${TREE_FARM_2026_MILESTONE_KEY} = ${EVENT}`;
+
 /** A name matching 2+ cosmetics yields null; openReachedRungs logs it. */
 async function readRungCosmetics(db: typeof dbRead | typeof dbWrite) {
   const names = TREE_FARM_MILESTONES.map((rung) => rung.cosmeticName);
   const [rows, rawTargets] = await Promise.all([
     db.$queryRaw<RungCosmetic[]>`
-      SELECT id, name, type::text AS type, "availableStart", "availableEnd", "availableQuery", data FROM "Cosmetic"
-      WHERE name = ANY(${names}::text[]) AND source = 'Claim'
-        AND data->>${TREE_FARM_2026_MILESTONE_KEY} = ${EVENT}
+      SELECT c.id, c.name, c.type::text AS type, c."availableStart", c."availableEnd", c."availableQuery", c.data
+      FROM "Cosmetic" c WHERE c.name = ANY(${names}::text[]) AND ${milestoneCosmeticSql}
     `,
     getMilestoneTargets(db),
   ]);
@@ -536,8 +545,7 @@ export function revealedRungs(rungs: Rung[]) {
   return next === -1 ? rungs : rungs.slice(0, next + 1);
 }
 
-// An eventOnly cosmetic is meant to leave every holder at the event end; no job removes it yet, so
-// closing its claims then is all that is enforced today.
+// After ENDS_AT the end-of-event job removes an eventOnly cosmetic from every holder, so its claims close at ENDS_AT.
 const claimEnd = (cosmetic: RungCosmetic) =>
   (cosmetic.data as { eventOnly?: unknown } | null)?.eventOnly === true
     ? TREE_FARM_2026_ENDS_AT
@@ -549,6 +557,9 @@ const claimEnd = (cosmetic: RungCosmetic) =>
  */
 export async function openReachedRungs(treesShipped: number, now: Date, onPaced?: () => void) {
   const opened: number[] = [];
+  const requeried: number[] = [];
+  const query = participationAvailableQuery();
+  const legacy = legacyParticipationAvailableQuery();
   const rungs = await readRungCosmetics(dbWrite);
   for (const { rung, at, cosmetic, matches } of rungs) {
     if (!cosmetic) {
@@ -560,14 +571,25 @@ export async function openReachedRungs(treesShipped: number, now: Date, onPaced?
         });
       break;
     }
-    // Opened before, or closed by hand (availableEnd moved to the past, which keeps it closed).
-    if (hasOpened(cosmetic, now)) continue;
+    // Opened before, or closed by hand (availableEnd moved to the past, which keeps it closed). A
+    // rung still holding the exact legacy text gets the current rule, which claim notices already
+    // read; any other text, a hand edit included, is left alone.
+    if (hasOpened(cosmetic, now)) {
+      if (cosmetic.availableQuery === legacy) {
+        const rewritten = await dbWrite.$executeRaw`
+          UPDATE "Cosmetic" SET "availableQuery" = ${query}
+          WHERE id = ${cosmetic.id} AND source = 'Claim' AND "availableQuery" = ${legacy}
+        `;
+        if (rewritten) requeried.push(cosmetic.id);
+      }
+      continue;
+    }
     if (cosmetic.availableStart) break; // Scheduled by hand for later: it opens itself then.
     if (at === null || treesShipped < at) break;
     const updated = await dbWrite.$executeRaw`
       UPDATE "Cosmetic"
       SET "availableStart" = now(), "availableEnd" = ${claimEnd(cosmetic)},
-          "availableQuery" = ${participationAvailableQuery()}
+          "availableQuery" = ${query}
       WHERE id = ${cosmetic.id} AND source = 'Claim' AND "availableStart" IS NULL
     `;
     if (!updated) break;
@@ -579,6 +601,8 @@ export async function openReachedRungs(treesShipped: number, now: Date, onPaced?
     });
   }
   if (opened.length) await cosmeticCache.refresh(opened);
+  // The milestones page reads each rung's query from the rung cache.
+  if (requeried.length) await refreshRungCache();
   if (await paceNextTarget(rungs, opened, now)) onPaced?.();
   return opened;
 }
@@ -1012,7 +1036,7 @@ export async function getOwnedOrnaments(userIds: number[]) {
     FROM "UserCosmetic" uc
     JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
     WHERE uc."userId" = ANY(${userIds}::int[])
-      AND ${stickerOrnamentSql()}
+      AND ${stickerOrnamentEverSql()}
     GROUP BY uc."userId", c.id
     ORDER BY uc."userId", min(uc."obtainedAt"), c.id
   `;
@@ -1036,7 +1060,7 @@ export const showcasePicksSql = (userIds: number[]) => {
     -- Guard the cast: one user's non-numeric or out-of-int-range pick would otherwise fail the whole query.
     LEFT JOIN "Cosmetic" c
       ON c.id = CASE WHEN ${pick} ~ '^[0-9]{1,9}$' THEN (${pick})::int END
-      AND ${stickerOrnamentSql()}
+      AND ${stickerOrnamentEverSql()}
       AND EXISTS (
         SELECT 1 FROM "UserCosmetic" uc WHERE uc."userId" = u.id AND uc."cosmeticId" = c.id
       )
@@ -1095,7 +1119,7 @@ export const mostHungOrnamentsSql = (userIds: number[]) => Prisma.sql`
         AND p.data ->> 'cosmeticId' ~ '^[0-9]{1,9}$'
       GROUP BY 1, 2
     ) h
-    JOIN "Cosmetic" c ON c.id = h."cosmeticId" AND ${stickerOrnamentSql()}
+    JOIN "Cosmetic" c ON c.id = h."cosmeticId" AND ${stickerOrnamentEverSql()}
     ORDER BY h."userId", h.hung DESC, h."lastHung" DESC
   `;
 

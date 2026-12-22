@@ -57,7 +57,10 @@ const TAIL = [
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcModule>()),
-  trpc: (await import('../../../../test/trpcProxyStub')).makeTrpcProxy(),
+  // A contest post: the new sidebar's post card then needs no image reads to render.
+  trpc: (await import('../../../../test/trpcProxyStub')).makeTrpcProxy({
+    'post.get': { useQuery: () => ({ data: { id: 5, collectionId: 1, user: { id: 2 } } }) },
+  }),
 }));
 vi.mock('~/components/Image/Detail/ImageDetailProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageDetailProviderModule>()),
@@ -87,9 +90,11 @@ vi.mock('~/components/HatTurf/detail/HatTurfDetailControls', async (importOrigin
   HatTurfDetailControls: () => null,
   HatTurfDetailBadge: () => null,
 }));
+// Settable per test: the sidebar's own flags decide which cards render where.
+const flags = vi.hoisted(() => ({ current: {} as Record<string, boolean> }));
 vi.mock('~/providers/FeatureFlagsProvider', async (o) => ({
   ...(await o<object>()),
-  useFeatureFlags: () => ({}),
+  useFeatureFlags: () => flags.current,
 }));
 vi.mock('~/providers/BrowserSettingsProvider', async (o) => ({
   ...(await o<object>()),
@@ -246,6 +251,9 @@ const { ClientOnlySectionsProvider } = await import(
   '~/components/ClientOnlySection/ClientOnlySection'
 );
 const { ContainerProvider } = await import('~/components/ContainerProvider/ContainerProvider');
+const { HiddenPreferencesProvider } = await import(
+  '~/components/HiddenPreferences/HiddenPreferencesProvider'
+);
 
 const HYDRATION_RE =
   /(Hydration failed|An error occurred during hydration|The server HTML was replaced|Expected server HTML|did not match|Text content does not match)/i;
@@ -257,6 +265,7 @@ const roots: Root[] = [];
 const containers: HTMLElement[] = [];
 
 beforeEach(() => {
+  flags.current = {};
   consoleErrors = [];
   recoverable = [];
   const original = console.error;
@@ -292,7 +301,10 @@ function Tree({ client, enabled }: { client: QueryClient; enabled: boolean }) {
           <div style={{ width: 1280, height: 900 }}>
             <ContainerProvider containerName="main">
               <ClientOnlySectionsProvider enabled={enabled}>
-                <ImageDetail2 />
+                {/* The new sidebar's cards read hidden preferences. */}
+                <HiddenPreferencesProvider>
+                  <ImageDetail2 />
+                </HiddenPreferencesProvider>
               </ClientOnlySectionsProvider>
             </ContainerProvider>
           </div>
@@ -355,5 +367,17 @@ describe('image detail sidebar — ssr-client-only-sections', () => {
       .map((el) => el.getAttribute('data-testid'))
       .filter((id): id is (typeof TAIL)[number] => (TAIL as readonly string[]).includes(id ?? ''));
     expect(order).toEqual([...TAIL]);
+  });
+
+  test('new sidebar: the tags card is second, directly under the post, and the only tags', async () => {
+    flags.current = { imageDetailSidebarV2: true };
+    const { container } = await serverThenHydrate(true);
+    const ids = [...container.querySelectorAll('[data-testid]')].map((el) =>
+      el.getAttribute('data-testid')
+    );
+    const post = ids.indexOf('post-card');
+    expect(post).toBeGreaterThan(-1);
+    expect(ids[post + 1]).toBe('votable-tags');
+    expect(ids.filter((id) => id === 'votable-tags')).toHaveLength(1);
   });
 });

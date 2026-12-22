@@ -6,41 +6,22 @@ import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
 import type * as RoutedDialogLinkModule from '~/components/Dialog/RoutedDialogLink';
 import type * as HiddenPreferences from '~/components/HiddenPreferences/useApplyHiddenPreferences';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
-import type { SongSpotlightItem } from '~/server/schema/landing-spotlight.schema';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import type * as Trpc from '~/utils/trpc';
 
 const server = vi.hoisted(() => ({
-  music: true,
   rising: [] as number[],
-  risingReads: [] as { enabled?: boolean }[],
-  spotlight: [] as SongSpotlightItem[],
-  spotlightReads: [] as { enabled?: boolean }[],
   // What the image feed serves: a song left out stands for one the viewer may not see.
   catalog: [] as unknown[],
   imageReads: [] as { filters: { ids?: number[] }; enabled?: boolean }[],
 }));
 
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ music: server.music }),
-}));
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const actual = await importOriginal<typeof Trpc>();
   const { withSongCoversStub } = await import('../MusicPlayer/__tests__/song-covers-trpc-stub');
   const stubbed = withSongCoversStub(actual.trpc);
   const getRisingSongs = {
-    useQuery: (_input: unknown, options?: { enabled?: boolean }) => {
-      server.risingReads.push({ enabled: options?.enabled });
-      return { data: options?.enabled === false ? undefined : server.rising };
-    },
-  };
-  const getSpotlightSongs = {
-    useQuery: (_input: unknown, options?: { enabled?: boolean }) => {
-      server.spotlightReads.push({ enabled: options?.enabled });
-      return { data: options?.enabled === false ? undefined : server.spotlight };
-    },
+    useQuery: () => ({ data: server.rising }),
   };
   // One answer per (catalog, filters), so a re-render gets the same page back as React Query would.
   const pages = new WeakMap<unknown[], Map<string, { items: unknown[] }>>();
@@ -64,7 +45,7 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
   const trpc = new Proxy(stubbed, {
     get: (target, key) =>
       key === 'image'
-        ? { ...Reflect.get(target, key), getRisingSongs, getSpotlightSongs, getInfinite }
+        ? { ...Reflect.get(target, key), getRisingSongs, getInfinite }
         : Reflect.get(target, key),
   });
   return { ...actual, trpc };
@@ -97,8 +78,9 @@ vi.mock('~/components/Dialog/RoutedDialogLink', async (importOriginal) => ({
 }));
 
 import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
+import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { RecentlyPlayedSection, RisingSection } from '~/components/Music/MusicLandingSections';
-import { MusicSpotlight } from '~/components/Music/MusicSpotlight';
+import { MUSIC_FEED_COLUMN_WIDTH } from '~/components/Music/song-card.constants';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import type { MusicList } from '~/store/music-player.store';
 import { useMusicPlayerStore } from '~/store/music-player.store';
@@ -115,25 +97,30 @@ const song = (id: number) =>
 const catalog = Array.from({ length: 40 }, (_, i) => song(i + 1));
 const byId = (id: number) => catalog[id - 1];
 
+// The sections size their cards from the page's masonry columns, as MusicFeedPage provides them.
 const renderSections = (ui: ReactNode) =>
-  renderWithProviders(<SignedOutSessionProvider>{ui}</SignedOutSessionProvider>);
+  renderWithProviders(
+    <SignedOutSessionProvider>
+      <MasonryProvider columnWidth={MUSIC_FEED_COLUMN_WIDTH}>{ui}</MasonryProvider>
+    </SignedOutSessionProvider>
+  );
 
 const playFromList = vi.fn<(list: MusicList) => void>();
 
 const heading = (name: string) => page.getByRole('heading', { name, level: 2 });
-// Hidden ones included: a phone lays out only the first four Rising tiles.
-const titles = () =>
-  page
-    .getByRole('button', { name: /^Play Song /, includeHidden: true })
-    .elements()
-    .map((el) => el.getAttribute('aria-label')?.replace('Play ', ''));
+// Each song once, in order: Rising draws its songs twice, as phone cards and as desktop tiles, one
+// of the two hidden by the breakpoint.
+const titles = () => [
+  ...new Set(
+    page
+      .getByRole('button', { name: /^Play Song /, includeHidden: true })
+      .elements()
+      .map((el) => el.getAttribute('aria-label')?.replace('Play ', ''))
+  ),
+];
 
 beforeEach(() => {
-  server.music = true;
   server.rising = [];
-  server.risingReads = [];
-  server.spotlight = [];
-  server.spotlightReads = [];
   server.catalog = catalog;
   server.imageReads = [];
   useMusicPlayerStore.getState().close();
@@ -179,6 +166,18 @@ describe('Rising this week', () => {
   test('is hidden when no song was played this week', async () => {
     await renderSections(<RisingSection />);
     expect(page.getByRole('heading').elements()).toHaveLength(0);
+  });
+
+  test("a tile names its creator with their avatar, linking to the creator's music", async () => {
+    server.rising = [3];
+    await renderSections(<RisingSection />);
+    const link = page.getByRole('link', { name: /artist3/ }).last();
+    await expect.element(link).toHaveAttribute('href', '/user/artist3/music');
+    expect(link.element().querySelector('.mantine-Avatar-root')).not.toBeNull();
+    // Drawn over the cover, so white as the title is, in either colour scheme.
+    const color = (text: string) =>
+      getComputedStyle(page.getByText(text, { exact: true }).last().element()).color;
+    expect(color('artist3')).toBe(color('Song 3'));
   });
 
   test('the 2nd song plays with the songs after it as Up next, "Rising this week"', async () => {
@@ -246,80 +245,5 @@ describe('Recently played', () => {
     expect(useMusicPlayerStore.getState().recentlyPlayed).toEqual([2, 5, 7]);
     await new Promise((resolve) => requestAnimationFrame(resolve));
     expect(titles()).toEqual(['Song 5', 'Song 2', 'Song 7']);
-  });
-});
-
-describe('with the music flag off', () => {
-  test('neither section reads anything', async () => {
-    server.music = false;
-    server.rising = [1];
-    useMusicPlayerStore.setState({ recentlyPlayed: [1] });
-    await renderSections(
-      <>
-        <RecentlyPlayedSection />
-        <RisingSection />
-      </>
-    );
-
-    expect(page.getByRole('heading').elements()).toHaveLength(0);
-    // Both sections asked, so the checks below cannot pass on no reads at all.
-    expect(server.risingReads.length).toBeGreaterThan(0);
-    expect(server.imageReads.length).toBeGreaterThan(0);
-    expect(server.risingReads.every((read) => read.enabled === false)).toBe(true);
-    expect(server.imageReads.every((read) => read.enabled === false)).toBe(true);
-  });
-});
-
-describe('Featured (MusicSpotlight)', () => {
-  const row = (id: number, songId: number): SongSpotlightItem => ({
-    id,
-    title: `Pick ${id}`,
-    hook: `Hook ${id}`,
-    songId,
-  });
-  const renderHero = () => renderSections(<MusicSpotlight />);
-  const playLabels = () =>
-    page
-      .getByRole('button', { name: /^Play Pick /, includeHidden: true })
-      .elements()
-      .map((el) => el.getAttribute('aria-label'));
-
-  beforeEach(async () => {
-    await page.viewport(1280, 900);
-  });
-
-  test('shows the rows in order with their own titles, without a song the viewer cannot see', async () => {
-    // Song 9 is not served: removed, blocked or hidden for this viewer.
-    server.spotlight = [row(1, 3), row(2, 9), row(3, 1), row(4, 2)];
-    server.catalog = catalog.filter((s) => s.id !== 9);
-    await renderHero();
-
-    await expect.element(page.getByRole('region', { name: 'Featured' })).toBeInTheDocument();
-    await expect.element(page.getByRole('heading', { name: 'Pick 1' })).toBeVisible();
-    await expect.element(page.getByText('Hook 1')).toBeVisible();
-    expect(playLabels()).toEqual(['Play Pick 1', 'Play Pick 3', 'Play Pick 4']);
-  });
-
-  test("a tile plays from the hero's songs, in the hero's order", async () => {
-    server.spotlight = [row(1, 3), row(2, 1), row(3, 2)];
-    await renderHero();
-    await page.getByRole('button', { name: 'Play Pick 2' }).click();
-
-    expect(playFromList).toHaveBeenCalledWith({
-      name: 'Featured',
-      tracks: [3, 1, 2].map((id) => songTrack(byId(id))),
-      index: 1,
-    });
-  });
-
-  test('is hidden when nothing is featured, and reads nothing with music off', async () => {
-    await renderHero();
-    expect(page.getByRole('region', { name: 'Featured' }).elements()).toHaveLength(0);
-
-    server.music = false;
-    server.spotlight = [row(1, 3)];
-    await renderHero();
-    expect(server.spotlightReads.at(-1)?.enabled).toBe(false);
-    expect(page.getByRole('region', { name: 'Featured' }).elements()).toHaveLength(0);
   });
 });

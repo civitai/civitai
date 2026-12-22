@@ -8,11 +8,12 @@
  *
  * What is faked: the process boundaries only. The CommentV3 reads run on PGlite over the
  * comment-section seed; the image visibility read (loadKyselyDb) answers with the case's recorded rows
- * after its text and arguments are checked; Prisma (the model and image reads) answers from the case's
- * recorded calls; the cache cluster (the shared redis mock) holds the case's entries, the same ones
- * feed-go reads: the viewer's hidden-preferences hash and the user caches. Masking reads its flag
- * from Flipt (mocked) and, when on, the block lists from the cache cluster (empty rows: the shipped
- * lists).
+ * after its text and arguments are checked; Prisma (the model, image, post and article reads) answers
+ * from the case's recorded calls, matched by their arguments (a post's `where` is getPostCommentsVisibility,
+ * so a change to the post rule fails here; its clock, `new Date()`, is recorded as `"<now>"`); the cache
+ * cluster (the shared redis mock) holds the case's entries, the same ones
+ * feed-go reads: the viewer's hidden-preferences hash and the user caches. Masking reads the block lists
+ * from the cache cluster (empty rows: the shipped lists).
  */
 import { PGlite } from '@electric-sql/pglite';
 import { ltree } from '@electric-sql/pglite/contrib/ltree';
@@ -23,7 +24,6 @@ import superjson from 'superjson';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
-import type * as FliptClient from '~/server/flipt/client';
 import type * as KyselyDb from '~/server/db/kyselyDb';
 import { goldenSeed } from '~/server/services/commentv3/__tests__/feed-go-section-golden';
 
@@ -34,8 +34,6 @@ type GoldenCase = {
   name: string;
   input: string;
   viewer: { id: number };
-  music: boolean;
-  masking: 'off' | 'on-clean';
   prefs: { hidden: number[]; blockedBy: number[]; blocked: number[] };
   error?: string;
   queries: Query[];
@@ -104,18 +102,6 @@ vi.mock('~/server/db/kyselyDb.lazy', async () =>
   (await import('~/test-utils/kysely-raw-fake')).fakeKyselyDbLazy(kysely.read, kysely.write)
 );
 
-vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const original = await importOriginal<typeof FliptClient>();
-  return {
-    ...original,
-    isFlipt: async (flag: string, ...rest: unknown[]) =>
-      flag === original.FLIPT_FEATURE_FLAGS.PROFANITY_MANAGED_LIST
-        ? state.current?.masking === 'on-clean'
-        : // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (original.isFlipt as any)(flag, ...rest),
-  };
-});
-
 const { getCommentSectionHandler } = await import('~/server/controllers/commentv3.controller');
 
 /** A fixture value as Node holds it: `{ $date }` a Date, `cachedAt` now (no entry is stale). */
@@ -129,6 +115,15 @@ function revive(v: unknown): unknown {
       out[k] = k === 'cachedAt' ? new Date() : revive((v as Record<string, unknown>)[k]);
     return out;
   }
+  return v;
+}
+
+/** A call's arguments as the generator records them: a Date within a minute of the clock is `"<now>"`. */
+function recordedArgs(v: unknown): unknown {
+  if (v instanceof Date) return Math.abs(v.getTime() - Date.now()) <= 60_000 ? '<now>' : v;
+  if (Array.isArray(v)) return v.map(recordedArgs);
+  if (v && typeof v === 'object')
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, recordedArgs(x)]));
   return v;
 }
 
@@ -160,7 +155,7 @@ beforeEach(() => {
     if (!list || hashKey !== state.current.redis.hiddenPrefs.key) return null;
     return state.current.prefs[list].map((id) => ({ id, username: `user${id}` }));
   });
-  // The block lists masking reads when on: empty rows, so the shipped lists.
+  // The block lists masking reads: empty rows, so the shipped lists.
   redisMock.redis.get.mockImplementation(async (key: string) => {
     if (key.endsWith(':ProfanityWord')) return JSON.stringify({ type: 'ProfanityWord', data: [] });
     if (key.endsWith(':ProfanityBenignWord'))
@@ -169,7 +164,7 @@ beforeEach(() => {
   });
   const prisma = (call: string) => async (args: { select: Record<string, boolean> }) => {
     const recorded = state.current.prisma.find(
-      (p) => p.call === call && JSON.stringify(p.args) === JSON.stringify(args)
+      (p) => p.call === call && JSON.stringify(p.args) === JSON.stringify(recordedArgs(args))
     );
     if (!recorded) {
       state.failures.push(`${call} ${JSON.stringify(args)}: not a read the golden recorded`);
@@ -179,6 +174,9 @@ beforeEach(() => {
   };
   dbMock.dbRead.model.findUnique.mockImplementation(prisma('model.findUnique'));
   dbMock.dbRead.image.findUnique.mockImplementation(prisma('image.findUnique'));
+  dbMock.dbRead.post.findFirst.mockImplementation(prisma('post.findFirst'));
+  dbMock.dbRead.post.findUnique.mockImplementation(prisma('post.findUnique'));
+  dbMock.dbRead.article.findUnique.mockImplementation(prisma('article.findUnique'));
   kysely.read
     .mockReset()
     .mockImplementation(async (strings: readonly string[], ...values: unknown[]) => {
@@ -208,8 +206,15 @@ describe('feed-go comment-section route golden: the real handler over each case'
     const served = golden.cases.filter((c) => !c.error);
     expect(served.length).toBeGreaterThanOrEqual(7);
     expect(golden.cases.filter((c) => c.error === 'NOT_FOUND').length).toBeGreaterThanOrEqual(5);
-    expect(served.some((c) => c.masking === 'on-clean')).toBe(true);
-    expect(served.some((c) => !c.music)).toBe(true);
+    expect(served.some((c) => c.superjsonBody?.includes('maskedContent'))).toBe(true);
+    // Post and article sections, served and refused; every post read is the real rule's answer.
+    const of = (type: string) =>
+      golden.cases.filter((c) => c.input.includes(`"entityType":"${type}"`));
+    for (const type of ['post', 'article']) {
+      expect(of(type).filter((c) => !c.error).length).toBeGreaterThanOrEqual(5);
+      expect(of(type).filter((c) => c.error === 'NOT_FOUND').length).toBeGreaterThanOrEqual(5);
+    }
+    expect(of('post').every((c) => c.prisma.some((p) => p.call === 'post.findFirst'))).toBe(true);
   });
 
   it.each(golden.cases.map((c) => [c.name, c] as const))(
@@ -226,7 +231,7 @@ describe('feed-go comment-section route golden: the real handler over each case'
       };
       const ctx = {
         user: { id: c.viewer.id, username: `user${c.viewer.id}`, isModerator: false },
-        features: { music: c.music },
+        features: {},
       };
       let value: Awaited<ReturnType<typeof getCommentSectionHandler>> | undefined;
       let error: string | undefined;

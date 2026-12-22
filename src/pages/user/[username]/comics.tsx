@@ -21,6 +21,10 @@ import { getEdgeUrl } from '~/client-utils/cf-images-utils';
 import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import {
+  prefetchProfileLayoutForSsr,
+  profileLayoutSeedProps,
+} from '~/server/utils/profile-layout-ssr';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { formatRelativeDate } from '~/utils/comic-helpers';
 import type { RouterOutput } from '~/types/router';
@@ -28,7 +32,7 @@ import { trpc } from '~/utils/trpc';
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
-  resolver: async ({ ctx, features, ssg }) => {
+  resolver: async ({ ctx, features, ssg, session }) => {
     if (!features?.comicCreator) return { notFound: true };
 
     const username = ctx.query.username as string;
@@ -38,10 +42,8 @@ export const getServerSideProps = createServerSideProps({
         redirect: { destination: `/user/${username}`, permanent: true },
       };
 
-    await Promise.all([
-      ssg?.userProfile.get.prefetch({ username }),
-      ssg?.userProfile.overview.prefetch({ username }),
-    ]);
+    await prefetchProfileLayoutForSsr({ ssg, username, req: ctx.req, session, features });
+    return { props: profileLayoutSeedProps({ req: ctx.req, features }) };
   },
 });
 

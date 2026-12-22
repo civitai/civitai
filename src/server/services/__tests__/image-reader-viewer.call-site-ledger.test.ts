@@ -68,6 +68,11 @@ function scannedSites(): Record<string, number> {
 }
 
 const LEDGER: Record<string, { decision: Decision; sites: number; evidence: string }> = {
+  'src/pages/api/og.tsx#ogSongCoverSelect': {
+    decision: 'gate-only',
+    sites: 2,
+    evidence: 'isPlayerSongCover decides; only the url reaches the card',
+  },
   'src/pages/api/og.tsx#ogArticleImageSelect': {
     decision: 'gate-only',
     sites: 2,
@@ -77,6 +82,11 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
     decision: 'projected',
     sites: 2,
     evidence: 'toCoverFields: cover url and level',
+  },
+  'src/server/api-routes/admin/temp/restore-rescan-errored-images.ts#revertable': {
+    decision: 'gate-only',
+    sites: 1,
+    evidence: 'eligibility for an admin restore; answers ids',
   },
   'src/server/api-routes/mod/restore-images.ts#schema': {
     decision: 'gate-only',
@@ -483,11 +493,6 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
     sites: 1,
     evidence: 'folded into id sets',
   },
-  'src/server/services/landing-spotlight.service.ts#songSelect': {
-    decision: 'gate-only',
-    sites: 2,
-    evidence: 'songSkipReason decides; the hero and the editor get the row title, hook and song id',
-  },
   'src/server/services/model-cover.service.ts#getComCoverState': {
     decision: 'gate-only',
     sites: 2,
@@ -595,7 +600,7 @@ const LEDGER: Record<string, { decision: Decision; sites: number; evidence: stri
   },
   'src/server/services/track-lyrics.service.ts#getSongLyrics': {
     decision: 'gate-only',
-    sites: 3,
+    sites: 2,
     evidence: 'folded into reviewed',
   },
   'src/server/services/user-preferences.service.ts#getHiddenImagesForUser': {

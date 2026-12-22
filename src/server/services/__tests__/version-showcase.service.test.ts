@@ -366,6 +366,35 @@ describe('saveModelCovers: the cover gate', () => {
     ]);
   });
 
+  it.each([
+    ['the .com cover forces a text rescan', { sfwCoverImageId: null }, 1],
+    ['only the .red cover forces none (control)', { coverImageId: null }, 0],
+  ])('a system clear of %s', async (_, covers, scans) => {
+    const recheck = await import('~/server/services/model-com-face-recheck.service');
+    const realLoad = recheck.faceLossRescan.loadSubmit;
+    const scan = vi.fn();
+    recheck.faceLossRescan.loadSubmit = (async () => ({ scanEntityInBackground: scan })) as never;
+    try {
+      dbMock.dbWrite.model.findUnique.mockResolvedValue({
+        ...stored,
+        sfwName: 'Model',
+        sfwCoverImageId: 30,
+      } as never);
+      dbMock.dbWrite.model.updateMany.mockResolvedValue({ count: 1 } as never);
+      await cover.saveModelCovers({
+        modelId: 1,
+        covers,
+        actorUserId: -1,
+        systemReason: 'version-showcase-image-no-longer-eligible',
+      });
+      expect(scan).toHaveBeenCalledTimes(scans);
+      if (scans)
+        expect(scan).toHaveBeenCalledWith({ entityType: 'Model', entityId: 1, force: true });
+    } finally {
+      recheck.faceLossRescan.loadSubmit = realLoad;
+    }
+  });
+
   it('setting a .com cover ends the listing re-check’s removal', async () => {
     dbMock.dbWrite.model.findUnique.mockResolvedValue(stored as never);
     dbMock.dbWrite.model.updateMany.mockResolvedValue({ count: 1 } as never);

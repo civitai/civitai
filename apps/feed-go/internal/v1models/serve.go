@@ -354,11 +354,11 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	raw := RawInput{
 		Take: in.Limit, Cursor: in.Cursor, Archived: in.Archived, DisablePoi: true, TargetUserID: target, TagID: tagID,
 		Types: in.Types, BaseModels: in.BaseModels, Sort: in.Sort, Period: in.Period, PeriodMode: in.PeriodMode,
-		IDs: in.IDs, EarlyAccess: in.EarlyAccess, BrowsingLevel: level,
+		IDs: in.IDs, IDsRefused: in.idsRefused, EarlyAccess: in.EarlyAccess, BrowsingLevel: level,
 		AllowCommercialUse: in.AllowCommercialUse, PaidAccess: in.PaidAccess, SupportsGeneration: in.SupportsGeneration,
 		HidePaid: in.HidePaid, OnSale: in.OnSale, CheckpointType: in.CheckpointType, FileFormats: in.FileFormats,
 		ModelVersionIDs: in.ModelVersionIDs, Availability: in.Availability,
-		PriceMin: in.PriceMin, PriceMax: in.PriceMax, Downloadable: in.Downloadable,
+		PriceMin: in.PriceMin, PriceMax: in.PriceMax, Downloadable: in.Downloadable, FromPlatform: in.FromPlatform,
 		misses:          d.misses(req.Serving),
 		FileShowSfwFace: fileShowSfwFace(req.RegionRestricted, req.RedHost),
 	}
@@ -383,7 +383,9 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 			// No hit is no result (runModelSearch's noTextMatches): Node's statement then carries no
 			// id clause and its rows are discarded, so it is not sent here. Otherwise `ids:
 			// searchIds`, no cursor and no skip: the search's offset is the page.
-			raw.IDs, raw.Cursor = text.ids, ""
+			// The handler's own `ids` are not read with a text query (`ids: query ? searchIds :
+			// queryIds`): one the database would refuse refuses nothing here.
+			raw.IDs, raw.IDsRefused, raw.Cursor = text.ids, false, ""
 			page, _, omitted, err := d.listPage(ctx, req, in, raw, level, origin, text.ids)
 			if err != nil {
 				return nil, err

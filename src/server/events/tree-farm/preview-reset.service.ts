@@ -1,3 +1,4 @@
+import { MANUAL_TAKEDOWN_KEY } from '@civitai/db-queries/post-takedown';
 import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
 import { dbWrite } from '~/server/db/client';
@@ -5,7 +6,7 @@ import { onPlacementsTakenDown } from '~/server/events/points/hooks';
 import { logToAxiom } from '~/server/logging/client';
 import { removeCollectionItems } from '~/server/services/collection.service';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
-import { unpublishPostAsModerator } from '~/server/services/post.service';
+import { takeDownPost } from '~/server/services/post.service';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import {
   TREE_FARM_2026_EVENT,
@@ -23,11 +24,9 @@ const REASON = 'Tree Farm preview reset before launch';
 const MAX_PASSES = 3;
 
 /**
- * What a reset before launch would touch, read from the primary: trees shipped during the preview
- * that are still public, and every ornament on a preview tree, whatever its status (a tree failed
- * off the line keeps its ornaments), so every preview hang gives the tester their launch day back. Kept: the ready buffer
- * (drafts, never public) and the leaderboard/goal (they only count from START). Shipped trees are
- * found by `shippedAt`, not status: a published tree the repair later marked failed is still public.
+ * What a reset would touch, from the primary: preview trees still public (found by `shippedAt`, not
+ * status, since a published tree the repair failed is still public) and every ornament on a preview
+ * tree of any status.
  */
 async function readPreview(now: Date) {
   const shipped = await dbWrite.$queryRaw<
@@ -117,7 +116,7 @@ async function stampShipDone(treeIds: number[]) {
 export const resetSteps = {
   lineOn: async () => !!(await getFeatureFlagsAsync({})).treeFarm2026Line,
   unpublish: (postId: number, moderatorId: number) =>
-    unpublishPostAsModerator({ id: postId, userId: moderatorId, reason: REASON }),
+    takeDownPost({ postId, key: MANUAL_TAKEDOWN_KEY, kind: 'other', moderatorId, reason: REASON }),
   uncollect: (collectionId: number, imageIds: number[]) =>
     removeCollectionItems({
       collectionId,
@@ -148,9 +147,9 @@ async function resetPass(p: Preview, moderatorId: number, steps: typeof resetSte
 }
 
 /**
- * Clears what the tester preview left before the event opens: unpublishes the trees it shipped (the
- * post keeps its unpublish stamps, so it can be republished) and takes them out of Fresh Trees, and
- * takes every ornament off the trees still on the line, so launch starts on empty trees and no
+ * Clears what the tester preview left before the event opens: takes down the trees it shipped (only a
+ * moderator can republish the post) and takes them out of Fresh Trees, and
+ * takes every ornament off every pre-START tree, so launch starts on empty trees and no
  * preview ornament can fill a tree that counts toward the first milestone. A dry run unless told
  * otherwise. Milestone targets (KeyValue) and any rung already opened are reported, never written.
  */

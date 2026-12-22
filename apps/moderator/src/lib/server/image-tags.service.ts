@@ -11,6 +11,7 @@ import {
   writeTagRows,
   type WithheldFor,
 } from './tags-on-image.service';
+import { WithheldImageError } from './withheld-write';
 import { NsfwLevel } from '@civitai/shared';
 import type { MediaType } from '$lib/media/edge-url';
 
@@ -135,7 +136,8 @@ export async function moderateImageTags({
   activity?: string;
   onlyIfFlagged?: boolean;
   settledAtMinimum?: boolean;
-  /** The moderator's grant, re-checked in the tag write (`upsertTagsOnImageNew`). Not taken with `onlyIfFlagged`. */
+  /** The moderator's grant, re-checked in the tag write (`upsertTagsOnImageNew`): an image withheld from
+   *  them is left as it is, and this throws `WithheldImageError`. Not taken with `onlyIfFlagged`. */
   withheldFor?: WithheldFor;
 }): Promise<{ tagIds: number[] } & Partial<GuardedTagOutcome>> {
   if (onlyIfFlagged) {
@@ -165,7 +167,7 @@ export async function moderateImageTags({
   if (!targets.length) return { tagIds: [] };
 
   // source/confidence omitted so upsert_tag_on_image preserves them; automated:false = manual decision.
-  await upsertTagsOnImageNew(
+  const written = await upsertTagsOnImageNew(
     targets.map((tagId) => ({
       imageId,
       tagId,
@@ -175,6 +177,7 @@ export async function moderateImageTags({
     })),
     { withheldFor }
   );
+  if (!written.has(imageId)) throw new WithheldImageError([imageId]);
 
   await recordModActivity({
     userId,
@@ -233,7 +236,8 @@ async function writeFlaggedTag({
     if (!tag || tag.nsfwLevel >= NsfwLevel.Blocked) return { outcome: 'ineligible', reason: 'tag' };
     if (disable && settledAtMinimum && (await removalLowersLevel(trx, imageId, tagId)))
       return { outcome: 'ineligible', reason: 'lowers-level' };
-    await writeTagRows(trx, items);
+    const written = await writeTagRows(trx, items, { knightsEligible: true });
+    if (written.length !== items.length) return { outcome: 'ineligible', reason: 'image' };
     await insertModActivity(activity, trx);
     return { outcome: 'applied' };
   });

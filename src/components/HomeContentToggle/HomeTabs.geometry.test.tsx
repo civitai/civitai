@@ -22,14 +22,23 @@
  * would pass against a completely broken row. See `test/geometry-setup.tsx`.
  */
 import type { ReactNode } from 'react';
-import { describe, expect, test, vi } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { cleanup } from 'vitest-browser-react';
 import { MantineProvider } from '@mantine/core';
 import { cascadeEvidence, nextLayout, renderAtViewport } from '../../../test/geometry-setup';
 import type * as TrpcModule from '~/utils/trpc';
+import Router from 'next/router';
+import type { NavConfig } from '~/components/HomeContentToggle/resolve-nav-items';
+
+// Mutable so the feed-search tests can turn search on and park a tab in More.
+const scene = vi.hoisted(() => ({
+  flags: {} as Record<string, boolean>,
+  navigation: undefined as NavConfig | undefined,
+}));
 
 vi.mock('~/providers/FeatureFlagsProvider', () => ({
   useFeatureFlags: () => ({
+    ...scene.flags,
     articles: true,
     bounties: true,
     comicCreator: true,
@@ -45,17 +54,23 @@ vi.mock('~/providers/FeatureFlagsProvider', () => ({
 vi.mock('~/hooks/useCurrentUser', () => ({
   useCurrentUser: () => ({ id: 1, username: 'tester' }),
 }));
-vi.mock('~/components/UserSettings/hooks', () => ({ useCurrentUserSettings: () => ({}) }));
-vi.mock('next/router', () => ({
-  useRouter: () => ({ pathname: '/leaderboard/[id]', asPath: '/' }),
+vi.mock('~/components/UserSettings/hooks', () => ({
+  useCurrentUserSettings: () => ({ navigation: scene.navigation }),
 }));
-// `...actual` is the real module, so a new export cannot silently become `undefined`. `trpc` itself
-// is REPLACED rather than spread: `createTRPCNext` returns a flat Proxy over a function, which has
-// no own enumerable keys, so `{ ...actual.trpc }` copies nothing and would only look like a merge.
-// `HomeTabs` reaches for exactly one procedure; a second one fails loudly on `undefined.useQuery`.
+// Replaces the setup file's router. One object is both `useRouter()` and the default export, so the
+// feed-search tests can move it to another page.
+const LEADERBOARD = vi.hoisted(() => ({ pathname: '/leaderboard/[id]', asPath: '/', query: {} }));
+vi.mock('next/router', () => {
+  const router = { ...LEADERBOARD };
+  return { __esModule: true, default: router, useRouter: () => router };
+});
+// Only the changelog query is named; every other procedure answers with an inert hook.
 vi.mock('~/utils/trpc', async (importOriginal) => {
-  const actual = await importOriginal<typeof TrpcModule>();
-  return { ...actual, trpc: { changelog: { getLatest: { useQuery: () => ({ data: 0 }) } } } };
+  const { makeTrpcProxy } = await import('../../../test/trpcProxyStub');
+  return {
+    ...(await importOriginal<typeof TrpcModule>()),
+    trpc: makeTrpcProxy({ 'changelog.getLatest': { useQuery: () => ({ data: 0 }) } }),
+  };
 });
 
 const { HomeTabs } = await import('./HomeContentToggle');
@@ -174,6 +189,37 @@ describe('sub nav tab row geometry', () => {
     // Not exact equality: `scrollWidth`/`clientWidth` are rounded integers while Chromium's scroll
     // offset can be fractional, and a sub-pixel difference here would read as a code regression.
     expect(row.scrollLeft).toBeCloseTo(row.scrollWidth - row.clientWidth, 0);
+  });
+
+  test('fades each edge only while more tabs lie past it', async () => {
+    const fades = () =>
+      [...document.querySelectorAll<HTMLElement>('[data-edge-fade]')].map(
+        (el) => el.dataset.edgeFade
+      );
+    await renderAtViewport(
+      <Shell>
+        <HomeTabs />
+      </Shell>,
+      { width: 1136, height: 800 }
+    );
+    await nextLayout();
+    const row = tabRow();
+    expect(row.scrollWidth).toBeGreaterThan(row.clientWidth);
+    await vi.waitFor(() => expect(fades()).toEqual(['end']));
+
+    row.scrollLeft = row.scrollWidth;
+    await vi.waitFor(() => expect(fades()).toEqual(['start']));
+
+    await renderAtViewport(
+      <Shell>
+        <HomeTabs />
+      </Shell>,
+      { width: 1800, height: 800 }
+    );
+    await nextLayout();
+    const wide = tabRow();
+    expect(wide.scrollWidth).toBeLessThanOrEqual(wide.clientWidth);
+    expect(fades()).toEqual([]);
   });
 
   test.each([1200, 1500])('stays a scroller at %ipx', async (width) => {
@@ -410,5 +456,57 @@ describe('sub nav tab row geometry', () => {
     const padding = getComputedStyle(row);
     expect(parseFloat(padding.paddingLeft)).toBeGreaterThanOrEqual(firstInk);
     expect(parseFloat(padding.paddingRight)).toBeGreaterThanOrEqual(lastInk);
+  });
+});
+
+describe('sub nav tabs keep the feed search', () => {
+  afterEach(() => {
+    Object.assign(scene, { flags: {}, navigation: undefined });
+    Object.assign(Router, LEADERBOARD);
+  });
+  const videoSearch = { feedSearch: true, videoFeedSearch: true, semanticVideoSearch: true };
+  const href = (path: string) =>
+    document.querySelector(`a[href^="${path}"]`)?.getAttribute('href') ?? null;
+
+  test.each([
+    ['Mantine pills', {}],
+    ['design-system pills', { shellDesignSystemMarkup: true }],
+  ])('on the %s, the Videos tab carries ?query= from /images', async (_, extra) => {
+    Object.assign(Router, { pathname: '/images', query: { query: 'red fox' } });
+    scene.flags = { ...videoSearch, ...extra };
+    await renderAtViewport(<HomeTabs />, { width: 1800, height: 800 });
+
+    await expect.poll(() => href('/videos')).toBe('/videos?query=red+fox');
+    expect(href('/models')).toBe('/models');
+  });
+
+  test('the More menu carries it too', async () => {
+    Object.assign(Router, { pathname: '/images', query: { query: 'red fox' } });
+    Object.assign(scene, {
+      flags: videoSearch,
+      navigation: { bar: ['images', 'models'], more: ['videos'], hidden: [] },
+    });
+    await renderAtViewport(
+      <Shell>
+        <HomeTabs />
+      </Shell>,
+      { width: 1800, height: 800 }
+    );
+    await nextLayout();
+    expect(href('/videos')).toBeNull();
+    moreButton().click();
+
+    await expect.poll(() => href('/videos')).toBe('/videos?query=red+fox');
+  });
+
+  test("a creator profile's search stays on the profile", async () => {
+    Object.assign(Router, {
+      pathname: '/user/[username]/images',
+      query: { username: 'foo', query: 'red fox' },
+    });
+    scene.flags = videoSearch;
+    await renderAtViewport(<HomeTabs />, { width: 1800, height: 800 });
+
+    await expect.poll(() => href('/videos')).toBe('/videos');
   });
 });

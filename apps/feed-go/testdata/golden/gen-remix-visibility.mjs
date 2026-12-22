@@ -199,7 +199,7 @@ function hasEntriesStatement(id, levels) {
 // ---- the router's host check (assertImageMediaVisible, image-media-visibility.ts) -----------------
 
 // assertImageVisibleToViewer's statement (image-visibility.service.ts, through Kysely on the replica)
-// for a viewer who is not a moderator: `{ id, userId, isModerator: false, music: false,
+// for a viewer who is not a moderator: `{ id, userId, isModerator: false,
 // ownerKeepsBlockedRow: true }`. Signed out, `userId` is undefined: the viewer clauses take their
 // signed-out shape and every `userId` value is bound as undefined (null here, as pg sends it).
 function hostVisibleStatement(id, viewerId) {
@@ -284,17 +284,15 @@ function hostVisibleStatement(id, viewerId) {
           NSFW_FLAG
         )}) = 0 OR NOT i."modelRestricted" OR i."userId" = ${you()})`
       : `((i."nsfwLevel" & ${b.arg(NSFW_FLAG)}) = 0 OR NOT i."modelRestricted")`
-  } AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id")) AND ${
-    signedIn ? `(i."type" != 'audio' OR i."userId" = ${you()})` : `i."type" != 'audio'`
-  }
+  } AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id"))
   `;
   return { sql, args: b.args };
 }
 
 // The same statement for a moderator (`isModerator: true`: the report-listed rule and what the CSAM
-// review withholds, nothing else; `music` is on for a moderator, so no songs clause). feed-go never sends
+// review withholds, nothing else). feed-go never sends
 // it (a moderator is handed back before anything is read): Node's own text, written down from the
-// running code (`imageVisibilityConditions({ userId, isModerator: true, music: true,
+// running code (`imageVisibilityConditions({ userId, isModerator: true,
 // ownerKeepsBlockedRow: true })` through Kysely's compiler); the Node golden test recomputes it.
 const MODERATOR_HOST_VISIBLE_SQL =
   '\n    SELECT i.id, i."userId", i."nsfwLevel", i."postId", i.ingestion::text AS ingestion,\n      i."blockedFor", NULL::boolean AS "visibleSignedOut"\n    FROM "Image" i\n    LEFT JOIN "Post" p ON p.id = i."postId"\n    WHERE i.id = $1 AND (NOT EXISTS (SELECT 1 FROM "CsamReportListedImage" nl_li WHERE nl_li."imageIdNum" = i.id)) AND NOT COALESCE((\n    (\n    COALESCE((i."needsReview" = \'csam\' OR EXISTS (\n      SELECT 1 FROM unnest(string_to_array(i."blockedFor", \',\')) AS mw_reason(value)\n      WHERE lower(btrim(mw_reason.value)) = \'csam\'\n    )), false)\n    OR EXISTS (\n      SELECT 1 FROM unnest(string_to_array(i."blockedFor", \',\')) AS mw_reason(value)\n      WHERE lower(btrim(mw_reason.value)) = \'csam\'\n    )\n    OR (\n    EXISTS (\n      SELECT 1 FROM "BlockedImage" sb WHERE sb.hash = i."pHash" AND sb.reason = \'CSAM\'\n    )\n    OR EXISTS (\n      SELECT 1 FROM "ScanLabelItem" si\n      WHERE si."imageId" = i.id AND (\n        false\n        OR EXISTS (\n          SELECT 1 FROM "ScanLabelVote" sv WHERE sv."itemId" = si.id AND sv.reason = \'csam-realistic\'\n        )\n      )\n    )\n  )\n  )\n    OR EXISTS (\n      SELECT 1 FROM "Image" mw WHERE mw.url = i."url" AND mw.id <> i.id AND (\n    COALESCE((mw."needsReview" = \'csam\' OR EXISTS (\n      SELECT 1 FROM unnest(string_to_array(mw."blockedFor", \',\')) AS mw_reason(value)\n      WHERE lower(btrim(mw_reason.value)) = \'csam\'\n    )), false)\n    OR EXISTS (\n      SELECT 1 FROM unnest(string_to_array(mw."blockedFor", \',\')) AS mw_reason(value)\n      WHERE lower(btrim(mw_reason.value)) = \'csam\'\n    )\n    OR (\n    EXISTS (\n      SELECT 1 FROM "BlockedImage" sb WHERE sb.hash = mw."pHash" AND sb.reason = \'CSAM\'\n    )\n    OR EXISTS (\n      SELECT 1 FROM "ScanLabelItem" si\n      WHERE si."imageId" = mw.id AND (\n        false\n        OR EXISTS (\n          SELECT 1 FROM "ScanLabelVote" sv WHERE sv."itemId" = si.id AND sv.reason = \'csam-realistic\'\n        )\n      )\n    )\n  )\n  )\n    )\n    OR (\n    EXISTS (SELECT 1 FROM "Image" rl_i WHERE rl_i.url = i."url" AND rl_i.id = ANY(ARRAY(SELECT CASE WHEN rl_ids."imageId" ~ \'^[0-9]{1,18}$\' THEN (rl_ids."imageId")::bigint END\n  FROM "CsamReportListedImage" rl_ids)))\n    OR EXISTS (\n      SELECT 1 FROM "ImageCdnModeratorDelete" rl_d\n      WHERE rl_d.url = i."url" AND rl_d."imageId" = ANY(ARRAY(SELECT CASE WHEN rl_ids."imageId" ~ \'^[0-9]{1,18}$\' THEN (rl_ids."imageId")::bigint END\n  FROM "CsamReportListedImage" rl_ids))\n    )\n    OR EXISTS (\n      SELECT 1 FROM "Image" rl_p\n      -- ARRAY(...) is uncorrelated, so it is computed once per statement, not per outer row.\n      WHERE rl_p.url = i."url" AND rl_p."pHash" = ANY(ARRAY(\n        SELECT rl_x."pHash" FROM "Image" rl_x\n        WHERE rl_x.id IN (SELECT CASE WHEN rl_ids."imageId" ~ \'^[0-9]{1,18}$\' THEN (rl_ids."imageId")::bigint END\n  FROM "CsamReportListedImage" rl_ids) AND rl_x."pHash" IS NOT NULL\n      ))\n    )\n  )\n    OR EXISTS (\n    SELECT 1 FROM "ImageCdnModeratorDelete" hd\n    WHERE hd.url = i."url" AND hd."csamReview"\n      AND NOT EXISTS (\n    SELECT 1 FROM "CsamReport" cc\n    WHERE (cc."userId" = hd."userId" OR cc.details ->> \'secondaryUserId\' = (hd."userId")::text)\n      AND cc."reportSentAt" IS NOT NULL AND COALESCE((cc.details ->> \'evidenceVerifiedAt\') ~ \'^[0-9]{4}-[0-9]{2}-[0-9]{2}T\', false)\n      AND cc.images @> jsonb_build_array(jsonb_build_object(\'id\', hd."imageId"))\n  )\n  )\n  ), true)\n  ';
@@ -655,9 +653,11 @@ specs.push(
   }
 );
 
-// The viewers feed-go hands back whatever the host: the host's owner (after the host check, which the
-// owner passes) and a moderator (before anything is read). Node answers both; the fixture holds its
-// answer and every statement it sends, all of them Node's alone but the owner's host check.
+// A moderator, whom feed-go hands back before anything is read, and the host's owner, whom feed-go
+// answers with FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER (and hands back as remix-visibility-owner,
+// after the host check, without it). Node answers both; the fixture holds its answer and every statement
+// it sends: all Node's alone for the moderator; for the owner, every one feed-go sends too but the
+// reserved counts (shown to nobody but a submitter).
 {
   const base = specs.find((s) => s.name === 'signed-in-blue-configured');
   specs.push(
@@ -670,7 +670,6 @@ specs.push(
       viewer: { id: 620 },
       blockedBy: null,
       ownerPending: 3,
-      goHandBack: 'remix-visibility-owner',
     },
     {
       // A moderator: the moderator's visibility statement, then the service as for any other viewer.
@@ -679,6 +678,90 @@ specs.push(
       viewer: { id: 9001, moderator: true },
       blockedBy: null,
       goHandBack: 'remix-gallery-moderator',
+    }
+  );
+}
+
+// The owner of a minor host under `atOrBelow` (signed-in-red-minor-host asked by its owner, 640): the
+// ceiling their gallery accepts is the minor cap, not the host's R; an empty queue.
+{
+  const base = specs.find((s) => s.name === 'signed-in-red-minor-host');
+  specs.push({
+    ...base,
+    name: 'signed-in-owner-minor-host',
+    viewer: { id: 640 },
+    blockedBy: null,
+    ownerPending: 0,
+  });
+}
+
+// The owner of an R host on green (signed in, the domain held to PG/PG-13): canViewImageMedia admits the
+// owner's own image whatever the domain's cap, where any other viewer is refused
+// (remix-visibility-host-not-visible); one listable pending submission.
+{
+  const base = specs.find((s) => s.name === 'signed-in-green-off');
+  specs.push({
+    ...base,
+    name: 'signed-in-owner-green-r-host',
+    input: { imageId: 5350, browsingLevel: 31 },
+    viewer: { id: 635 },
+    target: { id: 5350, userId: 635, postId: 7350, type: 'image', username: 'owner635' },
+    spaces: [{ entityType: 'image', mode: 'review', price: 120, freeSlots: 1, settings: {} }],
+    hostRow: { nsfwLevel: 4, minor: false, showable: true },
+    visible: { nsfwLevel: 4 },
+    blockedBy: null,
+    ownerPending: 1,
+  });
+}
+
+// A viewer whose blocked-by list the hash does not hold (`blockedByFill`: the primary's rows):
+// amIBlockedByUser's BlockedByUsers.getCached reads it with its createUserCache callback (dbWrite.$queryRaw,
+// as Prisma.sql flattens it) and writes it back (packed hSet). feed-go answers these only with
+// FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS (remix-visibility-prefs-miss without;
+// remixvisibility_golden_test.go holds both). `extraFields` are other fields of the hash, never read.
+const BLOCKED_BY_FILL_SQL = `
+        SELECT
+          ue."userId" "id",
+          u."username"
+        FROM "UserEngagement" ue
+        JOIN "User" u ON u."id" = ue."userId"
+        WHERE ue."targetUserId" = $1 AND ue.type = $2::"UserEngagementType"
+      `;
+{
+  const served = specs.find((s) => s.name === 'signed-in-blue-configured');
+  const refusedBase = specs.find((s) => s.name === 'signed-in-owner-blocked-viewer');
+  specs.push(
+    {
+      // An incomplete hash (the hidden and blocked users cached, the blocked-by list not): filled with
+      // another user's block, so the host check passes and the gallery is answered.
+      ...served,
+      name: 'signed-in-blocked-by-miss',
+      viewer: { id: 1211 },
+      blockedBy: null,
+      blockedByFill: [{ id: 12, username: 'user12' }],
+      extraFields: {
+        'hidden-users-5': [{ id: 31, username: 'user31' }],
+        'blocked-users-2': [{ id: 32, username: 'user32' }],
+      },
+    },
+    {
+      // No hash at all: the list filled empty (written back as an empty list).
+      ...served,
+      name: 'signed-in-blocked-by-miss-empty',
+      viewer: { id: 1212 },
+      blockedBy: null,
+      blockedByFill: [],
+    },
+    {
+      // The list filled holding the host's owner: the owner blocked the viewer, NOT_FOUND.
+      ...refusedBase,
+      name: 'signed-in-blocked-by-miss-owner-blocked-viewer',
+      viewer: { id: 1811 },
+      blockedBy: null,
+      blockedByFill: [
+        { id: 12, username: null },
+        { id: 680, username: 'owner680' },
+      ],
     }
   );
 }
@@ -707,6 +790,46 @@ function hostsLookup(id) {
   });
 }
 
+// The owner's tier changes the answer: a gold subscription (beside a bad-state silver one) under caps that
+// differ by tier, an image-level price above the free and silver caps and below gold's. Node reads the
+// tier under TIER_METADATA_KEY (`tier` here, as the test environment and production read it) and prices
+// at gold's cap. feed-go serves it only reading the tier (FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER);
+// without, it is the `remix-visibility-tier` hand-back (remixvisibility_golden_test.go holds both).
+{
+  const base = specs.find((s) => s.name === 'signed-in-blue-configured');
+  specs.push({
+    ...base,
+    name: 'signed-in-blue-gold-tier',
+    input: { imageId: 5250, browsingLevel: 31 },
+    viewer: { id: 1251 },
+    target: { id: 5250, userId: 625, postId: 7250, type: 'image', username: 'owner625' },
+    spaces: [
+      { entityType: 'image', mode: 'review', price: 650, freeSlots: 3, settings: {} },
+      { entityType: 'user', mode: 'review', price: null, freeSlots: null, settings: null },
+    ],
+    config: {
+      valid: true,
+      value: {
+        priceCapTiersBySurface: {
+          remixGallery: [
+            { minScore: 10_000, caps: { free: 400, bronze: 450, silver: 500, gold: 700 } },
+            { minScore: 0, caps: { free: 50, bronze: 60, silver: 70, gold: 80 } },
+          ],
+        },
+        freeSlotTiersBySurface: {
+          remixGallery: [{ minScore: 0, caps: { free: 1, bronze: 1, silver: 2, gold: 5 } }],
+        },
+      },
+    },
+    score: 12_345,
+    subscriptions: [
+      { status: 'active', productMetadata: { tier: 'gold' } },
+      { status: 'past_due', productMetadata: { tier: 'silver' } },
+    ],
+    reserved: { all: 1, team: 0, event: 0 },
+  });
+}
+
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 
@@ -723,8 +846,8 @@ for (const spec of specs) {
   const viewerId = spec.viewer?.id;
   const moderator = !!spec.viewer?.moderator;
   const owner = viewerId === t.userId;
-  // What feed-go never sends: everything for a moderator, everything after the host check for the owner.
-  const goSends = !moderator && !owner;
+  // What feed-go never sends: everything for a moderator.
+  const goSends = !moderator;
 
   // The router's host check, before the service.
   const visibleRow = spec.visible && {
@@ -755,6 +878,21 @@ for (const spec of specs) {
     hiddenPrefs.fields['blocked-by-users-2'] = packMarked(
       spec.blockedBy.map((u) => ({ id: u, username: `user${u}` }))
     );
+  for (const [f, value] of Object.entries(spec.extraFields ?? {}))
+    hiddenPrefs.fields[f] = packMarked(value);
+  hiddenPrefs.fills = spec.blockedByFill
+    ? [
+        {
+          list: 'blockedBy',
+          field: 'blocked-by-users-2',
+          db: 'write',
+          sql: BLOCKED_BY_FILL_SQL,
+          args: [viewerId, 'Block'],
+          rows: spec.blockedByFill,
+          written: { value: spec.blockedByFill, packed: packMarked(spec.blockedByFill) },
+        },
+      ]
+    : [];
   const request = {
     host: spec.host,
     input: JSON.stringify({ json: spec.input }),

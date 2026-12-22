@@ -456,6 +456,16 @@ describe('notification queries on CommentV3', () => {
         `UPDATE "Post" SET "publishedAt" = NULL WHERE id = 1`,
         `UPDATE "Post" SET "publishedAt" = '2020-01-01' WHERE id = 1`,
       ],
+      [
+        'on a post removed for a ToS violation',
+        `UPDATE "Post" SET "tosViolation" = true WHERE id = 1`,
+        `UPDATE "Post" SET "tosViolation" = false WHERE id = 1`,
+      ],
+      [
+        'on a Private post',
+        `UPDATE "Post" SET availability = 'Private' WHERE id = 1`,
+        `UPDATE "Post" SET availability = 'Public' WHERE id = 1`,
+      ],
     ])('reach only the owner while the text is %s', async (_, change, undo) => {
       await withTextComments(() =>
         temporarily(change, undo, async () => {

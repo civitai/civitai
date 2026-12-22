@@ -44,6 +44,7 @@ import {
   faceLossRescan,
   processComFaceRechecks,
   queueComFaceRecheck,
+  rescanTextAfterCoverLoss,
   rescanTextAfterFaceLoss,
 } from '~/server/services/model-com-face-recheck.service';
 
@@ -753,6 +754,45 @@ describe('the text rescan after a face loss', () => {
     });
     faceLossRescan.loadSubmit = (async () => ({ scanEntityInBackground: scan })) as never;
     await expect(rescanTextAfterFaceLoss(MODEL_ID)).resolves.toBeUndefined();
+  });
+});
+
+describe('the text rescan after a .com cover loss', () => {
+  const realLoad = faceLossRescan.loadSubmit;
+  const scan = vi.fn();
+  const lookupFailures = () =>
+    loggingMock.logToAxiom.mock.calls
+      .map((call) => call[0] as Record<string, unknown>)
+      .filter((entry) => entry.message === 'cover-loss text rescan lookup failed');
+  beforeEach(() => {
+    scan.mockReset();
+    faceLossRescan.loadSubmit = (async () => ({ scanEntityInBackground: scan })) as never;
+  });
+  afterEach(() => {
+    faceLossRescan.loadSubmit = realLoad;
+  });
+
+  it('rescans each model the replica lookup returns', async () => {
+    dbMock.dbRead.$queryRaw.mockResolvedValueOnce([{ id: 7 }, { id: 8 }] as never);
+    await rescanTextAfterCoverLoss([107, 108]);
+    expect(scan.mock.calls.map(([arg]) => arg.entityId)).toEqual([7, 8]);
+    expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed replica lookup on the primary, since the job deletes its rows next', async () => {
+    dbMock.dbRead.$queryRaw.mockRejectedValueOnce(new Error('replica down'));
+    dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ id: 7 }] as never);
+    await rescanTextAfterCoverLoss([107]);
+    expect(scan).toHaveBeenCalledWith({ entityType: 'Model', entityId: 7, force: true });
+    expect(lookupFailures()).toEqual([]);
+  });
+
+  it('never throws when both lookups fail, and logs the image ids for a manual re-run', async () => {
+    dbMock.dbRead.$queryRaw.mockRejectedValueOnce(new Error('replica down'));
+    dbMock.dbWrite.$queryRaw.mockRejectedValueOnce(new Error('primary down'));
+    await expect(rescanTextAfterCoverLoss([107, 108])).resolves.toBeUndefined();
+    expect(scan).not.toHaveBeenCalled();
+    expect(lookupFailures()).toEqual([expect.objectContaining({ imageIds: [107, 108] })]);
   });
 });
 

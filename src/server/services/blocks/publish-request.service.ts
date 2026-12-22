@@ -1,5 +1,10 @@
 import { appDisplayName } from '~/shared/utils/app-display-name';
 import {
+  carriedBuildDigests,
+  type BuildDigestEntry,
+  type ReviewArtifactDigestView,
+} from '~/shared/utils/app-artifact-digest';
+import {
   NO_LONGER_PENDING_REFUSAL,
   type ReplacedBy,
 } from '~/shared/utils/publish-request-replaced';
@@ -34,7 +39,7 @@ import type {
 import { sniffImageFormat } from '~/shared/utils/image-magic-bytes';
 import { reviewUserChipSelect } from '~/server/selectors/review-user-chip.selector';
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
-import type { Prisma } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import type {
   PriorListing,
   PriorRuntime,
@@ -92,6 +97,7 @@ import { deterministicBundleZip } from '~/server/services/blocks/bundle-zip';
 import type { ReleaseNotesDiff } from '~/server/services/blocks/app-release-notes.service';
 import { isPlatformOwnedPath } from '~/shared/utils/app-bundle-paths';
 import type { dbRead as DbReadClient } from '~/server/db/client';
+import type { SubmitAuth } from './first-party-autoship.logic';
 import { manifestDeclaresPage } from '~/shared/utils/app-manifest-page';
 import { isMatureContentRating } from '~/server/utils/server-domain';
 // Pure const (no env/Prisma) — the marketplace category taxonomy + type guard.
@@ -101,13 +107,16 @@ import { isMarketplaceCategory } from '~/server/services/blocks/marketplace-cate
 // AppBlock→AppListing mapper consumes (see the (3b) auto-create block in
 // approveRequest). The mapper VALUE itself is dynamically imported at use.
 import type { SourceAppBlock } from '~/server/services/blocks/app-listing-mapper';
-import type { SourceRepoReadClient } from '~/server/services/blocks/app-listing-source-repo.service';
 import type { SinkCheckSource } from '~/server/services/blocks/shared-html-sink-check.service';
-import type { IssueTrackerReadClient } from '~/server/services/blocks/app-listing-issue-tracker.service';
 import type {
   ActionsRunSource,
   ReviewSourceProvenance,
 } from '~/server/schema/blocks/actions-run-source.schema';
+import {
+  APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED,
+  AppBlocksAuthorCredentialRefusal,
+  type AppBlocksAuthorCredential,
+} from '~/server/auth/full-user-credential';
 import { recordListingRatingChangeAfterCommit } from '~/server/services/blocks/app-listing-rating';
 import type { ListingMediaSplitDecision } from '~/shared/utils/listing-media-split';
 import {
@@ -259,6 +268,8 @@ export type SubmitVersionParams = {
    * only queue one of an app they own or are an accepted editor of (`resolveAppAccess`).
    */
   submitterIsModerator: boolean;
+  /** Only the app's owner may queue a version of it; an accepted editor and a new slug are refused. */
+  ownerOnly?: boolean;
   /**
    * #4059 build provenance — an UNTRUSTED CLIENT CLAIM about the tree the bundle
    * was built from. Shape-validated by `submitVersionSchema` (lowercase 40-hex)
@@ -284,6 +295,14 @@ export type SubmitVersionParams = {
    * 🔴 A credential: never logged or echoed.
    */
   githubOidcToken?: string;
+  /**
+   * Set ONLY by `POST /api/v1/blocks/submit-version` for a personal API key, which the App Blocks
+   * author credential rule refuses except for a submit from GitHub Actions: the credential, decided
+   * HERE once the bundle names its app and `githubOidcToken` is verified, by
+   * `authorizeActionsRunSubmit` (the token's repository must be the one the app's owner linked).
+   * Without a token it is refused at once. Absent: the route already allowed the credential.
+   */
+  actionsSubmitCredential?: AppBlocksAuthorCredential;
   /**
    * The packages the client reported submitting below the platform minimum with
    * `--allow-outdated-sdk` (`sdk-floor.ts`). A claim, recorded beside the server's own lockfile
@@ -312,6 +331,8 @@ export type SubmitVersionParams = {
    * <owner>"). Refused unless the submitter is a moderator.
    */
   onBehalf?: OnBehalfSubmission;
+  /** The credential the route authenticated (`submitAuthFromCredential`); recorded on the row. */
+  submitAuth?: SubmitAuth;
   /**
    * The developer's "What's new" for this version: optional plain text, at most
    * `OFFSITE_CHANGELOG_MAX` characters. Screened like the off-site changelog and stored in
@@ -337,6 +358,8 @@ export function staffPendingSubmitRefusal(slug: string): string {
 /** An on-behalf submit whose recorded owner is not the app's owner (or whose app is gone). */
 export const ON_BEHALF_OWNER_MISMATCH =
   "the app's owner is not the owner this update was submitted for; reload and retry";
+
+export const OWNER_ONLY_NEW_APP = 'a new app cannot be created while viewing as another user';
 
 /** What `fileSummary.onBehalf` records for a staff submit on the owner's behalf. */
 export type OnBehalfSubmission = {
@@ -1248,16 +1271,16 @@ async function getPreviousApprovedState(
  * second round-trip.
  */
 export async function submitVersion(params: SubmitVersionParams): Promise<SubmitVersionResult> {
-  const [{ dbRead, dbWrite }, { newUlid, newAppListingId }, { SEMVER_REGEX, SLUG_REGEX }] =
-    await Promise.all([
-      import('~/server/db/client'),
-      import('~/server/utils/app-block-ids'),
-      import('~/server/schema/blocks/publish-request.schema'),
-    ]);
+  const [{ dbRead, dbWrite }, { newUlid }, { SEMVER_REGEX, SLUG_REGEX }] = await Promise.all([
+    import('~/server/db/client'),
+    import('~/server/utils/app-block-ids'),
+    import('~/server/schema/blocks/publish-request.schema'),
+  ]);
   const {
     bundleBuffer,
     submittedByUserId,
     submitterIsModerator,
+    ownerOnly,
     sourceCommit,
     sourceDirty,
     githubOidcToken,
@@ -1266,7 +1289,12 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     allowUnmergedPlatformUpdate,
     submittedOnBehalf,
     changelog,
+    actionsSubmitCredential,
   } = params;
+  // A personal key is allowed only for a submit from GitHub Actions (decided below, after the
+  // token is verified); with no token there is nothing to decide, so refuse before any work.
+  if (actionsSubmitCredential && !githubOidcToken)
+    throw new AppBlocksAuthorCredentialRefusal(APP_BLOCKS_AUTHOR_PERSONAL_KEY_REFUSED);
   if ((onBehalf || submittedOnBehalf) && !submitterIsModerator)
     throw new Error('only a moderator can submit on behalf of an app owner');
 
@@ -1379,9 +1407,10 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   });
   if (existingApp && !submitterIsModerator) {
     const { mayShipAppVersion } = await import('./app-access.service');
-    if (!(await mayShipAppVersion(existingApp.id, submittedByUserId)))
+    if (!(await mayShipAppVersion(existingApp.id, submittedByUserId, { ownerOnly })))
       throw new Error(appOwnedByAnotherUser(slug));
   }
+  if (!existingApp && ownerOnly) throw new Error(OWNER_ONLY_NEW_APP);
   // An editor ships in the owner's name, so the owner must have accepted too.
   const ownerUserId = existingApp
     ? await resolveAppTermsOwner(existingApp.id, existingApp.app?.userId)
@@ -1473,8 +1502,8 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // status='draft', appBlockId=NULL) so the author can set listing media
   // (icon/cover/screenshots) WHILE the app is still pending review (they carry
   // forward on approve). Mirrors the proven off-site `submitExternalListing` shape (a
-  // draft listing minted at submit, deleted on withdraw — NOT on reject, which keeps it
-  // so a rejected developer can fix and re-submit; see `rejectRequest`). Only a first-version
+  // draft listing minted at submit). Reject and withdraw keep the draft so the developer can
+  // fix and re-submit (slug bounded by draft-listing-reservation). Only a first-version
   // submit (`existingApp == null`) is meaningful: a subsequent version already has an
   // approved listing whose media edits go through the shadow-revision path.
   //
@@ -1496,33 +1525,30 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // original owner, and the approve transition carries that `userId` FORWARD untouched —
   // so reusing ANOTHER user's orphan would hand them ownership of THIS submitter's
   // approved store listing (the listing-media procs gate on `AppListing.userId`, so they
-  // would control its media). A same-slug orphan owned by someone else is therefore
-  // treated as TAKEN, exactly like any other foreign listing on the slug.
+  // would control its media). A same-slug draft owned by someone else is TAKEN unless it
+  // has expired (see claimDraftSlug below).
   let createDraftListing = false;
+  // The submitter's own pre-approval draft holds the slug: the submit reuses it.
+  let reuseOwnDraft = false;
   if (existingApp == null) {
     const blockIdError = newBlockIdError(slug);
     if (blockIdError) throw new Error(blockIdError);
 
-    const existingSlugListing = await dbRead.appListing.findFirst({
-      where: { slug },
-      select: { id: true, kind: true, status: true, appBlockId: true, userId: true },
-    });
-    if (!existingSlugListing) {
-      createDraftListing = true;
-    } else if (
-      !(
-        existingSlugListing.kind === 'onsite' &&
-        existingSlugListing.status === 'draft' &&
-        existingSlugListing.appBlockId == null &&
-        existingSlugListing.userId === submittedByUserId
-      )
-    ) {
-      throw new Error(
-        `store slug "${slug}" is already taken by another store listing; choose a different blockId`
-      );
-    }
-    // else: a reusable on-site pre-approval draft owned by THIS submitter already exists
-    // for this slug → reuse it (idempotent re-submit), so createDraftListing stays false.
+    // The same claim App Assistant makes before it drafts a listing (`draft-listing-reservation`):
+    // free, the submitter's own draft (reuse it), or taken. An EXPIRED request-less draft of
+    // ANOTHER user is superseded (deleted) here, so a name left in an abandoned draft does not
+    // block this submit; a live one, or one with a pending or approved request, never is.
+    const { claimDraftSlug, slugTakenMessage } = await import('./draft-listing-reservation');
+    const claim = await claimDraftSlug(
+      { read: dbRead, write: dbWrite },
+      // Another user's pending submission of this slug was refused above (`conflicting`). A DRY
+      // RUN: an EXPIRED request-less draft of another user reads free but is deleted only by the
+      // real claim just before the request is created, once every other check has passed.
+      { slug, userId: submittedByUserId, pendingChecked: true, dryRun: true }
+    );
+    if (claim === 'taken' || claim === 'own_listing') throw new Error(slugTakenMessage(slug));
+    createDraftListing = claim === 'free';
+    reuseOwnDraft = claim === 'own';
   }
 
   // Deep manifest validation (contentRating / scopes / iframe.sandbox / targets / scope subset /
@@ -1654,9 +1680,24 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
       manifestVersion: version,
       sourceCommit,
     });
-    // The repository this app's verified submits are pinned to (the first one's); a token from
-    // another repository is refused 409. No pin is possible while the columns are missing.
-    await assertActionsRunRepositoryPinned(dbRead, slug, actionsRunSource);
+    if (actionsSubmitCredential) {
+      // A personal API key: allowed only when the verified run is from the repository this app's
+      // owner linked (`appBlocksAuthorCredentialRefusal`'s GitHub Actions exception). Refused 403
+      // otherwise, before any side effect. The owner-confirmed link replaces the first-submit pin.
+      const { authorizeActionsRunSubmit } = await import('./actions-repository-link.service');
+      await authorizeActionsRunSubmit({
+        db: dbRead,
+        credential: actionsSubmitCredential,
+        appBlockId: existingApp?.id ?? null,
+        appOwnerUserId: existingApp?.app?.userId ?? null,
+        submittedByUserId,
+        run: actionsRunSource,
+      });
+    } else {
+      // The repository this app's verified submits are pinned to (the first one's); a token from
+      // another repository is refused 409. No pin is possible while the columns are missing.
+      await assertActionsRunRepositoryPinned(dbRead, slug, actionsRunSource);
+    }
   }
 
   // 🔴 THE STORAGE SDK FLOOR: an app that declares storage on `@civitai/sdk` older than 0.33 cannot
@@ -1756,6 +1797,81 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     );
   }
 
+  // Claim last, after every check that can refuse: an expired draft of another user is deleted
+  // only for a submit that goes ahead. Touch our own draft first so a concurrent claim cannot see
+  // it expired.
+  // Every path below that ends on the submitter's OWN existing draft (the reuse, a claim that
+  // finds it, a create lost to it) gives it the links of THIS manifest (`repository` / `bugs`), as
+  // a new draft would get. Best-effort: approve re-syncs them, so a failure must not cost the
+  // submit. The writes are scoped to the submitter's pre-approval draft, so a holder that is not
+  // one is never written.
+  const syncOwnDraftLinks = async () => {
+    try {
+      const { syncOnsiteDraftLinks } = await import('./onsite-draft-listing');
+      await syncOnsiteDraftLinks(dbWrite, {
+        slug,
+        manifest,
+        userId: submittedByUserId,
+        logAs: 'submit reused draft',
+      });
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[submitVersion] reused draft link sync failed (slug=${slug}); submit continues and ` +
+          `approve writes the links: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  };
+  if (reuseOwnDraft) {
+    const { touchDraft } = await import('./draft-listing-reservation');
+    if ((await touchDraft(dbWrite, { slug, userId: submittedByUserId })) === 0)
+      createDraftListing = true;
+    else await syncOwnDraftLinks();
+  }
+  if (createDraftListing) {
+    const { claimDraftSlug, slugTakenMessage } = await import('./draft-listing-reservation');
+    // The read may lag; the delete re-checks everything in its own WHERE (`deleteExpiredDraft`).
+    const claim = await claimDraftSlug(
+      { read: dbRead, write: dbWrite },
+      { slug, userId: submittedByUserId, pendingChecked: true }
+    );
+    if (claim !== 'free' && claim !== 'own') throw new Error(slugTakenMessage(slug));
+    // An own draft that appeared after the dry run said free: reused, so it takes the links.
+    if (claim === 'own') await syncOwnDraftLinks();
+    if (claim === 'free') {
+      try {
+        const { createOnsiteDraftListing } = await import('./onsite-draft-listing');
+        await createOnsiteDraftListing(dbWrite, {
+          slug,
+          manifest,
+          userId: submittedByUserId,
+          logAs: 'submit draft',
+        });
+      } catch (err) {
+        // A unique-slug violation (Prisma's P2002): another create took the slug first.
+        if ((err as { code?: unknown } | null)?.code === 'P2002') {
+          // primary: the row that won the slug was written a moment ago; a replica may not have it.
+          const holder = await dbWrite.appListing.findFirst({
+            where: { slug },
+            select: { userId: true },
+          });
+          if (holder?.userId !== submittedByUserId) throw new Error(slugTakenMessage(slug));
+          // The create was lost to the submitter's own listing: reused, so it takes the links.
+          await syncOwnDraftLinks();
+        } else {
+          // eslint-disable-next-line no-console
+          console.warn(
+            `[submitVersion] pre-approval draft AppListing create failed (slug=${slug}); submit STANDS — ` +
+              `its store listing is minted at approve the legacy way, so the author sets media ` +
+              `after approval instead of while pending: ${
+                err instanceof Error ? err.message : String(err)
+              }`
+          );
+        }
+      }
+    }
+  }
+
   try {
     await dbWrite.appBlockPublishRequest.create({
       data: {
@@ -1772,6 +1888,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
           ...fileSummary,
           ...(sdkFloorRecorded ? { sdkFloor: sdkFloorRecorded } : {}),
           ...(onBehalf ? { onBehalf: { ...onBehalf, staffUserId: submittedByUserId } } : {}),
+          ...(params.submitAuth ? { submitAuth: params.submitAuth } : {}),
           ...(platformUpdatesRecorded ? { platformUpdatesMissing: platformUpdatesRecorded } : {}),
         } as object,
         manifestDiffSummary: manifestDiffSummary as object,
@@ -1870,85 +1987,6 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
     )
     .catch(() => undefined);
 
-  // (submit-draft) W13 draft-at-submit — mint the pre-approval on-site draft
-  // `AppListing` now that the pending request exists. Ordered AFTER the request create
-  // so there is never a draft orphaned without a request: a request without a draft
-  // simply falls back to the legacy approve-time create path (new-submits-only compat),
-  // while a draft can only exist alongside its request.
-  //
-  // BEST-EFFORT (log-and-continue, same posture as the approve-path listing writes):
-  // the store listing is a convenience and must NEVER fail the primary submit. If the
-  // draft create loses a rare slug race (P2002) the pre-check above missed, or hits a
-  // transient DB error, the submit still succeeds — the author just can't set media
-  // until approve mints the listing the legacy way. Only created for a first-version
-  // submit that didn't reuse an existing orphan draft.
-  if (createDraftListing) {
-    try {
-      const { buildListingScalarSync, buildListingIssueTrackerSync } = await import(
-        './app-listing-mapper'
-      );
-      // The manifest's `repository` / `bugs` links are manifest-governed like name/tagline/
-      // description, so the draft carries them from the start instead of showing both links
-      // empty until approve. Both columns are manual-apply, so each is probed first; a probe
-      // that cannot answer reads as "absent" and the link is simply left for approve's re-sync
-      // to write, rather than failing the draft create.
-      const { sourceRepoAvailable, issueTrackerAvailable } = await probeDraftLinkColumns(
-        dbWrite,
-        slug
-      );
-      const scalars = buildListingScalarSync({
-        manifest,
-        blockId: slug,
-        category: typeof manifest.category === 'string' ? manifest.category : null,
-        sourceRepoAvailable,
-      });
-      const draftListingId = newAppListingId();
-      await dbWrite.appListing.create({
-        data: {
-          id: draftListingId,
-          kind: 'onsite',
-          status: 'draft',
-          slug,
-          name: scalars.name,
-          tagline: scalars.tagline,
-          description: scalars.description,
-          category: scalars.category,
-          // Absent (not null) when the column is unavailable — see `buildListingScalarSync`.
-          ...(scalars.sourceRepoUrl !== undefined ? { sourceRepoUrl: scalars.sourceRepoUrl } : {}),
-          // Seed the maturity rating from the submitted manifest (approve re-syncs it
-          // authoritatively from the AppBlock); default SFW so an omitted rating is never
-          // mature. Drives the asset NSFW-scan threshold while pending.
-          contentRating: typeof manifest.contentRating === 'string' ? manifest.contentRating : 'g',
-          // No backing AppBlock until approve — the draft is tied to its pending request
-          // purely by the shared, @unique slug.
-          appBlockId: null,
-          userId: submittedByUserId,
-        },
-      });
-      // `issue_tracker_url` is a no-type column, so it is written by raw SQL after the create,
-      // best-effort (a failed write leaves the link for approve's re-sync).
-      const tracker = buildListingIssueTrackerSync({ manifest, issueTrackerAvailable });
-      if (tracker.write && tracker.value !== null) {
-        const { writeIssueTrackerBestEffort, writeListingIssueTrackerUrl } = await import(
-          './app-listing-issue-tracker.service'
-        );
-        const value = tracker.value;
-        await writeIssueTrackerBestEffort(`submit draft ${slug}`, () =>
-          writeListingIssueTrackerUrl(dbWrite, draftListingId, value)
-        );
-      }
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.warn(
-        `[submitVersion] pre-approval draft AppListing create failed (slug=${slug}); submit STANDS — ` +
-          `the app is still reviewable and its store listing is minted at approve the legacy way, so the ` +
-          `author sets media after approval instead of while pending: ${
-            err instanceof Error ? err.message : String(err)
-          }`
-      );
-    }
-  }
-
   // WARN, NEVER BLOCK: never throws; its bundle read is time-bounded (not its scan: `submitAdvisories`).
   const [listing, advisories] = await Promise.all([
     submitListingReadiness({
@@ -2009,39 +2047,6 @@ class ListingFloorRefusal extends Error {
 }
 
 /**
- * Which manual-apply link columns the submit-time draft may name. Each probe that THROWS (a
- * transient fault, not a missing column) reads as `false`: at draft mint an omitted link is
- * harmless — approve re-syncs both from the manifest — whereas a throw here would cost the
- * author the whole draft.
- */
-async function probeDraftLinkColumns(
-  db: SourceRepoReadClient & IssueTrackerReadClient,
-  slug: string
-): Promise<{ sourceRepoAvailable: boolean; issueTrackerAvailable: boolean }> {
-  const [{ isSourceRepoColumnAvailable }, { isIssueTrackerColumnAvailable }] = await Promise.all([
-    import('./app-listing-source-repo.service'),
-    import('./app-listing-issue-tracker.service'),
-  ]);
-  const probe = async (name: string, run: () => Promise<boolean>) => {
-    try {
-      return await run();
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.warn(
-        `[submitVersion] ${name} column probe failed (slug=${slug}); the draft is minted without ` +
-          `that link and approve writes it: ${err instanceof Error ? err.message : String(err)}`
-      );
-      return false;
-    }
-  };
-  const [sourceRepoAvailable, issueTrackerAvailable] = await Promise.all([
-    probe('source_repo_url', () => isSourceRepoColumnAvailable(db)),
-    probe('issue_tracker_url', () => isIssueTrackerColumnAvailable(db)),
-  ]);
-  return { sourceRepoAvailable, issueTrackerAvailable };
-}
-
-/**
  * WARN AT SUBMIT: the store listing's readiness for the submission just queued, so the
  * developer learns NOW, not from a refused approve, that a moderator cannot approve it
  * without an icon and a cover.
@@ -2055,22 +2060,21 @@ async function probeDraftLinkColumns(
  * BEST-EFFORT: the submit has already been queued, so a failed read yields `null` rather than
  * failing a submission that succeeded.
  */
-async function submitListingReadiness(args: {
+export async function submitListingReadiness(args: {
   slug: string;
   submittedByUserId: number;
   existingAppBlockId: string | null;
   manifest: Record<string, unknown>;
+  /** The database it reads; the primary unless set (tests). */
+  db?: PrismaClient;
 }): Promise<SubmitListingReadiness | null> {
   try {
-    const [
-      { dbWrite },
-      { computeListingProblems, floorProblems, listingProblemInput, listingProblemLinksFrom },
-      { loadListingAssetScansBatch },
-    ] = await Promise.all([
+    const [{ dbWrite: primary }, { floorProblems }, { readListingProblems }] = await Promise.all([
       import('~/server/db/client'),
       import('./listing-problems'),
-      import('./listing-asset-scans'),
+      import('./listing-problems-read'),
     ]);
+    const dbWrite = args.db ?? primary;
     const select = {
       id: true,
       kind: true,
@@ -2102,6 +2106,7 @@ async function submitListingReadiness(args: {
       submittedByUserId: args.submittedByUserId,
       appBlockId: args.existingAppBlockId,
       select,
+      db: dbWrite,
     });
     const row =
       target?.listing ??
@@ -2127,49 +2132,16 @@ async function submitListingReadiness(args: {
     const floor = checkListingMeetsFloor(row);
     const missing = floor.ok ? [] : floor.missing;
     const approvalBlocked = !!target?.firstGoLive && missing.length > 0;
-    const scans = await loadListingAssetScansBatch(
-      [{ id: row.id, iconId: row.iconId, coverId: row.coverId }],
-      dbWrite
-    );
-    // The trust-link nudge. On-site links are manifest-governed: a NEW draft is minted with them,
-    // but an existing listing (a reused draft, an update) only takes them at approve, so the
-    // SUBMITTED manifest is what this submit is about: its `repository` / `bugs`
-    // decide the nudge. The columns are still read, for one thing only — whether each exists
-    // here: a link whose column is absent is reported as unknown (no nudge), never as missing.
-    const kind = row.kind === 'offsite' ? 'offsite' : 'onsite';
-    const [
-      { readListingProblemLinkMaps },
-      { resolveListingIssueTracker, resolveListingSourceRepo },
-      { platformSourceRepoFor },
-    ] = await Promise.all([
-      import('./app-listing-issue-tracker.service'),
-      import('./app-listing-mapper'),
-      import('./platform-source-link'),
-    ]);
-    const linkMaps = await readListingProblemLinkMaps([row.id], dbWrite);
-    const links =
-      kind === 'onsite'
-        ? {
-            sourceRepoUrl: linkMaps.sourceRepoUrls.has(row.id)
-              ? resolveListingSourceRepo(args.manifest, {
-                  current: linkMaps.sourceRepoUrls.get(row.id) ?? null,
-                  repo: platformSourceRepoFor(args.slug),
-                })
-              : undefined,
-            issueTrackerUrl: linkMaps.issueTrackerUrls.has(row.id)
-              ? resolveListingIssueTracker(args.manifest)
-              : undefined,
-          }
-        : listingProblemLinksFrom(row.id, linkMaps);
-    const { problems } = computeListingProblems(
-      listingProblemInput(row, {
-        kind,
-        appRating:
-          typeof args.manifest.contentRating === 'string' ? args.manifest.contentRating : null,
-        assetScans: scans.get(row.id) ?? [],
-        links,
-      })
-    );
+    // The trust-link nudge judges an on-site listing's links on the SUBMITTED manifest (an
+    // existing listing only takes them at approve); the text is the listing's as it stands.
+    const problems = await readListingProblems(dbWrite, {
+      row,
+      slug: args.slug,
+      manifest: args.manifest,
+      text: 'row',
+      appRating:
+        typeof args.manifest.contentRating === 'string' ? args.manifest.contentRating : null,
+    });
     return {
       approvalBlocked,
       missing,
@@ -2374,43 +2346,6 @@ async function closeOnsiteResetListingOnWithdraw(opts: {
 }
 
 /**
- * W13 draft-at-submit cleanup — on WITHDRAW of a first-version on-site publish request,
- * delete the pre-approval DRAFT `AppListing` minted at submit so the store slug is
- * released and the unreviewed media is discarded.
- *
- * 🔴 WITHDRAW ONLY. A REJECT no longer calls this — see the 🔴 block in `rejectRequest`
- * (clawgate #302). Withdraw is the DEVELOPER abandoning their own submission, so
- * releasing their slug is what they asked for; a reject is a MODERATOR verdict on a
- * submission the developer still wants, and destroying their listing as a side-effect of
- * "please fix your screenshot" is the harm that change removed. The deliberate,
- * mod-initiated version of this delete is `purgeListing`'s on-site orphan-draft branch.
- *
- * Mirrors the off-site `closeTerminalListing` draft branch: a status-guarded
- * `deleteMany` (`status:'draft'`)
- * can never remove an approved/removed row; `AppListingScreenshot` is
- * `onDelete: Cascade` so screenshots go with it, and the underlying `Image` rows are
- * `onDelete: SetNull` (DETACHED, not hard-deleted — same as off-site). Resolved BY SLUG
- * (no request→listing FK). No-op for a subsequent-version request (no such draft), an
- * already-cleaned draft, or a legacy pre-ship pending request.
- *
- * 🔴 DO NOT "CONSOLIDATE" THIS CLAUSE WITH `getMyListingForApp`'s. They look identical —
- * this one still spells the exact pre-approval-draft shape that one used to — and
- * civitai/civitai#3984 WIDENED that one to `{ slug, revisionOfId: null }` (any top-level
- * listing, either kind, any status) because it is a READ whose access is enforced by the
- * owner gate downstream. THIS is a `deleteMany` with no gate after it and no owner
- * predicate: the same widening here would hard-delete whatever top-level row holds that
- * slug — an off-site listing, an APPROVED listing, another user's listing — and there is
- * nothing downstream to refuse it. The narrowness IS the authorization.
- */
-async function deleteOnsiteDraftListingForSlug(opts: { slug: string }): Promise<void> {
-  const { dbWrite } = await import('~/server/db/client');
-  await dbWrite.appListing.deleteMany({
-    // 🔴 NARROW ON PURPOSE — see the 🔴 note above (civitai/civitai#3984). Destructive.
-    where: { slug: opts.slug, kind: 'onsite', appBlockId: null, status: 'draft' },
-  });
-}
-
-/**
  * Close a decided-against request's App Storage migration runs (reserved at a refused or failed
  * approve) at once, so they stop gating the app's next approve. Fire-and-forget and never rejects,
  * like the review teardowns beside its calls; the resume job closes them anyway.
@@ -2513,18 +2448,16 @@ export async function withdrawRequest(opts: {
     // owner self-restore — a mod must `relistListing` (which also un-suspends the
     // block). A first-time submission withdraw has no `pending` onsite listing → no-op.
     await closeOnsiteResetListingOnWithdraw({ slug: row.slug, actorUserId: userId });
-    // W13 draft-at-submit — also delete a FIRST-version pre-approval DRAFT listing
-    // (disjoint from the reset case above, which targets a `pending` on-site listing;
-    // a first-time draft is `status='draft'`). Release the slug + drop unreviewed
-    // media. Best-effort: the withdraw has already committed, so a cleanup failure must
-    // never fail the outcome (the slug stays reserved until a later cleanup / mod
-    // delete — recoverable).
+    // Keep the first-version draft on withdraw: it holds media the user made (maybe paid for). A
+    // withdraw records no time on its request, so touch updatedAt to restart the draft expiry
+    // (draft-listing-reservation.ts). Best-effort: the withdraw has committed.
     try {
-      await deleteOnsiteDraftListingForSlug({ slug: row.slug });
+      const { touchDraft } = await import('./draft-listing-reservation');
+      await touchDraft(dbWrite, { slug: row.slug, userId: row.submittedByUserId });
     } catch (err) {
       // eslint-disable-next-line no-console
       console.warn(
-        `[withdrawRequest] pre-approval draft cleanup failed (id=${publishRequestId}, slug=${row.slug}); ` +
+        `[withdrawRequest] draft activity touch failed (id=${publishRequestId}, slug=${row.slug}); ` +
           `withdraw STANDS: ${err instanceof Error ? err.message : String(err)}`
       );
     }
@@ -3232,11 +3165,10 @@ type JoinedListing = {
  * 🔴 SLUG EQUALITY ALONE IS NOT OWNERSHIP, AND THE RELEASE IS AUTHOR-REACHABLE. A rejected
  * first-version row survives in the Rejected tab forever (that queue filters
  * `status: 'rejected'`, so a later withdrawn row hides while the earlier rejected one
- * stays). The slug is released either by the author withdrawing a LATER submission —
- * `withdrawRequest` → `deleteOnsiteDraftListingForSlug`, which carries no owner predicate —
- * or by a mod `purgeListing` of the orphan draft. A second developer can then claim it, and a slug-only join prints THEIR
- * icon, cover and play count on the first developer's row, under the first developer's
- * name.
+ * stays). The slug is released when a draft left unchanged past the draft expiry is
+ * superseded by another user (`draft-listing-reservation.ts`), or when a mod `purgeListing`s
+ * the orphan draft. A second developer can then claim it, and a slug-only join prints THEIR
+ * icon, cover and play count on the first developer's row, under the first developer's name.
  *
  * The off-site queue has no equivalent hole: its rows carry their own `appListingId`, so it
  * reads the relation rather than re-resolving a name.
@@ -3517,8 +3449,9 @@ async function resolvePublishTarget<T>(args: {
   submittedByUserId: number;
   appBlockId: string | null;
   select: Prisma.AppListingSelect;
+  db?: PrismaClient;
 }): Promise<{ listing: T; firstGoLive: boolean } | null> {
-  const { dbWrite } = await import('~/server/db/client');
+  const dbWrite = args.db ?? (await import('~/server/db/client')).dbWrite;
   const draft = (await dbWrite.appListing.findFirst({
     where: draftTransitionWhere({ slug: args.slug, submittedByUserId: args.submittedByUserId }),
     select: args.select,
@@ -3681,12 +3614,13 @@ async function listingFactsForRequests(
  * queue renders as "AI: not run". A broken chip must never take the queue down with it.
  */
 async function agentReviewSummariesForRequests(
-  ids: string[]
+  ids: string[],
+  db?: typeof DbReadClient
 ): Promise<Map<string, AgentReviewSummary>> {
   const out = new Map<string, AgentReviewSummary>();
   if (ids.length === 0) return out;
   try {
-    const { dbRead } = await import('~/server/db/client');
+    const dbRead = db ?? (await import('~/server/db/client')).dbRead;
     const { agentReportSectionsOkSql } = await import('~/server/services/blocks/agent-report-sql');
     const rows = (await dbRead.$queryRaw`
       SELECT DISTINCT ON (r.publish_request_id)
@@ -3821,6 +3755,113 @@ export async function countPendingRequests(view: PendingQueueView = 'reviewable'
 }
 
 /**
+ * A pending row's review signals, by the queue's rules: holds, review preview, build gate, boot
+ * check and the agent review (with impersonation staleness). Shared by the queue and
+ * {@link readPendingReviewSignalsFromPrimary}, so the two cannot drift.
+ */
+function pendingRowReviewSignals(ctx: {
+  agentSummaries: Map<string, AgentReviewSummary> | null;
+  liveFingerprints: Map<string, string> | null;
+  holdCounts: Map<string, number> | null;
+  now: number;
+  bootCheckMode: ReviewBootCheckMode;
+}) {
+  // The impersonation check is STALE when the listing changed after it ran (a new app's draft
+  // or pending listing is edited in place); a stale check never fast-lanes the row.
+  const withStaleness = (id: string) => {
+    const summary = ctx.agentSummaries?.get(id) ?? null;
+    if (!summary) return null;
+    return {
+      ...summary,
+      impersonationStale: isImpersonationCheckStale(
+        summary.impersonationFingerprint,
+        ctx.liveFingerprints?.get(id) ?? null
+      ),
+    };
+  };
+  return (r: {
+    id: string;
+    slug: string;
+    deployState: string | null;
+    deployDetail: unknown;
+    deployUpdatedAt: Date | null;
+  }) => {
+    const { deployState, deployDetail, deployUpdatedAt } = r;
+    return {
+      // null: the holds could not be read (shown as unknown, never as clean).
+      openHoldCount: ctx.holdCounts ? ctx.holdCounts.get(r.slug) ?? 0 : null,
+      // The SAME reported state `getReviewStatus` gives the review page (one rule, including
+      // #8240's expiry from the build's start), so the queue chip and the page agree.
+      previewState: reportedReviewPreviewState(
+        deployState as never,
+        deployDetail as never,
+        deployUpdatedAt,
+        ctx.now
+      ),
+      // THE BUILD GATE, from the one rule (`reviewBuildGateOf`): Approve is offered only when
+      // `verified`, and the server refuses it otherwise.
+      buildGate: reviewBuildGateOfRow({
+        deployState: deployState as never,
+        deployDetail: deployDetail as never,
+      }),
+      // The review boot check's result + mode (never the rest of the detail), for the action
+      // bar's notices and the fast lane. Approve itself is refused by the build gate (an enforced
+      // failure is `preview-build-failed`), or by a boot-check hold or recorded failure left
+      // from before that (`checkReviewGatesBeforeApprove`).
+      previewBootCheck: reviewBootCheckSummary(
+        deployState as never,
+        parseReviewDetail(deployDetail as never)
+      ),
+      // Under a current `enforce` flag: no enforced pass yet ("Boot check not run").
+      previewBootCheckUnverified: bootCheckNotVerified(
+        ctx.bootCheckMode,
+        reviewBootCheckSummary(deployState as never, parseReviewDetail(deployDetail as never))
+      ),
+      // Absent (not null) when the viewer has no agentic surface: the chip is hidden, not
+      // "not run". `null` = the surface is on and this request has no report.
+      ...(ctx.agentSummaries ? { agentReview: withStaleness(r.id) } : {}),
+    };
+  };
+}
+
+/**
+ * ONE pending request's review signals ({@link pendingRowReviewSignals}), read from the PRIMARY:
+ * for a decision taken right after the agent's report and its checks were written, where a
+ * replica may not have caught up. `null` when the request is not pending.
+ */
+export async function readPendingReviewSignalsFromPrimary(publishRequestId: string) {
+  const { dbWrite } = await import('~/server/db/client');
+  // primary: read right after the agent's report and its checks were written.
+  const row = await dbWrite.appBlockPublishRequest.findUnique({
+    where: { id: publishRequestId },
+    select: {
+      id: true,
+      slug: true,
+      appBlockId: true,
+      status: true,
+      deployState: true,
+      deployDetail: true,
+      deployUpdatedAt: true,
+    },
+  });
+  if (!row || row.status !== 'pending') return null;
+  const { getOpenHoldCountsBySlug } = await import('./publish-request-holds.service');
+  const [agentSummaries, liveFingerprints, holdCounts, bootCheckMode] = await Promise.all([
+    agentReviewSummariesForRequests([row.id], dbWrite),
+    liveListingFingerprints(dbWrite, [row]),
+    getOpenHoldCountsBySlug(dbWrite, [row.slug]),
+    currentBootCheckMode(),
+  ]);
+  return pendingRowReviewSignals({
+    agentSummaries,
+    liveFingerprints,
+    holdCounts,
+    now: Date.now(),
+    bootCheckMode,
+  })(row);
+}
+
+/**
  * Mod queue: paginated list of publish requests in status='pending',
  * oldest first (FIFO). Includes the submitter's basic profile so the
  * review UI doesn't round-trip per row.
@@ -3897,21 +3938,15 @@ export async function listPendingRequests(
         items.map((r) => r.id)
       ),
     ]);
-  // The impersonation check is STALE when the listing changed after it ran (a new app's draft
-  // or pending listing is edited in place); a stale check never fast-lanes the row.
-  const withStaleness = (id: string) => {
-    const summary = agentSummaries?.get(id) ?? null;
-    if (!summary) return null;
-    return {
-      ...summary,
-      impersonationStale: isImpersonationCheckStale(
-        summary.impersonationFingerprint,
-        liveFingerprints?.get(id) ?? null
-      ),
-    };
-  };
   const now = Date.now();
   const bootCheckMode = await currentBootCheckMode();
+  const signalsFor = pendingRowReviewSignals({
+    agentSummaries,
+    liveFingerprints,
+    holdCounts,
+    now,
+    bootCheckMode,
+  });
   return {
     items: items.map(
       ({
@@ -3928,27 +3963,7 @@ export async function listPendingRequests(
           { sourceCommit, sourceDirty },
           actionsRuns.get(r.id)
         ),
-        // null: the holds could not be read (shown as unknown, never as clean).
-        openHoldCount: holdCounts ? holdCounts.get(r.slug) ?? 0 : null,
-        // The SAME reported state `getReviewStatus` gives the review page (one rule, including
-        // #8240's expiry from the build's start), so the queue chip and the page agree.
-        previewState: reportedReviewPreviewState(deployState, deployDetail, deployUpdatedAt, now),
-        // THE BUILD GATE, from the one rule (`reviewBuildGateOf`): Approve is offered only when
-        // `verified`, and the server refuses it otherwise.
-        buildGate: reviewBuildGateOfRow({ deployState, deployDetail }),
-        // The review boot check's result + mode (never the rest of the detail), for the action
-        // bar's notices and the fast lane. Approve itself is refused by the build gate (an enforced
-        // failure is `preview-build-failed`), or by a boot-check hold or recorded failure left
-        // from before that (`checkReviewGatesBeforeApprove`).
-        previewBootCheck: reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail)),
-        // Under a current `enforce` flag: no enforced pass yet ("Boot check not run").
-        previewBootCheckUnverified: bootCheckNotVerified(
-          bootCheckMode,
-          reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail))
-        ),
-        // Absent (not null) when the viewer has no agentic surface: the chip is hidden, not
-        // "not run". `null` = the surface is on and this request has no report.
-        ...(agentSummaries ? { agentReview: withStaleness(r.id) } : {}),
+        ...signalsFor({ id: r.id, slug: r.slug, deployState, deployDetail, deployUpdatedAt }),
         // BigInt isn't JSON-serializable through tRPC's default transformer;
         // surface as a string. UI can format with Intl.NumberFormat.
         bundleSizeBytes: r.bundleSizeBytes.toString(),
@@ -4184,6 +4199,8 @@ export type ApproveRequestParams = {
    */
   agentReviewRequired?: boolean;
   agentReviewOverrideReason?: string | null;
+  /** Set only by `maybeAutoApproveFirstParty`, never from a request body. */
+  firstPartyAutoship?: { impersonatedBy: number; version: string };
 };
 
 export type ApproveRequestResult = {
@@ -4484,6 +4501,8 @@ async function approveRequestUnderClaim(
   // `strictIssueTrackerLink: false` for the same reason: a manifest stored before `bugs` became a
   // string-only rule must stay approvable. A non-conforming `bugs` is a warning, and the approve's
   // listing sync publishes no link for it (`resolveListingIssueTracker`).
+  //
+  // NOT exempted, deliberately: oauthMissingBaselineScopeError (a legacy pending request is refused).
   const validation = await BlockManifestValidator.validateSubmission(manifest, validationCtx, {
     enforceSensitiveScopeJustification: false,
     strictIssueTrackerLink: false,
@@ -5755,6 +5774,7 @@ async function approveRequestUnderClaim(
       screenshots: storedScreenshots as object,
       priorVersion,
       priorListing,
+      firstPartyAutoship: params.firstPartyAutoship,
     })
   );
   // A held version must not build, deploy or be announced; a moderator clears the hold first.
@@ -5863,6 +5883,12 @@ async function approveRequestUnderClaim(
         }`
     );
   }
+
+  // (6b') ARTIFACT DIGEST (flag `app-blocks-artifact-digest`): approve writes NOTHING. The
+  // request's reviewed digest stops changing once it is no longer pending
+  // (`recordReviewedArtifactDigest` writes pending rows only), so it is the non-binding
+  // approved-digest shadow the live comparison reads. 🔴 `approved_artifact_digest` (write-once,
+  // binding in a later phase) is left NULL until approve carries the digest the moderator saw.
 
   // (6c) APP STORAGE SCHEMA MIGRATIONS — the new manifest (and so every collection's new schema)
   // has been live on `app_blocks` since (3); run the plan computed above over the existing
@@ -6692,6 +6718,14 @@ export type ReviewPreviewDetail = {
   deferReason?: 'daily-limit' | 'counter-unreadable';
   /** The classified failure of the latest failed review build (`review-build-failure`). */
   buildFailure?: ReviewBuildFailureRecord;
+  /**
+   * ARTIFACT DIGEST (flag `app-blocks-artifact-digest`, `~/shared/utils/app-artifact-digest`): the
+   * output digests of this request's last passed review builds (newest last, bounded), and whether
+   * two builds of one commit produced different output (a warning only). Carried like the build
+   * gate (see {@link carriedVerification}), so a rebuild or a teardown keeps them.
+   */
+  buildDigests?: BuildDigestEntry[];
+  nondeterministicBuild?: true;
 };
 
 /** The failure of a review build, as stored on the preview detail. */
@@ -6718,18 +6752,28 @@ export type ReviewBuildFailureRecord = {
  */
 export function carriedVerification(
   previous: ReviewPreviewDetail | string | null | undefined
-): Pick<ReviewPreviewDetail, 'verifiedSha' | 'verifiedAt'> {
+): Pick<
+  ReviewPreviewDetail,
+  'verifiedSha' | 'verifiedAt' | 'buildDigests' | 'nondeterministicBuild'
+> {
   const prev =
     typeof previous === 'string' || previous == null ? parseReviewDetail(previous) : previous;
+  // The artifact-digest history goes with the build gate: it is a fact about this request's passed
+  // builds. Absent keys add nothing, so a detail without them is carried exactly as before.
+  const digests = carriedBuildDigests(prev as Record<string, unknown>);
   if (typeof prev.verifiedSha !== 'string' || !/^[0-9a-f]{40}$/.test(prev.verifiedSha)) return {};
   return {
     verifiedSha: prev.verifiedSha,
     ...(typeof prev.verifiedAt === 'string' ? { verifiedAt: prev.verifiedAt } : {}),
+    ...digests,
   };
 }
 
 /** What a build-slot claim carries into the new build's detail. */
-export type ReviewBuildCarry = Pick<ReviewPreviewDetail, 'verifiedSha' | 'verifiedAt' | 'attempt'>;
+export type ReviewBuildCarry = Pick<
+  ReviewPreviewDetail,
+  'verifiedSha' | 'verifiedAt' | 'attempt' | 'buildDigests' | 'nondeterministicBuild'
+>;
 
 /** Pack a ReviewPreviewDetail into the deploy_detail string column. */
 function packReviewDetail(detail: ReviewPreviewDetail): string {
@@ -6895,6 +6939,26 @@ async function reviewRepoAlreadyHoldsTree(
       if (existing !== gitBlobSha(file.content)) return false;
     }
     return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the in-review repo's HEAD holds exactly a ZIP-submitted request's stored bundle: what
+ * the preview and agent review built against is what `approveRequest` ships. `false` on any doubt
+ * (no bundle, unreadable bundle, any tree difference or read error).
+ */
+export async function reviewRepoHoldsRequestBundle(request: {
+  slug: string;
+  bundleKey: string;
+}): Promise<boolean> {
+  if (!request.bundleKey) return false;
+  try {
+    return await reviewRepoAlreadyHoldsTree(
+      request.slug,
+      await fetchAndExtractBundleFiles(request.bundleKey)
+    );
   } catch {
     return false;
   }
@@ -7470,13 +7534,17 @@ export async function getReviewRequestById(publishRequestId: string): Promise<{
   // slug-joined store-listing facts the review surfaces render).
   const { status, sourceCommit, sourceDirty, deployState, deployDetail, ...rest } = r;
   const { readActionsRunSourcesForRender } = await import('./actions-run-source.service');
-  const [listingFacts, actionsRuns] = await Promise.all([
+  const [listingFacts, actionsRuns, artifactDigest] = await Promise.all([
     listingFactsForRequests([r as ListingJoinSubject]),
     readActionsRunSourcesForRender(dbRead, [r.id]),
+    readReviewArtifactDigestView(r.id, deployDetail),
   ]);
   const request = {
     ...rest,
     ...listingFacts(r.id),
+    // ARTIFACT DIGEST (flag `app-blocks-artifact-digest`): absent when the flag is off or nothing
+    // is recorded, so the response is then exactly what it was before.
+    ...(artifactDigest ? { artifactDigest } : {}),
     sourceProvenance: reviewSourceProvenance({ sourceCommit, sourceDirty }, actionsRuns.get(r.id)),
     // Same projections as listPendingRequests.
     previewBootCheck: reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail)),
@@ -7494,6 +7562,32 @@ export async function getReviewRequestById(publishRequestId: string): Promise<{
       !r.bundleSha256 && r.forgejoCommitSha ? repoCommitUrl(r.slug, r.forgejoCommitSha) : null,
   };
   return { mode, request };
+}
+
+/**
+ * The moderator's artifact-digest view of one request (flag `app-blocks-artifact-digest`): the
+ * stored digests plus the non-determinism warning the review detail carries. Null when the flag
+ * is off, nothing is recorded, or anything fails: a digest line never takes the review page down.
+ */
+async function readReviewArtifactDigestView(
+  publishRequestId: string,
+  deployDetail: string | null
+): Promise<ReviewArtifactDigestView | null> {
+  try {
+    const { isAppBlocksArtifactDigestEnabled } = await import('~/server/services/app-blocks-flag');
+    if (!(await isAppBlocksArtifactDigestEnabled())) return null;
+    const { readArtifactDigests, toReviewArtifactDigestView } = await import(
+      './artifact-digest.service'
+    );
+    const { dbRead } = await import('~/server/db/client');
+    const stored = await readArtifactDigests(dbRead, [publishRequestId]);
+    return toReviewArtifactDigestView(
+      stored.get(publishRequestId),
+      parseReviewDetail(deployDetail).nondeterministicBuild === true
+    );
+  } catch {
+    return null;
+  }
 }
 
 export type MintReviewBlockTokenResult = {
@@ -8513,8 +8607,8 @@ export async function rejectRequest(params: RejectRequestParams): Promise<void> 
   // ("this app is not welcome") purges it deliberately, with a required reason and an
   // audit event — instead of it happening as an invisible side-effect of every reject.
   //
-  // `withdrawRequest` KEEPS its delete: that is the developer's own act of abandoning the
-  // submission, so releasing their slug is what they asked for.
+  // `withdrawRequest` keeps the first-version draft too, and only touches its `updatedAt`; its
+  // slug is bounded by the draft expiry (`draft-listing-reservation.ts`).
   //
   // ⚠ KNOWN AND NOT FIXED HERE: the OFF-SITE reject still deletes its draft
   // (`offsite-listing.service.ts` → `closeTerminalListing`'s `draft` branch). Every word of
@@ -8524,9 +8618,9 @@ export async function rejectRequest(params: RejectRequestParams): Promise<void> 
   // divergence, and it is the obvious follow-up.
   //
   // ⚠ ALSO KNOWN: a reused draft keeps the scalars minted from the REJECTED manifest until the
-  // re-submit is approved. `submitVersion`'s reuse branch writes nothing, so if name/tagline/
-  // description/category/contentRating changed between the two submits, `/apps/mine` shows the
-  // old copy for the re-review window. Bounded and cosmetic — `approveRequest`'s draft→approved
+  // re-submit is approved. `submitVersion`'s reuse branch re-syncs only the LINKS (`repository` /
+  // `bugs`, via `syncOnsiteDraftLinks`), so if name/tagline/description/category/contentRating
+  // changed between the two submits, `/apps/mine` shows the old copy for the re-review window. Bounded and cosmetic — `approveRequest`'s draft→approved
   // transition re-syncs every manifest-governed scalar and re-floors the rating, so the
   // APPROVED card is correct, and the asset-attach path does not gate on the listing's
   // `contentRating`, so a stale rating is NOT an NSFW-gate bypass.

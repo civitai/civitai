@@ -18,6 +18,7 @@ export const ARTICLE_UNPUBLISH_REASONS = [
   { value: 'beastiality', label: 'Depiction of "bestiality"' },
   { value: 'spam', label: 'Spam or advertorial content' },
   { value: 'unintenteded-use', label: 'Unintended site use' },
+  { value: 'terms-of-service', label: 'Terms of Service' },
   { value: 'insufficient-description', label: 'Insufficient content' },
   { value: 'duplicate', label: 'Duplicate article' },
   { value: 'other', label: 'Other' },

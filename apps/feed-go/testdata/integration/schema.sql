@@ -45,7 +45,13 @@ CREATE TABLE "User" (
   -- source: placement.getRemixGalleryVisibility's and placement.getSpace's owner score (internal/placement/reads.go).
   meta               jsonb DEFAULT '{}',
   -- source: modelVersion.donationGoal's creator opt-out (internal/donationgoal: SettingsSQL).
-  settings           jsonb DEFAULT '{}'
+  settings           jsonb DEFAULT '{}',
+  -- source: user.getCreator's fill (internal/usercreator/fill.go: getUserCreatorRow).
+  muted                     boolean NOT NULL DEFAULT false,
+  "createdAt"               timestamp(3) NOT NULL DEFAULT now(),
+  "publicSettings"          jsonb DEFAULT '{}',
+  "excludeFromLeaderboards" boolean NOT NULL DEFAULT false,
+  flags                     integer NOT NULL DEFAULT 0
 );
 
 CREATE TABLE "Post" (
@@ -165,6 +171,8 @@ CREATE TABLE "ImageReaction" (
 CREATE TABLE "Cosmetic" (
   id            integer PRIMARY KEY,
   name          text NOT NULL,
+  -- source: user.getCreator's fill (internal/usercreator/fill.go).
+  description   text,
   type          "CosmeticType" NOT NULL,
   source        "CosmeticSource" NOT NULL,
   data          jsonb NOT NULL,
@@ -272,10 +280,14 @@ CREATE TABLE "RecommendedResource" (
 );
 
 CREATE TABLE "Model3D" (
-  id          integer PRIMARY KEY,
-  "userId"    integer NOT NULL,
-  status      "Model3DStatus" NOT NULL DEFAULT 'Draft',
-  "deletedAt" timestamp(3)
+  id             integer PRIMARY KEY,
+  "userId"       integer NOT NULL,
+  status         "Model3DStatus" NOT NULL DEFAULT 'Draft',
+  "deletedAt"    timestamp(3),
+  "nsfwLevel"    integer NOT NULL DEFAULT 0,
+  "tosViolation" boolean NOT NULL DEFAULT false,
+  poi            boolean NOT NULL DEFAULT false,
+  availability   "Availability" NOT NULL DEFAULT 'Public'
 );
 
 CREATE TABLE "ResourceReview" (
@@ -702,4 +714,48 @@ CREATE TABLE "Prize" (
   "userId"    integer NOT NULL,
   "claimedAt" timestamp(3),
   "voidedAt"  timestamp(3)
+);
+
+-- source: model.getAssociatedResourcesCardData (internal/modelfeed ReplicaWildcardSets): a Wildcards
+-- card's visible System wildcard set. The app's other columns are not read.
+CREATE TYPE "WildcardSetKind" AS ENUM ('System', 'User');
+
+CREATE TABLE "WildcardSet" (
+  id               integer PRIMARY KEY,
+  kind             "WildcardSetKind" NOT NULL,
+  "modelVersionId" integer UNIQUE,
+  "ownerUserId"    integer,
+  nsfw             boolean NOT NULL DEFAULT false,
+  usable           boolean NOT NULL DEFAULT false,
+  "isInvalidated"  boolean NOT NULL DEFAULT false
+);
+
+-- user.getCreator's fill (internal/usercreator/fill.go: getUserCreatorRow and getUserStatRow). In the
+-- app "UserStat" is a VIEW of per-user sums (bigint, and numeric where it sums bigints); this table
+-- keeps one column of each so the port's parseFloat reads are exercised on both types.
+CREATE TYPE "LinkType" AS ENUM ('Sponsorship', 'Social', 'Other');
+
+CREATE TABLE "UserLink" (
+  id       serial PRIMARY KEY,
+  "userId" integer NOT NULL,
+  url      text NOT NULL,
+  type     "LinkType" NOT NULL
+);
+
+CREATE TABLE "UserRank" (
+  "userId"              integer PRIMARY KEY,
+  "leaderboardRank"     integer,
+  "leaderboardId"       text,
+  "leaderboardTitle"    text,
+  "leaderboardCosmetic" text
+);
+
+CREATE TABLE "UserStat" (
+  "userId"                 integer PRIMARY KEY,
+  "downloadCountAllTime"   numeric,
+  "thumbsUpCountAllTime"   bigint,
+  "followerCountAllTime"   bigint,
+  "reactionCountAllTime"   bigint,
+  "uploadCountAllTime"     bigint,
+  "generationCountAllTime" bigint
 );

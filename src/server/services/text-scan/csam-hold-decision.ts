@@ -1,4 +1,5 @@
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { ownerReportedText } from '@civitai/shared/held-url';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import type { Tracker } from '~/server/clickhouse/client';
@@ -26,7 +27,10 @@ import {
   MATURE_UNDERAGE_REASON,
 } from '~/server/services/cdn-access.service';
 import { unpublishModelById } from '~/server/services/model.service';
-import { unpublishPostAsModerator } from '~/server/services/post.service';
+import { trackModActivity } from '~/server/services/moderator.service';
+import { takeDownPost } from '~/server/services/post.service';
+import { clearPostTakedown, holdTakedownKey } from '@civitai/db-queries/post-takedown';
+import { kyselyOver } from '~/server/db/prisma-kysely';
 import { createStrike } from '~/server/services/strike.service';
 import { archiveUserProfile } from '~/server/services/csam.service-new';
 import { PROFILE_CLEAR_FIELDS } from '~/server/schema/moderator/user';
@@ -145,7 +149,7 @@ type HeldRow = {
   meta: Prisma.JsonValue;
 };
 
-async function removeContent(hold: HeldRow, { actor, tracker }: DecideArgs) {
+async function removeContent(hold: HeldRow, { actor, tracker, holdId }: DecideArgs) {
   const { entityType, entityId } = hold;
   switch (entityType) {
     case 'CommentV3':
@@ -182,10 +186,12 @@ async function removeContent(hold: HeldRow, { actor, tracker }: DecideArgs) {
       // Kept, not deleted: the decision's own update holds it from every reader.
       return;
     case 'Post':
-      // Unpublish, not delete: the post and its images stay, and a republish restores it.
-      await unpublishPostAsModerator({
-        id: entityId,
-        userId: actor.id,
+      // Unpublish, not delete: the post and its images stay.
+      await takeDownPost({
+        postId: entityId,
+        key: holdTakedownKey(holdId),
+        kind: 'rules',
+        moderatorId: actor.id,
         reason: POST_UNPUBLISH_REASON,
       });
       return;
@@ -197,9 +203,11 @@ async function removeContent(hold: HeldRow, { actor, tracker }: DecideArgs) {
         select: { postId: true },
       });
       if (!song?.postId) return;
-      await unpublishPostAsModerator({
-        id: song.postId,
-        userId: actor.id,
+      await takeDownPost({
+        postId: song.postId,
+        key: holdTakedownKey(holdId),
+        kind: 'rules',
+        moderatorId: actor.id,
         reason: POST_UNPUBLISH_REASON,
       });
       return;
@@ -262,6 +270,7 @@ async function removeContent(hold: HeldRow, { actor, tracker }: DecideArgs) {
         metadata,
         userId: actor.id,
         isModerator: true,
+        systemTakedown: true,
       });
       await tracker.article({ type: 'Unpublish', articleId: entityId, nsfw: false });
       return;
@@ -322,6 +331,34 @@ const subjectTypeOf = (entityType: string) =>
   `${entityType.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()}_text`;
 
 const REPORT_NEEDS_CATEGORY = 'Filing a report needs a reportable category, not "none".';
+
+/** Clears a PostText's held flag unless another csam hold on it is still Pending or Confirmed. */
+const releasePostTextCsamHeld = (tx: Prisma.TransactionClient, postTextId: number) =>
+  tx.$executeRaw`
+    UPDATE "PostText" SET "csamHeld" = false WHERE "id" = ${postTextId}
+      AND NOT EXISTS (SELECT 1 FROM "TextScanHold" h WHERE h."entityType" = 'PostText'
+        AND h."entityId" = ${postTextId} AND h."label" = 'csam'
+        AND h."status" IN ('Pending', 'Confirmed'))
+  `;
+
+/** Removes the hold's own takedown entry from the post it took down (a Post hold, or a lyrics hold's post). */
+async function clearHoldTakedown(
+  tx: Prisma.TransactionClient,
+  hold: { entityType: string; entityId: number },
+  holdId: number
+) {
+  const postId =
+    hold.entityType === 'Post'
+      ? hold.entityId
+      : hold.entityType === TRACK_LYRICS_ENTITY_TYPE
+      ? (await tx.image.findUnique({ where: { id: hold.entityId }, select: { postId: true } }))
+          ?.postId
+      : null;
+  const cleared = postId
+    ? await clearPostTakedown(kyselyOver(tx), { postId, keys: [holdTakedownKey(holdId)] })
+    : null;
+  return { postId: postId ?? null, cleared };
+}
 
 /**
  * Applies a moderator's decision to a pending csam hold. The content, strike and ban run first and each is
@@ -401,18 +438,20 @@ export async function decideCsamHold(args: DecideArgs) {
         },
       });
       if (count === 0) throw throwConflictError('Hold already decided or missing.');
-      // A confirm sets the text's held flag and a dismissal clears it, so a confirmed text stays
-      // from readers even when its scan never marked it held.
-      if (hold.entityType === 'PostText')
-        await tx.postText.updateMany({
-          where: { id: hold.entityId },
-          data: { csamHeld: status === 'Confirmed' },
-        });
+      // A confirm sets the text's held flag and a dismissal clears it unless another hold stands, so a
+      // confirmed text stays from readers even when its scan never marked it held.
+      if (hold.entityType === 'PostText') {
+        if (status === 'Confirmed')
+          await tx.postText.updateMany({ where: { id: hold.entityId }, data: { csamHeld: true } });
+        else await releasePostTextCsamHeld(tx, hold.entityId);
+      }
       // A confirm re-flags the song (a lift may have cleared the flag while Pending); any other status releases it.
       if (hold.entityType === TRACK_LYRICS_ENTITY_TYPE) {
         if (status === 'Confirmed') await holdSongForCsam(tx, hold.entityId, { lyrics: holdId });
         else await releaseSongCsamHold(tx, { source: 'lyrics', songIds: [hold.entityId] });
       }
+      // A failed confirm can leave its takedown entry on a hold that stays Pending; dismissing removes it.
+      if (status === 'Dismissed') await clearHoldTakedown(tx, hold, holdId);
 
       // Records nothing and returns NULL on bad input rather than raising, so a bad record never undoes the
       // decision; it lands in `label_store.record_failure`.
@@ -585,6 +624,227 @@ export async function setCsamHoldReportChoice({
   return { holdId, reportChoice };
 }
 
+/** The label-store reason of a reversal; its record is a new row, never an edit of the confirm's. */
+export const CSAM_HOLD_REVERSAL_REASON = 'reversal';
+
+/** What a confirm removed that a reversal leaves for a moderator to restore by hand. */
+const RESTORE_BY_HAND: Record<string, string> = {
+  Post: 'The post stays unpublished: its owner can republish it, or a moderator republishes it.',
+  [TRACK_LYRICS_ENTITY_TYPE]:
+    "The song's post stays unpublished: its owner can republish it, or a moderator republishes it.",
+  Model: `The model stays unpublished (${MODEL_UNPUBLISH_REASON}): republish it from model moderation.`,
+  Article: 'The article stays UnpublishedViolation: restore it from article moderation.',
+  ServiceOffering: 'The offering stays blocked: requeue it from the service offering queue.',
+  ServiceDealReview: 'The review stays blocked: restore it from the service review queue.',
+  ServiceDealReviewReply: 'The reply stays blocked: restore it from the service review queue.',
+  CommentV3: 'The comment stays hidden as a ToS violation: restore it from comment moderation.',
+  UserProfile: 'The cleared profile fields are not restored; the archived copy holds them.',
+  ChatMessage: 'The deleted chat messages stay deleted.',
+};
+
+export type CsamHoldReversal = {
+  holdId: number;
+  status: 'Reversed';
+  entityType: string;
+  entityId: number;
+  userId: number | null;
+  /** Left as the confirm made it; a moderator restores each by hand. */
+  restore: { entityType: string; entityId: number; note: string }[];
+  /** Why the author's media can still be held after the reversal. */
+  warnings: string[];
+};
+
+/** Whether the `Reversed` value is applied yet: the migration is applied by hand after this deploys. */
+async function reversedStatusApplied() {
+  // primary: the migration is applied on the primary first
+  const [row] = await dbWrite.$queryRaw<{ applied: boolean }[]>`
+    SELECT EXISTS (SELECT 1 FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid
+      WHERE t.typname = 'TextScanHoldStatus' AND e.enumlabel = 'Reversed') AS "applied"
+  `;
+  return !!row?.applied;
+}
+
+/**
+ * Reverses a Confirmed csam hold: the hold turns `Reversed`, keeping the confirm's decider, time and
+ * decision and adding `meta.reversal`; the hold's own hold on its text and its post's takedown entry
+ * end; a new `not_csam` label-store record and a ModActivity row are written. One transaction.
+ * Nothing the confirm removed is restored, a strike or ban stays, and no CsamReport or archive row is
+ * touched. Refused for the moderator who confirmed the hold.
+ */
+export async function reverseCsamHold({
+  holdId,
+  reason,
+  actor,
+}: {
+  holdId: number;
+  reason: string;
+  actor: { id: number };
+}): Promise<CsamHoldReversal> {
+  // primary: guards the reversal written below
+  const hold = await dbWrite.textScanHold.findFirst({
+    where: { id: holdId, label: 'csam' },
+    select: {
+      status: true,
+      entityType: true,
+      entityId: true,
+      userId: true,
+      text: true,
+      decidedById: true,
+      decidedAt: true,
+      meta: true,
+    },
+  });
+  if (!hold || hold.status !== 'Confirmed')
+    throw throwConflictError('Only a confirmed csam hold can be reversed.');
+  // A confirm always records its decider; one without is refused rather than trusted.
+  if (hold.decidedById === null || hold.decidedById === actor.id)
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'The moderator who confirmed a hold cannot reverse it.',
+    });
+  if (!(await reversedStatusApplied()))
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'Reversing holds is not available yet: its database migration is not applied.',
+    });
+
+  const at = new Date();
+  const reversal = {
+    by: actor.id,
+    at: at.toISOString(),
+    reason,
+    confirmedBy: hold.decidedById,
+    confirmedAt: hold.decidedAt?.toISOString() ?? null,
+  };
+  const postTakedown = await dbWrite.$transaction(async (tx) => {
+    if (hold.entityType !== 'ChatMessage') await lockCsamHold(tx, hold.entityType, hold.entityId);
+    // `meta ||` so a mark written since the read above is kept. Matches Confirmed only: a second
+    // reversal, or one racing this, finds nothing.
+    const changed = await tx.$executeRaw`
+      UPDATE "TextScanHold" SET "status" = 'Reversed'::"TextScanHoldStatus", "updatedAt" = now(),
+        "meta" = (CASE WHEN jsonb_typeof("meta") = 'object' THEN "meta" ELSE '{}'::jsonb END)
+          || jsonb_build_object('reversal', ${JSON.stringify(reversal)}::jsonb)
+      WHERE "id" = ${holdId} AND "label" = 'csam' AND "status" = 'Confirmed'
+        AND "decidedById" = ${hold.decidedById}
+    `;
+    if (!changed) throw throwConflictError('Only a confirmed csam hold can be reversed.');
+
+    if (hold.entityType === 'PostText') await releasePostTextCsamHeld(tx, hold.entityId);
+    if (hold.entityType === TRACK_LYRICS_ENTITY_TYPE)
+      await releaseSongCsamHold(tx, { source: 'lyrics', songIds: [hold.entityId] });
+    const { postId, cleared } = await clearHoldTakedown(tx, hold, holdId);
+
+    // Its own source ref: the store ignores a second record under the confirm's.
+    await tx.$queryRaw`
+      SELECT label_store.record_label(
+        p_subject_type => ${subjectTypeOf(hold.entityType)},
+        p_subject_id => ${String(hold.entityId)},
+        p_content_hash => label_store.text_hash(${hold.text}),
+        p_family => 'csam_text_hold',
+        p_question => 'csam_text.verdict',
+        p_value => 'not_csam',
+        p_labeller_kind => 'moderator',
+        p_source_ref => ${`TextScanHold:${holdId}:reversal`},
+        p_labelled_at => ${at}::timestamptz,
+        p_labeller_user_id => ${actor.id}::int,
+        p_reason => ${CSAM_HOLD_REVERSAL_REASON},
+        p_reason_note => ${reason},
+        p_snapshot => ${JSON.stringify({ text: hold.text })}::jsonb,
+        p_owner_user_id => ${hold.userId}::int
+      )
+    `;
+    await trackModActivity(
+      actor.id,
+      {
+        entityType: 'textScanHold',
+        activity: 'reverseCsamHold',
+        entityId: holdId,
+        // The confirm's own audit is the hold row and its label; this row records the reversal.
+        details: {
+          reason,
+          confirmedBy: String(hold.decidedById),
+          confirmedAt: reversal.confirmedAt ?? '',
+          entityType: hold.entityType,
+          entityId: String(hold.entityId),
+        },
+      },
+      tx
+    );
+    return postId ? { postId, cleared: !!cleared?.cleared } : null;
+  });
+
+  if (hold.entityType === TRACK_LYRICS_ENTITY_TYPE) {
+    const { queueImageSearchIndexUpdate } = await import('~/server/services/image.service');
+    await queueImageSearchIndexUpdate({
+      ids: [hold.entityId],
+      action: SearchIndexUpdateQueueAction.Update,
+    }).catch((error) =>
+      logToAxiom({
+        name: 'text-scan',
+        type: 'error',
+        message: 'csam hold: re-index after reversal failed',
+        holdId,
+        error: (error as Error).message,
+      })
+    );
+  }
+
+  const restore: CsamHoldReversal['restore'] = [];
+  const note = RESTORE_BY_HAND[hold.entityType];
+  if (note)
+    restore.push({
+      entityType: postTakedown ? 'Post' : hold.entityType,
+      entityId: postTakedown?.postId ?? hold.entityId,
+      // A confirm from before takedown entries left only the unpublish reason, which holds the
+      // post's images until it is republished.
+      note:
+        postTakedown && !postTakedown.cleared
+          ? `${note} Its images stay held until it is republished.`
+          : note,
+    });
+  const decision = (hold.meta as { decision?: unknown } | null)?.decision;
+  if (decision === 'remove_strike' && hold.userId)
+    restore.push({
+      entityType: 'User',
+      entityId: hold.userId,
+      note: "The confirm's strike stands: void it from the user's strikes if it should go.",
+    });
+
+  const warnings: string[] = [];
+  if (hold.userId) {
+    // primary: read right after the reversal commits
+    // The reversal is committed: a failed read must not report it as failed.
+    const [author] = await dbWrite.$queryRaw<{ banned: boolean; reported: boolean }[]>`
+      SELECT u."bannedAt" IS NOT NULL AS "banned",
+        ${Prisma.raw(ownerReportedText('u."id"'))} AS "reported"
+      FROM "User" u WHERE u."id" = ${hold.userId}
+    `.catch(() => {
+      warnings.push(
+        "Could not check whether the author is banned or named on a CSAM report; either keeps the author's media held."
+      );
+      return [];
+    });
+    if (author?.banned)
+      warnings.push(
+        "The author is banned, so the author's media stays held. Lifting the ban is a separate decision."
+      );
+    if (author?.reported)
+      warnings.push(
+        "The author is named on a CSAM report, so the author's media stays held. That report is not changed by a reversal."
+      );
+  }
+
+  return {
+    holdId,
+    status: 'Reversed',
+    entityType: hold.entityType,
+    entityId: hold.entityId,
+    userId: hold.userId,
+    restore,
+    warnings,
+  };
+}
+
 export const CSAM_HOLD_BATCH_MAX = 50;
 /** A strike or ban belongs to the author once, with the hold the moderator is on, never per hold. */
 const BATCH_DECISIONS = ['remove', 'dismiss'] as const;
@@ -609,6 +869,18 @@ export const referCsamHoldInput = z.object({
   holdId,
   textHash,
   note: note.describe('Moderator-only note for the Moderation Lead.'),
+});
+
+export const reverseCsamHoldInput = z.object({
+  holdId,
+  reason: z
+    .string()
+    .trim()
+    .min(10)
+    .max(500)
+    .describe(
+      'Why the confirm was wrong. Recorded on the hold, the label store and the audit row.'
+    ),
 });
 
 export const resolveCsamHoldInput = z

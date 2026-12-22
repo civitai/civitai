@@ -98,6 +98,8 @@ export interface ResourceSelectInputProps extends Omit<InputWrapperProps, 'child
    * control is shown to switch between versions.
    */
   versions?: VersionOption[];
+  /** Drawn at the bottom of the selected resource's card, under its row. */
+  children?: React.ReactNode;
 }
 
 // =============================================================================
@@ -115,6 +117,7 @@ interface ResourceCardProps {
   allowSwap?: boolean;
   options?: ResourceSelectOptions;
   flush?: boolean;
+  children?: React.ReactNode;
 }
 
 function ResourceCard({
@@ -128,6 +131,7 @@ function ResourceCard({
   allowSwap = true,
   options,
   flush,
+  children,
 }: ResourceCardProps) {
   const status = getResourceStatus(resource, options);
   const statusClasses = getStatusClasses(status);
@@ -225,6 +229,7 @@ function ResourceCard({
           </>
         }
       />
+      {children && <div className="mt-2">{children}</div>}
     </div>
   );
 }
@@ -247,6 +252,7 @@ export function ResourceSelectInput({
   resourceType,
   onRevertToDefault,
   versions,
+  children,
   ...inputWrapperProps
 }: ResourceSelectInputProps) {
   // On a phone the version is always a dropdown, one row instead of a row of chips.
@@ -359,7 +365,9 @@ export function ResourceSelectInput({
         allowSwap={allowSwap}
         options={options}
         flush={flush}
-      />
+      >
+        {children}
+      </ResourceCard>
       {/* Version selector for models with multiple versions */}
       {showVersionSelector && versions && (
         <div className="mt-1">

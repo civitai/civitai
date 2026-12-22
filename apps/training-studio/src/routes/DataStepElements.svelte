@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { RATING_PAUSED_NOTE } from '$lib/dataset-rating';
   import '$lib/civitai-elements';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { buzzMode } from '$lib/buzz-mode.svelte';
   import JSZip from 'jszip';
   import {
@@ -68,6 +69,7 @@
     labelOptions,
     labelString,
     matchesTagFilter,
+    withLateUploads,
     mergeAutoLabel,
     newBatch,
     nextImgId,
@@ -945,8 +947,10 @@
   const editing = $derived(images.find((x) => x.id === editorId));
 
   // Prev/next walk the grid as it was when the editor opened, so labeling an image under "Unlabeled"
-  // doesn't pull it out of the sequence mid-pass.
+  // doesn't pull it out of the sequence mid-pass. Images that finish uploading while it's open join
+  // the end of the pass even if the filter hides them.
   let editorSequence = $state<number[]>([]);
+  let settledAtOpen = new Set<number>();
   const editorSteps = $derived(
     editorSequence.filter((id) => images.some((x) => x.id === id && x.status === 'uploaded'))
   );
@@ -954,9 +958,16 @@
 
   function openEditor(id: number) {
     editorSequence = shownImages.filter((i) => i.status === 'uploaded').map((i) => i.id);
+    settledAtOpen = new Set(images.filter((i) => i.status === 'uploaded').map((i) => i.id));
     editorId = id;
     editorOpen = true;
   }
+  $effect(() => {
+    if (!editorOpen) return;
+    const current = untrack(() => editorSequence);
+    const next = withLateUploads(current, images, settledAtOpen);
+    if (next !== current) editorSequence = next;
+  });
   function stepEditor(delta: -1 | 1) {
     const next = editorSteps[editorIndex + delta];
     if (next !== undefined) editorId = next;
@@ -1630,8 +1641,7 @@
           </div>
           {#if ratingV2 && ratingPaused && notRatedTotal > 0}
             <p class="mt-2 text-xs text-dark-2">
-              Rating is paused for now, so images not rated yet are counted from their upload rating. You can still
-              train.
+              {RATING_PAUSED_NOTE}
             </p>
           {/if}
           {#if tagGroups.length > 0 || tagFilter}

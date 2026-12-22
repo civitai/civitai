@@ -22,7 +22,7 @@ import {
   sendIngestionSignal,
   type ScanLog,
 } from '~/server/services/image-scan-pipeline';
-import { removeImageScanJobQueue } from '~/server/services/job-queue.service';
+import { settleImageScanJobQueue } from '~/server/services/job-queue.service';
 import { computePerceptualHash } from '~/server/services/orchestrator/orchestrator.service';
 import { recordImageScanningResult } from '~/server/services/scanner-audit.service';
 import { recordScanLabelFlag } from '~/server/services/scan-label-flag.service';
@@ -228,8 +228,9 @@ async function failScan(
   }
 ) {
   const { articleImageScanning, logType, message, stack, ...error } = input;
-  const { retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
+  const { ignored, retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
     await markImageScanError(error);
+  if (ignored) return;
   logToAxiom(
     {
       name: IMAGE_SCANNING_LOG.name,
@@ -354,7 +355,7 @@ export async function processImageScanningWorkflow({
   // The verdict is persisted; throwing now would 400 a finished webhook and make the
   // orchestrator re-run it.
   try {
-    await removeImageScanJobQueue([imageId]);
+    await settleImageScanJobQueue(imageId, outcome);
     await recordImageScanningResult({
       workflowId,
       imageId,

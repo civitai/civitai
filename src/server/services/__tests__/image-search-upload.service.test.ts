@@ -62,11 +62,11 @@ import {
   NO_SOURCE_SWEEP_GRACE_MS,
   sweepNoSourceUploads,
   purgeNoSourceRefusalAlerts,
-  SEARCH_UPLOAD_GLOBAL_DAILY_CAP,
-  SEARCH_UPLOAD_GLOBAL_DAILY_SEARCH_CAP,
   SEARCH_UPLOAD_REFUSED_MESSAGE,
+  SEARCH_UPLOAD_SCAN_FAILED_MESSAGE,
   SEARCH_UPLOAD_SCAN_TIMEOUT_MS,
   SEARCH_UPLOAD_SOURCE_MESSAGE,
+  SEARCH_UPLOAD_STORE_DEADLINE_MS,
   SEARCH_UPLOAD_TTL_MS,
   SEARCH_UPLOAD_USER_DAILY_LIMITS,
 } from '~/server/services/image-search-upload.service';
@@ -130,14 +130,14 @@ describe('the global daily upload cap', () => {
     h.claim.mockReset().mockResolvedValue(async () => undefined);
   });
 
-  it("draws every viewer from one daily bucket of the cap's size", async () => {
+  it('draws every viewer from one bucket, counted by its registry entry', async () => {
     await claimSearchUploadSlot(req);
     expect(h.claim).toHaveBeenCalledWith(
       expect.objectContaining({
         keyName: 'imageSearchUpload:global',
         scope: 'imageSearchUpload.prepare',
         user: { id: 0 },
-        rules: [expect.objectContaining({ limit: SEARCH_UPLOAD_GLOBAL_DAILY_CAP, period: 86400 })],
+        rules: { usageLimitIds: ['search.image-uploads-site-daily'] },
       })
     );
   });
@@ -149,9 +149,7 @@ describe('the global daily upload cap', () => {
         keyName: 'imageSearchUpload:global-search',
         scope: 'imageSearchUpload.search',
         user: { id: 0 },
-        rules: [
-          expect.objectContaining({ limit: SEARCH_UPLOAD_GLOBAL_DAILY_SEARCH_CAP, period: 86400 }),
-        ],
+        rules: { usageLimitIds: ['search.image-searches-site-daily'] },
       })
     );
     expect(isFailClosedRateLimitScope('imageSearchUpload.search')).toBe(true);
@@ -247,7 +245,7 @@ describe("one of the viewer's upload searches at a time", () => {
   it("does not free a newer search's hold when the first outlives its own", async () => {
     let release!: () => void;
     const first = withSearchUploadSearch(5, () => new Promise<void>((r) => (release = r)));
-    await Promise.resolve();
+    await vi.waitFor(() => expect(release).toBeDefined());
     const key = holdKey()!;
     store.set(key, 'newer-request-token');
     release();
@@ -288,6 +286,74 @@ describe("one of the viewer's upload searches at a time", () => {
   });
 });
 
+describe('a store that stops answering', () => {
+  const never = () => new Promise<never>(() => undefined);
+  const refusal = new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'cap' });
+  const prepare = () =>
+    prepareSearchUpload({ userId: 5, url: BLOB_URL, source: SOURCE, req: {} as never });
+  /** How `run` settled by the store deadline, or 'still waiting'. */
+  const settledByDeadline = async (run: Promise<unknown>) => {
+    let outcome: unknown = 'still waiting';
+    run.then(
+      () => (outcome = 'resolved'),
+      (error) => (outcome = error)
+    );
+    await vi.advanceTimersByTimeAsync(SEARCH_UPLOAD_STORE_DEADLINE_MS + 1);
+    return outcome;
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    h.claim.mockReset().mockResolvedValue(async () => undefined);
+    orch.submitSearchUploadScan.mockReset().mockResolvedValue('wf-1');
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('refuses a search whose hold gets no answer, without running it', async () => {
+    const run = vi.fn();
+    redisMock.redis.set.mockImplementation(never);
+    expect(await settledByDeadline(withSearchUploadSearch(5, run))).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("does not keep a search's refusal waiting on the release", async () => {
+    redisMock.redis.eval.mockImplementation(never);
+    const search = withSearchUploadSearch(5, async () => {
+      throw refusal;
+    });
+    expect(await settledByDeadline(search)).toBe(refusal);
+  });
+
+  it.each([
+    ['the read for an earlier upload', () => redisMock.redis.packed.get.mockImplementation(never)],
+    ['the hold', () => redisMock.redis.set.mockImplementation(never)],
+  ])('refuses an upload when %s gets no answer, without a scan', async (_name, stall) => {
+    stall();
+    expect(await settledByDeadline(prepare())).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(orch.submitSearchUploadScan).not.toHaveBeenCalled();
+  });
+
+  it("does not keep an upload's refusal waiting on the release", async () => {
+    h.claim.mockReset().mockRejectedValue(refusal);
+    redisMock.redis.eval.mockImplementation(never);
+    redisMock.redis.del.mockImplementation(never);
+    expect(await settledByDeadline(prepare())).toBe(refusal);
+  });
+
+  it('frees a hold whose write landed after the deadline', async () => {
+    redisMock.redis.set.mockImplementation(async (key: string, value: unknown) => {
+      store.set(key, value);
+      return never();
+    });
+    await settledByDeadline(withSearchUploadSearch(5, vi.fn()));
+    expect([...store.keys()]).toEqual([]);
+  });
+});
+
 describe('preparing a search upload', () => {
   const prepare = (url = BLOB_URL, userId = 5) =>
     prepareSearchUpload({ userId, url, source: SOURCE, req: {} as never });
@@ -319,6 +385,22 @@ describe('preparing a search upload', () => {
     });
     const record = [...store.entries()].find(([key]) => key.endsWith(`:${uploadId}`))?.[1];
     expect(record).toMatchObject({ source: { kind: 'case', id: 'TD-26-ABC123' } });
+  });
+
+  it('keeps the record of a no-source upload whose sweep entry cannot be queued', async () => {
+    redisMock.sysRedis.zAdd.mockRejectedValueOnce(new Error('sys redis down'));
+    await expect(
+      prepareSearchUpload({ userId: 5, url: BLOB_URL, source: { kind: 'none' }, req: {} as never })
+    ).rejects.toThrow('sys redis down');
+    const records = [...store.entries()].filter(([key]) =>
+      /^packed:caches:search-upload:[^:]+$/.test(key)
+    );
+    expect(records).toEqual([
+      [
+        expect.any(String),
+        expect.objectContaining({ workflowId: 'wf-1', source: { kind: 'none', id: 5 } }),
+      ],
+    ]);
   });
 
   it('refuses a url that is not an uploaded blob before taking a slot', async () => {
@@ -412,16 +494,12 @@ describe('preparing a search upload', () => {
 });
 
 describe('search upload status and search anchor', () => {
-  const MIN = '0.5';
   let uploadId: string;
-  const status = (isModerator = false, userId = 5) =>
-    getSearchUploadStatus({ userId, uploadId, isModerator });
-  const anchor = (isModerator = false, url = BLOB_URL) =>
-    resolveSearchUploadAnchor({ userId: 5, uploadId, url, isModerator });
+  const status = (userId = 5) => getSearchUploadStatus({ userId, uploadId });
+  const anchor = (url = BLOB_URL) => resolveSearchUploadAnchor({ userId: 5, uploadId, url });
 
   beforeEach(async () => {
     vi.useRealTimers();
-    setEnv({ SEARCH_UPLOAD_FACE_ANIME_MIN: MIN });
     h.claim.mockReset().mockResolvedValue(async () => undefined);
     orch.submitSearchUploadScan.mockReset().mockResolvedValue('wf-1');
     wf.getWorkflow.mockReset().mockResolvedValue(scanned());
@@ -440,7 +518,7 @@ describe('search upload status and search anchor', () => {
   });
 
   it("gives a passed upload's level and its own blob url, read from its workflow", async () => {
-    await expect(anchor()).resolves.toEqual({ nsfwLevel: 1, imageUrl: BLOB_URL, pgOnly: false });
+    await expect(anchor()).resolves.toEqual({ nsfwLevel: 1, imageUrl: BLOB_URL });
     expect(wf.getWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({ path: { workflowId: 'wf-1' } })
     );
@@ -462,21 +540,15 @@ describe('search upload status and search anchor', () => {
         })
       );
 
-    it('passes a non-moderator, who searches from it at PG only', async () => {
+    it('passes it, at its scanned level', async () => {
       noPerson();
       await expect(status()).resolves.toEqual({ status: 'ready' });
-      await expect(anchor()).resolves.toEqual({ nsfwLevel: 1, imageUrl: BLOB_URL, pgOnly: true });
+      await expect(anchor()).resolves.toEqual({ nsfwLevel: 1, imageUrl: BLOB_URL });
     });
 
-    it("keeps a moderator's levels", async () => {
-      noPerson();
-      await expect(status(true)).resolves.toEqual({ status: 'ready' });
-      await expect(anchor(true)).resolves.toMatchObject({ pgOnly: false });
-    });
-
-    it('refuses it when the recognizer saw a person', async () => {
+    it('refuses it as a failed scan when the recognizer saw a person', async () => {
       noPerson('human');
-      await expect(status()).resolves.toMatchObject({ status: 'refused' });
+      await expect(status()).resolves.toMatchObject({ status: 'failed' });
       await expect(anchor()).rejects.toMatchObject({ code: 'FORBIDDEN' });
     });
   });
@@ -488,16 +560,16 @@ describe('search upload status and search anchor', () => {
   });
 
   it('is not found for another viewer, or once the upload has expired', async () => {
-    await expect(status(false, 6)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(status(6)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     vi.useFakeTimers({ now: Date.now() + SEARCH_UPLOAD_TTL_MS + 1000 });
     await expect(status()).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it('refuses an anchor whose url is not the uploaded blob, or not the url that was scanned', async () => {
     await expect(
-      anchor(false, 'https://orchestration.civitai.com/v2/consumer/blobs/blob-2')
+      anchor('https://orchestration.civitai.com/v2/consumer/blobs/blob-2')
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    await expect(anchor(false, `${BLOB_URL}?v=2`)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(anchor(`${BLOB_URL}?v=2`)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   describe('a later upload of the same blob, which comes back with a new signed url', () => {
@@ -514,9 +586,9 @@ describe('search upload status and search anchor', () => {
 
     it('reuses the upload when only the values differ, and searches from the new url', async () => {
       await expect(prep(signed('b'))).resolves.toEqual({ uploadId });
-      await expect(anchor(false, signed('b'))).resolves.toMatchObject({ imageUrl: signed('b') });
-      await expect(anchor(false, signed('a'))).resolves.toMatchObject({ imageUrl: signed('a') });
-      await expect(anchor(false, signed('c'))).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(anchor(signed('b'))).resolves.toMatchObject({ imageUrl: signed('b') });
+      await expect(anchor(signed('a'))).resolves.toMatchObject({ imageUrl: signed('a') });
+      await expect(anchor(signed('c'))).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
 
     it('keeps the new url no longer than the upload itself', async () => {
@@ -535,19 +607,19 @@ describe('search upload status and search anchor', () => {
       await expect(status()).resolves.toMatchObject({ status: 'ready' });
       const reordered = 'https://orchestration.civitai.com/v2/consumer/blobs/blob-1?se=2&sig=b';
       await expect(prep(reordered)).resolves.toEqual({ uploadId });
-      await expect(anchor(false, reordered)).resolves.toMatchObject({ imageUrl: reordered });
+      await expect(anchor(reordered)).resolves.toMatchObject({ imageUrl: reordered });
     });
 
     it('scans it afresh when it adds a query parameter', async () => {
       const extra = signed('b', undefined, '&w=64');
       await expect(prep(extra)).resolves.not.toEqual({ uploadId });
-      await expect(anchor(false, extra)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(anchor(extra)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
 
     it('scans it afresh on another trusted host', async () => {
       const other = signed('b', 'orchestration-new.civitai.com');
       await expect(prep(other)).resolves.not.toEqual({ uploadId });
-      await expect(anchor(false, other)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(anchor(other)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
 
     it('scans it afresh when the upload was kept before its url shape was', async () => {
@@ -560,7 +632,15 @@ describe('search upload status and search anchor', () => {
     it('keeps a refused upload refused', async () => {
       store.set(`packed:caches:search-upload:${uploadId}:refused`, 'blocked');
       await expect(prep(signed('b'))).resolves.toEqual({ uploadId });
-      await expect(anchor(false, signed('b'))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(anchor(signed('b'))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+
+    it('scans it afresh when its scan failed, so trying again can pass', async () => {
+      store.set(`packed:caches:search-upload:${uploadId}:refused`, 'scan-failed');
+      const again = await prep(signed('b'));
+      expect(again).not.toEqual({ uploadId });
+      uploadId = again.uploadId;
+      await expect(status()).resolves.toEqual({ status: 'ready' });
     });
   });
 
@@ -570,33 +650,33 @@ describe('search upload status and search anchor', () => {
       Date.now() + SEARCH_UPLOAD_SCAN_TIMEOUT_MS + 60_000
     ).toISOString();
     wf.getWorkflow.mockResolvedValue(late);
-    await expect(anchor(true)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(anchor()).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('refuses a scan with no completion time', async () => {
     const unknown = scanned();
     delete (unknown.steps[0] as { completedAt?: string }).completedAt;
     wf.getWorkflow.mockResolvedValue(unknown);
-    await expect(anchor(true)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(anchor()).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('keeps a refusal for a blob verdict that never came, even once it does', async () => {
     blob.readBlobState.mockResolvedValue({ verdict: 'pending' });
-    await expect(status(true)).resolves.toEqual({ status: 'pending' });
+    await expect(status()).resolves.toEqual({ status: 'pending' });
     vi.useFakeTimers({ now: Date.now() + SEARCH_UPLOAD_SCAN_TIMEOUT_MS + 1000 });
-    await expect(status(true)).resolves.toMatchObject({ status: 'refused' });
+    await expect(status()).resolves.toMatchObject({ status: 'refused' });
     blob.readBlobState.mockResolvedValue({
       verdict: 'rated',
       nsfwLevel: 'pg',
       blockedReason: null,
       location: null,
     });
-    await expect(anchor(true)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(anchor()).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('refuses a blob verdict that first came in after the timeout, without the kept refusal', async () => {
     blob.readBlobState.mockResolvedValue({ verdict: 'pending' });
-    await status(true);
+    await status();
     vi.useFakeTimers({ now: Date.now() + SEARCH_UPLOAD_SCAN_TIMEOUT_MS + 1000 });
     blob.readBlobState.mockResolvedValue({
       verdict: 'rated',
@@ -604,14 +684,14 @@ describe('search upload status and search anchor', () => {
       blockedReason: null,
       location: null,
     });
-    await expect(anchor(true)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(anchor()).rejects.toMatchObject({ code: 'FORBIDDEN' });
     store.forEach((_v, k) => k.endsWith(':refused') && store.delete(k));
-    await expect(anchor(true)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(anchor()).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('refuses an upload whose refusal was kept, whatever the scan now says', async () => {
     store.set(`packed:caches:search-upload:${uploadId}:refused`, 'blocked');
-    await expect(anchor(true)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(anchor()).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(wf.getWorkflow).not.toHaveBeenCalled();
   });
 
@@ -620,12 +700,12 @@ describe('search upload status and search anchor', () => {
     const inTime = scanned();
     wf.getWorkflow.mockResolvedValue({ status: 'processing', steps: [] });
     vi.useFakeTimers({ now: Date.now() + SEARCH_UPLOAD_SCAN_TIMEOUT_MS + 1000 });
-    await expect(status(true)).resolves.toMatchObject({ status: 'refused' });
+    await expect(status()).resolves.toMatchObject({ status: 'refused' });
     // The refusal is kept under its own key, which every later read checks first.
     const kept = [...store.entries()].find(([k]) => k.endsWith(':refused'));
     expect(kept?.[1]).toBe('timed-out');
     wf.getWorkflow.mockResolvedValue(inTime);
-    await expect(anchor(true)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(anchor()).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('keeps a passed blob verdict, so a later failed read does not stop the search', async () => {
@@ -651,19 +731,23 @@ describe('search upload status and search anchor', () => {
   it('refuses a scan that has not answered by the timeout, for a moderator too', async () => {
     wf.getWorkflow.mockResolvedValue({ status: 'processing', steps: [] });
     vi.useFakeTimers({ now: Date.now() + SEARCH_UPLOAD_SCAN_TIMEOUT_MS + 1000 });
-    await expect(status(true)).resolves.toEqual({
+    await expect(status()).resolves.toEqual({
       status: 'refused',
       message: SEARCH_UPLOAD_REFUSED_MESSAGE,
     });
   });
 
   it.each(['failed', 'expired', 'canceled'])(
-    'refuses a scan that %s, for a moderator too',
+    'tells the uploader a scan that %s could not check the image, apart from a refusal',
     async (wfStatus) => {
       wf.getWorkflow.mockResolvedValue({ status: wfStatus, steps: [] });
-      await expect(anchor(true)).rejects.toMatchObject({
+      await expect(status()).resolves.toEqual({
+        status: 'failed',
+        message: SEARCH_UPLOAD_SCAN_FAILED_MESSAGE,
+      });
+      await expect(anchor()).rejects.toMatchObject({
         code: 'FORBIDDEN',
-        message: SEARCH_UPLOAD_REFUSED_MESSAGE,
+        message: SEARCH_UPLOAD_SCAN_FAILED_MESSAGE,
       });
     }
   );
@@ -675,27 +759,27 @@ describe('search upload status and search anchor', () => {
       blockedReason: 'refused',
       location: null,
     });
-    await expect(anchor(true)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(anchor()).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('refuses a moderator a minor flag, with only the generic message', async () => {
     wf.getWorkflow.mockResolvedValue(
       scanned({ jointAgeClassification: { ran: true, minorDetected: true, detections: [] } })
     );
-    await expect(status(true)).resolves.toEqual({
+    await expect(status()).resolves.toEqual({
       status: 'refused',
       message: SEARCH_UPLOAD_REFUSED_MESSAGE,
     });
   });
 
-  it('refuses a non-moderator a photo, and lets a moderator search', async () => {
+  it('passes an image with faces in it', async () => {
     wf.getWorkflow.mockResolvedValue(
       scanned({
         jointAgeClassification: { ran: true, detections: [{ animeProbability: 0.1 }] },
       })
     );
-    await expect(anchor()).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(anchor(true)).resolves.toMatchObject({ nsfwLevel: 1 });
+    await expect(status()).resolves.toEqual({ status: 'ready' });
+    await expect(anchor()).resolves.toMatchObject({ nsfwLevel: 1 });
   });
 
   it('logs a refusal with ids and the reason, never the url', async () => {
@@ -731,8 +815,7 @@ describe('a refused upload with no source', () => {
   const HOOK = 'https://discord.test/mod-alerts';
   const fetchMock = vi.fn();
   let uploadId: string;
-  const status = (isModerator = false) =>
-    getSearchUploadStatus({ userId: 5, uploadId, isModerator });
+  const status = () => getSearchUploadStatus({ userId: 5, uploadId });
   const prepare = (source: Parameters<typeof prepareSearchUpload>[0]['source']) =>
     prepareSearchUpload({ userId: 5, url: BLOB_URL, source, req: {} as never });
   const keptAlerts = async () =>
@@ -754,7 +837,7 @@ describe('a refused upload with no source', () => {
     orch.submitSearchUploadScan.mockResolvedValueOnce('wf-barrier');
     const { uploadId: id } = await prepare({ kind: 'none' });
     minor();
-    await getSearchUploadStatus({ userId: 5, uploadId: id, isModerator: false });
+    await getSearchUploadStatus({ userId: 5, uploadId: id });
     await vi.waitFor(async () => {
       expect(alertBodies()).toHaveLength(before + 1);
       expect(await keptAlerts()).toContainEqual(
@@ -767,28 +850,30 @@ describe('a refused upload with no source', () => {
     wf.getWorkflow.mockResolvedValue(
       scanned({ jointAgeClassification: { ran: true, minorDetected: true, detections: [] } })
     );
-  const TRIGGERS: [string, () => void][] = [
-    ['minor', minor],
-    ['blocked', () => wf.getWorkflow.mockResolvedValue(scanned({ blockedReason: 'refused' }))],
-    [
-      'blob-blocked',
-      () =>
+  type Trigger = { label: string; reason: string; set: () => void };
+  const TRIGGERS: Trigger[] = [
+    { label: 'minor', reason: 'minor', set: minor },
+    {
+      label: 'blocked',
+      reason: 'blocked',
+      set: () => wf.getWorkflow.mockResolvedValue(scanned({ blockedReason: 'refused' })),
+    },
+    {
+      label: 'blob-blocked',
+      reason: 'blob-blocked',
+      set: () =>
         blob.readBlobState.mockResolvedValue({
           verdict: 'rated',
           nsfwLevel: 'pg',
           blockedReason: 'refused',
           location: null,
         }),
-    ],
-    ...['failed', 'expired', 'canceled'].map((status): [string, () => void] => [
-      'scan-failed',
-      () => wf.getWorkflow.mockResolvedValue({ status, steps: [] }),
-    ]),
+    },
   ];
 
   beforeEach(async () => {
     vi.useRealTimers();
-    setEnv({ SEARCH_UPLOAD_FACE_ANIME_MIN: '0.5', DISCORD_WEBHOOK_MOD_ALERTS: HOOK });
+    setEnv({ DISCORD_WEBHOOK_MOD_ALERTS: HOOK });
     fetchMock.mockReset().mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);
     h.claim.mockReset().mockResolvedValue(async () => undefined);
@@ -820,8 +905,8 @@ describe('a refused upload with no source', () => {
   });
 
   it.each(TRIGGERS)(
-    'keeps a %s refusal once and alerts moderators without the workflow',
-    async (reason, set) => {
+    'keeps a $label refusal once and alerts moderators without the workflow',
+    async ({ reason, set }) => {
       set();
       await expect(status()).resolves.toMatchObject({ status: 'refused' });
       await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
@@ -857,9 +942,10 @@ describe('a refused upload with no source', () => {
     expect(await ownKept()).toEqual([]);
   });
 
-  it.each<[string, () => void]>([
+  it.each<[string, string, () => void]>([
     [
       'timed-out',
+      'refused',
       () => {
         const late = scanned();
         (late.steps[0] as { completedAt: string }).completedAt = new Date(
@@ -868,18 +954,19 @@ describe('a refused upload with no source', () => {
         wf.getWorkflow.mockResolvedValue(late);
       },
     ],
-    [
-      'faces',
-      () =>
-        wf.getWorkflow.mockResolvedValue(
-          scanned({
-            jointAgeClassification: { ran: true, detections: [{ animeProbability: 0.1 }] },
-          })
-        ),
-    ],
-  ])('does not alert for a %s refusal', async (_reason, set) => {
+    ...['failed', 'expired', 'canceled'].map((ended): [string, string, () => void] => [
+      `scan-failed (${ended})`,
+      'failed',
+      () => wf.getWorkflow.mockResolvedValue({ status: ended, steps: [] }),
+    ]),
+  ])('does not alert for a %s refusal', async (_reason, shown, set) => {
+    const { logToAxiom } = await import('~/server/logging/client');
     set();
-    await expect(status()).resolves.toMatchObject({ status: 'refused' });
+    await expect(status()).resolves.toMatchObject({ status: shown });
+    // Still logged.
+    expect(logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'search-upload-refused', workflowId: 'wf-1' })
+    );
     await barrier();
     expect(alertBodies()).toHaveLength(1);
     expect(await ownKept()).toEqual([]);
@@ -923,7 +1010,7 @@ describe('a refused upload with no source', () => {
     );
 
     it.each(['failed', 'expired', 'canceled'])(
-      'with its scan still running is alerted scan-failed once when the scan ends %s',
+      'with its scan still running is dropped without an alert when the scan ends %s',
       async (ended) => {
         running();
         pastTimeout();
@@ -931,11 +1018,11 @@ describe('a refused upload with no source', () => {
         await expect(sweep()).resolves.toMatchObject({ decided: 0, waiting: 1 });
         wf.getWorkflow.mockResolvedValue({ status: ended, steps: [] });
         await expect(sweep()).resolves.toMatchObject({ decided: 1, incomplete: 0 });
+        expect(queued()).toEqual([]);
         vi.useRealTimers();
         await barrier();
-        expect(alertBodies()).toHaveLength(2);
-        expect(alertBodies()[0].embeds[0].description).toContain('Reason: scan-failed');
-        expect(await ownKept()).toEqual([{ userId: 5, reason: 'scan-failed', workflowId: 'wf-1' }]);
+        expect(alertBodies()).toHaveLength(1);
+        expect(await ownKept()).toEqual([]);
       }
     );
 
@@ -962,7 +1049,7 @@ describe('a refused upload with no source', () => {
       pastTimeout();
       await refusedTimedOut();
       await expect(sweep()).resolves.toMatchObject({ decided: 0, waiting: 1 });
-      TRIGGERS[2][1]();
+      TRIGGERS[2].set();
       await expect(sweep()).resolves.toMatchObject({ decided: 1 });
       vi.useRealTimers();
       await barrier();
@@ -1034,16 +1121,19 @@ describe('a refused upload with no source', () => {
     const sweep = (at = Date.now() + NO_SOURCE_SWEEP_GRACE_MS) => sweepNoSourceUploads(at);
     const queued = () => [...sweepSet.keys()].filter((m) => m.includes(uploadId));
 
-    it.each(TRIGGERS)('is decided by the sweep, kept and alerted for %s', async (reason, set) => {
-      set();
-      await expect(sweep()).resolves.toMatchObject({ decided: 1, incomplete: 0, left: 0 });
-      await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
-      await barrier();
-      expect(alertBodies()).toHaveLength(2);
-      expect(alertBodies()[0].embeds[0].description).toContain(`Reason: ${reason}`);
-      expect(await ownKept()).toEqual([{ userId: 5, reason, workflowId: 'wf-1' }]);
-      expect(queued()).toEqual([]);
-    });
+    it.each(TRIGGERS)(
+      'is decided by the sweep, kept and alerted for $label',
+      async ({ reason, set }) => {
+        set();
+        await expect(sweep()).resolves.toMatchObject({ decided: 1, incomplete: 0, left: 0 });
+        await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
+        await barrier();
+        expect(alertBodies()).toHaveLength(2);
+        expect(alertBodies()[0].embeds[0].description).toContain(`Reason: ${reason}`);
+        expect(await ownKept()).toEqual([{ userId: 5, reason, workflowId: 'wf-1' }]);
+        expect(queued()).toEqual([]);
+      }
+    );
 
     it('is left to the uploader for the grace period', async () => {
       minor();
@@ -1126,26 +1216,65 @@ describe('a refused upload with no source', () => {
     });
   });
 
-  it('logs the refusal with its ids, and still alerts, when it cannot be kept', async () => {
+  it('is alerted by the next sweep when its alert row could not be kept on the poll', async () => {
     const { logToAxiom } = await import('~/server/logging/client');
     minor();
     await pg.exec('ALTER TABLE "SearchUploadAlert" RENAME TO "SearchUploadAlertAway"');
     try {
-      await status();
-      await vi.waitFor(() => expect(alertBodies()).toHaveLength(1));
-      await vi.waitFor(() =>
-        expect(logToAxiom).toHaveBeenCalledWith(
-          expect.objectContaining({
-            name: 'search-upload-no-source-alert-failed',
-            reason: 'minor',
-            userId: 5,
-            workflowId: 'wf-1',
-          })
-        )
+      await expect(status()).resolves.toMatchObject({ status: 'refused' });
+      expect(logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'search-upload-no-source-alert-failed',
+          reason: 'minor',
+          userId: 5,
+          workflowId: 'wf-1',
+        })
       );
     } finally {
       await pg.exec('ALTER TABLE "SearchUploadAlertAway" RENAME TO "SearchUploadAlert"');
     }
+    await expect(
+      sweepNoSourceUploads(Date.now() + NO_SOURCE_SWEEP_GRACE_MS)
+    ).resolves.toMatchObject({ decided: 1, incomplete: 0 });
+    await barrier();
+    expect(alertBodies()).toHaveLength(2);
+    expect(alertBodies()[0].embeds[0].description).toContain('Reason: minor');
+    expect(await ownKept()).toEqual([{ userId: 5, reason: 'minor', workflowId: 'wf-1' }]);
+  });
+  describe('whose alert row cannot be kept', () => {
+    const sweep = () => sweepNoSourceUploads(Date.now() + NO_SOURCE_SWEEP_GRACE_MS);
+    const queued = () => [...sweepSet.keys()].filter((m) => m.includes(uploadId));
+    const claimKey = () => `packed:caches:search-upload:${uploadId}:alerting`;
+    const refusedStamp = () => store.get(`packed:caches:search-upload:${uploadId}:refused`);
+
+    it('stays queued for the sweep until the row is kept, then is alerted once', async () => {
+      minor();
+      await pg.exec('ALTER TABLE "SearchUploadAlert" RENAME TO "SearchUploadAlertAway"');
+      try {
+        await expect(sweep()).resolves.toMatchObject({ decided: 0, waiting: 1 });
+        expect(queued()).toHaveLength(1);
+        expect(refusedStamp()).toBeUndefined();
+        expect(store.has(claimKey())).toBe(false);
+      } finally {
+        await pg.exec('ALTER TABLE "SearchUploadAlertAway" RENAME TO "SearchUploadAlert"');
+      }
+      await expect(sweep()).resolves.toMatchObject({ decided: 1 });
+      expect(queued()).toEqual([]);
+      expect(refusedStamp()).toBe('minor');
+      await barrier();
+      expect(alertBodies()).toHaveLength(2);
+      expect(await ownKept()).toEqual([{ userId: 5, reason: 'minor', workflowId: 'wf-1' }]);
+    });
+
+    it('is left to the decide holding the claim: no alert, no kept refusal', async () => {
+      minor();
+      store.set(claimKey(), '1');
+      await expect(status()).resolves.toMatchObject({ status: 'refused' });
+      await expect(sweep()).resolves.toMatchObject({ decided: 0, waiting: 1 });
+      expect(refusedStamp()).toBeUndefined();
+      expect(await ownKept()).toEqual([]);
+      expect(alertBodies()).toEqual([]);
+    });
   });
 });
 

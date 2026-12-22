@@ -19,8 +19,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
+	"github.com/civitai/civitai/apps/feed-go/internal/hiddenprefs"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
+	"github.com/civitai/civitai/apps/feed-go/internal/placement"
 	"github.com/civitai/civitai/apps/feed-go/internal/remixgallery"
 	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
@@ -55,6 +57,8 @@ type visibilityFixture struct {
 		HiddenPrefs struct {
 			Key    string            `json:"key"`
 			Fields map[string]string `json:"fields"`
+			// Fills are the lists the hash does not hold that Node reads (the blocked-by list).
+			Fills []prefsFill `json:"fills"`
 		} `json:"hiddenPrefs"`
 	} `json:"redis"`
 	Expect struct {
@@ -128,8 +132,9 @@ func loadVisibilityFixtures(t *testing.T) []visibilityFixture {
 	if len(out) < 11 || kinds["hosts"] < 1 || kinds["hasEntries"] < 2 || kinds["reservedTeam"] < 1 || kinds["pending"] < 2 || kinds["hostVisible"] < 9 {
 		t.Fatalf("%d remix-visibility fixtures, statements %v; want at least 11 fixtures, 1 hosts, 2 hasEntries, 1 reservedTeam, 2 pending, 9 hostVisible", len(out), kinds)
 	}
-	if handBacks["remix-visibility-host-not-visible"] < 4 || handBacks["remix-visibility-owner"] < 1 || handBacks["remix-gallery-moderator"] < 1 {
-		t.Fatalf("hand-back fixtures %v; want at least 4 remix-visibility-host-not-visible, 1 remix-visibility-owner, 1 remix-gallery-moderator", handBacks)
+	if handBacks["remix-visibility-host-not-visible"] < 4 || handBacks["remix-gallery-moderator"] < 1 || kinds["ownerPendingCount"] != len(remixVisibilityOwnerFixtures) {
+		t.Fatalf("hand-back fixtures %v, owner pending counts %d; want at least 4 remix-visibility-host-not-visible and 1 remix-gallery-moderator, and %d owner counts",
+			handBacks, kinds["ownerPendingCount"], len(remixVisibilityOwnerFixtures))
 	}
 	return out
 }
@@ -181,8 +186,17 @@ func (d *visibilityDB) on(pool string) *testkit.DB {
 	}}}}
 }
 
-// visibilityServer is a server with the route on over the fixture's rows and hosts cache.
+// visibilityServer is a server with the route on over the fixture's rows and hosts cache, and, for a
+// fixture whose hash misses the blocked-by list, FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS on (the
+// fill over the fixture's rows, its write-back into the fake).
 func visibilityServer(t *testing.T, reg *prometheus.Registry, fx visibilityFixture) (*Server, *testkit.Redis, *proxyRecorder, *visibilityDB) {
+	t.Helper()
+	s, rdb, up, db, _ := visibilityServerFill(t, reg, fx, len(fx.Redis.HiddenPrefs.Fills) > 0)
+	return s, rdb, up, db
+}
+
+// visibilityServerFill is visibilityServer with the fill on (fill) or off, and the fill's two pools.
+func visibilityServerFill(t *testing.T, reg *prometheus.Registry, fx visibilityFixture, fill bool) (*Server, *testkit.Redis, *proxyRecorder, *visibilityDB, [2]*prefsFillDB) {
 	t.Helper()
 	rdb := testkit.NewRedis()
 	for k, v := range fx.Redis.Hosts {
@@ -219,9 +233,62 @@ func visibilityServer(t *testing.T, reg *prometheus.Registry, fx visibilityFixtu
 			Primary:   db.on("primary"),
 			Hosts:     &hydrate.PackedReader{Redis: rdb},
 			BlockedBy: &modelfeed.PackedHiddenPrefs{Redis: rdb},
+			// FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER on, TIER_METADATA_KEY Node's default: the owner's
+			// tier read as Node reads it (TestRemixVisibilityGoldenTierOff runs without).
+			TierKey: placement.TierKey,
+			// FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER on: the owner fixtures are served
+			// (TestRemixVisibilityGoldenOwnerOff runs without).
+			ServeOwnerView: true,
 		},
 	}
-	return s, rdb, up, db
+	var fdbs [2]*prefsFillDB
+	if fill {
+		viewer := 0
+		if fx.Request.ViewerID != nil {
+			viewer = *fx.Request.ViewerID
+		}
+		fills := fx.Redis.HiddenPrefs.Fills
+		fdbs = [2]*prefsFillDB{{t: t, db: "read", fills: fills, viewer: viewer}, {t: t, db: "write", fills: fills, viewer: viewer}}
+		observe, latency := s.Metrics.HiddenPrefsFillObservers(EndpointRemixVisibility)
+		s.RemixGallery.BlockedByFill = &hiddenprefs.Deps{Cache: rdb, FillMisses: true,
+			Replica: fdbs[0].querier(), Primary: fdbs[1].querier(), WriteBack: true, Writer: rdb,
+			Observe: observe, ObserveFillLatency: latency}
+	}
+	return s, rdb, up, db, fdbs
+}
+
+// checkPrefsWriteBack requires each of fills read once and written into the hash with exactly Node's
+// bytes, every field the hash held before (prefsBefore) left as it was, nothing else in it, and each
+// counted written_back under endpoint.
+func checkPrefsWriteBack(t *testing.T, name string, reg *prometheus.Registry, endpoint string, fills []prefsFill, fdbs [2]*prefsFillDB, prefsBefore, prefsAfter map[string]string) {
+	t.Helper()
+	written := map[string]string{}
+	for _, fl := range fills {
+		b, err := base64.StdEncoding.DecodeString(fl.Written.Packed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		written[fl.Field] = string(b)
+		if fdbs[0].used[fl.Field]+fdbs[1].used[fl.Field] != 1 {
+			t.Errorf("%s: %s filled %d times, want once", name, fl.Field, fdbs[0].used[fl.Field]+fdbs[1].used[fl.Field])
+		}
+		wl := map[string]string{"feed_endpoint": endpoint, "field": fl.Field, "outcome": hiddenprefs.FillWrittenBack}
+		if v, _ := metricValue(t, reg, "feed_go_hidden_prefs_fill_total", wl); v != 1 {
+			t.Errorf("%s: fill%v = %v, want 1", name, wl, v)
+		}
+	}
+	for field, v := range prefsAfter {
+		want, wrote := written[field]
+		if !wrote {
+			want = prefsBefore[field]
+		}
+		if v != want {
+			t.Errorf("%s: hash field %s %x, want %x (Node's)", name, field, v, want)
+		}
+	}
+	if len(prefsAfter) != len(prefsBefore)+len(written) {
+		t.Errorf("%s: hash fields %d, want the %d it held and Node's %d", name, len(prefsAfter), len(prefsBefore), len(written))
+	}
 }
 
 // visibilityFixtureRequest is visibilityRequest for fx's viewer, a moderator where fx says so.
@@ -272,10 +339,21 @@ func TestRemixVisibilityGolden(t *testing.T) {
 			}
 			for _, f := range formats {
 				reg := prometheus.NewRegistry()
-				s, rdb, up, db := visibilityServer(t, reg, fx)
-				before := homeBlockCacheState(rdb)
+				fills := fx.Redis.HiddenPrefs.Fills
+				s, rdb, up, db, fdbs := visibilityServerFill(t, reg, fx, len(fills) > 0)
+				prefsKey := fx.Redis.HiddenPrefs.Key
+				prefsBefore := rdb.Hash(prefsKey)
+				before := cacheStateExcept(rdb, prefsKey)
 				w := httptest.NewRecorder()
 				PublicMux(s).ServeHTTP(w, visibilityFixtureRequest(fx, f.headers))
+				if len(fills) > 0 {
+					checkPrefsWriteBack(t, f.name, reg, EndpointRemixVisibility, fills, fdbs, prefsBefore, rdb.Hash(prefsKey))
+				} else if !reflect.DeepEqual(rdb.Hash(prefsKey), prefsBefore) {
+					t.Errorf("%s: the hidden-preferences hash changed", f.name)
+				}
+				if after := cacheStateExcept(rdb, prefsKey); after != before {
+					t.Errorf("%s: the cache changed:\n before %s\n after  %s", f.name, before, after)
+				}
 				if fx.Expect.GoHandBack != "" {
 					reasons := fallbackReasonsOf(t, reg, EndpointRemixVisibility)
 					if len(reasons) != 1 || reasons[0] != fx.Expect.GoHandBack {
@@ -302,12 +380,117 @@ func TestRemixVisibilityGolden(t *testing.T) {
 				if w.Header().Get(ServedByHeader) != ServedByGo || up.calls != 0 {
 					t.Errorf("%s: served by %q, proxied %d times; want go and 0", f.name, w.Header().Get(ServedByHeader), up.calls)
 				}
-				if after := homeBlockCacheState(rdb); after != before {
-					t.Errorf("%s: the cache changed:\n before %s\n after  %s", f.name, before, after)
-				}
 				checkVisibilityStatements(t, f.name, fx, db)
 			}
 		})
+	}
+}
+
+// Without FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS (the default), and with it on but the primary
+// pool not opened (the block lists fill from the primary), every fixture whose hash misses the blocked-by
+// list is the remix-visibility-prefs-miss hand-back after the host check alone, having filled and written
+// nothing.
+func TestRemixVisibilityGoldenPrefsMissHandsBack(t *testing.T) {
+	n := 0
+	for _, fx := range loadVisibilityFixtures(t) {
+		if len(fx.Redis.HiddenPrefs.Fills) == 0 {
+			continue
+		}
+		n++
+		for _, noPrimary := range []bool{false, true} {
+			reg := prometheus.NewRegistry()
+			s, rdb, up, db, fdbs := visibilityServerFill(t, reg, fx, noPrimary)
+			if noPrimary {
+				s.RemixGallery.BlockedByFill.Primary = nil
+			}
+			prefsBefore := rdb.Hash(fx.Redis.HiddenPrefs.Key)
+			before := homeBlockCacheState(rdb)
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, visibilityFixtureRequest(fx, nil))
+			if reasons := fallbackReasonsOf(t, reg, EndpointRemixVisibility); !reflect.DeepEqual(reasons, []string{"remix-visibility-prefs-miss"}) || up.calls != 1 {
+				t.Errorf("%s (no primary %v): reasons %v, proxied %d; want [remix-visibility-prefs-miss], 1", fx.Name, noPrimary, reasons, up.calls)
+			}
+			if homeBlockCacheState(rdb) != before || !reflect.DeepEqual(rdb.Hash(fx.Redis.HiddenPrefs.Key), prefsBefore) {
+				t.Errorf("%s (no primary %v): the cache changed on a hand-back", fx.Name, noPrimary)
+			}
+			if fdbs[0] != nil && len(fdbs[0].used)+len(fdbs[1].used) != 0 {
+				t.Errorf("%s: filled %v %v before handing back", fx.Name, fdbs[0].used, fdbs[1].used)
+			}
+			for _, st := range fx.Expect.Statements {
+				want := 0
+				if st.Name == "hostVisible" {
+					want = 1
+				}
+				if db.used[st.Name] != want {
+					t.Errorf("%s: statement %s sent %d times, want %d", fx.Name, st.Name, db.used[st.Name], want)
+				}
+			}
+		}
+	}
+	if n < 3 {
+		t.Fatalf("%d fixtures missing the blocked-by list, want at least 3", n)
+	}
+}
+
+// remixVisibilityTierFixtures are the fixtures whose answer the gallery owner's tier changes.
+var remixVisibilityTierFixtures = map[string]bool{"signed-in-blue-gold-tier": true}
+
+// Without the tier read (FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER's default), a fixture whose answer the
+// owner's tier changes is handed back as remix-visibility-tier and proxied to Node once, in both formats.
+func TestRemixVisibilityGoldenTierOff(t *testing.T) {
+	seen := 0
+	for _, fx := range loadVisibilityFixtures(t) {
+		if !remixVisibilityTierFixtures[fx.Name] {
+			continue
+		}
+		seen++
+		for _, headers := range []map[string]string{nil, {"x-client": "web", "x-client-version": "5.1.0"}} {
+			reg := prometheus.NewRegistry()
+			s, _, up, _ := visibilityServer(t, reg, fx)
+			s.RemixGallery.TierKey = ""
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, visibilityFixtureRequest(fx, headers))
+			if reasons := fallbackReasonsOf(t, reg, EndpointRemixVisibility); len(reasons) != 1 || reasons[0] != "remix-visibility-tier" {
+				t.Errorf("%s: hand-back reasons %v, want [remix-visibility-tier]", fx.Name, reasons)
+			}
+			if w.Header().Get(ServedByHeader) == ServedByGo || up.calls != 1 {
+				t.Errorf("%s: served by %q, proxied %d times; want Node and 1", fx.Name, w.Header().Get(ServedByHeader), up.calls)
+			}
+		}
+	}
+	if seen != len(remixVisibilityTierFixtures) {
+		t.Fatalf("%d tier fixtures found, want %d", seen, len(remixVisibilityTierFixtures))
+	}
+}
+
+// remixVisibilityOwnerFixtures are the fixtures asked by the host's owner.
+var remixVisibilityOwnerFixtures = map[string]bool{"signed-in-owner-viewer": true, "signed-in-owner-minor-host": true, "signed-in-owner-green-r-host": true}
+
+// Without the owner's view (FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER's default), each owner fixture is
+// handed back as remix-visibility-owner and proxied to Node once, in both formats.
+func TestRemixVisibilityGoldenOwnerOff(t *testing.T) {
+	seen := 0
+	for _, fx := range loadVisibilityFixtures(t) {
+		if !remixVisibilityOwnerFixtures[fx.Name] {
+			continue
+		}
+		seen++
+		for _, headers := range []map[string]string{nil, {"x-client": "web", "x-client-version": "5.1.0"}} {
+			reg := prometheus.NewRegistry()
+			s, _, up, _ := visibilityServer(t, reg, fx)
+			s.RemixGallery.ServeOwnerView = false
+			w := httptest.NewRecorder()
+			PublicMux(s).ServeHTTP(w, visibilityFixtureRequest(fx, headers))
+			if reasons := fallbackReasonsOf(t, reg, EndpointRemixVisibility); len(reasons) != 1 || reasons[0] != "remix-visibility-owner" {
+				t.Errorf("%s: hand-back reasons %v, want [remix-visibility-owner]", fx.Name, reasons)
+			}
+			if w.Header().Get(ServedByHeader) == ServedByGo || up.calls != 1 {
+				t.Errorf("%s: served by %q, proxied %d times; want Node and 1", fx.Name, w.Header().Get(ServedByHeader), up.calls)
+			}
+		}
+	}
+	if seen != len(remixVisibilityOwnerFixtures) {
+		t.Fatalf("%d owner fixtures found, want %d", seen, len(remixVisibilityOwnerFixtures))
 	}
 }
 

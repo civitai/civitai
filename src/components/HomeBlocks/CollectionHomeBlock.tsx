@@ -24,8 +24,10 @@ import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { ImageCard } from '~/components/Cards/ImageCard';
 import { RemixFlyoutLayoutProvider } from '~/components/RemixGallery/remix-flyout-layout';
 import { ModelCard } from '~/components/Cards/ModelCard';
+import { isHomeBlockPriorityItem } from '~/components/HomeBlocks/homeBlockPriority';
 import { HomeBlockWrapper } from '~/components/HomeBlocks/HomeBlockWrapper';
 import { ITEMS_PER_ROW } from '~/components/HomeBlocks/homeBlockItems';
+import { HOME_BLOCK_DEFAULT_ROWS } from '~/shared/constants/home-block.constants';
 import { FlagRacePanel } from '~/components/HatTurf/FlagRace/FlagRacePanel';
 import flagClasses from '~/components/HatTurf/FlagRace/FlagRacePanel.module.scss';
 import { TreeFarmHomeHeader } from '~/components/Events/TreeFarm/TreeFarmHomeHeader';
@@ -42,7 +44,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { PostCard } from '~/components/Cards/PostCard';
 import { ArticleCard } from '~/components/Cards/ArticleCard';
 import { trpc } from '~/utils/trpc';
-import { shuffle } from '~/utils/array-helpers';
+import { useHomeBlockShuffle } from '~/components/HomeBlocks/homeBlockShuffle';
 import { FlagRowProviders, useFlagRow } from '~/components/HatTurf/FlagRace/FlagRowProviders';
 import classes from '~/components/HomeBlocks/HomeBlock.module.scss';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
@@ -80,7 +82,9 @@ function TreeFarmHomeBlock() {
   return canRead ? <TreeFarmHomeHeader /> : null;
 }
 
-const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props) => {
+const NO_ITEMS: never[] = [];
+
+const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex, priority }: Props) => {
   const { data: homeBlock, isLoading } = trpc.homeBlock.getHomeBlock.useQuery(
     { id: homeBlockId },
     { trpc: { context: { skipBatch: true } } }
@@ -93,12 +97,9 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
   const features = useFeatureFlags();
   const flagEvent = features.flagRace ? metadata.collection?.flagRace : undefined;
   // A Flag Race row is one row that scrolls, holding every one of today's flags.
-  const rows = flagEvent ? 1 : metadata.collection?.rows ?? 2;
+  const rows = flagEvent ? 1 : metadata.collection?.rows ?? HOME_BLOCK_DEFAULT_ROWS;
   const flagRow = useFlagRow(flagEvent);
-  const shuffled = useMemo(() => {
-    if (!collection?.items) return [];
-    return shuffle([...collection.items]);
-  }, [collection?.items]);
+  const shuffled = useHomeBlockShuffle(collection?.items ?? NO_ITEMS, dedupeOrder(blockIndex));
 
   const shuffledData = useMemo(() => shuffled.map((x) => x.data), [shuffled]);
 
@@ -129,10 +130,9 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
   }, [preferred, shuffledData, flagReveal.revealed]);
 
   const maxPerUser = metadata.collection?.maxPerUser;
-  // Served from the same shared, viewer-agnostic entry the feed block is, so image items arrive
-  // with `reactions: []` for every viewer. Passed straight into the cap rather than held in a
-  // binding of its own, which removes the INVITED mistake of rendering the un-hydrated list —
-  // not every one: `filtered` is still in scope, and so is what `ImagesProvider` is handed below.
+  // Hydrated before the cap, so the reaction lookups are keyed on the filtered pool, which claims
+  // from blocks above never change; passed straight into the cap (`useHydratedImageReactions` says
+  // why).
   const items = useDedupedCappedItems(
     useHydratedImageReactions(useViewerEventDecorations(filtered, { entity: type }), {
       entity: type,
@@ -204,8 +204,7 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
   }
 
   const link = metadata.link || `/collections/${collection?.id ?? metadata.collection?.id}`;
-  const itemType = collection?.items?.[0]?.type || 'model';
-  const Icon = icons[itemType];
+  const Icon = icons[type];
 
   const hasInfo = !!(metadata.description || metadata.selectionNote);
 
@@ -372,14 +371,25 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
                     }}
                   >
                     {useGrid && <div className={classes.gridMeta}>{MetaDataGrid}</div>}
-                    {items.map((item) => (
-                      <div key={item.id} className="p-2">
-                        {type === 'model' && <ModelCard data={item as any} forceInView />}
-                        {type === 'image' && <ImageCard data={item as any} />}
-                        {type === 'post' && <PostCard data={item as any} />}
-                        {type === 'article' && <ArticleCard data={item as any} />}
-                      </div>
-                    ))}
+                    {items.map((item, index) => {
+                      const itemPriority = isHomeBlockPriorityItem(priority, index);
+                      return (
+                        <div key={item.id} className="p-2">
+                          {type === 'model' && (
+                            <ModelCard data={item as any} forceInView priority={itemPriority} />
+                          )}
+                          {type === 'image' && (
+                            <ImageCard data={item as any} priority={itemPriority} />
+                          )}
+                          {type === 'post' && (
+                            <PostCard data={item as any} priority={itemPriority} />
+                          )}
+                          {type === 'article' && (
+                            <ArticleCard data={item as any} priority={itemPriority} />
+                          )}
+                        </div>
+                      );
+                    })}
                   </ReactionSettingsProvider>
                 </ImagesProvider>
               </RemixFlyoutLayoutProvider>
@@ -406,4 +416,6 @@ type Props = {
   metadata: HomeBlockMetaSchema;
   showAds?: boolean;
   blockIndex: number;
+  /** The page's first block of cards; see `homeBlockPriority`. */
+  priority?: boolean;
 };

@@ -118,11 +118,12 @@ export type ModEndpoint =
   | 'version-showcase/remove'
   | 'comment/bulk-delete'
   | 'comment/remove-as-tos'
-  | 'comment/fp-visibility'
   | 'comment/restore-from-tos'
+  | 'comment/set-hidden'
   | 'cosmetic/holdings-removed'
   | 'feedback/ticket-bug'
   | 'cosmetic/refund-box-purchase'
+  | 'cosmetic/refund-purchase'
   | 'messages/claim'
   | 'messages/release'
   | 'creator-services/resolve-dispute'
@@ -164,6 +165,7 @@ export type ModEndpoint =
   | 'text-scan'
   | 'text-scan/csam-hold/refer'
   | 'text-scan/csam-hold/mark-reported'
+  | 'text-scan/csam-hold/reverse'
   | 'text-scan/csam-hold/set-report-choice'
   | 'text-scan/csam-hold/resolve'
   | 'text-scan/model-rules-hold/resolve'
@@ -353,19 +355,23 @@ const countOf = (body: Record<string, unknown>, keys: string[]) =>
 // The main app's bulk comment and review endpoints reject more than 500 ids in one call.
 const MOD_ENDPOINT_ID_BATCH = 500;
 
-// BULK COMMENT ACTIONS (Retool's DeleteComments / ToSComments), by CommentV3 id.
+export type CommentBulkAction = 'bulkDelete' | 'removeAsTos' | 'restoreFromTos' | 'hide' | 'unhide';
+
+// BULK COMMENT ACTIONS (Retool's DeleteComments / ToSComments, plus hide/unhide), by CommentV3 id.
 export async function bulkCommentAction(input: {
-  action: 'bulkDelete' | 'removeAsTos' | 'restoreFromTos';
+  action: CommentBulkAction;
   commentIds: number[];
   userId: number;
   moderatorId: number;
-}): Promise<ActionResult & { affected?: number; heldIds?: number[] }> {
+}): Promise<ActionResult & { affected?: number }> {
   if (!input.commentIds.length) return { ok: false, error: 'Select at least one comment.' };
 
   const ENDPOINTS = {
     bulkDelete: ['comment/bulk-delete', 'Comment delete'],
     removeAsTos: ['comment/remove-as-tos', 'Comment ToS'],
     restoreFromTos: ['comment/restore-from-tos', 'Comment ToS restore'],
+    hide: ['comment/set-hidden', 'Comment hide'],
+    unhide: ['comment/set-hidden', 'Comment unhide'],
   } as const;
   const [path, label] = ENDPOINTS[input.action];
 
@@ -384,49 +390,43 @@ export async function bulkCommentAction(input: {
 
   let affected = 0;
   let failed = 0;
-  const heldIds: number[] = [];
   for (let i = 0; i < input.commentIds.length; i += MOD_ENDPOINT_ID_BATCH) {
     const commentIds = input.commentIds.slice(i, i + MOD_ENDPOINT_ID_BATCH);
-    const result = await callModEndpoint(path, { commentIds }, label);
+    const hidden =
+      input.action === 'hide'
+        ? { hidden: true }
+        : input.action === 'unhide'
+        ? { hidden: false }
+        : {};
+    const result = await callModEndpoint(path, { commentIds, ...hidden }, label);
     if (!result.ok) {
       if (!affected) return result;
       await logAction(`comments:${input.action}:${affected}`, input.userId, input.moderatorId);
-      const hidden = failed ? ` ${failed} more could not be restored and stay hidden.` : '';
+      const stuck = failed ? ` ${failed} more could not be restored and stay hidden.` : '';
       return {
         ok: false,
-        error: `${affected} of ${input.commentIds.length} went through,${hidden} then: ${result.error} Reload.`,
+        error: `${affected} of ${input.commentIds.length} went through,${stuck} then: ${result.error} Reload.`,
       };
     }
-    // `bulkDelete` answers `{ deleted }`; the ToS pair answer `{ comments: { count, failed? } }`.
+    // `bulkDelete` answers `{ deleted }`; the others answer `{ comments: { count, failed? } }`.
     const section = result.body.comments;
     const tos = section && typeof section === 'object' ? (section as Record<string, unknown>) : {};
     affected +=
       input.action === 'bulkDelete' ? countOf(result.body, ['deleted']) : countOf(tos, ['count']);
     failed += input.action === 'restoreFromTos' ? countOf(tos, ['failed']) : 0;
-    // Feature Pages comments the restore never shows again: they stay removed. The endpoint counts
-    // them only, so their ids are read back.
-    if (input.action === 'restoreFromTos' && countOf(tos, ['held']))
-      heldIds.push(
-        ...(
-          await dbWrite
-            .selectFrom('CommentV3')
-            .select('id')
-            .where('id', 'in', commentIds)
-            .where(sql<boolean>`"entityType"::text = 'featurePage'`)
-            .where('tosViolation', '=', true)
-            .where('deletedAt', 'is', null)
-            .execute()
-        ).map((r) => r.id)
-      );
   }
 
   // Reporting success on zero would write a ModActivity row attributing a deletion that did not happen.
-  if (affected === 0 && failed === 0 && !heldIds.length)
+  if (affected === 0 && failed === 0)
     return {
       ok: false,
       error:
         input.action === 'restoreFromTos'
           ? 'Nothing changed — those comments may not be flagged. Reload.'
+          : input.action === 'hide' || input.action === 'unhide'
+          ? `Nothing changed — those comments may already be ${
+              input.action === 'hide' ? 'hidden' : 'shown'
+            }. Reload.`
           : 'Nothing changed — those comments may already be gone. Reload.',
     };
 
@@ -437,8 +437,7 @@ export async function bulkCommentAction(input: {
       ok: false,
       error: `${failed} could not be restored and stay hidden. Restored ${affected}.`,
     };
-  // Both endpoints count rows they actually wrote, so a short count is real.
-  return heldIds.length ? { ok: true, affected, heldIds } : { ok: true, affected };
+  return { ok: true, affected };
 }
 
 // BULK REVIEW ACTIONS (Retool's DeleteReview / ExcludeOrIncludeReview).
@@ -1096,18 +1095,21 @@ export async function setRewardsEligibility(input: {
 // anything not bought from the shop, so that statement was one mistyped key away from deleting every
 // claimed cosmetic on the site. Scoped by userId here, and to the specific purchase.
 //
-// The Buzz is NOT returned automatically — Retool did not do it either, and a refund whose amount is
-// decided here rather than by the moderator is the wrong default for a money path. Use the Buzz panel.
+// A single cosmetic and a creator's box are refunded by the main app, which returns the Buzz from the
+// purchase's own ledger. A creator's box always reverses the creator's payout; a single cosmetic only
+// with `clawback`, otherwise Civitai pays. A pack and a platform box are taken back here, and their
+// Buzz is returned by hand in the Buzz panel.
 export async function refundShopPurchase(input: {
   userId: number;
   buzzTransactionId: string;
+  clawback: boolean;
   moderatorId: number;
 }): Promise<ActionResult> {
   const purchase = await dbWrite
     .selectFrom('UserCosmeticShopPurchases as p')
     .innerJoin('CosmeticShopItem as csi', 'csi.id', 'p.shopItemId')
     .leftJoin('ItemDefinition as d', 'd.id', 'csi.itemDefinitionId')
-    .select(['p.refunded', 'p.meta', 'csi.itemDefinitionId', 'd.sellerId'])
+    .select(['p.refunded', 'p.meta', 'csi.cosmeticId', 'csi.itemDefinitionId', 'd.sellerId'])
     .where('p.buzzTransactionId', '=', input.buzzTransactionId)
     .where('p.userId', '=', input.userId)
     .executeTakeFirst();
@@ -1121,6 +1123,26 @@ export async function refundShopPurchase(input: {
       'cosmetic/refund-box-purchase',
       { userId: input.userId, buzzTransactionId: input.buzzTransactionId },
       'Mystery box refund'
+    );
+    if (!result.ok) return result;
+    await logAction('shopRefund', input.userId, input.moderatorId);
+    return result.body.payoutFailures
+      ? {
+          ok: true,
+          warning:
+            "The buyer's Buzz is back, but the creator's payout was not reversed. Reverse it in the Buzz panel.",
+        }
+      : { ok: true };
+  }
+  if (purchase.cosmeticId != null) {
+    const result = await callModEndpoint(
+      'cosmetic/refund-purchase',
+      {
+        userId: input.userId,
+        buzzTransactionId: input.buzzTransactionId,
+        clawback: input.clawback,
+      },
+      'Cosmetic refund'
     );
     if (!result.ok) return result;
     await logAction('shopRefund', input.userId, input.moderatorId);
@@ -1284,8 +1306,8 @@ async function refreshRemovedHoldings(removed: RemovedHolding[], done: string) {
 }
 
 /**
- * The cosmetics a shelf purchase granted, all under its transaction id as `claimKey`: its one cosmetic,
- * or a pack's components. A pack member the buyer already owned was never granted, so has no such row.
+ * The cosmetics a pack purchase granted, all under its transaction id as `claimKey`. A pack member the
+ * buyer already owned was never granted, so has no such row.
  * Correct only while nothing else grants under a purchase's id.
  */
 function takeBackCosmetics(trx: Transaction<DB>, { userId, buzzTransactionId }: RefundTarget) {

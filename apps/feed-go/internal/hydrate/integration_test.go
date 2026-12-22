@@ -712,22 +712,41 @@ func TestIntegrationReactions(t *testing.T) {
 
 func TestIntegrationVisibleModel3DIDs(t *testing.T) {
 	e := integSetup(t, true)
+	// 1112904 is banned and 1112905 deleted; each other row fails one term of the by-id rule.
 	integtest.Exec(t, e.pool, `DELETE FROM "Model3D" WHERE id BETWEEN 1112000 AND 1112999;
-		INSERT INTO "Model3D" (id, "userId", status, "deletedAt") VALUES
-		  (1112001, 1112902, 'Published', NULL),
-		  (1112002, 1112901, 'Draft', NULL),
-		  (1112003, 1112902, 'Draft', NULL),
-		  (1112004, 1112902, 'Published', '2024-01-01 00:00:00');`)
+		DELETE FROM "User" WHERE id BETWEEN 1112900 AND 1112999;
+		INSERT INTO "User" (id, "bannedAt", "deletedAt") VALUES
+		  (1112901, NULL, NULL), (1112902, NULL, NULL),
+		  (1112904, '2024-01-01 00:00:00', NULL), (1112905, NULL, '2024-01-01 00:00:00');
+		INSERT INTO "Model3D" (id, "userId", status, "deletedAt", "nsfwLevel", "tosViolation", poi, availability) VALUES
+		  (1112001, 1112902, 'Published', NULL, 1, false, false, 'Public'),
+		  (1112002, 1112901, 'Draft', NULL, 1, false, false, 'Public'),
+		  (1112003, 1112902, 'Draft', NULL, 1, false, false, 'Public'),
+		  (1112004, 1112902, 'Published', '2024-01-01 00:00:00', 1, false, false, 'Public'),
+		  (1112006, 1112902, 'Published', NULL, 32, false, false, 'Public'),
+		  (1112007, 1112902, 'Published', NULL, 1, true, false, 'Public'),
+		  (1112008, 1112902, 'Published', NULL, 1, false, false, 'Private'),
+		  (1112009, 1112902, 'Published', NULL, 1, false, true, 'Public'),
+		  (1112010, 1112904, 'Published', NULL, 1, false, false, 'Public'),
+		  (1112011, 1112905, 'Published', NULL, 1, false, false, 'Public');`)
 	ctx := integtest.Ctx(t)
-	ids := []int{1112001, 1112002, 1112003, 1112004, 1112005}
+	ids := []int{1112001, 1112002, 1112003, 1112004, 1112005, 1112006, 1112007, 1112008, 1112009, 1112010, 1112011}
+	set := func(ids ...int) map[int]bool {
+		m := map[int]bool{}
+		for _, id := range ids {
+			m[id] = true
+		}
+		return m
+	}
 	cases := []struct {
 		viewer int
 		mod    bool
 		want   map[int]bool
 	}{
-		{0, false, map[int]bool{1112001: true}},
-		{1112901, false, map[int]bool{1112001: true, 1112002: true}},
-		{1112903, true, map[int]bool{1112001: true, 1112002: true, 1112003: true, 1112004: true}},
+		{0, false, set(1112001)},
+		{1112901, false, set(1112001, 1112002)},
+		{1112902, false, set(1112001, 1112003, 1112004, 1112006, 1112007, 1112008, 1112009)},
+		{1112903, true, set(1112001, 1112002, 1112003, 1112004, 1112006, 1112007, 1112008, 1112009, 1112010, 1112011)},
 	}
 	for _, c := range cases {
 		got, err := e.src.VisibleModel3DIDs(ctx, ids, c.viewer, c.mod)
@@ -735,7 +754,7 @@ func TestIntegrationVisibleModel3DIDs(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(got, c.want) {
-			t.Fatalf("viewer %d mod %v = %v, want %v", c.viewer, c.mod, got, c.want)
+			t.Fatalf("viewer %d mod %v = %v, want %v", c.viewer, c.mod, integKeys(got), integKeys(c.want))
 		}
 	}
 }

@@ -1,8 +1,11 @@
 import type { Handle, HandleServerError, ServerInit } from '@sveltejs/kit';
 import { building } from '$app/environment';
 import {
+  isFollowableRequest,
   isNavigationRequest,
   parseCookieHeader,
+  spokeFollowResponse,
+  spokeForbiddenResponse,
   spokeReauthResponse,
   spokeUnavailableResponse,
   withSetCookies,
@@ -30,8 +33,8 @@ import {
   SHEET_COOKIE,
 } from '$lib/server/held-sheet';
 
-// Where authenticated-but-not-a-moderator users get sent. A 403 would be a dead end (re-login can't
-// grant the role); bounce them to the main site instead. Overridable via env for non-prod hosts.
+// "Back to Civitai" for a signed-in account that isn't a moderator, and where its non-page requests are sent.
+// Overridable via env for non-prod hosts.
 const NON_MODERATOR_REDIRECT = civitaiAppUrl();
 
 // AUTH ADAPTER — read the Cookie header → ask the shared spoke guard → act. The guard's decision logic is
@@ -39,7 +42,8 @@ const NON_MODERATOR_REDIRECT = civitaiAppUrl();
 // Node runtime, so the guard can resolve the rich user via redis/the hub identity endpoint.
 //
 //   login     → no valid session  → redirect to this app's /api/auth/authorize, returning here afterward
-//   forbidden → signed in, not mod → redirect to civitai.com (not a 403 — re-login can't help)
+//   forbidden → signed in, not mod → a page load gets "<user> can't use Moderator" with Switch account;
+//               anything else is redirected to civitai.com
 //   ok        → authenticated moderator → populate locals.user and continue
 
 const SHEET_SIGN_IN_OUT_PATHS = new Set([
@@ -128,7 +132,7 @@ export const CREDENTIAL_ATTRIBUTION_EVENT = 'webhook credential presented';
  * 🔴 NOTHING DERIVED FROM THE TOKEN'S BYTES GOES IN THE RECORD — no value, prefix, suffix, length or
  * hash. Any of those is a credential oracle on a log stream that is far more widely readable than the
  * secret store. The class NAME is the whole payload. `pathname` specifically, never `url.href` or
- * `url.search`: callers may present the token as `?token=`, so the full URL carries the secret.
+ * `url.search`: a refused caller may still put a token in `?token=`, so the full URL can carry a secret.
  *
  * `userAgent` and `method` are here because the migration's question is not only WHETHER the legacy
  * credential is still presented but BY WHOM — a count with no way to reach the caller cannot be acted
@@ -207,7 +211,10 @@ export const handle: Handle = async ({ event, resolve }) => {
           ? 'cases-read'
           : token.credential === 'MOD_CASE_DETAIL_TOKEN'
           ? 'case-detail'
+          : token.credential === 'MOD_CASE_ACT_TOKEN'
+          ? 'case-act'
           : 'webhook';
+      event.locals.tokenCredential = token.credential;
       event.locals.grants = {};
       return resolve(event);
     }
@@ -223,8 +230,10 @@ export const handle: Handle = async ({ event, resolve }) => {
   ) {
     webSession = await guard.check(cookieHeader, event.url.href, {
       navigation: isNavigationRequest(event.request),
+      document: isFollowableRequest(event.request),
     });
   }
+  if (webSession?.status === 'follow') return spokeFollowResponse(webSession);
   // A signed-in account that may not use this app never falls back to a sheet cookie.
   if (webSession?.status === 'forbidden') {
     console.warn('[held-sheet] sheet cookie refused beside a non-moderator session');
@@ -282,15 +291,30 @@ export const handle: Handle = async ({ event, resolve }) => {
     webSession ??
     (await guard.check(cookieHeader, event.url.href, {
       navigation: isNavigationRequest(event.request),
+      document: isFollowableRequest(event.request),
     }));
 
-  if (result.status === 'unavailable') return spokeUnavailableResponse();
-  if (result.status === 'login') {
-    return new Response(null, { status: 302, headers: { location: result.redirect } });
-  }
-  if (result.status === 'reauth') return spokeReauthResponse(result.authorize);
-  if (result.status === 'forbidden') {
-    return new Response(null, { status: 303, headers: { location: NON_MODERATOR_REDIRECT } });
+  switch (result.status) {
+    case 'ok':
+      break;
+    case 'follow':
+      return spokeFollowResponse(result);
+    case 'unavailable':
+      return spokeUnavailableResponse();
+    case 'login':
+      return new Response(null, { status: 302, headers: { location: result.redirect } });
+    case 'reauth':
+      return spokeReauthResponse(result.authorize);
+    case 'forbidden':
+      return spokeForbiddenResponse(event.request, {
+        appName: 'Moderator',
+        username: result.user.username,
+        backUrl: NON_MODERATOR_REDIRECT,
+      });
+    default: {
+      const unhandled: never = result;
+      return unhandled;
+    }
   }
 
   event.locals.user = result.user;

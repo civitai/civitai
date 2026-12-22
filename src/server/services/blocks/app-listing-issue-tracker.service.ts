@@ -239,6 +239,22 @@ export async function writeListingIssueTrackerUrl(
 }
 
 /**
+ * The reused pre-approval draft's write (`syncOnsiteDraftLinks`): only `userId`'s on-site draft of
+ * `slug` that is still pre-approval — the SQL twin of `ownPreApprovalDraftWhere` in
+ * `draft-listing-reservation.ts`. A draft approved, or taken over, between the submit's touch and
+ * this write is not written. Returns the rows written (0 or 1).
+ */
+export async function writeOwnPreApprovalDraftIssueTrackerUrl(
+  db: IssueTrackerWriteClient,
+  { slug, userId }: { slug: string; userId: number },
+  value: string | null
+): Promise<number> {
+  return Number(
+    await db.$executeRaw`UPDATE "app_listings" SET "issue_tracker_url" = ${value} WHERE "slug" = ${slug} AND "user_id" = ${userId} AND "kind" = 'onsite' AND "status" = 'draft' AND "app_block_id" IS NULL AND "revision_of_id" IS NULL`
+  );
+}
+
+/**
  * The on-site manifest sync's write: every on-site listing backed by `appBlockId` (there is at
  * most one; a shadow revision has `app_block_id` NULL, so an in-flight revision is never hit).
  */

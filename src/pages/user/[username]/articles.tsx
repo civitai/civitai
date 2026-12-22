@@ -14,6 +14,10 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { constants } from '~/server/common/constants';
 import { ArticleSort } from '~/server/common/enums';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import {
+  prefetchProfileLayoutForSsr,
+  profileLayoutSeedProps,
+} from '~/server/utils/profile-layout-ssr';
 import { isViewer } from '~/utils/is-viewer';
 import { trpc } from '~/utils/trpc';
 import { FeedContentToggle } from '~/components/FeedContentToggle/FeedContentToggle';
@@ -25,7 +29,7 @@ import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.serv
 
 export const getServerSideProps = createServerSideProps({
   useSSG: true,
-  resolver: async ({ ctx, features, ssg }) => {
+  resolver: async ({ ctx, features, ssg, session }) => {
     const username = ctx.query.username as string;
     if (!features?.articles)
       return {
@@ -41,10 +45,8 @@ export const getServerSideProps = createServerSideProps({
         redirect: { destination: `/user/${username}`, permanent: true },
       };
 
-    await Promise.all([
-      ssg?.userProfile.get.prefetch({ username }),
-      ssg?.userProfile.overview.prefetch({ username }),
-    ]);
+    await prefetchProfileLayoutForSsr({ ssg, username, req: ctx.req, session, features });
+    return { props: profileLayoutSeedProps({ req: ctx.req, features }) };
   },
 });
 

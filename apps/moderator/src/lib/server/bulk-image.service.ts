@@ -92,7 +92,7 @@ export type BulkBatch = {
   offset: number;
 };
 
-/** A batch image as a moderator is sent it: `restricted` when withheld (`restrictedImageIds`), and
+/** A batch image as a moderator is sent it: `restricted` when withheld (`restrictedImageAccess`), and
  *  then with no media and nothing that says why. */
 export type ServedBulkImage = Omit<BulkImage, 'type'> & {
   type: BulkImage['type'] | null;

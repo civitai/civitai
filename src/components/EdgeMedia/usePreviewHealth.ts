@@ -10,6 +10,10 @@ const MEDIA_ERR_DECODE = 3;
 /**
  * While a preview is playing, tell the budget when this device cannot keep up: a decode error, a
  * stall with data already buffered (so not the network), or over 40% of frames dropped.
+ *
+ * Chrome counts every frame it decodes but does not paint as dropped, so a page that is not being
+ * painted (a background tab, a minimised window) reports almost all of them dropped. Frames are
+ * only judged over a sample the page was visible for the whole of.
  */
 export function usePreviewHealth(
   videoRef: RefObject<HTMLVideoElement | null>,
@@ -43,17 +47,25 @@ export function usePreviewHealth(
     // The counters cover the element's whole life; start from where they are now.
     const start = video.getVideoPlaybackQuality?.();
     let last = { total: start?.totalVideoFrames ?? 0, dropped: start?.droppedVideoFrames ?? 0 };
+    let hiddenSinceLast = document.visibilityState === 'hidden';
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') hiddenSinceLast = true;
+    };
     const sample = setInterval(() => {
       const q = video.getVideoPlaybackQuality?.();
       if (!q || video.paused) return;
       const total = q.totalVideoFrames - last.total;
       const dropped = q.droppedVideoFrames - last.dropped;
       last = { total: q.totalVideoFrames, dropped: q.droppedVideoFrames };
+      const unseen = hiddenSinceLast || document.visibilityState === 'hidden';
+      hiddenSinceLast = document.visibilityState === 'hidden';
+      if (unseen) return;
       if (total >= MIN_FRAMES_PER_SAMPLE && dropped / total > DROPPED_RATIO) {
         previewBudget.reportTrouble();
       }
     }, SAMPLE_EVERY_MS);
 
+    document.addEventListener('visibilitychange', onVisibility);
     video.addEventListener('error', onError);
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('stalled', onWaiting);
@@ -63,6 +75,7 @@ export function usePreviewHealth(
     return () => {
       clearStarved();
       clearInterval(sample);
+      document.removeEventListener('visibilitychange', onVisibility);
       video.removeEventListener('error', onError);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('stalled', onWaiting);

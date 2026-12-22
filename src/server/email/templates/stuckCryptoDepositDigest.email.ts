@@ -4,7 +4,8 @@ import { simpleEmailWithTemplate } from '~/server/email/templates/util';
 // Category 2 (convertible wrong-network, e.g. USDT-BSC -> USDC-Base): NP quoted
 // a USDC conversion but the payment didn't settle. The signal is fuzzier than the
 // unsupported-coin case, so instead of emailing NP directly we send the support
-// team one digest to review and forward to NP (convert-or-return).
+// team one digest to review and forward to NP (convert-or-return). It also lists
+// any stuck deposit whose owner has no email on file, marked with a note.
 export type StuckCryptoDepositDigestItem = {
   paymentId: string;
   username: string;
@@ -16,6 +17,8 @@ export type StuckCryptoDepositDigestItem = {
   network?: string | null;
   /** actually_paid at market price; null when no price was available. */
   usdValue: number | null;
+  /** Why this row is here when it is not a wrong-network deposit. */
+  note?: string;
 };
 
 export type StuckCryptoDepositDigestData = {
@@ -49,7 +52,9 @@ export const stuckCryptoDepositDigestEmail = createEmail({
         (i) => `
         <tr>
           <td style="padding:6px; border-bottom:1px solid #eee;">${i.paymentId}</td>
-          <td style="padding:6px; border-bottom:1px solid #eee;">${i.username} (${i.userId})</td>
+          <td style="padding:6px; border-bottom:1px solid #eee;">${i.username} (${i.userId})${
+          i.note ? ` - ${i.note}` : ''
+        }</td>
           <td style="padding:6px; border-bottom:1px solid #eee;">${received(i)}</td>
           <td style="padding:6px; border-bottom:1px solid #eee;">${value(i)}</td>
           <td style="padding:6px; border-bottom:1px solid #eee; font-family:Menlo,Consolas,monospace; font-size:12px;">${
@@ -74,6 +79,11 @@ export const stuckCryptoDepositDigestEmail = createEmail({
         <a href="mailto:${npSupportEmail}">${npSupportEmail}</a> asking them to convert the funds to USDC
         or return them to the user.
       </p>
+      <p>
+        Rows marked <strong>no email on file</strong> are different: any failed deposit, including
+        coins NowPayments can only refund, whose owner we could not email. Please reach the customer
+        another way and send them the refund steps.
+      </p>
       <div style="overflow-x:auto;">
         <table cellpadding="0" cellspacing="0" style="border-collapse:collapse; font-size:13px; min-width:640px;">
           <thead>
@@ -94,12 +104,14 @@ export const stuckCryptoDepositDigestEmail = createEmail({
   text({ npSupportEmail, items }: StuckCryptoDepositDigestData) {
     const lines = items.map(
       (i) =>
-        `- Payment ${i.paymentId} | ${i.username} (${i.userId}) | ${received(i)} | value ${value(
-          i
-        )} | address ${i.payAddress ?? '-'} | TXID ${i.payinHash ?? '-'}`
+        `- Payment ${i.paymentId} | ${i.username} (${i.userId})${
+          i.note ? ` - ${i.note}` : ''
+        } | ${received(i)} | value ${value(i)} | address ${i.payAddress ?? '-'} | TXID ${
+          i.payinHash ?? '-'
+        }`
     );
     return [
-      `${items.length} crypto deposit(s) came in on the wrong network but may be convertible (the payment did not settle, so no Buzz was credited; value is what was actually received at market price). Review each and, if valid, forward to ${npSupportEmail} to convert to USDC or return the funds.`,
+      `${items.length} crypto deposit(s) came in on the wrong network but may be convertible (the payment did not settle, so no Buzz was credited; value is what was actually received at market price). Review each and, if valid, forward to ${npSupportEmail} to convert to USDC or return the funds. Rows marked "no email on file" are different: any failed deposit, including coins NowPayments can only refund, whose owner we could not email; please reach the customer another way and send them the refund steps.`,
       ...lines,
     ].join('\n');
   },

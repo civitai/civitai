@@ -49,11 +49,9 @@ import type { GenerationData, LooseGenerationData } from './form-graph/types';
 import { AVATAR_WORKFLOW } from '~/shared/constants/avatar-styles.constants';
 import { upscalerStepModel } from '~/shared/form-graph/generation/workflows/image-upscale.graph';
 import { capsGenerationOutput, outputRestrictions } from './form-graph/output-restrictions';
-import {
-  getInputTypeForWorkflow,
-  isWorkflowAvailable,
-  workflowConfigByKey,
-} from '~/shared/generation/config/workflows';
+import { getInputTypeForWorkflow, workflowConfigByKey } from '~/shared/generation/config/workflows';
+import { audioAuditTextOf } from '~/shared/generation/audio-creative-text';
+import { WHAT_IF_CONTENT_DEFAULTS } from '~/shared/generation/whatif-content';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { resourceSchema, type ResourceData } from '~/shared/generation/values';
 import {
@@ -62,9 +60,13 @@ import {
   getGenerationStatusState,
   resolveTestingAccess,
   getResourceData,
-  getSelfHostedDisabledEcosystems,
+  getSelfHostedDisabledBaseModels,
 } from '~/server/services/generation/generation.service';
-import { applicableRulesFor, gatedSelectionRefusal } from '~/shared/generation/gates';
+import {
+  applicableRulesFor,
+  gatedSelectionRefusal,
+  type GateRuleView,
+} from '~/shared/generation/gates';
 import { emitModelSubstitutions } from '~/server/metrics/emit-model-substitutions';
 import {
   createModelSubstitutionCollector,
@@ -108,7 +110,7 @@ import {
   type RawAirResource,
 } from '~/shared/utils/air';
 import type { WorkflowUpdateSchema } from '~/server/schema/orchestrator/workflows.schema';
-import type { ColorDomain } from '~/shared/constants/domain.constants';
+import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.constants';
 import { CacheTTL } from '~/server/common/constants';
 import { canGenerateWithEpoch } from '~/server/common/model-helpers';
 import {
@@ -131,7 +133,6 @@ import { includesPoi, isBlankAuditInput } from '~/utils/metadata/audit';
 import { BlocklistType } from '~/server/common/enums';
 import { stripBenignPhrases } from '~/server/services/blocklist.service';
 import { normalizeText } from '~/utils/normalize-text';
-import { ecosystemByKey } from '~/shared/constants/basemodel.constants';
 import {
   toStepMetadata,
   asResourceValue,
@@ -161,6 +162,13 @@ import { createAvatarSteps, expandAvatarData } from './form-graph/avatar.handler
 import { substitutionsFromNotes } from '~/shared/generation/model-substitution';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
+import {
+  normalizeSelection,
+  storedComputedKeys,
+  withLegacyEcosystem,
+} from '~/shared/form-graph/generation/base-model';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { isWorkflowAvailableFor } from '~/shared/generation/config/workflow-availability';
 import { resourcesToImageMetadataResources, withImageMetadata } from './step-image-metadata';
 import { sanitizeStepErrors } from './provider-errors';
 import { resolveSourceImageIds, signProvenance, unionSourceImageIds } from './remix-provenance';
@@ -239,7 +247,11 @@ export type GenerationInputGate =
   | (GenerationInputCaller & { isApiCaller: boolean })
   | 'checked-by-caller';
 
-const ecosystemOf = (data: unknown) => (data as { ecosystem?: string }).ecosystem;
+/** The selected base model, or the ecosystem key a family's computed sends in its place. */
+const selectionOf = (data: unknown) => {
+  const { baseModel, ecosystem } = data as { baseModel?: string; ecosystem?: string };
+  return baseModel ?? ecosystem;
+};
 
 /** Every url the validated graph input carries must pass the generation input gate. */
 async function assertGraphInputsUsable(
@@ -287,8 +299,8 @@ type StepInput = Omit<WorkflowStepTemplateWritable, 'input'> & {
   resolvedSource?: { metadata: Record<string, unknown>; imageMetadata: string };
 };
 
-/** The ecosystem-bearing arms of the parsed payload. */
-type EcosystemGraphOutput = Extract<GenerationData, { ecosystem: string }>;
+/** The surface-bearing arms of the parsed payload. */
+type SurfaceGraphOutput = Extract<GenerationData, { surface: string }>;
 
 /**
  * A Map that throws an error when getting a value that doesn't exist.
@@ -344,8 +356,6 @@ export type GenerationHandlerCtx = {
    * what-if cost estimation, where refs aren't resolved).
    */
   baseStepIndex: number;
-  /** The requester holds the `music` flag, so a song may stay audio instead of becoming a video. */
-  canUseMusic: boolean;
 };
 
 // =============================================================================
@@ -420,7 +430,7 @@ export async function buildGenerationContext(
       // rejects these on submit, so a free user in `memberOnly` (or anyone in
       // `disabled`) can't generate a self-hosted ecosystem even if they bypass
       // the client. Mods get an empty list.
-      selfHostedDisabledEcosystems: getSelfHostedDisabledEcosystems({
+      selfHostedDisabledBaseModels: getSelfHostedDisabledBaseModels({
         selfHostedMode: status.selfHostedMode,
         isMember: userTier !== 'free',
         isModerator: user?.isModerator,
@@ -671,12 +681,14 @@ type ResourceValidationResult = {
  * - Subscription validation for private resources
  * - Expired epoch check
  * - canGenerate validation
+ * - gate rules on each checkpoint's own base model
  * - POI resource detection
  * - Private generation detection
  */
 async function validateAndEnrichResources(
   resourceRefs: ResourceRef[],
-  user?: { id?: number; isModerator?: boolean; tier?: string },
+  user: { id?: number; isModerator?: boolean; tier?: string } | undefined,
+  gateRules: GateRuleView[],
   rawAir?: {
     resources: RawAirResource[];
     orchestratorToken?: string;
@@ -753,6 +765,14 @@ async function validateAndEnrichResources(
     );
   }
 
+  // A gate on one base model leaves its siblings open, and the selection check trusts the base
+  // model the payload's `model` claims, so check each checkpoint's real one.
+  const gatedCheckpoint = resources
+    .filter((r) => r.model.type === 'Checkpoint')
+    .map((r) => gatedSelectionRefusal(gateRules, { baseModel: r.baseModel }))
+    .find(Boolean);
+  if (gatedCheckpoint) throw throwBadRequestError(gatedCheckpoint);
+
   const enrichedResources: EnrichedResource[] = resources;
 
   return {
@@ -781,12 +801,11 @@ async function validateAndEnrichResources(
 function normalizeImageWorkflow(input: Record<string, unknown>): Record<string, unknown> {
   const workflow = input.workflow as string | undefined;
   const images = input.images as unknown[] | undefined;
-  const ecosystem = input.ecosystem as string | undefined;
+  const baseModel = input.baseModel as string | undefined;
   const hasImages = Array.isArray(images) && images.length > 0;
 
-  if (workflow === 'txt2img' && hasImages && ecosystem) {
-    const eco = ecosystemByKey.get(ecosystem);
-    if (eco && isWorkflowAvailable('img2img:edit', eco.id)) {
+  if (workflow === 'txt2img' && hasImages && baseModel) {
+    if (isWorkflowAvailableFor('img2img:edit', baseModel)) {
       return { ...input, workflow: 'img2img:edit' };
     }
   } else if (workflow === 'img2img:edit' && !hasImages) {
@@ -832,6 +851,7 @@ function normalizeVideoWorkflow(input: Record<string, unknown>): Record<string, 
  * Handles txt2img ↔ img2img:edit and video workflow corrections.
  */
 function normalizeInput(input: Record<string, unknown>): Record<string, unknown> {
+  input = normalizeSelection(input);
   // Back-compat: older stored/remixed inputs carry a singular `sourceImage`;
   // fold it into `images[]` so normalization and the graph nodes see one shape.
   if (input.sourceImage && !input.images) {
@@ -852,9 +872,8 @@ function normalizeInput(input: Record<string, unknown>): Record<string, unknown>
  * Validates input using the generation graph and returns the validated output.
  * The output type is discriminated by the workflow property.
  *
- * Also returns the set of computed-node keys active for this branch so callers
- * can strip them from anything that gets persisted as form-input metadata
- * (computed values like `triggerWords` are derived, not user input).
+ * Also returns the computed keys callers strip from persisted form-input metadata (all but an
+ * emitted `baseModel`; `storedComputedKeys`).
  */
 export function validateInput(input: Record<string, unknown>, externalCtx: GenerationCtx) {
   // The tRPC entries are `.input(z.any())`, and `generateFromGraph` reads its form values off
@@ -866,7 +885,7 @@ export function validateInput(input: Record<string, unknown>, externalCtx: Gener
     );
   }
   const normalized = normalizeInput(input);
-  // `reconcileSelectors` first: it settles the model/workflow/ecosystem trio before the
+  // `reconcileSelectors` first: it settles the model/workflow/base model trio before the
   // hub dispatches on them.
   const result = generationHub.parse(reconcileSelectors(normalized).raw, externalCtx);
 
@@ -880,10 +899,10 @@ export function validateInput(input: Record<string, unknown>, externalCtx: Gener
   // success: a parse that substituted and then failed elsewhere still substituted, and dropping
   // those would bias the number toward "this never happens".
   const resolved = (result.success ? result.state : undefined) as
-    | { ecosystem?: string; workflow?: string }
+    | { surface?: string; workflow?: string }
     | undefined;
   for (const event of substitutionsFromNotes(result.notes, {
-    ecosystem: resolved?.ecosystem ?? (normalized.ecosystem as string | undefined),
+    surface: resolved?.surface ?? getSurfaceKeyFor(normalized.baseModel as string | undefined),
     workflow: resolved?.workflow ?? (normalized.workflow as string | undefined),
   })) {
     externalCtx.modelSubstitutions?.record(event);
@@ -923,12 +942,12 @@ export function validateInput(input: Record<string, unknown>, externalCtx: Gener
 
   const data = result.data as GenerationData;
   refuseGatedSelection(data, externalCtx);
-  return { data, computedKeys: new Set(result.computedKeys ?? []) };
+  return { data, computedKeys: storedComputedKeys(result.computedKeys) };
 }
 
 function refuseGatedSelection(data: GenerationData, externalCtx: GenerationCtx) {
   const refusal = gatedSelectionRefusal(externalCtx.gateRules ?? [], {
-    ecosystem: 'ecosystem' in data ? (data.ecosystem as string | undefined) : undefined,
+    baseModel: 'baseModel' in data ? (data.baseModel as string | undefined) : undefined,
     workflow: data.workflow,
     versionIds: collectResourceIds(data).map((r) => r.id),
   });
@@ -1011,7 +1030,7 @@ export function createImageUpscaleSteps(
       input: removeEmpty({
         engine: 'comfy',
         image: image.url,
-        model: upscalerStepModel(data.upscaler.id, upscalerAir, image),
+        model: upscalerStepModel(data.upscaler.id, upscalerAir, image, dims.effectiveMultiplier),
         scale: dims.effectiveMultiplier,
         outputFormat: data.outputFormat,
       }),
@@ -1153,11 +1172,10 @@ async function createStepInputs(
       break;
 
     default: {
-      // Ecosystem workflows - ecosystem must be defined
-      if (!('ecosystem' in data) || !data.ecosystem) {
-        throw throwBadRequestError('ecosystem is required for ecosystem workflows');
+      if (!('surface' in data) || !data.surface) {
+        throw throwBadRequestError('baseModel is required for base model workflows');
       }
-      rawResult = await createFormGraphStepInput(data as EcosystemGraphOutput, handlerCtx);
+      rawResult = await createFormGraphStepInput(data as SurfaceGraphOutput, handlerCtx);
       break;
     }
   }
@@ -1323,7 +1341,7 @@ export async function createWorkflowStepsFromGraph({
   isGreen,
   orchestratorToken,
   acceptBoostRequired = false,
-  canUseMusic = false,
+  gateRules = [],
 }: {
   data: GenerationData;
   /**
@@ -1359,8 +1377,8 @@ export async function createWorkflowStepsFromGraph({
   orchestratorToken?: string;
   /** The generator's opt-in to boost-to-load. See `coverageAudience`. */
   acceptBoostRequired?: boolean;
-  /** The requester's `music` flag (`GenerationHandlerCtx.canUseMusic`). */
-  canUseMusic?: boolean;
+  /** The rules applicable to this user (`GenerationCtx.gateRules`), checked against each checkpoint. */
+  gateRules?: GateRuleView[];
 }): Promise<{
   steps: WorkflowStepTemplateWritable[];
   workflowMetadata?: Record<string, unknown>;
@@ -1394,10 +1412,11 @@ export async function createWorkflowStepsFromGraph({
     validateAndEnrichResources(
       resourceIds,
       user,
+      gateRules,
       {
         resources: collectRawAirResources(data),
         orchestratorToken,
-        requestEcosystem: 'ecosystem' in data ? data.ecosystem : undefined,
+        requestEcosystem: 'baseModel' in data ? data.baseModel : undefined,
       },
       acceptBoostRequired
     )
@@ -1406,7 +1425,7 @@ export async function createWorkflowStepsFromGraph({
     isPrivateGeneration,
     workflow: data.workflow,
     baseModels: enrichedResources.map((r) => r.baseModel),
-    ecosystem: 'ecosystem' in data ? data.ecosystem : undefined,
+    baseModel: selectionOf(data),
   });
 
   // Check for POI in prompt
@@ -1444,7 +1463,6 @@ export async function createWorkflowStepsFromGraph({
     },
     // Updated per variant inside the snippets-overlay loop below.
     baseStepIndex: 0,
-    canUseMusic,
   };
 
   // Resolve seed before creating step input and metadata so both use the same value.
@@ -1493,6 +1511,7 @@ export async function createWorkflowStepsFromGraph({
       if (key in params) delete params[key];
     }
   }
+  stepMetadata.params = withLegacyEcosystem(stepMetadata.params as Record<string, unknown>);
 
   const needsSourceMetadata = workflowConfigByKey.get(data.workflow)?.enhancement === true;
 
@@ -1699,7 +1718,7 @@ export async function createWorkflowStepsFromGraphInput({
   const { data, computedKeys } = validateInput(input, externalCtx);
   await assertGraphInputsUsable(data, user?.id, inputGate);
   if (!isWhatIf)
-    await assertGenerationLicenseAccepted({ ecosystem: ecosystemOf(data), userId: user?.id });
+    await assertGenerationLicenseAccepted({ baseModel: selectionOf(data), userId: user?.id });
   const sourceImageIds = isWhatIf
     ? undefined
     : await resolveSourceImageIds(
@@ -1718,7 +1737,7 @@ export async function createWorkflowStepsFromGraphInput({
     isWhatIf,
     sourceImageIds,
     isGreen,
-    canUseMusic: !!externalCtx.flags?.music,
+    gateRules: externalCtx.gateRules,
   });
   return { steps, workflowMetadata, capOutput };
 }
@@ -1861,6 +1880,7 @@ function buildVariantStepMetadata(
       if (key in params) delete params[key];
     }
   }
+  meta.params = withLegacyEcosystem(meta.params);
   return meta;
 }
 
@@ -1972,7 +1992,7 @@ export async function generateFromGraph({
 }: GenerateOptions) {
   const { data, computedKeys } = validateInput(input, externalCtx);
   await assertGraphInputsUsable(data, userId, inputGate);
-  await assertGenerationLicenseAccepted({ ecosystem: ecosystemOf(data), userId });
+  await assertGenerationLicenseAccepted({ baseModel: selectionOf(data), userId });
 
   const inputImages = extractInputImageUrls(data as unknown as Record<string, unknown>);
   // One read for both consumers below, so the provenance check and the prompt
@@ -2057,22 +2077,16 @@ export async function generateFromGraph({
     }
   }
 
-  // Audit ACE Audio creative fields (musicDescription + lyrics). Routed through
-  // the same auditor as image/video prompts so regex + external moderation apply.
-  const musicDescription =
-    'musicDescription' in data && typeof data.musicDescription === 'string'
-      ? data.musicDescription
-      : undefined;
-  const lyrics = 'lyrics' in data && typeof data.lyrics === 'string' ? data.lyrics : undefined;
-  if ((musicDescription && musicDescription.trim()) || (lyrics && lyrics.trim())) {
+  const audioAuditText = audioAuditTextOf(data);
+  if (audioAuditText) {
     await auditPromptServer({
-      prompt: [musicDescription, lyrics].filter((v) => v && v.trim()).join('\n'),
+      prompt: audioAuditText,
       userId,
       isGreen: !!isGreen,
       isModerator,
       track,
       acknowledgedSoftBlock,
-      // Same population as the prompt audit above — the ACE Audio creative fields go through the
+      // Same population as the prompt audit above — the audio creative fields go through the
       // same auditor on the same submission, so they must carry the same label or the `generate`
       // count would undercount its own calls.
       moderationSource: clampExternalModerationSource(
@@ -2103,13 +2117,13 @@ export async function generateFromGraph({
     isGreen,
     orchestratorToken: token,
     acceptBoostRequired,
-    canUseMusic: !!externalCtx.flags?.music,
+    gateRules: externalCtx.gateRules,
   });
   if (boostRequired && downloadPriority !== 'high')
     throw throwBadRequestError(BOOST_REQUIRED_MESSAGE);
 
   // Determine workflow tags
-  const ecosystem = 'ecosystem' in data ? data.ecosystem : undefined;
+  const baseModel = 'baseModel' in data ? data.baseModel : undefined;
   const outputTag =
     data.output === 'image'
       ? WORKFLOW_TAGS.IMAGE
@@ -2121,7 +2135,7 @@ export async function generateFromGraph({
     WORKFLOW_TAGS.GENERATION,
     outputTag,
     data.workflow,
-    ecosystem,
+    baseModel,
     ...assemblyTags,
     ...customTags,
   ].filter(isDefined);
@@ -2307,17 +2321,7 @@ export async function whatIfFromGraph({
   civitaiTip,
   creatorTip,
 }: WhatIfOptions) {
-  // Provide fallback for fields that don't affect cost estimation.
-  // The client excludes content fields (prompt/negativePrompt for image/video,
-  // musicDescription/lyrics for ACE audio) from whatIf queries for optimization,
-  // so we default them to pass validation when not provided.
-  const whatIfInput = {
-    prompt: 'cost-estimation',
-    negativePrompt: '',
-    musicDescription: 'cost-estimation',
-    lyrics: 'cost-estimation',
-    ...input,
-  };
+  const whatIfInput = { ...WHAT_IF_CONTENT_DEFAULTS, ...input };
   const { data, computedKeys } = validateInput(whatIfInput, externalCtx);
   await assertGraphInputsUsable(data, userId, inputGate);
   const { steps, boostRequired, hasTipEligibleResource, requestedVersionIds } =
@@ -2328,7 +2332,7 @@ export async function whatIfFromGraph({
       user: userId ? { id: userId, isModerator, tier: externalCtx.user.tier } : undefined,
       orchestratorToken: token,
       acceptBoostRequired,
-      canUseMusic: !!externalCtx.flags?.music,
+      gateRules: externalCtx.gateRules,
     });
 
   // Submit what-if request to orchestrator
@@ -2416,11 +2420,9 @@ import type { workflowQuerySchema } from '~/server/schema/orchestrator/workflows
 import { queryWorkflows } from './workflows';
 import { parseAIR } from '~/shared/utils/air';
 import { getModel3DPreviewNsfwLevel } from '~/shared/orchestrator/model3d-output';
-import {
-  exceedsNsfwLevel,
-  isMature,
-  maxNsfwLevel,
-} from '~/shared/constants/orchestrator.constants';
+import { NSFW_CAPPED, WorkflowData } from '~/shared/orchestrator/workflow-data';
+import { outputDimensionsFromParams } from '~/shared/orchestrator/output-dimensions';
+import { maxNsfwLevel } from '~/shared/constants/orchestrator.constants';
 
 // =============================================================================
 // Types
@@ -3094,65 +3096,10 @@ export function formatStepOutputs(
         }
       }
 
-      // Check upscaleWidth/upscaleHeight: new-format equivalent of transformation
-      // targetDimensions. Set by hires-fix workflows to represent the final output
-      // size after upscaling, which differs from the source image width/height.
       if (!width || !height) {
-        width = params.upscaleWidth as number | undefined;
-        height = params.upscaleHeight as number | undefined;
-      }
-
-      // Check top-level targetDimensions (upscale workflows store per-image output
-      // dimensions here; use the matching index or first entry as fallback)
-      if (!width || !height) {
-        const targetDims = params.targetDimensions as
-          | Array<{ width?: number; height?: number }>
-          | undefined;
-        const dims = targetDims?.[index] ?? targetDims?.[0];
-        if (dims?.width && dims?.height) {
-          width = dims.width;
-          height = dims.height;
-        }
-      }
-
-      // Fall back to source dimensions from params (input image dims for img2img,
-      // or aspect ratio target dims for txt2img)
-      if (!width || !height) {
-        width = params.width as number | undefined;
-        height = params.height as number | undefined;
-      }
-
-      if (!width || !height) {
-        // Check params.aspectRatio first, then step.input.aspectRatio (e.g. videoGen
-        // steps where the output aspect ratio lives on the step input, not metadata params)
-        const aspectRatio = params.aspectRatio ?? step.input?.aspectRatio;
-        if (aspectRatio) {
-          // Handle both object format { value, width, height } and legacy string format "w:h"
-          if (typeof aspectRatio === 'object' && aspectRatio !== null) {
-            const ar = aspectRatio as { value?: string; width?: number; height?: number };
-            width = ar.width;
-            height = ar.height;
-          } else if (typeof aspectRatio === 'string') {
-            // "w:h" is a ratio, not pixel dims — scale so the larger side is 512
-            // so width/height are sane display values while preserving aspect.
-            const [w, h] = aspectRatio.split(':').map(Number);
-            if (w > 0 && h > 0) {
-              const scale = 512 / Math.max(w, h);
-              width = Math.round(w * scale);
-              height = Math.round(h * scale);
-            }
-          }
-        }
-
-        if (!width || !height) {
-          const sourceImage = (params.sourceImage ?? (params.images as unknown[])?.[0]) as
-            | { width?: number; height?: number }
-            | undefined;
-          if (sourceImage) {
-            width = sourceImage.width;
-            height = sourceImage.height;
-          }
-        }
+        const dims = outputDimensionsFromParams(params, { stepInput: step.input, index });
+        width = dims?.width;
+        height = dims?.height;
       }
     }
 
@@ -3371,12 +3318,10 @@ function formatStep(
 }
 
 /**
- * Simplified formatGenerationResponse.
- */
-/**
  * The orchestrator charges the yellow-Buzz unlock without lifting the workflow's `nsfwLevel` cap, so
  * the unlock is allowed only when it releases something: the workflow is locked
- * (`allowMatureContent === false`) and at least one output is rated mature and within the cap.
+ * (`allowMatureContent === false`) and the queue would offer the unlock on at least one shown
+ * output (`WorkflowData.shownOutput`), within the cap.
  */
 export async function assertUnlockReleasesOutput({
   token,
@@ -3416,19 +3361,21 @@ export async function assertUnlockReleasesOutput({
         .replace('PG13', 'PG-13')}, so unlocking it would not show its mature results.`
     );
   if (cap === 'pg' || cap === 'pg13') throw capRefusal();
-  const matureLevels = (workflow.steps ?? [])
-    // A hidden intermediate (a hires upscale, a ControlNet preprocess) is never released.
-    .filter(
-      (step) =>
-        !isOutputSuppressed(step, workflow.metadata as Record<string, unknown> | null | undefined)
-    )
-    .flatMap((step) => normalizeStepOutput(step as StepWithOutput))
-    .map((item) => item.nsfwLevel)
-    .filter((level): level is NsfwLevel => !!isMature(level));
-  if (!matureLevels.length)
-    throw throwBadRequestError('Nothing in this generation needs unlocking yet.');
-  if (cap && matureLevels.every((level) => exceedsNsfwLevel(level, cap))) throw capRefusal();
+  // Same WorkflowData the queue uses to offer the unlock; a separate rating check drifts from it.
+  const [normalized] = await formatGenerationResponse2([workflow], undefined, {
+    skipResourceEnrichment: true,
+  });
+  const shown = new WorkflowData(normalized, { domain: unlockableDomain }).shownOutput;
+  if (shown.some((output) => output.canUpgrade)) return;
+  if (shown.some((output) => output.blockedReason === NSFW_CAPPED)) throw capRefusal();
+  throw throwBadRequestError('Nothing in this generation needs unlocking yet.');
 }
+
+// Green would report `siteRestricted`, never `canUpgrade`; callers refuse green first.
+const unlockableDomain = Object.fromEntries(colorDomainNames.map((c) => [c, false])) as Record<
+  ColorDomain,
+  boolean
+>;
 
 type UnlockViewer = { domain: ColorDomain };
 
@@ -3879,6 +3826,7 @@ export async function getWorkflowStatusUpdate({
       status: result.status!,
       downloadPriority: readDownloadPriority(result),
       nsfwCap: result.nsfwLevel,
+      transactions: result.transactions?.list,
       steps: result.steps?.map((step) => {
         const metadata = (step.metadata ?? {}) as Record<string, unknown>;
 

@@ -16,6 +16,7 @@ import type { AddImageRatingInput } from '~/server/schema/games/new-order.schema
 import type {
   ImpressionEntityType,
   ImpressionSurface,
+  TrackImageSidebarInput,
   VIEW_ENTITY_TYPES,
   VIEW_TYPES,
 } from '~/server/schema/track.schema';
@@ -803,6 +804,21 @@ export class Tracker {
     );
   }
 
+  // One insert per beacon batch, like impressions (migrations/2026-12-07-image-sidebar-interactions.sql).
+  public imageSidebarInteractions(values: TrackImageSidebarInput[]) {
+    return this.trackMany(
+      'imageSidebarInteractions',
+      values.map(({ imageId, card, action, tab, targetId }) => ({
+        imageId,
+        card,
+        action,
+        tab: tab ?? '',
+        targetId: targetId ?? 0,
+      })),
+      { skipActorMeta: true }
+    );
+  }
+
   // App Blocks Analytics Phase 2 — block render/impression event. Fired once per
   // host mount (BLOCK_READY) so anon viewers + static/no-scope blocks (which
   // `block_scope_invocations` misses) become measurable. `userId`/`ip`/`userAgent`
@@ -1249,6 +1265,27 @@ export class Tracker {
     return this.track(
       'collectionAiReviewEvents',
       { ...values, applied: values.applied ? 1 : 0, createdAt: new Date() },
+      { skipActorMeta: true }
+    );
+  }
+
+  /** Civchan's hangs, refusals and the switches that steer her (tree-farm/auto-hang.service.ts). */
+  public treeFarmAutoHang(
+    rows: {
+      tick: string;
+      userId: number;
+      cosmeticId: number;
+      kind: 'hang' | 'refused' | 'toggle';
+      code: string;
+      treeId: number;
+      placementId: number;
+    }[]
+  ) {
+    if (!rows.length) return Promise.resolve();
+    const ts = new Date();
+    return this.trackMany(
+      'treeFarmAutoHangEvents',
+      rows.map((row) => ({ ...row, ts })),
       { skipActorMeta: true }
     );
   }

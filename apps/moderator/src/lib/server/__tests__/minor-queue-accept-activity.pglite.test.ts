@@ -3,6 +3,8 @@ import type { PGlite } from '@electric-sql/pglite';
 import { freshPglite } from '../../../test/pglite';
 import { Kysely } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { minorKeptSql, minorRuledSql } from '@civitai/shared/minor-review-activity';
+import { rulingSql } from '../../../../../event-engine/src/vector-sync/review-set/predicate';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
 
 // PGlite boots a WASM Postgres; under a full parallel run that alone can pass the default hook budget.
@@ -26,6 +28,7 @@ vi.mock('../image-moderation-effects', () => ({
   applyVisibilitySideEffects: vi.fn(async () => undefined),
   refundAppealFee: vi.fn(async () => undefined),
   notifyAppealResolved: vi.fn(async () => undefined),
+  notifyMinorReviewAnswered: vi.fn(async () => undefined),
   emailAppealResolution: vi.fn(async () => undefined),
   trackImageRestore: vi.fn(async () => undefined),
 }));
@@ -39,8 +42,9 @@ vi.mock('../image-models-reindex', () => ({
   queueDocumentsForImageMinorChanges: vi.fn(async () => undefined),
 }));
 
-const { acceptImage } = await import('../image-moderation.service');
+const { acceptCsamReviewedImage, acceptImage } = await import('../image-moderation.service');
 const { getYouToday } = await import('../moderation-board.service');
+const { notifyMinorReviewAnswered } = await import('../image-moderation-effects');
 
 const SCHEMA = `
 CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
@@ -97,6 +101,8 @@ const MINOR_R = 61; // minor queue, minor flagged, R-rated
 const MINOR_PG = 62; // minor queue, minor flagged, PG
 const MINOR_UNFLAGGED = 63; // minor queue, minor already false
 const TAG_QUEUE = 64; // another queue, minor flagged
+const CSAM_QUEUE = 65;
+const UNFLAGGED = 66; // in no queue
 
 let db: PGlite;
 
@@ -113,8 +119,10 @@ beforeEach(async () => {
       ($1, 7, 'minor', 'Scanned', TRUE, 4),
       ($2, 7, 'minor', 'Scanned', TRUE, 1),
       ($3, 7, 'minor', 'Scanned', FALSE, 1),
-      ($4, 7, 'tag', 'Scanned', TRUE, 1)`,
-    [MINOR_R, MINOR_PG, MINOR_UNFLAGGED, TAG_QUEUE]
+      ($4, 7, 'tag', 'Scanned', TRUE, 1),
+      ($5, 7, 'csam', 'Scanned', FALSE, 1),
+      ($6, 7, NULL, 'Scanned', FALSE, 1)`,
+    [MINOR_R, MINOR_PG, MINOR_UNFLAGGED, TAG_QUEUE, CSAM_QUEUE, UNFLAGGED]
   );
 });
 
@@ -144,7 +152,7 @@ const minorOf = async (imageId: number) =>
     .rows[0].minor;
 
 describe('acceptImage: minor-queue activity', () => {
-  it('logs clearMinor when "Accept + clear minor" lifts the flag', async () => {
+  it('logs clearMinor when "Accept, not a minor (clears flag)" lifts the flag', async () => {
     await acceptImage({ csamReview: true, imageId: MINOR_PG, userId: MOD, removeMinorFlag: true });
 
     expect(await minorOf(MINOR_PG)).toBe(false);
@@ -223,6 +231,161 @@ describe('acceptImage: minor-queue activity', () => {
 
     expect(await minorOf(TAG_QUEUE)).toBe(true);
     expect((await activitiesFor(TAG_QUEUE)).map((r) => r.activity)).toEqual(['review']);
+  });
+});
+
+describe('the accept row: where it came from and the flag it cleared', () => {
+  const reviewRow = async (imageId: number) =>
+    (
+      await db.query<{ details: unknown }>(
+        `SELECT "details" FROM "ModActivity" WHERE "entityId" = $1 AND "activity" = 'review'`,
+        [imageId]
+      )
+    ).rows;
+
+  it('logs the CSAM queue and its flag', async () => {
+    await acceptCsamReviewedImage({
+      csamReview: true,
+      imageId: CSAM_QUEUE,
+      userId: MOD,
+      releasedFrom: 'csam',
+    });
+    expect(await reviewRow(CSAM_QUEUE)).toEqual([
+      { details: { releasedFrom: 'csam', clearedFlag: 'csam' } },
+    ]);
+  });
+
+  it("logs another queue's own, the flag read from the row and not from the queue", async () => {
+    await acceptImage({
+      csamReview: true,
+      imageId: TAG_QUEUE,
+      userId: MOD,
+      releasedFrom: 'reports',
+    });
+    expect(await reviewRow(TAG_QUEUE)).toEqual([
+      { details: { releasedFrom: 'reports', clearedFlag: 'tag' } },
+    ]);
+  });
+
+  it('logs no cleared flag for an image that had none', async () => {
+    await acceptImage({ csamReview: true, imageId: UNFLAGGED, userId: MOD });
+    expect(await reviewRow(UNFLAGGED)).toEqual([
+      { details: { releasedFrom: null, clearedFlag: null } },
+    ]);
+  });
+
+  // The minor queue's ruling is the row written beside `review`. Were `review` a ruling too, it would
+  // be the newest one, and would replace a clear.
+  it('leaves the minor-queue ruling readers with the one ruling row', async () => {
+    await acceptImage({
+      csamReview: true,
+      imageId: MINOR_PG,
+      userId: MOD,
+      removeMinorFlag: true,
+      releasedFrom: 'minor',
+    });
+    const read = async (where: string) =>
+      (
+        await db.query<{ activity: string }>(
+          `SELECT ma.activity FROM "ModActivity" ma WHERE ma."entityId" = $1 AND ${where}`,
+          [MINOR_PG]
+        )
+      ).rows.map((r) => r.activity);
+    expect(await read(minorRuledSql('ma'))).toEqual(['clearMinor']);
+    expect(await read(rulingSql('ma'))).toEqual(['clearMinor']);
+    expect(await read(minorKeptSql('ma'))).toEqual([]);
+    expect(await reviewRow(MINOR_PG)).toEqual([
+      { details: { releasedFrom: 'minor', clearedFlag: 'minor' } },
+    ]);
+  });
+
+  it('leaves the accept done when the row cannot be written', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await db.exec(`
+      CREATE OR REPLACE FUNCTION refuse_review() RETURNS trigger AS $$
+        BEGIN RAISE EXCEPTION 'review refused'; END $$ LANGUAGE plpgsql;
+      CREATE TRIGGER refuse_review BEFORE INSERT ON "ModActivity"
+        FOR EACH ROW WHEN (NEW.activity = 'review') EXECUTE FUNCTION refuse_review();
+    `);
+    try {
+      await acceptCsamReviewedImage({
+        csamReview: true,
+        imageId: CSAM_QUEUE,
+        userId: MOD,
+        releasedFrom: 'csam',
+      });
+      expect(logged).toHaveBeenCalledWith(
+        '[mod-activity] failed to record',
+        expect.objectContaining({ entityId: CSAM_QUEUE })
+      );
+    } finally {
+      await db.exec(`DROP TRIGGER IF EXISTS refuse_review ON "ModActivity"`);
+      logged.mockRestore();
+    }
+    const { rows } = await db.query(`SELECT "needsReview" FROM "Image" WHERE "id" = $1`, [
+      CSAM_QUEUE,
+    ]);
+    expect(rows).toEqual([{ needsReview: null }]);
+    expect(await reviewRow(CSAM_QUEUE)).toEqual([]);
+  });
+});
+
+describe("acceptImage: the owner's notice when it answers their review request", () => {
+  const OWNER = 7;
+  const requestReview = (imageId: number, ago = '1 hour') =>
+    db.query(
+      `INSERT INTO "ModActivity" ("userId", "activity", "entityType", "entityId", "createdAt", "details")
+       VALUES ($1, 'requestMinorReview', 'image', $2, now() - $3::interval, '{"by":"owner"}')`,
+      [OWNER, imageId, ago]
+    );
+  const notices = () => vi.mocked(notifyMinorReviewAnswered).mock.calls.map(([n]) => n);
+
+  beforeEach(() => vi.mocked(notifyMinorReviewAnswered).mockClear());
+
+  it('tells the owner once that the flag was kept when a plain accept upholds it', async () => {
+    await requestReview(MINOR_PG);
+    await acceptImage({ csamReview: true, imageId: MINOR_PG, userId: MOD });
+
+    expect(notices()).toEqual([
+      { imageId: MINOR_PG, ownerId: OWNER, kept: true, ruledAt: expect.any(Date) },
+    ]);
+  });
+
+  it('sends nothing for the same accept with no request', async () => {
+    await acceptImage({ csamReview: true, imageId: MINOR_PG, userId: MOD });
+
+    expect(await rulingDetails(MINOR_PG)).toEqual({ minor: true });
+    expect(notices()).toEqual([]);
+  });
+
+  it('sends nothing for a request a moderator already ruled on', async () => {
+    await requestReview(MINOR_PG, '2 hours');
+    await db.query(
+      `INSERT INTO "ModActivity" ("userId", "activity", "entityType", "entityId", "createdAt", "details")
+       VALUES ($1, 'minorQueueAccept', 'image', $2, now() - interval '1 hour', '{"minor":true}')`,
+      [MOD, MINOR_PG]
+    );
+    await acceptImage({ csamReview: true, imageId: MINOR_PG, userId: MOD });
+
+    expect(notices()).toEqual([]);
+  });
+
+  it('tells the owner the flag was removed when a plain accept at R clears it', async () => {
+    await requestReview(MINOR_R);
+    await acceptImage({ csamReview: true, imageId: MINOR_R, userId: MOD });
+
+    expect(notices()).toEqual([
+      { imageId: MINOR_R, ownerId: OWNER, kept: false, ruledAt: expect.any(Date) },
+    ]);
+  });
+
+  it('tells the owner the flag was removed by "Accept, not a minor (clears flag)"', async () => {
+    await requestReview(MINOR_PG);
+    await acceptImage({ csamReview: true, imageId: MINOR_PG, userId: MOD, removeMinorFlag: true });
+
+    expect(notices()).toEqual([
+      { imageId: MINOR_PG, ownerId: OWNER, kept: false, ruledAt: expect.any(Date) },
+    ]);
   });
 });
 

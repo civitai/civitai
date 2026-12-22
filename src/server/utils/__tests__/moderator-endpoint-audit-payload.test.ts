@@ -193,3 +193,39 @@ describe('the image hold endpoint', () => {
     expect(mockAudit.mock.calls[0][0].payload).toEqual({ imageIds: [3], scanLabelVoterId: 11 });
   });
 });
+
+describe('the case reopen endpoint', () => {
+  // The reason is free text that may name a party: kept out of the audit row and, body only, out of
+  // access logs. MOD_CASE_ACT_TOKEN is unset, so the call stops at "not configured" before any I/O.
+  const REASON = 'zqvox-reopen-reason-canary';
+  const REF = 'TD-26-K0W91N';
+
+  async function reopen(body: Record<string, string>, query: Record<string, string> = {}) {
+    const { default: reopenHandler } = await import('~/server/api-routes/mod/cases/reopen');
+    const json = vi.fn();
+    const req = { method: 'POST', headers: {}, body, query } as Parameters<typeof handler>[0];
+    const res = {
+      status: () => res,
+      json: (b: unknown) => (json(b), res),
+      setHeader: vi.fn(),
+      end: () => res,
+    } as unknown as Parameters<typeof handler>[1];
+    await reopenHandler(req, res);
+    return json.mock.calls.at(-1)?.[0] as { message?: string } | undefined;
+  }
+
+  it('keeps the reason out of the audit row', async () => {
+    await reopen({ ref: REF, reason: REASON });
+
+    expect(mockAudit).toHaveBeenCalledTimes(1);
+    expect(mockAudit.mock.calls[0][0].action).toBe('cases.reopen');
+    expect(JSON.stringify(mockAudit.mock.calls[0][0])).toContain(REF);
+    expect(JSON.stringify(mockAudit.mock.calls[0][0])).not.toContain(REASON);
+  });
+
+  it('refuses a reason sent in the query string, which access logs keep', async () => {
+    const body = await reopen({ ref: REF }, { reason: REASON });
+
+    expect(body?.message).toBe('Send the reason in the POST body.');
+  });
+});

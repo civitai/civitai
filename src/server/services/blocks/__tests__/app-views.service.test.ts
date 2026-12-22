@@ -29,6 +29,7 @@ import {
   unavailableViews,
 } from '../app-views.service';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { CLICKHOUSE_UTC_TIME_BUCKET } from '~/server/services/blocks/clickhouse-time-buckets';
 
 const IDS = ['apb_one', 'apb_two'];
 const FROM = new Date('2026-07-01T00:00:00.000Z');
@@ -355,5 +356,98 @@ describe('getAppViews — query construction', () => {
     expect(rollup?.query).toContain('uniqExactIf(ip, isAnon = 1)');
     // Never dedup on blockInstanceId — it is per-placement, ~1:1 with the app.
     expect(rollup?.query).not.toContain('blockInstanceId');
+  });
+});
+
+describe('getAppViews — the opt-in loads series', () => {
+  /** A fake that answers the series query with buckets and the rollup with totals. */
+  function seriesCh(opts?: { seriesThrows?: boolean }) {
+    const calls: ChCall[] = [];
+    return {
+      calls,
+      query: vi.fn(async (arg: ChCall) => {
+        calls.push({ query: arg.query, query_params: arg.query_params });
+        if (/GROUP BY bucket/.test(arg.query)) {
+          if (opts?.seriesThrows) throw new Error('series exploded');
+          return {
+            json: async () => [
+              { bucket: '2026-11-09', value: '17' },
+              { bucket: '2026-11-10', value: 5 },
+            ],
+          };
+        }
+        return {
+          json: async () => [
+            { impressions: 22, authedViewers: 6, anonViewers: 2, anonImpressions: 8 },
+          ],
+        };
+      }),
+    };
+  }
+
+  it('is NOT read unless asked for — the fan-out path still costs one query', async () => {
+    const ch = seriesCh();
+    const views = await getAppViews({ ...baseArgs, ch: asCh(ch as unknown as FakeCh) });
+    expect(ch.calls).toHaveLength(1);
+    expect('series' in views).toBe(false);
+  });
+
+  it('when asked: daily buckets as ISO midnights, totals untouched', async () => {
+    const ch = seriesCh();
+    const views = await getAppViews({
+      ...baseArgs,
+      series: { granularity: 'day' },
+      ch: asCh(ch as unknown as FakeCh),
+    });
+    expect(ch.calls).toHaveLength(2);
+    expect(views.series).toEqual([
+      { bucket: '2026-11-09T00:00:00.000Z', value: 17 },
+      { bucket: '2026-11-10T00:00:00.000Z', value: 5 },
+    ]);
+    expect(views.count).toBe(22);
+    expect(views.unavailable).toBeUndefined();
+    const seriesCall = ch.calls.find((c) => /GROUP BY bucket/.test(c.query));
+    expect(seriesCall?.query).toContain(CLICKHOUSE_UTC_TIME_BUCKET.day);
+  });
+
+  it('weeks start on MONDAY, like the Postgres series on the same chart', async () => {
+    const ch = seriesCh();
+    await getAppViews({
+      ...baseArgs,
+      series: { granularity: 'week' },
+      ch: asCh(ch as unknown as FakeCh),
+    });
+    const seriesCall = ch.calls.find((c) => /GROUP BY bucket/.test(c.query));
+    // Monday parity: the loads line must bucket weeks like the Postgres runs/installs lines.
+    expect(seriesCall?.query).toContain(CLICKHOUSE_UTC_TIME_BUCKET.week);
+  });
+
+  it('the series query carries the SAME isolation predicate and bound params', async () => {
+    const ch = seriesCh();
+    await getAppViews({
+      ...baseArgs,
+      series: { granularity: 'day' },
+      ch: asCh(ch as unknown as FakeCh),
+    });
+    const normalise = (s: string) => s.replace(/\s+/g, ' ').trim();
+    const seriesCall = ch.calls.find((c) => /GROUP BY bucket/.test(c.query));
+    expect(normalise(seriesCall!.query)).toContain(
+      'WHERE appBlockId IN {appBlockIds:Array(String)} AND createdDate >= toDate({from:DateTime}) ' +
+        'AND createdDate <= toDate({to:DateTime}) AND time >= {from:DateTime} AND time <= {to:DateTime}'
+    );
+    expect(seriesCall!.query_params.appBlockIds).toEqual(IDS);
+  });
+
+  it('a failed series read leaves the totals MEASURED and the series ABSENT', async () => {
+    // Absent, not [] — an empty array would chart as "no loads", a fabricated zero.
+    const ch = seriesCh({ seriesThrows: true });
+    const views = await getAppViews({
+      ...baseArgs,
+      series: { granularity: 'day' },
+      ch: asCh(ch as unknown as FakeCh),
+    });
+    expect(views.count).toBe(22);
+    expect(views.unavailable).toBeUndefined();
+    expect('series' in views).toBe(false);
   });
 });

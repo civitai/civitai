@@ -49,6 +49,16 @@ reactions, comments… ──┘       (createMetricProcessor.update)           
   cron itself stops running.
 - Reads are a single PK lookup of a denormalized row — no aggregation on the hot
   path, and the columns are sortable/filterable (feed “sort by most-tipped”).
+- **Merged versions.** Merge Versions deletes the merged-away versions, but their
+  ClickHouse history (downloads, generations, earned Buzz, unique generators) stays
+  under their deleted ids. `mergeVersions` records each one in `ModelVersionMerge`
+  (source → target, chained merges resolved to the final target) and queues the
+  model after commit. The model and base-model processors read that table once per
+  run (`getMergeLineage`) and fold each target's sources into its ClickHouse queries
+  with `transform(modelVersionId, sources, targets, modelVersionId)`, so a unique
+  user who used both versions counts once. The download, generation and earned
+  tasks recompute a queued model's versions on the next run; earned Buzz otherwise
+  runs only on the first run of the day, so off-day it reads queued versions only.
 
 ## Subsystem B — ClickHouse event pipeline
 
@@ -56,25 +66,34 @@ The newer pattern (the “v2 + watcher” cutover, ~v5.0.1871). Counters are a
 **running sum of delta events**.
 
 ```
-events                         ClickHouse (materialized views)                read path
-──────                  ──────────────────────────────────────        ────────────────────
-a tip / view / read ──►  entityMetricEvents_month
-                              │  (every metric is kind='additive')
-                              ▼
-                          entityMetricSum_v3  ──►  entityMetricTotal_v3  ──►  entityMetricDailyAgg_v2 (view)
-                              (sumState)            (refresher, every 1m)             │
-                                                                                       ▼
-                                                                          MetricService (image feed)
-                                                                          (Redis-cached) ──► router
+events                         ClickHouse                                           read path
+──────                  ─────────────────────────────────────────────        ────────────────────
+Postgres CDC, outbox,   entityMetricEvents_month (written only by the event-engine)
+manual_events     ──►        │                       │
+(event-engine)               ▼                       ▼
+                  entityMetricDailyAgg_today_v2   entityMetricDirty_v3
+                  (2-min refresh, today+yesterday)  (enqueued on insert)
+                  entityMetricDailyAgg_history_v2      │
+                  (sealed daily at 01:00)              ▼
+                             └──► entityMetricDailyAgg_v2_prev ──► entityMetricTotal_v3 (additive refresher,
+                                  (per-day view)                   every 1m, dirty entities) ──► MetricService
 ```
+
+Rows the app's tracker writes to the raw `entityMetricEvents` table do **not** reach
+`entityMetricEvents_month`: only the event-engine writes it. An app-originated metric has to go
+through the event-engine, as compensation and song plays do via `kafka.manual_events`.
 
 - `total = sum(metricValue)` over all events for `(entityType, entityId, metricType)`.
 - Read through `MetricService` (images), Redis-cached over ClickHouse.
+- feed-go fills the same `metrics:Image:<id>` cache from its own copy of `ENTITY_METRIC_TYPES.Image`
+  (`apps/feed-go/internal/hydrate/imagemetrics.go`), and each fill replaces the whole hash, so a
+  metric missing there is erased from the cache. A new image metric type goes in both lists
+  (`TestImageMetricTypesMatchNode` fails until it does); porting another entity's populate to Go
+  needs a copy and a test like these.
 - **Key property: NOT self-healing.** Nothing reconciles the running sum against
-  a source of truth, so a dropped event under-counts forever and a duplicate
-  over-counts forever. (`entityMetricSum_v3` also consumes each insert *before*
-  ReplacingMergeTree dedups, so duplicate inserts inflate the total even when the
-  raw event table looks correct.)
+  a source of truth, so a dropped event under-counts forever. Totals are recomputed from the
+  per-day rollups for entities in the dirty queue, which inserts into
+  `entityMetricEvents_month` fill (a direct history repair has to enqueue its entities itself).
 - Good for **event-only** counters that have no DB ledger (`viewCount`,
   `generationCount`) and for very high read volume (the image feed). (Comic reads
   *used* to live here — see the comics example for why they moved to Postgres.)
@@ -100,7 +119,7 @@ of the song was considered and rejected: it makes long songs need minutes of lis
   shorter than 30 s counts from about a second before its end, since the last `timeupdate` can
   fall short of it, and reports go out in order so a replay's start never overtakes the previous
   playback's complete.
-- **Counted only** with the `music` flag on, for a publicly visible audio image, by someone not on
+- **Counted only** for a publicly visible audio image, by someone not on
   the metric-excluded list; a start is refused on the same checks. A
   listener is the signed-in user, else the client's network address; an anonymous request whose
   address cannot be established is not counted.
@@ -108,10 +127,20 @@ of the song was considered and rejected: it makes long songs need minutes of lis
   most one play, the same listener's plays of a song are at least the song's length (and at least 30 s) apart, each
   listener is rate-limited, and when Redis is unavailable nothing is counted. A play whose event
   fails to emit is lost, never retried.
+- **Reaching the rollups.** The tracker row alone reaches no rollup (see above). Every 5 minutes
+  the `sync-song-plays` job (`src/server/jobs/sync-song-plays.ts`) sends a `sync-song-plays` manual
+  event; the event-engine handler (`apps/event-engine/src/handlers/manual/sync-song-plays.ts`)
+  copies the Play rows `entityMetricEvents_month` does not have yet (logged-out plays, `userId 0`,
+  as `-1`) and adds them to the cached `metrics:Image:<id>` hashes, rewrites any sealed day in the last 31 whose total differs from
+  `entityMetricDailyAgg_history_v2` (plays that landed after the 01:00 seal), and enqueues those
+  songs for a new total. It derives its window from `entityMetricEvents_month`, so a failed or
+  missed run is covered by the next one; errors are logged, never redelivered. The
+  `disable-app-entity-metrics` flag stops the job as well as the emit.
 - **Read** by `MetricService` (`Play` is in `ENTITY_METRIC_TYPES.Image`, `event-engine-common`) for
   the play count on Song Cards and Song Rows (`image.getSongPlays`), and from the day rows of
   `entityMetricDailyAgg_v2_prev` for "Rising this week" on `/music` (plays over today and the 6 days
-  before). Not part of `image.getInfinite`'s stats.
+  before). Not part of `image.getInfinite`'s stats. The populate caches only metrics above zero, so
+  a cached hash without a `Play` field reads as 0 plays.
 - `Play` is a value of the Postgres enum `EntityMetric_MetricType_Type` because the tracker is typed
   on it. Deploy the regenerated client before applying its migration
   (`20270106120000_entity_metric_play`); no code writes the value to Postgres.
@@ -169,9 +198,10 @@ many collections counts once; both count ACCEPTED rows only. The `CollectionItem
 ClickHouse sum. `apps/event-engine/scripts/backfill-collection-item-adder.mjs` gives old bookmark
 rows their missing adder and marks every affected entity for a recount.
 
-Image is the one that reads tips from ClickHouse on the hot feed, and ClickHouse
-image tips also feed **search ranking** (`stats.tippedAmountCountAllTime:desc`)
-and **user scoring** — so it can’t be casually moved back to Postgres.
+Image reads tips (`tippedAmount`) from ClickHouse, written by the event-engine from `BuzzTip` and from
+the `placement.counted` Outbox rows the paid-placement sweep writes. On images it is display-only: no
+sort, ranking, leaderboard or user score reads it. The images search index's tip stat
+(`stats.tippedAmountCountAllTime`) is filled from the separate Image `Buzz` metric, not this one.
 
 ---
 

@@ -400,6 +400,8 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
   // from the moderator using the field itself. RHF's watch `type` cannot: once any field has had a
   // change event, `type: 'change'` stays in its form state and rides on every later setValue.
   const settingDerivedValue = useRef(false);
+  // The creator's own sfwOnly choice, kept apart from the form value that derived writes overwrite.
+  const ownSfwOnly = useRef(defaultValues.sfwOnly ?? false);
   const setDerivedValue: typeof form.setValue = (...args) => {
     settingDerivedValue.current = true;
     try {
@@ -407,6 +409,12 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
     } finally {
       settingDerivedValue.current = false;
     }
+  };
+  const syncSfwOnly = (next: { minor?: boolean; poi?: string; availability?: Availability }) => {
+    const values = { ...form.getValues(), ...next };
+    if (values.minor || values.poi === 'true' || values.availability === Availability.Private)
+      setDerivedValue('sfwOnly', true);
+    else if (!isLocked('sfwOnly')) setDerivedValue('sfwOnly', !values.nsfw && ownSfwOnly.current);
   };
 
   useEffect(() => {
@@ -801,7 +809,7 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
                   )}
                   onChange={(value) => {
                     setDerivedValue('nsfw', value === 'true' ? false : undefined);
-                    setDerivedValue('sfwOnly', minor ? true : value === 'true');
+                    syncSfwOnly({ poi: value });
                   }}
                 >
                   <Group mt="xs">
@@ -837,17 +845,21 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
                   disabled={isLocked('minor') || nsfw}
                   description={isLockedDescription('minor')}
                   onChange={(event) => {
-                    if (event.target.checked) {
-                      setDerivedValue('nsfw', false);
-                      setDerivedValue('sfwOnly', true);
-                    }
+                    if (event.target.checked) setDerivedValue('nsfw', false);
+                    syncSfwOnly({ minor: event.target.checked });
                   }}
                 />
                 <InputCheckbox
                   name="sfwOnly"
                   label="Cannot be used for NSFW generation"
                   disabled={isLocked('sfwOnly') || nsfw || minor || poi === 'true' || isPrivate}
-                  description={isLockedDescription('sfwOnly')}
+                  description={isLockedDescription(
+                    'sfwOnly',
+                    "Also limits this model's public showcase and search preview to PG and PG-13 images."
+                  )}
+                  onChange={(event) => {
+                    ownSfwOnly.current = event.target.checked;
+                  }}
                 />
               </Stack>
             </Paper>
@@ -912,8 +924,7 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
 
                   const value = selected as Availability;
                   const isPrivate = value === Availability.Private;
-                  // Set sfwOnly if private
-                  setDerivedValue('sfwOnly', isPrivate);
+                  syncSfwOnly({ availability: value });
 
                   if (isPrivate) {
                     // Open automatic configurator modal:
@@ -957,18 +968,28 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
                       return;
                     }
 
+                    // Nothing is stored until the dialog completes, so a refused or dismissed one
+                    // puts the chip back on what the model actually is.
+                    const restoreAvailability = () => {
+                      const availability = model?.availability ?? Availability.Public;
+                      form.setValue('availability', availability);
+                      syncSfwOnly({ availability });
+                    };
+                    const parsed = schema.safeParse(form.getValues());
+                    if (!parsed.success) {
+                      restoreAvailability();
+                      showErrorNotification({
+                        title: 'This model cannot be made private',
+                        error: new Error(
+                          parsed.error.issues[0]?.message ?? 'Invalid model settings'
+                        ),
+                      });
+                      return;
+                    }
+
                     dialogStore.trigger({
                       component: PrivateModelAutomaticSetup,
-                      props: {
-                        ...schema.parse(form.getValues()),
-                        modelVersionId,
-                        // Nothing is stored until the dialog completes, so a dismissed one puts
-                        // the chip back on what the model actually is.
-                        onCancel: () => {
-                          form.setValue('availability', model?.availability ?? Availability.Public);
-                          setDerivedValue('sfwOnly', model?.sfwOnly ?? false);
-                        },
-                      },
+                      props: { ...parsed.data, modelVersionId, onCancel: restoreAvailability },
                     });
 
                     return;

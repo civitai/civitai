@@ -117,6 +117,17 @@ export function stickerMaxScale(settings?: Record<string, unknown> | null) {
 
 export const STICKER_MAX_SCALE_KEY = 'maxScale';
 
+/**
+ * Divides a size limit (a ceiling or a default) by the art's contentScale, kept inside the
+ * placement schema's bounds.
+ */
+export function scaleForContent(scale: number, contentScale = 1) {
+  return Math.max(
+    Math.min(scale, STICKER_PLACEMENT_MIN_SCALE),
+    Math.min(scale / contentScale, Math.max(scale, STICKER_PLACEMENT_MAX_SCALE))
+  );
+}
+
 /** Re-applies the limit after dividing: `(m * w) / w` can land an ulp above `m`, and the server refuses anything strictly above. */
 export function capScaleFromWidth(width: number, boundsWidth: number, maxScale: number) {
   return Math.min(width / boundsWidth, maxScale);
@@ -227,11 +238,16 @@ export const STICKER_COMMENT_MAX_LENGTH = 300;
  * schema still bounds it; this is what makes the stored value canonical however
  * it arrived — a hand-written API call, a paste with newlines in it, an
  * all-spaces string that would otherwise render as an empty comment bubble.
+ *
+ * Cut by code point, not UTF-16 unit: `.slice` can split an emoji, and Postgres
+ * refuses the lone surrogate in jsonb, failing the whole placement.
  */
 export const normalizeStickerComment = (comment?: string | null): string | undefined => {
   if (typeof comment !== 'string') return undefined;
   const collapsed = comment.replace(/\s+/g, ' ').trim();
-  return collapsed ? collapsed.slice(0, STICKER_COMMENT_MAX_LENGTH) : undefined;
+  return collapsed
+    ? Array.from(collapsed).slice(0, STICKER_COMMENT_MAX_LENGTH).join('')
+    : undefined;
 };
 
 /**

@@ -3,11 +3,9 @@ package server
 import (
 	"context"
 	"net/http"
-	"strconv"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
-	"github.com/civitai/civitai/apps/feed-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/feed-go/internal/votabletags"
 )
 
@@ -24,9 +22,6 @@ const (
 	// differ from a session's, and the web client sends signed-out browsers to /api/trpc; this port
 	// answers sessions only.
 	ReasonVotableTagsSignedOut = "votable-tags-signed-out"
-	// ReasonVotableTagsMusicUnknown: the viewer's `music` flag could not be read (no Flipt configured,
-	// or a failed read). The image's visibility statement depends on it.
-	ReasonVotableTagsMusicUnknown = "votable-tags-music-flag-unknown"
 )
 
 // errVotableTagsOff is the `votable-tags-off` fallback: the public route with the switch off.
@@ -37,15 +32,7 @@ var errVotableTagsOff = fallback.New("votable-tags-off")
 // request is proxied to the Node app as it came. On, it runs the gates every public tRPC route runs and
 // then computeVotableTags.
 func (s *Server) ServeVotableTagsHTTP(w http.ResponseWriter, r *http.Request) {
-	var off error
-	if !s.ServeVotableTags {
-		off = errVotableTagsOff
-	}
-	fn := s.computeVotableTags
-	if s.computeVotableTagsFn != nil {
-		fn = s.computeVotableTagsFn
-	}
-	s.serve(w, r, EndpointVotableTags, ProcedureVotableTags, off, fn)
+	s.serveProcedure(w, r, ProcedureVotableTags)
 }
 
 // computeVotableTags answers a `tag.getVotableTags` request for an image (getVotableTagsHandler at
@@ -55,12 +42,11 @@ func (s *Server) ServeVotableTagsHTTP(w http.ResponseWriter, r *http.Request) {
 // ownerOrModeratorViewer(ctx) is the session's user and ownerSeesHeld is true). Handed back by name:
 // `verified-bot`, `votable-tags-signed-out`, `votable-tags-banned`, `votable-tags-api-key` (the
 // procedure's MediaRead scope check and the key's owner view are not modelled), `votable-tags-moderator`
-// (another visibility statement and the needsReview tags), `votable-tags-music-flag-unknown`, and
-// votabletags.ParseInput's and votabletags.Serve's. The X-Feed-Go-No-Handback header changes none of
+// (another visibility statement and the needsReview tags), and votabletags.ParseInput's and
+// votabletags.Serve's. The X-Feed-Go-No-Handback header changes none of
 // these.
 //
-// The viewer's `music` flag (ctx.features.music) is read from Flipt per viewer as Node's feature flags
-// read it. Cache policy is createContext's: nothing in this procedure's chain changes it, so a session's
+// Cache policy is createContext's: nothing in this procedure's chain changes it, so a session's
 // answer carries the private Cache-Control, as Node's does.
 func (s *Server) computeVotableTags(ctx context.Context, r *http.Request) (*computed, error) {
 	if s.VotableTags == nil || s.VotableTags.Cache == nil || s.VotableTags.Replica == nil || s.VotableTags.Prefs == nil || s.Resolver == nil {
@@ -94,17 +80,9 @@ func (s *Server) computeVotableTags(ctx context.Context, r *http.Request) (*comp
 	case user.IsModerator:
 		return nil, fallback.New("votable-tags-moderator")
 	}
-	if s.Music == nil {
-		return nil, fallback.New(ReasonVotableTagsMusicUnknown)
-	}
-	music, err := s.Music.Enabled(ctx, strconv.Itoa(user.ID), fliptuser.UserContext(personalHotLeadTarget(user), s.FliptDeploymentID))
-	if err != nil {
-		return nil, fallback.Wrap(ReasonVotableTagsMusicUnknown, err)
-	}
 	v, err := votabletags.Serve(ctx, s.VotableTags, votabletags.Request{
 		ImageID:  imageID,
 		ViewerID: user.ID,
-		Music:    music,
 		Now:      clock.Now(),
 	})
 	if err != nil {

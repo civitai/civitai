@@ -94,7 +94,7 @@ Supported today:
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Input         | model / version / Model3D / global feed; sorts Most Reactions, Most Comments, Most Collected, Newest, Oldest; period filters; `types`, `generation`, `withMeta`, `fromPlatform`, `disablePoi`, `disableMinor`, `hideChallenges`, `excludedTagIds`, `excludedUserIds`, `tools` (images holding every listed tool: the `ImageTool` clause on every Postgres read, the positive ids as the feed query's `tools`), the filter store's `followed` (cache policy only: the handler sends `followed: false` to every fetch), `notPublished` (coerced; drafts only, `p."publishedAt" IS NULL`, where getAllImages honours it: a moderator or the viewer's own creator scope; the feed page `flag:unpublished:no-user` without a creator, else `visibility=unpublished`), `pending` (z.boolean; the pending view on every getAllImages call, the feed page `flag:pending`) and `poiOnly` / `minorOnly` (a moderator's filter on every getAllImages call; the feed mapper ignores them) `baseModels` (as sent: the resource base-model clause on every getAllImages call, the non-empty names on the feed query) and `newCreators` (z.boolean: the request's "new & upcoming" board on every getAllImages call and the feed query, the addons resolved under the `newCreators` scope, an empty board an empty feed page) behind `FEED_GO_GALLERY_SERVE_FILTER_KEYS` (default off; any truthy one never edge-cached); the creator scope (`userId`, or a `username` resolved on the replica) behind `FEED_GO_GALLERY_SERVE_INPUT_USER` (default off): every getAllImages call keeps that creator's images (`i."userId" = <creator>`; the viewer's own page never cached), the feed query sent `userIds`; `hidden: true` behind `FEED_GO_GALLERY_SERVE_INPUT_HIDDEN` (default off; z.boolean): beside a `modelId` the owner's hidden view, checked first (a moderator, or the model's `userId` equal to the session user, else an empty gallery), its page and completions given the version's `hiddenImages` as `ids` (an empty list is no filter, as in Node; on the feed path the positive ids, the first 200, sent after `techniques`, only impossible ones `ids:none`, an empty page), the pinned and sponsored posts fetched without them; any `hidden: true` never edge-cached (`isViewerScopedImageFeed`); `postId` behind `FEED_GO_GALLERY_SERVE_INPUT_POST_ID` (default off): every getAllImages call keeps that post's images (`i."postId" = <postId>`), the pinned and sponsored posts (and a page without a model scope) ordered by `i."index", i."id"` (`postId && !modelId`: the handler clears `modelId` on those fetches), the feed-service page refused to the site caller (`input:postId`, Node's empty page, no feed call); the keys zod strips (`view`, `section`, `query`, `similarTo`, `search`, `useIndex`, `includeMeta`) read as absent behind `FEED_GO_GALLERY_SERVE_STRIPPED_KEYS` (default off; image.getInfinite's §5.1 exception); `scheduled` behind `FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED` (default off; z.coerce.boolean, JS truthiness): every getAllImages call (the pinned and sponsored posts, the Postgres page and its completions) keeps the signed-in viewer's own posts scheduled for later (`p."publishedAt" < now() OR (p."userId" = <viewer> AND p."publishedAt" > now())`, signed out no change), the feed-service page is refused without a creator scope (`flag:scheduled:no-user`: Node's empty page, no feed call), and the answer is never edge-cached (`isViewerScopedImageFeed`), `techniques` (images with an `ImageTechnique` row for any listed id, likewise; the positive ids as the feed query's `techniques`, none sent when none is positive), `tags` (the blocked browsing tags stripped first, `blocked-tags-*` when that list cannot be read, only blocked ones an empty gallery; then images carrying any of the rest on every Postgres read, never cached, the positive ids as the feed query's `tags`); cursors: on the feed-service path `feed:<a>:<b>`, `offset\|entry`, a number (an offset there); on the Postgres path a positive integer | `hidden` with `FEED_GO_GALLERY_SERVE_INPUT_HIDDEN` off (`input-hidden`) and on, a non-boolean (`input-invalid`), `userId` / `username` with `FEED_GO_GALLERY_SERVE_INPUT_USER` off (`input-<key>`) and on, a `userId` of 0 (`gallery-user-zero`), one not a positive int4 or a username outside usernameSchema (`input-invalid`), a username the replica does not hold (`username-miss`), collection / reactions / followed / baseModels / pending / jumpTo / hub inputs, `scheduled` with `FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED` off (`input-scheduled`), `postId` with `FEED_GO_GALLERY_SERVE_INPUT_POST_ID` off (`input-postId`) and on, a negative, fraction or non-int4 one (`input-invalid`) or, on the Postgres path, one without a model scope (`gallery-post-index-order`: paged on the nullable index, not ported), a key zod strips with `FEED_GO_GALLERY_SERVE_STRIPPED_KEYS` off (`input-unknown-key`), `include` beyond the default, Random / Recently Added sorts with `FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS` off (`input-sort`) and on, the Postgres path (`gallery-sort-query`: getAllImages) and a Random version first page whose getAllImages call answers before its refusal (a username scope, a level of unselectable bits only; also `gallery-sort-query`), otherwise answered with the app's 400: on a version's first page with pinned posts or a sponsored post to fetch, getAllImages' `<sort> sort requires a collectionId` (Recently Added ahead of its blocked-tag check, Random past it, so Random with every tag blocked is the empty page), else `Sort "<sort>" is not supported` where the feed mapper reaches the sort (an earlier mapper refusal stays its empty page); a `tools` or `techniques` entry that is not an int4 (`input-tools`, `input-techniques`: Node binds it against an integer type, and that cast is not reproduced); cursors Node answers with a 400 (`feed-cursor:unparsed`, `feed-offset>20000`, `input-cursor` on the Postgres path) |
 | Viewer        | signed out; `civ-token` cookie sessions, either slot or both (read in the main app's order, §4); a full-scope personal API key the app's principal cache holds (`FEED_GO_BEARER_AUTH`, §4.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | every other API key and OAuth bearer token (§4.2), a session user not in the shared cache, verified crawlers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Gallery gates | settings from cache, held level, taken-down models; a settings key absent from the cache rebuilt as Node rebuilds it behind `FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS` (default off; with `gallery-settings` written back the whole entry, then read; without the write-back only the hold would be known, which cannot name a version's pinned posts, skipped on every page, nor its hidden images, so the miss stays `gallery-settings-miss`); page-1 pinned posts (narrowed to the version, pinned-first ordering); the page-1 sponsored post (see below)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | a settings key Node would rebuild; a sponsored post for a viewer whose `creator-promotions` value is unknown here (`sponsored-post`); two or more live runs on one version (`sponsored-rotation`, Node picks one at random); a failed promotion lookup (`sponsored-lookup`); a payload or gallery level this service does not read as Node does (`sponsored-data`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Gallery gates | settings from cache, held level, taken-down models; a settings key absent from the cache rebuilt as Node rebuilds it behind `FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS` (default off; with `gallery-settings` written back the whole entry, then read; without the write-back only the hold would be known, which cannot name a version's pinned posts, skipped on every page, nor its hidden images, so the miss stays `gallery-settings-miss`); page-1 pinned posts (narrowed to the version, pinned-first ordering); the page-1 sponsored post (see below); outside the hidden view the version's `hiddenPosts` skipped and its `hiddenImages` dropped on every page, completion and pinned post (a post left with none is off the page and does not count towards the limit)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | a settings key Node would rebuild; a sponsored post for a viewer whose `creator-promotions` value is unknown here (`sponsored-post`); two or more live runs on one version (`sponsored-rotation`, Node picks one at random); a failed promotion lookup (`sponsored-lookup`); a payload or gallery level this service does not read as Node does (`sponsored-data`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Pages         | the feed-service path (flag on) and the Postgres path (flag off); the lazy post completion on both                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | a failed or non-200 feed call (`feed-unavailable`, `feed-status`); a hydrate that filters out every id (`feed-hydrate-empty`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Hydration     | every cache hit; Postgres miss paths for basic user data, cosmetics, profile pictures, thumbnails; computed misses (§3.1) on user cosmetics, image frames, tag ids and event decorations, and with a ClickHouse reader on metric hashes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | misses on metric hashes without a ClickHouse reader (`metrics-miss`); a failed miss computation (`<reason>-failed`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Flags         | see §8                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | the index path without `FEED_SERVICE_URL` (`index-feed-unconfigured`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -573,7 +573,19 @@ the authenticated viewer or for nobody.
 - On the public route, a request whose `Origin` (else `Referer`) host is not on the app's allow-list
   (`SERVER_DOMAIN_*` hosts and aliases, `TRPC_ORIGINS`, `NEXTAUTH_URL`; `isAcceptableOrigin`) is handed
   to the Node app before anything is computed, so it answers as it does today (401 in production for a
-  cookie caller). The exception is the app's own: a request whose API key resolves to a session is
+  cookie caller). `FEED_GO_PREVIEW_ORIGIN_SUFFIXES` (feed-go only, default empty) widens that list for
+  one case the app's exact-host list cannot hold: PR preview deployments forward their tRPC calls to a
+  shared feed-go, and each per-PR host is the preview's own `NEXTAUTH_URL` (so the preview's app
+  accepts it) but is in no exact-host list here. It takes comma-separated host suffixes, each a dot
+  and two or more labels (`.civitaic.com`), lowercased; an entry that is not, or that is a public
+  suffix (`.com`, `.co.uk`), fails startup. A host that is a proper subdomain of one (`pr-123.civitaic.com`;
+  never the apex `civitaic.com`, a look-alike `evilcivitaic.com`, or a host with a port) is on the
+  allow-list for every tRPC origin decision: the one check is `config.OriginHostAllowed`, which
+  `AcceptableOrigin` applies, so the bearer and fixed-answer paths below (§4.2, §6.3) only see the
+  requests it refuses. It never makes an empty exact-host list non-empty (nothing is answered for the
+  app then, `no-allowlist`), and it does not touch the block-app allow-list of `/api/v1/models/[id]`
+  (§16.8). Set it only on the deployment that serves the previews' forwards. Node's own
+  `isAllowedOriginRequest` is unchanged: on a preview, its `NEXTAUTH_URL` already admits the host. The exception is the app's own: a request whose API key resolves to a session is
   accepted from any origin (`isBearerAuth`, `src/server/createContext.ts:45-46`). Such a request is
   resolved first, inside the serve slot, and computed only when the key resolved to a viewer (§4.2);
   a key that resolves to no session is held to the origin like a cookie caller (`origin`). The
@@ -643,7 +655,7 @@ the Node app unchanged, with the reason on `feed_go_fallback_total`.
 | 16  | The moderation account, by id or username, is no session (`bearer-token.ts:48`)                                                                                                                                                                                                                                                                                                                                     | signed out                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | 17  | A system account (`meta.systemAccount` truthy) with any scope bit outside `ReadOnly` reads its moderator access from the primary (`bearer-token.ts:52-66`)                                                                                                                                                                                                                                                          | `bearer-system-account`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | 18  | The app does not check `deletedAt`: a deleted user is one the hub does not know (rule 14)                                                                                                                                                                                                                                                                                                                           | the same: a cached entry is served                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| 19  | Only a full-scope (`tokenScope === Full`) personal `User` key with no OAuth client gives a cookie session's views: moderator rights (`withModeratorRightsFor`), the owner and moderator feed views (`credentialViews`, `moderatorView`, `galleryOwnerId`) and the per-procedure scope pass (`enforceTokenScope`) (`full-user-credential.ts:18-24,39-46,63-71`; `enforce-token-scope.ts:130`; `createContext.ts:94`) | served as that user, moderator flag kept; any other key (a `System` key, a scoped key, Full plus an opt-in bit) → `bearer-scoped-key`, because the ported feeds do not model a viewer without the owner view, except `image.getInfinite` with `FEED_GO_INFINITE_SERVE_CREDENTIAL` (§14, the Viewer row)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 19  | Only a full-scope (`tokenScope === Full`) personal `User` key with no OAuth client gives a cookie session's views: moderator rights (`withTrpcModeratorView`), the owner and moderator feed views (`credentialViews`, `moderatorView`, `galleryOwnerId`) and the per-procedure scope pass (`enforceTokenScope`) (`full-user-credential.ts:18-24,39-46,63-71`; `enforce-token-scope.ts:130`; `createContext.ts:94`) | served as that user, moderator flag kept; any other key (a `System` key, a scoped key, Full plus an opt-in bit) → `bearer-scoped-key`, because the ported feeds do not model a viewer without the owner view, except `image.getInfinite` with `FEED_GO_INFINITE_SERVE_CREDENTIAL` (§14, the Viewer row)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | 20  | A key that resolved to a session is accepted from any origin (`createContext.ts:45-46`) and is not edge-cacheable (`createContext.ts:60`)                                                                                                                                                                                                                                                                           | the same (§4, origin)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Signed-in answers carry no public cache headers, as for a cookie session. Nothing is written but the
@@ -665,6 +677,17 @@ share the primary pool with the write-back caches' miss reads: a miss past it re
 falls back (`bearer-key-cache-miss`). Eval mode and a frozen clock never wire the fill. Counted as `feed_go_cache_miss_total{cache="api-key-principal"}`
 (`computed`, `error`) and `feed_go_cache_writes_total{cache="api-key-principal"}` (`written`, `nx_lost`,
 `error`), seeded only with the switch on. Neither the key nor its hash is logged.
+
+**The entry names its key.** Every entry this service writes carries the key's hash beside `apiKey`,
+`{ apiKey, keyHash }` (`keyHash`: the SecretHash, lowercase hex, the same string the entry's cache key
+ends in). On every read, the cached entry and the one a miss just filled alike, a tombstone is decided
+first, then the field: an entry naming another key (or holding anything but a string there) is never
+used and is handed back (`bearer-key-hash-mismatch`), nothing filled or overwritten; an entry naming
+no key, as a build that does not write the field writes it, is used as before unless
+`FEED_GO_BEARER_KEY_HASH_REQUIRED` (default off) is on, then handed back (`bearer-key-hash-missing`).
+Counted on `feed_go_bearer_key_hash_total{result}` (mismatch, missing_accepted, missing_refused),
+seeded at 0 whatever the switches; an entry naming its own key is not counted. Turn the switch on only
+once every writer writes the field and `missing_accepted` has stayed flat.
 
 **What still falls back, and why.**
 
@@ -696,6 +719,175 @@ app, that token would be looked up as an ordinary key (rule 5). It is not an iss
 principal cache holds no entry under its hash and the lookup falls back; the residual is only a service
 token equal to a user's API key. The clock margin (rules 10, 13) narrows, but by its nature cannot
 remove, a decision the app's pod makes a few seconds differently.
+
+### 4.2.1 API-key client signals (`FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL`, default off)
+
+The app records two detection signals after each bearer lookup (`recordPersonalApiKeyAuthentication`,
+`src/server/auth/api-key-client-signals.ts`, called from `resolveSession` in
+`get-server-auth-session.ts`, `withBlockScope`'s hub-token path and the blocks and moderator endpoints).
+A request this service answers never reaches that code, so with the switch on the same signals are
+recorded here (`internal/auth/clientsignal.go`), on the same store with the same keys:
+
+- **Which credential counts.** Only a personal API key: a session whose user is set, whose key is of
+  type `User` and whose subject is `apiKey` (no OAuth client). Not a session cookie, a signed-out
+  request, a `System` key, an OAuth client's key, an `Access` token, a client-credentials, runner,
+  delegate or session-exchange key (no session), a key whose user is banned, memorialized or the
+  moderation account (no session), a provider download token or the orchestrator service token.
+  Scope does not matter. A key read on a shadow, probe or eval-capture sample is never recorded.
+- **Which address.** `getEdgeAttestedClientIp`: `cf-connecting-ip`, only beside a non-empty `cf-ray`,
+  normalized (canonical IPv6 text, an IPv4-mapped address as its dotted quad); never the transport
+  peer. A request without one records nothing. Stricter than the app on bytes Go and JavaScript could
+  read differently (`auth.EdgeClientIP`), so it never keys an address the app would not.
+- **What is written**, per address and fixed window (`floor(epoch ms / (length × 1000))`), on the cache cluster
+  under `CACHE_KEY_NAMESPACE`: with `API_KEY_CLIENT_ACCOUNTS_THRESHOLD`, `MULTI HSETNX
+caches:api-key-client-accounts:<window>:<address> <userId> <apiKeyId>; EXPIRE … <length>; HLEN …`,
+  where this signal's window is `API_KEY_CLIENT_ACCOUNTS_WINDOW_SECONDS` long (whole minutes, 60 to
+  3600; one hour unset) for both the window id and the EXPIRE, and the request that added the
+  threshold-th account reports; with `API_KEY_REJECTED_CLIENT_THRESHOLD`,
+  `GET caches:privileged-route-rejections:<window>:<address>` and, at or over the threshold, `SET
+caches:api-key-rejected-client-reported:<window>:<address>:<apiKeyId> 1 NX EX 3600`, and the request
+  that claims it reports. A report is counted on `feed_go_api_key_client_signal_reports_total{signal}`
+  (the app's `civitai_api_key_*_total` counts the windows it reported: add the two) and logged under the
+  app's log name (`api-key-multi-account-client`, `api-key-used-by-rejected-client`) with the same
+  fields. The refusal count itself is written only by the app's guards.
+- **Where it hooks.** Every place a public request's API key principal is read: `resolveBearer` (the
+  tRPC procedures and site search), `DetailCredential` (`/api/v1/models/[id]`), `ListCredentialKey`
+  (`/api/v1/models`) and `imagesKey` (`/api/v1/images`). Where the route reads the key's user, that
+  answer decides; where it does not (the `[id]` route, the list's scoped key, an images key short of the
+  route's scope under `enforce`), the user is read in the background from the session cache only, and a
+  user it cannot read there records nothing (`no_session`). A key the route refuses for its user (a
+  system account's write key, which the app decides from the primary) is never recorded here: the app
+  records it on the hand-back if it accepts it.
+- **Never on the request's path.** Each request's signals run in one background goroutine, at most
+  `auth.MaxClientSignalsInFlight` (8) at once (past it: dropped, `busy`), so they can hold only a small
+  share of the cache client's connection pool, which the request path shares. Each Redis call carries a
+  1 s context deadline (the app's `CLUSTER_CALL_DEADLINE_MS`); the cache client has no
+  `ContextTimeoutEnabled`, so that deadline bounds the wait for a connection, and a command on one is
+  bounded by the client's read and write timeouts. No answer changes. A request handed back to the app is recorded by
+  both, which reports nothing twice (HSETNX adds an account once; the marker is claimed once). Counted
+  on `feed_go_api_key_client_signal_total{result}` (recorded, error, busy, no_session), seeded only with
+  the switch on.
+
+Load reads the two thresholds and the multi-account window (the app's own variables, parsed as its
+server schema parses them) only
+with the switch on, and refuses the switch without `FEED_GO_BEARER_AUTH`; with neither threshold set,
+or in eval mode or with a frozen clock, nothing is wired.
+
+### 4.2.2 Personal-key auth metrics (Flipt `personal-key-auth-metrics`, default off)
+
+The app counts each request a personal API key authenticates (`civitai_personal_key_auth_total`,
+`src/server/auth/personal-key-auth-metrics.ts`, from `recordPersonalApiKeyAuthentication`) and adds the
+key id and user id of a key sent in `?token=` to two daily HyperLogLogs. The requests this service
+answers are counted here the same way (`internal/auth/keytransport.go`), on
+`feed_go_personal_key_auth_total{transport,key_format,route_group,ua_family}`, and added to the same
+HyperLogLogs. Measurement only: no answer changes, with the flag on or off.
+
+- **Which credential counts.** The client signals' (§4.2.1): a personal key read on a public request at
+  the same four hooks, never on a shadow, probe or eval-capture sample. Where the route reads the key's
+  user, a user that stands for no session is not counted; where it does not, the key counts as read.
+  One request counts once.
+- **Labels**, each a fixed set held to `testdata/personal-key-auth/cases.json` with the app:
+  `transport` is readRequestBearerCredential's branch (`header` whenever an Authorization header is set,
+  `query` for the first `token` value, `other` never expected here); `key_format` is `legacy32hex`,
+  `prefixed` (`civ_` and base62) or `other`; `route_group` is `download`, `api_v1`, `trpc` or `other` by
+  the raw path; `ua_family` is the first of an allowlist of client families whose marker the
+  ASCII-lowercased User-Agent contains, `none` for an empty one, else `other`.
+- **What is written**, for a `query` key only, on the cache cluster under `CACHE_KEY_NAMESPACE`: `MULTI
+PFADD caches:personal-key-query-keys:<UTC YYYY-MM-DD> <apiKeyId>; EXPIRE … 259200` and the same for
+  `caches:personal-key-query-users:<day> <userId>`, one MULTI per key. Ids only, never a key or its hash.
+  In the background, at most `auth.MaxPersonalKeyQueryInFlight` (8) requests at once, each call under a
+  1 s deadline; counted on `feed_go_personal_key_query_hll_total{result}` (written, error, busy).
+- **Hand-backs.** A request this service reads a key for and then hands back is counted by both
+  services; the HyperLogLogs are a set union, so they are unaffected.
+
+Wired when the service resolves API keys and `FLIPT_URL` is set (never in eval mode or with a frozen
+clock); the flag is read in the background every `flipt.RefreshInterval`.
+
+### 4.2.3 Failed-API-key throttle (Flipt variant `api-key-auth-throttle`, default off)
+
+The app throttles repeated failed API-key authentication per client (`src/server/auth/api-key-auth-throttle.ts`).
+This service applies the same throttle to the requests it answers (`internal/auth/keythrottle.go`,
+`internal/server/key_throttle.go`), on the same keys of the cache cluster, so a source over its limit on
+either side is throttled on both. The flag is the only switch, as in the app: `shadow` or `enforce`;
+anything else, no match or an unreadable flag is off, and off makes no Redis call.
+
+- **Sources.** The edge-attested address (`EdgeClientIP`; none: neither counted nor throttled) and its
+  network (`a.b.c.0/24`; the first 48 bits of IPv6 as unpadded hex groups, `2001:db8:0::/48`; an
+  IPv4-mapped address is its IPv4 address). Keys `caches:api-key-auth-failures:<ip|net>:<window>:<id>`
+  (`SET 0 NX EX <window>` then `INCR`, one MULTI) and `caches:api-key-auth-cooldown:<ip|net>:<id>` (the
+  end in epoch ms, `SET NX EX <cooldown>`), under `CACHE_KEY_NAMESPACE`. Limits are the app's variables
+  (`API_KEY_AUTH_FAILURE_IP_THRESHOLD` 30, `_NET_THRESHOLD` 100, `_WINDOW_SECONDS` 600,
+  `_COOLDOWN_SECONDS` 1800). Both sides are held to `testdata/api-key-auth-throttle/cases.json`.
+- **Decision**, once per request, in front of every public route (`PublicMux` → `withKeyThrottle`):
+  a request carrying an API key (readRequestBearerCredential's token, holding no `:` or `.`) from a
+  source in cooldown is counted on `feed_go_api_key_auth_throttle_total{mode,bucket}`; under `enforce`
+  it gets the app's 429 here (tRPC: TOO_MANY_REQUESTS with `data.rateLimit`; REST: sendRestRateLimited's
+  body; Retry-After either way), its key never read. A batched tRPC call is not written: the lookup
+  (`readPrincipalUnmarked`, every key lookup's one entry) refuses it `api-key-auth-throttled`, and the
+  app refuses the hand-back from the same cooldown.
+- **Failures.** A key the primary has no row for (`bearer-key-unknown`) is noted by the lookup and
+  recorded after the request (`feed_go_api_key_auth_failures_total{bucket}`; one log line per cooldown
+  started) unless the request was handed back, where the app's own lookup counts it: each failure is
+  counted once, by the service that answered. Every other miss is handed back and counted by the app.
+- **Fail open**: a cache error is `feed_go_api_key_auth_throttle_errors_total{kind="redis"}` and the
+  request is not throttled; past `auth.MaxKeyThrottleInFlight` recordings a failure is dropped (`busy`).
+
+### 4.2.4 Signed-in tRPC caller rate limit (`FEED_GO_TRPC_CALLER_LIMIT=off|log|flag`, default off; Flipt variant `trpc-caller-rate-limit`)
+
+The app counts every signed-in tRPC call per API key, per OAuth client, per session and per account
+(`src/server/trpc/caller-rate-limit.ts`, `callerRateLimit` last in `publicProcedure`). A call this
+service answers never reaches that chain, so with the switch `log` or `flag` it is counted here
+(`internal/callerlimit`, `internal/server/caller_limit.go`) into the same counters, with the same script,
+so one caller's calls answered by either side fill one budget.
+
+- **Counters** (fixed windows on the cache cluster, under `CACHE_KEY_NAMESPACE`):
+  `trpc:caller-limit:{u:<userId>}:<bucket>:<group>:<windowSeconds>:<window index>`, bucket `key:<id>`,
+  `oauth:<clientId>`, `session` or `account`; group `general`, plus `image_detail` for the image detail
+  procedures (`image.getGenerationData` among the Go-served ones). Limits are `CALLER_RATE_LIMITS`
+  (general: 6000/60 s and 1500/10 s per caller, 12000/60 s per account; image_detail: 600/60 s,
+  150/10 s, 1200/60 s), or the matched variant's attachment (malformed in any part: the defaults). TTL is
+  the window plus 10 s. One `EVAL` of `CALLER_LIMIT_SCRIPT` per call; a call that takes one of its
+  caller's counters over leaves the account's alone. Both sides are held to
+  `testdata/trpc-caller-limit/cases.json`; the Lua runs against the real cluster in the integration tier.
+- **Who.** A session, or a full-scope personal key, as the route's Resolve answers it (`auth.ResolveGate`);
+  a moderator is exempt, a banned viewer is counted (the app's `bannedUser`), a signed-out call is not.
+  A scoped key or an OAuth client's key is counted where the route admits it, after the token-scope check
+  (`keyScopeViewer`: image.getInfinite, model.getAll), as the app counts it after `enforceTokenScope`. A
+  key whose row id was not read is handed back uncounted (`caller-limit-unkeyed`).
+- **Switch.** `off` (unset or empty) counts nothing; `log` counts at the default limits and never
+  refuses, whatever the flag says (the flag is not read); `flag` follows the flag below (needs
+  `FLIPT_URL`). Any other value fails startup.
+- **Mode** (`flag`) is the variant's key, read for the global entity (`flipt.VariantDetail`; the app evaluates per
+  user and site, so only a rule answering all users alike is answered here as there): `off`/`off-…`
+  counts nothing; `enforce`/`enforce-…` waits on the count (`TRPC_CALLER_LIMIT_ENFORCE_DEADLINE_MS`,
+  500 ms, on the limiter's own cache client: `ContextTimeoutEnabled`, every timeout the deadline, no
+  retries, as the hidden-preferences write-back's; the shared client would hold a stalled call for its
+  read timeout) and refuses a call over a limit with the app's 429 (TOO_MANY_REQUESTS,
+  `CALLER_RATE_LIMIT_MESSAGE`, `data.rateLimit`, Retry-After; a batched call is handed back
+  `caller-rate-limited` and the app refuses it, or, where it cannot be handed back (hand-back off,
+  `X-Feed-Go-No-Handback`), gets the app's batch refusal here: `[{"error":…}]`, 429, Retry-After);
+  anything else, or no match, counts off the request
+  path and never refuses.
+- **Flag unreadable**: `flipt.VariantSwitch.KeepLastGood`; before a fresh pod's first read a call is
+  counted log-only at the default limits, the app's reading of no answer. The flag never makes a call
+  hand back.
+- **Not mirrored: the app's dev/test/preview exemption** (`isDev || isTest || isPreview`,
+  `runCallerRateLimit` in `caller-rate-limit.ts`). The switch is set per deployment, so leaving it `off`
+  on a dev or preview deployment is the equivalent.
+- **One count per call.** A call counted here that the app then counts again is refunded once (a
+  decrement of exactly the counters it added, never re-creating an expired one): a hand-back for any
+  reason, a refused batched call included (in the background), and a serve-parity replay of a served
+  call (before the replay is sent, so the replay's count stands for the call and an enforcing app never
+  refuses the replay of an admitted call). The one exception: a call the app's thin forwarder sends here
+  (`X-Feed-Go-No-Handback`, client-settable, so never trusted to skip the count) was already counted by
+  the app, and counts twice (the strict side).
+- **Fail open**: a cache failure or timeout admits the call uncounted. Every decision is on
+  `feed_go_trpc_caller_limit_total{feed_endpoint,mode,outcome}` (counted, over, limited, handed_back,
+  refunded, error).
+- **Not covered**: a call this service answers before it resolves the viewer (a malformed input, a
+  verified crawler; the app counts those too), the SSR serve endpoint (`/internal/serve/…`, whose
+  page-render calls the app's in-process path would count), and the REST routes (`/api/v1/*`), which the
+  app limits by another mechanism.
 
 ## 5. Wire format
 
@@ -1010,6 +1202,8 @@ headers and body bytes, read from the Node source:
 | `FEED_GO_V1_MODELS_ANSWER_METHOD`                                                                                                                                              | `/api/v1/models`      | MixedAuthEndpoint (`['GET']`): OPTIONS is `addCorsHeaders`' preflight, 200 with no body, `Access-Control-Max-Age: 7200` and no ETag; any other method but GET is the wrapper's 405 `{"error":"Method not allowed"}`. Both come before the wrapper's Cache-Control write, so they carry the API policy's default (`PRIVATE_CACHE_CONTROL`); neither reads a credential, whose form only picks the Vary.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `FEED_GO_V1_MODELS_ID_SERVE_METHODS`                                                                                                                                           | `/api/v1/models/{id}` | PublicEndpoint has no method gate: HEAD, and a POST with no body, run the handler as a GET does, so both are computed as a GET (net/http writes no body for HEAD). OPTIONS with neither an Origin (an allowed origin's preflight is withBlockScope's 204, decided from the database) nor an Authorization (a block token the middleware verifies first) is the preflight.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE`                                                                                                                                      | `/api/v1/models/{id}` | withBlockScope trims a bearer and hands it to getSessionFromBearerToken, which hashes it and looks it up: one holding a space or tab inside it (`Bearer Bearer <key>`, a pasted phrase) matches no ApiKey row (no issued key or token holds whitespace), so there is no session and nothing is written, and PublicEndpoint answers as for any caller. Read on here as any bearer (auth.DetailOptions.InnerSpace): its hash is looked up, so with `FEED_GO_BEARER_KEY_MISS_FILL` and `FEED_GO_V1_ANSWER_UNKNOWN_KEY` it is the unknown key answered signed out (`feed_go_v1_unknown_key_total`), instead of `bearer-malformed`. A byte outside printable ASCII (JS trims some, so it may name a real key) is still `bearer-malformed`. Read with `FEED_GO_V1_BEARER_AUTH` only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `FEED_GO_V1_MODELS_ID_SERVE_BEARER_LATIN1`                                                                                                                                     | `/api/v1/models/{id}` | withBlockScope reads the header as latin-1 (one character per byte), JS-trims `slice(7)` (tab, LF, VT, FF, CR, space and NBSP 0xa0 at either end; 0x85 is not JS whitespace) and getSessionFromBearerToken hashes what is left as UTF-8. Read so here (auth.DetailOptions.Latin1) instead of `bearer-malformed`: `Bearer <key><0xa0>` is that key, decided as any bearer; a bearer still holding such a byte is no issued key, so with `FEED_GO_BEARER_KEY_MISS_FILL` and `FEED_GO_V1_ANSWER_UNKNOWN_KEY` it is the unknown key answered as any caller. A control byte left inside (below 0x20 but tab, or 0x7f) is still `bearer-malformed`; a dotted one is still `v1-models-block-token`. Read with `FEED_GO_V1_BEARER_AUTH` only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `FEED_GO_V1_MODELS_ID_SERVE_OAUTH_KEY`                                                                                                                                         | `/api/v1/models/{id}` | A key the app never caches (an OAuth client's key, an `Access` token) is read from the primary as getSessionFromBearerToken reads it (needs `FEED_GO_BEARER_KEY_MISS_FILL`; expiry and the due lastUsedAt write as for a cached key), then decided as resolveHubTokenClaims decides it: a row with no clientId (subject `apiKey`) or a clientId no `app_blocks` row names (no approved block, no owned block for a dev tunnel, no suspended app) is never block claims, so withBlockScope hands the request to PublicEndpoint: the anonymous answer. A clientId with an `app_blocks` row of any status (`v1-models-block-oauth-app`), a dev-tunnel client `appdev-…` (`v1-models-block-oauth-dev`) and a failed read (`v1-models-block-oauth-read`) are handed back, and are node-owned under `FEED_GO_HANDBACK_OFF`. Off, `bearer-key-uncacheable`. Read with `FEED_GO_V1_BEARER_AUTH` only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `FEED_GO_V1_IMAGES_SERVE_METHODS`                                                                                                                                              | `/api/v1/images`      | The same, with every OPTIONS the preflight (no block-scope middleware).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY`                                                                                                                                         | `/api/v1/models`      | The handler's first check, before the schema: a signed-out caller naming `favorites` or `hidden` gets 401 `{"error":"Unauthorized"}` with the wrapper's headers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT`                                                                                                                                          | `/api/v1/models`      | The paging guard's 429 `{"error":"You've requested too many pages, please use cursors instead"}`, after the schema accepted the query and after the handler set its `private, no-store` for a truthy `nsfw`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -1031,6 +1225,11 @@ headers and body bytes, read from the Node source:
 | `FEED_GO_INFINITE_SERVE_CREDENTIAL`                                                                                                                                            | `image.getInfinite`   | enforceTokenScope's 403 to an API key holding neither Full nor MediaRead (the procedure's `requiredScope`), the tRPC error envelope (`FORBIDDEN`, -32003, "Your API key does not have the required scope for this action") in the request's write format, after the key resolved to a session (a key that stands for none is signed out, as in the app). The same switch answers a key holding MediaRead as its user with neither view (§14, the Viewer row).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `FEED_GO_GETALL_SERVE_CREDENTIAL`                                                                                                                                              | `model.getAll`        | enforceTokenScope's 403 to an API key holding neither Full nor ModelsRead (the procedure's `requiredScope`; MediaRead alone is refused here), the tRPC error envelope (`FORBIDDEN`, -32003, "Your API key does not have the required scope for this action") in the request's write format, after the key resolved to a session (a key that stands for none is signed out, as in the app). The same switch answers a key holding ModelsRead as its user without the owner's or the moderator's view (getModelsFeed's `heldViewer` false: no owner carve-out of the taken-down, poi and minor clauses or the showcase hold, no personal Hot lead), and decides the key on every path that reads it: the compute, an Origin the app admits only because the key stands for a session (a foreign Origin, or none), and the no-input, `page` and null 400s, which come after enforceTokenScope. A `json` of null or an array on the refused-Origin path with a key without ModelsRead is handed back (`getall-key-scope-envelope`), as on `image.getInfinite`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS`                                                                                                                                      | `image.getInfinite`   | The same 403 (and the same answer as its user for a key holding MediaRead) on the paths that read the key outside the credential switch's step. (1) A request from an Origin the app admits only because the key stands for a session (`isBearerAuth`: createContext sets `apiKeyId` only for a key whose user getBearerTokenUser kept): a foreign Origin, or none. A key that stands for none still gets isAcceptableOrigin's 401, and as-posts and model.getAll keep the `bearer-scoped-key` hand-back. (2) The no-input and sort 400s, which come after enforceTokenScope in the app, so a key without MediaRead gets the 403 there instead. (3) On the refused-Origin path, a malformed envelope whose `json` is not an object, which Go would answer 400: with `json` null or an array and a key without MediaRead the app answers enforceTokenScope's 403, so it is handed back as `infinite-key-scope-envelope`. A key-state reason, seeded but not request-determined. A primitive `json` keeps the 400 (the 2026-12-01 decision), and so does an allowed Origin. Inert without `FEED_GO_INFINITE_SERVE_CREDENTIAL`. Off, the refused-Origin path's `bearer-scoped-key` hand-back carries the safe detail `origin`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `FEED_GO_INFINITE_ANSWER_UNKNOWN_KEY`                                                                                                                                          | `image.getInfinite`   | An API key the primary has no ApiKey row for (the key-miss fill's `bearer-key-unknown`) is no session in the app: getSessionFromBearerToken's null, no cookie read after it, `isBearerAuth` false. So the signed-out answer on an allowed Origin, isAcceptableOrigin's 401 elsewhere, as `FEED_GO_GETALL_ANSWER_UNKNOWN_KEY` on model.getAll (one predicate, signedOutUnknownKey). Acts only with `FEED_GO_BEARER_AUTH` and `FEED_GO_BEARER_KEY_MISS_FILL`. Off, `bearer-key-unknown`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `FEED_GO_INFINITE_SERVE_OAUTH_KEY`                                                                                                                                             | `image.getInfinite`   | A key the app never caches (an OAuth client's key, an `Access` token) is read from its primary row (auth.ResolveOptions.Uncacheable, on every path that reads the key: keyResolve) and decided by keyScopeViewer as enforceTokenScope decides it: without MediaRead, the 403 (thrown before the audit emit, so the app records nothing either); an `Access` token with no client, as its user without the owner's or moderator's view; a key that stands for no session, signed out. An OAuth client's key holding MediaRead is handed back `infinite-oauth-audit`: the app writes the external-OAuth scope-usage audit row (maybeRecordOauthScopeUsage) after the call, which this service does not. Acts only with `FEED_GO_INFINITE_SERVE_CREDENTIAL` and `FEED_GO_BEARER_KEY_MISS_FILL`. Off, `bearer-key-uncacheable`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `FEED_GO_INFINITE_OAUTH_AUDIT_WRITE`                                                                                                                                           | `image.getInfinite`   | enforceTokenScope wraps every call it admits from an OAuth client's key and, once the procedure settles, fires maybeRecordOauthScopeUsage: one `block_scope_invocations` row (`user_id`, `oauth_client_id`, `source` `external-oauth`, `scope` `MediaRead`, `endpoint` `image.getInfinite`, `status_code` 200 or the error's status), not deduplicated, its failure logged and swallowed; a refused call (the 403) records nothing. With this switch the request carries a pending row that keyScopeViewer fills on admission, and the call is answered here; the row is inserted after an answer this service wrote (not a hand-back, not the hand-back-off 503), fire-and-forget through a pool of its own on `FEED_GO_API_KEY_WRITE_DATABASE_URL` (2 connections, never the lastUsedAt write's), bounded (`feed_go_oauth_audit_writes_total`: written, failed, busy). A batch of one keeps the hand-back. Needs `FEED_GO_BEARER_LAST_USED_WRITE` (startup refuses it without); acts only with `FEED_GO_INFINITE_SERVE_OAUTH_KEY`. Its login needs INSERT on the table and USAGE on its id sequence. Off, `infinite-oauth-audit`, which is node-owned under `FEED_GO_HANDBACK_OFF` (handed back, not the 503).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+
+**The OAuth audit row and the Node deletion.** A batched call (a batch of one included) keeps the `infinite-oauth-audit` hand-back, so the app writes that row. The double write is latent: once image.getInfinite's Node implementation is deleted and the app forwards its calls here, the app's enforceTokenScope would write a row for the call and this service a second one. The deletion PR must resolve that. Skipping the write on `X-Feed-Go-No-Handback` is not safe: clients can send that header too, so a client could drop its own call's audit row by sending it.
 
 The three method switches decide only a request Next's body parser cannot refuse: the API resolver parses the body before any route code, whatever the method, and answers a 400 (JSON it cannot parse, a charset it cannot decode, even for an empty body) or a 413 first. So a request with a body (a Content-Length above 0, or a Transfer-Encoding), or one whose Content-Type names a charset other than UTF-8, stays `method`.
 
@@ -1065,11 +1264,13 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
   `__proto__` / `prototype` / `constructor`. The app's own
   answer, **measured** 2026-12-01 on the production app (`user.getCreator`, a procedure this service
   does not serve, unbatched GET, accepted origin): **400 `BAD_REQUEST`** for not JSON, `null`, a number,
-  a boolean, an object with no `json` key, `{"json":null}` and a `__proto__` path; **500** only for a
-  `json` that is a primitive (measured for a number and a string: `applyDomainFeature` writes to it). Answered 400
-  here (operator decision 2026-12-01: "400, Go's message"), so on the measured shapes only the message
-  differs from the app, except for a primitive `json` (and where the app's 403 or 429 comes first, below),
-  where the status does too. (This section once said the app answers
+  a boolean, an object with no `json` key, `{"json":null}` and a `__proto__` path; **500** then for a
+  `json` that is a primitive (measured for a number and a string: `applyDomainFeature` wrote to it).
+  Since civitai #12664 `applyDomainFeature` caps a copy of a plain-object input and leaves anything
+  else alone, so a primitive `json` reaches the schema too and the app answers it 400 (read from the
+  code, not re-measured). Answered 400 here (operator decision 2026-12-01: "400, Go's message"), so on
+  these shapes only the message differs from the app, except where the app's 403 or 429 comes first,
+  below. (This section once said the app answers
   all of these 500, from a reading of tRPC's `getInputs`; the measurement refutes it, and what turns the
   transformer's throw into BAD_REQUEST on the app's path is not identified here.) A top-level string or array (either may be a devalue payload the app serves), every meta
   or annotation shape not modelled (the app may apply it), a batch, and an input Go's query parser
@@ -1103,9 +1304,8 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
   only in front of a production build of the app.
 
 None of these is a served answer, so neither the shadow nor the serve-side parity sampler compares
-them (`sampleParity` runs only for `served` / `served_empty`): the envelope's message, and its status
-for a primitive `json` (400 for the app's 500), are known divergences (§13.7 does not apply; §14.7,
-§15.7) that no compare flags.
+them (`sampleParity` runs only for `served` / `served_empty`): the envelope's message is a known
+divergence (§13.7 does not apply; §14.7, §15.7) that no compare flags.
 
 #### A nested `undefined` annotation (`FEED_GO_TRPC_HANDBACK_NESTED_UNDEFINED`, default off)
 
@@ -1120,7 +1320,7 @@ With the switch on (`trpc.DecodeOptions.HandBackNestedUndefined`, read by every 
 refuses, so it is the `input-envelope` hand-back on every route that reads a tRPC input, with
 `FEED_GO_TRPC_ANSWER_MALFORMED` on or off (safe detail `annotation` on `image.getImagesAsPostsInfinite`,
 `image.getInfinite` and `model.getAll`; `other`, fallback.Wrap's class, on `homeBlock.getHomeBlock`,
-`model.getResourceSelect` and the shadow-only `model.getAssociatedResourcesCardData`). Over a null, or
+`model.getResourceSelect` and `model.getAssociatedResourcesCardData`). Over a null, or
 at a path that does not resolve, it is read as before. Off, nothing differs from before the switch.
 `TestTRPCInputReadersLedger` pins `parseTRPCInput` as the only reader of a tRPC input.
 
@@ -1493,12 +1693,12 @@ user, Node answers only the fallbacks, and the body parity of what Go serves goe
 serve-side sampler (`internal/server/serveparity.go`) keeps it lit from the Go side: for a sampled
 fraction of the requests this service **served** (`served` / `served_empty`) on `infinite`,
 `remix-gallery-visibility` (§25: no Node shadow, so its replays are the only body parity it has),
-`v1-models`, `v1-model-versions` (§37: no Node shadow either) and `v1-images` (only with
-`FEED_GO_SERVE_PARITY_V1_IMAGES`), it replays the same request to the Node app and compares Node's
-body with what Go served. Not `as-posts` (§20.1), `model-getall` (§20.2), `site-search` (§20.3) or
-`v1-models-id` (§20.7) any more: the Node app's implementation of each is
-deleted, so a replay would reach the app's forwarder back to this service and compare this service
-with itself (§18.6 "Serve-side parity" is the record of how site search was replayed).
+`v1-models` and `v1-model-versions` (§37: no Node shadow either), it replays the same request to the
+Node app and compares Node's body with what Go served. Not `as-posts` (§20.1), `model-getall` (§20.2),
+`site-search` (§20.3), `v1-images` (§20.5) or `v1-models-id` (§20.7) any more: the Node app's
+implementation of each is deleted, so a replay would reach the app's forwarder back to this service
+and compare this service with itself (§18.6 "Serve-side parity" is the record of how site search was
+replayed; `FEED_GO_SERVE_PARITY_V1_IMAGES` still builds an upstream no replay uses).
 
 - **Off the latency path.** The sample is decided after `trpc.WriteResult` (the model routes: after
   `writeV1Models`); it copies the served superjson envelope (an answer written as devalue keeps its
@@ -1520,14 +1720,15 @@ with itself (§18.6 "Serve-side parity" is the record of how site search was rep
   them). A request with an API credential is never replayed (`skipped_credential`): Node would
   resolve the key's own viewer and scopes again. The credential is read as loosely as any route reads
   it (`parityCredential`): any `Authorization` line, an empty one included, or any non-empty `token`
-  query value. The exceptions (`parityReplaysCredential`) are the images route's key answers (§13.8.1),
-  the list's answered keys (§16.12), and `[id]`'s answers to a `?token=` with no `Authorization` line
-  (§16.10), each replayed with its credential to the Node app a hand-back reaches. A model route's replay also drops `If-None-Match` and `If-Modified-Since`: Node would answer
+  query value. The exceptions are the model-versions route's signed key replays (`ServeParity.keyReplay`) and,
+  historically, the list's answered keys (§16.12, `parityReplaysCredential`); the list's, images-route
+  (§13.8.1) and `[id]` (§16.10) classes stay in the code, unreached, as none of those routes is
+  replayed now (their Node implementations are deleted, §20.5, §20.6). A model route's replay also drops `If-None-Match` and `If-Modified-Since`: Node would answer
   a 304 without a body, and Go's answer (a 200 or a 304) was computed over the whole body.
 - **Marked.** The replay carries `X-Feed-Go-Parity-Replay: 1` (`ParityReplayHeader`). The Node app
   (`src/server/trpc/feed-go-parity-replay.ts`) then does not shadow-sample it (it would be posted
-  back here as a second comparison of the same request; the REST sampler, `beginRest`, skips it for
-  the model routes and site search as the tRPC one does), writes it as superjson, never devalue,
+  back here as a second comparison of the same request; the Node app has no REST sampler any more:
+  it went with the last REST sample's Node implementation, the model list, §20.6), writes it as superjson, never devalue,
   and leaves it out of its per-procedure metrics (`civitai_app_trpc_procedure_duration_seconds`,
   the call-traffic and caller counters, `src/server/trpc.ts`): after a procedure moves to Go the
   replays would otherwise be a large share of what reads as Node's calls and latency there. Its
@@ -1565,8 +1766,7 @@ with itself (§18.6 "Serve-side parity" is the record of how site search was rep
   `feed_go_shadow_response_total`, each with a `source` label, `shadow` for a Node sample and
   `serve-parity` for a replay. A query that sums by `feed_endpoint` (the recorded parity ratios)
   reads both; `source` splits them. The replay results are seeded at 0 per endpoint (`match`,
-  `fields`, `membership`, `bad_request`; `order` except on `v1-models-id`; `match_empty` where an
-  answer can be trivial, `v1-models-id`'s not-found answer included; `match_cached` on `v1-models-id`).
+  `fields`, `membership`, `bad_request`, `order`; `match_empty` where an answer can be trivial).
   The REST routes' replays (the model routes) are compared, not written to the eval
   capture (T2 is the tRPC routes' only, §19.6).
 
@@ -1617,7 +1817,7 @@ The mirrors default to the fail-safe value (fall back) and must be set to the fl
 | `frame-cache-negative`                                                    | whether the image frame cache's notFound markers are live (read as "no frame", written for an hour on a miss)                                                                                                                                                                                                                                                           | `FEED_GO_FRAME_CACHE_NEGATIVE` (default off, as Node reads a flag it cannot evaluate): off, a marker is a miss (looked up, §3.1) and none is written, as in Node                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `image-metrics-dedicated-clickhouse`                                      | the image MetricService reads a dedicated ClickHouse for entity metrics instead of the shared one                                                                                                                                                                                                                                                                       | read from Flipt (not mirrored): every 5 s in the background; on with `CLICKHOUSE_METRICS_*` set, the metric-hash populate reads the dedicated reader (§3.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `generation-data-requires-login`                                          | `generationDataRequiresLogin`: a signed-out viewer is refused an image's generation data. `image.getInfinite` drops `include: 'metaSelect'` for a signed-out viewer (`imageFeedInputForViewer`); `/api/v1/images?withMeta=true` keeps `meta` and is counted against `checkPublicApiRateLimit`'s `images-meta` family (30 a minute per address signed out, 120 per user) | read from Flipt (not mirrored): every 5 s in the background, once per host color, as Node evaluates it signed out (entity `anonymous`, `isLoggedIn` false, `domain` = `getRequestBoardDomainColor` of the Host, none for a host with a port, `deploymentId`; `server.GenerationDataContext`). On for the request's color: a signed-out `image.getInfinite` is computed without `metaSelect`; a served signed-out `withMeta=true` has its window read before the page (no usable `cf-connecting-ip`: `v1-images-meta-rate-ip`; already full: `v1-images-meta-rate-limited`, nothing computed) and is counted on Node's own window keys on the cache cluster once its answer is written (`chargeV1Meta`); past the ceiling the charge is taken back and the request handed back (Node counts it and answers the 429). Node evaluates the flag as the user for a signed-in or keyed caller (and a banned session on the tRPC route): while the anonymous answer is on or unknown, those requests are handed back (`generation-data-viewer`). With `FEED_GO_V1_IMAGES_SERVE_META_VIEWER` a signed-in or keyed `withMeta=true` is decided on the flag read per viewer instead (`fliptuser.UserFlag`: entity the user id, `buildFliptContext(user, host)` with `domain`): off or not in Flipt, served uncounted; on, counted on `user:<id>` as above; a failed read, a session targeting property of a type Node's session does not carry, or a moderator on a credential short of the full scope (applySessionScope may withhold `isModerator`) is still `generation-data-viewer`. With `FEED_GO_V1_IMAGES_ANSWER_META_RATE_LIMITED` a window past its ceiling is answered Node's 429 here instead of `v1-images-meta-rate-limited`. Never read, or its last good read older than `flipt.DefaultMaxStale`: a signed-out request is handed back (`generation-data-flag`). Every such reason is seeded at 0 (`flagStateFallbackReasons`). Known off, or no `FLIPT_URL`: unchanged |
-| `model-description-media-raw` | `/api/v1/models` and `[id]` serve each model description as stored instead of the reader-filtered text (inverted: on = raw) | read from Flipt (not mirrored): every 5 s in the background (`internal/flipt`, §3.1); on, the description is served as stored; off, never read or last good read stale, the reader filter in `internal/v1models/descmedia.go` applies (fails closed) |
+| `model-description-media-raw`                                             | `/api/v1/models` and `[id]` serve each model description as stored instead of the reader-filtered text (inverted: on = raw)                                                                                                                                                                                                                                             | read from Flipt (not mirrored): every 5 s in the background (`internal/flipt`, §3.1); on, the description is served as stored; off, never read or last good read stale, the reader filter in `internal/v1models/descmedia.go` applies (fails closed)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `kysely-image-reactions`, `image-metrics-swr`, cache L1 switches          | same results by another route                                                                                                                                                                                                                                                                                                                                           | nothing to do                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 ## 9. Not at parity (yet)
@@ -1960,6 +2160,15 @@ its last). No line is needed to see the rest: `feed_go_fallback_total` counts ev
 `feed_go_errors_total{feed_endpoint, mode, class}` (mode `serve` | `shadow` | `probe` | `proxy`) every
 error, rate-limited or not.
 
+These lines never carry the request input, with one exception: `multi-base-merge-failed`, one per failed
+shape-5 page (a statement timeout or other error, not a request that had already ended: the client left
+or its budget ran out), at the error rate per (outcome, legs label). It carries the pick on purpose, so
+the slow picks can be found. That means closed-set values and field names only, never free text or an
+id: the base models (any name outside the embedded base-model table is written `(other)`), the types,
+the checkpoint type, the selectable browsing level, the sort, the period and period mode, the names of
+the other set inputs, `signedIn`, the leg count, and the phase, error class, SQLSTATE and elapsed ms.
+`feed_go_multi_base_merge_seconds{outcome, legs}` counts every page.
+
 | Variable                          | Meaning                                                                                                                          |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `FEED_GO_FALLBACK_LOG_PER_MIN`    | Fallback lines per key per minute (default 0: none).                                                                             |
@@ -2007,7 +2216,8 @@ None of this is in this PR.
   public route for 8080 only when serving starts.
 - **Secrets / env:** the replica URL, both Redis URLs (plus `REDIS_SYS_SENTINELS` /
   `REDIS_SYS_SENTINEL_NAME`, the same values the Node pools carry, §3), the auth issuer + JWKS URI,
-  `CIVITAI_MODERATION_USER_ID` (§4), `TRPC_ORIGINS` + `NEXTAUTH_URL` (the origin allow-list, serving), the
+  `CIVITAI_MODERATION_USER_ID` (§4), `TRPC_ORIGINS` + `NEXTAUTH_URL` (the origin allow-list, serving;
+  `FEED_GO_PREVIEW_ORIGIN_SUFFIXES` too, only where PR previews forward, §4), the
   `SERVER_DOMAIN_*` hosts, `REGION_RESTRICTION_CONFIG`, `REGION_BLOCK_CONFIG` whenever the Node pools set
   it (§6.2; unset, both use the same generated default), `IMAGE_QUERY_CACHING`, the flag mirrors, and
   `FEED_SERVICE_URL` (the same value as the Node pools) with `FEED_GO_IMAGE_INDEX_FEED` /
@@ -2112,14 +2322,14 @@ compared at `POST /internal/shadow/api/v1/images`. The public route exists but c
 
 ### 13.2 What is ported, and what falls back
 
-| Area      | Ported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Falls back (reason)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Query     | every member above except those on the right, `ids` (the legacy path, §13.2.1), `imageId` and a `modelId` without a version (the legacy path too, each behind its own switch: `FEED_GO_V1_IMAGES_SERVE_IMAGE_ID`, `FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY`, default off), `withMeta` / `flatMeta`, `tags`, `baseModels` and `withTags=true` (each behind its own switch, §13.2.2: `FEED_GO_V1_IMAGES_SERVE_TAGS`, `FEED_GO_V1_IMAGES_SERVE_BASE_MODELS`, `FEED_GO_V1_IMAGES_SERVE_WITH_TAGS`, default off), Next's `req.query` parsing (repeated keys, `Object.keys` order for `nextPage`) | `imageId` with its switch off, and `imageId=0` with it on (`v1-image-id`: 0 is falsy to the routing, a present key to the feed mapper); a `modelId` without a version with its switch off (`v1-model-only`); `tags` (`v1-tags`), `baseModels` (`v1-base-models`), `withTags=true` (`v1-with-tags`), each with its switch off; with it on, a `tags` part that is not a plain decimal from 1 to 2^31-1 (still `v1-tags`: Node reads an empty part as 0, and takes fractions and negatives) and a `baseModels` part that is not a base model name (still `v1-base-models`: Node's 400); any value `Number()` would read differently from a plain integer (`v1-input-number`), an `ids` part that is not a plain decimal from 1 to 2^31-1, or more than 100 parts (`v1-input-ids`: hex, exponents and a `.0` read as integers there), a repeated schema key (`v1-input-duplicate`; a repeated `tags` / `ids` / `baseModels` is read as req.query's array with `FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS`, §6.3 for the 400s), a sort the feed does not have (`v1-sort`; `Random` / `Recently Added` reach the feed mapper with `FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS`, `v1-sort-legacy` on the legacy path), `userId=0` (`v1-user-zero`), a malformed escape (`v1-query-encoding`), a key outside the schema other than `token` (`input-unknown-key`, §5.1) |
-| Viewer    | signed out; session cookies (the same resolver as §4); a banned session as signed out                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | API keys / bearer tokens (`bearer-token`); the sampler does not send them at all (§13.4)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Gates     | withheld, held level, unknown version / post; the per-post hold on every page                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | a gallery settings key Node would rebuild (`gallery-settings-miss`); a held model whose settings carry no level (`v1-held-level-unset`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| Pages     | the feed's page, its cursor, the empty-page answers (`requiringMeta`, `limit=0`, an empty feed answer); the legacy page (§13.2.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                      | a feed failure or a non-200 (`feed-unavailable`, `feed-status`), a refusal Node answers with a 400 (`feed-refused`, `v1-cursor`, `v1-page-limit`), a hydrate that errors or empties the page (`feed-hydrate-error`, `feed-hydrate-empty`: Node retries an empty one on another replica); on the legacy path a cursor that is not a positive integer (`v1-legacy-cursor`) and a query error (`v1-legacy-error`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Hydration | basic users (cache, replica on a miss), thumbnails, metric hashes, image resources (cache; a miss computed from the replica while the Node lookup reads it too, §3.1), the hold's post→version and version→model caches (replica on a miss or past their TTL), a `username` on the replica; with `withMeta`, `imageMetaCache` (brotli-compressed values and plain ones, notFound markers; a miss computed from the replica with its lookup's query, §3.1, never written back)                                                                                                          | a metric hash miss without a ClickHouse reader (`metrics-miss`; with one it is computed, §3.1), an image-resources miss Node would not answer from the replica (`image-resources-miss`: `image-resource-use-write` on or not known off, a lag-flagged image, a debounce marker or a failed read; `image-resources-miss-failed` for a failed query), a username the replica does not hold (`v1-username-miss`: Node reads the primary next; read there with `FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS`, §6.3); an image-meta miss without the miss computation (`image-meta-miss`) or one whose lookup failed (`image-meta-miss-failed`), a cached meta holding a value JSON.stringify writes as a Buffer (`image-meta-shape`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Config    |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | no `FEED_SERVICE_URL` (`index-feed-unconfigured`), no `NEXT_PUBLIC_IMAGE_LOCATION` (`v1-image-location-unconfigured`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Area      | Ported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Falls back (reason)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Query     | every member above except those on the right, `ids` (the legacy path, §13.2.1), `imageId` and a `modelId` without a version (the legacy path too, each behind its own switch: `FEED_GO_V1_IMAGES_SERVE_IMAGE_ID`, `FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY`, default off), `withMeta` / `flatMeta`, `tags`, `baseModels` and `withTags=true` (each behind its own switch, §13.2.2: `FEED_GO_V1_IMAGES_SERVE_TAGS`, `FEED_GO_V1_IMAGES_SERVE_BASE_MODELS`, `FEED_GO_V1_IMAGES_SERVE_WITH_TAGS`, default off), Next's `req.query` parsing (repeated keys, `Object.keys` order for `nextPage`) | `imageId` with its switch off, and `imageId=0` with it on (`v1-image-id`: 0 is falsy to the routing, a present key to the feed mapper); a `modelId` without a version with its switch off (`v1-model-only`); `tags` (`v1-tags`), `baseModels` (`v1-base-models`), `withTags=true` (`v1-with-tags`), each with its switch off; with it on, a `tags` part that is not a plain decimal from 1 to 2^31-1 (still `v1-tags`: Node reads an empty part as 0, and takes fractions and negatives) and a `baseModels` part that is not a base model name (still `v1-base-models`: Node's 400); any value `Number()` would read differently from a plain integer (`v1-input-number`), an `ids` part that is not a plain decimal from 1 to 2^31-1, or more than 100 parts (`v1-input-ids`: hex, exponents and a `.0` read as integers there), a repeated schema key (`v1-input-duplicate`; a repeated `tags` / `ids` / `baseModels` is read as req.query's array with `FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS`, §6.3 for the 400s), a sort the feed does not have (`v1-sort`; `Random` / `Recently Added` reach the feed mapper with `FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS`, `v1-sort-legacy` on the legacy path; `Hot` is read as Most Reactions with `FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS` while `imageHotSort` is off, §13.2.3), `userId=0` (`v1-user-zero`), a malformed escape (`v1-query-encoding`), a key outside the schema other than `token` (`input-unknown-key`, §5.1) |
+| Viewer    | signed out; session cookies (the same resolver as §4); a banned session as signed out                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | API keys / bearer tokens (`bearer-token`); the sampler does not send them at all (§13.4)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Gates     | withheld, held level, unknown version / post; the per-post hold on every page                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | a gallery settings key Node would rebuild (`gallery-settings-miss`); a held model whose settings carry no level (`v1-held-level-unset`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Pages     | the feed's page, its cursor, the empty-page answers (`requiringMeta`, `limit=0`, an empty feed answer); the legacy page (§13.2.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                      | a feed failure or a non-200 (`feed-unavailable`, `feed-status`), a refusal Node answers with a 400 (`feed-refused`, `v1-cursor`, `v1-page-limit`), a hydrate that errors or empties the page (`feed-hydrate-error`, `feed-hydrate-empty`: Node retries an empty one on another replica); on the legacy path a cursor that is not a positive integer (`v1-legacy-cursor`) and a query error (`v1-legacy-error`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Hydration | basic users (cache, replica on a miss), thumbnails, metric hashes, image resources (cache; a miss computed from the replica while the Node lookup reads it too, §3.1), the hold's post→version and version→model caches (replica on a miss or past their TTL), a `username` on the replica; with `withMeta`, `imageMetaCache` (brotli-compressed values and plain ones, notFound markers; a miss computed from the replica with its lookup's query, §3.1, never written back)                                                                                                          | a metric hash miss without a ClickHouse reader (`metrics-miss`; with one it is computed, §3.1), an image-resources miss Node would not answer from the replica (`image-resources-miss`: `image-resource-use-write` on or not known off, a lag-flagged image, a debounce marker or a failed read; `image-resources-miss-failed` for a failed query), a username the replica does not hold (`v1-username-miss`: Node reads the primary next; read there with `FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS`, §6.3); an image-meta miss without the miss computation (`image-meta-miss`) or one whose lookup failed (`image-meta-miss-failed`), a cached meta holding a value JSON.stringify writes as a Buffer (`image-meta-shape`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Config    |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | no `FEED_SERVICE_URL` (`index-feed-unconfigured`), no `NEXT_PUBLIC_IMAGE_LOCATION` (`v1-image-location-unconfigured`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 The endpoint publishes no cosmetics, frames, reactions or event decorations (and tags only with
 `withTags`, §13.2.2), so this port does not read them, and their cache misses (a fallback on the gallery
@@ -2142,6 +2352,31 @@ had before its port), on the feed path and the legacy path alike:
   with the miss computation, else `image-tags-miss`) and publishes each image's tags as `{ id, name }`
   after `modelVersionIds`, `[]` for an image without tags. The viewer's votes are not read: only the id
   and name are published.
+
+### 13.2.3 `sort=Hot` (`FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS`, default off)
+
+The handler passes runImageSearch `withHotSortGate(data, getFeatureFlags({ user: session?.user, req }))`
+(src/server/utils/image-hot-sort.ts): while `imageHotSort` is off for the request, a `sort=Hot` is
+searched as Most Reactions. Nothing else changes: `nextPage` is built from `req.query`, so it keeps
+`sort=Hot`. With the switch on, the parse reads `sort=Hot` as Most Reactions and marks the input
+(`feed.V1Input.HotAsReactions`); `computeV1For` then reads the flag (`v1hotsort.go`) as the handler's
+getFeatureFlags does: a flag Flipt alone decides (`availability: []` with fliptKey `image-hot-sort`, so
+no region, domain or `FEATURE_FLAG_*` rule applies), entity the session user's id or `anonymous` (a
+banned session is signed out, `whenBanned: 'anonymous'`), context `buildFliptContext(user, host)` with
+`domain` for a colored host. It is read per viewer from `FLIPT_URL` (`fliptuser.UserFlag`, cached 30 s).
+
+| The flag for the caller                                                                                                                  | Here                                                                                                                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| off, or a key Flipt does not have (Node's static evaluation of a dark flag is off)                                                       | answered as Most Reactions, `nextPage` keeping `sort=Hot` (a missing key only on the read that learns it: `fliptuser.UserFlag` caches no failure and backs off 5 s, handing the rest back, so create the flag off before turning the switch on) |
+| on                                                                                                                                       | `v1-sort`, as before: the Hot order is not ported                                                                                                                                                                                               |
+| unread (no `FLIPT_URL`, a failed read), or a context not reproduced (a session property of an unknown type, a moderator on a scoped key) | `v1-sort-hot-flag`: Node reads the flag itself                                                                                                                                                                                                  |
+
+The Flipt server evaluates the flag, not the engine Node runs, and an answer is cached per viewer: on
+a flip (or a rollout rule the two evaluate differently) a viewer can be answered Most Reactions here
+for up to the cache TTL where Node already serves the Hot order. The other direction only hands a
+request back. Switch off, every `sort=Hot` is `v1-sort`, as before the port. The legacy path (`ids`,
+`imageId`, a model without a version) reads no flag: runImageSearch reads Hot as Most Reactions there
+whatever the flag (`useLegacyMethod ? withoutHotSort(data)`), so it is always answered.
 
 ### 13.2.1 The legacy path (`ids`, `imageId`, a model without a version)
 
@@ -2211,15 +2446,19 @@ image's own (the feed path publishes `sortAt`), and an empty page is an answer (
 
 ### 13.3 Flags and settings
 
-| Flag / setting               | Node effect                                                                                                                                        | Here                                                                |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| (no flag)                    | the REST route always takes the feed service when `FEED_SERVICE_URL` is set (`feedPrimaryAvailable`); `image-index-feed` is not read on this route | `FEED_SERVICE_URL`                                                  |
-| `datapacket-read`            | which replica the hydrate reads, and whether an empty hydrate is retried on the other one                                                          | not mirrored: an empty hydrate falls back                           |
-| `feed-service-degrade`       | breaker + last good page on a feed failure                                                                                                         | not mirrored: a failure falls back                                  |
-| `isProd`                     | `nextPage` on `https://<host>`, else `http://localhost:3000`                                                                                       | always the production form (the shadowed app is a production build) |
-| `NEXT_PUBLIC_IMAGE_LOCATION` | the edge URL prefix                                                                                                                                | the same variable                                                   |
+| Flag / setting               | Node effect                                                                                                                                        | Here                                                                      |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| (no flag)                    | the REST route always takes the feed service when `FEED_SERVICE_URL` is set (`feedPrimaryAvailable`); `image-index-feed` is not read on this route | `FEED_SERVICE_URL`                                                        |
+| `datapacket-read`            | which replica the hydrate reads, and whether an empty hydrate is retried on the other one                                                          | not mirrored: an empty hydrate falls back                                 |
+| `feed-service-degrade`       | breaker + last good page on a feed failure                                                                                                         | not mirrored: a failure falls back                                        |
+| `isProd`                     | `nextPage` on `https://<host>`, else `http://localhost:3000`                                                                                       | always the production form (the shadowed app is a production build)       |
+| `NEXT_PUBLIC_IMAGE_LOCATION` | the edge URL prefix                                                                                                                                | the same variable                                                         |
+| `image-hot-sort`             | `imageHotSort` off: `sort=Hot` is searched as Most Reactions (withHotSortGate)                                                                     | read per viewer with `FEED_GO_V1_IMAGES_SERVE_HOT_AS_REACTIONS` (§13.2.3) |
 
 ### 13.4 The Node sampler (flag `feed-go-shadow-v1-images`, default OFF)
+
+**Historical:** the Node implementation of this route is deleted (§20.5), and the sampler with it. What
+follows describes it as it ran.
 
 `src/server/trpc/feed-go-shadow.ts` (`beginV1Images` / `captureV1Images`), wired in the route's
 handler. Its own Flipt flag, so the REST route is enabled separately from the gallery procedure; it
@@ -2636,7 +2875,7 @@ domain cap.
 | `followed`                                                                                                            | `z.boolean()`, not coerced. Signed out: dropped on both paths (no follow read). Signed in: the viewer's follow list (`getUserFollows`: `userFollowsCache`, `packed:caches:user-follows:<userId>`, `userFollows[userId]?.follows ?? []`, a `notFound` marker as none), read once per request where Node reads it twice (the feed call and the hydrate). Feed path: no follows is `serveFromFeed`'s empty page before the mapping (an unreadable cursor included); more than 10,000 (`followed>10000`) or beside a creator scope, `userId` or a resolved `username` (`flag:followed:userId`), the mapper's empty page, refused after the post ids and before the sort and cursor; otherwise the positive ids, in cached order, as `userIds`, and the hydrate binds the list as `i."userId" = ANY(…)` after the creator clause (Node inlines `IN (…)`). Postgres path: the same clause for a non-empty list, none for an empty one (the unfiltered page, as `prefetchedUserFollows?.length` reads it). Personalized: never cached. A miss is computed (§3.1, `user-follows-miss`), never written back                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | not a boolean (`input-invalid`); a miss without the miss computation (`user-follows-miss`), a failed lookup (`user-follows-miss-failed`), an entry Node would read differently: another user's record under the key, a `follows` that is not a list of integers (`user-follows-shape`); on the Postgres path a list longer than 10,000 (`followed-db-many`: Node binds one parameter per id); beside `newCreators` or a Hat Turf key, those keys' own fallbacks (beside `hubId`, §14.2.3's `hub:driver` with its switch on, `input-hubId` off); the gallery still falls back (`input-followed`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `collectionId`                                                                                                        | `z.number()`, a positive int4; always the Postgres path (`requiresImageDbPath`). After this service's own refusals (the cursor, `prioritizedUserIds`), the permission read on the replica: the `Collection` row's `read` and owner, and for a signed-in viewer their `CollectionContributor` permissions (Node's accepted-invite join only feeds `isCollaborator`, so it is not read). Answered: a Public or Unlisted collection (to anyone, a moderator included), a collection the viewer owns, and no read at all (a collection that does not exist, a private one signed out, to a contributor without VIEW, or to anyone else): Node's `{ nextCursor: undefined, items: [] }`, stamped `source: 'db'`, with no page query. The page: the `ct` CTE over `CollectionItem` (`ci."collectionId"`, `ci."imageId" IS NOT NULL`, the status filter `ci."status" = 'ACCEPTED'`, for a signed-in viewer `OR (ci."status" <> 'REJECTED' AND ci."addedById" = <viewer>)`, the empty-seed `sortKey` hash Node computes outside Random), `JOIN ct ON ct."imageId" = i.id` after the Post join, `ct.note`, `ct.status` and `ct."addedById"` selected after the cursor column; outside the pending view the acceptableMinor clause is `= FALSE` signed out, `(= FALSE OR i."userId" = <viewer>)` signed in, none for a moderator. Not personalized: the cache policy is the scope's (a version, model or Model3D gallery in a collection is cached as without it). The collection, tag and viewer are bound where Node inlines the tag and the viewer. `collectionTagId` (truthy only: `0` is none) adds `AND ci."tagId" = <tag>`. Recently Added (only beside a collection) orders `ct."collectionItemId" DESC`, the cursor on it (inclusive), so `nextCursor` is the look-ahead item's id. Random (only beside a collection, and only with `FEED_GO_INFINITE_SERVE_SORT_RANDOM`, §14.9) hashes each item with the seed instead, orders `ct."sortKey" DESC, i."id" DESC` and pages on its own `seed:sortKey:id` cursor (§14.9). Each item's `collectionItemStatus` and `collectionItemAddedById` on the wire; `judgeScore` is `parseJudgeScore(note)`, answered only when it is null, or behind its own switch (§14.2.4) | not a number (`input-invalid`); `0`, a negative, a fraction or past int4 (`collection-id`); read granted only by the moderator branch (`collection-moderator`) or only by a contributor row holding VIEW (`collection-contributor`; answered behind `FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR`, default off, with the page any signed-in reader gets: `getAllImagesUncaptured` reads only `read` of the permissions, so the contributor's page is the owner's query bound to the contributor); a failed permission read (the request's error); an item whose note holds a score that is not null (`collection-judge-score`; with §14.2.4's switch on, only a score it does not rebuild); the Random sort with `FEED_GO_INFINITE_SERVE_SORT_RANDOM` off (`input-sort`), and with it on the fallbacks of §14.9; `collectionTagId` that is not an int4 integer (`collection-tag-id`: Node inlines it) or without a collection (`input-collectionTagId`: Node's BAD_REQUEST); Recently Added without one (`input-sort`); `pendingReviewOnly` (`input-pendingReviewOnly`); the gallery still falls back (`input-collectionId`) |
 | refusals (`FEED_GO_INFINITE_ANSWER_FEED_REFUSED`, `_SERVE_USERNAME_MISS`, `_ANSWER_INPUT_SORT`, each default off)     | A feed query the mapper rejects (`sort:<sort>`, `offset>20000`, `cursor:unparsed`) is answerWithoutFeed's BAD_REQUEST with Node's own message (`Sort "<sort>" is not supported`, `This feed cannot be paged this far; narrow the filters`, `Malformed cursor; pass the nextCursor from the previous page`), rethrown by getInfiniteImagesHandler. A `username` the replica misses is read on the primary as findUserIdByUsername reads its dbWrite fallback: found, the creator scope; not found, on the feed path getAllImagesIndex's NOT_FOUND `User not found`. A `sort` outside ImageSort (`feed.SortOutsideSchema`) is the input schema's BAD_REQUEST once the viewer resolves, with this service's message (§6.3.1's malformed-input pattern)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | off, `feed-<reason>`, `username-miss`, `input-sort`; any other rejected reason; a username neither database holds on the Postgres path (Node answers it after its own steps); a username the switch reads with no primary open; Random / Recently Added outside a collection (ImageSort values the app answers later)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Viewer                                                                                                                | as §4 (signed out, cookie sessions, a banned session as signed out); the session's username for the own-feed rule. A verified crawler: on a Node sample (shadow, probe) the app has already decided `x-civitai-verified-bot`, read as `parseVerifiedBotHeader` reads it (`googlebot` or `bingbot`); it counts as signed in for the cap where NSFW is viewable and as signed out elsewhere, is no viewer, and is never edge-cached (createContext): the private Cache-Control. On the public route the app's policy strips the header from any user agent that is not a crawler's, so such a request is a signed-out visitor whatever it carries. With `FEED_GO_INFINITE_SERVE_CREDENTIAL` on, an API key that is not a full-scope personal key (§4.2 row 19) is decided as createContext and enforceTokenScope decide it (`internal/server/infinite_credential.go`): a key holding MediaRead (MediaRead alone, the ReadOnly preset, a `System` key holding Full, Full plus an opt-in bit) is answered as its user with neither the owner's nor the moderator's view (`credentialViews`: `feed.InfiniteRequest.KeyUser`); a moderator's key reads as its user without moderator rights (`withModeratorRightsFor`, whose system-account exception is id -1, a userId no cached key passes). The user is read wherever the handler and getAllImages read `user?.id` (reactions, `hidden`, the follow list, the feed query's `viewerId` and last-good key, the collection permission, the hydrate's reactions and tag votes, `publishedOnly`'s own-scope rule, the hat-turf gate, the `music` flag) and nobody wherever they read feedViewer's owner id or the moderator view (the owner carve-outs, the gallery gates, the hub, the held images, the own-feed tag rule). A key with neither Full nor MediaRead gets enforceTokenScope's 403 FORBIDDEN (`Your API key does not have the required scope for this action`, `nodeanswer.InfiniteKeyScope`, outcome `fixed_answer`), whoever its user is; a key that stands for no session (a banned user's) is signed out before that, as in the app. A credentialed answer is not replayed by the serve-side parity sampler (`skipped_credential`)                    | as §4; on the public route a crawler's user agent (`crawler-user-agent`), unless `FEED_GO_SERVE_CRAWLERS` is on: then the header is decided here as the app decides it (§6.2), and only `crawler-unreadable` falls back. With `FEED_GO_INFINITE_SERVE_CREDENTIAL` on: an OAuth client's key (`bearer-key-uncacheable`: enforceTokenScope also writes the external OAuth scope-usage audit row, which this service does not); the FORBIDDEN inside a batch (the batch is handed back, as for every fixed answer); a scoped key beside an origin the app refuses without one (`bearer-scoped-key`), with no input or with a `sort` outside ImageSort (their own hand-backs): those paths read the key through Resolve alone                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Viewer                                                                                                                | as §4 (signed out, cookie sessions, a banned session as signed out); the session's username for the own-feed rule. A verified crawler: on a Node sample (shadow, probe) the app has already decided `x-civitai-verified-bot`, read as `parseVerifiedBotHeader` reads it (`googlebot` or `bingbot`); it counts as signed in for the cap where NSFW is viewable and as signed out elsewhere, is no viewer, and is never edge-cached (createContext): the private Cache-Control. On the public route the app's policy strips the header from any user agent that is not a crawler's, so such a request is a signed-out visitor whatever it carries. With `FEED_GO_INFINITE_SERVE_CREDENTIAL` on, an API key that is not a full-scope personal key (§4.2 row 19) is decided as createContext and enforceTokenScope decide it (`internal/server/infinite_credential.go`): a key holding MediaRead (MediaRead alone, the ReadOnly preset, a `System` key holding Full, Full plus an opt-in bit) is answered as its user with neither the owner's nor the moderator's view (`credentialViews`: `feed.InfiniteRequest.KeyUser`); a moderator's key reads as its user without moderator rights (`withModeratorRightsFor`, whose system-account exception is id -1, a userId no cached key passes). The user is read wherever the handler and getAllImages read `user?.id` (reactions, `hidden`, the follow list, the feed query's `viewerId` and last-good key, the collection permission, the hydrate's reactions and tag votes, `publishedOnly`'s own-scope rule, the hat-turf gate) and nobody wherever they read feedViewer's owner id or the moderator view (the owner carve-outs, the gallery gates, the hub, the held images, the own-feed tag rule). A key with neither Full nor MediaRead gets enforceTokenScope's 403 FORBIDDEN (`Your API key does not have the required scope for this action`, `nodeanswer.InfiniteKeyScope`, outcome `fixed_answer`), whoever its user is; a key that stands for no session (a banned user's) is signed out before that, as in the app. A credentialed answer is not replayed by the serve-side parity sampler (`skipped_credential`)                    | as §4; on the public route a crawler's user agent (`crawler-user-agent`), unless `FEED_GO_SERVE_CRAWLERS` is on: then the header is decided here as the app decides it (§6.2), and only `crawler-unreadable` falls back. With `FEED_GO_INFINITE_SERVE_CREDENTIAL` on: an OAuth client's key (`bearer-key-uncacheable`: enforceTokenScope also writes the external OAuth scope-usage audit row, which this service does not); the FORBIDDEN inside a batch (the batch is handed back, as for every fixed answer); a scoped key beside an origin the app refuses without one (`bearer-scoped-key`), with no input or with a `sort` outside ImageSort (their own hand-backs): those paths read the key through Resolve alone                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Gates                                                                                                                 | withheld, held level, a version or post that cannot be found; moderators exempt; with `FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS` (default off) an absent settings key's hold, from the model's row (§14.9)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | a held model whose settings carry no level (`held-level-unset`), a settings key Node would rebuild (`gallery-settings-miss`; with the switch on only a lag-flagged model or a failed flag read, and an entry from before the SFW hold, `gallery-settings-stale`), a failed hold read (`gallery-settings-miss-failed`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Tag scope                                                                                                             | `system:blocked-browsing-tags` read from the cache cluster                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | that key absent (`blocked-tags-miss`) or not a `[{id}]` list (`blocked-tags-stale`): Node rebuilds it from the database                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Pages                                                                                                                 | the feed's page and cursor, the empty-page answers; the Postgres page for a post, a collection or a model alone                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | a feed failure or non-200 (`feed-unavailable`, `feed-status`), a refusal Node answers with a 400 (`feed-cursor:unparsed`, `feed-offset>20000`), a feed cursor on the Postgres path (`input-cursor`), a hydrate that errors or empties the page (`feed-hydrate-error`, `feed-hydrate-empty`), a username the replica does not hold (`username-miss`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -3024,8 +3263,7 @@ that drops the rows.
 ### 14.7 Known divergences
 
 - with `FEED_GO_TRPC_ANSWER_MALFORMED` on, its answers carry this service's message where the app's
-  differs, and a malformed envelope whose `json` is a primitive is answered 400 where the app answers
-  500 (§6.3.1); none is a served answer, so no compare sees them;
+  differs (§6.3.1); none is a served answer, so no compare sees them;
 - those of §9 that apply to a page of images (timing between the two feed calls, `stats.*` noise, the
   per-viewer event-decoration gap, response headers);
 - the username lookup runs on this service's replica only (Node's hydrate reads the primary next);
@@ -3391,7 +3629,8 @@ neither the batch nor what production answered it. A served batch the serve-side
 is replayed and recorded as its unbatched call against the app's answer to that same call, which is
 self-consistent. Like every answer this service writes, it carries none of the web client's
 response headers (`x-update-required`, the site-alerts version); the web client never batches this
-procedure. Tests: `infinite_batch_test.go`. Rollback: the switch off.
+procedure. Tests: `infinite_batch_test.go`. Rollback: the switch off. A batch of several calls, of the
+procedures whose routes compute nothing but their own call, is §38.
 
 ## 15. `model.getAll` (tRPC, shadow; served only behind `FEED_GO_SERVE_MODEL_GETALL`, default off)
 
@@ -4200,8 +4439,7 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="model-getal
 ### 15.7 Known divergences
 
 - with `FEED_GO_TRPC_ANSWER_MALFORMED` on, its answers carry this service's message where the app's
-  differs, and a malformed envelope whose `json` is a primitive is answered 400 where the app answers
-  500 (§6.3.1); none is a served answer, so no compare sees them;
+  differs (§6.3.1); none is a served answer, so no compare sees them;
 - those of §9 that apply (timing: a model's counts or a version published between the two reads;
   the per-viewer event-decoration gap; response headers);
 - cache staleness: a stale-while-revalidate entry (basic users, cosmetics, tags) is served here where
@@ -4362,7 +4600,7 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 | `NEXTAUTH_URL`, `NEXT_PUBLIC_IMAGE_LOCATION`                                                                                                                              | download and edge URL prefixes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | the same variables                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE`, `_PAID_ACCESS`, `_SUPPORTS_GENERATION` (feed-go only, default off)                                                        | the list's `allowCommercialUse`, `paidAccess` and `supportsGeneration` filters (getModelsRaw's clauses; `supportsGeneration` also runModelSearch's covered-version filter and, on a text query, the search's `canGenerate`/`canGenerateNext` filter)                                                                                                                                                                                                                                                                                                                                                                                                       | a shadow sample always computes them (they read no cache, write nothing); a public request only with its switch, off the key falls back with its `v1-models-<key>` reason as before                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `FEED_GO_V1_MODELS_SERVE_GALLERY_SETTINGS_MISS`, `FEED_GO_V1_MODELS_SERVE_MEMBERSHIP_MISS` (feed-go only, default off; need `FEED_GO_COMPUTE_MISSES`)                     | an absent gallery-settings key of a minor or SFW-only model (getShowcaseHeldLevels' rebuild); an owner's creator-membership miss (getValidCreatorMembershipMap)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | computed as image.getInfinite and model.getAll compute them (`hydrate.Sources.GalleryHolds`, `CreatorMembershipsComputed`, written back only as `FEED_GO_CACHE_WRITEBACK` lists them), in the shadow and served alike, except that a shadow sample keeps the membership fallback while creator-memberships is written back (a sample writes nothing); off, `gallery-settings-miss` / `v1-models-membership-miss` as before                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM`, `_ANSWER_SORT`, `_ANSWER_INPUT_BOOL`, `_ANSWER_IDS`, `_ANSWER_QUERY` (feed-go only, default off)                                   | the list's 400 to a query `modelsEndpointSchema` rejects (`{ error: ZodError }`): an enum string or `allowCommercialUse` element, a sort outside ModelSort, a booleanString, an `ids` part Number() reads as NaN, a repeated `query`; `_ANSWER_QUERY` also the handler's 400 to a text query with `page`                                                                                                                                                                                                                                                                                                                                                   | written here (fixed answer, `internal/v1models/issues.go`) from the schema's own issue objects projected into `schemas.json` (`modelsEndpointIssues`), only when every other key reads cleanly and only for the kinds whose switch is on; off, each keeps its old reason. Not ported, with a narrower reason while the switch is on: a repeated `types`/`status` with a bad element (`v1-models-input-enum-array`), an `ids` part that is a number but not plain digits, or non-ASCII (`v1-models-ids-number`). A non-ASCII booleanString is the `v1-models-input-bool` fallback with every switch off (JS lowercases it differently from Go, so the app answers 400 where this port served)                                                                                                                                                                                             |
+| `FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM`, `_ANSWER_SORT`, `_ANSWER_INPUT_BOOL`, `_ANSWER_IDS`, `_ANSWER_QUERY` (feed-go only, default off)                                   | the list's 400 to a query `modelsEndpointSchema` rejects (`{ error: ZodError }`): an enum string or `allowCommercialUse` element, a sort outside ModelSort, a booleanString, an `ids` part Number() reads as NaN, a repeated `query`; `_ANSWER_QUERY` also the handler's 400 to a text query with `page`                                                                                                                                                                                                                                                                                                                                                   | written here (fixed answer, `internal/v1models/issues.go`) from the schema's own issue objects projected into `schemas.json` (`modelsEndpointIssues`), only when every other key reads cleanly and only for the kinds whose switch is on; off, each keeps its old reason. `_ANSWER_IDS` also answers an `ids` value the database refuses as getModelsRaw binds it (plain digits past int4; with `_SERVE_IDS_NUMBER` a fraction or an integer outside int4): the app's 500, `{"error":"An unexpected error occurred","message":"An unexpected error occurred","code":"INTERNAL_SERVER_ERROR"}` under `no-store, max-age=0` (handleEndpointError's driver-error branch), written where the statement would run, so every earlier answer of getModelsRaw (the cursor's 400, a missing user's 404, a blocked tag's empty page) comes first and a text query, which does not read the handler's own `ids`, is served (`ErrIDsRefused`, fixed answer `v1-models-ids-refused`; off, `v1-models-ids-db-error`). Not ported, with a narrower reason while the switch is on: a repeated `types`/`status` with a bad element (`v1-models-input-enum-array`), an `ids` part that is a number but not plain digits, or non-ASCII (`v1-models-ids-number`). A non-ASCII booleanString is the `v1-models-input-bool` fallback with every switch off (JS lowercases it differently from Go, so the app answers 400 where this port served)                                                                                                                                                                                             |
 | `FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED` (feed-go only, default off)                                                                                                | getModelsRaw's 400 to `sort=Recently Added` without a collection (`handleEndpointError`: `{"message":…}`, `no-store, max-age=0`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | written here without a text query; with one (its search runs first) `v1-models-sort-recently-added-query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR` (feed-go only, default off)                                                                                                        | a text query's cursor Number() reads as NaN or negative is search offset 0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | read as 0 here; any other non-digit cursor `v1-models-query-cursor`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS` (feed-go only, default off; needs `FEED_GO_V1_MODELS_SERVE_ORIGIN`)                                                                   | withBlockScope's `normalizeOrigin` (`new URL(raw)`, `${protocol}//${host}` lowercased, null when it throws) over the allow-list entries and the request's Origin                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | three more shapes decided as WHATWG decides them: a special scheme's host already in canonical dotted-decimal IPv4 form (four octets 0-255, no leading zeros; serialized unchanged), a `,` in a special scheme's host (not a forbidden domain code point, kept as written: two origins pasted into one allow-list entry put it there), and a port holding a non-digit before the path (`new URL()` throws: the entry is skipped, as Node skips a null). Every other numeric host (a leading zero, fewer than four parts, hex, an octet past 255) stays unknown. The allow-list warning counts unknown entries by check (`by_check`). Off, an allow-list holding one is `v1-models-origin-list`, an Origin `v1-models-origin-unparsed`                                                                                                                                                    |
@@ -4373,9 +4611,12 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 | `FEED_GO_V1_MODELS_ANSWER_CURSOR` (feed-go only, default off)                                                                                                             | getModelsRaw's parseCursor 400 (`handleEndpointError`: `{"message":…}`, `no-store, max-age=0`) to a database-path cursor: a token count other than the sort's, a Date cursor (a scalar for a multi-field sort), a token on parseInt's branch that is NaN or outside 0 .. INT4_MAX                                                                                                                                                                                                                                                                                                                                                                          | written here (fixed answer `v1-models-cursor-refused`) with the app's message, byte for byte, the first throwing token quoted (printable ASCII only); a cursor whose earlier date token `dayjsUTC` does not read is `v1-models-cursor` as before. Same golden                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `FEED_GO_V1_MODELS_SERVE_FILTERS`, `_SERVE_AVAILABILITY`, `_SERVE_USER` (feed-go only, default off each)                                                                  | the list's `hidePaid`, `onSale`, `checkpointType`, `fileFormats` (a repeated key; one value is the schema's 400), `modelVersionIds` and `rating` (parsed, never read by getModelsRaw); `availability` (its clause in place of `!= 'Private'`, and getModelsRaw's throwAuthorizationError 401 to a Private listing that is not the viewer's own); `user` (z.string(), not slugified: the lookup of `username \|\| user`, and hidePrivateModels' `!user`)                                                                                                                                                                                                    | computed as getModelsRaw computes them (`internal/v1models/filters.go`): the clauses in Node's order and text, Hide Paid's free-version arm held to Public while hidePrivateModels, the gated versions (getModelPaidAccessGates' `versionIds`) dropped from the card and its paid chip unset, `modelVersionIds` narrowing the card's versions; the Private 401 as `handleEndpointError` writes it (fixed answer `v1-models-availability-private`, `no-store, max-age=0`, after the user lookup's 404). A shadow sample always computes them. Still handed back: `availability=Private` on a caller's own list (`v1-models-availability-own-list`: searchViewer's privateListing searches a narrower credential's own list signed out), and a value this port does not read as the app does (its `v1-models-<key>`). Pinned against the Node handler: the `list-filter-*` golden fixtures |
 | `FEED_GO_V1_MODELS_SERVE_TAGNAME` (feed-go only, default off)                                                                                                             | the list's `tagname` (`z.string()`, no trim or case change): modelFeedTagNames' `tagname !== undefined ? [tagname] : tag`, so a present `tagname` replaces `tag` in either order and an empty one leaves no tag filter; the name then goes where `tag`'s goes (the blocked-name test, getModelsRaw's lookup by name, citext-matched on the replica, and its `EXISTS` on `TagsOnModels`; one name no tag has adds no clause, so the unfiltered page is served)                                                                                                                                                                                              | computed as for `tag` (`internal/v1models/query.go`). A shadow sample always reads it. Still handed back: a repeated `tagname` (`v1-models-input-duplicate`: the schema's 400) and a non-ASCII one without `FEED_GO_V1_MODELS_SERVE_TAG_UNICODE` (`v1-models-tagname`). Pinned against the Node handler: the `list-tagname-*` golden fixtures                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `FEED_GO_V1_MODELS_SERVE_PRICE`, `_SERVE_DOWNLOADABLE` (feed-go only, default off each)                                                                                   | the list's `priceMin` / `priceMax` (`numericString(z.number().int().min(0).max(MAX_PRICE_FILTER))` over the query string: `Number()`, so `""` is 0) and `downloadable` (`booleanString`): getModelsRaw's price range clause (civitai#11385: `if (priceMin \|\| priceMax != null)`, a live gate on a Published version priced `>= priceMin` when truthy and `<= priceMax` when present, ORed after a free Published version without a minimum; both arms held to Public versions under hidePrivateModels) and its Download Available clause (civitai#11689: a Published version whose `usageControl` is Download, held to Public under hidePrivateModels)   | computed as getModelsRaw computes them (`internal/v1models/raw.go` `priceRangeSQL`, `downloadableSQL`; `filters.go` `priceParam`). A shadow sample always reads them. Still handed back: a price that is not one value of decimal digits (or empty) at most 10,000,000 (`v1-models-priceMin` / `v1-models-priceMax`: a repeated key, a value above the maximum, and any other spelling `Number()` may read), a `downloadable` stringbool refuses (`v1-models-input-bool`) or repeated (`v1-models-input-duplicate`). Pinned against the Node handler: the `list-filter-price-*` and `list-filter-downloadable*` golden fixtures |
-| `FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER` (feed-go only, default off; reached only with `FEED_GO_V1_MODELS_SERVE_SIGNED_IN`)                                            | servedModelDescriptions' owner view: a signed-in viewer's own model is served its description less only the linked images withheld from its author (report-listed, held for csam review, or a block `ownerMediaAllowed` refuses), with no rating cap: `removeBodyMedia(text, { withheld })` drops an `img` or `edge-media` naming one and a link's `href` naming one, and an `edge-media` whose `url` has no Cloudflare uuid                                                                                                                                                                                                                               | answered (`internal/v1models/descowner.go`, `ownerDescription`) instead of handed back (`v1-models-description-owner`). Still handed back: a description whose owner view is not decided exactly here (a non-ASCII value or withheld url, a tag written with a character reference, an `edge-media` url other than a bare uuid, a plain absolute URL or one with no `:`, raw text nested past `maxRawTextDepth`). Pinned against Node by `testdata/golden/description-owner.json` (Go: `descowner_test.go`; Node: `src/server/__tests__/feed-go-description-owner.parity.test.ts`) |
-| `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` (feed-go only, default off)                                                                                                          | an `ids` part Number() reads as an integer within int4 in another spelling than plain digits (`+5`, `5.0`, `1e3`, `0x10`, `-5`, an empty part's 0): getModelsRaw binds it into `mm."modelId" IN (…)` as it is                                                                                                                                                                                                                                                                                                                                                                                                                                              | read as that id here (`idsParam`); a fraction or an integer outside int4 (the app's 500 from the database) is handed back as `v1-models-ids-db-error`; Infinity (the schema's 400 naming it) and non-ASCII text stay `v1-models-ids-number`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `FEED_GO_V1_MODELS_SERVE_PRICE`, `_SERVE_DOWNLOADABLE` (feed-go only, default off each)                                                                                   | the list's `priceMin` / `priceMax` (`numericString(z.number().int().min(0).max(MAX_PRICE_FILTER))` over the query string: `Number()`, so `""` is 0) and `downloadable` (`booleanString`): getModelsRaw's price range clause (civitai#11385: `if (priceMin \|\| priceMax != null)`, a live gate on a Published version priced `>= priceMin` when truthy and `<= priceMax` when present, ORed after a free Published version without a minimum; both arms held to Public versions under hidePrivateModels) and its Download Available clause (civitai#11689: a Published version whose `usageControl` is Download, held to Public under hidePrivateModels)   | computed as getModelsRaw computes them (`internal/v1models/raw.go` `priceRangeSQL`, `downloadableSQL`; `filters.go` `priceParam`). A shadow sample always reads them. Still handed back: a price that is not one value of decimal digits (or empty) at most 10,000,000 (`v1-models-priceMin` / `v1-models-priceMax`: a repeated key, a value above the maximum, and any other spelling `Number()` may read), a `downloadable` stringbool refuses (`v1-models-input-bool`) or repeated (`v1-models-input-duplicate`). Pinned against the Node handler: the `list-filter-price-*` and `list-filter-downloadable*` golden fixtures                                                                                                                                                                                                                                                          |
+| `FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER` (feed-go only, default off; reached only with `FEED_GO_V1_MODELS_SERVE_SIGNED_IN`)                                            | servedModelDescriptions' owner view: a signed-in viewer's own model is served its description less only the linked images withheld from its author (report-listed, held for csam review, or a block `ownerMediaAllowed` refuses), with no rating cap: `removeBodyMedia(text, { withheld })` drops an `img` or `edge-media` naming one and a link's `href` naming one, and an `edge-media` whose `url` has no Cloudflare uuid                                                                                                                                                                                                                               | answered (`internal/v1models/descowner.go`, `ownerDescription`) instead of handed back (`v1-models-description-owner`). Still handed back: a description whose owner view is not decided exactly here (a non-ASCII value or withheld url, a tag written with a character reference, an `edge-media` url other than a bare uuid, a plain absolute URL or one with no `:`, raw text nested past `maxRawTextDepth`). Pinned against Node by `testdata/golden/description-owner.json` (Go: `descowner_test.go`; Node: `src/server/__tests__/feed-go-description-owner.parity.test.ts`)                                                                                                                                                                                                                                                                                                       |
+| `FEED_GO_V1_MODELS_SERVE_BASE_MODELS_EMPTY` (feed-go only, default off)                                                                                                    | the list's lone empty `baseModels` value: modelsEndpointSchema's `z.union([z.string(), z.string().array()]).transform((rel) => { if (!rel) return undefined; … })` reads it falsy, so no base model filter on the statement nor on the text search (resolveModelSearchIds' `baseModels`) | read as no filter (`internal/v1models/query.go`, ListPorts.BaseModelsEmpty) instead of handed back: off, `v1-models-query` with a text query and `v1-models-base-models-empty` without one (the statement here would bind `IN ('')`, which no row matches). A repeated key keeps its empty value (the array as given): still handed back with a text query. A shadow sample always reads it so. Pinned against Node by the `list-base-models-empty*` golden fixtures |
+| `FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT` (feed-go only, default off)                                                                                                  | the list's `followed` from a caller Node has no user for: not one of the handler's authedOnlyOptions (`favorites`, `hidden`), so the signed-out search; getModelsRaw adds no follow clause (`followed && sessionUser?.id`) but turns hidePrivateModels off (`!followed`) | answered as that search (ListPorts.FollowedSignedOut; readOwnLists reads no list) instead of handed back (`v1-models-followed`). An own-list caller with no viewer is unchanged (`v1-models-own-list-signed-out`). A shadow sample always reads it. Pinned against Node by the `list-followed-*signed-out` golden fixtures |
+| `FEED_GO_V1_MODELS_SERVE_FROM_PLATFORM` (feed-go only, default off)                                                                                                        | the list's `fromPlatform` (`booleanString().optional()`): getModelsRaw's `if (fromPlatform)` EXISTS over a version whose `trainingStatus` is not null, after the tag clause and before the listed user's | computed (`internal/v1models/raw.go`, RawInput.FromPlatform) instead of handed back (`v1-models-fromPlatform`). A value stringbool refuses or a repeated key is `v1-models-input-bool` / `v1-models-input-duplicate`. A shadow sample always reads it. Pinned against Node by the `list-filter-from-platform*` golden fixtures |
+| `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` (feed-go only, default off)                                                                                                          | an `ids` part Number() reads as an integer within int4 in another spelling than plain digits (`+5`, `5.0`, `1e3`, `0x10`, `-5`, an empty part's 0): getModelsRaw binds it into `mm."modelId" IN (…)` as it is                                                                                                                                                                                                                                                                                                                                                                                                                                              | read as that id here (`idsParam`); a fraction or an integer outside int4 (the app's 500 from the database) is handed back as `v1-models-ids-db-error`, or with `_ANSWER_IDS` answered with that 500 (below); Infinity (the schema's 400 naming it) and non-ASCII text stay `v1-models-ids-number`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING` (feed-go only, default off)                                                                                                      | a list query with a `%` not followed by two hex digits: Next's `req.query` (URLSearchParams) keeps the `%`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | every reader of the list query decodes it so (`v1models.ParseSearch`, `feed.ParseSearchLenient`: the port, the own-list keys, the `etag` check); bytes that decode to invalid UTF-8 are handed back as `v1-models-query-utf8` (the decoders replace them differently), unless `FEED_GO_V1_MODELS_SERVE_QUERY_UTF8`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `FEED_GO_V1_MODELS_SERVE_QUERY_UTF8` (feed-go only, default off; needs `FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING`)                                                          | a list query whose escaped bytes decode to invalid UTF-8: Next's `req.query` (URLSearchParams) percent-decodes, then "UTF-8 decode without BOM": each maximal invalid subpart is one U+FFFD (civitai.com 2026-12-02: `zz=%E2%82x%F0%9F%98%ED%A0%80` echoed in nextPage as `%EF%BF%BDx%EF%BF%BD%EF%BF%BD%EF%BF%BD%EF%BF%BD`)                                                                                                                                                                                                                                                                                                                                | every reader of the list query decodes it so (`feed.ParseSearchReplacing`, `feed.DecodeUTF8WHATWG`: the Encoding Standard's UTF-8 decoder; Go's `utf8.DecodeRune` and `strings.ToValidUTF8` each count the replacements differently), then the value is read as any other text; a pair holding a raw byte outside ASCII (no escape) stays `v1-models-query-utf8` (what the app reads for it depends on how the request line was decoded, not decided here)                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `FEED_GO_V1_MODELS_ID_ANSWER_ID` (feed-go only, default off; `[id]` only)                                                                                                 | the `[id]` handler's `z.coerce.number().int().gt(0).lte(2147483647)` over the path segment and its 400 (`{ error: z.prettifyError(err) }`, before it sets `private, no-store`: PublicEndpoint's Cache-Control)                                                                                                                                                                                                                                                                                                                                                                                                                                             | read as the schema reads it (`v1models.ParseIDAnswered`): an integer in 1 .. INT4_MAX in any spelling Number() takes is served, a refused segment is answered with zod's own text, byte for byte (fixed answer `v1-models-id-invalid`: NaN, ±Infinity, a fraction, below 1, above INT4_MAX, past Number.MAX_SAFE_INTEGER either way); a non-ASCII segment and one ParseFloat cannot read are handed back as `v1-models-id-unread`                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -4386,9 +4627,10 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 
 ### 16.4 The Node sampler (flag `feed-go-shadow-v1-models`, default OFF)
 
-**Historical for `[id]`:** the Node implementation of `GET /api/v1/models/[id]` is deleted (§20.7), and
-its sample with it (its credential descriptions, `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS`, and its REST
-corpus-only samples). What follows still holds for the list, and describes `[id]`'s sample as it ran.
+**Historical:** the Node implementations of both model routes are deleted, and with them every
+sample described here: the list's (§20.6, and `FEED_GO_SHADOW_V1_MODELS_QUERY`) and `[id]`'s (§20.7: its
+credential descriptions, `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS`, and its REST corpus-only samples). The
+app samples neither route now; what follows describes the samples as they ran.
 
 One flag for both routes, sampled through the REST sampler of §13.4 (`beginFeedGoShadowV1Models`,
 `captureFeedGoShadowRest`), with its own per-second bucket per route and the shared rate and
@@ -4427,11 +4669,12 @@ the go/no-go per endpoint with §13.6's queries and `feed_endpoint="v1-models"` 
 ### 16.6 Parity evidence
 
 The golden fixtures (`testdata/golden/v1-models`, written by `gen-v1-models.mjs`) hold a request and
-the world it reads. `src/server/__tests__/feed-go-v1-models.golden.test.ts` runs the REAL route
+the world it reads. `src/server/__tests__/feed-go-v1-models.golden.test.ts` ran the REAL route
 handlers over each world (only I/O mocked: the model statement, the caches' fetch, the small replica
-reads) and requires the fixture's `expect.body` to be the exact bytes `res.json` writes and
-`expect.sql` the statement it builds; `internal/v1models/golden_test.go` requires the same bytes and
-the same statement (text and bound values) from Go.
+reads) and required the fixture's `expect.body` to be the exact bytes `res.json` writes and
+`expect.sql` the statement it builds, until both handlers were deleted (§20.6, §20.7) and that test
+with them; the fixtures are now a frozen record of Node's answers. `internal/v1models/golden_test.go`
+requires the same bytes and the same statement (text and bound values) from Go.
 
 The Training Data statement is held to Node in two more ways: the golden fixtures pin its text and
 candidates (`expect.trainingDataSql`), and
@@ -4751,8 +4994,8 @@ whose decision rests on caches rather than the statement, unless
 `skipped_status`), so a Go not-found against a Node 200 is the only disagreement it counts
 (`membership`, ClassifyV1ModelID). The 404's bytes and headers are pinned instead by the goldens
 (`detail-not-found` in `v1-models/` and `v1-models-headers/`, each held to the real Node handler and
-wrappers by `src/server/__tests__/feed-go-v1-models.golden.test.ts`, which also requires the
-status) and by `TestServeV1ModelsAnswersNotFound` in `internal/server`.
+wrappers by `src/server/__tests__/feed-go-v1-models.golden.test.ts` until both handlers were deleted,
+§20.6 and §20.7, status included) and by `TestServeV1ModelsAnswersNotFound` in `internal/server`.
 
 **Conditional requests (304).** Next's `res.json` (`sendData`, then `sendEtagResponse` in
 `next/dist/server/send-payload.js`) sets the ETag and answers 304 with no body when
@@ -4996,6 +5239,16 @@ credentialed headers; the shadow's description, viewer class and logs), `interna
 `src/server/trpc/__tests__/feed-go-shadow-credential.test.ts` and the credential cases of
 `src/server/trpc/__tests__/feed-go-shadow.test.ts`.
 
+**Keys the app never caches (`FEED_GO_V1_MODELS_ID_SERVE_OAUTH_KEY`, default off).** With the switch on,
+an OAuth token or `Access` token on `[id]` is read from its primary row, and its due `lastUsedAt` write is
+made here (claimLastUsedWrite's hourly claim, then the row update, under `FEED_GO_BEARER_LAST_USED_WRITE`),
+as for a cached key. One divergence follows: Node reads the token, and so makes that write, only on its
+hub-token path, which needs the app-blocks runtime flag and `APP_BLOCK_OAUTH_TOKENS_ENABLED` on. With that
+path off, Node writes nothing for the request, and this service still writes the due `lastUsedAt`. The
+write is debounced to once an hour per key by the claim Node shares, and it is truthful: the token was
+presented and used at that time. No response differs. The same holds for the cacheable keys row 5 already
+decides.
+
 ### 16.11 The text search (`query`; served only behind `FEED_GO_V1_MODELS_SERVE_QUERY`, default off)
 
 A truthy `query` (`src/pages/api/v1/models/index.ts` → `resolveModelSearchIds`,
@@ -5029,8 +5282,9 @@ calls, with the same request, then reading the hits' ids through the model state
 
 **Switches.** `FEED_GO_V1_MODELS_SERVE_QUERY` (default off) decides the public route; off, every text
 query there is `v1-models-query`, with no search made. A shadow sample is computed whenever
-`SEARCH_HOST` is set, but the Node sampler sends one only with `FEED_GO_SHADOW_V1_MODELS_QUERY=true`
-(default off), so neither switch changes anything alone. The switch on without `SEARCH_HOST` fails
+`SEARCH_HOST` is set, but the Node sampler sent one only with `FEED_GO_SHADOW_V1_MODELS_QUERY=true`
+(default off; the sampler and the switch are gone with the list's Node implementation, §20.6), so
+neither switch changed anything alone. The switch on without `SEARCH_HOST` fails
 startup.
 
 **Failure.** Any failed search (a transport error, a status other than 2xx, a body without integer
@@ -5240,7 +5494,7 @@ entry), through `auth.Resolver.ListCredentialViewer`, which reads the principal 
 | 12  | `src/server/utils/endpoint-helpers.ts:856-864`                                                                                                                                                    | the credentialed headers (as for any cookie or key); a banned session is Node's 403                                                                                                                | unchanged (`v1-models-session-banned`); a banned or memorialized user's full key stands for no session: the signed-out body, as Node answers it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | 13  | `index.ts:126`                                                                                                                                                                                    | a signed-in caller is not shadow-sampled                                                                                                                                                           | the serve-side parity replay covers it (below)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | 14  | hidden preferences                                                                                                                                                                                | none: this route reads no hidden-preferences cache; hidden tags, users and models reach it only as query keys (`excludedTagIds`, `excludedUserIds`, `excludedModelIds`), unported for every caller | unchanged (`v1-models-excluded*`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| 15  | `model-description-images.service.ts` (`servedModelDescriptions`), `src/server/utils/content-served-body.ts` (`servedBody`)                                                                       | the viewer's own model's description is served with every medium but those withheld from its author, not the reader filter                                                                         | handed back: `v1-models-description-owner`. With `FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER` (default off): answered with the owner view (`ownerDescription`), except where it is not decided exactly here (§16.3) |
+| 15  | `model-description-images.service.ts` (`servedModelDescriptions`), `src/server/utils/content-served-body.ts` (`servedBody`)                                                                       | the viewer's own model's description is served with every medium but those withheld from its author, not the reader filter                                                                         | handed back: `v1-models-description-owner`. With `FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER` (default off): answered with the owner view (`ownerDescription`), except where it is not decided exactly here (§16.3)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 A session-entry read that misses or fails keeps its own reason (`session-cache-miss`,
 `session-cache-cleared`, `session-id-mismatch`, `bearer-user-shape`, `bearer-system-account`). Known
@@ -5443,16 +5697,32 @@ full key's with its key (`full-key-user`), and a scoped key's own list answered 
 `api-key-signed-out`. A favorites replay to Node can itself create a missing bookmark collection; it is
 only replayed when this service answered, which it does only when both collections already exist.
 
-## 17. `model.getAssociatedResourcesCardData` (tRPC, shadow only)
+## 17. `model.getAssociatedResourcesCardData` (tRPC, shadow; served only behind `FEED_GO_SERVE_ASSOCIATED`, default off)
 
 A model page's Suggested Resources cards: `src/server/routers/model.router.ts` (`publicProcedure`,
 input `getAssociatedResourcesSchema`, the `associationSourceVisible` middleware) →
 `getAssociatedResourcesCardDataHandler` (`src/server/controllers/model.controller.ts`). Ported in
 `internal/modelfeed/assoc*.go`, wired in `internal/server/associated.go`, compared at
-`POST /internal/shadow/model.getAssociatedResourcesCardData` (`feed_endpoint="model-associated"`).
-No public route and no Go-first probe: a probe needs a case in the server's golden probe harness
+`POST /internal/shadow/model.getAssociatedResourcesCardData` (`feed_endpoint="model-associated"`), and
+served on the public route `GET /api/trpc/model.getAssociatedResourcesCardData` only with
+`FEED_GO_SERVE_ASSOCIATED=true` (§17.5). The shadow and the public route run the same compute
+(`computeAssociated`). No Go-first probe: a probe needs a case in the server's golden probe harness
 (`internal/server/probe_test.go`), which these fixtures are not in yet.
 
+
+**A credential that stands for no session (`FEED_GO_V1_MODELS_ANSWER_KEY_OWN_LIST_NO_SESSION`, default
+off).** A key with no ApiKey row decided as signed out (`FEED_GO_V1_ANSWER_UNKNOWN_KEY`, class `miss`), a
+full-scope key whose user stands for no session (`full-no-session`) and a token answered without a lookup
+(`other`, `FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER`) give the handler no user (getApiAuthSession's null). So
+an own list named by one is decided as the handler decides it with no user (`noSessionOwnList`):
+`favorites` or `hidden` named, whatever the value, is the authedOnlyOptions 401
+(`v1-models-own-list-key-no-session`, answered as `nodeanswer.V1ModelsOwnListUnauthorized`); `followed`
+alone is no authedOnlyOption, so the signed-out search, which the port reads with
+`FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT` (§16.3; else `v1-models-followed`). A scoped key and an OAuth
+client's key (`uncacheable`) stand for a user, whose scope decides the 401: still `v1-models-key-own-list`
+unless `FEED_GO_V1_MODELS_SERVE_OWN_LIST` decides a scoped key. Off, each is the `v1-models-key-own-list`
+hand-back it always was. The live shape this closes is a one-item `favorites` (or `hidden`) probe with a
+`?token=` the primary has no row for, which the app answers 401.
 ### 17.1 What the Node path does
 
 1. **Levels.** `applyDomainFeature` on the raw input (`stripBlockedForNonModerator`, the domain
@@ -5484,10 +5754,10 @@ hashes, hiddenMetrics, rank, images, canGenerate, version, sponsored }`.
 | Area        | Ported                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Falls back (reason)                                                                                                                                                                                                                                                                                                                 |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Input       | `fromId` (int4), `type`, `browsingLevel`; the client keys `authed` / `direction`                                                                                                                                                                                                                                                                                                                                                                                               | any other key (`input-unknown-key`); a value the schema refuses, a fractional or out-of-int4 `fromId`, a non-numeric or negative `browsingLevel` (`input-invalid`)                                                                                                                                                                  |
-| Viewer      | as §4                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | a banned session (`model-assoc-banned-session`); a POI source for a viewer who may not see it (`model-assoc-source-hidden`: Node's 404, never sampled)                                                                                                                                                                              |
+| Viewer      | as §4                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | a banned session (`model-assoc-banned-session`); a POI source for a viewer who may not see it (`model-assoc-source-hidden`: Node's 404, never sampled); a verified crawler, by its header or the public route's own crawler decision (`verified-bot`); an API key's user (`model-assoc-api-key`: the owner and moderator views follow the key's scope, `isSessionOrFullUserKey` / `actsAsModerator`, not modelled) |
 | Targets     | model associations                                                                                                                                                                                                                                                                                                                                                                                                                                                             | an article among them (`model-assoc-articles`); more than 100 distinct models (`model-assoc-many`); with `creator-promotions` not known off for the viewer (`FEED_GO_CREATOR_PROMOTIONS`, as §8), any approved model-card run on the source resolved within 7 days, live or not (`model-assoc-sponsored`: Node picks one at random) |
 | Caches      | model.getAll's (§15.2), including the misses it computes; the hidden-preferences hash                                                                                                                                                                                                                                                                                                                                                                                          | a missing hidden-preferences field (`model-assoc-hidden-prefs-miss`: Node reads the database and writes it); the gallery-settings and held-level fallbacks of §15.2                                                                                                                                                                 |
-| canGenerate | coverage (`generation-coverage-next` mirrored by `FEED_GO_GENERATION_COVERAGE_NEXT`, both states), the explicit-coverage versions, Private versions, `hidden` gate rules on version ids or ecosystems for moderators / nobody / signed out testers (an ecosystem reaches a version through its base model's own ecosystem key, `gateEcosystems` in basemodels.json: isTargetedBy's answers, regenerated by `scripts/feed-go-basemodels.ts` and held to Node by its drift test) | a shown Wildcards card (`model-assoc-wildcards`); the gate rules unmigrated or unreadable (`gate-rules-unmigrated`, `gate-rules-unreadable`); a `hidden` testers rule naming a version that would generate, by id or ecosystem, for a signed-in non-moderator (`gate-rules-testers`: testing access is a per-user Flipt answer)     |
+| canGenerate | coverage (`generation-coverage-next` mirrored by `FEED_GO_GENERATION_COVERAGE_NEXT`, both states), the explicit-coverage versions, Private versions, `hidden` gate rules on version ids or ecosystems for moderators / nobody / signed out testers (an ecosystem reaches a version through its base model's own ecosystem key, `gateEcosystems` in basemodels.json: isTargetedBy's answers, regenerated by `scripts/feed-go-basemodels.ts` and held to Node by its drift test); a Wildcards card (§17.6) | a shown Wildcards card whose `wildcards` flag cannot be read here (no `FLIPT_URL`, or a failed read: `model-assoc-wildcards`); the gate rules unmigrated or unreadable (`gate-rules-unmigrated`, `gate-rules-unreadable`); a `hidden` testers rule naming a version that would generate, by id or ecosystem, for a signed-in non-moderator (`gate-rules-testers`: testing access is a per-user Flipt answer)     |
 
 ### 17.3 Sampler, comparison, measurement
 
@@ -5505,9 +5775,15 @@ one of `anon`, `user`, `owner` (the source model's owner) and `moderator` (`mode
 a fixed set, each seeded at 0 for `match`). The serve gate requires a minimum number of compared
 samples in every class, not only an overall match rate.
 
-🔴 **Serving this procedure is blocked** until one of these holds: signed-in calls are sampled (a
-per-call capture inside a batch, or a signed-in cohort with batching off), or the serving transport
-takes unbatched calls only, so every call Go would serve is a shape the shadow measured.
+🔴 **Serving signed-in calls waits** until one of these holds: signed-in calls are sampled (a
+per-call capture inside a batch, or a signed-in cohort with batching off), or the served signed-in
+answers are compared after the fact (serve-side parity, §7.2, which does not cover this endpoint yet).
+The public route itself takes unbatched calls only (a batch path is not routed here), and the web Go
+transport never batches a procedure it moves; but the signed-in classes it would serve (`user`,
+`owner`, `moderator`) are the ones the shadow has measured least. The code enforces it: with
+`FEED_GO_SERVE_ASSOCIATED` on, a public request that carries a session is the
+`model-associated-signed-in` hand-back unless `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN` (default off) is on
+too (§17.5). Turn that one on only once the gate above holds.
 
 ```promql
 sum by (viewer) (increase(feed_go_shadow_compare_viewer_total{feed_endpoint="model-associated"}[7d]))
@@ -5530,7 +5806,65 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="model-assoc
 - the two explicitly covered version ids are constants transcribed from
   `src/shared/constants/generation.constants.ts`;
 - the gate rules are read live on every call; Node answers its last good read when the read fails,
-  which falls back here.
+  which falls back here;
+- a Wildcards card's `wildcards` flag is read from Flipt here (cached per viewer, `fliptuser.UserFlag`);
+  with Flipt unreachable Node answers the flag's static availability (`public`: on), this service hands
+  the request back.
+
+Each served fixture's answer is also written as devalue and held byte for byte to Node's devalue body
+(`testdata/golden/devalue/model-assoc/`, written by the same generator; `TestAssocGoldenDevalue`): the
+body a web client that reads devalue gets on the public route.
+
+### 17.5 Serving (`FEED_GO_SERVE_ASSOCIATED`, default off)
+
+`ServeAssociatedHTTP` (`internal/server/associated.go`) is the public route. Off, every request is the
+`model-associated-off` fallback, proxied to the Node app unchanged, before anything is computed or a
+serve slot taken. On, it runs the gates every public tRPC route runs (the API request policy, the
+Origin check, the shared serve slots) and then `computeAssociated`, the shadow's compute: a session's
+answer carries the private Cache-Control and is devalue for a web client that reads it, a signed-out
+answer the public TTL and superjson, as Node's (createContext; the response headers are compared in the
+shadow). Every fallback of §17.2 is a hand-back to the Node app, which answers the request itself.
+
+**Signed-out first, in code.** With `FEED_GO_SERVE_ASSOCIATED` on alone, only signed-out requests are
+computed: a request whose credential resolves to a session (signed in, banned, or an API key's user) is
+the `model-associated-signed-in` hand-back, decided right after the session is resolved and before any
+store is read. `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN=true` (default off, read only with the base switch
+on) lifts it. The gate is the public route's only (a request marked by `ServeAssociatedHTTP`): the
+shadow still computes and compares sessions, which is how the signed-in classes get measured.
+
+Nothing reaches the route until the ingress sends `/api/trpc-go/model.getAssociatedResourcesCardData`
+here (the web Go transport's per-procedure flag, which never batches the procedure it moves). The
+rollout §17.3's 🔴 implies: the base switch on, which serves signed-out sessions only (the class the
+shadow has measured most) whatever cohort the transport flag moves, signed-in hand-backs going to
+Node; `FEED_GO_SERVE_ASSOCIATED_SIGNED_IN` only once the signed-in classes are measured. The transport
+flag can still be ramped for signed-out sessions only, so signed-in calls do not take the extra hop
+while they are handed back.
+
+### 17.6 Wildcards cards
+
+resolveCanGenerateForVersions routes a Wildcards version to its own gate: it generates exactly when
+`ctx.features.wildcards` is on for the viewer and the version has a visible System wildcard set
+(`getVisibleSystemWildcardSetIdsByVersionId`: kind System, not invalidated, usable, and not nsfw on a
+green host, `ctx.features.isGreen`). The standard gate (base model, coverage, the gate rules) never
+applies to it. Ported in `resolveWildcards` (`internal/modelfeed/assoc.go`): the flag is read per viewer
+from Flipt (`wildcards`; the user's id and buildFliptContext(user, host) signed in, `anonymous` and the
+anonymous context signed out, each with the host's `domain`; `Server.wildcardsFlag`), only when a shown
+card is a Wildcards one; with it on, one replica read over the shown Wildcards versions
+(`ReplicaWildcardSets`, held to Postgres by `TestIntegrationVisibleSystemWildcardVersions`). isGreen is
+the whole Host header among the green hosts (`greenHost`). Node reads the sets of every listed Wildcards
+version, the cards it then drops included; this reads the shown ones only, which changes no card.
+
+### 17.7 What stays handed back, and why
+
+- **An article card** (`model-assoc-articles`): an article association is answered through
+  `getArticles` (its own statement, the article cover's per-viewer image rules, stats, the author's
+  cosmetics and profile picture, the category tags) after `shownAssociatedArticleIds`'s read rule and
+  region gate, which can also keep the answer out of the edge cache. That is a port of the article
+  list, not a small addition to this one.
+- **A verified crawler** (`verified-bot`): a crawler's browsing levels and cache policy follow the
+  crawler path (§15's `ServeCrawlers`), which this procedure does not model.
+- **A sponsored run, a banned session, an API key's user, a hidden-preferences miss, more than 100
+  models, the gate-rule cases**: as §17.2.
 
 ## 18. `POST /api/search/[...path]` (site search; shadow; served only behind `FEED_GO_SERVE_SEARCH`, default off)
 
@@ -5625,12 +5959,11 @@ a wrong clause leaks hidden, private or mature results.
 The invariant: Go never serves a query Node refuses. A hand-back is always safe; a false refusal only
 costs serving share. What is ported:
 
-- _The lists, from Node's sources, read as Node reads them._ The flag `profanity-managed-list`
-  (boolean, no context; a `flipt.Switch`) picks the lists. Off: the shipped block list plus obscenity's
-  English dataset, allowing the `ProfanityBenignWord` row's words (its `data` when the row has an
-  `id`, else the shipped allow list; an emptied row is honoured). On: the `ProfanityWord` row's usable
+- _The lists, from Node's sources, read as Node reads them._ The `ProfanityWord` row's usable
   entries (`managedProfanityEntries`, the floor of `MIN_MANAGED_PROFANITY_ENTRIES` distinct ones) or,
-  below the floor or with no row, the shipped block list; allowing the benign row likewise. Each row is
+  below the floor or with no entries, the shipped block list plus obscenity's English dataset; allowing
+  the `ProfanityBenignWord` row's words (its `data` when the row has an `id`, else the shipped allow
+  list; an emptied row is honoured). Each row is
   read from the cache-cluster key Node reads, `system:blocklist:<type>` with Node's cache prefix (the
   Node app, the moderator spoke and the auth hub write it for 5 minutes and delete it on every write),
   shared for 5 s as Node shares its read (`READ_SHARE_MS`). The shipped lists, the English dataset,
@@ -5659,22 +5992,20 @@ costs serving share. What is ported:
 
 The conservative rules, each `unproven` (handed back on the public route, counted in the shadow):
 
-| Rule                                                                                                                                                       | Why                                                                                                                                                                                                                      |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| a query with any byte outside ASCII, with `FEED_GO_SEARCH_PROFANITY_UNICODE` off (`text`)                                                                  | obscenity iterates code points, maps Unicode confusables and indexes UTF-16; JavaScript's `trim`, `toLowerCase` and `\s` are Unicode-aware. The switch ports that (below); off, none of it runs                          |
-| switch on: a query with invalid UTF-8 or U+FFFD (`text-invalid`)                                                                                           | the request reader keeps invalid bytes Node's decoder replaces, and encoding/json replaces a lone-surrogate escape JavaScript keeps: a U+FFFD may be any of them                                                         |
-| switch on: non-ASCII text while the allow row holds an entry outside ASCII (`list-unicode`)                                                                | JavaScript lower-cases and searches for such an entry in ways not reproduced past ASCII; ASCII text is still answered, with the entries `toLowerCase` takes to ASCII (the Kelvin sign) on the allow set as Node has them |
-| a query past 4096 bytes (`text-length`)                                                                                                                    | one regexp scan per term; Node scans it, this hands it back                                                                                                                                                              |
-| the flag's state not known (`flag`): never read, or unread for 15 s (three missed refreshes, not `flipt.DefaultMaxStale`); no `FLIPT_URL` (`unconfigured`) | the flag picks the lists: a value held through failed reads could be one Node has already left                                                                                                                           |
-| a row's key absent or empty (`list-miss`), the cache read failing (`list-read`)                                                                            | Node then reads the database row, which this service does not read                                                                                                                                                       |
-| a cached value that is not a plain `BlocklistDTO` of strings (`list-shape`)                                                                                | not read the way `JSON.parse` and the list service read it                                                                                                                                                               |
-| a block list that does not build, or a managed entry outside ASCII (`list-build`)                                                                          | Node's pattern parser and floor count are not proven on it                                                                                                                                                               |
-| switch off: an ALLOW entry outside ASCII is dropped, not handed back                                                                                       | an allow entry only excuses a match, so dropping one only refuses more (JavaScript lower-cases the Kelvin sign to `k`, so such an entry can excuse an ASCII word in Node; with the switch on it does here too)           |
+| Rule                                                                                        | Why                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| a query with any byte outside ASCII, with `FEED_GO_SEARCH_PROFANITY_UNICODE` off (`text`)   | obscenity iterates code points, maps Unicode confusables and indexes UTF-16; JavaScript's `trim`, `toLowerCase` and `\s` are Unicode-aware. The switch ports that (below); off, none of it runs                          |
+| switch on: a query with invalid UTF-8 or U+FFFD (`text-invalid`)                            | the request reader keeps invalid bytes Node's decoder replaces, and encoding/json replaces a lone-surrogate escape JavaScript keeps: a U+FFFD may be any of them                                                         |
+| switch on: non-ASCII text while the allow row holds an entry outside ASCII (`list-unicode`) | JavaScript lower-cases and searches for such an entry in ways not reproduced past ASCII; ASCII text is still answered, with the entries `toLowerCase` takes to ASCII (the Kelvin sign) on the allow set as Node has them |
+| a query past 4096 bytes (`text-length`)                                                     | one regexp scan per term; Node scans it, this hands it back                                                                                                                                                              |
+| a row's key absent or empty (`list-miss`), the cache read failing (`list-read`)             | Node then reads the database row, which this service does not read                                                                                                                                                       |
+| a cached value that is not a plain `BlocklistDTO` of strings (`list-shape`)                 | not read the way `JSON.parse` and the list service read it                                                                                                                                                               |
+| a block list that does not build, or a managed entry outside ASCII (`list-build`)           | Node's pattern parser and floor count are not proven on it                                                                                                                                                               |
+| switch off: an ALLOW entry outside ASCII is dropped, not handed back                        | an allow entry only excuses a match, so dropping one only refuses more (JavaScript lower-cases the Kelvin sign to `k`, so such an entry can excuse an ASCII word in Node; with the switch on it does here too)           |
 
 Not reproduced, by design: Node's own failure paths (its last good list while its read fails, the
 shipped list when its check throws), which follow Node's reads, not this service's. After a moderator's
-edit the lists can differ from a Node pod's for up to the 5 s share on either side; after a flag flip,
-for this service's 5 s flag refresh plus its 5 s share plus Node's own Flipt poll. Node pods differ
+edit the lists can differ from a Node pod's for up to the 5 s share on either side. Node pods differ
 from each other the same way.
 
 Parity: `testdata/profanity/parity.json`, shared by `internal/profanity/parity_test.go` and
@@ -5798,7 +6129,8 @@ served search is replayed to the Node app at `FEED_GO_SEARCH_FALLBACK_URL` (`Ser
 POST, the same path and body (the buffered copy the compute read), and the request's headers (the
 session cookie, `host`, `cf-connecting-ip`, `cf-ipcountry`, `cf-region-code`, `content-type`: what the
 viewer, the host's cap and the rate-limit bucket depend on), with `X-Feed-Go-Parity-Replay` so Node's
-sampler does not post it back (`beginRest`). A served search never carries an API credential (it is
+sampler would not post it back (historical: site search is no longer replayed, §20.3, and the Node
+app's REST sampler is gone, §20.6). A served search never carries an API credential (it is
 handed back, `bearer-token`), so `skipped_credential` does not occur in practice.
 
 - **What is compared: the two answers, not the call.** Node's response has no `upstream`; the replay
@@ -5887,7 +6219,6 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | `FEED_GO_SEARCH_FALLBACK_URL`                                                               | the Node app answering `/api/search`; mounts the route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `NEXT_PUBLIC_SEARCH_HOST`, `SEARCH_TOKEN_API_KEY` (else `SEARCH_API_KEY`)                   | the backend and key, the Node app's own values; public route only                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `CACHE_KEY_NAMESPACE`                                                                       | the rate-limit and blocklist keys' prefix (already read, §3)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `FLIPT_URL`, `FLIPT_FETCHER_SECRET`, `FLIPT_ENVIRONMENT`                                    | the profanity check's flag (already read, §3); without `FLIPT_URL` every SFW-site query with text is handed back                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Node: `FEED_GO_SHADOW_URL`, `FEED_GO_SHADOW_SAMPLE_RATE`, flag `feed-go-shadow-site-search` | the sampler (default off); shares the rate, in-flight cap and per-second bucket size with the other routes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `FEED_GO_SEARCH_FAST_DECODE`, `FEED_GO_SEARCH_ACCEPT_BR`, `FEED_GO_SEARCH_HTTP1`            | the backend call's transport (18.9; each default off)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `FEED_GO_SEARCH_LEAN_PASSTHROUGH`                                                           | follow the Node app's `site-search-passthrough` flag (18.9; default off)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -6530,8 +6861,9 @@ itself can only turn its own request's hand-back into this 503: it reads nothing
 nothing. The fallback proxy never forwards it (`fallbackProxy`).
 
 **The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; its callers are `image.getImagesAsPostsInfinite`
-and `model.getAll` through `callFeedGoForwardTrpc`, §20.1 and §20.2, and site search and
-`GET /api/v1/models/[id]` through `serveFeedGoForwardRest`, §20.3 and §20.7). For the callers
+and `model.getAll` through `callFeedGoForwardTrpc`, §20.1 and §20.2, and site search,
+`GET /api/v1/models/[id]` and `GET /api/v1/images` through `serveFeedGoForwardRest`, §20.3, §20.7 and
+§20.5). For the callers
 that reach the app directly once its implementation is gone (a batched tRPC call, a page's in-process
 SSR call, an API host), the route's handler forwards to this service's PUBLIC route
 (`FEED_GO_PUBLIC_URL`, the public listener as the app reaches it), with the no-hand-back header:
@@ -6674,6 +7006,93 @@ and keeps `FEED_GO_SERVE_SEARCH` on (off, every request is `search-off`, a 503 o
   moderation) and the other writers named in 18.3. A row absent here is still `list-miss`, a 503 once
   hand-back is off.
 - **No eval-harness cases**: site search was never an eval-corpus endpoint (`evalcorpus.Endpoints`).
+### 20.5 Deleted: `GET /api/v1/images` (`v1-images`)
+
+The Node app's implementation of the public images API is deleted (`handleImagesRequest`). The route
+keeps its wrapper (`PublicEndpoint`, GET only: its metrics, CORS and preflight, the default cache
+headers) and answers through the app's REST forwarder (`src/pages/api/v1/images/index.ts`), so the
+app's middleware (the region policy, the `/api/v1` cache headers) still runs first. With it went:
+
+- the app's shadow sample of it (`feed-go-shadow-v1-images`), its Go-first probe POST and its shape
+  counter (`civitai_app_feed_go_v1_shape_total`) (`feed-go-shadow.ts`), and this service's shadow
+  endpoint for it (`/internal/shadow/api/v1/images` is no longer mounted; `ShadowV1Handler` stays, the
+  golden and port tests drive it with Node's recorded answers);
+- its serve-side parity replay (§7.2, §13.8.1: `ParityEndpoints`). `FEED_GO_SERVE_PARITY_V1_IMAGES` still
+  builds its upstream, which no replay uses any more.
+
+Kept: this service's Go-first probe endpoint for it (`/internal/probe/api/v1/images`, read-only, never
+calls Node; nothing posts to it any more), and its golden fixtures, now a frozen record of Node's answers
+(the app's run of the Node handler over `testdata/golden/v1-images-meta`, in
+`src/tests/api/v1/images/index.test.ts`, went with the handler). The eval harness never replayed this
+route (`evalcorpus.Endpoints` does not list it), so it has no cases to mark `node-deleted`. The route
+takes exactly `/api/v1/images` (no subtree), so the app keeps no page under its prefix (`nodeKeptPath`).
+
+A `?token=` is forwarded as received, not as `Authorization: Bearer`
+(`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` does not list `v1-images`): this route decides a query token
+itself (§13.8.1, `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`), and keeps it in `metadata.nextPage` as Node did;
+converting it would drop it from `nextPage`.
+
+The deploy lists `v1-images` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_V1_IMAGES_FALLBACK_URL` set). The
+cache keys the deleted implementation wrote or rebuilt on a miss all keep a Node writer on a surviving path
+(`runImageSearch`, shared with `/api/v1/blocks/images`, `/api/v1/blocks/gated-images` and
+`/api/v1/posts/[id]`; the image feed hydration of `getAllImages`), or are written by this service itself
+(`gallery-settings`, `metrics`, `tag-ids` in `FEED_GO_CACHE_WRITEBACK`). The ones whose writer the deletion
+changes are pinned in `src/server/__tests__/v1-images-node-deleted.ledger.test.ts`. Every fallback of §13.2
+and §13.8 is a 503 with hand-back off, and so are the `withMeta` window's and the generation-data
+flag's (`v1-images-meta-rate-limited`, `v1-images-meta-rate-ip`, `v1-images-meta-rate-unconfigured`,
+`generation-data-viewer`, `generation-data-flag`; §8 `generation-data-requires-login`): where Node
+answered a `withMeta=true` caller over the `images-meta` window with its 429, the forwarder now gets
+this service's 503.
+
+### 20.6 Deleted: `GET /api/v1/models`, the list (`v1-models`)
+
+The Node app's implementation of the public model list is deleted (its handler, the text-search
+rounds, the own-list 401 and favorites lookup, the viewer narrowing, and the shared session-scope
+helper only it called). The route keeps its wrapper (`MixedAuthEndpoint`, GET only, the route's scope:
+its metrics, CORS and preflight, the 405, the session read with its banned-user refusal, the `etag`
+query's X-Expires, the default cache headers) and answers through the app's REST forwarder
+(`src/pages/api/v1/models/index.ts`), so the app's middleware (the region policy, the `/api/v1` cache
+headers) still runs first. `GET /api/v1/models/[id]` was deleted before it (§20.7), so with the list
+the app keeps no Node implementation of either public model route. With the list went:
+
+- the app's shadow sample of it, the last model-route sample (`beginFeedGoShadowV1Models`, the
+  `feed-go-shadow-v1-models` flag's reader, `FEED_GO_SHADOW_V1_MODELS_QUERY`, the Training Data
+  statement header the samples carried, and the `v1-models` label of the app's sample counter), and this
+  service's shadow endpoint for it (`/internal/shadow/api/v1/models` is no longer mounted;
+  `ShadowV1ModelsHandler` stays, the golden and port tests drive it with Node's recorded answers);
+- its serve-side parity replay (§7.2: `ParityEndpoints`). Neither model route is replayed now, nor
+  `GET /api/v1/model-versions/[id]` (§20.8), so no REST route is: `V1Upstream` is never used by a
+  replay, and the training-data-omitted skip no served answer reaches is pinned below the draw
+  (`TestServeParitySkipsTrainingDataOmitted`). `parityReplaysCredential`'s list classes stay, unreached,
+  as `[id]`'s do. Rollout order, as for §20.8: before a release built with this list rolls, the
+  deployment stops naming `v1-models` in `FEED_GO_SERVE_PARITY_ENDPOINT_RATES` (startup refuses an
+  endpoint the sampler does not replay: `validateParityRates`);
+- the Node golden test of the v1-models fixtures (`src/server/__tests__/feed-go-v1-models.golden.test.ts`,
+  which ran the list's fixtures only after §20.7): with neither route left to run, it is deleted. Its
+  checks of the Node constants this service mirrors (the SFW mask, the mature-restricted and
+  non-commercial base models) move to `src/server/__tests__/feed-go-v1-models-constants.test.ts`. This
+  service's golden tests still run every fixture, now all a frozen record of Node's answers.
+
+The eval harness never replayed this route (`evalcorpus.Endpoints` does not list it), so it has no cases
+to mark `node-deleted`. The route takes exactly `/api/v1/models` (`[id]` takes the subtree, with its own
+`nodeKeptPath`), so the list's deletion keeps no app page under its prefix.
+
+A `?token=` is forwarded as received, not as `Authorization: Bearer`
+(`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` does not list `v1-models`): this route decides a query token
+itself (§16.12, `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`, which must stay on), and keeps it in
+`metadata.nextPage` as Node did; converting it would drop it from `nextPage`.
+
+The deploy lists `v1-models` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_V1_FALLBACK_URL` set:
+`/api/v1/models/com-face` and the model-versions route are still handed back through it). The cache
+keys the deleted implementation wrote or rebuilt on a miss all keep a Node writer on a surviving path
+(`getModelsWithVersions`, through `runModelSearch` for `/api/v1/blocks/models` and
+`/api/v1/blocks/tools`), or are written by this service itself (`model-data`, `model-tags`,
+`version-files`, `version-images`, `creator-memberships`, `gallery-settings`, `tag-ids` in
+`FEED_GO_CACHE_WRITEBACK`). The Training Data rule-set hash (`feed-go:training-data-rules-live`, §16.8)
+is written only by the scheduled rule-set writer (`training-data-rules-live-writer`, civitai#11238), as
+§20.7 records; the list had stopped writing it with that change. The keys whose writer this deletion
+changes are pinned in `src/server/__tests__/v1-models-list-node-deleted.ledger.test.ts`. Every fallback
+of §16.2 is a 503 with hand-back off.
 
 ### 20.7 Deleted: `GET /api/v1/models/[id]` (`v1-models-id`)
 
@@ -6761,6 +7180,41 @@ credentialed-Origin reasons above, which are handed back to the app. A Training 
 Data files instead of the 503 with `FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT` (§16.8, "A rules drift on a
 hand-back-off route").
 
+### 20.8 Deleted: `GET /api/v1/model-versions/[id]` (`v1-model-versions`)
+
+The Node app's handler for the public single-version route is deleted: its version statement, its
+moderator view (a moderator's key or session read unpublished versions: `restModeratorViewer`) and its
+owner-or-moderator viewer read for a version of a `poi` or Private model (`restOwnerOrModeratorViewer`).
+The route keeps its wrapper (`MixedAuthEndpoint` with `MODEL_VIEW_SCOPE`: the request metrics, the CORS
+preflight, the 405, the session read with its banned 403, the `etag` query's `X-Expires`) and the id's
+400s (its zod schema and `Missing modelVersionId`, which read no database), and answers everything else
+through the app's REST forwarder (`src/pages/api/v1/model-versions/[id].ts`, route `v1-model-versions`,
+the request budget plus 1 s), so the app's middleware (the region policy, the `/api/v1` cache headers)
+still runs first. The response shaping the handler called (`resModelVersionDetails`,
+`prepareModelVersionResponse`, `getVersionShowcaseImages`, `showcaseVariesByRegion`) stays in the same
+file: the by-hash routes (`/api/v1/model-versions/by-hash/[hash]`, `POST /api/v1/model-versions/by-hash`)
+answer through it, and it stays the writer of the caches this route reads on a miss
+(`v1-model-versions-id-node-deleted.ledger.test.ts`).
+
+The credential is forwarded as received (an Authorization header, a `?token=` left in the query, the
+session cookie): this route is not in `FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES`. This service's route
+decides it with `FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL` (§37.5): a moderator's unpublished view, an
+owner's or moderator's Private and `poi` versions, and every other key's or session's public answer, as
+the deleted handler answered them. With that switch off, every such request is its `bearer-token` or
+`v1-model-versions-session-cookie` hand-back, which is this service's 503 once `v1-model-versions` is in
+`FEED_GO_HANDBACK_OFF`: the switch must be on before this route's hand-back is turned off.
+
+Not replayed any more (§37.3, §37.6): `v1-model-versions` is out of `ParityEndpoints`, as the model
+routes' were (the list's with §20.6), so no REST route is replayed. After the deletion a replay would reach the app's forwarder, which forwards it here, so it
+would compare this service with itself, and a signed key replay (`FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS`)
+would have this service bookkeep the key a second time. Rollout order: before a release built with this
+list rolls, the deployment stops naming the route in `FEED_GO_SERVE_PARITY_ENDPOINT_RATES` (the process
+refuses to start when that variable names an endpoint the sampler does not replay:
+`validateParityRates`, `cmd/feed-go/parity.go`) and sets `FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS` off. Left
+on, that switch is accepted and does nothing (`withModelVersionsKeys`); it is still refused without a key
+(`ValidateModelVersionsParityKeys`). `modelversions_node_deleted_test.go` holds the route out of the
+replay, signed or not.
+
 ## 21. `homeBlock.getHomeBlock` (tRPC; served only behind `FEED_GO_SERVE_HOME_BLOCK`, default off)
 
 One home-page block by id. Its Node CPU is payload handling, not a build: the large majority of calls
@@ -6812,9 +7266,9 @@ int4; an enum `domain` is accepted and ignored, as the middleware overwrites it,
 `authed` the web client adds to every signed-in browser's input, which zod strips), on a host with no
 port, for a row on the replica whose metadata (a clone's: its source's, read from a fresh
 system-metadata entry with one GET) has no `featureFlag` member, of type Feed, Leaderboard,
-FeaturedModelVersion, FeaturedCollections, or Collection with `userId -1` or a clone of a system
-block, whose shared entry is present (a clone's identifier is its `sourceId`, or the resolved
-collection id). The answer is the entry's object with the row's `id`, `type`, `userId` and `sourceId`
+FeaturedModelVersion, FeaturedCollections, Collection with `userId -1` or a clone of a system
+block, or CosmeticShop with `FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP` on (§21.6), whose shared entry is
+present (a clone's identifier is its `sourceId`, or the resolved collection or shop section id). The answer is the entry's object with the row's `id`, `type`, `userId` and `sourceId`
 (the clone's own) and the resolved `metadata` assigned in place (appended when the entry lacks one),
 in JS own-key order, written as
 superjson (the edge-cacheable answer is never devalue), with the public TTL above (private for a
@@ -6841,19 +7295,21 @@ Handed back, each under its own reason:
 | `home-block-metadata`                                                         | a metadata that is not an object                                                                                                                                                               |
 | `home-block-gated`                                                            | a `featureFlag` member (any value): per-viewer, and kept off the edge; handed back for every viewer                                                                                            |
 | `home-block-event`                                                            | an Event block: its access is the event's own (`getEventAccess`), not ported                                                                                                                   |
-| `home-block-announcement`, `home-block-cosmetic-shop`, `home-block-type`      | kept off the edge; a section entry with a per-request rotation (always a miss in production); Social (no identifier) or an unknown type                                                        |
+| `home-block-announcement`, `home-block-cosmetic-shop`, `home-block-type`      | kept off the edge; CosmeticShop with its switch off (§21.6); Social (no identifier) or an unknown type                                                                                         |
+| `home-block-cosmetic-shop-rotation`                                           | a CosmeticShop entry holding a section, for a block whose metadata section is `random`: rotated per request in Node, not ported (§21.6)                                                        |
 | `home-block-collection-audience`                                              | a user's own Collection block: its audience reads the collection and may be this viewer only. A system block's, and a clone of one (`fromSystem`), is `shared` without a read, so it is served |
-| `home-block-identifier`                                                       | a Collection with no collection id, or one that is not a positive integer                                                                                                                      |
+| `home-block-identifier`                                                       | a Collection with no collection id, or a CosmeticShop with no section id, or one that is not a positive integer                                                                                |
 | `home-block-cache-miss`, `home-block-cache-failed`, `home-block-cache-decode` | Node builds (and writes) the entry; a failed read is Node's miss; an entry that is not a msgpack object                                                                                        |
 | `home-block-value`                                                            | a value superjson writes otherwise than the writer here: NaN, ±Infinity, -0, a Date finer than a millisecond or outside four-digit years, a Buffer, a `__proto__` member                       |
 
-The entries and the L1 are never written: `homeblock.Deps.Cache` is a GET-only interface. No
-rotation check is needed: CosmeticShop is handed back before any entry is read, and an entry's key
-carries its type, so no other type's entry holds a shop section.
+The entries and the L1 are never written: `homeblock.Deps.Cache` is a GET-only interface. Only a
+CosmeticShop entry is checked for the rotation (§21.6): an entry's key carries its type, so no other
+type's entry holds a shop section.
 
 ### 21.3 Flags and settings
 
-`FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS` (default off) turns on §21.5; the web client's `feedGoTransportHomeBlock` flag (Flipt key
+`FEED_GO_HOME_BLOCK_SERVE_USER_COLLECTIONS` (default off) turns on §21.5, and
+`FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP` (default off) §21.6; the web client's `feedGoTransportHomeBlock` flag (Flipt key
 `feed-go-transport-home-block`, dark) sends a signed-in browser's call to
 `/api/trpc-go/homeBlock.getHomeBlock`, which needs an exact-path edge route to reach this service (as
 `model.getAll`'s does).
@@ -6869,7 +7325,8 @@ client) routes `homeBlock.getHomeBlock` here; nothing in this change does.
 
 `testdata/golden/home-block/` (README "home-block") holds Node's answer to a Feed, a Leaderboard, a
 FeaturedModelVersion, a FeaturedCollections and a system Collection block, and to a user's clone of the
-Feed and of the Collection block, each with Dates (the Feed block and the Collection clone also asked
+Feed and of the Collection block, and three CosmeticShop blocks (an empty section, an empty section
+marked `random`, a section with items that does not rotate), each with Dates (the Feed block and the Collection clone also asked
 with the client's `authed: true`, which the generator checks is Node's same answer byte for byte), written by
 `gen-home-block.mjs` through the real msgpackr, superjson, tRPC `resolveResponse`, input schema,
 `getRequestBoardDomainColor` and `buildTrpcCacheHeaders` (the hit spread, the key, `edgeCacheIt`'s
@@ -6913,12 +7370,37 @@ or answers NOT_FOUND).
 Not ported, and handed back for every viewer, signed in or not: a `featureFlag` block
 (`home-block-gated`: canViewHomeBlock decides it per viewer through Flipt, and the controller keeps the
 answer off the edge), an Event block (`home-block-event`: the event's own access), Announcements,
-CosmeticShop, a viewer-only Collection, every miss. `TestHomeBlockFlaggedHandedBackForEveryViewer`
+CosmeticShop with its switch off (or a rotating section, §21.6), a viewer-only Collection, every miss. `TestHomeBlockFlaggedHandedBackForEveryViewer`
 pins the first for a signed-in viewer, a moderator, a signed-out caller, a banned session and an API key.
 
 `testdata/golden/home-block-viewer/` (README "home-block-viewer") pins the bodies and headers: a
 signed-in caller on an ungated block, and a user's Public and own-Unlisted Collection blocks, the
 signed-in ones also with the client's `authed: true`.
+
+### 21.6 CosmeticShop (`FEED_GO_HOME_BLOCK_SERVE_COSMETIC_SHOP`, default off)
+
+A CosmeticShop block's entry is keyed by its section (getHomeBlockIdentifier:
+`metadata.cosmeticShopSection.id`, the resolved metadata's for a clone), so every block and clone of
+one section shares it. With the switch on, the block is answered from that entry as every other type
+is, `{ ...cached, ...row, metadata }`, with two shapes:
+
+- a section with nothing to show: getHomeBlockData builds null, and getHomeBlockCached stores the row
+  and its metadata with no `cosmeticShopSection`. getHomeBlockById returns a block with no section
+  as it is, so it is served whether or not the metadata asks for `random`;
+- a section holding items whose metadata section has no truthy `random`: served as it is.
+
+Handed back: `home-block-cosmetic-shop` (the switch off, before any read), `home-block-identifier` (no
+section id, or one that is not a positive integer), `home-block-cache-miss` (Node builds and writes
+the entry, as for every type), and `home-block-cosmetic-shop-rotation`: an entry holding a truthy
+`cosmeticShopSection` for a block whose metadata section has a truthy `random` (JS truthiness).
+getHomeBlockById then reorders the section's items per request (`rotateShopSectionItems`, a seeded
+shuffle over a time window) and keeps three rows of them; that is not ported.
+
+An empty section is written to its entry only by a Node app whose getHomeBlockCached caches a
+CosmeticShop null (before that, an empty section was rebuilt on every call and its entry never
+existed, so every request here is `home-block-cache-miss`). The goldens (§21.4) pin the empty, the
+empty `random` and the non-rotating shapes; `internal/homeblock/cosmeticshop_test.go` the key, the
+truthiness of `random` and every hand-back.
 
 ## 22. `placement.getRemixGalleryCardSummaries` (tRPC; served only behind `FEED_GO_REMIX_GALLERY_SERVE_CARDS`, default off)
 
@@ -6973,7 +7455,7 @@ client that reads it (`TRPC_WRITE_DEVALUE`).
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin`        | the gates every public tRPC route shares (a verified crawler's cap and cache policy are not modelled)                                                                                                       |
 | `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned` | viewers this port does not answer yet                                                                                                                                                                       |
 | `remix-gallery-flag-unknown`                                               | a storylines flag that could not be read (no `FLIPT_URL`, or a failed read): Node evaluates it, falling back to its static availability when Flipt is down                                                  |
-| `remix-gallery-hidden-prefs-miss`, `remix-gallery-hidden-prefs-failed`     | a signed-in viewer's hidden or blocked users not cached (Node reads the database and fills the hash), or unreadable; read only where Node reads them                                                        |
+| `remix-gallery-hidden-prefs-miss`, `remix-gallery-hidden-prefs-failed`     | a signed-in viewer's hidden or blocked users not cached (Node reads the database and fills the hash), or unreadable; read only where Node reads them. With `FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS` (§27.6) a miss is filled instead, and is this hand-back only for a block list with the primary pool not opened; the fill's own `hidden-prefs-fill-failed` and `hidden-prefs-shape` stand |
 | `remix-gallery-excluded-cap`                                               | more than 30 000 excluded ids, where Node's cap could drop some                                                                                                                                             |
 | `remix-gallery-previews`                                                   | a previews column that is not the array of `{url, type, nsfwLevel}` the statement builds                                                                                                                    |
 | `remix-gallery-value`                                                      | a string holding U+2028 / U+2029 (JSON.stringify writes them otherwise than the writer here)                                                                                                                |
@@ -6987,6 +7469,10 @@ route as it reaches Node. Every env name of this route starts `FEED_GO_REMIX_GAL
 slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
 `remix-gallery-cards` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web client's
 Go transport (per-procedure flag) or the ingress routes the procedure here; nothing in this change does.
+`FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS` (default off; refused without
+`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`): a viewer's hidden or blocked users the hash does not hold
+are filled and written back by the hidden-preferences fill (§27.6) instead of the
+`remix-gallery-hidden-prefs-miss` hand-back.
 
 ### 22.4 Parity evidence and known divergences
 
@@ -7037,7 +7523,7 @@ call is Node's; this service writes the answer.
 Router `src/server/routers/model.router.ts` (`getResourceSelect`: `publicProcedure`,
 `getResourceSelectSchema`), `getResourceSelectModels` (`src/server/services/resource-select.service.ts`):
 `coverageAudience(ctx.user)` (two Flipt flags), then a lookup (`lookupResourceSelectModel`: the pasted
-model or version, one hit, the type, base-model, tag and pricing filters dropped) or a tab: `featured`
+model or version, one hit, the type, base-model, loaded, turbo, sampling-mode, tag and pricing filters dropped) or a tab: `featured`
 reads getFeaturedModels, `recent` / `liked` read the viewer's id lists, the default browse (`all` with
 no query or filter) pins the official models of the requested types: their ids are kept out of the
 search stream on every page, and on the first page their Postgres-built index records are prepended.
@@ -7161,8 +7647,7 @@ countSectionComments, getCommentLock) came first (#11551); this is the route.
 Router `src/server/routers/commentv3.router.ts` (`getSection`: `publicProcedure`,
 `getCommentSectionSchema`), `getCommentSectionHandler` (`src/server/controllers/commentv3.controller.ts`):
 concurrently, `assertSectionReadable` (the entity's `commentSurfaces` rule: image,
-`assertImageVisibleToViewer` with `ownerSeesHeld` for a session and the viewer's `music` flag, then the
-owner block check; model, `getModelVisibleToViewer`) and `viewerFor` (`getCommentExcludedUserIds`: the
+`assertImageVisibleToViewer` with `ownerSeesHeld` for a session, then the owner block check; model, `getModelVisibleToViewer`) and `viewerFor` (`getCommentExcludedUserIds`: the
 hidden, blocked-by and blocked caches, `isViewerContentOwner`, `boundExcludedUserIds`); then the page
 (image: budget 10, three reply levels, hidden comments folded in; model: budget 8, no reply levels,
 hidden comments left out, or only them with `hidden: true`), the lock, and on a model's first page the
@@ -7173,8 +7658,12 @@ cursor, each comment's `maskedContent` undefined with masking off.
 ### 24.2 What is served, and what is handed back
 
 Served (`internal/commentv3` Serve, `computeCommentSection`): image and model sections for a signed-in
-session that is not a moderator, an API key's user or banned, on an entity the viewer does not own (the
-chosen rollout leaves moderator and owner views to Node at first). The image visibility statement is Node's own
+session that is not a moderator, an API key's user or banned; the viewer's own image or model only with
+`FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW` (the chosen rollout left moderator and owner views to Node at
+first). The owner's view differs from anyone else's in two places, both ported: the visibility reads (the
+image statement's owner branches under `ownerSeesHeld`, the model rule's own draft and poi) and
+`isViewerContentOwner`, which drops the blocked-by list from the excluded authors when it is not empty, so
+the owner still sees (and can report) a blocker's comments on their own content. The image visibility statement is Node's own
 text (`visibility.go`, held to the golden); the model read is a plain `SELECT status, "userId", poi`
 (Prisma's `findUnique` in Node). The entity's owner is the visibility read's `userId`, the row Node's
 `getThreadEntityOwnerId` reads again. Authors come from the image pages' caches
@@ -7184,17 +7673,33 @@ source, name } }`. `showcaseHat` is null: outside SHOWCASE_EVENT's window (the l
 Node answers none for anyone; inside it (with five minutes of skew) the request is handed back.
 A session's answer is never cacheable, so it carries no TTL.
 
+Post and article sections are served each behind its own switch (`FEED_GO_COMMENT_SECTION_SERVE_POST`,
+`FEED_GO_COMMENT_SECTION_SERVE_ARTICLE`); off, they stay `comment-entity-other`. Only the visibility read
+and the surface's options differ from an image's: the page, the lock, the excluded authors and the
+answer are the same read core. A post: budget 15, no reply levels, hidden comments folded in;
+`assertPostCommentsVisible` is a Prisma `findFirst` over `getPostCommentsVisibility` (`getPostDetailVisibility`
+less a post removed for a ToS violation or set to Private, which only its owner and moderators keep),
+ported as `PostVisibleSQL` after `getPostDetailRow`, the Kysely twin of its detail part: the viewer's own
+post, or one with `tosViolation` false and `availability` not Private that (unless it is on a version of a
+`poi` model someone else owns) is published before now with `nsfwLevel` not 0, or is in a collection the
+viewer MANAGEs. Node reads nothing else: not the post's `unlisted`, not the viewer's browsing level, and
+no owner block check (a post whose owner blocked the
+viewer is answered, the owner's comments left out as a blocker's). An article: budget 40, nine reply
+levels, hidden comments folded in; `assertArticleCommentsVisible` reads `{ userId, status, availability }`
+(`ArticleVisibleSQL`): published and not Private, or the viewer's own. A draft someone else owns is
+handed back rather than refused, since its share-link cookie can open it in Node.
+
 | Reason                                                                            | Why                                                                                                                 |
 | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `comment-section-off`, `comment-section-unconfigured`                             | the switch is off (nothing read); no stores wired                                                                   |
 | `method`, `input-envelope`, `input-invalid`, `input-unknown-key`                  | as every tRPC route; also a cursor past ASCII                                                                       |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin`               | the shared gates                                                                                                    |
 | `comment-signed-out`, `comment-api-key`, `comment-banned`, `comment-moderator`    | viewers not answered here (signed out is edge-cached in Node; a moderator's visibility branch is not ported)        |
-| `comment-entity-other`, `comment-entity-id-range`                                 | an entity type other than image and model; an id past int4                                                          |
-| `comment-music-flag-unknown`                                                      | the viewer's `music` flag unread (no Flipt, or a failed read): the image rule depends on it                         |
-| `comment-mask-*`                                                                  | the masking filter's flag or lists unread, or a text it does not prove (§18's reasons, prefixed)                    |
+| `comment-entity-other`, `comment-entity-id-range`                                 | an entity type not served (post and article only with their switch on); an id past int4                            |
+| `comment-mask-*`                                                                  | the masking filter's lists unread, or a text it does not prove (§18's reasons, prefixed)                            |
 | `comment-image-not-visible`, `comment-owner-blocked`, `comment-model-not-visible` | every visibility failure (Node answers NOT_FOUND)                                                                   |
-| `comment-owner-view`                                                              | the viewer owns the image or model (their held image, their draft or poi model): owner views are Node's in this cut |
+| `comment-post-not-visible`, `comment-article-not-visible`                         | the same for a post or an article (an article's also covers a draft a share link may open)                           |
+| `comment-owner-view`                                                              | the viewer owns the image or model and `FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW` is off (the default)              |
 | `comment-prefs-miss`, `comment-prefs-unread`                                      | the hidden-preferences hash lacks a list (Node fills it from the database) or failed                                |
 | `user-cosmetics-miss`                                                             | an author's user-cosmetics entry is not cached (its lookup reads the primary)                                       |
 | `comment-showcase-window`                                                         | a showcase event may be live                                                                                        |
@@ -7202,24 +7707,37 @@ A session's answer is never cacheable, so it carries no TTL.
 
 `X-Feed-Go-No-Handback` changes none of these.
 
+`feed_go_comment_section_entity_other_total{entity_type}` counts the `comment-entity-other` hand-backs by
+the entity type named: one of `CommentEntityType`'s fourteen other members, or `invalid` for any other
+string (the label set is the enum, held to the Prisma schema by `TestOtherEntityTypesAreTheEnum`). It is
+the sizing input for porting the other surfaces, each with its own visibility rule.
+
 ### 24.3 Flags and settings
 
-`FEED_GO_SERVE_COMMENT_SECTION` (default off). Every env name of this route starts
-`FEED_GO_COMMENT_SECTION_` or is that switch. The `music` flag is read per viewer from Flipt (the reader
-the image feeds use); the masking filter is the site-search check's (the same lists and
-`profanity-managed-list` switch maskProfanityInHtml reads).
+`FEED_GO_SERVE_COMMENT_SECTION` (default off); `FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW` (default off:
+the owner's view is the `comment-owner-view` hand-back); `FEED_GO_COMMENT_SECTION_SERVE_POST` and
+`FEED_GO_COMMENT_SECTION_SERVE_ARTICLE` (each default off: that entity type is `comment-entity-other`). Every env name of this route starts
+`FEED_GO_COMMENT_SECTION_` or is that switch. The masking filter is the site-search check's (the same lists
+maskProfanityInHtml reads).
 
 ### 24.4 Parity evidence and known divergences
 
 `testdata/golden/comment-section-route/cases.json` (written by `gen-comment-section-route.mjs`) runs the
-REAL handler for fourteen cases (image and model, music on and off, masking off and on, the viewer's own
-content (handed back here), a cursor, every NOT_FOUND shape) over the comment-section seed, recording every statement, the
+REAL handler for fourteen cases (image and model, masking off and on, the viewer's own
+image and draft model with users who blocked them, a cursor, every NOT_FOUND shape) over the comment-section seed, recording every statement, the
 Prisma reads, the cache entries (packed, as feed-go reads them) and the answer as superjson and devalue.
 `src/server/__tests__/feed-go-comment-section-route.test.ts` runs the handler again in the app's tests.
-`TestCommentSectionGolden` (internal/server) takes every case through the public route: devalue byte for
-byte (object identity included), superjson by value; `TestServeGolden` and `TestImageVisibleStmtIsNodes`
+`TestCommentSectionGolden` (internal/server) takes every case through the public route with the owner's
+view on: devalue byte for byte (object identity included), superjson by value;
+`TestCommentSectionGoldenOwnerViewOff` holds the owner cases to the hand-back with it off; `TestServeGolden` and `TestImageVisibleStmtIsNodes`
 (internal/commentv3) hold the package and the statement; `TestIntegrationSectionVisibility` runs both
-visibility reads on Postgres.
+visibility reads on Postgres. The post cases' visibility is not answered from the case: the generator
+runs Node's real Prisma `findFirst` over PGlite holding `postSeed` (every branch: unpublished, unrated,
+scheduled, each browsing level, a poi model either owner's, a collection managed or not, deleted, ToS
+removed or Private for the owner, a stranger and a collection manager, each other availability, unlisted), and
+`TestIntegrationPostVisibleIsNodes` runs `PostVisibleSQL` on Postgres over the same `postSeed`, holding
+each case's verdict and owner to Node's. `TestCommentSectionGoldenEntitySwitchesOff` holds every post and
+article case to `comment-entity-other` with its switch off.
 
 Known divergences: superjson's `meta.referentialEqualities` are not written (§9); the per-caller headers
 every Go-served tRPC route lacks (§9). The route has no shadow: the fallback ledger by reason is what
@@ -7264,12 +7782,11 @@ Served (`internal/remixgallery`, `computeRemixVisibility`): an unbatched GET wit
 `{ imageId, browsingLevel? }` (integers), from a signed-out caller or a signed-in session that is not a
 moderator, an API key's user, a banned session or the host's owner, and has no pending submission to the
 host, on a host this port shows the router's host check admits. That check runs first, as in Node: the
-visibility statement (Node's text for a viewer whose `music` flag is off, whatever the viewer's flag, so
-any row it returns is one Node's returns too) and the viewer's blocked-by list (the same hash
+visibility statement (Node's text) and the viewer's blocked-by list (the same hash
 `internal/modelfeed` reads), then the owner, block and cap rules; only a host it admits reaches the
 service reads. Every host it cannot show is admitted is handed back, and Node answers it (its
-`NOT_FOUND`, or the gallery for the shapes not modelled: a song the viewer's flag shows, a capped host in
-a post-collection the viewer manages). The statements are Node's text with Node's arguments, each on
+`NOT_FOUND`, or the gallery for the shape not modelled: a capped host in a post-collection the viewer
+manages). The statements are Node's text with Node's arguments, each on
 Node's pool: the target, space and
 subscription reads on the primary (`DATABASE_URL`, the pool `FEED_GO_CACHE_WRITEBACK`'s primary lookups
 use, opened when this switch is on), the rest on the replica. The reserved count is read only where it is
@@ -7282,22 +7799,40 @@ shown; Node reads it for every caller whenever the space has free slots.
 | `method`, `input-envelope`, `input-invalid`, `input-unknown-key`           | as §22.2; also an id past int4 (Node's primary read fails on it)                                                                                                                                                                                                                                                                                                     |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin`        | the gates every public tRPC route shares                                                                                                                                                                                                                                                                                                                             |
 | `remix-gallery-moderator`, `remix-gallery-api-key`, `remix-gallery-banned` | viewers this port does not answer yet                                                                                                                                                                                                                                                                                                                                |
-| `remix-visibility-host-not-visible`                                        | the router's host check, as far as this port shows it: no row from the visibility statement (unpublished, unscanned, held, Private to another user, blocked, owner-only, a song, ...), the host's owner blocked the viewer, a block marker, or a rating outside the request's domain cap (PG signed out, PG/PG-13 signed in on green, PG for a request with no Host) |
-| `remix-visibility-prefs-miss`, `remix-visibility-prefs-unread`             | a signed-in viewer's blocked-by list is not cached (Node reads the database and fills it), or could not be read                                                                                                                                                                                                                                                      |
-| `remix-visibility-owner`                                                   | the host's owner (known from the host check's row): the pending count and accepted ceiling are not modelled                                                                                                                                                                                                                                                          |
+| `remix-visibility-host-not-visible`                                        | the router's host check, as far as this port shows it: no row from the visibility statement (unpublished, unscanned, held, Private to another user, blocked, owner-only, ...), the host's owner blocked the viewer, a block marker, or a rating outside the request's domain cap (PG signed out, PG/PG-13 signed in on green, PG for a request with no Host) |
+| `remix-visibility-prefs-miss`, `remix-visibility-prefs-unread`             | a signed-in viewer's blocked-by list is not cached (Node reads the database and fills it), or could not be read. With `FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS` (§27.6) a miss is filled from the primary instead (this hand-back only with the primary pool not opened; the fill's `hidden-prefs-fill-failed` and `hidden-prefs-shape` stand) |
+| `remix-visibility-owner`                                                   | the host's owner (known from the host check's row) with `FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER` off (the default)                                                                                                                                                                                                                                             |
+| `remix-visibility-owner-blocked-host`                                      | the owner, with it on, of a host carrying a block marker (`ownerMediaAllowed` lets them through an exempt block only, not modelled)                                                                                                                                                                                                                                  |
 | `remix-visibility-viewer-pending`                                          | a viewer with a pending submission to the host: the rows (dates, queue images) are not modelled                                                                                                                                                                                                                                                                      |
 | `remix-visibility-no-image`                                                | a host the primary does not hold (Node refuses it)                                                                                                                                                                                                                                                                                                                   |
 | `remix-visibility-product-metadata`                                        | an owner subscription whose product metadata this port cannot say the schema accepts (Node's parse throws on a refusal)                                                                                                                                                                                                                                              |
-| `remix-visibility-tier`                                                    | an owner in good standing on a subscription, where the price or free slots would differ by cap tier: Node reads the tier from the product metadata under `TIER_METADATA_KEY`, a deployment setting this service has not verified, so it reads no tier and serves only an answer every tier gives                                                                     |
+| `remix-visibility-tier`                                                    | an owner in good standing on a subscription, where the price or free slots would differ by cap tier, and the tier is not read: `FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER` off (the default), or `TIER_METADATA_KEY` other than `tier`; only an answer every tier gives is then served                                                                              |
 | `remix-visibility-settings`                                                | a space's settings carrying `__proto__` (Object.assign would set the merged object's prototype)                                                                                                                                                                                                                                                                      |
 | `remix-gallery-value`                                                      | an owner username holding U+2028 / U+2029                                                                                                                                                                                                                                                                                                                            |
 
 ### 25.3 Flags and settings
 
-`FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY` (default off; on, it needs `DATABASE_URL`). The route shares the
+`FEED_GO_REMIX_GALLERY_SERVE_VISIBILITY` (default off; on, it needs `DATABASE_URL`).
+`FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER` (default off): read the gallery owner's cap tier under
+`TIER_METADATA_KEY` (the app's own variable, from the config the Node app reads, `tier` when unset) as
+`getCapTierViaKysely` does, through the reader `placement.getSpace` serves with (§32, `placement.CapTiers`).
+Off, an answer the owner's tier would change is the `remix-visibility-tier` hand-back.
+`FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_OWNER` (default off) answers the host's owner: the host check
+passes them as `canViewImageMedia` does (their own image, whatever the domain's cap, no blocked-by read)
+except over a block marker; the service adds `countListablePendingSubmissions` (one replica statement,
+`ownerPendingCountSQL`, Node's text) as `pendingCount` and `remixGalleryMaxSubmissionLevel` over the owner's
+own rule and host as `acceptedMaxLevel` (a host row that does not resolve fails closed: level 0, minor);
+`maxSubmissionLevel` and `freeSlotsRemaining` stay null, and the viewer-pending read is skipped, as Node
+skips it. The fixtures `signed-in-owner-viewer`, `signed-in-owner-minor-host` and
+`signed-in-owner-green-r-host` (an R host on a PG/PG-13 domain, which the owner passes) hold both, and
+`TestIntegrationVisibility` runs the count on Postgres. The route shares the
 serve slots, `FEED_GO_FALLBACK_URL` and the request budget with the other public routes, and
 `remix-gallery-visibility` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web
 client's Go transport or the ingress routes the procedure here; nothing in this change does.
+`FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS` (default off; refused without
+`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`): a non-owner viewer's blocked-by list the hash does not hold
+is filled and written back by the hidden-preferences fill (§27.6) instead of the
+`remix-visibility-prefs-miss` hand-back; the owner's is never read, as `amIBlockedByUser` does not.
 
 ### 25.4 Parity evidence and known divergences
 
@@ -7322,9 +7857,12 @@ Known divergences, each accepted:
 
 - the product metadata is checked conservatively, not by zod: coerced numbers are accepted as a number,
   null or a plain decimal string, boolean strings only as `true` / `false`; anything else is handed back;
-- no cap tier is read (`remix-visibility-tier` above): an owner without a good-standing subscription is
-  the free tier, as in Node whatever the key; for any other owner the price and free slots are computed
-  under every tier and served only when they agree;
+- without `FEED_GO_REMIX_GALLERY_VISIBILITY_READ_TIER`, no cap tier is read (`remix-visibility-tier`
+  above): an owner without a good-standing subscription is the free tier, as in Node whatever the key; for
+  any other owner the price and free slots are computed under every tier and served only when they agree.
+  With it, the owner's one tier is read under `tier`; the fixture `signed-in-blue-gold-tier` (a gold
+  owner, caps that differ by tier) holds both, `TestRemixVisibilityGolden` served and
+  `TestRemixVisibilityGoldenTierOff` handed back;
 - a failed `placement:config` read is handed back where Node reads it as every default;
 - the primary reads share the primary pool the write-back lookups use (`FEED_GO_PRIMARY_MAX_CONNS`,
   default 4 per pod, under the login's own connection limit): a wait for a connection counts against the
@@ -7339,8 +7877,9 @@ Known divergences, each accepted:
 The creator card: the header's own card for every signed-in page, CreatorCard and the hover card. Its
 Node CPU is payload handling, not a build: the id lookup is answered from a per-user Redis entry, and
 the cost is unpacking it and serializing the answer (on 2026-12-03 about 2% of the tRPC pool's CPU, ~51
-calls/s, ~1.1 ms CPU per call). So this port answers exactly that entry's hit, for signed-in sessions,
-and hands everything else back. It writes nothing. No shadow: parity is pinned by goldens the real
+calls/s, ~1.1 ms CPU per call). So this port answers that entry's hit, for signed-in sessions, and, behind
+their own switches, a missing entry (filled from the replica and written back through a lease) and a
+username lookup (§26.6); everything else is handed back. No shadow: parity is pinned by goldens the real
 handler writes from the entry its own lookup wrote (§26.4).
 
 ### 26.1 What the Node path does
@@ -7383,14 +7922,16 @@ signed-in web client that reads it, else superjson, with the private Cache-Contr
 | `user-creator-off`                                                  | the switch is off (nothing is read)                                                                                                                                          |
 | `user-creator-unconfigured`                                         | no cache cluster wired                                                                                                                                                       |
 | `method`, `input-envelope`, `input-invalid`, `input-unknown-key`    | not a GET, a batch or an envelope the app reads differently; the schema's 400; a key zod strips other than `authed`                                                          |
-| `user-creator-username`                                             | a `username` key: Node reads the database for it, uncached                                                                                                                   |
+| `user-creator-username`                                             | a `username` key while `FEED_GO_USER_CREATOR_SERVE_USERNAME` is off (Node reads the database for it, uncached), or an empty one                                              |
 | `user-creator-no-id`, `user-creator-id`                             | no id (the handler's BAD_REQUEST); an id that is neither -1 nor a positive int4 (0 is BAD_REQUEST; a fraction or a larger id is a key this port does not spell as Node does) |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin` | the gates every public tRPC route shares                                                                                                                                     |
 | `user-creator-signed-out`                                           | Node's answer is edge-cached for everyone signed out, and the client sends signed-out browsers to `/api/trpc`                                                                |
 | `user-creator-moderator`                                            | a moderator sees both masked fields as they are                                                                                                                              |
 | `user-creator-banned`, `user-creator-api-key`                       | viewers this port does not answer yet                                                                                                                                        |
 | `user-creator-showcase-window`                                      | the showcase hat may be live; its read is not ported                                                                                                                         |
-| `user-creator-cache-miss`, `user-creator-cache-failed`              | Node looks the card up (and writes it); a failed read fails open to the lookup                                                                                               |
+| `user-creator-cache-miss`, `user-creator-cache-failed`              | no entry while `FEED_GO_USER_CREATOR_SERVE_CACHE_MISS` is off (Node looks the card up and writes it); a failed read fails open to the lookup                                 |
+| `user-creator-fill-not-found`                                       | the fill or username lookup found no creator: Node's NOT_FOUND (§26.6)                                                                                                       |
+| `user-creator-fill-failed`, `user-creator-fill-value`               | its read failed; a row it does not map as Node does (§26.6)                                                                                                                  |
 | `user-creator-cache-debounce`, `user-creator-cache-not-found`       | a bust's marker (Node looks it up and writes nothing); a negative marker (never written by this cache; Node answers NOT_FOUND)                                               |
 | `user-creator-cache-decode`, `user-creator-cache-id`                | not a msgpack object; a record whose `id` is not the one it is filed under (Node reads it as a miss)                                                                         |
 | `user-creator-value`                                                | a value superjson writes otherwise than the writer here (`jspack.Wire`)                                                                                                      |
@@ -7405,6 +7946,10 @@ anything else. It shares the serve slots, `FEED_GO_FALLBACK_URL` and the request
 public routes, and `user-creator` is a `FEED_GO_HANDBACK_OFF` label. Traffic reaches it only once the web
 client's Go transport (Flipt `feed-go-transport-user-creator`) and an exact-path edge route send
 `/api/trpc-go/user.getCreator` here; nothing in this change does.
+
+`FEED_GO_USER_CREATOR_SERVE_CACHE_MISS` and `FEED_GO_USER_CREATOR_SERVE_USERNAME` (both default off) open
+the fill of a missing entry (with its write-back) and the username lookup, on the public route and the
+SSR serve endpoint alike (§26.6).
 
 ### 26.4 Parity evidence and known divergences
 
@@ -7456,8 +8001,8 @@ session, records it). A moderator, a banned session, an API credential and every
 
 Two gates, both default off: the app's Flipt flag `feed-go-ssr-prefetch-user-creator` (per request
 entity: the user id or an anonymous bucket; off, the page runs Node's resolver without asking) and this
-service's `FEED_GO_USER_CREATOR_SERVE_SSR` (off, every request is `user-creator-ssr-off`, before anything
-is read or a slot taken). `FEED_GO_SERVE_USER_CREATOR` is the public route's alone and opens nothing
+service's `FEED_GO_USER_CREATOR_SERVE_SSR` (off, every request is `user-creator-ssr-off` once the body is
+parsed, before any store is read or a slot taken). `FEED_GO_SERVE_USER_CREATOR` is the public route's alone and opens nothing
 here. The app counts each prefetch on `civitai_app_feed_go_ssr_prefetch_total{procedure="user.getCreator"}`
 by outcome and reason; this service counts it under `mode="ssr"` on `feed_go_requests_total` and
 `feed_go_fallback_total` (`feed_endpoint="user-creator"`). Rollback: the app's flag off, or this switch.
@@ -7472,6 +8017,66 @@ read by the page as no answer and runs Node's resolver.
 
 Known divergences: none in the body. An entry Node would read as a miss is handed back, so a served
 answer is never older than Node's own read of the same entry (60 s, no stale-while-revalidate).
+
+### 26.6 A missing entry and a username lookup (`FEED_GO_USER_CREATOR_SERVE_CACHE_MISS`, `FEED_GO_USER_CREATOR_SERVE_USERNAME`, both default off)
+
+At 50% of the Go transport the cache-miss hand-back was about half of the route's calls (483k/day), and
+each one is Node's most expensive path: the lookup, the record build and the write. With
+`FEED_GO_USER_CREATOR_SERVE_CACHE_MISS` a missing entry is filled here (`internal/usercreator/fill.go`):
+
+- **The read.** `readUserCreatorViaKysely`'s two statements, as Kysely compiles them, on ONE replica
+  connection (Node's `kyselyRead`, `db.connection().execute`): `getUserCreatorRow` (`$1` 'Published',
+  `$2` -1, `$3` 'civitai', `$4` the id, `$5` 1), then `getUserStatRow` (the id, 1). Columns are read as
+  node-postgres hands them to Kysely with `@civitai/db`'s parsers: int8 and numeric through parseFloat,
+  `timestamp` as UTC, json and jsonb as JSON.parse reads their text (integer-like keys first).
+- **The record.** `readUserCreatorViaKysely`'s mapping then `fetchUserCreator`'s: the `image` fallback
+  (`fallbackUserImage`), both flag bits, the rank and cosmetics shapes, the picture rules
+  (`withoutHeldPicture`, `servableProfilePicture`, `imageForViewer`'s metadata strip),
+  `creatorShopEnabled`, `_count.models` (`?? 0`), `settings` dropped. The answer is that record read back
+  through msgpack, so it is the one the entry answers.
+- **The write-back** (`writeback.go`). Node's fill is a plain `SET ... EX 60` of `{ ...record, cachedAt }`
+  (no stale-while-revalidate, no negatives, no `fillIfAbsent`), which can write a card read before a
+  bust over the bust's `{ id, debounce: true }` marker. This port must not: the key is leased (a 0xc1
+  sentinel `SET` where the key is absent) before the read and the entry written only where it still holds
+  that sentinel (compare-and-set). A bust, Node's own fill, or a Node reader (the sentinel does not
+  unpack, so it unlinks the key and looks the card up) each remove the lease, and the write is skipped.
+  A lease older than 30 s is taken over; a lease has its own 60 s EX. Each round trip is bounded at
+  250 ms on its own client and never fails the request. Never in eval mode or with a frozen clock.
+- **Hand-backs.** No creator (`user-creator-fill-not-found`: deleted, or none; Node's NOT_FOUND, never a
+  negative entry), a failed read (`user-creator-fill-failed`), a row this port does not map as Node does
+  (`user-creator-fill-value`: the image fallback's case-insensitive match on non-ASCII text). Each releases
+  the lease. A record holding a value superjson writes otherwise (U+2028) is written back, then handed
+  back as `user-creator-value`: Node answers it from that entry.
+
+One switch for the fill and its write-back: a fill that wrote nothing back would read the database on
+every request for that creator, where Node's reads once per TTL.
+
+With `FEED_GO_USER_CREATOR_SERVE_USERNAME` a username lookup (41k/day) is read the same way with the
+username (lowercased; the schema allows ASCII only) and, given, the id (`$4` id, `$5` username), and
+answered; it reads and writes no cache entry, as Node's does not. The system user's name is `null` before
+anything is read; an empty username is handed back.
+
+Readers of the entry: Node's `getCachedUserCreator` (the handler and `/user-link/[userId]`), and this
+route. The entry written here is Node's byte for byte (only `cachedAt`, the time of the write, differs
+between any two fills), so no reader can tell which service wrote it.
+
+Parity: the golden (§26.4) also records, per case, Node's statements and parameters on the miss, the
+entry its fill wrote (msgpackr bytes at the file's `cachedAt`), its answer to that miss, and the real
+`createUserCreatorCache` options. `TestUserCreatorFillGolden` requires, for every case Node filled, the
+same statements on one connection, the same bodies and the same entry bytes with EX 60;
+`TestUserCreatorFillStatementsPinned` that every statement Node sent is one of this port's and back;
+`TestUserCreatorUsernameGolden` the username cases; `TestUserCreatorFillCacheOptions` the TTL and the
+cache's shape. Cases: a full card, banned and memorialized, every picture rule (held, blocked at
+ingestion with `image` naming it through `%2D`, a block reason, a restricted model, a Blocked rating,
+unrated, pending, under appeal), the largest int4 ids and stats past 2^53, non-ASCII text and
+integer-like keys, missing optional values, a non-`true` shop flag, a deleted creator, and the username
+lookups. The write-back's races are `internal/usercreator`'s unit tests (Go stand-ins of the Lua); the
+Lua itself, the fill over the real cluster, and the statements on the real schema are its integration
+tests.
+
+Metrics: `feed_go_user_creator_fill_total{lookup="cache_miss"|"username",outcome}` (filled, not_found,
+failed, then written_back, writeback_skipped, writeback_failed) and
+`feed_go_user_creator_fill_seconds{lookup,outcome}`. Rollback: either switch off.
 
 ## 27. `hiddenPreferences.getHidden` (tRPC; the SSR serve endpoint only, behind `FEED_GO_HIDDEN_PREFS_SERVE_SSR`, default off)
 
@@ -7502,7 +8107,7 @@ No moderator branch.
 Served (`internal/hiddenprefs`, `computeHiddenPrefs`): a page's prefetch with no input, for a signed-out
 viewer (the `-1` hash; a verified crawler likewise: the answer depends on the user id alone) or a
 signed-in session that is not an API key's user or banned, moderators included, when the hash holds
-all eight fields and the moderated list is there. It writes nothing and reads no flag: the wire shape
+all eight fields and the moderated list is there. It writes nothing (but §27.5's write-back) and reads no flag: the wire shape
 is named by the app (`x-feed-go-ssr-hidden-prefs-shape: compact | legacy`, written by the app from the
 request's own `hiddenPrefsCompact` feature, the `features` object the procedure's context reads, never
 forwarded from the page request).
@@ -7528,7 +8133,8 @@ therefore never receives the signed-out (`-1`) lists.
 | `hidden-prefs-wire-shape`                           | the shape header absent, or neither `compact` nor `legacy`                                                                                               |
 | `hidden-prefs-viewer`                               | the page's own viewer (`x-feed-go-ssr-viewer`: its session's user id, or `anon`) is absent or is not the viewer resolved here from the forwarded session |
 | `hidden-prefs-hash-failed`                          | the HGETALL failed (Node reads the database)                                                                                                             |
-| `hidden-prefs-field-miss`                           | a field absent, empty, null or not unpacking (Node reads the database and writes it back)                                                                |
+| `hidden-prefs-field-miss`                           | a field absent, empty, null or not unpacking (Node reads the database and writes it back); with `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS` only a block-list field with the primary pool not opened (§27.5) |
+| `hidden-prefs-fill-failed`                          | `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS`: a missing field's database read failed or ran out of the request budget                                        |
 | `hidden-prefs-moderated-miss`                       | the moderated list absent, unreadable or not unpacking (Node rebuilds it)                                                                                |
 | `hidden-prefs-shape`                                | a field or the list that is not an array, a user or tag entry that is not an object, or (compact) an implicit entry that is not an object                |
 | `hidden-prefs-value`                                | a value superjson writes otherwise than the writer here (`jspack.Wire`)                                                                                  |
@@ -7547,12 +8153,16 @@ app's flag off, or this switch.
 
 `testdata/golden/hidden-prefs/cases.json` (written by `gen-hidden-prefs.mjs`) runs the REAL
 `getAllHiddenForUser`, with the cache cluster and the database replaced by in-memory stores of the
-case's bytes, for seven specs, each in both wire shapes (`<spec>/compact`: the router's `compact: true`,
+case's bytes, for twelve specs, each in both wire shapes (`<spec>/compact`: the router's `compact: true`,
 so toCompactHiddenPreferences runs): signed out, a full signed-in viewer, a moderator, nothing hidden,
-an entry already holding `hidden`, implicit entries whose `tagId` is `0`, null or absent, and a field
-missing (handed back here in both shapes; it records Node's database read and write-back).
+an entry already holding `hidden`, implicit entries whose `tagId` is `0`, null or absent, values at
+msgpack's size boundaries (`wide-values`: ids either side of 65536 and at 2^31-1, strings of 31, 32 and
+300 bytes, unicode and emoji names), and five field misses (a field missing, the whole hash missing,
+only the implicit images missing, a null field, and the whole hash missing with the boundary values,
+`wide-values-miss`: handed back here in both shapes with `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS` off,
+served with it on, §27.5; each records Node's database rows, reads and write-back).
 `TestHiddenPrefsSSRGolden` requires the envelope inside Node's superjson body, byte for byte, for all
-twelve served cases, from the same bytes, with and without the crawler header; `feed-go-ssr-prefetch-query.test.ts`
+fourteen served cases, from the same bytes, with and without the crawler header; `feed-go-ssr-prefetch-query.test.ts`
 pins that the app names the shape from its own features; `TestHiddenPrefsSSRGoldenHandBacks` and
 `TestHiddenPrefsSSRHandBacks` the named hand-backs.
 
@@ -7560,6 +8170,125 @@ Known divergences: none in the body. Node's cache-health counters and spans coun
 still answers. The answer is as fresh as the hash Node itself reads: every write path drops the field it
 changes (`refreshCache`), and a dropped field is a hand-back here, so a page never sees an answer Node
 would have rebuilt.
+
+### 27.5 Missing fields (`FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS`, default off)
+
+`hidden-prefs-field-miss` was the route's largest hand-back: the hash is built lazily, field by field
+(each `createUserCache` fill writes only its own field, the hash's TTL is set `NX` on the first one and
+it expires whole, and every write path drops the field it changes), so a viewer whose hash has expired,
+or holds only the fields another reader filled (`getHiddenOrBlockedUserIds` fills three), is handed
+back. With the switch on, `hiddenprefs.Serve` reads each missing field (absent, empty, null or not
+unpacking, as Node's `??` misses it) from its callback's own query, as `getAllHiddenForUsersCached`
+does (`internal/hiddenprefs/fill.go`): the hidden tags, images, models, 3D models and users from the
+replica (`dbRead`), the two block lists from the primary (`dbWrite`; with the primary pool not opened
+such a miss still hands back), all in parallel, then the implicit images (`getVotedHideImages`: the
+viewer's `applied = false` up-votes on any resolved hidden tag or moderated tag, those on a hidden tag
+first, then those on a moderated tag, a vote on a tag in both listed twice; no tag ids, no query). The
+findMany callbacks are written as the SQL Prisma sends (no `ORDER BY`, as Node's has none, so the rows
+come in the order the same query returns them to Node). A failed read is `hidden-prefs-fill-failed`. The moderated list's miss is still `hidden-prefs-moderated-miss`, and an
+unreadable hash `hidden-prefs-hash-failed`.
+
+**Enable this switch only together with `FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`.** Without the
+write-back nothing refills the hash (only a Node reader does), so every SSR request of a viewer whose
+hash stays incomplete reads the database again; with it the first fill refills the hash. Concurrent
+fills for one viewer are deliberately not shared: a request that joined another's read could be served
+a block list read before the viewer's newest block.
+
+#### Write-back (`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK`, default off)
+
+Its own switch (Load refuses it without the fill switch; never wired in eval mode or with a frozen
+clock): a write to the shared hash is read by every Node reader for hours, so it must be possible to
+stop writing without stopping the fill. With it on, each filled field is written as createUserCache's
+`get` writes it: msgpackr's `pack` of the value (`jspack.Pack`, byte for byte), then `EXPIRE <ttl> NX`
+with getHiddenCacheExpiry's TTL (4 h plus up to 30 min of jitter), so a hash keeps the expiry of its
+first population.
+
+The hazard is resurrection: every write path commits to the database and then drops the field it
+changed (`refreshCache`, HDEL), and a fill that read before the commit and writes after the drop puts
+the old value back until the hash expires. Node's own fill has that race; this port closes it with a
+per-field lease (`internal/hiddenprefs/writeback.go`):
+
+1. before the database read, one EVAL sets each missing field to a per-request sentinel (`0xc1`, the
+   lease's time in milliseconds and a random token: msgpackr throws on it and its packed
+   `hGet`/`hGetAll` evict it, and every reader here takes it as a miss) where the field is absent or
+   holds a lease older than 30 s (`LeaseStaleAfter`), and sets the hash's `EXPIRE NX`;
+2. after the read, one EVAL writes each field only if it still holds this request's sentinel (a
+   compare-and-set), then `EXPIRE NX`.
+
+Anything that touched the field in between, a write path's HDEL, Node's fill (HSET), or a Node reader
+evicting the sentinel, removes the lease, and the write is skipped (`writeback_skipped`). A field the
+hash already held (null, or not unpacking) is never leased, so never overwritten (Node's fill would
+overwrite it). Residual: a change committed on the primary and dropped BEFORE the lease, but not yet on
+the replica the fill reads, is written stale, exactly as Node's own replica fills are (which is why the
+block lists read the primary, here as there).
+
+Every round trip (lease, write, release) is bounded at 250 ms, detached from the request's
+cancellation, and never fails it (`writeback_failed`). The bound is enforced by the write-back's own
+cache client (`writeBackClient`, cmd/feed-go): the shared cache client is built without
+`ContextTimeoutEnabled`, so go-redis sets its socket deadlines from the client's read timeout and a
+round trip against a stalled cache took ~1.9 s; the write-back's client applies the context deadline
+to the socket, caps its dial, read, write and pool timeouts at the bound and never retries (measured
+against `DEBUG SLEEP 2`: 250 ms). No other path uses it.
+
+A lease can outlive its request: a failed read, a failed lease and a failed write each release their
+leases (compare-and-delete; after a failed lease or write in the background, so a slow cache does not
+hold the request a third time, under a panic recovery, since that goroutine is outside the request's), but the release is best effort, and an EVAL the client gave up on may
+still run on the server after it. Such a lease is harmless: every reader takes it as a miss (a Node
+reader evicts it), its holder never writes it, and the next fill takes it over once it is 30 s old, so
+a viewer's fills are wasted for at most that long, not for the hash's hours.
+
+`feed_go_hidden_prefs_fill_total{feed_endpoint="hidden-prefs",field,outcome}` counts each field (`filled`, `failed`, `written_back`,
+`writeback_skipped`, `writeback_failed`), and `feed_go_hidden_prefs_fill_seconds{feed_endpoint,outcome}` times each
+request's reads (`filled`, `failed`).
+
+`gen-hidden-prefs.mjs` records each fill case's rows (`db`) and the queries Node sent;
+`TestHiddenPrefsSSRGoldenFieldMissFilled` requires Node's body byte for byte from the same rows for a
+field missing, the whole hash missing, only the implicit images missing and a null field, in both
+shapes, by the same queries on the same database: each query's SQL is pinned to the call Node sent
+(its table, columns and every WHERE predicate with Node's values), and the implicit read takes Node's
+tag ids. `TestHiddenPrefsSSRFieldMissWriteBack` requires the bytes Node's fill wrote (the generator's
+`written`), the hash's expiry set as Node sets it and every held field untouched;
+`TestHiddenPrefsSSRFieldMissWriteBackRaces` a write path's delete and Node's fill during the read (the
+write skipped), a refused write (still served) and a failed read (no lease left);
+`TestHiddenPrefsSSRFieldMissFillHandBacks` the fill's hand-backs.
+The three Lua scripts run on the CI job's real Redis Cluster (`internal/hiddenprefs/
+writeback_integration_test.go`, `-tags integration`): a lease on a missing field, none on a held one,
+`EXPIRE NX` with and without an expiry, a live lease kept and a stale one taken over, the write only
+while the field holds this request's sentinel (skipped after an HDEL, another writer or another lease),
+the release of its own lease only, several fields at once, and the Go side's argument layout, its
+release after a failed write and after a lease EVAL that ran though the client gave up.
+`TestWriteBackClientHonoursItsBound` holds the write-back client to its bound against a cache that
+never answers (the shared client, as control, takes its read timeout).
+
+### 27.6 The remix gallery's lists (`FEED_GO_REMIX_GALLERY_CARDS_SERVE_PREFS_MISS`, `FEED_GO_REMIX_GALLERY_VISIBILITY_SERVE_PREFS_MISS`, default off)
+
+The card summaries read three fields of the same hash (`getViewerExcludedIds`: `hidden-users-5`,
+`blocked-by-users-2`, `blocked-users-2`, each `getCached`), the visibility's host check one
+(`amIBlockedByUser`: `blocked-by-users-2`). Each route reads them with `modelfeed.PackedHiddenPrefs` and,
+on a miss, hands back (`remix-gallery-hidden-prefs-miss`, `remix-visibility-prefs-miss`). With its switch on,
+a miss is answered by `hiddenprefs.UserIDs`: the hash read again (one HGETALL), only the route's fields
+classified as §27.5 classifies them (absent, empty, null or not unpacking: missing; anything but an array of
+objects with a safe-integer `id`: `hidden-prefs-shape`), and each missing one filled by the same fill and
+write-back (`Deps.fill`: the hidden users from the replica, the block lists from the primary, the lease,
+Node's bytes). No other field is read or filled (`getCached` fills only its own). A block list with the
+primary pool not opened stays the route's own miss, an unreadable hash its own `-failed` / `-unread`.
+
+One implementation, one set of dependencies: each route's fill is a copy of the hidden-preferences
+route's `hiddenprefs.Deps` (the same cache, pools and bounded write-back client) with the fill on and its
+outcomes counted under the route (`feed_go_hidden_prefs_fill_total{feed_endpoint="remix-gallery-cards"|
+"remix-gallery-visibility"}`, `feed_go_hidden_prefs_fill_seconds`). Load refuses either switch without
+`FEED_GO_HIDDEN_PREFS_FIELD_MISS_WRITEBACK` (which needs `FEED_GO_HIDDEN_PREFS_SERVE_FIELD_MISS`): the fill
+never runs alone.
+
+Parity: `gen-remix-gallery.mjs` (`signed-in-hidden-users-miss`, `signed-in-block-lists-miss`,
+`signed-in-prefs-hash-absent`) and `gen-remix-visibility.mjs` (`signed-in-blocked-by-miss`,
+`signed-in-blocked-by-miss-empty`, `signed-in-blocked-by-miss-owner-blocked-viewer`) record, per missing
+list, Node's statement (text, values, pool), its rows and the value it writes back; the two Node golden tests
+run the real service and router over them with only the database and cache mocked and require the same
+fills and writes. `TestRemixCardsGolden` and `TestRemixVisibilityGolden` require this port's bytes, each
+fill once on Node's pool by Node's statement, the written field byte for byte and every other field
+untouched; `TestRemixCardsGoldenPrefsMissHandsBack` and `TestRemixVisibilityGoldenPrefsMissHandsBack` the
+hand-back with the switch off and with no primary pool.
 
 ## 28. `model.getActiveSales` (tRPC; served only behind `FEED_GO_SERVE_ACTIVE_SALES`, default off)
 
@@ -7929,12 +8658,12 @@ Router `tag.getVotableTags` (`publicProcedure`, `.meta({ requiredScope: MediaRea
 `getVotableTagsSchema`, `{ type: 'model' | 'image', id: number, take?: number }`) →
 `getVotableTagsHandler` (`src/server/controllers/tag.controller.ts`): `getVotableTags({ ...input, userId:
 ownerOrModeratorViewer(ctx)?.id, isModerator: ctx.user?.isModerator, ownerSeesHeld:
-isSessionOrFullUserKey(ctx), music: !!ctx.features?.music })` (`src/server/services/tag.service.ts`).
+isSessionOrFullUserKey(ctx) })` (`src/server/services/tag.service.ts`).
 For an image:
 
-1. `assertImageVisibleToViewer({ id, userId, isModerator, ownerSeesHeld, music })`: an id past int4 is
-   NOT_FOUND; else the visibility statement (`imageVisibilityConditions`, through Kysely on the replica,
-   the songs clause when `music` is off); no row is NOT_FOUND; then, for a signed-in viewer who is not a
+1. `assertImageVisibleToViewer({ id, userId, isModerator, ownerSeesHeld })`: an id past int4 is
+   NOT_FOUND; else the visibility statement (`imageVisibilityConditions`, through Kysely on the replica);
+   no row is NOT_FOUND; then, for a signed-in viewer who is not a
    moderator, `amIBlockedByUser({ userId, targetUserId: owner })`: no owner or the viewer's own image is
    never blocked (the cache is not read); else the viewer's `BlockedByUsers` cache (the hidden-preferences
    hash field `blocked-by-users-2`, filled from the primary on a miss) names the owner: NOT_FOUND;
@@ -7959,7 +8688,7 @@ another path. createContext's cache policy applies (nothing in the chain changes
 Served (`internal/votabletags`, `computeVotableTags`): an unbatched GET with `{ type: 'image', id }`
 (the client's `authed` accepted and ignored), the id a positive int4, from a signed-in session that is
 not a moderator, an API key's user or banned (so the viewer is the session's user and `ownerSeesHeld` is
-true), the `music` flag read per viewer from Flipt. The visibility statement (Node's text and arguments,
+true). The visibility statement (Node's text and arguments,
 `commentv3.ImageVisibleOwner`), the blocked-by field, the cache entry and the votes are read together;
 then the block check, then a miss (no key, a debounce marker, an unreadable value, a failed read) looked
 up with Node's statement and **not written back**. The vote cutoff is computed at the request's instant
@@ -7978,7 +8707,6 @@ up with Node's statement and **not written back**. The vote cutoff is computed a
 | `votable-tags-signed-out`                                           | another visibility statement and the public cache policy, and the client sends signed-out browsers to `/api/trpc`                                                                                                    |
 | `votable-tags-banned`, `votable-tags-api-key`                       | a banned session's context and an API key's scope check and owner view are not modelled                                                                                                                              |
 | `votable-tags-moderator`                                            | another visibility statement, no block check, and the `needsReview` tags                                                                                                                                             |
-| `votable-tags-music-flag-unknown`                                   | the viewer's `music` flag could not be read (the statement depends on it)                                                                                                                                            |
 | `votable-tags-image-not-visible`, `votable-tags-owner-blocked`      | Node's NOT_FOUND                                                                                                                                                                                                     |
 | `votable-tags-prefs-miss`, `votable-tags-prefs-unread`              | another user's image and the viewer's blocked-by list not cached (Node fills it from the primary) or unreadable                                                                                                      |
 | `votable-tags-cache-id`                                             | an entry whose `imageId` is not the id it is filed under (Node would look the id up)                                                                                                                                 |
@@ -7999,10 +8727,10 @@ send `/api/trpc-go/tag.getVotableTags` here; nothing in this change does.
 ### 31.4 Parity evidence and known divergences
 
 `testdata/golden/votable-tags/` (written by `gen-votable-tags.mjs`) holds per fixture the instant, the
-viewer, the music flag, the cache entry and blocked-by field (packed as Node writes them), the statements
+viewer, the cache entry and blocked-by field (packed as Node writes them), the statements
 (text, arguments, rows) and Node's answer as superjson and devalue, or its NOT_FOUND: a cached image of
 another user with WD14 and Rekognition tags, an upvote after the cutoff, the viewer's up- and downvotes;
-a miss looked up on the viewer's own image with music off; a debounce marker with no rows; a notFound
+a miss looked up on the viewer's own image; a debounce marker with no rows; a notFound
 marker; 101 tags (the slice before the WD14 check); an image the viewer may not see; an owner who
 blocked the viewer. `src/server/services/__tests__/votable-tags.feed-go-golden.test.ts` runs the real
 handler over the same entries and rows at the same instant and requires the same statements and bytes;
@@ -8496,8 +9224,8 @@ Router `image.getGenerationData` (`publicProcedure`, `.meta({ requiredScope: Med
 for a signed-out viewer while `generationDataRequiresLogin` is on) → `getImageGenerationData({ id,
 viewer: ctx })`:
 
-1. `assertImageVisibleToViewer` with the owner-or-moderator viewer, the credential's moderator view, the
-   viewer's `music` flag (`canSeeSongs(ctx.user)`) and `ownerSeesHeld` for a session: the visibility
+1. `assertImageVisibleToViewer` with the owner-or-moderator viewer, the credential's moderator view and
+   `ownerSeesHeld` for a session: the visibility
    statement (the one `commentv3` and `tag.getVotableTags` run), then `amIBlockedByUser` from the
    viewer's cached blocked-by list. No row or a block: NOT_FOUND;
 2. `viewerCanSeeImageMedia`: a block marker (`blockedFor`, a Blocked scan) refuses the media to everyone
@@ -8526,9 +9254,9 @@ createContext's cache policy applies; nothing in the chain changes it for a sess
 ### 36.2 What is served, and what is handed back
 
 Served (`internal/generationdata`, `computeGenerationData`): an unbatched GET with `{ id }` (the
-client's `authed` accepted and ignored), the id a positive int4, from a signed-in session that is not an
-API key's user, banned or a moderator, its `music` flag read from Flipt per viewer (`fliptuser`). The
-visibility statement, the blocked-by list and the resources entry are read together; then the media
+client's `authed` accepted and ignored), the id a positive int4, from a signed-in session that is not
+banned or a moderator (and, with `FEED_GO_GENERATION_DATA_SERVE_API_KEY`, an API key's user as §36.5
+reads it). The visibility statement, the blocked-by list and the resources entry are read together; then the media
 rule, the fields statement and, where a resource's model may be served another face, the faces
 statement. Only shapes the port reproduces exactly are answered:
 
@@ -8540,13 +9268,14 @@ statement. Only shapes the port reproduces exactly are answered:
 | `generation-data-id`                                                 | an id that is not a positive int4 (not modelled)                                                                                                                                                                                                                                                                                      |
 | `verified-bot`, `bearer-*`, `crawler-*`, `region-blocked`, `origin`  | the gates every public tRPC route shares                                                                                                                                                                                                                                                                                              |
 | `generation-data-signed-out`                                         | Node refuses it while `generationDataRequiresLogin` is on and otherwise gives it the public TTL; the client sends signed-out browsers to `/api/trpc`                                                                                                                                                                                  |
-| `generation-data-api-key`, `generation-data-banned`                  | a key's MediaRead scope, owner view and media rule, and a banned session's context, are not modelled                                                                                                                                                                                                                                  |
+| `generation-data-api-key`, `generation-data-banned`                  | a full-scope personal key with `FEED_GO_GENERATION_DATA_SERVE_API_KEY` off (any other key is then the resolver's `bearer-scoped-key`; on, §36.5); a banned session's context is not modelled                                                                                                                                          |
+| `generation-data-oauth-audit`                                        | an OAuth client's token enforceTokenScope admits, with no audit pool: the app writes its scope-usage audit row (§36.5)                                                                                                                                                                                                                |
 | `generation-data-moderator`                                          | another visibility statement and every image's media                                                                                                                                                                                                                                                                                  |
-| `generation-data-music-flag-unknown`                                 | the `music` flag could not be read; the visibility statement depends on it                                                                                                                                                                                                                                                            |
 | `generation-data-image-not-visible`, `generation-data-owner-blocked` | Node's NOT_FOUND                                                                                                                                                                                                                                                                                                                      |
 | `generation-data-prefs-miss`, `generation-data-prefs-unread`         | another user's image and the viewer's blocked-by list not cached or not readable (Node reads the database and fills it)                                                                                                                                                                                                               |
 | `generation-data-media-blocked`                                      | a block marker: Node withholds the media references, or for an exempt block the owner keeps them; neither is modelled                                                                                                                                                                                                                 |
-| `generation-data-media-capped`                                       | another user's image rated outside the domain cap: Node asks the post's collection managers, else withholds the media references                                                                                                                                                                                                      |
+| `generation-data-media-capped`                                       | another user's image (or a KeyUser's own) rated outside the domain cap, with `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` off; on, it is answered as Node answers it (§36.4)                                                                                                                                                          |
+| `generation-data-media-capped-lookup`                                | with `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` on, the collection-manager read of a capped image failed                                                                                                                                                                                                                            |
 | `generation-data-resources-miss`                                     | the image-resources cache does not answer and the miss is not looked up here: `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP` off, or a lookup gate refuses it (`image-resource-use-write` not known off, a debounce marker or a failed read, the image's lag flag). Node looks it up (on the primary under a lag flag) and writes it back |
 | `generation-data-resources-lookup-failed`                            | the replica lookup of a miss failed                                                                                                                                                                                                                                                                                                   |
 | `generation-data-cache-id`, `generation-data-cache-value`            | an entry filed under another id, or a record Node reads with a coercion                                                                                                                                                                                                                                                               |
@@ -8555,7 +9284,7 @@ statement. Only shapes the port reproduces exactly are answered:
 | `generation-data-level-prefs-unread`                                 | a face is read and the viewer's saved browsing level holds a value JS reads otherwise                                                                                                                                                                                                                                                 |
 | `generation-data-comfy`                                              | ComfyUI meta with `FEED_GO_GENERATION_DATA_COMFY` off; with it on, only a value the port does not model: a string JSON.parse would reject after the two replacements (Node then reads `{}`), or one `comfyMetaSchema` refuses (null, a non-object, a prompt or workflow that is not an object, nodes that are not a list of objects)  |
 | `generation-data-external`                                           | an external source, whose URLs zod validates                                                                                                                                                                                                                                                                                          |
-| `generation-data-source-images`                                      | recorded source images: Node reads each source's visibility to decide the media references                                                                                                                                                                                                                                            |
+| `generation-data-source-images`                                      | recorded source images on an image whose media the viewer may see: Node reads each source's visibility to decide the media references (a withheld meta never asks)                                                                                                                                                                    |
 | `generation-data-on-site`                                            | an on-site generation: its `displayKeys` run the generation graph. A deliberate, permanent hand-back: `getGenerationDisplayKeys` parses the meta through `generationHub` (`src/shared/form-graph`, 73 files, about 10.5k lines, and the `form-graph` engine), which is not worth a port for this route                                |
 | `generation-data-meta-value`                                         | a meta value the parse reads with a coercion, a default or a failure (a number as a string, a null where a string or number is read, a malformed nested record), a non-ASCII key where the ControlNet rule lower-cases keys, `__proto__`                                                                                              |
 | `generation-data-value`                                              | an answer value superjson writes otherwise than the writer here                                                                                                                                                                                                                                                                       |
@@ -8563,7 +9292,8 @@ statement. Only shapes the port reproduces exactly are answered:
 A failed statement is an error (`error` hand-back), as Node's is a 500. Content safety: every branch in
 which Node would answer a viewer less than the stored meta (a block, a capped rating, unseen source
 images, a hidden meta's prompt) is either reproduced (`hideMeta`, the visibility statement, the owner
-block) or handed back; nothing is answered with more than Node's answer.
+block, and with `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` the capped rating) or handed back; nothing is
+answered with more than Node's answer.
 
 What that leaves served, measured read-only on 2026-12-05: of 20,000 recent posted images, 40.9% carry
 on-site meta, 21.8% ComfyUI meta, 6.6% `hideMeta`, 4.0% recorded source images, none an external source;
@@ -8576,9 +9306,11 @@ procedure's own share is read from `feed_go_generation_data_resources_cache_tota
 
 `FEED_GO_SERVE_GENERATION_DATA` (default off). `FEED_GO_GENERATION_DATA_RESOURCES_LOOKUP` (default off):
 look an image-resources miss up on the replica (§36.4). `FEED_GO_GENERATION_DATA_COMFY` (default off):
-answer ComfyUI meta (§36.4). Every other env name of this route starts
+answer ComfyUI meta (§36.4). `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED` (default off): answer an image
+rated outside the domain cap (§36.4). `FEED_GO_GENERATION_DATA_SERVE_API_KEY` and
+`FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY` (default off): decide API keys and OAuth tokens (§36.5). Every other env name of this route starts
 `FEED_GO_GENERATION_DATA_` (the deletion clock's `generation-data` label; `FEED_GO_GENERATION_` alone is
-other knobs'). Flipt: the viewer's `music` flag decides the visibility statement. `kysely-hot-reads-7`
+other knobs'). `kysely-hot-reads-7`
 picks only which client reads the faces; this port always sends the Kysely statement (Prisma's reads the
 same columns and rows). `image-resource-use-write` matters only to a cache miss: with the lookup on it is read from `FLIPT_URL`
 (the switch the public images endpoint's computation reads, a 1-minute staleness bound), and a miss is
@@ -8602,9 +9334,7 @@ not an object; an `engine` with only a `type`, falsy strings dropped and array-i
 two NOT_FOUNDs. `src/server/services/__tests__/generation-data.feed-go-golden.test.ts` runs the real
 procedure body over the same entries and rows at the same instant and requires the same statements and
 bytes; `TestGenerationDataGolden` requires the same of this route; `TestIntegrationFieldsVisibilityAndFaces`
-runs the statements on Postgres. Every fixture's viewer holds no `music` flag (the app test cannot set
-it without mocking a module of its own); the statement with it on is held by the comment-section-route
-and votable-tags goldens.
+runs the statements on Postgres.
 
 Known divergences, each accepted:
 
@@ -8629,6 +9359,26 @@ Known divergences, each accepted:
   for a non-empty `controlNets`. A string JSON.parse would reject is handed back rather than answered
   as Node's `{}`, because Go's parser and JS's are not proven to reject the same strings. Goldens:
   `comfy-string-controlnet`, `comfy-workflow-undefined-nan`, `comfy-object-engine`;
+- **A capped image is answered, not handed back** (`FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED`).
+  Measured 2026-12-13/14, ~3,200 calls per 10 minutes were handed back `generation-data-media-capped`
+  once keyed traffic reached the route (~300 before). viewerCanSeeImageMedia
+  (`src/server/utils/image-media-visibility.ts`) shows the media to the owner (a session or a full-scope
+  personal key only) and within the cap; past it, a session or a full-scope personal key whose image has a
+  post asks `managesPostCollection` (one replica read, its Prisma.sql text byte for byte,
+  `ManagesPostCollectionSQL`; a failed read is `generation-data-media-capped-lookup`), before the fields
+  statement as Node does. A manager keeps the media (and recorded source images then stay handed back);
+  a KeyUser, an image with no post and everyone else get the meta through `withoutMediaReferences`: every
+  entry holding a `url` (any case) that is a string, every string that is only a link (BARE_URL with JS's
+  `\s` and ASCII-only case folding), every `comfy*` key and every `workflow` that is not a string or is
+  JSON text, at any depth; an object whose `url` is a media reference goes whole, an array drops its
+  removed items. Each rebuilt object keeps the input's key order with array-index keys first, as
+  Object.fromEntries builds it, so the bytes match. `isComfy` is read before the strip (the process stays
+  `comfy`), and since Node never runs viewerCanSeeSourceMedia for a withheld meta, recorded source images
+  are answered (`remixOfIds`, getRemixSourceIds) instead of handed back. keepCrawlerAnswerOutOfEdgeCache
+  acts only on a signed-out verified crawler, which this route hands back, so nothing models it.
+  Goldens: `capped-session-stripped`, `capped-session-manager`, `capped-session-no-post`,
+  `key-full-capped-stripped`, `key-scoped-own-capped-comfy`; the Node golden test answers managesPostCollection's `$queryRaw` from the
+  fixture's `collection-manager` statement;
 - **Reads in parallel.** The visibility statement, the blocked-by list and the cache entry are read
   together; Node reads the cache after the visibility check. On a NOT_FOUND this port has read one cache
   entry Node would not have; nothing is answered from it;
@@ -8637,19 +9387,118 @@ Known divergences, each accepted:
 - superjson's `meta.referentialEqualities` and the per-caller headers every Go-served tRPC route lacks
   (§9). The route has no shadow: the fallback ledger by reason is what reads the flip.
 
+### 36.5 API keys and OAuth tokens (`FEED_GO_GENERATION_DATA_SERVE_API_KEY`, default off)
+
+Measured 2026-12-12 18Z: API-key and OAuth callers send ~14.3/s straight to `/api/trpc/image.getGenerationData`
+(`civitai_app_trpc_caller_calls_total{caller="api_key"}`; 21/s at 16Z), spread over several keys. With the
+switch on, this route decides their credential as Node's tRPC stack does, reusing the v1 routes' key
+resolution (the principal cache, the key-miss fill, the lastUsedAt write, the failed-key throttle in front
+of every public route) and image.getInfinite's key decision (`keyScopeViewer`):
+
+1. createContext (`getServerAuthSession({ scope: 'defer' })`: no REST scope on this path) gives
+   `ctx.user` the key's user. A key that stands for no session (a banned or memorialized user, the
+   moderation account, a client-credentials or runner token) leaves no user: signed out, handed back
+   (`generation-data-signed-out`; from a foreign Origin, the app's origin refusal, handed back too).
+   `withModeratorRightsFor` withholds a moderator's rights on any key but a full-scope personal one.
+   Any Origin is admitted for a key with a user (`isBearerAuth`), so an API client sending none is
+   decided on the refused-Origin path exactly as on an allowed one;
+2. enforceTokenScope against the procedure's `requiredScope: TokenScope.MediaRead`: exactly
+   `TokenScope.Full` passes whatever the key's type; any other scope must hold MediaRead, else the app's
+   403 FORBIDDEN `Your API key does not have the required scope for this action`, written here
+   (`nodeanswer.GenerationDataKeyScope`; the input is read first here, and every input the schema refuses
+   was handed back before the key was decided). An admitted OAuth client's token gets its
+   external-OAuth scope-usage audit row after the call (`block_scope_invocations`, `MediaRead`,
+   `image.getGenerationData`, the status), written here through the pool
+   `FEED_GO_INFINITE_OAUTH_AUDIT_WRITE` opens; with no pool it is handed back
+   (`generation-data-oauth-audit`, Node-owned under the hand-back-off switch);
+3. the caller rate limit counts what callerRateLimit counts after that check, once: a full-scope key at
+   the resolve (`key:<id>`; a moderator on one is exempt), any other admitted key when admitted, an OAuth
+   token under its client; never a 403 or a signed-out call; a hand-back takes the count back;
+4. `assertGenerationDataAccess` passes (a user), then getImageGenerationData:
+   - a **full-scope personal key** (`isFullScopeUserKey`) reads exactly as its user's session: the
+     owner's statement, the owner block check, the owner's media exemption (a moderator's is handed back);
+   - **any other key** (a scoped or System key, Full plus an opt-in bit, an OAuth client's or `Access`
+     token) reads with `ownerOrModeratorViewer(ctx)` undefined (`generationdata.Request.KeyUser`): the
+     visibility statement with no viewer (`{ userId: undefined, ownerSeesHeld: false }`: every
+     viewer fragment in its signed-out shape, every `userId` bound NULL; `commentv3.ImageVisibleSignedOut`),
+     no owner block check (no blocked-by read), and the media rule without the owner's exemption or the
+     collection-manager read (the key's own image outside the domain cap is answered without its media
+     references with `FEED_GO_GENERATION_DATA_SERVE_MEDIA_CAPPED`, else handed back,
+     `generation-data-media-capped`). The user's
+     own browsing level still decides the faces.
+
+`FEED_GO_GENERATION_DATA_SERVE_OAUTH_KEY` (with the API-key switch and `FEED_GO_BEARER_KEY_MISS_FILL`) reads
+a key the app never caches from its primary row, as getSessionFromBearerToken does on every request; off,
+`bearer-key-uncacheable`. Every other answer the resolver gives a key (a miss it does not fill, a
+revocation tombstone, an expiring key, a due lastUsedAt write without `FEED_GO_BEARER_LAST_USED_WRITE`) is
+its own hand-back, unchanged. Off, a full-scope key is `generation-data-api-key` and any other
+`bearer-scoped-key`, as before.
+
+Parity: the goldens `key-full-own-hidden-meta`, `key-full-stranger`, `key-scoped-stranger`,
+`key-scoped-own-hidden-meta`, `key-scoped-not-visible`, `key-scoped-no-media-read` (the FORBIDDEN, no
+statement sent) and `oauth-media-read` carry the credential (apiKeyId, apiKeyType, subject, tokenScope);
+the Node golden test calls the real procedure through the router with that context (enforceTokenScope in
+the chain), and `TestGenerationDataGolden` sends the key in the Authorization header through a real
+resolver, from an allowed Origin and from none. `TestGenerationDataKeyViewer` holds every key class
+(scopes, types, moderators, banned and memorialized users, client-credentials, unknown, revoked, a due
+lastUsedAt), the caller-limit counts and the switch off; `TestGenerationDataOAuthKey` the OAuth tokens.
+
+Rollout order: the civitai release carrying this, the switch on in the feed-go Deployment, and the
+edge route sending keyed `/api/trpc/image.getGenerationData` to feed-go (talos), in either of the last two
+orders: the route alone, with the switch off, only adds a hop (every key is handed back to the trpc pool).
+
+### 36.6 The SSR serve endpoint (the image page's prefetch)
+
+`/images/[imageId]` and `/api/page-data/images/[imageId]` prefetch `image.getGenerationData` in-process
+(`src/server/page-data/image-detail.ts`), so the public route never sees those calls.
+`POST /internal/serve/image.getGenerationData` answers that prefetch: the shadow-shaped body (§14.12: the
+raw `input` and the forwarded headers, the session cookies, host and region only) rebuilt into the tRPC
+request and computed by the public route's own computation (`computeGenerationDataFor` in SSR mode) over
+the same deps, so every `FEED_GO_GENERATION_DATA_*` switch applies to both. A served answer is a 200
+carrying the superjson envelope (the request is never marked for devalue); anything else is a 204
+hand-back with its reason, and the page runs Node's resolver.
+
+It serves exactly the viewers the public route serves (a signed-in session that is not an API key's user,
+banned or a moderator) and hands back every reason §36.2 lists, plus two of its own:
+
+| Reason                       | Why                                                                                                                                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `generation-data-ssr-off`    | `FEED_GO_GENERATION_DATA_SERVE_SSR` is off (no store is read, no serve slot taken); `FEED_GO_SERVE_GENERATION_DATA` neither opens nor closes this endpoint                           |
+| `generation-data-ssr-viewer` | the page's own viewer (`x-feed-go-ssr-viewer`, written by the app, never forwarded) is absent or is not the session resolved here: the answer is the viewer's (owner view, blocks) |
+
+Two gates, both default off: the app's Flipt flag `feed-go-ssr-prefetch-generation-data` (per request
+entity) and this switch. The app asks only for a signed-in page whose session is not a moderator's
+(anything else would only be handed back: `skipped_viewer` on its counter), and never for a signed-out
+viewer under `generationDataRequiresLogin`, whose page prefetches `image.getPublicProcessData` instead.
+The endpoint takes a serve slot from the shared pool and runs under the request budget; the app bounds its
+own wait (`FEED_GO_SSR_PREFETCH_TIMEOUT_MS`, default 400 ms) and its open calls
+(`FEED_GO_SSR_PREFETCH_MAX_IN_FLIGHT`, default 16 per process, shared with the other SSR prefetches).
+Counted by the app on `civitai_app_feed_go_ssr_prefetch_total{procedure="image.getGenerationData"}`, here
+under `mode="ssr"`. The on-site hand-back (§36.2, `generation-data-on-site`, permanent) is expected
+to be the largest reason.
+
+Parity: `TestGenerationDataSSRGolden` requires the endpoint's body to equal, byte for byte, the superjson
+envelope of every served golden (the `result.data` of the body `generation-data.feed-go-golden.test.ts`
+holds to the real procedure), and each NOT_FOUND golden to be handed back by name;
+`TestGenerationDataSSRHandBacks` holds the hand-backs above, the viewer classes and an on-site image. On
+the app side, `src/server/services/__tests__/generation-data.feed-go-golden.test.ts` (its SSR prefetch block) seeds each golden's envelope through the
+prefetch wrapper and requires the dehydrated state to equal the one the real procedure's own prefetch
+dehydrates. A value with shared references would dehydrate without them (the referentialEqualities
+divergence above): equal data on hydration, not equal bytes. Rollback: the app's flag off, or this switch.
+
 ## 37. `GET /api/v1/model-versions/[id]` (REST; served only behind `FEED_GO_SERVE_V1_MODEL_VERSIONS`, default off)
 
 The public single-version route (`src/pages/api/v1/model-versions/[id].ts`, a `MixedAuthEndpoint`
 with scope `MODEL_VIEW_SCOPE`). Ported in `internal/v1models/modelversion.go` (`ServeModelVersion`) and
 served by `internal/server/v1modelversions.go`, mounted under `/api/v1/model-versions/` with
 `FEED_GO_V1_FALLBACK_URL` (the Node app that answers `/api/v1`, which every hand-back reaches). It has
-no Node shadow: its served answers are replayed to that Node app from day one (§7.2), so its serving
-ladder is judged on serve-side parity.
+no Node shadow: its served answers were replayed to that Node app from day one (§7.2), so its serving
+ladder was judged on serve-side parity, until its Node implementation was deleted (§20.8).
 
 ### 37.1 What the Node path does
 
 1. **Wrapper.** `MixedAuthEndpoint`: `Vary` by the credential (`Authorization`, or `Authorization,
-   Cookie` when the request carries one), the CORS headers, a 405 for anything but GET, the public cache
+Cookie` when the request carries one), the CORS headers, a 405 for anything but GET, the public cache
    (`public, s-maxage=300, stale-while-revalidate=150`) or, with a credential or the verified-crawler
    header, the private one; the session (a banned one refused); an `etag` query may add `X-Expires`.
 2. **Statement.** `id` through `Number`; the version, its `RecommendedResource` VAE link, its AllTime
@@ -8675,7 +9524,7 @@ ladder is judged on serve-side parity.
 
 Served: a GET with no API credential (no `Authorization` line of any value, no non-empty `token`), no
 session cookie, no `etag` query, no conditional request Next's `fresh` would decide otherwise, from a
-region that is not restricted, for an id that is a positive decimal int4 with no sign, leading zero or
+region that is not restricted (the last three also with `FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG`, §37.7), for an id that is a positive decimal int4 with no sign, leading zero or
 exponent. For it the port runs the handler's statement word for word (text casts only: each json and
 jsonb column read as its text, parsed as `JSON.parse` parses it; one extra column, `faceRow`, the three
 model columns `servedModelFace` reads for the files' face), then the reads above, in parallel, and
@@ -8687,20 +9536,20 @@ headers.
 
 Handed back, each under its own reason (the request-determined ones seeded at 0, `RequestFallbackReasons`):
 
-| Reason | Why |
-| --- | --- |
-| `v1-model-versions-off` | the switch is off |
-| `method`, `region-blocked`, `crawler-user-agent` | the API request policy, a method but GET |
-| `bearer-token`, `v1-model-versions-session-cookie` | a credential or a session: a moderator reads unpublished versions, an owner their Private one, and the credentialed headers differ |
-| `v1-model-versions-etag`, `v1-model-versions-conditional` | `X-Expires` from the database (an `etag` query, or a query the strict decoder refuses, which Node's lenient parser may still read an `etag` from); a conditional request `fresh` would read otherwise |
-| `v1-model-versions-path`, `v1-model-versions-id` | the app's other pages under the prefix (`by-hash`, `mini`, `gifts`, …); an id `Number` may read otherwise |
-| `v1-model-versions-region` | a restricted region: the .com face, the SFW showcase and the region's own 404 headers are not ported |
-| `v1-model-versions-restricted` | a poi model or a Private version or model (the viewer decides) |
-| `v1-model-versions-unreadable` | no model row, a file with null metadata (each the handler's 500), a json value the writer would not write as `JSON.stringify` does |
-| `v1-model-versions-privacy-row` | a version whose model or user row is gone (the handler's Prisma read throws) |
-| `v1-model-versions-air` | a base model `air.json` does not hold |
-| `v1-models-curated-showcase` and the showcase-state reasons | a curated showcase (§16.9) |
-| `v1-models-membership-miss`, `v1-models-training-data-drift`, `gallery-settings-miss`, `tag-ids-miss` | the shared v1 reads' own misses, as on the model routes (each switch below decides) |
+| Reason                                                                                                | Why                                                                                                                                                                                                   |
+| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v1-model-versions-off`                                                                               | the switch is off                                                                                                                                                                                     |
+| `method`, `region-blocked`, `crawler-user-agent`                                                      | the API request policy, a method but GET                                                                                                                                                              |
+| `bearer-token`, `v1-model-versions-session-cookie`                                                    | a credential or a session: a moderator reads unpublished versions, an owner their Private one, and the credentialed headers differ                                                                    |
+| `v1-model-versions-etag`, `v1-model-versions-conditional`                                             | with `FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG` off (§37.7): an `etag` query (`X-Expires` from the database) or a query the strict decoder refuses; a conditional request `fresh` would read otherwise. On: only a query holding a raw byte outside ASCII (`-etag`) |
+| `v1-model-versions-path`, `v1-model-versions-id`                                                      | the app's other pages under the prefix (`by-hash`, `mini`, `gifts`, …); an id `Number` may read otherwise                                                                                             |
+| `v1-model-versions-region`                                                                            | a restricted region, with `FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG` off (§37.7)                                                                                                                  |
+| `v1-model-versions-restricted`                                                                        | a poi model or a Private version or model (the viewer decides)                                                                                                                                        |
+| `v1-model-versions-unreadable`                                                                        | no model row, a file with null metadata (each the handler's 500), a json value the writer would not write as `JSON.stringify` does                                                                    |
+| `v1-model-versions-privacy-row`                                                                       | a version whose model or user row is gone (the handler's Prisma read throws)                                                                                                                          |
+| `v1-model-versions-air`                                                                               | a base model `air.json` does not hold                                                                                                                                                                 |
+| `v1-models-curated-showcase` and the showcase-state reasons                                           | a curated showcase (§16.9)                                                                                                                                                                            |
+| `v1-models-membership-miss`, `v1-models-training-data-drift`, `gallery-settings-miss`, `tag-ids-miss` | the shared v1 reads' own misses, as on the model routes (each switch below decides)                                                                                                                   |
 
 The shared v1 settings apply here as on `[id]`: `FEED_GO_COMPUTE_MISSES` with
 `FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS`, `_FILENAME`, `_GALLERY_SETTINGS_MISS` and `_MEMBERSHIP_MISS`
@@ -8715,10 +9564,17 @@ the committed file differs, so a new base model regenerates it.
 
 ### 37.3 Parity
 
-No Node shadow, so the evidence is the serve-side replay (§7.2): `v1-model-versions` is in
+**No longer replayed** (§20.8): the Node implementation is deleted, so `v1-model-versions` is out of
+`ParityEndpoints`; a replay would only compare this service with itself through the app's forwarder.
+The deployment's `FEED_GO_SERVE_PARITY_ENDPOINT_RATES` must stop naming it before a release built
+without it rolls (startup refuses the name, `validateParityRates`). What follows is how the route was
+judged until then.
+
+No Node shadow, so the evidence was the serve-side replay (§7.2): `v1-model-versions` was in
 `ParityEndpoints`, replayed to `FEED_GO_V1_FALLBACK_URL`'s app with the request's own headers, compared
 by `CompareJSON` / `ClassifyV1ModelID` (one object: a differing body is `fields`, a 404 against a 200
-`membership`), the REST header list included, under `source="serve-parity"`. Node's 404 to a not-found
+`membership`), the REST header list included (`X-Expires` by presence: each side's value is the
+moment of its own check plus a minute), under `source="serve-parity"`. Node's 404 to a not-found
 answer is compared like a 200 (`match_empty`). Its rate is its own:
 `FEED_GO_SERVE_PARITY_ENDPOINT_RATES=v1-model-versions=<rate>` (an endpoint named there is replayed at
 its own rate, every other one at `FEED_GO_SERVE_PARITY_SAMPLE_RATE`). A replay costs Node one compute of
@@ -8737,3 +9593,299 @@ the request, about 15 ms on this route.
   (`v1-model-versions-path`). Before this route's Node implementation is deleted (§20), those paths need a
   `nodeKeptPath` rule (a prefix, not today's exact paths) or the deployment must route only
   `^/api/v1/model-versions/[0-9]+$` here, or `FEED_GO_HANDBACK_OFF` would answer them 503.
+
+### 37.5 Callers: keys, tokens and sessions (`FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL`, default off)
+
+The handler is `MixedAuthEndpoint(handler, ['GET'], { scope: MODEL_VIEW_SCOPE })`, so it reads its
+caller exactly as the list does (§16.12-§16.14), and uses it twice: `restModeratorViewer` drops the
+statement's Published filter for a moderator, and `restOwnerOrModeratorViewer` is the viewer
+`getHiddenModelVersionIds` checks a `poi` or Private version against. Both keep the user only on a
+session or a full-scope personal key (withModeratorRightsFor, isSessionOrFullUserKey); the system
+account's own read-only keys keep moderator rights too, but readPrincipal refuses that user, so they
+are handed back. Every other credential (a scoped key, an OAuth client's or uncacheable key, a key that
+stands for no session) reads as no one: its body is the anonymous one.
+
+With the switch on, `v1ModelVersionsCaller` reuses the list's readings instead of a copy of them:
+
+- a token `readRequestBearerToken` reads (the Authorization header's second part, else the first
+  non-empty `?token=`) goes through `auth.Resolver.ListCredentialKey` with the list's own switches
+  (`FEED_GO_V1_MODELS_SERVE_OAUTH_KEY`, `FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER`) and
+  `answerUnknownKey` (`FEED_GO_V1_ANSWER_UNKNOWN_KEY`): the principal is read once, its miss fill and the
+  due `lastUsedAt` write behave as on the list, and every refusal keeps its own reason
+  (`bearer-last-used`, `bearer-key-cache-miss`, `bearer-malformed`, ...). A full-scope key's user is the
+  viewer. A `?token=` beside a session cookie is handed back (`v1-model-versions-session-cookie`): a
+  webhook token there is no bearer to Node, which then reads the cookie;
+- no token (no credential, or an Authorization header with no token part): the session cookie through
+  `Resolver.Resolve`; its user is the viewer, a banned user is getApiAuthSession's 403, handed back
+  (`v1-model-versions-session-banned`), and nobody is no viewer.
+
+The port then answers for that viewer: the moderator statement (`sqlModelVersionModerator`, the
+Published term removed as Prisma.empty removes it), and a `poi` or Private version shown to a moderator
+or the model's owner (a positive id equal to `userId`, canViewOwnerOnly) and answered with the 404 a
+missing version gets to anyone else, anonymous callers included (so `v1-model-versions-restricted` is
+not handed back at all with the switch on). A Private version answered here is `private, no-store`
+(resModelVersionDetails). A request carrying a caller credential is answered on MixedAuthEndpoint's
+credentialed arm (Vary `Authorization, Cookie`, the private cache), whatever its viewer.
+
+The caller x version matrix was held to the real handler by `testdata/golden/v1-model-versions/
+visibility.json` (`gen-v1-model-versions.mjs`): the app's `private-visibility.test.ts` ran the
+handler over every case until the handler was deleted (§20.8). The file is now a frozen record of
+Node's answers, which `internal/v1models/modelversion_golden_test.go` still holds this port to; a new
+case has no Node answer to take.
+
+`FEED_GO_V1_MODEL_VERSIONS_ANSWER_METHOD` (default off) answers a method other than GET with the
+wrapper's preflight 200 or 405, as `FEED_GO_V1_MODELS_ANSWER_METHOD` does for the list (`v1Method`).
+
+### 37.6 Key callers in the parity replay (`FEED_GO_V1_MODEL_VERSIONS_PARITY_KEYS`, default off)
+
+**Inert since the deletion** (§20.8): the route is not replayed, so no key answer is replayed, signed or
+not, and `feed_go_serve_parity_signed_total` has no series. The switch is accepted at startup and does
+nothing (`withModelVersionsKeys`, `cmd/feed-go/parity.go`; the startup log reads `on=false
+route_replayed=false`); it is still refused on without a key (`ValidateModelVersionsParityKeys`). Set it
+off in the deployment before a release built without the route in `ParityEndpoints` rolls. The signing
+code and its unit tests (`signReplay`, `keyReplay`) stay, unreached, and the Node app's verifier is
+unchanged. What follows is how it worked while the route was replayed.
+
+The serve-side replay (§37.3) skips every request carrying an API credential (`skipped_credential`),
+so a soak of this route would hold only signed-out answers to Node's. With the switch on, a served
+answer to an API-key request (an Authorization line or a `?token=`) is replayed with that credential,
+as the request carried it, and compared into the same serve-parity series; each such replay is also
+counted in `feed_go_serve_parity_signed_total{feed_endpoint, outcome}`. A session cookie is no API
+credential: its answers are replayed already, as every cookie answer is.
+
+The replay is a copy of a request already answered, so it must not do that request's per-key
+bookkeeping in the Node app a second time. It carries `X-Feed-Go-Parity-Replay-Auth:
+v2.<unix seconds>.<hex>`, HMAC-SHA256 under the replay key of
+`feed-go-parity-replay:v2\n<seconds>\n<METHOD>\n<Host>\n<request URI>\n<hex SHA-256 of the
+Authorization value>` (`signReplay`). The key is `FEED_GO_PARITY_REPLAY_SECRET` (a secret only the two
+services hold), else `AUTH_INTERNAL_TOKEN` (`config.ParityReplaySecret`, read whatever the hub-fetch
+switch says); only the MAC is sent. The proof stands for one request: another key, host, path, query
+or method does not verify. Only this service's own replay carries one: it rides the replay's context
+(`WithReplayProof`) and the fallback proxy sets it from there, and removes a client's own header from
+every request it forwards (hand-backs and replays alike).
+
+The Node app (`src/server/auth/feed-go-parity-replay-auth.ts`) honours it only beside the plain
+replay marker, only on `GET /api/v1/model-versions/<digits>`, only within 5 s either side of its own
+clock (`REPLAY_AUTH_MAX_SKEW_SECONDS`, `ReplayProofMaxSkew`: the proof is made just before the send and
+checked on receipt, so the window covers only NTP clock difference and one in-cluster hop), compared in
+constant time, and counts every verdict on a request carrying the marker in
+`civitai_app_feed_go_parity_replay_verify_total{result}` (accepted, absent, malformed, wrong_route,
+stale, bad_mac, no_secret). For an accepted proof, and that request only, it skips:
+
+- the failed-key throttle (`api-key-auth-throttle.ts` `decide`): no cooldown read, no decision count,
+  no 429, and so no key-miss failure count. This service applies the same throttle, on the same keys,
+  to the request it served;
+- the `lastUsedAt` claim and write (`skipLastUsedWrite`): the served request either had no write due
+  (a due one is handed back, `bearer-last-used`) or this service wrote it
+  (`FEED_GO_BEARER_LAST_USED_WRITE`);
+- the API-key client signals and the personal-key metrics: not because this service recorded them
+  (only with `FEED_GO_RECORD_API_KEY_CLIENT_SIGNAL`), but because signals of the sampled replays alone
+  would be a partial, misleading record.
+
+It does NOT skip the `rest-scope-decision` log: this service writes no such line, so the replay's is
+the sampled request's only one. Anything else (no proof, a forged, stale or misdirected one, a proof
+made for another key, another route or method, no key configured) is an ordinary request, bookkept as
+before. What a replay still does in the Node app: idempotent read-through cache fills, the per-route
+Prometheus count under `parity_replay="true"`, the scope-decision log, and failure-path logs.
+
+Startup refuses the switch with no replay key (`ValidateModelVersionsParityKeys`). Rollout: if
+`FEED_GO_PARITY_REPLAY_SECRET` is set, set it on BOTH feed-go and the Node pools together (and change it
+on both together): with it on one side only, the two sign and check under different keys and every
+replay reads `bad_mac`, so it is bookkept as an ordinary request. If a proxy between
+the services rewrote the host, path or query (or `FEED_GO_V1_FALLBACK_URL` carried a base path) the
+proof would not verify, and the replay would be bookkept as any request (the fail-safe direction).
+
+### 37.7 A restricted region, the `etag` query and every conditional request (`FEED_GO_V1_MODEL_VERSIONS_SERVE_REGION_ETAG`, default off)
+
+Three request shapes the route handed back (`v1-model-versions-region`, `-etag`, `-conditional`) are
+answered with this switch, so that once the Node handler is deleted (#12418) and its forwarder sends
+every hand-back here with the no-hand-back header, none of them is the route's 503. Off, each is handed
+back exactly as before. On, the process opens the primary pool (`DATABASE_URL`, refused at startup
+without it, and without `FEED_GO_SERVE_V1_MODEL_VERSIONS`).
+
+Deletion clock (`feed_go_fallback_total{feed_endpoint="v1-model-versions"}` by reason): with the switch
+on, `v1-model-versions-region` and `v1-model-versions-conditional` are no longer produced at all, and
+`v1-model-versions-etag` only for a query holding a raw byte outside ASCII. Each still names a 503 once
+the route is in `FEED_GO_HANDBACK_OFF`, so the switch must be on before #12418 merges.
+
+- **A restricted region** (`apiBrowsingLevel`: PG/PG-13). The statement, the showcase read and its
+  filter run at that level, so a version above it is the handler's `Model not found`. The response is
+  named under its .com face (`getServedModelNamesForResponse` with `showsSfwFace`: `servedModelFace` for
+  the .com site, the same `faceRow` the files' face reads), the version's `description` null under it,
+  and the files are named under the .com face whatever the host (`downloadNameShowsSfwFace`). Every 200
+  and every `Model not found` (a missing version and a hidden one alike) carries the handler's `private,
+  no-store`; `Missing model file` keeps the wrapper's public cache, as the handler leaves it.
+- **An `etag` query** (MixedAuthEndpoint: `!!req.query.etag && req.query.etag !== ''`, the first value of
+  several). The query is read as Next reads it (`parseReqUrl`, URLSearchParams: a malformed escape kept
+  as written, escaped bytes that are not UTF-8 read as U+FFFD), so a malformed escape elsewhere in the
+  query is no longer a hand-back. The value is checked as `checkNotUpToDate` checks it: the replicas'
+  replay positions read on the primary with its statement, word for word, and compared with `lsnGTE`
+  (JS `parseInt(part, 16)`: whitespace, sign and `0x` prefix, trailing junk, NaN); a replica behind it, a
+  NULL position, a failed read, or no answer within the check's own 200 ms deadline
+  (`V1ModelVersionsEtagTimeout`, apart from the request budget, so a slow primary costs a request a
+  bounded moment) sets `X-Expires` (a minute from the check,
+  `toISOString`) after the Cache-Control. The positions are the same for every caller, so one read
+  answers every check for a second (`ReplicationStatusWindow`), and checks arriving while it is in
+  flight wait for it (single-flight): at most one primary read a second per pod, whatever the callers
+  send, on a primary pool other routes share. A failed or timed-out read answers its second the same
+  way and is never held past it. Against Node's per-request read, a position may be up to a second old,
+  which can only add an `X-Expires`, never drop one. Each check is counted in
+  `feed_go_v1_model_versions_etag_checks_total{outcome="ok|error|timeout|cached"}` (`cached`: no read of
+  its own); a steady `error` is a permission or primary problem. The login behind `DATABASE_URL` needs EXECUTE on
+  `get_replication_status()`, which `20261122120000_function_execute_grants` revoked from PUBLIC:
+  `20280126120000_feed_go_replication_status_grant` grants it (applied by hand, dev then prod), and
+  until it is applied every check is an `error` and every checked answer carries `X-Expires`.
+  `feed_go_primary_ro` is the login feed-go's `DATABASE_URL` uses in prod: verified 2026-12-15 on the
+  prod primary, where the role exists and `has_function_privilege` was false before the migration. Only a query holding a raw byte outside ASCII is still handed back (`-etag`): what the
+  app reads for it depends on how the request line was decoded before the URL parser saw it.
+- **Every conditional request.** `fresh` reads the headers as Node's http parser hands them to Next:
+  If-None-Match and Cache-Control lines joined with `", "`, the first If-Modified-Since kept, every byte
+  one latin1 character (so a 0xA0 byte is whitespace to the no-cache test, and any other non-ASCII byte
+  matches no ETag).
+
+Held to the real Node app by `testdata/golden/v1-model-versions/region-etag.json`: the app's
+`region-etag-golden.test.ts` measures every case on the handler under its real MixedAuthEndpoint (the
+query through Next's parser, the replication read on a mocked primary, a fixed clock), and the raw
+conditional lines through Node's own http parser and Next's bundled `fresh`, and required each
+`expect` until the handler's deletion (§20.8: the file is a frozen record since); `internal/v1models/modelversion_region_golden_test.go` and
+`internal/server/v1modelversions_region_etag_test.go` require the same of this port (the conditional
+lines through Go's own request parser).
+
+Known divergences: the check runs after the port computes the body, where Node's runs before the
+handler, so `X-Expires` is later by about the compute time; the replication read shares the primary
+pool (`FEED_GO_PRIMARY_MAX_CONNS`) with its other readers. A curated showcase is still handed back here
+as everywhere (`v1-models-curated-showcase`, §16.9), and a `poi` or Private version without
+`FEED_GO_V1_MODEL_VERSIONS_SERVE_CREDENTIAL` (`-restricted`), in a restricted region as outside one.
+
+## 38. A tRPC batch of several procedures (`FEED_GO_SERVE_TRPC_BATCH`, default off)
+
+The web client sends each Go-transport call (`src/utils/trpc-go-transport.ts`) as its own request, so
+a page with several of them (the image viewer's stickers, remix cards, comments, storylines, tags) is
+several requests at the edge, each counted by the site request limit. Behind its own client flag
+(`feedGoTransportBatch`, default off), the browser batches those calls with EACH OTHER, never with a
+`/api/trpc` call: `GET /api/trpc-go/<p1>,<p2>,…?batch=1&input={"0":…,"1":…}`, under the same batch
+rules as the `/api/trpc` batch (`trpcBatching` on, a signed-in browser, never the feeds of
+`NEVER_BATCH_PROCEDURES` or the edge-cacheable `CACHEABLE_PROCEDURES`, `skipBatch`, the batch link's
+URL and item caps), over tRPC's NON-streamed batch link (`httpBatchLink`): its answer is the plain JSON
+batch array, the only batch format this service writes. One request at the edge, whoever answers it.
+
+The edge sends the batch path to this service as `/api/trpc/<p1>,<p2>,…` when every name in it is a
+Go-transport procedure, as it sends each single path (§6); `next.config.mjs` rewrites the same list to
+`/api/trpc/<p1>,<p2>,…` (only such a list) when no route is in front of the app, which tRPC's handler
+answers natively.
+
+### 38.1 What is served, and what is handed back
+
+The route is `/api/trpc/{procedures}` (`trpc_batch.go`): one path segment, which every exact route
+outranks; a segment that is not a comma list of this service's own tRPC procedures is the mux's 404, as
+before the route existed (and the failed-key throttle leaves it alone, as any unrouted path). With the
+switch on, a batched request (any `batch` key) on one of the batch-served procedures' own routes is the
+same batch of that one procedure (`countTRPCEntry`); `image.getInfinite` keeps its own batch of one
+(§14.13).
+
+A batch is served only when EVERY call in it is served here:
+
+- each procedure is a batch-served one (`batchRoutes`: the fourteen public tRPC routes whose handler is
+  exactly `serve(endpoint, procedure, off, fn)`, now `serveProcedure`, so a call runs the same switch,
+  gates and compute as its own route; not `image.getInfinite`, `image.getImagesAsPostsInfinite`,
+  `model.getAll`, `image.getGenerationData` or `model.getAssociatedResourcesCardData`, whose routes
+  wrap their compute in more), and its serve switch is on;
+- the request is the shape tRPC's JSON handler reads exactly as those calls (`batchInputs`, §14.13's
+  `batchOfOneInput` for n calls): a bodyless GET, a JSON-handler Content-Type, a query of exactly one
+  `batch=1` and one `input` that Go reads as URLSearchParams does, not streamed, `input` an object whose
+  keys are exactly `"0"` … `"n-1"`, and at most 30 calls (the app's default `TRPC_MAX_BATCH_SIZE`);
+- each call, decided as its own route decides it unbatched (`decideServe`, the decision `serve`
+  makes, now shared: the request policy, the origin, the caller limit, the compute in a serve slot,
+  on a request carrying that call's input as its only query pair on its procedure's own path), is
+  served: no fallback, refusal, fixed answer or error.
+
+Anything else hands the WHOLE batch back to the app as it came, which answers it natively, still one
+request at the edge:
+
+| reason (`feed_go_trpc_batch_total`) | when |
+|---|---|
+| `trpc-batch-off` | the switch off, on the multi-procedure route |
+| `batch-shape` | outside the shape above |
+| `batch-partial` | any call not served here; that call's own reason is counted on `feed_go_trpc_batch_partial_calls_total{feed_endpoint,reason}` (`batch-procedure` for a procedure a batch does not serve; `panic` for one that panicked outside its compute) |
+| `batch-deadline` | the batch's own deadline passed before every call was decided (§38.3); counted under each call still running |
+| `canceled` | the client went away: nothing is proxied |
+
+A batch is never answered with a per-call fixed answer, refusal or 503 (each is an unbatched envelope
+here, and a batch's slot answers are the app's to write): the rule of §14.13. The first call that will
+not be served cancels the others. Off, nothing changes on the single routes (a batch there is still
+their own compute's `input-envelope` hand-back), and the multi-procedure route hands every batch back.
+Where a batch cannot be handed back (`X-Feed-Go-No-Handback`, a route of it in `FEED_GO_HANDBACK_OFF`,
+no fallback upstream) it is answered with §20's 503, as a batch: one `SERVICE_UNAVAILABLE` element per
+call. Eval mode stubs its hand-back as every route's (§19.7).
+
+### 38.2 The answer
+
+Measured with tRPC's own request handler over the app's transformer, for a two-call batch
+(`src/server/trpc/__tests__/trpc-batch-wire-format.test.ts`, pinned in
+`internal/server/testdata/trpc_batch_two_calls.json`, which the Go tests read): the app's batch body is
+each call's unbatched body, `{"result":{"data":<envelope>}}`, in call order, joined by `,` inside `[`
+`]`, no whitespace; in superjson and in devalue alike. So a served batch is written as
+`[{"result":{"data":<p0>}},{"result":{"data":<p1>}},…]` (`writeBatch`, which the batch of one now
+uses), 200, with createContext's private `cache-control: max-age=0, private, no-cache` whatever each
+call's own policy (the app never caches a batch: `!req.query?.batch`), tRPC's Vary and the
+next.config.mjs headers. Each call's envelope is its own: the app never pins a batch to superjson
+(responseMeta pins only an edge-cached response), so with `TRPC_WRITE_DEVALUE` on, a capable web
+client's batch call is devalue even where the same call unbatched would be edge-cacheable and pinned
+(`trpc.WithBatchWrite`). A value devalue refuses is superjson for that call alone, as the app's writer
+falls back per call. Like every answer this service writes, it carries none of the app's web-client
+response headers (`x-update-required`, the site-alerts version), as on the single routes.
+
+### 38.3 Cost and limits
+
+Every call is computed in this process; a batch makes no call to the app unless it is handed back
+whole.
+
+- **Parallelism.** At most eight calls of one batch compute at once (`MaxTRPCBatchParallel`). The web
+  client's batches are one page's Go-transport reads (the image viewer's are six to eight), so a real
+  batch runs in one wave and costs the time of its slowest call, while one batch holds at most a third
+  of a pod at the production serve cap (24 slots).
+- **One deadline for the batch**, the request budget (an unbatched call's own). Each call still has its
+  own budget; past the batch's, the calls still running are cancelled and NOT waited for (one that
+  ignores its context is abandoned: it drops its answer and takes back its caller-limit count when it
+  ends), and the whole batch is handed back (`batch-deadline`). So a batch never takes longer than one
+  call could, whatever its width or a stuck call, and never computes answers only to throw them away
+  after the edge gave up. The first call that will not be served ends the wait the same way.
+- **A short wait for a serve slot.** Each call takes its own serve slot, as it would unbatched; but one
+  call finding none would hand the whole batch back, making the app recompute every call of it exactly
+  when the pod is busiest. So a batch call waits up to 25 ms (`TRPCBatchSlotWait`) for a slot to free
+  (slots free as fast as computes finish, tens of ms) before it is `bulkhead`; an unbatched call still
+  never waits, as the Node bulkhead never queues. Counted on
+  `feed_go_trpc_batch_slot_wait_total{feed_endpoint,outcome}` (acquired | bulkhead), only when it waited.
+- **A panic** in a call outside its compute (the compute recovers its own) is that call's `panic`
+  fallback, counted on `feed_go_panics_total{where="trpc-batch"}`: a hand-back, never a crash.
+
+A mixed batch (one call not served here) costs the app the whole batch: the share is
+`feed_go_trpc_batch_total{reason="batch-partial"}` over all batches, and
+`feed_go_trpc_batch_partial_calls_total` names the call that caused it.
+
+### 38.4 Caller limit, parity, capture
+
+Each call is counted under the caller limit (§4.2.4) as it would be unbatched: its own `callerRequest`,
+in its procedure's counters, one count per call. A batch handed back takes back what its calls counted
+(the app counts them again), and a call the limit refuses hands the whole batch back, for the app to
+refuse from the same counters: never this service's own 429 inside a batch. A served call counts as its
+route's served call (`feed_go_requests_total{feed_endpoint=<route>,mode="serve"}`, and its own decision
+time on `feed_go_request_duration_seconds`), and each call of the multi-procedure route is an entry of
+its route (`feed_go_trpc_entry_total`; a batch on one route's own path was counted by that route), so a
+route's counts stay continuous across the switch; a handed-back batch's calls count on the batch's
+families only. In the browser, a batched call is timed in its own `feed_transport` arm, `go_batch`
+(per call, send to its own result), so the `go` arm stays one unbatched GET.
+No batch call is taken by the serve-side parity sample (§7.2) or the serve capture (§19.6): a corpus
+request and a parity replay each hold one unbatched input, and a batch's calls are each their route's
+unbatched computation, which those already cover.
+
+### 38.5 Metrics
+
+`feed_go_trpc_batch_total{feed_endpoint="trpc-batch",outcome,reason}` (served, or handed_back with a
+reason above), `feed_go_trpc_batch_calls_total{feed_endpoint="trpc-batch",outcome}` (the calls in those
+batches), `feed_go_trpc_batch_duration_seconds{feed_endpoint="trpc-batch",outcome}` (excludes a proxied
+hand-back), `feed_go_trpc_batch_partial_calls_total{feed_endpoint,reason}`,
+`feed_go_trpc_batch_slot_wait_total{feed_endpoint,outcome}`. All seeded at 0.
+
+Tests: `trpc_batch_test.go`, `config/trpcbatch_test.go`. Rollback: the switch off (every batch handed
+back whole), or the client flag off (no batch is sent).

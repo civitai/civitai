@@ -81,8 +81,11 @@ import {
   SHOWCASE_SETTING,
 } from '~/server/events/showcase-hat';
 import { bustUserCreator } from '~/server/services/user-creator.service';
-import { stickerOrnamentSql } from '~/server/events/tree-farm/ornament-row';
-import { SHOWCASE_ORNAMENT_EVENT } from '~/shared/constants/showcase-hat.constants';
+import { stickerOrnamentEverSql } from '~/server/events/tree-farm/ornament-row';
+import {
+  canPickShowcaseOrnament,
+  SHOWCASE_ORNAMENT_EVENT,
+} from '~/shared/constants/showcase-hat.constants';
 import { isDefined } from '~/utils/type-guards';
 
 // Every event read is gated on what the viewer may see (event-access.ts); a closed event reads as an
@@ -705,7 +708,7 @@ export async function getPlaceableEventContent({
   }
 }
 
-// One page of the caller's own content of one type that a hat of this event can go on.
+// One page of the caller's own content of one type that a hat of this event, or a frame, can go on.
 export async function getPlaceableEventContentPage({
   event,
   entityType,
@@ -714,8 +717,8 @@ export async function getPlaceableEventContentPage({
   asOwner = false,
 }: PlaceableContentPageInput & { user: PlaceableUser } & CoverViews) {
   try {
-    await eventEngine.assertReadable(event, user);
-    const types = getEventDecorationDefinition(event)?.entityTypes ?? [];
+    if (event) await eventEngine.assertReadable(event, user);
+    const types = event ? getEventDecorationDefinition(event)?.entityTypes ?? [] : PLACEABLE_TYPES;
     if (!types.includes(entityType) || !PLACEABLE_TYPES.includes(entityType))
       return { items: [], nextCursor: null };
     const { entities, nextCursor } = await placeableIds(
@@ -1085,7 +1088,7 @@ export async function setRosterOptIn({
 async function ownsShowcaseCosmetic(userId: number, event: string, cosmeticId: number) {
   const kind =
     event === SHOWCASE_ORNAMENT_EVENT
-      ? stickerOrnamentSql()
+      ? stickerOrnamentEverSql()
       : Prisma.sql`c.type = 'ContentDecoration'::"CosmeticType" AND c.data ->> 'event' = ${event}`;
   const rows = await dbWrite.$queryRaw<{ ok: number }[]>`
     SELECT 1 AS ok
@@ -1151,7 +1154,11 @@ export async function setShowcaseHat({
     const isOrnament = event === SHOWCASE_ORNAMENT_EVENT;
     if (event !== SHOWCASE_EVENT.name && !isOrnament)
       throw throwBadRequestError('This event has no showcase hat');
-    await eventEngine.assertPlayable(event, user);
+    if (isOrnament) {
+      // Hanging closes at the event end; the pick stays open until the boards stop showing it.
+      await eventEngine.assertReadable(event, user);
+      if (!canPickShowcaseOrnament()) throw throwBadRequestError('Showcase picks have closed');
+    } else await eventEngine.assertPlayable(event, user);
     if (typeof cosmeticId === 'number') {
       const owned = await ownsShowcaseCosmetic(user.id, event, cosmeticId);
       if (!owned)

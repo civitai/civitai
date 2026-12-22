@@ -255,17 +255,18 @@ describe('image.getDetail visibility', () => {
   );
 
   it.each(['csam', 'minor'])(
-    'an image held for %s review answers to its owner, to a moderator unless csam, and to nobody else',
+    'an image held for %s review answers to its owner and to a moderator unless csam, and to nobody else',
     async (hold) => {
       await seed({ image: { '"needsReview"': `'${hold}'` } });
-      expect(await sees(SELF)).toBe(true);
+      // A csam hold is withheld from its own owner too.
+      expect(await sees(SELF)).toBe(hold !== 'csam');
       // A csam hold is the CSAM review's, withheld from moderators too (`moderatorWithheldSql`).
       expect(await sees(MOD)).toBe(hold !== 'csam');
       expect(await sees(STRANGER)).toBe(false);
       expect(await sees(ANON)).toBe(false);
       // The owner's view needs a session or a full-access key: a scoped key gets the hold.
       expect(await sees(SELF, 1, keyOf(TokenScope.MediaRead))).toBe(false);
-      expect(await sees(SELF, 1, keyOf(TokenScope.Full))).toBe(true);
+      expect(await sees(SELF, 1, keyOf(TokenScope.Full))).toBe(hold !== 'csam');
       // The owner is the session user: naming the owner in the input opens nothing.
       for (const user of [STRANGER, ANON]) {
         const asOwner = callerFor(user).getDetail({ id: 1, userId: OWNER } as never);
@@ -382,16 +383,16 @@ describe('tag.getVotableTags on an image', () => {
   );
 
   it.each(['csam', 'minor'])(
-    'an image held for %s review returns tags to its owner, to a moderator unless csam, and to nobody else',
+    'an image held for %s review returns tags to its owner and to a moderator unless csam, and to nobody else',
     async (hold) => {
       await seed({ image: { '"needsReview"': `'${hold}'` } });
-      expect(await seesTags(SELF)).toBe(true);
+      expect(await seesTags(SELF)).toBe(hold !== 'csam');
       expect(await seesTags(MOD)).toBe(hold !== 'csam');
       expect(await seesTags(STRANGER)).toBe(false);
       expect(await seesTags(ANON)).toBe(false);
       // The owner's view needs a session or a full-access key: a scoped key gets the hold.
       expect(await seesTags(SELF, 1, keyOf(TokenScope.MediaRead))).toBe(false);
-      expect(await seesTags(SELF, 1, keyOf(TokenScope.Full))).toBe(true);
+      expect(await seesTags(SELF, 1, keyOf(TokenScope.Full))).toBe(hold !== 'csam');
     }
   );
 

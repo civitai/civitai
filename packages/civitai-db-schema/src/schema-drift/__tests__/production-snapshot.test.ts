@@ -275,6 +275,8 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   `ResourceReview.postId` / `.releasedAt`: `20261231130000_resource_review_post_id`
     //   `BoxOpening.guaranteed`: `20261231000000_box_opening_guaranteed`
     //   `ModActivity.credential`: `20261231180000_mod_activity_credential`
+    //   `GenerationPreset.surface`: `20261228120000_generation_preset_surface`
+    //   `GenerationPreset.baseModel`: `20280103120000_generation_preset_base_model`
     //   `ModActivity.reviewBatchId` / `.reviewTier` / `.declaredSuspect`: `20271114200000_mod_activity_review_batch`
     //   `app_listings.issue_tracker_url`: `20270103120000_app_listing_issue_tracker` — drop this
     //     entry once it is applied in every writable environment, together with the probe and
@@ -311,6 +313,12 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   `ModelFile.deletedAt`: `20280106120000_model_file_deleted_at`
     //   `app_block_publish_requests.agent_review_override_reason`:
     //     `20280114120000_publish_request_agent_review_override`
+    //   the five `app_blocks.actions_repository*` columns:
+    //     `20280115120000_app_block_actions_repository_link` — no-type, raw SQL in
+    //     `actions-repository-link.service.ts`, which reads them as "no link" while unapplied.
+    //   the four `app_block_publish_requests.*_artifact_*` columns and
+    //     `app_blocks.current_artifact_digest`: `20280120120000_app_block_artifact_digest` — no-type,
+    //     raw SQL in `artifact-digest.service.ts`, which reads them as "nothing recorded" while unapplied.
     const inFlightColumns = new Set([
       'ModActivity.details',
       'CollectionItem.showcasedAt',
@@ -354,6 +362,8 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'ApiKey.tokenScopeWide',
       'BoxOpening.guaranteed',
       'ModActivity.credential',
+      'GenerationPreset.surface',
+      'GenerationPreset.baseModel',
       'ModActivity.reviewBatchId',
       'ModActivity.reviewTier',
       'ModActivity.declaredSuspect',
@@ -414,6 +424,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'Image.nsfwAxes',
       'Image.firstVisibleAt',
       'app_user_scope_grants.confirm_within_limit_max_job',
+      'app_user_scope_grants.publish_standing_version',
       'app_block_publish_requests.actions_run_repository',
       'app_block_publish_requests.actions_run_repository_id',
       'app_block_publish_requests.actions_run_repository_owner_id',
@@ -422,6 +433,16 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'app_block_publish_requests.actions_run_workflow_ref',
       'app_block_publish_requests.actions_run_repository_visibility',
       'app_block_publish_requests.actions_run_id',
+      'app_blocks.actions_repository_id',
+      'app_blocks.actions_repository_owner_id',
+      'app_blocks.actions_repository',
+      'app_blocks.actions_repository_linked_by_user_id',
+      'app_blocks.actions_repository_linked_at',
+      'app_block_publish_requests.reviewed_artifact_digest',
+      'app_block_publish_requests.reviewed_artifact_source_sha',
+      'app_block_publish_requests.approved_artifact_digest',
+      'app_block_publish_requests.shipped_artifact_digest',
+      'app_blocks.current_artifact_digest',
       'ModelVersion.licensingFeeMarkup',
       // OAuth offline grant, migration 20271119140000_oauth_offline_grant (manual apply).
       'ApiKey.mintOrigin',

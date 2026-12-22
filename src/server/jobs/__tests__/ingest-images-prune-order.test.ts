@@ -19,12 +19,12 @@ const {
   return {
     callLog,
     mockDbRead: {
-      jobQueue: {
-        findMany: vi.fn(async ({ take }: { take: number }) => {
-          pulled.ids = Array.from({ length: take }, (_, i) => i + 1);
-          return pulled.ids.map((entityId) => ({ entityId }));
-        }),
-      },
+      // The queue pull, oldest first: its last bound value is the LIMIT.
+      $queryRaw: vi.fn(async (_sql: TemplateStringsArray, ...values: unknown[]) => {
+        const take = values.at(-1) as number;
+        pulled.ids = Array.from({ length: take }, (_, i) => i + 1);
+        return pulled.ids.map((entityId) => ({ entityId }));
+      }),
     },
     mockDbWrite: {
       // Half the pulled ids come back Pending (eligible → submitted); the other
@@ -86,7 +86,7 @@ async function runJob<T extends { run: (ctx: any) => { result: Promise<unknown> 
 
 beforeEach(() => {
   callLog.length = 0;
-  mockDbRead.jobQueue.findMany.mockClear();
+  mockDbRead.$queryRaw.mockClear();
   mockDbWrite.$queryRaw.mockClear();
   mockDbWrite.$executeRaw.mockClear();
   mockIngestImage.mockClear();
@@ -102,5 +102,21 @@ describe('ingest-images stale prune ordering', () => {
     expect(firstDelete).toBeGreaterThanOrEqual(0);
     expect(firstIngest).toBeGreaterThanOrEqual(0);
     expect(firstDelete).toBeLessThan(firstIngest);
+  });
+});
+
+describe('ingest-images parked rows', () => {
+  it('re-checks parked rows on a run whose pull is empty', async () => {
+    // Parked rows are left out of the pull, so a queue holding only parked rows pulls nothing.
+    mockDbRead.$queryRaw.mockResolvedValueOnce([] as never);
+    mockDbWrite.$queryRaw.mockResolvedValueOnce([{ checked: 1, unparked: 1 }] as never);
+
+    await runJob(ingestImages);
+
+    expect(
+      (mockDbWrite.$queryRaw.mock.calls as unknown[][]).some(([strings]) =>
+        (strings as unknown as string[]).join('').includes('withheldRefusedAt')
+      )
+    ).toBe(true);
   });
 });

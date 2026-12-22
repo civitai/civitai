@@ -50,9 +50,11 @@ export function isSortAvailable(
   // Before the moderator pass below: the flag and the feed decide this for everyone.
   if (value === ImageSort.Hot && resolvedSortTypes.includes(type))
     return !!hotSort && !withoutHot && !refusedHot && hotSortTypes.includes(type);
+  // The feed ranks plays for songs alone.
+  if (value === ImageSort.MostPlayed && resolvedSortTypes.includes(type)) return type === 'music';
   if (ignoreNsfwLevel || isModerator) return true;
   if (!canViewNsfw && (value === 'Newest' || value === 'Oldest')) return false;
-  if (type === 'images' && !showNsfw && value === 'Newest') return false;
+  if (newestNeedsNsfwTypes.includes(type) && !showNsfw && value === 'Newest') return false;
   return true;
 }
 
@@ -60,6 +62,8 @@ export function isSortAvailable(
 // Oldest from every feed type, but it exists because a freshly posted IMAGE may
 // not be rated yet — so a feed of anything else keeps whatever it holds.
 const resolvedSortTypes: FilterSubTypes[] = ['images', 'videos', 'music', 'modelImages'];
+// The feeds that withhold Newest from a viewer with mature content off.
+const newestNeedsNsfwTypes: FilterSubTypes[] = ['images', 'videos'];
 // Audio has its own Rising. The model gallery is served by the Go feed service, which has no Hot.
 const hotSortTypes: FilterSubTypes[] = ['images', 'videos'];
 
@@ -97,6 +101,7 @@ export function withheldSortReason(
     return availability.hotSort
       ? `${value} isn't available on this feed yet.`
       : `${value} isn't available here.`;
+  if (value === ImageSort.MostPlayed) return `${value} is only for songs.`;
   if (availability.canViewNsfw) return `${value} needs mature content turned on.`;
   // Not "on this site": a restricted region also lacks canViewNsfw on every domain.
   return `${value} isn't available here.`;

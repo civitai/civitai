@@ -2,19 +2,21 @@ import { sql } from 'kysely';
 import type { CaseDetailInput } from '@civitai/moderation';
 import { processDefinitionSchema } from '@civitai/moderation/process-definition';
 import { canAccess, resolvePermissions } from '../access';
-import { moderatorById } from '../mod-actions/moderator';
-import { decisionAtSql } from './case-decide';
+import { namedModerator } from '../mod-actions/moderator';
+import { decisionAtSql, lateInfoSql } from './case-decide';
+import { isBackdated } from './case-time';
 import { withCaseData } from './case-routes';
 import { casesDb, type CasesDb } from './cases.db';
 import { IMPORTED_TEXT, shownEntity, showsStoredText } from './cases-tables';
+import { DMCA_NOTICE, LIKENESS_CLAIM } from './process-keys';
 
 /**
  * Detail fields a reader without `pii` sees, by form and field id, as Legal listed them. Only a field
  * the form defines as a select is shown, and only as its option label. Anything unlisted is hidden.
  */
 const SHOWN_WITHOUT_PII: Record<string, readonly string[]> = {
-  'dmca-notice': ['relationship'],
-  'likeness-claim': ['relationship', 'claim-action'],
+  [DMCA_NOTICE]: ['relationship'],
+  [LIKENESS_CLAIM]: ['relationship', 'claim-action'],
 };
 
 /** Newest-first rows kept per list. */
@@ -31,6 +33,31 @@ const capped = <T>(rows: T[]) => ({
   rows: rows.slice(0, CASE_DETAIL_CAP),
   truncated: rows.length > CASE_DETAIL_CAP,
 });
+
+/**
+ * The times a recorded removal or Valid carries, outside the pii-gated `data` so every reader can see
+ * an entry was backdated and what a clear undid.
+ */
+function timingOf(type: string, data: unknown, at: unknown) {
+  const d = (data ?? {}) as {
+    actedAt?: unknown;
+    validAt?: unknown;
+    was?: { actedAt?: unknown; validAt?: unknown; actedBy?: unknown; setBy?: unknown };
+  };
+  const str = (v: unknown) => (typeof v === 'string' ? v : null);
+  const entered = (v: unknown) => {
+    const enteredAt = str(v);
+    return { enteredAt, backdated: isBackdated(enteredAt, at as string) };
+  };
+  if (type === 'target_removed') return entered(d.actedAt);
+  if (type === 'valid_set') return entered(d.validAt);
+  const num = (v: unknown) => (typeof v === 'number' ? v : null);
+  if (type === 'target_removal_cleared')
+    return { clearedAt: str(d.was?.actedAt), clearedEntryBy: num(d.was?.actedBy) };
+  if (type === 'valid_cleared')
+    return { clearedAt: str(d.was?.validAt), clearedEntryBy: num(d.was?.setBy) };
+  return {};
+}
 
 /**
  * One case as the /cases page shows it. Without `pii` nothing free-text is shown, since contact can
@@ -60,6 +87,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
       'c.handled_by_id',
       'c.decision',
       decisionAtSql(sql.ref('c.id')).as('decision_at'),
+      lateInfoSql(sql.ref('c.id'), sql.ref('c.decision')).as('late_info'),
       sql<
         string | null
       >`(SELECT r.public_ref FROM case_record r WHERE r.id = c.related_case_id)`.as('related_ref'),
@@ -161,6 +189,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
     isTest: c.is_test,
     decision: c.decision,
     decisionAt: iso(c.decision_at),
+    lateInfoEventId: c.late_info === null ? null : Number(c.late_info),
     handledById: c.handled_by_id,
     relatedCaseRef: c.related_ref,
     pii,
@@ -204,6 +233,7 @@ export async function loadCaseDetail(ref: string, { pii, actorId, via, db = case
       type: e.type,
       actorId: e.actor_id,
       targetId: e.case_target_id,
+      ...timingOf(e.type, e.data, e.at),
       ...(pii ? { data: e.data } : {}),
     })),
     timelineTruncated: timeline.truncated,
@@ -233,14 +263,9 @@ type CaseDetailAnswer =
  * Grants are resolved from the id, never taken from the caller.
  */
 export async function serveCaseDetail({ ref, userId }: CaseDetailInput): Promise<CaseDetailAnswer> {
-  let moderator: Awaited<ReturnType<typeof moderatorById>>;
-  try {
-    moderator = await moderatorById(userId);
-  } catch (e) {
-    const err = e as { status?: number; public?: boolean; message: string };
-    if (err.public && err.status === 403) return { ok: false, status: 403, message: err.message };
-    throw e;
-  }
+  const named = await namedModerator(userId);
+  if (!named.ok) return { ok: false, status: 403, message: named.message };
+  const { moderator } = named;
   if (!canAccess(moderator, '/cases'))
     return { ok: false, status: 403, message: 'Reading cases needs access to the /cases page.' };
   const pii = !!resolvePermissions(moderator)['cases.pii'];

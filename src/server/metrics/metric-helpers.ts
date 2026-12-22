@@ -23,6 +23,43 @@ export function getAffected(ctx: {
   });
 }
 
+/** Merged-away version ids by the version they now count toward (`ModelVersionMerge`). */
+export type MergeLineage = Map<number, number[]>;
+
+/** Loaded whole once per run: one row per merged-away version. */
+export async function getMergeLineage(ctx: {
+  pg: AugmentedPool;
+  jobContext: JobContext;
+}): Promise<MergeLineage> {
+  const query = await ctx.pg.cancellableQuery<{ sourceVersionId: number; targetVersionId: number }>(
+    `SELECT "sourceVersionId", "targetVersionId" FROM "ModelVersionMerge"`
+  );
+  ctx.jobContext.on('cancel', query.cancel);
+  const lineage: MergeLineage = new Map();
+  for (const { sourceVersionId, targetVersionId } of await query.result()) {
+    const sources = lineage.get(targetVersionId);
+    if (sources) sources.push(sourceVersionId);
+    else lineage.set(targetVersionId, [sourceVersionId]);
+  }
+  return lineage;
+}
+
+/**
+ * The ids a ClickHouse query over `targetIds` must read, and the `transform(modelVersionId, from,
+ * to, modelVersionId)` arrays that group each merged-away version's rows under its target.
+ */
+export function withMergedSources(targetIds: number[], lineage: MergeLineage) {
+  const from: number[] = [];
+  const to: number[] = [];
+  for (const target of targetIds) {
+    for (const source of lineage.get(target) ?? []) {
+      from.push(source);
+      to.push(target);
+    }
+  }
+  return { ids: [...targetIds, ...from], from, to };
+}
+
 export function executeRefresh(ctx: { pg: AugmentedPool; jobContext: JobContext }) {
   return parameterizedTemplateHandler(async (sql, params) => {
     const query = await ctx.pg.cancellableQuery(sql, params);

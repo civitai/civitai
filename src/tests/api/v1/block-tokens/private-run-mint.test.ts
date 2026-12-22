@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { PRIVATE_RUN_REFUSAL_REASONS } from '~/server/services/blocks/private-run-access.service';
 // Type-only namespace import, hoisted, because an inline `typeof import('…')` is an ERROR under
@@ -101,8 +102,20 @@ const { mockEnv } = vi.hoisted(() => ({
     BLOCK_TOKEN_PRIVATE_KEY: 'fake-private',
     BLOCK_TOKEN_PUBLIC_KEY: 'fake-public',
     APP_BLOCK_OAUTH_TOKENS_ENABLED: false,
+    STAFF_ACT_AS_MODERATORS: [] as number[],
+    STAFF_ACT_AS_ACCOUNTS: [] as number[],
   },
 }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const orig = await importOriginal<typeof FliptClient>();
+  return {
+    ...orig,
+    readFliptBoolean: ((flag, ...rest) =>
+      flag === orig.FLIPT_FEATURE_FLAGS.APP_BLOCKS_IMPERSONATION
+        ? Promise.resolve(true)
+        : orig.readFliptBoolean(flag, ...rest)) as typeof orig.readFliptBoolean,
+  };
+});
 vi.mock('~/env/server', () => ({ env: mockEnv }));
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (h: unknown) => h }));
 vi.mock('~/server/auth/get-server-auth-session', () => ({
@@ -258,6 +271,31 @@ beforeEach(() => {
 });
 
 describe('PHASE 3 private-run mint — the grant path [REG]', () => {
+  it.each([
+    ['during the mint', 403, () => Date.now()],
+    ['before the request began', 200, () => Date.now() - 5_000],
+  ])('an impersonated owner whose exit landed %s answers %i', async (_n, status, cutAt) => {
+    mockSession.value = {
+      user: { id: OWNER, isModerator: false, bannedAt: null },
+      impersonatedBy: MOD,
+      impExp: Date.now() + 30 * 60_000,
+      impId: 'imp-1',
+    };
+    mockPrivateRunAccess.resolvePrivateRunAccess.mockResolvedValue({
+      allowed: true,
+      audience: 'owner',
+      block: BLOCK(),
+    });
+    mockDbWrite.appBlock.findUnique.mockResolvedValue({ app: { userId: OWNER } } as never);
+    mockDbWrite.blockUserSubscription.findFirst.mockResolvedValue({ id: 1 } as never);
+    mockDbWrite.$executeRaw.mockResolvedValue(1 as never);
+    redisMock.sysRedis.get.mockImplementation((async (k: string) =>
+      k.endsWith(`:impersonator:${MOD}`) ? String(cutAt()) : null) as never);
+    const res = await invoke(BODY());
+    expect(res._status).toBe(status);
+    expect(mockDbWrite.$executeRaw).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
+
   it('a MODERATOR on a suspended, deployed app mints a self-bound, forced-SFW token', async () => {
     mockPrivateRunAccess.resolvePrivateRunAccess.mockResolvedValue({
       allowed: true,

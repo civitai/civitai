@@ -232,7 +232,9 @@ func TestPublicEndpointCoversEveryPublicRoute(t *testing.T) {
 		"/api/trpc/homeBlock.getHomeBlock":                  "home-block",
 		"/api/trpc/placement.getRemixGalleryCardSummaries":  "remix-gallery-cards",
 		"/api/trpc/placement.getRemixGalleryVisibility":     "remix-gallery-visibility",
-		"/api/trpc/image.getInfinite,model.getAll":          "",
+		"/api/trpc/image.getInfinite,model.getAll":          "trpc-batch",
+		"/api/trpc/image.getInfinite,model.getById":         "",
+		"/api/trpc/image.getInfinite,":                      "",
 		"/api/trpc/model.getById":                           "",
 		"/api/trpc-go/image.getInfinite":                    "",
 		"/api/trpc/model.getResourceSelect":                 "resource-select",
@@ -247,6 +249,7 @@ func TestPublicEndpointCoversEveryPublicRoute(t *testing.T) {
 		"/api/trpc/placement.getSpace":                      "placement-space",
 		"/api/trpc/user.checkNotifications":                 "check-notifications",
 		"/api/trpc/image.getGenerationData":                 "generation-data",
+		"/api/trpc/model.getAssociatedResourcesCardData":    "model-associated",
 	} {
 		if got := PublicEndpoint(path); got != want {
 			t.Errorf("PublicEndpoint(%q) = %q, want %q", path, got, want)

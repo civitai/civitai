@@ -80,7 +80,7 @@ setTextScanVerdictApplier(async (entityType, args) => {
 
 // The image service re-rates a song through this when its cover is rated (`rerateSongOfRatedCover`),
 // without importing the scan pipeline, which would join the image service's import cycle.
-setSongReRater(async (songId) => {
+setSongReRater(async (songId, options) => {
   const { rerateSong } = await import('~/server/services/image-scan-pipeline');
-  await rerateSong(songId);
+  await rerateSong(songId, options);
 });

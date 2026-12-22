@@ -1,5 +1,6 @@
 import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
+import { presentsBearerCredential } from '~/server/auth/full-user-credential';
 import { readCollectionForViewer } from '~/server/services/collection-viewer';
 import { omit } from 'lodash-es';
 import { TRPCError } from '@trpc/server';
@@ -39,6 +40,7 @@ import type {
 } from '~/server/schema/collection.schema';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { imageSelect } from '~/server/selectors/image.selector';
+import { filterCollectionCovers } from '~/server/services/collection-cover-filter';
 import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
@@ -73,11 +75,7 @@ import {
   upsertCollection,
   validateContestCollectionEntry,
 } from '~/server/services/collection.service';
-import {
-  getServableCoverCollectionIds,
-  isCoverWithinBrowsingLevel,
-  withServableCovers,
-} from '~/server/services/collection-cover-visibility';
+import { getServableCoverCollectionIds } from '~/server/services/collection-cover-visibility';
 import { enableCollectionYoutubeSupport } from '~/server/services/collection-youtube.service';
 import type { Collaborator } from '~/server/services/collection-collaborator.service';
 import { getCollectionRoster } from '~/server/services/collection-collaborator.service';
@@ -120,6 +118,11 @@ export const getAllCollectionsInfiniteHandler = async ({
 }) => {
   input.limit = input.limit ?? constants.collectionFilterDefaults.limit;
   const limit = input.limit + 1;
+  // Images' generation data (`meta`) is sent only to a bearer-credential caller (API key, OAuth or
+  // app token). The site's collection card never reads it, and it is most of the response: a
+  // ComfyUI workflow is stored in it as one long string, for the cover and for each of up to ten
+  // fallback covers per collection. A session caller gets `meta: null`, as when it is withheld.
+  const withMeta = presentsBearerCredential(ctx);
 
   try {
     const rows = await getAllCollections({
@@ -132,7 +135,9 @@ export const getAllCollectionsInfiniteHandler = async ({
         userId: true,
         user: { select: userWithCosmeticsSelect },
         nsfwLevel: true,
-        image: { select: { ...imageSelect, tosViolation: true, poi: true, minor: true } },
+        image: {
+          select: { ...imageSelect, meta: withMeta, tosViolation: true, poi: true, minor: true },
+        },
         mode: true,
         createdAt: true,
         metadata: true,
@@ -142,14 +147,7 @@ export const getAllCollectionsInfiniteHandler = async ({
     const browsingLevel = relatedPostsBrowsingLevel(ctx, input.browsingLevel);
     const showsImage = await getRequestImageFilter(ctx, input.browsingLevel);
     // A cover the viewer may not see falls through to the item covers below.
-    const coverViewer = credentialViews(ctx).asOwner ? ctx.user : undefined;
-    const items = (await withServableCovers(rows, coverViewer)).map((row) =>
-      row.image &&
-      (!isCoverWithinBrowsingLevel(row.image, browsingLevel) ||
-        !showsImage({ ...row.image, tags: row.image.tags.map((t) => t.tag) }))
-        ? { ...row, image: null }
-        : row
-    );
+    const items = await filterCollectionCovers(rows, ctx, input.browsingLevel, showsImage);
 
     let nextCursor: number | undefined;
     if (items.length > input.limit) {
@@ -162,9 +160,9 @@ export const getAllCollectionsInfiniteHandler = async ({
     const collectionImages = await getCollectionCoverImages({
       collectionIds: collectionRequiringImages,
       imagesPerCollection: 10, // Some fallbacks
+      withMeta,
       browsingLevel,
       showsImage,
-      viewer: ctx.user && { ...ctx.user, isModerator: credentialViews(ctx).asModerator },
     });
 
     // Get Item Counts
@@ -183,10 +181,12 @@ export const getAllCollectionsInfiniteHandler = async ({
       (await getContributorCount({ collectionIds })).map((c) => [c.id, Number(c.count)])
     );
 
-    const metaWithheld = generationDataSignInRequired({
-      signedIn: !!ctx.user,
-      features: ctx.features,
-    });
+    const metaWithheld =
+      !withMeta ||
+      generationDataSignInRequired({
+        signedIn: !!ctx.user,
+        features: ctx.features,
+      });
     return {
       nextCursor,
       items: items.map((item) => {
@@ -373,7 +373,6 @@ export const saveItemHandler = async ({
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
         impersonatedBy: ctx.impersonatedBy,
-        canUseMusic: ctx.features?.music,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
       },
@@ -466,7 +465,6 @@ export const bulkSaveItemsHandler = async ({
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
         impersonatedBy: ctx.impersonatedBy,
-        canUseMusic: ctx.features?.music,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
       },
@@ -511,7 +509,6 @@ export const upsertCollectionHandler = async ({
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
         isMember: isMemberSessionTier(user.tier),
-        canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
         csamReview: !!ctx.features?.csamReports,
       },
@@ -565,7 +562,6 @@ export const updateCollectionCoverImageHandler = async ({
         userId: user.id,
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
-        canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
       },
     });
@@ -845,7 +841,6 @@ export const addSimpleImagePostHandler = async ({
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
         impersonatedBy: ctx.impersonatedBy,
-        canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
       },
       permissions,

@@ -8,7 +8,7 @@
 //
 // - `clean`: SimpleProfanityFilter.clean(text) over every input of the Unicode corpus
 //   (profanity-unicode/cases.json `corpus.inputs`, referenced by its digest, not copied), under the
-//   shipped lists and the managed list (`managedShipped`, what `profanity-managed-list` on enforces
+//   shipped lists and the managed list (`managedShipped`, what the server enforces
 //   with a moderator row). Only the outputs that differ from their input are written, by index.
 // - `html`: the service's own maskHtmlWith (maskHtml less its hit counter) over comment-shaped rich text (paragraphs, mentions, links,
 //   line breaks, emoji, CJK, confusables, leetspeak, overlapping matches, allowed words, markup

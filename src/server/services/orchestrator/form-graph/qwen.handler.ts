@@ -13,13 +13,15 @@ import type {
   ImageGenStepTemplateWritable,
   ComfyQwen21CreateImageGenInput,
   ComfyQwen21EditImageGenInputWritable,
+  ComfyQwen21TurboCreateImageGenInput,
+  ComfyQwen21TurboEditImageGenInputWritable,
   ComfyQwen20bCreateImageGenInput,
   ComfyQwen20bEditImageGenInput,
 } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type Txt2ImgVersion = '2509' | '2512';
 type Img2ImgVersion = '2509' | '2511';
@@ -44,32 +46,57 @@ const imageSizeMap: Record<string, Qwen2CreateFalImageGenInput['imageSize']> = {
 const QWEN3_MODEL: QwenApiCreateImageGenInput['model'] = '3.0-pro';
 
 export const createQwenInput = defineHandler<
-  EcosystemData<'Qwen' | 'Qwen2' | 'Qwen21' | 'Qwen3'>,
+  SurfaceData<'Qwen' | 'Qwen2' | 'Qwen21' | 'Qwen3'>,
   [ImageGenStepTemplateWritable]
 >((data, ctx) => {
   const isTxt2Img = (data.workflow ?? '').startsWith('txt');
   const quantity = data.quantity ?? 1;
 
-  if (data.ecosystem === 'Qwen21') {
+  if (data.surface === 'Qwen21') {
     const loras: Record<string, number> = {};
     for (const resource of data.resources ?? []) {
       loras[ctx.airs.getOrThrow(resource.id)] = resource.strength ?? 1;
     }
-    const baseInput = {
+    const shared = {
       engine: 'comfy' as const,
       ecosystem: 'qwen' as const,
-      model: '2.1' as const,
       diffusionModel: data.model ? ctx.airs.getOrThrow(data.model.id) : undefined,
       prompt: data.prompt,
       negativePrompt: data.negativePrompt,
-      steps: data.steps,
       cfgScale: data.cfgScale,
       sampler: 'euler' as const,
-      scheduler: 'simple' as const,
       quantity,
       seed: data.seed,
       loras: Object.keys(loras).length ? loras : undefined,
       outputFormat: data.outputFormat,
+    };
+    const images = data.images?.map((image) => image.url) ?? [];
+    const resolution = data.resolution === '2K' ? 2048 : 1024;
+    if (data.qwen21Mode === 'turbo') {
+      const turbo = { ...shared, model: '2.1-turbo' as const };
+      if (isTxt2Img) {
+        if (!data.aspectRatio) throw new Error('Aspect ratio is required');
+        const input = {
+          ...turbo,
+          operation: 'createImage',
+          width: data.aspectRatio.width,
+          height: data.aspectRatio.height,
+        } satisfies ComfyQwen21TurboCreateImageGenInput;
+        return [{ $type: 'imageGen', input: removeEmpty(input) }];
+      }
+      const input = {
+        ...turbo,
+        operation: 'editImage',
+        resolution,
+        images,
+      } satisfies ComfyQwen21TurboEditImageGenInputWritable;
+      return [{ $type: 'imageGen', input: removeEmpty(input) }];
+    }
+    const baseInput = {
+      ...shared,
+      model: '2.1' as const,
+      steps: data.steps,
+      scheduler: 'simple' as const,
     };
     if (isTxt2Img) {
       if (!data.aspectRatio) throw new Error('Aspect ratio is required');
@@ -84,13 +111,13 @@ export const createQwenInput = defineHandler<
     const input = {
       ...baseInput,
       operation: 'editImage',
-      resolution: data.resolution === '2K' ? 2048 : 1024,
-      images: data.images?.map((image) => image.url) ?? [],
+      resolution,
+      images,
     } satisfies ComfyQwen21EditImageGenInputWritable;
     return [{ $type: 'imageGen', input: removeEmpty(input) }];
   }
 
-  if (data.ecosystem === 'Qwen3') {
+  if (data.surface === 'Qwen3') {
     const baseInput = {
       engine: 'qwen' as const,
       prompt: data.prompt,
@@ -119,7 +146,7 @@ export const createQwenInput = defineHandler<
     ];
   }
 
-  if (data.ecosystem === 'Qwen2') {
+  if (data.surface === 'Qwen2') {
     const imageSize = data.aspectRatio?.value ? imageSizeMap[data.aspectRatio.value] : undefined;
 
     const baseInput = {

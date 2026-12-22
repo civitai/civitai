@@ -10,6 +10,7 @@ import {
   profileFeedSection,
   searchesFeedInPlace,
   searchSectionFor,
+  tabHrefKeepingSearch,
 } from '~/components/Search/search-target';
 
 describe('resolveSearchTarget', () => {
@@ -149,10 +150,6 @@ describe('pageSearchFor', () => {
     expect(pageSearchFor({ pageSearch: true }, '/shop')).toEqual({
       placeholder: 'Search the shop',
     });
-    expect(pageSearchFor({ semanticModel3DSearch: true }, '/3d-models')).toEqual({
-      placeholder: 'Search 3D models',
-    });
-    expect(pageSearchFor({ pageSearch: true }, '/3d-models')).toBeUndefined();
   });
 
   it("searches a creator's posts and collections tabs by their route pattern", () => {
@@ -215,22 +212,50 @@ describe('page search on tools and downloads', () => {
 
 // Songs from the search bar land on /music?query= (docs/features/music.md, Top search bar).
 describe('songs', () => {
-  it('lands a songs search on /music only with the music flag', () => {
-    expect(feedSearchPathname({ music: true }, 'songs')).toBe('/music');
-    expect(feedSearchPathname({}, 'songs')).toBeUndefined();
+  it('lands a songs search on /music with no feature flags', () => {
+    expect(feedSearchPathname({}, 'songs')).toBe('/music');
   });
 
-  it('filters /music in place with the music flag, and not without it', () => {
-    expect(searchesFeedInPlace({ music: true }, 'songs', '/music')).toBe(true);
-    expect(searchesFeedInPlace({}, 'songs', '/music')).toBe(false);
+  it('filters /music in place', () => {
+    expect(searchesFeedInPlace({}, 'songs', '/music')).toBe(true);
     // Control: another index on /music opens its own search.
-    expect(searchesFeedInPlace({ music: true }, 'models', '/music')).toBe(false);
+    expect(searchesFeedInPlace({}, 'models', '/music')).toBe(false);
   });
 
-  // As with the other flagged targets, the bar follows /music only when it offers Songs.
-  it('follows /music to the Songs target with the music flag, and not without it', () => {
-    expect(searchSectionFor('/music', { music: true })).toBe('songs');
-    expect(searchSectionFor('/music', {})).toBe('music');
-    expect(searchSectionFor('/models', { music: true })).toBe('models');
+  it('follows /music to the Songs target', () => {
+    expect(searchSectionFor('/music', {})).toBe('songs');
+    expect(searchSectionFor('/models', {})).toBe('models');
+  });
+});
+
+describe('tabHrefKeepingSearch', () => {
+  const all = { feedSearch: true, videoFeedSearch: true, semanticVideoSearch: true };
+
+  it('keeps the search between /images and /videos', () => {
+    expect(tabHrefKeepingSearch(all, '/images', '/videos', 'red fox')).toBe(
+      '/videos?query=red+fox'
+    );
+    expect(tabHrefKeepingSearch(all, '/videos', '/images', 'a&b')).toBe('/images?query=a%26b');
+  });
+
+  it('drops it for a tab the bar searches with another target', () => {
+    // /services searches in place with the models target, but its own section is not `models`.
+    const flags = { ...all, modelFeedSearch: true, servicesFeedSearch: true };
+    expect(tabHrefKeepingSearch(flags, '/models', '/services', 'fox')).toBe('/services');
+    expect(
+      tabHrefKeepingSearch({ ...all, semanticVideoSearch: false }, '/images', '/videos', 'fox')
+    ).toBe('/videos');
+  });
+
+  it('drops it when the current feed does not search in place', () => {
+    expect(tabHrefKeepingSearch({ ...all, feedSearch: false }, '/images', '/images', 'fox')).toBe(
+      '/images'
+    );
+  });
+
+  it('carries nothing without a search, or off a creator profile', () => {
+    expect(tabHrefKeepingSearch(all, '/images', '/videos', undefined)).toBe('/videos');
+    expect(tabHrefKeepingSearch(all, '/images', '/videos', ' ')).toBe('/videos');
+    expect(tabHrefKeepingSearch(all, '/user/[username]/images', '/videos', 'fox')).toBe('/videos');
   });
 });

@@ -198,7 +198,7 @@ describe('resolving one appeal twice at once', () => {
   it('acceptImage refunds the fee once', async () => {
     const accept = () => acceptImage({ csamReview: true, imageId: IMAGE_ID, userId: 2 });
 
-    const closed = await Promise.all([accept(), accept()]);
+    const closed = (await Promise.all([accept(), accept()])).map((outcome) => outcome?.appeal);
 
     expect(refundAppealFee).toHaveBeenCalledTimes(1);
     expect(await appealStatuses()).toEqual(['Approved']);

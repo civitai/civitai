@@ -227,15 +227,13 @@ type Page struct {
 type Viewer struct {
 	ID          int
 	IsModerator bool // moderatorView: a moderator on a cookie session
-	// CanSeeSongs is Node's canSeeSongs: a moderator, or the `music` flag is on for the viewer.
-	CanSeeSongs bool
 }
 
 // Hydrator is the hydration surface FetchImages needs (implemented by *hydrate.Sources).
 type Hydrator interface {
 	// Page is every cache-backed lookup of a page, its cache reads in one pipeline per dependency stage.
 	Page(ctx context.Context, req hydrate.PageRequest) (*hydrate.Page, error)
-	VisibleModel3DIDs(ctx context.Context, ids []int, viewerID int, isModerator bool) (map[int]bool, error)
+	Model3DVisibility
 }
 
 // Hydrated is everything the per-image transform joins in.
@@ -591,4 +589,19 @@ func FetchImages(ctx context.Context, db Querier, cache *QueryCache, h Hydrator,
 	page.Images = BuildImages(rows, hy, viewer, now)
 	phase.End()
 	return page, nil
+}
+
+// Model3DVisibility is getVisibleModel3DIds (implemented by *hydrate.Sources).
+type Model3DVisibility interface {
+	VisibleModel3DIDs(ctx context.Context, ids []int, viewerID int, isModerator bool) (map[int]bool, error)
+}
+
+// model3dServed mirrors canServeModel3DById (src/server/services/model3d.service.ts) for a feed scoped
+// to a 3D model.
+func model3dServed(ctx context.Context, h Model3DVisibility, id int, viewer Viewer) (bool, error) {
+	if id == 0 {
+		return true, nil
+	}
+	vis, err := h.VisibleModel3DIDs(ctx, []int{id}, viewer.ID, viewer.IsModerator)
+	return vis[id], err
 }

@@ -92,7 +92,8 @@ export type PostDetailViewer = { id: number; isModerator?: boolean } | undefined
 
 /**
  * The post row `getPostDetail` reads (`postSelect`, <civitai>/src/server/selectors/post.selector.ts)
- * minus its user, with the same visibility as `getPostDetailVisibility`
+ * minus its user, plus `tosViolation` (read by `canViewRestrictedPost`, not returned by `getPostDetail`),
+ * with the same visibility as `getPostDetailVisibility`
  * (<civitai>/src/server/services/post-detail-visibility.ts):
  *   - a moderator sees every post;
  *   - anyone sees a post published before `now` whose `nsfwLevel` is not 0;
@@ -123,6 +124,7 @@ export function getPostDetailRow(
       'Post.userId',
       'Post.publishedAt',
       'Post.availability',
+      'Post.tosViolation',
       jsonArrayFrom(
         eb
           .selectFrom('TagsOnPost')

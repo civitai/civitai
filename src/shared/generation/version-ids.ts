@@ -17,6 +17,7 @@ export const klingVersionIds = {
   v2_5_turbo: 2623821,
   v3: 2698632,
   v4: 3437688,
+  v4_5_preview: 3523234,
 } as const;
 
 export const nanoBananaVersionIds = {
@@ -56,6 +57,7 @@ export const happyHorseVersionIds = {
 export const flux3VideoVersionIds = {
   'v3.0': 3204701,
   'v3.0-max': 3420850,
+  'v3.1': 3512978,
 } as const;
 
 export const grokVersionIds = {

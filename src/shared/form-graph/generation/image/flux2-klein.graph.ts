@@ -1,14 +1,20 @@
 import { branch, defineGraph } from 'form-graph';
 import { checkpointDef } from '../checkpoint';
 import { img2imgImages, SDXL_FULL_AR, SEED, selectDef, sliderDef } from '../defs';
-import { familyResources, familyScope, makeTextBlock, type FamilyExt } from '../shared';
+import {
+  familyResources,
+  familyResourcesCapped,
+  familyScope,
+  makeTextBlock,
+  type FamilyExt,
+} from '../shared';
+import { KLEIN_FAL_MAX_LORAS } from './flux3-klein.graph';
 
 /**
- * Flux.2 Klein (9B / 9B Base / 4B / 4B Base). Four ECOSYSTEMS share this graph;
- * the mode derives
- * from the ecosystem, not the model. Distilled variants (9B/4B) hide
- * cfg/sampler/scheduler; Base variants expose the full sd.cpp controls.
- * Negative prompt is supported everywhere.
+ * Flux.2 Klein (9B / 9B Base / 4B / 4B Base). These base models share this graph;
+ * the mode derives from the base model. 4B runs on our own sd.cpp workers. 9B runs
+ * only on fal (its license bars our hardware), which caps images and LoRAs and takes
+ * no sampler or scheduler.
  */
 
 export type Flux2KleinMode = '9b' | '9b-base' | '4b' | '4b-base';
@@ -40,12 +46,29 @@ const flux2KleinSamplers = [
 ];
 const flux2KleinSchedules = ['simple', 'discrete', 'karras', 'exponential'];
 
-const ecosystemToMode: Record<string, Flux2KleinMode> = {
-  Flux2Klein_9B: '9b',
-  Flux2Klein_9B_base: '9b-base',
-  Flux2Klein_4B: '4b',
-  Flux2Klein_4B_base: '4b-base',
+const modeByBaseModel: Record<string, Flux2KleinMode> = {
+  'Flux.2 Klein 9B': '9b',
+  'Flux.2 Klein 9B-base': '9b-base',
+  'Flux.2 Klein 4B': '4b',
+  'Flux.2 Klein 4B-base': '4b-base',
 };
+
+const isNineB = (baseModel: string) => modeByBaseModel[baseModel]?.startsWith('9b') ?? false;
+
+const nineBResources = familyResourcesCapped(KLEIN_FAL_MAX_LORAS);
+
+const nineB = defineGraph<FamilyExt>()
+  .field('resources', nineBResources)
+  .field('aspectRatio', SDXL_FULL_AR)
+  .field('steps', { ...sliderDef({ min: 4, max: 8, default: 8 }), scope: '9b' })
+  .field('seed', SEED);
+
+const nineBBase = defineGraph<FamilyExt>()
+  .field('resources', nineBResources)
+  .field('aspectRatio', SDXL_FULL_AR)
+  .field('cfgScale', sliderDef({ min: 2, max: 20, default: 7, step: 0.5 }))
+  .field('steps', { ...sliderDef({ min: 20, max: 50, default: 30 }), scope: 'base' })
+  .field('seed', SEED);
 
 const distilled = defineGraph<FamilyExt>()
   .field('resources', familyResources)
@@ -65,24 +88,31 @@ const base = defineGraph<FamilyExt>()
   .field('seed', SEED);
 
 /** Tagged: the picked key is stamped into state as `flux2KleinMode`. */
-const modes = branch('flux2KleinMode', (ext: FamilyExt) => ecosystemToMode[ext.ecosystem] ?? '9b', {
-  '9b': distilled,
+const modes = branch('flux2KleinMode', (ext: FamilyExt) => modeByBaseModel[ext.baseModel] ?? '9b', {
+  '9b': nineB,
   '4b': distilled,
-  '9b-base': base,
+  '9b-base': nineBBase,
   '4b-base': base,
 });
 
 export const flux2Klein = defineGraph<FamilyExt>({ scope: familyScope })
-  .field('images', img2imgImages({ max: 7 }))
+  .field('images', (bag: { _ext: FamilyExt }) =>
+    img2imgImages({ max: isNineB(bag._ext.baseModel) ? 4 : 7 })(bag)
+  )
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: flux2KleinModeVersionOptions },
     })
   )
   .use(modes)
-  .use(makeTextBlock({ negativePromptRegistersTarget: false }));
+  .use(
+    makeTextBlock({
+      negativePrompt: (ext) => modeByBaseModel[ext.baseModel] !== '9b',
+      negativePromptRegistersTarget: false,
+    })
+  );
 
 export { flux2KleinModeVersionOptions, flux2KleinVersionIds };

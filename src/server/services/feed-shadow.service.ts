@@ -12,6 +12,13 @@ import type { CapturableSearchInput } from '~/server/services/feed-request-captu
 export const MAX_OFFSET = 20_000;
 export const DEEP_OFFSET = `offset>${MAX_OFFSET}`;
 export const CURSOR_UNPARSED = 'cursor:unparsed';
+export const PLAYS_NEEDS_SONGS = 'sort:plays:types';
+
+/** The 400 for a request the mapper refused on its sort. */
+export const unsupportedSortMessage = (reason: string) =>
+  reason === PLAYS_NEEDS_SONGS
+    ? `Sort "Most Played" is only for songs`
+    : `Sort "${reason.slice('sort:'.length)}" is not supported`;
 const SORTS: Record<string, string> = {
   'Most Reactions': 'reactions',
   Hot: HOT_FEED_SORT,
@@ -19,6 +26,7 @@ const SORTS: Record<string, string> = {
   'Most Comments': 'comments',
   Newest: 'newest',
   Oldest: 'oldest',
+  'Most Played': 'plays',
 };
 const PERIOD_DAYS: Record<string, number | undefined> = {
   Day: 1,
@@ -89,6 +97,11 @@ export const FEED_MAX_LIMIT = 200;
 
 export { encodeFeedCursor, parseFeedCursor };
 
+/** The feed's page size for a request's `limit`: 100 when unset, at most FEED_MAX_LIMIT. */
+export function feedPageLimit(limit: unknown) {
+  return typeof limit === 'number' && limit > 0 ? Math.min(limit, FEED_MAX_LIMIT) : 100;
+}
+
 /** The candidate's query for a search input, or the first reason it cannot be expressed. */
 export function mapSearchInputToFeedQuery(
   input: CapturableSearchInput,
@@ -158,6 +171,9 @@ export function mapSearchInputToFeedQuery(
   const types = Array.isArray(input.types) ? input.types.map(String) : [];
   if (types.some((t) => !['image', 'video', 'audio'].includes(t)))
     return skip(`types:${types.join(',')}`);
+  // The feed ranks plays for songs alone and answers 400 for any other types.
+  if (sort === 'plays' && !(types.length === 1 && types[0] === 'audio'))
+    return skip(PLAYS_NEEDS_SONGS);
 
   let versionIds: number[] | undefined;
   if (present(input.modelVersionId)) versionIds = [Number(input.modelVersionId)];
@@ -242,9 +258,7 @@ export function mapSearchInputToFeedQuery(
   const days = PERIOD_DAYS[period];
   // Hot is always all time: its score already decays with age.
   if (days && sort !== HOT_FEED_SORT) params.set('periodDays', String(days));
-  const limit =
-    typeof input.limit === 'number' && input.limit > 0 ? Math.min(input.limit, 200) : 100;
-  params.set('limit', String(limit));
+  params.set('limit', String(feedPageLimit(input.limit)));
   if (keyset) params.set('cursor', keyset);
   else if (offset) params.set('offset', String(offset));
   // The site freezes a paged set at the first page's minute only for Newest; the other

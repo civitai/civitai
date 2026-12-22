@@ -1,4 +1,5 @@
 import { letStepCallsReachGate, type AssistantTool, type ToolResult } from './tool';
+import type { AssistantListing } from './listing-state';
 
 /**
  * Offers the user a Submit for review button. The tool submits nothing: the page sends the app to the
@@ -17,6 +18,11 @@ export interface SubmitOffer {
    * with this submission (its store listing and media are kept). Absent when none was found.
    */
   replaces?: SubmitReplaces;
+  /**
+   * The store listing that goes with this submission, as civitai read it when the offer was made
+   * (`listing-state.ts`): the card shows each of its pieces. Absent where no listing is read.
+   */
+  listing?: AssistantListing;
 }
 
 export interface SubmitReplaces {
@@ -107,11 +113,23 @@ export function manifestResubmitSource(deps: {
   };
 }
 
+/** `text` (block.manifest.json) as a JSON object, or null when it is not one. Never throws. */
+export function manifestObjectOf(text: string): Record<string, unknown> | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
 function parseManifestObject(text: string): Record<string, unknown> {
-  const value: unknown = JSON.parse(text);
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new Error('block.manifest.json is not a JSON object');
-  return value as Record<string, unknown>;
+  const manifest = manifestObjectOf(text);
+  if (!manifest) throw new Error('block.manifest.json is not a JSON object');
+  return manifest;
 }
 
 /** `text` (block.manifest.json) with `version` set to `to`, every other key and the indent kept. */
@@ -167,9 +185,16 @@ export function createSubmitTool({
   nextId,
   buildCheck,
   resubmit,
+  listing,
 }: {
   /** Why the app may not be offered for review now; null when it may. */
   refusal: () => string | null | Promise<string | null>;
+  /**
+   * The store listing's check (`createGateCore`'s), run once `refusal` passed and before the build
+   * check: a `refusal` (a required piece missing, or the listing unreadable) refuses the call; a
+   * `listing` goes on the offer, for its card.
+   */
+  listing?: () => Promise<{ refusal: string } | { listing: AssistantListing | null }>;
   nextId: () => string;
   /**
    * The pre-submit build check (`build-check.ts`), run only once `refusal` passed: a `refusal`
@@ -184,13 +209,15 @@ export function createSubmitTool({
 }): AssistantTool {
   return {
     description:
-      'Offer to send the open app to Civitai’s moderators for review, so it can go in the App Store. Call it only when the user asks to submit or publish the app, on its own in its step. It is refused until the app passes what report_ready checks; do what a refusal says, then call it again. It submits nothing: the user sees the app’s name and version with a Submit for review button, and only their press sends it. A version of theirs still waiting for review does not stop it: the new submission replaces that version (if block.manifest.json declares the same version, this call bumps its patch first and says so).',
+      'Offer to send the open app to Civitai’s moderators for review, so it can go in the App Store. Call it only when the user asks to submit or publish the app, on its own in its step. It is refused until the app passes what report_ready checks and, where its store listing is read, until the listing has an icon, a cover and a description; do what a refusal says, then call it again. It submits nothing: the user sees the app’s name and version with a Submit for review button, and only their press sends it. A version of theirs still waiting for review does not stop it: the new submission replaces that version (if block.manifest.json declares the same version, this call bumps its patch first and says so).',
     activity: 'Getting your app ready to submit…',
     inputSchema: { properties: {} },
     async execute() {
       await letStepCallsReachGate();
       const refused = await refusal();
       if (refused) throw new Error(refused);
+      const listed = (await listing?.()) ?? null;
+      if (listed && 'refusal' in listed) throw new Error(listed.refusal);
       const checked = (await buildCheck?.()) ?? null;
       if (checked && 'refusal' in checked) throw new Error(checked.refusal);
       const replaces = await planResubmit(resubmit);
@@ -200,8 +227,11 @@ export function createSubmitTool({
         note:
           (checked ? `${checked.note} ` : '') +
           (replaces ? `${replacesNote(replaces)} ` : '') +
-          'The user now sees the app’s name and version with a Submit for review button. Tell them in one short sentence to press it to send the app to moderator review; nothing is sent until they do, and it goes live only once a moderator approves it. Your reply ends here: once they press it, your next reply is told what the app’s store listing still needs, and offers to fix it.',
+          (listed?.listing
+            ? 'The user now sees the app’s name and version, the store listing that goes with it (each piece ticked, as Civitai has it now) and a Submit for review button. Tell them in one short sentence to press it to send the app and its listing to moderator review; nothing is sent until they do, and it goes live only once a moderator approves it. Your reply ends here.'
+            : 'The user now sees the app’s name and version with a Submit for review button. Tell them in one short sentence to press it to send the app to moderator review; nothing is sent until they do, and it goes live only once a moderator approves it. Your reply ends here: once they press it, your next reply is told what the app’s store listing still needs, and offers to fix it.'),
         ...(replaces ? { replaces } : {}),
+        ...(listed?.listing ? { listing: listed.listing } : {}),
       };
       return offer;
     },

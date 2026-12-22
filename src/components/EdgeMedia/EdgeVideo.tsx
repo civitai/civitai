@@ -61,6 +61,13 @@ type VideoProps = Omit<
   standby?: boolean;
   /** A click on the video plays it with sound, or pauses it. A silent preview counts as not started. */
   tapToPlay?: boolean;
+  /**
+   * On screen at first paint, and likely the page's largest element: its poster is the LCP
+   * candidate. `poster` takes no `fetchpriority`, and the preload scanner does not fetch posters,
+   * so a high-priority image preload for the same URL goes next to the video. Same contract as
+   * `EdgeImage`'s `priority`; no effect when the poster is disabled.
+   */
+  priority?: boolean;
 };
 
 type WebkitVideoElement = HTMLVideoElement & { webkitEnterFullscreen?: () => void };
@@ -81,6 +88,16 @@ const getFullscreenServerSnapshot = () => false;
 // Safari needs special handling (forced width, eager preload). userAgent is stable, so compute once.
 const IN_SAFARI =
   typeof navigator !== 'undefined' && /Version\/[\d.]+.*Safari/.test(navigator.userAgent);
+
+/**
+ * A `priority` video's poster preload. `fetchpriority` is lowercase on purpose, as in `EdgeImage`:
+ * React 18 does not know the attribute and passes an unknown lowercase one straight through.
+ */
+const POSTER_PRELOAD_ATTRIBUTES = {
+  rel: 'preload',
+  as: 'image',
+  fetchpriority: 'high',
+} as React.LinkHTMLAttributes<HTMLLinkElement>;
 
 export const GLOBAL_VOLUME_KEY = 'global-volume';
 
@@ -111,6 +128,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       keepPlaying = false,
       standby = false,
       tapToPlay = false,
+      priority = false,
       autoPlay,
       onLoad,
       onError,
@@ -148,7 +166,9 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       isFullscreen && !!containerRef.current && document.fullscreenElement === containerRef.current;
     const [volume, setVolume] = useLocalStorage({
       key: GLOBAL_VOLUME_KEY,
-      defaultValue: muted ? 0 : 0.5,
+      // Not tied to `muted`: Mantine saves the default on mount, and a silent preview saving 0 muted
+      // every other player on the page.
+      defaultValue: 0.5,
     });
 
     // Re-sync muted when the forcing prop flips or the persisted volume resolves to 0 (volume
@@ -369,7 +389,10 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       if (!videoElem || !options?.anim || autoPlay) return releaseSlot();
       let dwell: ReturnType<typeof setTimeout> | undefined;
       const observer = new IntersectionObserver(
-        ([{ intersectionRatio }]) => {
+        (entries) => {
+          // One callback can carry several entries for this element, oldest first; a fast scroll
+          // past it delivers [in view, out of view], and only the last is where it is now.
+          const { intersectionRatio } = entries[entries.length - 1];
           clearTimeout(dwell);
           const inView = intersectionRatio >= threshold;
           // Holding a slot (granted or still queued) and still in view, e.g. a ratio crossing: keep it.
@@ -450,8 +473,8 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     useEffect(() => {
       const videoElem = ref.current;
       if (!keepPlaying || !videoElem) return;
-      const observer = new IntersectionObserver(([entry]) => {
-        if (!entry.isIntersecting && !videoElem.paused) videoElem.pause();
+      const observer = new IntersectionObserver((entries) => {
+        if (!entries[entries.length - 1].isIntersecting && !videoElem.paused) videoElem.pause();
       });
       observer.observe(videoElem);
       return () => observer.disconnect();
@@ -482,6 +505,10 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
           'relative flex flex-col items-center justify-center overflow-hidden'
         )}
       >
+        {priority && !disablePoster && coverUrl && (
+          // A body `<link rel="preload">` is valid and the preload scanner reads it from the HTML.
+          <link {...POSTER_PRELOAD_ATTRIBUTES} href={coverUrl} />
+        )}
         <video
           key={videoUrl}
           ref={setVideoRef}

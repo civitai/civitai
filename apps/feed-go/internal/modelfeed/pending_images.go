@@ -91,15 +91,15 @@ func (q pendingImageQuery) heldDiffers() bool {
 
 // notHeldForReviewSQL is notHeldForReviewSql(ownerID, { moderatorHoldsVisible })
 // (src/server/common/image-visibility.ts): not under an owner-hidden hold, or (moderatorHoldsVisible)
-// under any hold but csam, or uploaded by ownerID (isUploaderId: a positive id only), bound in that
-// order.
+// under any hold but csam, or uploaded by ownerID (isUploaderId: a positive id only) and not held for
+// csam review (ownerSeesOwnHoldSql, the flag inlined), bound in that order.
 func notHeldForReviewSQL(ownerID int, moderatorHoldsVisible bool, bind func(any) string) string {
 	s := `(i."needsReview" IS NULL OR i."needsReview" NOT IN (` + bind(ownerHiddenReviews[0]) + `,` + bind(ownerHiddenReviews[1]) + `)`
 	if moderatorHoldsVisible {
 		s += ` OR i."needsReview" <> ` + bind(csamReviewFlag)
 	}
 	if ownerID > 0 {
-		s += ` OR i."userId" = ` + bind(ownerID)
+		s += ` OR (i."userId" = ` + bind(ownerID) + ` AND i."needsReview" IS DISTINCT FROM '` + csamReviewFlag + `')`
 	}
 	return s + `)`
 }
@@ -114,8 +114,8 @@ func (q pendingImageQuery) build() (string, []any) {
 		return "$" + strconv.Itoa(len(args))
 	}
 	and := []string{`p."publishedAt" IS NOT NULL`, `i."tosViolation" = FALSE`}
-	// imageBlockedForConditions({ userId, isModerator }).
-	and = append(and, hydrate.ImageBlockedForSQL(q.ViewerID, q.IsModerator, bind)...)
+	// blockedMediaListConditions({ userId, isModerator }).
+	and = append(and, hydrate.BlockedMediaListSQL(q.ViewerID, q.IsModerator, bind)...)
 	// The owner whose own held images the rule lifts the hold for (`ownerSeesHeld ? userId :
 	// undefined`): nobody without Held, as before civitai#11443.
 	heldOwner := 0
@@ -158,6 +158,10 @@ func (q pendingImageQuery) build() (string, []any) {
 	}
 	// minorMatureImageVisibleSql({ userId, isModerator }).
 	and = append(and, hydrate.MinorMatureImageVisibleSQL("i", q.ViewerID, q.IsModerator, bind))
+	// getImagesForModelVersion with no user holds no song.
+	if q.ViewerID == 0 {
+		and = append(and, `i."type" != 'audio'`)
+	}
 	// imageNotRestrictedSql({ viewerId: userId }): the uploader carve-out for a positive id only.
 	notRestricted := `((i."nsfwLevel" & ` + strconv.Itoa(browsing.NSFWLevels) + `) = 0 OR NOT i."modelRestricted"`
 	if q.ViewerID > 0 {

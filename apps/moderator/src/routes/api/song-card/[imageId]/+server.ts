@@ -1,6 +1,7 @@
 import { error, isHttpError, json, type RequestHandler } from '@sveltejs/kit';
 import { RETRACTED_REFUSED } from '$lib/held-media';
-import { withheldImageIds } from '$lib/server/retracted-media';
+import { holdsCsamReview } from '$lib/server/held-media';
+import { restrictedImageAccess } from '$lib/server/retracted-media';
 import { getSongCard } from '$lib/server/song-card.service';
 
 const MAX_INT = 2_147_483_647;
@@ -17,11 +18,13 @@ export const GET: RequestHandler = async ({ params, locals }) => {
     const imageId = Number(params.imageId);
     if (!Number.isInteger(imageId) || imageId <= 0 || imageId > MAX_INT)
       error(400, 'Bad image id.');
-    const withheld = await withheldImageIds(locals.user, [imageId]).catch(() => {
+    const { kept: withheld } = await restrictedImageAccess([imageId], {
+      csamReview: holdsCsamReview(locals.user),
+    }).catch(() => {
       error(503, 'Could not check this song; retry.');
     });
-    if (withheld.length) error(404, RETRACTED_REFUSED);
-    const card = await getSongCard(imageId);
+    if (withheld.size) error(404, RETRACTED_REFUSED);
+    const card = await getSongCard(imageId, { csamReview: holdsCsamReview(locals.user) });
     if (!card) error(404, 'Not a song.');
     return json(card, { headers: NO_STORE });
   } catch (e) {

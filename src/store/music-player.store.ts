@@ -1,7 +1,30 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import type { UserWithCosmetics } from '~/server/selectors/user.selector';
 
 export type MusicTrackCover = { id: number; url: string; hash: string | null; nsfwLevel: number };
+
+/** The avatar fields are present only when the song's source carried them. */
+export type MusicTrackCreator = { id: number; username: string } & Partial<
+  Pick<UserWithCosmetics, 'image' | 'deletedAt' | 'cosmetics' | 'profilePicture'>
+>;
+
+/** A song's `user`, as a feed item or `image.get` carries it. */
+export type SongCreator = { id: number; username?: string | null } & Omit<
+  MusicTrackCreator,
+  'id' | 'username'
+>;
+
+export function trackCreator({
+  id,
+  username,
+  image,
+  deletedAt,
+  cosmetics,
+  profilePicture,
+}: SongCreator): MusicTrackCreator {
+  return { id, username: username ?? '', image, deletedAt, cosmetics, profilePicture };
+}
 
 export type MusicTrack = {
   /** The song's Image id. */
@@ -10,7 +33,7 @@ export type MusicTrack = {
   url: string;
   title: string;
   durationSec: number;
-  creator: { id: number; username: string };
+  creator: MusicTrackCreator;
   cover?: MusicTrackCover | null;
 };
 

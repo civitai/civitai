@@ -48,14 +48,15 @@ import type { Session } from '~/types/session';
  * (this file is imported by pages). A served prefetch is not a Node resolver call, so it is absent
  * from `civitai_app_ssr_prefetch_calls_total`.
  *
- * A plain query's prefetch (`prefetchQuery`: `user.getCreator`, DESIGN.md §26.5, and
- * `hiddenPreferences.getHidden`, §27) takes the same
+ * A plain query's prefetch (`prefetchQuery`: `user.getCreator`, DESIGN.md §26.5,
+ * `hiddenPreferences.getHidden`, §27, and `image.getGenerationData`, §36.6) takes the same
  * serving path to `/internal/serve/<procedure>`, each procedure behind a default-off Flipt flag of its
  * own (SSR_QUERY_PROCEDURES), with no parity sample and no bot-cache skip. A bot-cache candidate is
  * signed out, and feed-go answers it exactly what Node's resolver would put into that render: the same
  * answer for every non-moderator (`user.getCreator`), or the signed-out viewer's
  * (`hiddenPreferences.getHidden`, which also sends the page's viewer so feed-go hands back when it reads
- * the session differently: `assertViewer`).
+ * the session differently: `assertViewer`). `image.getGenerationData` is asked only for a signed-in page
+ * whose session is not a moderator's (`skipped_viewer` otherwise), with its viewer sent the same way.
  *
  * 🔴 The forwarded session cookie is a bearer credential: `FEED_GO_SHADOW_URL` must be feed-go's
  * in-cluster internal listener, never a public hostname.
@@ -75,6 +76,7 @@ export const FEED_GO_SSR_SERVE_INFINITE_PATH = `${FEED_GO_SSR_SERVE_PATH_PREFIX}
 export const SSR_QUERY_PROCEDURES = {
   'user.getCreator': FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_USER_CREATOR,
   'hiddenPreferences.getHidden': FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_HIDDEN_PREFS,
+  'image.getGenerationData': FLIPT_FEATURE_FLAGS.FEED_GO_SSR_PREFETCH_GENERATION_DATA,
 } as const;
 export type SsrQueryProcedure = keyof typeof SSR_QUERY_PROCEDURES;
 
@@ -208,6 +210,11 @@ export type PrefetchQueryArgs<TInput> = {
    * procedure whose answer is the viewer's own, feed-go hands back when it reads the session otherwise.
    */
   assertViewer?: boolean;
+  /**
+   * Whether feed-go serves this page's viewer at all (absent: it does). False, inside the rollout: Node's
+   * resolver without asking (`skipped_viewer`), as feed-go would only hand it back.
+   */
+  viewerServed?: boolean;
   /** The page's helpers' query client, where `dehydrateSsgState` reads the query. */
   queryClient: { prefetchQuery(options: never): Promise<void> };
   helper: SsrQueryHelper;
@@ -428,6 +435,7 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
     procedure,
     pageHeaders,
     assertViewer,
+    viewerServed,
     queryClient,
     helper,
     req,
@@ -455,6 +463,10 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
       }
       if (!queryEnabled(procedure, ssrRolloutEntityId(session, random))) {
         note('flag_off');
+        return plain();
+      }
+      if (viewerServed === false) {
+        note('skipped_viewer');
         return plain();
       }
       options = helper.queryOptions(input as never);
@@ -523,10 +535,31 @@ export function createFeedGoSsrPrefetch(deps: FeedGoSsrPrefetchDeps) {
     });
   }
 
+  /**
+   * `image.getGenerationData` (prefetchGenerationDataForSsr): the page's viewer always sent
+   * (`assertViewer`: the answer is the viewer's own, the owner's view and blocks included), and asked
+   * only for a signed-in page whose session is not a moderator's (`viewerServed`): feed-go hands back a
+   * signed-out viewer and a moderator by name, so asking would only cost the round trip.
+   */
+  function prefetchGenerationData<TInput>(args: PrefetchGenerationDataArgs<TInput>): Promise<void> {
+    const user = args.session?.user;
+    return prefetchQuery({
+      procedure: 'image.getGenerationData',
+      assertViewer: true,
+      viewerServed: !!user && !user.isModerator,
+      queryClient: args.ssg.queryClient,
+      helper: args.ssg.image.getGenerationData,
+      req: args.req,
+      session: args.session,
+      input: args.input,
+    });
+  }
+
   return {
     prefetchImageInfinite,
     prefetchQuery,
     prefetchHiddenPreferences,
+    prefetchGenerationData,
     ask,
     inFlight: () => inFlight,
   };
@@ -638,4 +671,30 @@ export function prefetchUserCreatorForSsr<TInput>(args: {
     session: args.session,
     input: args.input,
   });
+}
+
+/** The page helpers an `image.getGenerationData` prefetch uses: the helper and its query client. */
+export type SsrGenerationDataHelpers = {
+  queryClient: PrefetchQueryArgs<unknown>['queryClient'];
+  image: { getGenerationData: SsrQueryHelper };
+};
+
+/** An `image.getGenerationData` prefetch (prefetchGenerationDataForSsr). */
+export type PrefetchGenerationDataArgs<TInput> = {
+  ssg: SsrGenerationDataHelpers;
+  req: SsrPrefetchRequest;
+  session?: Pick<Session, 'user'> | null;
+  input: TInput;
+};
+
+/**
+ * The image page's `image.getGenerationData` prefetch: `ssg.image.getGenerationData.prefetch(input)`, or
+ * the same query answered by feed-go behind `feed-go-ssr-prefetch-generation-data` (default off: exactly
+ * `prefetch`), for a signed-in non-moderator page only (see the factory's prefetchGenerationData). Any
+ * hand-back (an on-site image's among them), timeout or failure runs Node's resolver.
+ */
+export function prefetchGenerationDataForSsr<TInput>(
+  args: PrefetchGenerationDataArgs<TInput>
+): Promise<void> {
+  return getInstance().prefetchGenerationData(args);
 }

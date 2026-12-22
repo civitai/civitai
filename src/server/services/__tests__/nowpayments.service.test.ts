@@ -25,6 +25,10 @@ const {
       getMerchantCoins: vi.fn(),
       getFullCurrencies: vi.fn(),
       getMinimumPaymentAmount: vi.fn(),
+      // NowPayments' /estimate at $10 a unit: no fixture here comes near the outcome guard.
+      getPriceEstimate: vi.fn(async ({ amount }: { amount: number }) => ({
+        estimated_amount: amount * 10,
+      })),
     },
     mockGrantBuzzPurchase: vi.fn().mockResolvedValue('tx_123'),
     mockGetTransactionByExternalId: vi.fn().mockResolvedValue(null),
@@ -90,6 +94,7 @@ vi.mock('~/server/utils/cache-helpers', () => ({
 // Import after mocks
 import {
   clearSupportedCurrenciesMemo,
+  getBuzzConversionRate,
   getDepositAddress,
   processDeposit,
   getDepositHistory,
@@ -2011,5 +2016,27 @@ describe('getOpenDepositReport', () => {
     expect(mockNowpaymentsCaller.getPaymentStatus).not.toHaveBeenCalled();
     expect(mockDbWrite.cryptoDeposit.upsert).not.toHaveBeenCalled();
     expect(mockDbWrite.cryptoDeposit.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('getBuzzConversionRate', () => {
+  // A null rate returned here would be cached for 3 hours; a throw is not cached.
+  it('caches nothing while NowPayments is unavailable', async () => {
+    mockNowpaymentsCaller.getPriceEstimate.mockRejectedValueOnce(
+      new Error('NowPayments /estimate unavailable (HTTP 429)')
+    );
+
+    await expect(getBuzzConversionRate('eur')).rejects.toThrow('HTTP 429');
+  });
+
+  // getPriceEstimate answers null when the pair has no rate, which is not an outage: the card shows no rate.
+  it('returns no rate when NowPayments has none for the pair', async () => {
+    mockNowpaymentsCaller.getPriceEstimate.mockResolvedValueOnce(null);
+
+    await expect(getBuzzConversionRate('eur')).resolves.toEqual({
+      fiat: 'eur',
+      rate: null,
+      buzzPerUnit: null,
+    });
   });
 });

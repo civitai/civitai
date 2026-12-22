@@ -566,6 +566,6 @@ type Props = {
   variant?: 'info-circle' | 'badge';
   buzzAccountType?: BuzzSpendType;
   transactions?: TransactionInfo[];
-  /** Failed workflow that was refunded: the badge shows `refund.net` and the popover itemises it. */
+  /** Finished workflow that was credited back: the badge shows `refund.net` and the popover itemises it. */
   refund?: RefundSummary | null;
 };

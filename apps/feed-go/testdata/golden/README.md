@@ -3,7 +3,7 @@
 One JSON file per request shape: `as-posts/` for `image.getImagesAsPostsInfinite`, `infinite/` for
 `image.getInfinite`, `v1-images/` for `GET /api/v1/images`, `model-getall/` for `model.getAll`,
 `v1-models/` for `GET /api/v1/models` and `/api/v1/models/[id]` (that directory has its own format and
-harness: see "v1-models" below), and `metrics/populate.json` for the image metric-hash miss path
+harness: see "v1-models" below), `v1-model-versions/visibility.json` for `GET /api/v1/model-versions/[id]`'s caller x version visibility (written by `gen-v1-model-versions.mjs`, its `expect` required of the real handler by the app's `private-visibility.test.ts` until that handler's deletion, a frozen record since, and of feed-go by `internal/v1models/modelversion_golden_test.go`), `v1-model-versions/region-etag.json` for the same route's restricted-region, `etag` query and conditional-request answers (each `expect` measured on the real handler, its MixedAuthEndpoint, Node's http parser and Next's `fresh` by the app's `region-etag-golden.test.ts` until that handler's deletion, a frozen record since, and required of feed-go by `internal/v1models/modelversion_region_golden_test.go` and `internal/server/v1modelversions_region_etag_test.go`), and `metrics/populate.json` for the image metric-hash miss path
 (see "metrics" below).
 `internal/server/golden_test.go` loads every file, builds a real `*Server`
 over in-memory fakes (`internal/testkit`) holding exactly what the fixture records, computes the
@@ -122,14 +122,18 @@ and be joined in every keyset branch). `spec.addons` replaces the system-redis a
 middleware, the addons, the .com face, the viewer image filter, the minor content rule, metric
 privacy, `isGenerationEligible`, the gate rule schema and its helpers, `superjson`) and transcribes
 the orchestration that reads the database and the caches. Its own format: `request` (the raw input,
-the viewer, the domain cap), `config` (the coverage and promotions mirrors), `world` (the source
-model, the association rows, the approved promotion count, the page-query rows and the image-query
-rows Node's queries returned, the model-data cache entries, the users, the gallery settings, the
-privacy defaults and memberships, the hidden-preferences ids, the stored gate rules, the addons),
-`binds` (the model ids and level Node bound on the page query, the version ids of the image read) and
-`expect` (`envelope` or `fallback`). `internal/modelfeed/assoc_golden_test.go` runs each through
-`ParseAssociated` and `ServeAssociated` over fakes holding that world (the real hidden-preferences
-and gate-rule readers over in-memory Redis), requires the binds, and compares with `shadow.Compare`.
+the viewer, the domain cap, whether the host is green), `config` (the coverage and promotions mirrors,
+the viewer's `wildcards` flag: true, false or `unknown`), `world` (the source model, the association
+rows, the approved promotion count, the page-query rows and the image-query rows Node's queries
+returned, the model-data cache entries, the users, the gallery settings, the privacy defaults and
+memberships, the hidden-preferences ids, the stored gate rules, the WildcardSet rows, the addons),
+`binds` (the model ids and level Node bound on the page query, the version ids of the image read, the
+Wildcards versions and sfwOnly of the wildcard-set read) and `expect` (`envelope` or `fallback`).
+`internal/modelfeed/assoc_golden_test.go` runs each through `ParseAssociated` and `ServeAssociated` over
+fakes holding that world (the real hidden-preferences and gate-rule readers over in-memory Redis, the
+real wildcard-set reader over the world's rows), requires the binds, and compares with
+`shadow.Compare`. It also writes each served fixture's devalue body to `devalue/model-assoc/`
+(devalue-body.mjs), which `TestAssocGoldenDevalue` requires byte for byte.
 
 ```bash
 TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-assoc.mjs   # model-assoc/
@@ -141,16 +145,17 @@ Raise `assocGoldenMin` with the count.
 
 `gen-v1-models.mjs` writes each fixture's request and `world` (the model statement's rows, every cache
 value, every replica row) and packs the cache values under their real keys (`redis`). It does NOT write
-the expected answer: `src/server/__tests__/feed-go-v1-models.golden.test.ts` runs the real Node route
-handlers over the world and requires `expect.body` (the bytes `res.json` writes) and `expect.sql` (the
-model statement) to equal what that code produces. A new fixture starts with `expect: {body: null}`;
-that test fails with `GOLDEN-ACTUAL <file> <json>`, the real answer, which is copied into the fixture.
+the expected answer: `src/server/__tests__/feed-go-v1-models.golden.test.ts` ran the real Node route
+handlers over the world and required `expect.body` (the bytes `res.json` writes) and `expect.sql` (the
+model statement) to equal what that code produced. A new fixture started with `expect: {body: null}`;
+that test failed with `GOLDEN-ACTUAL <file> <json>`, the real answer, which was copied into the fixture.
 `internal/v1models/golden_test.go` then requires the same bytes and statement from Go.
 
-The `[id]` route's Node implementation (`GET /api/v1/models/[id]`) is deleted (DESIGN.md §20.7): the
-Node test runs only the list's fixtures (path `/api/v1/models`) and their header cases. The `[id]`
-fixtures and their header cases are a frozen record of Node's answers, still required from Go; a new
-`[id]` fixture has no Node answer to take, so its expectation cannot be set this way any more.
+The Node implementations of both routes are deleted, the list's (`GET /api/v1/models`, DESIGN.md §20.6)
+and `[id]`'s (`GET /api/v1/models/[id]`, §20.7), and that Node test with them (its checks of the Node
+constants Go mirrors are `src/server/__tests__/feed-go-v1-models-constants.test.ts` now). Every fixture
+and header case here is a frozen record of Node's answers, still required from Go; a new fixture has no
+Node answer to take, so its expectation cannot be set this way any more.
 
 ```bash
 GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-v1-models.mjs
@@ -160,8 +165,8 @@ GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-v
 `gen-v1-models-headers.mjs` writes one case per header arm, naming a `v1-models/` body fixture, extra
 request headers, and the headers Node's route sets on its 200 (written by hand there), plus the ETag,
 which it computes with Next's own `generateETag` over the fixture's `expect.body`: re-run it after a
-body fixture changes. The same Node golden test runs each case through the REAL endpoint wrappers and
-requires exactly those headers (`HEADERS-ACTUAL <file> <json>` on a mismatch);
+body fixture changes. The same Node golden test ran each case through the REAL endpoint wrappers and
+required exactly those headers (`HEADERS-ACTUAL <file> <json>` on a mismatch), until it was deleted;
 `internal/v1models/headers_golden_test.go` requires them from Go. The router's `headers()` from
 next.config (X-Frame-Options) are not in the cases: `internal/v1models/configheaders.json` holds them,
 pinned to the real config by `src/server/__tests__/feed-go-v1-models-config-headers.test.ts`.
@@ -284,8 +289,8 @@ on real Postgres over `seed.sql`.
 
 `comment-section-route/cases.json` holds the REAL `commentv3.getSection` handler
 (`getCommentSectionHandler`) on the image and model sections for signed-in sessions, over the
-`comment-section/` seed: per case the input, the viewer, their `music` flag, the masking state and
-hidden-preferences lists, every statement sent (the CommentV3 reads on PGlite, the image visibility
+`comment-section/` seed: per case the input, the viewer, the masking state and hidden-preferences
+lists, every statement sent (the CommentV3 reads on PGlite, the image visibility
 read with its recorded row), the Prisma reads, the cache entries feed-go reads (the hidden-preferences
 hash and the profile-picture, user-cosmetics and cosmetics entries, msgpackr-packed; an author with no
 record holds a notFound marker), and the answer as superjson and devalue, or Node's error.
@@ -361,7 +366,8 @@ re-derived from feed-go's. `internal/server/sitesearch_unknown_key_test.go` hold
 
 `homeBlock.getHomeBlock` on the shared-cache hit (DESIGN.md §21): one file per block (a Feed, a
 Leaderboard, a FeaturedModelVersion, a FeaturedCollections and a system Collection block, and a user's
-clone of the Feed and of the Collection block, each with Dates), holding the request (`host`, the raw `input`), the HomeBlock row (`db.homeBlock`, its
+clone of the Feed and of the Collection block, and three CosmeticShop blocks: an empty section, an empty
+section marked `random`, and a section with items that does not rotate, each with Dates), holding the request (`host`, the raw `input`), the HomeBlock row (`db.homeBlock`, its
 `metadata` as the text Postgres prints for the jsonb), the one cache entry (`redis`: its key, the
 msgpackr bytes as base64 and the readable `value`) and Node's answer (`expect`: status, every
 response header, the body); a clone's file also holds `now` and `systemRedis`, the system-metadata
@@ -439,7 +445,7 @@ TZ=UTC GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golde
 ## votable-tags
 
 `votable-tags/*.json` hold `tag.getVotableTags` for an image (DESIGN.md §31), written by
-`gen-votable-tags.mjs`: per fixture the instant, the viewer and their music flag, the image-tags cache
+`gen-votable-tags.mjs`: per fixture the instant, the viewer, the image-tags cache
 entry (`packed:caches:image-tags:<id>`, as JSON with `$date` markers and as msgpackr-packed base64), the
 viewer's blocked-by field, the statements Node sends (the image's visibility statement, whose text is read
 from `comment-section-route/cases.json`; the image-tags lookup for a miss; the viewer's votes: text,
@@ -603,6 +609,10 @@ read's connection and the cache cluster (the builder's fetch for this cache is t
 script's header). `src/server/__tests__/feed-go-user-creator.test.ts` runs both again through the real
 cache builder over the shared redis mock. `internal/server/usercreator_golden_test.go` holds feed-go to
 the hit's bytes from the same entry, and to the named hand-back for the moderator and username cases.
+The fill is recorded too (`fill.packed`: the entry's bytes at the file's `cachedAt`; `fill.superjsonBody`
+and `fill.devalueBody`: Node's answer to the miss; `cache`: the real `createUserCreatorCache` options),
+and `internal/server/usercreator_fill_test.go` holds feed-go's own fill (DESIGN.md §26.6) to the
+statements, bodies and entry bytes, and its username lookup to the username cases.
 The `signed-out` case (no session, the model page's `{ id }` input) is the page prefetch the SSR serve
 endpoint serves (DESIGN.md §26.5) and the public route hands back; its answer is the same as a signed-in
 viewer's, which the generator records rather than assumes.

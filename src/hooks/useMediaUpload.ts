@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { useFileUploadContext } from '~/components/FileUpload/FileUploadProvider';
 import { useMediaUploadSettingsContext } from '~/components/MediaUploadSettings/MediaUploadSettingsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useS3Upload } from '~/hooks/useS3Upload';
 import { UploadType } from '~/server/common/enums';
 import { MEDIA_TYPE } from '~/shared/constants/mime-types';
@@ -12,7 +11,7 @@ import type { PreprocessFileReturnType } from '~/utils/media-preprocessors';
 import { preprocessFile } from '~/utils/media-preprocessors';
 import { auditPostImageMeta } from '~/utils/metadata/audit';
 import { showErrorNotification } from '~/utils/notifications';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { isDefined } from '~/utils/type-guards';
 import { isReadFailure, pickOriginal } from '~/utils/unreadable-pick';
 
@@ -50,7 +49,7 @@ export type MediaUploadFile = {
   meta?: Record<string, unknown>;
   generationWorkflowId?: string;
   generatedOutput?: GeneratedOutputRef;
-  /** The file is a generated song, posted as audio even in a video container. Needs the music flag. */
+  /** The file is a generated song, posted as audio even in a video container. */
   mediaType?: 'audio';
   audioMetadata?: SongDetails;
 };
@@ -73,7 +72,6 @@ export function useMediaUpload<TContext extends Record<string, unknown>>({
   onUnreadable,
 }: UseMediaUploadProps<TContext>) {
   const currentUser = useCurrentUser();
-  const musicEnabled = !!useOptionalFeatureFlags()?.music;
   // #region [state]
   const [error, setError] = useState<Error>();
   const [loading, setLoading] = useState(false);
@@ -260,7 +258,9 @@ export function useMediaUpload<TContext extends Record<string, unknown>>({
             : maxSize;
 
           if (_maxSize && file.size > _maxSize)
-            throw new Error(`${mediaType} files should not exceed ${formatBytes(_maxSize)}`.trim());
+            throw new Error(
+              `${mediaType} files should not exceed ${formatByteLimit(_maxSize)}`.trim()
+            );
         }
       }
 
@@ -285,7 +285,7 @@ export function useMediaUpload<TContext extends Record<string, unknown>>({
               mediaType,
               audioMetadata,
             }) => {
-              const asAudio = musicEnabled && mediaType === 'audio';
+              const asAudio = mediaType === 'audio';
               let data: PreprocessFileReturnType | null;
               try {
                 data = await preprocessFile(file, {

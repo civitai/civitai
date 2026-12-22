@@ -7,13 +7,13 @@ import {
   type SeedreamVersion,
 } from '~/shared/form-graph/generation/image/seedream.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 const versionIdToVersion = new Map<number, SeedreamVersion>(
   Object.entries(seedreamVersionIds).map(([version, id]) => [id, version as SeedreamVersion])
 );
 
-export const createSeedreamInput = defineHandler<EcosystemData<'Seedream'>, [ImageGenStepTemplate]>(
+export const createSeedreamInput = defineHandler<SurfaceData<'Seedream'>, [ImageGenStepTemplate]>(
   (data) => {
     const version: SeedreamVersion =
       (data.model?.id != null ? versionIdToVersion.get(data.model.id) : undefined) ?? 'v5.0-pro';

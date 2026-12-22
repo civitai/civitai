@@ -45,16 +45,19 @@ emptyDb.current = new Kysely({
 });
 // The acting moderator's own check (moderatorById: a current, unbanned moderator) is pinned in
 // mod-actions/__tests__/moderator.pglite.test.ts; on a database with no rows it would refuse everyone.
+// Moderator 2 holds a role granted `image.removal.confirm` below; every other id holds none.
+const CONFIRMER_ROLE = 'moderator:re-removal-confirmer';
 vi.mock('../mod-actions/moderator', () => ({
-  moderatorById: async (id: number) => ({ id, roles: [] }),
+  moderatorById: async (id: number) => ({ id, roles: id === 2 ? [CONFIRMER_ROLE] : [] }),
 }));
 vi.mock('../image-moderation.service', () => ({
   acceptImage,
   blockImage,
-  isKeptForDeletedOwner: vi.fn(async () => false),
 }));
 
 const { modActions } = await import('../mod-actions/registry');
+const { applyGrants } = await import('../access');
+applyGrants({ 'grant:image.removal.confirm': [CONFIRMER_ROLE] });
 
 beforeEach(() => {
   acceptImage.mockClear();
@@ -73,6 +76,7 @@ describe('imageModerate', () => {
       imageId: 52,
       userId: 2,
       restoreRemoved: true,
+      releasedFrom: 'site',
       csamReview: false,
     });
   });
@@ -103,16 +107,28 @@ describe('imageModerate block', () => {
     });
   });
 
-  it("passes the caller's confirm permission through as the skip", async () => {
+  it('skips the appeal hold for a moderator whose own grants hold the confirm permission', async () => {
     await modActions[MOD_ACTION.imageModerate].handler({
       ids: [52],
       reviewAction: 'block',
       userId: 2,
-      canConfirmReRemoval: true,
     });
 
     expect(blockImage).toHaveBeenCalledWith(
       expect.objectContaining({ imageId: 52, userId: 2, skipAppealCheck: true })
+    );
+  });
+
+  it('ignores a caller-sent canConfirmReRemoval for a moderator without the permission', async () => {
+    await modActions[MOD_ACTION.imageModerate].handler({
+      ids: [53],
+      reviewAction: 'block',
+      userId: 3,
+      canConfirmReRemoval: true,
+    });
+
+    expect(blockImage).toHaveBeenCalledWith(
+      expect.objectContaining({ imageId: 53, userId: 3, skipAppealCheck: false })
     );
   });
 });

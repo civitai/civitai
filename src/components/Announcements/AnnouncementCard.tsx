@@ -3,6 +3,7 @@ import { alpha, Button, Title, useMantineTheme } from '@mantine/core';
 import clsx from 'clsx';
 import React from 'react';
 import remarkBreaks from 'remark-breaks';
+import remarkGfm from 'remark-gfm';
 import { ANNOUNCEMENT_IMAGE_WIDTH } from '~/components/Announcements/announcement-image';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
@@ -166,7 +167,7 @@ export function AnnouncementCard({
 
       <div
         className={clsx(
-          'flex flex-1 flex-col justify-center gap-2 p-3',
+          'flex min-w-0 flex-1 flex-col justify-center gap-2 p-3',
           // Gated on the same container query that hides the cover: keyed on the DATA alone
           // this is a second border 1px inside the card's own on a narrow card.
           cover && 'border-l @max-xs:border-l-0'
@@ -184,8 +185,8 @@ export function AnnouncementCard({
         <CustomMarkdown
           allowedElements={['a', 'p', 'br']}
           unwrapDisallowed
-          remarkPlugins={[remarkBreaks]}
-          className="[&_p+p]:mt-2"
+          remarkPlugins={[remarkGfm, remarkBreaks]}
+          className="[overflow-wrap:anywhere] [&_p+p]:mt-2"
           warnOnExternalLinks
         >
           {content}

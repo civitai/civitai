@@ -88,8 +88,6 @@ function FeedWidth({ children }: { children: (width: number) => ReactNode }) {
   useIsomorphicLayoutEffect(() => setWidth(ref.current?.clientWidth ?? 0), []);
   return <div ref={ref}>{children(width)}</div>;
 }
-// Stable, so a feed without the music flag reads no covers and re-renders nothing for them.
-const NO_IMAGES: ImageGetInfinite = [];
 const SEARCH_RETRY_MAX_ATTEMPTS = 10;
 const SEARCH_RETRY_MAX_DELAY_MS = 60_000;
 const SEARCH_RETRY_BASE_DELAY_MS = 2000;
@@ -122,12 +120,21 @@ type ImagesInfiniteProps = {
   showAds?: boolean;
   showEmptyCta?: boolean;
   emptyMessage?: string;
+  /** Shown instead of the default empty state when the feed has nothing and no search is active. */
+  emptyState?: ReactNode;
   disableStoreFilters?: boolean;
   /** Let a 16:9-or-wider image cover two columns (still needs the flag). Off unless a page asks. */
   landscapeSpan?: boolean;
+  /**
+   * The feed heads its page, so its first row loads first. See `MasonryColumnsVirtual`. Off
+   * unless a page asks; not for search results.
+   */
+  firstRowPriority?: boolean;
   hideHatTurf?: boolean;
   /** Answer a `?query=` from the semantic search (Search v3, behind `feedSearch`). */
   searchable?: boolean;
+  /** Shown ahead of the feed's own items, deduped by id, while no search is active. */
+  pinned?: { images: ImageGetInfinite; header?: ReactNode };
 } & Pick<ImagesContextState, 'collectionId' | 'judgeInfo' | 'judgingCategories'>;
 
 export default function ImagesInfinite(props: ImagesInfiniteProps) {
@@ -199,15 +206,18 @@ function ImagesFeed({
   showAds,
   showEmptyCta,
   emptyMessage,
+  emptyState,
   disableStoreFilters = false,
   landscapeSpan,
+  firstRowPriority,
   searchable: _searchable,
+  pinned,
   feedSearch,
   ...imageProviderProps
 }: ImagesInfiniteProps & { feedSearch?: FeedSearch }) {
   const features = useFeatureFlags();
   const isSongCard = (data: ImageGetInfinite[number]) =>
-    !MasonryItem && !!features.music && data.type === MediaType.audio;
+    !MasonryItem && data.type === MediaType.audio;
   const imageFilters = useImageFilters(filterType);
   const {
     query: rawSearchQuery,
@@ -312,6 +322,11 @@ function ImagesFeed({
       : uploadInput && uploadSearch.serverRefusal
       ? 'refused'
       : undefined;
+  // Only a refused search page carries a reason; a refused scan never reaches the search.
+  const uploadRefusal =
+    upload?.step === 'ready' && uploadErrorKind === 'refused' && !uploadSearch.isError
+      ? uploadSearch.uploadRefusal
+      : undefined;
   useScrollToTopOnChange(
     (searchInput && JSON.stringify(searchInput)) || (uploadInput && JSON.stringify(uploadInput))
   );
@@ -323,8 +338,16 @@ function ImagesFeed({
   // An upload that failed falls back to the plain feed too, its message under the chip.
   const searchingUpload = !!upload && !uploadErrorKind;
   const searching = (!!searchInput && !searchFailed) || searchingUpload;
+  // A song's card and row show its creator's avatar, which is their profile picture. A feed with no
+  // type filter returns songs too.
+  const showsSongs =
+    filterType === 'music' || !filters.types?.length || filters.types.includes(MediaType.audio);
   const feed = useQueryImages(
-    { ...filters, browsingLevel, include: ['cosmetics'] },
+    {
+      ...filters,
+      browsingLevel,
+      include: showsSongs ? ['cosmetics', 'profilePictures'] : ['cosmetics'],
+    },
     { keepPreviousData: true, enabled: !searching && !refusal }
   );
   const { debugRetryActive, debugDelayMs } = feed;
@@ -342,6 +365,12 @@ function ImagesFeed({
   const source = searchingUpload ? uploadSearch : searching ? search : feed;
   const { images, fetchNextPage, refetch, hasNextPage, isRefetching, isError } = source;
   const isFetching = source.isFetching || (searchingUpload && uploadPending);
+  const pinnedImages = !searching && pinned?.images.length ? pinned.images : undefined;
+  const shownImages = useMemo(() => {
+    if (!pinnedImages) return images;
+    const pinnedIds = new Set(pinnedImages.map((image) => image.id));
+    return [...pinnedImages, ...images.filter((image) => !pinnedIds.has(image.id))];
+  }, [pinnedImages, images]);
 
   //#region [abort orphaned in-flight feed requests on filter change]
   // When filters change, the previous useInfiniteQuery observer
@@ -462,7 +491,7 @@ function ImagesFeed({
 
   const masonry = (feedWidth: number) => (
     <MasonryColumnsVirtual
-      data={images}
+      data={shownImages}
       imageDimensions={(data) => {
         if (isSongCard(data)) return SONG_CARD_COVER;
         const width = data?.width ? data.width : 450;
@@ -484,20 +513,23 @@ function ImagesFeed({
         customCard: !!MasonryItem,
       })}
       hasMore={hasNextPage && !isRetrying}
+      firstRowPriority={firstRowPriority && !searchQuery && !similarTo && !upload}
       // A single column's songs are sized at its drawn width, which the masonry does not track.
       singleColumnRelayoutKey={
-        feedWidth > 0 && images.some(isSongCard) ? Math.round(feedWidth) : undefined
+        feedWidth > 0 && shownImages.some(isSongCard) ? Math.round(feedWidth) : undefined
       }
     />
   );
 
   return (
     <>
+      {!searching && pinned?.header}
       {upload && (
         <ImageFeedSearchSummary
           query=""
           upload={upload}
           uploadError={uploadErrorKind}
+          uploadRefusal={uploadRefusal}
           filters={filters}
           failed={false}
           onRetry={() => uploadSearch.refetch()}
@@ -534,30 +566,28 @@ function ImagesFeed({
           onRetry={() => search.refetch()}
         />
       )}
-      {!images.length && isFetching && !isRetrying ? (
+      {!shownImages.length && isFetching && !isRetrying ? (
         <Center p="xl">
           <Loader />
         </Center>
-      ) : !images.length && isRetrying ? (
+      ) : !shownImages.length && isRetrying ? (
         retryBanner
-      ) : !!images.length || hasNextPage ? (
+      ) : !!shownImages.length || hasNextPage ? (
         <div style={{ position: 'relative' }}>
           <LoadingOverlay visible={isRefetching ?? false} zIndex={9} />
 
           <SongListNameProvider name={songListName}>
-            <FeedSongsProvider images={features.music ? images : NO_IMAGES}>
-              <ImagesProvider images={images} {...imageProviderProps}>
+            <FeedSongsProvider images={shownImages}>
+              <ImagesProvider images={shownImages} {...imageProviderProps}>
                 {listItem ? (
                   <VirtualList
-                    data={images}
+                    data={shownImages}
                     itemHeight={listItem.height}
                     itemId={(image) => image.id}
                     render={listItem.render}
                   />
-                ) : features.music ? (
-                  <FeedWidth>{masonry}</FeedWidth>
                 ) : (
-                  masonry(0)
+                  <FeedWidth>{masonry}</FeedWidth>
                 )}
               </ImagesProvider>
             </FeedSongsProvider>
@@ -583,6 +613,8 @@ function ImagesFeed({
           )}
           {!hasNextPage && !isRetrying && showEof && !searching && <EndOfFeed />}
         </div>
+      ) : emptyState && !searching ? (
+        emptyState
       ) : (
         <NoContent
           py="lg"

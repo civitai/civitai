@@ -86,7 +86,8 @@ const reviewImageExclusionsSql = ({
  * - Image: `getAllImages` with `pending` and `reviewCollectionId` keeps the collection's unrated
  *   and `acceptableMinor` images only when their uploader submitted them, with the same image and
  *   post filters as any read of the image.
- * - Post: `getPostsInfinite` without a `username` keeps published, non-Private posts.
+ * - Post: `getPostsInfinite` without a `username` keeps published posts that are neither Private nor
+ *   removed for a ToS violation (the rule's owner: post-detail-access.ts).
  * - Article: `getArticles` requires Published with a publish date, and a finished scan.
  * - Model3D: no branch. The queue never selects `model3dId`, so it shows none of them.
  *
@@ -104,8 +105,7 @@ const reviewImageExclusionsSql = ({
  *
  * NOT mirrored: drops made after the SQL in hydration (a model with no published version or no
  * images, a post with no images), the browsing-settings exclusions for models, posts and
- * articles, the song gate for a viewer without music access, and the hidden-content filters the
- * client sends. The queue can show fewer items than the count for these.
+ * articles, and the hidden-content filters the client sends. The queue can show fewer items than the count for these.
  */
 export const reviewQueueVisibleTargetSql = (
   levels: number,
@@ -126,6 +126,7 @@ export const reviewQueueVisibleTargetSql = (
     WHERE rv_p.id = ci."postId"
       AND rv_p."publishedAt" <= now()
       AND rv_p."availability" != 'Private'::"Availability"
+      AND NOT rv_p."tosViolation"
       AND (rv_p."nsfwLevel" & ${levels}) != 0
   )
   WHEN ci."imageId" IS NOT NULL THEN EXISTS (

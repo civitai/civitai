@@ -38,6 +38,7 @@ const { placeOrnament } = await import('~/server/events/tree-farm/tree-farm.serv
 const { shipDueTrees } = await import('~/server/events/tree-farm/line.service');
 const { createStickerPlacement } = await import('~/server/services/sticker-placement.service');
 const { SignalMessages } = await import('~/server/common/enums');
+const { constants } = await import('~/server/common/constants');
 const { TREE_CAPACITY, TREE_FARM_2026_EVENT: EVENT } = await import(
   '~/shared/constants/treefarm2026.constants'
 );
@@ -48,15 +49,26 @@ describe.runIf(!!process.env.CI)('CI provides a real Postgres', () => {
   });
 });
 
-const MIGRATION = path.resolve(
-  __dirname,
-  '../../../../../packages/civitai-db-schema/prisma/migrations/20271231181500_event_tree/migration.sql'
+const MIGRATIONS = [
+  '20271231181500_event_tree',
+  '20280109130000_event_tree_slot_ceiling',
+  '20280115130000_event_tree_private',
+].map((name) =>
+  path.resolve(
+    __dirname,
+    `../../../../../packages/civitai-db-schema/prisma/migrations/${name}/migration.sql`
+  )
 );
+const OFFICIAL = constants.system.officialUserId;
 // The parts of the real schema placeOrnament and the ship path touch.
 const PREREQUISITES = `
   CREATE TYPE "CosmeticType" AS ENUM ('Sticker');
   CREATE TYPE "CollectionItemStatus" AS ENUM ('ACCEPTED', 'REVIEW', 'REJECTED');
-  CREATE TABLE "Post" (id INTEGER PRIMARY KEY, "publishedAt" TIMESTAMP(3));
+  CREATE TABLE "Post" (
+    id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL DEFAULT ${OFFICIAL}, "publishedAt" TIMESTAMP(3),
+    metadata JSONB
+  );
+  CREATE TABLE "JobQueue" ("entityType" TEXT NOT NULL, "entityId" INTEGER NOT NULL, type TEXT NOT NULL);
   CREATE TABLE "CollectionItem" (
     id SERIAL PRIMARY KEY, "collectionId" INTEGER NOT NULL, "imageId" INTEGER,
     "addedById" INTEGER, status "CollectionItemStatus" NOT NULL
@@ -69,10 +81,11 @@ const PREREQUISITES = `
     id INTEGER PRIMARY KEY, "createdById" INTEGER, data JSONB, flags INTEGER NOT NULL DEFAULT 0,
     type "CosmeticType" NOT NULL
   );
-  CREATE TABLE "UserCosmetic" ("userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL);
+  CREATE TABLE "UserCosmetic" ("userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL, data JSONB);
   CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
   CREATE TABLE "Image" (
-    id INTEGER PRIMARY KEY, "nsfwLevel" INTEGER NOT NULL DEFAULT 1,
+    id INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL DEFAULT ${OFFICIAL},
+    "nsfwLevel" INTEGER NOT NULL DEFAULT 1,
     ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned',
     "tosViolation" BOOLEAN NOT NULL DEFAULT false, minor BOOLEAN NOT NULL DEFAULT false,
     poi BOOLEAN NOT NULL DEFAULT false, "needsReview" TEXT,
@@ -117,7 +130,7 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
     sql = new Client({ connectionString: url.toString() });
     await sql.connect();
     await sql.query(PREREQUISITES);
-    await sql.query(readFileSync(MIGRATION, 'utf8'));
+    for (const migration of MIGRATIONS) await sql.query(readFileSync(migration, 'utf8'));
     await sql.query(`INSERT INTO "User" (id) SELECT generate_series(1, ${PLAYERS})`);
     await sql.query(
       `INSERT INTO "Cosmetic" (id, data, type)
@@ -139,7 +152,7 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
 
   beforeEach(async () => {
     await sql.query(
-      `TRUNCATE "EventTree", "Placement", "Image", "Post", "CollectionItem", "UserEngagement",
+      `TRUNCATE "EventTree", "EventTreeMember", "Placement", "Image", "Post", "CollectionItem", "UserEngagement",
         "PlacementSuspension" RESTART IDENTITY`
     );
     // Only these dbWrite methods are forwarded; anything else stays a mock.
@@ -258,7 +271,7 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
         });
       await place();
       // The same ornament again today is refused, and a refused hang pushes nothing.
-      await expect(place()).rejects.toThrow("You've already hung that ornament today");
+      await expect(place()).rejects.toThrow('That ornament is still recharging');
 
       // Hangs go out once per window: wait past it. Both hangs fall in one window, so a pushed
       // refusal would show as a second hang in the batch, not as a second send.
@@ -281,7 +294,7 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
     const outcomes = await Promise.allSettled([hang(1, a), hang(1, b), hang(1, a), hang(1, b)]);
 
     expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
-    expect(reasons(outcomes)).toEqual(Array(3).fill("You've already hung that ornament today"));
+    expect(reasons(outcomes)).toEqual(Array(3).fill('That ornament is still recharging'));
     expect(await count(`SELECT count(*) AS n FROM "Placement" WHERE "placerId" = 1`)).toBe(1);
   });
 
@@ -329,5 +342,27 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
 
     await expect(hang(1, imageId)).rejects.toThrow('your placement privileges are suspended');
     expect(await count(`SELECT count(*) AS n FROM "Placement"`)).toBe(0);
+  });
+
+  // Check 5 of the private-trees plan: the publish half, which needs a second connection.
+  it("publishes a shipped private tree into Fresh Trees as its sponsor's post", async () => {
+    const imageId = await treeWith(0, TREE_CAPACITY);
+    await sql.query(`INSERT INTO "Post" (id) VALUES (${imageId})`);
+    await sql.query(
+      `UPDATE "EventTree" SET kind = 'private', slot = NULL, status = 'private_full', "sponsorId" = 1,
+        "postId" = ${imageId}, "fullAt" = now() - interval '5 minutes'`
+    );
+
+    const [{ id }] = (await sql.query(`SELECT id FROM "EventTree"`)).rows;
+    await expect(shipDueTrees()).resolves.toMatchObject({ shipped: 1, published: [id] });
+
+    expect(afterPostPublish).toHaveBeenCalledWith({ postId: imageId, userId: 1 });
+    expect(afterPostPublish).toHaveBeenCalledTimes(1);
+    expect(
+      (await sql.query(`SELECT "collectionId", "imageId" FROM "CollectionItem"`)).rows
+    ).toEqual([{ collectionId: 77, imageId }]);
+    expect((await sql.query(`SELECT "userId" FROM "Post" WHERE id = ${imageId}`)).rows).toEqual([
+      { userId: 1 },
+    ]);
   });
 });

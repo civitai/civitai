@@ -63,6 +63,7 @@ const ECOSYSTEMS_WITH_A_LIMIT: string[] = [
   'MiniMaxH3Image',
   'MiniMaxMusic3',
   'MuseImage',
+  'MuseVideo',
   'NanoBanana',
   'NoobAI',
   'ODOR',
@@ -130,13 +131,14 @@ const NON_DEFAULT_LIMITS: Array<[string, string, number, number]> = [
   ['Flux2', 'img2img:edit', 1, 7],
   ['Flux2Klein_4B_base', 'img2img:edit', 1, 7],
   ['Flux2Klein_4B', 'img2img:edit', 1, 7],
-  ['Flux2Klein_9B_base', 'img2img:edit', 1, 7],
-  ['Flux2Klein_9B', 'img2img:edit', 1, 7],
+  ['Flux2Klein_9B_base', 'img2img:edit', 1, 4],
+  ['Flux2Klein_9B', 'img2img:edit', 1, 4],
   ['Flux3', 'img2img:edit', 1, 10],
   ['Flux3Klein', 'img2img:edit', 1, 10],
   ['Flux3Klein_base', 'img2img:edit', 1, 10],
   ['Flux3Video', 'img2vid', 1, 2],
   ['Flux3Video', 'img2vid:first-last', 1, 2],
+  ['Flux3Video', 'img2vid:ref2vid', 1, 8],
   ['Grok', 'img2img:edit', 1, 7],
   ['GeminiOmni', 'img2vid', 1, 2],
   ['GeminiOmni', 'img2vid:first-last', 1, 2],
@@ -167,15 +169,21 @@ const NON_DEFAULT_LIMITS: Array<[string, string, number, number]> = [
   ['MiniMaxH3', 'img2vid', 1, 2],
   ['MiniMaxH3', 'img2vid:first-last', 1, 2],
   ['MiniMaxH3', 'img2vid:ref2vid', 1, 9],
+  ['MiniMaxMusic3', 'txt2music', 0, 1],
   ['MuseImage', 'img2img:edit', 1, 4],
+  ['MuseVideo', 'img2vid:ref2vid', 1, 20],
+  ['MuseVideo', 'vid2vid:edit', 0, 20],
+  ['MuseVideo', 'vid2vid:extend', 0, 20],
   ['NanoBanana', 'img2img:edit', 1, 7],
   ['OpenAI', 'img2img:edit', 1, 7],
   ['Qwen', 'img2img:edit', 1, 3],
   ['Qwen2', 'img2img:edit', 1, 3],
   ['Qwen21', 'img2img:edit', 1, 10],
   ['Qwen3', 'img2img:edit', 1, 3],
+  ['SeedAudio', 'txt2music', 0, 1],
   ['Seedance', 'img2vid:ref2vid', 1, 9],
   ['Seedream', 'img2img:edit', 1, 7],
+  ['Sonilo', 'txt2music', 0, 1],
   ['Tripo', 'img2model3d', 1, 4],
   ['Upscaler', 'img2img:upscale', 1, 10],
   ['Veo3', 'img2vid:ref2vid', 1, 3],
@@ -188,6 +196,7 @@ const NON_DEFAULT_LIMITS: Array<[string, string, number, number]> = [
   ['WanVideo27', 'img2vid:ref2vid', 1, 5],
   ['WanVideo30', 'img2vid', 1, 2],
   ['WanVideo30', 'img2vid:first-last', 1, 2],
+  ['YuE2', 'txt2music', 0, 1],
 ];
 
 describe('getImagesLimit', () => {
@@ -231,7 +240,7 @@ describe('getImagesLimit', () => {
     expect(
       withLimit,
       'fewer pairs answer than before — a limit was lost, not added'
-    ).toBeGreaterThanOrEqual(403);
+    ).toBeGreaterThanOrEqual(423);
 
     // Which ecosystems answer at all is frozen by name, so losing one reads as its own
     // key rather than as an arithmetic drop.

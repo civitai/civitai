@@ -151,6 +151,11 @@ func PublicEndpoint(path string) string {
 		return EndpointCheckNotifications
 	case ProcedureGenerationData:
 		return EndpointGenerationData
+	case ProcedureAssociated:
+		return EndpointAssociated
+	}
+	if isBatchPath(path) {
+		return EndpointTRPCBatch
 	}
 	return ""
 }

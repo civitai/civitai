@@ -185,6 +185,23 @@ describe('takeAgreementIntake', () => {
     expect(taken).toEqual([2, 3, 4, 5]);
   });
 
+  it('counts agreement checks already promoted into the skill pool toward the quota', async () => {
+    const config = { ...AGREEMENT_INTAKE, probationPerLevel: 1 };
+    await verdict(1, { level: 2 });
+    await pg.query(`INSERT INTO "Post" ("id","publishedAt") VALUES (90,'2020-01-01')`);
+    await pg.query(`INSERT INTO "Image" ("id","url","nsfwLevel","postId") VALUES (90,'k',2,90)`);
+    await pg.query(
+      `INSERT INTO "KnightsReferenceImage" ("imageId","pool","answer","source","questionKey","status") VALUES (90,'skillCheck','2','agreement',$1,'active')`,
+      [Q]
+    );
+
+    expect(await takeAgreementIntake(db, { now: NOW, config })).toEqual({ added: 0 });
+
+    // Hidden for now: it frees its slot, in the skill pool too.
+    await pg.query(`UPDATE "Post" SET availability='Private' WHERE id=90`);
+    expect(await takeAgreementIntake(db, { now: NOW, config })).toEqual({ added: 1 });
+  });
+
   it('frees the slot of a live check whose image is hidden for now, and keeps that check', async () => {
     const config = { ...AGREEMENT_INTAKE, probationPerLevel: 1 };
     await verdict(1, { level: 2 });
@@ -250,7 +267,7 @@ const firstVoter = async (itemId: number) =>
   ).rows[0].playerId;
 
 describe('levels taken in', () => {
-  it('takes PG, PG-13 and R verdicts, never X or XXX', async () => {
+  it('takes verdicts at every level, PG to XXX', async () => {
     for (const [imageId, level] of [
       [1, 1],
       [2, 2],
@@ -261,7 +278,13 @@ describe('levels taken in', () => {
       await verdict(imageId, { level });
     }
     await takeAgreementIntake(db, { now: NOW });
-    expect((await references()).map((r) => r.imageId)).toEqual([1, 2, 3]);
+    expect((await references()).map((r) => [r.imageId, r.answer])).toEqual([
+      [1, '1'],
+      [2, '2'],
+      [3, '4'],
+      [4, '8'],
+      [5, '16'],
+    ]);
   });
 });
 
@@ -287,7 +310,7 @@ describe('what counts toward a unanimous verdict', () => {
 });
 
 describe('the harvest job', () => {
-  it('always reviews probation, and takes agreement verdicts in only while the probation share is above 0', async () => {
+  it('reviews probation and takes agreement verdicts in only while the probation share is above 0', async () => {
     await verdict(1);
     // A probation check whose image has since moved level is retired like any other fresh reference.
     await pg.query(`INSERT INTO "Post" ("id","publishedAt") VALUES (60,'2020-01-01')`);
@@ -300,7 +323,7 @@ describe('the harvest job', () => {
     );
     expect(await runHarvestJob(db, { now: NOW })).toEqual({
       retired: 1,
-      probation: { promoted: 0, retired: 0 },
+      probation: { promoted: 0, retired: 0, demoted: 0 },
       agreementAdded: 0,
     });
     expect((await references()).map((r) => [r.imageId, r.status])).toEqual([[60, 'retired']]);
@@ -313,19 +336,19 @@ describe('the harvest job', () => {
       `INSERT INTO "KnightsReferenceImage" ("imageId","pool","answer","source","questionKey","status","harvestedAt") VALUES (50,'hiddenCheck','4','agreement',$1,'probation',$2) RETURNING id`,
       [Q, NOW.toISOString()]
     );
-    for (let p = 500; p < 505; p++) {
+    for (let p = 500; p < 520; p++) {
       await pg.query(
         `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight") VALUES ($1,$2,$3,$4,50,'Knight','4',1)`,
         [-rows[0].id, p, NOW.toISOString(), Q]
       );
     }
+    // A share of 0 pauses the review as well as the intake.
     expect(await runHarvestJob(db, { now: NOW })).toMatchObject({
-      probation: { promoted: 1, retired: 0 },
+      probation: { promoted: 0, retired: 0, demoted: 0 },
       agreementAdded: 0,
     });
-    expect((await references()).some((r) => r.imageId === 1)).toBe(false);
-
     expect(await runHarvestJob(db, { now: NOW, probationShare: 0.5 })).toMatchObject({
+      probation: { promoted: 1, retired: 0, demoted: 0 },
       agreementAdded: 1,
     });
     expect((await references()).map((r) => [r.imageId, r.status])).toEqual([

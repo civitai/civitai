@@ -159,7 +159,7 @@ export const DRAFT_WORKFLOW = 'txt2img:draft';
 type SliderRange = { min: number; max: number; default: number };
 
 /**
- * SD's `txt2img:draft`: an accelerator LoRA the server adds unseen, and the steps/CFG range and
+ * SD's `txt2img:draft`: a sampling mode LoRA the server adds unseen, and the steps/CFG range and
  * sampler it is trained for.
  */
 export type SdDraftMode = {
@@ -462,10 +462,10 @@ export const fluxUltraAirId = 1088507;
 export const fluxProAirId = 922358;
 export const ponyV7Air = 'urn:air:auraflow:checkpoint:civitai:1901521@2152373';
 
-// Ecosystems that expose the `enhancedCompatibility` toggle — txt2img only.
+// Surfaces that expose the `enhancedCompatibility` toggle — txt2img only.
 // Off (the default) runs sdcpp; on runs comfy. Pony/Illustrious/NoobAI are SDXL derivatives and
 // stay on sdcpp with SDXL.
-export const EXPERIMENTAL_MODE_SUPPORTED_MODELS: string[] = [
+export const EXPERIMENTAL_MODE_SUPPORTED_SURFACES: string[] = [
   'SD1',
   'SDXL',
   'Pony',
@@ -473,34 +473,28 @@ export const EXPERIMENTAL_MODE_SUPPORTED_MODELS: string[] = [
   'NoobAI',
 ];
 
-// Ecosystems that qualify for the 2-for-1 quantity bonus + footer alert. Historical name: membership
-// is a pricing decision, not "runs on sdcpp" (Flux2Klein submits 'flux2').
-export const SDCPP_SUPPORTED_ECOSYSTEMS: string[] = [
-  ...EXPERIMENTAL_MODE_SUPPORTED_MODELS,
-  'Flux2Klein_9B',
-  'Flux2Klein_9B_base',
-  'Flux2Klein_4B',
-  'Flux2Klein_4B_base',
-  'Flux3Klein',
-  'Flux3Klein_base',
-];
+// The 2-for-1 bonus: whole surfaces, plus base models on a surface that does not qualify. Historical
+// name: membership is a pricing decision, not "runs on sdcpp" (Flux2Klein submits 'flux2'). Klein 9B
+// and Flux.3 Klein are absent on purpose: they run on fal, where every bonus image is billed.
+export const SDCPP_SUPPORTED_SURFACES: string[] = [...EXPERIMENTAL_MODE_SUPPORTED_SURFACES];
+export const SDCPP_SUPPORTED_BASE_MODELS: string[] = ['Flux.2 Klein 4B', 'Flux.2 Klein 4B-base'];
 
 // Flux Pro 1.1 / Ultra: excluded from the sdcpp 2-for-1 bonus and its footer alert.
 export const SDCPP_EXCLUDED_MODEL_IDS: number[] = [fluxProAirId, fluxUltraAirId];
 
 export function usesComfyEngine({
-  ecosystem,
+  surface,
   enhancedCompatibility,
 }: {
-  ecosystem: string;
+  surface: string;
   enhancedCompatibility?: boolean;
 }): boolean {
-  return EXPERIMENTAL_MODE_SUPPORTED_MODELS.includes(ecosystem) && enhancedCompatibility === true;
+  return EXPERIMENTAL_MODE_SUPPORTED_SURFACES.includes(surface) && enhancedCompatibility === true;
 }
 
-// Per-tier per-request video quantity for ecosystems that batch multiple
+// Per-tier per-request video quantity for base models that batch multiple
 // outputs in a single job. Drives `ext.limits.vidQuantity` and the quantity
-// node max for those ecosystems. Founder treated as gold so legacy paid
+// node max for those base models. Founder treated as gold so legacy paid
 // members retain the highest cap.
 export const VID_QUANTITY_BY_TIER: Record<
   'free' | 'founder' | 'bronze' | 'silver' | 'gold',
@@ -517,7 +511,7 @@ export const VID_MAX_QUANTITY = Math.max(...Object.values(VID_QUANTITY_BY_TIER))
 // Ecosystems whose engine produces several videos from one job (Seed +
 // slotIndex), so the quantity node applies to video output and the tier cap
 // is worth upselling against.
-export const VID_QUANTITY_ECOSYSTEMS = new Set<string>(['LTXV23', 'LTXV25']);
+export const VID_QUANTITY_BASE_MODELS = new Set<string>(['LTXV 2.3', 'LTXV 2.5']);
 export const fluxModeOptions = [
   { label: 'Draft', value: fluxDraftAir },
   { label: 'Standard', value: fluxStandardAir },
@@ -537,10 +531,10 @@ export const fluxModeOptions = [
 
 /**
  * Resolution tiers used across generation ecosystems.
- * - 480p / 720p / 1080p: video tiers (short side ≈ named pixels)
+ * - 480p / 720p / 1080p / 1440p / 2160p: video tiers (short side ≈ named pixels)
  * - 2K / 4K: image tiers (long side ≈ 2560 / 4096)
  */
-export type GenerationResolution = '480p' | '720p' | '1080p' | '2K' | '4K';
+export type GenerationResolution = '480p' | '720p' | '1080p' | '1440p' | '2160p' | '2K' | '4K';
 
 export type GenerationAspectRatio =
   | '21:9'
@@ -603,6 +597,22 @@ export const aspectRatioDimensions: Record<
     '4:5': { width: 864, height: 1080 },
     '2:3': { width: 1080, height: 1620 },
     '9:16': { width: 1080, height: 1920 },
+  },
+  '1440p': {
+    '21:9': { width: 3360, height: 1440 },
+    '16:9': { width: 2560, height: 1440 },
+    '4:3': { width: 1920, height: 1440 },
+    '1:1': { width: 1440, height: 1440 },
+    '3:4': { width: 1440, height: 1920 },
+    '9:16': { width: 1440, height: 2560 },
+  },
+  '2160p': {
+    '21:9': { width: 5040, height: 2160 },
+    '16:9': { width: 3840, height: 2160 },
+    '4:3': { width: 2880, height: 2160 },
+    '1:1': { width: 2160, height: 2160 },
+    '3:4': { width: 2160, height: 2880 },
+    '9:16': { width: 2160, height: 3840 },
   },
   '2K': {
     '21:9': { width: 3360, height: 1440 },

@@ -23,7 +23,7 @@ import { formatDate } from '~/utils/date-helpers';
 import { createImageElement } from '~/utils/image-utils';
 import { getLoginLink } from '~/utils/login-helpers';
 import { showSuccessNotification } from '~/utils/notifications';
-import { formatBytes } from '~/utils/number-helpers';
+import { formatByteLimit } from '~/utils/number-helpers';
 import { trpc } from '~/utils/trpc';
 
 const avatarQuerySchema = z.object({
@@ -105,7 +105,7 @@ export default function IntentAvatar() {
 
       if (bytes > constants.mediaUpload.maxImageFileSize) {
         setErrorMsg(
-          `File (${formatBytes(bytes)}) should not exceed ${formatBytes(
+          `File (${formatByteLimit(bytes)}) should not exceed ${formatByteLimit(
             constants.mediaUpload.maxImageFileSize
           )}.`
         );

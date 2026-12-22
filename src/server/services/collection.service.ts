@@ -1,3 +1,5 @@
+import { collectionItemAddedByIdForViewer } from '~/server/utils/collection-item-adder';
+import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import {
   ACTION_UNAVAILABLE_WHILE_IMPERSONATING,
   assertNotImpersonating,
@@ -32,6 +34,7 @@ import type { CoverageAudience } from '~/server/services/generation/coverage-sou
 import { FEATURED_MODEL_COLLECTION_ID } from '~/server/common/constants';
 import {
   ArticleSort,
+  CollectionItemSort,
   CollectionReviewSort,
   CollectionSort,
   ImageSort,
@@ -43,6 +46,8 @@ import {
 } from '~/server/common/enums';
 import { hasBlockMarker } from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { int4Only, runHotRead13 } from '~/server/services/hot-reads-13.reads';
+import { hotReads14OnForId } from '~/server/services/hot-reads-14.reads';
 import { kyselyWrite } from '~/server/db/kyselyDb';
 import { deleteUnpaidContestEntries } from '@civitai/db-queries/challenge-entry-fee';
 import { sql, type Kysely } from 'kysely';
@@ -62,7 +67,6 @@ import { withCollectionSubmissionLimits } from '~/server/services/collection-sub
 import { logToAxiom } from '~/server/logging/client';
 import { queueCollectionMembershipUpdate } from '~/server/services/collection-index-sync';
 import { UserHubSourceType } from '~/shared/utils/prisma/enums';
-import { SONGS_UNAVAILABLE_MESSAGE } from '~/shared/form-graph/generation/audio/song-metadata';
 import { isRestrictedImage, RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
 import {
   collectionItemLagId,
@@ -76,6 +80,7 @@ import {
   refreshHasReceivedReviews,
   tagIdsForImagesCache,
   userCollectionCountCache,
+  userFolderCountCache,
 } from '~/server/redis/caches';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
 import { REDIS_SYS_KEYS, sysRedis, withSysReadDeadline } from '~/server/redis/client';
@@ -115,7 +120,6 @@ import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
 import { getModeratedTags } from '~/server/services/system-cache';
 import { applyTagRules, insertTagsOnImageNew } from '~/server/services/tagsOnImageNew.service';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
-import type { IngestImageInput } from '~/server/schema/image.schema';
 import { getAllImages, enqueueImageIngestion } from '~/server/services/image.service';
 import type { GetModelsWithImagesAndModelVersions } from '~/server/services/model.service';
 import { createNotification } from '~/server/services/notification.service';
@@ -193,11 +197,7 @@ import {
   getServableCoverCollectionIds,
   isCoverWithinBrowsingLevel,
 } from '~/server/services/collection-cover-visibility';
-import {
-  assertImageVisibleToViewer,
-  canSeeSongs,
-  songsHiddenSql,
-} from '~/server/services/image-visibility.service';
+import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import {
   JUDGE_RATING_METADATA_KEY,
@@ -317,25 +317,20 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
     keyset = !anchor
       ? { id: { in: [] } }
       : anchor.createdAt === null
-        ? { OR: [{ createdAt: null, id: { lte: cursor } }, { createdAt: { not: null } }] }
-        : {
-            OR: [
-              { createdAt: anchor.createdAt, id: { lte: cursor } },
-              { createdAt: { lt: anchor.createdAt } },
-            ],
-          };
+      ? { OR: [{ createdAt: null, id: { lte: cursor } }, { createdAt: { not: null } }] }
+      : {
+          OR: [
+            { createdAt: anchor.createdAt, id: { lte: cursor } },
+            { createdAt: { lt: anchor.createdAt } },
+          ],
+        };
   }
 
   // Optional case-insensitive name search (additive — `query` is omitted by every
   // pre-existing caller, so `undefined` leaves the where clause byte-identical).
   const trimmedQuery = query?.trim();
 
-  // Playlists hold songs: until music is public, only the owner's own list and viewers who can see
-  // songs include them. A NULL type is an untyped collection, so it is matched explicitly.
-  const showsPlaylists = canSeeSongs(user) || (!!user && userId === user.id);
-
   const and: Prisma.CollectionWhereInput[] = [];
-  if (!showsPlaylists) and.push({ OR: [{ type: null }, { type: { not: CollectionType.Music } }] });
   if (keyset) and.push(keyset);
 
   const collections = await dbRead.collection.findMany({
@@ -358,6 +353,51 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
 
   return collections;
 };
+
+/**
+ * `getUserCollectionPermissionsByIds`' read. `kysely`: the statement runs on the pg pools, which
+ * parse a user-defined enum array only once `registerEnumArrayTypeParsers` has run, so it reads
+ * `contributorPermissions` as `text[]` (the same strings Prisma returns) rather than depend on that.
+ */
+export function collectionPermissionsStatement({
+  ids,
+  userId,
+  kysely = false,
+}: {
+  ids: number[];
+  userId?: number;
+  kysely?: boolean;
+}) {
+  return Prisma.sql`
+    SELECT
+      c.id,
+      c.read::"CollectionReadConfiguration" as "read",
+      c.write::"CollectionWriteConfiguration" as "write",
+      c."userId",
+      c.type::"CollectionType" as "type",
+      c.mode::"CollectionMode" as "mode",
+      c."collaborationDisabledAt",
+      c."archivedAt",
+      ${
+        userId
+          ? Prisma.sql`cc.permissions${
+              kysely ? Prisma.raw('::text[]') : Prisma.empty
+            } as "contributorPermissions", ci.id IS NOT NULL as "hasAcceptedSeat"`
+          : Prisma.sql`NULL as "contributorPermissions", false as "hasAcceptedSeat"`
+      }
+    FROM "Collection" c
+    ${
+      userId
+        ? Prisma.sql`
+          LEFT JOIN "CollectionContributor" cc ON cc."collectionId" = c.id AND cc."userId" = ${userId}
+          LEFT JOIN "CollectionInvite" ci ON ci."collectionId" = c.id AND ci."userId" = ${userId}
+            AND ci.status = ${CollectionInviteStatus.Accepted}::"CollectionInviteStatus"
+        `
+        : Prisma.empty
+    }
+    WHERE c.id IN (${Prisma.join(ids)})
+  `;
+}
 
 export async function getUserCollectionPermissionsByIds({
   ids,
@@ -383,33 +423,19 @@ export async function getUserCollectionPermissionsByIds({
     hasAcceptedSeat: boolean;
   };
 
-  const collections = await dbRead.$queryRaw<CollectionPermissionRow[]>`
-    SELECT
-      c.id,
-      c.read::"CollectionReadConfiguration" as "read",
-      c.write::"CollectionWriteConfiguration" as "write",
-      c."userId",
-      c.type::"CollectionType" as "type",
-      c.mode::"CollectionMode" as "mode",
-      c."collaborationDisabledAt",
-      c."archivedAt",
-      ${
-        userId
-          ? Prisma.sql`cc.permissions as "contributorPermissions", ci.id IS NOT NULL as "hasAcceptedSeat"`
-          : Prisma.sql`NULL as "contributorPermissions", false as "hasAcceptedSeat"`
-      }
-    FROM "Collection" c
-    ${
-      userId
-        ? Prisma.sql`
-          LEFT JOIN "CollectionContributor" cc ON cc."collectionId" = c.id AND cc."userId" = ${userId}
-          LEFT JOIN "CollectionInvite" ci ON ci."collectionId" = c.id AND ci."userId" = ${userId}
-            AND ci.status = ${CollectionInviteStatus.Accepted}::"CollectionInviteStatus"
-        `
-        : Prisma.empty
-    }
-    WHERE c.id IN (${Prisma.join(ids)})
-  `;
+  // On the Kysely path, collection ids past int4 are left out (Prisma matched no row for them), and
+  // a viewer id past int4 keeps the read on Prisma, which matches no contributor or invite row for
+  // it where the pg pools would raise "out of range".
+  const kyselyOn = hotReads14OnForId(userId);
+  const askedIds = kyselyOn ? int4Only(ids) : ids;
+  const collections = askedIds.length
+    ? await runHotRead13<CollectionPermissionRow>(
+        dbRead,
+        collectionPermissionsStatement({ ids: askedIds, userId, kysely: kyselyOn }),
+        kyselyOn,
+        'tag'
+      )
+    : [];
 
   const collectionMap = new Map(collections.map((c) => [c.id, c]));
 
@@ -1067,28 +1093,6 @@ export async function imageCollectionType(imageId: number) {
   return image?.type === MediaType.audio ? CollectionType.Music : CollectionType.Image;
 }
 
-/** Playlists and the songs in them are for `music` flag holders and moderators only. */
-export function assertCanUseMusicCollections(
-  canUseMusic: boolean | undefined,
-  isModerator: boolean | undefined
-) {
-  if (!canUseMusic && !isModerator) throw throwAuthorizationError(SONGS_UNAVAILABLE_MESSAGE);
-}
-
-/** `assertCanUseMusicCollections` when any of `imageIds` is a song. */
-async function assertCanSaveSongs(
-  imageIds: number[],
-  canUseMusic: boolean | undefined,
-  isModerator: boolean | undefined
-) {
-  if (canUseMusic || isModerator || !imageIds.length) return;
-  const song = await dbRead.image.findFirst({
-    where: { id: { in: imageIds }, type: MediaType.audio },
-    select: { id: true },
-  });
-  if (song) assertCanUseMusicCollections(canUseMusic, isModerator);
-}
-
 /**
  * Apply a collection's configured `metadata.autoTagId` to the images just added to it.
  *
@@ -1369,7 +1373,6 @@ export const saveItemInCollections = async ({
     csamReview = false,
     removeFromCollectionIds,
     canAccessUserChallenges,
-    canUseMusic,
     folderAccess,
     ownerView,
     impersonatedBy,
@@ -1381,7 +1384,6 @@ export const saveItemInCollections = async ({
     isModerator?: boolean;
     csamReview?: boolean;
     canAccessUserChallenges?: boolean;
-    canUseMusic?: boolean;
     folderAccess?: FolderWriteAccess;
     impersonatedBy: number | null | undefined;
     /** `credentialViews(ctx).asOwner`, for the added image's visibility check. */
@@ -1409,7 +1411,6 @@ export const saveItemInCollections = async ({
       itemKey === 'imageId'
         ? await imageCollectionType(input.imageId as number)
         : inputToCollectionType[itemKey];
-    if (type === CollectionType.Music) assertCanUseMusicCollections(canUseMusic, isModerator);
     // check if all collections match the Model type
     const filteredCollections = collections.filter((c) => c.type === type || c.type == null);
 
@@ -1436,8 +1437,6 @@ export const saveItemInCollections = async ({
   if (itemKey === 'model3dId' && collections.some((c) => c.mode === CollectionMode.Contest)) {
     throw throwBadRequestError('3D models cannot be entered into contest collections');
   }
-  if (collections.some((c) => c.type === CollectionType.Music))
-    assertCanUseMusicCollections(canUseMusic, isModerator);
   // Playlists are plain lists of songs: no contest gates cover them.
   if (
     collections.some((c) => c.type === CollectionType.Music && c.mode === CollectionMode.Contest)
@@ -1994,7 +1993,6 @@ export const upsertCollection = async ({
     userId: number;
     isModerator?: boolean;
     isMember?: boolean;
-    canUseMusic?: boolean;
     /** Only `createFolder` sets this; the client input can never make a folder. */
     asFolder?: boolean;
     /** A moderator on a session or a full-access key (`actsAsModerator`). */
@@ -2011,7 +2009,6 @@ export const upsertCollection = async ({
     isModerator,
     asModerator = false,
     isMember,
-    canUseMusic,
     id,
     name,
     description,
@@ -2086,8 +2083,6 @@ export const upsertCollection = async ({
       },
     });
     if (!currentCollection) throw throwNotFoundError(`No collection with id ${id}`);
-    if (currentCollection.type === CollectionType.Music)
-      assertCanUseMusicCollections(canUseMusic, isModerator);
 
     // An editor shown no cover because it is hidden from them sends `image: null`; that leaves the
     // stored cover as it is rather than removing it.
@@ -2140,10 +2135,6 @@ export const upsertCollection = async ({
     // Before the transaction: the checks inside it pass `tx`, which the bytes check skips.
     if (!imageId && image?.url)
       startUploadBytesCheck({ keys: keysIn(image.url), site: 'collection-cover' });
-    // A new cover that is a song needs the music flag; a cover kept as it was is not re-judged.
-    const nextCoverId = imageId ?? image?.id;
-    if (nextCoverId != null && nextCoverId !== currentCollection.image?.id)
-      await assertCanSaveSongs([nextCoverId], canUseMusic, isModerator);
 
     const updated = await dbWrite.$transaction(async (tx) => {
       // Decided in the transaction: a cover row deleted after this read fails the `connect`
@@ -2269,6 +2260,7 @@ export const upsertCollection = async ({
     // Count-cache refresh hits Redis — run it after the txn commits so it can't
     // add network latency to the interactive transaction's timeout budget.
     await userCollectionCountCache.refresh(updated.userId);
+    if (isFolder) await userFolderCountCache.refresh(updated.userId);
 
     if (nextRead === CollectionReadConfiguration.Public && currentCollection.read !== nextRead) {
       // Only restores posts the collection itself hid: the `unpublishedByCollection` marker, or a
@@ -2295,7 +2287,8 @@ export const upsertCollection = async ({
             p."metadata"->>'unpublishedByCollection' = ${String(updated.id)}
             OR NOT p."metadata" ? 'unpublishedByCollection'
           )
-          AND NOT p."metadata" ?| array['unpublishedAt', 'unpublishedBy', 'unpublishedReason', 'repairStampAt']
+          AND NOT p."metadata" ?| array['unpublishedAt', 'unpublishedBy', 'unpublishedReason', 'repairStampAt',
+            'takedown', 'takedownClearedAt']
           AND NOT EXISTS (
             SELECT 1 FROM "User" u WHERE u.id = p."userId" AND u."bannedAt" IS NOT NULL
           )
@@ -2387,7 +2380,7 @@ export const upsertCollection = async ({
     // Start image ingestion only if it's ingestion status is pending
     if (updated.image && updated.image.ingestion === ImageIngestionStatus.Pending) {
       enqueueImageIngestion({
-        images: [updated.image as IngestImageInput],
+        images: [updated.image],
         name: 'collection-image-ingest',
         userId,
       });
@@ -2451,7 +2444,6 @@ export const upsertCollection = async ({
   if (type === CollectionType.Model3D && mode === CollectionMode.Contest) {
     throw throwBadRequestError('3D model collections cannot be contests');
   }
-  if (type === CollectionType.Music) assertCanUseMusicCollections(canUseMusic, isModerator);
   if (type === CollectionType.Music && mode === CollectionMode.Contest) {
     throw throwBadRequestError('Playlists cannot be contests');
   }
@@ -2460,7 +2452,6 @@ export const upsertCollection = async ({
     if ((await imageCollectionType(imageId)) !== type)
       throw throwBadRequestError('Collection type mismatch');
   }
-  if (imageId) await assertCanSaveSongs([imageId], canUseMusic, isModerator);
 
   for (const [itemKey, itemId] of [
     ['imageId', imageId],
@@ -2592,11 +2583,12 @@ export const upsertCollection = async ({
   });
 
   await userCollectionCountCache.refresh(userId);
+  if (asFolder) await userFolderCountCache.refresh(userId);
   await bustContestCollectionItemsCache([imageId]);
 
   if (collection.image && collection.image.ingestion === ImageIngestionStatus.Pending) {
     enqueueImageIngestion({
-      images: [collection.image as IngestImageInput],
+      images: [collection.image],
       name: 'collection-image-ingest',
       userId,
     });
@@ -2644,14 +2636,13 @@ export const updateCollectionCoverImage = async ({
   input: UpdateCollectionCoverImageInput & {
     userId: number;
     isModerator?: boolean;
-    canUseMusic?: boolean;
     /** A moderator on a session or a full-access key (`actsAsModerator`). */
     asModerator?: boolean;
     /** `credentialViews(ctx).asOwner`: without it the manager is no owner of the image. */
     ownerView: boolean;
   };
 }) => {
-  const { id, imageId, userId, isModerator, canUseMusic, asModerator = false, ownerView } = input;
+  const { id, imageId, userId, isModerator, asModerator = false, ownerView } = input;
   const permission = await getUserCollectionPermissionsById({
     id,
     userId,
@@ -2661,21 +2652,11 @@ export const updateCollectionCoverImage = async ({
   if (!permission.manage) {
     throw throwAuthorizationError('You do not have permission to manage this collection');
   }
-  if (!canUseMusic && !isModerator) {
-    const collection = await dbRead.collection.findUnique({
-      where: { id },
-      select: { type: true },
-    });
-    if (collection?.type === CollectionType.Music)
-      assertCanUseMusicCollections(canUseMusic, isModerator);
-    await assertCanSaveSongs([imageId], canUseMusic, isModerator);
-  }
 
   await assertImageVisibleToViewer({
     id: imageId,
     userId: ownerViewerId(userId, ownerView),
     isModerator: asModerator,
-    music: !!canUseMusic || asModerator,
     confirmBlockOnPrimary: true,
   });
   await assertCollectionCoverAllowed(imageId, asModerator);
@@ -2747,6 +2728,76 @@ function createCollectionCursor(seed: number, sortKey: number, id: number): stri
   return `${seed}:${sortKey}:${id}`;
 }
 
+function collectionItemSortKey(type: CollectionType | null, sort: CollectionItemSort) {
+  const direction: 'ASC' | 'DESC' = sort === CollectionItemSort.Oldest ? 'ASC' : 'DESC';
+  const byItem = { join: Prisma.empty, key: 'ci.id', tie: 'ci.id', direction };
+  if (sort === CollectionItemSort.RecentlyAdded) return byItem;
+  // Keys and null placement follow each type's feed (getModelsRaw, getPostSortClauses,
+  // getArticles, getAllImages); COALESCE puts the nulls where that feed's ORDER BY does, so a
+  // row comparison can page through them.
+  switch (type) {
+    case CollectionType.Model:
+      return {
+        join: Prisma.sql`LEFT JOIN "ModelMetric" mm ON mm."modelId" = ci."modelId"`,
+        key: `COALESCE(mm."lastVersionAt", '${
+          direction === 'DESC' ? '-infinity' : 'infinity'
+        }'::timestamp)`,
+        tie: 'ci."modelId"',
+        direction,
+      };
+    case CollectionType.Post:
+      return {
+        join: Prisma.sql`LEFT JOIN "Post" p ON p.id = ci."postId"`,
+        key: `COALESCE(p."publishedAt", 'infinity'::timestamp)`,
+        tie: 'ci."postId"',
+        direction,
+      };
+    case CollectionType.Article:
+      return {
+        join: Prisma.sql`LEFT JOIN "Article" a ON a.id = ci."articleId"`,
+        key: `COALESCE(a."publishedAt", 'infinity'::timestamp)`,
+        tie: 'ci."articleId"',
+        direction,
+      };
+    case CollectionType.Image:
+    case CollectionType.Music:
+      return { join: Prisma.empty, key: 'ci."imageId"', tie: 'ci.id', direction };
+    default:
+      return byItem;
+  }
+}
+
+/**
+ * ORDER BY and keyset cursor for a collection item read in the collection page's own sort.
+ * The cursor item's position is read only within `cursorScope`, so an id outside it pages to
+ * nothing.
+ */
+export function collectionItemSortSql({
+  type,
+  sort,
+  cursorId,
+  cursorScope,
+}: {
+  type: CollectionType | null;
+  sort: CollectionItemSort;
+  cursorId?: number;
+  cursorScope: Prisma.Sql;
+}) {
+  const { join, key, tie, direction } = collectionItemSortKey(type, sort);
+  const dir = Prisma.raw(direction);
+  const position = Prisma.raw(`${key}, ${tie}`);
+  const cursorCondition = cursorId
+    ? Prisma.sql`AND (${position}) ${Prisma.raw(direction === 'DESC' ? '<' : '>')} (
+        SELECT ${position} FROM "CollectionItem" ci ${join} WHERE ci.id = ${cursorId} ${cursorScope}
+      )`
+    : Prisma.empty;
+  return {
+    join,
+    orderBy: Prisma.sql`${Prisma.raw(key)} ${dir}, ${Prisma.raw(tie)} ${dir}`,
+    cursorCondition,
+  };
+}
+
 export type CollectionItemsResult = {
   items: CollectionItemExpanded[];
   nextCursor?: string;
@@ -2793,6 +2844,7 @@ export const getCollectionItemsByCollectionId = async ({
     forReview,
     awaitingHumanReview,
     reviewSort,
+    sort,
     collectionTagId,
   } = input;
 
@@ -2841,7 +2893,7 @@ export const getCollectionItemsByCollectionId = async ({
     return dbWrite.collection.findUniqueOrThrow(collectionFindArgs);
   });
 
-  const useRandomSort = !forReview && collection.mode === CollectionMode.Contest;
+  const useRandomSort = !forReview && !sort && collection.mode === CollectionMode.Contest;
 
   // The system user stamps every item it touches, accept and reject included, so the stamp alone
   // means "the AI saw this". Only a stamped item still sitting in REVIEW is waiting on a person.
@@ -2969,12 +3021,23 @@ export const getCollectionItemsByCollectionId = async ({
         )}`
       : Prisma.sql``;
 
+    const itemSort = sort
+      ? collectionItemSortSql({
+          type: collection.type,
+          sort,
+          cursorId: parsedCursor.id,
+          cursorScope: Prisma.sql`AND ci."collectionId" = ${collectionId} ${ownItemsCondition}`,
+        })
+      : undefined;
+
     // Cursor condition for compound ordering (createdAt, id)
     // The cursor item is looked up only among the items this viewer may list.
     const cursorItemScope = Prisma.sql`AND "collectionId" = ${collectionId} ${
       requireRead && !readsAll ? Prisma.sql`AND "addedById" = ${user?.id}` : Prisma.sql``
     }`;
-    const cursorCondition = parsedCursor.id
+    const cursorCondition = itemSort
+      ? itemSort.cursorCondition
+      : parsedCursor.id
       ? sortDirection === 'DESC'
         ? Prisma.sql`AND (
             ci."createdAt" < (SELECT "createdAt" FROM "CollectionItem" WHERE id = ${parsedCursor.id} ${cursorItemScope})
@@ -3014,7 +3077,11 @@ export const getCollectionItemsByCollectionId = async ({
         ci."postId",
         ci."imageId",
         ci."articleId",
-        ${forReview ? Prisma.sql`ci."status"::text as status,` : Prisma.sql``}
+        ${
+          forReview || statuses.some((status) => status !== CollectionItemStatus.ACCEPTED)
+            ? Prisma.sql`ci."status"::text as status,`
+            : Prisma.sql``
+        }
         ${
           forReview
             ? Prisma.sql`ci."rejectionReason"::text as "rejectionReason", ci."rejectionDetail",`
@@ -3027,6 +3094,7 @@ export const getCollectionItemsByCollectionId = async ({
           ? Prisma.sql`LEFT JOIN "Image" i ON ci."imageId" = i.id`
           : Prisma.sql``
       }
+      ${itemSort?.join ?? Prisma.sql``}
       WHERE ci."collectionId" = ${collectionId}
         AND ci."status" IN (${Prisma.raw(statusArray)})
         ${tagCondition}
@@ -3035,7 +3103,9 @@ export const getCollectionItemsByCollectionId = async ({
         ${reviewVisibleCondition}
         ${ownItemsCondition}
         ${cursorCondition}
-      ORDER BY ci."createdAt" ${Prisma.raw(sortDirection)}, ci.id DESC
+      ORDER BY ${
+        itemSort?.orderBy ?? Prisma.sql`ci."createdAt" ${Prisma.raw(sortDirection)}, ci.id DESC`
+      }
       LIMIT ${limit + 1}
     `;
 
@@ -3343,6 +3413,11 @@ export const getUserCollectionItemsByItem = async ({
 
       return {
         ...collectionItem,
+        addedById: collectionItemAddedByIdForViewer({
+          addedById: collectionItem.addedById,
+          permissions: permission,
+          viewerId: userId,
+        }),
         canRemoveItem:
           collectionItem.addedById === userId || ownsEntity || permission.manage || !!isModerator,
       };
@@ -3358,7 +3433,7 @@ export const deleteCollectionById = async ({
   const collectionDeleteFindArgs = {
     // Confirm the collection belongs to the user:
     where: { id, userId: isModerator ? undefined : userId },
-    select: { id: true, mode: true },
+    select: { id: true, mode: true, userId: true },
   } as const;
   const collection = await dbRead.collection
     .findFirstOrThrow(collectionDeleteFindArgs)
@@ -3374,6 +3449,7 @@ export const deleteCollectionById = async ({
   await detachPostsFromCollection(id);
 
   const res = await dbWrite.collection.delete({ where: { id } });
+  await userCollectionCountCache.refresh(collection.userId);
 
   // UserHubSource.targetId is polymorphic, so there is no foreign key to cascade
   // through — a hub would keep pointing at a collection that no longer exists and
@@ -3396,6 +3472,8 @@ export const deleteCollectionById = async ({
     preventReplicationLag('collection', id),
     preventReplicationLag('userCollections', userId),
   ]);
+  if (collection.mode === CollectionMode.Folder)
+    await userFolderCountCache.refresh(collection.userId);
 
   return res;
 };
@@ -3703,7 +3781,7 @@ export const updateCollectionItemsStatus = async ({
       `;
 
       if (unrated.length) {
-        const { failed } = await queueNeverScannedRescan(
+        const { failed, spent } = await queueNeverScannedRescan(
           unrated.filter((r) => r.state === 'scanning').map((r) => r.imageId),
           Prisma.sql`p."collectionId" = ${collectionId}`
         );
@@ -3711,7 +3789,7 @@ export const updateCollectionItemsStatus = async ({
           throw throwBadRequestError(
             'Some of the items selected are waiting for moderator review.'
           );
-        if (failed.length || unrated.some((r) => r.state === 'failed'))
+        if (failed.length || spent.length || unrated.some((r) => r.state === 'failed'))
           throw throwBadRequestError(
             'The scan failed for some of the items selected; ask a moderator.'
           );
@@ -3730,13 +3808,14 @@ export const updateCollectionItemsStatus = async ({
     status === CollectionItemStatus.ACCEPTED || status === CollectionItemStatus.REJECTED;
 
   // Capture prior state before the status write so we only notify on real transitions.
-  const priorItems =
+  let priorItems =
     isReviewOutcome && collectionItemIds.length > 0
       ? await dbWrite.collectionItem.findMany({
           where: { id: { in: collectionItemIds }, collectionId },
           select: {
             id: true,
             addedById: true,
+            note: true,
             status: true,
             rejectionReason: true,
             rejectionDetail: true,
@@ -3747,6 +3826,28 @@ export const updateCollectionItemsStatus = async ({
           },
         })
       : [];
+
+  // Rejecting an entry you added yourself removes it. A REJECTED row records a decision about
+  // someone else's submission (it blocks a resubmit and carries the reason they are sent); on
+  // your own entry it only hides it, and leaves it counted as saved. An auto-featured row stays
+  // a tombstone, as in `removeCollectionItem`. Contests keep the row: the daily-challenge job
+  // refunds paid review fees from REJECTED entries.
+  if (isRejection && !isSystem && collection.mode !== CollectionMode.Contest) {
+    const ownItems = priorItems.filter((item) => item.addedById === userId);
+    const autoFeatureUserId = ownItems.length ? await getAutoFeatureUserId() : null;
+    const removable = ownItems.filter((item) => !isAutoFeaturedRow(item, autoFeatureUserId));
+    if (removable.length) {
+      const removableIds = removable.map((item) => item.id);
+      await dbWrite.collectionItem.deleteMany({
+        where: { id: { in: removableIds }, collectionId, addedById: userId },
+      });
+      const imageIds = removable.flatMap((item) => (item.imageId ? [item.imageId] : []));
+      if (imageIds.length) await bustContestCollectionItemsCache(imageIds);
+      const removed = new Set(removableIds);
+      collectionItemIds = collectionItemIds.filter((id) => !removed.has(id));
+      priorItems = priorItems.filter((item) => !removed.has(item.id));
+    }
+  }
 
   let written = priorItems;
   let withheldItemIds: number[] = [];
@@ -3934,6 +4035,33 @@ const findFeeChallenge = (collectionId: number) =>
     select: { id: true, entryFee: true, buzzType: true },
   });
 
+/**
+ * Refuses, with the entry save's own message, a member whose balance cannot cover the entry fee
+ * for `imageIds`, plus `spentFirst` when that is charged to the same account before the save.
+ * Writes and charges nothing; the save still charges, and decides a balance that drops in between.
+ */
+export const assertCanPayContestEntryFee = async ({
+  collectionId,
+  userId,
+  imageIds,
+  spentFirst,
+}: {
+  collectionId: number;
+  userId: number;
+  imageIds: number[];
+  spentFirst?: { amount: number; spendType: BuzzSpendType };
+}) => {
+  if (imageIds.length === 0) return;
+  const feeChallenge = await findFeeChallenge(collectionId);
+  if (!feeChallenge || feeChallenge.entryFee <= 0) return;
+  const accountType = feeChallenge.buzzType === 'green' ? 'green' : 'yellow';
+  const { getUserBuzzAccount } = await import('~/server/services/buzz.service');
+  const [account] = await getUserBuzzAccount({ accountId: userId, accountType });
+  const alsoSpent = spentFirst?.spendType === accountType ? spentFirst.amount : 0;
+  if ((account?.balance ?? 0) < feeChallenge.entryFee * imageIds.length + alsoSpent)
+    throw throwInsufficientFundsError('You do not have enough Buzz to pay the entry fee.');
+};
+
 // Charge the active user-challenge entry fee for `imageIds` on this collection, if any.
 // Idempotent per (challenge, image) — see chargeEntryFees. No-op for empty input or collections
 // without an Active fee challenge. Returns the paid/unpaid partition when a charge ran; entry
@@ -4063,12 +4191,16 @@ export const validateContestCollectionEntry = async ({
     if (blocked) throw throwBadRequestError('This challenge is not available.');
   }
 
-  // No moderator exception: no one but the uploader would see the entry in the contest.
   if (imageIds.length > 0) {
     const entryImages = await dbRead.image.findMany({
       where: { id: { in: imageIds } },
-      select: { nsfwLevel: true, modelRestricted: true },
+      select: { userId: true, nsfwLevel: true, modelRestricted: true },
     });
+    // Runs before this function charges the entry fee; a refusal after the charge keeps the fee.
+    if (!isModerator && entryImages.some((image) => image.userId !== userId)) {
+      throw throwBadRequestError('You can only submit your own images to a contest.');
+    }
+    // No moderator exception: no one but the uploader would see the entry in the contest.
     if (entryImages.some(isRestrictedImage)) {
       throw throwBadRequestError(
         `This image can't be entered: ${RESTRICTED_IMAGE_REASON}. Please enter a different image.`
@@ -4476,7 +4608,6 @@ export const bulkSaveItems = async ({
     isModerator,
     csamReview = false,
     canAccessUserChallenges,
-    canUseMusic,
     folderAccess,
     ownerView,
     impersonatedBy,
@@ -4488,7 +4619,6 @@ export const bulkSaveItems = async ({
     isModerator?: boolean;
     csamReview?: boolean;
     canAccessUserChallenges?: boolean;
-    canUseMusic?: boolean;
     folderAccess?: FolderWriteAccess;
     impersonatedBy: number | null | undefined;
     /** `credentialViews(ctx).asOwner`, for the added images' visibility check. */
@@ -4506,8 +4636,6 @@ export const bulkSaveItems = async ({
   });
 
   if (!collection) throw throwNotFoundError('No collection with id ' + collectionId);
-  if (collection.type === CollectionType.Music)
-    assertCanUseMusicCollections(canUseMusic, isModerator);
   for (const [type, ids] of [
     [CollectionType.Model, modelIds],
     [CollectionType.Image, imageIds],
@@ -4665,7 +4793,6 @@ export const bulkSaveItems = async ({
         where: { imageId: { in: imageIds }, collectionId },
       })
     ).map((item) => item.imageId);
-    await assertCanSaveSongs(imageIds, canUseMusic, isModerator);
     // A playlist takes only the songs among them.
     const songIds =
       collection.type === CollectionType.Music
@@ -4856,15 +4983,15 @@ type CollectionImageRaw = {
 export const getCollectionCoverImages = async ({
   collectionIds,
   imagesPerCollection,
+  withMeta,
   browsingLevel,
   showsImage,
-  viewer,
 }: {
   collectionIds: number[];
   imagesPerCollection: number;
+  /** Read each image's generation data (`meta`); without it `meta` is null and never read. */
+  withMeta: boolean;
   browsingLevel: number;
-  /** Who the covers are for: songs only for `canSeeSongs`, or their owner. */
-  viewer: SessionUser | undefined;
   /** The viewer's browsing-tag filter, from `getShowcaseImageFilter`. */
   showsImage: (image: {
     userId?: number;
@@ -4888,7 +5015,7 @@ export const getCollectionCoverImages = async ({
         'mimeType', i."mimeType",
         'scannedAt', i."scannedAt",
         'type', i."type",
-        'meta', i."meta",
+        'meta', ${withMeta ? Prisma.sql`i."meta"` : Prisma.sql`NULL`},
         'userId', i."userId",
         'poi', i."poi",
         'minor', i."minor",
@@ -4904,7 +5031,6 @@ export const getCollectionCoverImages = async ({
           imageSql,
           // The string is dropped below with an image above the viewer's level.
           srcImageLevels: allBrowsingLevelsFlag,
-          songsHidden: songsHiddenSql({ music: canSeeSongs(viewer), ownerId: viewer?.id }),
         })}`
       : [];
   const withinLevel = itemImages.filter(
@@ -5311,11 +5437,11 @@ export const setCollectionItemNsfwLevel = async ({
   // Both branches can send the image back through the scan.
   await assertMayLoosenImagesAs([imageId], { isModerator, csamReview });
   if (image.ingestion !== ImageIngestionStatus.Scanned || !image.scanned) {
-    const { failed } = await queueNeverScannedRescan(
+    const { failed, spent } = await queueNeverScannedRescan(
       [imageId],
       Prisma.sql`p."collectionId" = ${collectionItem.collectionId}`
     );
-    if (failed.length) throw throwBadRequestError(SCAN_FAILED_ERROR);
+    if (failed.length || spent.length) throw throwBadRequestError(SCAN_FAILED_ERROR);
     throw throwBadRequestError('This image is still being scanned. Try again shortly.');
   }
 

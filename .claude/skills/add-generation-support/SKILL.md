@@ -87,6 +87,7 @@ Based on research, pick the right shape:
 
 - **Single model, simple**: one `sliderDef` per parameter, one aspect ratio set. Seedance is a good reference.
 - **Multiple versions with same controls but different defaults**: use `createCheckpointGraph` with `versions.options`. Parameter defaults can vary via `ctx.model?.id` checks. Seedream is a reference.
+- **A version that runs only some workflows** (one does reference-to-video, another keyframes): give `checkpointDef` a per-workflow `versions.options` list and `defaultModelId`. In a `modelLocked` ecosystem the picker then hides the other versions and swaps a stale pick to that workflow's default, with no custom `correct`. When the user is gated from that default, `checkpointDef` falls back to the ecosystem default, which may not run the workflow, so the handler must still refuse a workflow/version pair it cannot serve (`createFlux3VideoInput`). Qwen (`image/qwen.graph.ts`) and Flux 3 Video (`flux3VideoVersionsFor`) are references.
 - **Multiple versions with different capability sets**: use a computed `<name>Variant` discriminator and branch into separate subgraphs. Ernie is a reference — base has LoRAs, turbo doesn't.
 - **Model-dependent defaults on the same node key**: if both variants have `cfgScale` but different defaults, just declare each branch arm with its own `sliderDef` defaults. **Do NOT add a `.effect()` that calls `set('cfgScale', ...)` on variant change** — see "Don't use `.effect()` to reset slider values across variants" below.
 
@@ -163,13 +164,23 @@ inline, or it rebuilds them on every keystroke. Hoist the def, or wrap it in `ca
 on the values it reads (`tripoFaceLimitDef` in `model3d/tripo.graph.ts`). `no-churning-field-def`
 fails otherwise.
 
+**Reuse an existing field name before adding one.** List the field names already in use
+(`grep -rhoPz "\.field\(\s*'\w+'" src/shared/form-graph/generation | tr '\0' '\n' | grep -oP "'\K\w+" | sort | uniq -c`;
+prettier often puts the name on the line after `.field(`) and give each API parameter the field that
+means the same thing to the user, even when the API calls it something else. The handler translates
+(Flux 3 Video v3.1 sends the existing `turbo` field as the API's `fast`). A field the modality's
+`*GenerationForm.tsx` under `src/components/form-graph/generation/` does not render yet
+(`grep -n 'name="<field>"'` it) needs a node there, even when another modality's graph already uses
+the name. Nothing checks that every field has one, so a missing node fails silently: the control
+never appears.
+
 Exports: always export `<name>VersionIds` (as a `const` object) so the handler can import it for
 version-to-model-string mapping.
 
 #### 5d. Register the graph
 
-Add it to that modality's `hub.graph.ts` as a `branch` arm — `[['<Name>'], <name>]` — placed with
-its family grouping.
+Add it to that modality's `hub.graph.ts` as a `branch` arm — `[['<Name>'], <name>]`, where `<Name>` is
+the surface key — placed with its family grouping.
 
 #### 5e. Create the handler file
 
@@ -181,9 +192,9 @@ import type { <EcosystemSpecificInputType>Writable } from '@civitai/orchestratio
 import { removeEmpty } from '~/utils/object-helpers';
 import { <name>VersionIds } from '~/shared/form-graph/generation/<modality>/<name>.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import { resourcesToLoras, type EcosystemData } from './types';
+import { resourcesToLoras, type SurfaceData } from './types';
 
-export const create<Name>Input = defineHandler<EcosystemData<'<Name>'>, [<StepTemplateType>Writable]>(
+export const create<Name>Input = defineHandler<SurfaceData<'<Name>'>, [<StepTemplateType>Writable]>(
   (data, ctx) => {
     if (!data.aspectRatio) throw new Error('Aspect ratio is required');
 
@@ -218,10 +229,22 @@ case '<Name>':
   return create<Name>Input(data, handlerCtx);
 ```
 
-### 6. Typecheck
+### 6. Re-render the catalogue
+
+The catalogue's generation rows (support, default checkpoint, sampling) and `workflow-base-models.ts` are rendered from the constants, the trainers and these graphs. Re-render after the graph and workflow config are in place, then check the defaults it wrote:
+
+```bash
+pnpm exec tsx scripts/catalogue/render-explicit-catalogue.ts
+pnpm run prettier:write
+```
+
+A re-render keeps a generation row's `defaultFor`, and its `defaultVersionId` where the base model shares its ecosystem. A base model alone in its ecosystem always takes the ecosystem's default from `ecosystemSettings`, so change that default in the constants, not in `data.ts`. A new row takes the ecosystem's default only if it is the ecosystem's first base model; otherwise it has none until you set one in `data.ts`. If the script fails partway, restore `data.ts` and `workflow-base-models.ts` before running it again.
+
+### 7. Typecheck
 
 ```bash
 pnpm run typecheck
+pnpm exec vitest run --project 'unit*' src/shared/utils/__tests__/catalogue-workflow-parity.test.ts src/shared/utils/__tests__/catalogue-sampling-parity.test.ts
 pnpm exec vitest run --project 'unit*' src/server/services/orchestrator/__tests__/form-graph-step-input.test.ts src/server/services/orchestrator/form-graph/__tests__/data-discrimination.test.ts
 ```
 
@@ -231,7 +254,7 @@ If there are errors, iterate until clean. Common failures:
 - **Discriminator value not in union**: verify the key in the modality's `hub.graph.ts` `branch` arm matches the case in `form-graph/index.ts` exactly (case-sensitive).
 - **Graph context missing a key**: the hub's shared fields (`prompt`, `enhancedCompatibility`) expect certain keys — don't redefine them in your ecosystem subgraph.
 
-### 7. Verify in the form (optional but recommended)
+### 8. Verify in the form (optional but recommended)
 
 If a dev server is running (check via the `dev-server` skill), ask the user to:
 - Select the new ecosystem in the form
@@ -420,6 +443,45 @@ import { perModelSlider } from '../shared';
 `minimax-turbo-scope.test.ts` pins the behaviour.
 
 Skip this if the variants share the same slider ranges (e.g. version bumps with identical capabilities) — there's nothing to trample in that case.
+
+### Sampling modes and few-step builds
+
+Read this when the model ships a turbo (lightning, hyper, LCM) **checkpoint**, or a LoRA that
+switches a normal checkpoint to few-step sampling. Background: `docs/basemodel-catalogue-design.md`,
+decisions 5 and 6.
+
+- **A few-step checkpoint is its own base model** ("<Name> Turbo"), with its own band in the
+  catalogue's `settings.sampling`. A turbo checkpoint version filed under the full base model's
+  label, which the graph gives its own sliders by version id, needs a `FEW_STEP_BUILDS` entry in
+  `src/shared/form-graph/generation/few-step-builds.ts`, written with the graph's version
+  constants, to become one. The build opens on its first version.
+- **A sampling mode is a `base_model_sampling_mode` row** `(baseModelId, mode, buildId,
+  defaultLoraVersionId?)`: a LoRA of that mode on the base model's checkpoints samples with the
+  build's band, under the LoRA's own band where its uploader set one. `defaultLoraVersionId` is the
+  LoRA version the option starts on when neither the user's last pick nor the checkpoint names one.
+  Without a row, the version editor offers no mode for that base model's LoRAs and the server
+  refuses one.
+- **Until the constants are deleted, a turbo row comes from the constants.** A turbo preset in
+  `ecosystemSettings[].defaults.turbo.settings` (`TURBO_PRESETS`, in
+  `packages/civitai-shared/src/basemodel.constants.ts`) makes the renderer add a turbo row for the
+  ecosystem's first base model. The row names the existing "<source> Turbo" base model where there
+  is one, so give that build its real band. Otherwise the renderer makes a hidden build from the
+  preset, with a partial fit row from the source.
+- **The catalogue rules test then checks the row:** one row per base model and mode, the build has a
+  band, and a fit row offers the base model's add-ons on the build. A real "<source> Turbo" gets
+  that fit row from the constants: the same ecosystem, or a cross-ecosystem rule.
+- **The generator shows the option only on graphs that mount the shared block:**
+  `samplingModeBlock` and `samplingModeSlider` (Anima), or `comfyResourceBlock` (MOSS Image,
+  Fibo 2.0), all from `src/shared/form-graph/generation/sampling-mode.ts`. On those graphs the plain
+  resource picker hides every sampling mode LoRA. A graph without the block shows no option.
+- 🔴 **A second base model in an ecosystem has no default checkpoint unless `data.ts` declares one,
+  and without one it gets the wrong band, silently.** Only the ecosystem's first base model inherits the ecosystem's default. The renderer
+  reads a base model's band from its graph at its default version, in the first workflow that keeps
+  that checkpoint (Fibo 2.0's txt2img swaps Edit Turbo back to Dev). With none it reads the
+  ecosystem's default, which is how Fibo 2.0 Turbo once carried Dev's steps 4–60. Give it a
+  `FEW_STEP_BUILDS` entry (above), which sets its default, or a `defaultVersionId` in its `data.ts`
+  row (as Krea 2 Turbo has), re-render, and check its row in `data.ts`.
+  `catalogue-sampling-parity.test.ts` reads the same graphs, so it cannot catch this.
 
 ## Common patterns reference
 

@@ -17,9 +17,9 @@ import { orderOrnaments } from './tree-farm.utils';
 
 const VISIBLE_TILES = 5;
 
-const LIST_SPACE = '--tree-farm-tray-space';
+export const LIST_SPACE = '--tree-farm-tray-space';
 /** Floored at 120px so a popover squeezed against the screen edge still shows a row of tiles. */
-const fitListToScreen = ({
+export const fitListToScreen = ({
   availableHeight,
   elements,
 }: {
@@ -27,7 +27,7 @@ const fitListToScreen = ({
   elements: { floating: HTMLElement };
 }) => elements.floating.style.setProperty(LIST_SPACE, `${Math.max(120, availableHeight)}px`);
 
-export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
+export function TreeFarmOrnamentTray({ tree, label }: { tree: TreeFarmTree; label?: string }) {
   const currentUser = useCurrentUser();
   const { data: mine } = useTreeFarmMine();
   const { canPlay } = useTreeFarmAccess();
@@ -70,8 +70,14 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
       <div className="flex justify-center">
         <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/35 px-3.5 py-1.5 text-sm text-gray-2">
           <IconCheck size={14} aria-hidden className="text-gray-4" />
-          All hung today · back
-          <b className="text-yellow-3">{formatDate(mine.nextResetAt, 'MMM D, h:mm A')}</b>
+          All recharging
+          {mine.nextReadyAt && (
+            <>
+              {' '}
+              · next back
+              <b className="text-yellow-3">{formatDate(mine.nextReadyAt, 'MMM D, h:mm A')}</b>
+            </>
+          )}
         </span>
       </div>
     );
@@ -84,7 +90,9 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
         aria-label={art ? `Hang ${art.name}` : 'Hang an ornament'}
         title={art?.name}
         disabled={spent}
-        onClick={async () => (await ensureOwned(cosmeticId)) && startHang(tree, cosmeticId)}
+        onClick={async () =>
+          (await ensureOwned(cosmeticId)) && startHang(tree, cosmeticId, art?.contentScale)
+        }
         className={clsx(
           styles.tile,
           'relative flex aspect-square w-full items-center justify-center rounded-xl',
@@ -106,6 +114,11 @@ export function TreeFarmOrnamentTray({ tree }: { tree: TreeFarmTree }) {
 
   return (
     <div className="flex flex-col gap-2">
+      {label && (
+        <Text size="xs" c="gray.3" fw={600}>
+          {label}
+        </Text>
+      )}
       {placing && (
         <div className="flex items-center justify-between gap-2">
           <Text size="xs" c="gray.3">

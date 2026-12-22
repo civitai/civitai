@@ -47,12 +47,13 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 	// fixed_answer on the 22 public routes (serve only; site-search's is the profanity refusal); +
 	// training_data_omitted on v1-models and v1-models-id (serve only).
 	// v1-model-versions (23rd public route, no shadow): served, fallback, error (no served_empty),
-	// region_blocked, not_found, fixed_answer and training_data_omitted.
-	if n := testutil.CollectAndCount(m.Requests); n != 23*4+1-19+7*4+1-1+22+1+2+23+3 {
-		t.Fatalf("feed_go_requests_total has %d series at construction, want 153", n)
+	// region_blocked, not_found, fixed_answer and training_data_omitted. model-associated (24th public
+	// route, also shadowed): served, served_empty, fallback, error, region_blocked and fixed_answer.
+	if n := testutil.CollectAndCount(m.Requests); n != 24*4+1-19+7*4+1-1+23+1+2+24+3 {
+		t.Fatalf("feed_go_requests_total has %d series at construction, want 159", n)
 	}
-	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data"}
-	// The shadow's endpoints: model-associated (shadow only) and every public route but site-search (its
+	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data", "model-associated"}
+	// The shadow's endpoints: model-associated (also served) and every public route but site-search (its
 	// Node implementation is deleted), home-block, resource-select, remix-gallery-cards, comment-section,
 	// remix-gallery-visibility, user-creator, active-sales, storyline-posts, sticker-placements,
 	// votable-tags, engaged-models, donation-goal, placement-space, check-notifications and
@@ -205,7 +206,7 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 	// training_data_omitted (a model answer with every Training Data file left out on a rules drift,
 	// FEED_GO_V1_MODELS_TRAINING_DATA_DRIFT_OMIT): the two public model routes, serve only.
 	for _, mode := range []string{"serve", "shadow"} {
-		for _, e := range append(slices.Clone(served), "model-associated") {
+		for _, e := range served {
 			l := map[string]string{"feed_endpoint": e, "mode": mode, "outcome": "training_data_omitted"}
 			v, found := metricValue(t, reg, "feed_go_requests_total", l)
 			want := mode == "serve" && (e == "v1-models" || e == "v1-models-id")
@@ -213,9 +214,6 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 				t.Errorf("requests%v = %v found=%v, want found=%v at 0", l, v, found, want)
 			}
 		}
-	}
-	if _, found := metricValue(t, reg, "feed_go_requests_total", map[string]string{"feed_endpoint": "model-associated", "mode": "serve", "outcome": "served"}); found {
-		t.Error("model-associated has no public route, yet a serve series exists")
 	}
 	if _, found := metricValue(t, reg, "feed_go_requests_total", map[string]string{"feed_endpoint": "v1-images", "mode": "serve", "outcome": "served_cached"}); found {
 		t.Error("v1-images has no cached answer, yet a served_cached series exists")
@@ -231,16 +229,15 @@ func TestShadowResultsAreSeeded(t *testing.T) {
 	// 10 results, less match_cached on the 6 without a cached answer, order on v1-models-id (one model:
 	// ClassifyV1ModelID has no order), and match_empty on as-posts. source="serve-parity" (the
 	// same family, seedServeParity): the 1 replayed tRPC feed endpoint (infinite: not as-posts or
-	// model-getall, whose Node implementations are deleted, so they are not replayed) x 6 results; the
-	// replayed model list x 6 (no match_cached), not v1-models-id (its Node implementation is deleted, so
-	// it is not replayed); the replayed images route x 6 (no match_cached); remix-gallery-visibility x 4
+	// model-getall, whose Node implementations are deleted, so they are not replayed) x 6 results; neither
+	// model route, the list or v1-models-id, nor the images route (the Node implementation of each is
+	// deleted, so none is replayed); remix-gallery-visibility x 4
 	// (match, fields, bad_request, node_not_found: one object, so no order, membership or match_empty;
 	// no cached answer); site search is not replayed (its Node implementation is deleted), so none of
 	// its serve-parity results. A curried vector collects the whole family.
-	// v1-model-versions is replayed too, x 5 (match, match_empty, fields, membership, bad_request: one
-	// object, so no order; no cached answer).
-	if n := testutil.CollectAndCount(m.ShadowResults); n != 7*10-6-1-1+1*6+6+6+4+5 {
-		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 62 + 6 + 6 + 6 + 4 + 5", n)
+	// v1-model-versions is not replayed either (its Node implementation is deleted, DESIGN.md §20.8).
+	if n := testutil.CollectAndCount(m.ShadowResults); n != 7*10-6-1-1+1*6+4 {
+		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 62 + 6 + 4", n)
 	}
 	common := []string{"match", "fields", "membership", "unsupported", "deadline", "go_error", "bad_request"}
 	for _, e := range []string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated"} {
@@ -278,18 +275,30 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// shadow endpoint x (deadline, canceled, panic); each probe endpoint x the same three; and the
 	// request-determined serve series (TestRequestFallbackReasonsAreSeeded); the key-state serve
 	// series (TestKeyStateFallbackReasonsAreSeeded); and the viewer-state serve series
-	// (TestViewerStateFallbackReasonsAreSeeded); and the generationDataRequiresLogin serve series
-	// (TestFlagStateFallbackReasonsAreSeeded).
-	const want = 23*5 + 7*3 + 4*3 + 413 + 2 + 1 + 7
+	// (TestViewerStateFallbackReasonsAreSeeded); and the flag-state serve series, generationDataRequiresLogin's
+	// and imageHotSort's (TestFlagStateFallbackReasonsAreSeeded).
+	// The last 3: model-associated's shadow hand-backs (AssociatedShadowReasons).
+	// The viewer-state 1 + 2 + 1: model.getAll's pending hold, model-associated's API key and session,
+	// image.getInfinite's own media tab.
+	const want = 24*5 + 7*3 + 4*3 + 425 + 2 + 1 + 2 + 1 + 8 + 3
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
 	cases := map[string]struct {
 		endpoints, reasons []string
 	}{
-		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
+		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search", "home-block", "resource-select", "remix-gallery-cards", "comment-section", "remix-gallery-visibility", "user-creator", "active-sales", "storyline-posts", "sticker-placements", "votable-tags", "engaged-models", "donation-goal", "placement-space", "check-notifications", "generation-data", "model-associated"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
 		"shadow": {[]string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated"}, []string{"deadline", "canceled", "panic"}},
 		"probe":  {[]string{"as-posts", "infinite", "model-getall", "v1-images"}, []string{"deadline", "canceled", "panic"}},
+	}
+	// model-associated's shadow hand-backs are 0 series; another of its reasons stays lazy.
+	for _, r := range []string{"verified-bot", "model-assoc-articles", "model-assoc-wildcards"} {
+		if v, found := metricValue(t, reg, "feed_go_fallback_total", map[string]string{"feed_endpoint": "model-associated", "mode": "shadow", "reason": r}); !found || v != 0 {
+			t.Errorf("fallback{model-associated,shadow,%s} = %v found=%v, want a 0 series", r, v, found)
+		}
+	}
+	if _, found := metricValue(t, reg, "feed_go_fallback_total", map[string]string{"feed_endpoint": "model-associated", "mode": "shadow", "reason": "model-assoc-sponsored"}); found {
+		t.Error("fallback{model-associated,shadow,model-assoc-sponsored} is seeded")
 	}
 	// Site search has no shadow (its Node implementation is deleted): none of its shadow series.
 	for _, r := range []string{"deadline", "canceled", "panic"} {
@@ -383,6 +392,7 @@ var wantRequestFallbackReasons = map[string][]string{
 		"v1-models-input-bool", "v1-models-ids", "v1-models-page-limit", "v1-models-cursor",
 		"v1-models-input-enum-array", "v1-models-ids-number", "v1-models-query-cursor",
 		"v1-models-sort-recently-added-query", "v1-models-ids-db-error", "v1-models-query-utf8",
+		"v1-models-base-models-empty",
 		"v1-models-tagname", "v1-models-user", "v1-models-rating", "v1-models-checkpointType",
 		"v1-models-needsReview", "v1-models-paidAccess", "v1-models-hidePaid", "v1-models-onSale",
 		"v1-models-modelVersionIds", "v1-models-supportsGeneration", "v1-models-fromPlatform",
@@ -495,6 +505,11 @@ var wantRequestFallbackReasons = map[string][]string{
 		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
 		"input-envelope", "input-invalid", "input-unknown-key",
 	},
+	EndpointAssociated: {
+		"method", "region-blocked", "crawler-user-agent", "crawler-unreadable",
+		"bearer-malformed", "bearer-multiple-headers", "bearer-query-token", "verified-bot",
+		"input-envelope", "input-invalid", "input-unknown-key",
+	},
 }
 
 // The request-determined fallback reasons exist at 0 on a fresh registry, for mode serve on their
@@ -513,8 +528,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 413 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 413", total)
+	if total != 425 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 425", total)
 	}
 
 	reg := prometheus.NewRegistry()
@@ -526,6 +541,9 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 				t.Errorf("fallback%v = %v found=%v, want a 0 series", l, v, found)
 			}
 			for _, mode := range []string{"shadow", "probe"} {
+				if mode == "shadow" && e == EndpointAssociated && slices.Contains(AssociatedShadowReasons, r) {
+					continue // model-associated's shadow hand-backs (TestComputeFallbackReasonsAreSeeded)
+				}
 				l := map[string]string{"feed_endpoint": e, "mode": mode, "reason": r}
 				if _, found := metricValue(t, reg, "feed_go_fallback_total", l); found {
 					t.Errorf("fallback%v exists: only the serve series are seeded", l)
@@ -577,6 +595,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		{EndpointCheckNotifications, "input-invalid"}, // no input schema
 		{EndpointGenerationData, "bearer-token"},      // the tRPC routes: API keys not configured
 		{EndpointGenerationData, "input-ids"},         // model.getAll's input, not this one's
+		{EndpointAssociated, "bearer-token"},          // the tRPC routes: API keys not configured
+		{EndpointAssociated, "input-ids"},             // model.getAll's input, not this one's
 	} {
 		l := map[string]string{"feed_endpoint": c[0], "mode": "serve", "reason": c[1]}
 		if _, found := metricValue(t, reg, "feed_go_fallback_total", l); found {
@@ -598,6 +618,8 @@ var wantKeyStateFallbackReasons = map[string][]string{
 // moderator, key user) decides it with the input, so it is not request-determined.
 var wantViewerStateFallbackReasons = map[string][]string{
 	EndpointModelGetAll: {"model-getall-pending-held"},
+	EndpointAssociated:  {"model-assoc-api-key", "model-associated-signed-in"},
+	EndpointInfinite:    {"infinite-own-media-tab"},
 }
 
 // The viewer-state reasons exist at 0 for mode serve on their own route only, are modelfeed's own
@@ -688,7 +710,7 @@ func TestKeyStateFallbackReasonsAreSeeded(t *testing.T) {
 // It mirrors the reason set an external consumer of feed_go_fallback_total subtracts as
 // request-determined (plus `bearer-token`, seeded here on the REST model routes): a change to either
 // list must be made to both, and to unservedRequestReasons below.
-var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|v1-model-versions-(?:session-cookie|etag|conditional|path|id|region)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|id-unread|ids|ids-number|ids-db-error|query|query-encoding|query-utf8|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|priceMin|priceMax|downloadable|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
+var requestDeterminedRe = regexp.MustCompile(`^(?:input-.+|method|region-blocked|crawler-user-agent|crawler-unreadable|verified-bot|bearer-token|bearer-malformed|bearer-multiple-headers|bearer-query-token|model-cursor|model-sort-recently-added|model-collection-id|model-ids|collection-id|collection-tag-id|collection-random-cursor|collection-random-post-id|ids-not-int4|infinite-user-zero|prioritized-cursor|v1-images-(?:conditional|session-cookie)|v1-model-versions-(?:session-cookie|etag|conditional|path|id|region)|search-(?:method-(?:method|path|body|conditional)|path|etag|content-type|body-size|input|input-invalid|input-duplicate|index|rate-limit-ip|profanity)|v1-models-(?:origin|session-cookie|conditional|etag|host|path|id|id-unread|ids|ids-number|ids-db-error|base-models-empty|query|query-encoding|query-utf8|query-cursor|authed-only|sort|sort-recently-added-query|limit|page-limit|cursor|input-enum|input-enum-array|input-number|input-bool|input-duplicate|tagname|user|rating|favorites|hidden|checkpointType|needsReview|paidAccess|hidePaid|onSale|modelVersionIds|supportsGeneration|fromPlatform|followed|newCreators|collectionId|collectionItemStatus|fileFormats|pending|collectionTagId|availability|disablePoi|disableMinor|isFeatured|poiOnly|minorOnly|allowNoCredit|allowCommercialUse|allowDerivatives|allowDifferentLicense|priceMin|priceMax|downloadable|browsingLevel|excludedModelIds|excludedUserIds|excludedTagIds|excludedImageIds)|v1-(?:host|path|query-encoding|input-duplicate|input-number|input-username|input-period|input-type|input-ids|input-bool|image-id|tags|base-models|user-zero|model-only|sort|with-tags|cursor|legacy-cursor|page-limit))$`)
 
 // unservedRequestReasons are the request-determined reasons no public route produces: `v1-path`
 // (feed.ServeV1's nextPage on a path other than the images route's, which a shadow sample can carry

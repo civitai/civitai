@@ -524,6 +524,7 @@ function ReviewScreen({
   const [
     reviewPlan,
     shared,
+    hidePrompts,
     closeReview,
     updateReviewPost,
     removeReviewPost,
@@ -533,6 +534,7 @@ function ReviewScreen({
   ] = useBatchComposerStore((state) => [
     state.reviewPlan,
     state.shared,
+    state.hidePrompts,
     state.closeReview,
     state.updateReviewPost,
     state.removeReviewPost,
@@ -596,6 +598,7 @@ function ReviewScreen({
     ...shared.tools.map((tool) => tool.name),
     ...shared.techniques.map((technique) => technique.name),
     ...shared.tags.map((tag) => `#${tag}`),
+    hidePrompts && 'prompts hidden',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -659,6 +662,7 @@ function ReviewScreen({
             tools: shared.tools.map((tool) => tool.id),
             techniques: shared.techniques.map((technique) => technique.id),
             resourceIds: shared.resources.map((resource) => resource.id),
+            hideMeta: hidePrompts,
           }}
           viewScheduledHref={viewScheduledHref}
           calendarHref={calendarHref}

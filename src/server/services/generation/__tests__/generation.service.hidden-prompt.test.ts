@@ -250,7 +250,6 @@ describe('getGenerationData - image visibility', () => {
       id: 1,
       userId: otherUser.id,
       isModerator: false,
-      music: false,
     });
   });
 
@@ -261,7 +260,6 @@ describe('getGenerationData - image visibility', () => {
       id: 1,
       userId: undefined,
       isModerator: false,
-      music: false,
     });
   });
 
@@ -338,7 +336,7 @@ describe('getGenerationData - songs', () => {
     ecosystem: 'MiniMaxMusic3',
     seed: 1945495925,
     duration: 60,
-    minimaxMusicMode: 'custom',
+    musicMode: 'custom',
     musicDescription: 'synthwave, female vocals, driving bass',
     lyrics: '[Verse 1] City lights are fading on the water',
   };
@@ -347,7 +345,7 @@ describe('getGenerationData - songs', () => {
     ecosystem: 'Ace',
     seed: 42,
     duration: 30,
-    aceAudioMode: 'simple',
+    musicMode: 'simple',
     generateCover: true,
     prompt: 'an upbeat folk song about the sea',
   };

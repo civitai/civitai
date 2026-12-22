@@ -18,9 +18,17 @@ const sys = {
   get: vi.fn(async (key: string) => store.get(key) ?? null),
   del: vi.fn(async (key: string) => void store.delete(key)),
 };
-vi.mock('../../redis', () => ({ getSysRedis: () => sys }));
+vi.mock('../../redis', () => ({
+  getSysRedis: () => sys,
+  evalSys: async (_script: string, keys: string[], args: string[]) => {
+    if (store.get(keys[0]) !== args[0]) return 0;
+    store.set(keys[0], args[1]);
+    return 1;
+  },
+}));
 
 import { issuePendingAuthz, resolveAuthorizingUser } from '../pending-authz';
+import { SessionUserMismatchError } from '../session-user-check';
 import type { Cookies } from '@sveltejs/kit';
 
 const RED_CALLBACK = 'https://civitai.red/api/auth/callback';
@@ -48,8 +56,17 @@ async function resolveAuthorizingUser_(
   redirectUri: string | undefined,
   localsUserId: number | undefined,
   resolveUser: (id: number) => Promise<number | null> = async (id) => id
-): Promise<number | undefined> {
-  return resolveAuthorizingUser({ cookies, redirectUri, sessionUser: localsUserId, resolveUser });
+): Promise<number | 'signed_out' | 'refused'> {
+  const r = await resolveAuthorizingUser({
+    cookies,
+    redirectUri,
+    sessionUser: localsUserId === undefined ? undefined : { id: localsUserId },
+    resolveUser: async (id) => {
+      const resolved = await resolveUser(id);
+      return resolved === null ? null : { id: resolved };
+    },
+  });
+  return r.status === 'user' ? r.user.id : r.status;
 }
 
 beforeEach(() => {
@@ -66,7 +83,7 @@ describe('add-account on a foreign-scope spoke', () => {
     expect(await resolveAuthorizingUser_(cookies, RED_CALLBACK, 100)).toBe(200);
   });
 
-  it('spends the record, so a replay falls back to the hub session', async () => {
+  it('spends the record and clears the cookie, so a later authorization uses the hub session', async () => {
     const cookies = makeCookies();
     await issuePendingAuthz(cookies, 200, 'civitai.red');
     await resolveAuthorizingUser_(cookies, RED_CALLBACK, 100);
@@ -97,8 +114,10 @@ describe('everything else still resolves from the hub session', () => {
     expect(await resolveAuthorizingUser_(cookies, RED_CALLBACK, 100)).toBe(200);
   });
 
-  it('nobody signed in and no usable record → no user, so /authorize bounces to /login', async () => {
-    expect(await resolveAuthorizingUser_(makeCookies(), RED_CALLBACK, undefined)).toBeUndefined();
+  it('nobody signed in and no usable record → signed out, so /authorize bounces to /login', async () => {
+    expect(await resolveAuthorizingUser_(makeCookies(), RED_CALLBACK, undefined)).toBe(
+      'signed_out'
+    );
   });
 });
 
@@ -127,9 +146,8 @@ describe('host variation within the spoke domain is tolerated', () => {
 
 describe('fail closed', () => {
   // Once a record has been SPENT, the session is no longer an acceptable answer — it is by construction the
-  // account being switched away from. A db blip while resolving the record's user must bounce the browser to
-  // /login (which recovers: the retry is hub-relative, writes the hub session, and completes), NOT quietly
-  // issue the code for the previous account. That fallback was the round-2 defect arriving through a
+  // account being switched away from. A db blip while resolving the record's user must refuse, so /authorize
+  // shows the sign-in form, NOT quietly issue the code for the previous account. That fallback was the round-2 defect arriving through a
   // different door.
   it('a spent record whose user cannot be resolved yields NOBODY, not the previous account', async () => {
     const cookies = makeCookies();
@@ -137,7 +155,7 @@ describe('fail closed', () => {
 
     const resolved = await resolveAuthorizingUser_(cookies, RED_CALLBACK, 100, async () => null);
 
-    expect(resolved).toBeUndefined();
+    expect(resolved).toBe('refused');
   });
 
   it('same when resolving throws', async () => {
@@ -148,7 +166,7 @@ describe('fail closed', () => {
       throw new Error('pool exhausted');
     });
 
-    expect(resolved).toBeUndefined();
+    expect(resolved).toBe('refused');
   });
 
   it('but an ordinary session request is unaffected when there is no record', async () => {
@@ -160,5 +178,30 @@ describe('fail closed', () => {
     );
 
     expect(resolved).toBe(100);
+  });
+});
+
+describe('a pending sign-in whose record resolves to a different id', () => {
+  const statusOf = (p: Promise<unknown>) =>
+    p.then(
+      (v) => v,
+      (e: { status?: number }) => e.status
+    );
+
+  it('answers 503 instead of authorizing the record it got', async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 200, 'civitai.red');
+    expect(
+      await statusOf(resolveAuthorizingUser_(cookies, RED_CALLBACK, 100, async () => 300))
+    ).toBe(503);
+  });
+
+  it('answers 503 when the lookup refuses the record, rather than reading it as signed out', async () => {
+    const cookies = makeCookies();
+    await issuePendingAuthz(cookies, 200, 'civitai.red');
+    const refused = async (): Promise<number> => {
+      throw new SessionUserMismatchError();
+    };
+    expect(await statusOf(resolveAuthorizingUser_(cookies, RED_CALLBACK, 100, refused))).toBe(503);
   });
 });

@@ -9,8 +9,11 @@ import StarterKit from '@tiptap/starter-kit';
 import { IconEye, IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { CSSProperties } from 'react';
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openDialog } from '~/components/Dialog/openDialog';
+import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsContext';
+import { watchTapRetry } from '~/utils/faro/editorTapRetry';
+import { COARSE_POINTER_QUERY } from '~/utils/phone-layout';
 import { editPromptAttentionRange } from '~/components/ImageGeneration/GenerationForm/generation.utils';
 import type { SnippetReference, SnippetsNodeValue } from '~/shared/generation/values';
 import { parsePromptSnippetReferences } from '~/utils/prompt-helpers';
@@ -109,6 +112,11 @@ export type GenerationTextEditorProps = {
    * inline insertion shortcut, etc.). Pass-through is harmless when empty.
    */
   triggerWords?: string[];
+  /**
+   * The field's length cap. The form store cuts a longer value to it on every write (typing,
+   * paste, remix, enhance), so the editor shows a counter near the cap and a warning at it.
+   */
+  maxLength?: number;
 } & Omit<React.HTMLAttributes<HTMLDivElement>, 'onChange' | 'onBlur' | 'onPaste'>;
 
 // Approximate per-row height for sizing math. Matches `text-sm` + `leading-snug`
@@ -117,6 +125,18 @@ export type GenerationTextEditorProps = {
 // editor still auto-sizes naturally between those bounds.
 const ROW_HEIGHT_PX = 22;
 const SHELL_VERTICAL_PADDING_PX = 16; // py-2 → 8 + 8
+
+/**
+ * Behind `generateEditorTouchHold`. On touch devices the editor holds at least this many rows (up to
+ * `maxRows`) while focused and scrolls inside, because on-screen-keyboard (IME) commits are not recent input and
+ * growth would count as a layout shift. The height changes on focus and blur, where shifts are
+ * exempt. A blur's release waits for its gesture, or the tapped control moves; a blur with no input
+ * behind it (keyboard dismissed, programmatic) keeps the hold until the next click or key press. An
+ * app switch keeps the hold.
+ */
+const FOCUSED_MIN_ROWS = 6;
+/** A blur this soon after a key press or pointer input rides that input's exemption. */
+const BLUR_RIDES_INPUT_MS = 100;
 
 /**
  * Outer entry point. Bifurcates on whether the editor's subgraph opted into
@@ -217,7 +237,7 @@ function SnippetsAwareEditor(props: GenerationTextEditorProps) {
  * label by splitting on camelCase boundaries and title-casing the result.
  *   prompt           → "Prompt"
  *   negativePrompt   → "Negative Prompt"
- *   musicDescription → "Music Description"
+ *   lyrics           → "Lyrics"
  *
  * Mirrors the labels the form's `<Controller>`s use for these editors —
  * those labels are hand-written today, but they all follow this rule, so
@@ -261,6 +281,7 @@ function EditorBody({
   _onPreview,
   _currentSeed,
   _onClearSeed,
+  maxLength,
   ...rest
 }: GenerationTextEditorProps & {
   _categories?: SnippetCategoryItem[];
@@ -565,12 +586,86 @@ function EditorBody({
   // Sizing math: minRows establishes the empty-state height; maxRows caps
   // growth and switches the shell to scroll past that bound. Without
   // maxRows the editor grows freely with content.
+  const maxHeight =
+    typeof maxRows === 'number' ? maxRows * ROW_HEIGHT_PX + SHELL_VERTICAL_PADDING_PX : undefined;
+  // See FOCUSED_MIN_ROWS. null: not held, the editor fits its text.
+  const [heldHeight, setHeldHeight] = useState<number | null>(null);
+  const touchHold = !!useOptionalFeatureFlags()?.generateEditorTouchHold;
+  // While held: whether a pointer is pressed, when the last input was, and the pending release (a
+  // timer, a pointerup wait, or a wait for the next click or key press).
+  const pressingRef = useRef(false);
+  const lastInputAtRef = useRef(-Infinity);
+  const releaseOnPointerUpRef = useRef(false);
+  const releaseOnNextInputRef = useRef(false);
+  const releaseTimerRef = useRef<number | null>(null);
+  const cancelRelease = useCallback(() => {
+    releaseOnPointerUpRef.current = false;
+    releaseOnNextInputRef.current = false;
+    if (releaseTimerRef.current !== null) window.clearTimeout(releaseTimerRef.current);
+    releaseTimerRef.current = null;
+  }, []);
+  const releaseSoon = useCallback(() => {
+    cancelRelease();
+    releaseTimerRef.current = window.setTimeout(() => {
+      releaseTimerRef.current = null;
+      setHeldHeight(null);
+    }, 0);
+  }, [cancelRelease]);
+  const isHeld = heldHeight !== null;
+  useEffect(() => {
+    if (!isHeld) return;
+    const down = () => {
+      pressingRef.current = true;
+    };
+    const up = () => {
+      pressingRef.current = false;
+      lastInputAtRef.current = performance.now();
+      if (releaseOnPointerUpRef.current) releaseSoon();
+    };
+    const mouseDown = () => {
+      lastInputAtRef.current = performance.now();
+    };
+    // Released here, in capture, the growth lays out with the input's own effects; a click's target
+    // is already hit-tested, so the growth cannot move it from under the finger.
+    const releaseIfWaiting = () => {
+      if (!releaseOnNextInputRef.current) return;
+      cancelRelease();
+      setHeldHeight(null);
+    };
+    const keyDown = (e: KeyboardEvent) => {
+      // An IME's keydowns are not recent input to the browser.
+      if (e.isComposing || e.key === 'Process' || e.key === 'Unidentified') return;
+      lastInputAtRef.current = performance.now();
+      releaseIfWaiting();
+    };
+    window.addEventListener('pointerdown', down, true);
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', up, true);
+    window.addEventListener('mousedown', mouseDown, true);
+    window.addEventListener('keydown', keyDown, true);
+    window.addEventListener('click', releaseIfWaiting, true);
+    return () => {
+      window.removeEventListener('pointerdown', down, true);
+      window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', up, true);
+      window.removeEventListener('mousedown', mouseDown, true);
+      window.removeEventListener('keydown', keyDown, true);
+      window.removeEventListener('click', releaseIfWaiting, true);
+      pressingRef.current = false;
+    };
+  }, [isHeld, releaseSoon, cancelRelease]);
+  useEffect(() => cancelRelease, [cancelRelease]);
+  useEffect(() => {
+    if (!touchHold) {
+      cancelRelease();
+      setHeldHeight(null);
+    }
+  }, [touchHold, cancelRelease]);
   const shellStyle: CSSProperties = {
     minHeight: minRows * ROW_HEIGHT_PX + SHELL_VERTICAL_PADDING_PX,
-    ...(typeof maxRows === 'number'
-      ? { maxHeight: maxRows * ROW_HEIGHT_PX + SHELL_VERTICAL_PADDING_PX, overflowY: 'auto' }
-      : null),
+    ...(maxHeight !== undefined ? { maxHeight, overflowY: 'auto' } : null),
     ...rest.style,
+    ...(heldHeight !== null ? { height: heldHeight, overflowY: 'auto' } : null),
   };
 
   return (
@@ -591,6 +686,29 @@ function EditorBody({
           className
         )}
         style={shellStyle}
+        onFocus={(e) => {
+          rest.onFocus?.(e);
+          if (!touchHold) return;
+          cancelRelease();
+          if (heldHeight !== null) return;
+          if (!window.matchMedia?.(COARSE_POINTER_QUERY).matches) return;
+          const focusedMin = FOCUSED_MIN_ROWS * ROW_HEIGHT_PX + SHELL_VERTICAL_PADDING_PX;
+          const height = Math.max(e.currentTarget.getBoundingClientRect().height, focusedMin);
+          setHeldHeight(maxHeight !== undefined ? Math.min(height, maxHeight) : height);
+        }}
+        onBlur={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          // Both arms, touch only: the A/B's tap-retry baseline (see editorTapRetry).
+          if (window.matchMedia?.(COARSE_POINTER_QUERY).matches) watchTapRetry(heldHeight !== null);
+          if (heldHeight === null) return;
+          // Switching apps: keep the hold, focus returns to the editor.
+          if (!document.hasFocus()) return;
+          cancelRelease();
+          if (pressingRef.current) releaseOnPointerUpRef.current = true;
+          else if (performance.now() - lastInputAtRef.current < BLUR_RIDES_INPUT_MS) releaseSoon();
+          // No input behind this blur (the keyboard's own hide button, a programmatic blur).
+          else releaseOnNextInputRef.current = true;
+        }}
         onMouseDown={(e) => {
           // Clicks in the shell's vertical padding / empty space below the text focus the
           // editor (matching <textarea> feel); clicks inside ProseMirror keep its own caret placement.
@@ -612,6 +730,9 @@ function EditorBody({
       >
         <EditorContent editor={editor} />
       </div>
+      {maxLength != null ? (
+        <PromptLengthNotice length={value.trim().length} maxLength={maxLength} />
+      ) : null}
       {/* Snippets-aware footer: separator + seed pill + preview button.
           Rendered only when `SnippetsAwareEditor` supplies the callback —
           i.e. snippets enabled, at least one wildcard set loaded, and this
@@ -803,4 +924,30 @@ function charOffsetToPmPos(editor: Editor, charOffset: number): number {
   });
   if (result === -1) result = editor.state.doc.content.size;
   return result;
+}
+
+/** Shown from this share of the cap, so a short prompt carries no counter. */
+const COUNTER_FROM = 0.8;
+
+function PromptLengthNotice({ length, maxLength }: { length: number; maxLength: number }) {
+  if (length < maxLength * COUNTER_FROM) return null;
+  // At the cap rather than "was cut": a cut from remix or enhance never passes through an edit.
+  const atCap = length >= maxLength;
+  return (
+    <div
+      className={clsx(
+        'mt-1 flex justify-between gap-2 px-1 text-xs',
+        atCap ? 'text-red-6 dark:text-red-4' : 'text-gray-6 dark:text-dark-1'
+      )}
+    >
+      <span role={atCap ? 'alert' : undefined}>
+        {atCap
+          ? `At the ${maxLength.toLocaleString()}-character limit: anything longer is cut off. Check the end.`
+          : null}
+      </span>
+      <span className="shrink-0 tabular-nums">
+        {length.toLocaleString()} / {maxLength.toLocaleString()}
+      </span>
+    </div>
+  );
 }

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import '~/__tests__/mocks/db.mock';
+import { BlockedReason } from '~/server/common/enums';
 import { ingestionAfterScanErrorSql, scanKeepsRowSql } from '~/server/common/image-visibility';
 import { desiredImageAccess, type ImageAccessFacts } from '~/server/services/cdn-access.service';
 import { hidesReactors } from '~/server/services/image-reactors.service';
@@ -36,6 +37,10 @@ const facts = (blockedFor: string): ImageAccessFacts =>
   } as ImageAccessFacts);
 
 describe('owner-exempt block reasons come from OWNER_MEDIA_EXEMPT_BLOCKS at every site', () => {
+  it('the reason the main app writes for the metadata hold is in the shared list', () => {
+    expect(exempt).toContain(BlockedReason.AiNotVerified);
+  });
+
   it('🔴 the CDN keeps serving an image blocked for a newly exempt reason', () => {
     expect(desiredImageAccess(facts(ADDED))).not.toBe('deny');
     expect(desiredImageAccess(facts('Moderated'))).toBe('deny');
@@ -47,7 +52,7 @@ describe('owner-exempt block reasons come from OWNER_MEDIA_EXEMPT_BLOCKS at ever
   });
 
   it('🔴 the scan keep-row rule and scan-error ingestion exclude every exempt reason', () => {
-    for (const sql of [scanKeepsRowSql(), ingestionAfterScanErrorSql()]) {
+    for (const sql of [scanKeepsRowSql(), ingestionAfterScanErrorSql({ permanent: false })]) {
       expect(sql.values).toEqual(expect.arrayContaining([...exempt]));
     }
   });

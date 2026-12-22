@@ -84,6 +84,14 @@ describe('search upload store', () => {
     );
   });
 
+  it('tells a failed check apart from a refusal', async () => {
+    h.status.mockResolvedValue({ status: 'failed', message: "We couldn't check this image." });
+    startSearchUpload(file(), USER);
+    await vi.waitFor(() =>
+      expect(upload()).toMatchObject({ step: 'error', error: 'check-failed' })
+    );
+  });
+
   it("keeps a removed upload's late answer off the image dropped after it", async () => {
     let answer!: (v: { uploadId: string }) => void;
     h.prepare.mockImplementationOnce(() => new Promise((r) => (answer = r)));

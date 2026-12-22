@@ -1,5 +1,7 @@
 package remixgallery
 
+import "github.com/civitai/civitai/apps/feed-go/internal/browsing"
+
 // The statements getRemixGalleryVisibility sends, as Node writes them. The Kysely ones
 // (packages/civitai-db-queries: placement.db.ts, hot-reads-3.db.ts, hot-reads-5.db.ts) are the text
 // Kysely compiles; the Prisma.sql ones (remix-gallery.service.ts, image-visibility.ts) are built with
@@ -19,6 +21,48 @@ func pendingSQL(hostID, viewerID int) (string, []any) {
 		b.arg(Surface) + ` and "Placement"."targetType" = ` + b.arg(TargetType) + ` and "Placement"."targetId" = ` +
 		b.arg(hostID) + ` and "Placement"."placerId" = ` + b.arg(viewerID) + ` and "Placement"."status" = ` +
 		b.arg("pending") + ` order by "Placement"."createdAt" asc limit ` + b.arg(maxPendingPerOwner), b.args
+}
+
+// queueImageListable is queueImageIsListable(image) (remix-gallery.service.ts): the image is one the
+// owner's queue lists. Its literals are Node's own, not bound.
+func queueImageListable(image string) string {
+	return `
+  EXISTS (
+    SELECT 1
+    FROM "Image" i
+    JOIN "Post" p ON p.id = i."postId"
+    WHERE i.id = ` + image + `
+      AND p."publishedAt" IS NOT NULL
+      AND i.ingestion = 'Scanned'
+      AND NOT i."tosViolation"
+      AND NOT i.minor
+      AND NOT i.poi
+  )`
+}
+
+// ownerPendingCountSQL is countListablePendingSubmissions (the replica, Prisma.sql): the owner's pending
+// submissions to this host whose image and host the queue can list, and whose image the owner may see
+// (submissionShownToOwner: imageNotRestrictedSql({ alias: 'si', viewerId: ownerId })).
+func ownerPendingCountSQL(hostID, ownerID int) (string, []any) {
+	b := &builder{}
+	return `
+    SELECT count(*)::int AS count
+    FROM "Placement" pl
+    WHERE pl.surface = ` + b.arg(Surface) + `
+      AND pl."targetType" = ` + b.arg(TargetType) + `
+      AND pl."targetId" = ` + b.arg(hostID) + `
+      AND pl."ownerId" = ` + b.arg(ownerID) + `
+      AND pl.status = 'pending'
+      AND ` + queueImageListable(`(pl.data ->> 'imageId')::int`) + `
+      AND ` + queueImageListable(`pl."targetId"`) + `
+      AND
+  EXISTS (
+    SELECT 1
+    FROM "Image" si
+    WHERE si.id = (pl.data ->> 'imageId')::int
+      AND ((si."nsfwLevel" & ` + b.arg(int(browsing.NSFWLevels)) + `) = 0 OR NOT si."modelRestricted" OR si."userId" = ` + b.arg(ownerID) + `)
+  )
+  `, b.args
 }
 
 // Ingestion states and markers the host predicates bind (ImageIngestionStatus, NsfwLevel.Blocked,
@@ -102,20 +146,15 @@ const (
 
 // hostVisibleSQL is the statement the router's host check sends before the service (assertImageMediaVisible
 // → assertImageVisibleToViewer, image-visibility.service.ts, through Kysely on the replica) for a viewer
-// who is not a moderator, with the songs clause of a viewer whose `music` flag is off: `{ id: hostID,
-// userId: viewerID, isModerator: false, music: false, ownerKeepsBlockedRow: true }`. imageVisibilityConditions'
-// fragments: the report-listed rule, the review hold, the post gates (published, the viewer's own, a
-// postless image's article or bounty), Private posts, the poi-model rule, the Blocked and unrated
-// levels, acceptable minors, the review hold again (notHeldForReviewSql), the minor-mature rule,
-// blockedFor (the owner keeps a blocked row), the base-model restriction, the service-deal copies and
-// songs.
+// who is not a moderator: `{ id: hostID, userId: viewerID, isModerator: false, ownerKeepsBlockedRow: true
+// }`. imageVisibilityConditions' fragments: the report-listed rule, the review hold, the post gates
+// (published, the viewer's own, a postless image's article or bounty), Private posts, the poi-model
+// rule, the Blocked and unrated levels, acceptable minors, the review hold again (notHeldForReviewSql),
+// the minor-mature rule, blockedFor (the owner keeps a blocked row), the base-model restriction and
+// the service-deal copies.
 //
 // Signed out (viewerID 0) `userId` is undefined: the viewer clauses take their signed-out shape, and every
 // `userId` value Node still binds is sent as NULL (nil here), as pg sends an undefined parameter.
-//
-// The songs clause is always the music-off one, whatever the viewer's flag: a song the flag would show is
-// refused here, and the call handed back to Node, which answers it. So any row this returns is one Node's
-// own statement returns too.
 func hostVisibleSQL(hostID, viewerID int) (string, []any) {
 	b := &builder{}
 	signedIn := viewerID != 0
@@ -194,9 +233,7 @@ func hostVisibleSQL(hostID, viewerID int) (string, []any) {
 		pick(func() string {
 			return `((i."nsfwLevel" & ` + b.arg(nsfwBrowsingLevelsFlag) + `) = 0 OR NOT i."modelRestricted" OR i."userId" = ` + you() + `)`
 		}, b.imageNotRestricted) +
-		` AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id")) AND ` +
-		pick(func() string { return `(i."type" != 'audio' OR i."userId" = ` + you() + `)` },
-			func() string { return `i."type" != 'audio'` }) + `
+		` AND NOT ((EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."imageId" = "i"."id") OR EXISTS (SELECT 1 FROM "Image" si WHERE si.id = "i"."id" AND (EXISTS (SELECT 1 FROM "ServiceDealFileEntry" d WHERE d."scanKey" = si.url) OR EXISTS (SELECT 1 FROM "ServiceDealFile" d WHERE d."scanKey" = si.url)))) OR EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = "i"."id"))
   `
 	return sql, b.args
 }

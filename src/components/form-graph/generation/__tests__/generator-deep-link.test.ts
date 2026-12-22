@@ -60,7 +60,7 @@ describe('generator deep link fields', () => {
     await openLink(store, 'resolution=2k&thinkingMode=ultra');
 
     const s = state(store);
-    expect(s.ecosystem).toBe('Krea3');
+    expect(s).toMatchObject({ baseModel: 'Krea 3', surface: 'Krea3' });
     expect(s.resolution).toBe('2k');
     expect(s.thinkingMode).toBe('ultra');
   });
@@ -70,7 +70,7 @@ describe('generator deep link fields', () => {
     await openLink(store, 'prompt=a%20cat');
 
     const s = state(store);
-    expect(s.ecosystem).toBe('Krea3');
+    expect(s).toMatchObject({ baseModel: 'Krea 3', surface: 'Krea3' });
     expect(s.resolution).toBe('1k');
     expect(s.thinkingMode).toBe('instant');
     expect(s.prompt).not.toBe('a cat');

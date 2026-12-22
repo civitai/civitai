@@ -61,8 +61,11 @@ func TestServeSearchRecordsPhaseSpans(t *testing.T) {
 	}
 	reg := prometheus.NewRegistry()
 	s, _, _, _ := searchServer(t, reg, true)
-	s.SearchProfanity = &profanity.Checker{Data: data, Verdicts: profanity.NewMetrics(reg), Flag: searchFlag{off: true},
-		Redis: searchRows{profanity.KeyPrefix + profanity.TypeBenign: `{"type":"ProfanityBenignWord","data":[]}`}}
+	s.SearchProfanity = &profanity.Checker{Data: data, Verdicts: profanity.NewMetrics(reg),
+		Redis: searchRows{
+			profanity.KeyPrefix + profanity.TypeBenign:  `{"type":"ProfanityBenignWord","data":[]}`,
+			profanity.KeyPrefix + profanity.TypeBlocked: `{"type":"ProfanityWord","data":[]}`,
+		}}
 	rec := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSpanProcessor(rec))
 	s.Tracer = tp.Tracer("test")

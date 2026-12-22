@@ -24,11 +24,17 @@ import {
   entityImageVisibilityConditions,
 } from '~/server/services/image-visibility.service';
 import { getPostDetailVisibility } from '~/server/services/post-detail-visibility';
+import { restrictedPostWhere } from '~/server/services/post-detail-access';
 import {
   getReportListedHiddenImageIds,
   SIGNED_OUT_REPORT_LISTED,
 } from '~/server/services/report-listed-visibility';
 import { MediaType } from '~/shared/utils/prisma/enums';
+import { isPlayerSongCover } from '@civitai/db-queries/profile-picture-clear';
+import { getSongCovers } from '~/server/services/post.service';
+import { songPreviewName } from '~/components/Music/SongDetail/song-page-meta';
+import { treeImagePasses } from '~/server/events/tree-farm/line.service';
+import { getPrivateTreeInviteCard } from '~/server/events/tree-farm/private-tree.read';
 import { abbreviateNumber } from '~/utils/number-helpers';
 import { removeTags } from '~/utils/string-helpers';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
@@ -76,7 +82,18 @@ import { withPreviewApiGate } from '~/server/auth/preview-api-gate';
 // --- Schema & Types ---
 
 const querySchema = z.object({
-  type: z.enum(['model', 'post', 'image', 'article', 'bounty', 'challenge', 'hub', 'milestone']),
+  type: z.enum([
+    'model',
+    'post',
+    'image',
+    'song',
+    'article',
+    'bounty',
+    'challenge',
+    'hub',
+    'milestone',
+    'tree-invite',
+  ]),
   // Read as text and resolved per type below: a hub's is its ENCODED key, not the
   // row's int. This endpoint is unauthenticated and id-addressable, so an int there
   // would make every public hub walkable by counting.
@@ -110,8 +127,12 @@ type EntityData = {
   title: string;
   description: string;
   creator: string;
+  /** Drawn before `creator`; "by" when absent. */
+  creatorLabel?: string;
+  creatorAvatarUrl?: string | null;
   imageUrl: string | null;
   imageAspectRatio: number;
+  art?: 'song';
   stats: StatItem[];
 };
 
@@ -197,7 +218,7 @@ function getAspectRatio(img: { width?: number | null; height?: number | null }):
 }
 
 // Link previews have no viewer, so they pick images as getEntityCoverImage does for a signed-out one.
-// No card image is a song: songs show only to viewers with the music flag, and a card is anonymous.
+// No card image is a song: its file is audio, which a card cannot draw.
 const ogImageNotFlagged = { ...imageNotFlaggedWhere(), type: { not: MediaType.audio } };
 
 function notFlagged<T extends Parameters<typeof isImageNotFlagged>[0]>(image: T | null): T | null {
@@ -467,11 +488,12 @@ async function fetchArticleData(id: number): Promise<EntityData | null> {
 }
 
 async function fetchPostData(id: number): Promise<EntityData | null> {
-  // The post page's anonymous rule: getPostDetail's visibility, and its SSR 404 on Private.
+  // The post page's anonymous rule: getPostDetail's row visibility, and its 404 on a Private or
+  // ToS-removed post (`restrictedPostWhere`, `canViewRestrictedPost` for a signed-out viewer).
   const post = await dbRead.post.findFirst({
     where: {
       id,
-      availability: { not: Availability.Private },
+      ...restrictedPostWhere(undefined),
       ...getPostDetailVisibility(undefined),
     },
     select: {
@@ -587,6 +609,55 @@ async function fetchImageData(id: number): Promise<EntityData | null> {
       { value: formatStat(commentCount), label: 'Comments' },
       { value: formatStat(collectedCount), label: 'Collected' },
       { value: formatStat(viewCount), label: 'Views' },
+    ],
+  };
+}
+
+const ogSongCoverSelect = {
+  ...ogImageSelect,
+  ingestion: true,
+  blockedFor: true,
+  needsReview: true,
+  acceptableMinor: true,
+} as const;
+
+async function fetchSongData(id: number): Promise<EntityData | null> {
+  const [visible, song] = await Promise.all([
+    // The song page's anonymous rule. Any failure hides the card rather than showing it.
+    assertImageVisibleToViewer({ id }).catch(() => null),
+    dbRead.image.findFirst({
+      where: { id, type: MediaType.audio },
+      select: {
+        id: true,
+        type: true,
+        nsfwLevel: true,
+        metadata: true,
+        user: { select: { username: true } },
+        track: { select: { coverImageId: true } },
+      },
+    }),
+  ]);
+  if (!visible || !song) return null;
+
+  const [covers, metrics] = await Promise.all([
+    getSongCovers([song], dbRead, ogSongCoverSelect),
+    getImageMetricsObject([{ id }]).catch(
+      () => ({} as Awaited<ReturnType<typeof getImageMetricsObject>>)
+    ),
+  ]);
+  const cover = covers.get(id);
+  const metric = metrics[id];
+  const creator = song.user.username ?? 'Unknown';
+  return {
+    title: songPreviewName(song) ?? `Song by ${creator}`,
+    description: '',
+    creator,
+    ...buildEntityImage(cover && isPlayerSongCover(cover) ? getSafeImage(cover) : null),
+    art: 'song',
+    stats: [
+      { value: formatStat(metric?.play ?? 0), label: 'Plays' },
+      { value: formatStat(metric?.reactionLike ?? 0), label: 'Likes' },
+      { value: formatStat(metric?.comment ?? 0), label: 'Comments' },
     ],
   };
 }
@@ -733,9 +804,42 @@ async function fetchHubData(id: number): Promise<EntityData | null> {
   };
 }
 
+const INVITE_AVATAR_SIZE = 72;
+
+/** A private tree's invite link, addressed by its code. Only a line-ready tree draws its picture. */
+async function fetchTreeInviteData(code: string): Promise<EntityData | null> {
+  // Codes are 16 characters; anything far longer is not one.
+  if (code.length > 32) return null;
+  const card = await getPrivateTreeInviteCard(code);
+  if (!card?.open) return null;
+  const readOgImage = (id: number) =>
+    dbRead.image.findFirst({ where: { id, ...ogImageNotFlagged }, select: ogImageSelect });
+  const [treeImage, avatarImage] = await Promise.all([
+    treeImagePasses(card.imageId).then((passes) => (passes ? readOgImage(card.imageId) : null)),
+    card.pictureId ? readOgImage(card.pictureId) : null,
+  ]);
+  const avatar = getSafeImage(avatarImage);
+  const username = card.username ?? 'A tree farmer';
+  return {
+    title: `Decorate ${username}'s tree`,
+    description: 'A personal tree in the Holiday Tree Farm. Join it and hang ornaments together.',
+    creator: username,
+    creatorLabel: 'invited by',
+    creatorAvatarUrl: avatar
+      ? buildOgCoverEdgeUrl(avatar, { width: INVITE_AVATAR_SIZE, height: INVITE_AVATAR_SIZE })
+      : null,
+    ...buildEntityImage(getSafeImage(treeImage) ?? avatar),
+    stats: [
+      { value: `${card.ornaments} / ${card.capacity}`, label: 'ornaments' },
+      { value: `${card.members} / ${card.memberCap}`, label: 'friends' },
+    ],
+  };
+}
+
 // Entity types whose visibility the owner can withdraw after a link is shared. They
-// take the short cache below, so revocation is not deferred by the edge.
-const REVOCABLE_TYPES = new Set(['hub', 'bounty']);
+// take the short cache below, so revocation is not deferred by the edge. A tree invite's
+// counts move with every hang, and its tree can be pulled by moderation.
+const REVOCABLE_TYPES = new Set(['hub', 'bounty', 'tree-invite', 'song']);
 const SHORT_CACHE = 'public, max-age=300, s-maxage=300';
 
 const dataFetchers: Record<
@@ -745,6 +849,7 @@ const dataFetchers: Record<
   model: fetchModelData,
   post: fetchPostData,
   image: fetchImageData,
+  song: fetchSongData,
   article: fetchArticleData,
   bounty: fetchBountyData,
   challenge: fetchChallengeData,
@@ -773,6 +878,40 @@ function CoverImage({ url, aspectRatio }: { url: string; aspectRatio: number }) 
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={url} width={imgWidth} height={imgHeight} alt="" />
+    </div>
+  );
+}
+
+// Satori copy of MusicPlayerParts' SongArt; keep the gradient in sync.
+function SongArt() {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        width: IMAGE_HEIGHT,
+        height: IMAGE_HEIGHT,
+        flexShrink: 0,
+        borderRadius: 12,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundImage: 'linear-gradient(135deg, #5f3dc4, #4dabf7)',
+      }}
+    >
+      <svg
+        width="160"
+        height="160"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="white"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M3 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" />
+        <path d="M13 17a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" />
+        <path d="M9 17v-13h10v13" />
+        <path d="M9 8h10" />
+      </svg>
     </div>
   );
 }
@@ -862,7 +1001,19 @@ function OgCard({ data }: { data: EntityData }) {
             </div>
           ) : null}
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <div style={{ display: 'flex', fontSize: 18, color: colors.textSecondary }}>by</div>
+            {data.creatorAvatarUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={data.creatorAvatarUrl}
+                width={36}
+                height={36}
+                alt=""
+                style={{ borderRadius: 18 }}
+              />
+            ) : null}
+            <div style={{ display: 'flex', fontSize: 18, color: colors.textSecondary }}>
+              {data.creatorLabel ?? 'by'}
+            </div>
             <div
               style={{
                 display: 'flex',
@@ -878,6 +1029,8 @@ function OgCard({ data }: { data: EntityData }) {
 
         {data.imageUrl ? (
           <CoverImage url={data.imageUrl} aspectRatio={data.imageAspectRatio} />
+        ) : data.art === 'song' ? (
+          <SongArt />
         ) : (
           <LogoPlaceholder baseUrl={baseUrl} />
         )}
@@ -1245,13 +1398,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
     // Inside the try: `decodeHubId` builds on the codec, and anything it can throw
     // belongs to this handler's own fallback path rather than to an unhandled 500.
-    const id = type === 'hub' ? decodeHubId(rawId) : asEntityId(rawId);
-    if (!id) {
-      return res.status(400).json({ error: 'Invalid parameters. Expected ?type=model&id=123' });
+    let data: EntityData | null;
+    if (type === 'tree-invite') {
+      data = await fetchTreeInviteData(rawId);
+    } else {
+      const id = type === 'hub' ? decodeHubId(rawId) : asEntityId(rawId);
+      if (!id) {
+        return res.status(400).json({ error: 'Invalid parameters. Expected ?type=model&id=123' });
+      }
+      data = await dataFetchers[type](id, req);
     }
-
-    const fetcher = dataFetchers[type];
-    const data = await fetcher(id, req);
 
     // Prefetch the cover image ourselves with a bounded timeout and embed it as
     // a data URI, so satori does NOT fetch the remote CF URL internally (which it
@@ -1268,10 +1424,17 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     // already null and no prefetch ran, so coverFetchFailed stays false → those
     // permanent placeholders correctly keep the long edge cache).
     let coverFetchFailed = false;
-    if (data?.imageUrl) {
-      const dataUri = await fetchImageAsDataUri(data.imageUrl);
-      coverFetchFailed = dataUri === null;
-      data.imageUrl = dataUri;
+    if (data) {
+      const [cover, avatar] = await Promise.all([
+        data.imageUrl ? fetchImageAsDataUri(data.imageUrl) : undefined,
+        data.creatorAvatarUrl ? fetchImageAsDataUri(data.creatorAvatarUrl) : undefined,
+      ]);
+      if (cover !== undefined) {
+        coverFetchFailed = cover === null;
+        data.imageUrl = cover;
+      }
+      // A missing avatar only drops the small picture: no reason to shorten the cache.
+      if (avatar !== undefined) data.creatorAvatarUrl = avatar;
     }
 
     const element = data ? <OgCard data={data} /> : <FallbackCard />;

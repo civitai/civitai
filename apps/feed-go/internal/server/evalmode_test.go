@@ -100,6 +100,8 @@ func testEvalModeStubsEveryPublicRoute(t *testing.T, upstreams bool) {
 		"/api/trpc/" + ProcedurePlacementSpace:     "placement-space-off",
 		"/api/trpc/" + ProcedureCheckNotifications: "check-notifications-off",
 		"/api/trpc/" + ProcedureGenerationData:     "generation-data-off",
+		"/api/trpc/" + ProcedureAssociated:         "model-associated-off",
+		trpcBatchPattern:                           ReasonTRPCBatchOff,
 	}
 	got := make([]string, 0, len(want))
 	for _, rt := range publicRoutes(s) {
@@ -117,12 +119,8 @@ func testEvalModeStubsEveryPublicRoute(t *testing.T, upstreams bool) {
 	mux := PublicMux(s)
 	for pattern, reason := range want {
 		t.Run(pattern, func(t *testing.T) {
-			path := pattern
-			if strings.HasSuffix(path, "/") {
-				path += "123"
-			}
 			w := httptest.NewRecorder()
-			mux.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil))
+			mux.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodGet, publicRoutePath(pattern), nil))
 			assertStub(t, w, fb, reason)
 		})
 	}
@@ -205,11 +203,10 @@ func TestEvalModeStubsWithoutAnUpstream(t *testing.T) {
 }
 
 // An eval pod is never sampled: the shadow and probe routes are not mounted (404), its health and
-// metrics routes are. (Not as-posts', model.getAll's or `[id]`'s shadow: none is mounted on any pod,
-// each one's Node implementation being deleted.)
+// metrics routes are. (Not as-posts', model.getAll's, the model list's, the images route's or `[id]`'s
+// shadow: none is mounted on any pod, each one's Node implementation being deleted.)
 func TestEvalModeUnmountsShadowAndProbe(t *testing.T) {
 	paths := []string{
-		"/internal/shadow" + V1ImagesPath, "/internal/shadow" + V1ModelsPath,
 		"/internal/shadow/" + ProcedureInfinite, "/internal/shadow/" + ProcedureAssociated,
 		ProbePathPrefix + Procedure,
 	} // not site search's: its shadow endpoint is not mounted at all (sitesearch_node_deleted_test.go)

@@ -95,7 +95,7 @@ func infiniteKeyRequest(authorization string) *http.Request {
 //
 // With the switch off every key but the full one stays `bearer-scoped-key`.
 func TestInfiniteServeCredentialViewer(t *testing.T) {
-	key42 := &feed.Viewer{ID: 42, IsModerator: false, CanSeeSongs: true}
+	key42 := &feed.Viewer{ID: 42, IsModerator: false}
 	forbidden := nodeanswer.Answer{Kind: nodeanswer.InfiniteKeyScope, Status: 403, TRPCCode: "FORBIDDEN", TRPCMessage: keyScopeMessage}
 	for _, c := range []struct {
 		name, key string
@@ -114,7 +114,7 @@ func TestInfiniteServeCredentialViewer(t *testing.T) {
 		{"ModelsRead alone", "k-models-read", true, nil, "", nil, "infinite-key-scope", &forbidden},
 		{"AIServicesRead alone", "k-ai-services", true, nil, "", nil, "infinite-key-scope", &forbidden},
 		{"read scopes without MediaRead", "k-read-no-media", true, nil, "", nil, "infinite-key-scope", &forbidden},
-		{"moderator, MediaRead", "k-mod-media", true, nil, "", &feed.Viewer{ID: 77, IsModerator: false, CanSeeSongs: true}, "", nil},
+		{"moderator, MediaRead", "k-mod-media", true, nil, "", &feed.Viewer{ID: 77, IsModerator: false}, "", nil},
 		{"moderator, no MediaRead", "k-mod-models", true, nil, "", nil, "infinite-key-scope", &forbidden},
 		{"banned user, no MediaRead", "k-banned-models", true, nil, "", nil, "", nil},
 		{"OAuth client key", "k-oauth", true, nil, "", nil, "bearer-key-uncacheable", nil},
@@ -123,7 +123,7 @@ func TestInfiniteServeCredentialViewer(t *testing.T) {
 		{"switch off: full-scope personal key", "k-full-user", false, key42, "viewer-a", nil, "", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s := &Server{Resolver: credentialResolver(t), Infinite: &feed.InfiniteDeps{}, Music: &stubUserFlag{on: true},
+			s := &Server{Resolver: credentialResolver(t), Infinite: &feed.InfiniteDeps{},
 				InfiniteServeCredential: c.on}
 			req, _, _, err := s.prepareInfiniteViewer(context.Background(), infiniteKeyRequest("Bearer "+c.key))
 			if got := fallback.Reason(err); got != c.reason {

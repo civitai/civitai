@@ -30,13 +30,15 @@ export const routes: ApiRoutes = {
   'bounty-unpaid-award/resolve': () =>
     import('~/server/api-routes/mod/bounty-unpaid-award/resolve'),
   'cases/case': () => import('~/server/api-routes/mod/cases/case'),
+  'cases/decide': () => import('~/server/api-routes/mod/cases/decide'),
+  'cases/reopen': () => import('~/server/api-routes/mod/cases/reopen'),
   'clean-up': () => import('~/server/api-routes/mod/clean-up'),
   'collection/set-item-tag': () => import('~/server/api-routes/mod/collection/set-item-tag'),
   'comment/bulk-delete': () => import('~/server/api-routes/mod/comment/bulk-delete'),
-  'comment/fp-visibility': () => import('~/server/api-routes/mod/comment/fp-visibility'),
   'comment/move-thread': () => import('~/server/api-routes/mod/comment/move-thread'),
   'comment/remove-as-tos': () => import('~/server/api-routes/mod/comment/remove-as-tos'),
   'comment/restore-from-tos': () => import('~/server/api-routes/mod/comment/restore-from-tos'),
+  'comment/set-hidden': () => import('~/server/api-routes/mod/comment/set-hidden'),
   'compute-tags': () => import('~/server/api-routes/mod/compute-tags'),
   'cosmetic/assign-by-target': () => import('~/server/api-routes/mod/cosmetic/assign-by-target'),
   'cosmetic/create': () => import('~/server/api-routes/mod/cosmetic/create'),
@@ -44,6 +46,7 @@ export const routes: ApiRoutes = {
   'cosmetic/holdings-removed': () => import('~/server/api-routes/mod/cosmetic/holdings-removed'),
   'cosmetic/refund-box-purchase': () =>
     import('~/server/api-routes/mod/cosmetic/refund-box-purchase'),
+  'cosmetic/refund-purchase': () => import('~/server/api-routes/mod/cosmetic/refund-purchase'),
   'cosmetic/unassign': () => import('~/server/api-routes/mod/cosmetic/unassign'),
   'cosmetic/update': () => import('~/server/api-routes/mod/cosmetic/update'),
   'creator-services/deal-file-url': () =>
@@ -87,14 +90,20 @@ export const routes: ApiRoutes = {
   'knights/shop/cosmetics': () => import('~/server/api-routes/mod/knights/shop/cosmetics'),
   'knights/shop/membership': () => import('~/server/api-routes/mod/knights/shop/membership'),
   'label-store/predictions': () => import('~/server/api-routes/mod/label-store/predictions'),
-  'landing-spotlight/create': () => import('~/server/api-routes/mod/landing-spotlight/create'),
-  'landing-spotlight/delete': () => import('~/server/api-routes/mod/landing-spotlight/delete'),
-  'landing-spotlight/disable': () => import('~/server/api-routes/mod/landing-spotlight/disable'),
-  'landing-spotlight/enable': () => import('~/server/api-routes/mod/landing-spotlight/enable'),
-  'landing-spotlight/list': () => import('~/server/api-routes/mod/landing-spotlight/list'),
-  'landing-spotlight/reorder': () => import('~/server/api-routes/mod/landing-spotlight/reorder'),
-  'landing-spotlight/resolve': () => import('~/server/api-routes/mod/landing-spotlight/resolve'),
-  'landing-spotlight/update': () => import('~/server/api-routes/mod/landing-spotlight/update'),
+  'landing-spotlight-card/create': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/create'),
+  'landing-spotlight-card/delete': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/delete'),
+  'landing-spotlight-card/disable': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/disable'),
+  'landing-spotlight-card/enable': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/enable'),
+  'landing-spotlight-card/list': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/list'),
+  'landing-spotlight-card/reorder': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/reorder'),
+  'landing-spotlight-card/update': () =>
+    import('~/server/api-routes/mod/landing-spotlight-card/update'),
   'membership-gift/comp': () => import('~/server/api-routes/mod/membership-gift/comp'),
   'membership-gift/comp-revoke': () =>
     import('~/server/api-routes/mod/membership-gift/comp-revoke'),
@@ -177,6 +186,8 @@ export const routes: ApiRoutes = {
   'text-scan/csam-hold/refer': () => import('~/server/api-routes/mod/text-scan/csam-hold/refer'),
   'text-scan/csam-hold/resolve': () =>
     import('~/server/api-routes/mod/text-scan/csam-hold/resolve'),
+  'text-scan/csam-hold/reverse': () =>
+    import('~/server/api-routes/mod/text-scan/csam-hold/reverse'),
   'text-scan/csam-hold/set-report-choice': () =>
     import('~/server/api-routes/mod/text-scan/csam-hold/set-report-choice'),
   'text-scan/model-rules-hold/resolve': () =>

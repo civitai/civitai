@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import { caseIntakeInput, createModeratorClient, ModeratorClientError } from '@civitai/moderation';
 import type {
+  CaseActInput,
   CaseDetailInput,
   CaseIntakeInput,
   CasePartyActionInput,
@@ -19,7 +20,13 @@ const casesClient = createModeratorClient({
   endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
   token: env.MOD_CASES_TOKEN,
   onFailure: (failure) =>
-    logToAxiom({ type: 'error', name: 'takedown-request-failed', ...failure }, 'moderator-app'),
+    logToAxiom({
+      type: 'error',
+      name: 'takedown-request-failed',
+      action: failure.action,
+      status: failure.status,
+      message: failure.message,
+    }),
 });
 
 export const takedownRequestsConfigured = () => !!env.MOD_CASES_TOKEN;
@@ -28,11 +35,22 @@ export const takedownRequestsConfigured = () => !!env.MOD_CASES_TOKEN;
 const caseDetailClient = createModeratorClient({
   endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
   token: env.MOD_CASE_DETAIL_TOKEN,
+  actorSigningKey: env.MOD_ACTOR_SIGNING_KEY,
   onFailure: (failure) =>
-    logToAxiom({ type: 'error', name: 'case-detail-failed', ...failure }, 'moderator-app'),
+    logToAxiom({
+      type: 'error',
+      name: 'case-detail-failed',
+      action: failure.action,
+      status: failure.status,
+      message: failure.message,
+    }),
 });
 
 type Actor = { id: number; roles?: string[] };
+
+function requireToken(token: string | undefined, message: string) {
+  if (!token?.trim()) throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message });
+}
 
 const caseDetailShape = z.looseObject({ ref: z.string(), pii: z.boolean() });
 
@@ -48,8 +66,7 @@ const caseReadDeps: CaseReadDeps = {
 
 /** One case as the moderator app's /cases page shows it to `actor`; `pii` says whether contact is included. */
 export async function readCaseAs(actor: Actor, ref: string, deps: CaseReadDeps = caseReadDeps) {
-  if (!env.MOD_CASE_DETAIL_TOKEN)
-    throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Case reads are not configured.' });
+  requireToken(env.MOD_CASE_DETAIL_TOKEN, 'Case reads are not configured.');
   if (!(await deps.hasPageAccess(actor)))
     throw new TRPCError({
       code: 'FORBIDDEN',
@@ -57,6 +74,52 @@ export async function readCaseAs(actor: Actor, ref: string, deps: CaseReadDeps =
     });
   const detail = await deps.read({ ref, userId: actor.id }).catch(asRefusal);
   return caseDetailShape.parse(detail);
+}
+
+// Deciding or reopening a case for a moderator, on its own credential: reading a case must not let a
+// holder change one.
+const caseActClient = createModeratorClient({
+  endpoint: env.MODERATOR_APP_INTERNAL_URL || env.MODERATOR_APP_URL,
+  token: env.MOD_CASE_ACT_TOKEN,
+  actorSigningKey: env.MOD_ACTOR_SIGNING_KEY,
+  onFailure: (failure) =>
+    logToAxiom({
+      type: 'error',
+      name: 'case-act-failed',
+      action: failure.action,
+      status: failure.status,
+      message: failure.message,
+    }),
+});
+
+type CaseAct = CaseActInput extends infer T
+  ? T extends unknown
+    ? Omit<T, 'userId'>
+    : never
+  : never;
+
+const caseActResult = z.looseObject({ ref: z.string(), action: z.enum(['decide', 'reopen']) });
+
+export type CaseActDeps = {
+  hasPageAccess: (actor: Actor) => Promise<boolean>;
+  act: (input: CaseActInput) => Promise<unknown>;
+};
+
+const caseActDeps: CaseActDeps = {
+  hasPageAccess: (actor) => hasModeratorPageAccess(actor, '/cases'),
+  act: (input) => caseActClient.caseAct(input),
+};
+
+/** The /cases page's decide or reopen, as `actor`. The moderator app re-checks their `cases.act` grant. */
+export async function actOnCaseAs(actor: Actor, act: CaseAct, deps: CaseActDeps = caseActDeps) {
+  requireToken(env.MOD_CASE_ACT_TOKEN, 'Case actions are not configured.');
+  if (!(await deps.hasPageAccess(actor)))
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Deciding cases needs access to the moderator app’s /cases page.',
+    });
+  const result = await deps.act({ ...act, userId: actor.id }).catch(asRefusal);
+  return caseActResult.parse(result);
 }
 
 const caseTickResult = z.object({
@@ -69,7 +132,7 @@ const caseTickResult = z.object({
 
 /** One clock evaluation in the moderator app, which records and alerts on its own. */
 export async function runCaseTick() {
-  return caseTickResult.parse(await casesClient.caseTick());
+  return resultOf(caseTickResult, await casesClient.caseTick());
 }
 
 const fieldSchema = z.object({
@@ -120,14 +183,11 @@ export const getRequestForms = createTtlMemo(async (): Promise<RequestForm[]> =>
     const form = formSchema.safeParse(d);
     if (form.success) forms.push(form.data);
     else
-      logToAxiom(
-        {
-          type: 'error',
-          name: 'takedown-request-form-skipped',
-          processKey: (d as { key?: unknown } | null)?.key,
-        },
-        'moderator-app'
-      );
+      logToAxiom({
+        type: 'error',
+        name: 'takedown-request-form-skipped',
+        payload: { processKey: (d as { key?: unknown } | null)?.key },
+      });
   }
   return forms;
 }, 60_000);

@@ -6,6 +6,7 @@ import {
   constants,
   isNonCommercialBaseModel,
   notCommerciallyAvailableMessage,
+  PG_INT4_MAX,
 } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
 import { REDIS_KEYS } from '~/server/redis/client';
@@ -18,9 +19,12 @@ import { usageLimitMeta } from '~/server/utils/rate-limit-error';
 import { getApiAuthSession } from '~/server/auth/api-auth-session';
 import { createLimiter } from '~/server/utils/rate-limiting';
 import { countsTowardDownloadLimit } from '~/server/utils/download-repeats';
-import { getDownloadBlocklistValue } from '~/server/services/download-blocklist.service';
+import {
+  getDownloadBlocklistValue,
+  isUserDownloadBlocklisted,
+} from '~/server/services/download-blocklist.service';
 import { takeProviderToken } from '~/server/services/provider-download/provider-token';
-import { getTrustedClientIp, parseIpBlocklist, parseUserBlocklist } from '~/server/utils/client-ip';
+import { getTrustedClientIp, parseIpBlocklist } from '~/server/utils/client-ip';
 import { fetchDownloadCount } from '~/server/utils/download-count';
 import {
   isRequestFromBrowser,
@@ -40,14 +44,21 @@ import {
 } from '~/server/utils/download-credential-gate';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
+// ModelVersion.id, ModelFile.id and QuantShare.id are Postgres int4; an id past that must be a
+// 400, not a lookup error. The lower bound is 0, not 1, so an empty or zero version id still
+// reaches the 'Missing modelVersionId' answer.
+const int4Id = z.number().int().min(0).max(PG_INT4_MAX);
+
 const schema = z.object({
-  modelVersionId: z.preprocess((val) => Number(val), z.number()),
+  modelVersionId: z.preprocess((val) => Number(val), int4Id),
   type: z.enum(constants.modelFileTypes).optional(),
   format: z.enum(constants.modelFileFormats).optional(),
   size: z.enum(constants.modelFileSizes).optional(),
   fp: z.string().max(64).optional(),
   quantType: z.string().max(64).optional(),
-  fileId: z.preprocess((val) => (val ? Number(val) : undefined), z.number().optional()),
+  fileId: z.preprocess((val) => (val ? Number(val) : undefined), int4Id.optional()),
+  // A shared quant of this version.
+  quantId: z.preprocess((val) => (val ? Number(val) : undefined), int4Id.optional()),
 });
 
 const DOWNLOAD_WINDOW_SECONDS = 24 * 60 * 60;
@@ -97,7 +108,12 @@ type FileResult = Awaited<ReturnType<typeof getFileForModelVersion>>;
 /** `getFileForModelVersion` with this request's caller and host already applied. */
 export type DownloadGate = (args: GateArgs) => Promise<FileResult>;
 /** The file to serve, or the refusal, and the version the browser redirects name. */
-export type PickedFile = { fileResult: FileResult; modelVersionId?: number };
+export type PickedFile = {
+  fileResult: FileResult;
+  modelVersionId?: number;
+  /** Set for a shared quant: `fileResult` is its source file's, with the quant's URL when served. */
+  quant?: 'served' | 'expired' | 'unknown';
+};
 /** Chooses and serves the file for a caller holding a per-provider download token. */
 export type ProviderPick = (args: {
   req: NextApiRequest;
@@ -113,7 +129,7 @@ export type DownloadRequest =
   | { ok: false; reason: 'schema'; message: string }
   | { ok: false; reason: 'missing-version' | 'invalid-hash' };
 
-function parseVersionRequest(req: NextApiRequest, repaired: boolean): DownloadRequest {
+export function parseVersionRequest(req: NextApiRequest, repaired: boolean): DownloadRequest {
   const queryResults = schema.safeParse(req.query);
   if (!queryResults.success) {
     logSchemaRejection(queryResults.error, repaired);
@@ -137,6 +153,10 @@ function parseVersionRequest(req: NextApiRequest, repaired: boolean): DownloadRe
       return serveProviderDownload({ req, res, provider, modelVersionId, fileId, selectors });
     },
     async pick(gate) {
+      if (input.quantId) {
+        const { pickQuantDownload } = await import('~/server/services/quant-share.service');
+        return pickQuantDownload({ quantId: input.quantId, modelVersionId, gate });
+      }
       const fileResult = await gate(input);
       // Skipped when fileId is used — we already found the exact file.
       if (fileResult.status === 'success' && !input.fileId) {
@@ -244,12 +264,8 @@ export function createModelDownloadHandler(
         });
         if (credential.refuse) return res.status(403).json(DOWNLOAD_SCOPE_REFUSED);
         const user = credential.effectiveUser;
-        if (!!user) {
-          const userBlacklist = parseUserBlocklist(
-            await getDownloadBlocklistValue('user-blacklist')
-          );
-          if (userBlacklist.includes(user.id.toString())) return errorResponse(403, 'Forbidden');
-        }
+        if (!!user && (await isUserDownloadBlocklisted(user.id)))
+          return errorResponse(403, 'Forbidden');
 
         // Check if user has a concerning number of downloads
         //
@@ -318,7 +334,21 @@ export function createModelDownloadHandler(
             redCapable: isRedCapableHost(req.headers.host),
             showSfwFace: downloadNameShowsSfwFace(req),
           });
-        const { fileResult, modelVersionId } = await request.pick(gate, user);
+        const { fileResult, modelVersionId, quant } = await request.pick(gate, user);
+        if (quant === 'expired') {
+          res.setHeader('Cache-Control', 'private, no-store');
+          return errorResponse(
+            410,
+            'This quantized copy has expired. It can be re-created in Quant Studio.'
+          );
+        }
+        if (quant === 'unknown') {
+          res.setHeader('Cache-Control', 'private, no-store');
+          return errorResponse(
+            503,
+            'This quantized copy is unavailable right now. Try again soon.'
+          );
+        }
 
         if (fileResult.status === 'not-found') return errorResponse(404, 'File not found');
         if (fileResult.status === 'resolve-failed') {
@@ -402,7 +432,8 @@ export function createModelDownloadHandler(
           // fetches the file minutes after upload, which was landing a Download event and leaving every
           // draft showing 1 download before it went live.
           const tracker = new Tracker(req, res, session);
-          if (fileResult.published && countsAsPublicDownload(user))
+          // A quant download is not a download of its source file.
+          if (!quant && fileResult.published && countsAsPublicDownload(user))
             await tracker.modelVersionEvent({
               type: 'Download',
               modelId: fileResult.modelId,
@@ -414,7 +445,7 @@ export function createModelDownloadHandler(
             });
 
           // Bust the downloads cache so the user sees their download immediately
-          if (user?.id) {
+          if (user?.id && !quant) {
             bustUserDownloadsCache(user.id).catch(() => {
               // ignore
             });

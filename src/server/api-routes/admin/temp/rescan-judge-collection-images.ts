@@ -3,7 +3,7 @@ import * as z from 'zod';
 import { batchProcessor } from '~/server/db/db-helpers';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { hasScanWorkflowSql } from '~/server/common/judge-rating';
-import { IMAGE_RESCAN_RETRY_LIMIT } from '~/server/services/image-scan-failure';
+import { rescanRetriesSpentSql } from '~/server/services/image-scan-failure';
 import {
   queueNeverScannedRescan,
   rescannableImageSql,
@@ -27,13 +27,13 @@ const schema = z.object({
   concurrency: z.coerce.number().min(1).max(10).default(1),
 });
 
-const inCollectionPost = (flagged: boolean) => Prisma.sql`EXISTS (
+const JUDGE_FLAG = Prisma.sql`c.metadata->>'judgesApplyBrowsingLevel' = 'true'`;
+// Only the write reads this: it goes by image id, and re-checks the flag on each row it changes.
+const inJudgeCollection = Prisma.sql`EXISTS (
   SELECT 1 FROM "Post" p
   JOIN "Collection" c ON c.id = p."collectionId"
-  WHERE p.id = i."postId"
-  ${flagged ? Prisma.sql`AND c.metadata->>'judgesApplyBrowsingLevel' = 'true'` : Prisma.empty}
+  WHERE p.id = i."postId" AND ${JUDGE_FLAG}
 )`;
-const inJudgeCollection = inCollectionPost(true);
 // The cohort markers. "No jobs": no scan workflow.
 const scannedNoJobs = Prisma.sql`(i.ingestion = 'Scanned'::"ImageIngestionStatus" AND NOT ${hasScanWorkflowSql(
   'i'
@@ -43,9 +43,8 @@ const pendingManual = Prisma.sql`(i.ingestion = 'PendingManualAssignment'::"Imag
 // Left out while a scan workflow on the row may still be running. Only rows waiting for a
 // manual level can carry one in this scope.
 const runScope = Prisma.sql`(${inJudgeCollection} AND NOT ${hasScanWorkflowSql('i')})`;
-const inScope = Prisma.sql`(${runScope} AND ${rescannableImageSql('i')})`;
-// Counted only: the shared write marks these Error instead of queuing them.
-const outOfRetries = Prisma.sql`COALESCE((i."scanJobs"->>'retryCount')::int, 0) >= ${IMAGE_RESCAN_RETRY_LIMIT}`;
+// Counted only: the shared write does not queue these (Error, or a Scanned one left as it is).
+const outOfRetries = rescanRetriesSpentSql('i');
 const hasScannerTags = Prisma.sql`EXISTS (
   SELECT 1 FROM "TagsOnImageDetails" toi WHERE toi."imageId" = i.id AND toi.source != 'User'::"TagSource"
 )`;
@@ -53,7 +52,26 @@ const hasScannerTags = Prisma.sql`EXISTS (
 const idFilter = (ids?: number[]) =>
   ids ? Prisma.sql`AND i.id IN (${Prisma.join(ids)})` : Prisma.empty;
 
-async function countCohorts(ids?: number[]) {
+/**
+ * The ids of the posts in judge-rated collections. The reads start from these, so Postgres walks
+ * the `Post.collectionId` and `Image.postId` indexes rather than every image; the rows are the ones
+ * `inJudgeCollection` matches.
+ */
+async function judgeCollectionPostIds() {
+  const rows = await dbRead.$queryRaw<{ id: number }[]>`
+    SELECT p.id FROM "Post" p
+    WHERE p."collectionId" = ANY(ARRAY(SELECT c.id FROM "Collection" c WHERE ${JUDGE_FLAG}))
+  `;
+  return rows.map((r) => r.id);
+}
+
+const inPosts = (postIds: number[]) => Prisma.sql`i."postId" = ANY(${postIds}::int[])`;
+const inScope = (postIds: number[]) =>
+  Prisma.sql`(${inPosts(postIds)} AND NOT ${hasScanWorkflowSql('i')} AND ${rescannableImageSql(
+    'i'
+  )})`;
+
+async function countCohorts(postIds: number[], ids?: number[]) {
   const [row] = await dbRead.$queryRaw<
     { scannedNoJobs: number; pendingManual: number; outOfRetries: number }[]
   >`
@@ -62,40 +80,24 @@ async function countCohorts(ids?: number[]) {
       count(*) FILTER (WHERE ${pendingManual})::int AS "pendingManual",
       count(*) FILTER (WHERE ${outOfRetries})::int AS "outOfRetries"
     FROM "Image" i
-    WHERE ${inScope} ${idFilter(ids)}
+    WHERE ${inScope(postIds)} ${idFilter(ids)}
   `;
   return row ?? { scannedNoJobs: 0, pendingManual: 0, outOfRetries: 0 };
-}
-
-/**
- * The same markers without the flag: `PendingManualAssignment` anywhere, and `Scanned` without a
- * scan workflow in any collection's post. Rows here and not in the cohorts are in a collection
- * whose flag is off now; they are reported, not queued.
- */
-async function countWide() {
-  const [row] = await dbRead.$queryRaw<{ pendingManual: number; scannedNoJobs: number }[]>`
-    SELECT
-      (SELECT count(*)::int FROM "Image" i WHERE ${pendingManual}) AS "pendingManual",
-      (SELECT count(*)::int FROM "Image" i WHERE ${scannedNoJobs} AND ${inCollectionPost(
-    false
-  )}) AS "scannedNoJobs"
-  `;
-  return row ?? { pendingManual: 0, scannedNoJobs: 0 };
 }
 
 /**
  * Checks the scope against scanner tags, which the markers do not read: an image in scope should
  * have none, and a Scanned image in the same collections with a scan workflow should have them.
  */
-async function scopeControls() {
+async function scopeControls(postIds: number[]) {
   const [row] = await dbRead.$queryRaw<
     { inScopeWithScannerTags: number; outOfScopeScannedWithoutScannerTags: number }[]
   >`
     SELECT
-      (SELECT count(*)::int FROM "Image" i WHERE ${inScope} AND ${hasScannerTags})
+      (SELECT count(*)::int FROM "Image" i WHERE ${inScope(postIds)} AND ${hasScannerTags})
         AS "inScopeWithScannerTags",
       (SELECT count(*)::int FROM "Image" i
-        WHERE ${inJudgeCollection} AND i.ingestion = 'Scanned'::"ImageIngestionStatus"
+        WHERE ${inPosts(postIds)} AND i.ingestion = 'Scanned'::"ImageIngestionStatus"
           AND ${hasScanWorkflowSql('i')} AND NOT ${hasScannerTags})
         AS "outOfScopeScannedWithoutScannerTags"
   `;
@@ -103,28 +105,28 @@ async function scopeControls() {
 }
 
 /** Rescannable rows in judge-rated collections left out for carrying a scan workflow. */
-async function countExcludedWithScanWorkflow(ids?: number[]) {
+async function countExcludedWithScanWorkflow(postIds: number[], ids?: number[]) {
   const [row] = await dbRead.$queryRaw<{ total: number; pendingManual: number }[]>`
     SELECT count(*)::int AS total, count(*) FILTER (WHERE ${pendingManual})::int AS "pendingManual"
     FROM "Image" i
-    WHERE ${inJudgeCollection} AND ${rescannableImageSql('i')} AND ${hasScanWorkflowSql('i')}
+    WHERE ${inPosts(postIds)} AND ${rescannableImageSql('i')} AND ${hasScanWorkflowSql('i')}
       ${idFilter(ids)}
   `;
   return row ?? { total: 0, pendingManual: 0 };
 }
 
 /** In-scope rows held for moderator review: a rescan's verdict would replace the hold. */
-async function countHeld(ids?: number[]) {
+async function countHeld(postIds: number[], ids?: number[]) {
   const [row] = await dbRead.$queryRaw<{ held: number }[]>`
     SELECT count(*)::int AS held FROM "Image" i
-    WHERE ${inScope} AND i."needsReview" IS NOT NULL ${idFilter(ids)}
+    WHERE ${inScope(postIds)} AND i."needsReview" IS NOT NULL ${idFilter(ids)}
   `;
   return row?.held ?? 0;
 }
 
-async function inScopeIds(ids?: number[]) {
+async function inScopeIds(postIds: number[], ids?: number[]) {
   const rows = await dbRead.$queryRaw<{ id: number }[]>`
-    SELECT i.id FROM "Image" i WHERE ${inScope} ${idFilter(ids)} ORDER BY i.id
+    SELECT i.id FROM "Image" i WHERE ${inScope(postIds)} ${idFilter(ids)} ORDER BY i.id
   `;
   return rows.map((r) => r.id);
 }
@@ -150,8 +152,9 @@ export default WebhookEndpoint(async (req, res) => {
   if (!dryRun && req.method !== 'POST')
     return res.status(405).json({ error: 'Only a POST may write; a GET is a dry run' });
 
+  const postIds = await judgeCollectionPostIds();
   if (ids) {
-    const matched = await inScopeIds(ids);
+    const matched = await inScopeIds(postIds, ids);
     const refused = new Set(ids).size - matched.length;
     if (refused > 0) {
       console.log(`rescan-judge-collection-images: refused ${refused} out-of-scope ids`);
@@ -160,18 +163,18 @@ export default WebhookEndpoint(async (req, res) => {
   }
 
   const [cohorts, heldForReview, floorApplied, excludedWithScanWorkflow] = await Promise.all([
-    countCohorts(ids),
-    countHeld(ids),
+    countCohorts(postIds, ids),
+    countHeld(postIds, ids),
     floorMigrationApplied(),
-    countExcludedWithScanWorkflow(ids),
+    countExcludedWithScanWorkflow(postIds, ids),
   ]);
   console.log(
     `rescan-judge-collection-images: scannedNoJobs=${cohorts.scannedNoJobs} pendingManual=${cohorts.pendingManual} outOfRetries=${cohorts.outOfRetries} heldForReview=${heldForReview} floorMigrationApplied=${floorApplied} excludedWithScanWorkflow=${excludedWithScanWorkflow.total} (pendingManual=${excludedWithScanWorkflow.pendingManual}) dryRun=${dryRun}`
   );
   if (dryRun) {
-    const [wide, controls] = await Promise.all([countWide(), scopeControls()]);
+    const controls = await scopeControls(postIds);
     console.log(
-      `rescan-judge-collection-images: wide pendingManual=${wide.pendingManual} scannedNoJobs=${wide.scannedNoJobs}; controls inScopeWithScannerTags=${controls.inScopeWithScannerTags} outOfScopeScannedWithoutScannerTags=${controls.outOfScopeScannedWithoutScannerTags}`
+      `rescan-judge-collection-images: posts=${postIds.length}; controls inScopeWithScannerTags=${controls.inScopeWithScannerTags} outOfScopeScannedWithoutScannerTags=${controls.outOfScopeScannedWithoutScannerTags}`
     );
     return res.status(200).json({
       dryRun,
@@ -180,7 +183,6 @@ export default WebhookEndpoint(async (req, res) => {
       floorMigrationApplied: floorApplied,
       // Left out of the run; `pendingManual` is how many of them wait for a manual level.
       excludedWithScanWorkflow,
-      wide,
       controls,
     });
   }
@@ -193,8 +195,9 @@ export default WebhookEndpoint(async (req, res) => {
 
   let queued = 0;
   let markedError = 0;
+  let keptOutOfRetries = 0;
   await batchProcessor({
-    params: { batchSize: BATCH_SIZE, concurrency, ids: await inScopeIds(ids) },
+    params: { batchSize: BATCH_SIZE, concurrency, ids: await inScopeIds(postIds, ids) },
     runContext: res,
     batchFetcher: async () => [],
     processor: async ({ batch, batchNumber, batchCount }) => {
@@ -203,11 +206,12 @@ export default WebhookEndpoint(async (req, res) => {
       const count = await queueNeverScannedRescan(batch, runScope);
       queued += count.queued.length;
       markedError += count.failed.length;
+      keptOutOfRetries += count.spent.length;
       console.log(
-        `rescan-judge-collection-images: batch ${batchNumber} of ${batchCount}: queued ${count.queued.length} markedError ${count.failed.length}`
+        `rescan-judge-collection-images: batch ${batchNumber} of ${batchCount}: queued ${count.queued.length} markedError ${count.failed.length} keptOutOfRetries ${count.spent.length}`
       );
     },
   });
 
-  return res.status(200).json({ dryRun, cohorts, queued, markedError });
+  return res.status(200).json({ dryRun, cohorts, queued, markedError, keptOutOfRetries });
 });

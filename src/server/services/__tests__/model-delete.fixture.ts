@@ -34,7 +34,8 @@ const SCHEMA = `
     url text NOT NULL,
     type text NOT NULL DEFAULT 'Model',
     "dataPurged" boolean NOT NULL DEFAULT false,
-    "deletedAt" timestamp(3)
+    "deletedAt" timestamp(3),
+    metadata jsonb
   );
   CREATE TABLE "ResourceReview" (
     id int PRIMARY KEY, "userId" int NOT NULL, "modelId" int,
@@ -51,6 +52,10 @@ const SCHEMA = `
   CREATE TABLE "CommentV2" (
     id int PRIMARY KEY, "userId" int NOT NULL,
     "threadId" int NOT NULL REFERENCES "Thread"(id) ON DELETE CASCADE
+  );
+  CREATE TABLE "ModelVersionMerge" (
+    "sourceVersionId" int PRIMARY KEY,
+    "targetVersionId" int NOT NULL REFERENCES "ModelVersion"(id) ON DELETE CASCADE
   );
   -- Polymorphic, so no foreign key: the services remove these themselves.
   CREATE TABLE "EntityAccess" ("accessToId" int NOT NULL, "accessToType" text NOT NULL);

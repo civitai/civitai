@@ -24,6 +24,8 @@ type FakeWorkflow = {
   callbacks?: unknown[];
   allowMatureContent?: boolean;
   externalId?: string;
+  /** Set by a delete, which keeps the workflow and its externalId. */
+  deletedAt?: string;
   createdAt: string;
   /** As the orchestrator returns them: `$type` decides whether images sit under `images` or `blob`. */
   steps: {
@@ -46,6 +48,8 @@ const h = vi.hoisted(() => ({
   headlessPost: vi.fn(),
   patchTags: vi.fn(),
   patchWorkflows: vi.fn(),
+  getWorkflow: vi.fn(),
+  deleteWorkflow: vi.fn(),
   /** What the whatIf prices an upscale at, apart from every other workflow. */
   upscalePrice: 12,
   /** The cache cluster, where the option prices are cached (named before they moved there). */
@@ -62,10 +66,8 @@ vi.mock('@civitai/orchestration-client', async () => ({
 vi.mock('~/server/services/orchestrator/workflows', () => ({
   submitWorkflow: h.submitWorkflow,
   queryWorkflows: h.queryWorkflows,
-  deleteWorkflow: vi.fn(async () => undefined),
-  getWorkflow: vi.fn(async ({ path }: { path: { workflowId: string } }) =>
-    h.workflows.find((w) => w.id === path.workflowId)
-  ),
+  deleteWorkflow: h.deleteWorkflow,
+  getWorkflow: h.getWorkflow,
   patchWorkflowTags: h.patchTags,
   patchWorkflows: h.patchWorkflows,
 }));
@@ -79,7 +81,7 @@ vi.mock('~/server/orchestrator/orchestrator-identity-metrics', () => ({
 vi.mock('~/server/services/generation/generation.service', () => ({
   resolveTestingAccess: vi.fn(async () => false),
   getGateRules: vi.fn(async () => []),
-  getSelfHostedDisabledEcosystems: vi.fn(() => [] as string[]),
+  getSelfHostedDisabledBaseModels: vi.fn(() => [] as string[]),
   getResourceData: vi.fn(async (refs: { id: number }[]) =>
     refs.map(({ id }) => ({
       id,
@@ -100,7 +102,7 @@ vi.mock('~/server/services/orchestrator/orchestration-new.service', async (impor
       limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
       user: { isMember: false, tier: 'free' },
       flags: {},
-      selfHostedDisabledEcosystems: [],
+      selfHostedDisabledBaseModels: [],
       selfHostedMode: 'enabled',
       gateRules: [],
     },
@@ -389,9 +391,11 @@ vi.mock('~/server/services/remix-app-registry.service', async (importOriginal) =
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { fakeRemixRunner } from '~/__tests__/mocks/remix-runner.fake';
+import { annotateOrchestratorSubmitFailure } from '~/server/services/orchestrator/submit-failure';
 import { bumpRemixAppRegistry } from '~/server/services/remix-app-registry.service';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import { createHash, createHmac } from 'crypto';
+import { openToken, sealToken } from '~/server/utils/sealed-token';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { OnboardingSteps } from '~/server/common/enums';
@@ -410,6 +414,7 @@ import {
   startRemixRun,
 } from '~/server/services/remix-app-run.service';
 import { REMIX_APP_UNAVAILABLE } from '~/server/services/remix-app-registry.service';
+import { REMIX_RUN_RESTART } from '~/shared/constants/remix-apps.constants';
 import { REMIX_SYSTEM_ACTOR } from '~/shared/remix-apps/row.schema';
 import {
   buildRuntimeRequest,
@@ -475,8 +480,34 @@ const caller = (over: Partial<RemixAppCaller> = {}): RemixAppCaller => ({
 });
 
 const submits = () => h.workflows;
+
+const RUN_SEAL = { domain: 'remix-run:v1', prefix: 'r1' };
+type RunDetails = { app: string; version: number; shape?: string; answers: unknown[] };
+
+/** The aad a segment's seal is bound to once its workflow exists. */
+function boundAad(workflow: FakeWorkflow, userId = USER_ID) {
+  const tag = (prefix: string) =>
+    workflow.tags.find((t) => t.startsWith(prefix))!.slice(prefix.length);
+  const parts = [userId, tag('remix-run:'), Number(tag('remix-seg:')), workflow.externalId];
+  return JSON.stringify([...parts, workflow.id]);
+}
+
+const remixRunOf = (workflow: FakeWorkflow) =>
+  workflow.metadata!.remixRun as RunDetails & { seal: string; [key: string]: unknown };
+const sealedOf = (workflow: FakeWorkflow) =>
+  openToken(remixRunOf(workflow).seal, { ...RUN_SEAL, aad: boundAad(workflow) }) as RunDetails;
+
+/** Writes a segment's seal as the server would have: what the server submitted, not a forgery. */
+function resealAs(workflow: FakeWorkflow, changes: Partial<RunDetails>) {
+  const aad = boundAad(workflow);
+  const seal = sealToken({ ...sealedOf(workflow), ...changes }, { ...RUN_SEAL, aad })!;
+  Object.assign(remixRunOf(workflow), changes, { seal });
+}
+
 const whatIfs = () =>
   h.submitWorkflow.mock.calls.filter(([args]) => (args as { query?: object }).query);
+
+const blobIdOf = (url: string) => `id:${url}`;
 
 /** Lands a workflow's outputs in the shape the orchestrator returns for its graph. */
 function finish(
@@ -490,6 +521,7 @@ function finish(
   // An imageGen step's blobs carry their size; the upscaler's are left unsized here.
   const sized = !workflow.tags.includes('img2img:upscale');
   const blobs = urls.map((url) => ({
+    id: blobIdOf(url),
     url,
     available: true,
     nsfwLevel: nsfwLevel[url],
@@ -564,7 +596,7 @@ beforeEach(() => {
     }
   );
   h.queryWorkflows.mockImplementation(async ({ tags }: { tags: string[] }) => ({
-    items: h.workflows.filter((w) => tags.every((tag) => w.tags.includes(tag))),
+    items: h.workflows.filter((w) => !w.deletedAt && tags.every((tag) => w.tags.includes(tag))),
   }));
   h.headlessPost.mockResolvedValue({ postId: 500, imageIds: [1], deduped: false });
   h.patchTags.mockResolvedValue(undefined);
@@ -572,27 +604,49 @@ beforeEach(() => {
   const { sys } = h;
   sys.clear();
   redisMock.redis.get.mockImplementation((async (key: string) => sys.get(key) ?? null) as never);
-  redisMock.redis.set.mockImplementation((async (key: string, value: string) => {
+  redisMock.redis.set.mockImplementation((async (
+    key: string,
+    value: string,
+    options?: { NX?: boolean }
+  ) => {
+    if (options?.NX && sys.has(key)) return null;
     sys.set(key, value);
     return 'OK';
   }) as never);
-  // `add` at /metadata/remixRun/<key>: the one patch the run service writes.
+  h.getWorkflow.mockImplementation(async ({ path }: { path: { workflowId: string } }) => {
+    const workflow = h.workflows.find((w) => w.id === path.workflowId);
+    if (!workflow || workflow.deletedAt) throw new TRPCError({ code: 'NOT_FOUND' });
+    return workflow;
+  });
+  // As the orchestrator: a soft delete. Reads skip it; a submit with its externalId still returns it.
+  h.deleteWorkflow.mockImplementation(async ({ workflowId }: { workflowId: string }) => {
+    h.workflows.find((w) => w.id === workflowId)!.deletedAt = new Date().toISOString();
+  });
+  // Ops at /metadata/remixRun/<key>, the only ones the run service writes. As RFC 6902: a failed
+  // `test` applies none of its document.
   h.patchWorkflows.mockImplementation(
     async ({
       input,
+      throwOnError,
     }: {
-      input: { workflowId: string; patches: { path: string; value: unknown }[] }[];
+      input: { workflowId: string; patches: { op: string; path: string; value: unknown }[] }[];
+      throwOnError?: boolean;
     }) => {
       for (const { workflowId, patches } of input) {
         const workflow = h.workflows.find((w) => w.id === workflowId)!;
-        for (const { path, value } of patches) {
-          const key = path.replace('/metadata/remixRun/', '');
-          (workflow.metadata!.remixRun as Record<string, unknown>)[key] = value;
+        const remixRun = workflow.metadata!.remixRun as Record<string, unknown>;
+        const key = (path: string) => path.replace('/metadata/remixRun/', '');
+        if (patches.some(({ op, path, value }) => op === 'test' && remixRun[key(path)] !== value)) {
+          if (throwOnError) throw new Error('test failed');
+          continue;
         }
+        for (const { op, path, value } of patches) if (op !== 'test') remixRun[key(path)] = value;
       }
     }
   );
 });
+
+afterEach(() => vi.useRealTimers());
 
 describe('remix app runs', () => {
   it('submits Anime it with its run tags, the callbacks and a provenance token for the source', async () => {
@@ -622,11 +676,19 @@ describe('remix app runs', () => {
       (workflow.callbacks as { url: string }[]).map(({ url }) => url.split('/').pop())
     ).toEqual(['orchestrator:text-to-image-update', 'orchestrator:remix-app-update']);
     expect(verifyProvenance(workflow.metadata?.provenance, USER_ID)).toEqual([SOURCE_ID]);
-    expect(workflow.metadata?.remixRun).toEqual({
+    expect(workflow.metadata?.remixRun).toEqual({ seal: expect.stringMatching(/^r1\./) });
+    expect(sealedOf(workflow)).toMatchObject({
       app: 'anime-it',
       version: 1,
       shape: expect.any(String),
       answers: [],
+    });
+    // Bound to this workflow after the submit.
+    expect(sealedOf(workflow)).toMatchObject({
+      v: 1,
+      app: 'anime-it',
+      answers: [],
+      source: SOURCE_ID,
     });
   });
 
@@ -714,7 +776,7 @@ describe('remix app runs', () => {
 
     const second = submits()[1];
     expect(second.tags).toContain('remix-seg:1');
-    expect(second.metadata?.remixRun).toMatchObject({ answers: [2] });
+    expect(sealedOf(second)).toMatchObject({ answers: [2] });
     expect(JSON.stringify(second.metadata)).toContain('polish it');
     expect(verifyProvenance(second.metadata?.provenance, USER_ID)).toEqual([SOURCE_ID]);
 
@@ -723,26 +785,6 @@ describe('remix app runs', () => {
       status: 'done',
       outputs: [{ url: blob('final') }],
     });
-  });
-
-  it('will not continue a run whose source its signed provenance does not vouch for', async () => {
-    addImage(SOURCE_ID);
-    addImage(SOURCE_ID + 1);
-    const { runId } = await startRemixRun({
-      slug: 'pick-then-edit',
-      imageId: SOURCE_ID,
-      nonce: 'nonce-0007',
-      quote: 30,
-      caller: caller(),
-    });
-    finish(submits()[0].id, ['a', 'b'].map(blob));
-    // What a user can write through `orchestrator.patch`: the metadata, not the sealed token.
-    submits()[0].metadata = { ...submits()[0].metadata, remixOfId: SOURCE_ID + 1 };
-
-    await expect(
-      advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() })
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
-    expect(submits()).toHaveLength(1);
   });
 
   it('refuses a price raised after the ask, and submits nothing for that step', async () => {
@@ -793,7 +835,7 @@ describe('remix app runs', () => {
     const running = await startRemixRun({ ...args, answers: ['anime'], quote: 30 });
     expect(running).toMatchObject({ status: 'running' });
     expect(submits()).toHaveLength(1);
-    expect(submits()[0].metadata?.remixRun).toMatchObject({ answers: ['anime'] });
+    expect(sealedOf(submits()[0])).toMatchObject({ answers: ['anime'] });
 
     // The run replays from its workflow alone: the answer lives there, and a repeat tap reloads it.
     finish(submits()[0].id, [blob('styled')]);
@@ -829,8 +871,7 @@ describe('remix app runs', () => {
 
   it('will not continue a run started on another version of the app', async () => {
     const runId = await runToPick('nonce-0014');
-    const meta = submits()[0].metadata!;
-    submits()[0].metadata = { ...meta, remixRun: { ...(meta.remixRun as object), version: 2 } };
+    resealAs(submits()[0], { version: 2 });
     await expect(
       advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() })
     ).rejects.toMatchObject({ code: 'CONFLICT', message: expect.stringContaining('app changed') });
@@ -1024,7 +1065,9 @@ describe('posting a finished run', () => {
 
     expect(h.headlessPost).toHaveBeenCalledWith(
       expect.objectContaining({
-        media: [expect.objectContaining({ workflowId, url: blob('out') })],
+        media: [
+          expect.objectContaining({ workflowId, url: blob('out'), blobId: blobIdOf(blob('out')) }),
+        ],
         publish: true,
         idempotencyKey: `remix:${workflowId}`,
       })
@@ -1324,7 +1367,13 @@ describe('Pick of four', () => {
 
     expect(h.headlessPost).toHaveBeenCalledWith(
       expect.objectContaining({
-        media: [expect.objectContaining({ workflowId: takesWorkflow.id, url: takes[2] })],
+        media: [
+          expect.objectContaining({
+            workflowId: takesWorkflow.id,
+            url: takes[2],
+            blobId: blobIdOf(takes[2]),
+          }),
+        ],
         idempotencyKey: `remix:${runId}`,
       })
     );
@@ -1476,7 +1525,7 @@ describe('replay', () => {
     finish(submits()[1].id, [blob('polished')]);
     // POSITIVE CONTROL: as recorded, the run is done.
     expect(await advanceRemixRun({ runId, caller: caller() })).toMatchObject({ status: 'done' });
-    (submits()[1].metadata!.remixRun as { answers: unknown[] }).answers = [9];
+    resealAs(submits()[1], { answers: [9] });
 
     await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject({
       code: 'CONFLICT',
@@ -1672,7 +1721,8 @@ describe('a row-defined app', () => {
     const [edit] = submits();
     expect(JSON.stringify(edit)).toContain('Redraw this image as a modern comic panel.');
     expect(edit.tags).toEqual(expect.arrayContaining(['remix-app:comic-it', 'remix:runtime']));
-    expect(edit.metadata?.remixRun).toEqual({
+    expect(edit.metadata?.remixRun).toEqual({ seal: expect.stringMatching(/^r1\./) });
+    expect(sealedOf(edit)).toMatchObject({
       app: 'comic-it',
       version: 1,
       shape: expect.any(String),
@@ -1826,7 +1876,7 @@ describe('an image ask', () => {
     await start([REF_ID], h.price);
     const [edit] = submits();
     expect(JSON.stringify(edit)).toContain(refUrl());
-    expect(edit.metadata?.remixRun).toMatchObject({ answers: [REF_ID] });
+    expect(sealedOf(edit)).toMatchObject({ answers: [REF_ID] });
     expect(verifyProvenance(edit.metadata?.provenance, USER_ID)).toEqual([SOURCE_ID, REF_ID]);
   });
 
@@ -2013,7 +2063,7 @@ describe('a user app', () => {
     const { getRemixAppRegistry } = await import('~/server/services/remix-app-registry.service');
     const mine = (await getRemixAppRegistry()).find((app) => app.slug === `u${author}-mine`)!;
     const segment = submits().at(-1)!;
-    Object.assign(segment.metadata!.remixRun as object, { app: mine.slug, shape: mine.shape });
+    resealAs(segment, { app: mine.slug, shape: mine.shape });
     finish(segment.id, [blob('out')], { [blob('out')]: 'pg' });
     return runId;
   }
@@ -2436,26 +2486,6 @@ describe('a user app', () => {
       await bumpRemixAppRegistry();
       await expect(startOn(MATURE_SOURCE)).rejects.toThrow('Mine does not run on mature images.');
       expect(submits()).toHaveLength(1);
-    });
-
-    it.each([
-      ['an over-long text answer', ['x'.repeat(1001)]],
-      ['a negative number', [-1]],
-      ['a fraction', [0.5]],
-      ['more answers than a run has steps', Array.from({ length: 17 }, () => 'a')],
-      ['something that is not an answer', [{}]],
-    ])('never sends the runner a recorded answer that is %s', async (_, answers) => {
-      serve(userRow());
-      addImage(SOURCE_ID);
-      const { runId } = await startOn(SOURCE_ID);
-      const workflow = h.workflows[h.workflows.length - 1];
-      finish(workflow.id, [blob('made')]);
-      const sent = runner.calls.length;
-      (workflow.metadata!.remixRun as { answers: unknown[] }).answers = answers;
-      await expect(advanceRemixRun({ runId, caller: flagOn() })).rejects.toMatchObject({
-        code: 'CONFLICT',
-      });
-      expect(runner.calls).toHaveLength(sent);
     });
 
     describe('an upscale', () => {
@@ -3640,15 +3670,402 @@ describe('a user app', () => {
 
   it('never replays a run recorded on another shape of the app, or on none', async () => {
     const runId = await runOfMine(flagOn());
-    const meta = submits()[0].metadata!.remixRun as Record<string, unknown>;
-    meta.shape = 'a-deleted-app';
+    resealAs(submits()[0], { shape: 'a-deleted-app' });
     await expect(advanceRemixRun({ runId, caller: flagOn() })).rejects.toMatchObject({
       code: 'CONFLICT',
     });
     // Only a system app's run may predate shapes; a user app's with none is refused, not replayed.
-    delete meta.shape;
+    resealAs(submits()[0], { shape: undefined });
     await expect(advanceRemixRun({ runId, caller: flagOn() })).rejects.toMatchObject({
       code: 'CONFLICT',
     });
+  });
+});
+
+describe('sealed run details', () => {
+  const takes = ['a', 'b', 'c', 'd'].map(blob);
+  const notVerified = { code: 'CONFLICT', message: expect.stringContaining('do not verify') };
+  const sealLogs = (event: string) =>
+    vi.mocked(logToAxiom).mock.calls.filter(([e]) => e.message === `remix-run-seal: ${event}`);
+  /** The submit, not the whatIfs. */
+  const realSubmits = () =>
+    h.submitWorkflow.mock.calls.filter(([args]) => !(args as { query?: object }).query);
+
+  beforeEach(() => addImage(SOURCE_ID));
+  afterEach(() => setEnv({ NEXTAUTH_SECRET: 'test-secret' }));
+
+  /** Pick of four, finished on the third take and "keep": no workflow after the first. */
+  async function keptRun(nonce: string) {
+    const { runId } = await startRemixRun({
+      slug: 'pick-of-four',
+      imageId: SOURCE_ID,
+      nonce,
+      quote: 30,
+      caller: caller(),
+    });
+    finish(submits()[0].id, takes, Object.fromEntries(takes.map((url) => [url, 'pg'])));
+    const before = remixRunOf(submits()[0]).seal;
+    const done = await advanceRemixRun({ runId, answers: [2, 'keep'], caller: caller() });
+    expect(done).toMatchObject({ status: 'done', outputs: [{ url: takes[2] }] });
+    return { runId, before };
+  }
+
+  it('reads the run from its seal, not the plaintext beside it', async () => {
+    const runId = await runToPick('nonce-seal-forged');
+    const plain = remixRunOf(submits()[0]);
+    // Each of these, read, would refuse the run or change what it submits.
+    Object.assign(plain, { app: 'anime-it', version: 2, answers: [9], tail: [9] });
+    submits()[0].metadata!.remixOfId = SOURCE_ID + 1;
+
+    await expect(
+      advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() })
+    ).resolves.toMatchObject({ status: 'running' });
+    expect(submits()).toHaveLength(2);
+    expect(submits()[1].metadata?.remixOfId).toBe(SOURCE_ID);
+  });
+
+  it('records a tail in the seal, and keeps it from a forged plaintext tail', async () => {
+    const { runId } = await keptRun('nonce-seal-tail');
+    expect(sealedOf(submits()[0])).toMatchObject({ tail: [2, 'keep'] });
+
+    remixRunOf(submits()[0]).tail = [0, 'keep'];
+    expect(await advanceRemixRun({ runId, caller: caller() })).toMatchObject({
+      status: 'done',
+      outputs: [{ url: takes[2] }],
+    });
+  });
+
+  it('stores only the seal, and records a tail by replacing it alone', async () => {
+    await keptRun('nonce-seal-only');
+    expect(Object.keys(remixRunOf(submits()[0]))).toEqual(['seal']);
+
+    const [{ input }] = h.patchWorkflows.mock.calls.at(-1) as [{ input: { patches: unknown[] }[] }];
+    expect(input[0].patches).toEqual([
+      { op: 'replace', path: '/metadata/remixRun/seal', value: expect.any(String) },
+    ]);
+  });
+
+  it('asks the tail again when a seal from before it is put back', async () => {
+    const { runId, before } = await keptRun('nonce-seal-rollback');
+    remixRunOf(submits()[0]).seal = before;
+
+    expect(await advanceRemixRun({ runId, caller: caller() })).toMatchObject({
+      status: 'ask',
+      ask: { kind: 'pick' },
+    });
+  });
+
+  it('refuses a seal copied from another segment', async () => {
+    const runId = await runToPick('nonce-seal-segment');
+    await advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() });
+    finish(submits()[1].id, [blob('edit')], { [blob('edit')]: 'pg' });
+    // POSITIVE CONTROL: as sealed, the run reads.
+    await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
+      status: 'done',
+    });
+
+    remixRunOf(submits()[0]).seal = remixRunOf(submits()[1]).seal;
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
+  });
+
+  it.each([
+    ['user', 0, USER_ID + 1],
+    ['run', 1, 'r00000000000000000000'],
+  ])("refuses a seal the server made for another %s's segment", async (_, at, value) => {
+    const runId = await runToPick(`nonce-seal-other-${at}`);
+    const [workflow] = submits();
+    await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
+      status: 'ask',
+    });
+    const aad = JSON.parse(boundAad(workflow));
+    aad[at] = value;
+    remixRunOf(workflow).seal = sealToken(sealedOf(workflow), {
+      ...RUN_SEAL,
+      aad: JSON.stringify(aad),
+    })!;
+
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
+  });
+
+  it('refuses a step whose externalId is not this segment', async () => {
+    const runId = await runToPick('nonce-seal-external');
+    // POSITIVE CONTROL
+    await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
+      status: 'ask',
+    });
+    submits()[0].externalId = 'remix-run_planted';
+
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('not part of this run'),
+    });
+  });
+
+  it('refuses a step with no workflow id rather than reading its seal as unbound', async () => {
+    const runId = await runToPick('nonce-seal-no-id');
+    // POSITIVE CONTROL
+    await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
+      status: 'ask',
+    });
+    (submits()[0] as { id?: string }).id = undefined;
+
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('not part of this run'),
+    });
+  });
+
+  it('a refused submit fails the run at start, logged with the status and the metadata size', async () => {
+    const whatIf = h.submitWorkflow.getMockImplementation()!;
+    h.submitWorkflow.mockImplementation(async (args: { query?: { whatif?: boolean } }) => {
+      if (args.query?.whatif) return whatIf(args);
+      const error = new TRPCError({ code: 'BAD_REQUEST', message: 'Request body too large' });
+      annotateOrchestratorSubmitFailure(error, { attempt: 1, status: 413 });
+      throw error;
+    });
+
+    await expect(
+      startRemixRun({
+        slug: 'pick-of-four',
+        imageId: SOURCE_ID,
+        nonce: 'n-413',
+        quote: 30,
+        caller: caller(),
+      })
+    ).rejects.toMatchObject({ message: 'Request body too large' });
+    expect(h.patchWorkflows).not.toHaveBeenCalled();
+    expect(h.workflows).toHaveLength(0);
+    const [[logged]] = sealLogs('submit-failed');
+    expect(logged.payload).toMatchObject({
+      status: 413,
+      attempt: 1,
+      message: 'Request body too large',
+    });
+    expect(logged.payload.metadataBytes).toBeGreaterThan(0);
+  });
+
+  it('never reads a step whose seal was patched off, whatever plaintext sits beside it', async () => {
+    const runId = await runToPick('nonce-seal-stripped');
+    const [workflow] = submits();
+    // What an owner can write through `orchestrator.patch`: drop the seal, forge the plaintext.
+    delete (remixRunOf(workflow) as { seal?: unknown }).seal;
+    Object.assign(remixRunOf(workflow), { app: 'anime-it', answers: ['forged'] });
+    workflow.metadata = { ...workflow.metadata, remixOfId: SOURCE_ID + 1 };
+
+    await expect(
+      advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('missing its run details'),
+    });
+    expect(submits()).toHaveLength(1);
+  });
+
+  it('binds the seal to the workflow with a compare-and-swap on the seal it submitted', async () => {
+    await runToPick('nonce-seal-bind');
+    const [workflow] = submits();
+    const [[{ input }]] = h.patchWorkflows.mock.calls as [[{ input: { patches: unknown[] }[] }]];
+    const [test, replace] = input[0].patches as { op: string; value: string }[];
+
+    expect(test.op).toBe('test');
+    // The seal it tested opens only unbound: the one this submit made.
+    const unbound = JSON.parse(boundAad(workflow)).slice(0, 4);
+    expect(openToken(test.value, { ...RUN_SEAL, aad: JSON.stringify(unbound) })).toMatchObject({
+      v: 1,
+    });
+    expect(replace).toMatchObject({ op: 'replace', value: remixRunOf(workflow).seal });
+    expect(sealedOf(workflow)).toMatchObject({ app: 'pick-then-edit' });
+  });
+
+  it('leaves a step it could not re-read, and refuses it once it succeeds unbound', async () => {
+    h.patchWorkflows.mockRejectedValue(new Error('orchestrator down'));
+    h.getWorkflow.mockRejectedValueOnce(new Error('orchestrator down'));
+    const { runId } = await startRemixRun({
+      slug: 'anime-it',
+      imageId: SOURCE_ID,
+      nonce: 'nonce-seal-unbound',
+      quote: 30,
+      caller: caller(),
+    });
+    // Whose step it is could not be checked, so nothing is removed: the read catches it.
+    expect(h.patchWorkflows).toHaveBeenCalledTimes(1);
+    expect(h.deleteWorkflow).not.toHaveBeenCalled();
+    expect(sealLogs('bind-unchecked')).toHaveLength(1);
+
+    await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
+      status: 'running',
+    });
+    finish(submits()[0].id, [blob('out')], { [blob('out')]: 'pg' });
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
+    expect(sealLogs('unbound')).toHaveLength(1);
+  });
+
+  it('removes its own step when binding fails twice, and fails the start', async () => {
+    const apply = h.patchWorkflows.getMockImplementation()!;
+    h.patchWorkflows.mockRejectedValue(Object.assign(new Error('bad gateway'), { status: 502 }));
+    await expect(
+      startRemixRun({
+        slug: 'anime-it',
+        imageId: SOURCE_ID,
+        nonce: 'nonce-seal-bind-fails',
+        quote: 30,
+        caller: caller(),
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT', message: REMIX_RUN_RESTART });
+    const [removed] = h.workflows;
+    expect(h.patchWorkflows).toHaveBeenCalledTimes(2);
+    expect(h.getWorkflow).toHaveBeenCalledTimes(2);
+    expect(h.deleteWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({ workflowId: removed.id })
+    );
+    expect(removed.deletedAt).toBeDefined();
+    expect(sealLogs('bind-failed')).toHaveLength(1);
+
+    // The same nonce names the same externalId, which the deleted workflow still holds: the
+    // orchestrator returns it, and it is never reported running. A new nonce starts a new run.
+    h.patchWorkflows.mockImplementation(apply);
+    const again = (nonce: string) =>
+      startRemixRun({ slug: 'anime-it', imageId: SOURCE_ID, nonce, quote: 30, caller: caller() });
+    await expect(again('nonce-seal-bind-fails')).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: REMIX_RUN_RESTART,
+    });
+    expect(h.workflows).toHaveLength(1);
+    expect(h.deleteWorkflow).toHaveBeenCalledTimes(1);
+    await expect(again('nonce-seal-bind-fails-2')).resolves.toMatchObject({ status: 'running' });
+  });
+
+  it('refuses to continue a run whose later step was removed', async () => {
+    const runId = await runToPick('nonce-seal-later-removed');
+    h.patchWorkflows.mockRejectedValue(Object.assign(new Error('bad gateway'), { status: 502 }));
+    const next = () => advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() });
+    await expect(next()).rejects.toMatchObject({ message: REMIX_RUN_RESTART });
+    expect(h.workflows[1].deletedAt).toBeDefined();
+
+    await expect(next()).rejects.toMatchObject({ code: 'CONFLICT', message: REMIX_RUN_RESTART });
+    expect(h.workflows).toHaveLength(2);
+    expect(h.deleteWorkflow).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a run whose sealed source a segment's signed provenance does not name", async () => {
+    const runId = await runToPick('nonce-seal-provenance');
+    delete submits()[0].metadata!.provenance;
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining('source image could not be verified'),
+    });
+  });
+
+  it('keeps a step whose bind landed though its response was lost', async () => {
+    const apply = h.patchWorkflows.getMockImplementation()!;
+    h.patchWorkflows.mockImplementationOnce(async (args) => {
+      await apply(args);
+      throw new Error('socket hang up');
+    });
+    const runId = await runToPick('nonce-seal-lost-response');
+
+    expect(h.patchWorkflows).toHaveBeenCalledTimes(1);
+    expect(h.deleteWorkflow).not.toHaveBeenCalled();
+    expect(sealLogs('bind-skipped')).toHaveLength(1);
+    await expect(advanceRemixRun({ runId, caller: caller() })).resolves.toMatchObject({
+      status: 'ask',
+    });
+  });
+
+  it('never removes the workflow a dedupe hit returns, even when the bind gets a 5xx', async () => {
+    const runId = await runToPick('nonce-seal-dedupe-5xx');
+    const [first] = submits();
+    const externalId = `remix-run_${createHash('sha256')
+      .update(JSON.stringify([USER_ID, runId, 1]))
+      .digest('hex')
+      .slice(0, 32)}`;
+    // Another tap's segment 1, already submitted: same externalId, its own seal.
+    const other: FakeWorkflow = {
+      ...first,
+      id: `${USER_ID}-20261105000098`,
+      status: 'processing',
+      tags: first.tags.filter((tag) => !tag.startsWith('remix-')),
+      externalId,
+      metadata: { ...first.metadata, remixRun: { ...remixRunOf(first) } },
+      steps: [],
+    };
+    h.workflows.push(other);
+    h.patchWorkflows.mockClear();
+    h.patchWorkflows.mockRejectedValue(Object.assign(new Error('server error'), { status: 500 }));
+
+    await advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() });
+    expect(h.patchWorkflows).toHaveBeenCalledTimes(1);
+    expect(h.deleteWorkflow).not.toHaveBeenCalled();
+    expect(h.workflows).toContain(other);
+    expect(sealLogs('bind-skipped')).toHaveLength(1);
+  });
+
+  it('never binds a workflow it did not submit, which a dedupe hit returns', async () => {
+    const runId = await runToPick('nonce-seal-planted');
+    const [first] = submits();
+    // Planted by the owner before the server submits segment 1: its externalId, a seal of theirs.
+    const externalId = `remix-run_${createHash('sha256')
+      .update(JSON.stringify([USER_ID, runId, 1]))
+      .digest('hex')
+      .slice(0, 32)}`;
+    const planted: FakeWorkflow = {
+      ...first,
+      id: `${USER_ID}-20261105000099`,
+      status: 'processing',
+      tags: first.tags.filter((tag) => !tag.startsWith('remix-')),
+      externalId,
+      metadata: { ...first.metadata, remixRun: { ...remixRunOf(first) } },
+      steps: [],
+    };
+    h.workflows.push(planted);
+    h.patchWorkflows.mockClear();
+
+    await advanceRemixRun({ runId, answers: [0], quote: 30, caller: caller() });
+    // The orchestrator returned the planted workflow, and the swap found another seal on it.
+    expect(submits()).toHaveLength(2);
+    // Another seal on it, so the bind is not retried.
+    expect(h.patchWorkflows.mock.calls.map(([{ input }]) => input[0].workflowId)).toEqual([
+      planted.id,
+    ]);
+    // Seen only because the bind asks for a refused `test` to throw.
+    expect(sealLogs('bind-skipped')).toHaveLength(1);
+    expect(h.deleteWorkflow).not.toHaveBeenCalled();
+    expect(remixRunOf(planted).seal).toBe(remixRunOf(first).seal);
+
+    planted.tags = [...first.tags.filter((tag) => tag !== 'remix-seg:0'), 'remix-seg:1'];
+    finish(planted.id, [blob('edit')], { [blob('edit')]: 'pg' });
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
+  });
+
+  it('a seal that does not open with the workflow it is on is refused', async () => {
+    const runId = await runToPick('nonce-seal-moved');
+    const [workflow] = submits();
+    // The same bound seal on a resubmitted workflow: same tags and externalId, a new id.
+    h.workflows[0] = { ...workflow, id: `${USER_ID}-20261105009999` };
+
+    // A polled run reads the step again and again; it is logged once.
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
+    expect(sealLogs('unopened')).toHaveLength(1);
+  });
+
+  it('submits nothing without a usable secret, and refuses a sealed step', async () => {
+    const runId = await runToPick('nonce-seal-secret');
+    const submitted = realSubmits().length;
+    setEnv({ NEXTAUTH_SECRET: '' });
+
+    await expect(
+      startRemixRun({
+        slug: 'anime-it',
+        imageId: SOURCE_ID,
+        nonce: 'nonce-seal-secret-2',
+        quote: 30,
+        caller: caller(),
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(realSubmits()).toHaveLength(submitted);
+    expect(sealLogs('unsealable')).toHaveLength(1);
+
+    await expect(advanceRemixRun({ runId, caller: caller() })).rejects.toMatchObject(notVerified);
   });
 });

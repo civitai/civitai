@@ -19,17 +19,22 @@ import (
 
 // The route: `commentv3.getSection` (src/server/routers/commentv3.router.ts, publicProcedure over
 // getCommentSectionHandler in src/server/controllers/commentv3.controller.ts) for a signed-in session
-// that is not a moderator, on an image or a model section. The server decides who the viewer is and
+// that is not a moderator, on an image or a model section, and (each behind its own switch, Deps.ServePost
+// and Deps.ServeArticle) a post or an article section. The server decides who the viewer is and
 // reads their flags; Serve does the rest: the section's visibility (commentSurfaces' image and model
 // rules), the authors the viewer must not see, the page, the lock, the counts, and each author's
 // picture and cosmetics, in the shape and key order the handler answers with.
 //
 // testdata/golden/comment-section-route (gen-comment-section-route.mjs, the real handler) holds both
 // the statements and the answers.
+//
+// Only the section's visibility read and the surface's options differ by entity type: the page, the
+// lock, the counts, the excluded authors and the answer's shape are one read core for every section.
 
 // Hand-back reasons Serve returns (fallback.Error reasons), besides the input's and the read core's.
 const (
-	// ReasonEntityOther: an entity type other than image and model.
+	// ReasonEntityOther: an entity type this port does not serve (image and model always; post and
+	// article only with their switch on).
 	ReasonEntityOther = "comment-entity-other"
 	// ReasonEntityRange: an entity id past int4 (Node answers it as not found, or with a database error).
 	ReasonEntityRange = "comment-entity-id-range"
@@ -39,8 +44,13 @@ const (
 	ReasonOwnerBlocked = "comment-owner-blocked"
 	// ReasonModelNotVisible: no such model, or not one the viewer may see (Node: NOT_FOUND).
 	ReasonModelNotVisible = "comment-model-not-visible"
-	// ReasonOwnerView: the viewer owns the section's entity (the rollout hands owner views back at
-	// first).
+	// ReasonPostNotVisible: no such post, or not one the viewer may see (Node: NOT_FOUND).
+	ReasonPostNotVisible = "comment-post-not-visible"
+	// ReasonArticleNotVisible: no such article, or one ArticleVisibleTo does not open (Node: NOT_FOUND,
+	// or a draft opened by its share-link cookie).
+	ReasonArticleNotVisible = "comment-article-not-visible"
+	// ReasonOwnerView: the viewer owns the section's entity and Deps.ServeOwnerView is off (the rollout
+	// handed owner views back at first).
 	ReasonOwnerView = "comment-owner-view"
 	// ReasonPrefsMiss: one of the viewer's hidden, blocked or blocked-by lists is not cached (Node then
 	// reads the database and fills it).
@@ -52,7 +62,27 @@ const (
 	ReasonShowcaseWindow = "comment-showcase-window"
 )
 
-// Input is getCommentSectionSchema's parse of the procedure's input, for an image or model section.
+// OtherEntityTypes are CommentEntityType's members other than image and model (the Prisma enum
+// getCommentSectionSchema reads with z.enum), in the enum's order: the entity types ReasonEntityOther
+// may hand back (post and article only while their switch is off). EntityInvalid stands for any other
+// value, which the schema refuses.
+var OtherEntityTypes = []string{"post", "article", "review", "bounty", "bountyEntry", "comicChapter", "challenge",
+	"model3d", "model3dReview", "appListing", "crucible", "storyline", "postText", "featurePage"}
+
+// EntityInvalid is OtherEntityTypeLabel's answer for an entity type outside the enum.
+const EntityInvalid = "invalid"
+
+// OtherEntityTypeLabel is the bounded label for the `entityType` a ReasonEntityOther hand-back read: the
+// value itself when it is one of OtherEntityTypes, else EntityInvalid (a string outside the enum, or
+// not a string).
+func OtherEntityTypeLabel(v any) string {
+	if s, ok := v.(string); ok && slices.Contains(OtherEntityTypes, s) {
+		return s
+	}
+	return EntityInvalid
+}
+
+// Input is getCommentSectionSchema's parse of the procedure's input, for a section this port serves.
 type Input struct {
 	Entity Entity
 	Sort   Sort
@@ -78,8 +108,8 @@ var errInvalid = fallback.New("input-invalid")
 // answered exactly is handed back: `input-unknown-key` for a key zod strips other than the transport
 // keys, `input-invalid` for anything the schema refuses and for what it accepts that is not modelled (a
 // cursor past ASCII, whose length zod counts in UTF-16 units), ReasonEntityOther for an entity type
-// other than image and model (valid or not), ReasonEntityRange for an id past int4.
-func ParseInput(raw map[string]any) (Input, error) {
+// serves refuses (valid or not; nil serves only image and model), ReasonEntityRange for an id past int4.
+func ParseInput(raw map[string]any, serves func(entityType string) bool) (Input, error) {
 	for k := range raw {
 		if !inputKeys[k] && !transportKeys[k] {
 			return Input{}, fallback.Newf("input-unknown-key", "%s", k)
@@ -89,7 +119,10 @@ func ParseInput(raw map[string]any) (Input, error) {
 	if !ok {
 		return Input{}, errInvalid
 	}
-	if entityType != "image" && entityType != "model" {
+	if serves == nil {
+		serves = (*Deps)(nil).Serves
+	}
+	if !serves(entityType) {
 		return Input{}, fallback.New(ReasonEntityOther)
 	}
 	id, ok := number(raw["entityId"])
@@ -157,11 +190,16 @@ type surface struct {
 	leavesOutHidden    bool
 }
 
-// surfaces are the two this port answers: image (budget 10, three reply levels, hidden comments folded
-// in) and model (budget 8, no reply levels, hidden comments left out and counted).
+// surfaces are the ones this port answers: image (budget 10, three reply levels, hidden comments folded
+// in), model (budget 8, no reply levels, hidden comments left out and counted), post (budget 15, no
+// reply levels: a narrow surface with no auto-expand override, hidden comments folded in) and article
+// (the default budget 40, nine reply levels: a wide surface opens to its ceiling of 10 less one, hidden
+// comments folded in).
 var surfaces = map[string]surface{
-	"image": {budget: 10, replyDepth: 3},
-	"model": {budget: 8, replyDepth: 0, leavesOutHidden: true},
+	"image":   {budget: 10, replyDepth: 3},
+	"model":   {budget: 8, replyDepth: 0, leavesOutHidden: true},
+	"post":    {budget: 15, replyDepth: 0},
+	"article": {budget: 40, replyDepth: 9},
 }
 
 // Prefs reads a viewer's HiddenUsers, BlockedByUsers and BlockedUsers caches
@@ -206,6 +244,33 @@ type Deps struct {
 	Replica Querier
 	Prefs   Prefs
 	Authors Authors
+	// ServeOwnerView answers the viewer's own section (FEED_GO_COMMENT_SECTION_SERVE_OWNER_VIEW, default
+	// off): their image (held ones included, as the visibility statement's ownerSeesHeld reads it), their
+	// draft or poi model. The owner's view differs from anyone else's in two places, both modelled: the
+	// visibility reads (the statement's owner branches, ModelVisibleTo's own-model rule) and
+	// isViewerContentOwner, which drops the blocked-by list from the excluded authors when it is not empty
+	// (BoundExcludedUserIDs). Off, the owner's view is the ReasonOwnerView hand-back.
+	ServeOwnerView bool
+	// ServePost answers a post's section (FEED_GO_COMMENT_SECTION_SERVE_POST, default off). Off, it is the
+	// ReasonEntityOther hand-back, as before the port.
+	ServePost bool
+	// ServeArticle answers an article's section (FEED_GO_COMMENT_SECTION_SERVE_ARTICLE, default off). Off,
+	// it is the ReasonEntityOther hand-back.
+	ServeArticle bool
+}
+
+// Serves reports whether entityType's section is answered here: image and model always, post and
+// article with their switch on (a nil Deps: neither).
+func (d *Deps) Serves(entityType string) bool {
+	switch entityType {
+	case "image", "model":
+		return true
+	case "post":
+		return d != nil && d.ServePost
+	case "article":
+		return d != nil && d.ServeArticle
+	}
+	return false
 }
 
 // Request is one call.
@@ -214,8 +279,6 @@ type Request struct {
 	// ViewerID is the signed-in session's user (never a moderator, an API key's user or a banned
 	// session: the server hands those back).
 	ViewerID int
-	// Music is the viewer's `music` flag (ctx.features.music).
-	Music bool
 	// Mask is the filter maskProfanityInHtml masks with; nil is masking off.
 	Mask *profanity.Filter
 	// Now is the instant the answer is computed at (clock.Now), for ShowcaseMayBeLive.
@@ -227,7 +290,7 @@ type Request struct {
 // first page) the counts, then the authors.
 func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) {
 	sf, ok := surfaces[req.Input.Entity.Type]
-	if !ok {
+	if !ok || !d.Serves(req.Input.Entity.Type) {
 		return nil, fallback.New(ReasonEntityOther)
 	}
 	if ShowcaseMayBeLive(req.Now) {
@@ -255,19 +318,22 @@ func Serve(ctx context.Context, d *Deps, req Request) (superjson.Object, error) 
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
-	// The owner's view of their own section (their held image, their draft or poi model) is handed back
-	// in this cut, as the chosen rollout put it: moderator and owner views stay Node's at first.
-	if ownerID == req.ViewerID {
+	// The owner's view of their own section (their held image, their draft or poi model, their unpublished
+	// post, their draft or Private article) is handed back unless Deps.ServeOwnerView: the rollout left
+	// owner views to Node at first.
+	if ownerID == req.ViewerID && !d.ServeOwnerView {
 		return nil, fallback.New(ReasonOwnerView)
 	}
 	// assertImageVisibleToViewer's owner block check (amIBlockedByUser, the blocked-by cache): the
-	// viewer is never a moderator here.
+	// viewer is never a moderator here. An image's only: no other surface's visibility reads the owner's
+	// blocks (a post or an article whose owner blocked the viewer is answered, their comments left out).
 	if req.Input.Entity.Type == "image" && ownerID != req.ViewerID && slices.Contains(blockedBy, ownerID) {
 		return nil, fallback.New(ReasonOwnerBlocked)
 	}
-	// isViewerContentOwner (always false here while owner views are handed back, kept so lifting that
-	// hand-back needs no second change) reads the entity's owner only when the blocked-by list is not empty;
-	// getThreadEntityOwnerId reads the same row's userId the visibility read returned.
+	// isViewerContentOwner (true only with Deps.ServeOwnerView: otherwise the owner's view was handed back
+	// above) reads the entity's owner only when the blocked-by list is not empty; getThreadEntityOwnerId
+	// reads the same row's userId the visibility read returned (dbRead, the replica, for image, model, post
+	// and article alike).
 	viewer := Viewer{
 		UserID:          req.ViewerID,
 		ExcludedUserIDs: BoundExcludedUserIDs(hidden, blockedBy, blocked, len(blockedBy) > 0 && ownerID == req.ViewerID),

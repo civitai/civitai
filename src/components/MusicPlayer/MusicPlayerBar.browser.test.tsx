@@ -60,6 +60,7 @@ import {
   PRIMARY_TEXT,
 } from '~/components/MusicPlayer/music-accent';
 import { MusicPlayerBar } from '~/components/MusicPlayer/MusicPlayerBar';
+import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { useMusicPlayerStore, useMusicPlayheadStore } from '~/store/music-player.store';
 
 // A cover's <img> that rendered, recorded when its load fails (see the helper).
@@ -86,6 +87,26 @@ const coverRated = (nsfwLevel: number): PlayerSongCover => ({
   hash: flatHash(0xe6, 0x49, 0x80),
   nsfwLevel,
 });
+
+/** The song as a feed lists it, its creator wearing a badge and an avatar decoration. */
+const dressedSong = () =>
+  songTrack({
+    id: SONG_ID,
+    url: 'song-key',
+    metadata: { title: 'Midnight Arcade', duration: 212 },
+    user: {
+      id: 2,
+      username: 'neonwave',
+      cosmetics: [
+        { cosmetic: { id: 5, type: 'Badge', name: 'Gold badge', data: { url: 'badge.png' } } },
+        { cosmetic: { id: 6, type: 'ProfileDecoration', name: 'Halo', data: { url: 'halo.png' } } },
+      ],
+    } as never,
+  });
+const expectDressedCreator = async () => {
+  await expect.element(page.getByRole('img', { name: 'Gold badge' })).toBeInTheDocument();
+  expect(document.querySelector('img[src*="halo.png"]')).not.toBeNull();
+};
 
 const player = () => useMusicPlayerStore.getState();
 /** The element a pointer at the middle of `el` lands on. */
@@ -144,6 +165,17 @@ describe('the global player bar', () => {
     expect(detailLinks[1].textContent).toBe('Midnight Arcade');
     await expect
       .element(region.getByRole('link', { name: 'neonwave' }))
+      .toHaveAttribute('href', '/user/neonwave/music');
+  });
+
+  test('the creator shows with their avatar decoration and badge, still linking to their music', async () => {
+    player().playTrack(dressedSong());
+    await renderWithProviders(<MusicPlayerBar />);
+    await expectDressedCreator();
+    await expect
+      .element(
+        page.getByRole('region', { name: 'Music player' }).getByRole('link', { name: /neonwave/ })
+      )
       .toHaveAttribute('href', '/user/neonwave/music');
   });
 
@@ -677,6 +709,18 @@ describe('on a phone', () => {
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
   });
 
+  test("the mini bar and the sheet show the creator's avatar decoration and badge", async () => {
+    player().playTrack(dressedSong());
+    await renderPhone();
+    await expectDressedCreator();
+    await openSheet();
+    await expect.element(sheet().getByRole('img', { name: 'Gold badge' })).toBeInTheDocument();
+    await expect
+      .element(sheet().getByRole('link', { name: /neonwave/ }))
+      .toHaveAttribute('href', '/user/neonwave/music');
+    expect(bar().getBoundingClientRect().height).toBe(62);
+  });
+
   test('tapping the song opens the now-playing sheet; play/pause and comments do not', async () => {
     await renderPhone();
     await button('Pause').click();
@@ -871,8 +915,7 @@ describe('on a phone', () => {
 });
 
 describe('the Liked Songs heart', () => {
-  // No flags are provided here, so only the moderator half of the music gate can open it.
-  const moderator = { user: { id: 5, username: 'listener', isModerator: true } };
+  const listener = { user: { id: 5, username: 'listener' } };
   const heart = (name: string) =>
     page.getByRole('region', { name: 'Music player' }).getByRole('button', { name, exact: true });
   const precedes = (a: Element, b: Element) =>
@@ -880,7 +923,7 @@ describe('the Liked Songs heart', () => {
 
   test('on the bar, after the song and before the transport, it shows and flips the saved state', async () => {
     savedSongs.set([SONG_ID]);
-    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await renderWithProviders(<MusicPlayerBar />, listener);
 
     const saved = heart('Remove from Liked Songs');
     await expect.element(saved).toHaveAttribute('aria-pressed', 'true');
@@ -893,7 +936,7 @@ describe('the Liked Songs heart', () => {
   });
 
   test('ignores a click before the saved list arrives, so a saved song is not removed', async () => {
-    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await renderWithProviders(<MusicPlayerBar />, listener);
     await heart('Add to Liked Songs').click();
     expect(savedSongs.toggles).toEqual([]);
 
@@ -901,9 +944,9 @@ describe('the Liked Songs heart', () => {
     await expect.element(heart('Remove from Liked Songs')).toHaveAttribute('aria-pressed', 'true');
   });
 
-  test('is not offered without music', async () => {
+  test('is not offered signed out', async () => {
     savedSongs.set([]);
-    await renderWithProviders(<MusicPlayerBar />, { user: { id: 5, username: 'listener' } });
+    await renderWithProviders(<MusicPlayerBar />);
     await expect.element(button('Save')).toBeInTheDocument();
     await expect.element(heart('Add to Liked Songs')).not.toBeInTheDocument();
   });
@@ -911,7 +954,7 @@ describe('the Liked Songs heart', () => {
   test('on the phone bar it sits between the comments and play', async () => {
     await page.viewport(390, 800);
     savedSongs.set([]);
-    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await renderWithProviders(<MusicPlayerBar />, listener);
     await expect.element(heart('Add to Liked Songs')).toBeInTheDocument();
     const controls = [
       ...bar().querySelectorAll<HTMLElement>('button[aria-label], a[aria-label]'),
@@ -926,7 +969,7 @@ describe('the Liked Songs heart', () => {
   test('the now-playing sheet has the heart in place of a reaction', async () => {
     await page.viewport(390, 800);
     savedSongs.set([SONG_ID]);
-    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await renderWithProviders(<MusicPlayerBar />, listener);
     await button('Open now playing').click();
     const sheet = page.getByRole('dialog', { name: 'Now playing' });
     await expect

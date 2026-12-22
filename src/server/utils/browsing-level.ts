@@ -232,6 +232,37 @@ export function clampRequestBrowsingLevels(input: RequestBrowsingLevels, cap: nu
 }
 
 /**
+ * `applyDomainFeature`'s effect on a request's levels, in place: the Blocked bit dropped unless a
+ * moderator asked, then the levels held to the domain cap. The middleware applies it to a COPY of the
+ * raw input (`withDomainBrowsingLevels`); never apply it to an object a query key holds.
+ */
+export function applyDomainBrowsingLevels(
+  input: RequestBrowsingLevels,
+  ctx: Pick<Context, 'user' | 'features'> & { req: Pick<NextApiRequest, 'headers'> | undefined }
+) {
+  stripBlockedForNonModerator(input, ctx.user?.isModerator);
+  const maxAllowed = requestDomainBrowsingLevelCap(ctx);
+  if (maxAllowed !== undefined) clampRequestBrowsingLevels(input, maxAllowed);
+}
+
+/**
+ * The raw input a procedure parses after `applyDomainFeature`: a shallow copy of `raw` with
+ * `applyDomainBrowsingLevels` applied, or `raw` itself when it is not a plain object (no input).
+ *
+ * Never the caller's object: a server-side helper's query key holds the object passed to
+ * `prefetch`, so a level written into it changes the key the client's query must match.
+ */
+export function withDomainBrowsingLevels(
+  raw: unknown,
+  ctx: Parameters<typeof applyDomainBrowsingLevels>[1]
+): unknown {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const input = { ...(raw as RequestBrowsingLevels) };
+  applyDomainBrowsingLevels(input, ctx);
+  return input;
+}
+
+/**
  * Resolves a feed request's browsing levels in place:
  *
  * 1. A signed-in caller who sent no `browsingLevel` gets their own

@@ -175,7 +175,9 @@ type Config struct {
 	// AnswerIDs is FEED_GO_V1_MODELS_ANSWER_IDS: an `ids` part Number() reads as NaN is answered with
 	// the 400 instead of falling back (`v1-models-ids`). A part Number() reads as a number that is not
 	// plain decimal digits (an empty part, a sign, an exponent, a fraction) falls back as
-	// `v1-models-ids-number`.
+	// `v1-models-ids-number`. A part the database refuses as getModelsRaw binds it (an integer outside
+	// int4) is answered with the app's 500 where the statement would run (ErrIDsRefused) instead of
+	// `v1-models-ids-db-error`.
 	AnswerIDs bool
 	// AnswerQuery is FEED_GO_V1_MODELS_ANSWER_QUERY: a repeated `query` (the schema's 400) and a text
 	// query with `page` (the handler's own 400) are answered instead of falling back (`v1-models-query`).
@@ -243,6 +245,19 @@ type Config struct {
 	// computed with getModelsRaw's Download Available clause (ListPorts.Downloadable) instead of falling
 	// back (`v1-models-downloadable`); a shadow sample always reads it.
 	ServeDownloadable bool
+	// ServeBaseModelsEmpty is FEED_GO_V1_MODELS_SERVE_BASE_MODELS_EMPTY: a lone empty `baseModels` is
+	// read as no base model filter (ListPorts.BaseModelsEmpty) instead of falling back
+	// (`v1-models-query` with a text query, `v1-models-base-models-empty` without); a shadow sample
+	// always reads it so.
+	ServeBaseModelsEmpty bool
+	// ServeFollowedSignedOut is FEED_GO_V1_MODELS_SERVE_FOLLOWED_SIGNED_OUT: `followed` from a caller
+	// with no user is answered as the handler's signed-out search (ListPorts.FollowedSignedOut) instead
+	// of falling back (`v1-models-followed`); a shadow sample always reads it.
+	ServeFollowedSignedOut bool
+	// ServeFromPlatform is FEED_GO_V1_MODELS_SERVE_FROM_PLATFORM: a list request with `fromPlatform` is
+	// computed with getModelsRaw's trainingStatus clause (ListPorts.FromPlatform) instead of falling back
+	// (`v1-models-fromPlatform`); a shadow sample always reads it.
+	ServeFromPlatform bool
 	// ServeDescriptionOwner is FEED_GO_V1_MODELS_SERVE_DESCRIPTION_OWNER: a signed-in viewer's list page
 	// holding one of the viewer's own models whose description may name media is answered with the
 	// owner view of the description (servedBody for its owner: every medium but those withheld from
@@ -277,6 +292,7 @@ func (c Config) listPorts() ListPorts {
 	p.Filters, p.Availability, p.User = c.ServeFilters, c.ServeAvailability, c.ServeUser
 	p.Tagname = c.ServeTagname
 	p.Price, p.Downloadable = c.ServePrice, c.ServeDownloadable
+	p.BaseModelsEmpty, p.FollowedSignedOut, p.FromPlatform = c.ServeBaseModelsEmpty, c.ServeFollowedSignedOut, c.ServeFromPlatform
 	return p
 }
 
@@ -545,6 +561,11 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 	text, args, err := RawQuery(in)
 	if err != nil {
 		return nil, "", 0, err
+	}
+	if in.IDsRefused {
+		// The database refuses the statement as Node binds it: after the cursor's 400 (RawQuery), in
+		// place of the statement.
+		return nil, "", 0, ErrIDsRefused()
 	}
 	maps, err := queryRows(ctx, d.DB, text, args...)
 	if err != nil {

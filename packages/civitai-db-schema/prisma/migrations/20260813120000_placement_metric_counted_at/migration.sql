@@ -1,3 +1,8 @@
+-- SUPERSEDED ORDER (2026-12-15): do NOT re-run step 2 below. No placement ever reached the image
+-- counter through the old emit, so stamping rows now would lose their Buzz for good. The sweep counts
+-- through the Outbox; turn `placement-metric-sweep` on once the event-engine handles
+-- `placement.counted` (see `src/server/services/placement-metrics.service.ts`).
+--
 -- Durable record of which placements have reached the target's Buzz counter.
 --
 -- APPLY IN THIS ORDER. The order is the safety property, not a preference:

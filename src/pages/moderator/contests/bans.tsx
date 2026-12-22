@@ -40,7 +40,8 @@ export default function ContestsBans() {
           </Group>
           <Text size="sm" c="dimmed">
             A participation ban bars an account from contests, challenges, crucibles, events and
-            leaderboards. It is not a site ban: they can still view everything. Every change needs a
+            leaderboards. Tree Farm is the exception: they can still play it, but stay off its
+            leaderboard. It is not a site ban: they can still view everything. Every change needs a
             reason and is recorded in the moderation log.
           </Text>
           <Button

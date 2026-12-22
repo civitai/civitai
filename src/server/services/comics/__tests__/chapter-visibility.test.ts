@@ -163,7 +163,12 @@ describe('a panel whose image is under a review hold', () => {
       expect(servedUrl(held(hold), viewerId)).toBeNull();
   });
 
-  it.each(['csam', 'minor'])(
+  it('is never served to its uploader under a csam hold, on any credential', () => {
+    expect(servedUrl(held('csam'), OWNER, false, true)).toBeNull();
+    expect(servedCover(held('csam'), OWNER, false, true)).toBeNull();
+  });
+
+  it.each(['minor'])(
     'is served to its uploader on a session or full key, not on a scoped key (%s)',
     (hold) => {
       expect(servedUrl(held(hold), OWNER, false, true)).toBe('u');

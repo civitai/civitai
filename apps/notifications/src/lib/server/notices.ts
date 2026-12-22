@@ -24,6 +24,7 @@ const categoryByType: Record<SystemNoticeType, NotificationCategory> = {
   'system-message': NotificationCategory.Other,
   'system-announcement': NotificationCategory.System,
   'event-reminder': NotificationCategory.System,
+  'membership-tip': NotificationCategory.System,
 };
 
 // Longer than the slowest call (50,000 per-user rows, paced); only reached if a call dies holding it.

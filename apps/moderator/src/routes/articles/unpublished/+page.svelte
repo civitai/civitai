@@ -54,6 +54,22 @@
     if (!confirm('Permanently delete this article and its images? This cannot be undone.')) cancel();
     return async ({ update }: { update: () => Promise<void> }) => update();
   };
+
+  // The optional reason is internal (mod activity only); the author is told only that it can be fixed.
+  const confirmClearViolation = ({
+    formData,
+    cancel,
+  }: {
+    formData: FormData;
+    cancel: () => void;
+  }) => {
+    const reason = prompt(
+      'Clear the violation? The article becomes unpublished (a draft stays a draft) and its author is told to edit and republish it. Nothing is published.\n\nReason (optional, internal):'
+    );
+    if (reason === null) return cancel();
+    formData.set('reason', reason);
+    return async ({ update }: { update: () => Promise<void> }) => update();
+  };
 </script>
 
 <header class="page-header">
@@ -149,6 +165,12 @@
                 </form>
               {:else}
                 <span class="text-dark-2 text-xs">Author unpublished; only they can republish</span>
+              {/if}
+              {#if article.status === 'UnpublishedViolation'}
+                <form method="POST" action="?/clearViolation" use:enhance={confirmClearViolation}>
+                  <input type="hidden" name="id" value={article.id} />
+                  <Button type="submit" size="sm" variant="outline">Clear violation (owner fixes)</Button>
+                </form>
               {/if}
               <form method="POST" action="?/delete" use:enhance={confirmDelete}>
                 <input type="hidden" name="id" value={article.id} />

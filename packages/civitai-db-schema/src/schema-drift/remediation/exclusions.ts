@@ -23,8 +23,8 @@
  *   A. Every one of the 688 files under `prisma/migrations` was scanned for
  *      `ADD CONSTRAINT` / `DROP CONSTRAINT` on each expected constraint name, keeping
  *      those whose LAST recorded operation is a DROP. Absence is intentional and
- *      recorded; "restoring" one reverts a decision. Yields three:
- *      `Article.coverId`, `ImageConnection.imageId`, `TagsOnImageNew.imageId`.
+ *      recorded; "restoring" one reverts a decision. Yields two:
+ *      `ImageConnection.imageId`, `TagsOnImageNew.imageId`.
  *   B. Every relation on a table rebuilt by `recreateRankTable` — a `CREATE TABLE ... AS
  *      SELECT` copies no constraints. SEVEN of the nine owning-side `*Rank` relations have
  *      a `rank: { table }` declaration in `src/server/metrics/*.metrics.ts` to point at.
@@ -33,14 +33,14 @@
  *      their entry below. Do not read this criterion as verified for all nine.
  *   C. `TagsOnImageNew.imageId` again, independently: enforcement is a live trigger.
  *
- * **Union: 12** — nine rank relations plus `Article.coverId` and `ImageConnection.imageId`
+ * **Union: 11** — nine rank relations plus `ImageConnection.imageId`
  * (`TagsOnImageNew.imageId` is in both A and C). That is the number of entries in the
  * array below; if the two ever disagree, the array is authoritative and this comment is
  * stale.
  *
  * 🔴 WHAT CRITERION A ACTUALLY DEPENDS ON, because the number is not reproducible from the
  * sentence alone. Applied literally to every constraint name in the schema it returns
- * EIGHT, not three; it narrows to three only in conjunction with the live catalog, i.e.
+ * SEVEN, not two; it narrows to two only in conjunction with the live catalog, i.e.
  * restricted to relations that are ALSO currently missing their foreign key. Two further
  * dependencies are load-bearing and neither is obvious:
  *   - A `RENAME CONSTRAINT` is invisible to a last-operation timeline. One did materialise
@@ -138,17 +138,6 @@ export const EXCLUSIONS: readonly Exclusion[] = Object.freeze([
     reason: `${RANK_REBUILD_REASON} Backed by a view today, so this entry is defence in depth rather than the active protection — see the note above it.`,
   },
 
-  {
-    key: 'Article.coverId',
-    reason:
-      'Removed on purpose by migration 20250614053144_remove_article_cover_id_fkey, a ' +
-      'migration whose entire content is that one DROP CONSTRAINT. It was originally ' +
-      'added ON DELETE NO ACTION by 20240307231126_nsfw_level_update_queue, which never ' +
-      "matched the schema's SetNull declaration either. The reason for the removal is " +
-      'not recorded in the migration, so restoring it would revert a decision nobody here ' +
-      'has the context for. The 610 orphan cover references are real and worth fixing — ' +
-      'but as a data fix with an owner, not as a side effect of a constraint run.',
-  },
   {
     key: 'ImageConnection.imageId',
     reason:

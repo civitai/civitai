@@ -199,5 +199,21 @@ func WithDevalueWrite(ctx context.Context) context.Context {
 // (pinResponseWriteToSuperjson). No mark, as on every shadow sample and probe, is superjson.
 func DevalueWrite(ctx context.Context, ttl *CacheTTL) bool {
 	on, _ := ctx.Value(devalueKey{}).(bool)
-	return on && !EdgeCached(ttl)
+	if !on {
+		return false
+	}
+	if batch, _ := ctx.Value(batchWriteKey{}).(bool); batch {
+		return true
+	}
+	return !EdgeCached(ttl)
+}
+
+type batchWriteKey struct{}
+
+// WithBatchWrite marks ctx as one call of a tRPC batch: the app never edge-caches a batch
+// (createContext's `!req.query?.batch`, so responseMeta never pins it to superjson), so on a marked
+// request (WithDevalueWrite) every call of the batch is written as devalue, whatever that call's own
+// cache policy would be unbatched. Without WithDevalueWrite it changes nothing.
+func WithBatchWrite(ctx context.Context) context.Context {
+	return context.WithValue(ctx, batchWriteKey{}, true)
 }

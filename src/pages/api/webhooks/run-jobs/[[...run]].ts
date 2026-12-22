@@ -20,6 +20,7 @@ import { auditRemixSourcesJob } from '~/server/jobs/audit-remix-sources';
 import { blurbFanoutJob } from '~/server/jobs/blurb-fanout';
 import { botAccountDetection } from '~/server/jobs/bot-account-detection';
 import { linkedAccountReview } from '~/server/jobs/linked-account-review';
+import { crucibleAbuseCheckJob } from '~/server/jobs/crucible-abuse-check';
 import { relabelBuildBatchJob } from '~/server/jobs/relabel-build-batch';
 import { caseTickJob } from '~/server/jobs/case-tick';
 import { v3LabHashPurgeJob } from '~/server/jobs/v3-lab-hash-purge';
@@ -83,6 +84,7 @@ import { countReviewImages } from '~/server/jobs/count-review-images';
 import { creatorProgramJobs } from '~/server/jobs/creators-program-jobs';
 import { challengeActivationJob } from '~/server/jobs/challenge-activation';
 import { challengeAutoQueueJob } from '~/server/jobs/challenge-auto-queue';
+import { dailyChallengeCoverJob } from '~/server/jobs/daily-challenge-cover';
 import { challengeCompletionJob } from '~/server/jobs/challenge-completion';
 import { challengeHealthCheckJob } from '~/server/jobs/challenge-health-check';
 import { revokeUserTokensJob } from '~/server/jobs/revoke-user-tokens';
@@ -122,15 +124,11 @@ import {
   eventTurfReconcile,
 } from '~/server/jobs/event-engine-work';
 import { treeFarmBoardsJob } from '~/server/jobs/tree-farm-boards';
+import { treeFarmPostEventJob } from '~/server/jobs/tree-farm-post-event';
 import { handleAuctions } from '~/server/jobs/handle-auctions';
 // import { refreshImageGenerationCoverage } from '~/server/jobs/refresh-image-generation-coverage';
 import { cdnAccessReconcile, cdnAccessSync } from '~/server/jobs/cdn-access-sync';
 import { siteStatusPoll } from '~/server/jobs/site-status-poll';
-import {
-  featurePagesMirror,
-  featurePagesReconcile,
-  featurePagesSweep,
-} from '~/server/jobs/feature-pages-mirror';
 import { missedNotificationDigest } from '~/server/jobs/missed-notification-digest';
 import { idempotencyKeyPurge } from '~/server/jobs/idempotency-key-purge';
 import { searchUploadAlertPurge } from '~/server/jobs/search-upload-alert-purge';
@@ -203,6 +201,7 @@ import { searchIndexQueueDrainJob } from '~/server/jobs/search-index-queue-drain
 import { comFaceRecheckJob } from '~/server/jobs/com-face-recheck';
 import { comFaceIntentDisputesJob } from '~/server/jobs/com-face-intent-disputes';
 import { searchIndexJobs } from '~/server/jobs/search-index-sync';
+import { syncSongPlaysJob } from '~/server/jobs/sync-song-plays';
 import { searchIndexUserCleanupJob } from '~/server/jobs/search-index-user-cleanup';
 import { sendCollectionNotifications } from '~/server/jobs/send-collection-notifications';
 import { sendNotificationsJob } from '~/server/jobs/send-notifications';
@@ -235,12 +234,14 @@ import { restoreUserImages } from '~/server/jobs/restore-user-images';
 import { expireStrikesJob, processTimedUnmutesJob } from '~/server/jobs/process-strikes';
 import { processEnqueuedComicPanelsJob } from '~/server/jobs/process-enqueued-comic-panels';
 import { treeFarmLineJob } from '~/server/jobs/tree-farm-line';
+import { treeFarmAutoHangJob } from '~/server/jobs/tree-farm-auto-hang';
 import { crucibleJobs } from '~/server/jobs/finalize-crucibles';
 import { crucibleSyncJobs } from '~/server/jobs/sync-crucible-scores';
 import { crucibleEntryAcceptedJob } from '~/server/jobs/crucible-entry-accepted';
 import { crucibleThemeReviewJob } from '~/server/jobs/crucible-theme-review';
 import { crucibleStartingImageReviewJob } from '~/server/jobs/crucible-starting-image-review';
 import { prizeAutoPayJob } from '~/server/jobs/prize-autopay';
+import { quantShareSweepJob } from '~/server/jobs/quant-share-sweep';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { createLogger } from '~/utils/logging';
 import { booleanString } from '~/utils/zod-helpers';
@@ -277,9 +278,6 @@ export const jobs: Job[] = [
   cdnAccessSync,
   cdnAccessReconcile,
   siteStatusPoll,
-  featurePagesMirror,
-  featurePagesSweep,
-  featurePagesReconcile,
   missedNotificationDigest,
   idempotencyKeyPurge,
   searchUploadAlertPurge,
@@ -303,6 +301,7 @@ export const jobs: Job[] = [
   ...metricJobs,
   updateModelImageCountsJob,
   ...searchIndexJobs,
+  syncSongPlaysJob,
   searchIndexUserCleanupJob,
   searchIndexCleanupJob,
   searchIndexQueueDrainJob,
@@ -318,6 +317,7 @@ export const jobs: Job[] = [
   eventRosterReconcile,
   eventTurfReconcile,
   treeFarmBoardsJob,
+  treeFarmPostEventJob,
   ...csamJobs,
   buildPersonalDataExportsJob,
   resourceGenerationAvailability,
@@ -366,6 +366,7 @@ export const jobs: Job[] = [
   confirmMutes,
   botAccountDetection,
   linkedAccountReview,
+  crucibleAbuseCheckJob,
   relabelBuildBatchJob,
   caseTickJob,
   v3LabHashPurgeJob,
@@ -403,6 +404,7 @@ export const jobs: Job[] = [
   challengeActivationJob,
   challengeCompletionJob,
   challengeAutoQueueJob,
+  dailyChallengeCoverJob,
   challengeHealthCheckJob,
   revokeUserTokensJob,
   contestCollectionYoutubeUpload,
@@ -450,6 +452,7 @@ export const jobs: Job[] = [
   watchOpenNowpaymentsJob,
   processEnqueuedComicPanelsJob,
   treeFarmLineJob,
+  treeFarmAutoHangJob,
   auditRemixSourcesJob,
   dedupeOfficialUploadsJob,
   announcementDismissalCleanupJob,
@@ -470,6 +473,7 @@ export const jobs: Job[] = [
   crucibleThemeReviewJob,
   crucibleStartingImageReviewJob,
   prizeAutoPayJob,
+  quantShareSweepJob,
   pushSubscriptionCleanupJob,
 ];
 

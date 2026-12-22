@@ -180,6 +180,20 @@ export function getWeightPrecision(tensors: ModelTensorInfo[]): string | null {
   return dominant ? PRECISION_BY_DTYPE[dominant] ?? null : null;
 }
 
+/**
+ * A summary's precision. A safetensors summary stored before `precision` existed has none, so it
+ * falls back to the dtype holding most bytes in its `dtypeCounts`. That counts the whole file, not
+ * the diffusion model alone as getWeightPrecision does.
+ */
+export function summaryPrecision(
+  summary: Pick<ModelTensorSummary, 'format' | 'dtypeCounts'> & { precision?: string | null }
+): string | null {
+  if (summary.precision !== undefined) return summary.precision;
+  if (summary.format !== 'SafeTensor') return null;
+  const dominant = [...summary.dtypeCounts].sort((a, b) => b.bytes - a.bytes)[0];
+  return dominant ? PRECISION_BY_DTYPE[dominant.dtype] ?? null : null;
+}
+
 /** The model host did not hand over the bytes asked for, which says nothing about the file. */
 export class ModelFileFetchError extends Error {
   constructor(message: string, readonly status?: number) {

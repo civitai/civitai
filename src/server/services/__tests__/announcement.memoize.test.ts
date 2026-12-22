@@ -15,7 +15,9 @@ vi.mock('~/server/utils/pagination-helpers', () => ({
   getPagination: vi.fn(),
   getPagingData: vi.fn(),
 }));
-vi.mock('~/shared/utils/prisma/enums', () => ({
+// The real enums, so modules that build tables from them at load (e.g. ModelType) still load.
+vi.mock('~/shared/utils/prisma/enums', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   DomainColor: { all: 'all', green: 'green', red: 'red' },
 }));
 // ttl-memoize intentionally NOT mocked — the real memo is under test.

@@ -11,6 +11,10 @@ import { getDisplayName } from '~/utils/string-helpers';
 import { colorDomainNames, type ColorDomain } from '~/shared/constants/domain.constants';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
 import { KNIGHTS_APP_FLIPT_FLAG } from '~/shared/constants/knights.constants';
+import {
+  QUANT_STUDIO_FLIPT_FLAG,
+  QUANT_STUDIO_SHARE_FLIPT_FLAG,
+} from '~/shared/constants/quant-studio.constants';
 import { APP_LISTINGS_AGENTIC_REVIEW_FLAG } from '~/shared/constants/connect-agent-review.constants';
 import { OnboardingSteps } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
@@ -66,6 +70,8 @@ const featureFlags = createFeatureFlags({
   oauthApps: { availability: ['mod'], fliptKey: 'oauth-apps' },
   // Landscape images cover two feed columns on /images (3+ columns). Mods only while it is reviewed.
   masonryLandscapeSpan: { availability: ['mod'], fliptKey: 'masonry-landscape-span' },
+  // Image detail sidebar rework (docs/image-sidebar-rework-plan.md), every card at once. Off: today's sidebar.
+  imageDetailSidebarV2: { availability: ['mod'], fliptKey: 'image-detail-sidebar-v2' },
   // App mode of /intent/post (manifest links from approved apps). Off: every intent is open mode.
   appPostIntent: { availability: ['mod'], fliptKey: 'app-post-intent' },
   // Faro RUM frontend observability. Default OFF (mods only); widen the cohort via
@@ -224,6 +230,17 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'feed-go-transport-placement-space',
   },
+  // Batches a signed-in browser's Go-transport calls (the procedures whose own `feedGoTransport*`
+  // flag is on) with each other, never with a `/api/trpc` call: one `/api/trpc-go/<p1>,<p2>?batch=1`
+  // request instead of one per call. The batch rules are the `/api/trpc` batch's (`trpcBatching` on;
+  // never the feeds or the edge-cacheable procedures). Off, each call is its own request, as before.
+  // Enable only once the edge routes the batch path to the Go feed service (or not at all: then this
+  // app answers it) and the Go service serves it or hands it back whole (FEED_GO_SERVE_TRPC_BATCH).
+  // `[]` = DARK, fails CLOSED when absent or Flipt is down.
+  feedGoTransportBatch: {
+    availability: [],
+    fliptKey: 'feed-go-transport-batch',
+  },
   // Client shadow compare (`~/utils/faro/shadowCompare`): a signed-in browser sends an allowlisted
   // feed query to both the `/api/trpc` route and the Go transport path and beacons whether the two
   // raw responses were byte-identical; the app uses the `/api/trpc` answer. Only for a procedure
@@ -373,6 +390,22 @@ const featureFlags = createFeatureFlags({
     availability: [],
     fliptKey: 'ssr-signed-in-skip-prefetch-user',
   },
+  // Needs `ssrSignedInSkipPrefetch`; does nothing without it. Dark and fails CLOSED, as above.
+  // OFF = the loader shell.
+  ssrModelShellHero: {
+    availability: [],
+    fliptKey: 'ssr-model-shell-hero',
+  },
+  // `/models/[id]` with no slug segment: ON renders the page in place for a person instead of
+  // redirecting to `/models/[id]/[slug]`, saving the redirect's extra round trip before the first
+  // byte. The page's `<link rel="canonical">` is the slug URL either way. Crawlers keep the
+  // redirect whatever the flag says (`~/server/page-data/model-detail`). Signed-out visitors
+  // evaluate as the one entity `anonymous`, so for them a percentage rollout is all-or-nothing.
+  // `[]`: dark and fails CLOSED when the key is absent or Flipt is down. OFF = the redirect.
+  modelBareUrlInPlace: {
+    availability: [],
+    fliptKey: 'model-bare-url-in-place',
+  },
   // Closed-overlay SSR fast path; behaviour: see ~/components/MantineOverlays. `[]` fails CLOSED when
   // the key is absent or Flipt is down, so the `ssr-closed-overlay-fast-path` rollout is the only
   // on-switch.
@@ -482,6 +515,12 @@ const featureFlags = createFeatureFlags({
   // refinement is useless until the gated documents carry `hasActivePaidAccess`, which is a backfill
   // and an index-settings change, not a deploy.
   paidModelSearchFilter: { availability: [], fliptKey: 'paid-model-search-filter' },
+  // Off until the live models index lists `permissions.*` as filterable: a checked term before then
+  // fails the whole search with `invalid_search_filter`.
+  modelSearchLicenseFilter: { availability: [], fliptKey: 'model-search-license-filter' },
+  // Off until the live models index lists `versions.price` as filterable and the gated models are
+  // reindexed with it: before then a price fails the search, then hides paid models.
+  modelSearchPriceFilter: { availability: [], fliptKey: 'model-search-price-filter' },
   articles: ['public'],
   articleCreate: ['public'],
   articleRatingDispute: { availability: ['user'], fliptKey: 'article-rating-dispute' },
@@ -489,6 +528,10 @@ const featureFlags = createFeatureFlags({
   takedownRequests: { availability: ['mod'], fliptKey: 'takedown-requests' },
   // Every entity except Article, which keeps `articleRatingDispute`. Flipt-down falls back to off.
   ratingDispute: { availability: [], fliptKey: 'rating-dispute' },
+  // Disputing a blocked generation from the generator (filing, the dispute-state read, the UI, the
+  // daily cap's usage row). Moderators first: they have it from deploy, and with Flipt down or the
+  // key missing; widening it to users is a Flipt change.
+  generationBlockDisputes: { availability: ['mod'], fliptKey: 'generation-block-disputes' },
   // The on-site appeal form (`/appeal`) and the appeal box on the banned screen.
   siteAppealForm: { availability: ['mod'], fliptKey: 'site-appeal-form' },
   adminTags: ['mod', 'granted'],
@@ -544,7 +587,6 @@ const featureFlags = createFeatureFlags({
   ideogram4Training: { availability: ['mod'] },
   // Old trainer only — Training Studio gates ACE-Step on its own `training-studio-audio-training`.
   audioTraining: { availability: ['mod'] },
-  music: { availability: ['mod'], fliptKey: 'music' },
   trainingStudioAudioTraining: {
     availability: ['mod'],
     fliptKey: 'training-studio-audio-training',
@@ -553,6 +595,8 @@ const featureFlags = createFeatureFlags({
   trainingStudioKohya: { availability: ['mod'], fliptKey: 'training-studio-kohya' },
   // Training Studio's Civitai Elements redesign (the embed's answer for `training-studio-elements-ui`).
   trainingStudioElementsUi: { availability: ['mod'], fliptKey: 'training-studio-elements-ui' },
+  // Training Studio's Kohya failure warning. `[]` = dark: absent flag or Flipt down shows no warning to anyone.
+  trainingStudioKohyaWarning: { availability: [], fliptKey: 'training-studio-kohya-warning' },
   // Training Studio's Manage tags find-and-replace row.
   trainingStudioTagFindReplace: {
     availability: ['mod'],
@@ -670,6 +714,10 @@ const featureFlags = createFeatureFlags({
   // Search v3 for models: the header bar filters the models feed (?query=) through the search
   // service. Dark: Flipt is its only switch, and off is today's in-feed Meilisearch search.
   modelFeedSearch: { availability: [], fliptKey: 'search-v3-models' },
+  // A saved "Preferred base models" setting used as the default Base model filter on /models and
+  // /images, and pre-ticked in model search. Keep Flipt's rule to mods until a multi-base-model
+  // feed is fast enough for everyone.
+  preferredBaseModels: { availability: ['mod'], fliptKey: 'preferred-base-models' },
   // The /models landing shelves above the feed. Dark: Flipt decides who gets them, and off is
   // today's page. A user Flipt grants can switch them off in account settings.
   modelsLanding: {
@@ -679,6 +727,31 @@ const featureFlags = createFeatureFlags({
     description: 'Show the Featured, Hot, For you and Recently viewed rows above the models feed.',
     availability: [],
     fliptKey: 'models-landing',
+  },
+  // The /models landing seed; dark: Flipt is its only switch (docs/features/models-landing.md).
+  modelsLandingSeed: { availability: [], fliptKey: 'models-landing-seed' },
+  // The home page's server render also prefetches its first block of cards and the hidden
+  // preferences that block filters by, so its first cards are in the HTML (`prefetchHomePageForSsr`).
+  // Dark: Flipt is its only switch.
+  homeFirstBlockSsr: { availability: [], fliptKey: 'home-first-block-ssr' },
+  // The /generate prompt editor holds its height while focused on touch devices
+  // (GenerationTextEditor). Dark: Flipt is its only switch.
+  generateEditorTouchHold: { availability: [], fliptKey: 'generate-editor-touch-hold' },
+  // /generate's document starts the generator queue's first page from an inline script, before the
+  // app's bundles load (generatorQueueEarly.ts). Dark: Flipt is its only switch.
+  generatorQueueEarly: { availability: [], fliptKey: 'generator-queue-early' },
+  // /generate queue cards size the tiles they reserve for outputs not listed yet from the request's
+  // params instead of as squares (QueueItem), for /generate CLS. Dark: Flipt is its only switch.
+  generatorPlaceholderAspect: { availability: [], fliptKey: 'generator-placeholder-aspect' },
+  // The search pages render their results without waiting for the avatar lookup, which then
+  // swaps the current avatars in (~/components/Search/searchAvatarHydration), for /search LCP.
+  // Dark: Flipt is its only switch.
+  searchDeferAvatarHydration: { availability: [], fliptKey: 'search-defer-avatar-hydration' },
+  // The profile sidebar's "Joined <date>" hydrates in UTC first (see ProfileJoinedDate).
+  // Dark: Flipt is its only switch.
+  profileJoinedDateHydrationSafe: {
+    availability: [],
+    fliptKey: 'profile-joined-date-hydration-safe',
   },
   // The semantic 3D model search endpoint. Dark: Flipt is its only switch.
   semanticModel3DSearch: { availability: [], fliptKey: 'semantic-model3d-search' },
@@ -825,6 +898,10 @@ const featureFlags = createFeatureFlags({
   profileRedesign: { availability: ['mod'], fliptKey: 'profile-redesign' },
   // Profile folders: creators file their own models, images and articles into folders.
   profileFolders: { availability: ['mod'], fliptKey: 'profile-folders' },
+  // /user/[username]: the profile layout's first render (server and hydration) takes the phone or
+  // wider layout from the request's user agent (`profileLayoutSeedProps`), so a phone is not
+  // re-laid-out after mount. Dark: Flipt is its only switch.
+  profileUaLayoutSeed: { availability: [], fliptKey: 'profile-ua-layout-seed' },
   // Creators curate a model version's showcase per site and feature community images in it.
   modelVersionShowcase: { availability: ['mod'], fliptKey: 'model-version-showcase' },
   // Kill switch for serving curated version showcases (the flag above gates curating). Read with no
@@ -848,6 +925,16 @@ const featureFlags = createFeatureFlags({
   // Placer notes on Tree Farm ornaments. Read with no user. `['public']`: ON when the key is absent or
   // Flipt is down; creating it disabled turns new notes off at once, without a deploy.
   treeFarm2026Notes: { availability: ['public'], fliptKey: 'tree-farm-2026-notes' },
+  // Tree Farm private trees: planting (a Buzz charge) and joining by invite. Hanging on, and
+  // shipping, a paid private tree are never gated.
+  treeFarm2026Private: { availability: [], fliptKey: 'tree-farm-2026-private' },
+  // A player's personal tree on their profile, and visitors hanging on it. Read per user, so a Flipt
+  // segment (mods + testers) can try it first; with no Flipt key, mods only.
+  treeFarm2026Profile: { availability: ['mod'], fliptKey: 'tree-farm-2026-profile' },
+  // Civchan auto-hang: the slice, the card toggle and turning it on. Turning it off is never gated.
+  treeFarm2026AutoHang: { availability: ['mod'], fliptKey: 'tree-farm-2026-auto-hang' },
+  // Civchan's job. Read with no user; `[]` = DARK. The brake: disabled with zero rollouts.
+  treeFarm2026AutoHangRun: { availability: [], fliptKey: 'tree-farm-2026-auto-hang-run' },
   // Read through useHatTurfFeed, which also checks the event is playable.
   hatTurfFeedCard: { availability: ['mod'], fliptKey: 'hat-turf-feed-card' },
   // The Hat Turf feed sorts and Show filters; checked TOGETHER with `hatTurfFeedCard`, so testers can
@@ -949,7 +1036,7 @@ const featureFlags = createFeatureFlags({
   textBlurbs: { availability: ['mod'], fliptKey: 'text-blurbs' },
   // Inserting cards only (paste and the Embed dialog). Stored cards and
   // content.getEmbedAvailability serve every reader, flag or not.
-  articleCivitaiCards: ['mod'],
+  articleCivitaiCards: ['public'],
   // #region [Domain Specific Features]
   isGreen: ['public', 'green'],
   isBlue: ['public', 'blue', 'red'],
@@ -975,6 +1062,10 @@ const featureFlags = createFeatureFlags({
   // Dark and owned by Flipt: the Knights app's own access flag, so the links to it follow who the app
   // admits (testers before launch, everyone after).
   knightsApp: { availability: [], fliptKey: KNIGHTS_APP_FLIPT_FLAG },
+  // Quant Studio access. Moderators when Flipt has no answer.
+  quantStudio: { availability: ['mod'], fliptKey: QUANT_STUDIO_FLIPT_FLAG },
+  // Whether the Studio offers Share.
+  quantStudioShare: { availability: ['mod'], fliptKey: QUANT_STUDIO_SHARE_FLIPT_FLAG },
   newOrderReset: ['granted'],
   changelogEdit: ['granted'],
   bugsPage: ['public'],
@@ -986,6 +1077,8 @@ const featureFlags = createFeatureFlags({
   // Dark until Flipt turns it on: docs/features/model-gift-links.md.
   modelGiftLinks: { availability: [], fliptKey: 'model-gift-links' },
   buzzMemberships: { availability: ['mod'], fliptKey: 'buzz-memberships' },
+  // Shows the "Membership tips" row in notification settings.
+  membershipTips: { availability: [], fliptKey: 'membership-tips' },
   coinbasePayments: [],
   emerchantpayPayments: [],
   nowpaymentPayments: [],
@@ -1034,9 +1127,6 @@ const featureFlags = createFeatureFlags({
   // launch. Off ⇒ Ultra is not offered and a submitted 'ultra' falls back to the
   // default (see `image/krea3.graph.ts`).
   krea3Ultra: { availability: ['mod'], fliptKey: 'krea3-ultra' },
-  // Gates the Seed Audio ecosystem in the generator: off ⇒ it is hidden from the audio picker and a
-  // submitted `SeedAudio` is refused (see `getEcosystemStates`).
-  seedAudioGenerator: { availability: ['mod'], fliptKey: 'seed-audio-generator' },
   // Retool privileged endpoints — `granted` means the moderator must carry the
   // matching permission key in user.permissions. Endpoints lookup the key
   // directly from `RetoolAction.privileged`, so the permission name MUST stay
@@ -1213,6 +1303,11 @@ const featureFlags = createFeatureFlags({
   // included, until the Flipt flag exists — the client twin of the server's fail-closed
   // `isAppBlocksWorkEnabled`.
   appBlocksWorkOnApp: { availability: [], fliptKey: 'app-blocks-work-on-app' },
+  // The Report item in a running app's chrome (a report by target, not by listing id). `[]`, not
+  // `['mod']`: dark for everyone, mods included, until the Flipt flag turns it on, and off again
+  // while Flipt cannot answer — the client twin of the server's fail-closed
+  // `isAppBlocksChromeReportEnabled`, so the two agree while the flag is absent.
+  appBlocksChromeReport: { availability: [], fliptKey: 'app-blocks-chrome-report' },
   // App Store sub-listings — RESPONSE-SHAPE flag for the store grid: when on for the viewer AND
   // the caller sets `includeSubListings`, `appListings.listAvailable` mixes approved sub-listing
   // cards into the page. `[]` so it is dark for everyone, mods included, until the Flipt flag
@@ -1232,6 +1327,10 @@ const featureFlags = createFeatureFlags({
   // The in-app raise of a viewer's own per-app daily Buzz limit. `[]`: dark for everyone until
   // the Flipt flag turns it on; the server twin `isAppDailyLimitRaiseEnabled` gates the procedures.
   appDailyLimitRaise: { availability: [], fliptKey: 'app-daily-limit-raise' },
+  // Publish an app's outputs to its shared grid without asking, per app, opt-in. `[]`: dark for
+  // everyone until the Flipt flag turns it on; the server twin `isAppPublishStandingConsentEnabled`
+  // gates the publish without asking and the opt-in write.
+  appPublishStandingConsent: { availability: [], fliptKey: 'app-publish-standing-consent' },
   // 🔴 THE PRIVATE-RUN SURFACE HAS NO ENTRY HERE, DELIBERATELY — do not "complete the
   // set" by adding one. Its gate is the server accessor `isAppBlocksPrivateRunEnabled`
   // (`app-blocks-flag.ts`), which reads the `app-blocks-private-run-enabled` Flipt key

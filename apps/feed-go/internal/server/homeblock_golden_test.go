@@ -117,9 +117,13 @@ func loadHomeBlockFixtures(t *testing.T) []homeBlockFixture {
 	}
 	// Positive control: the glob found the fixtures (an empty directory would compare nothing), clones
 	// among them, and inputs carrying the `authed: true` a signed-in browser's tRPC client adds
-	// (authedCacheBypassLink), a clone's among them.
-	clones, authed, authedClones := 0, 0, 0
+	// (authedCacheBypassLink), a clone's among them, and CosmeticShop blocks (served with the
+	// switch on).
+	clones, authed, authedClones, shops := 0, 0, 0, 0
 	for _, fx := range out {
+		if fx.DB.HomeBlock.Type == "CosmeticShop" {
+			shops++
+		}
 		clone := fx.SystemRedis != nil && fx.DB.HomeBlock.SourceID != nil
 		if clone {
 			clones++
@@ -131,9 +135,9 @@ func loadHomeBlockFixtures(t *testing.T) []homeBlockFixture {
 			}
 		}
 	}
-	if len(out) < 9 || clones < 3 || authed < 2 || authedClones < 1 {
-		t.Fatalf("%d home-block fixtures, %d clones, %d authed (%d clones); want at least 9, 3, 2 (1)",
-			len(out), clones, authed, authedClones)
+	if len(out) < 12 || clones < 3 || authed < 2 || authedClones < 1 || shops < 3 {
+		t.Fatalf("%d home-block fixtures, %d clones, %d authed (%d clones), %d CosmeticShop; want at least 12, 3, 2 (1), 3",
+			len(out), clones, authed, authedClones, shops)
 	}
 	return out
 }
@@ -189,7 +193,7 @@ func homeBlockServer(t *testing.T, reg *prometheus.Registry, fx homeBlockFixture
 		Hosts:          hosts,
 		HostPrimaries:  primaries,
 		ServeHomeBlock: true,
-		HomeBlock:      &homeblock.Deps{Replica: db, Cache: rdb, Now: now},
+		HomeBlock:      &homeblock.Deps{Replica: db, Cache: rdb, Now: now, ServeCosmeticShop: true},
 	}
 	return s, rdb, up
 }

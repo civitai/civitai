@@ -397,7 +397,6 @@ describe('image report: fileViewedByEsp per file', () => {
   });
 });
 
-// The report is filed an hour before the send, by user 10.
 describe('image report: file view flags', () => {
   const aligned = (id: number) => ({
     ...imageRow(id),
@@ -465,15 +464,19 @@ describe('image report: file view flags', () => {
   it.each([
     'http://image.civitai.com/fixture/501.png',
     'https://civitai-prod.s3.amazonaws.com/fixture/501.png',
-  ])('treats the fixture at %s the same way', async (url) => {
-    dbMock.dbRead.image.findMany.mockResolvedValue([{ ...imageRow(501), url }, imageRow(502)]);
-    await view(501);
+  ])(
+    'sends the rest of the report when the original read refuses a fixture address',
+    async (url) => {
+      dbMock.dbRead.image.findMany.mockResolvedValue([{ ...imageRow(501), url }, imageRow(502)]);
+      await view(501);
+      await view(502);
 
-    await processCsamReport(imageReport([501, 502]));
+      await processCsamReport(imageReport([501, 502]));
 
-    expect(viewedByName()['upload-501.png']).toBe(false);
-    expect(note('upload-501.png')).toEqual([NOTE]);
-  });
+      expect(submitReport).toHaveBeenCalledTimes(1);
+      expect(viewedByName()).toEqual({ 'upload-502.png': true });
+    }
+  );
 
   it('is sent as not viewed, without the sentence, when no record exists', async () => {
     await processCsamReport(imageReport([501, 502]));
@@ -583,6 +586,7 @@ describe('image report: file view flags', () => {
   });
 });
 
+// The report is filed an hour before the send, by user 10.
 describe('image report: a view of the CDN copy', () => {
   const cdn = 'reportMedia:select:cdn-450';
 

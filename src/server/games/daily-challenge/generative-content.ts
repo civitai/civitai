@@ -4,6 +4,7 @@ import type {
   Prize,
   Score,
 } from '~/server/games/daily-challenge/daily-challenge.utils';
+import { getEdgeUrl, type EdgeUrlProps } from '~/client-utils/edge-url';
 import { logToAxiom } from '~/server/logging/client';
 import { civitaiLLM } from '~/server/services/ai/civitai-llm';
 import {
@@ -81,6 +82,36 @@ export function isCivitaiHostedModel(model: string) {
   return model.startsWith('urn:air:') || model.startsWith('civitai/');
 }
 
+const JUDGE_IMAGE_WIDTH = 1200;
+
+export type JudgeImage = { url: string; width?: number | null; height?: number | null };
+
+// shortcut: the Civitai-hosted model fails on large images, so it gets the widest of these that
+// keeps the delivered image under the pixel cap. Once it takes JUDGE_IMAGE_WIDTH again, delete
+// this and the branch in judgeImageUrl.
+const HOSTED_JUDGE_IMAGE_WIDTHS = [800, 512, 450];
+const HOSTED_JUDGE_MAX_PIXELS = 640_000;
+export function hostedJudgeImageWidth({ width, height }: Omit<JudgeImage, 'url'>) {
+  if (!width || !height) return 512;
+  return (
+    HOSTED_JUDGE_IMAGE_WIDTHS.find((w) => w * w * (height / width) <= HOSTED_JUDGE_MAX_PIXELS) ??
+    450
+  );
+}
+
+/** The width a model is sent. Chosen per call, so a fallback attempt gets its own size. */
+export function judgeImageWidth(image: JudgeImage, model: string) {
+  return isCivitaiHostedModel(model) ? hostedJudgeImageWidth(image) : JUDGE_IMAGE_WIDTH;
+}
+
+export function judgeImageUrl(
+  image: JudgeImage,
+  model: string,
+  props: Omit<EdgeUrlProps, 'src' | 'width'> = {}
+) {
+  return getEdgeUrl(image.url, { name: 'image', ...props, width: judgeImageWidth(image, model) });
+}
+
 function pickClient(model: string) {
   if (isCivitaiHostedModel(model)) {
     if (!civitaiLLM) throw new Error('Civitai LLM not connected');
@@ -142,10 +173,7 @@ type GenerateCollectionDetailsInput = {
     title: string;
     creator: string;
   };
-  image: {
-    id: number;
-    url: string;
-  };
+  image: JudgeImage & { id: number };
   config: JudgingConfig;
   model?: AIModel;
 };
@@ -177,7 +205,7 @@ export async function generateCollectionDetails(input: GenerateCollectionDetails
             {
               type: 'image_url' as const,
               image_url: {
-                url: input.image.url,
+                url: judgeImageUrl(input.image, model, { name: 'example' }),
               },
             },
           ],
@@ -187,6 +215,84 @@ export async function generateCollectionDetails(input: GenerateCollectionDetails
   );
 
   return results;
+}
+
+type CoverPromptInput = {
+  title: string;
+  theme: string | null;
+  invitation: string | null;
+  occasion?: string | null;
+  model?: AIModel;
+};
+/** The image prompt for a daily's generated cover (challenge-cover-gen.ts). */
+export async function generateCoverPrompt(input: CoverPromptInput) {
+  const { result } = await withFallback('cover-prompt', input.model, (model) =>
+    pickClient(model).getJsonCompletion<{ prompt: string }>({
+      retries: 3,
+      model,
+      messages: [
+        {
+          role: 'system' as const,
+          content: `You write the image prompt for the cover of a daily AI art challenge. The cover shows the challenge's theme: its subject, a scene, an art style and a colour palette that fit it. It is family-friendly and contains no text, letters, logos or watermarks. Write one paragraph of at most 80 words.\n\nReply with json\n\n{ "prompt": "the image prompt" }`,
+        },
+        {
+          role: 'user' as const,
+          content: [
+            `Title: ${input.title}`,
+            input.theme && `Theme: ${input.theme}`,
+            input.invitation && `Invitation: ${input.invitation}`,
+            input.occasion && `Occasion: ${input.occasion}`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        },
+      ],
+    })
+  );
+  const prompt = result?.prompt?.trim();
+  if (!prompt) throw new Error('cover prompt came back empty');
+  return `${prompt} Wide landscape composition. No text, no letters, no logos, no watermark.`;
+}
+
+type PickCoverInput = {
+  title: string;
+  theme: string | null;
+  candidates: (JudgeImage & { id: number })[];
+  model?: AIModel;
+};
+/** Which candidate best shows the challenge's title, theme and the style the theme names. */
+export async function pickCoverCandidate(input: PickCoverInput) {
+  const { candidates } = input;
+  if (candidates.length <= 1) return candidates[0]?.id;
+  const { result } = await withFallback('cover-pick', input.model, (model) =>
+    pickClient(model).getJsonCompletion<{ choice: number }>({
+      retries: 3,
+      model,
+      messages: [
+        {
+          role: 'system' as const,
+          content: `You choose the cover of a daily AI art challenge from numbered images. Choose the one that best shows the challenge's title and theme, in the style the theme names.\n\nReply with json\n\n{ "choice": <the image number> }`,
+        },
+        {
+          role: 'user' as const,
+          content: [
+            {
+              type: 'text' as const,
+              text: `Title: ${input.title}\nTheme: ${input.theme ?? input.title}`,
+            },
+            ...candidates.flatMap((image, i) => [
+              { type: 'text' as const, text: `Image ${i + 1}:` },
+              {
+                type: 'image_url' as const,
+                image_url: { url: judgeImageUrl(image, model) },
+              },
+            ]),
+          ],
+        },
+      ],
+    })
+  );
+  return candidates[Number(result?.choice) - 1]?.id ?? candidates[0].id;
 }
 
 type GenerateArticleInput = {
@@ -199,10 +305,7 @@ type GenerateArticleInput = {
   resourceConcept?: string;
   /** A scheduled day's occasion and the rubric it is judged on (daily-schedule.ts). */
   occasion?: DailyOccasion;
-  image: {
-    id: number;
-    url: string;
-  };
+  image: JudgeImage & { id: number };
   challengeDate: Date;
   prizes: Array<Prize>;
   entryPrizeRequirement: number;
@@ -278,7 +381,7 @@ export async function generateArticle({
             {
               type: 'image_url' as const,
               image_url: {
-                url: image.url,
+                url: judgeImageUrl(image, selectedModel, { name: 'example' }),
               },
             },
           ],
@@ -755,7 +858,7 @@ export async function generateResourceConcept(input: {
     description?: string | null;
     trainedWords?: string[];
   };
-  images: Array<{ url: string }>;
+  images: JudgeImage[];
   config: JudgingConfig;
   model?: AIModel;
 }): Promise<string | undefined> {
@@ -806,7 +909,7 @@ Reply with json
               { type: 'text', text: `${RESOURCE_FIELDS_PREAMBLE}\n\n${facts}` },
               ...input.images.map((image) => ({
                 type: 'image_url' as const,
-                image_url: { url: image.url },
+                image_url: { url: judgeImageUrl(image, model, { name: 'example' }) },
               })),
             ],
           },

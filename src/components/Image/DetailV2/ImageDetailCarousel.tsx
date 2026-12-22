@@ -1,6 +1,7 @@
 import { useVideoControlStrip } from '~/components/EdgeMedia/video-control-strip';
 import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
 import { useLocalStorage } from '@mantine/hooks';
+import type { ComponentProps } from 'react';
 import { useState, useEffect, useRef, createContext, useContext } from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { WithheldMedia } from '~/components/EdgeMedia/WithheldMedia';
@@ -11,6 +12,8 @@ import { setMediaDragData } from '~/components/EdgeMedia/media-drag-data';
 import { HatTurfDetailLayer } from '~/components/HatTurf/detail/HatTurfDetailLayer';
 import { takesHats } from '~/components/HatTurf/detail/HatTurfDetailProvider';
 import { ImageStickerOverlay } from '~/components/Sticker/ImageStickerOverlay';
+import { useIsShippedLineTree } from '~/components/Events/TreeFarm/TreeCardBatchProvider';
+import { isLineTreeOwner } from '~/components/Events/TreeFarm/tree-farm.utils';
 import {
   STICKER_TIMELINE_SPACE,
   useStickerTimelineOpen,
@@ -34,7 +37,7 @@ import type { MediaType } from '~/shared/utils/prisma/enums';
 import type { ImageMetadata, VideoMetadata } from '~/server/schema/media.schema';
 import type { EmblaCarouselType } from 'embla-carousel';
 import { Embla } from '~/components/EmblaCarousel/EmblaCarousel';
-import { isSongDetail, SongDetailStage } from '~/components/Music/SongDetail/SongDetailStage';
+import { SongDetailStage } from '~/components/Music/SongDetail/SongDetailStage';
 import type { DetailText } from '~/components/Image/Detail/detail-items';
 import { TextSlide } from '~/components/Image/DetailV2/TextSlide';
 import { allowNativeDragStart, watchTouchDrag } from '~/components/EmblaCarousel/watchTouchDrag';
@@ -383,7 +386,7 @@ function ImageContent({
 
   // A song withheld from its owner has no url: it shows as withheld media below.
   const song =
-    isSongDetail(image, features) && image.user && image.url
+    image.type === 'audio' && image.user && image.url
       ? { ...image, user: image.user, url: image.url }
       : null;
   if (song)
@@ -483,7 +486,8 @@ function ImageContent({
             embla={embla}
           />
           {safe && (
-            <ImageStickerOverlay
+            <DetailStickerOverlay
+              ownerId={image.user?.id}
               imageId={image.id}
               wearsHat={showEventCosmetics && !!image.eventDecoration}
               isVideo={image.type === 'video'}
@@ -494,6 +498,22 @@ function ImageContent({
       )}
     </ImageGuardContent>
   );
+}
+
+type StickerOverlayProps = ComponentProps<typeof ImageStickerOverlay>;
+
+// Only the official account's images can be line trees, so no other image pays for the lookup.
+function DetailStickerOverlay({ ownerId, ...props }: StickerOverlayProps & { ownerId?: number }) {
+  return isLineTreeOwner(ownerId) ? (
+    <LineTreeStickerOverlay {...props} />
+  ) : (
+    <ImageStickerOverlay {...props} />
+  );
+}
+
+function LineTreeStickerOverlay(props: StickerOverlayProps) {
+  const shipped = useIsShippedLineTree(props.imageId);
+  return <ImageStickerOverlay {...props} alwaysShow={shipped} />;
 }
 
 export function ImageDetailCarouselIndicators() {

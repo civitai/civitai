@@ -322,7 +322,7 @@ ALTER TABLE "CommentV3" ADD COLUMN "metadata" JSONB;
 
 
 ALTER TABLE "User" ADD COLUMN username text, ADD COLUMN "deletedAt" timestamp(3), ADD COLUMN image text,
-  ADD COLUMN "profilePictureId" int;
+  ADD COLUMN "profilePictureId" int, ADD COLUMN muted boolean NOT NULL DEFAULT false;
 ALTER TABLE "Image" ADD COLUMN url text, ADD COLUMN "needsReview" text, ADD COLUMN ingestion text,
   ADD COLUMN "nsfwLevel" int, ADD COLUMN "blockedFor" text, ADD COLUMN "userId" int;
 UPDATE "User" SET username = 'u' || id;
@@ -366,6 +366,10 @@ INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", cont
   (571, 'article', 10, 570, 2, 'under it', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '54 minutes', false, NULL),
   (580, 'article', 10, NULL, 6, '', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '55 minutes', false, '2025-03-01 00:00:00.456789+00'::timestamptz),
   (581, 'article', 10, 580, 2, 'under an excluded author', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '56 minutes', false, NULL);
+-- 204: hidden, by a muted author, as the scam cleanup leaves it.
+UPDATE "User" SET muted = true WHERE id = 10;
+INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt", hidden) VALUES
+  (204, 'article', 10, 200, 10, 'hidden, by a muted author', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '48 minutes', true);
 INSERT INTO "Article" VALUES (11);
 INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('article', 11);
 INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt")
@@ -417,6 +421,29 @@ INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", cont
 INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt", hidden) VALUES
   (1310, 'model', 3, 1300, 4, '<p>a hidden reply still shows</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '210 minutes', true),
   (1311, 'model', 3, 1301, 2, '<p>under the hidden one</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '211 minutes', false);
+-- Post 40 (owned by user 7): a pinned, a hidden (folded in on a post) and a removed comment, one by
+-- each excluded kind of user, the owner's own, a reply (no reply levels open on a post), and enough
+-- more for a second page. Post 41 holds one comment, post 44's thread is locked.
+INSERT INTO "Post" VALUES (40), (41), (44);
+INSERT INTO "CommentTopic"("entityType", "entityId", locked) VALUES ('post', 40, false), ('post', 41, false), ('post', 44, true);
+INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt", "pinnedAt", hidden, "tosViolation") VALUES
+  (1400, 'post', 40, NULL, 2, '<p>first on the post</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '400 minutes', NULL, false, false),
+  (1401, 'post', 40, NULL, 3, '<p>pinned on the post</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '401 minutes', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '410 minutes', false, false),
+  (1402, 'post', 40, NULL, 4, '<p>hidden on the post</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '402 minutes', NULL, true, false),
+  (1403, 'post', 40, NULL, 6, '<p>by the hidden user</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '403 minutes', NULL, false, false),
+  (1404, 'post', 40, NULL, 8, '<p>by the blocked user</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '404 minutes', NULL, false, false),
+  (1405, 'post', 40, NULL, 9, '<p>removed on the post</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '405 minutes', NULL, false, true),
+  (1406, 'post', 40, NULL, 7, '<p>by the post owner</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '406 minutes', NULL, false, false);
+INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt")
+  SELECT 1406 + g, 'post', 40, NULL, 1 + g % 5, '<p>post comment ' || (1406 + g) || '</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '420 minutes' + g * interval '1 minute' FROM generate_series(1, 12) g;
+INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt") VALUES
+  (1430, 'post', 40, 1400, 9, '<p>a reply on the post</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '440 minutes'),
+  (1450, 'post', 41, NULL, 2, '<p>on an unpublished post</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '450 minutes'),
+  (1460, 'post', 44, NULL, 3, '<p>on a locked post thread</p>', '2025-01-01 00:00:00.123987+00'::timestamptz + interval '460 minutes');
+INSERT INTO "CommentV3Reaction"("commentId", "userId", reaction) VALUES
+  (1400, 1, 'Heart'), (1400, 3, 'Like'), (1406, 2, 'Laugh');
+UPDATE "CommentV3" SET "reactionCount" = 2 WHERE id = 1400;
+UPDATE "CommentV3" SET "reactionCount" = 1 WHERE id = 1406;
 -- Pinned replies: they lead their parent's replies, and a parent's next-page cursor skips them.
 UPDATE "CommentV3" SET "pinnedAt" = '2025-01-01 00:00:00.123987+00'::timestamptz + interval '300 minutes' WHERE id IN (105, 1223);
 -- Fixed, so the recorded rows do not move from run to run (the column defaults to now()).

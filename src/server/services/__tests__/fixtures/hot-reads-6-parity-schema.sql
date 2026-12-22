@@ -108,7 +108,8 @@ CREATE TABLE "hot_reads_6_parity"."Post" (
   "userId"         INTEGER                                 NOT NULL,
   "publishedAt"    TIMESTAMP(3),
   "availability"   "hot_reads_6_parity"."Availability"     NOT NULL DEFAULT 'Public',
-  "collectionId"   INTEGER
+  "collectionId"   INTEGER,
+  "tosViolation"   BOOLEAN                                 NOT NULL DEFAULT false
 );
 
 CREATE TABLE "hot_reads_6_parity"."Tag" (

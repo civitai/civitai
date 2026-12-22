@@ -1,3 +1,4 @@
+import { restrictToVerticalAxis } from '~/utils/dnd-kit-modifiers';
 import type { InputWrapperProps } from '@mantine/core';
 import { ActionIcon, Button, Chip, Group, Input, Stack, Switch, Text } from '@mantine/core';
 import React, { useState } from 'react';
@@ -17,16 +18,15 @@ import {
 } from '~/components/Profile/profile.utils';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import ShowcaseSectionModal from '~/components/Profile/ShowcaseSectionModal';
-import type { DragEndEvent, Modifier, UniqueIdentifier } from '@dnd-kit/core';
+import type { DragEndEvent, UniqueIdentifier } from '@dnd-kit/core';
 import { rectIntersection, DndContext, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
-
-// Lock dragging to the vertical axis (sections only reorder up/down).
-const restrictToVerticalAxis: Modifier = ({ transform }) => ({ ...transform, x: 0 });
 import { arrayMove, SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { SortableHandleRow } from '~/components/ImageUpload/SortableHandleRow';
 import { isEqual } from 'lodash-es';
 import { withController } from '~/libs/form/hoc/withController';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { OverviewFoldersInput } from '~/components/Profile/OverviewFoldersInput';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
 
 type ProfileSectionsSettingsInputProps = Omit<InputWrapperProps, 'children' | 'onChange'> & {
   value?: ProfileSectionSchema[];
@@ -43,6 +43,7 @@ export const ProfileSectionsSettingsInput = ({
   ...props
 }: ProfileSectionsSettingsInputProps) => {
   const features = useFeatureFlags();
+  const currentUser = useCurrentUser();
   const [sections, setSections] = useState<ProfileSectionSchema[]>(
     getAllAvailableProfileSections(value || [], showcaseSections)
   );
@@ -85,6 +86,10 @@ export const ProfileSectionsSettingsInput = ({
     );
   };
 
+  const onFolderIdsChange = (folderIds: number[]) => {
+    setSections((current) => current.map((s) => (s.key === 'folders' ? { ...s, folderIds } : s)));
+  };
+
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
 
   const handleDragEnd = (event: DragEndEvent) => {
@@ -118,7 +123,10 @@ export const ProfileSectionsSettingsInput = ({
                 // Kept in the saved list either way; only the toggle waits for the flag.
                 if (s.key === 'creatorJourney' && !features.creatorJourney) return null;
                 if (s.key === 'recent' && !features.profileRedesign) return null;
-                if (s.key === 'music' && !features.music) return null;
+                if (s.key === 'folders' && !(features.profileRedesign && features.profileFolders))
+                  return null;
+                // Toggled only from the Tree Farm page.
+                if (s.key === 'holiday') return null;
                 const showcase = getShowcaseSectionByKey(s.key, showcaseSections);
                 if (isCustomShowcaseKey(s.key) && (!features.profileShowcases || !showcase))
                   return null;
@@ -165,6 +173,15 @@ export const ProfileSectionsSettingsInput = ({
                         ml={features.profileRedesign ? undefined : 'auto'}
                       />
                     </Group>
+                    {s.key === 'folders' && s.enabled && currentUser && (
+                      <div className="mt-2">
+                        <OverviewFoldersInput
+                          userId={currentUser.id}
+                          value={s.folderIds}
+                          onChange={onFolderIdsChange}
+                        />
+                      </div>
+                    )}
                   </SortableHandleRow>
                 );
               })}

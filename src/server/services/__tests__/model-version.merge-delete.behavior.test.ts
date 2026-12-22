@@ -214,16 +214,19 @@ describe('deleteVersionById', () => {
 
 const STRAGGLER = 'https://files.example.invalid/straggler';
 
-/** Stubs the model read `mergeVersions` validates against, for `owner`'s three versions. */
-function stubModel(owner: number) {
+/**
+ * Stubs the model read `mergeVersions` validates against, for `owner`'s three versions (target
+ * first). `texts[i]` overrides the i-th version's name and description.
+ */
+function stubModel(owner: number, texts: { name?: string; description?: string }[] = []) {
   const ids = [1, 2, 3].map((n) => versionOf(owner, n));
   dbMock.dbRead.model.findUniqueOrThrow.mockResolvedValue({
     userId: owner,
     type: 'LORA',
-    modelVersions: ids.map((id) => ({
+    modelVersions: ids.map((id, i) => ({
       id,
-      name: `v${id}`,
-      description: null,
+      name: texts[i]?.name ?? `v${id}`,
+      description: texts[i]?.description ?? null,
       status: 'Published',
       monetization: null,
       meta: {},
@@ -337,6 +340,118 @@ describe('mergeVersions', () => {
       expect(await versionIds(db)).toContain(versionOf(OWNER, 2));
       expect(await fileIds(db)).toContain(fileOf(versionOf(OWNER, 2)));
     }
+  });
+
+  describe('with appendDescriptions', () => {
+    const IMG = '<img src="https://example.invalid/a.png">';
+    const EDGE_MEDIA = '<edge-media url="https://example.invalid/b.png"></edge-media>';
+
+    const mergedDescription = async (texts: { name?: string; description?: string }[]) => {
+      const ids = stubModel(OWNER, texts);
+      await mergeVersions({
+        ...ids,
+        fileTypeMappings: [],
+        appendDescriptions: true,
+        userId: OWNER,
+      });
+      const call = dbMock.dbWrite.modelVersion.update.mock.calls.find(
+        ([args]) => args.where.id === ids.targetVersionId && 'description' in args.data
+      );
+      return call?.[0].data.description as string;
+    };
+
+    it("writes a source version's name as text, not markup", async () => {
+      const description = await mergedDescription([
+        { description: '<p>target</p>' },
+        { name: `Night ${IMG}`, description: '<p>source</p>' },
+      ]);
+
+      expect(description).toContain('&lt;img');
+      expect(description).not.toContain('<img');
+      expect(description).toContain('<p>source</p>');
+    });
+
+    it('drops media from the target and source descriptions, as a version save does', async () => {
+      const description = await mergedDescription([
+        { description: `<p>target</p>${IMG}` },
+        { description: `<p>source</p>${EDGE_MEDIA}` },
+      ]);
+
+      expect(description).not.toMatch(/<(img|edge-media)\b/);
+      expect(description).toContain('<p>target</p>');
+      expect(description).toContain('<p>source</p>');
+    });
+  });
+
+  describe('merge lineage', () => {
+    // The lineage writes go through Prisma, which this stand-in does not run, so they are sent to
+    // the database as the statements Prisma issues for them.
+    beforeEach(() => {
+      vi.mocked(dbMock.dbWrite.modelVersionMerge.updateMany).mockImplementation((async ({
+        where,
+        data,
+      }: {
+        where: { targetVersionId: { in: number[] } };
+        data: { targetVersionId: number };
+      }) => {
+        const { affectedRows } = await db.query(
+          `UPDATE "ModelVersionMerge" SET "targetVersionId" = $1 WHERE "targetVersionId" = ANY($2)`,
+          [data.targetVersionId, where.targetVersionId.in]
+        );
+        return { count: affectedRows ?? 0 };
+      }) as never);
+      vi.mocked(dbMock.dbWrite.modelVersionMerge.createMany).mockImplementation((async ({
+        data,
+      }: {
+        data: { sourceVersionId: number; targetVersionId: number }[];
+      }) => {
+        for (const row of data)
+          await db.query(
+            `INSERT INTO "ModelVersionMerge" VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+            [row.sourceVersionId, row.targetVersionId]
+          );
+        return { count: data.length };
+      }) as never);
+    });
+
+    const lineage = async () =>
+      (
+        await db.query<{ sourceVersionId: number; targetVersionId: number }>(
+          `SELECT * FROM "ModelVersionMerge" ORDER BY "sourceVersionId"`
+        )
+      ).rows;
+
+    it('records which version each merged-away version now counts toward', async () => {
+      const { targetVersionId, sourceVersionIds } = stubModel(OWNER);
+
+      await merge(OWNER);
+
+      expect(await lineage()).toEqual(
+        sourceVersionIds.map((sourceVersionId) => ({ sourceVersionId, targetVersionId }))
+      );
+    });
+
+    it('resolves a chained merge to the final target (A into B, then B into C: A counts for C)', async () => {
+      const [c, a, b] = [1, 2, 3].map((n) => versionOf(OWNER, n));
+      const mergeInto = (target: number, source: number) =>
+        mergeVersions({
+          modelId: modelOf(OWNER),
+          targetVersionId: target,
+          sourceVersionIds: [source],
+          fileTypeMappings: [],
+          appendDescriptions: false,
+          userId: OWNER,
+        });
+      stubModel(OWNER);
+
+      await mergeInto(b, a);
+      await mergeInto(c, b);
+
+      expect(await lineage()).toEqual([
+        { sourceVersionId: a, targetVersionId: c },
+        { sourceVersionId: b, targetVersionId: c },
+      ]);
+    });
   });
 
   it('merges a source listed twice, as once', async () => {

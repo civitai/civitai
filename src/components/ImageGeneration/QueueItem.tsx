@@ -1,4 +1,6 @@
 import type { RingProgressProps, TooltipProps } from '@mantine/core';
+import { resolveBaseModel } from '@civitai/shared/basemodel2';
+import { surfaceOfParams } from '~/shared/form-graph/generation/base-model';
 import {
   ActionIcon,
   Alert,
@@ -32,6 +34,7 @@ import {
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useEffect, useState } from 'react';
 import { GeneratedOutput } from '~/components/ImageGeneration/GeneratedOutput';
+import { GeneratedOutputActionsPlaceholder } from '~/components/ImageGeneration/GeneratedOutputActions';
 import { openGeneratedOutputLightbox } from '~/components/Dialog/triggers/generated-output-lightbox';
 import { GenerationDetailsTable } from '~/components/ImageGeneration/GenerationDetails';
 import { songPromptOf } from '~/components/Music/song-prompt';
@@ -53,6 +56,12 @@ import { useInViewDynamic } from '~/components/IntersectionObserver/Intersection
 import { PopConfirm } from '~/components/PopConfirm/PopConfirm';
 import { TwCard } from '~/components/TwCard/TwCard';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useGenerationDisputesContext } from '~/components/ImageGeneration/GeneratedRequestsProvider';
+import {
+  blockedOutputsAction,
+  GenerationDisputePanel,
+  openDisputeFor,
+} from '~/components/GenerationDispute/GenerationDisputePanel';
 import type { GenerationResourceValue } from '~/shared/types/generation.types';
 import { capsAsPrivateGeneration } from '~/shared/utils/resource.utils';
 import { type WorkflowData, type StepData } from '~/server/services/orchestrator';
@@ -60,7 +69,6 @@ import {
   orchestratorCompletedStatuses,
   orchestratorPendingStatuses,
 } from '~/shared/constants/generation.constants';
-import { getEcosystem } from '~/shared/constants/basemodel.constants';
 import { isRawAirResource } from '~/shared/utils/air';
 import { generationGraphPanel, generationGraphStore } from '~/store/generation-graph.store';
 import { formatDateMin } from '~/utils/date-helpers';
@@ -131,14 +139,17 @@ export function QueueItem({
   request,
   id,
   markerTags,
+  priority,
 }: {
   request: WorkflowData;
   id: string;
   markerTags?: string[];
+  /** The top card: rendered without waiting for the observer, its first image loaded first. */
+  priority?: boolean;
 }) {
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
-  const [ref, inView] = useInViewDynamic({ id });
+  const [ref, inView] = useInViewDynamic({ id, initialInView: priority || undefined });
   const compact = useMobileGenerator();
 
   const { unstableResources } = useGenerationConfig();
@@ -175,7 +186,7 @@ export function QueueItem({
   const processing = status === 'processing';
   const pending = orchestratorPendingStatuses.includes(status);
   const canceled = status === 'canceled';
-  const refund = getRefundSummary(status, request.transactions);
+  const refund = getRefundSummary(request.transactions);
 
   const cancellable = PENDING_PROCESSING_STATUSES.includes(request.status);
 
@@ -190,22 +201,22 @@ export function QueueItem({
     // reads step params.
     const replayParams = request.params;
     const isTxt2Img = replayParams?.workflow === 'txt2img';
-    // 3D Models: pin the ecosystem so the form's discriminator activates the
+    // 3D Models: pin the base model so the form's discriminator activates the
     // matching subgraph (auto-hiding the checkpoint picker via Controller's
     // null return) and lands the user on the 3D Models segment with all params
     // pre-filled and the SAME model they generated
-    // with. The ecosystem is carried in the params snapshot; fall back to
+    // with. The base model is carried in the params snapshot; fall back to
     // PolyGen (Meshy) for legacy items generated before the model selector.
     const isPolyGenReplay = request.steps.some((s) => s.$type === 'polyGen');
-    const replayEcosystem = (replayParams?.ecosystem as string | undefined) ?? 'PolyGen';
+    const replaySurface = (replayParams && surfaceOfParams(replayParams)) ?? 'PolyGen';
     const polyGenOverrides = isPolyGenReplay
       ? {
-          ecosystem: replayEcosystem,
+          baseModel: resolveBaseModel(replaySurface),
           workflow:
             (replayParams?.workflow as string | undefined) ??
             // `multiImageTo3D` is Meshy v7's multi-view operation, image-driven, so
             // it must not fall through to txt2model3d.
-            (replayEcosystem !== 'PolyGen' ||
+            (replaySurface !== 'PolyGen' ||
             request.steps.some(
               (s) =>
                 s.$type === 'polyGen' &&
@@ -284,14 +295,14 @@ export function QueueItem({
       : null;
 
   // The 3D model family that generated the mesh. Derived from the
-  // ecosystem carried in the params snapshot; legacy items predate the model
-  // selector, so any 3D item without an ecosystem is Meshy (PolyGen).
+  // base model carried in the params snapshot; legacy items predate the model
+  // selector, so any 3D item without one is Meshy (PolyGen).
   const polyGenModelVersion = isPolyGen
     ? (migrateModel3dParams(params as Record<string, unknown>).version as string | undefined)
     : undefined;
   const polyGenModelLabel = isPolyGen
     ? [
-        POLYGEN_ECOSYSTEM_MODEL_LABELS[params.ecosystem as string] ?? 'Meshy',
+        POLYGEN_ECOSYSTEM_MODEL_LABELS[surfaceOfParams(params) ?? ''] ?? 'Meshy',
         POLYGEN_VERSION_LABELS.get(polyGenModelVersion ?? ''),
       ]
         .filter(Boolean)
@@ -476,7 +487,7 @@ export function QueueItem({
             {stepDisplay === 'separate' ? (
               request.steps
                 .filter((step) => !step.suppressOutput)
-                .map((step) => {
+                .map((step, stepIndex) => {
                   const stepConfig =
                     workflowConfigs[step.params.workflow as keyof typeof workflowConfigs];
                   return (
@@ -494,6 +505,7 @@ export function QueueItem({
                         waitingOnDownloads={waitingOnDownloads}
                         markerTags={markerTags}
                         outputActions={display?.outputActions}
+                        priority={priority && stepIndex === 0}
                       />
                     </div>
                   );
@@ -509,6 +521,7 @@ export function QueueItem({
                 waitingOnDownloads={waitingOnDownloads}
                 markerTags={markerTags}
                 outputActions={display?.outputActions}
+                priority={priority}
               />
             )}
           </div>
@@ -590,7 +603,7 @@ function ResourceRow({
               px={4}
               onClick={() => {
                 generationGraphStore.setData({
-                  params: { ecosystem: getEcosystem(resource.baseModel)?.key },
+                  params: { baseModel: resource.baseModel },
                   resources: [resource],
                   runType: 'run',
                 });
@@ -647,7 +660,7 @@ function ResourceRow({
           px={4}
           onClick={() => {
             generationGraphStore.setData({
-              params: { ecosystem: getEcosystem(resource.baseModel)?.key },
+              params: { baseModel: resource.baseModel },
               resources: [resource],
               runType: 'run',
             });
@@ -675,6 +688,7 @@ function StepOutputs({
   waitingOnDownloads,
   markerTags,
   outputActions,
+  priority,
 }: {
   step: StepData | null;
   request: WorkflowData;
@@ -686,8 +700,13 @@ function StepOutputs({
   waitingOnDownloads?: boolean;
   markerTags?: string[];
   outputActions?: readonly OutputAction[];
+  /** Load the first output ahead of everything else (the top queue card's). */
+  priority?: boolean;
 }) {
   const images = step ? step.output : request.steps.flatMap((s) => s.output);
+  const disputes = useGenerationDisputesContext();
+  // One dispute per request: shown once, under the request's last step.
+  const showDispute = !step || request.steps[request.steps.length - 1] === step;
   const allDisplayImages = step ? step.displayOutput : request.displayOutput;
   // PolyGen workflows render through `Model3DQueueCardOutputs` (the `isPolyGen`
   // branch above), so model3d blobs never reach this grid — narrow them out
@@ -706,21 +725,37 @@ function StepOutputs({
     : undefined;
 
   const awaitingOutput = step ? step.awaitingOutput : request.awaitingOutput;
+  // Reserve a tile per output still to come so the card doesn't grow as outputs land. With no
+  // outputs listed yet (all-steps view only), count the requested quantity.
+  const awaitingOutputs = step ? step.awaitingOutputs : request.awaitingOutputs;
+  const unlistedOutputs = step || request.outputCount ? 0 : request.expectedOutputCount;
+  const placeholderCount = Math.max(1, awaitingOutputs.length + unlistedOutputs);
+  // With no output listed yet, the params' aspect ratio for that output, the one the server sizes it
+  // by once listed; a square tile would change height then, moving every card below it.
+  const unlistedAspect = (index: number) =>
+    (features.generatorPlaceholderAspect
+      ? (step ?? request).expectedOutputAspectAt(index)
+      : undefined) ?? 1;
 
   return (
     <>
       {step && <WorkflowStatusAlert status={request.status} failureReason={stepFailure} />}
       <div
+        data-testid="output-grid"
         className={clsx(classes.grid, {
           [classes.asSidebar]: !features.largerGenerationImages,
         })}
       >
-        {displayImages.map((image) =>
+        {displayImages.map((image, index) =>
           image.blockedReason === 'siteRestricted' ? (
             <SiteRestrictedBlock key={image.id} />
           ) : outputActions && image.type === 'image' && image.available && !image.blockedReason ? (
             <div key={image.id} className="flex flex-col gap-1.5">
-              <GeneratedOutput image={image} onOpen={() => openGeneratedOutputLightbox(image)} />
+              <GeneratedOutput
+                image={image}
+                onOpen={() => openGeneratedOutputLightbox(image)}
+                priority={priority && index === 0}
+              />
               <OutputActions output={image} actions={outputActions} />
             </div>
           ) : (
@@ -728,6 +763,7 @@ function StepOutputs({
               key={image.id}
               image={image}
               onOpen={() => openGeneratedOutputLightbox(image)}
+              priority={priority && index === 0}
             />
           )
         )}
@@ -749,48 +785,70 @@ function StepOutputs({
           transactions={request.transactions}
           resources={request.resources}
         />
-        {(processing || (pending && !waitingOnDownloads)) && awaitingOutput && (
-          <TwCard
-            className="items-center justify-center border"
-            style={{ aspectRatio: images[0]?.aspect ?? 1 }}
-          >
-            {processing && (
-              <>
-                <Loader size={24} />
-                <Text c="dimmed" size="xs" align="center">
-                  Generating
-                </Text>
-              </>
-            )}
-            {pending &&
-              (queuePosition ? (
-                <>
-                  {queuePosition.support === 'unavailable' && (
+        {showDispute && <GenerationDisputePanel request={request} disputes={disputes} />}
+        {(processing || (pending && !waitingOnDownloads)) &&
+          awaitingOutput &&
+          Array.from({ length: placeholderCount }, (_, index) => (
+            // Laid out like a landed output's tile (GeneratedOutputWrapper): the media box, then the
+            // footer it gets once the output lands.
+            <TwCard
+              // Keyed by the output it stands for, so the others stay put when one lands.
+              key={awaitingOutputs[index]?.id ?? `placeholder-${index}`}
+              data-testid="output-placeholder"
+              className="w-full max-w-full self-start border"
+            >
+              <div
+                className="flex flex-col items-center justify-center"
+                style={{
+                  aspectRatio:
+                    awaitingOutputs[index]?.aspect ?? images[0]?.aspect ?? unlistedAspect(index),
+                }}
+              >
+                {processing && (
+                  <>
+                    <Loader size={24} />
                     <Text c="dimmed" size="xs" align="center">
-                      Request queued — your generation will begin shortly
+                      Generating
                     </Text>
-                  )}
-                  {!!queuePosition.precedingJobs && (
-                    <Text c="dimmed" size="xs" align="center">
-                      Your position in queue: {queuePosition.precedingJobs}
-                    </Text>
-                  )}
-                  {queuePosition.estimatedStartAt && (
-                    <Text size="xs" c="dimmed">
-                      Estimated start time:{' '}
-                      {formatDateMin(new Date(queuePosition.estimatedStartAt))}
-                    </Text>
-                  )}
-                </>
-              ) : (
-                <Text c="dimmed" size="xs" align="center">
-                  Pending
-                </Text>
-              ))}
-          </TwCard>
-        )}
+                  </>
+                )}
+                {pending && index === 0 && <PendingPlaceholderText queuePosition={queuePosition} />}
+              </div>
+              <GeneratedOutputActionsPlaceholder />
+            </TwCard>
+          ))}
       </div>
     </>
+  );
+}
+
+function PendingPlaceholderText({
+  queuePosition,
+}: {
+  queuePosition?: WorkflowData['steps'][number]['queuePosition'];
+}) {
+  return queuePosition ? (
+    <>
+      {queuePosition.support === 'unavailable' && (
+        <Text c="dimmed" size="xs" align="center">
+          Request queued — your generation will begin shortly
+        </Text>
+      )}
+      {!!queuePosition.precedingJobs && (
+        <Text c="dimmed" size="xs" align="center">
+          Your position in queue: {queuePosition.precedingJobs}
+        </Text>
+      )}
+      {queuePosition.estimatedStartAt && (
+        <Text size="xs" c="dimmed">
+          Estimated start time: {formatDateMin(new Date(queuePosition.estimatedStartAt))}
+        </Text>
+      )}
+    </>
+  ) : (
+    <Text c="dimmed" size="xs" align="center">
+      Pending
+    </Text>
   );
 }
 
@@ -840,9 +898,7 @@ function CancelOrDeleteWorkflow({
   };
 
   const handleCancel = () => {
-    cancelMutation.mutateAsync({ workflowId }).then(() => {
-      setCancelling(true);
-    });
+    cancelMutation.mutate({ workflowId }, { onSuccess: () => setCancelling(true) });
   };
 
   useEffect(() => {
@@ -875,7 +931,28 @@ function SubmitBlockedImagesForReviewButton({
   hideDetails: boolean;
 }) {
   const currentUser = useCurrentUser();
+  const disputes = useGenerationDisputesContext();
   if (!request.blockedCount || !currentUser?.username) return null;
+
+  const action = blockedOutputsAction(request, disputes);
+  if (!action) return null;
+  if (action.kind === 'dispute') {
+    const { offer } = action;
+    return (
+      <ButtonTooltip {...tooltipProps} label="Dispute blocked outputs">
+        <LegacyActionIcon
+          size="md"
+          p={4}
+          radius={0}
+          color="orange"
+          aria-label="Dispute blocked outputs"
+          onClick={() => openDisputeFor(request, offer)}
+        >
+          <IconFlagQuestion size={20} />
+        </LegacyActionIcon>
+      </ButtonTooltip>
+    );
+  }
 
   const prompt = hideDetails
     ? ''
@@ -962,7 +1039,7 @@ function BlockedBlocks(props: {
         return (
           <TwCard
             key={value}
-            className="flex aspect-square size-full flex-col items-center justify-center gap-2 border p-3"
+            className="flex aspect-square w-full min-w-0 flex-col items-center justify-center gap-2 overflow-visible border p-3"
           >
             <Text c="red" fw="bold" align="center" size="sm">
               {count} Items Hidden
@@ -1098,20 +1175,21 @@ function CanUpgradeBlock({
         loading={isLoading}
       />
       <Text align="center" size="xs" c="dimmed">
-        Your {refundedLabel} will be refunded.
+        Unlock with yellow Buzz and we&apos;ll return the {refundedLabel} you spent.
         {!isPaidMember && (
           <>
             {' '}
             {features.isGreen ? (
               <Anchor component={Link} href={pricingHref} size="xs">
-                Become a member
+                Members
               </Anchor>
             ) : (
               <Anchor href={pricingHref} target="_blank" rel="noreferrer nofollow" size="xs">
-                Become a member
+                Members
               </Anchor>
             )}{' '}
-            to use Blue Buzz for mature content.
+            can use Blue Buzz on future mature generations, but a membership won&apos;t unlock this
+            one.
           </>
         )}
       </Text>
@@ -1252,7 +1330,7 @@ function Model3DQueueCardOutputs({
       ? 'Generation canceled'
       : 'Generation failed';
   const isComplete = !pending && !processing && !isFailed;
-  const refund = getRefundSummary(status, request.transactions);
+  const refund = getRefundSummary(request.transactions);
 
   // Open the model full-screen. Local (non-routed) dialog, same pattern as
   // the image lightbox; the heavy three.js viewer lives inside the dialog

@@ -18,17 +18,14 @@ const PROBE_INF_URL = 'http://feed-go.test:9090/internal/probe/image.getInfinite
 // The default route here is image.getInfinite: image.getImagesAsPostsInfinite and model.getAll, the
 // defaults before, are neither mirrored nor probed (their Node implementations are deleted).
 const PROBE_URL = PROBE_INF_URL;
-const PROBE_V1_IMAGES_URL = 'http://feed-go.test:9090/internal/probe/api/v1/images';
 const INPUT = '{"json":{"modelVersionId":9,"limit":20}}';
 const STARTED_AT = 1_763_200_000_123.25;
 
 function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig {
   return {
-    v1ImagesUrl: 'http://feed-go.test:9090/internal/shadow/api/v1/images',
     infiniteUrl: 'http://feed-go.test:9090/internal/shadow/image.getInfinite',
     modelAssociatedUrl:
       'http://feed-go.test:9090/internal/shadow/model.getAssociatedResourcesCardData',
-    v1ModelsUrl: 'http://feed-go.test:9090/internal/shadow/api/v1/models',
     rate: 1,
     timeoutMs: 500,
     maxInFlight: 4,
@@ -70,7 +67,6 @@ function harness(
   );
   const shadow = createFeedGoShadow({
     config: config(opts.config),
-    enabledV1Images: () => true,
     // The default route's shadow flag.
     enabledInfinite: () => opts.shadow ?? true,
     enabledModelAssociated: () => true,
@@ -91,10 +87,7 @@ function harness(
     while (queued.length) queued.shift()!();
     await settle();
   };
-  const probeCalls = () =>
-    fetchMock.mock.calls.filter(([url]) =>
-      [PROBE_INF_URL, PROBE_V1_IMAGES_URL].includes(url)
-    );
+  const probeCalls = () => fetchMock.mock.calls.filter(([url]) => [PROBE_INF_URL].includes(url));
   return { shadow, probeOutcomes, shadowOutcomes, fetchMock, probeCalls, flush, settle };
 }
 
@@ -264,17 +257,13 @@ describe('the Go-first probe', () => {
     expect(h.probeOutcomes).toEqual([]);
   });
 
-  // The default config has no v1-images probe URL or rate: a REST sample is not probed.
-  it('runs at most once per sample, and never for a REST sample without its own rate', async () => {
+  // There is no REST sample to probe any more: the REST sampling went with the last REST route's
+  // Node implementation (the model list; the images route, the one REST route that was probed, before it).
+  it('runs at most once per sample', async () => {
     const h = harness();
     const sample = h.shadow.begin(request());
     h.shadow.probe(sample);
     h.shadow.probe(sample);
-    const rest = h.shadow.beginV1Images(
-      request({ url: '/api/v1/images?limit=1', query: { limit: '1' } })
-    );
-    expect(rest).toBeDefined();
-    h.shadow.probe(rest);
     h.shadow.probe(undefined);
     await h.settle();
     expect(h.probeCalls()).toHaveLength(1);
@@ -302,67 +291,20 @@ describe('the Go-first probe', () => {
     expect(h.shadow.inFlight()).toBe(1); // only the sample's own slot is left
   });
 
-  it('probes a GET /api/v1/images sample at its own path, with its query and path, at its own rate', async () => {
-    const v1 = (h: ReturnType<typeof harness>) =>
-      h.shadow.beginV1Images(
-        request({
-          url: '/api/v1/images?limit=1&sort=Newest',
-          query: { limit: '1', sort: 'Newest' },
-        })
-      );
-    const h = harness({ config: { probeV1ImagesUrl: PROBE_V1_IMAGES_URL, probeV1ImagesRate: 1 } });
-    const sample = v1(h);
-    expect(sample?.endpoint).toBe('v1-images');
-    h.shadow.probe(sample);
-    h.shadow.probe(sample);
-    await h.settle();
-    const calls = h.probeCalls();
-    expect(calls).toHaveLength(1);
-    expect(calls[0][0]).toBe(PROBE_V1_IMAGES_URL);
-    expect(JSON.parse(calls[0][1].body as string)).toEqual({
-      input: 'limit=1&sort=Newest',
-      path: '/api/v1/images',
-      headers: { host: 'civitai.com', cookie: '__Secure-civ-token=t' },
-      startedAt: STARTED_AT,
+  // GET /api/v1/images's Node implementation is deleted: the config reads no probe path or rate for
+  // it (FEED_GO_GOFIRST_PROBE_V1_IMAGES_SAMPLE_RATE is inert), and the sampler has no entry for it.
+  it('has no GET /api/v1/images probe', () => {
+    const c = readFeedGoShadowConfig({
+      FEED_GO_SHADOW_URL: 'http://feed-go.test:9090',
+      FEED_GO_GOFIRST_PROBE_V1_IMAGES_SAMPLE_RATE: '1',
     });
-    expect(h.probeOutcomes).toEqual(['sent']);
-
-    // Its own rate: 0 is off whatever the tRPC probes' rate, and the tRPC rate at 0 leaves it on.
-    const off = harness({
-      config: { probeV1ImagesUrl: PROBE_V1_IMAGES_URL, probeV1ImagesRate: 0, probeRate: 1 },
-    });
-    off.shadow.probe(v1(off));
-    await off.settle();
-    expect(off.probeCalls()).toHaveLength(0);
-    const own = harness({
-      config: { probeV1ImagesUrl: PROBE_V1_IMAGES_URL, probeV1ImagesRate: 1, probeRate: 0 },
-    });
-    own.shadow.probe(v1(own));
-    await own.settle();
-    expect(own.probeCalls()).toHaveLength(1);
-    // The probe flag still gates it.
-    const flagOff = harness({
-      probe: false,
-      config: { probeV1ImagesUrl: PROBE_V1_IMAGES_URL, probeV1ImagesRate: 1 },
-    });
-    flagOff.shadow.probe(v1(flagOff));
-    await flagOff.settle();
-    expect(flagOff.probeCalls()).toHaveLength(0);
-  });
-
-  it('reads the v1-images probe path from FEED_GO_SHADOW_URL and its rate, default 0', () => {
-    const base = { FEED_GO_SHADOW_URL: 'http://feed-go.test:9090' };
-    const c = readFeedGoShadowConfig(base);
-    expect(c.probeV1ImagesUrl).toBe(PROBE_V1_IMAGES_URL);
-    expect(c.probeV1ImagesRate).toBe(0);
     expect(
-      readFeedGoShadowConfig({ ...base, FEED_GO_GOFIRST_PROBE_V1_IMAGES_SAMPLE_RATE: '0.25' })
-        .probeV1ImagesRate
-    ).toBe(0.25);
-    expect(
-      readFeedGoShadowConfig({ ...base, FEED_GO_GOFIRST_PROBE_SAMPLE_RATE: '1' }).probeV1ImagesRate
-    ).toBe(0);
-    expect(readFeedGoShadowConfig({}).probeV1ImagesUrl).toBeUndefined();
+      Object.values(c).filter((v) => typeof v === 'string' && v.includes('/api/v1/images'))
+    ).toEqual([]);
+    expect(Object.keys(c).filter((k) => /v1images/i.test(k))).toEqual([]);
+    // Control: the same read does build the tRPC probe path.
+    expect(c.probeInfiniteUrl).toBe(PROBE_INF_URL);
+    expect(Object.keys(harness().shadow).filter((k) => /v1images/i.test(k))).toEqual([]);
   });
 
   it('a fetch that throws synchronously is an error, and frees the slot', () => {

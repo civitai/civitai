@@ -132,11 +132,9 @@ export async function getCoverImages({
   });
   if (!located.length) return withCommunityCovers(found, pending, false);
 
-  // Covers are shown to everyone, so no song is one.
-  const byVersion = await getImagesForModelVersionCache(
-    [...new Set(located.map((cover) => cover.versionId))],
-    undefined
-  );
+  const byVersion = await getImagesForModelVersionCache([
+    ...new Set(located.map((cover) => cover.versionId)),
+  ]);
   for (const cover of located) {
     const image = byVersion[cover.versionId]?.images.find(
       (candidate) => candidate.id === cover.coverId
@@ -186,10 +184,7 @@ export async function getCoverCandidates({ modelId }: { modelId: number }) {
     orderBy: { index: 'asc' },
   });
   if (!versions.length) return [];
-  const byVersion = await getImagesForModelVersionCache(
-    versions.map((version) => version.id),
-    undefined
-  );
+  const byVersion = await getImagesForModelVersionCache(versions.map((version) => version.id));
   return versions.flatMap((version) =>
     (byVersion[version.id]?.images ?? []).map(({ id, url, type, metadata, nsfwLevel }) => ({
       id,
@@ -402,11 +397,16 @@ async function afterCoverChange({
   systemReason?: string;
   tracker?: Tracker;
 }) {
-  const [{ queueComFaceRecheck }, { updateModelNsfwLevels }] = await Promise.all([
-    import('~/server/services/model-com-face-recheck.service'),
-    import('~/server/services/nsfwLevels.service'),
-  ]);
+  const [{ queueComFaceRecheck, rescanTextAfterFaceLoss }, { updateModelNsfwLevels }] =
+    await Promise.all([
+      import('~/server/services/model-com-face-recheck.service'),
+      import('~/server/services/nsfwLevels.service'),
+    ]);
   if (!isModerator && !systemReason && keepsFace) await queueComFaceRecheck(modelId);
+  // A system clear of the .com cover (the showcase sweep) takes away the face the text scan
+  // counted; nulling the column also hides it from the image jobs' cover-loss lookup.
+  if (systemReason && before.sfwCoverImageId != null && after.sfwCoverImageId == null)
+    await rescanTextAfterFaceLoss(modelId);
   // The .com cover feeds a mature model's level, which decides whether .com lists it.
   await updateModelNsfwLevels([modelId]);
   await modelsSearchIndex.queueUpdate([

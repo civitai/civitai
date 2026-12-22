@@ -917,7 +917,9 @@ describe('projectAppWorkflow', () => {
     expect(Object.keys(projected).sort()).toEqual(
       ['cost', 'createdAt', 'images', 'outputs', 'status', 'workflowId'].sort()
     );
-    expect(projected.outputs).toStrictEqual([{ url: 'https://cdn/x.png', nsfwLevel: 'pg' }]);
+    expect(projected.outputs).toStrictEqual([
+      { url: 'https://cdn/x.png', nsfwLevel: 'pg', kind: 'image' },
+    ]);
     expect(JSON.stringify(projected)).not.toContain('secret prompt');
     expect(JSON.stringify(projected)).not.toContain('transactions');
   });
@@ -1499,7 +1501,7 @@ describe('block input yields populated workflow metadata params (real graph path
     limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
     user: { isMember: false, tier: 'free' },
     flags: {},
-    selfHostedDisabledEcosystems: [],
+    selfHostedDisabledBaseModels: [],
     selfHostedMode: 'enabled',
     gateRules: [],
   };
@@ -1564,8 +1566,8 @@ describe('block input yields populated workflow metadata params (real graph path
       seed: 12345,
       quantity: 1,
     });
-    // ecosystem is derived from the checkpoint baseModel by the real translator.
-    expect(params.ecosystem).toBe('SDXL');
+    // The selection is derived from the checkpoint baseModel by the real translator.
+    expect(params).toMatchObject({ baseModel: 'SDXL 1.0', surface: 'SDXL' });
 
     // The checkpoint anchor shows up in the resources snapshot (this is the part
     // of `workflowMetadata.resources` the graph resolves without enrichment).
@@ -1594,7 +1596,8 @@ describe('block input yields populated workflow metadata params (real graph path
     const { params } = paramsFromRealGraph(input);
     expect(params).toMatchObject({
       workflow: 'txt2img',
-      ecosystem: 'SD1',
+      baseModel: 'SD 1.5',
+      surface: 'SD1',
       prompt: 'a dog',
       sampler: 'DPM++ 2M Karras',
       steps: 30,
@@ -1671,18 +1674,18 @@ describe('block input yields populated workflow metadata params (real graph path
       expect(input.ecosystem).toBe(ecoKey);
 
       // The REAL graph accepts it AND keeps it routed to img2img:edit on the
-      // asserted ecosystem (no auto-correction to a supported-but-wrong route).
+      // asserted surface (no auto-correction to a supported-but-wrong route).
       const result = parseGenerationInput(input, externalCtx);
       if (!result.success) {
         throw new Error(`img2img:edit graph validation failed: ${JSON.stringify(result.errors)}`);
       }
       const data = result.data as {
         workflow: string;
-        ecosystem: string;
+        surface: string;
         images?: Array<{ url: string }>;
       };
       expect(data.workflow).toBe('img2img:edit');
-      expect(data.ecosystem).toBe(ecoKey);
+      expect(data.surface).toBe(ecoKey);
       // The bounded source image rides into the graph's reference `images` node.
       expect(data.images).toEqual([
         expect.objectContaining({ url: 'https://image.civitai.com/abc/def.jpeg' }),
@@ -2175,7 +2178,7 @@ describe('edit-only checkpoint version + no sourceImage', () => {
     limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
     user: { isMember: false, tier: 'free' },
     flags: {},
-    selfHostedDisabledEcosystems: [],
+    selfHostedDisabledBaseModels: [],
     selfHostedMode: 'enabled',
     gateRules: [],
   };
@@ -2529,6 +2532,33 @@ describe('projectAppWorkflow: customComfy blobs', () => {
       'image',
       undefined,
     ]);
+  });
+
+  it('names an untyped textToImage / imageGen output an image on the poll and the listing', () => {
+    // A stored workflow from before the orchestrator sent `type`: url and nsfwLevel only.
+    const untyped = (id: string) => ({
+      id,
+      url: `https://cdn/${id}.jpg`,
+      available: true,
+      nsfwLevel: 'pg',
+    });
+    for (const $type of ['textToImage', 'imageGen']) {
+      const wf = fakeWorkflow({
+        status: 'succeeded',
+        steps: [
+          {
+            $type,
+            name: 's1',
+            status: 'succeeded',
+            metadata: {},
+            output: { images: [untyped('portrait')] },
+          },
+        ],
+      });
+      const expected = [{ url: 'https://cdn/portrait.jpg', nsfwLevel: 'pg', kind: 'image' }];
+      expect(snapshotFromWorkflow(wf as never, TEST_OUTPUT_CEILING).outputs).toEqual(expected);
+      expect(projectAppWorkflow(wf as never, TEST_OUTPUT_CEILING).outputs).toEqual(expected);
+    }
   });
 
   it('carries numeric width/height from a customComfy blob, null otherwise', () => {
@@ -3178,7 +3208,7 @@ describe('sourceImages[] — normalization + per-ecosystem cap', () => {
       limits: { maxQuantity: 4, maxResources: 10, vidQuantity: 1 },
       user: { isMember: false, tier: 'free' },
       flags: {},
-      selfHostedDisabledEcosystems: [],
+      selfHostedDisabledBaseModels: [],
       selfHostedMode: 'enabled',
       gateRules: [],
     };

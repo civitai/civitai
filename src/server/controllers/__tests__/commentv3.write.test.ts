@@ -3,10 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { createCommentV3Schema } from '~/server/schema/commentv3.schema';
 import type * as Surfaces from '~/server/services/commentv3/surfaces';
-import type * as FliptClient from '~/server/flipt/client';
 import type * as WriteService from '~/server/services/commentv3/write.service';
 import type { StoredCommentV3 } from '~/server/services/commentv3/write.service';
-import { SONGS_UNAVAILABLE_MESSAGE } from '~/shared/form-graph/generation/audio/song-metadata';
 
 // Who may write what through the commentv3 router, and what each write checks and triggers. The SQL
 // these call is covered against real Postgres in services/commentv3/__tests__/write.sql.behavior.test.ts,
@@ -43,20 +41,6 @@ const m = vi.hoisted(() => ({
     ) => Promise<{ durationSec: number | null } | null>
   >(async () => null),
 }));
-
-// `profanity-managed-list` per test; every other flag as the real client answers it.
-const profanityFlag = vi.hoisted(() => ({ on: true }));
-vi.mock('~/server/flipt/client', async (importOriginal) => {
-  const original = await importOriginal<typeof FliptClient>();
-  return {
-    ...original,
-    isFlipt: async (flag: string, ...rest: unknown[]) =>
-      flag === original.FLIPT_FEATURE_FLAGS.PROFANITY_MANAGED_LIST
-        ? profanityFlag.on
-        : // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (original.isFlipt as any)(flag, ...rest),
-  };
-});
 
 vi.mock('~/server/services/commentv3/write.service', async (importOriginal) => {
   const actual = await importOriginal<typeof WriteService>();
@@ -159,10 +143,10 @@ const row = (id: number, over: Partial<StoredCommentV3> = {}): StoredCommentV3 =
   ...over,
 });
 
-const ctx = (id: number, isModerator = false, features: { music?: boolean } = {}) =>
+const ctx = (id: number, isModerator = false) =>
   ({
     user: { id, isModerator },
-    features,
+    features: {},
     track: {
       comment: vi.fn(async () => undefined),
       commentEvent: vi.fn(async () => undefined),
@@ -508,13 +492,12 @@ describe('commentv3 create', () => {
 // trust a client value for other keys in `metadata`."
 describe('commentv3 create with a time on a song', () => {
   const SONG = 20;
-  const MUSIC = { music: true };
   beforeEach(() => {
     m.song.mockImplementation(async (imageId) => (imageId === SONG ? { durationSec: 180 } : null));
   });
-  const onSong = (input: Record<string, unknown>, features = MUSIC) =>
+  const onSong = (input: Record<string, unknown>) =>
     createCommentV3Handler({
-      ctx: ctx(STRANGER, false, features),
+      ctx: ctx(STRANGER),
       input: createCommentV3Schema.parse({
         entityType: 'image',
         entityId: SONG,
@@ -595,14 +578,6 @@ describe('commentv3 create with a time on a song', () => {
     await expect(onSong({ timestampSec: 3 })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: 'This song cannot take comments at a time.',
-    });
-    expect(m.insertComment).not.toHaveBeenCalled();
-  });
-
-  it('refuses a time while songs are off for the writer', async () => {
-    await expect(onSong({ timestampSec: 3 }, { music: false })).rejects.toMatchObject({
-      code: 'UNAUTHORIZED',
-      message: SONGS_UNAVAILABLE_MESSAGE,
     });
     expect(m.insertComment).not.toHaveBeenCalled();
   });
@@ -762,6 +737,17 @@ describe('commentv3 hide and pin', () => {
     expect(m.setCommentFlags).toHaveBeenCalledWith(expect.anything(), [101], { hidden: false });
   });
 
+  it('hide sets the state the caller asked for, so a stale page cannot undo a hide since', async () => {
+    // Shown when the page loaded, hidden by the time the owner clicks "Hide".
+    m.getStored.mockImplementation(async (_db: unknown, id: number, lock?: string) =>
+      lock === 'FOR UPDATE' ? { ...m.stored.get(id)!, hidden: true } : m.stored.get(id)
+    );
+    await expect(
+      toggleHideCommentV3Handler({ ctx: ctx(ARTICLE_OWNER), input: { id: 101, hidden: true } })
+    ).resolves.toEqual({ id: 101, hidden: true });
+    expect(m.setCommentFlags).toHaveBeenCalledWith(expect.anything(), [101], { hidden: true });
+  });
+
   it('hide answers not found when the comment is deleted before its lock', async () => {
     m.getStored.mockImplementation(async (_db: unknown, id: number, lock?: string) =>
       lock === 'FOR UPDATE' ? { ...m.stored.get(id)!, deletedAt: new Date() } : m.stored.get(id)
@@ -911,6 +897,56 @@ describe('commentv3 delete on an article', () => {
       'hidden'
     );
     expect(m.deleteComments3).not.toHaveBeenCalled();
+  });
+});
+
+describe('commentv3 delete on a post, or a post text, that became Private or ToS-removed', () => {
+  // The section is refused (the post's comment rule); the post row is read on the primary.
+  beforeEach(() => {
+    m.visible.mockRejectedValue(new Error('hidden'));
+    m.stored.set(110, row(110, { entityType: 'post', entityId: 31 }));
+    m.stored.set(111, row(111, { entityType: 'postText', entityId: 900 }));
+    dbMock.dbWrite.postText.findUnique.mockResolvedValue({ postId: 31 } as never);
+  });
+  afterEach(() => {
+    m.visible.mockImplementation(async () => undefined);
+    dbMock.dbWrite.post.findUnique.mockReset();
+    dbMock.dbWrite.postText.findUnique.mockReset();
+  });
+
+  it.each([
+    ['post, Private', 110, { availability: 'Private', tosViolation: false }],
+    ['post, ToS-removed', 110, { availability: 'Public', tosViolation: true }],
+    ['post text, Private', 111, { availability: 'Private', tosViolation: false }],
+    ['post text, ToS-removed', 111, { availability: 'Public', tosViolation: true }],
+  ])("lets the comment's author delete it (%s)", async (_, id, post) => {
+    dbMock.dbWrite.post.findUnique.mockResolvedValue(post as never);
+    await expect(deleteCommentV3Handler({ ctx: ctx(AUTHOR), input: { id } })).resolves.toEqual({
+      id,
+    });
+    expect(m.deleteOwn).toHaveBeenCalled();
+    expect(dbMock.dbWrite.post.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 31 } })
+    );
+  });
+
+  it('refuses anyone else, and the author on a public post the section refuses', async () => {
+    dbMock.dbWrite.post.findUnique.mockResolvedValue({
+      availability: 'Private',
+      tosViolation: true,
+    } as never);
+    await expect(
+      deleteCommentV3Handler({ ctx: ctx(STRANGER), input: { id: 110 } })
+    ).rejects.toThrow('hidden');
+    dbMock.dbWrite.post.findUnique.mockResolvedValue({
+      availability: 'Unsearchable',
+      tosViolation: false,
+    } as never);
+    await expect(deleteCommentV3Handler({ ctx: ctx(AUTHOR), input: { id: 110 } })).rejects.toThrow(
+      'hidden'
+    );
+    expect(m.deleteComments3).not.toHaveBeenCalled();
+    expect(m.deleteOwn).not.toHaveBeenCalled();
   });
 });
 

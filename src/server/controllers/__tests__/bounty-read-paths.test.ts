@@ -1392,10 +1392,14 @@ describe("bounty entry images and the owner's view, against the real image query
     // Decision (civitai/civitai#11120): an owner learns only that their image is held, never which
     // hold or which rule; a reduced-scope key reads as a non-moderator.
     it('tells the uploader only that an image is held, with no rule or reason', async () => {
-      const image = await held(session);
+      const image = (await images(session)).find((i) => i.id === IN_REVIEW);
       expect(image?.needsReview).toBe('review');
-      expect(image?.metadata).toEqual({ size: 10 });
       expect(JSON.stringify(await images(session))).not.toMatch(/csam/i);
+    });
+    // Decision (civitai/civitai#12610): a csam hold is never shown to its own uploader, unlike
+    // every other hold.
+    it('never lists a csam-held image to its uploader', async () => {
+      expect(await held(session)).toBeUndefined();
     });
     it('never lists a csam-held image to a moderator on a session', async () => {
       expect(await held(moderatorSession)).toBeUndefined();
@@ -1409,8 +1413,8 @@ describe("bounty entry images and the owner's view, against the real image query
       expect(await imageIds(scopedModerator)).toEqual([CLEAN]);
       expect(await held(scopedModerator)).toBeUndefined();
     });
-    it('shows the held, unscanned and in-review images to their uploader on a session', async () => {
-      expect(await imageIds(session)).toEqual([CLEAN, HELD, UNSCANNED, IN_REVIEW]);
+    it('shows the unscanned and in-review images to their uploader on a session', async () => {
+      expect(await imageIds(session)).toEqual([CLEAN, UNSCANNED, IN_REVIEW]);
     });
     it('keeps them from their uploader on a MediaRead-scoped key', async () => {
       expect(await imageIds(scopedKey)).toEqual([CLEAN]);

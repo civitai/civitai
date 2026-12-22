@@ -82,11 +82,6 @@ const urlOverridableKeys = [
   'includePG13',
 ] as const satisfies readonly (keyof ImagesQueryParamSchema)[];
 
-const getAvailableMediaTypes = (music: boolean) =>
-  Object.values(MediaType).filter(
-    (value) => value === 'image' || value === 'video' || (music && value === 'audio')
-  );
-
 export function MediaFiltersDropdown({
   query,
   onChange,
@@ -105,7 +100,6 @@ export function MediaFiltersDropdown({
 }: Props) {
   const mobile = useIsMobile();
   const isClient = useIsClient();
-  const availableMediaTypes = getAvailableMediaTypes(!!useOptionalFeatureFlags()?.music);
   const currentUser = useCurrentUser();
   const isModerator = currentUser?.isModerator;
   const domainColor = useDomainColor();
@@ -387,13 +381,15 @@ export function MediaFiltersDropdown({
     patchPending(value);
   };
 
+  // The server counts the store's defaults, the browser the viewer's saved filters, so the dot as
+  // well as the count waits for mount: one side may count 0 and drop the dot the other drew.
   const target = (
     <Indicator
       offset={4}
       label={isClient && filterLength ? filterLength : undefined}
       size={16}
       zIndex={10}
-      disabled={!filterLength}
+      disabled={!isClient || !filterLength}
       inline
     >
       <FilterButton {...buttonProps} icon={IconFilter} onClick={toggle} active={opened}>
@@ -435,7 +431,7 @@ export function MediaFiltersDropdown({
               multiple
             >
               <Group gap={8}>
-                {availableMediaTypes.map((type, index) => (
+                {Object.values(MediaType).map((type, index) => (
                   <FilterChip key={index} value={type}>
                     <span>{titleCase(getDisplayName(type))}</span>
                   </FilterChip>

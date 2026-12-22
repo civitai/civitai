@@ -85,11 +85,8 @@ export function PostImages({
   // "Load more" refetches the first twenty alongside the rest. A post is well
   // inside the provider's 100-id chunk, so this is one query either way.
   const imageIds = useMemo(() => images.map((image) => image.id), [images]);
-  // With the music flag a song plays in the global player, the post's songs as the list.
-  const songs = useMemo(
-    () => (features.music ? images.filter((image) => image.type === MediaType.audio) : []),
-    [features.music, images]
-  );
+  // A song plays in the global player, the post's songs as the list.
+  const songs = useMemo(() => images.filter((image) => image.type === MediaType.audio), [images]);
   const songIds = useMemo(() => songs.map((song) => song.id), [songs]);
   const songList = postSongList(postTitle, songs);
   const items = useMemo(() => mergeDetailItems(images, texts), [images, texts]);
@@ -110,6 +107,9 @@ export function PostImages({
     items.findIndex((item) => item.type === 'text' && item.text.id === linkedTextId) >=
       maxInitialImages;
   const _items = showMore || linkedPastFold ? items : items.slice(0, maxInitialImages);
+  // The post's first image heads the page and is usually its largest paint, so it alone loads at
+  // once and at high priority (see EdgeMedia's `priority`); a text block above it does not move it.
+  const firstImageId = items.find((item) => item.type === 'image')?.image.id;
 
   return (
     <StickerPlacementBatchProvider imageIds={imageIds}>
@@ -134,7 +134,7 @@ export function PostImages({
               isModerator ||
               imageCollectionItem.status === CollectionItemStatus.ACCEPTED);
           const vimeoVideoId = (image.metadata as VideoMetadata)?.vimeoVideoId;
-          const isSong = features.music && image.type === MediaType.audio;
+          const isSong = image.type === MediaType.audio;
           const showsControlStrip =
             image.type === MediaType.video &&
             (features.nativeVideoControls || shouldDisplayHtmlControls(image));
@@ -285,6 +285,7 @@ export function PostImages({
                                     alt={image.name ?? undefined}
                                     type={image.type}
                                     imageId={image.id}
+                                    priority={image.id === firstImageId}
                                     width={width < maxWidth ? width : maxWidth}
                                     hiDpi={features.hiDpiPreviews}
                                     sourceWidth={image.width}
@@ -317,11 +318,14 @@ export function PostImages({
                           </div>
                           <div
                             className={clsx(
-                              'flex items-center justify-between gap-2 p-2 empty:hidden',
+                              'flex items-start justify-between gap-2 p-2 empty:hidden',
                               isSong && 'border-t border-gray-3 dark:border-dark-4'
                             )}
                           >
+                            {/* Wraps: a tall image fitted to the screen makes a narrow card, and the
+                                card clips, so the Buzz tip at the end of the row would be cut off. */}
                             <Reactions
+                              className="flex-wrap !justify-start"
                               entityId={image.id}
                               entityType="image"
                               reactions={image.reactions}

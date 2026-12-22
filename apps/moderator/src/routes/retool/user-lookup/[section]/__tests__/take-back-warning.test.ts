@@ -39,7 +39,9 @@ beforeEach(() => {
 describe('take-back actions pass the warning to the panel', () => {
   it('refundPurchase', async () => {
     await expect(
-      actions.refundPurchase(formEvent({ userId: '990200018', buzzTransactionId: 'tx-1' }))
+      actions.refundPurchase(
+        formEvent({ userId: '990200018', buzzTransactionId: 'tx-1', clawback: 'false' })
+      )
     ).resolves.toEqual({ success: true, warning: WARNING });
   });
 

@@ -1,40 +1,28 @@
-import type { z } from 'zod';
 import { branch, defineGraph } from 'form-graph';
-import {
-  yue2Duration,
-  yue2ModeOptions,
-  yue2MusicModeOptions,
-  yue2Steps,
-} from '~/shared/constants/yue2.constants';
-import { SEED, boolDef, enumDef, sliderDef, textDef } from '../defs';
+import { yue2Duration, yue2ModeOptions, yue2Steps } from '~/shared/constants/yue2.constants';
+import { INT32_SEED, enumDef, sliderDef, textDef } from '../defs';
 import { checkpointDef } from '../checkpoint';
 import { familyScope, type FamilyExt } from '../shared';
+import {
+  audioLyricsDef,
+  audioPromptDef,
+  coverImageDef,
+  customMusicPromptMeta,
+  generateCoverDef,
+  instrumentalDef,
+  musicModeDef,
+} from './audio-fields';
 
 export const yue2VersionIds = { v2: 3337846 } as const;
 
-type YuE2Ext = FamilyExt & { yue2MusicMode?: 'simple' | 'custom'; instrumental?: boolean };
+type YuE2Ext = FamilyExt & { instrumental?: boolean };
 
-const simple = defineGraph<YuE2Ext>().field('prompt', {
-  ...textDef('prompt'),
-  refine: (output: z.ZodString) =>
-    output.refine((v) => v.trim().length > 0, { message: 'Prompt is required' }),
-  meta: { required: true, targetKey: 'prompt', snippets: undefined, triggerWords: [] as string[] },
-});
+const simple = defineGraph<YuE2Ext>().field('prompt', audioPromptDef());
 
 const custom = defineGraph<YuE2Ext>()
-  .field('musicDescription', {
-    ...textDef('musicDescription'),
-    refine: (output: z.ZodString) =>
-      output.refine((v) => v.trim().length > 0, { message: 'Music description is required' }),
-  })
-  .field('lyrics', ({ _ext }) =>
-    _ext.instrumental
-      ? null
-      : {
-          ...textDef('lyrics'),
-          refine: (output: z.ZodString) =>
-            output.refine((v) => v.trim().length > 0, { message: 'Lyrics are required' }),
-        }
+  .field('prompt', audioPromptDef({ meta: customMusicPromptMeta }))
+  .field('lyrics', (bag: { _ext: YuE2Ext }) =>
+    bag._ext.instrumental ? null : audioLyricsDef({ required: true })(bag)
   )
   .field('steps', sliderDef(yue2Steps))
   .field('yue2Mode', ({ _ext }) =>
@@ -50,25 +38,21 @@ const custom = defineGraph<YuE2Ext>()
 export const yue2 = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: [{ label: 'v2', value: yue2VersionIds.v2 }] },
       defaultModelId: yue2VersionIds.v2,
     })
   )
+  .field('generateCover', generateCoverDef)
+  .field('images', coverImageDef)
   .field('duration', sliderDef(yue2Duration))
-  .field('seed', SEED)
-  .field('instrumental', {
-    ...boolDef(false),
-    meta: {
-      label: 'Instrumental',
-      description: 'Compose without sung lyrics. Uses score planning.',
-    },
-  })
-  .field('yue2MusicMode', enumDef({ options: yue2MusicModeOptions, default: 'simple' }))
+  .field('seed', INT32_SEED)
+  .field('instrumental', instrumentalDef('Compose without sung lyrics. Uses score planning.'))
+  .field('musicMode', musicModeDef)
   .use(
-    branch('yue2MusicMode', [
+    branch('musicMode', [
       [['simple'], simple],
       [['custom'], custom],
     ] as const)
