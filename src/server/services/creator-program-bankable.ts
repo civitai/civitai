@@ -443,7 +443,8 @@ const SPENT_SETTLE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Bump when `paidToUsersSql` counts more: older stored totals are then rescanned from the cutover.
- * Placement netting did not need it: no row it counts is older than `PLACEMENT_NETTING_START`.
+ * Placement netting did not need it: no row it counts is older than `PLACEMENT_NETTING_START`. If
+ * older code runs after that date (a rollback), bump this when redeploying.
  */
 const SPENT_VERSION = 2;
 

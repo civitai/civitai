@@ -1,10 +1,14 @@
 import { Badge, Text, UnstyledButton } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
-import { BANKABLE_CUTOVER } from '~/shared/constants/creator-program.constants';
+import {
+  BANKABLE_CUTOVER,
+  PLACEMENT_NETTING_START,
+} from '~/shared/constants/creator-program.constants';
 import { formatDate } from '~/utils/date-helpers';
 import type { BankableMark } from '~/server/services/creator-program-bankable';
 
 const cutover = formatDate(BANKABLE_CUTOVER, 'MMM D', true);
+const placementStart = formatDate(PLACEMENT_NETTING_START, 'MMM D', true);
 
 const MARKS: Record<BankableMark, { label: string; color: string; explanation: string }> = {
   bankable: {
@@ -20,8 +24,7 @@ const MARKS: Record<BankableMark, { label: string; color: string; explanation: s
   usesBankable: {
     label: 'Uses bankable',
     color: 'orange',
-    explanation:
-      "Paid to another user, so it comes out of your bankable Buzz. Tips you add to generations, shop items and services you buy, and stickers, remixes and promotions you place also come out of it, but those rows aren't marked.",
+    explanation: `Paid to another user, so it comes out of your bankable Buzz. Tips you add to generations, shop items and services you buy, and stickers, remixes and promotions you place from ${placementStart} also come out of it, but those rows aren't marked.`,
   },
   banked: {
     label: 'Banked',
