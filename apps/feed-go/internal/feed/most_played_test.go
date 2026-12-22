@@ -16,7 +16,7 @@ func TestServeInfiniteMostPlayedFromFeed(t *testing.T) {
 	f.feed.answers[q] = feedsvc.Answer{Status: 200, IDs: []int{11, 10}, NextCursor: "42|10"}
 	j, _, _, err := serveInf(t, f, map[string]any{
 		"sort": "Most Played", "types": []any{"audio"}, "period": "Week", "limit": num("2"),
-	}, InfiniteRequest{Cap: 1, SignedOutCanSeeSongs: true})
+	}, InfiniteRequest{Cap: 1})
 	if err != nil {
 		t.Fatalf("serve: %v (queries %v)", err, f.feed.queries)
 	}
