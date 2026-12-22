@@ -338,22 +338,24 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 	}
 	// Recently Added and Random order on the collection's items: answered beside a collectionId only
 	// (without one, Node's BAD_REQUEST: the input-sort fallback parseInput raises for it). Random only
-	// with its port on.
-	collectionSort := ""
-	if !isEmpty(m["collectionId"]) {
-		switch {
-		case m["sort"] == SortRecentlyAdded:
-			collectionSort = SortRecentlyAdded
-		case m["sort"] == SortRandom && ports.SortRandom:
-			collectionSort = SortRandom
-		}
+	// with its port on. Most Played is read here rather than in parseInput's sorts because the posts
+	// gallery, which shares them, has no play order.
+	ownSort := ""
+	switch {
+	case m["sort"] == SortMostPlayed:
+		ownSort = SortMostPlayed
+	case isEmpty(m["collectionId"]):
+	case m["sort"] == SortRecentlyAdded:
+		ownSort = SortRecentlyAdded
+	case m["sort"] == SortRandom && ports.SortRandom:
+		ownSort = SortRandom
 	}
 	parsed := withoutUnreadIncludes(m)
 	metaSelect := false
 	if ports.MetaSelect {
 		parsed, metaSelect = withoutInclude(parsed, "metaSelect")
 	}
-	if collectionSort != "" {
+	if ownSort != "" {
 		parsed = without(parsed, "sort")
 	}
 	unsupported := infiniteUnsupported
@@ -397,8 +399,8 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 		return nil, err
 	}
 	in := &InfiniteInput{Input: *base, Hat: hat, MetaSelect: metaSelect}
-	if collectionSort != "" {
-		in.Sort = collectionSort
+	if ownSort != "" {
+		in.Sort = ownSort
 	}
 	if v, ok := m["userId"]; ok && v != nil {
 		n, err := intIn(v, 0, math.MaxInt32)

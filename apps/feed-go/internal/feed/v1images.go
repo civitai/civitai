@@ -1259,6 +1259,8 @@ func feedRefusedAnswer(reason string, feedCursor bool) (nodeanswer.Answer, bool)
 	switch {
 	case feedCursor:
 		msg = "This cursor cannot be continued with these filters"
+	case reason == feedsvc.PlaysNeedsSongs:
+		msg = `Sort "Most Played" is only for songs`
 	case strings.HasPrefix(reason, "sort:"):
 		msg = `Sort "` + strings.TrimPrefix(reason, "sort:") + `" is not supported`
 	case reason == fmt.Sprintf("offset>%d", feedsvc.MaxOffset):
