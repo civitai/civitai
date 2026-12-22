@@ -241,7 +241,8 @@ async function trackStorylineModEdit({
   activity,
 }: {
   storylineId: number;
-  ownerId: number;
+  /** Left out for a moderator-only action, which is recorded on their own storyline too. */
+  ownerId?: number;
   userId: number;
   activity: StorylineModActivity['activity'];
 }) {
@@ -1777,6 +1778,47 @@ export async function moderateStorylineTitle({
       userId: moderatorId,
     });
   return result;
+}
+
+/**
+ * A moderator clears the title's PG-13 limit for the title they reviewed, and records that text so
+ * a repeat check of it leaves the limit off. An edited title is checked afresh. Any takedown, and
+ * the text one was lifted for, is left as it is.
+ */
+export async function clearStorylineTitleLimit({
+  id,
+  reviewedTitle,
+  moderatorId,
+}: {
+  id: number;
+  reviewedTitle: string;
+  moderatorId: number;
+}) {
+  // primary: the moderator is acting on it
+  const storyline = await dbWrite.storyline.findUnique({
+    where: { id },
+    select: { userId: true, title: true },
+  });
+  if (!storyline) throw throwNotFoundError('Storyline not found');
+  if (storyline.title !== reviewedTitle)
+    throw throwBadRequestError('The title has changed since it was reviewed');
+
+  const { count } = await dbWrite.storyline.updateMany({
+    where: { id, title: reviewedTitle, minorByScan: true },
+    data: {
+      minorByScan: false,
+      titleLimitClearedTextHash: textScanTextHash(
+        storylineTextScanSubject({ userId: storyline.userId, title: reviewedTitle })
+      ),
+    },
+  });
+  if (!count) throw throwBadRequestError('The title does not limit this storyline');
+  await trackStorylineModEdit({
+    storylineId: id,
+    userId: moderatorId,
+    activity: 'clearTitleLimit',
+  });
+  return { id };
 }
 
 const storylineTakedownSelect = {

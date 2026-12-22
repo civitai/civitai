@@ -266,6 +266,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   `Crucible.bannerAbove`: `20271231120100_crucible_banner_above`
     //   the two `app_blocks.storage_*` columns: `20261218120000_app_block_storage_deleted_at`
     //   `Storyline.sparkImageId`: `20261220120000_storyline_spark_image`
+    //   `Storyline.titleLimitClearedTextHash`: `20280130130000_storyline_title_limit_cleared`
     //   `StorylineReport.heldStorylineId` / `.storylineTitle`: `20261222120000_held_storyline`
     //   `app_listings.is_official`: `20261224120200_app_listing_official`
     //   `ServiceDealFile.removedAt`: `20261224150000_service_deal_file_removed_at`
@@ -404,6 +405,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'app_blocks.storage_deleted_at',
       'app_blocks.storage_purged_at',
       'Storyline.sparkImageId',
+      'Storyline.titleLimitClearedTextHash',
       'StorylineReport.heldStorylineId',
       'StorylineReport.storylineTitle',
       'app_listings.is_official',

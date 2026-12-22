@@ -437,6 +437,13 @@ describe('storyline router: moderating a title', () => {
     expect(dbMock.dbWrite.storyline.updateMany).not.toHaveBeenCalled();
   });
 
+  it("clears a title's limit for moderators only, the owner included", async () => {
+    await expect(
+      callerFor(OWNER).clearTitleLimit({ id: 10, reviewedTitle: 'A' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(dbMock.dbWrite.storyline.updateMany).not.toHaveBeenCalled();
+  });
+
   const moderator = () => callerFor(99, [], { isModerator: true });
 
   it('reaches the service for a moderator', async () => {

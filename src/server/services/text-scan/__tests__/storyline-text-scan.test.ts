@@ -258,7 +258,14 @@ describe('applyStorylineTextScan', () => {
       where: { id: ID, nsfwLevel: { lt: nsfw } },
       data: { nsfwLevel: nsfw },
     });
-    const setMinor = { where: { id: ID, minorByScan: false }, data: { minorByScan: true } };
+    const setMinor = {
+      where: {
+        id: ID,
+        minorByScan: false,
+        OR: [{ titleLimitClearedTextHash: null }, { titleLimitClearedTextHash: { not: HASH } }],
+      },
+      data: { minorByScan: true },
+    };
     // Permissive writes hold only while the title is still the one the verdict judged.
     const clearMinor = {
       where: { id: ID, minorByScan: true, title: 'A story' },

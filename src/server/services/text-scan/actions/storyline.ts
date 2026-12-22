@@ -142,8 +142,20 @@ export async function applyStorylineTextScan({
   // any lift below, so a storyline coming back up is never shown uncapped, even if a write fails.
   if (outcome.minor && (current || minor)) {
     const { count } = await dbWrite.storyline.updateMany({
-      // Clearing is permissive: only while the title is still the one this verdict judged.
-      where: { id: entityId, minorByScan: !minor, ...(!minor && { title: before.title }) },
+      where: {
+        id: entityId,
+        minorByScan: !minor,
+        ...(minor
+          ? // Not for text a moderator has cleared, read here so a clear landing mid-apply wins.
+            {
+              OR: [
+                { titleLimitClearedTextHash: null },
+                { titleLimitClearedTextHash: { not: textHash } },
+              ],
+            }
+          : // Clearing is permissive: only while the title is still the one this verdict judged.
+            { title: before.title }),
+      },
       data: { minorByScan: minor },
     });
     if (count && minor && !takeDown)
