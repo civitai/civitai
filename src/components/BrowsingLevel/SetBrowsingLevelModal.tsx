@@ -191,7 +191,7 @@ export interface SetBrowsingLevelModalProps {
   nsfwLevel: NsfwLevel;
   /** The viewer owns the image: raising its rating applies immediately, so it asks first. */
   isOwner?: boolean;
-  /** Names the item a song in the copy. */
+  /** The rated item is a song, so the dialog says "song" instead of "image". */
   isSong?: boolean;
   hideLevelSelect?: boolean;
   /** When true, only calls onSubmit without updating the image nsfwLevel via the image mutation. */
