@@ -129,13 +129,16 @@ const tagRow = async () =>
     )
   ).rows[0];
 
+const heldTags = async () => (await pg.query(`SELECT * FROM "ImageTagForReview"`)).rows;
+
 const accept = (csamReview: boolean) => acceptImage({ imageId: IMAGE, userId: 2, csamReview });
 
 describe("acceptImage, disabling the image's tags held for review", () => {
-  it('leaves the tag flagged when the image is withheld before the tag write', async () => {
+  it('leaves the tag flagged and held for review when the image is withheld before the tag write', async () => {
     race.sql = WITHHOLD;
     await accept(false);
     expect(race.sql).toBeNull();
+    expect(await heldTags()).toEqual([{ imageId: IMAGE, tagId: TAG }]);
     expect(await tagRow()).toEqual({ disabled: false, needsReview: true });
   });
 
@@ -148,6 +151,7 @@ describe("acceptImage, disabling the image's tags held for review", () => {
 
   it('disables it on an image that stays clean', async () => {
     await accept(false);
+    expect(await heldTags()).toEqual([]);
     expect(await tagRow()).toEqual({ disabled: true, needsReview: false });
   });
 });

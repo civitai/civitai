@@ -2,13 +2,14 @@
   import { enhance } from '$app/forms';
   import { SvelteMap } from 'svelte/reactivity';
   import type { SubmitFunction } from '@sveltejs/kit';
+  import ErrorAlert from '$lib/components/ErrorAlert.svelte';
   import ImageQueueGrid from '$lib/components/ImageQueueGrid.svelte';
   import SelectionBar from '$lib/components/SelectionBar.svelte';
   import TipButton from '$lib/components/TipButton.svelte';
   import { SelectionSet } from '@civitai/ui/hooks/selection-set.svelte.js';
-  import type { PageData } from './$types';
+  import type { ActionData, PageData } from './$types';
 
-  let { data }: { data: PageData } = $props();
+  let { data, form }: { data: PageData; form: ActionData } = $props();
   type Item = PageData['items'][number];
 
   const resolved = new SvelteMap<string, 'removed' | 'kept'>();
@@ -22,27 +23,44 @@
   const key = (imageId: number, tagId: number) => `${imageId}:${tagId}`;
   const selectedImageIds = $derived([...selected].join(','));
 
-  function markResolved(imageId: number, outcome: 'removed' | 'kept') {
-    data.items
-      .find((i) => i.id === imageId)
-      ?.tags.filter((t) => t.needsReview)
-      .forEach((t) => resolved.set(key(imageId, t.tagId), outcome));
+  /** Marks the image's flagged tags, or just `tagId`, and returns the marks it added. */
+  function markResolved(imageId: number, outcome: 'removed' | 'kept', tagId?: number) {
+    const tagIds =
+      tagId !== undefined
+        ? [tagId]
+        : (data.items.find((i) => i.id === imageId)?.tags ?? [])
+            .filter((t) => t.needsReview)
+            .map((t) => t.tagId);
+    const added = tagIds.map((id) => key(imageId, id)).filter((k) => !resolved.has(k));
+    for (const id of tagIds) resolved.set(key(imageId, id), outcome);
+    return added.map((k) => ({ imageId, key: k }));
   }
+
+  /** The marks show before the server answers, so a refusal takes back those it did not write. */
+  const settle =
+    (marks: ReturnType<typeof markResolved>): Awaited<ReturnType<SubmitFunction>> =>
+    async ({ result, update }) => {
+      if (result.type !== 'success') {
+        const refused: number[] | undefined =
+          result.type === 'failure' ? result.data?.refused : undefined;
+        for (const mark of marks)
+          if (!refused || refused.includes(mark.imageId)) resolved.delete(mark.key);
+      }
+      await update({ invalidateAll: false });
+    };
 
   const submit: SubmitFunction = ({ formData }) => {
     const imageId = Number(formData.get('imageId'));
     const outcome = formData.get('disable') === 'true' ? 'removed' : 'kept';
     const rawTagId = formData.get('tagId');
-    if (rawTagId) resolved.set(key(imageId, Number(rawTagId)), outcome);
-    else markResolved(imageId, outcome);
-    return async ({ update }) => update({ invalidateAll: false });
+    return settle(markResolved(imageId, outcome, rawTagId ? Number(rawTagId) : undefined));
   };
 
   const bulkSubmit: SubmitFunction = ({ formData }) => {
     const outcome = formData.get('disable') === 'true' ? 'removed' : 'kept';
-    for (const id of selected) markResolved(Number(id), outcome);
+    const marks = [...selected].flatMap((id) => markResolved(Number(id), outcome));
     selected.clear();
-    return async ({ update }) => update({ invalidateAll: false });
+    return settle(marks);
   };
 
   function cardClass(item: Item) {
@@ -58,6 +76,10 @@
     Images with a moderation tag the community voted to remove. Approve the removal or keep the tag.
   </p>
 </header>
+
+{#if form?.error}
+  <ErrorAlert class="mb-4" message={form.error} />
+{/if}
 
 <div class="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
   <span class="inline-flex items-center gap-1.5">

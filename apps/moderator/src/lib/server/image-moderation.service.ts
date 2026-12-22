@@ -586,8 +586,9 @@ async function acceptImageUnder(
     .select('tagId')
     .where('imageId', '=', imageId)
     .execute();
+  let tagsWritten = false;
   if (reviewTags.length) {
-    await upsertTagsOnImageNew(
+    const written = await upsertTagsOnImageNew(
       reviewTags.map((t) => ({
         imageId,
         tagId: t.tagId,
@@ -597,8 +598,12 @@ async function acceptImageUnder(
       })),
       { withheldFor: { csamReview } }
     );
-    await dbWrite.deleteFrom('ImageTagForReview').where('imageId', '=', imageId).execute();
-  } else if (restored) {
+    tagsWritten = written.has(imageId);
+    if (tagsWritten)
+      await dbWrite.deleteFrom('ImageTagForReview').where('imageId', '=', imageId).execute();
+  }
+  // A tag write rates and reindexes the image itself.
+  if (!tagsWritten && restored) {
     await recompute(imageId);
     syncSearchIndex({ entityType: 'image', entityId: imageId, action: 'update' });
   }
